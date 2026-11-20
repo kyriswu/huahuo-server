@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261117-observability-contract",
-  "baseRevision": "8b27e01c9ab78188e45573ff1fde98a04d699274",
+  "id": "20261117-debt-cleanup",
+  "baseRevision": "7ef993ee03808db7fab3d09b56d390a6df1fa16f",
   "services": [
     "api-server",
     "admin",
@@ -10,20 +10,25 @@
   ],
   "database": {
     "migrations": [
-      "0012_task_trace_context.sql"
+      "0013_retire_processing_node_enabled.sql",
+      "0014_folder_deletion_origin.sql",
+      "0015_strict_runtime_configuration.sql",
+      "0016_disable_placeholder_maintenance.sql",
+      "0017_ai_templates.sql",
+      "0018_bearer_auth_cache_events.sql"
     ],
-    "verifySql": "scripts/release/changes/20261117-observability-contract/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261117-debt-cleanup/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "Append one nullable tasks.trace_context JSONB metadata field with bounded W3C carrier validation. Existing tasks remain NULL, no history rewrite, no business-data backfill and no physical foreign keys. Producer context is captured with the original enqueue transaction; retries preserve it. All four roles are updated together after the migration. Old migration runners must never be used after this upgrade."
+      "mode": "inline",
+      "reason": "Remove only explicitly retired configuration metadata and node admission flags with bounded row-count guards; add nullable folder-deletion provenance without guessing history; disable the single bootstrap maintenance-check-v1 placeholder schedule while retaining its history and all other schedules. The Bearer cache migration adds commit-time invalidation notifications without a data backfill. No business-content backfill or physical foreign keys. Existing search functionality is retained as technical implementation; its product behavior is not finalized. This candidate is incompatible with old writers and old API consumers: stop/drain old roles before migration through a separately reviewed maintenance release. No shared or target database has been modified."
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [
       {
-        "key": "OTEL_SERVICE_VERSION",
-        "operation": "add",
+        "key": "PROVIDER_MODE",
+        "operation": "remove",
         "roles": [
           "api-server",
           "admin",
@@ -31,11 +36,11 @@
           "scheduler"
         ],
         "required": false,
-        "hasDefault": true
+        "hasDefault": false
       },
       {
-        "key": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "operation": "add",
+        "key": "DEV_AUTH_BYPASS",
+        "operation": "remove",
         "roles": [
           "api-server",
           "admin",
@@ -43,17 +48,100 @@
           "scheduler"
         ],
         "required": false,
-        "hasDefault": true
+        "hasDefault": false
+      },
+      {
+        "key": "ALLOW_DEV_AUTH",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PAYMENT_PROVIDER",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "ASR_PROVIDER",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "WORKFLOW_PROVIDER",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PUSH_PROVIDER",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "APP_JWT_PREVIOUS_PUBLIC_KEY",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "APP_JWT_PREVIOUS_KEY_ID",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "admin",
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": false
       }
     ],
     "reviewedFiles": [
+      "src/config/config.ts",
       "compose.yaml",
       ".env.example",
       ".env.compose.cloud.example",
       ".env.compose.local.example",
-      ".env.host.example",
-      "src/config/config.ts",
-      "src/config/telemetry.ts"
+      ".env.host.example"
     ]
   },
   "dependencies": [],
@@ -62,10 +150,10 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
+    "database": false,
+    "api": false,
+    "tasks": false,
+    "configuration": false
   },
   "smoke": "health"
 }
