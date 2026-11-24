@@ -176,19 +176,14 @@ describe('bounded production smoke tooling with loopback HTTP fixtures', () => {
   });
 });
 
-describe('ACK old API smoke handoff', () => {
-  const readyTrace = 'ready-fixture:response';
-  const identityTrace = 'identity-fixture:response';
+describe('ACK old API smoke', () => {
   const identityData = { user: { userId, displayName: privateText }, workspace: { workspaceId, status: 'ready' } };
 
-  it('hands off only valid response traces from the two checked GETs without writing reports', async () => {
+  it('reports the two checked GETs on stdout only', async () => {
     const requests: RecordedRequest[] = [];
     const baseUrl = await server((request, response) => {
       requests.push({ method: request.method, path: request.url, authorization: request.headers.authorization });
-      response.setHeader('X-Trace-Id', 'different-trace-header');
-      if (request.url === '/health/ready') return json(response, { success: true, data: { service: 'api-server', status: 'ready' }, traceId: readyTrace });
-      if (request.url === '/api/v1/me/status') return json(response, { success: true, data: identityData, traceId: identityTrace });
-      return json(response, {}, 404);
+      normal(request, response);
     });
     const temp = await mkdtemp(join(tmpdir(), 'ack-old-api-smoke-'));
     try {
@@ -197,8 +192,10 @@ describe('ACK old API smoke handoff', () => {
       await Promise.all([writeFile(report, 'unchanged report'), writeFile(summary, 'unchanged summary')]);
       const result = await cli({ ...env(baseUrl), SMOKE_REPORT_PATH: report, GITHUB_STEP_SUMMARY: summary }, '--old-api');
       expect(result.code).toBe(0);
-      expect(JSON.parse(result.output)).toEqual({ status: 'passed', traces: { ready: readyTrace, identity: identityTrace } });
-      expect(result.output.length).toBeLessThan(256);
+      expect(JSON.parse(result.output)).toEqual({ status: 'passed', checks: [
+        { name: 'ready', status: 'passed', httpStatus: 200, durationMs: expect.any(Number) },
+        { name: 'identity', status: 'passed', httpStatus: 200, durationMs: expect.any(Number) },
+      ], requestCount: 2, durationMs: expect.any(Number) });
       expect(requests).toEqual([
         { method: 'GET', path: '/health/ready', authorization: undefined },
         { method: 'GET', path: '/api/v1/me/status', authorization: `Bearer ${token}` },
@@ -209,18 +206,18 @@ describe('ACK old API smoke handoff', () => {
   });
 
   it.each([
-    ['rejected bearer', 401, identityTrace, identityData, 'SMOKE_HTTP_STATUS'],
-    ['wrong account', 200, identityTrace, { ...identityData, user: { userId: workspaceId } }, 'SMOKE_IDENTITY_MISMATCH'],
-    ['unsafe trace', 200, 'invalid\r\ntrace', identityData, 'SMOKE_TRACE_INVALID'],
-    ['oversized trace', 200, 'a'.repeat(97), identityData, 'SMOKE_TRACE_INVALID'],
-    ['duplicate trace', 200, readyTrace, identityData, 'SMOKE_TRACE_INVALID'],
-  ])('fails without partial trace output for %s', async (_name, status, traceId, data, code) => {
+    ['rejected bearer', 401, identityData, 'SMOKE_HTTP_STATUS'],
+    ['wrong account', 200, { ...identityData, user: { userId: workspaceId } }, 'SMOKE_IDENTITY_MISMATCH'],
+  ])('reports a bounded failure for %s', async (_name, status, data, code) => {
     const baseUrl = await server((request, response) => {
-      if (request.url === '/health/ready') return json(response, { success: true, data: { service: 'api-server', status: 'ready' }, traceId: readyTrace });
-      return json(response, { success: true, data, traceId }, status);
+      if (request.url === '/health/ready') return normal(request, response);
+      return json(response, { success: true, data, traceId: 'identity-fixture' }, status);
     });
     const result = await cli(env(baseUrl), '--old-api');
     expect(result.code).toBe(1);
-    expect(JSON.parse(result.output)).toEqual({ status: 'failed', code });
+    expect(JSON.parse(result.output)).toEqual({ status: 'failed', checks: [
+      { name: 'ready', status: 'passed', httpStatus: 200, durationMs: expect.any(Number) },
+      { name: 'identity', status: 'failed', code, httpStatus: status, durationMs: expect.any(Number) },
+    ], requestCount: 2, durationMs: expect.any(Number) });
   });
 });

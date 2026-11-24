@@ -8,7 +8,7 @@
 
 既有 **Server CI** 跑类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[Server CI](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
 
-[Test server release](../../.github/workflows/test-server-release.yml) 使用受保护的 `main` 上的控制代码，部署通过 CI 的 `test` 提交到测试 ACK。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用一次固定云助手命令并等待部署回执。先完成 Node01 发布权限、固定命令和公网入口验收，再合入工作流。合入后从 `main` 手动运行并核对部署回执，通过后再开启 `test` push CI 后的自动发布。
+[Test server release](../../.github/workflows/test-server-release.yml) 使用受保护的 `main` 上的控制代码，部署通过 CI 的 `test` 提交到测试 ACK。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用一次固定云助手命令并等待部署回执。先完成 Node01 发布权限、固定命令和公网入口验收，确认测试 HTTPS 网关实际回源至 ACK API Service，再合入工作流。网关或回源调整后重新验收。合入后从 `main` 手动运行并核对部署回执，通过后再开启 `test` push CI 后的自动发布。
 
 | 变量 | 对应值 |
 | --- | --- |
@@ -50,13 +50,13 @@
 
 现有库发布校验上一次成功 SHA 和实际 Deployment digest。候选不兼容、实际部署偏离记录或发现未在本期清单声明的待执行迁移时停止。没有待执行 SQL 时核对历史后进入数据库验收，不创建迁移 Job。
 
-有待执行 SQL 时，先在现有网关用专用测试账号验证旧版 API，再按剩余时间决定是否启动迁移 Job。迁移器确认连到指定测试库，取得 PostgreSQL 锁后重新核对历史 checksum 和待执行编号。每个文件对应一次事务，包含 SQL、共享运行账号所需授权及本次历史记录。执行器确认 Job 回执与预检编号一致、待执行迁移归零，再验收各角色的数据库与运行环境。发布期间保持数据库 Secret 指向已核对的目标。
+有待执行 SQL 时，发布执行器确认时间充足后启动迁移 Job。迁移器确认连到指定测试库，取得 PostgreSQL 锁后重新核对历史 checksum 和待执行编号。每个文件对应一次事务，包含 SQL、共享运行账号所需授权及本次历史记录。执行器确认 Job 回执与预检编号一致、待执行迁移归零，再验收各角色的数据库与运行环境。发布期间保持数据库 Secret 指向已核对的目标。
 
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
-滚动更新前对所有角色做服务端 dry-run。数据库与候选运行环境通过后，经 Node01 测试 HTTPS 网关读取旧版 `/health/ready`，并用专用账号请求 `GET /api/v1/me/status`，检查返回的用户和默认工作区。执行器通过旧 ACK API Pod 的请求完成日志确认两次响应由已记录 digest 对应的容器处理。发布身份需要读取旧 Pod 日志，API 日志级别需允许 info。网关回源、凭据或请求验证失败时，四个 Deployment 均不更新。
+滚动更新前对所有角色做服务端 dry-run。数据库与候选运行环境通过后，经已验收的 Node01 测试 HTTPS 网关读取旧版 `/health/ready`，并用专用账号请求 `GET /api/v1/me/status`，检查返回的用户和默认工作区。凭据或请求验证失败时，四个 Deployment 均不更新。
 
-有迁移的发布按数据库报告的排空预算加五分钟计算默认滚更时间，另为迁移 Job、迁移后验收和网关检查预留时间。受 85 分钟宿主上限限制，剩余时间不足时在写库或滚更前停止。60 分钟排空配置需要单独安排发布窗口。迁移和旧版检查通过后，依次更新 Worker、Scheduler、API 和 Admin。发布后继续验收 Node01 网关的健康和鉴权，全部通过后更新 `last-release.json`。每次冒烟读取当时有效的 JWT。凭据即将过期时，可由发布账号原子替换受控文件。
+有迁移的发布按数据库报告的排空预算加五分钟计算默认滚更时间，另为迁移 Job、迁移后验收和旧版检查预留时间。受 85 分钟宿主上限限制，剩余时间不足时在写库或滚更前停止。60 分钟排空配置需要单独安排发布窗口。迁移和旧版检查通过后，依次更新 Worker、Scheduler、API 和 Admin，确认就绪后写入 `last-release.json`。[完整鉴权冒烟](../../docs/runbooks/release-smoke.md)可在发布后按需单独执行。
 
 首次更新 Deployment 前失败时，先核对 Job、迁移历史和旧版 API；成功提交的迁移保留，重试只执行仍待执行的编号。已经有 Deployment 更新时，先将实际镜像与上次成功记录对齐并确认环境状态，再重试。
 

@@ -69,25 +69,6 @@ verify_test_tip() {
 }
 verify_test_tip
 
-gateway=https://test-api.huahuoai.net
-gateway_smoke() {
-  local path response status
-  for path in live ready; do
-    curl --silent --show-error --fail --max-time 5 --noproxy '*' \
-      --resolve test-api.huahuoai.net:443:127.0.0.1 "$gateway/health/$path" |
-      jq -e --arg status "$path" '.success==true and .data.service=="api-server" and .data.status==$status' >/dev/null
-  done
-  response=$(mktemp "$state_dir/anonymous.XXXXXX")
-  status=$(curl --silent --show-error --max-time 5 --noproxy '*' \
-    --resolve test-api.huahuoai.net:443:127.0.0.1 -o "$response" -w '%{http_code}' "$gateway/api/v1/me/status") || status=000
-  if [[ "$status" != 401 ]] || ! jq -e '.success==false and .error.code=="UNAUTHORIZED"' "$response" >/dev/null; then
-    rm -f -- "$response"
-    printf '%s\n' 'The test gateway did not reject an anonymous request as expected.' >&2
-    return 1
-  fi
-  rm -f -- "$response"
-}
-
 if [[ -n "$rollout" ]]; then
   smoke_env=${HUAHUO_TEST_ACK_SMOKE_ENV:?Set the private test smoke account env file}
   if [[ "$smoke_env" != /* || ! -f "$smoke_env" || ! -r "$smoke_env" ]]; then
@@ -110,7 +91,6 @@ if [[ -n "$rollout" ]]; then
         '[.items[] | .spec.template.spec.containers[0].image] | length==4 and all(.[]; .==$image)' >/dev/null
   }
   baseline_matches || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
-  gateway_smoke
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))"
     --expected-current-image "$repository@$deployed_digest" --smoke-env-file "$smoke_env")
   db_target
@@ -130,7 +110,6 @@ fi
 if [[ -n "$rollout" ]]; then baseline_matches; fi
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image"
 if [[ -n "$rollout" ]]; then
-  gateway_smoke
   result=deployed
 fi
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then

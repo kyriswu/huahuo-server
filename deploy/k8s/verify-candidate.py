@@ -22,7 +22,6 @@ COMMAND_TIMEOUT_SECONDS = 15
 LOG_LIMIT_BYTES = 16384
 GATEWAY = "test-api.huahuoai.net"
 SMOKE_TIMEOUT_SECONDS = 45
-GATEWAY_CHECK_RESERVE_SECONDS = 60
 SMOKE_ENV_KEYS = {"SMOKE_BASE_URL", "SMOKE_ACCESS_TOKEN", "SMOKE_USER_ID", "SMOKE_WORKSPACE_ID",
                   "SMOKE_REQUEST_TIMEOUT_MS", "SMOKE_TOTAL_TIMEOUT_MS"}
 ROLLOUT_SECONDS = 180
@@ -439,75 +438,18 @@ def read_smoke_env(path):
     return values
 
 
-def run_gateway_smoke(image, env_file, *, old_api=True):
+def run_gateway_smoke(image, env_file):
     script = Path(__file__).resolve().parents[2] / "scripts" / "release" / "smoke.mjs"
-    operation = "check old API through the test gateway" if old_api else "check the updated test gateway"
+    operation = "check old API through the test gateway"
     values = read_smoke_env(env_file)
     values["SMOKE_BASE_URL"] = f"https://{GATEWAY}"
     command = ["docker", "run", "--rm", "--log-driver=none", "--network", "host", "--add-host", f"{GATEWAY}:127.0.0.1"]
     for key in values:
         command.extend(("--env", key))
     command += ["--mount", f"type=bind,src={script},dst=/tmp/release-smoke.mjs,readonly",
-                "--entrypoint", "node", image, "/tmp/release-smoke.mjs"]
-    if old_api:
-        command.append("--old-api")
+                "--entrypoint", "node", image, "/tmp/release-smoke.mjs", "--old-api"]
     result = run(command, operation, timeout=SMOKE_TIMEOUT_SECONDS, env={**os.environ, **values})
     return parse_object(result, operation)
-
-
-def ready_old_api_pods(context, baseline, image):
-    current = get_deployment(context, "api")
-    if (any(current["metadata"][key] != baseline["metadata"][key] for key in ("uid", "generation"))
-            or not deployment_ready(current) or not pod_uses_image(current["spec"]["template"], "api", image)):
-        raise VerificationError("old API Deployment changed before rollout")
-    ready = {}
-    for pod in deployment_pods(context, "api", current):
-        if pod["metadata"].get("deletionTimestamp"):
-            continue
-        status = pod.get("status", {})
-        if not any(item["type"] == "Ready" and item["status"] == "True" for item in status.get("conditions", [])):
-            continue
-        container = next((item for item in status.get("containerStatuses", []) if item["name"] == "api"), {})
-        container_id = container.get("containerID")
-        if not pod_uses_image(pod, "api", image) or not container_id or "running" not in container["state"]:
-            raise VerificationError("ready old API Pod is not running the recorded image")
-        ready[pod["metadata"]["name"]] = (pod["metadata"]["uid"], container_id)
-    if len(ready) != current["spec"]["replicas"]:
-        raise VerificationError("old API replica count did not match readiness")
-    return ready
-
-
-def verify_old_api(context, deployment, image, env_file):
-    pods = ready_old_api_pods(context, deployment, image)
-    result = run_gateway_smoke(image, env_file)
-    traces = result.get("traces")
-    if (result.get("status") != "passed" or not isinstance(traces, dict) or set(traces) != {"ready", "identity"}
-            or any(not isinstance(trace, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{6,96}", trace)
-                   for trace in traces.values()) or traces["ready"] == traces["identity"]):
-        raise VerificationError("old API smoke returned invalid verification evidence")
-    expected = {(traces["ready"], "/health/ready"), (traces["identity"], "/api/v1/me/status")}
-    for pod in pods:
-        # A healthy gateway could be routing to ECS. Match the actual responses to
-        # completion logs from the running, previously deployed ACK containers.
-        raw = kubectl(context, "match old API request evidence", "logs", f"pod/{pod}", "-c", "api",
-                      "--since=2m", "--tail=250", "--limit-bytes=262144")
-        for line in raw.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get("event") == "http.server.completed" \
-                    and event.get("method") == "GET" and event.get("statusCode") == 200:
-                trace, route = event.get("traceId"), event.get("route")
-                if isinstance(trace, str) and isinstance(route, str):
-                    expected.discard((trace, route))
-        if not expected:
-            break
-    if expected:
-        raise VerificationError("test gateway responses were not served by the old ACK API")
-    if ready_old_api_pods(context, deployment, image) != pods:
-        raise VerificationError("old API Pods changed during smoke")
-    print("Verified old ACK API readiness and authenticated identity read", flush=True)
 
 
 def require_release_time(deadline, seconds, stage):
@@ -640,6 +582,7 @@ def main():
         if args.bootstrap_empty_db:
             check_initial_cluster(args.context, workloads)
         if args.rollout_existing:
+            read_smoke_env(args.smoke_env_file)
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image)
             pods.update(live_pods)
             if any(not pod_uses_image(deployment["spec"]["template"], role, args.expected_current_image)
@@ -656,17 +599,14 @@ def main():
             check(args.context, "migrate", "db-preflight", pods["migrate"])
         if args.rollout_existing:
             rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
-            smoke_reserve = SMOKE_TIMEOUT_SECONDS + COMMAND_TIMEOUT_SECONDS * (4 + deployments["api"]["spec"]["replicas"])
             if history["pending"]:
-                print("Checking old ACK API before running migrations", flush=True)
-                verify_old_api(args.context, deployments["api"], args.expected_current_image, args.smoke_env_file)
                 rollout_timeout = migration_rollout_timeout(history, args.rollout_timeout)
                 # Count the migration's create/log calls and the post-migration
                 # preflight, five database checks and four runtime checks.
                 job_reserve = MIGRATION_WAIT_SECONDS + 2 * COMMAND_TIMEOUT_SECONDS
                 job_reserve += (1 + len(ROLES) + len(RUNTIME_ROLES)) * (JOB_WAIT_SECONDS + 2 * COMMAND_TIMEOUT_SECONDS)
                 require_release_time(args.rollout_deadline,
-                                     job_reserve + smoke_reserve + rollout_timeout + GATEWAY_CHECK_RESERVE_SECONDS,
+                                     job_reserve + SMOKE_TIMEOUT_SECONDS + rollout_timeout,
                                      "the migration, post-migration checks and rollout")
                 migrate_existing_database(args.context, workloads["migrate"], target, history)
                 verified = check(args.context, "migrate", "db-preflight", pods["migrate"], target, rollout=True)
@@ -681,14 +621,12 @@ def main():
         if args.bootstrap_empty_db:
             deploy_first(args.context, workloads)
         if args.rollout_existing:
-            rollout_reserve = rollout_timeout + GATEWAY_CHECK_RESERVE_SECONDS
-            require_release_time(args.rollout_deadline, smoke_reserve + rollout_reserve, "the old API smoke and rollout")
-            verify_old_api(args.context, deployments["api"], args.expected_current_image, args.smoke_env_file)
-            require_release_time(args.rollout_deadline, rollout_reserve, "the rollout and gateway check")
+            require_release_time(args.rollout_deadline, SMOKE_TIMEOUT_SECONDS + rollout_timeout, "the old API smoke and rollout")
+            if run_gateway_smoke(args.expected_current_image, args.smoke_env_file).get("status") != "passed":
+                raise VerificationError("old API readiness or authenticated read did not pass")
+            print("Verified old API readiness and authenticated identity read", flush=True)
+            require_release_time(args.rollout_deadline, rollout_timeout, "the rollout")
             deploy_existing(args.context, deployments, args.image, rollout_timeout)
-            if run_gateway_smoke(args.expected_current_image, args.smoke_env_file, old_api=False).get("status") != "passed":
-                raise VerificationError("updated test gateway smoke did not pass")
-            print("Verified updated test gateway health and authenticated reads", flush=True)
     except VerificationError as error:
         print(f"verify-candidate: {error}", file=sys.stderr)
         return 1

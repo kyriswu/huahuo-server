@@ -59,7 +59,7 @@ class FakeCluster:
         return {"kind": "Pod", "metadata": metadata,
                 "spec": {"containers": [{"name": role, "image": NEW if current else OLD}]},
                 "status": {"conditions": [{"type": "Ready", "status": "False" if deleting else "True"}],
-                           "containerStatuses": [{"name": role, "state": state, "containerID": f"{role}-{suffix}"}]}}
+                           "containerStatuses": [{"name": role, "state": state}]}}
 
     def replica_set(self, role, suffix):
         return {"kind": "ReplicaSet", "metadata": {"uid": f"{role}-rs-{suffix}",
@@ -117,7 +117,7 @@ class FakeCluster:
 
 class ExistingRolloutTest(unittest.TestCase):
     def run_rollout(self, cluster, *, block_gate=False, concurrent_change=False, pending=(),
-                    blocked_smoke=None, deadline=None, blocked_migration=False):
+                    blocked_smoke=False, deadline=None, blocked_migration=False):
         preflight_count = 0
         target = 19 + len(pending)
         old_image = cluster.live["api"]["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -149,27 +149,19 @@ class ExistingRolloutTest(unittest.TestCase):
             if blocked_migration:
                 raise release.VerificationError("migration failed")
 
-        def old_smoke(context, deployment, image, env_file):
-            self.assertEqual(deployment, cluster.live["api"])
+        def old_smoke(image, env_file):
             self.assertEqual((image, env_file), (old_image, "/private/smoke.env"))
-            phase = "old-api-before" if pending and "migrate" not in cluster.events else "old-api"
-            cluster.events.append(f"smoke:{phase}")
-            if blocked_smoke == phase:
-                raise release.VerificationError("old API smoke failed")
-
-        def post_smoke(image, env_file, *, old_api):
-            self.assertFalse(old_api)
-            self.assertEqual((image, env_file), (old_image, "/private/smoke.env"))
-            cluster.events.append("smoke:after-rollout")
-            return {"status": "passed"}
+            self.assertEqual(cluster.live["api"]["spec"]["template"]["spec"]["containers"][0]["image"], image)
+            cluster.events.append("smoke:old-api")
+            return {"status": "failed" if blocked_smoke else "passed"}
 
         with (patch.object(release.sys, "argv", arguments),
               patch.object(release, "kubectl", cluster.kubectl),
               patch.object(release, "read_workload", lambda context, role, image: cluster.candidate(role)),
               patch.object(release, "check", check),
               patch.object(release, "migrate_existing_database", migrate),
-              patch.object(release, "verify_old_api", old_smoke),
-              patch.object(release, "run_gateway_smoke", post_smoke),
+              patch.object(release, "read_smoke_env"),
+              patch.object(release, "run_gateway_smoke", old_smoke),
               patch.object(release.time, "sleep")):
             return release.main()
 
@@ -184,7 +176,7 @@ class ExistingRolloutTest(unittest.TestCase):
                          [f"patch:{role}" for role in ROLES])
         self.assertLess(cluster.events.index("old-worker-visible"), cluster.events.index("old-worker-gone"))
         self.assertLess(cluster.events.index("old-worker-gone"), cluster.events.index("patch:scheduler"))
-        self.assertLess(cluster.events.index("patch:admin"), cluster.events.index("smoke:after-rollout"))
+        self.assertEqual(cluster.events.count("smoke:old-api"), 1)
 
     def test_observed_forced_worker_exit_stops_scheduler_and_api_changes(self):
         cluster = FakeCluster()
@@ -214,48 +206,25 @@ class ExistingRolloutTest(unittest.TestCase):
     def test_pending_migrations_run_before_db_checks_and_old_api_smoke(self):
         cluster = FakeCluster()
         self.assertEqual(self.run_rollout(cluster, pending=(20, 21)), 0)
-        relevant = {"gate:migrate/db-preflight", "gate:api/external", "smoke:old-api-before", "migrate",
+        relevant = {"gate:migrate/db-preflight", "gate:api/external", "migrate",
                     "gate:api/db-verify", "smoke:old-api", "patch:worker"}
         self.assertEqual([event for event in cluster.events if event in relevant],
-                         ["gate:migrate/db-preflight", "gate:api/external", "smoke:old-api-before", "migrate",
+                         ["gate:migrate/db-preflight", "gate:api/external", "migrate",
                           "gate:migrate/db-preflight", "gate:api/db-verify", "smoke:old-api", "patch:worker"])
 
     def test_migration_or_smoke_failure_blocks_all_patches(self):
-        for options in ({"blocked_smoke": "old-api-before"}, {"blocked_migration": True}, {"blocked_smoke": "old-api"},
+        for options in ({"blocked_migration": True}, {"blocked_smoke": True},
                         {"deadline": 1}):
             with self.subTest(options=options):
                 cluster = FakeCluster()
                 self.assertEqual(self.run_rollout(cluster, pending=(20,), **options), 1)
                 self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
-                if "deadline" in options or options.get("blocked_smoke") == "old-api-before":
+                if "deadline" in options:
                     self.assertNotIn("migrate", cluster.events)
-                if options.get("blocked_migration"):
+                if not options.get("blocked_smoke"):
                     self.assertNotIn("smoke:old-api", cluster.events)
-
-    def test_gateway_success_requires_request_evidence_from_the_old_ack_api(self):
-        traces = {"ready": "ready-trace", "identity": "identity-trace"}
-        logs = [
-            {"event": "http.server.completed", "method": "GET", "statusCode": 200,
-             "traceId": traces[name], "route": route}
-            for name, route in [("ready", "/health/ready"), ("identity", "/api/v1/me/status")]
-        ]
-        for evidence in ([], logs[:1], logs):
-            with self.subTest(results=len(evidence)):
-                cluster = FakeCluster()
-
-                def kubectl(context, operation, *arguments, **kwargs):
-                    if arguments[0] == "logs":
-                        self.assertEqual(arguments[1:4], ("pod/api-old", "-c", "api"))
-                        return "\n".join(map(json.dumps, evidence))
-                    return cluster.kubectl(context, operation, *arguments, **kwargs)
-
-                with (patch.object(release, "kubectl", kubectl),
-                      patch.object(release, "run_gateway_smoke", return_value={"status": "passed", "traces": traces})):
-                    if len(evidence) == 2:
-                        release.verify_old_api("test-ack", cluster.live["api"], OLD, "/private/smoke.env")
-                    else:
-                        with self.assertRaisesRegex(release.VerificationError, "not served by the old ACK API"):
-                            release.verify_old_api("test-ack", cluster.live["api"], OLD, "/private/smoke.env")
+                else:
+                    self.assertLess(cluster.events.index("migrate"), cluster.events.index("smoke:old-api"))
 
     def test_migration_job_is_bound_to_nonempty_target_and_checks_applied_receipt(self):
         cluster = FakeCluster()
@@ -287,9 +256,10 @@ class ExistingRolloutTest(unittest.TestCase):
             with patch.object(release, "run", return_value='{"status":"passed"}') as run:
                 release.run_gateway_smoke(OLD, env_file)
                 env_file.write_text("SMOKE_ACCESS_TOKEN=second.fixture.token\n", encoding="utf-8")
-                release.run_gateway_smoke(OLD, env_file, old_api=False)
+                release.run_gateway_smoke(OLD, env_file)
             self.assertEqual([call.kwargs["env"]["SMOKE_ACCESS_TOKEN"] for call in run.call_args_list],
                              ["first.fixture.token", "second.fixture.token"])
+            self.assertTrue(all(call.args[0][-1] == "--old-api" for call in run.call_args_list))
             self.assertNotIn("first.fixture.token", run.call_args_list[0].args[0])
             env_file.write_text("NODE_OPTIONS=unsupported\n", encoding="utf-8")
             with self.assertRaisesRegex(release.VerificationError, "private file with supported keys"):
