@@ -1,17 +1,19 @@
 {
   "version": 1,
-  "id": "20261120-ai-template-variables",
+  "id": "20261124-asset-link-kind",
   "baseRevision": "943437edbd3a8dc4f03518086d42cba2321ad977",
   "services": [
     "api-server",
-    "admin"
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0026_asset_link_kind.sql"],
+    "verifySql": "scripts/release/changes/20261124-asset-link-kind/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": ""
+      "mode": "separate",
+      "reason": "迁移转换明确标记为链接的旧资产。已发布的 Milvus 分块另行刷新分类元数据，工作量按目标环境的分块数量核对。"
     }
   },
   "configuration": {
@@ -21,11 +23,11 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": false,
-    "reference": null
+    "required": true,
+    "reference": "docs/runbooks/milvus.md"
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": true,
     "tasks": true,
     "configuration": true

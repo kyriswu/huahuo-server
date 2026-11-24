@@ -243,6 +243,8 @@ USER：单 ECS 按需启动、在线复用、默认空闲 1 分钟节省停机�
 
 当前消费者为 `../huahuo-ai/lib/features/auth/data/http_auth_repository.dart`，已核实 `sendCode` 发送 `{phone,purpose:sign_in}`、`verifyCode` 发送 `clientType:app` 与持久 clientId，HTTP 使用 `x-idempotency-key` 和既有 success/data/error envelope。其短信票据解析需要 smsRequestId/cooldownSeconds，登录需要 user.userId 及令牌字段，均沿用现行后端契约，无旧参数兼容分支。
 
+2026-11-24 只读复核 Flutter `fe6a02c`。验证码响应的 `providerMode` 增加飞书测试投递的 `mock`，现有 Flutter 客户端仅读取票据 ID 和冷却时间，登录继续提交同一手机号与验证码。 [飞书测试验证码](runbooks/sms.md#飞书测试验证码)
+
 `tests/unit/identity-api-schema.test.ts` 和真实 PG identity 集成覆盖后端 Schema、OTP、登录及失败/重放；适配器只改变供应商实现，不增加 App 字段。当前这两项认证契约为 CODE（源码核对），未运行 Flutter 或真机 App 全链路。用户确认收信和运营商 delivered 是短信供应商证据，不等于 App 登录已做实机验收。
 
 旧目录 `huahuo-app` 以及其 Flutter/packages 路径、旧 scene/deviceId 描述仅属于下方历史记录。当前参照由 [App 证据](app-reference.md) 和 `config/app-reference-files.json` 指定；其他业务的新 App 兼容性尚未复核。
@@ -387,6 +389,8 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `GET /content-navigation/{map}` | 返回有界的资产与标签节点、共同标签边和 `totalContentAssets`。 |
 | `GET/POST /content-assets/{contentAssetId}/relations` | 读取或创建资产间的显式关系，创建使用 `targetContentAssetId`。 |
 | `DELETE /content-asset-relations/{relationId}` | 按关系 ETag 删除显式关系。 |
+
+创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，缺省时从 `sourceKind` 推断。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
 
 有效标签由 `content_asset_tags` 维护，自动提取由 `content-asset.tag-extract` 执行。标签写入使用标签自己的 ETag。 [标签与图谱](runbooks/p06-tags.md)
 
