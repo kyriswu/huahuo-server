@@ -65,6 +65,71 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
     } finally { await cleanup(directory, [table]); }
   });
 
+  it('requires initialized history for a guarded migration, including an empty approval', async () => {
+    const savedHistory = probe();
+    const before = await history();
+    await pool.query(`ALTER TABLE public.schema_migrations RENAME TO ${savedHistory}`);
+    try {
+      await expect(migrate(config, undefined, { expectedPending: [] })).rejects.toThrow('RELEASE_MIGRATION_HISTORY_REQUIRED');
+      expect(await exists('schema_migrations')).toBe(false);
+      await pool.query(`CREATE TABLE public.schema_migrations (LIKE public.${savedHistory} INCLUDING ALL)`);
+      await expect(migrate(config, undefined, { expectedPending: [] })).rejects.toThrow('RELEASE_MIGRATION_HISTORY_REQUIRED');
+      expect(await history()).toEqual([]);
+    } finally {
+      await pool.query(`DROP TABLE IF EXISTS public.schema_migrations; ALTER TABLE public.${savedHistory} RENAME TO schema_migrations`);
+    }
+    expect(await history()).toEqual(before);
+  });
+
+  it('requires the exact approved pending order and applies each file once under concurrent attempts', async () => {
+    const table = probe();
+    const directory = await fixture([
+      `CREATE TABLE ${table}(id int PRIMARY KEY);`,
+      `INSERT INTO ${table} VALUES(1);`,
+    ]);
+    const before = await history();
+    try {
+      for (const approved of [[], [next], [next + 1, next]]) {
+        await expect(migrate(config, directory, { expectedPending: approved })).rejects.toThrow('RELEASE_MIGRATION_PENDING_MISMATCH');
+        expect(await history()).toEqual(before);
+        expect(await exists(table)).toBe(false);
+      }
+      const approved = [next, next + 1];
+      const options = { expectedPending: approved };
+      const results = await Promise.allSettled([migrate(config, directory, options), migrate(config, directory, options)]);
+      expect(results).toEqual(expect.arrayContaining([
+        { status: 'fulfilled', value: { applied: approved, current: next + 1 } },
+        { status: 'rejected', reason: expect.objectContaining({ message: 'RELEASE_MIGRATION_PENDING_MISMATCH' }) },
+      ]));
+      expect(await migrate(config, directory, { expectedPending: [] })).toEqual({ applied: [], current: next + 1 });
+      expect((await pool.query(`SELECT id FROM ${table}`)).rows).toEqual([{ id: 1 }]);
+    } finally { await cleanup(directory, [table]); }
+  });
+
+  it('commits guarded grants with each file and retries only the file rolled back on a grants failure', async () => {
+    const first = probe(), second = probe();
+    const directory = await fixture([`CREATE TABLE ${first}(id int);`, `CREATE TABLE ${second}(id int);`]);
+    const api = poolFor({ ...config, databaseUrl: process.env.TEST_DATABASE_API_URL! });
+    try {
+      await expect(migrate(config, directory, {
+        expectedPending: [next, next + 1],
+        afterEach: async client => {
+          const { rows } = await client.query<{ version: number }>('SELECT max(version) AS version FROM public.schema_migrations');
+          if (rows[0]?.version === next + 1) await client.query('SELECT 1/0');
+          await client.query(`GRANT SELECT ON ${first} TO huahuo_api`);
+        },
+      })).rejects.toMatchObject({ code: 'RELEASE_RUNTIME_GRANTS_FAILED', failedVersion: next + 1, applied: [next] });
+      expect(await exists(second)).toBe(false);
+      expect((await preflightMigrations(config, directory)).pending).toEqual([next + 1]);
+      await api.query(`SELECT id FROM ${first}`);
+      expect(await migrate(config, directory, {
+        expectedPending: [next + 1],
+        afterEach: async client => { await client.query(`GRANT SELECT ON ${second} TO huahuo_api`); },
+      })).toEqual({ applied: [next + 1], current: next + 1 });
+      await api.query(`SELECT id FROM ${second}`);
+    } finally { await api.end(); await cleanup(directory, [first, second]); }
+  });
+
   it('rejects a file that would commit pending DDL outside the runner transaction', async () => {
     const table = probe(), directory = await fixture([`CREATE TABLE ${table}(id int); COMMIT; SELECT 1/0;`]);
     const before = await history();

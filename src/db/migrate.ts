@@ -47,7 +47,12 @@ export async function preflightMigrations(config: AppConfig, directory = resolve
     finally { client.release(); }
   } finally { await pool.end(); }
 }
-export async function migrate(config: AppConfig, directory = resolve('migrations')) {
+interface GuardedMigration {
+  expectedPending: readonly number[];
+  afterEach?: (client: pg.PoolClient) => Promise<void>;
+}
+
+export async function migrate(config: AppConfig, directory = resolve('migrations'), guard?: GuardedMigration) {
   const files = loadMigrationFiles(directory);
   const pool = poolFor(config); pool.on('error', () => undefined);
   try {
@@ -63,6 +68,13 @@ export async function migrate(config: AppConfig, directory = resolve('migrations
       }
       const history = await readHistory(client);
       const pending = pendingMigrations(files, history.rows);
+      if (guard) {
+        if (!history.rows.length) throw new Error('RELEASE_MIGRATION_HISTORY_REQUIRED');
+        if (pending.length !== guard.expectedPending.length
+            || pending.some((file, index) => file.version !== guard.expectedPending[index])) {
+          throw new Error('RELEASE_MIGRATION_PENDING_MISMATCH');
+        }
+      }
       await assertNoPhysicalForeignKeys(client, 'DATABASE_FOREIGN_KEYS_FORBIDDEN');
       // No DDL precedes validation of every historical checksum and version.
       if (!history.exists) await client.query(`CREATE TABLE public.schema_migrations (
@@ -75,9 +87,14 @@ export async function migrate(config: AppConfig, directory = resolve('migrations
           await client.query(sql);
           await assertNoPhysicalForeignKeys(client, 'MIGRATION_FOREIGN_KEYS_FORBIDDEN');
           await client.query('INSERT INTO public.schema_migrations(version,checksum) VALUES ($1,$2)', [version, checksum]);
+          if (guard?.afterEach) {
+            try { await guard.afterEach(client); }
+            catch (error) { throw new MigrationExecutionError('RELEASE_RUNTIME_GRANTS_FAILED', version, applied, error); }
+          }
           await client.query('COMMIT'); applied.push(version);
         } catch (error) {
           await client.query('ROLLBACK');
+          if (error instanceof MigrationExecutionError) throw error;
           const code = error instanceof Error && error.message === 'MIGRATION_FOREIGN_KEYS_FORBIDDEN'
             ? 'MIGRATION_FOREIGN_KEYS_FORBIDDEN' : 'MIGRATION_SQL_FAILED';
           throw new MigrationExecutionError(code, version, applied, error);

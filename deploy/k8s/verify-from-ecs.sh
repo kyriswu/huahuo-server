@@ -89,6 +89,11 @@ gateway_smoke() {
 }
 
 if [[ -n "$rollout" ]]; then
+  smoke_env=${HUAHUO_TEST_ACK_SMOKE_ENV:?Set the private test smoke account env file}
+  if [[ "$smoke_env" != /* || ! -f "$smoke_env" || ! -r "$smoke_env" ]]; then
+    printf '%s\n' 'The smoke account env file must be an absolute path to a readable file.' >&2
+    exit 1
+  fi
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
@@ -106,7 +111,8 @@ if [[ -n "$rollout" ]]; then
   }
   baseline_matches || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
   gateway_smoke
-  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))")
+  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))"
+    --expected-current-image "$repository@$deployed_digest" --smoke-env-file "$smoke_env")
   db_target
 fi
 
@@ -125,12 +131,6 @@ if [[ -n "$rollout" ]]; then baseline_matches; fi
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image"
 if [[ -n "$rollout" ]]; then
   gateway_smoke
-  if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
-    docker run --rm --network host --add-host test-api.huahuoai.net:127.0.0.1 \
-      --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
-      --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
-      "$image" node /tmp/release-smoke.mjs
-  fi
   result=deployed
 fi
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then

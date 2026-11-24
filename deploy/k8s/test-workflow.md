@@ -34,7 +34,7 @@
 | `HUAHUO_TEST_ACK_EXPECTED_DB_HOST` | 部署必填，预期测试 RDS 的主机名 |
 | `HUAHUO_TEST_ACK_EXPECTED_DB_PORT` | 可选，预期测试 RDS 的端口，默认 `5432` |
 | `HUAHUO_TEST_ACK_EXPECTED_DATABASE` | 部署必填，预期测试库名称 |
-| `HUAHUO_TEST_ACK_SMOKE_ENV` | 可选，宿主私有的验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区 |
+| `HUAHUO_TEST_ACK_SMOKE_ENV` | 现有库滚动发布必填。使用宿主受控目录的绝对文件路径，由发布账号持有，权限为 0600 或 0400。填写 `SMOKE_ACCESS_TOKEN`、`SMOKE_USER_ID`、`SMOKE_WORKSPACE_ID`，可选填写两个冒烟超时键。入口固定为测试网关 |
 
 宿主核对 `origin/test` 仍是传入的完整 SHA，用 [build-and-push.sh](build-and-push.sh) 从 Git 归档构建并推送，取得 `仓库@sha256:…`。手动发布演练使用 `bash deploy/k8s/verify-from-ecs.sh "$TEST_SHA" --rollout`。只验收候选镜像时省略 `--rollout`。GitHub 发布只接受包含目标 SHA 和 digest 的 `deployed` 回执。构建及验收详情保存在 ECS 的私有状态目录。
 
@@ -48,11 +48,17 @@
 2. 迁移账号跑 `db-preflight`，验证已执行迁移编号与校验和；API 执行清单声明的只读 `external` 检查。
 3. 五个角色跑 `db-verify`，验收目标数据库结构与声明的字段、权限或数据断言。四个运行角色继续执行 `runtime`，验证实际依赖与运行配置。
 
-现有库发布校验上一次成功 SHA 和实际 Deployment digest。发现待执行 SQL、候选不兼容或实际部署偏离记录时停止。待执行迁移按 [测试发布步骤](README.md#从镜像到-pod) 评审并执行，确认完成后再验收镜像。已确认的空库按下文完成首次部署。
+现有库发布校验上一次成功 SHA 和实际 Deployment digest。候选不兼容、实际部署偏离记录或发现未在本期清单声明的待执行迁移时停止。没有待执行 SQL 时核对历史后进入数据库验收，不创建迁移 Job。
+
+有待执行 SQL 时，先在现有网关用专用测试账号验证旧版 API，再按剩余时间决定是否启动迁移 Job。迁移器确认连到指定测试库，取得 PostgreSQL 锁后重新核对历史 checksum 和待执行编号。每个文件对应一次事务，包含 SQL、共享运行账号所需授权及本次历史记录。执行器确认 Job 回执与预检编号一致、待执行迁移归零，再验收各角色的数据库与运行环境。发布期间保持数据库 Secret 指向已核对的目标。
 
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
-滚动更新前先对所有角色做服务端 dry-run。更新 Worker 后等待新 Pod 就绪、旧 Pod 退出，再依次更新 Scheduler、API 和 Admin。验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。完成后更新 `last-release.json`，Actions Summary 同时记录提交和镜像。中断时先比对实际 Deployment 与成功记录，再处理未完成的发布。
+滚动更新前对所有角色做服务端 dry-run。数据库与候选运行环境通过后，经 Node01 测试 HTTPS 网关读取旧版 `/health/ready`，并用专用账号请求 `GET /api/v1/me/status`，检查返回的用户和默认工作区。执行器通过旧 ACK API Pod 的请求完成日志确认两次响应由已记录 digest 对应的容器处理。发布身份需要读取旧 Pod 日志，API 日志级别需允许 info。网关回源、凭据或请求验证失败时，四个 Deployment 均不更新。
+
+有迁移的发布按数据库报告的排空预算加五分钟计算默认滚更时间，另为迁移 Job、迁移后验收和网关检查预留时间。受 85 分钟宿主上限限制，剩余时间不足时在写库或滚更前停止。60 分钟排空配置需要单独安排发布窗口。迁移和旧版检查通过后，依次更新 Worker、Scheduler、API 和 Admin。发布后继续验收 Node01 网关的健康和鉴权，全部通过后更新 `last-release.json`。每次冒烟读取当时有效的 JWT。凭据即将过期时，可由发布账号原子替换受控文件。
+
+首次更新 Deployment 前失败时，先核对 Job、迁移历史和旧版 API；成功提交的迁移保留，重试只执行仍待执行的编号。已经有 Deployment 更新时，先将实际镜像与上次成功记录对齐并确认环境状态，再重试。
 
 ## 首次部署到指定空库
 

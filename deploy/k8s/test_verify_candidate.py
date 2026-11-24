@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -58,7 +59,7 @@ class FakeCluster:
         return {"kind": "Pod", "metadata": metadata,
                 "spec": {"containers": [{"name": role, "image": NEW if current else OLD}]},
                 "status": {"conditions": [{"type": "Ready", "status": "False" if deleting else "True"}],
-                           "containerStatuses": [{"name": role, "state": state}]}}
+                           "containerStatuses": [{"name": role, "state": state, "containerID": f"{role}-{suffix}"}]}}
 
     def replica_set(self, role, suffix):
         return {"kind": "ReplicaSet", "metadata": {"uid": f"{role}-rs-{suffix}",
@@ -115,22 +116,60 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
-    def run_rollout(self, cluster, *, block_gate=False, concurrent_change=False):
+    def run_rollout(self, cluster, *, block_gate=False, concurrent_change=False, pending=(),
+                    blocked_smoke=None, deadline=None, blocked_migration=False):
+        preflight_count = 0
+        target = 19 + len(pending)
+        old_image = cluster.live["api"]["spec"]["template"]["spec"]["containers"][0]["image"]
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
-                     "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
+                     "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30",
+                     "--expected-current-image", old_image, "--smoke-env-file", "/private/smoke.env"]
+        if deadline is not None:
+            arguments += ["--rollout-deadline", str(deadline)]
 
         def check(context, role, stage, pod, *args, **kwargs):
+            nonlocal preflight_count
             cluster.events.append(f"gate:{role}/{stage}")
             self.assertEqual(pod["containers"][0]["image"], NEW)
             if block_gate and stage == "db-preflight":
                 raise release.VerificationError("database has pending migrations")
             if concurrent_change and (role, stage) == ("admin", "runtime"):
                 cluster.live["scheduler"]["metadata"]["generation"] += 1
+            if stage == "db-preflight":
+                preflight_count += 1
+                if pending and preflight_count == 1:
+                    self.assertTrue(kwargs["allow_pending"])
+                    return {"current": 19, "target": target, "pending": list(pending)}
+                return {"current": target, "target": target, "pending": []}
+
+        def migrate(context, workload, db_target, history):
+            cluster.events.append("migrate")
+            self.assertEqual(history["pending"], list(pending))
+            self.assertEqual(db_target, ("db.test.invalid", 5432, "huahuo-test"))
+            if blocked_migration:
+                raise release.VerificationError("migration failed")
+
+        def old_smoke(context, deployment, image, env_file):
+            self.assertEqual(deployment, cluster.live["api"])
+            self.assertEqual((image, env_file), (old_image, "/private/smoke.env"))
+            phase = "old-api-before" if pending and "migrate" not in cluster.events else "old-api"
+            cluster.events.append(f"smoke:{phase}")
+            if blocked_smoke == phase:
+                raise release.VerificationError("old API smoke failed")
+
+        def post_smoke(image, env_file, *, old_api):
+            self.assertFalse(old_api)
+            self.assertEqual((image, env_file), (old_image, "/private/smoke.env"))
+            cluster.events.append("smoke:after-rollout")
+            return {"status": "passed"}
 
         with (patch.object(release.sys, "argv", arguments),
               patch.object(release, "kubectl", cluster.kubectl),
               patch.object(release, "read_workload", lambda context, role, image: cluster.candidate(role)),
               patch.object(release, "check", check),
+              patch.object(release, "migrate_existing_database", migrate),
+              patch.object(release, "verify_old_api", old_smoke),
+              patch.object(release, "run_gateway_smoke", post_smoke),
               patch.object(release.time, "sleep")):
             return release.main()
 
@@ -138,11 +177,14 @@ class ExistingRolloutTest(unittest.TestCase):
         cluster = FakeCluster()
         self.assertEqual(self.run_rollout(cluster), 0)
         self.assertEqual(cluster.events[:4], [f"dry:{role}" for role in ROLES])
-        self.assertIn("gate:admin/runtime", cluster.events[:cluster.events.index("patch:worker")])
+        self.assertLess(cluster.events.index("gate:admin/runtime"), cluster.events.index("smoke:old-api"))
+        self.assertLess(cluster.events.index("smoke:old-api"), cluster.events.index("patch:worker"))
+        self.assertNotIn("migrate", cluster.events)
         self.assertEqual([event for event in cluster.events if event.startswith("patch:")],
                          [f"patch:{role}" for role in ROLES])
         self.assertLess(cluster.events.index("old-worker-visible"), cluster.events.index("old-worker-gone"))
         self.assertLess(cluster.events.index("old-worker-gone"), cluster.events.index("patch:scheduler"))
+        self.assertLess(cluster.events.index("patch:admin"), cluster.events.index("smoke:after-rollout"))
 
     def test_observed_forced_worker_exit_stops_scheduler_and_api_changes(self):
         cluster = FakeCluster()
@@ -168,6 +210,94 @@ class ExistingRolloutTest(unittest.TestCase):
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = NEW
         self.assertEqual(self.run_rollout(cluster), 0)
         self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_pending_migrations_run_before_db_checks_and_old_api_smoke(self):
+        cluster = FakeCluster()
+        self.assertEqual(self.run_rollout(cluster, pending=(20, 21)), 0)
+        relevant = {"gate:migrate/db-preflight", "gate:api/external", "smoke:old-api-before", "migrate",
+                    "gate:api/db-verify", "smoke:old-api", "patch:worker"}
+        self.assertEqual([event for event in cluster.events if event in relevant],
+                         ["gate:migrate/db-preflight", "gate:api/external", "smoke:old-api-before", "migrate",
+                          "gate:migrate/db-preflight", "gate:api/db-verify", "smoke:old-api", "patch:worker"])
+
+    def test_migration_or_smoke_failure_blocks_all_patches(self):
+        for options in ({"blocked_smoke": "old-api-before"}, {"blocked_migration": True}, {"blocked_smoke": "old-api"},
+                        {"deadline": 1}):
+            with self.subTest(options=options):
+                cluster = FakeCluster()
+                self.assertEqual(self.run_rollout(cluster, pending=(20,), **options), 1)
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+                if "deadline" in options or options.get("blocked_smoke") == "old-api-before":
+                    self.assertNotIn("migrate", cluster.events)
+                if options.get("blocked_migration"):
+                    self.assertNotIn("smoke:old-api", cluster.events)
+
+    def test_gateway_success_requires_request_evidence_from_the_old_ack_api(self):
+        traces = {"ready": "ready-trace", "identity": "identity-trace"}
+        logs = [
+            {"event": "http.server.completed", "method": "GET", "statusCode": 200,
+             "traceId": traces[name], "route": route}
+            for name, route in [("ready", "/health/ready"), ("identity", "/api/v1/me/status")]
+        ]
+        for evidence in ([], logs[:1], logs):
+            with self.subTest(results=len(evidence)):
+                cluster = FakeCluster()
+
+                def kubectl(context, operation, *arguments, **kwargs):
+                    if arguments[0] == "logs":
+                        self.assertEqual(arguments[1:4], ("pod/api-old", "-c", "api"))
+                        return "\n".join(map(json.dumps, evidence))
+                    return cluster.kubectl(context, operation, *arguments, **kwargs)
+
+                with (patch.object(release, "kubectl", kubectl),
+                      patch.object(release, "run_gateway_smoke", return_value={"status": "passed", "traces": traces})):
+                    if len(evidence) == 2:
+                        release.verify_old_api("test-ack", cluster.live["api"], OLD, "/private/smoke.env")
+                    else:
+                        with self.assertRaisesRegex(release.VerificationError, "not served by the old ACK API"):
+                            release.verify_old_api("test-ack", cluster.live["api"], OLD, "/private/smoke.env")
+
+    def test_migration_job_is_bound_to_nonempty_target_and_checks_applied_receipt(self):
+        cluster = FakeCluster()
+        workload = cluster.candidate("migrate")
+        workload["spec"]["template"]["spec"]["containers"][0]["command"] = ["node", "-e", "migration program"]
+        history = {"current": 19, "target": 21, "pending": [20, 21]}
+        for applied in ([20], [20, 21]):
+            with (self.subTest(applied=applied),
+                  patch.object(release, "submit_job", return_value="job/release") as submit,
+                  patch.object(release, "wait_for_job", return_value=True),
+                  patch.object(release, "kubectl", return_value=json.dumps(
+                      {"status": "complete", "service": "migrate", "current": 21, "applied": applied}))):
+                args = ("test-ack", copy.deepcopy(workload), ("db.test.invalid", 5432, "huahuo-test"), history)
+                if applied == [20, 21]:
+                    release.migrate_existing_database(*args)
+                else:
+                    with self.assertRaisesRegex(release.VerificationError, "did not report the approved versions"):
+                        release.migrate_existing_database(*args)
+                command = submit.call_args.args[1]["spec"]["template"]["spec"]["containers"][0]["command"]
+                self.assertEqual(command[4:9], ["db.test.invalid", "5432", "huahuo-test",
+                                                "huahuo_migrator", "rollout-migrate"])
+                self.assertEqual(json.loads(command[-1]), history["pending"])
+
+    def test_smoke_credentials_are_private_allowlisted_and_reloaded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "smoke.env"
+            env_file.touch(mode=0o600)
+            env_file.write_text("SMOKE_ACCESS_TOKEN=first.fixture.token\n", encoding="utf-8")
+            with patch.object(release, "run", return_value='{"status":"passed"}') as run:
+                release.run_gateway_smoke(OLD, env_file)
+                env_file.write_text("SMOKE_ACCESS_TOKEN=second.fixture.token\n", encoding="utf-8")
+                release.run_gateway_smoke(OLD, env_file, old_api=False)
+            self.assertEqual([call.kwargs["env"]["SMOKE_ACCESS_TOKEN"] for call in run.call_args_list],
+                             ["first.fixture.token", "second.fixture.token"])
+            self.assertNotIn("first.fixture.token", run.call_args_list[0].args[0])
+            env_file.write_text("NODE_OPTIONS=unsupported\n", encoding="utf-8")
+            with self.assertRaisesRegex(release.VerificationError, "private file with supported keys"):
+                release.read_smoke_env(env_file)
+            env_file.write_text("SMOKE_ACCESS_TOKEN=first.fixture.token\n", encoding="utf-8")
+            env_file.chmod(0o640)
+            with self.assertRaisesRegex(release.VerificationError, "private file with supported keys"):
+                release.read_smoke_env(env_file)
 
 
 if __name__ == "__main__":

@@ -84,7 +84,7 @@ done
   --command -- node -e 'const fs = require("node:fs"); for (const role of ["api-server","worker","scheduler","admin","migrate"]) fs.accessSync("dist/entrypoints/" + role + ".js")'
 ```
 
-渲染器要求 `仓库@sha256:…`。在每个角色正式应用前，可先用 `apply --dry-run=server` 验证 Deployment，迁移 Job 用 `create --dry-run=server` 验证。ACK 的迁移 Job 在既有迁移完成后，将迁移 SQL 显式授给应用角色的对象权限合并授给共享运行账号，迁移历史表只授予查询权。
+渲染器要求 `仓库@sha256:…`。在每个角色正式应用前，可先用 `apply --dry-run=server` 验证 Deployment，迁移 Job 用 `create --dry-run=server` 验证。ACK 的迁移 Job 将迁移 SQL 显式授给应用角色的对象权限合并授给共享运行账号，迁移历史表只授予查询权。现有库滚动发布将每个增量的授权与该增量 SQL 一起提交。 [现有库发布流程](test-workflow.md#ack-验收)
 
 下面是五阶段发布中的 Kubernetes 操作。接管共享测试环境时，写库前先按现有标准，用同一个镜像 digest、同一份待发布配置逐角色执行 `release-gate config`、用迁移角色执行 `db-preflight`，并核对清单的兼容判断与必要外部检查。宿主可以拉取该 digest 后复用原角色门禁。首次建库或有经审查的待执行迁移时运行 Job。迁移完成或确认没有待执行 SQL 后，完成各角色的 `db-verify` 和业务角色的 `runtime` 检查，再启动或更新业务 Pod。 [现有发布门禁](../../docs/runbooks/standard-release.md#固定执行顺序)
 

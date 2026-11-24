@@ -4,7 +4,9 @@
 import argparse
 import copy
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -15,10 +17,17 @@ RUNTIME_ROLES = ("api", "worker", "scheduler", "admin")
 ROLES = (*RUNTIME_ROLES, "migrate")
 JOB_DEADLINE_SECONDS = 120
 JOB_WAIT_SECONDS = 150
+MIGRATION_WAIT_SECONDS = 915
 COMMAND_TIMEOUT_SECONDS = 15
 LOG_LIMIT_BYTES = 16384
+GATEWAY = "test-api.huahuoai.net"
+SMOKE_TIMEOUT_SECONDS = 45
+GATEWAY_CHECK_RESERVE_SECONDS = 60
+SMOKE_ENV_KEYS = {"SMOKE_BASE_URL", "SMOKE_ACCESS_TOKEN", "SMOKE_USER_ID", "SMOKE_WORKSPACE_ID",
+                  "SMOKE_REQUEST_TIMEOUT_MS", "SMOKE_TOTAL_TIMEOUT_MS"}
 ROLLOUT_SECONDS = 180
 MAX_ROLLOUT_SECONDS = 3900
+ROLLOUT_OVERHEAD_SECONDS = 300
 RELEASE_ORDER = ("worker", "scheduler", "api", "admin")
 DB_ROLES = {role: "huahuo_normal" for role in RUNTIME_ROLES} | {"migrate": "huahuo_migrator"}
 TARGET_GUARD = """
@@ -50,19 +59,21 @@ try {
           AND c.relkind IN ('r','p','v','m','S','f')
       ) AS empty`);
       if (!target || target.database_name !== database || target.role_name !== expectedRole
-          || target.empty !== (action !== 'rollout-config')) throw new Error();
+          || target.empty !== !action.startsWith('rollout-')) throw new Error();
       await client.query('ROLLBACK');
     } finally { client.release(); }
   } finally { await pool.end(); }
 
-  const args = action === 'migrate' ? process.argv.slice(6) : ['dist/entrypoints/release-gate.js', 'config'];
+  const stage = action.replace(/^rollout-/, '');
+  if (!['migrate', 'config', 'db-preflight', 'db-verify', 'runtime'].includes(stage)) throw new Error();
+  const args = stage === 'migrate' ? process.argv.slice(6) : ['dist/entrypoints/release-gate.js', stage];
   if (!args.length) throw new Error();
   const child = spawnSync(process.execPath, args, {
     stdio: 'inherit', env: {...process.env, DATABASE_URL: url.href},
   });
   process.exitCode = child.status ?? 1;
 } catch {
-  console.error(JSON.stringify({status: 'failed', code: 'RELEASE_BOOTSTRAP_TARGET_INVALID'}));
+  console.error(JSON.stringify({status: 'failed', code: 'RELEASE_DATABASE_TARGET_INVALID'}));
   process.exitCode = 1;
 }
 """
@@ -72,10 +83,10 @@ class VerificationError(Exception):
     pass
 
 
-def run(command, operation, *, source=None, timeout=COMMAND_TIMEOUT_SECONDS):
+def run(command, operation, *, source=None, timeout=COMMAND_TIMEOUT_SECONDS, env=None):
     try:
         completed = subprocess.run(
-            command, input=source, capture_output=True, text=True, check=True, timeout=timeout,
+            command, input=source, capture_output=True, text=True, check=True, timeout=timeout, env=env,
         )
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise VerificationError(f"{operation} failed") from None
@@ -148,7 +159,7 @@ def create_job(context, role, stage, workload_pod, target=None, *, rollout=False
         container.pop(key, None)
     container.update(command=["node", "dist/entrypoints/release-gate.js", stage], imagePullPolicy="Always")
     if target is not None:
-        container["command"] = target_command(role, target, "rollout-config" if rollout else "config")
+        container["command"] = target_command(role, target, f"rollout-{stage}" if rollout else "config")
     pod = {
         **workload_pod,
         "containers": [container],
@@ -189,7 +200,7 @@ def wait_for_job(context, job, timeout=JOB_WAIT_SECONDS):
     raise VerificationError("timed out waiting for verifier Job")
 
 
-def verify_result(source, success, role, stage):
+def verify_result(source, success, role, stage, *, allow_pending=False):
     if not success:
         if source == {"status": "failed", "code": "RELEASE_DATABASE_NOT_INITIALIZED"}:
             raise VerificationError("database is uninitialized; initialize the test database separately")
@@ -208,14 +219,14 @@ def verify_result(source, success, role, stage):
     result = source["result"]
     if stage == "db-preflight":
         pending = result.get("pending")
-        if not isinstance(pending, list):
-            raise VerificationError("database preflight returned an invalid pending migration list")
-        if pending:
-            raise VerificationError("database has pending migrations; this check does not run them")
         current, target = result.get("current"), result.get("target")
-        if type(current) is not int or type(target) is not int or current < 1 or current != target:
+        if (type(current) is not int or type(target) is not int or not 1 <= current <= target <= 9999
+                or not isinstance(pending, list) or any(type(version) is not int for version in pending)
+                or pending != list(range(current + 1, target + 1))):
             raise VerificationError("database preflight returned inconsistent schema versions")
-        return f"schema={current}, pending=0"
+        if pending and not allow_pending:
+            raise VerificationError("database has pending migrations")
+        return f"schema={current}, pending={len(pending)}"
     if stage == "db-verify":
         count = result.get("assertionCount")
         if type(count) is not int or not 1 <= count <= 201:
@@ -229,7 +240,7 @@ def verify_result(source, success, role, stage):
     return "dependencies and runtime settings ready"
 
 
-def check(context, role, stage, pod, target=None, *, rollout=False):
+def check(context, role, stage, pod, target=None, *, rollout=False, allow_pending=False):
     job = None
     try:
         job = create_job(context, role, stage, pod, target, rollout=rollout)
@@ -242,11 +253,12 @@ def check(context, role, stage, pod, target=None, *, rollout=False):
             if success:
                 raise
             source = None
-        evidence = verify_result(source, success, role, stage)
+        evidence = verify_result(source, success, role, stage, allow_pending=allow_pending)
     except VerificationError as error:
         location = f" ({job})" if job else ""
         raise VerificationError(f"{role}/{stage}{location}: {error}") from None
     print(f"Verified {role}/{stage} ({job}): {evidence}", flush=True)
+    return source["result"]
 
 
 def check_shared_resources(context, workloads):
@@ -275,7 +287,7 @@ def migrate_empty_database(context, workload, target):
     container = workload["spec"]["template"]["spec"]["containers"][0]
     container["command"] = [*target_command("migrate", target, "migrate"), *container["command"][1:]]
     job = submit_job(context, workload)
-    if not wait_for_job(context, job, 915):
+    if not wait_for_job(context, job, MIGRATION_WAIT_SECONDS):
         raise VerificationError(f"first database migration failed ({job}); inspect before retrying")
     result = parse_object(kubectl(context, "read migration Job result", "logs", job, f"--limit-bytes={LOG_LIMIT_BYTES}"), "read migration result")
     current = result.get("current")
@@ -284,6 +296,24 @@ def migrate_empty_database(context, workload, target):
             or result.get("applied") != list(range(1, current + 1))):
         raise VerificationError(f"first database migration did not report a complete fresh history ({job})")
     print(f"Initialized test database with migrations 1–{current} ({job})", flush=True)
+
+
+def migrate_existing_database(context, workload, target, history):
+    container = workload["spec"]["template"]["spec"]["containers"][0]
+    pending = history["pending"]
+    container["command"] = [
+        *target_command("migrate", target, "rollout-migrate"), *container["command"][1:], json.dumps(pending),
+    ]
+    job = submit_job(context, workload)
+    print(f"Started approved release migration ({job})", flush=True)
+    if not wait_for_job(context, job, MIGRATION_WAIT_SECONDS):
+        raise VerificationError(f"release migration failed ({job}); inspect the Job and applied history before retrying")
+    operation = "read release migration result"
+    result = parse_object(kubectl(context, operation, "logs", job, f"--limit-bytes={LOG_LIMIT_BYTES}"), operation)
+    expected = {"service": "migrate", "status": "complete", "applied": pending, "current": history["target"]}
+    if result != expected:
+        raise VerificationError(f"release migration did not report the approved versions ({job})")
+    print(f"Applied {len(pending)} approved migration(s), schema={history['target']} ({job})", flush=True)
 
 
 def deploy_first(context, workloads):
@@ -386,6 +416,114 @@ def pod_uses_image(pod, role, image):
                for container in pod["spec"]["containers"])
 
 
+def read_smoke_env(path):
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), encoding="utf-8") as source:
+            metadata = os.fstat(source.fileno())
+            if (metadata.st_uid != os.geteuid() or not stat.S_ISREG(metadata.st_mode)
+                    or stat.S_IMODE(metadata.st_mode) not in (0o400, 0o600) or metadata.st_size > 16384):
+                raise ValueError
+            content = source.read(16385)
+        if len(content) > 16384 or "\0" in content:
+            raise ValueError
+        values = {}
+        for line in content.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            key, separator, value = line.partition("=")
+            if key not in SMOKE_ENV_KEYS or not separator or key in values:
+                raise ValueError
+            values[key] = value
+    except (OSError, ValueError):
+        raise VerificationError("smoke credentials must be in a private file with supported keys") from None
+    return values
+
+
+def run_gateway_smoke(image, env_file, *, old_api=True):
+    script = Path(__file__).resolve().parents[2] / "scripts" / "release" / "smoke.mjs"
+    operation = "check old API through the test gateway" if old_api else "check the updated test gateway"
+    values = read_smoke_env(env_file)
+    values["SMOKE_BASE_URL"] = f"https://{GATEWAY}"
+    command = ["docker", "run", "--rm", "--log-driver=none", "--network", "host", "--add-host", f"{GATEWAY}:127.0.0.1"]
+    for key in values:
+        command.extend(("--env", key))
+    command += ["--mount", f"type=bind,src={script},dst=/tmp/release-smoke.mjs,readonly",
+                "--entrypoint", "node", image, "/tmp/release-smoke.mjs"]
+    if old_api:
+        command.append("--old-api")
+    result = run(command, operation, timeout=SMOKE_TIMEOUT_SECONDS, env={**os.environ, **values})
+    return parse_object(result, operation)
+
+
+def ready_old_api_pods(context, baseline, image):
+    current = get_deployment(context, "api")
+    if (any(current["metadata"][key] != baseline["metadata"][key] for key in ("uid", "generation"))
+            or not deployment_ready(current) or not pod_uses_image(current["spec"]["template"], "api", image)):
+        raise VerificationError("old API Deployment changed before rollout")
+    ready = {}
+    for pod in deployment_pods(context, "api", current):
+        if pod["metadata"].get("deletionTimestamp"):
+            continue
+        status = pod.get("status", {})
+        if not any(item["type"] == "Ready" and item["status"] == "True" for item in status.get("conditions", [])):
+            continue
+        container = next((item for item in status.get("containerStatuses", []) if item["name"] == "api"), {})
+        container_id = container.get("containerID")
+        if not pod_uses_image(pod, "api", image) or not container_id or "running" not in container["state"]:
+            raise VerificationError("ready old API Pod is not running the recorded image")
+        ready[pod["metadata"]["name"]] = (pod["metadata"]["uid"], container_id)
+    if len(ready) != current["spec"]["replicas"]:
+        raise VerificationError("old API replica count did not match readiness")
+    return ready
+
+
+def verify_old_api(context, deployment, image, env_file):
+    pods = ready_old_api_pods(context, deployment, image)
+    result = run_gateway_smoke(image, env_file)
+    traces = result.get("traces")
+    if (result.get("status") != "passed" or not isinstance(traces, dict) or set(traces) != {"ready", "identity"}
+            or any(not isinstance(trace, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{6,96}", trace)
+                   for trace in traces.values()) or traces["ready"] == traces["identity"]):
+        raise VerificationError("old API smoke returned invalid verification evidence")
+    expected = {(traces["ready"], "/health/ready"), (traces["identity"], "/api/v1/me/status")}
+    for pod in pods:
+        # A healthy gateway could be routing to ECS. Match the actual responses to
+        # completion logs from the running, previously deployed ACK containers.
+        raw = kubectl(context, "match old API request evidence", "logs", f"pod/{pod}", "-c", "api",
+                      "--since=2m", "--tail=250", "--limit-bytes=262144")
+        for line in raw.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("event") == "http.server.completed" \
+                    and event.get("method") == "GET" and event.get("statusCode") == 200:
+                trace, route = event.get("traceId"), event.get("route")
+                if isinstance(trace, str) and isinstance(route, str):
+                    expected.discard((trace, route))
+        if not expected:
+            break
+    if expected:
+        raise VerificationError("test gateway responses were not served by the old ACK API")
+    if ready_old_api_pods(context, deployment, image) != pods:
+        raise VerificationError("old API Pods changed during smoke")
+    print("Verified old ACK API readiness and authenticated identity read", flush=True)
+
+
+def require_release_time(deadline, seconds, stage):
+    if deadline is not None and time.time() + seconds > deadline:
+        raise VerificationError(f"not enough command time remains for {stage}")
+
+
+def migration_rollout_timeout(history, requested):
+    if requested is not None:
+        return requested
+    drain_ms = history.get("drainTimeoutMs")
+    if type(drain_ms) is not int or not 1 <= drain_ms <= (MAX_ROLLOUT_SECONDS - ROLLOUT_OVERHEAD_SECONDS) * 1000:
+        raise VerificationError("database preflight returned an invalid rollout drain budget")
+    return (drain_ms + 999) // 1000 + ROLLOUT_OVERHEAD_SECONDS
+
+
 def remaining_rollout_time(deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -464,8 +602,11 @@ def main():
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
-    parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS", help="Total wait for an existing rollout (default and max 3900)")
+    parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS",
+                        help="Total wait for an existing rollout (max 3900; migrations default to drain budget plus 300)")
     parser.add_argument("--rollout-deadline", type=int, metavar="UNIX_TIME", help="Deadline of the caller's release command")
+    parser.add_argument("--expected-current-image", help="Immutable image in the last successful ACK deployment record")
+    parser.add_argument("--smoke-env-file", help="Host-private Docker env file for the dedicated test smoke account")
     parser.add_argument("--expected-db-host")
     parser.add_argument("--expected-db-port", type=int)
     parser.add_argument("--expected-database")
@@ -476,6 +617,12 @@ def main():
         parser.error("--rollout-timeout requires --rollout-existing and must be between 1 and 3900 seconds")
     if args.rollout_deadline is not None and not args.rollout_existing:
         parser.error("--rollout-deadline requires --rollout-existing")
+    if args.rollout_existing:
+        if (not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", args.expected_current_image or "")
+                or not args.smoke_env_file):
+            parser.error("existing rollout requires --expected-current-image and --smoke-env-file")
+    elif args.expected_current_image is not None or args.smoke_env_file is not None:
+        parser.error("old API smoke options require --rollout-existing")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -495,25 +642,53 @@ def main():
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image)
             pods.update(live_pods)
+            if any(not pod_uses_image(deployment["spec"]["template"], role, args.expected_current_image)
+                   for role, deployment in deployments.items()):
+                raise VerificationError("existing Deployments do not match the last successfully deployed image")
         for role in ROLES:
             check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing)
         if not args.bootstrap_empty_db:
-            check(args.context, "migrate", "db-preflight", pods["migrate"])
+            history = check(args.context, "migrate", "db-preflight", pods["migrate"], target,
+                            rollout=args.rollout_existing, allow_pending=args.rollout_existing)
         check(args.context, "api", "external", pods["api"])
         if args.bootstrap_empty_db:
             migrate_empty_database(args.context, workloads["migrate"], target)
             check(args.context, "migrate", "db-preflight", pods["migrate"])
+        if args.rollout_existing:
+            rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
+            smoke_reserve = SMOKE_TIMEOUT_SECONDS + COMMAND_TIMEOUT_SECONDS * (4 + deployments["api"]["spec"]["replicas"])
+            if history["pending"]:
+                print("Checking old ACK API before running migrations", flush=True)
+                verify_old_api(args.context, deployments["api"], args.expected_current_image, args.smoke_env_file)
+                rollout_timeout = migration_rollout_timeout(history, args.rollout_timeout)
+                # Count the migration's create/log calls and the post-migration
+                # preflight, five database checks and four runtime checks.
+                job_reserve = MIGRATION_WAIT_SECONDS + 2 * COMMAND_TIMEOUT_SECONDS
+                job_reserve += (1 + len(ROLES) + len(RUNTIME_ROLES)) * (JOB_WAIT_SECONDS + 2 * COMMAND_TIMEOUT_SECONDS)
+                require_release_time(args.rollout_deadline,
+                                     job_reserve + smoke_reserve + rollout_timeout + GATEWAY_CHECK_RESERVE_SECONDS,
+                                     "the migration, post-migration checks and rollout")
+                migrate_existing_database(args.context, workloads["migrate"], target, history)
+                verified = check(args.context, "migrate", "db-preflight", pods["migrate"], target, rollout=True)
+                if verified["current"] != history["target"]:
+                    raise VerificationError("migration history changed after the migration Job")
+                rollout_timeout = max(rollout_timeout, migration_rollout_timeout(verified, args.rollout_timeout))
+        rollout_target = target if args.rollout_existing else None
         for role in ROLES:
-            check(args.context, role, "db-verify", pods[role])
+            check(args.context, role, "db-verify", pods[role], rollout_target, rollout=args.rollout_existing)
         for role in RUNTIME_ROLES:
-            check(args.context, role, "runtime", pods[role])
+            check(args.context, role, "runtime", pods[role], rollout_target, rollout=args.rollout_existing)
         if args.bootstrap_empty_db:
             deploy_first(args.context, workloads)
         if args.rollout_existing:
-            rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
-            if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
-                raise VerificationError("not enough command time remains for the rollout and gateway check")
+            rollout_reserve = rollout_timeout + GATEWAY_CHECK_RESERVE_SECONDS
+            require_release_time(args.rollout_deadline, smoke_reserve + rollout_reserve, "the old API smoke and rollout")
+            verify_old_api(args.context, deployments["api"], args.expected_current_image, args.smoke_env_file)
+            require_release_time(args.rollout_deadline, rollout_reserve, "the rollout and gateway check")
             deploy_existing(args.context, deployments, args.image, rollout_timeout)
+            if run_gateway_smoke(args.expected_current_image, args.smoke_env_file, old_api=False).get("status") != "passed":
+                raise VerificationError("updated test gateway smoke did not pass")
+            print("Verified updated test gateway health and authenticated reads", flush=True)
     except VerificationError as error:
         print(f"verify-candidate: {error}", file=sys.stderr)
         return 1

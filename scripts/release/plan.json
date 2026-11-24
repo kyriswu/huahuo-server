@@ -5,7 +5,7 @@
   "services": ["api-server", "admin", "worker", "scheduler"],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261124-feishu-otp/verify-db.sql",
     "dataChange": { "mode": "none", "reason": "" }
   },
   "configuration": {

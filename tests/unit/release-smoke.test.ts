@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 // @ts-expect-error Release tooling deliberately uses dependency-free plain JavaScript.
 import { readSmokeConfig, runSmoke } from '../../scripts/release/smoke.mjs';
 
@@ -23,9 +26,9 @@ function json(response: ServerResponse, body: unknown, status = 200) {
   response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body));
 }
 function success(response: ServerResponse, data: unknown) { json(response, { success: true, data, traceId: 'smoke-fixture' }); }
-function cli(variables: Record<string, string>) {
+function cli(variables: Record<string, string>, ...args: string[]) {
   return new Promise<{ code: number | null; output: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, ['scripts/release/smoke.mjs'], { cwd: process.cwd(), env: { PATH: process.env.PATH, ...variables }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['scripts/release/smoke.mjs', ...args], { cwd: process.cwd(), env: { PATH: process.env.PATH, ...variables }, stdio: ['ignore', 'pipe', 'pipe'] });
     const output: Buffer[] = [];
     child.stdout.on('data', chunk => output.push(chunk)); child.stderr.on('data', chunk => output.push(chunk));
     child.once('error', reject); child.once('close', code => resolve({ code, output: Buffer.concat(output).toString() }));
@@ -67,7 +70,7 @@ describe('bounded production smoke tooling with loopback HTTP fixtures', () => {
     expect(requests.map(request => request.path)).toEqual(['/health/live', '/health/ready', '/api/v1/me/status', '/api/v1/me/status', '/api/v1/workspaces', '/api/v1/tasks/running']);
     expect(requests.map(request => request.authorization)).toEqual([undefined, undefined, undefined, `Bearer ${token}`, `Bearer ${token}`, `Bearer ${token}`]);
     const report = JSON.stringify(result);
-    for (const sensitive of [token, userId, workspaceId, privateText, baseUrl, '138****0000']) expect(report).not.toContain(sensitive);
+    for (const sensitive of [token, userId, workspaceId, privateText, baseUrl, '138****0000', 'smoke-fixture']) expect(report).not.toContain(sensitive);
   });
 
   it.each([
@@ -170,5 +173,54 @@ describe('bounded production smoke tooling with loopback HTTP fixtures', () => {
     const baseUrl = await server((request, response) => { requests++; normal(request, response); });
     const result = await cli({ ...env(baseUrl), SMOKE_ACCESS_TOKEN: '' });
     expect(result.code).not.toBe(0); expect(requests).toBe(0); expect(result.output.length).toBeLessThan(4096);
+  });
+});
+
+describe('ACK old API smoke handoff', () => {
+  const readyTrace = 'ready-fixture:response';
+  const identityTrace = 'identity-fixture:response';
+  const identityData = { user: { userId, displayName: privateText }, workspace: { workspaceId, status: 'ready' } };
+
+  it('hands off only valid response traces from the two checked GETs without writing reports', async () => {
+    const requests: RecordedRequest[] = [];
+    const baseUrl = await server((request, response) => {
+      requests.push({ method: request.method, path: request.url, authorization: request.headers.authorization });
+      response.setHeader('X-Trace-Id', 'different-trace-header');
+      if (request.url === '/health/ready') return json(response, { success: true, data: { service: 'api-server', status: 'ready' }, traceId: readyTrace });
+      if (request.url === '/api/v1/me/status') return json(response, { success: true, data: identityData, traceId: identityTrace });
+      return json(response, {}, 404);
+    });
+    const temp = await mkdtemp(join(tmpdir(), 'ack-old-api-smoke-'));
+    try {
+      const report = join(temp, 'report.json');
+      const summary = join(temp, 'summary.md');
+      await Promise.all([writeFile(report, 'unchanged report'), writeFile(summary, 'unchanged summary')]);
+      const result = await cli({ ...env(baseUrl), SMOKE_REPORT_PATH: report, GITHUB_STEP_SUMMARY: summary }, '--old-api');
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.output)).toEqual({ status: 'passed', traces: { ready: readyTrace, identity: identityTrace } });
+      expect(result.output.length).toBeLessThan(256);
+      expect(requests).toEqual([
+        { method: 'GET', path: '/health/ready', authorization: undefined },
+        { method: 'GET', path: '/api/v1/me/status', authorization: `Bearer ${token}` },
+      ]);
+      expect(await readFile(report, 'utf8')).toBe('unchanged report');
+      expect(await readFile(summary, 'utf8')).toBe('unchanged summary');
+    } finally { await rm(temp, { force: true, recursive: true }); }
+  });
+
+  it.each([
+    ['rejected bearer', 401, identityTrace, identityData, 'SMOKE_HTTP_STATUS'],
+    ['wrong account', 200, identityTrace, { ...identityData, user: { userId: workspaceId } }, 'SMOKE_IDENTITY_MISMATCH'],
+    ['unsafe trace', 200, 'invalid\r\ntrace', identityData, 'SMOKE_TRACE_INVALID'],
+    ['oversized trace', 200, 'a'.repeat(97), identityData, 'SMOKE_TRACE_INVALID'],
+    ['duplicate trace', 200, readyTrace, identityData, 'SMOKE_TRACE_INVALID'],
+  ])('fails without partial trace output for %s', async (_name, status, traceId, data, code) => {
+    const baseUrl = await server((request, response) => {
+      if (request.url === '/health/ready') return json(response, { success: true, data: { service: 'api-server', status: 'ready' }, traceId: readyTrace });
+      return json(response, { success: true, data, traceId }, status);
+    });
+    const result = await cli(env(baseUrl), '--old-api');
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.output)).toEqual({ status: 'failed', code });
   });
 });
