@@ -7,6 +7,8 @@ type Environment = Readonly<Record<string, string | undefined>>;
 export type FunAsrComputeConfig =
   | { provider: 'disabled' }
   | { provider: 'fixed'; baseUrl: string }
+  | { provider: 'ack-cpu'; baseUrl: string; regionId: string; clusterId: string; nodePoolId: string;
+      startupTimeoutMs: number; submissionConcurrency?: number }
   | { provider: 'acs'; connection: KubernetesConnection; options: AcsFunAsrOptions };
 
 const IMAGE_REPOSITORY = 'huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr';
@@ -114,6 +116,23 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   if (provider === 'fixed') {
     const key = 'FUNASR_COMPUTE_FIXED_BASE_URL';
     return { provider, baseUrl: readOrigin(required(key), key) };
+  }
+  if (provider === 'ack-cpu') {
+    if (env.APP_ENV !== 'test') invalid('APP_ENV');
+    if (optional('FUNASR_ACK_SCALING_ENABLED') !== 'true') invalid('FUNASR_ACK_SCALING_ENABLED');
+    const identifier = (key: string, format: RegExp) => {
+      const value = required(key);
+      return format.test(value) ? value : invalid(key);
+    };
+    const baseUrlKey = 'FUNASR_ACK_BASE_URL';
+    const concurrencyKey = 'FUNASR_ACK_SUBMISSION_CONCURRENCY';
+    return { provider, baseUrl: readOrigin(required(baseUrlKey), baseUrlKey),
+      regionId: identifier('FUNASR_ACK_REGION_ID', /^[a-z]{2,8}(?:-[a-z0-9]+)+$/u),
+      clusterId: identifier('FUNASR_ACK_CLUSTER_ID', /^c[a-z0-9]{8,63}$/u),
+      nodePoolId: identifier('FUNASR_ACK_NODE_POOL_ID', /^np[a-z0-9]{8,62}$/u),
+      startupTimeoutMs: integer('FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS', 600, 1, 3600) * 1000,
+      ...(optional(concurrencyKey) && { submissionConcurrency: integer(concurrencyKey, 1, 1, 32) }),
+    };
   }
   if (provider !== 'acs') return invalid('FUNASR_COMPUTE_PROVIDER');
 

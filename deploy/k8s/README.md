@@ -38,7 +38,7 @@ ROOT=deploy/k8s
 "${K[@]}" apply -f "$ROOT/manifests/service-account.yaml"
 "${K[@]}" get serviceaccount sa-huahuo-server -o jsonpath='{.imagePullSecrets[*].name}{"\n"}'
 
-"${K[@]}" apply -f "$ROOT/manifests/network-policy.yaml" -f "$ROOT/manifests/api-service.yaml"
+"${K[@]}" apply -f "$ROOT/manifests/network-policy.yaml" -f "$ROOT/manifests/api-service.yaml" -f "$ROOT/manifests/admin-service.yaml"
 "${K[@]}" create configmap huahuo-config --from-env-file="$CONFIG_DIR/common.env" \
   --dry-run=client -o yaml | "${K[@]}" apply --server-side -f -
 "${K[@]}" create secret generic huahuo-redis --from-env-file="$CONFIG_DIR/redis.env" \
@@ -54,7 +54,8 @@ done
 - 配置键参考 [示例](config)。先使用隔离的 PostgreSQL、Redis 前缀和对象存储路径做验证。接管现有测试环境时，核对实际 PostgreSQL、Redis 队列地址和前缀、JWT 密钥、对象存储 Bucket 与前缀，以及外部依赖。API 与 Worker 共用 API Secret 中的 `APP_TOKEN_SECRET`。API 与 Worker 应使用现有的 OSS 或其他已验证的共享对象存储。若旧环境用 Compose 本地文件卷，先迁移并验证历史对象可读。
 - `common.env` 适合放非敏感的通用配置。API、Worker、Scheduler 和 Admin 从 `Secret/huahuo-db-runtime` 读取 `huahuo_normal` 的 `DATABASE_URL`，各角色的业务凭据放各自的 Secret。迁移 Job 在 `migrate.env` 中使用 `huahuo_migrator` 的 `DATABASE_URL`，并独立设置语句、连接和锁超时。
 - 使用私有 RDS CA 时，用 `huahuo-db-ca` ConfigMap 在各 Pod 挂载 `/app/certs/ca.pem`，并在相关配置中指定此路径。ENV 更新会在新 Pod 创建时生效。
-- API Service 默认 `ClusterIP`。如果宿主需要用节点私网 IP 回源，先限定 NodePort 只接受可信入口来源，并从实际宿主验证访问边界，再启用下面的补丁。多节点或宿主在节点外时，以实际 CNI 与安全组配置验证来源识别。Admin 仅通过获授权的本地 `kubectl port-forward deployment/huahuo-admin 3001:3000` 或既有私用入口使用。
+- API Service 默认 `ClusterIP`。如果宿主需要用节点私网 IP 回源，先限定 NodePort 只接受可信入口来源，并从实际宿主验证访问边界，再启用下面的补丁。多节点或宿主在节点外时，以实际 CNI 与安全组配置验证来源识别。
+- Admin 通过独立的 `ClusterIP` Service `huahuo-admin:3000` 提供私有回源。以私有入口的实际探活结果确认可达性，也可用获授权的本地 `kubectl port-forward deployment/huahuo-admin 3001:3000` 访问。跨集群切换时，回源按目标集群的 Service 地址核对。
 
 ```bash
 "${K[@]}" patch service huahuo-api --type=merge --patch-file "$ROOT/api-nodeport.patch.yaml"

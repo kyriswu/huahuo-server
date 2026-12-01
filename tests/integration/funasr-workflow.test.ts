@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
+import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
@@ -47,6 +48,42 @@ async function raw(request: IncomingMessage) {
   return Buffer.concat(chunks);
 }
 
+async function deliverCallback(callbackUrl: string, eventId: string, result: Buffer, valid = true) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', secret).update(`${timestamp}.${eventId}.`, 'ascii').update(result).digest('hex');
+  const reply = await fetch(callbackUrl, {
+    method: 'POST', body: new Uint8Array(result), redirect: 'error', signal: AbortSignal.timeout(3000),
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-FunASR-Event-Id': eventId, 'X-FunASR-Timestamp': timestamp, 'X-FunASR-Signature': 'v1=' + (valid ? signature : '0'.repeat(64)),
+    },
+  });
+  await reply.arrayBuffer();
+  return reply.status;
+}
+
+async function listenFunAsr(handle: (request: IncomingMessage, response: ServerResponse) => Promise<unknown>) {
+  let failure: unknown;
+  const server = createServer((request, response) => {
+    void handle(request, response).catch(error => {
+      failure = error;
+      json(response, 500, { detail: 'fixture assertion failed' });
+    });
+  });
+  const base = await new Promise<string>((resolve, reject) => {
+    server.once('error', reject).listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') return reject(new Error('LOOPBACK_REQUIRED'));
+      resolve(`http://127.0.0.1:${address.port}`);
+    });
+  });
+  cleanup.push(() => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
+  return { base, verify: () => { if (failure) throw failure; } };
+}
+
 async function fakeFunAsr(early: boolean, longRecording: boolean) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
@@ -72,20 +109,9 @@ async function fakeFunAsr(early: boolean, longRecording: boolean) {
     acceptanceAt: 0, callbackAt: 0,
   };
   let callbackUrl: string | undefined;
-  let failure: unknown;
   async function deliver(valid = true) {
     if (!callbackUrl) throw new Error('FUNASR_CALLBACK_URL_REQUIRED');
-    const timestamp = String(Math.floor(Date.now() / 1000));
-    const signature = createHmac('sha256', secret).update(`${timestamp}.${eventId}.`, 'ascii').update(result).digest('hex');
-    const reply = await fetch(callbackUrl, {
-      method: 'POST', body: new Uint8Array(result), redirect: 'error', signal: AbortSignal.timeout(3000),
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'X-FunASR-Event-Id': eventId, 'X-FunASR-Timestamp': timestamp, 'X-FunASR-Signature': 'v1=' + (valid ? signature : '0'.repeat(64)),
-      },
-    });
-    await reply.arrayBuffer();
-    return reply.status;
+    return deliverCallback(callbackUrl, eventId, result, valid);
   }
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     if (request.method === 'GET' && request.url === '/readyz') return json(response, 200, { status: 'ready', device: 'cuda:0' });
@@ -119,28 +145,139 @@ async function fakeFunAsr(early: boolean, longRecording: boolean) {
     }
     throw new Error('UNEXPECTED_FUNASR_REQUEST:' + request.method + ':' + request.url);
   };
-  const server = createServer((request, response) => {
-    void handle(request, response).catch(error => {
-      failure = error;
-      json(response, 500, { detail: 'fixture assertion failed' });
-    });
+  return { ...await listenFunAsr(handle), calls, deliver, eventId, originalText };
+}
+
+function fakeAckNodePool(initial: AckNodePoolSize) {
+  let size = initial;
+  const changes: AckNodePoolSize[] = [];
+  return {
+    changes,
+    async describe() { return { desiredSize: size, totalNodes: size, state: 'active' }; },
+    async setDesiredSize(desiredSize: AckNodePoolSize) {
+      changes.push(desiredSize);
+      size = desiredSize;
+    },
+  } satisfies AckNodePool & { changes: AckNodePoolSize[] };
+}
+
+async function fakeCpuFunAsr(pool: AckNodePool) {
+  const controls = { device: 'cpu', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
+    proxyMissing: false, resultAvailable: false, resultConsumed: false, ackAvailable: true, failTranscription: false };
+  const calls = {
+    ready: 0, submissions: [] as { key: string; callbackUrl: string; at: number }[],
+    results: [] as { taskId: string; status: number }[], acknowledgments: [] as string[],
+    earlyCallbacks: [] as number[], receipts: [] as string[],
+  };
+  const originalText = firstSegment;
+  function createTask(key: string, callbackUrl: string) {
+    const taskId = 'task_' + randomUUID().replaceAll('-', '');
+    const eventId = 'evt_' + randomUUID().replaceAll('-', '');
+    return {
+      key, taskId, eventId, callbackUrl, callbackConfirmed: false, ackConfirmed: false, failed: controls.failTranscription,
+      result: Buffer.from(JSON.stringify({
+        task_id: taskId, event_id: eventId, ...(controls.failTranscription ? {
+          status: 'failed', event: 'task.failed', result: null, error: { code: 'decode_failed', message: 'Fixture could not decode the audio' },
+        } : { status: 'succeeded', event: 'task.succeeded', error: null,
+          result: { text: originalText, duration_seconds: 4.523, processing_seconds: 0.5, language: 'zh',
+          segments: [{ start_ms: 0, end_ms: 4523, text: originalText, speaker_id: null }] },
+        }),
+      })),
+    };
+  }
+  const accepted: ReturnType<typeof createTask>[] = [];
+  const processStore = new Map<string, ReturnType<typeof createTask>>();
+  const providerMissing = 'Task not found; tasks are not restored after a service restart';
+  const http = await listenFunAsr(async (request, response) => {
+    const poolSnapshot = await pool.describe();
+    if (request.method === 'GET' && request.url === '/readyz') {
+      calls.ready++;
+      return poolSnapshot.totalNodes === 0 ? json(response, 503, { detail: 'Models are not ready' })
+        : json(response, 200, { status: 'ready', device: controls.device, max_concurrency: controls.capacity });
+    }
+    expect(poolSnapshot.desiredSize).toBe(1);
+    expect(controls.device).toBe('cpu');
+    expect(request.headers.authorization).toBe('Bearer ' + apiToken);
+    if (request.method === 'POST' && request.url === '/v1/tasks') {
+      const multipart = await new Response(new Uint8Array(await raw(request)), {
+        headers: { 'Content-Type': String(request.headers['content-type']) },
+      }).formData();
+      expect(Buffer.from(await (multipart.get('file') as File).arrayBuffer())).toEqual(audio);
+      const key = String(request.headers['idempotency-key']);
+      const callbackUrl = String(multipart.get('callback_url'));
+      expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
+      calls.submissions.push({ key, callbackUrl, at: Date.now() });
+      if (controls.retryAfterSeconds) {
+        response.setHeader('Retry-After', String(controls.retryAfterSeconds));
+        controls.retryAfterSeconds = 0;
+        return json(response, 429, { detail: 'Task capacity is full' });
+      }
+      let task = Array.from(processStore.values()).find(current => current.key === key);
+      if (task) expect(task.callbackUrl).toEqual(callbackUrl);
+      else {
+        task = createTask(key, callbackUrl);
+        processStore.set(task.taskId, task);
+        accepted.push(task);
+      }
+      if (controls.callbackBeforeReceipt) {
+        controls.callbackBeforeReceipt = false;
+        calls.earlyCallbacks.push(await deliverCallback(task.callbackUrl, task.eventId, task.result));
+      }
+      if (controls.loseReceiptOnce) {
+        controls.loseReceiptOnce = false;
+        return response.destroy();
+      }
+      calls.receipts.push(task.taskId);
+      return json(response, 202, { task_id: task.taskId, status: 'queued' });
+    }
+    const [, taskId, operation] = /^\/v1\/tasks\/(task_[a-f0-9]{32})\/(result|ack)$/u.exec(request.url ?? '') ?? [];
+    if (!taskId) throw new Error(`Unexpected loopback FunASR request ${request.method} ${request.url}`);
+    const task = processStore.get(taskId);
+    if (request.method === 'GET' && operation === 'result') {
+      if (!task) {
+        calls.results.push({ taskId, status: 404 });
+        return json(response, 404, { detail: controls.proxyMissing ? 'Not Found' : providerMissing });
+      }
+      if (controls.resultConsumed || task.callbackConfirmed || task.ackConfirmed) {
+        calls.results.push({ taskId, status: 410 });
+        return json(response, 410, { detail: 'Result has been consumed and deleted' });
+      }
+      if (!controls.resultAvailable) {
+        calls.results.push({ taskId, status: 409 });
+        return json(response, 409, { detail: 'Task has not finished' });
+      }
+      calls.results.push({ taskId, status: 200 });
+      return response.writeHead(200, { 'Content-Type': 'application/json' }).end(task.result);
+    }
+    if (request.method !== 'POST' || operation !== 'ack') throw new Error(`Unexpected method ${request.method} for ${operation}`);
+    if (!task) return json(response, 404, { detail: providerMissing });
+    expect(JSON.parse((await raw(request)).toString('utf8'))).toEqual({ event_id: task.eventId });
+    const receipt = await root.query(`SELECT j.event_id,t.transcription_id,j.error_code FROM funasr_jobs j
+      LEFT JOIN content_asset_audio_transcripts t ON j.task_id=t.transcription_id WHERE j.remote_task_id=$1`, [taskId]);
+    expect(receipt.rows).toEqual([{ event_id: task.eventId, transcription_id: task.failed ? null : task.key,
+      error_code: task.failed ? 'FUNASR_TRANSCRIPTION_FAILED' : null }]);
+    calls.acknowledgments.push(task.eventId);
+    if (!controls.ackAvailable) return json(response, 503, { detail: 'Fixture ACK outage' });
+    task.ackConfirmed = true;
+    return json(response, 200, { task_id: taskId, event_id: task.eventId, acknowledged: true,
+      consumed_by: task.callbackConfirmed ? 'callback' : 'ack' });
   });
-  const base = await new Promise<string>((resolve, reject) => {
-    server.once('error', reject).listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      if (!address || typeof address === 'string') return reject(new Error('LOOPBACK_REQUIRED'));
-      resolve(`http://127.0.0.1:${address.port}`);
-    });
-  });
-  cleanup.push(() => new Promise<void>((resolve, reject) => {
-    server.close(error => error ? reject(error) : resolve());
-    server.closeAllConnections();
-  }));
-  return { base, calls, deliver, eventId, originalText, verify: () => { if (failure) throw failure; } };
+  return { ...http, controls, calls, accepted, originalText,
+    restart: () => processStore.clear(),
+    async deliver(task: ReturnType<typeof createTask>) {
+      const status = await deliverCallback(task.callbackUrl, task.eventId, task.result);
+      if (status >= 200 && status < 300) task.callbackConfirmed = true;
+      return status;
+    },
+  };
 }
 
 async function workflow(early: boolean, longRecording = false) {
-  const funasr = await fakeFunAsr(early, longRecording);
+  return startWorkflow(await fakeFunAsr(early, longRecording));
+}
+
+async function startWorkflow<T extends { base: string; originalText: string; verify(): void }>(funasr: T, ackNodePool?: AckNodePool,
+  options: { replicas?: number; cap?: number; idleMs?: number } = {}) {
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
   const env = {
@@ -151,7 +288,15 @@ async function workflow(early: boolean, longRecording = false) {
     STORAGE_DRIVER: 'local', STORAGE_LOCAL_ROOT: storageRoot,
     PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: 'content',
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
-    FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: '1000',
+    FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
+    ...(ackNodePool && {
+      FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true', FUNASR_ACK_REGION_ID: 'cn-beijing',
+      FUNASR_ACK_CLUSTER_ID: `c${randomUUID().replaceAll('-', '')}`,
+      FUNASR_ACK_NODE_POOL_ID: `np${randomUUID().replaceAll('-', '')}`,
+      FUNASR_ACK_BASE_URL: funasr.base,
+      ...(options.cap !== undefined && { FUNASR_ACK_SUBMISSION_CONCURRENCY: String(options.cap) }),
+      FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '60',
+    }),
   };
   const apiConfig = loadTestConfig('api-server', {
     ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL, FUNASR_CALLBACK_SECRET: secret,
@@ -159,60 +304,75 @@ async function workflow(early: boolean, longRecording = false) {
   const api = await buildApiServer({ config: apiConfig });
   cleanup.push(() => api.close());
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
-  const workerConfig = loadTestConfig('worker', {
-    ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL,
-    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: callbackOrigin,
+  const workerConfig = (replica: number, origin = callbackOrigin) => loadTestConfig('worker', {
+    ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
+    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: origin,
   });
   const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
-  const workerPool = poolFor(workerConfig), schedulerPool = poolFor(schedulerConfig);
-  cleanup.push(() => Promise.all([workerPool.end(), schedulerPool.end()]));
-  const publisher = new QueuePublisher(schedulerConfig);
-  cleanup.push(() => publisher.close());
-  const scheduler = new TaskScheduler(schedulerPool, publisher);
-  let workers = createTaskWorkers(workerPool, workerConfig);
-  cleanup.push(() => workers.close());
-  await vi.waitFor(() => expect(workers.healthy()).toBe(true), { timeout: 5000 });
+  const configs = Array.from({ length: options.replicas ?? 1 }, (_, index) => workerConfig(index));
+  const workerPools = configs.map(config => poolFor(config)), schedulerPool = poolFor(schedulerConfig);
+  cleanup.push(() => Promise.all([...workerPools.map(pool => pool.end()), schedulerPool.end()]));
+  // Different Redis prefixes target each replica deterministically. Their task rows and node-pool lock stay shared.
+  const publishers = configs.map(config => new QueuePublisher(config));
+  cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
+  const scheduler = new TaskScheduler(schedulerPool, publishers[0]!);
+  const createWorkers = (replica: number, origin?: string) => createTaskWorkers(workerPools[replica]!,
+    origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool });
+  const workers = configs.map((_, replica) => createWorkers(replica));
+  cleanup.push(() => Promise.all(workers.map(worker => worker.close())));
+  await vi.waitFor(() => expect(workers.every(worker => worker.healthy())).toBe(true), { timeout: 5000 });
 
-  const userId = await insertFixtureUser(root);
-  const bearer = await insertFixtureSession(root, userId);
-  const headers = fixtureScopeHeaders(bearer);
-  const resourceId = randomUUID(), objectKey = randomUUID();
-  const stored = await storageFor(apiConfig).put(objectKey, Readable.from([audio]), 'audio/wav', audio.length);
-  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
-    VALUES($1,$2,'sample.wav','audio/wav',$3,$4,$5,'local','ready')`, [resourceId, userId, audio.length, objectKey, stored.version]);
-  const created = await api.inject({
-    method: 'POST', url: '/api/v1/content-assets', headers: { ...headers, 'idempotency-key': randomUUID() },
-    payload: { title: '测试录音', sourceKind: 'recording', assetKind: 'audio', parts: { raw: '' }, resourceRefs: [{ resourceId, usage: 'original' }] },
-  });
-  expect(created.statusCode, created.body).toBe(200);
-  const { contentAssetId } = created.json<{ data: { contentAssetId: string } }>().data;
-  const assetPath = `/api/v1/content-assets/${contentAssetId}`;
-  const processing = await api.inject({ method: 'GET', url: assetPath, headers });
-  expect(processing.statusCode, processing.body).toBe(200);
-  expect(processing.json().data).toMatchObject({ assetKind: 'audio', contentStatus: 'processing', content: null });
-  const tasks = await root.query<{ id: string }>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2', [userId, funAsrTaskKind]);
-  expect(tasks.rows).toHaveLength(1);
-  const taskId = tasks.rows[0]!.id;
+  async function enqueue() {
+    const userId = await insertFixtureUser(root);
+    const bearer = await insertFixtureSession(root, userId);
+    const headers = fixtureScopeHeaders(bearer);
+    const resourceId = randomUUID(), objectKey = randomUUID();
+    const stored = await storageFor(apiConfig).put(objectKey, Readable.from([audio]), 'audio/wav', audio.length);
+    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+      VALUES($1,$2,'sample.wav','audio/wav',$3,$4,$5,'local','ready')`, [resourceId, userId, audio.length, objectKey, stored.version]);
+    const created = await api.inject({
+      method: 'POST', url: '/api/v1/content-assets', headers: { ...headers, 'idempotency-key': randomUUID() },
+      payload: { title: '测试录音', sourceKind: 'recording', assetKind: 'audio', parts: { raw: '' }, resourceRefs: [{ resourceId, usage: 'original' }] },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    const { contentAssetId } = created.json<{ data: { contentAssetId: string } }>().data;
+    const assetPath = `/api/v1/content-assets/${contentAssetId}`;
+    const processing = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(processing.statusCode, processing.body).toBe(200);
+    expect(processing.json().data).toMatchObject({ assetKind: 'audio', contentStatus: 'processing', content: null });
+    const tasks = await root.query<{ id: string }>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2', [userId, funAsrTaskKind]);
+    expect(tasks.rows).toHaveLength(1);
+    return { headers, assetPath, contentAssetId, resourceId, taskId: tasks.rows[0]!.id };
+  }
+  const initial = await enqueue();
 
-  async function dispatchIfDue() {
+  async function dispatchIfDue(taskId = initial.taskId, replica = 0) {
     // Prioritize this fixture's intent so no other integration file's tasks are dispatched.
     const due = await root.query(`UPDATE task_outbox SET created_at='1900-01-01'
       WHERE task_id=$1 AND status='pending' AND available_at<=now() RETURNING id`, [taskId]);
     if (!due.rowCount) return false;
     const delivery = await scheduler.claim();
     expect(delivery?.task_id).toBe(taskId);
-    await publisher.publish(delivery!);
+    await publishers[replica]!.publish(delivery!);
     await scheduler.acknowledge(delivery!);
     return true;
   }
-  async function state() {
+  async function makeDue(taskId = initial.taskId) {
+    // Advance only a persisted, released continuation; keep the production scheduler and Worker claim paths.
+    await root.query(`WITH due AS (
+      UPDATE tasks SET available_at=now() WHERE id=$1 AND state IN ('queued','waiting_external','reconciling')
+        AND EXISTS(SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending') RETURNING id
+    ), poll AS (UPDATE funasr_jobs SET poll_at=now() FROM due WHERE task_id=due.id AND poll_at IS NOT NULL)
+      UPDATE task_outbox SET available_at=now() FROM due WHERE task_id=due.id AND status='pending'`, [taskId]);
+  }
+  async function state(taskId = initial.taskId) {
     return (await root.query<{ state: string }>('SELECT state FROM tasks WHERE id=$1', [taskId])).rows[0]?.state;
   }
-  async function finish() {
+  async function finish({ taskId, assetPath, headers, resourceId } = initial) {
     await vi.waitFor(async () => {
       funasr.verify();
-      await dispatchIfDue();
-      expect(await state()).toBe('succeeded');
+      await dispatchIfDue(taskId);
+      expect(await state(taskId)).toBe('succeeded');
     }, { timeout: 6000, interval: 50 });
     const detail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(detail.statusCode, detail.body).toBe(200);
@@ -226,19 +386,19 @@ async function workflow(early: boolean, longRecording = false) {
     expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [taskId])).rows).toHaveLength(1);
     return detail.json().data.parts.raw.partRevisionId as string;
   }
-  async function restartWorker() {
-    await workers.close();
-    workers = createTaskWorkers(workerPool, workerConfig);
-    await vi.waitFor(() => expect(workers.healthy()).toBe(true), { timeout: 5000 });
+  async function restartWorker(origin?: string) {
+    await workers[0]!.close();
+    workers[0] = createWorkers(0, origin);
+    await vi.waitFor(() => expect(workers[0]!.healthy()).toBe(true), { timeout: 5000 });
   }
   async function waitForIdleRelease() {
     await vi.waitFor(async () => {
       const allocation = await root.query<{ provider: string; state: string }>(`SELECT a.provider,a.state
-        FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id WHERE j.task_id=$1`, [taskId]);
+        FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id WHERE j.task_id=$1`, [initial.taskId]);
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, headers, assetPath, contentAssetId, resourceId, taskId, funasr, state, finish, dispatchIfDue, restartWorker, waitForIdleRelease };
+  return { api, callbackOrigin, ...initial, funasr, enqueue, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease };
 }
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
@@ -434,4 +594,227 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       ],
     });
   }, 20_000);
+});
+
+describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider calls', () => {
+  it('honors Retry-After, replays a lost 202, and recovers a lost Pod before powering off after ACK', async () => {
+    const pool = fakeAckNodePool(0);
+    const funasr = await fakeCpuFunAsr(pool);
+    funasr.controls.device = 'cuda:0';
+    funasr.controls.retryAfterSeconds = 5;
+    funasr.controls.loseReceiptOnce = true;
+    funasr.controls.ackAvailable = false;
+    const scenario = await startWorkflow(funasr, pool);
+    const job = async () => (await root.query(`SELECT remote_task_id,resource_id,event_id,finished_at,ack_pool_key
+      FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId])).rows[0];
+    const advance = async (check: () => Promise<void> | void, timeout = 10_000) => vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue();
+      await check();
+    }, { timeout, interval: 50 });
+
+    const queued = await scenario.api.inject({ url: `/api/v1/tasks/${scenario.taskId}`, headers: scenario.headers });
+    expect(queued.statusCode, queued.body).toBe(200);
+    expect(queued.json().data.task).toMatchObject({ taskId: scenario.taskId, state: 'queued' });
+    expect(await job()).toMatchObject({ resource_id: scenario.resourceId, remote_task_id: null });
+    await advance(async () => {
+      expect(pool.changes).toEqual([1]);
+      expect(funasr.calls.ready).toBeGreaterThan(0);
+      const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [scenario.taskId]);
+      expect(deferred.rows[0]).toMatchObject({ state: 'queued', attempt_no: expect.any(Number) });
+      expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+    });
+    expect(funasr.calls.submissions).toEqual([]);
+    funasr.controls.device = 'cpu';
+    await advance(async () => {
+      expect(funasr.calls.submissions).toHaveLength(1);
+      const waiting = await root.query<{ available_at: Date; state: string }>('SELECT available_at,state FROM tasks WHERE id=$1', [scenario.taskId]);
+      expect(waiting.rows[0]?.state).toBe('queued');
+      expect(waiting.rows[0]!.available_at.getTime() - funasr.calls.submissions[0]!.at).toBeGreaterThanOrEqual(4900);
+    });
+    expect(await job()).toMatchObject({ remote_task_id: null, finished_at: null, ack_pool_key: null });
+    await scenario.makeDue();
+    await advance(async () => {
+      expect(funasr.accepted).toHaveLength(1);
+      expect(funasr.calls.receipts).toEqual([]);
+      expect(await scenario.state()).toBe('waiting_external');
+      expect(await job()).toMatchObject({ remote_task_id: null });
+    });
+    const lost = funasr.accepted[0]!;
+    const changedOrigin = scenario.callbackOrigin.replace('127.0.0.1', 'localhost');
+    await scenario.restartWorker(changedOrigin);
+    await scenario.makeDue();
+    await advance(async () => {
+      expect(funasr.accepted).toHaveLength(1);
+      expect(funasr.calls.receipts).toEqual([lost.taskId]);
+      expect(await job()).toMatchObject({ remote_task_id: lost.taskId });
+    });
+    expect(funasr.calls.submissions.map(({ key, callbackUrl }) => ({ key, callbackUrl }))).toEqual(
+      Array.from({ length: 3 }, () => ({ key: scenario.taskId, callbackUrl: lost.callbackUrl })));
+
+    funasr.restart();
+    funasr.controls.proxyMissing = true;
+    await scenario.makeDue();
+    await advance(async () => {
+      expect(funasr.calls.results).toContainEqual({ taskId: lost.taskId, status: 404 });
+      expect(await scenario.state()).toBe('waiting_external');
+      expect(await job()).toMatchObject({ remote_task_id: lost.taskId, event_id: null });
+    });
+    expect(funasr.calls.submissions).toHaveLength(3);
+    funasr.controls.proxyMissing = false;
+    await scenario.makeDue();
+    await advance(async () => {
+      expect(funasr.accepted).toHaveLength(2);
+      expect(await job()).toMatchObject({ remote_task_id: funasr.accepted[1]!.taskId });
+    }, 16_000);
+    const replacement = funasr.accepted[1]!;
+    expect(replacement.key).toBe(scenario.taskId);
+    expect(replacement.callbackUrl).not.toBe(lost.callbackUrl);
+    expect([404, 409]).toContain(await funasr.deliver(lost));
+    expect(await job()).toMatchObject({ remote_task_id: replacement.taskId, event_id: null });
+
+    funasr.controls.resultAvailable = true;
+    await scenario.makeDue();
+    await advance(async () => {
+      expect(funasr.calls.acknowledgments).toEqual([replacement.eventId]);
+      expect(await scenario.state()).toBe('waiting_external');
+    });
+    expect(await job()).toMatchObject({ event_id: replacement.eventId, finished_at: null });
+    expect(pool.changes).toEqual([1]);
+    funasr.controls.ackAvailable = true;
+    await scenario.makeDue();
+    await advance(async () => expect(await scenario.state()).toBe('succeeded'), 16_000);
+    await scenario.finish();
+    await vi.waitFor(() => expect(pool.changes).toEqual([1, 0]), { timeout: 6000 });
+    expect(funasr.calls.acknowledgments.every(eventId => eventId === replacement.eventId)).toBe(true);
+  }, 60_000);
+
+  it('shares the advertised capacity across two workers and cancels idle on the next task', async () => {
+    const pool = fakeAckNodePool(1);
+    const funasr = await fakeCpuFunAsr(pool);
+    funasr.controls.capacity = 2;
+    const scenario = await startWorkflow(funasr, pool, { replicas: 2, idleMs: 6000 });
+    const second = await scenario.enqueue();
+    const third = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue();
+      await scenario.dispatchIfDue(second.taskId, 1);
+      expect(funasr.accepted.map(task => task.key).sort()).toEqual([scenario.taskId, second.taskId].sort());
+      const mapped = await root.query('SELECT count(*)::int AS count FROM funasr_jobs WHERE task_id=ANY($1::uuid[]) AND remote_task_id IS NOT NULL',
+        [[scenario.taskId, second.taskId]]);
+      expect(mapped.rows[0]?.count).toBe(2);
+    }, { timeout: 8000 });
+    const owners = await root.query('SELECT count(DISTINCT owner)::int AS count FROM task_attempts WHERE task_id=ANY($1::uuid[])',
+      [[scenario.taskId, second.taskId]]);
+    expect(owners.rows[0]?.count).toBe(2);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(third.taskId, 1);
+      const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [third.taskId]);
+      expect(deferred.rows[0]?.state).toBe('queued');
+      expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+    }, { timeout: 8000 });
+    expect(funasr.calls.submissions).toHaveLength(2);
+
+    const first = funasr.accepted.find(task => task.key === scenario.taskId)!;
+    expect(await funasr.deliver(first)).toBe(204);
+    expect((await root.query('SELECT event_id FROM funasr_jobs WHERE task_id=$1', [scenario.taskId])).rows).toEqual([{ event_id: first.eventId }]);
+    // Explicit operator replay verifies idempotence. The provider itself sends once.
+    expect(await funasr.deliver(first)).toBe(204);
+    const queriesAfterCallback = funasr.calls.results.filter(call => call.taskId === first.taskId).length;
+    await scenario.finish();
+    expect(funasr.calls.results.filter(call => call.taskId === first.taskId)).toHaveLength(queriesAfterCallback);
+    funasr.controls.resultAvailable = true;
+    await scenario.finish(second);
+    await scenario.finish(third);
+
+    const idleSince = async () => (await root.query(`SELECT p.idle_since FROM funasr_ack_node_pools p
+      JOIN funasr_jobs j ON j.ack_pool_key=p.pool_key WHERE j.task_id=$1`, [scenario.taskId])).rows[0]?.idle_since;
+    await vi.waitFor(async () => expect(await idleSince()).toBeInstanceOf(Date), { timeout: 6000 });
+    const wake = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(wake.taskId, 1);
+      expect(funasr.accepted.some(task => task.key === wake.taskId)).toBe(true);
+      expect(await idleSince()).toBeNull();
+    }, { timeout: 3500 });
+    expect(pool.changes).toEqual([]);
+    await scenario.finish(wake);
+  }, 35_000);
+
+  it('falls back to polling for one-shot early and failed callbacks and preserves the configured cap', async () => {
+    const pool = fakeAckNodePool(1);
+    const funasr = await fakeCpuFunAsr(pool);
+    funasr.controls.capacity = 2;
+    funasr.controls.callbackBeforeReceipt = true;
+    const scenario = await startWorkflow(funasr, pool, { cap: 1 });
+    const second = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue();
+      expect(funasr.accepted).toHaveLength(1);
+      expect(funasr.calls.earlyCallbacks).toEqual([409]);
+      const mapped = await root.query('SELECT remote_task_id,event_id FROM funasr_jobs WHERE task_id=$1', [scenario.taskId]);
+      expect(mapped.rows).toEqual([{ remote_task_id: funasr.accepted[0]!.taskId, event_id: null }]);
+    }, { timeout: 8000 });
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(second.taskId);
+      const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [second.taskId]);
+      expect(deferred.rows[0]?.state).toBe('queued');
+      expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+    }, { timeout: 8000 });
+    expect(funasr.calls.submissions).toHaveLength(1);
+    const first = funasr.accepted[0]!;
+    expect(funasr.calls.results).toEqual([]);
+    funasr.controls.resultAvailable = true;
+    await scenario.finish();
+    expect(funasr.calls.results).toContainEqual({ taskId: first.taskId, status: 200 });
+    expect(funasr.calls.acknowledgments).toEqual([first.eventId]);
+
+    funasr.controls.failTranscription = true;
+    funasr.controls.resultAvailable = false;
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(second.taskId);
+      expect(funasr.accepted).toHaveLength(2);
+      expect(await scenario.state(second.taskId)).toBe('waiting_external');
+    }, { timeout: 8000 });
+    const failed = funasr.accepted[1]!;
+    expect(await deliverCallback(failed.callbackUrl, failed.eventId, failed.result, false)).toBe(401);
+    expect((await root.query('SELECT event_id FROM funasr_jobs WHERE task_id=$1', [second.taskId])).rows).toEqual([{ event_id: null }]);
+    await scenario.makeDue(second.taskId);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(second.taskId);
+      expect(funasr.calls.results).toContainEqual({ taskId: failed.taskId, status: 409 });
+      expect(await scenario.state(second.taskId)).toBe('waiting_external');
+    }, { timeout: 5000 });
+    funasr.controls.resultAvailable = true;
+    await scenario.makeDue(second.taskId);
+    await vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue(second.taskId);
+      expect(await scenario.state(second.taskId)).toBe('failed');
+    }, { timeout: 6000 });
+    expect(funasr.calls.acknowledgments).toEqual([first.eventId, failed.eventId]);
+    expect((await root.query('SELECT event_id,error_code,delivery FROM funasr_jobs WHERE task_id=$1', [second.taskId])).rows).toEqual([
+      { event_id: failed.eventId, error_code: 'FUNASR_TRANSCRIPTION_FAILED', delivery: 'poll' },
+    ]);
+  }, 35_000);
+
+  it('retains the original resource and flags a consumed remote result that has no local receipt', async () => {
+    const pool = fakeAckNodePool(1);
+    const funasr = await fakeCpuFunAsr(pool);
+    funasr.controls.resultConsumed = true;
+    const scenario = await startWorkflow(funasr, pool);
+    await vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue();
+      expect(await scenario.state()).toBe('failed');
+    }, { timeout: 7000 });
+    const [remote] = funasr.accepted;
+    expect(funasr.calls.results).toEqual([{ taskId: remote!.taskId, status: 410 }]);
+    expect(funasr.calls.acknowledgments).toEqual([]);
+    expect(funasr.calls.submissions).toHaveLength(1);
+    const job = await root.query('SELECT resource_id,remote_task_id,event_id,error_code FROM funasr_jobs WHERE task_id=$1', [scenario.taskId]);
+    expect(job.rows).toEqual([{ resource_id: scenario.resourceId, remote_task_id: remote!.taskId, event_id: null,
+      error_code: 'FUNASR_DELIVERY_RECONCILIATION_REQUIRED' }]);
+  }, 15_000);
 });

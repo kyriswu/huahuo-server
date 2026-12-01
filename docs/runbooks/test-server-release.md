@@ -2,6 +2,10 @@
 
 测试发布正在切换到阿里云账号 `1472289886746775` 的 ACK 集群。迁移期间，`test` 分支继续运行 Server CI，部署暂停。
 
+2026-12-01 发布前核对：ACK 四个角色均为 1/1 Ready，实际镜像与成功记录 `d9fb794` 一致。现用测试库已应用 25 条迁移，账本与运行镜像一致，`0001` 校验和与当前 `test` 的新基线不同。已创建独立空测试库，并准备只引用新库的迁移与运行配置及独立 Redis 前缀。现有 Deployment 仍使用原配置。新库初始化和四角色切换待候选与发布入口验收。
+
+测试 API 使用 `https://test-api.hzkeyouxiang.cn`。DNS 指向 Node01。已复核 HTTPS 证书有效，`/health/live` 与 `/health/ready` 返回 200，匿名访问 `/api/v1/me/status` 返回 401。候选公开地址与发布冒烟以此域名为准。
+
 ## ACK 发布恢复条件
 
 1. 在目标云账号确认共享 GitHub OIDC Provider `github-actions`、Server 专用 RAM 角色和 Node01 固定云助手命令匹配。角色信任要求本仓库的 `environment:test` OIDC subject。

@@ -1,3 +1,4 @@
+import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
 import type { QueueName } from '../modules/tasks/model.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
@@ -34,6 +35,7 @@ export interface AppConfig {
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
   smsAliyun?: AliyunOtpConfig;
   smsFeishu?: FeishuOtpConfig;
+  feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   billingMode: 'disabled' | 'development' | 'live'; billingPolicyVersion: string;
   storageDriver: 'local' | 's3' | 'aliyun-oss'; storageLocalRoot: string; maxUploadBytes: number;
@@ -240,6 +242,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     migrationLockTimeoutMs: integer('MIGRATION_LOCK_TIMEOUT_MS', 10000, 100, 60000),
     appTokenSecret: env.APP_TOKEN_SECRET,
     adminSessionSecret: env.ADMIN_SESSION_SECRET,
+    feishuLogin: role === 'admin' ? feishuLoginConfig(env, env.ADMIN_PUBLIC_BASE_URL) : undefined,
     jwt: {
       issuer: env.APP_JWT_ISSUER?.trim() || 'huahuo-server',
       audience: jwtAudience,

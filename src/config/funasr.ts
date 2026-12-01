@@ -15,7 +15,11 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   const provider = env[providerKey]?.trim() || 'disabled';
   if (provider === 'disabled') return;
   const invalid = (key: string): never => { throw new Error('INVALID_CONFIG:' + key); };
-  if (provider !== 'fixed' && provider !== 'acs') return invalid(providerKey);
+  if (provider !== 'fixed' && provider !== 'acs' && provider !== 'ack-cpu') return invalid(providerKey);
+  if (provider === 'ack-cpu') {
+    if (env.APP_ENV !== 'test') return invalid('APP_ENV');
+    if (env.FUNASR_ACK_SCALING_ENABLED?.trim() !== 'true') return invalid('FUNASR_ACK_SCALING_ENABLED');
+  }
   const integer = (key: string, fallback: number, min: number, max: number) => {
     const raw = env[key]?.trim();
     const value = raw ? Number(raw) : fallback;
@@ -36,6 +40,10 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   if (!apiToken || !/^[\x21-\x7e]+$/u.test(apiToken)) return invalid(tokenKey);
   const compute = loadFunAsrComputeConfig(env);
   if (compute.provider === 'disabled') return invalid(providerKey);
+  if (compute.provider === 'ack-cpu') {
+    if (!env.ALIYUN_RAM_ACCESS_KEY_ID?.trim()) return invalid('ALIYUN_RAM_ACCESS_KEY_ID');
+    if (!env.ALIYUN_RAM_ACCESS_KEY_SECRET?.trim()) return invalid('ALIYUN_RAM_ACCESS_KEY_SECRET');
+  }
   const uploadTimeoutMs = integer('FUNASR_UPLOAD_TIMEOUT_MS', 120_000, 1000, 900_000);
   const callbackWaitMs = integer('FUNASR_CALLBACK_WAIT_MS', 120_000, 1000, 3_600_000);
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
@@ -43,6 +51,8 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
     computeWaitMs: compute.provider === 'acs'
       ? Math.ceil(compute.options.candidates.length / compute.options.batchSize) * (compute.options.startupTimeoutSeconds + 60) * 1000
       : 120_000,
-    idleMs: integer('FUNASR_IDLE_MS', 10_000, 1000, 600_000),
+    idleMs: compute.provider === 'ack-cpu'
+      ? integer('FUNASR_IDLE_MS', 300_000, 1000, 3_600_000)
+      : integer('FUNASR_IDLE_MS', 10_000, 1000, 600_000),
   };
 }

@@ -4,11 +4,12 @@ import { readJsonResponse, ServiceHttpClient, ServiceHttpError } from '../http-c
 
 export const FUNASR_DEFAULT_MAX_RESULT_BYTES = 16 * 1024 * 1024;
 const controlResponseBytes = 16 * 1024;
+const missingTaskDetail = 'Task not found; tasks are not restored after a service restart';
 const taskIdPattern = /^task_[0-9a-f]{32}$/u;
 const eventIdPattern = /^evt_[0-9a-f]{32}$/u;
 
 export class FunAsrError extends Error {
-  constructor(readonly code: string, readonly retryable: boolean, readonly status?: number) {
+  constructor(readonly code: string, readonly retryable: boolean, readonly status?: number, readonly retryAfterMs?: number) {
     super(code);
     this.name = 'FunAsrError';
   }
@@ -28,6 +29,7 @@ interface FunAsrClientOptions {
   requestTimeoutMs?: number;
   uploadTimeoutMs?: number;
   maxResultBytes?: number;
+  strictTaskNotFound?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -59,7 +61,9 @@ export type FunAsrEvent = { eventId: string; taskId: string } & (
 );
 
 type FunAsrResult =
-  | { state: 'pending' | 'consumed' | 'missing' }
+  | { state: 'pending' }
+  | { state: 'consumed' }
+  | { state: 'missing' }
   | { state: 'event'; event: FunAsrEvent };
 
 type CallbackHeaders = {
@@ -206,6 +210,17 @@ function positiveInteger(value: number): number {
   return value;
 }
 
+function retryAfterMs(response: Response): number | undefined {
+  const value = response.headers.get('Retry-After');
+  if (value === null) return;
+  if (/^\d+$/u.test(value)) {
+    const delayMs = Number(value) * 1000;
+    return Number.isSafeInteger(delayMs) ? delayMs : undefined;
+  }
+  const dateMs = Date.parse(value);
+  if (Number.isFinite(dateMs) && new Date(dateMs).toUTCString() === value) return Math.max(0, dateMs - Date.now());
+}
+
 export class FunAsrClient {
   private readonly http: ServiceHttpClient;
   private readonly requestTimeoutMs: number;
@@ -266,7 +281,10 @@ export class FunAsrClient {
   async result(baseUrl: string, taskId: string, signal?: AbortSignal): Promise<FunAsrResult> {
     if (!validTaskId(taskId)) throw new FunAsrError('FUNASR_TASK_ID_INVALID', false);
     return this.request(baseUrl, `/v1/tasks/${taskId}/result`, { signal }, this.requestTimeoutMs, 'job_result', async response => {
-      if (response.status === 404) return { state: 'missing' };
+      if (response.status === 404) {
+        await this.verifyTaskNotFound(response);
+        return { state: 'missing' };
+      }
       if (response.status === 409) return { state: 'pending' };
       if (response.status === 410) return { state: 'consumed' };
       if (response.status !== 200) this.reject(response);
@@ -281,7 +299,10 @@ export class FunAsrClient {
     if (!validEventId(eventId)) throw new FunAsrError('FUNASR_EVENT_ID_INVALID', false);
     const init = { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event_id: eventId }) };
     return this.request(baseUrl, `/v1/tasks/${taskId}/ack`, init, this.requestTimeoutMs, 'ack', async response => {
-      if (response.status === 404) return 'missing';
+      if (response.status === 404) {
+        await this.verifyTaskNotFound(response);
+        return 'missing';
+      }
       if (response.status !== 200) this.reject(response);
       const reply = object(await this.read(response, controlResponseBytes, 'FUNASR_ACK_RESPONSE_INVALID', true));
       if (reply.acknowledged !== true || reply.task_id !== taskId || reply.event_id !== eventId
@@ -290,6 +311,14 @@ export class FunAsrClient {
       }
       return 'acknowledged';
     });
+  }
+
+  private async verifyTaskNotFound(response: Response): Promise<void> {
+    if (!this.options.strictTaskNotFound) return;
+    // The dedicated process can forget an unconsumed task only when its store is lost.
+    // A generic proxy 404 cannot attest to the upstream store state.
+    const body = await this.read(response, controlResponseBytes, 'FUNASR_TASK_NOT_FOUND_UNVERIFIED', true);
+    if (object(body).detail !== missingTaskDetail) throw new FunAsrError('FUNASR_TASK_NOT_FOUND_UNVERIFIED', true, 404);
   }
 
   private async request<T>(baseUrl: string, path: string, init: RequestInit, timeoutMs: number,
@@ -310,7 +339,7 @@ export class FunAsrClient {
   private reject(response: Response): never {
     const status = response.status;
     const retryable = status >= 500 || status === 408 || status === 425 || status === 429;
-    throw new FunAsrError('FUNASR_PROVIDER_HTTP_ERROR', retryable, status);
+    throw new FunAsrError('FUNASR_PROVIDER_HTTP_ERROR', retryable, status, status === 429 ? retryAfterMs(response) : undefined);
   }
 
   private async read(response: Response, limit: number, invalidCode: string, retryable: boolean): Promise<unknown> {

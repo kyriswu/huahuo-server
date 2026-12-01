@@ -246,3 +246,7 @@ Docker JSON 日志继续交给现有 Dozzle。按角色、时间和路由找到 
 | [短信](docs/runbooks/sms.md) / [对象存储](docs/runbooks/user-storage-layout.md) | 供应商配置与存储布局 |
 | [发布规范](docs/runbooks/standard-release.md) / [发布冒烟](docs/runbooks/release-smoke.md) | 候选、迁移、配置、退出及验收 |
 | [进度](docs/progress.md) / [验收记录](docs/acceptance/) | 当前实现和已知未验收事项 |
+
+### 管理后台的统一授权
+
+开启飞书统一登录时，在花火 Auth「用户与角色」中选择当前后台与环境，设置默认角色或为同事单独指定普通管理员、超级管理员或禁止登录。业务通过 `/admin/api/v1/roles` 发布可选角色。已登录的飞书会话在下一次受保护请求时使用当前权限。本地已停用的账号继续受停用限制。

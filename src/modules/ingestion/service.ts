@@ -13,6 +13,9 @@ export class ContentAssetIndexService {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig){}
  async schedule(tx:pg.PoolClient,scope:Scope,contentAssetId:string){
   await assertScope(tx,scope);
+  return this.scheduleOwned(tx,scope,contentAssetId);
+ }
+ async scheduleOwned(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
   if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
   if(Array.from(state.content!).length>this.config.rag.plainTextMaxChars)throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
@@ -36,7 +39,7 @@ export class ContentAssetIndexService {
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({refreshAssetId:contentAssetId})]);
   await enqueueIntent(tx,taskId);await event(tx,taskId);return true;
  }
- async scheduleCleanup(tx:pg.PoolClient,scope:Scope,contentAssetId:string){
+ async scheduleCleanup(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string){
   if(!(await tx.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND user_id=$2 LIMIT 1',[contentAssetId,scope.userId])).rowCount)return;
   const taskId=randomUUID(),inputId=randomUUID();await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({contentAssetId})]);
   await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);await enqueueIntent(tx,taskId);await event(tx,taskId);

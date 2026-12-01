@@ -1,5 +1,6 @@
 WITH expected_indexes(table_name, index_name) AS (
   VALUES ('funasr_jobs', 'funasr_jobs_allocation'),
+         ('funasr_jobs', 'funasr_jobs_ack_pool_unfinished'),
          ('funasr_allocations', 'funasr_allocations_active'),
          ('funasr_allocations', 'funasr_allocations_releasing'),
          ('funasr_transcript_edits', 'funasr_transcript_edits_pkey'),
@@ -14,6 +15,10 @@ WITH expected_indexes(table_name, index_name) AS (
          ('funasr_allocations', 'huahuo_api', false),
          ('funasr_allocations', 'huahuo_admin', false),
          ('funasr_allocations', 'huahuo_scheduler', false),
+         ('funasr_ack_node_pools', 'huahuo_worker', true),
+         ('funasr_ack_node_pools', 'huahuo_api', false),
+         ('funasr_ack_node_pools', 'huahuo_admin', false),
+         ('funasr_ack_node_pools', 'huahuo_scheduler', false),
          ('funasr_transcript_edits', 'huahuo_api', true),
          ('funasr_transcript_edits', 'huahuo_worker', false),
          ('funasr_transcript_edits', 'huahuo_admin', false),
@@ -47,4 +52,25 @@ SELECT 'asr_runtime_table_permissions', NOT EXISTS (
 )
 UNION ALL
 SELECT 'asr_worker_can_enqueue_asset_tags',
-  has_table_privilege('huahuo_worker', 'public.task_inputs', 'INSERT');
+  has_table_privilege('huahuo_worker', 'public.task_inputs', 'INSERT')
+UNION ALL
+SELECT 'asr_ack_pool_binding_available', EXISTS (
+  SELECT 1 FROM pg_attribute WHERE attrelid='public.funasr_jobs'::regclass
+    AND attname='ack_pool_key' AND atttypid='text'::regtype AND NOT attisdropped
+)
+UNION ALL
+SELECT 'asr_ack_cpu_capacity_and_callback_snapshot', EXISTS (
+  SELECT 1 FROM pg_attribute WHERE attrelid='public.funasr_ack_node_pools'::regclass
+    AND attname='max_concurrency' AND atttypid='integer'::regtype AND NOT attnotnull AND NOT attisdropped
+) AND EXISTS (
+  SELECT 1 FROM pg_attribute WHERE attrelid='public.funasr_jobs'::regclass
+    AND attname='callback_url' AND atttypid='text'::regtype AND NOT attnotnull AND NOT attisdropped
+)
+UNION ALL
+SELECT 'admin_feishu_identity_available', EXISTS (
+  SELECT 1 FROM pg_constraint WHERE conrelid='public.admin_users'::regclass
+  AND conname='admin_users_feishu_subject_key' AND contype='u' AND convalidated
+) AND EXISTS (
+  SELECT 1 FROM pg_constraint WHERE conrelid='public.admin_users'::regclass
+  AND conname='admin_users_feishu_identity_pair' AND convalidated
+);

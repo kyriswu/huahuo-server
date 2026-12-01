@@ -29,7 +29,9 @@ export async function adminRequest<T>(path: string, options?: RequestInit): Prom
   });
   const result = await response.json().catch(() => null) as Envelope<T> | null;
   if (response.ok && result?.success === true) return result.data;
-  throw new AdminApiError(response.status, result?.success === false ? result.error.code : undefined);
+  const code = result?.success === false ? result.error.code : undefined;
+  if (response.status === 403 && code === 'BUSINESS_ACCESS_DENIED') window.dispatchEvent(new Event('admin-access-denied'));
+  throw new AdminApiError(response.status, code);
 }
 
 export function getSession(signal: AbortSignal) {
