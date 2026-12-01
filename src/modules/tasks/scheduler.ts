@@ -69,6 +69,11 @@ export class TaskScheduler {
    AND NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=t.id AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$1*interval '1 millisecond'))
    ORDER BY t.created_at LIMIT 50 FOR UPDATE SKIP LOCKED`,[this.redeliveryMs,funAsrTaskKind]);
   for(const t of pending.rows){
+   // A concurrent repair can commit after this scan's snapshot but before
+   // it locks the unchanged task row. Recheck with a fresh statement snapshot.
+   const current=await tx.query(`SELECT 1 FROM task_outbox WHERE task_id=$1
+    AND (status IN ('pending','delivering') OR sent_at>now()-$2*interval '1 millisecond') LIMIT 1`,[t.id,this.redeliveryMs]);
+   if(current.rowCount)continue;
    // Repair the same delivery instead of adding another PG row and Redis job
    // while its worker is unavailable. Explicit retries/continuations still
    // create their own intents through enqueueIntent. The task lock above and

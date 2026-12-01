@@ -2,10 +2,11 @@ import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { matchPromptVariables } from '../../src/modules/ai-templates/prompt-variables.js';
 
-export function PromptEditor({ value, maxLength, onChange }: {
+export function PromptEditor({ value, maxLength, onChange, labelAside }: {
   value: string;
   maxLength: number;
   onChange: (value: string) => void;
+  labelAside?: ReactNode;
 }) {
   const id = useId();
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -31,8 +32,11 @@ export function PromptEditor({ value, maxLength, onChange }: {
   useLayoutEffect(syncScroll, [value]);
 
   return (
-    <div className="grid min-w-0 gap-1.5">
-      <label htmlFor={id} className="font-medium">提示词</label>
+    <div className="grid min-w-0 gap-2">
+      <div className="template-prompt-heading">
+        <label htmlFor={id} className="font-medium">提示词</label>
+        {labelAside}
+      </div>
       <div className="prompt-editor">
         <div aria-hidden="true" className="prompt-editor-highlights" ref={highlights}>{content}</div>
         <textarea id={id} ref={textarea} aria-describedby={`${id}-hint`} rows={8} maxLength={maxLength}

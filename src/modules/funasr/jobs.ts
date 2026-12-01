@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
 import type { FunAsrCompute } from '../../integrations/funasr-compute/index.js';
+import { checkFunAsrReady } from '../../integrations/funasr-compute/health.js';
 import type { BillingService } from '../billing/service.js';
 import { transaction } from '../identity/store.js';
 import type { StoragePort } from '../storage/port.js';
@@ -12,9 +13,12 @@ import { finalizeTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { FunAsrAllocations } from './allocations.js';
+import type { FunAsrAckCoordinator } from './ack-coordinator.js';
+import type { FunAsrNodePoolStore } from './node-pool-store.js';
 import { assetInput, type FunAsrJob, type FunAsrStore } from './store.js';
 
 type Settings = Extract<FunAsrWorkflowConfig, { role: 'worker' }>;
+type Capacity = { compute: FunAsrCompute } | { coordinator: FunAsrAckCoordinator; store: FunAsrNodePoolStore };
 interface AudioResource {
   object_key: string; object_version: string; mime_type: string; size_bytes: string; file_name: string;
 }
@@ -22,21 +26,28 @@ const remaining = (at: Date) => Math.max(0, at.getTime() - Date.now());
 const retryMs = (attempts: number) => Math.min(60_000, 3000 * 2 ** Math.min(5, attempts));
 
 export class FunAsrJobs implements ExternalTaskExecutor {
-  private readonly allocations: FunAsrAllocations;
+  private readonly allocations?: FunAsrAllocations;
+  private readonly ack?: Extract<Capacity, { coordinator: FunAsrAckCoordinator }>;
 
   constructor(private readonly pool: pg.Pool, private readonly config: Settings,
-    private readonly compute: FunAsrCompute, private readonly client: FunAsrClient,
+    private readonly capacity: Capacity, private readonly client: FunAsrClient,
     private readonly storage: StoragePort, private readonly storageDriver: string, private readonly storageBucket: string | undefined,
     private readonly store: FunAsrStore, private readonly billing: BillingService) {
-    this.allocations = new FunAsrAllocations(pool, compute, config.compute.provider, config.idleMs);
+    if ('coordinator' in capacity) this.ack = capacity;
+    else if (config.compute.provider !== 'ack-cpu') {
+      this.allocations = new FunAsrAllocations(pool, capacity.compute, config.compute.provider, config.idleMs);
+    }
   }
 
-  collect(signal?: AbortSignal) { return this.allocations.collect(signal); }
+  async collect(signal?: AbortSignal) {
+    if (this.ack) await this.ack.coordinator.collect(signal);
+    else await this.allocations?.collect(signal);
+  }
 
   fail(a: Attempt, code: string, retryable: boolean): Promise<boolean> {
     if (a.signal?.aborted) return Promise.resolve(false);
     const maxAge = this.config.computeWaitMs + this.config.taskTimeoutMs;
-    return retryable && Date.now() - a.task.created_at.getTime() < maxAge
+    return retryable && (this.ack || Date.now() - a.task.created_at.getTime() < maxAge)
       ? this.defer(a, 5000, true)
       : this.finish(a, code);
   }
@@ -47,24 +58,28 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (!task) return;
       const job = await this.store.forTask(tx, task.id);
       const eligible = job.base_url || job.event_id ? true : await this.store.assets.isAudioTranscriptionCurrent(tx, task.user_id!, assetInput(job));
-      if (!job.base_url && eligible && !task.cancel_requested_at && !job.allocation_id) {
+      if (!job.base_url && eligible && !task.cancel_requested_at && !job.allocation_id && this.allocations) {
         job.allocation_id = await this.allocations.assign(tx, task.id);
       }
-      return { job, eligible, age: Date.now() - task.created_at.getTime(), cancelled: Boolean(task.cancel_requested_at) };
+      return { job, eligible, age: Date.now() - task.created_at.getTime(), cancelled: Boolean(task.cancel_requested_at),
+        submissionUnknown: task.external_state === 'unknown' };
     });
     if (!prepared) return false;
-    const { job, eligible, age, cancelled } = prepared;
+    const { job, eligible, age, cancelled, submissionUnknown } = prepared;
     if (job.event_id) return this.settle(a, job);
     if (!job.base_url) {
       if (cancelled || !eligible) return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
+      if (this.ack) return this.provisionAck(a, job);
       if (age >= this.config.computeWaitMs) return this.finish(a, 'FUNASR_COMPUTE_TIMEOUT');
       return this.provision(a, job.allocation_id!);
     }
-    const left = remaining(job.deadline_at!);
+    // A CPU slot remains in use until FunASR confirms delivery or loss of its process-local task.
+    const left = job.ack_pool_key ? Infinity : remaining(job.deadline_at!);
     if (!left) return this.finish(a, 'FUNASR_TASK_TIMEOUT');
     if (!job.remote_task_id) {
       // A lost 202 is reconciled with the same request key and instance. A cancelled upload can still callback.
-      if (cancelled) return this.defer(a, left);
+      if (cancelled && !job.ack_pool_key) return this.defer(a, left);
+      if (cancelled && !submissionUnknown) return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
       return this.submit(a, job);
     }
     const wait = remaining(job.poll_at!);
@@ -73,10 +88,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   }
 
   private async provision(a: Attempt, id: string) {
+    if (!('compute' in this.capacity)) throw new Error('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
     let status;
     try {
-      await this.compute.start(id, a.signal);
-      status = await this.compute.status(id, a.signal);
+      await this.capacity.compute.start(id, a.signal);
+      status = await this.capacity.compute.status(id, a.signal);
     } catch (error) {
       if (a.signal?.aborted) return false;
       if (error instanceof Error && error.message === 'FUNASR_COMPUTE_CONFIGURATION_CHANGED') {
@@ -98,33 +114,74 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     return job ? this.submit(a, job) : false;
   }
 
+  private async provisionAck(a: Attempt, job: FunAsrJob) {
+    const settings = this.config.compute;
+    const ack = this.ack!;
+    if (settings.provider !== 'ack-cpu') throw new Error('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+    // A previous provider's allocation must be drained before changing providers.
+    if (job.allocation_id) return this.defer(a, 5000, false, undefined, 'queued');
+
+    const admit = () => transaction(this.pool, async tx => {
+      const task = await lockOwnedAttemptTx(tx, a);
+      if (!task || task.cancel_requested_at || !await ack.store.tryLockTransaction(tx)) return;
+      const pool = await ack.store.read(tx);
+      if (!pool.readyAt || pool.maxConcurrency === null || pool.desiredOperation !== null) return;
+      const capacity = Math.min(pool.maxConcurrency, settings.submissionConcurrency ?? pool.maxConcurrency);
+      if ((await ack.store.counts(tx)).active >= capacity) return;
+      // A job may finish before the coordinator's next poll. Cancel idle in
+      // the same transaction that admits it so the window starts over either way.
+      if (pool.idleSince) await ack.store.markBusy(tx);
+      return (await tx.query<FunAsrJob>(`UPDATE funasr_jobs SET ack_pool_key=$2,base_url=$3,
+        deadline_at=now()+$4*interval '1 millisecond' WHERE task_id=$1 RETURNING *`,
+      [task.id, ack.store.key, settings.baseUrl, this.config.taskTimeoutMs])).rows[0];
+    });
+
+    let admitted = await admit();
+    if (!admitted && a.attempt === 1) {
+      // The business transaction and Outbox already committed. Kick the shared
+      // coordinator now instead of waiting for the periodic recovery scan.
+      await ack.coordinator.collect(a.signal);
+      admitted = await admit();
+    }
+    return admitted ? this.submit(a, admitted) : this.defer(a, 1000, false, undefined, 'queued');
+  }
+
   private async replaceAllocation(a: Attempt, id: string) {
-    await this.allocations.retire(id);
+    await this.allocations!.retire(id);
     return this.defer(a, 5000, false, async tx => {
       await tx.query('UPDATE funasr_jobs SET allocation_id=NULL WHERE task_id=$1 AND base_url IS NULL', [a.task.id]);
     });
   }
 
   private async submit(a: Attempt, job: FunAsrJob) {
+    if (job.ack_pool_key && !await checkFunAsrReady(job.base_url!, a.signal, 'cpu')) return this.defer(a, 1000);
     const prepared = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
       if (!task) return;
       const current = await this.store.forTask(tx, task.id);
-      if (current.event_id || task.cancel_requested_at) return { state: 'changed' } as const;
-      if (!await this.store.assets.isAudioTranscriptionCurrent(tx, task.user_id!, assetInput(current))) {
+      if (current.event_id) return { state: 'changed' } as const;
+      const replay = Boolean(current.ack_pool_key && task.external_state === 'unknown');
+      if (task.cancel_requested_at && !replay) {
+        if (current.ack_pool_key) return { state: 'superseded' } as const;
+        return { state: 'changed' } as const;
+      }
+      if (!replay && !await this.store.assets.isAudioTranscriptionCurrent(tx, task.user_id!, assetInput(current))) {
         return { state: 'superseded' } as const;
       }
       const resource = (await tx.query<AudioResource>(`SELECT object_key,object_version,mime_type,size_bytes,file_name FROM resources
         WHERE resource_id=$1 AND user_id=$2 AND status='ready' AND storage_driver=$3
           AND storage_bucket IS NOT DISTINCT FROM $4`, [current.resource_id, task.user_id, this.storageDriver, this.storageBucket ?? null])).rows[0];
-      if (!resource) return { state: 'unavailable' } as const;
-      await tx.query('UPDATE funasr_jobs SET upload_attempts=upload_attempts+1 WHERE task_id=$1', [task.id]);
+      if (!resource) return replay ? { state: 'replay_unavailable' } as const : { state: 'unavailable' } as const;
+      const callbackUrl = current.callback_url ?? new URL(`/internal/v1/funasr/callbacks/${current.submission_id}`, this.config.callbackOrigin).href;
+      await tx.query('UPDATE funasr_jobs SET upload_attempts=upload_attempts+1,callback_url=$2 WHERE task_id=$1',
+        [task.id, current.ack_pool_key ? callbackUrl : null]);
       await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
-      return { state: 'send', resource } as const;
+      return { state: 'send', resource, callbackUrl, replay } as const;
     });
     if (!prepared) return false;
     if (prepared.state === 'changed') return this.defer(a, 0);
     if (prepared.state === 'superseded') return this.finish(a, 'FUNASR_ASSET_SUPERSEDED', true);
+    if (prepared.state === 'replay_unavailable') return this.defer(a, retryMs(job.upload_attempts));
     if (prepared.state === 'unavailable') return this.finish(a, 'FUNASR_RESOURCE_UNAVAILABLE');
     const { resource } = prepared;
     let response;
@@ -132,12 +189,17 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const body = await this.storage.read(resource.object_key, undefined, resource.object_version);
       response = await this.client.submit(job.base_url!, {
         body, filename: resource.file_name, mimeType: resource.mime_type, sizeBytes: Number(resource.size_bytes),
-        callbackUrl: new URL(`/internal/v1/funasr/callbacks/${job.submission_id}`, this.config.callbackOrigin).href,
-        idempotencyKey: job.submission_id,
+        callbackUrl: prepared.callbackUrl,
+        idempotencyKey: job.ack_pool_key ? job.task_id : job.submission_id,
       }, a.signal);
     } catch (error) {
       if (a.signal?.aborted) return false;
-      if (error instanceof FunAsrError && !error.retryable) return this.finish(a, error.code);
+      if (error instanceof FunAsrError && error.status === 429 && job.ack_pool_key) {
+        const delay = Math.max(retryMs(job.upload_attempts), error.retryAfterMs ?? 0);
+        return prepared.replay ? this.defer(a, delay) : this.deferRejectedSubmission(a, delay);
+      }
+      if (error instanceof FunAsrError && !error.retryable && !prepared.replay) return this.finish(a, error.code);
+      if (job.ack_pool_key) return this.defer(a, retryMs(job.upload_attempts));
       if (!(error instanceof FunAsrError && error.status === 429) && job.upload_attempts >= 3) {
         return this.defer(a, remaining(job.deadline_at!));
       }
@@ -151,16 +213,35 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     });
   }
 
+  private deferRejectedSubmission(a: Attempt, delay: number) {
+    // A definite 429 before any uncertain submission does not occupy a Pod slot.
+    // Keep the submission identity, callback URL, original Resource and retry history.
+    return this.defer(a, delay, false, async tx => {
+      await tx.query('UPDATE funasr_jobs SET ack_pool_key=NULL,base_url=NULL,deadline_at=NULL WHERE task_id=$1', [a.task.id]);
+      await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
+    }, 'queued');
+  }
+
   private async poll(a: Attempt, job: FunAsrJob, left: number) {
     let result;
     try { result = await this.client.result(job.base_url!, job.remote_task_id!, a.signal); }
     catch (error) {
       if (a.signal?.aborted) return false;
-      if (error instanceof FunAsrError && !error.retryable) return this.finish(a, error.code);
+      if (error instanceof FunAsrError && !error.retryable && !job.ack_pool_key) return this.finish(a, error.code);
       return this.deferPoll(a, job, left);
     }
     if (result.state === 'pending') return this.deferPoll(a, job, left);
-    if (result.state !== 'event') return this.finish(a, result.state === 'missing' ? 'FUNASR_REMOTE_TASK_LOST' : 'FUNASR_RESULT_CONSUMED');
+    if (result.state === 'consumed') {
+      // Re-read under the same task lock as the signed callback. If the local
+      // event is absent, record a distinct failure and never replay a known-consumed task.
+      return this.finish(a, job.ack_pool_key ? 'FUNASR_DELIVERY_RECONCILIATION_REQUIRED' : 'FUNASR_RESULT_CONSUMED');
+    }
+    if (result.state === 'missing') {
+      if (!job.ack_pool_key) return this.finish(a, 'FUNASR_REMOTE_TASK_LOST');
+      if (!await checkFunAsrReady(job.base_url!, a.signal, 'cpu')) return this.deferPoll(a, job, left);
+      await this.ack?.coordinator.collect(a.signal);
+      return this.restoreLostTask(a, job);
+    }
     const receipt: FunAsrEvent = result.event;
     const saved = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
@@ -170,6 +251,20 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       return this.store.forTask(tx, task.id);
     });
     return saved ? this.settle(a, saved) : false;
+  }
+
+  private restoreLostTask(a: Attempt, job: FunAsrJob) {
+    // The authenticated provider-specific 404 and a ready single CPU process
+    // establish that its undelivered task store was lost. Fence old callbacks
+    // by rotating their URL, retaining the business ID as the replay key.
+    // The replacement can have a different capacity, so rejoin normal admission.
+    return this.defer(a, 0, false, async (tx, current) => {
+      if (current.event_id || current.remote_task_id !== job.remote_task_id) return;
+      await tx.query(`UPDATE funasr_jobs SET submission_id=$2,callback_url=NULL,remote_task_id=NULL,poll_at=NULL,
+        poll_attempts=0,upload_attempts=0,deadline_at=NULL,ack_pool_key=NULL,base_url=NULL WHERE task_id=$1`,
+      [a.task.id, randomUUID()]);
+      await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
+    }, 'queued');
   }
 
   private deferPoll(a: Attempt, job: FunAsrJob, left: number) {
@@ -182,28 +277,36 @@ export class FunAsrJobs implements ExternalTaskExecutor {
 
   private async settle(a: Attempt, job: FunAsrJob) {
     // HTTP pull never consumes on read. ACK only after the transaction saving the event and asset has committed.
-    if (job.delivery === 'poll' && remaining(job.deadline_at!) > 0) {
-      try { await this.client.ack(job.base_url!, job.remote_task_id!, job.event_id!, a.signal); }
+    if (job.ack_pool_key || (job.delivery === 'poll' && remaining(job.deadline_at!) > 0)) {
+      try {
+        const acknowledged = await this.client.ack(job.base_url!, job.remote_task_id!, job.event_id!, a.signal);
+        if (job.ack_pool_key && acknowledged === 'missing' && !await checkFunAsrReady(job.base_url!, a.signal, 'cpu')) {
+          return this.deferAck(a, job);
+        }
+      }
       catch (error) {
         if (a.signal?.aborted) return false;
-        if (!(error instanceof FunAsrError) || error.retryable) {
-          return this.defer(a, Math.min(remaining(job.deadline_at!), retryMs(job.poll_attempts)), true, async tx => {
-            await tx.query('UPDATE funasr_jobs SET poll_attempts=poll_attempts+1 WHERE task_id=$1', [a.task.id]);
-          });
-        }
+        if (job.ack_pool_key || !(error instanceof FunAsrError) || error.retryable) return this.deferAck(a, job);
       }
     }
     return this.finish(a);
   }
 
+  private deferAck(a: Attempt, job: FunAsrJob) {
+    const left = job.ack_pool_key ? Infinity : remaining(job.deadline_at!);
+    return this.defer(a, Math.min(left, retryMs(job.poll_attempts)), true, async tx => {
+      await tx.query('UPDATE funasr_jobs SET poll_attempts=poll_attempts+1 WHERE task_id=$1', [a.task.id]);
+    });
+  }
+
   private async defer(a: Attempt, delay: number, ignoreReceipt = false,
-    update?: (tx: pg.PoolClient, job: FunAsrJob) => Promise<void>): Promise<boolean> {
+    update?: (tx: pg.PoolClient, job: FunAsrJob) => Promise<void>, waitState?: 'queued'): Promise<boolean> {
     const deferred = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
       if (!task) return false;
       const job = await this.store.forTask(tx, task.id);
       if (update) await update(tx, job);
-      await deferTaskAttemptTx(tx, task, a, !ignoreReceipt && job.event_id ? 0 : delay);
+      await deferTaskAttemptTx(tx, task, a, !ignoreReceipt && job.event_id ? 0 : delay, job.event_id ? undefined : waitState);
       return true;
     });
     a.stepOutcome = deferred ? 'deferred' : 'stale';

@@ -1,0 +1,152 @@
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AliyunAckNodePool, type AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
+
+const regionId = 'cn-beijing';
+const clusterId = 'c1234567890abcdef';
+const nodePoolId = 'np1234567890abcdef';
+const path = `/clusters/${clusterId}/nodepools/${nodePoolId}`;
+const credentials = async () => ({ accessKeyId: 'fixture-ak', accessKeySecret: 'fixture-secret', securityToken: 'fixture-sts' });
+const connection = { regionId, clusterId, nodePoolId, credentials };
+const servers: Server[] = [];
+
+type Request = { method?: string; url?: string; headers: IncomingHttpHeaders; body: unknown };
+
+async function mockAck(respond: (req: Request) => {
+  status?: number; body?: unknown; xml?: string;
+} | Promise<{ status?: number; body?: unknown; xml?: string }>) {
+  const requests: Request[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const request = { method: req.method, url: req.url, headers: req.headers,
+      body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) as unknown : undefined };
+    requests.push(request);
+    const { status = 200, body, xml } = await respond(request);
+    res.writeHead(status, { 'Content-Type': xml ? 'application/xml' : 'application/json' });
+    res.end(xml ?? JSON.stringify(body));
+  });
+  servers.push(server);
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('ACK_TEST_LOOPBACK_REQUIRED');
+  return { url: new URL(`http://127.0.0.1:${address.port}`), requests };
+}
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  })));
+});
+
+function pool(desiredSize = 0, totalNodes = 0, state = 'active') {
+  return {
+    nodepool_info: { nodepool_id: nodePoolId, region_id: regionId, is_default: false, type: 'ess' },
+    auto_scaling: { enable: false },
+    scaling_group: { desired_size: desiredSize, instance_charge_type: 'PostPaid', spot_strategy: 'NoSpot' },
+    status: { total_nodes: totalNodes, state },
+  };
+}
+
+describe('ACK CPU node pool control', () => {
+  it('signs the official describe and modify requests and only mutates the fixed pool and desired count', async () => {
+    let size = 0;
+    const { url, requests } = await mockAck(request => {
+      if (request.method === 'GET') return { body: pool(size, size) };
+      size = request.body && typeof request.body === 'object' && 'scaling_group' in request.body
+        && (request.body.scaling_group as { desired_size: number }).desired_size === 1 ? 1 : 0;
+      return { body: { task_id: 'T-fixture', nodepool_id: nodePoolId } };
+    });
+    const loadCredentials = vi.fn(credentials);
+    const client = new AliyunAckNodePool({ ...connection, credentials: loadCredentials }, url);
+
+    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 0, state: 'active' });
+    await client.setDesiredSize(1);
+    await client.setDesiredSize(1);
+    await client.setDesiredSize(0);
+
+    expect(loadCredentials).toHaveBeenCalledTimes(requests.length);
+    for (const request of requests) {
+      expect(request.url).toBe(path);
+      expect(request.headers['x-acs-version']).toBe('2015-12-15');
+      expect(request.headers['x-acs-security-token']).toBe('fixture-sts');
+      expect(request.headers.authorization).toMatch(/^ACS3-HMAC-SHA256 Credential=fixture-ak,/);
+      expect(request.headers['x-acs-action']).toBe(request.method === 'GET' ? 'DescribeClusterNodePoolDetail' : 'ModifyClusterNodePool');
+    }
+    expect(requests.filter(request => request.method === 'PUT').map(request => request.body)).toEqual([
+      { scaling_group: { desired_size: 1 } }, { scaling_group: { desired_size: 0 } },
+    ]);
+  });
+
+  it('reads a pending shrink where target capacity reached zero and the current node still exists', async () => {
+    const { url, requests } = await mockAck(() => ({ body: pool(0, 1, 'removing') }));
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 1, state: 'removing' });
+    await expect(client.setDesiredSize(1)).rejects.toMatchObject({ code: 'FUNASR_ACK_POOL_BUSY' });
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
+  });
+
+  it.each([200, 202, 204])('accepts an empty successful resize response (HTTP %s)', async status => {
+    const { url, requests } = await mockAck(request => request.method === 'GET' ? { body: pool() }
+      : { status, body: undefined });
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(1)).resolves.toBeUndefined();
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PUT']);
+  });
+
+  it('accepts the XML task receipt used by the ACK scale API', async () => {
+    const { url, requests } = await mockAck(request => request.method === 'GET' ? { body: pool() }
+      : { xml: '<task_id>T-fixture</task_id>' });
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(1)).resolves.toBeUndefined();
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PUT']);
+  });
+
+  it('waits for a resize receipt that takes longer than the describe connection timeout', async () => {
+    const { url, requests } = await mockAck(async request => {
+      if (request.method === 'GET') return { body: pool() };
+      await new Promise(resolve => setTimeout(resolve, 2200));
+      return { body: { nodepool_id: nodePoolId } };
+    });
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(1)).resolves.toBeUndefined();
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PUT']);
+  });
+
+  it.each([
+    ['unexpected pool identity', { ...pool(), nodepool_info: { ...pool().nodepool_info, nodepool_id: 'np-different' } }],
+    ['unexpected region', { ...pool(), nodepool_info: { ...pool().nodepool_info, region_id: 'cn-shanghai' } }],
+    ['default pool', { ...pool(), nodepool_info: { ...pool().nodepool_info, is_default: true } }],
+    ['prepaid pool', { ...pool(), scaling_group: { ...pool().scaling_group, instance_charge_type: 'PrePaid' } }],
+    ['spot pool', { ...pool(), scaling_group: { ...pool().scaling_group, spot_strategy: 'SpotAsPriceGo' } }],
+    ['auto-scaled pool', { ...pool(), auto_scaling: { enable: true } }],
+    ['intelligently managed pool', { ...pool(), auto_mode: { enable: true } }],
+    ['pool outside the capacity limit', pool(2, 2)],
+  ])('refuses to write to an %s', async (_description, body) => {
+    const { url, requests } = await mockAck(() => ({ body }));
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(1)).rejects.toMatchObject({ code: 'FUNASR_ACK_POOL_INELIGIBLE' });
+    expect(requests.map(request => request.method)).toEqual(['GET']);
+  });
+
+  it('rejects invalid target sizes and paths before requests leave the process', async () => {
+    const { url, requests } = await mockAck(() => ({ body: pool() }));
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(2 as AckNodePoolSize)).rejects.toMatchObject({ code: 'FUNASR_ACK_SIZE_INVALID' });
+    expect(() => new AliyunAckNodePool({ ...connection, nodePoolId: '../../other' }, url)).toThrow('FUNASR_ACK_TARGET_INVALID');
+    expect(() => new AliyunAckNodePool(connection, new URL('http://192.0.2.1:1234'))).toThrow('FUNASR_ACK_TEST_ENDPOINT_INVALID');
+    const cancellation = new Error('worker shutting down');
+    await expect(client.setDesiredSize(1, AbortSignal.abort(cancellation))).rejects.toBe(cancellation);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('reports a provider failure without retrying a possibly accepted write or leaking request details', async () => {
+    const { url, requests } = await mockAck(request => request.method === 'GET' ? { body: pool() }
+      : { status: 503, body: { code: 'ServiceBusy', requestId: 'fixture-request-id', message: 'provider detail' } });
+    const client = new AliyunAckNodePool(connection, url);
+    await expect(client.setDesiredSize(1)).rejects.toMatchObject({ code: 'FUNASR_ACK_API_FAILED', status: 503,
+      providerCode: 'ServiceBusy', requestId: 'fixture-request-id', message: 'FUNASR_ACK_API_FAILED' });
+    expect(requests.map(request => request.method)).toEqual(['GET', 'PUT']);
+  });
+});

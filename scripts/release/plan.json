@@ -8,18 +8,31 @@
       "0002_funasr_transcription.sql",
       "0003_funasr_transcript_edits.sql",
       "0004_content_asset_audio_transcripts.sql",
-      "0005_materialize_legacy_audio_transcript_edits.sql"
+      "0005_materialize_legacy_audio_transcript_edits.sql",
+      "0006_admin_feishu_identity.sql",
+      "0007_funasr_ack_node_pool.sql",
+      "0008_funasr_ack_cpu_capacity.sql"
     ],
     "verifySql": "scripts/release/changes/20261125-funasr-transcription-local/verify-db.sql",
     "dataChange": {
       "mode": "inline",
-      "reason": "以当前 test 提交作为隔离 CI 演练基线。0005 仅处理有旧单段修订、尚无当前转写且原音频仍匹配的资产，并保留当前转写记录。实际环境迁移账本、行数和发布基准待发布恢复时核对。"
+      "reason": "以当前 test 提交作为隔离 CI 演练基线。0005 仅处理有旧单段修订、尚无当前转写且原音频仍匹配的资产，并保留当前转写记录。0008 新增可空的 Pod 容量和回调地址，不回填。ACK 现用库的旧迁移账本已核对，目标使用独立空测试库，从 0001 顺序安装。当前基准用于隔离 CI，线上切换由独立人工流程验收。"
     }
   },
   "configuration": {
     "mode": "candidate",
     "changes": [
+      { "key": "HUAHUO_AUTH_URL", "operation": "add", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "HUAHUO_AUTH_PUBLIC_ORIGIN", "operation": "add", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "HUAHUO_AUTH_ENVIRONMENT", "operation": "add", "roles": ["admin"], "required": false, "hasDefault": false },
+      { "key": "HUAHUO_AUTH_CLIENT_SECRET", "operation": "add", "roles": ["admin"], "required": false, "hasDefault": false },
       { "key": "FUNASR_COMPUTE_PROVIDER", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true },
+      { "key": "FUNASR_ACK_SCALING_ENABLED", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true },
+      { "key": "FUNASR_ACK_REGION_ID", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": false },
+      { "key": "FUNASR_ACK_CLUSTER_ID", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": false },
+      { "key": "FUNASR_ACK_NODE_POOL_ID", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": false },
+      { "key": "FUNASR_ACK_BASE_URL", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": false },
+      { "key": "FUNASR_ACK_SUBMISSION_CONCURRENCY", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true },
       { "key": "FUNASR_CALLBACK_SECRET", "operation": "add", "roles": ["api-server"], "required": false, "hasDefault": false },
       { "key": "FUNASR_TASK_CREDITS", "operation": "add", "roles": ["api-server"], "required": false, "hasDefault": true },
       { "key": "FUNASR_API_TOKEN", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": false },
@@ -45,7 +58,8 @@
       { "key": "FUNASR_TASK_TIMEOUT_MS", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true },
       { "key": "FUNASR_IDLE_MS", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true }
     ],
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/funasr.ts"],
+    "reviewedFiles": [".env.example", "compose.yaml", "deploy/k8s/config/api.env.example", "deploy/k8s/config/worker.env.example",
+      "src/config/config.ts", "src/config/funasr.ts", "src/integrations/funasr-compute/config.ts"],
     "verifyFile": "scripts/release/changes/20261125-funasr-transcription-local/verify-config.mjs"
   },
   "dependencies": [],

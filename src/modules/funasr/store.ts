@@ -11,7 +11,8 @@ import { persistAudioTranscript } from './transcript-data.js';
 
 export interface FunAsrJob {
   task_id: string; submission_id: string; asset_id: string; resource_id: string; raw_revision_id: string;
-  allocation_id: string | null; base_url: string | null; remote_task_id: string | null;
+  allocation_id: string | null; ack_pool_key: string | null; base_url: string | null; remote_task_id: string | null;
+  callback_url: string | null;
   deadline_at: Date | null; poll_at: Date | null; upload_attempts: number; poll_attempts: number;
   event_id: string | null; event_hash: string | null; transcript: { text: string } | null;
   error_code: string | null; delivery: 'callback' | 'poll' | null; asset_applied: boolean; finished_at: Date | null;
@@ -44,7 +45,7 @@ export class FunAsrStore {
 
   async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
     const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,
-      allocation_id,base_url,remote_task_id,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
+      allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
       CASE WHEN transcript IS NOT NULL THEN jsonb_build_object('text',transcript->>'text') END AS transcript,
       error_code,delivery,asset_applied,finished_at
       FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id])).rows[0];
@@ -58,6 +59,10 @@ export class FunAsrStore {
         WHERE j.submission_id=$1 AND t.kind=$2 FOR UPDATE OF t`, [submissionId, funAsrTaskKind])).rows[0];
       if (!task) throw new DomainError(404, 'FUNASR_CALLBACK_NOT_FOUND');
       const job = await this.forTask(tx, task.id);
+      if (job.submission_id !== submissionId) throw new DomainError(404, 'FUNASR_CALLBACK_NOT_FOUND');
+      // ACK CPU replays an uncertain POST after process loss. Wait for the
+      // current process's receipt to fence an old callback racing the new 202.
+      if (job.ack_pool_key && !job.remote_task_id) throw new DomainError(409, 'FUNASR_CALLBACK_AWAITING_SUBMISSION');
       if (await this.record(tx, task, job, receipt, 'callback')) await wakeExternalTaskTx(tx, task);
     });
   }

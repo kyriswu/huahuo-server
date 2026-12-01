@@ -1,3 +1,4 @@
+import { businessRoles, catalogAuthorized, FeishuLoginError, flowCookie, redeemFeishuLogin, startFeishuLogin } from '../../integrations/feishu-login.js';
 import { TaskService } from '../tasks/service.js';
 import { TaskSchema,MutationSchema,taskErrors } from '../tasks/routes.js';
 import { idempotencyKey } from '../identity/routes.js';
@@ -35,15 +36,61 @@ export function registerAdminRoutes(
  app.decorateRequest('adminScope');
  const cookie=(value:string,maxAge:number)=>`hh_admin_session=${value}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=${maxAge}${config.appEnv==='production'?'; Secure':''}`;
  const origin=(req:FastifyRequest)=>{if(req.headers.origin!==config.adminOrigin)throw new DomainError(403,'CSRF_ORIGIN_INVALID');};
- const auth=async(req:FastifyRequest)=>{req.adminScope=await service.authenticate(sessionCookie(req));};
+ const auth=async(req:FastifyRequest)=>{req.adminScope=await service.authenticate(sessionCookie(req), config.feishuLogin);};
  const csrf=async(req:FastifyRequest)=>{origin(req);service.checkCsrf(sessionCookie(req)??'',req.headers['x-csrf-token']);};
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  const adminSchema=Type.Object({adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
+ const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';
+ app.get('/admin/api/v1/roles', async (req, reply) => {
+  const settings = config.feishuLogin;
+  const headers = new Headers();
+  for (const key of ['authorization', 'x-auth-client', 'x-auth-environment']) {
+   const value = req.headers[key]; if (typeof value === 'string') headers.set(key, value);
+  }
+  if (!settings || !catalogAuthorized(settings, feishuClient, headers)) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
+  return reply.header('Cache-Control', 'no-store').send({ roles: businessRoles });
+ });
+ app.get('/admin/api/v1/login-method', async req => success({ feishu: Boolean(config.feishuLogin) }, req.id));
+ const requireFeishu = () => {
+  if (!config.feishuLogin) throw new DomainError(404, 'FEISHU_LOGIN_DISABLED');
+  return config.feishuLogin;
+ };
+ app.get('/admin/api/v1/feishu/start', async (req, reply) => {
+  const settings = requireFeishu();
+  // Both loopback names can reach this page. Bind the flow cookie on the callback host.
+  const canonical = new URL(settings.appOrigin);
+  const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (loopbackHosts.has(canonical.hostname) && req.headers.host !== canonical.host
+      && [...loopbackHosts].some(host => req.headers.host === host + (canonical.port ? ':' + canonical.port : ''))) {
+   return reply.redirect(settings.appOrigin + '/admin/api/v1/feishu/start', 303);
+  }
+  try {
+   const begin = await startFeishuLogin(settings, feishuClient, callbackPath);
+   return reply.header('Referrer-Policy', 'no-referrer').header('Set-Cookie', begin.cookie).redirect(begin.location, 303);
+  } catch (error) { throw new DomainError(error instanceof FeishuLoginError ? error.status : 503, 'FEISHU_LOGIN_UNAVAILABLE'); }
+ });
+ app.get(callbackPath, async (req, reply) => {
+  const settings = requireFeishu();
+  const clear = flowCookie(settings, feishuClient, callbackPath);
+  reply.header('Referrer-Policy', 'no-referrer');
+  try {
+   const identity = await redeemFeishuLogin(settings, feishuClient, req.headers.cookie ?? '', (req.query as { ticket?: unknown }).ticket);
+   const session = await service.loginWithFeishu(identity, req.id);
+   return reply.header('Set-Cookie', [clear, cookie(session.cookie, 28800)]).redirect('/admin', 303);
+  } catch (error) {
+   if (error instanceof FeishuLoginError || error instanceof DomainError) {
+    const status = error instanceof FeishuLoginError ? error.status : error.statusCode;
+    return reply.header('Set-Cookie', status === 403 ? [clear, cookie('', 0)] : clear).redirect(status === 403 ? '/admin?feishu=denied' : '/admin?feishu=failed', 303);
+   }
+   throw error;
+  }
+ });
  app.post('/admin/api/v1/login',{
   preHandler:async req=>origin(req),schema:{body:Type.Object({username:Text(64),password:Type.String({minLength:1,maxLength:128})},Strict),response:{200:Envelope(Type.Object({admin:adminSchema,csrfToken:Type.String()})),...errors}},
  },async(req,reply)=>{
+  if (config.feishuLogin) throw new DomainError(403, 'FEISHU_LOGIN_REQUIRED');
   const input=req.body as {username:string;password:string};const result=await service.login(input.username,input.password,req.ip,req.id);
   reply.header('Set-Cookie',cookie(result.cookie,28800));return success({admin:result.admin,csrfToken:result.csrfToken},req.id);
  });
@@ -99,7 +146,10 @@ export function registerAdminRoutes(
  app.get('/admin/api/v1/processing-nodes/:nodeId/status',{preHandler:auth,schema:{params:Type.Object({nodeId:Id},Strict),response:{200:Envelope(Type.Unknown()),...errors}}},async(req,reply)=>{reply.header('Cache-Control','no-store');return success(await nodeStatus((req.params as {nodeId:string}).nodeId),req.id);});
  app.get('/admin/api/v1/processing-nodes/:nodeId/events',{preHandler:auth,schema:{params:Type.Object({nodeId:Id},Strict)}},async(req,reply)=>{
   const nodeId=(req.params as {nodeId:string}).nodeId;
-  await streamState(reply,()=>nodeStatus(nodeId),async changed=>{
+  await streamState(reply,async()=>{
+   if (req.adminScope?.feishuSubject) await auth(req);
+   return nodeStatus(nodeId);
+  },async changed=>{
    const wake=()=>{configuration.nodes.invalidateStatus(nodeId);changed();};
    const stopTask=await configuration.nodeJobs.watchNode(nodeId,wake);
    try{const stopMachine=await configuration.nodes.watchStatus(nodeId,wake);return ()=>{stopMachine();stopTask();};}catch(error){stopTask();throw error;}
@@ -115,7 +165,10 @@ export function registerAdminRoutes(
  app.get('/admin/api/v1/document-trials/:trialId',{preHandler:trialAuth,schema:{params:trialParams,response:trialResponse}},async req=>success(trials.status(scope(req),(req.params as {trialId:string}).trialId),req.id));
  app.get('/admin/api/v1/document-trials/:trialId/events',{preHandler:trialAuth,schema:{params:trialParams}},async(req,reply)=>{
   const id=(req.params as {trialId:string}).trialId;
-  await streamState(reply,()=>trials.status(scope(req),id),changed=>trials.watch(scope(req),id,changed),s=>s.state!=='running',{
+  await streamState(reply,async()=>{
+   if (req.adminScope?.feishuSubject) await trialAuth(req);
+   return trials.status(scope(req),id);
+  },changed=>trials.watch(scope(req),id,changed),s=>s.state!=='running',{
    kind:'document_trial',terminalOutcome:s=>s.state==='failed'?'error':s.state==='cancelled'?'cancelled':'completed',
   });
  });

@@ -1,3 +1,11 @@
+## FunASR ACK CPU 按任务启停只读核对（2026-11-30）
+
+App HEAD 为 `fe6a02c12794029dba620ab7ffd85b1f464e4de8`，工作区干净。`lib/features/inspiration/data/inspiration_store.dart` 仍把录音落为本地 `recording.m4a`，文件 SHA-256 为 `f30eafb32c6ea6ac6c2472688cd67274fe1f88ce2d51b77e89c10875d2ed5065`。该 checkout 尚未接入云端 ASR 任务查询。
+
+Server 继续使用现有资产创建、详情和任务查询接口。通过隔离集成测试核对原始 `resourceId` 关联、`queued` 任务查询和 `contentStatus` 写回。CPU 节点池启动、并发准入和结果确认由 Worker 处理。 [算力运行手册](runbooks/funasr-compute.md#测试环境-ack-cpu-按任务启停)
+
+SenseVoiceSmall CPU 2.0 工作流沿用同一套客户端请求和状态。现有 App checkout 未读取 Pod 容量或调用 FunASR，动态配额、提交重放和一次回调后的查询兜底由 Server 处理。
+
 ## FunASR 录音转写只读核对（2026-11-25）
 
 核对 App 提交 `fe6a02c12794029dba620ab7ffd85b1f464e4de8`，工作区干净。App 在 `lib/features/inspiration/presentation/record_inspiration_sheet.dart` 向本地灵感存储交付 `audioPath`，`lib/features/inspiration/data/inspiration_store.dart` 将 M4A 文件复制到本地目录。共享上传组件可从上传完成响应读取 `resourceId`，当前 App 源码尚未将该录音传入 Server 的资产创建接口，也未订阅服务端转写状态。文字听写继续由 `InspirationDictation` 使用系统 `SpeechToText`。

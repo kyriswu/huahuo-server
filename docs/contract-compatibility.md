@@ -396,6 +396,8 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 
 启用自动转写时，`POST /api/v1/content-assets` 创建带唯一原始音频的无正文资产后，列表及详情从 `processing` 推进到 `ready` 或 `failed`。沿用原有创建响应、状态枚举和音频播放接口。转写任务沿用现有账号级 Task 接口，类型为 `content-asset.transcribe`。Apifox 已更新并回读已有创建、列表和详情的描述。 [创建](https://app.apifox.com/project/8965877/apis/api-539018651) · [列表](https://app.apifox.com/project/8965877/apis/api-539018656) · [详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
+ACK CPU 2.0 对账时，如果 FunASR 已确认交付而 Server 在任务锁内找不到本地事件，任务进入 `failed`。现有 `GET /api/v1/tasks/{taskId}` 的 `data.task.error.code` 返回 `FUNASR_DELIVERY_RECONCILIATION_REQUIRED`，`retryable` 为 `false`。客户端可继续按原有任务失败或资产失败状态展示。 [任务路由](../src/modules/tasks/routes.ts) · [FunASR 运行手册](runbooks/funasr-compute.md#测试环境-ack-cpu-按任务启停)
+
 有效标签由 `content_asset_tags` 维护，自动提取由 `content-asset.tag-extract` 执行。标签写入使用标签自己的 ETag。 [标签与图谱](runbooks/p06-tags.md)
 
 App 只读依据见 [App 源码参照](app-reference.md)。Server 中的搜索路由是当前技术实现。 [搜索业务边界](runbooks/search-status.md)

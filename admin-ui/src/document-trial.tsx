@@ -1,4 +1,4 @@
-import {Alert,Button,Input,Skeleton,Tabs,Tag} from 'antd';
+import {Alert,Button,Input,Skeleton,Tabs} from 'antd';
 import {useEffect,useRef,useState} from 'react';
 import {AdminApiError,adminRequest,type AdminIdentity} from './session';
 interface TrialStatus {id:string;state:'running'|'completed'|'failed'|'cancelled';phase:string;fileName?:string;configRevision:number;configHash?:string;nodeId?:string;metrics:Record<string,number>;error?:string;}
@@ -40,7 +40,7 @@ export function DocumentTrial({open,admin,csrfToken,onSessionExpired,onOpenConfi
  },[id,writable,refresh,onSessionExpired,open]);
  const headers={'X-CSRF-Token':csrfToken??''};
  async function submit(){
-  if(!cap?.parserEnabled||!writable)return;setError(undefined);if(!url.trim()){setError('请填写 OSS 文件链接。');return;}
+  if(!cap?.parserEnabled||!writable||submitting||job?.state==='running')return;setError(undefined);if(!url.trim()){setError('请填写 OSS 文件链接。');return;}
   setSubmitting(true);setOutput(undefined);setJob(undefined);
   try{
    const next=await adminRequest<TrialStatus>('document-trials',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({fileUrl:url.trim()})});
@@ -52,21 +52,85 @@ export function DocumentTrial({open,admin,csrfToken,onSessionExpired,onOpenConfi
  const markdown=first?.content??'';
  function download(kind:'md'|'json'){const text=kind==='md'?markdown:JSON.stringify(raw,null,2);const link=document.createElement('a'),href=URL.createObjectURL(new Blob([text],{type:kind==='md'?'text/markdown;charset=utf-8':'application/json'}));link.href=href;link.download=(job?.fileName?.replace(/\.[^.]+$/,'')||'document')+'.'+kind;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}
  const active=submitting||job?.state==='running';
- return <div className="grid min-w-0 gap-5 pt-2">
-  <div><p className="max-w-prose text-sm leading-6 text-console-muted">使用已保存的配置直接试用解析服务，只查看临时结果。</p><p className="mt-1 text-xs leading-5 text-console-muted">关闭弹窗后试用仍会继续。刷新页面或服务重启后，请重新开始；解析节点需已启动且可访问。</p></div>
-  {!writable&&<Alert type="info" showIcon title="试用需要超级管理员权限。"/>}
-  {error&&<Alert type="error" showIcon title={error} action={<Button size="small" onClick={()=>setRefresh(n=>n+1)}>刷新状态</Button>}/>}
-  {loading?<Skeleton active paragraph={{rows:5}}/>:writable&&cap&&<section>
-   <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-semibold">选择文档</h2><span className="text-xs text-console-muted">配置版本 {cap.configRevision} · 候选节点 {cap.onlineNodes.length}</span></div>
-   {!cap.parserEnabled&&<div className="mb-5"><Alert type="info" showIcon title="尚未配置文档解析节点" description={<>所有文件均由外部服务解析。请在<button type="button" onClick={onOpenConfiguration} className="cursor-pointer underline">文档节点</button>中核对配置，并预先启动解析服务。</>}/></div>}
-   <div className="mt-5"><label htmlFor="trial-url" className="mb-2 block text-sm font-medium">OSS 文件链接</label><Input id="trial-url" value={url} onChange={e=>setUrl(e.target.value)} disabled={active} placeholder="粘贴完整 OSS 链接，保留签名查询参数" autoComplete="off"/></div>
-   <p className="mt-3 text-xs leading-5 text-console-muted">请先将文件上传到 OSS。支持 PDF、Word、Excel、PPT、TXT、Markdown、CSV，由解析服务直接读取链接并执行文件大小限制。结果临时保留 {Math.round(cap.retentionSeconds/60)} 分钟，服务重启后不保留。图片按解析服务配置保存到 OSS，本窗口不登记为业务素材。</p>
-   <div className="mt-5 flex flex-wrap gap-3"><Button type="primary" loading={submitting} disabled={!cap.parserEnabled||job?.state==='running'} onClick={()=>void submit()}>开始试用</Button>{job?.state==='running'&&<Button onClick={()=>void cancel()} loading={cancelling}>取消本次试用</Button>}</div>
-  </section>}
-  {job&&<section className="border-t border-console-line pt-5" aria-live="polite"><div className="flex flex-wrap items-center gap-3"><h2 className="text-base font-semibold">解析状态</h2><Tag color={job.state==='completed'?'green':job.state==='failed'?'red':'default'}>{stateNames[job.state]}</Tag><span className="text-sm text-console-muted">{phases[job.phase]??job.phase}</span></div>
-   <p className="mt-2 break-all text-xs text-console-muted">{job.fileName??'正在准备请求'} · {job.id}</p>
-   <dl className="mt-5 grid gap-5 sm:grid-cols-2">{[['totalMs','总耗时'],['parseMs','外部解析']].map(([key,label])=><div key={key}><dt className="text-xs text-console-muted">{label}</dt><dd className="mt-1 text-lg tabular-nums">{job.metrics[key!]===undefined?'—':(job.metrics[key!]!/1000).toFixed(3)+' 秒'}</dd></div>)}</dl>
-  </section>}
-  {raw&&<section className="min-w-0 border-t border-console-line pt-5"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-semibold">解析结果</h2><div className="flex gap-2"><Button onClick={()=>download('md')}>下载 Markdown</Button><Button onClick={()=>download('json')}>下载 JSON</Button></div></div><Tabs activeKey={resultTab} onChange={setResultTab} items={[{key:'markdown',label:'完整 Markdown'},{key:'json',label:'完整 JSON'}]}/><Input.TextArea aria-label={resultTab==='markdown'?'完整 Markdown 结果':'完整 JSON 结果'} readOnly rows={20} value={resultTab==='markdown'?markdown:JSON.stringify(raw,null,2)} className="font-mono text-xs"/></section>}
- </div>;
+ const jobPhase = job && (phases[job.phase] ?? job.phase);
+  return (
+    <div className="document-trial">
+      <p className="configuration-help">
+        使用已保存的配置运行解析。关闭弹窗后，当前任务会继续处理。刷新页面或服务重启后需重新开始。
+      </p>
+      {!writable && <Alert type="info" showIcon title="试用需要超级管理员权限。" />}
+      {error && <Alert type="error" showIcon title={error}
+        action={<Button size="small" onClick={() => setRefresh(current => current + 1)}>刷新状态</Button>} />}
+      {loading ? (
+        <div aria-busy="true" aria-label="正在加载文档解析配置"><Skeleton active paragraph={{ rows: 5 }} /></div>
+      ) : writable && cap && (
+        <section className="trial-section" aria-labelledby="trial-file-title">
+          <header className="trial-heading">
+            <h2 id="trial-file-title">选择文档</h2>
+            <div className="trial-metadata">
+              <span>配置版本 {cap.configRevision}</span>
+              <span>候选节点 {cap.onlineNodes.length}</span>
+            </div>
+          </header>
+          {!cap.parserEnabled && <Alert type="info" showIcon title="尚未配置文档解析节点"
+            description={<>文件由外部服务解析。请在 <button type="button" onClick={onOpenConfiguration} className="cursor-pointer underline">处理节点</button> 中核对配置，并提前启动解析服务。</>} />}
+          <form className="trial-submit" onSubmit={event => { event.preventDefault(); void submit(); }}>
+            <div>
+              <label htmlFor="trial-url" className="trial-label">OSS 文件链接</label>
+              <Input id="trial-url" value={url} onChange={event => setUrl(event.target.value)} disabled={active}
+                placeholder="粘贴完整 OSS 链接，保留签名参数" autoComplete="off" aria-describedby="trial-file-hint" />
+            </div>
+            <p className="configuration-help" id="trial-file-hint">
+              支持 PDF、Word、Excel、PPT、TXT、Markdown、CSV。解析服务直接读取链接并限制文件大小。
+              结果保留 {Math.round(cap.retentionSeconds / 60)} 分钟，服务重启后清除。图片按服务配置保存到 OSS，试用不会登记为业务素材。
+            </p>
+            <div className="trial-actions">
+              <Button type="primary" htmlType="submit" loading={submitting} disabled={!cap.parserEnabled || job?.state === 'running'}>开始试用</Button>
+              {job?.state === 'running' && <Button onClick={() => void cancel()} loading={cancelling}>取消本次试用</Button>}
+            </div>
+          </form>
+        </section>
+      )}
+      {job && <section className="trial-section" aria-labelledby="trial-status-title" aria-live="polite">
+        <header className="trial-heading">
+          <h2 id="trial-status-title">解析状态</h2>
+          <div className="trial-metadata">
+            <span className="configuration-status" data-state={job.state}>{stateNames[job.state]}</span>
+            {jobPhase !== stateNames[job.state] && <span>{jobPhase}</span>}
+          </div>
+        </header>
+        <p className="configuration-help">{job.fileName ?? '正在准备请求'} · <code>{job.id}</code></p>
+        <dl className="trial-metrics">
+          {([{ key: 'totalMs', label: '总耗时' }, { key: 'parseMs', label: '外部解析' }] as const).map(metric => {
+            const milliseconds = job.metrics[metric.key];
+            return <div key={metric.key}>
+              <dt>{metric.label}</dt>
+              <dd>{milliseconds === undefined ? '—' : `${(milliseconds / 1000).toFixed(3)} 秒`}</dd>
+            </div>;
+          })}
+        </dl>
+      </section>}
+      {raw && <section className="trial-section trial-results" aria-labelledby="trial-result-title">
+        <header className="trial-heading">
+          <h2 id="trial-result-title">解析结果</h2>
+          <div className="trial-actions">
+            <Button onClick={() => download('md')}>下载 Markdown</Button>
+            <Button onClick={() => download('json')}>下载 JSON</Button>
+          </div>
+        </header>
+        <Tabs activeKey={resultTab} onChange={setResultTab} items={[
+          {
+            key: 'markdown',
+            label: '完整 Markdown',
+            children: <Input.TextArea aria-label="完整 Markdown 结果" readOnly rows={16} value={markdown} className="font-mono text-xs" />,
+          },
+          {
+            key: 'json',
+            label: '完整 JSON',
+            children: <Input.TextArea aria-label="完整 JSON 结果" readOnly rows={16} value={JSON.stringify(raw, null, 2)} className="font-mono text-xs" />,
+          },
+        ]} destroyOnHidden />
+      </section>}
+    </div>
+  );
 }

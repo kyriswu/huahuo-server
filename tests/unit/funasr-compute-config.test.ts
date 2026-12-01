@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFunAsrCompute, loadFunAsrComputeConfig } from '../../src/integrations/funasr-compute/index.js';
 import { FixedFunAsrCompute } from '../../src/integrations/funasr-compute/fixed.js';
-import { checkFunAsrReady } from '../../src/integrations/funasr-compute/health.js';
+import { checkFunAsrReady, readFunAsrCpuCapacity } from '../../src/integrations/funasr-compute/health.js';
+import { loadFunAsrWorkflowConfig } from '../../src/config/funasr.js';
+
+const ackEnvironment = {
+  APP_ENV: 'test', FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true',
+  FUNASR_ACK_REGION_ID: 'cn-beijing', FUNASR_ACK_CLUSTER_ID: 'c0123456789abcdef', FUNASR_ACK_NODE_POOL_ID: 'np0123456789abcdef',
+  FUNASR_ACK_BASE_URL: 'http://funasr-cpu.test:8000', FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://api.test',
+  FUNASR_API_TOKEN: 'test-token', ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-ram-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-ram-secret',
+};
 
 const acsEnvironment = {
   FUNASR_COMPUTE_PROVIDER: 'acs',
@@ -17,6 +25,30 @@ const acsEnvironment = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('FunASR compute configuration', () => {
+  it('enables ACK CPU only with the explicit switch in the test environment', () => {
+    const callback = { FUNASR_CALLBACK_SECRET: 'x'.repeat(32), FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true' };
+    expect(loadFunAsrWorkflowConfig('api-server', { ...callback, APP_ENV: 'test' }, 'disabled')).toMatchObject({ role: 'api-server' });
+    expect(() => loadFunAsrWorkflowConfig('api-server', { ...callback, APP_ENV: 'production' }, 'disabled')).toThrow('INVALID_CONFIG:APP_ENV');
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, APP_ENV: 'development' })).toThrow('INVALID_CONFIG:APP_ENV');
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_SCALING_ENABLED: 'false' })).toThrow('INVALID_CONFIG:FUNASR_ACK_SCALING_ENABLED');
+  });
+
+  it('validates the worker target, credentials, and configurable cold startup and capacity', () => {
+    const dynamic = loadFunAsrWorkflowConfig('worker', ackEnvironment, 'disabled');
+    expect(dynamic).toMatchObject({
+      idleMs: 300_000,
+      compute: { provider: 'ack-cpu', startupTimeoutMs: 600_000, baseUrl: ackEnvironment.FUNASR_ACK_BASE_URL },
+    });
+    expect(dynamic).not.toHaveProperty('compute.submissionConcurrency');
+    expect(loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_SUBMISSION_CONCURRENCY: '' })).not.toHaveProperty('submissionConcurrency');
+    expect(loadFunAsrWorkflowConfig('worker', { ...ackEnvironment, FUNASR_IDLE_MS: '12000',
+      FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '90', FUNASR_ACK_SUBMISSION_CONCURRENCY: '3' }, 'disabled')).toMatchObject({
+      idleMs: 12_000, compute: { startupTimeoutMs: 90_000, submissionConcurrency: 3 },
+    });
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_NODE_POOL_ID: '../other-pool' })).toThrow('INVALID_CONFIG:FUNASR_ACK_NODE_POOL_ID');
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_SUBMISSION_CONCURRENCY: '0' })).toThrow('INVALID_CONFIG:FUNASR_ACK_SUBMISSION_CONCURRENCY');
+    expect(() => loadFunAsrWorkflowConfig('worker', { ...ackEnvironment, ALIYUN_RAM_ACCESS_KEY_SECRET: '' }, 'disabled')).toThrow('INVALID_CONFIG:ALIYUN_RAM_ACCESS_KEY_SECRET');
+  });
   it('defaults to disabled without requiring Kubernetes credentials', () => {
     expect(loadFunAsrComputeConfig({})).toEqual({ provider: 'disabled' });
     expect(createFunAsrCompute(loadFunAsrComputeConfig({}))).toBeNull();
@@ -173,6 +205,28 @@ describe('FunASR compute readiness', () => {
   ])('rejects incompatible or oversized readiness responses', async response => {
     vi.stubGlobal('fetch', vi.fn(async () => response()));
     await expect(checkFunAsrReady('http://funasr.internal:8000')).resolves.toBe(false);
+  });
+
+  it.each([[200, 'cpu', true], [202, 'cpu', false], [503, 'cpu', false], [200, 'cuda:0', false]] as const)(
+    'requires HTTP 200 and CPU device for the ACK pool (%s, %s)', async (status, device, expected) => {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'ready', device, max_concurrency: 2 }, { status })));
+      await expect(checkFunAsrReady('http://funasr.internal:8000', undefined, 'cpu')).resolves.toBe(expected);
+    },
+  );
+  it.each([1, 2, 4, 8])('returns the ready CPU Pod capacity of %s', async maxConcurrency => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'ready', device: 'cpu', max_concurrency: maxConcurrency })));
+    await expect(readFunAsrCpuCapacity('http://funasr.internal:8000')).resolves.toBe(maxConcurrency);
+  });
+
+  it.each([undefined, 0, -1, 1.25, '4', 2_147_483_648])('rejects invalid CPU capacity %s', async maxConcurrency => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'ready', device: 'cpu', max_concurrency: maxConcurrency })));
+    await expect(readFunAsrCpuCapacity('http://funasr.internal:8000')).resolves.toBeNull();
+    await expect(checkFunAsrReady('http://funasr.internal:8000', undefined, 'cpu')).resolves.toBe(false);
+  });
+
+  it('requires ready status before exposing CPU capacity', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ status: 'starting', device: 'cpu', max_concurrency: 2 })));
+    await expect(readFunAsrCpuCapacity('http://funasr.internal:8000')).resolves.toBeNull();
   });
 
   it('propagates a caller abort', async () => {

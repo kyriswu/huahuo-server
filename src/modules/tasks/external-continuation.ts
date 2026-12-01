@@ -4,9 +4,11 @@ import { enqueueIntent, event, type TaskRow } from './model.js';
 import { DomainError } from '../../lib/domain-error.js';
 
 /** Caller holds the owned attempt's row lock and has already checked for an early callback. */
-export async function deferTaskAttemptTx(tx: pg.PoolClient, task: TaskRow, attempt: Attempt, delayMs: number) {
-  const state = task.cancel_requested_at ? 'cancel_requested' : 'waiting_external';
+export async function deferTaskAttemptTx(tx: pg.PoolClient, task: TaskRow, attempt: Attempt, delayMs: number,
+  waitState: 'queued' | 'waiting_external' = 'waiting_external') {
+  const state = task.cancel_requested_at ? 'cancel_requested' : waitState;
   const updated = await tx.query(`UPDATE tasks SET state=$3, lease_owner=NULL, lease_until=NULL, version=version+1,
+    resume_count=CASE WHEN $3='queued' THEN attempt_no ELSE resume_count END,
     available_at=now()+$2*interval '1 millisecond', error_code=NULL, retryable=false
     WHERE id=$1 AND state='running' AND version=$4 AND attempt_no=$5 AND lease_owner=$6 AND lease_until>clock_timestamp()`,
   [task.id, delayMs, state, attempt.version, attempt.attempt, attempt.owner]);

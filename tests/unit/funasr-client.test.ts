@@ -88,6 +88,21 @@ describe('FunASR async HTTP client', () => {
     expect(fetchImpl).toHaveBeenCalledWith(new URL(`http://fixture.test/v1/tasks/${taskId}/result`), expect.objectContaining({ redirect: 'error' }));
   });
 
+  it('requires the FunASR task-store response before inferring remote loss in ACK mode', async () => {
+    const missing = () => Response.json({ detail: 'Task not found; tasks are not restored after a service restart' }, { status: 404 });
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ detail: 'Not Found' }, { status: 404 }))
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }))
+      .mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(missing());
+    const client = new FunAsrClient({ apiToken: token, fetchImpl, strictTaskNotFound: true });
+    const origin = 'http://fixture.test';
+    await expect(client.result(origin, taskId)).rejects.toMatchObject({ code: 'FUNASR_TASK_NOT_FOUND_UNVERIFIED', retryable: true, status: 404 });
+    await expect(client.ack(origin, taskId, eventId)).rejects.toMatchObject({ code: 'FUNASR_TASK_NOT_FOUND_UNVERIFIED', retryable: true });
+    await expect(client.result(origin, taskId)).resolves.toEqual({ state: 'missing' });
+    await expect(client.ack(origin, taskId, eventId)).resolves.toBe('missing');
+  });
+
   it('validates a result against its requested task ID and acknowledges only an exact match', async () => {
     const fetchImpl = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({ ...success, task_id: 'task_' + 'c'.repeat(32) }))
@@ -121,6 +136,47 @@ describe('FunASR async HTTP client', () => {
     await expect(submit()).rejects.toMatchObject({ code: 'FUNASR_PROVIDER_HTTP_ERROR', retryable: true, status: 503 });
     await expect(submit()).rejects.toMatchObject({ code: 'FUNASR_SUBMIT_RESPONSE_INVALID', retryable: true });
     expect(fetchImpl).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ['2', 2000],
+    ['0', 0],
+    [new Date((now + 35) * 1000).toUTCString(), 35_000],
+    [new Date((now - 35) * 1000).toUTCString(), 0],
+    [undefined, undefined],
+    ['1.5', undefined],
+    ['-2', undefined],
+    ['2, 3', undefined],
+    ['99999999999999999', undefined],
+  ])('exposes a valid 429 Retry-After (%s) to the task scheduler', async (header, expectedMs) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ detail: 'Inference is busy; retry later' }, {
+      status: 429, headers: header === undefined ? {} : { 'Retry-After': header },
+    }));
+    const client = new FunAsrClient({ apiToken: token, fetchImpl });
+    try {
+      await expect(client.submit('http://fixture.test', {
+        body: Readable.from([Buffer.from([7])]), filename: 'fixture.wav', mimeType: 'audio/wav', sizeBytes: 1,
+        callbackUrl: 'http://server.internal/callback', idempotencyKey: 'stable-key',
+      })).rejects.toMatchObject({ code: 'FUNASR_PROVIDER_HTTP_ERROR', retryable: true, status: 429, retryAfterMs: expectedMs });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally { clock.mockRestore(); }
+  });
+
+  it('reads Retry-After when FunASR refuses the request before reading the audio', async () => {
+    const baseUrl = await listen((_request, response) => {
+      response.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' });
+      response.end(JSON.stringify({ detail: 'Inference is busy; retry later' }));
+    });
+    const client = new FunAsrClient({ apiToken: token });
+    const chunk = Buffer.alloc(1024 * 1024);
+    async function* audio() {
+      for (let i = 0; i < 5; i++) yield chunk;
+    }
+    await expect(client.submit(baseUrl, {
+      body: Readable.from(audio()), filename: 'fixture.wav', mimeType: 'audio/wav', sizeBytes: 5 * chunk.length,
+      callbackUrl: 'http://server.internal/callback', idempotencyKey: 'stable-key',
+    })).rejects.toMatchObject({ code: 'FUNASR_PROVIDER_HTTP_ERROR', status: 429, retryAfterMs: 2000 });
   });
 
   it('enforces the maximum result payload before parsing', async () => {
