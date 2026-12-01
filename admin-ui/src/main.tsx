@@ -38,7 +38,7 @@ function loginError(error: unknown) {
   return '暂时无法登录，请稍后再试。';
 }
 
-function SignIn({ onSignedIn }: { onSignedIn: (session: AdminSession) => void }) {
+function SignIn({ onSignedIn, autoLogin }: { onSignedIn: (session: AdminSession) => void; autoLogin: boolean }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -46,11 +46,17 @@ function SignIn({ onSignedIn }: { onSignedIn: (session: AdminSession) => void })
   useEffect(() => {
     const controller = new AbortController();
     adminRequest<{ feishu: boolean }>('login-method', { signal: controller.signal }).then(
-      settings => { if (!controller.signal.aborted) setMethod(settings.feishu ? 'feishu' : 'password'); },
+      settings => {
+        if (controller.signal.aborted) return;
+        setMethod(settings.feishu ? 'feishu' : 'password');
+        if (settings.feishu && autoLogin && !new URLSearchParams(window.location.search).has('feishu')) {
+          window.location.replace('/admin/api/v1/feishu/start');
+        }
+      },
       () => { if (!controller.signal.aborted) setMethod('unavailable'); },
     );
     return () => controller.abort();
-  }, []);
+  }, [autoLogin]);
 
   async function submit(credentials: Credentials) {
     setSubmitting(true);
@@ -96,6 +102,7 @@ function AdminApp() {
   const [state, setState] = useState<SessionState>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [autoLogin, setAutoLogin] = useState(true);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -126,9 +133,13 @@ function AdminApp() {
     setError(undefined);
     try {
       await logout(session.csrfToken);
+      setAutoLogin(false);
       setState({ kind: 'signed-out' });
     } catch (cause) {
-      if (cause instanceof AdminApiError && cause.status === 401) setState({ kind: 'signed-out' });
+      if (cause instanceof AdminApiError && cause.status === 401) {
+        setAutoLogin(false);
+        setState({ kind: 'signed-out' });
+      }
       else setError('暂时无法退出，请重试。');
     } finally {
       setLoggingOut(false);
@@ -139,7 +150,7 @@ function AdminApp() {
     return <AdminConsole admin={state.session.admin} csrfToken={state.session.csrfToken} onLogout={() => void signOut(state.session)} loggingOut={loggingOut} error={error} onSessionExpired={sessionExpired} />;
   }
   if (state.kind === 'signed-out') {
-    return <SignIn onSignedIn={session => setState({ kind: 'signed-in', session })} />;
+    return <SignIn autoLogin={autoLogin} onSignedIn={session => setState({ kind: 'signed-in', session })} />;
   }
   if (state.kind === 'denied') {
     return <SignInFrame><h1>暂无后台权限</h1><p>请联系花火 Auth 授权管理员。调整后可重新检查。</p><Button onClick={() => setAttempt(current => current + 1)}>重新检查</Button></SignInFrame>;
