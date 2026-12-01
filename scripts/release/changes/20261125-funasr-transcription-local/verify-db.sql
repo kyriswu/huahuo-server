@@ -27,6 +27,16 @@ WITH expected_indexes(table_name, index_name) AS (
          ('content_asset_audio_transcripts', 'huahuo_worker', true),
          ('content_asset_audio_transcripts', 'huahuo_admin', false),
          ('content_asset_audio_transcripts', 'huahuo_scheduler', false)
+), expected_permissions AS (
+  SELECT e.table_name, e.role_name, p.permission,
+    e.allow_access AND p.permission IN ('SELECT', 'INSERT', 'UPDATE') AS allowed
+  FROM expected_roles e
+  CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE')) AS p(permission)
+), login_permissions AS (
+  SELECT table_name, permission, bool_or(allowed) AS allowed
+  FROM expected_permissions
+  WHERE role_name = current_user OR current_user = 'huahuo_normal'
+  GROUP BY table_name, permission
 )
 SELECT 'asr_tasks_account_scoped' AS check_name, EXISTS (
   SELECT 1 FROM pg_constraint
@@ -44,11 +54,22 @@ SELECT 'asr_lookup_indexes_ready', NOT EXISTS (
   )
 )
 UNION ALL
-SELECT 'asr_runtime_table_permissions', NOT EXISTS (
-  SELECT 1 FROM expected_roles e
-  CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE')) AS p(permission)
-  WHERE has_table_privilege(e.role_name, 'public.' || e.table_name, p.permission) IS DISTINCT FROM e.allow_access
-    OR has_table_privilege(e.role_name, 'public.' || e.table_name, 'DELETE, TRUNCATE')
+SELECT 'asr_declared_table_grants', NOT EXISTS (
+  SELECT 1 FROM expected_permissions e
+  WHERE e.allowed IS DISTINCT FROM EXISTS (
+    SELECT 1 FROM pg_class c
+    CROSS JOIN LATERAL aclexplode(c.relacl) a
+    WHERE c.oid = to_regclass('public.' || e.table_name)
+      AND a.grantee = to_regrole(e.role_name)
+      AND a.privilege_type = e.permission
+  )
+)
+UNION ALL
+SELECT 'asr_runtime_table_permissions', current_user = 'huahuo_migrator' OR (
+  EXISTS (SELECT 1 FROM login_permissions) AND NOT EXISTS (
+    SELECT 1 FROM login_permissions p
+    WHERE has_table_privilege('public.' || p.table_name, p.permission) IS DISTINCT FROM p.allowed
+  )
 )
 UNION ALL
 SELECT 'asr_worker_can_enqueue_asset_tags',

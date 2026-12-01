@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
@@ -93,6 +93,16 @@ describe('release database gates on real isolated PostgreSQL', () => {
       await expect(runDatabaseAssertions(migrator, sql)).resolves.toBe(1);
       await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_VERIFICATION_FAILED');
     } finally { await pool.query(`GRANT SELECT ON public.${table} TO huahuo_api`); }
+  });
+  it('checks both explicit ASR grants and the connected account’s effective permissions', async () => {
+    const sql = await readFile('scripts/release/changes/20261125-funasr-transcription-local/verify-db.sql', 'utf8');
+    const checks = await runDatabaseAssertions(applicationRole, sql);
+    await expect(runDatabaseAssertions(migrator, sql)).resolves.toBe(checks);
+    await pool.query('GRANT DELETE ON public.funasr_jobs TO PUBLIC');
+    try {
+      await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
+    } finally { await pool.query('REVOKE DELETE ON public.funasr_jobs FROM PUBLIC'); }
+    await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
   });
   it('does not initialize or recreate migration history when the target has no history table', async () => {
     // This fixture hides only the isolated test DB history, then restores the
