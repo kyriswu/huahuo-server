@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261202-admin-auto-sso",
-  "baseRevision": "b7b428d655d05a32ad77173c9994d2343caed5e1",
+  "id": "20261202-development-auth",
+  "baseRevision": "7bfe4e64ff3ab6ab68bbd633358ef2b173096d56",
   "services": [
     "admin"
   ],

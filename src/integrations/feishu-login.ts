@@ -34,11 +34,11 @@ export interface FeishuLoginConfig {
 
 const opaque = /^[A-Za-z0-9_-]{43}$/;
 
-function configuredOrigin(value: string | undefined, internal = false) {
+function configuredOrigin(value: string | undefined, internal = false, development = false) {
   const u = new URL(value || 'invalid:');
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
   const cluster = /^huahuo-auth(?:\.[a-z0-9-]+\.svc(?:\.cluster\.local)?)?$/.test(u.hostname);
-  if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && (local || (internal && cluster))))
+  if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && (local || (internal && cluster) || development)))
     || u.username || u.password || u.search || u.hash || u.pathname !== '/') throw new Error('Invalid Feishu login origin');
   return u.origin;
 }
@@ -49,7 +49,7 @@ export function feishuLoginConfig(env: Record<string, string | undefined>, appOr
   const token = env.HUAHUO_AUTH_CLIENT_SECRET || '', environment = env.HUAHUO_AUTH_ENVIRONMENT || '';
   if (token.length < 32 || !/^[A-Za-z0-9_-]{1,128}$/.test(environment)) throw new Error('Invalid Feishu login client configuration');
   return { service: configuredOrigin(env.HUAHUO_AUTH_URL, true), publicOrigin: configuredOrigin(env.HUAHUO_AUTH_PUBLIC_ORIGIN),
-    appOrigin: configuredOrigin(appOrigin), token, environment };
+    appOrigin: configuredOrigin(appOrigin, false, environment === 'development'), token, environment };
 }
 
 export class FeishuLoginError extends Error {
@@ -90,7 +90,9 @@ export function flowCookie(config: FeishuLoginConfig, client: string, path: stri
 export async function startFeishuLogin(config: FeishuLoginConfig, client: string, callbackPath: string) {
   const verifier = randomBytes(32).toString('base64url');
   const challenge = createHash('sha256').update(verifier).digest('base64url');
-  const result = await post(config, client, 'flows', { challenge });
+  const body: { challenge: string; callback?: string } = { challenge };
+  if (config.environment === 'development') body.callback = config.appOrigin + callbackPath;
+  const result = await post(config, client, 'flows', body);
   if (typeof result?.flow !== 'string' || !opaque.test(result.flow)) throw new FeishuLoginError(503);
   return { location: config.publicOrigin + '/login?flow=' + result.flow, cookie: flowCookie(config, client, callbackPath, verifier) };
 }
