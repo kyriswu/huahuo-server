@@ -54,6 +54,14 @@ describe('FunASR compute configuration', () => {
     expect(createFunAsrCompute(loadFunAsrComputeConfig({}))).toBeNull();
   });
 
+  it('configures the VPC ACK endpoint and rejects arbitrary hosts', () => {
+    expect(loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_ENDPOINT_MODE: 'vpc' }))
+      .toMatchObject({ provider: 'ack-cpu', endpointMode: 'vpc' });
+    expect(loadFunAsrComputeConfig(ackEnvironment)).not.toHaveProperty('endpointMode');
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_ENDPOINT_MODE: 'https://other.example' }))
+      .toThrow('INVALID_CONFIG:FUNASR_ACK_ENDPOINT_MODE');
+  });
+
   it('configures the fixed endpoint without Kubernetes credentials', () => {
     expect(loadFunAsrComputeConfig({
       FUNASR_COMPUTE_PROVIDER: 'fixed',

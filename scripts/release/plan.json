@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261202-auth-notifications",
-  "baseRevision": "19ee50fc3872bd50bc8d8a30c1ca250999a89dc0",
+  "baseRevision": "63d3d756a2c5707e91052536425704b58c23a5da",
   "services": [
     "api-server",
     "admin",
@@ -13,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "实际 test ACK 已完成 recorder 与自动发布验收并更新到 19ee50f。本期仅切换通知传输，不增加 SQL，不重新执行 0009–0014。"
+      "reason": "以实际已成功发布的 FunASR ACK/VPC 版本为基准。本期仅切换通知传输，没有新增 SQL、任务或客户端 API 变更，不重跑已应用迁移。"
     }
   },
   "configuration": {

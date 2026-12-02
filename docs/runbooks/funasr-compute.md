@@ -20,6 +20,7 @@ APP_ENV=test
 FUNASR_COMPUTE_PROVIDER=ack-cpu
 FUNASR_ACK_SCALING_ENABLED=true
 FUNASR_ACK_REGION_ID=cn-beijing
+FUNASR_ACK_ENDPOINT_MODE=vpc
 FUNASR_ACK_CLUSTER_ID=c0123456789abcdef0123456789abcdef
 FUNASR_ACK_NODE_POOL_ID=np0123456789abcdef0123456789abcdef
 FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000
@@ -30,6 +31,8 @@ FUNASR_COMPUTE_CALLBACK_ORIGIN=http://huahuo-api.ns-applications.svc.cluster.loc
 FUNASR_CALLBACK_SECRET=<existing-funasr-callback-secret>
 FUNASR_API_TOKEN=<existing-funasr-api-token>
 ```
+
+测试 ACK 内的 Worker 使用 `FUNASR_ACK_ENDPOINT_MODE=vpc` 访问阿里云同地域 VPC 接入点。默认使用 `public`，适用于从 VPC 外调用的环境。 [ACK API 接入点](https://www.alibabacloud.com/help/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-endpoint)
 
 Worker 在节点池达到 `1` 且 `/readyz` 返回 HTTP 200、`status: ready`、`device: cpu` 及正整数 `max_concurrency` 后才提交。各副本在同一个数据库锁内使用 Pod 容量分配名额。`FUNASR_ACK_SUBMISSION_CONCURRENCY` 留空即随 Pod 调整。填写时取 Pod 容量与配置值中的较小值。已有测试配置若曾固定为 `1`，希望使用全部 Pod 容量时移除该值。CPU 镜像默认每路使用四个线程，并按 Pod 可见 CPU 和内存自动决定路数。上传中、提交结果未知、推理中和待确认结果均占用名额。 [FunASR 接口契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#同步转写与业务调度)
 

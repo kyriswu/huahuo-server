@@ -3,6 +3,7 @@ import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { RetryOptions, RuntimeOptions } from '@darabonba/typescript';
 
 export type AckNodePoolSize = 0 | 1;
+export type AckEndpointMode = 'public' | 'vpc';
 
 export interface AckNodePoolSnapshot {
   desiredSize: AckNodePoolSize;
@@ -19,6 +20,7 @@ export interface AckNodePoolConnection {
   regionId: string;
   clusterId: string;
   nodePoolId: string;
+  endpointMode?: AckEndpointMode;
   credentials: () => Promise<{ accessKeyId: string; accessKeySecret: string; securityToken?: string }>;
 }
 
@@ -55,7 +57,8 @@ export class AliyunAckNodePool implements AckNodePool {
     }
     this.connection = { ...connection };
     this.path = `/clusters/${clusterId}/nodepools/${nodePoolId}`;
-    this.endpoint = loopback?.host ?? `cs.${regionId}.aliyuncs.com`;
+    const service = connection.endpointMode === 'vpc' ? 'cs-vpc' : 'cs';
+    this.endpoint = loopback?.host ?? `${service}.${regionId}.aliyuncs.com`;
     this.protocol = loopback ? 'HTTP' : 'HTTPS';
   }
 

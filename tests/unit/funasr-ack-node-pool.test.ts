@@ -50,6 +50,13 @@ function pool(desiredSize = 0, totalNodes = 0, state = 'active') {
 }
 
 describe('ACK CPU node pool control', () => {
+  it('selects the official regional VPC hostname when requested', () => {
+    const internal = new AliyunAckNodePool({ ...connection, endpointMode: 'vpc' });
+    const standard = new AliyunAckNodePool(connection);
+    expect(Reflect.get(internal, 'endpoint')).toBe('cs-vpc.cn-beijing.aliyuncs.com');
+    expect(Reflect.get(standard, 'endpoint')).toBe('cs.cn-beijing.aliyuncs.com');
+  });
+
   it('signs the official describe and modify requests and only mutates the fixed pool and desired count', async () => {
     let size = 0;
     const { url, requests } = await mockAck(request => {
