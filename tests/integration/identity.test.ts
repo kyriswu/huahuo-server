@@ -406,6 +406,25 @@ describe('P02 real PG identity and scope',()=>{
    expect(session.user.userId).toMatch(/^[a-f0-9-]{36}$/);
   }finally{await service.pool.end();}
  });
+ it('an unconfirmed Auth receipt stays pending and cannot be replayed or used to log in (real PG)',async()=>{
+  const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
+   HUAHUO_MESSAGE_URL:`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`});
+  const request=vi.fn<typeof fetch>().mockResolvedValue(Response.json({error:{code:'DELIVERY_UNCONFIRMED'}},{status:409}));
+  const sms=new AuthSmsProvider(config.smsAuth!,new AuthMessages(config.smsAuth!.messageUrl,request));
+  const service=new IdentityService(poolFor(config),config,{sms});
+  const phone='13999990007',key=randomUUID(),ip=remote();
+  try{
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
+   const {rows:[row]}=await root.query('SELECT id,delivery_status,provider_mode FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+86'+phone)]);
+   expect(row).toMatchObject({delivery_status:'pending',provider_mode:'mock'});
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_DELIVERY_NOT_CONFIRMED'});
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
+   const body=JSON.parse(String(request.mock.calls[0]![1]!.body));
+   const code=body.text.match(/^验证码：(\d{6})$/mu)?.[1];expect(code).toBeDefined();
+   await expect(service.login(loginBody({phone,smsRequestId:row.id,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   expect(request).toHaveBeenCalledOnce();
+  }finally{await service.pool.end();}
+ });
  it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real PG)',async()=>{
   const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
    ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});

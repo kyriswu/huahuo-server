@@ -112,7 +112,7 @@ node scripts/init-local.mjs
 
 初始化使用 `huahuo-server-local` 项目、`local-db` profile、独立 PostgreSQL 和 Redis、本地文件存储以及各角色的随机凭据。处理节点默认停用（`PROCESSING_NODES_ENABLED=false`）。初始化会保留已有配置和卷。从旧版切换时先按[本地开发手册](docs/runbooks/local-development.md)核对原数据库、项目和端口。
 
-在本机 `.env` 私下填入 `SMS_FEISHU_WEBHOOK_URL`。测试群机器人启用签名时，同时填写 `SMS_FEISHU_SIGNING_SECRET`。验证码由测试群接收。阿里云发送所需设置见 [短信配置](docs/runbooks/sms.md)。
+在本机 `.env` 私下填入 `HUAHUO_MESSAGE_URL`，使用 Auth 的 huahuo-server 项目、elon 渠道发送地址。验证码由统一渠道接收；旧的 `SMS_FEISHU_WEBHOOK_URL` 和 `SMS_FEISHU_SIGNING_SECRET` 已停用，机器人凭据仅由 Auth 管理。阿里云发送所需设置见 [短信配置](docs/runbooks/sms.md)。
 
 登录时 API 会校验 App 提交的用户协议和隐私政策版本。初始化写入的两个版本与当前 App 一致。
 

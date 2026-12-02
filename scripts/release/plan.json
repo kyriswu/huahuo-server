@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261202-auth-notifications",
-  "baseRevision": "b7b428d655d05a32ad77173c9994d2343caed5e1",
+  "baseRevision": "19ee50fc3872bd50bc8d8a30c1ca250999a89dc0",
   "services": [
     "api-server",
     "admin",
@@ -9,159 +9,16 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [
-      "0009_recorder_bindings.sql",
-      "0010_link_import_asset_results.sql",
-      "0011_link_outline.sql",
-      "0012_home_banners.sql",
-      "0013_recorder_binding_code.sql",
-      "0014_resource_meta.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261202-auth-notifications/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "基准按实际 ACK 的 API、Worker、Scheduler 成功提交整理；Admin 已单独更新，发布前逐角色核对镜像。累计新增 0009–0014；目标只读账本已为 1–14，校验和一致时迁移阶段应返回 applied=[]，不重复执行 DDL。继续运行既有 shared-runtime-grants 投影并核对实际运行账号权限。新任务类型与资产详情 parts 契约需要维护交接，先停止旧消费者及旧 API，再启用候选。无需额外业务数据回填。"
+      "mode": "none",
+      "reason": "实际 test ACK 已完成 recorder 与自动发布验收并更新到 19ee50f。本期仅切换通知传输，不增加 SQL，不重新执行 0009–0014。"
     }
   },
   "configuration": {
     "mode": "candidate",
     "changes": [
-      {
-        "key": "STORAGE_DRIVER",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_ENDPOINT",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_PUBLIC_ENDPOINT",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_REGION",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_BUCKET",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_KEY_PREFIX",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_SECURE",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "STORAGE_ALIYUN_OSS_TIMEOUT_MS",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "ALIYUN_RAM_ACCESS_KEY_ID",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "ALIYUN_RAM_ACCESS_KEY_SECRET",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "JUSTONE_API_TOKEN",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "HUAHUO_SHARE_HOST",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "RECORDING_OUTLINE_SERVICE_URL",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "RECORDING_OUTLINE_SERVICE_TOKEN",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "ADMIN_LAN_HOST",
-        "operation": "add",
-        "roles": [
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
       {
         "key": "HUAHUO_MESSAGE_URL",
         "operation": "add",
@@ -192,14 +49,11 @@
     ],
     "reviewedFiles": [
       ".env.example",
+      ".env.host.example",
+      ".env.compose.local.example",
+      ".env.compose.cloud.example",
       "compose.yaml",
       "src/config/config.ts",
-      "src/config/recording-outline.ts",
-      ".env.compose.cloud.example",
-      ".env.compose.local.example",
-      ".env.host.example",
-      "deploy/local/compose.admin-lan.yaml",
-      "deploy/k8s/config/admin.env.example",
       "src/config/sms.ts",
       "src/integrations/sms.ts",
       "src/integrations/auth-messages.ts",
@@ -214,10 +68,10 @@
     "reference": null
   },
   "compatibility": {
-    "database": false,
-    "api": false,
-    "tasks": false,
-    "configuration": false
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
   },
   "smoke": "health"
 }
