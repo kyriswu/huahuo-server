@@ -15,12 +15,14 @@ import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
 import { AuthMessages } from '../../src/integrations/auth-messages.js';
 import { AliyunSmsProvider, AuthSmsProvider } from '../../src/integrations/sms.js';
-import { recordingSms } from '../sms-fixture.js';
+import { loadAliyunOtpConfig } from '../../src/config/sms.js';
+import { smsEnv, recordingSms } from '../sms-fixture.js';
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;
 if(!migrationUrl||!/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathname.slice(1)))throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
 const secret='test-app-secret-'.repeat(4),adminSecret='test-admin-secret-'.repeat(4);
 const common={...process.env,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
-const apiConfig=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'});
+// Exercise live ticket isolation with an injected transport and an isolated database.
+const apiConfig={...loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
 const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl}));
 const adminPool=poolFor(adminConfig);
@@ -316,7 +318,8 @@ describe('P02 real PG identity and scope',()=>{
   try{await expect(bad.sendCode({phone:'13999990001',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
    const row=await root.query('SELECT delivery_status FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+8613999990001')]);expect(row.rows[0].delivery_status).toBe('failed');
   }finally{await bad.pool.end();}
-  expect(()=>new IdentityService(root,{...apiConfig,smsAliyun:undefined})).toThrow('INVALID_CONFIG:SMS_ALIYUN');
+  const unconfigured=new IdentityService(root,{...apiConfig,smsAliyun:undefined});
+  await expect(unconfigured.sendCode({phone:'13999990199',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
  });
  it('rejects pre-upgrade simulated receipts and codes without resending',async()=>{
   const phone='13999990005',key=randomUUID(),headers={'x-idempotency-key':key};
@@ -382,8 +385,7 @@ describe('P02 real PG identity and scope',()=>{
   }finally{await testApi.close();}
  });
  it('live OTP acceptance is durable and same-key replay never resends (mock SDK, real PG)',async()=>{
-  const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});
+  const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockResolvedValue(new SendSmsResponse({
    statusCode:200,body:new SendSmsResponseBody({code:'OK',bizId:'123^456',requestId:randomUUID()})}));
   const sms=new AliyunSmsProvider(config.smsAliyun!,new AliyunSmsService(config.smsAliyun!,{
@@ -426,8 +428,7 @@ describe('P02 real PG identity and scope',()=>{
   }finally{await service.pool.end();}
  });
  it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real PG)',async()=>{
-  const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});
+  const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockRejectedValue(Object.assign(new Error('private signed request'),{code:'ETIMEDOUT'}));
   const sms=new AliyunSmsProvider(config.smsAliyun!,new AliyunSmsService(config.smsAliyun!,{
    sendSmsWithOptions:sdkSend,querySendDetailsWithOptions:vi.fn<AliyunSmsSdk['querySendDetailsWithOptions']>()}));

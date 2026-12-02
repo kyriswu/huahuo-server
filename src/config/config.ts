@@ -153,7 +153,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   } catch { fail('HUAHUO_STUDIO_ORIGIN'); }
   const gatewayStudio = { enabled: studioEnabled === 'true', origin: studioOrigin, publicPath: studioPath };
   const smsAuth = role === 'api-server' ? loadAuthOtpConfig(env, appEnv) : undefined;
-  const smsAliyun = role === 'api-server' && !smsAuth ? loadAliyunOtpConfig(env) : undefined;
+  const smsAliyun = role === 'api-server' && appEnv === 'production' ? loadAliyunOtpConfig(env) : undefined;
   const billingMode = (env.BILLING_MODE ?? (appEnv === 'development' ? 'development' : 'disabled')) as AppConfig['billingMode'];
   if (!['disabled', 'development', 'live'].includes(billingMode)) fail('BILLING_MODE');
   if (appEnv === 'production' && billingMode === 'development') fail('BILLING_MODE');

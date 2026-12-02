@@ -31,6 +31,6 @@ export class AuthSmsProvider implements SmsProvider {
 
 export function createSmsProvider(config: Pick<AppConfig, 'smsAliyun' | 'smsAuth'>): SmsProvider {
   if (config.smsAuth) return new AuthSmsProvider(config.smsAuth);
-  if (!config.smsAliyun) throw new Error('INVALID_CONFIG:SMS_ALIYUN');
-  return new AliyunSmsProvider(config.smsAliyun);
+  if (config.smsAliyun) return new AliyunSmsProvider(config.smsAliyun);
+  return { async send() { throw new Error('SMS_MOCK_CHANNEL_NOT_CONFIGURED'); } };
 }

@@ -26,7 +26,7 @@ export class IdentityService {
     this.jwtSettings={issuer:config.jwt.issuer,audience:config.jwt.audience,serverAudience:config.jwt.serverAudience,keyId:config.jwt.keyId,accessTtlSeconds:config.jwt.accessTtlSeconds,refreshTtlSeconds:config.jwt.refreshTtlSeconds,privateKeyPem:config.jwt.privateKeyPem,publicKeyPem:config.jwt.publicKeyPem};
     this.jwtKeys=loadEd25519Keys(this.jwtSettings);
     this.sms=options.sms ?? createSmsProvider(config);
-    this.smsMode=config.smsAuth ? 'mock' : 'live';
+    this.smsMode=config.smsAliyun ? 'live' : 'mock';
   }
   async sendCode(input:{phone:string;purpose:'sign_in'}, ip:string, key?:string) {
     const phone=normalizePhone(input.phone), subjectHash=mac(this.secret,phone);

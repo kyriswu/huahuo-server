@@ -11,6 +11,7 @@ import { env } from '../helpers.js';
 
 const credentials = { ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-access-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-access-secret' };
 const configured = { ...env, ...credentials, SMS_ALIYUN_SIGN_NAME: '花火测试', SMS_ALIYUN_TEMPLATE_CODE: 'SMS_123456', SMS_ALIYUN_CODE_PARAM: 'verification' };
+const productionEnv = { ...configured, APP_ENV: 'production', DATABASE_SSL_MODE: 'verify-full', APP_PUBLIC_BASE_URL: 'https://api.example.test', APP_JWT_PRIVATE_KEY: 'cA==', APP_JWT_PUBLIC_KEY: 'cA==' };
 const otpConfig = loadAliyunOtpConfig(configured);
 const requestId = '386a8301-31ba-46e9-951f-5b9ae36081aa';
 const input = { phone: '13800000001', signName: '花火测试', templateCode: 'SMS_123456', templateParams: { verification: '001234' }, outId: requestId };
@@ -45,20 +46,21 @@ describe('Aliyun SMS configuration', () => {
     for(const patch of [{SMS_PROVIDER:'live'},{SHOW_TEST_OTP:'false'},{SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'},{SMS_ALIYUN_CODE_PARAM:'wrong'},{ALIYUN_RAM_ACCESS_KEY_ID:''},{SERVICE_ROLE:'unknown'}])expect(()=>verify({...api,...patch})).toThrow('SMS_RELEASE_CONFIGURATION_INVALID');
   });
   it('requires a complete live configuration only for the API role and uses the shared RAM keys', () => {
-    expect(loadConfig('api-server', configured).smsAliyun).toEqual(otpConfig);
+    expect(loadConfig('api-server', productionEnv).smsAliyun).toEqual(otpConfig);
     for (const key of ['ALIYUN_RAM_ACCESS_KEY_ID', 'ALIYUN_RAM_ACCESS_KEY_SECRET', 'SMS_ALIYUN_SIGN_NAME', 'SMS_ALIYUN_TEMPLATE_CODE']) {
-      expect(() => loadConfig('api-server', { ...configured, [key]: '' })).toThrow('INVALID_CONFIG:' + key);
+      expect(() => loadConfig('api-server', { ...productionEnv, [key]: '' })).toThrow('INVALID_CONFIG:' + key);
     }
     for (const role of ['admin', 'worker', 'scheduler', 'migrate'] as const) {
       expect(loadConfig(role, { ...env, ALIYUN_RAM_ACCESS_KEY_ID: '', ALIYUN_RAM_ACCESS_KEY_SECRET: '' }).smsAliyun).toBeUndefined();
     }
-    for (const appEnv of ['development', 'test', 'production']) {
-      const runtime = { ...configured, APP_ENV: appEnv, DATABASE_SSL_MODE: 'verify-full', APP_PUBLIC_BASE_URL: 'https://api.example.test', APP_JWT_PRIVATE_KEY: 'cA==', APP_JWT_PUBLIC_KEY: 'cA==' };
-      expect(createSmsProvider(loadConfig('api-server', runtime))).toBeInstanceOf(AliyunSmsProvider);
-      expect(() => loadConfig('api-server', { ...runtime, SMS_ALIYUN_TEMPLATE_CODE: '' })).toThrow('INVALID_CONFIG:SMS_ALIYUN_TEMPLATE_CODE');
-    }
-    expect(createSmsProvider(loadConfig('api-server', configured))).toBeInstanceOf(AliyunSmsProvider);
     expect(loadAliyunSmsConnection(credentials)).toMatchObject({ accessKeyId: credentials.ALIYUN_RAM_ACCESS_KEY_ID, readTimeoutMs: 3000 });
+  });
+
+  it.each(['development', 'test'])('never sends live SMS without a mock endpoint in %s', async appEnv => {
+    const config = loadConfig('api-server', { ...configured, APP_ENV: appEnv, HUAHUO_MESSAGE_URL: ' ' });
+    expect(config.smsAliyun).toBeUndefined();
+    await expect(createSmsProvider(config).send({ phone: input.phone, code: '001234', purpose: 'sign_in', requestId }))
+      .rejects.toThrow('SMS_MOCK_CHANNEL_NOT_CONFIGURED');
   });
 
   it('uses a configured Auth notification channel only for non-production API roles', () => {

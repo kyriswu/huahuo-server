@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261202-auth-notifications",
-  "baseRevision": "63d3d756a2c5707e91052536425704b58c23a5da",
+  "id": "20261202-mock-only-otp",
+  "baseRevision": "54eaae44529971d1c874da0489005e4bac23a1b0",
   "services": [
     "api-server",
     "admin",
@@ -13,54 +13,15 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "以实际已成功发布的 FunASR ACK/VPC 版本为基准。本期仅切换通知传输，没有新增 SQL、任务或客户端 API 变更，不重跑已应用迁移。"
+      "reason": "测试和开发环境固定使用 mock 验证码，无数据库变更。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "HUAHUO_MESSAGE_URL",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_FEISHU_WEBHOOK_URL",
-        "operation": "remove",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "SMS_FEISHU_SIGNING_SECRET",
-        "operation": "remove",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": false
-      }
-    ],
+    "mode": "reuse",
+    "changes": [],
     "reviewedFiles": [
-      ".env.example",
-      ".env.host.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/sms.ts",
-      "src/integrations/sms.ts",
-      "src/integrations/auth-messages.ts",
-      "scripts/init-local.mjs",
-      "deploy/k8s/config/api.env.example"
-    ],
-    "verifyFile": "scripts/release/changes/20261202-auth-notifications/verify-config.mjs"
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
