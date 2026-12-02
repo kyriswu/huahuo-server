@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { createSmsProvider, type SmsProvider } from '../../integrations/sms.js';
 import { SmsProviderError } from '../../integrations/aliyun-sms.js';
-import { FeishuWebhookError } from '../../integrations/feishu-webhook.js';
+import { AuthMessageError } from '../../integrations/auth-messages.js';
 import { constantEqual, mac, maskedPhone, normalizePhone, otpCode, token } from './crypto.js';
 import { loadEd25519Keys, publicJwks, signAccessToken, verifyAccessToken, type JwtSettings } from './jwt.js';
 import { DomainError, transaction, lock, audit, assertScope, type Scope, rateLimit, afterCommit } from './store.js';
@@ -26,7 +26,7 @@ export class IdentityService {
     this.jwtSettings={issuer:config.jwt.issuer,audience:config.jwt.audience,serverAudience:config.jwt.serverAudience,keyId:config.jwt.keyId,accessTtlSeconds:config.jwt.accessTtlSeconds,refreshTtlSeconds:config.jwt.refreshTtlSeconds,privateKeyPem:config.jwt.privateKeyPem,publicKeyPem:config.jwt.publicKeyPem};
     this.jwtKeys=loadEd25519Keys(this.jwtSettings);
     this.sms=options.sms ?? createSmsProvider(config);
-    this.smsMode=config.smsFeishu ? 'mock' : 'live';
+    this.smsMode=config.smsAuth ? 'mock' : 'live';
   }
   async sendCode(input:{phone:string;purpose:'sign_in'}, ip:string, key?:string) {
     const phone=normalizePhone(input.phone), subjectHash=mac(this.secret,phone);
@@ -57,7 +57,7 @@ export class IdentityService {
     try { await this.sms.send({phone,code,purpose:'sign_in',requestId:id}); }
     catch (error) {
       // A timeout may follow gateway acceptance. Keep pending and forbid same-key resends.
-      if (!((error instanceof SmsProviderError || error instanceof FeishuWebhookError) && error.outcome === 'unknown'))
+      if (!((error instanceof SmsProviderError || error instanceof AuthMessageError) && error.outcome === 'unknown'))
         await this.pool.query("UPDATE otp_requests SET delivery_status='failed' WHERE id=$1",[id]);
       throw new DomainError(503,'SMS_PROVIDER_FAILED',false,{cause:error});
     }

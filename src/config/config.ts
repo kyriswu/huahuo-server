@@ -8,7 +8,7 @@ import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js'
 import { randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { readFileSync } from 'node:fs';
-import { loadAliyunOtpConfig, loadFeishuOtpConfig, type AliyunOtpConfig, type FeishuOtpConfig } from './sms.js';
+import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
@@ -38,7 +38,7 @@ export interface AppConfig {
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
   smsAliyun?: AliyunOtpConfig;
-  smsFeishu?: FeishuOtpConfig;
+  smsAuth?: AuthOtpConfig;
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   adminLanOrigin?: string;
@@ -152,8 +152,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     studioOrigin = parsed.origin;
   } catch { fail('HUAHUO_STUDIO_ORIGIN'); }
   const gatewayStudio = { enabled: studioEnabled === 'true', origin: studioOrigin, publicPath: studioPath };
-  const smsFeishu = role === 'api-server' ? loadFeishuOtpConfig(env, appEnv) : undefined;
-  const smsAliyun = role === 'api-server' && !smsFeishu ? loadAliyunOtpConfig(env) : undefined;
+  const smsAuth = role === 'api-server' ? loadAuthOtpConfig(env, appEnv) : undefined;
+  const smsAliyun = role === 'api-server' && !smsAuth ? loadAliyunOtpConfig(env) : undefined;
   const billingMode = (env.BILLING_MODE ?? (appEnv === 'development' ? 'development' : 'disabled')) as AppConfig['billingMode'];
   if (!['disabled', 'development', 'live'].includes(billingMode)) fail('BILLING_MODE');
   if (appEnv === 'production' && billingMode === 'development') fail('BILLING_MODE');
@@ -271,7 +271,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       ...(jwtPublicKey ? { publicKeyPem: jwtPublicKey } : {}),
     },
     gatewayStudio,
-    smsAliyun, smsFeishu, appEnv,
+    smsAliyun, smsAuth, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     adminOrigin, adminLanOrigin,

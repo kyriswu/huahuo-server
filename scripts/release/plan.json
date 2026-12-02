@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261202-recorder-merge",
-  "baseRevision": "49c18475dd746f90e50684523de7788ae667c699",
+  "id": "20261202-auth-notifications",
+  "baseRevision": "b7b428d655d05a32ad77173c9994d2343caed5e1",
   "services": [
     "api-server",
     "admin",
@@ -17,10 +17,10 @@
       "0013_recorder_binding_code.sql",
       "0014_resource_meta.sql"
     ],
-    "verifySql": "scripts/release/changes/20261202-recorder-merge/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261202-auth-notifications/verify-db.sql",
     "dataChange": {
       "mode": "inline",
-      "reason": "隔离 CI 从合并前 test 的 0008 演练。0009 新建录音卡绑定、来源及任务索引，拒绝接管已有同名录音来源。0010–0011 增加链接提取及纲要任务、可空结果字段与索引。0012 新建首页轮播表；0013 增加可空绑定码并允许未知型号；0014 增加原文件元数据及录音清单索引。无需回填历史音频时长。发布前核对实际成功版本、账本、资产表建索引的锁预算，先应用迁移并交接 Worker，再切换 API 和客户端。已使用 liuyucheng 旧编号的库须单独规划迁移。"
+      "reason": "基准按实际 ACK 的 API、Worker、Scheduler 成功提交整理；Admin 已单独更新，发布前逐角色核对镜像。累计新增 0009–0014；目标只读账本已为 1–14，校验和一致时迁移阶段应返回 applied=[]，不重复执行 DDL。继续运行既有 shared-runtime-grants 投影并核对实际运行账号权限。新任务类型与资产详情 parts 契约需要维护交接，先停止旧消费者及旧 API，再启用候选。无需额外业务数据回填。"
     }
   },
   "configuration": {
@@ -161,6 +161,33 @@
         ],
         "required": false,
         "hasDefault": false
+      },
+      {
+        "key": "HUAHUO_MESSAGE_URL",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "SMS_FEISHU_WEBHOOK_URL",
+        "operation": "remove",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "SMS_FEISHU_SIGNING_SECRET",
+        "operation": "remove",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": false
       }
     ],
     "reviewedFiles": [
@@ -172,9 +199,14 @@
       ".env.compose.local.example",
       ".env.host.example",
       "deploy/local/compose.admin-lan.yaml",
-      "deploy/k8s/config/admin.env.example"
+      "deploy/k8s/config/admin.env.example",
+      "src/config/sms.ts",
+      "src/integrations/sms.ts",
+      "src/integrations/auth-messages.ts",
+      "scripts/init-local.mjs",
+      "deploy/k8s/config/api.env.example"
     ],
-    "verifyFile": "scripts/release/changes/20261202-recorder-merge/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261202-auth-notifications/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {

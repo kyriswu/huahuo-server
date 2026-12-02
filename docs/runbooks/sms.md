@@ -1,6 +1,6 @@
 # 阿里云短信服务与命令行工具
 
-阿里云通用发送和回执查询位于 `src/integrations/aliyun-sms.ts`，使用官方 `@alicloud/dysmsapi20170525@4.6.0` SDK。登录验证码渠道由 `src/integrations/sms.ts` 选择。正式环境使用阿里云，开发和测试环境配置飞书地址后使用群机器人。
+阿里云通用发送和回执查询位于 `src/integrations/aliyun-sms.ts`，使用官方 `@alicloud/dysmsapi20170525@4.6.0` SDK。登录验证码渠道由 `src/integrations/sms.ts` 选择。正式环境使用阿里云，开发和测试环境配置 Auth 项目发送地址后，经统一 elon 渠道发送验证码。
 
 官方依据：[API 接入说明](https://help.aliyun.com/zh/sms/getting-started/use-sms-api)、[SendSms](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-sendsms)、[QuerySendDetails](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-querysenddetails)。
 
@@ -23,13 +23,13 @@ Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信�
 
 ### 飞书测试验证码
 
-同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 webhook ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
+同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 Auth 项目发送地址 ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
 
-在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `SMS_FEISHU_WEBHOOK_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。机器人开启了签名时同时填写 `SMS_FEISHU_SIGNING_SECRET`。留空 webhook URL 时使用阿里云。
+在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。留空发送地址时使用阿里云；正式环境始终使用阿里云。
 
 飞书群收到环境、脱敏手机号、六位验证码和有效期。所有符合现有手机号格式的号码均可用于测试。飞书票据只能在启用飞书的 API 实例登录或重放，正式环境仅接受真实短信票据。测试环境使用独立于正式环境的身份库和 JWT 密钥。
 
-其他通知场景可复用 `src/integrations/feishu-webhook.ts` 的 `FeishuWebhook`。`send` 接收飞书原生结构，支持文本、富文本、图片、群名片和卡片。它单次提交并按飞书业务码确认受理。 [飞书自定义机器人文档](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+通知传输由 `src/integrations/auth-messages.ts` 的 `AuthMessages` 统一提交 `{text}`，携带验证码请求 ID 作为 `Idempotency-Key`，验证 Auth 的 `deliveryId`。超时或投递不明不自动重发，避免同一验证码重复发送。API 私密配置从旧两个飞书变量迁移到 `HUAHUO_MESSAGE_URL`；旧变量已停止读取。
 
 ## 登录验证码
 

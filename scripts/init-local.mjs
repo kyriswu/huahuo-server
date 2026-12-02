@@ -53,7 +53,7 @@ const env = {
   PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false',
   RAG_PROVIDER_MODE: 'disabled',
   RAG_RERANK_PROVIDER: 'disabled',
-  SMS_FEISHU_WEBHOOK_URL: '',
+  HUAHUO_MESSAGE_URL: '',
 };
 for (const role of ['bootstrap', 'migrator', 'api', 'admin', 'worker', 'scheduler']) {
   const password = randomSecret();
@@ -64,4 +64,4 @@ for (const role of ['bootstrap', 'migrator', 'api', 'admin', 'worker', 'schedule
 }
 
 writeFileSync(envFile, Object.entries(env).map(([key, value]) => `${key}=${value}\n`).join(''), { flag: 'wx', mode: 0o600 });
-console.log('Created .env (0600). Set SMS_FEISHU_WEBHOOK_URL privately before starting the API.');
+console.log('Created .env (0600). Set HUAHUO_MESSAGE_URL privately before starting the API.');
