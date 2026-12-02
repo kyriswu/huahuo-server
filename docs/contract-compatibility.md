@@ -35,6 +35,8 @@ App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings
 
 卡内文件同步使用 `GET /api/v1/recorder-recordings?deviceId={SN}` 一次获取本人在该卡的全部录音键，覆盖软删。App 按原始 `recordingKey` 本地匹配，替代逐批提交录音键的 POST。申请上传凭证与 `POST /api/v1/recorder-recordings` 入库均提交同一 `deviceId` 和 `recordingKey`。校验当前账号与 SN 的有效绑定后，后端使用内部绑定 ID 使解绑前发放的回执失效。原音入库接收可选的正整数毫秒 `durationMs`，全量清单对未知时长返回 `null`。清单的 `sizeBytes` 为原文件字节数，来自 `resources.size_bytes`；缺少原文件或引用时为 `null`。清单另返回可空的 `recordedAt`，按录音标识中的设备时间格式化为 `YYYY-MM-DD HH:mm:ss`，供 App 直接展示。上传凭证支持关联录音卡，资产列表可按绑定筛选，详情可在转写失败时播放原音。 [接口与验收记录](acceptance/recorder-v020.md)
 
+全量清单对 `synced` 和 `deleted` 使用同一响应结构，每项都返回对应云端资产的 `contentAssetId` 和当前 `etag`。App 对匹配的两种状态均跳过自动上传，只有 `status=deleted` 时显示「恢复」。恢复请求使用该条目的资产 ID，并将 `etag` 原样传入 `If-Match`。恢复成功后刷新清单，同一条录音回到 `synced`，沿用原资产 ID 并返回新的 `etag`。 [恢复已删除的资产](https://app.apifox.com/project/8965877/apis/api-543813524)
+
 ## 创作页链接导入（2026-11-27）
 
 原 POST /api/v1/link-extractions 成功响应改为 HTTP 202，新增 GET /api/v1/link-extractions/{taskId}。发布需协同客户端切换。 [验收记录](acceptance/link-extraction.md)

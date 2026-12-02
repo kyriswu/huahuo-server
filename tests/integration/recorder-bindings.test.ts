@@ -174,13 +174,14 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     expect(retired.statusCode).toBe(404);
     expect(retired.json().error.code).toBe('NOT_FOUND');
 
-    const insertRecordings = (user: Account, sn: string, keys: string[]) => root.query(`
+    const insertRecordings = (user: Account, sn: string, keys: string[]) => root.query<{source_id: string; content_asset_id: string; etag: string}>(`
       INSERT INTO content_assets (content_asset_id, title, source_kind, source_id, state,
         content_asset_revision_id, etag, user_id, asset_kind)
       SELECT gen_random_uuid(), 'offline.m4a', 'recorder_card', source_id,
         CASE WHEN seq % 2 = 0 THEN 'deleted' ELSE 'active' END,
-        gen_random_uuid(), 'fixture', $1, 'audio'
-      FROM unnest($2::text[]) WITH ORDINALITY AS recordings(source_id, seq)`,
+        gen_random_uuid(), format('"fixture-%s"', seq), $1, 'audio'
+      FROM unnest($2::text[]) WITH ORDINALITY AS recordings(source_id, seq)
+      RETURNING source_id, content_asset_id, etag`,
     [user.userId, keys.map(key => recordingSourceId(sn, key))]);
     const clockExamples = new Map<string, string | null>([
       ['20261120180334', '2026-11-20 18:03:34'],
@@ -200,7 +201,8 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     ]);
     const legacyKeys = Array.from({length: 113 - clockExamples.size}, (_, i) => ' 甲/乙._' + i + ' ');
     const keys = [...clockExamples.keys(), ...legacyKeys];
-    await insertRecordings(owner, deviceId, keys);
+    const inserted = await insertRecordings(owner, deviceId, keys);
+    const assetsBySource = new Map(inserted.rows.map(row => [row.source_id, row]));
     await insertRecordings(owner, otherDevice, ['another-card']);
     // A stale cross-account original reference must not reveal the other user's file size.
     const foreignResourceId = randomUUID();
@@ -216,10 +218,13 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     const response = await read(owner);
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    const expected = keys.map((recordingKey, index) => ({
-      recordingKey, recordedAt: clockExamples.get(recordingKey) ?? null,
-      status: index % 2 === 0 ? 'synced' : 'deleted', durationMs: null, sizeBytes: null,
-    }));
+    const expected = keys.map((recordingKey, index) => {
+      const asset = assetsBySource.get(recordingSourceId(deviceId, recordingKey))!;
+      return {
+        recordingKey, recordedAt: clockExamples.get(recordingKey) ?? null, durationMs: null, sizeBytes: null,
+        status: index % 2 === 0 ? 'synced' : 'deleted', contentAssetId: asset.content_asset_id, etag: asset.etag,
+      };
+    });
     expect(response.json().data).toEqual({items: expect.arrayContaining(expected)});
     expect(response.json().data.items).toHaveLength(keys.length);
     expect((await read(owner, url + '&limit=1')).statusCode).toBe(400);

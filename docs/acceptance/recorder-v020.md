@@ -11,7 +11,8 @@
 | [`POST /api/v1/recorder-bindings`](https://app.apifox.com/project/8965877/apis/api-542192095) | 首次认领，或同账号换手机后取回有效绑定。新建绑定时 App 提交 SN（`deviceId`）、`bindingCode` 和 `transferMode`。本人重连可只传 SN，也可提交新码更新。 |
 | [`PATCH /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192117) | 改名、调整自动或手动传输、调整自动或手动生成。当前转写语言支持 `auto`。 |
 | [`DELETE /api/v1/recorder-bindings/:bindingId`](https://app.apifox.com/project/8965877/apis/api-542192122) | 解绑所选录音卡，使该绑定的临时回执失效。 |
-| [`GET /api/v1/recorder-recordings?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-542192136) | 打开卡内存储页或开始同步前，一次取回本人在该卡的所有已入库录音。无分页。每项含原始 `recordingKey`、`status`（`synced` 或 `deleted`）、`durationMs`、`sizeBytes`（原音文件的字节数）和供展示的 `recordedAt`。两种状态均从本地待同步列表和上传队列排除。 |
+| [`GET /api/v1/recorder-recordings?deviceId={SN}`](https://app.apifox.com/project/8965877/apis/api-542192136) | 打开卡内存储页或开始同步前，一次取回本人在该卡的所有已入库录音，无分页。每项都返回原始 `recordingKey`、`status`、`contentAssetId`、`etag`、`durationMs`、`sizeBytes`（原音字节数）和 `recordedAt`（展示时间）。App 按 `recordingKey` 匹配卡内文件，`synced` 和 `deleted` 均跳过自动上传，仅 `deleted` 显示「恢复」。 |
+| [`POST /api/v1/content-assets/{contentAssetId}/restore`](https://app.apifox.com/project/8965877/apis/api-543813524) | 用户点击「恢复」时，将匹配条目的 `contentAssetId` 放入路径，将同一条目的 `etag` 原样传入 `If-Match`（保留双引号），请求体传 `{}` 并携带本次恢复的 `X-Idempotency-Key`。恢复成功后刷新清单，该录音回到 `synced`。版本冲突返回 412，App 刷新清单确认当前状态。 |
 | [`POST /api/v1/recorder-recordings`](https://app.apifox.com/project/8965877/apis/api-542192140) | 在请求体传卡的 `deviceId`、`recordingKey` 和 `uploadId`，用完成回执确认单条原音入库。App 可提交正整数毫秒 `durationMs`。同一台手机在响应丢失后重试，复用已有资产与首次入库的时长。 |
 | [`POST /api/v1/content-assets/:contentAssetId/processing-runs`](https://app.apifox.com/project/8965877/apis/api-542192147) | 在资产详情开始生成或按服务端返回的允许动作重试，解绑后也可使用。 |
 
@@ -30,7 +31,7 @@
 | 认领与解绑 | `recorder_bindings` 记录账号、SN、蓝牙绑定码、已知型号、显示名、传输和生成模式、转写语言及绑定时间。解绑写入 `unbound_at`。有效 SN 的部分唯一索引约束并发认领。 |
 | 上传 | 文件字节写入 OSS；后端按登录账号和 SN 解析本次有效绑定，将内部 `bindingId` 与录音键写入 Redis 回执。完成确认时核验绑定和对象版本。完成 PUT 或完成上传确认后，App 继续请求单条入库。 |
 | 入库 | 后端根据账号和 SN 取得当前有效绑定，将其 `bindingId` 与签发回执时的绑定比对，再在同一事务内认领 `resources`、保存可选的 `meta.durationMs`、记录空间占用、创建 `content_assets`、写入 `content_asset_resource_refs` 原音引用，按生成模式登记任务。失败回滚，提交后清理临时回执。 |
-| 核对与删除 | 去重键为 `content_assets(user_id, source_id)`，仅适用于 `source_kind='recorder_card'`。软删后保留来源，重扫返回已删除；资产恢复后沿用原 ID。 |
+| 核对、删除与恢复 | 去重键为 `content_assets(user_id, source_id)`，仅适用于 `source_kind='recorder_card'`。每项的 `contentAssetId` 和 `etag` 均来自对应的 `content_assets` 行，即使缺少原音引用也会返回。软删和恢复保留来源与同一资产 ID，每次状态变更都会生成新的 `etag`。此次清单变更无需数据库迁移。 |
 | 生成 | 自动模式随入库登记，手动模式在用户点击后登记。转写使用既有 FunASR 任务并保存正文。纲要任务读取对应正文版本和已发布模板，结果进入 `ai_template_runs`；App 可通过原有纲要结果接口获取。 |
 
 从音频反查录音卡时，先按账号校验 `resources`，再通过 `content_asset_resource_refs.resource_id` 和 `content_asset_id` 找到录音资产。`source_id` 的两段分别是 SN 与硬件录音键的 UTF-8 Base64URL 编码，以点分隔。取 SN 与资产的 `user_id` 查询 `recorder_bindings`，即可找到该用户与这张卡的绑定历史。原音与设备是一对多关系，解绑或转给另一个账号也能识别历史资产的来源。
@@ -67,6 +68,8 @@
 **SN 接口验收。** 使用 Node 26.11.0 和 pnpm 10.15.1 通过类型检查、ESLint、构建及 1,233 项单元和契约测试。真实隔离 PostgreSQL／Redis 集成测试通过 497 项，另有 7 项 Milvus 用例跳过。回归覆盖含特殊字符的 SN、普通文件上传、三步使用同一 SN 签发和核验回执、软删与重绑查询、原绑定内重试、同账号解绑再重绑后拒绝旧回执，以及换账号隔离。已认领文件继续归原账号。入库后的 24 小时内，服务端通过既有幂等记录校验已消费的回执与绑定批次；超出窗口可用全量清单核对结果。这次契约切换无需再追加迁移。
 
 2026-12-02 的全量响应验证通过 1,233 项单元及契约测试和 497 项隔离 PostgreSQL／Redis 集成测试，另有 7 项 Milvus 用例跳过。上传链使用本地 OSS 替身，核对了返回的实际字节数、软删和恢复、缺少本人原音、不同账号原音引用，以及录音卡时间显示。
+
+统一字段后的 HTTP 测试覆盖了从资产列表删除、按卡内原始 `recordingKey` 匹配并恢复、刷新清单的完整流程。`synced` 和 `deleted` 均返回相同的 7 个字段。同一条录音在删除和恢复前后沿用原 `contentAssetId`，每次状态变化后均返回新的 `etag`。113 条录音的清单用例还核验了缺原音引用及账号、设备间的数据隔离。类型检查和 ESLint 通过，单元及契约测试通过 1,288 项，隔离 PostgreSQL / Redis 集成测试通过 506 项、跳过 7 项。上传使用本地 OSS 替身。[恢复流程测试](../../tests/integration/storage.test.ts) · [清单测试](../../tests/integration/recorder-bindings.test.ts)
 
 ## Apifox 同步
 

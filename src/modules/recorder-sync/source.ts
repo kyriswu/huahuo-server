@@ -62,10 +62,13 @@ export async function listArchivedRecordings(tx: pg.PoolClient, userId: string, 
   const { rows } = await tx.query<{
     encoded_key: string;
     state: 'active' | 'deleted';
+    content_asset_id: string;
+    etag: string;
     duration_ms: unknown;
     size_bytes: number | null;
   }>(`
-    SELECT split_part(a.source_id, '.', 2) AS encoded_key, a.state, original.duration_ms, original.size_bytes
+    SELECT split_part(a.source_id, '.', 2) AS encoded_key, a.state, a.content_asset_id, a.etag,
+           original.duration_ms, original.size_bytes
     FROM content_assets a
     LEFT JOIN LATERAL (
       SELECT r.meta->'durationMs' AS duration_ms, r.size_bytes::double precision AS size_bytes
@@ -80,8 +83,10 @@ export async function listArchivedRecordings(tx: pg.PoolClient, userId: string, 
     const recordingKey = Buffer.from(row.encoded_key, 'base64url').toString('utf8');
     return {
       recordingKey,
-      recordedAt: recordingTimeFromKey(recordingKey),
+      contentAssetId: row.content_asset_id,
+      etag: row.etag,
       status: row.state === 'deleted' ? 'deleted' as const : 'synced' as const,
+      recordedAt: recordingTimeFromKey(recordingKey),
       durationMs: isPositiveSafeInteger(row.duration_ms) ? row.duration_ms : null,
       sizeBytes: isPositiveSafeInteger(row.size_bytes) ? row.size_bytes : null,
     };

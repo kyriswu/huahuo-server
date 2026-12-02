@@ -150,15 +150,17 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await expect(root.query('UPDATE resources SET meta=NULL WHERE resource_id=$1', [upload.uploadId]))
       .rejects.toMatchObject({code: '23502'});
     await assets.archiveRecording(user.scope,deviceId,{...input,durationMs:1},randomUUID());
-    const synced = {recordingKey, recordedAt: null, status: 'synced', durationMs: 83500, sizeBytes: bytes.byteLength};
-    expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: [synced]});
     const id = first!.contentAssetId!;
     const page = await assets.listContentAssets(user.scope,undefined,undefined,bindingId);
     expect(page.items).toMatchObject([{contentAssetId:id,title:'测试.m4a',processing:{stage:'pending'}}]);
     const detail = await assets.getContentAsset(user.scope,id);
     expect(detail).toMatchObject({assetKind:'audio',processing:{stage:'pending'}});
+    const synced = {recordingKey, recordedAt: null, status: 'synced', durationMs: 83500, sizeBytes: bytes.byteLength,
+      contentAssetId: id, etag: detail.etag};
+    expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: [synced]});
     await assets.deleteContentAsset(user.scope,id,detail.etag,randomUUID());
-    const tombstone = {...synced, status: 'deleted'};
+    const deleted = await assets.getContentAsset(user.scope,id);
+    const tombstone = {...synced, status: 'deleted', etag: deleted.etag};
     expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [tombstone]});
     expect(await assets.archiveRecording(user.scope,deviceId,input,randomUUID())).toMatchObject({status:'deleted',contentAssetId:id});
     const duplicate = await storage.createUpload(user.scope,info,randomUUID());
@@ -196,9 +198,9 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect(await databaseCounts(user.userId)).toMatchObject({resources:1,reservations:1,tasks:0});
     expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [tombstone]});
     await expect(assets.listRecordings(stranger.scope,deviceId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
-    const deleted = await assets.getContentAsset(user.scope,id);
     await assets.deleteContentAsset(user.scope,id,deleted.etag,randomUUID(),true);
-    expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [synced]});
+    const restored = await assets.getContentAsset(user.scope,id);
+    expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [{...synced, etag: restored.etag}]});
     expect((await storage.playback(user.scope,upload.uploadId)).resourceId).toBe(upload.uploadId);
     await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1', [next]);
     await bind(stranger.userId);
@@ -232,7 +234,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     } finally {resume.resolve();complete.mockRestore();}
   });
 
-  it('serves persisted recording state through the app when automatic transcription is unavailable', async () => {
+  it('serves failed transcription state and restores a deleted asset using the recorder manifest over HTTP', async () => {
     const user = await fixture();
     const bindingId = randomUUID(), deviceId = '00SN+/' + randomUUID(), recordingKey = '20260916170047';
     await root.query(`INSERT INTO recorder_bindings(binding_id,user_id,device_id,model_code,transfer_mode)
@@ -272,14 +274,15 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       }});
       const listed = await app.inject({method:'GET',url:base,query:{deviceId},headers});
       expect(listed.statusCode,listed.body).toBe(200);
-      expect(listed.json().data).toEqual({items:[
-        {recordingKey, recordedAt: '2026-09-16 17:00:47', status: 'synced', durationMs: null, sizeBytes: bytes.byteLength},
-      ]});
       expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1', [upload.resourceId])).rows[0])
         .toEqual({meta:{}});
       const page = await app.inject({method:'GET',url:'/api/v1/content-assets?bindingId='+bindingId,headers});
       expect(page.statusCode,page.body).toBe(200);
       expect(page.json().data.items).toMatchObject([{contentAssetId:confirmed.json().data.contentAssetId,originalResourceId:upload.resourceId,processing:{stage:'failed'}}]);
+      const [asset] = page.json().data.items;
+      const synced = {recordingKey, recordedAt: '2026-09-16 17:00:47', status: 'synced', durationMs: null,
+        sizeBytes: bytes.byteLength, contentAssetId: asset.contentAssetId, etag: asset.etag};
+      expect(listed.json().data).toEqual({items: [synced]});
       const detail = await app.inject({method:'GET',url:'/api/v1/content-assets/'+confirmed.json().data.contentAssetId,headers});
       expect(detail.statusCode,detail.body).toBe(200);
       expect(detail.json().data.content.resources).toMatchObject([{resourceId:upload.resourceId,usage:'original',url:expect.any(String)}]);
@@ -289,6 +292,28 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       const stranger = await fixture();
       const denied = await app.inject({method:'GET',url:'/api/v1/media/resources/'+upload.resourceId+'/playback',headers:fixtureScopeHeaders(stranger.bearer)});
       expect(denied.statusCode).toBe(404);
+
+      const deleted = await app.inject({method: 'DELETE', url: '/api/v1/content-assets/' + asset.contentAssetId,
+        headers: {...headers, 'if-match': asset.etag, 'x-idempotency-key': randomUUID()}, payload: {}});
+      expect(deleted.statusCode, deleted.body).toBe(200);
+      const cardList = await app.inject({method: 'GET', url: base, query: {deviceId}, headers});
+      expect(cardList.statusCode, cardList.body).toBe(200);
+      const entry = cardList.json().data.items.find((item: {recordingKey: string}) => item.recordingKey === recordingKey);
+      expect(entry).toEqual({...synced, status: 'deleted', etag: expect.any(String)});
+      expect(entry.etag).not.toBe(asset.etag);
+
+      const restored = await app.inject({method: 'POST', url: '/api/v1/content-assets/' + entry.contentAssetId + '/restore',
+        headers: {...headers, 'if-match': entry.etag, 'x-idempotency-key': randomUUID()}, payload: {}});
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(restored.json().data).toMatchObject({objectId: asset.contentAssetId, changeType: 'restored'});
+      const refreshed = await app.inject({method: 'GET', url: base, query: {deviceId}, headers});
+      expect(refreshed.statusCode, refreshed.body).toBe(200);
+      const restoredDetail = await app.inject({method: 'GET', url: '/api/v1/content-assets/' + asset.contentAssetId, headers});
+      expect(restoredDetail.statusCode, restoredDetail.body).toBe(200);
+      const restoredEtag = restoredDetail.json().data.etag;
+      expect(restoredEtag).not.toBe(entry.etag);
+      expect(restoredEtag).not.toBe(synced.etag);
+      expect(refreshed.json().data).toEqual({items: [{...synced, etag: restoredEtag}]});
     } finally {sign.mockRestore(); begin.mockRestore(); await app.close();}
   });
 

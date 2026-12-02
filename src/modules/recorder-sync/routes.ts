@@ -19,8 +19,10 @@ const archiveBody = Type.Object({
 const listQuery = Type.Object({deviceId}, Strict);
 const listItem = Type.Object({
   recordingKey,
-  recordedAt: Type.Union([Type.String({pattern: '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'}), Type.Null()]),
+  contentAssetId: Id,
+  etag: Type.String(),
   status: Type.Union([Type.Literal('synced'), Type.Literal('deleted')]),
+  recordedAt: Type.Union([Type.String({pattern: '^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$'}), Type.Null()]),
   durationMs: Type.Union([durationMs, Type.Null()]),
   sizeBytes: Type.Union([Type.Integer({minimum: 1, maximum: Number.MAX_SAFE_INTEGER}), Type.Null()]),
 }, Strict);
