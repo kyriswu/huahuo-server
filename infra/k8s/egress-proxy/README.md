@@ -7,7 +7,7 @@
 ## 接入一个集群
 
 1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。代理 Pod 缺席时，本节点不会回退到其他节点。
-2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境默认拒绝所有真实来源，未确认来源网段前保留占位值。如果节点使用 ACR 拉取容器，在 overlay 替换为已同步的镜像地址和摘要。
+2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境默认拒绝所有真实来源，未确认来源网段前保留占位值。测试 overlay 使用现有 ACR 私网仓库里的同摘要镜像。Test ACK 的托管 ACR 免密组件需在现有配置中追加 `net-ops` 和 `sa-egress-proxy`。正式环境如需使用私网镜像仓库，根据其环境在对应 overlay 填写已同步的镜像地址和摘要。
 3. 先确认节点的 3128 只对内网授权范围开放。代理按实际连接的 IPv4 地址拦截私网和保留地址，其中包括阿里云元数据地址。若集群在内部使用公网分配的 IP 网段，部署前把这些网段也加入 `proxy.cfg` 的拒绝规则。不要用单独的 Kubernetes NetworkPolicy 代替对 `hostNetwork` 入口的验证。
 
 准备好测试环境后，在此目录运行：

@@ -2,6 +2,19 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
+  - service-account.yaml
+images:
+  - name: ghcr.io/3proxy/3proxy
+    newName: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-server
+    digest: sha256:f472fd67c5560bb86ce250460483d272e197741c3c956c98c45985536c30b6f7
+patches:
+  - target:
+      kind: DaemonSet
+      name: egress-proxy
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: sa-egress-proxy
 namespace: net-ops
 configMapGenerator:
   - name: egress-proxy-config
