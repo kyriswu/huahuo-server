@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261203-test-phone-otp",
-  "baseRevision": "0039337c06a8faca3a17be772c9f293fc7dc0ddf",
+  "id": "20261203-test-recorder-detail",
+  "baseRevision": "89781ca99732559988202bf28a89b15d8b6ccb69",
   "services": [
     "api-server",
     "admin",
@@ -10,19 +10,16 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261203-test-recorder-detail/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整测试环境新登录票据的验证码生成，沿用原账号和 Auth 投递。已签发票据按原哈希和有效期验证，无历史数据处理。"
+      "reason": "录音卡清单与音频资产详情只读取已有字段和转写校对记录，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "deploy/k8s/config/common.env.example",
-      "deploy/k8s/config/worker.env.example"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
