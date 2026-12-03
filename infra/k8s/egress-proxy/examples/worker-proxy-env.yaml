@@ -6,4 +6,4 @@ metadata:
 data:
   HTTPS_PROXY: http://egress-proxy.net-ops:3128
   NODE_USE_ENV_PROXY: "1"
-  NO_PROXY: localhost,127.0.0.1,.svc,.cluster.local,huahuo-api,oss-cn-beijing-internal.aliyuncs.com
+  NO_PROXY: localhost,127.0.0.1,.svc,.cluster.local,huahuo-api,oss-cn-beijing-internal.aliyuncs.com,.oss-cn-beijing-internal.aliyuncs.com
