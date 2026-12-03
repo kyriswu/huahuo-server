@@ -15,6 +15,16 @@ patches:
       - op: add
         path: /spec/template/spec/serviceAccountName
         value: sa-egress-proxy
+      - op: add
+        path: /spec/template/spec/nodeSelector/egress-proxy
+        value: enabled
+  - target:
+      kind: Service
+      name: egress-proxy
+    patch: |-
+      - op: replace
+        path: /spec/internalTrafficPolicy
+        value: Cluster
 namespace: net-ops
 configMapGenerator:
   - name: egress-proxy-config

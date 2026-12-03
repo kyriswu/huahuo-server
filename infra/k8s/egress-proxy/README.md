@@ -1,16 +1,16 @@
 # Kubernetes 节点出网代理
 
-每个可调度的 Linux 工作节点运行一个代理 Pod。集群内应用访问固定地址 `http://egress-proxy.net-ops:3128`，Service 把连接交给同节点的代理，由节点现有的公网出口建立 HTTPS 隧道。已接入的服务可以访问公网 HTTPS 443，供应商域名不用逐个登记。
+集群内应用使用 `http://egress-proxy.net-ops:3128` 访问公网 HTTPS 443，供应商域名不用逐个登记。基础清单在 Linux 工作节点运行代理，由同节点的代理建立 HTTPS 隧道。测试 ACK 的节点出网能力不同，Test overlay 只在标记 `egress-proxy=enabled` 且已验证能出网的节点运行代理，由同一个 Service 分流到已就绪的代理副本。
 
 使用开源 3proxy 的发布方镜像，固定多架构摘要。它校验来源网段、CONNECT 方法、443 端口和实际连接的 IPv4 地址。每个副本初始调度量为 50m CPU、64 MiB 内存。独立出网配置不会触发 Server 应用部署。
 
 ## 接入一个集群
 
-1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。代理 Pod 缺席时，本节点不会回退到其他节点。
-2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境默认拒绝所有真实来源，未确认来源网段前保留占位值。测试 overlay 使用现有 ACR 私网仓库里的同摘要镜像。Test ACK 的托管 ACR 免密组件需在现有配置中追加 `net-ops` 和 `sa-egress-proxy`。正式环境如需使用私网镜像仓库，根据其环境在对应 overlay 填写已同步的镜像地址和摘要。
+1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。使用基础清单的本地路由时，业务节点需要自己的就绪代理。Test overlay 使用跨节点路由。
+2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。Test overlay 已记录测试 ACK 的 Terway Pod 网段，新集群在确认来源前保留默认拒绝的占位值。测试 overlay 使用现有 ACR 私网仓库里的同摘要镜像。Test ACK 的托管 ACR 免密组件需在现有配置中追加 `net-ops` 和 `sa-egress-proxy`。正式环境如需使用私网镜像仓库，根据其环境在对应 overlay 填写已同步的镜像地址和摘要。
 3. 先确认节点的 3128 只对内网授权范围开放。代理按实际连接的 IPv4 地址拦截私网和保留地址，其中包括阿里云元数据地址。若集群在内部使用公网分配的 IP 网段，部署前把这些网段也加入 `proxy.cfg` 的拒绝规则。不要用单独的 Kubernetes NetworkPolicy 代替对 `hostNetwork` 入口的验证。
 
-准备好测试环境后，在此目录运行：
+给已验证能访问公网的测试节点加上 `egress-proxy=enabled` 标签。准备完成后，在此目录运行：
 
 ```sh
 python3 tests/validate-policy.py
@@ -33,7 +33,7 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
     name: egress-proxy-env
 ```
 
-测试环境已有受控 `worker.env` 时，也可以按[现有配置同步流程](../../../deploy/k8s/README.md#首次准备集群)只更新该角色的三个代理变量。同步后单独滚动更新 Worker，后续创建的 Pod 自动继承配置。使用 `worker.env` 回滚时，先在源文件和集群中恢复原配置，再重启 Worker。示例的 `NO_PROXY` 包含测试环境的内网 OSS 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
+测试环境已有受控 `worker.env` 时，也可以按[现有配置同步流程](../../../deploy/k8s/README.md#首次准备集群)只更新该角色的三个代理变量。同步后单独滚动更新 Worker，后续创建的 Pod 自动继承配置。使用 `worker.env` 回滚时，先在源文件和集群中恢复原配置，再重启 Worker。示例的 `NO_PROXY` 包含测试环境的内网 OSS 和 ACK VPC API 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
 
 其他需要调用公网 HTTPS 的 Deployment 或 Job 可以引用同一份 ConfigMap（跨命名空间时在各自命名空间创建）。如果原先通过宿主机中转 URL 调用供应商，切换时恢复供应商原 URL 并启用代理。如果原先已经使用 `HTTPS_PROXY`，更新代理地址即可。迁移前确认供应商是否限制来源 IP，各节点的公网出口 IP 可能不同。等调用方验证通过后再下线旧出网路由。
 
