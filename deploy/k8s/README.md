@@ -63,6 +63,12 @@ done
 
 启用 NodePort 后，后续的业务发布只更新工作负载。已有集群资源、命名空间或 ServiceAccount 时，先核对现有配置再应用一次性准备命令。
 
+## 测试链接提取
+
+在测试 ACK 的 `ns-applications` 核对 `huahuo-worker` 实际引用的角色 Secret（模板名 `huahuo-worker-env`）。由维护者从授权的私密来源补入 `JUSTONE_API_TOKEN`，保留其他键。不要放入公共 ConfigMap、API 配置、Git 或日志。Worker 从环境变量读取该值，修改 Secret 后需更新 Worker Pod。
+
+发布前校验令牌非空、无空白字符，并排除示例占位符。就绪后核对实际 Pod 的配置和队列消费状态。供应商拒绝令牌、余额不足或网络异常仍可能导致链接提取失败。不要在健康检查中发起计费请求。
+
 ## 测试 CPU 服务共用单节点
 
 测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。音频或文档任务持久化后即可触发扩容。常驻 Worker 每次协调结束后约 2 秒发起下一轮，首次转写投递也会主动触发协调。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
