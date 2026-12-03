@@ -6,11 +6,11 @@
 
 `pnpm test:e2e:p02` 在专用本地测试栈中启动两个临时 HTTP 容器和随机数据库，验证两用户与 Admin 会话。结束时清理本次测试资源。`pnpm test:container-isolation` 验证四角色独立性和依赖恢复。两条命令均在测试栈的 API 使用云 PG 时拒绝执行。
 
-## 真实短信验证码
+## 手机验证码
 
-开发、测试和正式环境统一调用真实阿里云短信平台，启动前须提供已审核签名、模板和 RAM 凭据。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode=live，不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
+正式环境使用阿里云短信，开发和测试环境使用 Auth 通知渠道。仅测试环境使用固定码，见[手机验证码配置](sms.md)。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode（正式环境 live，开发和测试 mock），不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
 
-登录请求必须包含 phone、smsRequestId、smsCode、clientType（`app` 或 `web`）、clientId、agreementAccepted=true、agreementVersion、privacyVersion、clientVersion，可选 timeZone。clientId 是客户端生成并保留的安装或浏览器实例标识；它不决定用户身份，用户身份由验证后的 JWT `sub` 决定。短信请求和登录请求只接受上述字段契约，不保留旧参数别名。当前开发协议与隐私版本均为 2026-08-20。不要将验证码或 token 写入共享日志。升级前的模拟票据不能重放或登录。隔离自动测试通过测试目录中的传输替身捕获验证码；HTTP E2E 只在自身随机临时数据库中准备 OTP，不增加应用的模拟模式或回显接口。
+登录请求必须包含 phone、smsRequestId、smsCode、clientType（`app` 或 `web`）、clientId、agreementAccepted=true、agreementVersion、privacyVersion、clientVersion，可选 timeZone。clientId 是客户端生成并保留的安装或浏览器实例标识；它不决定用户身份，用户身份由验证后的 JWT `sub` 决定。短信请求和登录请求只接受上述字段契约，不保留旧参数别名。当前开发协议与隐私版本均为 2026-08-20。不要将验证码或 token 写入共享日志。正式环境拒绝模拟票据和登录重放。隔离自动测试通过测试目录中的传输替身捕获验证码；HTTP E2E 只在自身随机临时数据库中准备 OTP，不增加应用的模拟模式或回显接口。
 
 ```json
 {

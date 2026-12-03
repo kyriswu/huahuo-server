@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261202-shared-cpu-pool",
-  "baseRevision": "4cd073c346fbf46acfc1894922cc582466fd3c16",
+  "id": "20261203-test-phone-otp",
+  "baseRevision": "0039337c06a8faca3a17be772c9f293fc7dc0ddf",
   "services": [
     "api-server",
     "admin",
@@ -9,147 +9,20 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [
-      "0015_shared_cpu_pool_readiness.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用既有节点池行，追加文档就绪、容量和排队标记。现有任务与迁移账本原样保留。权限验收分别核对迁移的显式列授权和各服务实际使用的数据库账号。"
+      "reason": "仅调整测试环境新登录票据的验证码生成，沿用原账号和 Auth 投递。已签发票据按原哈希和有效期验证，无历史数据处理。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_ENABLED",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_REGION_ID",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_BASE_URL",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "admin",
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "FUNASR_IDLE_MS",
-        "operation": "change",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "PROCESSING_NODES_CLOUD_CONTROL_ENABLED",
-        "operation": "change",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
+    "mode": "reuse",
+    "changes": [],
     "reviewedFiles": [
-      ".env.example",
-      ".env.host.example",
-      ".env.compose.local.example",
-      "compose.yaml",
       "deploy/k8s/config/common.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "src/config/config.ts",
-      "src/config/document-ack.ts",
-      "src/config/processing-nodes.ts",
-      "src/config/document-parser-machine.ts",
-      "src/integrations/funasr-compute/config.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261202-shared-cpu-pool/verify-config.mjs"
+      "deploy/k8s/config/worker.env.example"
+    ]
   },
   "dependencies": [],
   "backfill": {
