@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error The protected runner is plain JavaScript.
-import { releaseAckImage } from '../../deploy/k8s/invoke-ack-release.mjs';
+import { releaseAckImage, releaseFailureTitle } from '../../deploy/k8s/invoke-ack-release.mjs';
 
 const sha = 'a'.repeat(40);
 const digest = `sha256:${'b'.repeat(64)}`;
@@ -57,6 +57,18 @@ describe('ACK deployment result', () => {
   });
   it('keeps the ordinary Server failure code for the same marker', async () => {
     await expect(failedInvocation(failure, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
+  it('reports why the Worker configuration Job did not start and hides untrusted details', async () => {
+    const diagnostic = { stage: 'verify', check: 'worker/config', reason: 'INSUFFICIENT_CPU',
+      job: 'huahuo-verify-worker-config-test' };
+    const receipt = { version: 1, sha, status: 'failed', ...diagnostic };
+    await expect(failedInvocation(receipt, 'server')).rejects.toMatchObject({
+      message: 'TEST_ACK_SERVER_FAILED', diagnostic,
+    });
+    const error: unknown = await failedInvocation(receipt, 'server').catch((value: unknown) => value);
+    expect(releaseFailureTitle(error)).toBe('Worker 配置验收失败（ACK 节点可调度 CPU 不足）');
+    await expect(failedInvocation({ ...receipt, sha: 'c'.repeat(40) }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+    await expect(failedInvocation({ ...receipt, reason: 'credentials=hidden' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
   it('accepts bounded current and previous reasons on a failed voiceprint build', async () => {
     await expect(failedInvocation({...failure,stage:'build',reason:'apt',previousBuildSha:sha,previousBuildReason:'python-base'})).rejects.toMatchObject({

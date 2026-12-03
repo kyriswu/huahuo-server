@@ -13,6 +13,44 @@ const POLL_INTERVAL_MS = 5_000;
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const BUILD_REASONS = new Set(['apt', 'pip', 'python-base', 'model', 'acr-push', 'digest', 'other']);
+const SERVER_STAGES = {
+  setup: 'Node01 发布初始化失败',
+  source: 'Node01 未能确认待发布提交',
+  baseline: '测试 ACK 当前版本与发布基准核对失败',
+  'gateway-preflight': '测试 API 部署前健康检查失败',
+  build: 'Server 镜像构建或推送失败',
+  verify: '测试 ACK 验收失败',
+  'gateway-smoke': '测试 API 部署后冒烟检查失败',
+  record: 'Node01 写入发布记录失败',
+};
+const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
+const SERVER_REASONS = {
+  INSUFFICIENT_CPU: 'ACK 节点可调度 CPU 不足',
+  INSUFFICIENT_MEMORY: 'ACK 节点可调度内存不足',
+  UNSCHEDULABLE: 'ACK 无法为验收 Pod 分配节点',
+  IMAGE_PULL_FAILED: 'ACK 无法拉取候选镜像',
+  CONTAINER_START_FAILED: 'ACK 无法创建验收容器',
+  DEADLINE_EXCEEDED: '验收任务超时',
+  DATABASE_NOT_INITIALIZED: '测试数据库未初始化',
+  DATABASE_TARGET_INVALID: '测试数据库目标校验失败',
+  INVALID_CONFIGURATION: '应用配置未通过校验',
+  MIGRATIONS_PENDING: '测试数据库还有待执行的迁移',
+  DEPENDENCY_NOT_READY: '运行依赖未就绪',
+  EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
+  VERIFIER_FAILED: '验收任务失败，未返回更具体的原因',
+  ROLLOUT_FAILED: '测试 ACK 滚动更新失败',
+};
+const CALL_FAILURES = {
+  TEST_ACK_SUBMISSION_UNKNOWN: '未能确认 Node01 是否收到发布命令',
+  TEST_ACK_POLL_FAILED: '无法查询 Node01 发布结果',
+  TEST_ACK_TIMEOUT: '等待 Node01 发布结果超时',
+  TEST_ACK_OUTPUT_INVALID: 'Node01 发布回执格式无效',
+  TEST_ACK_REMOTE_FAILED: 'Node01 发布失败，未返回具体原因',
+  TEST_ACK_VOICEPRINT_BUILD: '声纹镜像构建失败',
+  TEST_ACK_VOICEPRINT_AUTHORIZATION: '声纹发布授权校验失败',
+  TEST_ACK_VOICEPRINT_PREFLIGHT: '声纹发布预检失败',
+  TEST_ACK_VOICEPRINT_ROLLOUT: '声纹滚动更新失败',
+};
 const { default: OpenApiClient } = createRequire(import.meta.url)('@alicloud/openapi-core');
 
 class VerificationError extends Error {}
@@ -62,16 +100,32 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
   return item;
 }
 
+function readServerFailure(receipt, sha) {
+  const { version, status, sha: revision, stage, check, reason, job, ...rest } = receipt;
+  if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
+      typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
+  if (check !== undefined && (typeof check !== 'string' ||
+      !/^(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
+  if ((check !== undefined || reason !== undefined) && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
+  if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
+  if (job !== undefined && (!check || typeof job !== 'string' ||
+      !new RegExp(`^huahuo-verify-${check.replace('/', '-')}-[a-z0-9]{1,15}$`).test(job))) fail('TEST_ACK_REMOTE_FAILED');
+  const error = new VerificationError('TEST_ACK_SERVER_FAILED');
+  error.diagnostic = { stage, ...(check && { check }), ...(reason && { reason }), ...(job && { job }) };
+  throw error;
+}
+
 function readSuccess(item, sha, lane) {
   const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
   const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
-  if (!succeeded && !(lane === 'voiceprint' && item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
+  if (!succeeded && !(item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
     fail(failureCode);
   }
   if ((item.Dropped !== undefined && item.Dropped !== 0) || typeof item.Output !== 'string' || Buffer.byteLength(item.Output) > 4096) fail(failureCode);
   let parsed;
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
+  if (!succeeded && lane !== 'voiceprint') readServerFailure(parsed, sha);
   const { reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
@@ -91,6 +145,19 @@ function readSuccess(item, sha, lane) {
   if (Object.keys(marker).sort().join(',') !== 'digest,sha,status,version' || marker.status !== 'deployed' ||
     typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail(failureCode);
   return { sha, digest: marker.digest, ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
+}
+
+export function releaseFailureTitle(error) {
+  if (error instanceof VerificationError && error.diagnostic) {
+    const { stage, check, reason } = error.diagnostic;
+    const [role, mode] = check?.split('/') ?? [];
+    const label = role ? `${role === 'worker' ? 'Worker' : role} ${CHECK_NAMES[mode]}失败` : SERVER_STAGES[stage];
+    if (reason === 'ROLLOUT_FAILED') return SERVER_REASONS[reason];
+    return reason ? `${label}（${SERVER_REASONS[reason]}）` : label;
+  }
+  const label = error instanceof VerificationError && Object.hasOwn(CALL_FAILURES, error.message)
+    ? CALL_FAILURES[error.message] : '测试 ACK 发布失败';
+  return error instanceof VerificationError && error.buildReason ? `${label}（${error.buildReason}）` : label;
 }
 
 export async function releaseAckImage(env = process.env, { call, now = () => performance.now(), wait = delay } = {}) {
@@ -129,7 +196,14 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
     }
     if (remaining() <= 0) break;
     const item = readInvocation(response, config, invokeId);
-    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) return readSuccess(item, config.sha, env.TEST_RELEASE_LANE);
+    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
+      try {
+        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE);
+      } catch (error) {
+        if (error instanceof VerificationError) error.invokeId = invokeId;
+        throw error;
+      }
+    }
     if (remaining() > 0) await wait(Math.min(POLL_INTERVAL_MS, remaining()));
   }
   fail('TEST_ACK_TIMEOUT');
@@ -144,16 +218,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
-    const code = error instanceof VerificationError ? error.message : 'TEST_ACK_VERIFICATION_FAILED';
-    console.error(`::error::${code}`);
-    if (error instanceof VerificationError && error.digest) console.error('Validated image digest:', error.digest);
-    if (error instanceof VerificationError && error.buildReason) console.error('Failed build step:', error.buildReason);
-    if (error instanceof VerificationError && error.previousBuildReason) console.error('Previous failed build:', error.previousBuildSha, error.previousBuildReason);
-    if (process.env.GITHUB_STEP_SUMMARY && error instanceof VerificationError && (error.buildReason || error.previousBuildReason)) {
-      await appendFile(process.env.GITHUB_STEP_SUMMARY, `## Voiceprint release failed\n\n- Status: \`${code}\`\n`
-        + (error.buildReason ? `- Current failed build step: \`${error.buildReason}\`\n` : '')
-        + (error.previousBuildReason ? `- Previous failed build step for \`${error.previousBuildSha}\`: \`${error.previousBuildReason}\`\n` : ''));
-    }
+    const known = error instanceof VerificationError ? error : {};
+    const code = known.message ?? 'TEST_ACK_VERIFICATION_FAILED';
+    const title = releaseFailureTitle(error);
+    const { stage, check, reason, job } = known.diagnostic ?? {};
+    const details = [stage, check, reason, job, known.invokeId].filter(Boolean);
+    console.error(`::error::${[code, title, ...details].join(' / ')}`);
+    if (known.digest) console.error('Validated image digest:', known.digest);
+    if (known.buildReason) console.error('Failed build step:', known.buildReason);
+    if (known.previousBuildReason) console.error('Previous failed build:', known.previousBuildSha, known.previousBuildReason);
     process.exitCode = 1;
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `failure_title=${title}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const diagnostic = [code, ...details].map(value => `\`${value}\``).join(' / ');
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${title}\n\n- ${diagnostic}\n`
+        + (known.buildReason ? `- Current failed build step: \`${known.buildReason}\`\n` : '')
+        + (known.previousBuildReason ? `- Previous failed build step for \`${known.previousBuildSha}\`: \`${known.previousBuildReason}\`\n` : ''));
+    }
   }
 }

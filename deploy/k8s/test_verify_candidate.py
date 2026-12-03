@@ -15,6 +15,30 @@ NEW = "registry.example/huahuo/server@sha256:" + "2" * 64
 ROLES = ("worker", "scheduler", "api", "admin")
 
 
+class VerifierJobDiagnosticsTest(unittest.TestCase):
+    def test_reports_cpu_shortage_even_after_the_deadline_removes_the_pod(self):
+        job = "job/huahuo-verify-worker-config-test"
+        conditions = [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                        "message": "0/2 nodes are available: 2 Insufficient cpu." }]
+        job_statuses = iter([{}, {"conditions": [{"type": "Failed", "status": "True", "reason": "DeadlineExceeded"}]}])
+
+        def kubectl(context, operation, *args, **kwargs):
+            if args[:2] == ("get", job):
+                return json.dumps({"status": next(job_statuses)})
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [{"status": {"conditions": conditions}}]})
+            raise AssertionError(args)
+
+        with (patch.object(release, "create_job", return_value=job),
+              patch.object(release, "kubectl", kubectl),
+              patch.object(release.time, "sleep")):
+            with self.assertRaises(release.VerificationError) as failure:
+                release.check("test-ack", "worker", "config", {})
+        self.assertEqual(failure.exception.diagnostic, {
+            "check": "worker/config", "reason": "INSUFFICIENT_CPU", "job": "huahuo-verify-worker-config-test",
+        })
+
+
 class FakeCluster:
     def __init__(self):
         self.events = []

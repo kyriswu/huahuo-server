@@ -120,12 +120,18 @@ jobs:
           audience: sts.aliyuncs.com
           role-session-expiration: 5400
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Build on Node01 and release the digest to test ACK
+      - name: 核对待发布的测试提交
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          node scripts/release/test-release-source.mjs
-          node deploy/k8s/invoke-ack-release.mjs
+        run: node scripts/release/test-release-source.mjs
+      - name: Build on Node01 and release the digest to test ACK
+        id: deploy_ack
+        continue-on-error: true
+        run: node deploy/k8s/invoke-ack-release.mjs
+      # The existing Feishu card includes the failed step name.
+      - name: ${{ steps.deploy_ack.outputs.failure_title || 'Node01 发布失败，查看 Actions 日志' }}
+        if: steps.deploy_ack.outcome == 'failure'
+        run: exit 1
       - name: Confirm the public test API after deploying
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |

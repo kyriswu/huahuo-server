@@ -69,7 +69,10 @@ try {
 
 
 class VerificationError(Exception):
-    pass
+    def __init__(self, message, *, reason=None):
+        super().__init__(message)
+        self.reason = reason
+        self.diagnostic = None
 
 
 def run(command, operation, *, source=None, timeout=COMMAND_TIMEOUT_SECONDS):
@@ -171,32 +174,80 @@ def create_job(context, role, stage, workload_pod, target=None, *, rollout=False
     return submit_job(context, job)
 
 
+def pending_pod_reason(context, job, timeout):
+    operation = "read verifier Pod status"
+    try:
+        raw = kubectl(context, operation, "get", "pods", "-l", f"batch.kubernetes.io/job-name={job.split('/')[1]}",
+                      "-o", "json", timeout=timeout)
+        pods = parse_object(raw, operation)["items"]
+        for pod in pods:
+            status = pod.get("status", {})
+            for condition in status.get("conditions", []):
+                if condition.get("type") == "PodScheduled" and condition.get("reason") == "Unschedulable":
+                    message = condition.get("message", "")
+                    if "Insufficient cpu" in message:
+                        return "INSUFFICIENT_CPU"
+                    if "Insufficient memory" in message:
+                        return "INSUFFICIENT_MEMORY"
+                    return "UNSCHEDULABLE"
+            for container in status.get("containerStatuses", []):
+                reason = container.get("state", {}).get("waiting", {}).get("reason")
+                if reason in ("ImagePullBackOff", "ErrImagePull"):
+                    return "IMAGE_PULL_FAILED"
+                if reason in ("CreateContainerConfigError", "CreateContainerError"):
+                    return "CONTAINER_START_FAILED"
+        return "" if pods else None
+    except (VerificationError, KeyError, AttributeError, TypeError):
+        return None
+
+
 def wait_for_job(context, job, timeout=JOB_WAIT_SECONDS):
     deadline = time.monotonic() + timeout
+    next_pod_check = 0
+    pending_reason = None
     while (remaining := deadline - time.monotonic()) > 0:
         operation = "read verifier Job status"
         raw = kubectl(context, operation, "get", job, "-o", "json", timeout=min(COMMAND_TIMEOUT_SECONDS, remaining))
         try:
             conditions = parse_object(raw, operation).get("status", {}).get("conditions", [])
-            completed = {item["type"] for item in conditions if item.get("status") == "True"}
+            completed = {item["type"]: item.get("reason") for item in conditions if item.get("status") == "True"}
         except (KeyError, AttributeError, TypeError):
             raise VerificationError("invalid verifier Job status") from None
         if "Failed" in completed:
+            if completed["Failed"] == "DeadlineExceeded":
+                raise VerificationError("verifier Job exceeded its deadline", reason=pending_reason or "DEADLINE_EXCEEDED")
             return False
         if "Complete" in completed:
             return True
+        now = time.monotonic()
+        if now >= next_pod_check and deadline - now > 1:
+            # A deadline can delete the Pending Pod before the Job reports failure.
+            observed = pending_pod_reason(context, job, min(2, deadline - now))
+            if observed is not None:
+                pending_reason = observed
+            next_pod_check = now + 5
         time.sleep(min(1, max(0, deadline - time.monotonic())))
-    raise VerificationError("timed out waiting for verifier Job")
+    raise VerificationError("timed out waiting for verifier Job", reason=pending_reason or "DEADLINE_EXCEEDED")
 
 
 def verify_result(source, success, role, stage):
     if not success:
         if source == {"status": "failed", "code": "RELEASE_DATABASE_NOT_INITIALIZED"}:
-            raise VerificationError("database is uninitialized; initialize the test database separately")
+            raise VerificationError("database is uninitialized; initialize the test database separately",
+                                    reason="DATABASE_NOT_INITIALIZED")
         if isinstance(source, dict) and source.get("status") == "failed":
             code = source.get("code")
             if isinstance(code, str) and re.fullmatch(r"(?:RELEASE_|DATABASE_|MIGRATION_|INVALID_CONFIG:)[A-Z0-9_:]{1,96}", code):
-                raise VerificationError(code)
+                reasons = {
+                    "RELEASE_BOOTSTRAP_TARGET_INVALID": "DATABASE_TARGET_INVALID",
+                    "RELEASE_CONFIGURATION_ASSERTION_FAILED": "INVALID_CONFIGURATION",
+                    "RELEASE_CONFIGURATION_MISSING": "INVALID_CONFIGURATION",
+                    "RELEASE_MIGRATIONS_PENDING": "MIGRATIONS_PENDING",
+                    "RELEASE_RUNTIME_NOT_READY": "DEPENDENCY_NOT_READY",
+                    "RELEASE_EXTERNAL_CHECK_FAILED": "EXTERNAL_CHECK_FAILED",
+                }
+                reason = "INVALID_CONFIGURATION" if code.startswith("INVALID_CONFIG:") else reasons.get(code)
+                raise VerificationError(code, reason=reason)
         raise VerificationError("verifier Job failed")
     expected_role = "api-server" if role == "api" else role
     if (set(source) != {"status", "stage", "role", "automaticReleaseReady", "result"}
@@ -211,7 +262,7 @@ def verify_result(source, success, role, stage):
         if not isinstance(pending, list):
             raise VerificationError("database preflight returned an invalid pending migration list")
         if pending:
-            raise VerificationError("database has pending migrations; this check does not run them")
+            raise VerificationError("database has pending migrations; this check does not run them", reason="MIGRATIONS_PENDING")
         current, target = result.get("current"), result.get("target")
         if type(current) is not int or type(target) is not int or current < 1 or current != target:
             raise VerificationError("database preflight returned inconsistent schema versions")
@@ -245,7 +296,11 @@ def check(context, role, stage, pod, target=None, *, rollout=False):
         evidence = verify_result(source, success, role, stage)
     except VerificationError as error:
         location = f" ({job})" if job else ""
-        raise VerificationError(f"{role}/{stage}{location}: {error}") from None
+        wrapped = VerificationError(f"{role}/{stage}{location}: {error}")
+        wrapped.diagnostic = {"check": f"{role}/{stage}", "reason": error.reason or "VERIFIER_FAILED"}
+        if job:
+            wrapped.diagnostic["job"] = job.removeprefix("job/")
+        raise wrapped from None
     print(f"Verified {role}/{stage} ({job}): {evidence}", flush=True)
 
 
@@ -472,6 +527,7 @@ def main():
     parser.add_argument("--expected-db-host")
     parser.add_argument("--expected-db-port", type=int)
     parser.add_argument("--expected-database")
+    parser.add_argument("--failure-report", type=Path, help="Private path for a short release diagnosis")
     args = parser.parse_args()
     if not args.context.strip():
         parser.error("--context cannot be empty")
@@ -516,9 +572,15 @@ def main():
             rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
                 raise VerificationError("not enough command time remains for the rollout and gateway check")
-            deploy_existing(args.context, deployments, args.image, rollout_timeout)
+            try:
+                deploy_existing(args.context, deployments, args.image, rollout_timeout)
+            except VerificationError as error:
+                error.diagnostic = {"reason": "ROLLOUT_FAILED"}
+                raise
     except VerificationError as error:
         print(f"verify-candidate: {error}", file=sys.stderr)
+        if args.failure_report is not None and error.diagnostic:
+            args.failure_report.write_text(json.dumps(error.diagnostic), encoding="utf-8")
         return 1
     except (KeyError, TypeError, IndexError, AttributeError):
         print("verify-candidate: unexpected Kubernetes resource shape", file=sys.stderr)

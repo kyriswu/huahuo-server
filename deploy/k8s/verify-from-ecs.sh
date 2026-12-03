@@ -11,6 +11,8 @@ fi
 sha=$1
 digest=
 result=passed
+stage=setup
+failure_report=
 rollout=${2:-}
 exec 3>&1
 report() {
@@ -19,8 +21,16 @@ report() {
   if ((status == 0)); then
     printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
   else
-    printf '{"version":1,"sha":"%s","status":"failed"}\n' "$sha" >&3
+    local detail
+    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
+        --arg sha "$sha" --arg stage "$stage" \
+        '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job} | with_entries(select(.value != null))' "$failure_report"); then
+      printf '%s\n' "$detail" >&3
+    else
+      printf '{"version":1,"sha":"%s","status":"failed","stage":"%s"}\n' "$sha" "$stage" >&3
+    fi
   fi
+  if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
 }
 trap report EXIT
@@ -67,6 +77,7 @@ verify_test_tip() {
     exit 1
   fi
 }
+stage=source
 verify_test_tip
 
 if [[ "$rollout" == --rollout ]]; then
@@ -109,6 +120,7 @@ gateway_smoke() {
 }
 
 if [[ -n "$rollout" ]]; then
+  stage=baseline
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
@@ -125,12 +137,15 @@ if [[ -n "$rollout" ]]; then
         '[.items[] | .spec.template.spec.containers[0].image] | length==4 and all(.[]; .==$image)' >/dev/null
   }
   baseline_matches || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
+  stage=setup
+  db_target
+  stage=gateway-preflight
   gateway_smoke
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))")
-  db_target
 fi
 
 cd -- "$source_dir"
+stage=build
 image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
 digest=${image##*@}
 if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
@@ -139,11 +154,15 @@ if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ 
 fi
 printf 'Candidate %s -> %s\n' "$sha" "$digest"
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
+  stage=source
   verify_test_tip
 fi
-if [[ -n "$rollout" ]]; then baseline_matches; fi
-python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image"
+if [[ -n "$rollout" ]]; then stage=baseline; baseline_matches; fi
+stage=verify
+failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
+python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
 if [[ -n "$rollout" ]]; then
+  stage=gateway-smoke
   gateway_smoke
   if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
@@ -154,6 +173,7 @@ if [[ -n "$rollout" ]]; then
   result=deployed
 fi
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
+  stage=record
   record_name=first-release.json
   if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
