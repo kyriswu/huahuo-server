@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261203-test-phone-otp",
-  "baseRevision": "0039337c06a8faca3a17be772c9f293fc7dc0ddf",
+  "id": "20261203-test-justone-worker",
+  "baseRevision": "89781ca99732559988202bf28a89b15d8b6ccb69",
   "services": [
     "api-server",
     "admin",
@@ -13,16 +13,26 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整测试环境新登录票据的验证码生成，沿用原账号和 Auth 投递。已签发票据按原哈希和有效期验证，无历史数据处理。"
+      "reason": "补齐测试 Worker 的链接提取凭据，无数据库结构或历史数据变化。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "JUSTONE_API_TOKEN",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": true,
+        "hasDefault": false
+      }
+    ],
     "reviewedFiles": [
-      "deploy/k8s/config/common.env.example",
       "deploy/k8s/config/worker.env.example"
-    ]
+    ],
+    "verifyFile": "scripts/release/changes/20261203-test-justone-worker/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
