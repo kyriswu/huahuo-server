@@ -476,11 +476,17 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
-  it('returns the saved full text without segments and edits the targeted segment', async () => {
+  it('returns timed segments on asset detail and keeps transcription reads text-only after edits', async () => {
     const scenario = await workflow(true);
     const originalRevision = await scenario.finish();
     const { api, headers, assetPath, contentAssetId, resourceId, taskId } = scenario;
     const transcriptionPath = `${assetPath}/transcription`;
+    const initialDetail = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(initialDetail.statusCode).toBe(200);
+    expect(initialDetail.json().data.content.transcription.segments).toEqual([
+      { startMs: 0, endMs: 2000, text: firstSegment },
+      { startMs: 2100, endMs: 4523, text: secondSegment },
+    ]);
     const result = await api.inject({ method: 'GET', url: transcriptionPath, headers });
     expect(result.statusCode, result.body).toBe(200);
     expect(result.json()).toEqual({
@@ -529,9 +535,14 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       contentStatus: 'ready', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: scenario.funasr.originalText })]),
       content: { text: editedText, format: 'text', transcription: { transcriptionId: taskId, contentRevision: '1', durationMs: 4523, language: 'zh' } },
     });
+    expect(assetDetail.json().data.content.transcription.segments).toEqual([
+      { startMs: 0, endMs: 2000, text: edit.text },
+      { startMs: 2100, endMs: 4523, text: secondSegment },
+    ]);
 
     const otherUserId = await insertFixtureUser(root);
     const otherHeaders = fixtureScopeHeaders(await insertFixtureSession(root, otherUserId));
+    expect((await api.inject({ method: 'GET', url: assetPath, headers: otherHeaders })).statusCode).toBe(404);
     expect((await api.inject({ method: 'GET', url: transcriptionPath, headers: otherHeaders })).statusCode).toBe(404);
     expect((await api.inject({
       method: 'PATCH', url: patchUrl, headers: { ...otherHeaders, 'idempotency-key': randomUUID() },
@@ -583,12 +594,29 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(updated.text).toMatch(/第 6000 段，已校对。$/u);
     expect(updated).not.toHaveProperty('segments');
     expect(updated).not.toHaveProperty('speakers');
+    const detail = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(detail.statusCode).toBe(200);
+    const { transcription } = detail.json().data.content;
+    expect(transcription).not.toHaveProperty('speakers');
+    expect(transcription.segments).toHaveLength(6000);
+    expect(transcription.segments[5999]).toEqual({ startMs: 17_997_000, endMs: 18_000_000, text: '第 6000 段，已校对。' });
   }, 20_000);
 
   it('reads legacy original text, materializes historical edits and preserves simultaneous edits', async () => {
     const { api, headers, assetPath, contentAssetId, taskId, finish, funasr } = await workflow(true);
     await finish();
+    await root.query(`UPDATE content_asset_audio_transcripts SET segment_count=0,transcript=jsonb_set(transcript,'{segments}','[]')
+      WHERE content_asset_id=$1`, [contentAssetId]);
+    const untimed = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(untimed.statusCode).toBe(200);
+    expect(untimed.json().data.content).toMatchObject({ text: funasr.originalText, transcription: { segments: [] } });
     await root.query('DELETE FROM content_asset_audio_transcripts WHERE content_asset_id=$1', [contentAssetId]);
+    const legacy = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json().data.content.transcription.segments).toEqual([
+      { startMs: 0, endMs: 2000, text: firstSegment },
+      { startMs: 2100, endMs: 4523, text: secondSegment },
+    ]);
     const path = `${assetPath}/transcription`;
     const original = await api.inject({ method: 'GET', url: path, headers });
     expect(original.statusCode, original.body).toBe(200);

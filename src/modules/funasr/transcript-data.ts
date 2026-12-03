@@ -70,6 +70,21 @@ export async function readLegacyAudioTranscript(tx: pg.PoolClient, transcription
   return { transcript, contentRevision: String(contentRevision) };
 }
 
+export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTranscriptRef) {
+  const current = ref.persisted
+    ? (await tx.query<AudioTranscript>(`
+      SELECT transcript, content_revision::text AS "contentRevision"
+      FROM content_asset_audio_transcripts WHERE transcription_id=$1`, [ref.transcriptionId])).rows[0]
+    : await readLegacyAudioTranscript(tx, ref.transcriptionId);
+  if (!current) throw new DomainError(404, 'TRANSCRIPT_NOT_FOUND');
+  const { transcript, contentRevision } = current;
+  return {
+    transcriptionId: ref.transcriptionId, contentRevision,
+    text: transcript.text, durationSeconds: transcript.durationSeconds, language: transcript.language ?? null,
+    segments: transcript.segments.map(({ startMs, endMs, text }) => ({ startMs, endMs, text })),
+  };
+}
+
 export async function readAudioTranscriptText(tx: pg.PoolClient, ref: AudioTranscriptRef) {
   const source = ref.persisted ? 'content_asset_audio_transcripts WHERE transcription_id=$1'
     : 'funasr_jobs WHERE task_id=$1 AND transcript IS NOT NULL';

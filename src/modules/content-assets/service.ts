@@ -21,7 +21,7 @@ import { syncContentAssetRefs, type ContentAssetResourceRef } from './content-as
 import { EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { listContentAssetPage } from './content-asset-list.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
-import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
+import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
 export const ASSET_TAG_PAGE_SIZE = 20;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
@@ -298,7 +298,7 @@ export class ContentAssetService {
    const resourceId = contentAsset.state === 'active' && contentAsset.asset_kind === 'audio' && contentAsset.processing_status === 'ready'
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
-   const audioTranscript = ref ? { transcriptionId: ref.transcriptionId, ...await readAudioTranscriptText(tx, ref) } : undefined;
+   const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
    return {
     ...await this.contentAssetDto(tx, scope, id, contentAsset),
     assetKind: contentAsset.asset_kind,

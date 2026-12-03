@@ -16,6 +16,9 @@ export const ContentAssetDisplayContentSchema = Type.Object({
   transcription: Type.Optional(Type.Object({
     transcriptionId: Id, contentRevision: Type.String({ pattern: '^[0-9]+$' }),
     durationMs: Type.Integer({ minimum: 0 }), language: Type.Union([Type.String(), Type.Null()]),
+    segments: Type.Array(Type.Object({
+      startMs: Type.Integer({ minimum: 0 }), endMs: Type.Integer({ minimum: 0 }), text: Type.String(),
+    }, Strict)),
   }, Strict)),
 }, Strict);
 
@@ -73,6 +76,7 @@ export async function contentAssetDisplayContent(
     ...(transcript ? { transcription: {
       transcriptionId: transcript.transcriptionId, contentRevision: transcript.contentRevision,
       durationMs: Math.round(transcript.durationSeconds * 1000), language: transcript.language,
+      segments: transcript.segments,
     } } : {}),
   };
 }
