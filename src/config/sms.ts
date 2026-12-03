@@ -19,7 +19,6 @@ export interface AliyunOtpConfig extends AliyunSmsConnection {
 export interface AuthOtpConfig {
   messageUrl: string;
   environment: 'development' | 'test';
-  fixedCode?: string;
 }
 
 function required(env: SmsEnv, key: string): string {
@@ -57,17 +56,12 @@ export function loadAliyunOtpConfig(env: SmsEnv): AliyunOtpConfig {
 }
 
 export function loadAuthOtpConfig(env: SmsEnv, environment: string): AuthOtpConfig | undefined {
-  const fixedCode = env.TEST_SMS_FIXED_CODE;
-  if (fixedCode && (environment !== 'test' || !/^[0-9]{6}$/.test(fixedCode))) {
-    throw new Error('INVALID_CONFIG:TEST_SMS_FIXED_CODE');
-  }
   if (environment !== 'development' && environment !== 'test') return;
   const url = env.HUAHUO_MESSAGE_URL?.trim();
-  if (fixedCode && !url) throw new Error('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
   if (!url) return;
   try {
     const messageUrl = validateAuthMessageUrl(url);
-    return { messageUrl, environment, ...(fixedCode ? { fixedCode } : {}) };
+    return { messageUrl, environment };
   } catch {
     throw new Error('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
   }

@@ -17,27 +17,12 @@
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "TEST_SMS_FIXED_CODE",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
+    "mode": "reuse",
+    "changes": [],
     "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "deploy/k8s/config/api.env.example",
       "deploy/k8s/config/common.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "src/config/sms.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261203-test-phone-otp/verify-config.mjs"
+      "deploy/k8s/config/worker.env.example"
+    ]
   },
   "dependencies": [],
   "backfill": {

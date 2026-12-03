@@ -8,7 +8,7 @@
 
 ## 手机验证码
 
-正式环境使用阿里云短信，开发和测试环境使用 Auth 通知渠道。仅测试环境可配置固定码，见[手机验证码配置](sms.md)。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode（正式环境 live，开发和测试 mock），不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
+正式环境使用阿里云短信，开发和测试环境使用 Auth 通知渠道。仅测试环境使用固定码，见[手机验证码配置](sms.md)。`POST /api/v1/auth/sms-code` body `{phone:"13800000001",purpose:"sign_in"}` 返回 smsRequestId/cooldownSeconds/providerMode（正式环境 live，开发和测试 mock），不返回验证码。手机号仅支持 CN 11 位移动号或 +86 E.164，其他区域明确拒绝。
 
 登录请求必须包含 phone、smsRequestId、smsCode、clientType（`app` 或 `web`）、clientId、agreementAccepted=true、agreementVersion、privacyVersion、clientVersion，可选 timeZone。clientId 是客户端生成并保留的安装或浏览器实例标识；它不决定用户身份，用户身份由验证后的 JWT `sub` 决定。短信请求和登录请求只接受上述字段契约，不保留旧参数别名。当前开发协议与隐私版本均为 2026-08-20。不要将验证码或 token 写入共享日志。正式环境拒绝模拟票据和登录重放。隔离自动测试通过测试目录中的传输替身捕获验证码；HTTP E2E 只在自身随机临时数据库中准备 OTP，不增加应用的模拟模式或回显接口。
 

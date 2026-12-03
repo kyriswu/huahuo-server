@@ -9,6 +9,7 @@ import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { AdminService } from '../../src/modules/admin/service.js';
 import { hashPassword, mac } from '../../src/modules/identity/crypto.js';
+import * as identityCrypto from '../../src/modules/identity/crypto.js';
 import { IdentityService } from '../../src/modules/identity/service.js';
 import { insertFixtureSession, insertFixtureUser } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
@@ -333,12 +334,25 @@ describe('P02 real PG identity and scope',()=>{
   expect(login.statusCode).toBe(401);expect(login.json().error.code).toBe('SMS_CODE_EXPIRED');
   expect(transport.messages.size).toBe(count);
  });
- it('sends Auth OTP to a valid phone and isolates login and replays from live mode',async()=>{
+ it('keeps random generation in development and for live tickets',async()=>{
+  const random=vi.spyOn(identityCrypto,'otpCode').mockReturnValue('004321');
+  const capture=recordingSms();
+  try{
+   for(const [appEnv,phone] of [['development','13999990981'],['production','13999990982']] as const){
+    const config={...apiConfig,appEnv,smsAliyun:appEnv==='production'?apiConfig.smsAliyun:undefined};
+    const service=new IdentityService(root,config,{sms:capture.sms});
+    const receipt=await service.sendCode({phone,purpose:'sign_in'},remote());
+    expect(capture.codeFor(receipt.smsRequestId)).toBe('004321');
+   }
+   expect(random).toHaveBeenCalledTimes(2);
+  }finally{random.mockRestore();}
+ });
+ it('sends the same test OTP to valid phones and isolates login and replays from live mode',async()=>{
   const phone='13999990006';
   const messageUrl=`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`;
   const config=loadConfig('api-server',{
    ...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   HUAHUO_MESSAGE_URL:messageUrl, TEST_SMS_FIXED_CODE:'001234',
+   HUAHUO_MESSAGE_URL:messageUrl,
   });
   const fetchMessages=vi.fn<typeof fetch>().mockImplementation(async()=>Response.json({deliveryId:'wh_fixture'}));
   const authMessages=config.smsAuth!;
@@ -358,7 +372,7 @@ describe('P02 real PG identity and scope',()=>{
    expect(messagePayload.text).not.toContain(phone);
    const code=(messagePayload.text as string).match(/^验证码：(\d{6})$/mu)?.[1];
    if (!code) throw new Error('Missing OTP in the Auth fixture payload');
-   expect(code).toBe('001234');
+   expect(code).toBe('888888');
    const {rows:[otp]}=await root.query("SELECT delivery_status,provider_mode,code_hash FROM otp_requests WHERE id=$1",[ticket.smsRequestId]);
    expect(otp).toEqual({delivery_status:'sent',provider_mode:'mock',code_hash:mac(secret,`${ticket.smsRequestId}:${code}`)});
 

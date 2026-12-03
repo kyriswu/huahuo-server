@@ -63,23 +63,6 @@ describe('Aliyun SMS configuration', () => {
       .rejects.toThrow('SMS_MOCK_CHANNEL_NOT_CONFIGURED');
   });
 
-  it('accepts a fixed OTP only for a test API with an Auth notification channel', () => {
-    const testEnv = { ...configured, APP_ENV: 'test',
-      HUAHUO_MESSAGE_URL: `https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages` };
-    expect(loadConfig('api-server', testEnv).smsAuth?.fixedCode).toBeUndefined();
-    const fixed = { ...testEnv, TEST_SMS_FIXED_CODE: '001234' };
-    expect(loadConfig('api-server', fixed).smsAuth?.fixedCode).toBe('001234');
-    for (const invalid of ['12345', '1234567', '01abcd', ' 001234']) {
-      expect(() => loadConfig('api-server', { ...fixed, TEST_SMS_FIXED_CODE: invalid }))
-        .toThrow('INVALID_CONFIG:TEST_SMS_FIXED_CODE');
-    }
-    expect(() => loadConfig('api-server', { ...fixed, HUAHUO_MESSAGE_URL: '' }))
-      .toThrow('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
-    for (const other of [{ ...fixed, APP_ENV: 'development' }, { ...productionEnv, TEST_SMS_FIXED_CODE: '001234' }]) {
-      expect(() => loadConfig('api-server', other)).toThrow('INVALID_CONFIG:TEST_SMS_FIXED_CODE');
-    }
-  });
-
   it('uses a configured Auth notification channel only for non-production API roles', () => {
     const webhook = `https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`;
     for (const appEnv of ['development', 'test']) {
