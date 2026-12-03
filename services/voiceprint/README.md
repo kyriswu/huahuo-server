@@ -35,6 +35,14 @@ docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m \
   -e VOICEPRINT_API_TOKEN -p 127.0.0.1:8000:8000 huahuo-voiceprint:local
 ```
 
+Node01 可在同一个 Dockerfile 选择北京构建源：
+
+```sh
+docker buildx build --platform linux/arm64 --build-arg VOICEPRINT_BUILD_SOURCE=beijing .
+```
+
+普通构建沿用 Docker Hub、Debian、PyPI 和 GitHub Release。北京配置从同摘要的 Python 镜像、阿里云 HTTPS Debian/PyPI 镜像及 HF 固定修订下载。APT 沿用基础镜像的 Debian 签名密钥；两种构建都按 `requirements-linux.lock` 的 PyPI 发布 SHA-256 核验 Linux wheel，并按相同 SHA-256 核验 CAM++ 模型。模型下载遇到暂时性网络错误重试一次，模型阶段最多等待 180 秒。APT 索引更新、FFmpeg 安装和 pip 安装上限分别为 3、15、5 分钟；APT 缓存按架构与来源隔离，连接超时 20 秒且最多再试一次。失败可从 BuildKit 对应步骤定位。
+
 ## 测试 ACK
 
 发布单位为本服务目录。Node01 从通过 CI 的测试提交构建镜像，向已有测试 ACR 仓库推送独立标签，ACK 按镜像 digest 更新 `ns-applications/huahuo-voiceprint`。部署清单使用常驻 CPU 节点池、只读根文件系统、内存临时卷和 ClusterIP。网络策略仅允许同命名空间的 Server API、Worker 访问，禁止 Pod 出站。`huahuo-voiceprint` Secret 中的 `VOICEPRINT_API_TOKEN` 由测试环境管理。
