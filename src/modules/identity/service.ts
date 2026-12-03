@@ -31,7 +31,9 @@ export class IdentityService {
   async sendCode(input:{phone:string;purpose:'sign_in'}, ip:string, key?:string) {
     const phone=normalizePhone(input.phone), subjectHash=mac(this.secret,phone);
     if(input.purpose!=='sign_in')throw new DomainError(400,'SMS_PURPOSE_INVALID');
-    const code=otpCode(), id=randomUUID(), hash=mac(this.secret,canonical({phone,purpose:input.purpose}));
+    const fixedCode = this.config.appEnv === 'test' && this.smsMode === 'mock'
+      ? this.config.smsAuth?.fixedCode : undefined;
+    const code=fixedCode ?? otpCode(), id=randomUUID(), hash=mac(this.secret,canonical({phone,purpose:input.purpose}));
     const data={smsRequestId:id,cooldownSeconds:60,providerMode:this.smsMode};
     const existing=await transaction(this.pool,async tx=>{
       await lock(tx,'phone:'+subjectHash);

@@ -19,13 +19,17 @@ SMS_ALIYUN_READ_TIMEOUT_MS=3000
 
 使用阿里云时，API 启动需要 RAM 凭据、已审核签名和验证码模板。验证码通过所选渠道投递，接口响应只返回票据。
 
-Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信凭据要求。登录验证码由服务端随机生成，使用配置的单一变量名写入模板；模板若包含其他变量，应使用通用工具显式提供，不能直接用于当前登录适配器。
+Compose 只向 API 注入短信参数；Admin/Scheduler/Migrate 不新增短信凭据要求。登录验证码默认由服务端随机生成，使用配置的单一变量名写入模板；模板若包含其他变量，应使用通用工具显式提供，不能直接用于当前登录适配器。
 
 ### 飞书测试验证码
 
 同事可从 `test` 拉取代码，沿用本机依赖，在私密 `.env` 配置团队提供的 Auth 项目发送地址 ，再启动 API。已有本机 Compose 依赖时，可运行 `docker compose --env-file .env up -d --no-deps --build api-server`。之后通过 App 调试包或本机 API 申请验证码，从飞书群取码。
 
 在 `APP_ENV=development` 或 `APP_ENV=test` 的 API 私密环境配置中填写 `HUAHUO_MESSAGE_URL`。Compose 从 `.env` 读取，本机直接运行从所选的 `.env.host` 读取。填写 Auth 的 `huahuo-server` 项目、`elon` 渠道发送地址。机器人签名由 Auth 处理，Server 不再持有机器人地址和签名密钥。开发和测试环境固定使用 mock 票据。发送地址缺失时，申请验证码返回 SMS_PROVIDER_FAILED。只有正式环境使用阿里云短信。
+
+测试 API 可在私密配置中设置 `TEST_SMS_FIXED_CODE`。仅限 `APP_ENV=test` 且已配置 `HUAHUO_MESSAGE_URL`，值必须是六位数字。启用后所有合法手机号新申请的验证码相同，继续通过 Auth 投递至飞书。登录仍使用原账号。知晓固定码的人可以登录任意测试账号，仅可用于隔离的内部测试数据。不要在仓库、接口响应或日志中记录该值。
+
+测试 ACK 在 API 实际引用的 Secret 中设置该键，重新部署 API 后生效。清空该键并重新部署可恢复随机码。已签发票据仍按原验证码和原有效期验证。开发和生产环境禁止设置非空值。
 
 飞书群收到环境、脱敏手机号、六位验证码和有效期。所有符合现有手机号格式的号码均可用于测试。飞书票据只能在启用飞书的 API 实例登录或重放，正式环境仅接受真实短信票据。测试环境使用独立于正式环境的身份库和 JWT 密钥。
 

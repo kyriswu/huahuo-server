@@ -338,7 +338,7 @@ describe('P02 real PG identity and scope',()=>{
   const messageUrl=`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`;
   const config=loadConfig('api-server',{
    ...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   HUAHUO_MESSAGE_URL:messageUrl,
+   HUAHUO_MESSAGE_URL:messageUrl, TEST_SMS_FIXED_CODE:'001234',
   });
   const fetchMessages=vi.fn<typeof fetch>().mockImplementation(async()=>Response.json({deliveryId:'wh_fixture'}));
   const authMessages=config.smsAuth!;
@@ -358,6 +358,7 @@ describe('P02 real PG identity and scope',()=>{
    expect(messagePayload.text).not.toContain(phone);
    const code=(messagePayload.text as string).match(/^验证码：(\d{6})$/mu)?.[1];
    if (!code) throw new Error('Missing OTP in the Auth fixture payload');
+   expect(code).toBe('001234');
    const {rows:[otp]}=await root.query("SELECT delivery_status,provider_mode,code_hash FROM otp_requests WHERE id=$1",[ticket.smsRequestId]);
    expect(otp).toEqual({delivery_status:'sent',provider_mode:'mock',code_hash:mac(secret,`${ticket.smsRequestId}:${code}`)});
 
@@ -382,6 +383,16 @@ describe('P02 real PG identity and scope',()=>{
    expect(liveLoginReplay.statusCode).toBe(401);
    expect(liveLoginReplay.json().error.code).toBe('SMS_CODE_EXPIRED');
    expect(fetchMessages).toHaveBeenCalledTimes(1);
+   expect((await send(testApi,loginPath,loginPayload)).statusCode).toBe(401);
+   const secondPhone='+8613999990987';
+   const second=await send(testApi,sendPath,{...payload,phone:secondPhone});
+   expect(second.statusCode).toBe(200);
+   const secondLogin=loginBody({phone:secondPhone,smsRequestId:second.json().data.smsRequestId,code});
+   expect((await send(testApi,loginPath,{...secondLogin,phone})).statusCode).toBe(401);
+   expect((await send(testApi,loginPath,{...secondLogin,smsCode:'001235'})).statusCode).toBe(401);
+   const accepted=await send(testApi,loginPath,secondLogin);
+   expect(accepted.statusCode).toBe(200);
+   expect(accepted.json().data.user.userId).not.toBe(signedIn.json().data.user.userId);
   }finally{await testApi.close();}
  });
  it('live OTP acceptance is durable and same-key replay never resends (mock SDK, real PG)',async()=>{
