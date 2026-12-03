@@ -31,7 +31,11 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
     name: egress-proxy-env
 ```
 
-按该集群的内网服务地址补齐 `NO_PROXY`，通过现有应用发布完成一次滚动更新。后续创建的 Worker Pod 自动继承配置。供应商 URL 和凭据继续由应用持有；代理不解密 TLS，也不记录 URL 路径、查询参数和请求头。
+通过现有应用发布滚动更新 Worker，后续创建的 Pod 自动继承配置。示例的 `NO_PROXY` 包含测试环境的内网 OSS 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
+
+其他需要调用公网 HTTPS 的 Deployment 或 Job 可以引用同一份 ConfigMap（跨命名空间时在各自命名空间创建）。如果原先通过宿主机中转 URL 调用供应商，切换时恢复供应商原 URL 并启用代理。如果原先已经使用 `HTTPS_PROXY`，更新代理地址即可。迁移前确认供应商是否限制来源 IP，各节点的公网出口 IP 可能不同。等调用方验证通过后再下线旧出网路由。
+
+供应商凭据继续由应用持有。代理不解密 TLS，也不记录 URL 路径、查询参数和请求头。
 
 ## 日常管理和复用到正式集群
 
