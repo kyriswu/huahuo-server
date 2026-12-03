@@ -1,0 +1,40 @@
+# Kubernetes 节点出网代理
+
+每个可调度的 Linux 工作节点运行一个代理 Pod。集群内应用访问固定地址 `http://egress-proxy.net-ops:3128`，Service 把连接交给同节点的代理，由节点现有的公网出口建立 HTTPS 隧道。已接入的服务可以访问公网 HTTPS 443，供应商域名不用逐个登记。
+
+使用开源 3proxy 的发布方镜像，固定多架构摘要。它校验来源网段、CONNECT 方法、443 端口和实际连接的 IPv4 地址。每个副本初始调度量为 50m CPU、64 MiB 内存。独立出网配置不会触发 Server 应用部署。
+
+## 接入一个集群
+
+1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。代理 Pod 缺席时，本节点不会回退到其他节点。
+2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境都使用默认拒绝的占位值，首次部署前需确认实际来源网段。如果节点使用 ACR 拉取容器，在 overlay 替换为已同步的镜像地址和摘要。
+3. 先确认节点的 3128 只对内网授权范围开放。代理按实际连接的 IPv4 地址拦截私网和保留地址，其中包括阿里云元数据地址。若集群在内部使用公网分配的 IP 网段，部署前把这些网段也加入 `proxy.cfg` 的拒绝规则。不要用单独的 Kubernetes NetworkPolicy 代替对 `hostNetwork` 入口的验证。
+
+准备好测试环境后，在此目录运行：
+
+```sh
+python3 tests/validate-policy.py
+kubectl --context "$ACK_CONTEXT" apply -f base/namespace.yaml
+kubectl --context "$ACK_CONTEXT" apply --dry-run=server -k overlays/test
+kubectl --context "$ACK_CONTEXT" apply -k overlays/test
+kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-proxy --timeout=3m
+```
+
+用 EndpointSlice 的节点和就绪信息对照业务 Pod 所在节点。从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。对照同节点代理日志确认实际路径。TLS 验证不需要供应商令牌。
+
+## Worker 怎么接
+
+在 Worker 所在命名空间创建 [代理环境变量 ConfigMap](examples/worker-proxy-env.yaml)，在 Worker 的 Deployment 容器 `envFrom` 中加入：
+
+```yaml
+- configMapRef:
+    name: egress-proxy-env
+```
+
+按该集群的内网服务地址补齐 `NO_PROXY`，通过现有应用发布完成一次滚动更新。后续创建的 Worker Pod 自动继承配置。供应商 URL 和凭据继续由应用持有；代理不解密 TLS，也不记录 URL 路径、查询参数和请求头。
+
+## 日常管理和复用到正式集群
+
+新增公网域名无需发布代理。需要修改代理设置时，独立的 `Egress proxy check` workflow 校验来源范围、渲染两个环境，并在隔离网络中运行代理回归测试。合入后对目标集群执行该 overlay 的 `apply -k`。配置变化会触发代理滚动更新。业务 Pod 保留同一个地址，代理更新时单节点上的新连接可能短时失败。
+
+新的正式集群复用同一个 `base`，填写 `overlays/production/clients.txt`，核对节点出口、镜像和边界后，用正式 context 运行对应的 `apply -k`。所有集群可以使用相同的 Service 名称。授权范围按来源网段定义，同网段有多个信任域时应先隔离来源。
