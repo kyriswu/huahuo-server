@@ -13,14 +13,16 @@ import { IdentityService } from '../../src/modules/identity/service.js';
 import { insertFixtureSession, insertFixtureUser } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
-import { FeishuWebhook } from '../../src/integrations/feishu-webhook.js';
-import { AliyunSmsProvider, FeishuSmsProvider } from '../../src/integrations/sms.js';
-import { recordingSms } from '../sms-fixture.js';
+import { AuthMessages } from '../../src/integrations/auth-messages.js';
+import { AliyunSmsProvider, AuthSmsProvider } from '../../src/integrations/sms.js';
+import { loadAliyunOtpConfig } from '../../src/config/sms.js';
+import { smsEnv, recordingSms } from '../sms-fixture.js';
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;
 if(!migrationUrl||!/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathname.slice(1)))throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
 const secret='test-app-secret-'.repeat(4),adminSecret='test-admin-secret-'.repeat(4);
 const common={...process.env,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
-const apiConfig=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'});
+// Exercise live ticket isolation with an injected transport and an isolated database.
+const apiConfig={...loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
 const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl}));
 const adminPool=poolFor(adminConfig);
@@ -316,7 +318,8 @@ describe('P02 real PG identity and scope',()=>{
   try{await expect(bad.sendCode({phone:'13999990001',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
    const row=await root.query('SELECT delivery_status FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+8613999990001')]);expect(row.rows[0].delivery_status).toBe('failed');
   }finally{await bad.pool.end();}
-  expect(()=>new IdentityService(root,{...apiConfig,smsAliyun:undefined})).toThrow('INVALID_CONFIG:SMS_ALIYUN');
+  const unconfigured=new IdentityService(root,{...apiConfig,smsAliyun:undefined});
+  await expect(unconfigured.sendCode({phone:'13999990199',purpose:'sign_in'},remote())).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
  });
  it('rejects pre-upgrade simulated receipts and codes without resending',async()=>{
   const phone='13999990005',key=randomUUID(),headers={'x-idempotency-key':key};
@@ -330,16 +333,16 @@ describe('P02 real PG identity and scope',()=>{
   expect(login.statusCode).toBe(401);expect(login.json().error.code).toBe('SMS_CODE_EXPIRED');
   expect(transport.messages.size).toBe(count);
  });
- it('sends Feishu OTP to a valid phone and isolates login and replays from live mode',async()=>{
+ it('sends Auth OTP to a valid phone and isolates login and replays from live mode',async()=>{
   const phone='13999990006';
-  const webhookUrl='https://open.feishu.cn/open-apis/bot/v2/hook/00000000-0000-4000-8000-000000000001';
+  const messageUrl=`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`;
   const config=loadConfig('api-server',{
    ...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   SMS_FEISHU_WEBHOOK_URL:webhookUrl,
+   HUAHUO_MESSAGE_URL:messageUrl,
   });
-  const fetchWebhook=vi.fn<typeof fetch>().mockImplementation(async()=>Response.json({code:0,msg:'success'}));
-  const feishu=config.smsFeishu!;
-  const sms=new FeishuSmsProvider(feishu,new FeishuWebhook(feishu.webhookUrl,undefined,fetchWebhook));
+  const fetchMessages=vi.fn<typeof fetch>().mockImplementation(async()=>Response.json({deliveryId:'wh_fixture'}));
+  const authMessages=config.smsAuth!;
+  const sms=new AuthSmsProvider(authMessages,new AuthMessages(authMessages.messageUrl,fetchMessages));
   const testApi=await buildApiServer({config,sms});
   const sendPath='/api/v1/auth/sms-code',loginPath='/api/v1/auth/login';
   const sendHeaders={'x-idempotency-key':randomUUID()},loginHeaders={'x-idempotency-key':randomUUID()};
@@ -349,12 +352,12 @@ describe('P02 real PG identity and scope',()=>{
    expect(sent.statusCode).toBe(200);
    const ticket=sent.json().data;
    expect(ticket).toEqual({smsRequestId:expect.any(String),cooldownSeconds:60,providerMode:'mock'});
-   const webhookPayload=JSON.parse(String(fetchWebhook.mock.calls[0]?.[1]?.body));
-   expect(webhookPayload).toMatchObject({msg_type:'text',content:{text:expect.stringContaining('环境：test')}});
-   expect(webhookPayload.content.text).toContain('手机号：139****0006');
-   expect(webhookPayload.content.text).not.toContain(phone);
-   const code=(webhookPayload.content.text as string).match(/^验证码：(\d{6})$/mu)?.[1];
-   if (!code) throw new Error('Missing OTP in the Feishu fixture payload');
+   const messagePayload=JSON.parse(String(fetchMessages.mock.calls[0]?.[1]?.body));
+   expect(messagePayload).toMatchObject({text:expect.stringContaining('环境：test')});
+   expect(messagePayload.text).toContain('手机号：139****0006');
+   expect(messagePayload.text).not.toContain(phone);
+   const code=(messagePayload.text as string).match(/^验证码：(\d{6})$/mu)?.[1];
+   if (!code) throw new Error('Missing OTP in the Auth fixture payload');
    const {rows:[otp]}=await root.query("SELECT delivery_status,provider_mode,code_hash FROM otp_requests WHERE id=$1",[ticket.smsRequestId]);
    expect(otp).toEqual({delivery_status:'sent',provider_mode:'mock',code_hash:mac(secret,`${ticket.smsRequestId}:${code}`)});
 
@@ -378,12 +381,11 @@ describe('P02 real PG identity and scope',()=>{
    const liveLoginReplay=await send(api,loginPath,loginPayload,loginHeaders);
    expect(liveLoginReplay.statusCode).toBe(401);
    expect(liveLoginReplay.json().error.code).toBe('SMS_CODE_EXPIRED');
-   expect(fetchWebhook).toHaveBeenCalledTimes(1);
+   expect(fetchMessages).toHaveBeenCalledTimes(1);
   }finally{await testApi.close();}
  });
  it('live OTP acceptance is durable and same-key replay never resends (mock SDK, real PG)',async()=>{
-  const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});
+  const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockResolvedValue(new SendSmsResponse({
    statusCode:200,body:new SendSmsResponseBody({code:'OK',bizId:'123^456',requestId:randomUUID()})}));
   const sms=new AliyunSmsProvider(config.smsAliyun!,new AliyunSmsService(config.smsAliyun!,{
@@ -406,9 +408,27 @@ describe('P02 real PG identity and scope',()=>{
    expect(session.user.userId).toMatch(/^[a-f0-9-]{36}$/);
   }finally{await service.pool.end();}
  });
- it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real PG)',async()=>{
+ it('an unconfirmed Auth receipt stays pending and cannot be replayed or used to log in (real PG)',async()=>{
   const config=loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,
-   ALIYUN_RAM_ACCESS_KEY_ID:'fixture-id',ALIYUN_RAM_ACCESS_KEY_SECRET:'fixture-secret',SMS_ALIYUN_SIGN_NAME:'花火测试',SMS_ALIYUN_TEMPLATE_CODE:'SMS_123456'});
+   HUAHUO_MESSAGE_URL:`https://auth.hzkeyouxiang.cn/hooks/v1/huahuo-server/${'k'.repeat(43)}/elon/messages`});
+  const request=vi.fn<typeof fetch>().mockResolvedValue(Response.json({error:{code:'DELIVERY_UNCONFIRMED'}},{status:409}));
+  const sms=new AuthSmsProvider(config.smsAuth!,new AuthMessages(config.smsAuth!.messageUrl,request));
+  const service=new IdentityService(poolFor(config),config,{sms});
+  const phone='13999990007',key=randomUUID(),ip=remote();
+  try{
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_PROVIDER_FAILED'});
+   const {rows:[row]}=await root.query('SELECT id,delivery_status,provider_mode FROM otp_requests WHERE subject_hash=$1',[mac(secret,'+86'+phone)]);
+   expect(row).toMatchObject({delivery_status:'pending',provider_mode:'mock'});
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip,key)).rejects.toMatchObject({code:'SMS_DELIVERY_NOT_CONFIRMED'});
+   await expect(service.sendCode({phone,purpose:'sign_in'},ip)).rejects.toMatchObject({code:'SMS_RATE_LIMITED'});
+   const body=JSON.parse(String(request.mock.calls[0]![1]!.body));
+   const code=body.text.match(/^验证码：(\d{6})$/mu)?.[1];expect(code).toBeDefined();
+   await expect(service.login(loginBody({phone,smsRequestId:row.id,code}),ip,randomUUID())).rejects.toMatchObject({code:'SMS_CODE_EXPIRED'});
+   expect(request).toHaveBeenCalledOnce();
+  }finally{await service.pool.end();}
+ });
+ it('an ambiguous SDK timeout stays pending and cannot be replayed or used to log in (real PG)',async()=>{
+  const config=apiConfig;
   const sdkSend=vi.fn<AliyunSmsSdk['sendSmsWithOptions']>().mockRejectedValue(Object.assign(new Error('private signed request'),{code:'ETIMEDOUT'}));
   const sms=new AliyunSmsProvider(config.smsAliyun!,new AliyunSmsService(config.smsAliyun!,{
    sendSmsWithOptions:sdkSend,querySendDetailsWithOptions:vi.fn<AliyunSmsSdk['querySendDetailsWithOptions']>()}));

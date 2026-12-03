@@ -5,6 +5,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from '@sinclair/typebox';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
+import { ComputeStatusSchema } from '../../contracts/compute-status.js';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError } from '../identity/store.js';
 import { AdminService, type AdminScope } from './service.js';
@@ -21,6 +22,7 @@ import type {RuntimeSettings} from '../runtime-settings/service.js';
 import type {Category,Values} from '../runtime-settings/registry.js';
 import type {AdminDocumentTrials} from './document-trials.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
+import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
 declare module 'fastify' { interface FastifyRequest { adminScope?:AdminScope; } }
 export interface AdminRouteGuard {
@@ -37,7 +39,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;homeBanners:HomeBanners},
+ configuration:{settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -141,6 +143,16 @@ export function registerAdminRoutes(
   body:Type.Object({revision:Type.Integer({minimum:1}),values:Type.Record(Type.String(),Type.Unknown())},Strict),
   response:{200:Envelope(Type.Object({revision:Type.Integer(),values:Type.Record(Type.String(),Type.Unknown()),updatedAt:Type.String()})),...errors},
  }},async req=>{const b=req.body as {revision:number;values:Values};return success(await configuration.settings.save((req.params as {category:Category}).category,b.values,b.revision,scope(req),req.id),req.id);});
+ for (const [workload,status] of [['asr',configuration.asrStatus],['document-parser',configuration.documentStatus]] as const) {
+ app.get(`/admin/api/v1/${workload}/compute-status`, {
+  preHandler: auth,
+  schema: { response: { 200: Envelope(Type.Object({ snapshot: Type.Union([ComputeStatusSchema, Type.Null()]) })), ...errors, 503: ErrorSchema } },
+ }, async (req, reply) => {
+  reply.header('Cache-Control', 'no-store');
+  const snapshot = await status.read().catch(() => { throw new DomainError(503, workload==='asr'?'ASR_COMPUTE_STATUS_UNAVAILABLE':'DOCUMENT_COMPUTE_STATUS_UNAVAILABLE'); });
+  return success({ snapshot }, req.id);
+ });
+ }
  app.get('/admin/api/v1/processing-nodes',{preHandler:auth,schema:{response:{200:Envelope(Type.Object({items:Type.Array(NodeSchema)})),...errors}}},async req=>success({items:await configuration.nodes.list()},req.id));
  app.put('/admin/api/v1/processing-nodes/:nodeId',{preHandler:[auth,csrf],schema:{
   params:Type.Object({nodeId:Id},Strict),body:Type.Object({revision:Type.Integer({minimum:0}),node:NodeSchema},Strict),

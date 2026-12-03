@@ -1,0 +1,42 @@
+# 花火声纹推理服务
+
+CPU 内网服务。花火 Server 认领当前账号的 OSS 音频后，将短音频字节交给服务。模型在进程启动时校验 SHA-256 并预热，运行期间可以完全断网。每个进程只接收一个推理请求，以 Pod 副本数扩容。账号授权、人物名字、识别开关和模板的加密持久化由调用方管理。
+
+## 内部接口
+
+两个 POST 接口均使用 multipart/form-data，文件字段名为 `audio`，需要 `Authorization: Bearer <内部服务令牌>`。请求总大小上限 8 MiB，音频最长 30 秒。支持 WAV、M4A、MP3、AAC、Ogg 和 FLAC，服务端解码为 16 kHz 单声道后检查时长。
+
+| 接口 | 输入 | 输出 |
+| --- | --- | --- |
+| `POST /v1/embeddings` | 单人登记录音，至少 10 秒，至少 5 秒被检测为人声 | `modelId`、`dimension`、归一化 `vector`、`durationMs`、`speechMs` |
+| `POST /v1/recognitions` | 单人查询音频，至少 3 秒被检测为人声，另传文本字段 `options` | `status` 是 `matched` 或 `unknown`，另有 `personId`、`score`、`modelId`、两种时长 |
+| `GET /readyz` | 集群就绪探针 | 已预热的模型标识和维数 |
+| `GET /healthz` | 集群存活探针 | 进程状态 |
+
+`options` 是 JSON 对象，包含当前账号已授权的 `candidates`、余弦阈值 `threshold` 和前两名最小分差 `margin`。每个人物提交一个对象，字段为 `personId`、登记时返回的 `modelId` 和完整的 192 维 `vector`。名单限制为零到五人，单人名单执行 1:1 核验。两个门槛均为 0 到 1 之间的数，必须由调用方显式传入。需要使用目标录音设备的独立留出集标定。空名单返回 `unknown` 和空分数，同分或达不到门槛时返回 `unknown` 和空人物 ID。
+
+输入质量不合格返回 HTTP 422，包括 `insufficient_audio`、`clipped_audio`、`inconsistent_speaker`、`audio_too_long` 或 `invalid_audio`。窗口间的声音一致性只能排除一部分串音。模型或预处理标识不匹配返回 409。超出请求大小返回 413，上传超时返回 408，令牌无效返回 401，推理槽位忙返回 429 并提供 `Retry-After`。
+
+## 本地复核
+
+在此目录准备 Python 3.12 和 FFmpeg。使用独立虚拟环境安装依赖。
+
+```sh
+python -m pip install -r requirements.txt 'httpx==0.29.0'
+python -m unittest discover -v
+```
+
+真实模型测试另需执行 `python model_lock.py /tmp/huahuo-voiceprint.onnx`，设置 `VOICEPRINT_MODEL_PATH` 为模型路径，并设置 `VOICEPRINT_SMOKE_ENROLL`、`VOICEPRINT_SMOKE_SAME`、`VOICEPRINT_SMOKE_OTHER` 为有权使用的登记、同人异句和异人音频路径，随后运行 `python -m unittest -v test_smoke`。模型来源和授权声明见 [MODEL-NOTICE](MODEL-NOTICE)。
+
+从本目录执行 `docker build -t huahuo-voiceprint:local .`。本机测试可向环境变量 `VOICEPRINT_API_TOKEN` 注入临时令牌，然后启动：
+
+```sh
+docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m \
+  -e VOICEPRINT_API_TOKEN -p 127.0.0.1:8000:8000 huahuo-voiceprint:local
+```
+
+## 测试 ACK
+
+发布单位为本服务目录。Node01 从通过 CI 的测试提交构建镜像，向已有测试 ACR 仓库推送独立标签，ACK 按镜像 digest 更新 `ns-applications/huahuo-voiceprint`。部署清单使用常驻 CPU 节点池、只读根文件系统、内存临时卷和 ClusterIP。网络策略仅允许同命名空间的 Server API、Worker 访问，禁止 Pod 出站。`huahuo-voiceprint` Secret 中的 `VOICEPRINT_API_TOKEN` 由测试环境管理。
+
+上线后先核对 Deployment 的镜像 digest、Ready 副本及无令牌时的 401，再用公开样本验证内部登记和同人、异人比对。该服务可由业务侧独立接入；FunASR 转写结果的人名关联需要独立的名单传递与模型兼容性验证。

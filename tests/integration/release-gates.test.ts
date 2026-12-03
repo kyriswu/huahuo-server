@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
@@ -103,6 +104,69 @@ describe('release database gates on real isolated PostgreSQL', () => {
       await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
     } finally { await pool.query('REVOKE DELETE ON public.funasr_jobs FROM PUBLIC'); }
     await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
+  });
+  it('checks shared CPU grants for the ordinary local runtime roles', async () => {
+    const sql = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
+    const count = await runDatabaseAssertions(migrator, sql);
+    for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
+      const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
+      const runtimeUrl = databaseUrl && new URL(databaseUrl);
+      if (!runtimeUrl || runtimeUrl.host !== new URL(migrationUrl!).host || runtimeUrl.pathname !== new URL(migrationUrl!).pathname
+        || runtimeUrl.username !== `huahuo_${role.toLowerCase()}`) throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
+      await expect(runDatabaseAssertions({ ...migrator, databaseUrl }, sql)).resolves.toBe(count);
+    }
+  });
+  const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
+  it.skipIf(!ownedRun)('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {
+    // Only the integration runner's own disposable PostgreSQL provides the
+    // bootstrap session needed to simulate provider role memberships.
+    const database = new URL(migrationUrl!).pathname.slice(1);
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const label = (name: string) => execFileSync('docker', ['inspect', '--format',
+      `{{index .Config.Labels "huahuo.test.${name}"}}`, container], { encoding: 'utf8' }).trim();
+    expect(label('run')).toBe(ownedRun);
+    expect(label('purpose')).toBe('integration');
+    expect(label('owner')).toBe(await realpath(process.cwd()));
+    const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
+    const sql = source.trim().replace(/;$/, '');
+    const checkAs = (role: string, stage: string) => `SET LOCAL ROLE ${role};
+      SELECT '${stage}', bool_and(ok) FROM (${sql}) AS checks; RESET ROLE;`;
+    const table = 'public.funasr_ack_node_pools';
+    const input = `BEGIN;
+      CREATE ROLE fixture_rds_platform NOLOGIN;
+      GRANT ALL ON ${table} TO fixture_rds_platform;
+      GRANT fixture_rds_platform TO huahuo_admin;
+      CREATE ROLE huahuo_normal LOGIN;
+      GRANT SELECT, INSERT, UPDATE ON ${table} TO huahuo_normal;
+      ${checkAs('huahuo_normal', 'ordinary runtime')}
+      ${checkAs('huahuo_migrator', 'migration owner')}
+      ${checkAs('huahuo_admin', 'platform account used as runtime')}
+      REVOKE SELECT(document_ready_at) ON ${table} FROM huahuo_admin;
+      ${checkAs('huahuo_normal', 'inherited read cannot replace explicit grant')}
+      GRANT SELECT(document_ready_at), UPDATE(desired_operation) ON ${table} TO huahuo_admin;
+      ${checkAs('huahuo_migrator', 'extra control column')}
+      REVOKE UPDATE(desired_operation) ON ${table} FROM huahuo_admin;
+      GRANT UPDATE(max_concurrency) ON ${table} TO PUBLIC;
+      ${checkAs('huahuo_normal', 'public control column')}
+      REVOKE UPDATE(max_concurrency) ON ${table} FROM PUBLIC;
+      ${checkAs('huahuo_normal', 'restored explicit grants')}
+      ALTER ROLE huahuo_normal CREATEROLE;
+      ${checkAs('huahuo_normal', 'privileged runtime')}
+      ALTER ROLE huahuo_normal NOCREATEROLE;
+      GRANT fixture_rds_platform TO huahuo_normal;
+      ${checkAs('huahuo_normal', 'runtime inherits platform permissions')}
+      REVOKE fixture_rds_platform FROM huahuo_normal;
+      REVOKE UPDATE ON ${table} FROM huahuo_normal;
+      ${checkAs('huahuo_normal', 'missing runtime capacity write')}
+      ROLLBACK;`;
+    const result = execFileSync('docker', ['exec', '-i', container, 'psql', '-XqAt',
+      '-v', 'ON_ERROR_STOP=1', '-U', 'huahuo_bootstrap', '-d', database], { input, encoding: 'utf8', timeout: 15000 });
+    expect(result.trim().split('\n')).toEqual([
+      'ordinary runtime|t', 'migration owner|t', 'platform account used as runtime|f',
+      'inherited read cannot replace explicit grant|f', 'extra control column|f', 'public control column|f',
+      'restored explicit grants|t', 'privileged runtime|f', 'runtime inherits platform permissions|f',
+      'missing runtime capacity write|f',
+    ]);
   });
   it('does not initialize or recreate migration history when the target has no history table', async () => {
     // This fixture hides only the isolated test DB history, then restores the

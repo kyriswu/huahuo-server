@@ -1,0 +1,63 @@
+name: Voiceprint CI
+
+on:
+  pull_request:
+    branches: [test]
+    paths:
+      - services/voiceprint/**
+      - deploy/k8s/voiceprint/**
+      - .github/workflows/voiceprint-ci.yml
+  push:
+    branches: [test]
+    paths:
+      - services/voiceprint/**
+      - deploy/k8s/voiceprint/**
+      - .github/workflows/voiceprint-ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/voiceprint
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare CPU runtime
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          python3.12 -m venv "$RUNNER_TEMP/voiceprint-venv"
+          "$RUNNER_TEMP/voiceprint-venv/bin/python" -m pip install --only-binary=:all: -r requirements.txt httpx==0.29.0
+      - name: Verify public speech fixtures and model
+        run: |
+          set -euo pipefail
+          python="$RUNNER_TEMP/voiceprint-venv/bin/python"
+          "$python" model_lock.py "$RUNNER_TEMP/voiceprint.onnx"
+          cd "$RUNNER_TEMP"
+          url=https://modelscope.cn/models/iic/speech_campplus_sv_zh-cn_16k-common/resolve/v2.0.2/examples
+          for clip in speaker1_a_cn_16k speaker1_b_cn_16k speaker2_a_cn_16k; do
+            curl --fail --silent --show-error --location --retry 3 --max-time 45 "$url/$clip.wav" -o "$clip.wav"
+          done
+          sha256sum --check <<'HASHES'
+          5f20ce0ddc378ca3239d3ce864b1142726a46a1221ae553912e4e142045df58b  speaker1_a_cn_16k.wav
+          20745dc08a4281894d146140b99b9ef7417ac681119b7f7202f553cdf1a85f65  speaker1_b_cn_16k.wav
+          8a6cffa452df32ef10503f7992f22ffcdd7f16c4e0273d13311bc5cdcb13abf4  speaker2_a_cn_16k.wav
+          HASHES
+          ffmpeg -v error -stream_loop 2 -i speaker1_a_cn_16k.wav -c:a pcm_s16le enroll.wav
+          ffmpeg -v error -i speaker1_b_cn_16k.wav -c:a aac same.m4a
+      - name: Run HTTP, matching and real-model checks
+        run: |
+          export VOICEPRINT_MODEL_PATH="$RUNNER_TEMP/voiceprint.onnx"
+          export VOICEPRINT_SMOKE_ENROLL="$RUNNER_TEMP/enroll.wav"
+          export VOICEPRINT_SMOKE_SAME="$RUNNER_TEMP/same.m4a"
+          export VOICEPRINT_SMOKE_OTHER="$RUNNER_TEMP/speaker2_a_cn_16k.wav"
+          "$RUNNER_TEMP/voiceprint-venv/bin/python" -m unittest discover -v

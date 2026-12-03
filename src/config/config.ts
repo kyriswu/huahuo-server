@@ -8,7 +8,7 @@ import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js'
 import { randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { readFileSync } from 'node:fs';
-import { loadAliyunOtpConfig, loadFeishuOtpConfig, type AliyunOtpConfig, type FeishuOtpConfig } from './sms.js';
+import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
@@ -38,7 +38,7 @@ export interface AppConfig {
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
   smsAliyun?: AliyunOtpConfig;
-  smsFeishu?: FeishuOtpConfig;
+  smsAuth?: AuthOtpConfig;
   feishuLogin?: FeishuLoginConfig;
   appEnv: string; agreementVersion: string; privacyVersion: string; adminOrigin: string;
   adminLanOrigin?: string;
@@ -152,8 +152,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     studioOrigin = parsed.origin;
   } catch { fail('HUAHUO_STUDIO_ORIGIN'); }
   const gatewayStudio = { enabled: studioEnabled === 'true', origin: studioOrigin, publicPath: studioPath };
-  const smsFeishu = role === 'api-server' ? loadFeishuOtpConfig(env, appEnv) : undefined;
-  const smsAliyun = role === 'api-server' && !smsFeishu ? loadAliyunOtpConfig(env) : undefined;
+  const smsAuth = role === 'api-server' ? loadAuthOtpConfig(env, appEnv) : undefined;
+  const smsAliyun = role === 'api-server' && appEnv === 'production' ? loadAliyunOtpConfig(env) : undefined;
   const billingMode = (env.BILLING_MODE ?? (appEnv === 'development' ? 'development' : 'disabled')) as AppConfig['billingMode'];
   if (!['disabled', 'development', 'live'].includes(billingMode)) fail('BILLING_MODE');
   if (appEnv === 'production' && billingMode === 'development') fail('BILLING_MODE');
@@ -232,14 +232,27 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!['content','ai','commercial','maintenance'].includes(q)))fail('WORKER_QUEUES');
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
+  const processingNodes = loadProcessingNodesConfig(env);
+  const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
+  const documentAck = processingNodes.documentAck;
+  if (documentAck && funAsr?.role === 'worker' && funAsr.compute.provider === 'ack-cpu'
+    && documentAck.nodePoolId === funAsr.compute.nodePoolId) {
+    if (documentAck.regionId !== funAsr.compute.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
+    if (documentAck.clusterId !== funAsr.compute.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
+    if (documentAck.baseUrl === funAsr.compute.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+    if (!processingNodes.cloudControlEnabled) fail('PROCESSING_NODES_CLOUD_CONTROL_ENABLED');
+    const sharedIdleMs = documentAck.idleSeconds * 1000;
+    if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
+    funAsr.idleMs = sharedIdleMs;
+  }
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' ? loadAgentBaseUrl(env) : undefined,
     metrics: loadMetricsConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
-    processingNodes:loadProcessingNodesConfig(env),runtimeRevision:0,uploadHardMaxBytes,
+    processingNodes, runtimeRevision:0,uploadHardMaxBytes,
+    funAsr,
     recordingOutline: role==='worker' ? loadRecordingOutlineConfig(env) : undefined,
-    funAsr: loadFunAsrWorkflowConfig(role, env, billingMode),
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{content:2,ai:1,commercial:1,maintenance:1}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
@@ -271,7 +284,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       ...(jwtPublicKey ? { publicKeyPem: jwtPublicKey } : {}),
     },
     gatewayStudio,
-    smsAliyun, smsFeishu, appEnv,
+    smsAliyun, smsAuth, appEnv,
     agreementVersion: env.USER_AGREEMENT_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     adminOrigin, adminLanOrigin,

@@ -15,7 +15,7 @@ const entrypointStub = `console.log(JSON.stringify({
   parser: process.env.PROCESSING_NODES_ENABLED,
   cloudControl: process.env.PROCESSING_NODES_CLOUD_CONTROL_ENABLED,
   inheritedRag: Object.hasOwn(process.env, 'RAG_PROVIDER_MODE'),
-  inheritedWebhook: Object.hasOwn(process.env, 'SMS_FEISHU_WEBHOOK_URL'),
+  inheritedWebhook: Object.hasOwn(process.env, 'HUAHUO_MESSAGE_URL'),
 }));`;
 const preload = `import { registerHooks } from 'node:module';
 registerHooks({ resolve(specifier, context, next) {
@@ -36,7 +36,7 @@ function launch(config: string, role = 'api') {
       env: {
         PATH: process.env.PATH,
         RAG_PROVIDER_MODE: 'live',
-        SMS_FEISHU_WEBHOOK_URL: 'https://unused.example',
+        HUAHUO_MESSAGE_URL: 'https://unused.example',
         PROCESSING_NODES_ENABLED: 'true',
         PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'true',
       },

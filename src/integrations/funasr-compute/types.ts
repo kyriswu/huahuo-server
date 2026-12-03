@@ -1,4 +1,4 @@
-export type FunAsrComputeStatus =
+export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
   | { state: 'ready'; baseUrl: string };
 export type FunAsrComputeRelease = 'released' | 'releasing';
@@ -7,7 +7,7 @@ export interface FunAsrCompute {
   /** Use one persisted allocation ID per activation attempt. */
   start(allocationId: string, signal?: AbortSignal): Promise<void>;
   /** Check readiness and advance to the next eligible batch. Poll while starting or releasing. */
-  status(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeStatus>;
+  status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
   /** Request release. Repeat with the same ID while cleanup is in progress. */
   release(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeRelease>;
 }

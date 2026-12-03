@@ -5,7 +5,7 @@ interface TrialStatus {id:string;state:'running'|'completed'|'failed'|'cancelled
 interface Capabilities {parserEnabled:boolean;unavailableReason:'no_online_node'|null;retentionSeconds:number;onlineNodes:{id:string;name:string}[];configRevision:number;}
 interface TrialOutput {state:string;error?:string;result:Record<string,unknown>|null;}
 const stateNames={running:'处理中',completed:'完成',failed:'失败',cancelled:'已取消'};
-const phases:Record<string,string>={preparing:'准备请求',parsing:'解析并收取结果',completed:'完成',failed:'失败',cancelled:'已取消'};
+const phases:Record<string,string>={preparing:'准备请求',waiting_for_capacity:'等待 CPU 算力',parsing:'解析并收取结果',completed:'完成',failed:'失败',cancelled:'已取消'};
 function message(cause:unknown){
  const code=cause instanceof AdminApiError?cause.code:typeof cause==='string'?cause:'';
  if(code==='ADMIN_TRIAL_BUSY')return '已有试用正在处理，请等待结束后再提交。';

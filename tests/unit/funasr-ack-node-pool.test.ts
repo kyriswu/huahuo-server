@@ -42,7 +42,7 @@ afterEach(async () => {
 
 function pool(desiredSize = 0, totalNodes = 0, state = 'active') {
   return {
-    nodepool_info: { nodepool_id: nodePoolId, region_id: regionId, is_default: false, type: 'ess' },
+    nodepool_info: { nodepool_id: nodePoolId, name: 'nodepool-cpu', region_id: regionId, is_default: false, type: 'ess' },
     auto_scaling: { enable: false },
     scaling_group: { desired_size: desiredSize, instance_charge_type: 'PostPaid', spot_strategy: 'NoSpot' },
     status: { total_nodes: totalNodes, state },
@@ -50,6 +50,13 @@ function pool(desiredSize = 0, totalNodes = 0, state = 'active') {
 }
 
 describe('ACK CPU node pool control', () => {
+  it('selects the official regional VPC hostname when requested', () => {
+    const internal = new AliyunAckNodePool({ ...connection, endpointMode: 'vpc' });
+    const standard = new AliyunAckNodePool(connection);
+    expect(Reflect.get(internal, 'endpoint')).toBe('cs-vpc.cn-beijing.aliyuncs.com');
+    expect(Reflect.get(standard, 'endpoint')).toBe('cs.cn-beijing.aliyuncs.com');
+  });
+
   it('signs the official describe and modify requests and only mutates the fixed pool and desired count', async () => {
     let size = 0;
     const { url, requests } = await mockAck(request => {
@@ -61,7 +68,7 @@ describe('ACK CPU node pool control', () => {
     const loadCredentials = vi.fn(credentials);
     const client = new AliyunAckNodePool({ ...connection, credentials: loadCredentials }, url);
 
-    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 0, state: 'active' });
+    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 0, state: 'active', name: 'nodepool-cpu' });
     await client.setDesiredSize(1);
     await client.setDesiredSize(1);
     await client.setDesiredSize(0);
@@ -82,7 +89,7 @@ describe('ACK CPU node pool control', () => {
   it('reads a pending shrink where target capacity reached zero and the current node still exists', async () => {
     const { url, requests } = await mockAck(() => ({ body: pool(0, 1, 'removing') }));
     const client = new AliyunAckNodePool(connection, url);
-    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 1, state: 'removing' });
+    await expect(client.describe()).resolves.toEqual({ desiredSize: 0, totalNodes: 1, state: 'removing', name: 'nodepool-cpu' });
     await expect(client.setDesiredSize(1)).rejects.toMatchObject({ code: 'FUNASR_ACK_POOL_BUSY' });
     expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
   });

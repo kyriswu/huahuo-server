@@ -1,3 +1,4 @@
+import { configuredDocumentAck } from '../../config/processing-nodes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
@@ -49,12 +50,16 @@ export class TextIngestionService {
     if (!row) throw new DomainError(404, 'TEXT_INGESTION_NOT_FOUND');
     return row;
   }
-  private async schedule(tx: pg.PoolClient, scope: Scope, workspaceId: string, id: string, taskId: string, snapshot = fileProcessingSnapshot(this.config, 'markdown')): Promise<void> {
+  private async schedule(tx: pg.PoolClient, scope: Scope, row: TextJobRow, taskId: string,
+    snapshot = fileProcessingSnapshot(this.config, 'markdown')): Promise<void> {
+    const needsParser = row.source_type === TextIngestionSourceType.FILE_UPLOAD && row.raw_content === null && snapshot.parser;
     const inputId = randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',
-      [inputId, scope.userId, workspaceId, JSON.stringify({ jobId: id, snapshot })]);
-    await tx.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'text.ingest','content',$4,'queued',$5,$6)",
-      [taskId, scope.userId, workspaceId, inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+      [inputId, scope.userId, row.workspace_id, JSON.stringify({ jobId: row.id, snapshot })]);
+    await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
+      VALUES($1,$2,$3,'text.ingest','content',$4,'queued',$5,$6,$7)`,
+    [taskId, scope.userId, row.workspace_id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
+      needsParser ? configuredDocumentAck(this.config.processingNodes)?.nodeId : null]);
     await enqueueIntent(tx, taskId); await event(tx, taskId);
   }
   /** The normalizer already locked and authorized these images in this transaction. */
@@ -102,7 +107,7 @@ export class TextIngestionService {
           VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
         [id, input.source_type, raw, uri, scope.userId, workspace.id, taskId, raw === null ? null : hash(raw)])).rows[0]!;
         if (raw !== null) await this.syncImageRefs(tx, scope, workspace.id, id, raw);
-        await this.schedule(tx, scope, workspace.id, id, taskId,fileProcessingSnapshot(this.config,'markdown',
+        await this.schedule(tx, scope, row, taskId,fileProcessingSnapshot(this.config,'markdown',
           input.source_type===TextIngestionSourceType.FILE_UPLOAD?{sourceResourceId:sourceResourceId??id,parseRunId:taskId}:undefined));
         return textIngestionDto(row);
       });
@@ -158,7 +163,7 @@ export class TextIngestionService {
           current_task_id=$4,ingest_status='pending',error_msg=NULL,updated_at=now() WHERE id=$1 RETURNING *`,
         [id, raw, hash(raw), taskId])).rows[0]!;
         await this.syncImageRefs(tx, scope, row.workspace_id, id, raw);
-        await this.schedule(tx, scope, row.workspace_id, id, taskId);
+        await this.schedule(tx, scope, updated, taskId);
         return textIngestionDto(updated);
       });
     });
@@ -177,7 +182,7 @@ export class TextIngestionService {
         if (frozen.jobId !== id || frozen.snapshot?.version !== 'file-processing' || !frozen.snapshot.keyword?.target.collection) throw new DomainError(409, 'TEXT_INGESTION_SNAPSHOT_INVALID');
         const taskId = randomUUID();
         const updated = (await tx.query<TextJobRow>("UPDATE text_ingestion_jobs SET current_task_id=$2,ingest_status='pending',error_msg=NULL,updated_at=now() WHERE id=$1 RETURNING *", [id, taskId])).rows[0]!;
-        await this.schedule(tx, scope, row.workspace_id, id, taskId, frozen.snapshot); return textIngestionDto(updated);
+        await this.schedule(tx, scope, updated, taskId, frozen.snapshot); return textIngestionDto(updated);
       });
     });
   }

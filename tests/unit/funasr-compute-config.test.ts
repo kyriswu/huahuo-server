@@ -3,6 +3,8 @@ import { createFunAsrCompute, loadFunAsrComputeConfig } from '../../src/integrat
 import { FixedFunAsrCompute } from '../../src/integrations/funasr-compute/fixed.js';
 import { checkFunAsrReady, readFunAsrCpuCapacity } from '../../src/integrations/funasr-compute/health.js';
 import { loadFunAsrWorkflowConfig } from '../../src/config/funasr.js';
+import { loadConfig } from '../../src/config/config.js';
+import { env } from '../helpers.js';
 
 const ackEnvironment = {
   APP_ENV: 'test', FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true',
@@ -25,6 +27,39 @@ const acsEnvironment = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('FunASR compute configuration', () => {
+  const sharedPool = {
+    ...env, ...ackEnvironment, PROCESSING_NODE_DOCUMENT_ACK_ENABLED: 'true',
+    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID: ackEnvironment.FUNASR_ACK_REGION_ID,
+    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID: ackEnvironment.FUNASR_ACK_CLUSTER_ID,
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID: ackEnvironment.FUNASR_ACK_NODE_POOL_ID,
+    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL: 'http://docling-cpu.test.svc:8000',
+  };
+
+  it('uses one idle window for the physical pool and independent probe budgets and service addresses', () => {
+    expect(loadConfig('worker', sharedPool)).toMatchObject({
+      funAsr: { idleMs: 300_000, compute: { baseUrl: ackEnvironment.FUNASR_ACK_BASE_URL, startupTimeoutMs: 600_000 } },
+      processingNodes: { documentAck: { baseUrl: sharedPool.PROCESSING_NODE_DOCUMENT_ACK_BASE_URL, startupSeconds: 900 } },
+    });
+    expect(loadConfig('worker', { ...sharedPool, PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS: '120' }).funAsr)
+      .toMatchObject({ idleMs: 120_000 });
+    expect(loadConfig('worker', { ...sharedPool, FUNASR_IDLE_MS: '12000', PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID: 'npother1234' }).funAsr)
+      .toMatchObject({ idleMs: 12_000 });
+  });
+
+  it.each([
+    ['PROCESSING_NODE_DOCUMENT_ACK_REGION_ID', 'cn-hangzhou'],
+    ['PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID', 'cother1234'],
+    ['FUNASR_IDLE_MS', '12000'],
+    ['PROCESSING_NODES_CLOUD_CONTROL_ENABLED', 'false'],
+  ])('rejects inconsistent shared-pool configuration for %s', (key, value) => {
+    expect(() => loadConfig('worker', { ...sharedPool, [key]: value })).toThrow('INVALID_CONFIG:' + key);
+  });
+
+  it('rejects pointing both shared workloads at the same origin', () => {
+    expect(() => loadConfig('worker', { ...sharedPool, FUNASR_ACK_BASE_URL: sharedPool.PROCESSING_NODE_DOCUMENT_ACK_BASE_URL + '/' }))
+      .toThrow('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+  });
+
   it('enables ACK CPU only with the explicit switch in the test environment', () => {
     const callback = { FUNASR_CALLBACK_SECRET: 'x'.repeat(32), FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true' };
     expect(loadFunAsrWorkflowConfig('api-server', { ...callback, APP_ENV: 'test' }, 'disabled')).toMatchObject({ role: 'api-server' });
@@ -52,6 +87,14 @@ describe('FunASR compute configuration', () => {
   it('defaults to disabled without requiring Kubernetes credentials', () => {
     expect(loadFunAsrComputeConfig({})).toEqual({ provider: 'disabled' });
     expect(createFunAsrCompute(loadFunAsrComputeConfig({}))).toBeNull();
+  });
+
+  it('configures the VPC ACK endpoint and rejects arbitrary hosts', () => {
+    expect(loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_ENDPOINT_MODE: 'vpc' }))
+      .toMatchObject({ provider: 'ack-cpu', endpointMode: 'vpc' });
+    expect(loadFunAsrComputeConfig(ackEnvironment)).not.toHaveProperty('endpointMode');
+    expect(() => loadFunAsrComputeConfig({ ...ackEnvironment, FUNASR_ACK_ENDPOINT_MODE: 'https://other.example' }))
+      .toThrow('INVALID_CONFIG:FUNASR_ACK_ENDPOINT_MODE');
   });
 
   it('configures the fixed endpoint without Kubernetes credentials', () => {

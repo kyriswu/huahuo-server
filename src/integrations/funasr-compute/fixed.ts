@@ -1,5 +1,5 @@
 import { checkFunAsrReady } from './health.js';
-import { validateAllocationId, type FunAsrCompute, type FunAsrComputeRelease, type FunAsrComputeStatus } from './types.js';
+import { validateAllocationId, type FunAsrCompute, type FunAsrComputeRelease, type FunComputeStatus } from './types.js';
 
 /** Fixed capacity is externally managed. Starting and releasing never change it. */
 export class FixedFunAsrCompute implements FunAsrCompute {
@@ -10,7 +10,7 @@ export class FixedFunAsrCompute implements FunAsrCompute {
     signal?.throwIfAborted();
   }
 
-  async status(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeStatus> {
+  async status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus> {
     validateAllocationId(allocationId);
     return await checkFunAsrReady(this.baseUrl, signal)
       ? { state: 'ready', baseUrl: this.baseUrl }

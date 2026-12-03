@@ -7,7 +7,7 @@ import type { FunAsrCompute } from './types.js';
 export { loadFunAsrComputeConfig } from './config.js';
 export type { FunAsrComputeConfig } from './config.js';
 export { FunAsrComputeError } from './types.js';
-export type { FunAsrCompute, FunAsrComputeRelease, FunAsrComputeStatus } from './types.js';
+export type { FunAsrCompute, FunAsrComputeRelease, FunComputeStatus } from './types.js';
 
 export function createFunAsrCompute(config: FunAsrComputeConfig): FunAsrCompute | null {
   if (config.provider === 'fixed') return new FixedFunAsrCompute(config.baseUrl);

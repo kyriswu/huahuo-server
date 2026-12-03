@@ -28,10 +28,10 @@ export const concurrency:Record<QueueName,number>={content:2,ai:1,commercial:1,m
 export class TaskWorkers {
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
  private cleanupTimer?:NodeJS.Timeout;private cleanup?:Promise<void>;private cleanupActive=false;
- private asrCollectionTimer?: NodeJS.Timeout;
- private asrCollection?: Promise<void>;
- private asrCollectionAbort?: AbortController;
- private asrCollectionActive = false;
+ private computeCollectionTimer?: NodeJS.Timeout;
+ private computeCollection?: Promise<void>;
+ private computeCollectionAbort?: AbortController;
+ private computeCollectionActive = false;
  private readonly uploads?:RedisTemporaryUploads;private readonly uploadCleaner?:TemporaryUploadCleaner;
  private draining?:Promise<void>;private closing?:Promise<void>;private active=0;
  private readonly nodeJobs:ProcessingNodeJobs;
@@ -43,6 +43,7 @@ export class TaskWorkers {
   metrics?: TaskMetrics,
   private readonly logger?: FastifyBaseLogger,
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
+  documentAck?: { collect(signal?: AbortSignal): Promise<void> },
  ){
   const assets = new ContentAssetService(pool,'',config);
   const linkJobs = new LinkExtractionJobs(assets,
@@ -85,7 +86,11 @@ export class TaskWorkers {
   });
   const refresh=async()=>{try{await settings.run(async()=>{for(const w of this.workers){w.concurrency=config.taskPolicy.concurrency[w.name as QueueName];if(!w.isRunning()&&!this.stopping)void w.run().catch(()=>undefined);}});}catch{/* Keep last validated limits; task execution still requires a current DB snapshot. */}finally{if(!this.stopping){this.refreshTimer=setTimeout(()=>{this.refresh=refresh();},5000);this.refreshTimer.unref();}}};
   this.refresh=refresh();
-  if (asr?.collect && config.workerQueues.includes('content')) this.startAsrCollection(asr.collect.bind(asr));
+  if ((asr?.collect || documentAck) && config.workerQueues.includes('content')) this.startComputeCollection(async signal => {
+   const [audio, document] = await Promise.allSettled([asr?.collect?.(signal), documentAck?.collect(signal)]);
+   if (!signal.aborted && audio.status === 'rejected') this.logger?.warn({ code: 'FUNASR_ALLOCATION_CLEANUP_DEFERRED' }, 'FunASR allocation cleanup deferred');
+   if (!signal.aborted && document.status === 'rejected') this.logger?.warn({ code: 'DOCUMENT_ACK_RECONCILIATION_DEFERRED' }, 'Document ACK reconciliation deferred');
+  });
   if(config.storageDriver==='aliyun-oss'&&config.workerQueues.includes('maintenance')){
    this.uploads=new RedisTemporaryUploads(config);
    this.uploadCleaner=new TemporaryUploadCleaner(pool,storageFor(config),this.uploads,config);
@@ -101,40 +106,40 @@ export class TaskWorkers {
    this.cleanupTimer=setTimeout(()=>{this.cleanup=cleanup();},5000);this.cleanupTimer.unref();
   }
  }
- private startAsrCollection(collect: (signal: AbortSignal) => Promise<void>) {
+ private startComputeCollection(collect: (signal: AbortSignal) => Promise<void>) {
   const controller = new AbortController();
-  this.asrCollectionAbort = controller;
+  this.computeCollectionAbort = controller;
   const run = async () => {
    if (controller.signal.aborted) return;
-   this.asrCollectionActive = true;
+   this.computeCollectionActive = true;
    try { await collect(controller.signal); }
    catch {
-    if (!controller.signal.aborted) this.logger?.warn({ code: 'FUNASR_ALLOCATION_CLEANUP_DEFERRED' }, 'FunASR allocation cleanup deferred');
+    if (!controller.signal.aborted) this.logger?.warn({ code: 'COMPUTE_RECONCILIATION_DEFERRED' }, 'Compute reconciliation deferred');
    } finally {
-    this.asrCollectionActive = false;
+    this.computeCollectionActive = false;
     if (!controller.signal.aborted) schedule();
    }
   };
   const schedule = () => {
-   this.asrCollectionTimer = setTimeout(() => { this.asrCollection = run(); }, 2000);
-   this.asrCollectionTimer.unref();
+   this.computeCollectionTimer = setTimeout(() => { this.computeCollection = run(); }, 2000);
+   this.computeCollectionTimer.unref();
   };
   schedule();
  }
  healthy(){return !this.stopping&&this.workers.every(w=>w.isRunning());}
- activeJobs(){return this.active+Number(this.cleanupActive)+Number(this.asrCollectionActive);}
+ activeJobs(){return this.active+Number(this.cleanupActive)+Number(this.computeCollectionActive);}
  drain(){
   if(this.draining)return this.draining;
   this.stopping=true;if(this.refreshTimer)clearTimeout(this.refreshTimer);
   if(this.cleanupTimer)clearTimeout(this.cleanupTimer);this.uploadCleaner?.stop();
-  if (this.asrCollectionTimer) clearTimeout(this.asrCollectionTimer);
-  this.asrCollectionAbort?.abort();
+  if (this.computeCollectionTimer) clearTimeout(this.computeCollectionTimer);
+  this.computeCollectionAbort?.abort();
   // Local pause stops fetching immediately, while preserving active job lock/lease renewal.
   this.draining=Promise.all(this.workers.map(w=>w.pause(true))).then(()=>undefined);
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.asrCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }

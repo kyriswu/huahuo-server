@@ -4,9 +4,11 @@
 
 2026-11-15：业务配置改由 PostgreSQL 管理，入口为独立 Admin 的 `/admin#configuration`。页面沿用 `http://localhost:4111/studio-login` 的黑白灰、字体、间距与表单风格；没有改变管理员 Session 登录协议。管理端继续只绑定原有私网/回环入口，不新增公开监听。
 
-| 分类 | 数据库管理内容 | 生效边界 |
+| 分类 | 管理内容 | 生效边界 |
 | --- | --- | --- |
-| 处理节点 | CPU/GPU、文档/音频能力、ECS/常驻服务、地域/实例/IP/服务地址、健康路径、鉴权变量名、整机并发、自动调度开关、空闲/启动/排队时限、可选 A10 ECI 回退 | 新任务选址；已有任务保留节点快照 |
+| 文档解析节点 | ECS 或常驻服务的连接、资源类型、健康路径、鉴权变量名、并发、启停时限和可选回退 | 新任务选址，已有任务保留节点快照 |
+| 文档解析 ACK 状态 | 节点池、实际与期望节点数、排队与在途任务、解析服务状态 | 启用 ACK 模式后只读展示 Worker 上报 |
+| ASR 语音转写 | 节点池、实际与期望节点数、排队与在途任务、服务状态和转写并发上限 | 只读展示 Worker 上报的运行状态 |
 | 解析与模型 | 文档试用入口；调用参数在各处理节点的高级设置中管理 | 试用读取配置、直连同一客户端；正式任务走持久调度 |
 | RAG 与检索 | 向量/关键词/融合候选数、RRF、检索客户端并发、Embedding索引批次/并发/超时/重试、重排超时/等待预算、手动正文上限 | 后续请求一致快照；索引构建持久化自己的批次/时限/重试 |
 | 任务策略 | 新任务最大次数、重试退避、四队列并发 | 次数在创建时保存；执行和每轮调度分别取快照；并发约 5 秒同步 |
@@ -14,6 +16,11 @@
 | 计费策略 | 选择已有不可变 `billing_policies` 版本 | 后续发放使用；已发月度额度不重复发、不重写账本 |
 | 功能开关 | 文档入库、Note正文索引、标签提供器选择 | 后续请求/执行；不新增模型或知识库 |
 | 部署配置 | 变量名、云端控制与内网API调用开关（只读） | 修改部署环境并重建对应进程 |
+
+## 当前处理服务
+
+- 文档解析使用基于 Docling 的纯 CPU 服务 `huahuo-doc-parse`。启用 ACK 模式时，新任务绑定文档 CPU 池，后台展示 Worker 上报的池和任务状态。现有 CPU ECS 节点仍可供尚未切换的环境使用。 [解析服务源码](https://github.com/kyriswu/huahuo-doc-parse/blob/main/README.md) · [按任务申请和回收](document-parser-machine.md#ack-cpu-按任务申请和回收)
+- ASR 语音转写使用 `huahuo-funasr` 的 CPU 部署。测试环境的 Worker 按任务协调 ACK CPU 节点池，后台读取 Worker 上报的设备类型和状态。 [转写算力手册](funasr-compute.md)
 
 每个 HTTP 业务请求/Worker 执行读取一版 DB 配置，通过 AsyncLocalStorage 隔离；执行中不随后台保存而改变。TXT、Markdown、CSV、PDF、Office 等源文件统一由外部服务读取 OSS 链接并解析；Server 不下载或转发源文件。CPU/GPU 参数不会自动互转。各文档节点分别保存 `documentApi`，无需共用 CPU/GPU 提取 JSON。现有 LLM/Dify 标签适配器仍未接入，选择它们不会凭空产生能力；生产拒绝 deterministic。
 
@@ -71,7 +78,7 @@ RAG运行参数也只读数据库：`rag.denseCandidates`、`rag.bm25Candidates`
 
 母文件/批次 UUID 在业务受理时冻结；实际选中节点时冻结该节点的地址、唤醒方式和调用配置。异步恢复只查询原节点；明确文件级失败后的安全重试继承原分配的调用参数，机器路由变更时拒绝换机重试。服务默认模式的 configHash 只标识“省略覆盖”，不证明远端模型/服务配置未改变；需要稳定模型版本时应由部署版本或显式完整覆盖保证。
 
-同一 JSON 中的 `(regionId, instanceId)` 由表达式唯一索引保证只登记一次；常驻节点的 `baseUrl` 同样唯一。JSON GIN 索引用于自动调度开关与处理类型筛选。文档和音频可共用节点，统一计数；音频已支持登记和通用 `withNode('audio', ...)` 占用接口，具体音频 HTTP 协议尚未接入，不能据此声称 ASR 已可用。常驻 HTTP 节点不执行云开停机。
+同一 JSON 中的 `(regionId, instanceId)` 由表达式唯一索引保证只登记一次；常驻节点的 `baseUrl` 同样唯一。JSON GIN 索引用于筛选匹配的节点。文档解析通过已登记节点协调机器占用。ASR 通过独立的 FunASR Worker 管理算力和提交名额。常驻 HTTP 节点通过 HTTP 探测确认状态。 [转写状态](funasr-compute.md#管理后台的-asr-状态)
 
 新任务按“未结算分配数 / 节点并发”从低到高选择具备对应能力的已登记节点，事务锁防止并发登记/分配冲突。`processing_node_assignments`保存稳定请求身份、不可变节点快照和结算状态；异步GET、取消、结果领取始终使用原节点。节点没有单独的停领开关，已有任务继续按原快照恢复。更新地址、能力、并发等运行参数要求DB无未结算分配、Redis无排队/执行/未知/ECI归属；已有ECS协调状态还须已确认StopCharging。变更在持有控制锁时更新协调签名，失败不绕过签名检查。
 
@@ -90,11 +97,12 @@ A10 回退作为 GPU 文档 ECS 节点的 `eciFallback` 完整 JSON 可选填写
 - `POST /admin/api/v1/processing-nodes/{uuid}/start`：superadmin 手动启动已有 ECS，202 返回任务身份，不同步等待开机。
 - `GET /admin/api/v1/processing-nodes/{uuid}/status`：只读实例/健康状态、检查时间、是否可开机及最近启动任务；禁止缓存。
 - `GET /admin/api/v1/processing-nodes/{uuid}/events`：SSE推送运行与启动状态；初次读取、机器/任务事件触发检查，没有数据库或云状态轮询定时器。离开页面/发布排空时释放订阅。旧Admin页面在升级后刷新。
+- `GET /admin/api/v1/document-parser/compute-status` 读取文档 ACK 状态快照。和 `/admin/api/v1/asr/compute-status` 使用相同结构，由各自的 Worker 上报，页面每 5 秒读取一次。
 - `pnpm document-parser:machine status`：只读 DB/Redis 登记与协调状态；不查询/修改云资源。配置修改走 Admin，无 configure-idle 绕过命令。
 
 并发保存版本冲突返回 409，页面保留当前表单并提示刷新核对。未知键、越类修改、类型/范围/完整 JSON、部署硬上限和已知秘密字段均受校验，不允许任意 KV。计费只选择已有不可变版本，本轮不提供改写历史策略/账本操作。
 
-## 当前部署与后续拆分
+## 2026-11-15 本地验收与部署记录
 
 现有本地四个独立角色已更新且healthy/readiness200，地址 http://127.0.0.1:3001/admin#configuration ，使用原账号。当前私网API调用关闭，RAM配置允许独立云控制；CPU节点未参与自动调度，实例只读确认为Stopped。未触发真实开机、CPU文档解析或音频验收。完整证据见[验收](../acceptance/processing-node-status.md)。
 
@@ -102,7 +110,7 @@ A10 回退作为 GPU 文档 ECS 节点的 `eciFallback` 完整 JSON 可选填写
 
 四个角色可拆到不同主机：分别使用自己的SERVICE_ROLE、数据库连接/连接池和运行配额；共享同一PostgreSQL、Redis及一致的REDIS_KEY_PREFIX。Worker可按WORKER_QUEUES拆分/扩容，节点并发和云启停归属仍由共享状态协调。管理员入口保持受控，迁移只由独立的一次性migrate执行。拆分时配置可达的内网服务地址、相同JWT校验资料与所需密钥引用。
 
-当前文件存储为local、API/Worker共用现有卷；跨主机部署前应切换现有aliyun-oss适配器并保持同Bucket/前缀，不能让不同主机使用各自不共享的本地目录。音频目前只完成节点登记/占用边界，实际HTTP协议接入另行验收。
+当时本地文件存储使用 `local`，API 与 Worker 共用卷。跨主机部署使用 `aliyun-oss` 适配器，并为 API 与 Worker 配置相同的 Bucket 和前缀。
 
 ## 管理员解析试用
 

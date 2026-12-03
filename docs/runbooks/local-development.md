@@ -15,7 +15,7 @@ pnpm install --frozen-lockfile
 node scripts/init-local.mjs
 ```
 
-初始化生成根目录的 `.env`。其中 `PROCESSING_NODES_ENABLED=false`，处理节点调用与云控制停用。在 `.env` 私下填写 `SMS_FEISHU_WEBHOOK_URL`，测试群机器人启用签名时再填写 `SMS_FEISHU_SIGNING_SECRET`。 [首次准备](../../README.md#首次准备) · [短信配置](sms.md)
+初始化生成根目录的 `.env`。其中 `PROCESSING_NODES_ENABLED=false`，处理节点调用与云控制停用。在 `.env` 私下填写 `HUAHUO_MESSAGE_URL`，使用 Auth 的 huahuo-server 项目、elon 渠道发送地址。 [首次准备](../../README.md#首次准备) · [短信配置](sms.md)
 
 ```bash
 docker compose --env-file .env up -d --wait postgres redis
@@ -41,7 +41,7 @@ Compose 经由一次性 `migrate` 执行迁移，再启动四个应用角色。�
 
 ## 宿主 Node 调试
 
-需要热重载或断点时，可以通过宿主 Node 运行一个或多个角色。准备独立的本机 PostgreSQL 和 Redis，从 `.env.host.example` 创建私密的 `.env.host`，填写各角色的数据库账号和回环连接地址。应用配置来自所选文件，处理节点和云控制缺省关闭。启动 API 前在私密文件中填入团队提供的飞书测试群 webhook。机器人开启签名时同时填写签名密钥。需要热重载后继续使用原有登录会话时，配置固定的本地 Ed25519 JWT 密钥。
+需要热重载或断点时，可以通过宿主 Node 运行一个或多个角色。准备独立的本机 PostgreSQL 和 Redis，从 `.env.host.example` 创建私密的 `.env.host`，填写各角色的数据库账号和回环连接地址。应用配置来自所选文件，处理节点和云控制缺省关闭。启动 API 前在私密文件中填入团队提供的 Auth 项目发送地址 `HUAHUO_MESSAGE_URL`。机器人凭据仅由 Auth 管理。需要热重载后继续使用原有登录会话时，配置固定的本地 Ed25519 JWT 密钥。
 
 已有独立的本机数据库和 Redis 可以直接使用。需要另起依赖时，从 `.env.compose.local.example` 准备私密的 `.env.host.deps`，替换数据库连接和密码占位符。在 `.env.host` 使用相同的数据库角色密码和宿主回环端口。下面的命令为宿主调试启动独立项目，默认发布 PG 15432 和 Redis 16379。
 

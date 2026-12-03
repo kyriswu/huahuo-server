@@ -1,4 +1,4 @@
-import { validateFeishuWebhookUrl } from '../integrations/feishu-webhook.js';
+import { validateAuthMessageUrl } from '../integrations/auth-messages.js';
 
 type SmsEnv = Readonly<Record<string, string | undefined>>;
 
@@ -16,9 +16,8 @@ export interface AliyunOtpConfig extends AliyunSmsConnection {
   codeParam: string;
 }
 
-export interface FeishuOtpConfig {
-  webhookUrl: string;
-  signingSecret?: string;
+export interface AuthOtpConfig {
+  messageUrl: string;
   environment: 'development' | 'test';
 }
 
@@ -56,14 +55,14 @@ export function loadAliyunOtpConfig(env: SmsEnv): AliyunOtpConfig {
   return { ...connection, signName, templateCode, codeParam };
 }
 
-export function loadFeishuOtpConfig(env: SmsEnv, environment: string): FeishuOtpConfig | undefined {
+export function loadAuthOtpConfig(env: SmsEnv, environment: string): AuthOtpConfig | undefined {
   if (environment !== 'development' && environment !== 'test') return;
-  const url = env.SMS_FEISHU_WEBHOOK_URL?.trim();
+  const url = env.HUAHUO_MESSAGE_URL?.trim();
   if (!url) return;
   try {
-    const webhookUrl = validateFeishuWebhookUrl(url);
-    return { webhookUrl, environment, signingSecret: env.SMS_FEISHU_SIGNING_SECRET?.trim() || undefined };
+    const messageUrl = validateAuthMessageUrl(url);
+    return { messageUrl, environment };
   } catch {
-    throw new Error('INVALID_CONFIG:SMS_FEISHU_WEBHOOK_URL');
+    throw new Error('INVALID_CONFIG:HUAHUO_MESSAGE_URL');
   }
 }

@@ -52,7 +52,7 @@ export class ManagedDocumentExtractor {
       [a.task.id,external,encodeDocumentReference(state)]);
   }
   private async setState(a:Attempt,state:ParseState){await transaction(this.pool,async tx=>{await this.fence(tx,a);await this.saveState(tx,a,state);});}
-  private async cancellationRequested(tx:pg.PoolClient,a:Attempt){return Boolean((await tx.query('SELECT cancel_requested_at FROM tasks WHERE id=$1',[a.task.id])).rows[0]?.cancel_requested_at);}
+  private async cancellationRequested(tx:Pick<pg.PoolClient,'query'>,a:Attempt){return Boolean((await tx.query('SELECT cancel_requested_at FROM tasks WHERE id=$1',[a.task.id])).rows[0]?.cancel_requested_at);}
   private async recordJob(a:Attempt,state:ParseState){
     await transaction(this.pool,async tx=>{
       const row=(await tx.query('SELECT external_reference FROM tasks WHERE id=$1 AND user_id=$2 AND workspace_id=$3 FOR UPDATE',[a.task.id,a.task.user_id,a.task.workspace_id])).rows[0];
@@ -135,6 +135,12 @@ export class ManagedDocumentExtractor {
     commit:(tx:pg.PoolClient,saved:SavedExtraction)=>Promise<void>):Promise<SavedExtraction>{
     const previous=await this.state(a),resume=previous?.phase==='job'||previous?.phase==='cancelling';
     if(previous?.phase==='intent')throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN');
+    if(previous?.phase==='bound'&&await this.cancellationRequested(this.pool,a)){
+      try{await this.nodes.acknowledgeSettled({requestId:previous.requestId,fingerprint:previous.fingerprint});}
+      catch(error){if(!(error instanceof DomainError&&error.code==='PROCESSING_ASSIGNMENT_MISSING'))throw error;}
+      await this.settleCancellation(a,previous);
+      throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
+    }
     const fingerprint=digest(canonical({sourceUrl:source.url,fileName:source.fileName,
       mime:source.mimeType,sourceResourceId:snapshot.sourceResourceId,parseRunId:snapshot.parseRunId}));
     if((resume||previous?.phase==='bound')&&previous!.fingerprint!==fingerprint)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
@@ -149,7 +155,7 @@ export class ManagedDocumentExtractor {
     let providerFailure:DocumentExtractionError|undefined;
     try{
       if(!resume&&state.startedAt&&Date.now()-state.startedAt>3600000){await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint});throw new ManagedExtractionError('DOCUMENT_PARSER_STARTUP_TIMEOUT');}
-      return await this.nodes.withNode('document',{requestId:state.requestId,fingerprint,resume,retryFrom:state.retryFrom,recoverAdmission:previous?.phase==='bound',admissionSignal:a.signal,step:true},async(context,node)=>{
+      return await this.nodes.withNode('document',{requestId:state.requestId,taskId:a.task.id,fingerprint,resume,retryFrom:state.retryFrom,recoverAdmission:previous?.phase==='bound',admissionSignal:a.signal,step:true},async(context,node)=>{
         const extraction=nodeDocumentConfig(node);
         const contexts=[{source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId}];
         const prepared=await transaction(this.pool,async tx=>{await this.fence(tx,a);return this.callbacks.prepare(tx,{requestId:state.requestId,fingerprint,taskId:a.task.id,contexts,timeoutMs:extraction.timeoutMs,maxResponseBytes:extraction.maxResponseBytes});});

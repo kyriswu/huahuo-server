@@ -4,11 +4,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
+import { ComputeStatusCache } from '../../src/modules/processing-nodes/compute-status.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
@@ -312,12 +314,19 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
   const configs = Array.from({ length: options.replicas ?? 1 }, (_, index) => workerConfig(index));
   const workerPools = configs.map(config => poolFor(config)), schedulerPool = poolFor(schedulerConfig);
   cleanup.push(() => Promise.all([...workerPools.map(pool => pool.end()), schedulerPool.end()]));
+  const cache = ackNodePool ? new Redis(configs[0]!.redisCacheUrl, { lazyConnect: true, maxRetriesPerRequest: 0 }) : undefined;
+  if (cache) {
+    cache.on('error', () => undefined);
+    cleanup.push(async () => cache.disconnect());
+    await cache.connect();
+  }
+  const computeStatus = new ComputeStatusCache(configs[0]!.queuePrefix, cache);
   // Different Redis prefixes target each replica deterministically. Their task rows and node-pool lock stay shared.
   const publishers = configs.map(config => new QueuePublisher(config));
   cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
   const scheduler = new TaskScheduler(schedulerPool, publishers[0]!);
   const createWorkers = (replica: number, origin?: string) => createTaskWorkers(workerPools[replica]!,
-    origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool });
+    origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool, cache });
   const workers = configs.map((_, replica) => createWorkers(replica));
   cleanup.push(() => Promise.all(workers.map(worker => worker.close())));
   await vi.waitFor(() => expect(workers.every(worker => worker.healthy())).toBe(true), { timeout: 5000 });
@@ -400,7 +409,7 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, callbackOrigin, ...initial, funasr, enqueue, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease };
+  return { api, callbackOrigin, ...initial, funasr, enqueue, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
 }
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
@@ -646,6 +655,7 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
     await advance(async () => {
       expect(pool.changes).toEqual([1]);
       expect(funasr.calls.ready).toBeGreaterThan(0);
+      expect(await scenario.computeStatus.read()).toMatchObject({ state: 'warming_up', queued: 1, nodes: { actual: 1, desired: 1 } });
       const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [scenario.taskId]);
       expect(deferred.rows[0]).toMatchObject({ state: 'queued', attempt_no: expect.any(Number) });
       expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
@@ -712,6 +722,9 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
     await advance(async () => expect(await scenario.state()).toBe('succeeded'), 16_000);
     await scenario.finish();
     await vi.waitFor(() => expect(pool.changes).toEqual([1, 0]), { timeout: 6000 });
+    await vi.waitFor(async () => {
+      expect(await scenario.computeStatus.read()).toMatchObject({ state: 'standby', queued: 0, active: 0, nodes: { actual: 0, desired: 0 } });
+    }, { timeout: 6000 });
     expect(funasr.calls.acknowledgments.every(eventId => eventId === replacement.eventId)).toBe(true);
   }, 60_000);
 
@@ -765,6 +778,43 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
     }, { timeout: 3500 });
     expect(pool.changes).toEqual([]);
     await scenario.finish(wake);
+  }, 35_000);
+
+  it('admits queued tasks as the same CPU Pod reports progressively loaded workers', async () => {
+    const pool = fakeAckNodePool(0);
+    const funasr = await fakeCpuFunAsr(pool);
+    const scenario = await startWorkflow(funasr, pool, { replicas: 2 });
+    const queued = [await scenario.enqueue(), await scenario.enqueue()];
+
+    await vi.waitFor(async () => {
+      funasr.verify();
+      await scenario.dispatchIfDue();
+      expect(await scenario.state()).toBe('waiting_external');
+    }, { timeout: 8000 });
+    for (const { taskId } of queued) {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue(taskId, 1);
+        const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [taskId]);
+        expect(deferred.rows[0]?.state).toBe('queued');
+        expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+      }, { timeout: 8000 });
+    }
+
+    const expected = [scenario.taskId];
+    const submissionKeys = () => funasr.calls.submissions.map(({ key }) => key);
+    expect(submissionKeys()).toEqual(expected);
+    for (const { taskId } of queued) {
+      expected.push(taskId);
+      funasr.controls.capacity = expected.length;
+      await vi.waitFor(async () => {
+        funasr.verify();
+        await scenario.dispatchIfDue(taskId, 1);
+        expect(await scenario.state(taskId)).toBe('waiting_external');
+        expect(submissionKeys()).toEqual(expected);
+      }, { timeout: 8000 });
+    }
+    expect(funasr.calls.acknowledgments).toEqual([]);
+    expect(pool.changes).toEqual([1]);
   }, 35_000);
 
   it('falls back to polling for one-shot early and failed callbacks and preserves the configured cap', async () => {

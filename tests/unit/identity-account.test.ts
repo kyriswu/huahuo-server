@@ -22,7 +22,7 @@ function fixture(existing=false){
    if(sql.startsWith('INSERT INTO auth_rate_limits'))return result([{hits:1}]);
    if(sql.startsWith('SELECT id FROM otp_requests'))return result();
    if(sql.startsWith('INSERT INTO otp_requests')){otpHash=String(values[2]);return result();}
-   if(sql.startsWith('SELECT code_hash'))return result([{code_hash:otpHash,attempts:0,valid:true,consumed_at:null,delivery_status:'sent',provider_mode:'live'}]);
+   if(sql.startsWith('SELECT code_hash'))return result([{code_hash:otpHash,attempts:0,valid:true,consumed_at:null,delivery_status:'sent',provider_mode:'mock'}]);
    if(sql.startsWith('UPDATE otp_requests'))return result();
    if(sql.startsWith('SELECT id,user_id FROM user_identities'))return result(state.existing?[{id:state.identityId,user_id:state.userId}]:[]);
    if(sql.startsWith('INSERT INTO users')){state.userId=String(values[0]);return result();}

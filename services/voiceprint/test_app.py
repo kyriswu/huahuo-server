@@ -1,0 +1,91 @@
+"""HTTP contract checks with a deterministic extractor. Real audio is tested separately."""
+
+import json
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import httpx
+
+from app import MAX_BODY_BYTES, create_app
+from engine import AudioError
+
+
+class TestEngine:
+    dimension = 192
+    model_id = "test-model"
+
+    def __init__(self, path):
+        self.calls = []
+
+    def extract(self, audio, enrollment):
+        self.calls.append((audio, enrollment))
+        if audio == b"silence":
+            raise AudioError("insufficient_audio")
+        return SimpleNamespace(vector=[1.0] + [0.0] * 191, duration_ms=12000, speech_ms=9400)
+
+
+class ServiceContract(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.app = create_app(TestEngine)
+        with patch.dict(os.environ, VOICEPRINT_API_TOKEN="fixture-token"):
+            lifespan = self.app.router.lifespan_context(self.app)
+            await self.enterAsyncContext(lifespan)
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url="http://voiceprint.test",
+            headers={"Authorization": "Bearer fixture-token"}))
+        self.audio = {"audio": ("sample.wav", b"fixture", "audio/wav")}
+
+    async def test_enroll_then_recognize_single_candidate(self):
+        enrollment = (await self.client.post("/v1/embeddings", files=self.audio)).json()
+        self.assertEqual(enrollment["dimension"], 192)
+        template = {k: enrollment[k] for k in ("modelId", "vector")}
+        template["personId"] = "someone"
+        options = {"threshold": 0.75, "margin": 0.05, "candidates": [template]}
+        result = await self.client.post("/v1/recognitions", files=self.audio, data={"options": json.dumps(options)})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["personId"], "someone")
+        self.assertEqual(result.json()["status"], "matched")
+        self.assertNotIn("vector", result.json())
+        self.assertEqual(self.app.state.engine.calls, [(b"fixture", True), (b"fixture", False)])
+        template["modelId"] = "different-preprocessing"
+        mismatch = await self.client.post("/v1/recognitions", files=self.audio, data={"options": json.dumps(options)})
+        self.assertEqual((mismatch.status_code, mismatch.json()["code"]), (409, "incompatible_model"))
+
+    async def test_auth_probes_and_admission(self):
+        self.assertEqual((await self.client.get("/readyz")).json()["modelId"], TestEngine.model_id)
+        denied = await self.client.post("/v1/embeddings", headers={"Authorization": "Bearer wrong"})
+        self.assertEqual(denied.status_code, 401)
+        self.app.state.slot.acquire_nowait()
+        try:
+            busy = await self.client.post("/v1/embeddings", files=self.audio)
+            self.assertEqual((busy.status_code, busy.headers["Retry-After"]), (429, "1"))
+            self.assertEqual((await self.client.get("/healthz")).status_code, 200)
+        finally:
+            self.app.state.slot.release()
+        self.assertEqual(self.app.state.engine.calls, [])
+
+    async def test_limits_and_bad_form_release_slot(self):
+        async def oversized():
+            yield b'--x\r\nContent-Disposition: form-data; name="audio"; filename="x.wav"\r\n\r\n'
+            yield b"a" * MAX_BODY_BYTES
+        too_big = await self.client.post("/v1/embeddings", content=oversized(),
+                                         headers={"Content-Type": "multipart/form-data; boundary=x"})
+        self.assertEqual(too_big.status_code, 413)
+        missing = await self.client.post("/v1/recognitions", files=self.audio)
+        self.assertEqual(missing.status_code, 422)
+        silence = await self.client.post("/v1/embeddings", files={"audio": ("silent.wav", b"silence")})
+        self.assertEqual((silence.status_code, silence.json()["code"]), (422, "insufficient_audio"))
+        self.assertEqual(self.app.state.engine.calls, [(b"silence", True)])
+
+    async def test_token_is_required_at_startup(self):
+        other = create_app(TestEngine)
+        with patch.dict(os.environ, VOICEPRINT_API_TOKEN=""):
+            with self.assertRaises(RuntimeError):
+                async with other.router.lifespan_context(other):
+                    self.fail("Service started without an internal token")
+
+
+if __name__ == "__main__":
+    unittest.main()

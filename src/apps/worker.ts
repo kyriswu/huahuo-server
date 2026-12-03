@@ -8,28 +8,63 @@ import { FunAsrClient } from '../integrations/funasr/client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { FunAsrJobs } from '../modules/funasr/jobs.js';
-import { FunAsrAckCoordinator } from '../modules/funasr/ack-coordinator.js';
+import { AckNodePoolCoordinator, type AckPoolWorkload } from '../modules/processing-nodes/ack-pool-coordinator.js';
+import { ackComputeStatus, ComputeStatusCache } from '../modules/processing-nodes/compute-status.js';
 import { FunAsrNodePoolStore } from '../modules/funasr/node-pool-store.js';
+import { documentAckWorkload } from '../modules/processing-nodes/document-ack.js';
 import { FunAsrStore } from '../modules/funasr/store.js';
 import { RagIngestionJobs } from '../modules/rag/jobs.js';
 import { storageFor } from '../modules/storage/port.js';
 import { TaskWorkers } from '../modules/tasks/queue.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
+import type { Dependencies } from '../plugins/dependencies.js';
+
+interface WorkerDependencies {
+  ackNodePool?: AckNodePool;
+  documentAckNodePool?: AckNodePool;
+  cache?: Dependencies['cache'];
+  documentFetch?: typeof fetch;
+}
+
+export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: FastifyBaseLogger,
+  dependencies?: WorkerDependencies) {
+  const settings = config.funAsr?.role === 'worker' ? config.funAsr : undefined;
+  const mode = settings?.compute;
+  const document = config.processingNodes.cloudControlEnabled ? config.processingNodes.documentAck : undefined;
+  const docWorkload = document && documentAckWorkload(pool, config, document, dependencies);
+  let audio: { store: FunAsrNodePoolStore; coordinator: AckNodePoolCoordinator } | undefined;
+  if (settings && mode?.provider === 'ack-cpu') {
+    const store = new FunAsrNodePoolStore(pool, mode);
+    const status = new ComputeStatusCache(config.queuePrefix, dependencies?.cache);
+    const target = { kind: 'ack-node-pool', device: 'cpu', regionId: mode.regionId,
+      clusterId: mode.clusterId, nodePoolId: mode.nodePoolId } as const;
+    const coordination = { idleMs: settings.idleMs, startupTimeoutMs: mode.startupTimeoutMs, submissionConcurrency: mode.submissionConcurrency };
+    const asrWorkload: AckPoolWorkload = {
+      name: 'funasr', store, startupTimeoutMs: mode.startupTimeoutMs,
+      readCapacity: signal => readFunAsrCpuCapacity(mode.baseUrl, signal),
+      report: observation => status.publish(ackComputeStatus(target, observation, coordination)),
+    };
+    const shared = document && document.regionId === mode.regionId &&
+      document.clusterId === mode.clusterId && document.nodePoolId === mode.nodePoolId;
+    const ack = dependencies?.ackNodePool ?? new AliyunAckNodePool({ ...mode, credentials: config.processingNodes.credentials });
+    audio = { store, coordinator: new AckNodePoolCoordinator(ack, shared && docWorkload ? [asrWorkload, docWorkload] : [asrWorkload], coordination, logger) };
+    // The first ASR delivery and the periodic Worker scan both enter this coordinator.
+    if (shared) return { audio, document: audio.coordinator };
+  }
+  if (!document || !docWorkload) return { audio, document: undefined };
+  const ack = dependencies?.documentAckNodePool ?? new AliyunAckNodePool({ ...document, credentials: config.processingNodes.credentials });
+  return { audio, document: new AckNodePoolCoordinator(ack, [docWorkload], { idleMs: document.idleSeconds * 1000 }, logger) };
+}
 
 export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: TaskMetrics, logger?: FastifyBaseLogger,
-  dependencies?: { ackNodePool?: AckNodePool }) {
+  dependencies?: WorkerDependencies) {
   const storage = storageFor(config);
   const rag = new RagIngestionJobs(pool, config, storage);
   const settings = config.funAsr?.role === 'worker' ? config.funAsr : undefined;
   const mode = settings?.compute;
-  let capacity: ConstructorParameters<typeof FunAsrJobs>[2] | undefined;
-  if (mode?.provider === 'ack-cpu') {
-    const store = new FunAsrNodePoolStore(pool, mode);
-    const ack = dependencies?.ackNodePool ?? new AliyunAckNodePool({ ...mode, credentials: config.processingNodes.credentials });
-    const coordinator = new FunAsrAckCoordinator(store, ack, signal => readFunAsrCpuCapacity(mode.baseUrl, signal),
-      { idleMs: settings!.idleMs, startupTimeoutMs: mode.startupTimeoutMs }, logger);
-    capacity = { coordinator, store };
-  } else if (mode) {
+  const pools = createWorkerAckPools(pool, config, logger, dependencies);
+  let capacity: ConstructorParameters<typeof FunAsrJobs>[2] | undefined = pools.audio;
+  if (!capacity && mode) {
     const compute = createFunAsrCompute(mode);
     if (compute) capacity = { compute };
   }
@@ -37,5 +72,6 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     new FunAsrClient({ apiToken: settings.apiToken, uploadTimeoutMs: settings.uploadTimeoutMs, strictTaskNotFound: mode?.provider === 'ack-cpu' }),
     storage, config.storageDriver, config.storageAliyunOss?.bucket ?? config.storageS3?.bucket,
     new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config)), new BillingService(pool, config)) : undefined;
-  return new TaskWorkers(pool, config, rag, metrics, logger, asr);
+  const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
+  return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck);
 }

@@ -26,7 +26,7 @@ export class ProcessingNodeJobs {
    const nodeRow=(await tx.query('SELECT * FROM processing_nodes WHERE id=$1',[nodeId])).rows[0];
    if(!nodeRow)throw new DomainError(404,'PROCESSING_NODE_NOT_FOUND');
    const node=nodeFromRow(nodeRow);nodeConfig(node,this.config.processingNodes,false);
-   if(node.mode!=='ecs')throw new DomainError(400,'PROCESSING_NODE_START_NOT_REQUIRED');
+   if(node.mode!=='ecs'||(this.nodes.ackDocumentNode()&&node.capabilities.includes('document')))throw new DomainError(400,'PROCESSING_NODE_START_NOT_REQUIRED');
    const reference='node-start:'+nodeId;
    const old=(await tx.query("SELECT id FROM tasks WHERE kind='processing.node-start' AND external_reference=$1 AND state NOT IN ('succeeded','failed','cancelled') LIMIT 1",[reference])).rows[0];
    if(old)return {taskId:old.id,state:'starting'};
