@@ -7,7 +7,7 @@
 ## 接入一个集群
 
 1. 选定 kubeconfig context。确认 Kubernetes 1.26+、IPv4 主节点地址为私网 InternalIP、业务所在节点能连接公网、端口 3128 空闲，且运维命名空间允许 `hostNetwork`。虚拟节点不适用；带自定义污点的节点按需在集群 overlay 添对应容忍。代理 Pod 缺席时，本节点不会回退到其他节点。
-2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境都使用默认拒绝的占位值，首次部署前需确认实际来源网段。如果节点使用 ACR 拉取容器，在 overlay 替换为已同步的镜像地址和摘要。
+2. 在对应 overlay 的 `clients.txt` 填代理实际看到的业务 Pod 来源网段。两个环境默认拒绝所有真实来源，未确认来源网段前保留占位值。如果节点使用 ACR 拉取容器，在 overlay 替换为已同步的镜像地址和摘要。
 3. 先确认节点的 3128 只对内网授权范围开放。代理按实际连接的 IPv4 地址拦截私网和保留地址，其中包括阿里云元数据地址。若集群在内部使用公网分配的 IP 网段，部署前把这些网段也加入 `proxy.cfg` 的拒绝规则。不要用单独的 Kubernetes NetworkPolicy 代替对 `hostNetwork` 入口的验证。
 
 准备好测试环境后，在此目录运行：
@@ -20,7 +20,9 @@ kubectl --context "$ACK_CONTEXT" apply -k overlays/test
 kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-proxy --timeout=3m
 ```
 
-用 EndpointSlice 的节点和就绪信息对照业务 Pod 所在节点。从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。对照同节点代理日志确认实际路径。TLS 验证不需要供应商令牌。
+用 EndpointSlice 的节点和就绪信息对照业务 Pod 所在节点。首次接入可保留默认拒绝配置，从业务 Pod 发起 `CONNECT 192.0.2.1:443`，预期返回 403。在同节点代理日志里将 `source` 和调用 Pod 的 IP 对照。多个来源被转换成同一个节点 IP 时，先核对网络路径和授权边界。
+
+确认并应用来源网段后，从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。TLS 验证不需要供应商令牌。
 
 ## Worker 怎么接
 
@@ -31,7 +33,7 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
     name: egress-proxy-env
 ```
 
-通过现有应用发布滚动更新 Worker，后续创建的 Pod 自动继承配置。示例的 `NO_PROXY` 包含测试环境的内网 OSS 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
+测试环境已有受控 `worker.env` 时，也可以按[现有配置同步流程](../../../deploy/k8s/README.md#首次准备集群)只更新该角色的三个代理变量。同步后单独滚动更新 Worker，后续创建的 Pod 自动继承配置。使用 `worker.env` 回滚时，先在源文件和集群中恢复原配置，再重启 Worker。示例的 `NO_PROXY` 包含测试环境的内网 OSS 地址，按实际环境补齐其他内网服务。在测试环境用 Worker 验证 JustOneAPI、短链接跳转和内网 OSS。
 
 其他需要调用公网 HTTPS 的 Deployment 或 Job 可以引用同一份 ConfigMap（跨命名空间时在各自命名空间创建）。如果原先通过宿主机中转 URL 调用供应商，切换时恢复供应商原 URL 并启用代理。如果原先已经使用 `HTTPS_PROXY`，更新代理地址即可。迁移前确认供应商是否限制来源 IP，各节点的公网出口 IP 可能不同。等调用方验证通过后再下线旧出网路由。
 
