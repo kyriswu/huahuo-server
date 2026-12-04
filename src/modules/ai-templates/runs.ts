@@ -4,11 +4,11 @@ import type pg from 'pg';
 import { canonical, digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import { readPublished } from './catalog.js';
-import { listCatalog, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates, type RunRequest, type SceneKey } from './model.js';
+import { listCatalog, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates, type RunRequest, type PublicSceneKey } from './model.js';
 import { renderPrompt } from './prompt-variables.js';
 
 type RunRow = {
-  id: string; scene_key: SceneKey; item_key: string; template_version: number;
+  id: string; scene_key: PublicSceneKey; item_key: string; template_version: number;
   content_asset_id: string | null; source_revision: string | null; request_hash: string; expired: boolean;
   state: 'running' | 'succeeded' | 'failed'; result_text: string | null; error_code: string | null; error_status: number | null;
 };
@@ -68,7 +68,7 @@ export function runData(row: RunRow) {
 export class AiTemplateRuns {
   constructor(private readonly pool: pg.Pool) {}
 
-  list(scene: SceneKey, parentKey: string | undefined, scope: Scope) {
+  list(scene: PublicSceneKey, parentKey: string | undefined, scope: Scope) {
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       const { catalog, revision } = await readPublished(tx, scene);
@@ -90,7 +90,7 @@ export class AiTemplateRuns {
         [scope.userId, key],
       );
       if (previous) {
-        if (previous.request_hash !== requestHash) throw new DomainError(409, 'IDEMPOTENCY_CONFLICT');
+        if (previous.scene_key !== request.sceneKey || previous.request_hash !== requestHash) throw new DomainError(409, 'IDEMPOTENCY_CONFLICT');
         if (previous.content_asset_id) await readSource(tx, scope.userId, previous.content_asset_id);
         return { run: await expireRun(tx, previous) };
       }
@@ -157,7 +157,8 @@ export class AiTemplateRuns {
       await assertScope(tx, scope);
 
       const { rows: [row] } = await tx.query<RunRow>(
-        `SELECT ${fields} FROM ai_template_runs WHERE id=$1 AND user_id=$2`,
+        `SELECT ${fields} FROM ai_template_runs WHERE id=$1 AND user_id=$2
+         AND scene_key IN ('content_asset_outline','editor_polish')`,
         [runId, scope.userId],
       );
       if (!row) throw new DomainError(404, 'AI_TEMPLATE_RUN_NOT_FOUND');

@@ -124,6 +124,38 @@ const generate = (payload: object, idempotency = randomUUID() as string, accept?
   });
 
 describe('AI template configuration against isolated PostgreSQL', () => {
+  it('keeps deep insight configurable by operators and out of public template selection and execution', async () => {
+    const sceneKey = 'content_asset_insight';
+    const url = `/admin/api/v1/ai-template-scenes/${sceneKey}`;
+    const view = (await admin.inject({ url, headers: auth })).json().data as SceneView;
+    expect(view.variables).toEqual(['templateTitle', 'sourceTitle']);
+    const item = view.draft.items[0];
+    expect(item).toMatchObject({
+      kind: 'template', itemKey: 'deep_insight', enabled: true, prompt: expect.stringContaining('Markdown'),
+    });
+    const invalid = await admin.inject({
+      method: 'POST', url: url + '/publish', headers: auth,
+      payload: { draftRevision: view.draftRevision, catalog: { ...view.draft, items: [] } },
+    });
+    expect(invalid.statusCode).toBe(400);
+    const save = (draftRevision: number, catalog: object) => admin.inject({
+      method: 'PUT', url: url + '/draft', headers: auth, payload: { draftRevision, catalog },
+    });
+    const edited = await save(view.draftRevision, {
+      ...view.draft, items: [{ ...item, prompt: '分析{{sourceTitle}}，直接输出 Markdown。' }],
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json().data.hasUnpublishedDraft).toBe(true);
+    expect((await save(edited.json().data.draftRevision, view.draft)).statusCode).toBe(200);
+
+    const count = fakeCalls.length;
+    const list = await api.inject({ url: `/api/v1/ai-template-scenes/${sceneKey}/items`, headers: fixture.headers });
+    expect(list.statusCode).toBe(400);
+    const run = await generate({ sceneKey, itemKey: 'deep_insight', input: { contentAssetId: randomUUID(), sourceRevision: randomUUID() } });
+    expect(run.statusCode).toBe(400);
+    expect(fakeCalls).toHaveLength(count);
+  });
+
   it('publishes an operator draft atomically and chooses the response format per request', async () => {
     expect((await api.inject(editor)).statusCode).toBe(401);
     expect(api.swagger().paths?.['/api/v1/ai-template-runs']?.post).toMatchObject({

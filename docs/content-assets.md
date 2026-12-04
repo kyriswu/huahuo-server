@@ -33,6 +33,8 @@
 
 详情 GET 的 `data.parts` 是按展示顺序返回的数组，目前依次为 `raw`（内容）、`outline`（纲要）、`germination`（深度洞察）。每项包含稳定标识 `part`、展示名 `title`、修订标识 `partRevisionId`、正文 `contentMarkdown` 和本次返回正文的 `contentSha256`。按 `part` 找指定项，新增 Markdown 部分可按标题和正文展示。空正文仍返回该项；缺少存储记录时，修订标识为 `absent-{contentAssetId}-{part}`。创建和编辑响应继续使用按部分标识取值的对象。App 共用的创建与详情解析器需要分别支持这两种形态。
 
+资产详情另有独立的 `insightStatus` 和可选的 `insightTaskId`。用户通过 `POST /api/v1/content-assets/{contentAssetId}/insight` 发起一次性生成，成功后从 `parts` 中读取 `part == "germination"` 的正文。见[洞察状态与重试](acceptance/asset-insight.md)。
+
 ## 原始音频附件
 
 音视频导入或录音上传完成后，取完成响应中的 `data.resource.resourceId`。创建音频资产时传 `assetKind: "audio"` 和 `resourceRefs: [{ resourceId, usage: "original" }]`。服务端在创建事务中认领文件，把附件及用途写入已有的 `content_asset_resource_refs`，并登记资源引用。资源元数据保存在 `resources`。 [资产路由](../src/modules/content-assets/routes.ts) · [引用写入](../src/modules/content-assets/content-asset-images.ts)

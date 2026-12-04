@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261204-outline-selection",
-  "baseRevision": "b6f6fde31e183aa2370b444d30e24c2129abe14c",
+  "id": "20261204-content-asset-insight",
+  "baseRevision": "5a17013f0cc21ff6437cb4ecbe794f624d0a62f6",
   "services": [
     "api-server",
     "admin",
@@ -10,12 +10,12 @@
   ],
   "database": {
     "migrations": [
-      "0016_outline_selection.sql"
+      "0017_content_asset_insight.sql"
     ],
-    "verifySql": "scripts/release/changes/20261204-outline-selection/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261204-content-asset-insight/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "资产增加可空纲要运行 ID，历史正文保留，来源不回填。"
+      "mode": "inline",
+      "reason": "保留 0016 纲要选择。0017 仅新增一条洞察模板场景和一个发布版本，不回填用户资产。约束和部分索引需扫描任务及运行表。"
     }
   },
   "configuration": {

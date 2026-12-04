@@ -77,6 +77,12 @@ export class AiTemplateCatalog {
         catalog = edit.catalog;
       }
       validateCatalog(catalog, edit.action !== 'save');
+      if (scene === 'content_asset_insight') {
+        const item = catalog.items[0];
+        if (catalog.items.length !== 1 || item?.kind !== 'template' || item.parentKey !== null || item.itemKey !== 'deep_insight') {
+          throw new DomainError(400, 'AI_TEMPLATE_INSIGHT_ITEM_REQUIRED');
+        }
+      }
 
       let publishedRevision = current.published_revision;
       if (edit.action !== 'save') {

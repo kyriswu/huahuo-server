@@ -4,6 +4,7 @@ const placeholder = /\{\{([^{}]*)\}\}/gu;
 
 export const systemPromptVariables = {
   content_asset_outline: ['templateTitle', 'sourceTitle'],
+  content_asset_insight: ['templateTitle', 'sourceTitle'],
   editor_polish: ['templateTitle'],
 } as const satisfies Record<SceneKey, readonly string[]>;
 

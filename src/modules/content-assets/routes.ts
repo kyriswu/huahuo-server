@@ -46,7 +46,12 @@ const createContentAssetBody = Type.Object({
 const outlineSelection = Type.Union([Type.Null(), Type.Object({
  runId: Id, itemKey: Type.String(), templateVersion: Type.Integer(), sourceRevision: Id,
 }, Strict)]);
+const insightStatus = Type.Union([
+ Type.Literal('idle'), Type.Literal('processing'), Type.Literal('succeeded'), Type.Literal('failed'),
+], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
+const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
 const contentAssetDetail=Type.Object({
+ insightStatus, insightTaskId: Type.Optional(Id),
  outlineSelection,
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
@@ -110,6 +115,17 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  }, async req => success(await contentAssets.listContentAssets(scope(req), req.query.cursor, req.query.assetKind, req.query.bindingId), req.id));
  app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
  app.post('/api/v1/content-assets',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:createContentAssetBody,querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{return success(await contentAssetView(req,await contentAssets.createContentAsset(scope(req),req.body as Parameters<ContentAssetService['createContentAsset']>[1],idempotencyKey(req,'required')!)),req.id);});
+ app.post<{Params:{contentAssetId:string}}>('/api/v1/content-assets/:contentAssetId/insight',{
+  preHandler:guard, bodyLimit:1024,
+  schema:{params:contentAssetParams,querystring:empty,
+    description:'洞察一下。请求无正文或为空对象，需要幂等键。成功后直接保存到 germination。',
+    response:{200:insightResponse,202:insightResponse,422:ErrorSchema,...errors}},
+ },async (req,reply)=>{
+  if (req.body !== undefined && (!req.body || typeof req.body!=='object' || Array.isArray(req.body) || Object.keys(req.body).length))
+   throw new DomainError(400,'INSIGHT_INPUT_INVALID');
+  const result=await contentAssets.startInsight(scope(req),req.params.contentAssetId,idempotencyKey(req,'required')!);
+  return reply.code(result.insightStatus==='processing'?202:200).send(success(result,req.id));
+ });
  app.get<{Params:{contentAssetId:string};Querystring:{revisionId?:string}}>('/api/v1/content-assets/:contentAssetId',{
   preHandler:guard,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
  },async req=>{

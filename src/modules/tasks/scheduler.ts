@@ -2,7 +2,8 @@ import type pg from 'pg';
 import {resolveTraceId} from '../../lib/trace.js';
 import { randomUUID } from 'node:crypto';
 import { DomainError, transaction } from '../identity/store.js';
-import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts,funAsrTaskKind,isFunAsrTask } from './model.js';
+import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts,funAsrTaskKind,isFunAsrTask,insightKind } from './model.js';
+import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName;attempts:number;}
@@ -45,6 +46,10 @@ export class TaskScheduler {
    AND (lease_until<clock_timestamp() OR lease_until IS NULL)
    AND (state='running' OR kind<>$2 OR lease_owner IS NOT NULL) FOR UPDATE SKIP LOCKED`,[id,funAsrTaskKind])).rows[0];
   if(!row)return false;
+  if(row.kind===insightKind&&row.state==='running'){
+   await failInsightAttempt(tx,row,'TASK_LEASE_LOST',true,true);
+   return true;
+  }
   const managed=row.external_reference?.match(/^(xberg-(bound|job|cancelling):|node-start:)/)||isFunAsrTask(row);
   const state=managed?'reconciling':row.external_state!=='none'?'reconciling':row.state==='cancel_requested'?'cancelled':row.attempt_no-row.resume_count>=row.max_attempts?'failed':'queued';
   await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[row.id,row.attempt_no]);

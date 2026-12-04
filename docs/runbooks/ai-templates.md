@@ -1,7 +1,8 @@
 # AI 模板配置与 App 契约
 
 Server 的 Admin 和 API 按各自的数据库账号使用同一个业务 PostgreSQL。
-现有模板覆盖 `content_asset_outline`（资产纲要）和 `editor_polish`（编辑器润色）。社会关系转变是编辑器润色的分组。
+客户端可选模板覆盖 `content_asset_outline`（资产纲要）和 `editor_polish`（编辑器润色）。社会关系转变是编辑器润色的分组。
+后台另有 `content_asset_insight`（深度洞察），固定使用 `deep_insight`。管理员可编辑提示词、启停和发布，系统变量为 `{{templateTitle}}` 和 `{{sourceTitle}}`。该场景仅由 Worker 执行，不进入下文的客户端目录、通用运行和结果查询。见[洞察接口与验收](../acceptance/asset-insight.md)。
 Admin 在「AI 模板配置」编辑展示内容、首屏数量、顺序、分组、启停和提示词。
 草稿和发布版本有各自的版本号。每次发布或回滚在同一事务写入一个新版本和发布审计。
 已开始的请求记录开始时读取的版本。模板项键可长期用于关联资产结果。

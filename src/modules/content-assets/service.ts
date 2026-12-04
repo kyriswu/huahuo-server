@@ -1,3 +1,5 @@
+import { originalAudioResource } from './original-audio.js';
+import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
@@ -63,13 +65,7 @@ export interface AudioTranscriptionInput {
 export interface AudioTranscriptionQueue {
  enqueue(tx: pg.PoolClient, scope: Scope, input: AudioTranscriptionInput): Promise<void>;
 }
-export async function originalAudioResource(tx: pg.PoolClient, userId: string, assetId: string) {
- const { rows } = await tx.query<{ resource_id: string }>(`SELECT DISTINCT r.resource_id
-  FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
-  WHERE ref.content_asset_id=$1 AND ref.usage='original' AND r.user_id=$2
-   AND r.status='ready' AND r.mime_type LIKE 'audio/%' LIMIT 2`, [assetId, userId]);
- return rows.length === 1 ? rows[0]!.resource_id : undefined;
-}
+export { originalAudioResource };
 interface FolderRow {
  folder_id: string;
  user_id: string;
@@ -314,8 +310,10 @@ export class ContentAssetService {
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
    const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
+   const dto = await this.contentAssetDto(tx, scope, id, contentAsset);
    return {
-    ...await this.contentAssetDto(tx, scope, id, contentAsset),
+    ...dto,
+    ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
     contentStatus: contentAsset.processing_status,
     ...(contentAsset.source_kind===RECORDER_SOURCE_KIND && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
@@ -512,6 +510,44 @@ export class ContentAssetService {
    return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,key);
   });
  }
+ async startInsight(scope: Scope, assetId: string, key: string) {
+  const id = assetId.toLowerCase();
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   // Even a replay must be authorized against the current asset.
+   const asset = await this.findContentAsset(tx, scope, id, 'FOR UPDATE OF asset');
+   if (asset?.state !== 'active') throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
+   return idempotent(tx, this.secret, scope.userId, 'content-asset.insight', key, {id},
+    () => enqueueInsight(tx, scope, id));
+  });
+ }
+
+ // Called under the task lease, in the same transaction as the successful run.
+ async saveInsight(tx: pg.PoolClient, userId: string, input: InsightInput, markdown: string) {
+  const id = input.assetId;
+  await checkInsightInput(tx, userId, input);
+  const asset = (await this.findContentAsset(tx, {userId}, id))!;
+  const previous = Number(asset.content_asset_revision);
+  const revision = randomUUID();
+  await tx.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
+    VALUES($1,$2,'germination',1,$3,$4) ON CONFLICT(content_asset_id,part) DO UPDATE
+    SET part_revision_id=excluded.part_revision_id,revision=content_asset_parts.revision+1,
+        content_markdown=excluded.content_markdown,content_sha256=excluded.content_sha256,updated_at=now()`,
+   [randomUUID(), id, markdown, sha(markdown)]);
+  await tx.query(`UPDATE content_assets SET content_asset_revision=content_asset_revision+1,
+    content_asset_revision_id=$2,etag=$3,updated_at=now() WHERE content_asset_id=$1 AND user_id=$4`,
+   [id, revision, etag(id, previous + 1), userId]);
+  // Neither title nor raw changed. Preserve applicable tag work without scheduling more.
+  const revisions = [id, userId, asset.content_asset_revision_id, revision];
+  await tx.query(`UPDATE content_jobs c SET content_asset_revision_id=$4 FROM tasks t
+    WHERE c.content_asset_id=$1 AND c.content_asset_revision_id=$3 AND c.operation='tag_extract'
+    AND t.id=c.task_id AND t.user_id=$2 AND t.kind='content-asset.tag-extract'
+    AND t.state IN ('queued','running','retry_scheduled')`, revisions);
+  await tx.query(`UPDATE content_asset_tag_suggestions SET content_asset_revision_id=$4
+    WHERE content_asset_id=$1 AND user_id=$2 AND content_asset_revision_id=$3 AND status='pending'`, revisions);
+  await this.cursor(tx,userId,'content_asset',id,'updated',false,revision,previous+1,asset.content_asset_revision_id,previous);
+ }
+
  async selectOutline(scope: Scope, id: string, runId: string, ifMatch: string, key: string) {
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
