@@ -14,8 +14,6 @@ node dist/entrypoints/worker.js --extract-audio /tmp/video.mp4 /tmp/audio.wav
 
 调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用沿用内容队列默认并发上限（2），每个转换在独立沙箱进程中执行。输入和输出文件由调用方管理，转换过程只访问本地文件。
 
-旧版部署参见 [Go HTTP 音轨提取服务](services/audio-extractor/README.md)。
-
 ## 运行环境与工具
 
 | 工具或依赖 | 版本 / 要求 | 用途 |
