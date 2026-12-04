@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { DomainError } from '../../lib/domain-error.js';
 export { DomainError } from '../../lib/domain-error.js';
-export interface Scope { readonly userId: string; readonly sessionId: string; readonly traceId: string; }
+export interface Scope { readonly authMethod?: 'bearer' | 'cookie'; readonly userId: string; readonly sessionId: string; readonly traceId: string; }
 const commitCallbacks = new WeakMap<pg.PoolClient, Array<() => Promise<void>>>();
 /** Best-effort cache cleanup after the database commit; never changes its result. */
 export function afterCommit(tx: pg.PoolClient, callback: () => Promise<void>): void {

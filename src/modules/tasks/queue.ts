@@ -3,7 +3,6 @@ import { ContentAssetService } from '../content-assets/service.js';
 import { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../integrations/justone-api.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
-import { InsightJobs } from '../content-assets/insight-jobs.js';
 import { ServiceRecordingOutlineProvider } from '../funasr/outline-provider.js';
 import { TextIngestionJobs } from '../text-ingestion/jobs.js';
 import { Worker } from 'bullmq';
@@ -51,7 +50,6 @@ export class TaskWorkers {
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}));
   const provider = config.recordingOutline ? new ServiceRecordingOutlineProvider(config.recordingOutline) : undefined;
   const outline = new RecordingOutlineJobs(pool,provider,assets);
-  const insight = new InsightJobs(pool,provider,assets);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
@@ -61,7 +59,7 @@ export class TaskWorkers {
     if(this.stopping)return;
     this.active++;
     try{return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,insight);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;

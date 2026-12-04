@@ -52,7 +52,8 @@ export class AiTemplateAgentClient {
 
   get available() { return Boolean(this.origin); }
 
-  async *execute(input: AgentInput, scope: Scope, method: AuthMethod, signal: AbortSignal): AsyncGenerator<AgentEvent> {
+  async *execute(input: AgentInput, scope: Scope, method: AuthMethod, signal: AbortSignal,
+    idempotencyKey?: string): AsyncGenerator<AgentEvent> {
     if (!this.origin) throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
     try {
       const response = await this.request(new URL('/internal/v1/ai-template-runs', this.origin), {
@@ -64,11 +65,16 @@ export class AiTemplateAgentClient {
           'x-huahuo-session-id': scope.sessionId,
           'x-huahuo-auth-method': method,
           'x-trace-id': scope.traceId,
+          ...(idempotencyKey ? { 'x-idempotency-key': idempotencyKey } : {}),
         }),
         body: JSON.stringify(input),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);
+        // A task can retry an explicit rejection. A gateway or transport error
+        // does not establish whether the Agent accepted the original request.
+        if (idempotencyKey && [400, 401, 403, 404, 422, 429].includes(response.status))
+          throw new DomainError(502, 'AI_TEMPLATE_AGENT_REJECTED');
         throw new DomainError(response.status === 503 ? 503 : 502, 'AI_TEMPLATE_GENERATION_FAILED');
       }
       const expected = input.stream ? 'application/x-ndjson' : 'application/json';

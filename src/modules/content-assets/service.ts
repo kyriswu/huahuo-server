@@ -1,4 +1,5 @@
 import { originalAudioResource } from './original-audio.js';
+import type { InsightExecutor } from './insight-executor.js';
 import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
@@ -510,7 +511,7 @@ export class ContentAssetService {
    return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,key);
   });
  }
- async startInsight(scope: Scope, assetId: string, key: string) {
+ async startInsight(scope: Scope, assetId: string, key: string, executor: InsightExecutor) {
   const id = assetId.toLowerCase();
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
@@ -518,7 +519,7 @@ export class ContentAssetService {
    const asset = await this.findContentAsset(tx, scope, id, 'FOR UPDATE OF asset');
    if (asset?.state !== 'active') throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
    return idempotent(tx, this.secret, scope.userId, 'content-asset.insight', key, {id},
-    () => enqueueInsight(tx, scope, id));
+    () => enqueueInsight(tx, scope, id, executor));
   });
  }
 

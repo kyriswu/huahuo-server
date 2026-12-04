@@ -1,5 +1,5 @@
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
-import { type InsightJobs, failInsightAttempt } from '../content-assets/insight-jobs.js';
+import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { RecordingOutlineJobs, failRecordingOutlineRun } from '../funasr/recording-outline.js';
 import { recordingOutlineKind } from '../funasr/recording-status.js';
 import type { TextIngestionJobs } from '../text-ingestion/jobs.js';
@@ -33,7 +33,6 @@ export class TaskEngine {
   readonly asr?: ExternalTaskExecutor,
   readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
-  readonly insight?: Pick<InsightJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -122,9 +121,8 @@ export class TaskEngine {
  }
  private async executeOwned(a:Attempt){
   if(a.task.kind===insightKind){
-   if(!this.insight)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',true);
-   const result=await this.insight.execute(a);
-   return this.finish(a,result.digest,result.bytes,result.apply);
+   // Legacy queued work has no live request scope. The owner can retry via API.
+   return this.fail(a,'AUTH_SESSION_EXPIRED',true);
   }
   if(a.task.kind===linkExtractionKind){
    if (!this.linkJobs) throw new Error('LINK_WORKER_NOT_CONFIGURED');
