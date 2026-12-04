@@ -228,8 +228,8 @@ docker run --rm --network none huahuo-audio-extractor:test
 
 ## 测试 ACK 部署
 
-`deploy/k8s` 提供单副本 Recreate、ClusterIP 与独占数据卷模板。上线前核对测试 context、命名空间、节点架构、ACR 私有仓库拉取授权和云盘费用。使用常驻节点，避免与 FunASR 的自动停机策略冲突。将镜像占位符替换为已发布的 ACR VPC 镜像摘要。使用获准的块存储类及容量，已有专用 PVC 时无需创建新卷。
+`deploy/k8s` 提供单副本 Recreate、ClusterIP 与独占数据卷模板。模板默认使用 `linux/arm64`，与测试 Node01 构建平台一致。首次部署前核对测试 context、命名空间、获准使用的常驻节点池及节点架构、ACR 私有仓库拉取授权和专用 PVC。使用常驻节点可避免与 FunASR 的自动停机策略冲突。将镜像占位符替换为已发布的 ACR VPC 镜像摘要。首次准备存储时应确认获准的块存储类、容量和云盘费用。
 
-将测试调用方配置单独创建为 Secret `huahuo-audio-extractor-clients` 的 `clients.json` 键。不要复用本地令牌、主服务的云密钥或 FunASR 的令牌。仅发布集群内部端口 8080。容量告警使用 `/capacityz`，K8s 使用 `/readyz` 作为就绪探针，以便容量不足时继续领取产物。
+首次部署前确认专用 Secret `huahuo-audio-extractor-clients` 已配置 `clients.json` 键。不要复用本地令牌、主服务的云密钥或 FunASR 的令牌。仅发布集群内部端口 8080。容量告警使用 `/capacityz`，K8s 使用 `/readyz` 作为就绪探针，以便容量不足时继续领取产物。
 
 上线前使用服务端 dry-run 检查资源。上线后验证任务提交、结果、下载校验和 ACK。回滚应用时保留 PVC 和 Secret，不要删除整套资源。
