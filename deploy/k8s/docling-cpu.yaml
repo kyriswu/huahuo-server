@@ -1,0 +1,126 @@
+# 测试环境与 FunASR 共用按需启停的 nodepool-cpu。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docling-cpu
+  namespace: ns-applications
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docling-cpu
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docling-cpu
+        huahuo.io/api-trusted: "true"
+    spec:
+      serviceAccountName: sa-huahuo-server
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 900
+      tolerations:
+        - key: huahuo.io/compute
+          operator: Equal
+          value: cpu
+          effect: NoSchedule
+      nodeSelector:
+        alibabacloud.com/nodepool-id: REPLACE_WITH_TEST_NODE_POOL_ID
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: data
+          emptyDir: {}
+      containers:
+        - name: docling
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:f6e05a120003615d7f2ea9bade08703068683bbe212172193e93091000532edd
+          envFrom:
+            - secretRef:
+                name: docling-cpu-runtime
+          env:
+            - name: DOCLING_HOST
+              value: 0.0.0.0
+            - name: DOCLING_STORAGE
+              value: oss
+            - name: DOCLING_WORKERS
+              value: "6"
+            - name: DOCLING_THREADS
+              value: "4"
+            - name: DOCLING_MAX_ACTIVE_JOBS
+              value: "2"
+            - name: DOCLING_WARMUP
+              value: "true"
+            - name: DOCLING_STARTUP_TIMEOUT_SECONDS
+              value: "600"
+          ports:
+            - name: http
+              containerPort: 8000
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          resources:
+            requests:
+              cpu: "16"
+              memory: 24Gi
+            limits:
+              memory: 32Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          startupProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 10
+            failureThreshold: 66
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: docling-cpu
+  namespace: ns-applications
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: docling-cpu
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: docling-cpu-ingress
+  namespace: ns-applications
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: docling-cpu
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: huahuo-server
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [worker, admin]
+      ports:
+        - protocol: TCP
+          port: 8000
