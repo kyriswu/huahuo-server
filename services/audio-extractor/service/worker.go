@@ -9,9 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
-	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -29,6 +27,7 @@ const (
 	protocolError = "WORKER_PROTOCOL"
 	workerCrash   = "WORKER_CRASH"
 	storageError  = "STORAGE_ERROR"
+	workerTimeout = "PROCESSING_TIMEOUT"
 )
 
 func encodeJob(j *Job, cfg *Config) [jobBytes]byte {
@@ -44,7 +43,7 @@ func encodeJob(j *Job, cfg *Config) [jobBytes]byte {
 	return b
 }
 
-// Only allow known format tuples and error codes into HTTP headers and events.
+// Only allow known format tuples and error codes into the response.
 func decodeOutcome(b []byte, j *Job, cfg *Config) (*Audio, string) {
 	header := encodeJob(j, cfg)
 	if len(b) != outcomeBytes || !bytes.Equal(b[:56], header[:56]) {
@@ -84,7 +83,7 @@ func decodeOutcome(b []byte, j *Job, cfg *Config) (*Audio, string) {
 	default:
 		return nil, protocolError
 	}
-	audio := &Audio{Path: "/v1/tasks/" + j.ID + "/audio", Filename: "audio." + ext, MIME: mime,
+	audio := &Audio{Filename: "audio." + ext, MIME: mime,
 		Codec: codec, Track: track, Duration: duration, Transcoded: transcoded == 1}
 	if hasOffset == 1 {
 		audio.Offset = &offset
@@ -93,12 +92,9 @@ func decodeOutcome(b []byte, j *Job, cfg *Config) (*Audio, string) {
 }
 
 type worker struct {
-	app    *App
-	cmd    *exec.Cmd
-	conn   *net.UnixConn
-	exited chan struct{}
-	jobs   int
-	owner  string
+	cfg  *Config
+	cmd  *exec.Cmd
+	conn *net.UnixConn
 }
 
 func (w *worker) start(ctx context.Context) error {
@@ -114,8 +110,7 @@ func (w *worker) start(ctx context.Context) error {
 		child.Close()
 		return err
 	}
-	cfg := &w.app.cfg
-	cmd := exec.CommandContext(ctx, cfg.WorkerPath, strconv.Itoa(os.Getpid()), strconv.FormatInt(cfg.MaxOutput, 10), strconv.Itoa(cfg.WorkerJobs))
+	cmd := exec.CommandContext(ctx, w.cfg.WorkerPath, strconv.Itoa(os.Getpid()), strconv.FormatInt(w.cfg.MaxOutput, 10), "1")
 	cmd.Env = []string{"LANG=C", "OPENBLAS_NUM_THREADS=1"}
 	cmd.Stdin = child
 	err = cmd.Start()
@@ -135,12 +130,6 @@ func (w *worker) start(ctx context.Context) error {
 	}
 	w.cmd = cmd
 	w.conn = socket.(*net.UnixConn)
-	w.exited = make(chan struct{})
-	w.app.live.Add(1)
-	go func(done chan struct{}) {
-		cmd.Wait()
-		close(done)
-	}(w.exited)
 	return nil
 }
 
@@ -148,28 +137,29 @@ func (w *worker) retire() {
 	if w.cmd == nil {
 		return
 	}
-	w.cmd.Process.Kill()
 	w.conn.Close()
-	<-w.exited
-	w.app.live.Add(-1)
-	*w = worker{app: w.app}
+	w.cmd.Process.Kill()
+	w.cmd.Wait()
 }
 
-func (w *worker) dispatch(j *Job, in, out *os.File) (*Audio, string) {
-	cfg := &w.app.cfg
-	payload := encodeJob(j, cfg)
+func (w *worker) dispatch(ctx context.Context, j *Job, in, out *os.File) (*Audio, string) {
+	payload := encodeJob(j, w.cfg)
 	rights := syscall.UnixRights(int(in.Fd()), int(out.Fd()))
-	if err := w.conn.SetDeadline(time.Now().Add(time.Duration(cfg.Timeout) * time.Second)); err != nil {
+	deadline, _ := ctx.Deadline()
+	if err := w.conn.SetDeadline(deadline); err != nil {
 		return nil, workerCrash
 	}
 	n, oob, err := w.conn.WriteMsgUnix(payload[:], rights, nil)
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return nil, workerTimeout
+	}
 	if err != nil || n != len(payload) || oob != len(rights) {
 		return nil, workerCrash
 	}
 	var reply [outcomeBytes]byte
 	n, _, flags, _, err := w.conn.ReadMsgUnix(reply[:], nil)
 	if errors.Is(err, os.ErrDeadlineExceeded) {
-		return nil, "PROCESSING_TIMEOUT"
+		return nil, workerTimeout
 	}
 	if err != nil || n == 0 {
 		return nil, workerCrash
@@ -177,103 +167,67 @@ func (w *worker) dispatch(j *Job, in, out *os.File) (*Audio, string) {
 	if flags&(syscall.MSG_TRUNC|syscall.MSG_CTRUNC) != 0 {
 		return nil, protocolError
 	}
-	return decodeOutcome(reply[:n], j, cfg)
+	return decodeOutcome(reply[:n], j, w.cfg)
 }
 
-func (w *worker) process(ctx context.Context, j *Job) (*Audio, string) {
-	if j.Attempt > 2 {
-		return nil, workerCrash
+func (a *App) verifyWorker(ctx context.Context) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := worker{cfg: &a.cfg}
+	defer w.retire()
+	return w.start(ctx)
+}
+
+func (a *App) process(ctx context.Context, job *Job, in, out *os.File) (*Audio, string) {
+	// PR_SET_PDEATHSIG tracks the spawning Linux thread, which must stay
+	// alive while the single-job worker runs.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w := worker{cfg: &a.cfg}
+	if err := w.start(ctx); err != nil {
+		return nil, workerFailure(ctx)
 	}
-	if w.jobs > 0 && w.owner != j.Owner {
-		w.retire()
-		if err := w.start(ctx); err != nil {
-			return nil, workerCrash
-		}
-	}
-	in, err := os.OpenFile("in-"+j.ID, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, storageError
-	}
-	defer in.Close()
-	tmp := fmt.Sprintf("tmp-%s-%d", j.ID, j.Attempt)
-	out, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return nil, storageError
-	}
-	defer os.Remove(tmp)
-	defer out.Close()
-	w.owner = j.Owner
-	w.jobs++
-	audio, code := w.dispatch(j, in, out)
-	if code != "" || w.jobs >= w.app.cfg.WorkerJobs {
-		w.retire()
+	audio, code := w.dispatch(ctx, job, in, out)
+	w.retire()
+	if ctx.Err() != nil {
+		return nil, workerFailure(ctx)
 	}
 	if code != "" {
 		return nil, code
 	}
-
-	// Muxers can seek back to rewrite headers. Hash from byte zero after all writes.
+	// Muxers can seek back to rewrite headers. Hash the completed bytes.
 	info, err := out.Stat()
-	if err != nil || info.Size() < 1 || info.Size() > w.app.cfg.MaxOutput {
+	if err != nil || info.Size() < 1 || info.Size() > a.cfg.MaxOutput {
 		return nil, storageError
 	}
 	hash := sha256.New()
-	n, err := io.Copy(hash, io.NewSectionReader(out, 0, info.Size()))
-	if err != nil || n != info.Size() || out.Sync() != nil || out.Close() != nil {
+	n, err := io.Copy(hash, &contextReader{ctx: ctx, src: io.NewSectionReader(out, 0, info.Size())})
+	if ctx.Err() != nil {
+		return nil, workerFailure(ctx)
+	}
+	if err != nil || n != info.Size() {
 		return nil, storageError
 	}
 	audio.Size = n
 	audio.SHA = hex.EncodeToString(hash.Sum(nil))
-	if ctx.Err() != nil {
-		return nil, workerCrash
-	}
-	if os.Rename(tmp, "out-"+j.ID) != nil || w.app.dir.Sync() != nil {
-		return nil, storageError
-	}
 	return audio, ""
 }
 
-func (a *App) schedule(ctx context.Context) {
-	// PR_SET_PDEATHSIG tracks the spawning Linux thread. Keep that thread
-	// alive until its worker has been reaped, even when the pool is idle.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	w := worker{app: a}
-	defer w.retire()
-	for ctx.Err() == nil {
-		if w.cmd == nil {
-			if err := w.start(ctx); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				log.Printf("worker startup: %v", err)
-				select {
-				case <-time.After(time.Second):
-				case <-ctx.Done():
-					return
-				}
-				continue
-			}
-		}
-		select {
-		case <-w.exited:
-			w.retire()
-			continue
-		default:
-		}
-		j := a.claim()
-		if j == nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-w.exited:
-			case <-a.wake:
-			}
-			continue
-		}
-		audio, code := w.process(ctx, j)
-		if ctx.Err() == nil {
-			a.finish(j, audio, code)
-		} // Interrupted jobs remain running for startup recovery.
+func workerFailure(ctx context.Context) string {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return workerTimeout
 	}
+	return workerCrash
+}
+
+type contextReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
 }

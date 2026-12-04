@@ -1,9 +1,5 @@
-"""Run with python3 tests/integration.py in the Linux test image.
+"""Exercise the Linux API and libav worker with synthetic media."""
 
-Needs ffmpeg/ffprobe and both executables in BIN_DIR (default /build).
-Only synthetic fixtures are used. Clients share an isolated temporary data volume.
-"""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -19,7 +15,8 @@ import unittest
 
 
 BIN_DIR = Path(os.environ.get("BIN_DIR", "/build")).resolve()
-TOKENS = {name: secrets.token_hex(32) for name in ("a", "b")}
+TOKEN = secrets.token_hex(32)
+EXTRACTIONS = "/v1/extractions"
 
 
 def ffmpeg(*args):
@@ -45,64 +42,82 @@ def fixtures(root):
     ffmpeg(*video, *tone, "-c:v", "mpeg4", "-c:a", "pcm_s16le", root / "pcm.mkv")
     ffmpeg(*video, *tone, "-c:v", "mpeg4", "-c:a", "libmp3lame", root / "mp3.mkv")
     (root / "broken.mp4").write_bytes(b"This file contains no media.")
+    with (root / "oversize.mp4").open("wb") as file:
+        file.truncate(1024**2 + 1)
+
+
+def multipart(path, **fields):
+    boundary = "fixture-" + secrets.token_hex(8)
+    parts = []
+    for name, value in fields.items():
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; '
+                      f'name="{name}"\r\n\r\n{value}\r\n').encode())
+    parts.extend([
+        (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+         f'filename="{path.name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode(),
+        path.read_bytes(), f"\r\n--{boundary}--\r\n".encode(),
+    ])
+    return {"Content-Type": f"multipart/form-data; boundary={boundary}"}, b"".join(parts)
+
+
+def wait_for(condition, reason, timeout=10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.03)
+    raise TimeoutError(reason)
 
 
 class Service:
     def __init__(self, root):
-        self.data = root / "data"
+        self.data = root / "scratch"
         self.data.mkdir(mode=0o700)
         self.clients = root / "clients.json"
-        self.clients.write_text(json.dumps([
-            {"name": name, "token": token} for name, token in TOKENS.items()
-        ]))
+        self.clients.write_text(json.dumps([{"name": "fixture", "token": TOKEN}]))
         self.clients.chmod(0o600)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
         self.proc = None
 
-    def request(self, method, path, body=None, headers=None, owner="a"):
+    def request(self, method, path, body=None, headers=None, token=TOKEN):
         headers = dict(headers or {})
-        if owner is not None:
-            headers["Authorization"] = "Bearer " + TOKENS[owner]
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request(method, path, body, headers)
-            r = conn.getresponse()
-            return r.status, r.headers, r.read()
+            with conn.getresponse() as response:
+                return response.status, response.headers, response.read()
         finally:
             conn.close()
 
     def start(self):
         env = dict(os.environ, DATA_DIR=str(self.data), PORT=str(self.port),
-                   CLIENTS_FILE=str(self.clients), PATH=f"{BIN_DIR}:{os.environ['PATH']}")
-        self.proc = subprocess.Popen(
-            [str(BIN_DIR / "extractor-api")], env=env, start_new_session=True
-        )
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
+                   CLIENTS_FILE=str(self.clients), WORKERS="1", MAX_INPUT_MIB="1",
+                   MAX_OUTPUT_MIB="1", TASK_TIMEOUT_SECONDS="5")
+        self.proc = subprocess.Popen([str(BIN_DIR / "extractor-api")], env=env, start_new_session=True)
+
+        def ready():
             if self.proc.poll() is not None:
                 raise RuntimeError(f"API exited during startup: {self.proc.returncode}")
             try:
-                if self.request("GET", "/readyz", owner=None)[0] == 200:
-                    return
-            except (ConnectionError, OSError):
-                pass
-            time.sleep(0.05)
-        raise TimeoutError("API did not become ready")
+                return self.request("GET", "/readyz", token=None)[0] == 200
+            except OSError:
+                return False
 
-    def stop(self, crash=False):
+        wait_for(ready, "API did not become ready")
+
+    def stop(self):
         if self.proc is None:
             return
         proc = self.proc
         self.proc = None
-        if crash:
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.terminate()
+        proc.terminate()
         try:
             rc = proc.wait(timeout=15)
-            if not crash and rc != 0:
+            if rc != 0:
                 raise RuntimeError(f"API exited with status {rc}")
         finally:
             try:
@@ -128,62 +143,28 @@ class Integration(unittest.TestCase):
         self.assertEqual(status, expected, f"HTTP {status}: {body[:240]!r}")
         return headers, body
 
-    def upload(self, key, file="two.mp4", owner="a", **fields):
-        boundary = "fixture-" + secrets.token_hex(8)
-        parts = []
-        for name, value in fields.items():
-            parts.append((f'--{boundary}\r\nContent-Disposition: form-data; '
-                          f'name="{name}"\r\n\r\n{value}\r\n').encode())
-        parts.extend([
-            (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
-             f'filename="{file}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode(),
-            (self.root / file).read_bytes(), f"\r\n--{boundary}--\r\n".encode()
-        ])
-        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
-        if key is not None:
-            headers["Idempotency-Key"] = key
-        return self.api.request("POST", "/v1/tasks", b"".join(parts), headers, owner)
+    def error(self, response, status, code=None):
+        headers, body = self.expect(response, status)
+        self.assertEqual(headers.get_content_type(), "application/json")
+        error = json.loads(body)["error"]["code"]
+        if code is not None:
+            self.assertEqual(error, code)
+        else:
+            self.assertRegex(error, r"^[A-Z_]+$")
 
-    def submit(self, *args, **kwargs):
-        headers, data = self.expect(self.upload(*args, **kwargs), 202)
-        path = "/v1/tasks/" + json.loads(data)["task_id"]
-        self.assertEqual(headers["Location"], path)
-        return path
+    def extract(self, file="two.mp4", token=TOKEN, **fields):
+        headers, body = multipart(self.root / file, **fields)
+        return self.api.request("POST", EXTRACTIONS, body, headers, token=token)
 
-    def result(self, path, status="succeeded", owner="a"):
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            response = self.api.request("GET", path + "/result", owner=owner)
-            if response[0] == 409:
-                time.sleep(0.03)
-                continue
-            event = json.loads(self.expect(response, 200)[1])
-            self.assertEqual(event["status"], status, event)
-            self.assertEqual(event["event"], "task." + status)
-            self.assertEqual(event["task_id"], path.rsplit("/", 1)[1])
-            self.assertTrue(event["event_id"])
-            return event
-        self.fail(f"Task did not finish: {path}")
-
-    def ack(self, path, event_id, owner="a"):
-        return self.api.request("POST", path + "/ack", json.dumps({"event_id": event_id}),
-                                {"Content-Type": "application/json"}, owner)
-
-    def audio(self, path, codec, track, transcoded):
-        event = self.result(path)
-        info = event["result"]
-        self.assertIsNone(event["error"])
-        self.assertEqual(info["audio_path"], path + "/audio")
-        self.assertEqual(info["codec"], codec)
-        self.assertEqual(info["audio_track"], track)
-        self.assertIs(info["transcoded"], transcoded)
-        self.assertAlmostEqual(info["duration_ms"], 1000, delta=100)
-        self.assertIn("audio_offset_ms", info)
-        headers, data = self.expect(self.api.request("GET", info["audio_path"]), 200)
-        self.assertEqual(info["size_bytes"], len(data))
-        self.assertEqual(info["sha256"], hashlib.sha256(data).hexdigest())
-        self.assertEqual(headers["ETag"], '"' + info["sha256"] + '"')
-        self.assertEqual(headers.get_content_type(), info["mime_type"])
+    def audio(self, response, codec, mime, ext, *, offset_known=False):
+        headers, data = self.expect(response, 200)
+        self.assertEqual(headers.get_content_type(), mime)
+        self.assertEqual(headers.get_content_disposition(), "attachment")
+        self.assertEqual(headers.get_filename(), f"audio.{ext}")
+        self.assertEqual(int(headers["Content-Length"]), len(data))
+        self.assertEqual(headers["X-Audio-SHA256"], hashlib.sha256(data).hexdigest())
+        if offset_known:
+            self.assertAlmostEqual(int(headers["X-Audio-Offset-Ms"]), 0, delta=100)
         output = self.root / "download"
         output.write_bytes(data)
         streams = json.loads(subprocess.check_output([
@@ -191,116 +172,76 @@ class Integration(unittest.TestCase):
         ], timeout=10))["streams"]
         self.assertEqual(len(streams), 1)
         self.assertEqual(streams[0]["codec_name"], codec)
-        return output, streams[0], event
+        self.assertEqual(list(self.api.data.iterdir()), [])
+        return output, streams[0]
 
-    def test_copy_default_and_explicit_track(self):
+    def test_copy_default_and_explicit_tracks(self):
         for index, options in ((1, {}), (0, {"audio_track": 0, "profile": "copy"})):
             with self.subTest(index=index):
-                path = self.submit(f"track-{index}", **options)
-                output, _, event = self.audio(path, "aac", index, False)
+                output, _ = self.audio(self.extract(**options), "aac", "audio/mp4", "m4a", offset_known=True)
                 self.assertEqual(payload_hash(output), payload_hash(self.root / "two.mp4", index))
-                self.expect(self.ack(path, event["event_id"]), 200)
 
-    def test_copy_mp3(self):
-        path = self.submit("mp3", "mp3.mkv", profile="copy")
-        output, _, event = self.audio(path, "mp3", 0, False)
+    def test_copy_mp3_and_transcode(self):
+        output, _ = self.audio(self.extract("mp3.mkv", profile="copy"), "mp3", "audio/mpeg", "mp3")
         self.assertEqual(payload_hash(output), payload_hash(self.root / "mp3.mkv"))
-        self.expect(self.ack(path, event["event_id"]), 200)
-
-    def test_transcoding(self):
-        path = self.submit("wav", profile="wav_16k_mono")
-        _, stream, event = self.audio(path, "pcm_s16le", 1, True)
+        _, stream = self.audio(self.extract(profile="wav_16k_mono"), "pcm_s16le", "audio/wav", "wav")
         self.assertEqual((stream["sample_rate"], stream["channels"]), ("16000", 1))
-        self.expect(self.ack(path, event["event_id"]), 200)
-        path = self.submit("flac", "pcm.mkv")
-        output, stream, event = self.audio(path, "flac", 0, True)
+        output, stream = self.audio(self.extract("pcm.mkv"), "flac", "audio/flac", "flac")
         self.assertEqual(stream["sample_rate"], "48000")
         self.assertEqual(payload_hash(output, codec="pcm_s16le"),
                          payload_hash(self.root / "pcm.mkv", codec="pcm_s16le"))
-        self.expect(self.ack(path, event["event_id"]), 200)
 
-    def test_failure_events(self):
-        for file, opts, error in [
+    def test_auth_and_removal_of_async_routes(self):
+        self.error(self.extract(token=None), 401)
+        self.error(self.extract(token="wrong-token"), 401)
+        for method, path in (("POST", "/v1/tasks"), ("GET", "/v1/tasks/obsolete"),
+                             ("GET", "/v1/tasks/obsolete/result"), ("GET", "/v1/tasks/obsolete/audio"),
+                             ("POST", "/v1/tasks/obsolete/ack")):
+            with self.subTest(path=path):
+                self.expect(self.api.request(method, path), 404)
+
+    def test_limits_and_unprocessable_inputs(self):
+        self.error(self.extract("oversize.mp4"), 413, "PAYLOAD_TOO_LARGE")
+        for file, opts, code in (
             ("silent.mp4", {}, "NO_AUDIO_TRACK"),
             ("broken.mp4", {}, "INVALID_MEDIA"),
             ("two.mp4", {"audio_track": 9}, "AUDIO_TRACK_NOT_FOUND"),
             ("pcm.mkv", {"profile": "copy"}, "UNSUPPORTED_COPY"),
-        ]:
-            with self.subTest(error=error):
-                path = self.submit(error, file, **opts)
-                event = self.result(path, "failed")
-                self.assertIsNone(event["result"])
-                self.assertEqual(event["error"]["code"], error)
-                self.expect(self.ack(path, event["event_id"]), 200)
+            ("two.mp4", {"profile": "invalid"}, None),
+            ("two.mp4", {"audio_track": "-1"}, None),
+        ):
+            with self.subTest(file=file, options=opts):
+                self.error(self.extract(file, **opts), 422, code)
+        self.assertEqual(list(self.api.data.iterdir()), [])
 
-    def test_idempotency_and_isolation(self):
-        self.expect(self.api.request("GET", "/healthz", owner=None), 200)
-        a = self.submit("same-key")
-        self.assertEqual(a, self.submit("same-key", profile="auto"))
-        self.expect(self.upload("same-key", audio_track=0), 409)
-        self.expect(self.upload("same-key", "pcm.mkv"), 409)
-        b = self.submit("same-key", owner="b")
-        self.assertNotEqual(a, b)
-        event_a = self.result(a)
-        event_b = self.result(b, owner="b")
-        for suffix in ("", "/result", "/audio"):
-            self.expect(self.api.request("GET", a + suffix, owner=None), 401)
-            self.expect(self.api.request("GET", a + suffix, owner="b"), 404)
-        self.expect(self.ack(a, event_a["event_id"], owner="b"), 404)
-        self.expect(self.ack(a, event_b["event_id"]), 409)
-        self.expect(self.ack(a, event_a["event_id"]), 200)
-        self.expect(self.ack(b, event_b["event_id"], owner="b"), 200)
+    def test_busy_during_upload_and_admission_recovers_after_disconnect(self):
+        headers, body = multipart(self.root / "two.mp4")
+        request = (
+            f"POST {EXTRACTIONS} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            f"Authorization: Bearer {TOKEN}\r\n"
+            f"Content-Type: {headers['Content-Type']}\r\nContent-Length: {len(body)}\r\n\r\n"
+        ).encode()
+        with socket.create_connection(("127.0.0.1", self.api.port), timeout=5) as upload:
+            upload.sendall(request + body[:512])
+            wait_for(lambda: self.api.request("GET", "/capacityz", token=None)[0] == 503,
+                     "partial upload did not reserve worker capacity")
+            self.error(self.extract(), 503, "SERVICE_UNAVAILABLE")
+            self.expect(self.api.request("GET", "/readyz", token=None), 200)
+            self.expect(self.api.request("GET", "/healthz", token=None), 200)
+        wait_for(lambda: self.api.request("GET", "/capacityz", token=None)[0] == 200,
+                 "disconnect did not release worker capacity")
+        self.audio(self.extract(), "aac", "audio/mp4", "m4a")
 
-    def test_invalid_options(self):
-        self.assertIn(self.upload(None)[0], (400, 422))
-        for opts in ({"profile": "invalid"}, {"audio_track": "-1"}):
-            self.expect(self.upload("bad-opt", **opts), 422)
-
-    def test_range_and_ack(self):
-        path = self.submit("range")
-        event = self.result(path)
-        headers, data = self.expect(self.api.request("GET", path + "/audio"), 200)
-        size = len(data)
-        for value, start, stop in [("bytes=0-31", 0, 32), ("bytes=32-", 32, size),
-                                   ("bytes=-16", size - 16, size)]:
-            h, chunk = self.expect(self.api.request(
-                "GET", path + "/audio", headers={"Range": value}), 206)
-            self.assertEqual(h["Content-Range"], f"bytes {start}-{stop - 1}/{size}")
-            self.assertEqual(h["ETag"], headers["ETag"])
-            self.assertEqual(chunk, data[start:stop])
-        self.expect(self.api.request("GET", path + "/audio",
-                                     headers={"Range": f"bytes={size}-"}), 416)
-        for _ in range(2):
-            self.expect(self.ack(path, event["event_id"]), 200)
-        self.expect(self.api.request("GET", path + "/audio"), 410)
-        self.expect(self.api.request("GET", path + "/result"), 410)
-
-    def test_parallel_submit(self):
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            paths = list(pool.map(self.submit, ["parallel-a", "parallel-a",
-                                                "parallel-b", "parallel-c"]))
-        self.assertEqual(paths[0], paths[1])
-        self.assertEqual(len(set(paths)), 3)
-        for path in set(paths):
-            self.expect(self.ack(path, self.result(path)["event_id"]), 200)
-
-    def test_restart(self):
-        path = self.submit("restart")
-        event = self.result(path)
-        pending = self.submit("restart-pending", profile="wav_16k_mono")
-        self.api.stop(crash=True)
-        self.api.start()
-        self.assertEqual(self.submit("restart"), path)
-        self.assertEqual(self.result(path), event)
-        _, data = self.expect(self.api.request("GET", path + "/audio"), 200)
-        self.assertEqual(hashlib.sha256(data).hexdigest(), event["result"]["sha256"])
-        self.assertEqual(self.submit("restart-pending", profile="wav_16k_mono"), pending)
-        self.expect(self.ack(pending, self.result(pending)["event_id"]), 200)
-        self.expect(self.ack(path, event["event_id"]), 200)
+    def test_restart_with_an_empty_scratch_directory(self):
+        previous_scratch = self.api.data
+        self.audio(self.extract(), "aac", "audio/mp4", "m4a")
         self.api.stop()
+        self.assertEqual(list(previous_scratch.iterdir()), [])
+        previous_scratch.rmdir()
+        self.api.data = self.root / "scratch-after-restart"
+        self.api.data.mkdir(mode=0o700)
         self.api.start()
-        self.expect(self.api.request("GET", path + "/audio"), 410)
-        self.expect(self.ack(path, event["event_id"]), 200)
+        self.audio(self.extract(), "aac", "audio/mp4", "m4a")
 
 
 if __name__ == "__main__":

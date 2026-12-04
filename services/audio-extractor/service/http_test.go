@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -14,21 +13,7 @@ import (
 )
 
 func TestReadinessIndependentOfCapacity(t *testing.T) {
-	db, err := sql.Open("sqlite3", ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
-		t.Fatal(err)
-	}
-	dir, err := os.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
-	a := &App{db: db, dir: dir, cfg: Config{MaxPending: 1, PerOwner: 1}}
+	a := &App{slots: make(chan struct{}, 1)}
 	check := func(path string, want int) {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -37,18 +22,9 @@ func TestReadinessIndependentOfCapacity(t *testing.T) {
 			t.Fatalf("%s: got %d, want %d", path, w.Code, want)
 		}
 	}
-	// Briefly no worker during replacement.
 	check("/readyz", 200)
-	check("/capacityz", 503)
-	a.live.Store(1)
-	a.uploading = map[string]int{"busy": 1}
-	check("/readyz", 200)
-	check("/capacityz", 503)
-	if a.reserve("other") != 503 {
-		t.Fatal("full queue must still reject uploads")
-	}
-	delete(a.uploading, "busy")
-	a.cfg.MaxOutput = 1 << 60 // exceed available disk space
+	check("/capacityz", 200)
+	a.slots <- struct{}{}
 	check("/readyz", 200)
 	check("/capacityz", 503)
 	a.stopping.Store(true)
@@ -56,36 +32,77 @@ func TestReadinessIndependentOfCapacity(t *testing.T) {
 	check("/healthz", 200)
 }
 
-func TestResultBytesArePreserved(t *testing.T) {
-	body := json.RawMessage(`{"event": "task.succeeded", "idempotency_key":"<a>&\/"}`)
-	w := httptest.NewRecorder()
-	respond(w, 200, body)
-	if !bytes.Equal(w.Body.Bytes(), body) {
-		t.Fatal(w.Body.String())
+func TestExtractionRoutesAndCapacityErrors(t *testing.T) {
+	const token = "0123456789abcdef"
+	a := &App{cfg: Config{Clients: []Client{{Name: "fixture", Token: token}}, MaxInput: 1024}, slots: make(chan struct{}, 1)}
+	a.slots <- struct{}{}
+	for _, tc := range []struct {
+		method, path, token string
+		want                int
+		code                string
+	}{
+		{"POST", "/v1/tasks", "", 404, "NOT_FOUND"},
+		{"GET", "/v1/tasks/old/result", token, 404, "NOT_FOUND"},
+		{"POST", "/v1/extractions", "", 401, "UNAUTHORIZED"},
+		{"GET", "/v1/extractions", token, 405, "METHOD_NOT_ALLOWED"},
+		{"POST", "/v1/extractions", token, 503, "SERVICE_UNAVAILABLE"},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader("upload"))
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=fixture")
+		if tc.token != "" {
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, r)
+		var body struct{ Error struct{ Code string } }
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != tc.want || body.Error.Code != tc.code {
+			t.Errorf("%s %s: status %d body %s", tc.method, tc.path, w.Code, w.Body.String())
+		}
 	}
 }
 
-func TestAudioBounds(t *testing.T) {
-	for _, r := range []string{"bytes=-0", "bytes=+0-9", "bytes=3-2", "bytes=10-", "bytes=1-2,4-5", "bytes=0-18446744073709551616"} {
-		if _, _, ok := audioBounds(r, 10); ok {
-			t.Errorf("unexpectedly accepted %q", r)
-		}
+func TestScratchUsesAnonymousFilesAndReadOnlyInput(t *testing.T) {
+	dir := t.TempDir()
+	out, in, err := createScratch(dir, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, r := range []string{"bytes=-100", "bytes=0-", "bytes=0-18446744073709551615"} {
-		if first, last, ok := audioBounds(r, 10); !ok || first != 0 || last != 9 {
-			t.Errorf("incorrect range %q", r)
-		}
+	defer out.Close()
+	defer in.Close()
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch directory contains entries: %v (%v)", entries, err)
+	}
+	if _, err = out.WriteString("input"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(in); err != nil || string(data) != "input" {
+		t.Fatalf("input copy did not contain bytes: %q (%v)", data, err)
+	}
+	if _, err = in.WriteString("change"); err == nil {
+		t.Fatal("the worker input descriptor is writable")
 	}
 }
 
-func TestParseACK(t *testing.T) {
-	if parseACK(strings.NewReader(`{"event_id":"evt_a"}`)) != "evt_a" {
-		t.Fatal("valid ACK")
+func TestAudioHeadersAndBody(t *testing.T) {
+	file, _, err := createScratch(t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, s := range []string{`{"event_id":null}`, `{"event_id":"a","event_id":"b"}`, `{"event_id":"a"}{}`, `{"event_id":"a\u0000b"}`} {
-		if parseACK(strings.NewReader(s)) != "" {
-			t.Errorf("invalid ACK accepted: %s", s)
-		}
+	defer file.Close()
+	const binary = "audio bytes"
+	if _, err := file.WriteString(binary); err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("a", 64)
+	offset := int64(-25)
+	record := httptest.NewRecorder()
+	serveAudio(record, httptest.NewRequest("POST", "/v1/extractions", nil), file,
+		&Audio{Size: int64(len(binary)), SHA: sha, Offset: &offset, MIME: "audio/mp4", Filename: "audio.m4a"})
+	if record.Code != 200 || record.Body.String() != binary ||
+		record.Header().Get("Content-Type") != "audio/mp4" || record.Header().Get("Content-Length") != "11" ||
+		record.Header().Get("X-Audio-SHA256") != sha || record.Header().Get("X-Audio-Offset-Ms") != "-25" ||
+		record.Header().Get("Content-Disposition") != `attachment; filename="audio.m4a"` {
+		t.Fatalf("unexpected result: %+v %q", record.Result().Header, record.Body.String())
 	}
 }
 
@@ -111,10 +128,10 @@ func TestReadUpload(t *testing.T) {
 		{append(b.Bytes(), '!'), len(content), 400},
 	} {
 		src := formReader{src: bytes.NewReader(tc.body), deadline: transferDeadline{set: func(time.Time) error { return nil }}}
-		s := Submission{Track: -1}
-		rc := readUpload(&src, form.Boundary(), int64(len(tc.body)), int64(tc.limit), io.Discard, &Client{}, &s)
-		if rc != tc.code || rc == 200 && s.Track != 1 {
-			t.Errorf("got status %d track %d, expected %d", rc, s.Track, tc.code)
+		job := Job{Track: -1}
+		rc := readUpload(&src, form.Boundary(), int64(len(tc.body)), int64(tc.limit), io.Discard, &job)
+		if rc != tc.code || rc == 200 && job.Track != 1 {
+			t.Errorf("got status %d track %d, expected %d", rc, job.Track, tc.code)
 		}
 	}
 }

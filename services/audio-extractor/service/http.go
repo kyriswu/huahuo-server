@@ -3,9 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
+	"context"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,187 +21,85 @@ import (
 const (
 	transferChunk = 64 << 10
 	formOverhead  = 128 << 10
+	transferLimit = 30 * time.Minute
 )
 
 var httpErrors = map[int]string{
 	400: "BAD_REQUEST", 401: "UNAUTHORIZED", 404: "NOT_FOUND",
-	405: "METHOD_NOT_ALLOWED", 408: "TRANSFER_TIMEOUT", 409: "CONFLICT",
-	410: "GONE", 411: "LENGTH_REQUIRED", 413: "PAYLOAD_TOO_LARGE",
-	415: "UNSUPPORTED_MEDIA_TYPE", 416: "RANGE_NOT_SATISFIABLE",
-	422: "INVALID_ARGUMENT", 429: "TOO_MANY_REQUESTS", 503: "SERVICE_UNAVAILABLE",
+	405: "METHOD_NOT_ALLOWED", 408: "TRANSFER_TIMEOUT",
+	411: "LENGTH_REQUIRED", 413: "PAYLOAD_TOO_LARGE",
+	415: "UNSUPPORTED_MEDIA_TYPE", 422: "INVALID_ARGUMENT",
+	503: "SERVICE_UNAVAILABLE", 504: workerTimeout,
 }
 
-func respond(w http.ResponseWriter, status int, body any) {
+func respondError(w http.ResponseWriter, status int, code string) {
 	if status == 401 {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	if status >= 400 {
-		code := httpErrors[status]
-		if code == "" {
-			code = "INTERNAL_ERROR"
-		}
-		body = map[string]any{"error": map[string]string{"code": code}}
+	if code == "" {
+		code = httpErrors[status]
 	}
-	// Emit the exact outbox bytes. Marshaling RawMessage could change legacy
-	// C JSON formatting or escape characters used in a signed event.
-	data, raw := body.(json.RawMessage)
-	if !raw {
-		var err error
-		data, err = json.Marshal(body)
-		if err != nil {
-			respond(w, 500, nil)
-			return
-		}
-	}
+	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	w.Write(data)
+	_ = json.NewEncoder(w).Encode(body)
 }
 
-func (a *App) authenticate(auth string) *Client {
+func (a *App) authenticate(auth string) bool {
 	scheme, token, _ := strings.Cut(auth, " ")
 	if !strings.EqualFold(scheme, "Bearer") || len(token) == 0 || len(token) > 256 {
-		return nil
-	}
-	for i := range a.cfg.Clients {
-		client := &a.cfg.Clients[i]
-		if subtle.ConstantTimeCompare([]byte(token), []byte(client.Token)) == 1 {
-			return client
-		}
-	}
-	return nil
-}
-
-func httpID(s string) bool {
-	if len(s) == 0 || len(s) >= 48 {
 		return false
 	}
-	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
-			return false
+	for _, client := range a.cfg.Clients {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(client.Token)) == 1 {
+			return true
 		}
 	}
-	return true
-}
-
-func taskRoute(path string) (id, action, method string) {
-	if path == "/v1/tasks" {
-		return "", "submit", "POST"
-	}
-	tail, ok := strings.CutPrefix(path, "/v1/tasks/")
-	if !ok {
-		return "", "", ""
-	}
-	id, sub, hasSub := strings.Cut(tail, "/")
-	if !httpID(id) {
-		return "", "", ""
-	}
-	if !hasSub {
-		return id, "status", "GET"
-	}
-	switch sub {
-	case "ack":
-		return id, sub, "POST"
-	case "result", "audio":
-		return id, sub, "GET"
-	default:
-		return "", "", ""
-	}
+	return false
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	for _, key := range []string{"Authorization", "Content-Length", "Content-Type", "Idempotency-Key", "Range", "If-Range"} {
+	for _, key := range []string{"Authorization", "Content-Length", "Content-Type"} {
 		if len(r.Header.Values(key)) > 1 {
-			respond(w, 400, nil)
+			respondError(w, 400, "")
 			return
 		}
 	}
-	path := r.URL.Path
-	if path == "/healthz" || path == "/readyz" || path == "/capacityz" {
+	switch r.URL.Path {
+	case "/healthz", "/readyz", "/capacityz":
+		w.Header().Set("Allow", "GET")
 		switch {
 		case r.Method != "GET":
-			respond(w, 405, nil)
-		case path != "/healthz" && !a.ready(r.Context()):
-			respond(w, 503, nil)
-		case path == "/capacityz" && !a.hasCapacity():
-			respond(w, 503, nil)
+			respondError(w, 405, "")
+		case r.URL.Path != "/healthz" && a.stopping.Load():
+			respondError(w, 503, "")
+		case r.URL.Path == "/capacityz" && len(a.slots) == cap(a.slots):
+			respondError(w, 503, "")
 		default:
-			respond(w, 200, map[string]string{"status": "ok"})
+			writeJSON(w, 200, map[string]string{"status": "ok"})
 		}
 		return
-	}
-	client := a.authenticate(r.Header.Get("Authorization"))
-	if client == nil {
-		respond(w, 401, nil)
+	case "/v1/extractions":
+	default:
+		respondError(w, 404, "")
 		return
 	}
-	id, action, method := taskRoute(path)
-	if method == "" {
-		respond(w, 404, nil)
-		return
-	}
-	if r.Method != method {
-		respond(w, 405, nil)
-		return
-	}
-	if method == "POST" && (len(r.TransferEncoding) != 0 || r.ContentLength < 0 ||
-		r.ContentLength == 0 && r.Header.Get("Content-Length") == "") {
-		respond(w, 411, nil)
-		return
-	}
-	if method == "GET" && (len(r.TransferEncoding) != 0 || r.ContentLength != 0) {
-		respond(w, 400, nil)
-		return
-	}
-	var event string
-	switch action {
-	case "submit":
-		a.upload(w, r, client)
-		return
-	case "ack":
-		if r.ContentLength > 1024 {
-			respond(w, 413, nil)
-			return
-		}
-		http.NewResponseController(w).SetReadDeadline(time.Now().Add(time.Minute))
-		if event = parseACK(io.LimitReader(r.Body, 1024)); event == "" {
-			respond(w, 422, nil)
-			return
-		}
-	}
-	status, body, file := a.task(client.Name, id, action, event)
-	if file != nil {
-		defer file.Close()
-		if status == 200 {
-			serveAudio(w, r, file, body.(*Audio))
-			return
-		}
-	}
-	respond(w, status, body)
-}
 
-// Decode exactly one field. Reject duplicate keys, unknown keys and trailing JSON.
-func parseACK(r io.Reader) string {
-	d := json.NewDecoder(r)
-	if t, _ := d.Token(); t != json.Delim('{') {
-		return ""
+	if !a.authenticate(r.Header.Get("Authorization")) {
+		respondError(w, 401, "")
+		return
 	}
-	if t, _ := d.Token(); t != "event_id" {
-		return ""
+	if r.Method != "POST" {
+		w.Header().Set("Allow", "POST")
+		respondError(w, 405, "")
+		return
 	}
-	var id string
-	if d.Decode(&id) != nil || !httpID(id) {
-		return ""
-	}
-	if t, _ := d.Token(); t != json.Delim('}') {
-		return ""
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return ""
-	}
-	return id
+	a.extract(w, r)
 }
 
 // Refresh an idle limit on progress without extending the overall transfer cap.
@@ -262,10 +159,10 @@ func formError(err error) int {
 	}
 }
 
-func readUpload(src *formReader, boundary string, length, limit int64, file io.Writer, client *Client, s *Submission) int {
+func readUpload(src *formReader, boundary string, length, limit int64, file io.Writer, job *Job) int {
 	form := multipart.NewReader(src, boundary)
 	seen := make(map[string]bool)
-	maxField := map[string]int64{"profile": 23, "audio_track": 11, "callback_url": 2048}
+	maxField := map[string]int64{"profile": 23, "audio_track": 11}
 	for {
 		part, err := form.NextRawPart()
 		if err == io.EOF {
@@ -313,18 +210,13 @@ func readUpload(src *formReader, boundary string, length, limit int64, file io.W
 			if v != "copy" && v != "auto" && v != "wav_16k_mono" {
 				return 422
 			}
-			s.Profile = v
+			job.Profile = v
 		case "audio_track":
 			index, err := strconv.ParseUint(v, 10, 31)
 			if err != nil {
 				return 422
 			}
-			s.Track = int(index)
-		case "callback_url":
-			if v != client.Callback {
-				return 422
-			}
-			s.Callback = v
+			job.Track = int(index)
 		}
 	}
 	final := []byte("\r\n--" + boundary + "--")
@@ -340,98 +232,121 @@ func readUpload(src *formReader, boundary string, length, limit int64, file io.W
 	return 200
 }
 
-func (a *App) upload(w http.ResponseWriter, r *http.Request, client *Client) {
-	key := r.Header.Get("Idempotency-Key")
-	if !visible(key, 1, 128) {
-		respond(w, 422, nil)
+// Unlink immediately so the files disappear even if the caller disconnects
+// or the process is killed. Pass a separate read-only descriptor for input.
+func createScratch(dir string, readOnlyCopy bool) (*os.File, *os.File, error) {
+	file, err := os.CreateTemp(dir, ".audio-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	var input *os.File
+	if readOnlyCopy {
+		input, err = os.Open(file.Name())
+	}
+	if removeErr := os.Remove(file.Name()); err == nil {
+		err = removeErr
+	}
+	if err != nil {
+		if input != nil {
+			input.Close()
+		}
+		file.Close()
+		return nil, nil, err
+	}
+	return file, input, nil
+}
+
+func (a *App) extract(w http.ResponseWriter, r *http.Request) {
+	if len(r.TransferEncoding) != 0 || r.ContentLength < 0 ||
+		r.ContentLength == 0 && r.Header.Get("Content-Length") == "" {
+		respondError(w, 411, "")
 		return
 	}
 	if r.ContentLength > a.cfg.MaxInput+formOverhead {
-		respond(w, 413, nil)
+		respondError(w, 413, "")
 		return
 	}
 	contentType := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(strings.ToLower(contentType), "multipart/form-data;") {
-		respond(w, 415, nil)
+		respondError(w, 415, "")
 		return
 	}
 	_, params, err := mime.ParseMediaType(contentType)
 	boundary := params["boundary"]
 	if err != nil || len(params) != 1 || len(boundary) == 0 || len(boundary) > 70 || strings.ContainsAny(boundary, ";\"\r\n") {
-		respond(w, 400, nil)
+		respondError(w, 400, "")
 		return
 	}
-	if rc := a.reserve(client.Name); rc != 200 {
-		respond(w, rc, nil)
+	if a.stopping.Load() {
+		respondError(w, 503, "")
 		return
 	}
-	defer a.release(client.Name)
-	tmp, err := os.CreateTemp(".", "upload-")
+	select {
+	case a.slots <- struct{}{}:
+		defer func() { <-a.slots }()
+	default:
+		respondError(w, 503, "")
+		return
+	}
+	upload, input, err := createScratch(a.cfg.DataDir, true)
 	if err != nil {
-		respond(w, 503, nil)
+		respondError(w, 503, storageError)
 		return
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	s := Submission{Owner: client.Name, Key: key, Profile: "auto", Track: -1, Path: tmp.Name()}
-	h := sha256.New()
-	dst := bufio.NewWriterSize(io.MultiWriter(tmp, h), transferChunk)
+	defer upload.Close()
+	defer input.Close()
+	job := Job{ID: "extraction", Profile: "auto", Track: -1, Attempt: 1}
+	controller := http.NewResponseController(w)
 	src := formReader{
 		src:      http.MaxBytesReader(w, r.Body, r.ContentLength),
-		deadline: transferDeadline{set: http.NewResponseController(w).SetReadDeadline, end: time.Now().Add(30 * time.Minute)},
+		deadline: transferDeadline{set: controller.SetReadDeadline, end: time.Now().Add(transferLimit)},
 	}
-	if rc := readUpload(&src, boundary, r.ContentLength, a.cfg.MaxInput, dst, client, &s); rc != 200 {
-		respond(w, rc, nil)
+	dst := bufio.NewWriterSize(upload, transferChunk)
+	if status := readUpload(&src, boundary, r.ContentLength, a.cfg.MaxInput, dst, &job); status != 200 {
+		respondError(w, status, "")
 		return
 	}
-	if dst.Flush() != nil || tmp.Sync() != nil || tmp.Close() != nil {
-		respond(w, 503, nil)
+	if dst.Flush() != nil {
+		respondError(w, 503, storageError)
 		return
 	}
-	s.SHA = hex.EncodeToString(h.Sum(nil))
-	status, id, state := a.submit(s)
-	if status == 202 {
-		w.Header().Set("Location", "/v1/tasks/"+id)
+	if err := upload.Close(); err != nil {
+		respondError(w, 503, storageError)
+		return
 	}
-	respond(w, status, map[string]string{"task_id": id, "status": state})
+	output, _, err := createScratch(a.cfg.DataDir, false)
+	if err != nil {
+		respondError(w, 503, storageError)
+		return
+	}
+	defer output.Close()
+	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(a.cfg.Timeout)*time.Second)
+	defer cancel()
+	// The request's response clock starts after the upload and processing.
+	_ = controller.SetWriteDeadline(time.Now().Add(time.Duration(a.cfg.Timeout)*time.Second + time.Minute))
+	audio, code := a.process(ctx, &job, input, output)
+	_ = input.Close()
+	if r.Context().Err() != nil {
+		return
+	}
+	if code != "" {
+		respondError(w, extractionErrorStatus(code), code)
+		return
+	}
+	serveAudio(w, r, output, audio)
 }
 
-// Single range only. Unsigned arithmetic accepts oversized end offsets and
-// suffix lengths while rejecting overflow, signs, reversed and empty ranges.
-func audioBounds(value string, size int64) (int64, int64, bool) {
-	unit, span, _ := strings.Cut(value, "=")
-	if !strings.EqualFold(unit, "bytes") || size <= 0 {
-		return 0, 0, false
+func extractionErrorStatus(code string) int {
+	switch code {
+	case workerTimeout:
+		return 504
+	case workerCrash, storageError, protocolError:
+		return 503
+	case "OUTPUT_TOO_LARGE":
+		return 413
+	default:
+		return 422
 	}
-	lo, hi, ok := strings.Cut(span, "-")
-	if !ok {
-		return 0, 0, false
-	}
-	var first uint64
-	last := uint64(size - 1)
-	if lo == "" {
-		n, err := strconv.ParseUint(hi, 10, 64)
-		if err != nil || n == 0 {
-			return 0, 0, false
-		}
-		if n < uint64(size) {
-			first = uint64(size) - n
-		}
-	} else {
-		var err error
-		first, err = strconv.ParseUint(lo, 10, 64)
-		if err != nil || first > last {
-			return 0, 0, false
-		}
-		if hi != "" {
-			end, err := strconv.ParseUint(hi, 10, 64)
-			if err != nil || end < first {
-				return 0, 0, false
-			}
-			last = min(last, end)
-		}
-	}
-	return int64(first), int64(last), true
 }
 
 type audioWriter struct {
@@ -445,35 +360,18 @@ func (s *audioWriter) Write(p []byte) (int, error) {
 }
 
 func serveAudio(w http.ResponseWriter, r *http.Request, file *os.File, info *Audio) {
-	size := info.Size
-	if size <= 0 || len(info.SHA) != 64 {
-		respond(w, 500, nil)
-		return
-	}
-	tag := `"` + info.SHA + `"`
-	first, last := int64(0), size-1
-	status := 200
-	if len(r.Header.Values("Range")) > 0 && (len(r.Header.Values("If-Range")) == 0 || r.Header.Get("If-Range") == tag) {
-		var ok bool
-		first, last, ok = audioBounds(r.Header.Get("Range"), size)
-		if !ok {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
-			respond(w, 416, nil)
-			return
-		}
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", first, last, size))
-		status = 206
-	}
-	length := last - first + 1
 	w.Header().Set("Content-Type", info.MIME)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", info.Filename))
-	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("ETag", tag)
-	w.WriteHeader(status)
-	dst := audioWriter{dst: w, deadline: transferDeadline{set: http.NewResponseController(w).SetWriteDeadline, end: time.Now().Add(30 * time.Minute)}}
-	n, err := io.CopyBuffer(&dst, io.NewSectionReader(file, first, length), make([]byte, transferChunk))
-	if err != nil || n != length {
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
+	w.Header().Set("X-Audio-SHA256", info.SHA)
+	if info.Offset != nil {
+		w.Header().Set("X-Audio-Offset-Ms", strconv.FormatInt(*info.Offset, 10))
+	}
+	w.WriteHeader(200)
+	dst := audioWriter{dst: w, deadline: transferDeadline{set: http.NewResponseController(w).SetWriteDeadline, end: time.Now().Add(transferLimit)}}
+	src := contextReader{ctx: r.Context(), src: io.NewSectionReader(file, 0, info.Size)}
+	n, err := io.CopyBuffer(&dst, &src, make([]byte, transferChunk))
+	if err != nil || n != info.Size {
 		panic(http.ErrAbortHandler)
 	}
 }

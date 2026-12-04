@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - name: Compile Go and C, run Go vet and unit tests
         run: docker build --platform "linux/$ARCHITECTURE" --target test --tag "$TEST_IMAGE" .
-      - name: Test extraction, delivery, recovery and media sanitizers
+      - name: Test extraction, request cleanup and media sanitizers
         run: docker run --rm --network none "$TEST_IMAGE"
       - name: Build and verify the production image
         run: |
@@ -81,7 +81,7 @@ jobs:
           curl --fail --silent --show-error --max-time 3 "$base_url/healthz" | jq -e '.status == "ok"'
           curl --fail --silent --show-error --max-time 3 "$base_url/capacityz" | jq -e '.status == "ok"'
           status=$(curl --silent --show-error --max-time 3 --output /dev/null --write-out '%{http_code}' \
-            --request POST "$base_url/v1/tasks")
+            --request POST "$base_url/v1/extractions")
           test "$status" = 401
 
   audio-extractor-ci:

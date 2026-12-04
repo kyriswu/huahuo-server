@@ -10,24 +10,21 @@ services:
       - "127.0.0.1:8080:8080"
     environment:
       CLIENTS_FILE: /run/clients.json
+      DATA_DIR: /data
       WORKERS: ${WORKERS:-2}
-      WORKER_JOBS: ${WORKER_JOBS:-1}
-      MAX_INPUT_MIB: ${MAX_INPUT_MIB:-2048}
-      MAX_OUTPUT_MIB: ${MAX_OUTPUT_MIB:-1024}
+      MAX_INPUT_MIB: ${MAX_INPUT_MIB:-64}
+      MAX_OUTPUT_MIB: ${MAX_OUTPUT_MIB:-32}
       MAX_AUDIO_SECONDS: ${MAX_AUDIO_SECONDS:-21600}
-      MAX_PENDING: ${MAX_PENDING:-16}
-      MAX_CLIENT_PENDING: ${MAX_CLIENT_PENDING:-8}
       TASK_TIMEOUT_SECONDS: ${TASK_TIMEOUT_SECONDS:-300}
-      RESULT_TTL_SECONDS: ${RESULT_TTL_SECONDS:-86400}
-      HISTORY_SECONDS: ${HISTORY_SECONDS:-604800}
     volumes:
-      - data:/data
       - type: bind
         source: ./clients.json
         target: /run/clients.json
         read_only: true
         bind:
           create_host_path: false
+    tmpfs:
+      - /data:rw,nosuid,nodev,noexec,size=384m,uid=10001,gid=10001,mode=0700
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -36,5 +33,3 @@ services:
     pids_limit: 192
     restart: unless-stopped
     stop_grace_period: 30s
-volumes:
-  data:
