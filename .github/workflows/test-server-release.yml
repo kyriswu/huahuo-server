@@ -36,7 +36,7 @@ jobs:
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
         github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 22
     outputs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}
@@ -56,7 +56,6 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_ACK_AUDIO_EXTRACTOR_AUTO_RELEASE: ${{ vars.TEST_ACK_AUDIO_EXTRACTOR_AUTO_RELEASE }}
         run: node scripts/release/test-release-trigger.mjs
 
   release:
@@ -85,7 +84,6 @@ jobs:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Confirm the public test API before deploying
-        if: needs.candidate.outputs.lane != 'audio-extractor'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
@@ -135,7 +133,6 @@ jobs:
         if: steps.deploy_ack.outcome == 'failure'
         run: exit 1
       - name: Confirm the public test API after deploying
-        if: needs.candidate.outputs.lane != 'audio-extractor'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null

@@ -8,8 +8,6 @@ import sys
 SERVICE = "services/voiceprint/"
 CONTROL = "deploy/k8s/voiceprint/"
 WORKFLOW = ".github/workflows/voiceprint-ci.yml"
-AUDIO_WORKFLOW = ".github/workflows/audio-extractor-ci.yml"
-AUDIO_SERVICE = "services/audio-extractor/"
 PLAN = "scripts/release/plan.json"
 FILES = {SERVICE + name for name in (
     ".dockerignore", "Dockerfile", "MODEL-NOTICE", "README.md", "requirements.txt", "requirements-linux.lock", "k8s.yaml",
@@ -20,16 +18,6 @@ FILES = {SERVICE + name for name in (
 
 def release_scope(changes):
     paths = {path for pair in changes for path in pair}
-    if AUDIO_WORKFLOW in paths or any(path.startswith(AUDIO_SERVICE) for path in paths):
-        for new, previous in changes:
-            if new.startswith(AUDIO_SERVICE) and previous.startswith(AUDIO_SERVICE):
-                continue
-            if new == previous and new in {AUDIO_WORKFLOW, "README.md"}:
-                continue
-            if new.startswith("docs/") and previous.startswith("docs/"):
-                continue
-            return "mixed-audio-extractor"
-        return "audio-extractor"
     if PLAN in paths or not any(path.startswith((SERVICE, CONTROL)) or path == WORKFLOW for path in paths):
         return "server"
     for new, previous in changes:

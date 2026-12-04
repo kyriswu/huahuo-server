@@ -50,10 +50,6 @@ const CALL_FAILURES = {
   TEST_ACK_VOICEPRINT_AUTHORIZATION: '声纹发布授权校验失败',
   TEST_ACK_VOICEPRINT_PREFLIGHT: '声纹发布预检失败',
   TEST_ACK_VOICEPRINT_ROLLOUT: '声纹滚动更新失败',
-  TEST_ACK_AUDIO_EXTRACTOR_BUILD: '音频提取镜像构建失败',
-  TEST_ACK_AUDIO_EXTRACTOR_AUTHORIZATION: '音频提取发布授权校验失败',
-  TEST_ACK_AUDIO_EXTRACTOR_PREFLIGHT: '音频提取发布预检失败',
-  TEST_ACK_AUDIO_EXTRACTOR_ROLLOUT: '音频提取部署未就绪',
 };
 const { default: OpenApiClient } = createRequire(import.meta.url)('@alicloud/openapi-core');
 
@@ -129,21 +125,18 @@ function readSuccess(item, sha, lane) {
   let parsed;
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
-  const audioExtractor = lane === 'audio-extractor';
-  if (!succeeded && lane !== 'voiceprint' && !audioExtractor) readServerFailure(parsed, sha);
-  const { lane: receiptLane, reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
-  if (receiptLane !== (audioExtractor ? lane : undefined)) fail(failureCode);
+  if (!succeeded && lane !== 'voiceprint') readServerFailure(parsed, sha);
+  const { reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
-    (reason !== undefined && (lane !== 'voiceprint' || succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
+    (reason !== undefined && (succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
   if (marker.version !== 1 || marker.sha !== sha) fail(failureCode);
 
   if (!succeeded) {
     if (Object.keys(marker).sort().join(',') !== 'digest,sha,stage,status,version' || marker.status !== 'failed' ||
       !['build', 'authorization', 'rollout', 'preflight'].includes(marker.stage) ||
       !(marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) fail(failureCode);
-    const prefix = audioExtractor ? 'TEST_ACK_AUDIO_EXTRACTOR_' : 'TEST_ACK_VOICEPRINT_';
-    const error = new VerificationError(prefix + marker.stage.toUpperCase());
+    const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
     if (marker.digest) error.digest = marker.digest;
     if (reason) error.buildReason = reason;
     if (previousBuildReason) Object.assign(error, { previousBuildSha, previousBuildReason });
