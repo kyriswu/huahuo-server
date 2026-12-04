@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: huahuo-audio-extractor-data
+  namespace: ns-applications
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  storageClassName: REPLACE_WITH_APPROVED_BLOCK_STORAGE_CLASS
+  resources:
+    requests:
+      storage: 20Gi
