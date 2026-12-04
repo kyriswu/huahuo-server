@@ -476,14 +476,6 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline, *, conta
             condition.get("reason") == "ProgressDeadlineExceeded" for condition in progress.get("conditions", [])
         ):
             raise VerificationError(f"{role} Deployment exceeded its progress deadline")
-        if old_uids is None:
-            # The separate single-replica Recreate workload only needs named
-            # Deployment access. Server roles below verify individual Pod handoff.
-            if deployment_ready(deployment) and progress.get("readyReplicas") == deployment["spec"]["replicas"]:
-                print(f"{role} digest ready", flush=True)
-                return
-            time.sleep(min(2, remaining_rollout_time(deadline)))
-            continue
         pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
         old_count = 0
         ready_count = 0
@@ -543,7 +535,7 @@ def check_audio_permissions(context):
     deployment = f"deployment/{AUDIO_NAME}"
     for verb, resource in (
         ("get", deployment), ("patch", deployment), ("get", f"service/{AUDIO_NAME}"),
-        ("get", f"persistentvolumeclaim/{AUDIO_NAME}-data"),
+        ("list", "replicasets.apps"), ("list", "pods"),
     ):
         kubectl(context, f"verify permission to {verb} {resource}", "auth", "can-i", verb, resource, "--quiet")
 
@@ -556,12 +548,13 @@ def check_audio_resources(context):
     pod = template["spec"]
     containers = pod["containers"]
     selector = {"app.kubernetes.io/name": AUDIO_NAME}
+    strategy = {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}}
     node = pod.get("nodeSelector", {})
     pool = node.get("alibabacloud.com/nodepool-id", "")
     if (deployment.get("kind") != "Deployment" or meta.get("name") != AUDIO_NAME or meta.get("namespace") != NAMESPACE
             or not meta.get("uid") or meta.get("deletionTimestamp") or type(meta.get("generation")) is not int
-            or type(spec.get("replicas")) is not int or spec["replicas"] not in (0, 1)
-            or spec.get("paused") or spec.get("strategy", {}).get("type") != "Recreate"
+            or type(spec.get("replicas")) is not int or spec["replicas"] < 0
+            or spec.get("paused") or spec.get("strategy") != strategy
             or spec.get("selector") != {"matchLabels": selector}
             or template.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name") != AUDIO_NAME
             or node.get("kubernetes.io/os") != "linux" or node.get("kubernetes.io/arch") != "arm64"
@@ -582,18 +575,19 @@ def check_audio_resources(context):
     mounts = {mount["name"]: mount for mount in container.get("volumeMounts", [])}
     volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
     env = {entry["name"]: entry.get("value") for entry in container.get("env", [])}
-    data_mount = mounts.get("data", {})
+    scratch_mount = mounts.get("scratch", {})
     client_mount = mounts.get("clients", {})
-    claim = volumes.get("data", {}).get("persistentVolumeClaim", {})
+    scratch = volumes.get("scratch", {}).get("emptyDir", {})
     secret = volumes.get("clients", {}).get("secret", {})
     if (probe.get("path") != "/readyz" or probe.get("port") != "http"
             or not any(port.get("name") == "http" and port.get("containerPort") == 8080 for port in ports)
             or env.get("CLIENTS_FILE") != "/run/extractor/clients.json"
-            or data_mount.get("mountPath") != "/data" or data_mount.get("readOnly")
+            or scratch_mount.get("mountPath") != "/data" or scratch_mount.get("readOnly")
             or client_mount.get("mountPath") != "/run/extractor" or client_mount.get("readOnly") is not True
-            or claim.get("claimName") != f"{AUDIO_NAME}-data" or claim.get("readOnly")
+            or set(volumes) != {"scratch", "clients"}
+            or scratch.get("medium") not in (None, "") or scratch.get("sizeLimit") != "8Gi"
             or secret.get("secretName") != f"{AUDIO_NAME}-clients" or secret.get("optional")):
-        raise VerificationError("audio extractor readiness, storage or Secret mount does not match")
+        raise VerificationError("audio extractor readiness, ephemeral storage or Secret mount does not match")
     service = parse_object(kubectl(context, "read audio extractor Service", "get", f"service/{AUDIO_NAME}", "-o", "json"),
                            "read audio extractor Service")["spec"]
     service_ports = service.get("ports", [])
@@ -601,11 +595,6 @@ def check_audio_resources(context):
             or len(service_ports) != 1 or service_ports[0].get("name") != "http"
             or service_ports[0].get("port") != 8080 or service_ports[0].get("targetPort") != "http"):
         raise VerificationError("audio extractor ClusterIP Service does not match")
-    pvc = parse_object(kubectl(context, "read audio extractor PVC", "get", f"persistentvolumeclaim/{AUDIO_NAME}-data", "-o", "json"),
-                       "read audio extractor PVC")
-    if (pvc.get("status", {}).get("phase") != "Bound" or pvc["spec"].get("volumeMode", "Filesystem") != "Filesystem"
-            or pvc["spec"].get("accessModes") not in (["ReadWriteOnce"], ["ReadWriteOncePod"])):
-        raise VerificationError("audio extractor PVC must be Bound and have single-writer filesystem access")
     return deployment
 
 
@@ -644,10 +633,12 @@ def verify_audio_candidate(args):
             raise VerificationError("not enough command time remains for the audio extractor rollout")
         stage = "rollout"
         deadline = time.monotonic() + timeout
+        old_pods = deployment_pods(args.context, AUDIO_ROLE, deployment, timeout=remaining_rollout_time(deadline))
+        old_uids = {pod["metadata"]["uid"] for pod in old_pods if not pod_uses_image(pod, AUDIO_CONTAINER, image)}
         if replicas or not pod_uses_image(deployment["spec"]["template"], AUDIO_CONTAINER, image):
             deployment = patch_image(args.context, AUDIO_ROLE, deployment, image,
                                      timeout=remaining_rollout_time(deadline), **options)
-        wait_for_rollout(args.context, AUDIO_ROLE, deployment, image, None, deadline, container_name=AUDIO_CONTAINER)
+        wait_for_rollout(args.context, AUDIO_ROLE, deployment, image, old_uids, deadline, container_name=AUDIO_CONTAINER)
         return 0
     except VerificationError as error:
         print(f"verify-candidate: {error}", file=sys.stderr)

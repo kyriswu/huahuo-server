@@ -31,7 +31,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 先将发布控制和经审核的 [Audio Extractor CI](../../.github/workflows/audio-extractor-ci.yml) 合入 `main`，再将同一份 CI 同步至 `test`。独立音频提取 PR 可修改服务目录及其 CI，连同 README 和文档一并提交。Server 业务变更和声纹变更各走自己的 PR。音频提取支持 squash 合并。
 
-控制端核对 `test` 最新 SHA、已合并 PR、Server push CI，以及该 SHA 的 Audio Extractor push CI，要求 CI 文件与受保护 `main` 一致。CI 分别在 ARM64 和 AMD64 构建并验证镜像。Node01 共用 [构建入口](build-and-push.sh) 与 [Deployment 验证和更新](verify-candidate.py)。音频提取使用自己的镜像、持久卷和 Service，由 `/readyz` 验证可用性。Server 角色继续按发布计划执行数据库和配置验收。
+控制端核对 `test` 最新 SHA、已合并 PR、Server push CI，以及该 SHA 的 Audio Extractor push CI，要求 CI 文件与受保护 `main` 一致。CI 分别在 ARM64 和 AMD64 构建并验证镜像。Node01 共用 [构建入口](build-and-push.sh) 与 [Deployment 验证和更新](verify-candidate.py)。音频提取使用自己的镜像、临时目录和 Service，由 `/readyz` 验证可用性。Server 角色继续按发布计划执行数据库和配置验收。
 
 初次运行由运维人员按 [音频提取首次部署](audio-extractor/README.md) 核对 ACK 资源。从 `main` 手动运行 Test server release 时，当前 `test` 头须为音频提取候选，并通过同一 SHA 的两项 push CI。启用自动发布前先确认该次手动部署和实际提取验收。
 

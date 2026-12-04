@@ -212,7 +212,7 @@ class FakeAudioCluster:
         self.events = []
         self.actions = []
         self.denied = False
-        self.pending_pvc = False
+        self.persistent_scratch = False
         self.tip_changed = False
         self.generation_changed = False
         self.drift_dry_run = False
@@ -220,7 +220,8 @@ class FakeAudioCluster:
             "kind": "Deployment",
             "metadata": {"uid": "extractor-uid", "name": self.name, "namespace": "ns-applications", "generation": 3},
             "spec": {
-                "replicas": 0 if dormant else 1, "strategy": {"type": "Recreate"},
+                "replicas": 0 if dormant else 1,
+                "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}},
                 "selector": {"matchLabels": self.selector},
                 "template": {
                     "metadata": {"labels": self.selector},
@@ -235,12 +236,12 @@ class FakeAudioCluster:
                             "ports": [{"name": "http", "containerPort": 8080}],
                             "env": [{"name": "CLIENTS_FILE", "value": "/run/extractor/clients.json"}],
                             "volumeMounts": [
-                                {"name": "data", "mountPath": "/data"},
+                                {"name": "scratch", "mountPath": "/data"},
                                 {"name": "clients", "mountPath": "/run/extractor", "readOnly": True},
                             ],
                         }],
                         "volumes": [
-                            {"name": "data", "persistentVolumeClaim": {"claimName": self.name + "-data"}},
+                            {"name": "scratch", "emptyDir": {"sizeLimit": "8Gi"}},
                             {"name": "clients", "secret": {"secretName": self.name + "-clients"}},
                         ],
                     },
@@ -260,20 +261,35 @@ class FakeAudioCluster:
         if args[:2] == ("auth", "can-i"):
             if self.denied and args[2] == "patch":
                 raise release.VerificationError("permission denied")
-            assert args[3] in {f"deployment/{self.name}", f"service/{self.name}",
-                               f"persistentvolumeclaim/{self.name}-data"}
+            assert args[3] in {f"deployment/{self.name}", f"service/{self.name}", "replicasets.apps", "pods"}
             return "yes"
         if args[:2] == ("get", f"deployment/{self.name}"):
             current = copy.deepcopy(self.dep)
             if self.generation_changed and "write" in self.events:
                 current["metadata"]["generation"] += 1
+            if self.persistent_scratch:
+                current["spec"]["template"]["spec"]["volumes"][0] = {
+                    "name": "scratch", "persistentVolumeClaim": {"claimName": "unexpected"},
+                }
             return json.dumps(current)
         if args[:2] == ("get", f"service/{self.name}"):
             return json.dumps({"spec": {"type": "ClusterIP", "selector": self.selector,
                                         "ports": [{"name": "http", "port": 8080, "targetPort": "http"}]}})
-        if args[:2] == ("get", f"persistentvolumeclaim/{self.name}-data"):
-            return json.dumps({"spec": {"accessModes": ["ReadWriteOnce"]},
-                               "status": {"phase": "Pending" if self.pending_pvc else "Bound"}})
+        if args[:2] == ("get", "replicasets,pods"):
+            if self.dep["spec"]["replicas"] == 0:
+                return json.dumps({"items": []})
+            generation = self.dep["metadata"]["generation"]
+            rs_uid = f"rs-{generation}"
+            return json.dumps({"items": [
+                {"kind": "ReplicaSet", "metadata": {"uid": rs_uid, "ownerReferences": [
+                    {"kind": "Deployment", "uid": self.dep["metadata"]["uid"], "controller": True}]}},
+                *[{"kind": "Pod", "metadata": {"uid": f"pod-{generation}-{i}", "namespace": "ns-applications",
+                    "ownerReferences": [{"kind": "ReplicaSet", "uid": rs_uid, "controller": True}]},
+                    "spec": self.dep["spec"]["template"]["spec"],
+                    "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                               "containerStatuses": [{"name": "extractor", "state": {"running": {}}}]}}
+                  for i in range(self.dep["spec"]["replicas"])],
+            ]})
         assert args[:2] == ("patch", f"deployment/{self.name}"), args
         dry = "--dry-run=server" in args
         self.events.append("dry" if dry else "write")
@@ -289,7 +305,7 @@ class FakeAudioCluster:
                 assert item["path"] == "/spec/replicas" and self.dep["spec"]["replicas"] == 0 and item["value"] == 1
                 updated["spec"]["replicas"] = item["value"]
         if dry and self.drift_dry_run:
-            updated["spec"]["strategy"]["type"] = "RollingUpdate"
+            updated["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"] = 1
         if not dry:
             self.dep = updated
             self.observe()
@@ -336,17 +352,19 @@ class AudioRolloutTest(unittest.TestCase):
         self.assertEqual(cluster.dep["spec"]["replicas"], 1)
         self.assertEqual(cluster.dep["spec"]["template"]["spec"]["containers"][0]["image"], cluster.image)
 
-    def test_updates_one_active_replica_and_does_not_restart_a_matching_digest(self):
+    def test_preserves_scaled_replicas_and_does_not_restart_a_matching_digest(self):
         cluster = FakeAudioCluster()
+        cluster.dep["spec"]["replicas"] = 2
+        cluster.observe()
         self.assertEqual(self.run_candidate(cluster), (0, None))
         self.assertEqual(cluster.events, ["dry", "tip", "write"])
-        self.assertEqual(cluster.dep["spec"]["replicas"], 1)
+        self.assertEqual(cluster.dep["spec"]["replicas"], 2)
         cluster.events.clear()
         self.assertEqual(self.run_candidate(cluster), (0, None))
         self.assertNotIn("write", cluster.events)
 
     def test_guards_before_first_write_and_returns_bounded_stages(self):
-        for scenario, stage in (("denied", "authorization"), ("pending_pvc", "preflight"),
+        for scenario, stage in (("denied", "authorization"), ("persistent_scratch", "preflight"),
                                 ("tip_changed", "preflight"), ("drift_dry_run", "rollout")):
             with self.subTest(scenario=scenario):
                 cluster = FakeAudioCluster(dormant=True)
