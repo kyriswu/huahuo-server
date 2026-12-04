@@ -74,6 +74,55 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(testReleaseIntent({ ...context(), eventName }, fixture(files).read))
       .resolves.toEqual({ lane: 'voiceprint', deploy: true, reason: 'independent-voiceprint-service' });
   });
+  it('classifies the standalone extractor addition and the CI-only rollout PR', async () => {
+    for (const paths of [
+      ['README.md', 'services/audio-extractor/Dockerfile', 'services/audio-extractor/deploy/k8s/test.yaml'],
+      ['.github/workflows/audio-extractor-ci.yml'],
+    ]) {
+      await expect(testReleaseIntent(context(), fixture(paths.map(filename => ({ filename }))).read))
+        .resolves.toEqual({ lane: 'audio-extractor', deploy: true, reason: 'independent-audio-extractor-service' });
+    }
+  });
+  it.each([
+    [{ filename: 'src/business.ts' }],
+    [{ filename: 'scripts/release/plan.json' }],
+    [{ filename: 'services/voiceprint/app.py' }],
+    [{ filename: 'services/audio-extractor/renamed.go', previous_filename: 'src/old.go' }],
+  ])('rejects combining audio-extractor and unrelated release paths (%#)', async extra => {
+    const files = [{ filename: 'services/audio-extractor/service/main.go' }, extra];
+    await expect(testReleaseIntent(context(), fixture(files).read)).rejects.toThrow('TEST_RELEASE_AUDIO_EXTRACTOR_MIXED_CHANGE');
+  });
+  it('uses approved workflow contents and the latest exact push CI and defaults to no automatic rollout', async () => {
+    const c = context();
+    const f = fixture([{ filename: '.github/workflows/audio-extractor-ci.yml' }]);
+    const path = '.github/workflows/audio-extractor-ci.yml', ciRun = { ...voiceprintRun, path };
+    let mismatchedWorkflow = false;
+    let matchingRuns = [ciRun];
+    const requests: string[] = [];
+    const request = async (url: string) => {
+      requests.push(url);
+      return { ok: true, json: async () => url.endsWith('/main') ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
+        : url.endsWith('/test') ? { ref: 'refs/heads/test', object: { type: 'commit', sha: target } }
+          : url.includes('/actions/workflows/') ? { workflow_runs: [c.trigger] }
+            : url.includes('/actions/runs?') ? { total_count: matchingRuns.length, workflow_runs: matchingRuns }
+              : url.includes('/contents/') ? {
+                type: 'file', path, sha: mismatchedWorkflow && url.endsWith(target) ? 'd'.repeat(40) : 'c'.repeat(40),
+              }
+                : f.read(url.replace('https://api.github.com/repos/' + repo, '')) };
+    };
+    await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request))
+      .resolves.toMatchObject({ lane: 'audio-extractor', deploy: false, reason: 'audio-extractor-auto-release-disabled' });
+    expect(requests.some(url => url.includes('/contents/') || url.includes('/actions/runs?'))).toBe(false);
+    const manual = { ...c, eventName: 'workflow_dispatch' };
+    await expect(resolveTestReleaseTrigger(manual, 'synthetic-token', request))
+      .resolves.toMatchObject({ lane: 'audio-extractor', deploy: true });
+    await expect(resolveTestReleaseTrigger({ ...c, audioExtractorAutoRelease: true }, 'synthetic-token', request))
+      .resolves.toMatchObject({ lane: 'audio-extractor', deploy: true });
+    matchingRuns = [ciRun, { ...ciRun, id: 32, conclusion: 'failure' }];
+    await expect(resolveTestReleaseTrigger(manual, 'synthetic-token', request)).rejects.toThrow('TEST_RELEASE_AUDIO_EXTRACTOR_CI_FAILED');
+    mismatchedWorkflow = true;
+    await expect(resolveTestReleaseTrigger(manual, 'synthetic-token', request)).rejects.toThrow('TEST_RELEASE_AUDIO_EXTRACTOR_CI_WORKFLOW_INVALID');
+  });
   it('checks the dedicated push CI on the exact tested SHA before releasing a voiceprint image', async () => {
     const files = fixture([{ filename: 'services/voiceprint/app.py' }]);
     const read = async (url: string) => ({ ok: true, json: async () => {

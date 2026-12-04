@@ -12,6 +12,7 @@ sha=$1
 digest=
 result=passed
 stage=setup
+scope=server
 failure_report=
 rollout=${2:-}
 exec 3>&1
@@ -19,7 +20,22 @@ report() {
   local status=$?
   trap - EXIT
   if ((status == 0)); then
-    printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+    release_receipt "$result" >&3
+  elif [[ "$scope" == audio-extractor ]]; then
+    local audio_stage=preflight digest_value=null
+    case "$stage" in
+      build) audio_stage=build ;;
+      verify|record) audio_stage=rollout ;;
+    esac
+    if [[ -s "$failure_report" ]]; then
+      local verified_stage
+      if verified_stage=$(jq -er '.stage | select(.=="preflight" or .=="authorization" or .=="rollout")' "$failure_report"); then
+        audio_stage=$verified_stage
+      fi
+    fi
+    if [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then printf -v digest_value '"%s"' "$digest"; fi
+    printf '{"version":1,"sha":"%s","status":"failed","lane":"audio-extractor","stage":"%s","digest":%s}\n' \
+      "$sha" "$audio_stage" "$digest_value" >&3
   else
     local detail
     if [[ -n "$failure_report" ]] && detail=$(jq -ce \
@@ -33,9 +49,17 @@ report() {
   if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
 }
+release_receipt() {
+  if [[ "$scope" == audio-extractor ]]; then
+    printf '{"version":1,"sha":"%s","status":"%s","lane":"audio-extractor","digest":"%s"}\n' "$sha" "$1" "$digest"
+  else
+    printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$1" "$digest"
+  fi
+}
 trap report EXIT
 
 state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}
+record_dir=$state_dir
 mkdir -p -- "$state_dir"
 log_file=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >>"$log_file" 2>&1
@@ -50,6 +74,7 @@ flock -n 9
 
 bootstrap=${HUAHUO_TEST_ACK_BOOTSTRAP_EMPTY_DB:-false}
 verification_args=(--context "$context")
+build_args=("$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
 db_target() {
   verification_args+=(--expected-db-host "${HUAHUO_TEST_ACK_EXPECTED_DB_HOST:?Set the designated test database host}"
     --expected-db-port "${HUAHUO_TEST_ACK_EXPECTED_DB_PORT:-5432}"
@@ -83,20 +108,22 @@ verify_test_tip
 if [[ "$rollout" == --rollout ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   case "$scope" in
-    voiceprint)
-      # This script and the voiceprint entry point came from the same protected main archive.
+    voiceprint|audio-extractor)
       curl --noproxy '*' -fsS --max-time 12 \
         "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs?branch=test&event=push&head_sha=$sha&per_page=100" |
-        jq -e --arg sha "$sha" '
+        jq -e --arg sha "$sha" --arg workflow ".github/workflows/$scope-ci.yml" '
           (.total_count == (.workflow_runs | length)) and
-          (.workflow_runs | map(select(.path==".github/workflows/voiceprint-ci.yml" and .head_sha==$sha and
+          (.workflow_runs | map(select(.path==$workflow and .head_sha==$sha and .id>0 and
             .head_branch=="test" and .event=="push" and .head_repository.full_name=="kyriswu/huahuo-server"))
            | max_by(.id) | .status=="completed" and .conclusion=="success")' >/dev/null
-      exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
       ;;
     server) ;;
+    mixed-audio-extractor) printf '%s\n' 'Audio Extractor changes must have a standalone test PR.'; exit 1 ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac
+  if [[ "$scope" == voiceprint ]]; then
+    exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
+  fi
 fi
 
 gateway_host=test-api.hzkeyouxiang.cn
@@ -119,7 +146,24 @@ gateway_smoke() {
   rm -f -- "$response"
 }
 
-if [[ -n "$rollout" ]]; then
+if [[ "$scope" == audio-extractor ]]; then
+  stage=preflight
+  case "$(git -C "$source_dir" remote get-url origin)" in
+    https://github.com/kyriswu/huahuo-server|https://github.com/kyriswu/huahuo-server.git|git@github.com:kyriswu/huahuo-server.git|ssh://git@github.com/kyriswu/huahuo-server.git) ;;
+    *) printf '%s\n' 'Unexpected Audio Extractor source repository.'; exit 1 ;;
+  esac
+  [[ "${HUAHUO_TEST_BUILD_PLATFORM:-}" == linux/arm64 ]] || {
+    printf '%s\n' 'The test Audio Extractor requires the configured linux/arm64 build platform.'; exit 1;
+  }
+  record_dir="$state_dir/audio-extractor"
+  mkdir -p -- "$record_dir"
+  failure_report=$(mktemp "$record_dir/verify-failure.XXXXXX")
+  verification_args+=(--workload audio-extractor)
+  python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --preflight-only --failure-report "$failure_report"
+  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))"
+    --source-checkout "$source_dir" --expected-test-sha "$sha")
+  build_args+=(audio-extractor)
+elif [[ -n "$rollout" ]]; then
   stage=baseline
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
@@ -146,22 +190,23 @@ fi
 
 cd -- "$source_dir"
 stage=build
-image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
-digest=${image##*@}
-if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+image=$(bash "$control_dir/build-and-push.sh" "${build_args[@]}")
+candidate_digest=${image##*@}
+if [[ "$image" != "$repository@$candidate_digest" || ! "$candidate_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
   printf '%s\n' 'Build did not return an immutable digest for the configured repository.'
   exit 1
 fi
+digest=$candidate_digest
 printf 'Candidate %s -> %s\n' "$sha" "$digest"
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=source
   verify_test_tip
 fi
-if [[ -n "$rollout" ]]; then stage=baseline; baseline_matches; fi
+if [[ -n "$rollout" && "$scope" == server ]]; then stage=baseline; baseline_matches; fi
 stage=verify
-failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
+if [[ -z "$failure_report" ]]; then failure_report=$(mktemp "$record_dir/verify-failure.XXXXXX"); fi
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
-if [[ -n "$rollout" ]]; then
+if [[ -n "$rollout" && "$scope" == server ]]; then
   stage=gateway-smoke
   gateway_smoke
   if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
@@ -170,13 +215,15 @@ if [[ -n "$rollout" ]]; then
       --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
       "$image" node /tmp/release-smoke.mjs
   fi
-  result=deployed
 fi
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=record
   record_name=first-release.json
-  if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
-  release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
-  printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\n' "$sha" "$digest" >"$release_record"
-  mv -- "$release_record" "$state_dir/$record_name"
+  if [[ -n "$rollout" ]]; then
+    record_name=last-release.json
+    result=deployed
+  fi
+  release_record=$(mktemp "$record_dir/release.$sha.XXXXXX")
+  release_receipt deployed >"$release_record"
+  mv -- "$release_record" "$record_dir/$record_name"
 fi
