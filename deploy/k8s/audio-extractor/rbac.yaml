@@ -1,0 +1,32 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huahuo-audio-extractor-test-release
+  namespace: ns-applications
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [huahuo-audio-extractor]
+    verbs: [get, patch]
+  - apiGroups: ['']
+    resources: [services]
+    resourceNames: [huahuo-audio-extractor]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [persistentvolumeclaims]
+    resourceNames: [huahuo-audio-extractor-data]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-audio-extractor-test-release
+  namespace: ns-applications
+subjects:
+  - kind: ServiceAccount
+    name: huahuo-server-test-release
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huahuo-audio-extractor-test-release
