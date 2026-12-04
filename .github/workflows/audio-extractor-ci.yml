@@ -76,8 +76,20 @@ jobs:
             --env CLIENTS_FILE=/run/extractor/clients.json --env MAX_INPUT_MIB=8 --env MAX_OUTPUT_MIB=8 \
             "$PRODUCTION_IMAGE")
           base_url="http://$(docker port "$container" 8080/tcp)"
-          curl --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 3 \
-            "$base_url/readyz" | jq -e '.status == "ok"'
+          ready=false
+          # Docker can reset the connection while the process is starting.
+          for attempt in {1..20}; do
+            if response=$(curl --fail --silent --max-time 1 "$base_url/readyz") &&
+              jq -e '.status == "ok"' <<<"$response" >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != true ]]; then
+            echo 'Audio Extractor did not become ready.' >&2
+            exit 1
+          fi
           curl --fail --silent --show-error --max-time 3 "$base_url/healthz" | jq -e '.status == "ok"'
           curl --fail --silent --show-error --max-time 3 "$base_url/capacityz" | jq -e '.status == "ok"'
           status=$(curl --silent --show-error --max-time 3 --output /dev/null --write-out '%{http_code}' \
