@@ -27,6 +27,7 @@ import type {FileContext} from '../../src/integrations/document-extraction.js';
 import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.js';
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
+import {ComputeStatusCache} from '../../src/modules/processing-nodes/compute-status.js';
 
 const database=process.env.TEST_DATABASE_MIGRATION_URL,redisUrl=process.env.REDIS_QUEUE_URL;
 if(!database||!/^huahuo_test_/.test(new URL(database).pathname.slice(1))||!redisUrl||new URL(redisUrl).hostname!=='127.0.0.1'||Number(new URL(redisUrl).pathname.slice(1))<10)throw Error('ISOLATED_DEPENDENCIES_REQUIRED');
@@ -35,8 +36,9 @@ const root=poolFor(loadConfig('migrate',{DATABASE_URL:database}));
 const adminConfig=loadConfig('admin',{...env,DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
 const workerConfig=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const adminPool=poolFor(adminConfig),workerPool=poolFor(workerConfig),redis=new Redis(redisUrl,{lazyConnect:true,maxRetriesPerRequest:0});redis.on('error',()=>undefined);
+const cache=new Redis(adminConfig.redisCacheUrl,{lazyConnect:true,maxRetriesPerRequest:0});cache.on('error',()=>undefined);
 const nodes=new ProcessingNodes(workerPool,workerConfig);
-const app=await buildAdminServer({config:adminConfig,dependencies:{pool:adminPool,check:async()=>({postgres:true,schema:true,redisCache:true,redisQueue:true}),close:async()=>undefined}});
+const app=await buildAdminServer({config:adminConfig,dependencies:{pool:adminPool,cache,check:async()=>({postgres:true,schema:true,redisCache:true,redisQueue:true}),close:async()=>undefined}});
 let superCookie='',csrf='',operatorCookie='',operatorCsrf='';
 const adminIds:string[]=[];
 const baseNode=(extra:Partial<ProcessingNode>={}):ProcessingNode=>({id:randomUUID(),name:'Test CPU node',capabilities:['document','audio'],resourceClass:'cpu',mode:'always-on',regionId:null,instanceId:null,privateIp:null,baseUrl:'http://127.0.0.1:18000/'+randomUUID(),healthPath:'',tokenEnv:null,concurrency:1,idleSeconds:60,startupSeconds:10,queueSeconds:10,revision:1,...extra});
@@ -51,7 +53,7 @@ async function nodeSave(node:ProcessingNode,revision=0){return app.inject({metho
 async function publishTestNode(node:ProcessingNode){const {id,revision,...config}=node;await root.query('INSERT INTO processing_nodes(id,config,revision) VALUES($1,$2,$3)',[id,JSON.stringify(config),revision]);}
 let originalNodes:Record<string,unknown>[]=[];
 beforeAll(async()=>{
- await migrate(loadConfig('migrate',{DATABASE_URL:database}));await redis.connect();originalNodes=(await root.query('SELECT * FROM processing_nodes')).rows;
+ await migrate(loadConfig('migrate',{DATABASE_URL:database}));await Promise.all([redis.connect(),cache.connect()]);originalNodes=(await root.query('SELECT * FROM processing_nodes')).rows;
  await root.query('UPDATE runtime_configuration SET "values"=\'{}\',revision=revision+1');await root.query('DELETE FROM processing_nodes');
  const password='isolated-runtime-password-123';
  for(const role of ['superadmin','operator']){
@@ -63,7 +65,7 @@ beforeAll(async()=>{
  }
 });
 afterAll(async()=>{
- await app.close();await nodes.close();
+ await app.close();await nodes.close();cache.disconnect();
  await root.query('DELETE FROM admin_sessions WHERE admin_id=ANY($1::uuid[])',[adminIds]);await root.query('DELETE FROM admin_users WHERE id=ANY($1::uuid[])',[adminIds]);
  await root.query('UPDATE runtime_configuration SET "values"=\'{}\',revision=revision+1');await root.query('DELETE FROM processing_nodes');
  for(const row of originalNodes)await root.query('INSERT INTO processing_nodes(id,config,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5)',[row.id,JSON.stringify(row.config),row.revision,row.created_at,row.updated_at]);
@@ -104,6 +106,30 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   try{expect((await api.inject('/admin/api/v1/configuration')).statusCode).toBe(404);}finally{await api.close();}
   const r=await app.inject({url:'/admin/api/v1/processing-nodes',headers:{cookie:operatorCookie}});expect(r.statusCode).toBe(200);
   expect(r.json().data.items).toEqual([]);
+ });
+ it('reads the expiring ASR snapshot with an operator session and distinguishes missing from unreadable status', async () => {
+  const url = '/admin/api/v1/asr/compute-status';
+  const request = () => app.inject({ url, headers: { cookie: operatorCookie } });
+  const key = `${adminConfig.queuePrefix}:asr:compute-status:v1`;
+  const status = new ComputeStatusCache(adminConfig.queuePrefix, cache);
+  const snapshot = {
+   state: 'standby', target: { kind: 'ack-node-pool', device: 'cpu', regionId: 'cn-beijing', clusterId: 'cfixture', nodePoolId: 'npfixture', name: 'nodepool-cpu' },
+   nodes: { actual: 0, desired: 0 }, queued: 0, active: 0, submissionSlots: null, releaseEligibleAt: null, observedAt: Date.now(),
+  } as const;
+  try {
+   expect((await request()).json().data).toEqual({ snapshot: null });
+   await status.publish(snapshot);
+   expect(await cache.ttl(key)).toBeGreaterThan(0);
+   const result = await request();
+   expect(result.statusCode, result.body).toBe(200);
+   expect(result.headers['cache-control']).toBe('no-store');
+   expect(result.json().data).toEqual({ snapshot });
+   await cache.set(key, '{"credentials":"not-for-admin"}', 'EX', 60);
+   const failure = await request();
+   expect(failure.statusCode).toBe(503);
+   expect(failure.json().error.code).toBe('ASR_COMPUTE_STATUS_UNAVAILABLE');
+   expect(failure.body).not.toContain('not-for-admin');
+  } finally { await cache.del(key); }
  });
  it('validates CSRF, current role, typed bounds, categories and secret-free complete parameters',async()=>{
   expect((await save('tasks',{'tasks.maxAttempts':4},undefined,{cookie:superCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':'bad'})).statusCode).toBe(403);

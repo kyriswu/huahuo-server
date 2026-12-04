@@ -3,7 +3,7 @@ import { BlockList, isIP } from 'node:net';
 import { checkFunAsrReady } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, validateAllocationId, type AcsFunAsrOptions, type AcsGpuCandidate,
-  type FunAsrCompute, type FunAsrComputeRelease, type FunAsrComputeStatus } from './types.js';
+  type FunAsrCompute, type FunAsrComputeRelease, type FunComputeStatus } from './types.js';
 
 const ownerLabel = 'app.kubernetes.io/managed-by';
 const owner = 'huahuo-funasr-compute';
@@ -200,7 +200,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     if (updated?.phase === 'releasing') await this.finishRelease(updated, signal);
   }
 
-  async status(id: string, signal?: AbortSignal): Promise<FunAsrComputeStatus> {
+  async status(id: string, signal?: AbortSignal): Promise<FunComputeStatus> {
     signal?.throwIfAborted();
     const record = await this.getAllocation(allocationName(id), signal);
     if (!record) return { state: 'missing' };
@@ -230,7 +230,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     return this.selected(chosen, current, signal, true);
   }
 
-  private async advanceBatch(id: string, record: Allocation, current: Snapshot, signal?: AbortSignal): Promise<FunAsrComputeStatus> {
+  private async advanceBatch(id: string, record: Allocation, current: Snapshot, signal?: AbortSignal): Promise<FunComputeStatus> {
     await this.clearJobs(current);
     if (current.jobs.length || current.pods.length) return { state: 'starting' };
     signal?.throwIfAborted();
@@ -432,7 +432,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     finally { stop.abort(); }
   }
 
-  private async selected(record: Allocation, current: Snapshot, signal?: AbortSignal, probed = false): Promise<FunAsrComputeStatus> {
+  private async selected(record: Allocation, current: Snapshot, signal?: AbortSignal, probed = false): Promise<FunComputeStatus> {
     signal?.throwIfAborted();
     const winner = current.pods.find(pod => pod.uid === record.podUid && pod.jobUid === record.jobUid);
     if (!winner || winner.terminal || !current.jobs.some(job => job.uid === winner.jobUid && !job.terminal)) {
@@ -458,7 +458,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       .map(job => this.remove(this.jobs, job)));
   }
 
-  private async finishRelease(record: Allocation, signal?: AbortSignal): Promise<FunAsrComputeStatus> {
+  private async finishRelease(record: Allocation, signal?: AbortSignal): Promise<FunComputeStatus> {
     const current = await this.snapshot(record, signal);
     await this.clearJobs(current);
     const submissionInFlight = !record.submissionComplete && Date.now() < record.startupDeadline;

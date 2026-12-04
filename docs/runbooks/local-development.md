@@ -24,9 +24,22 @@ curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3000/health/ready
 curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3001/health/ready
 ```
 
-Compose 经由一次性 `migrate` 执行迁移，再启动四个应用角色。用 `docker compose --env-file .env ps -a` 检查各角色和迁移退出状态。Admin 使用 `http://127.0.0.1:3001/admin`，首次账号可通过现有 CLI 创建。 [Admin bootstrap](p02-identity.md#管理员-cli-和会话)
+Compose 经由一次性 `migrate` 执行迁移，再启动四个应用角色。用 `docker compose --env-file .env ps -a` 检查各角色和迁移退出状态。Admin 使用 `http://127.0.0.1:3001/admin`。使用密码登录时，首次账号可通过现有 CLI 创建。 [Admin bootstrap](p02-identity.md#管理员-cli-和会话)
 
 如需记录 App 参照，使用 `pnpm app:reference` 建立阶段基线，`pnpm app:reference:diff` 只读比较。
+
+## 本地 Admin 统一登录
+
+本地 Admin 可通过 `https://auth.hzkeyouxiang.cn` 使用飞书登录。启用时在 Compose 的 `.env` 或宿主调试的 `.env.host` 中填写全部四项。`HUAHUO_AUTH_CLIENT_SECRET` 使用 `huahuo-admin` 客户端的 `development` 密钥。
+
+```dotenv
+HUAHUO_AUTH_URL=https://auth.hzkeyouxiang.cn
+HUAHUO_AUTH_PUBLIC_ORIGIN=https://auth.hzkeyouxiang.cn
+HUAHUO_AUTH_ENVIRONMENT=development
+HUAHUO_AUTH_CLIENT_SECRET=
+```
+
+以 `http://127.0.0.1:3001/admin` 打开 Admin。认证服务需允许 `http://127.0.0.1:3001/admin/api/v1/feishu/callback`，并为登录人员授予 `development` 的 `operator` 或 `superadmin` 角色。
 
 ## 开发与验证
 

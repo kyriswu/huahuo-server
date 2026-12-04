@@ -63,6 +63,64 @@ done
 
 启用 NodePort 后，后续的业务发布只更新工作负载。已有集群资源、命名空间或 ServiceAccount 时，先核对现有配置再应用一次性准备命令。
 
+## 测试 CPU 服务共用单节点
+
+测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。音频或文档任务持久化后即可触发扩容。常驻 Worker 每次协调结束后约 2 秒发起下一轮，首次转写投递也会主动触发协调。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
+
+两份清单中的 `REPLACE_WITH_TEST_NODE_POOL_ID` 都替换为测试池的实际 ID。为该节点池模板配置 `huahuo.io/compute=cpu:NoSchedule` 污点，两份清单已声明对应容忍。启用前核对现有节点上的 Pod，将业务服务和存储依赖部署在常驻节点。FunASR 和 Docling 的 CPU request 分别为 4 核和 16 核，内存 request/limit 分别为 8/16 GiB 和 24/32 GiB。FunASR 使用 `CPU_WORKERS=auto`、每路四线程，Docling 预热六个解析进程、每进程四线程。 [FunASR 清单](funasr-cpu.yaml) · [Docling 清单](docling-cpu.yaml)
+
+| 配置位置 | 共享池启用值 |
+| --- | --- |
+| 所有角色的 `common.env` | `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`、`PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。文档 ACK 的地域、集群和节点池 ID 指向测试池，`BASE_URL` 用 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`IDLE_SECONDS=300`。 |
+| API 和 Worker | `FUNASR_COMPUTE_PROVIDER=ack-cpu`、`FUNASR_ACK_SCALING_ENABLED=true`。API 的 `FUNASR_CALLBACK_SECRET` 与 FunASR Pod 一致。 |
+| Worker | `FUNASR_ACK_REGION_ID`、`FUNASR_ACK_CLUSTER_ID`、`FUNASR_ACK_NODE_POOL_ID` 与文档 ACK 的对应值一致。测试 Worker 保留 `FUNASR_ACK_ENDPOINT_MODE=vpc`，通过同地域 VPC 接入点协调共享池。`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。保留现有 API token 和私网回调 origin。`FUNASR_IDLE_MS` 留空，沿用上面的共池窗口。 |
+
+发布前排空旧推理 Pod 的任务和待交付结果，核对数据库迁移、两个镜像的拉取权限、私网回调和 Docling 的 `docling-cpu-runtime` OSS 配置。把这两份推理清单部署到测试集群，在所有消费 `content` 的 Worker 上同步交接同一版代码和配置，旧 Worker 退出后再启用共池调度。这些推理 Deployment 和私有运行配置独立于 Server 常驻角色的镜像发布。联调可先从零台提交文档，再提交音频，观察只升到一台。确认两类结果后，在空闲窗口内再提交其中一类任务，核对最后一次交付后的归零时间。 [公共配置](config/common.env.example) · [Worker 配置](config/worker.env.example) · [API 配置](config/api.env.example)
+
+2026-12-02 的测试 ACK 隔离验收确认两个试跑 Pod 都调度到同一台节点。FunASR 单路从 Pod 创建到就绪 85 秒，容器启动到就绪 44 秒。用重复的公开音频片段生成 356.7 秒样例，提交到领取并 ACK 共 38.14 秒，容器内存峰值 3.62 GiB，ACK 后再次查询返回 410。测试 ACR 缺少清单中的 Docling 仓库，现有 `huahuo/huahuo-doc-parse` 仓库无镜像，双服务同时运行的验收等待发布可拉取的 Docling 镜像。试跑资源已清理，测试节点池保持一台。
+
+同日，Docling 镜像发布至测试 ACR 后完成双服务复验。两个 Pod 调度到同一台节点，实际 Pod 配置均无 CPU limit，就绪过程无重启。FunASR 命中节点镜像缓存，Docling 从 ACR 拉取后启动。两个请求并行执行，以下耗时从开始请求到领取结果，FunASR 另包含 ACK 和回查。
+
+| 服务 | Pod 创建到就绪 | 并行请求耗时 | 容器内存峰值 |
+| --- | ---: | ---: | ---: |
+| Docling · 48 页合成 PDF | 45 秒 | 21.14 秒 | 7.34 GiB |
+| FunASR · 356.7 秒样例音频 | 45 秒 | 43.19 秒 | 3.62 GiB |
+
+Docling 领取到非空解析结果且无文件错误。FunASR `/readyz` 返回一路，ACK 返回 200，再次领取返回 410。试跑使用 Docling 本地存储和临时拉取凭据，验证范围为推理服务。试跑资源已清理，节点池保留一台。
+
+### FunASR 单路 CPU 对照
+
+同一台 `ecs.c7a.8xlarge`（AMD64）使用同一 FunASR 镜像和 356.7 秒重复样例，Pod 就绪后在回环地址提交单任务、领取并 ACK。4 线程默认批量重测为 38.10 秒。较小批量的 4 线程试跑中，模型处理约 37.1–37.4 秒，上传到受理不足 0.03 秒。两组较小批量均返回正文、时间戳、150 个说话人分段和一个说话人，正文摘要与默认配置一致。这些数字覆盖合成样例与隔离推理链路。
+
+| 每路线程 | `BATCH_SIZE_S` | 请求到领取和 ACK |
+| ---: | ---: | --- |
+| 2 | 120 | 50.12、50.15 秒 |
+| 4 | 120 | 38.10 秒 |
+| 4 | 30 | 38.09、38.10 秒 |
+| 4 | 60 | 38.10、38.10 秒 |
+| 6 | 120 | 中断，退出码 137 |
+| 8 | 120 | 两次中断，退出码 137 |
+| 8 | 30 | 中断，退出码 137 |
+| 12 | 120 | 中断，退出码 137 |
+
+该轮 AMD64 基线使用单路 4 线程和默认批量。本次未确认退出码 137 的底层原因。试跑资源已清理，节点池保持一台。
+
+测试 ACR 已核对同一 FunASR 提交 `66915ba` 的 ARM64 镜像摘要 `sha256:b999df40f0df2fdccea96db10212dbd547e1472ab05a16fc515e04eda851d123`。Docling 固定摘要包含 AMD64 和 ARM64。此前倚天实测按用户回忆为 1 小时录音 3–5 分钟，本次只在 AMD64 复测，缺少同一音频与规格的跨架构对照。
+
+### FunASR `2318ecb` 共机复测
+
+2026-12-02 在同一台 32 核、64 GiB AMD64 节点复测。FunASR 使用清单中的 `sha256:c97977df9bf1b693c22210754a94a337de95a0c7ea1849d9055b53b47f51de51`。输入沿用 356.7 秒音频样例和 48 页合成 PDF。每种条件运行一次，表中任务耗时从提交计到领取结果，FunASR 另包含 ACK 和回查。 [FunASR 上游改动](https://github.com/kyriswu/huahuo-funasr/commit/2318ecb)
+
+| 条件 | FunASR 请求耗时 | Docling 请求耗时 | FunASR / Docling 容器内存峰值 |
+| --- | ---: | ---: | ---: |
+| 单独运行，固定 1 路 | 38.12 秒 | — | 3.62 GiB / — |
+| 共机，首路就绪后并行提交 | 92.39 秒 | 20.13 秒 | 10.49 / 7.25 GiB |
+| 共机，4 路全部就绪后并行提交 | 42.22 秒 | 21.17 秒 | 10.29 / 7.36 GiB |
+
+单路从 ACR 拉取新镜像，Pod 创建到就绪 75 秒，容器启动到就绪 36 秒。共机两轮均由 `/readyz` 观测到 `1 → 2 → 3 → 4`，首路从 Pod 创建算约 33–34 秒，4 路全部就绪约 107–111 秒。两轮 Kubernetes FunASR Pod Ready 均为 45 秒，Docling 均为 26 秒。首轮共机在只就绪一路时接单，模型处理 89.56 秒。第二轮共机在 4 路全部就绪后接单，模型处理 41.84 秒。
+
+所有转写均完成领取、ACK 和 410 回查，Docling 返回非空解析结果且无文件错误。两个工作负载均无重启。测试使用隔离 Pod、回环请求和 Docling 本地存储模式，业务 Worker 与 OSS 不在这轮验收范围内。试跑资源已清理，节点池保持一台。
+
 ## 已部署后的镜像更新
 
 日常发布以通过 CI 的 Git SHA 构建镜像。新镜像推送 ACR 后，使用返回的 `IMAGE` 更新受影响的 Deployment。配置、Service 和迁移分别随实际变更处理。完成既有预检后，若这次仅有兼容的 API 变更，测试实例可直接更新 API 镜像并检查滚动结果。

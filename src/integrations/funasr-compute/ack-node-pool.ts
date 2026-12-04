@@ -3,11 +3,13 @@ import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { RetryOptions, RuntimeOptions } from '@darabonba/typescript';
 
 export type AckNodePoolSize = 0 | 1;
+export type AckEndpointMode = 'public' | 'vpc';
 
 export interface AckNodePoolSnapshot {
   desiredSize: AckNodePoolSize;
   totalNodes: number;
   state: string;
+  name?: string;
 }
 
 export interface AckNodePool {
@@ -19,6 +21,7 @@ export interface AckNodePoolConnection {
   regionId: string;
   clusterId: string;
   nodePoolId: string;
+  endpointMode?: AckEndpointMode;
   credentials: () => Promise<{ accessKeyId: string; accessKeySecret: string; securityToken?: string }>;
 }
 
@@ -55,7 +58,8 @@ export class AliyunAckNodePool implements AckNodePool {
     }
     this.connection = { ...connection };
     this.path = `/clusters/${clusterId}/nodepools/${nodePoolId}`;
-    this.endpoint = loopback?.host ?? `cs.${regionId}.aliyuncs.com`;
+    const service = connection.endpointMode === 'vpc' ? 'cs-vpc' : 'cs';
+    this.endpoint = loopback?.host ?? `${service}.${regionId}.aliyuncs.com`;
     this.protocol = loopback ? 'HTTP' : 'HTTPS';
   }
 
@@ -120,7 +124,8 @@ export class AliyunAckNodePool implements AckNodePool {
       throw new AckNodePoolError('FUNASR_ACK_POOL_INELIGIBLE');
     }
     if (!state) throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
-    return { desiredSize, totalNodes, state };
+    const name = safe(info.name);
+    return { desiredSize, totalNodes, state, ...(name ? { name } : {}) };
   }
 
   async setDesiredSize(size: AckNodePoolSize, signal?: AbortSignal): Promise<void> {

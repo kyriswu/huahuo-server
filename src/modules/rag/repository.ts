@@ -1,3 +1,4 @@
+import { configuredDocumentAck } from '../../config/processing-nodes.js';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import {resolveTraceId} from '../../lib/trace.js';
@@ -115,7 +116,10 @@ export class RagIngestionRepository {
       if(sourceResource)await tx.query('UPDATE rag_ingestion_versions SET source_object_key=$2,source_sha256=$3,source_size=$4 WHERE id=$1',[versionId,sourceResource.object_key,sourceResource.sha256,sourceResource.size_bytes]);
       if(sourceResource)await attachResource(tx,scope.userId,input.sourceResourceId!,'document-source',versionId,workspace.id);
       await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [inputId, scope.userId, workspace.id, JSON.stringify({ versionId })]);
-      await tx.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'rag.document-ingest','content',$4,'queued',$5,$6)", [taskId, scope.userId, workspace.id, inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+      await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
+        VALUES($1,$2,$3,'rag.document-ingest','content',$4,'queued',$5,$6,$7)`,
+      [taskId, scope.userId, workspace.id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
+        configuredDocumentAck(this.appConfig.processingNodes)?.nodeId]);
       await enqueueIntent(tx, taskId);
       await event(tx, taskId);
       return { jobId: taskId, documentVersionId: versionId, status: 'RECEIVED', reused: false };

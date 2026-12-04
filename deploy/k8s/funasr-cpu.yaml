@@ -1,4 +1,4 @@
-# Optional test cluster workload. Use the same node pool ID as the Worker.
+# 测试环境与 Docling 共用按需启停的 nodepool-cpu。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,20 +23,34 @@ spec:
       # imagePullSecrets:
       #   - name: funasr-acr-pull
       terminationGracePeriodSeconds: 630
+      tolerations:
+        - key: huahuo.io/compute
+          operator: Equal
+          value: cpu
+          effect: NoSchedule
       nodeSelector:
         kubernetes.io/arch: amd64
         alibabacloud.com/nodepool-id: REPLACE_WITH_TEST_NODE_POOL_ID
       containers:
         - name: funasr
-          # The image starts one uvicorn process and sizes its CPU engine pool automatically.
-          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr@sha256:55fb60501724377f844866398ceb82360e45f2698e51280b8330f7f501e5d7b2
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr@sha256:c97977df9bf1b693c22210754a94a337de95a0c7ea1849d9055b53b47f51de51
           ports:
             - name: http
               containerPort: 8000
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              memory: 16Gi
           env:
+            - name: CPU_WORKERS
+              value: "auto"
+            - name: CPU_THREADS
+              value: "4"
             - name: API_TOKEN
               valueFrom:
                 secretKeyRef:

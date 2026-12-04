@@ -13,12 +13,12 @@ import { finalizeTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { FunAsrAllocations } from './allocations.js';
-import type { FunAsrAckCoordinator } from './ack-coordinator.js';
+import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
 import { assetInput, type FunAsrJob, type FunAsrStore } from './store.js';
 
 type Settings = Extract<FunAsrWorkflowConfig, { role: 'worker' }>;
-type Capacity = { compute: FunAsrCompute } | { coordinator: FunAsrAckCoordinator; store: FunAsrNodePoolStore };
+type Capacity = { compute: FunAsrCompute } | { coordinator: AckNodePoolCoordinator; store: FunAsrNodePoolStore };
 interface AudioResource {
   object_key: string; object_version: string; mime_type: string; size_bytes: string; file_name: string;
 }
@@ -27,7 +27,7 @@ const retryMs = (attempts: number) => Math.min(60_000, 3000 * 2 ** Math.min(5, a
 
 export class FunAsrJobs implements ExternalTaskExecutor {
   private readonly allocations?: FunAsrAllocations;
-  private readonly ack?: Extract<Capacity, { coordinator: FunAsrAckCoordinator }>;
+  private readonly ack?: Extract<Capacity, { coordinator: AckNodePoolCoordinator }>;
 
   constructor(private readonly pool: pg.Pool, private readonly config: Settings,
     private readonly capacity: Capacity, private readonly client: FunAsrClient,

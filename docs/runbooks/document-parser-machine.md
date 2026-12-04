@@ -1,5 +1,19 @@
 # 处理节点按需运行
 
+文档解析由 `huahuo-doc-parse` 提供。该项目使用 Docling 和 CPU 推理，支持 ARM64 与 AMD64。Server 支持已登记的 CPU ECS 和按任务管理的 ACK CPU 节点池。 [解析服务源码](https://github.com/kyriswu/huahuo-doc-parse/blob/main/README.md)
+
+## ACK CPU 按任务申请和回收
+
+测试环境可将 Docling 和 FunASR 部署在同一个按量 ACK 节点池。两份 Deployment 填入同一个节点池 ID，各自保留 Service 和并发配置。Worker 沿用现有 RAM 身份调用 `DescribeClusterNodePoolDetail`、`ModifyClusterNodePool`，让物理节点数在 0 和 1 之间切换。 [共享部署配置](../../deploy/k8s/README.md#测试-cpu-服务共用单节点)
+
+在各 Server 角色使用同一份 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置，开启 `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true` 和 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。文档地址为 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS` 默认 900 秒，`PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY` 默认 2，与 Docling 的 `DOCLING_MAX_ACTIVE_JOBS` 一致。共池模式中，`PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` 为两种任务共用的空闲窗口，默认 300 秒。 [环境示例](../../deploy/k8s/config/common.env.example) · [上游部署与调用](https://github.com/kyriswu/huahuo-doc-parse/blob/main/docs/usage.zh-CN.md)
+
+Docling 采用单副本和 `Recreate`，`/ready` 通过才接收任务。清单引用部署准备的 `docling-cpu-runtime` Secret，其中的 OSS 地址、Bucket、写入前缀和凭据与现有服务约定一致。`DOCLING_CALLBACK_ALLOWED_HOSTS` 包含 Server `API_SERVICE_BASE_URL` 的主机名。通过已有 ACR 身份拉取锁定的多架构镜像。Service 使用 ClusterIP，NetworkPolicy 允许同命名空间的 Server Worker 和 Admin 调用。
+
+API 创建需要文档解析的业务任务时，在同一事务登记目标节点。Worker 每轮协调都能看到尚未领取的任务。领取后，节点分配记录在同一事务接替排队标记。等待扩容和模型就绪期间，解析任务让出 Worker 执行槽。远端 `/extract-async` 受理后，任务继续由原服务回调或查询。提交、解析、结果领取、取消确认和结果未知的请求都持有占用。共享池同时核对语音任务和文档分配，两边占用均清空且空闲窗口结束后才申请缩容，ACK 回读归零后显示「待命」。文档解析和语音转写可在「运行配置 → 处理节点」查看各自的队列和节点状态。
+
+切换部署前等原服务的在途解析和结果领取完成，保留旧节点直到已有任务结算。替换文档池、Service 地址、并发或镜像前，先排空旧 Docling 任务并等节点池回到零。对结果未知的请求，使用原服务或持久回调记录核实终态后再结算。管理后台试用也占用解析节点。试用进程异常退出且远端结果未知时，需核实远端终态才能释放该次占用。
+
 2026-11-15 起，正式配置入口为 PostgreSQL + Admin「运行配置」。节点登记、业务参数、ENV 边界、API 与部署验收点以 [运行配置手册](runtime-configuration.md) 为准。旧 DOCUMENT_PARSER 环境项不再控制生产目标。
 
 每个 Worker 复用一个 `ProcessingNodes(pool, config)`，按节点复用 Redis 连接；Scheduler 在同一角色内为各登记节点维护事件监听，约 30 秒刷新登记列表，不增加新容器。示意：
@@ -14,7 +28,7 @@ const result = await nodes.withNode('document', {requestId, fingerprint}, async 
 // 优雅退出、等待业务任务结束后：await nodes.close()
 ```
 
-正式文档业务已经通过 ManagedDocumentExtractor 接入，不应以示例替代其 bound/intent/job 恢复协议。`withNode('audio',...)` 是通用占用边界，具体音频协议需另行实现。
+正式文档业务由 `ManagedDocumentExtractor` 使用 `bound`、`intent` 和 `job` 记录恢复异步解析。语音转写由 FunASR Worker 协调。 [转写算力手册](funasr-compute.md)
 
 ## 机器级协调与安全停机
 

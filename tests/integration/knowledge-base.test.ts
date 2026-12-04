@@ -1,3 +1,4 @@
+import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {createHash,randomUUID} from 'node:crypto';
@@ -65,6 +66,48 @@ async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。
 beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:url}));await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true,"rag.embeddingBatchSize":2,"rag.embeddingMaxRetries":0}'::jsonb,revision=revision+1`);});
 afterAll(async()=>{await queries.close();await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing'-'rag.embeddingBatchSize'-'rag.embeddingMaxRetries',revision=revision+1`);await Promise.all([pool.end(),wp.end(),root.end()]);await rm(temp,{recursive:true,force:true});});
 describe('two-mode knowledge indexing with real dependencies and deterministic model',()=>{
+ it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
+  const ackConfig=loadConfig('api-server',{...env,
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'http://docling-cpu.ns-applications.svc:8080'});
+  const ack=ackConfig.processingNodes.documentAck!;
+  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack,ack.nodeId);
+  const text=new TextIngestionService(pool,ackConfig),rag=new RagIngestionRepository(pool,ackConfig);
+  const {scope}=await fixture();
+  const file={ossUrl:'https://fixture.test/source.pdf',fileName:'source.pdf',mimeType:'application/pdf'};
+  const created=await rag.create(scope,file);
+  await rag.create(scope,file);
+  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:file.ossUrl},randomUUID());
+  await text.create(scope,{source_type:'MANUAL_INPUT',raw_content:'manually typed'},randomUUID());
+  expect(await store.counts()).toEqual({queued:2,active:0});
+
+  const requestId=created.jobId+':parse:1';
+  await expect(nodes.bind(requestId,'document',{taskId:created.jobId,nodeId:randomUUID()})).rejects.toMatchObject({code:'PROCESSING_NODE_NOT_FOUND'});
+  expect(await store.counts()).toEqual({queued:2,active:0});
+  await nodes.bind(requestId,'document',{taskId:created.jobId});
+  expect(await store.counts()).toEqual({queued:2,active:0});
+  expect((await wp.query('SELECT pending_document_node_id FROM tasks WHERE id=$1',[created.jobId])).rows[0].pending_document_node_id).toBeNull();
+  await wp.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1',[requestId]);
+  expect(await store.counts()).toEqual({queued:1,active:1});
+
+  const failFile=()=>root.query("UPDATE tasks SET state='failed' WHERE id=(SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1)",[upload.id]);
+  await failFile();
+  expect(await store.counts()).toEqual({queued:0,active:1});
+  await text.retry(scope,upload.id,randomUUID());
+  expect(await store.counts()).toEqual({queued:1,active:1});
+  await failFile();
+  await root.query("UPDATE text_ingestion_jobs SET raw_content='already parsed' WHERE id=$1",[upload.id]);
+  await text.retry(scope,upload.id,randomUUID());
+  expect(await store.counts()).toEqual({queued:0,active:1});
+
+  const cancelled=await rag.create(scope,{...file,idempotencyKey:randomUUID()});
+  expect(await store.counts()).toEqual({queued:1,active:1});
+  await rag.action(scope,cancelled.jobId,'delete');
+  expect(await store.counts()).toEqual({queued:0,active:1});
+  await nodes.settle(requestId);
+  expect(await store.counts()).toEqual({queued:0,active:0});
+ });
  it('refreshes cached recall parameters without closing a client still used by an earlier query',async()=>{
   // This cache-lifetime probe wraps the deterministic index; populate that same
   // index even when the rest of the suite uses the real ephemeral Milvus.

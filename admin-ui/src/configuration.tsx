@@ -1,14 +1,15 @@
-import {Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tabs} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tabs} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
 import {DocumentTrial} from './document-trial';
+import {ComputeStatusPanel} from './compute-status';
 import './configuration.css';
 
 type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type SettingsCategory=Exclude<Category,'document'>;
 type Values=Record<string,unknown>;
 interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string';min?:number;max?:number;options?:string[];effect:string;}
-interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
+interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
 interface Node {id:string;name:string;capabilities:('document'|'audio')[];resourceClass:'cpu'|'gpu';mode:'ecs'|'always-on';regionId:string|null;instanceId:string|null;privateIp:string|null;baseUrl:string;healthPath:string;tokenEnv:string|null;concurrency:number;idleSeconds:number;startupSeconds:number;queueSeconds:number;revision:number;eciFallback?:Record<string,unknown>|null;documentApi?:DocumentApi;}
@@ -17,10 +18,6 @@ const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '�
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
 const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检索',tasks:'任务策略',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
 const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析',deterministic:'测试提供器（仅开发/测试）',llm:'LLM（尚未接入）',dify:'Dify（尚未接入）'};
-function nodeCapabilities(node: Node) {
-  return `${node.resourceClass.toUpperCase()} · ${node.capabilities.map(capability => capability === 'document' ? '文档' : '音频').join(' / ')}`;
-}
-
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
   const state = status?.reason === 'STATUS_CHECKING' ? undefined : status?.state;
   const label = state ? nodeStatusLabels[state] : checking || status ? '检测中' : '待检测';
@@ -92,7 +89,7 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
 function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStatus}:{node:Node;editable:boolean;cloudEnabled:boolean;refreshKey:number;onSave:(node:Node,revision:number)=>Promise<void>;onStart:(id:string)=>Promise<{taskId:string;state:string}>;onStatus:(id:string,status:NodeStatus)=>void}){
  type Fields=Node&{eciFallbackJson:string;documentParametersJson:string};
  const [form]=Form.useForm<Fields>();const mode=Form.useWatch('mode',form)??node.mode;
- const resourceClass=Form.useWatch('resourceClass',form)??node.resourceClass,capabilities=Form.useWatch('capabilities',form)??node.capabilities;
+ const resourceClass=Form.useWatch('resourceClass',form)??node.resourceClass,capabilities=node.capabilities;
  const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);
  const [status,setStatus]=useState<NodeStatus>();const [statusAttempt,setStatusAttempt]=useState(0);const [starting,setStarting]=useState(false);
  useEffect(()=>{
@@ -176,9 +173,6 @@ function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStat
           <details className="node-advanced">
             <summary>高级设置</summary>
             <div className="node-fields">
-              <Form.Item name="capabilities" label="处理类型" rules={[{ required: true, message: '至少选择一种类型。' }]}>
-                <Checkbox.Group options={[{ label: '文档', value: 'document' }, { label: '音频', value: 'audio' }]} />
-              </Form.Item>
               <Form.Item name="resourceClass" label="计算资源">
                 <Select options={[{ value: 'cpu', label: 'CPU' }, { value: 'gpu', label: 'GPU' }]} />
               </Form.Item>
@@ -213,7 +207,7 @@ function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStat
                 <Input.TextArea rows={6} spellCheck={false} className="font-mono text-xs" />
               </Form.Item>}
             <p className="configuration-help">节点 <code>{node.id}</code></p>
-            <p className="configuration-help">已分配任务保留原节点和调用参数。修改机器地址、唤醒方式或并发前需先排空任务。音频协议尚未接入。</p>
+            <p className="configuration-help">已分配任务保留原节点和调用参数。修改机器地址、唤醒方式或并发前需先排空任务。</p>
           </details>
           <div className="configuration-footer node-footer">
             {editable && <Button type="primary" htmlType="submit" loading={saving}>保存节点配置</Button>}
@@ -231,7 +225,7 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
  const [nodeStatuses,setNodeStatuses]=useState<Record<string,NodeStatus>>({});
  const nodeStatusChanged=useCallback((id:string,status:NodeStatus)=>setNodeStatuses(current=>({...current,[id]:status})),[]);
  function failed(cause:unknown){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();setError(errorText(cause));}
- useEffect(()=>{const controller=new AbortController();setLoading(true);setError(undefined);Promise.all([adminRequest<Configuration>('configuration',{signal:controller.signal}),adminRequest<{items:Node[]}>('processing-nodes',{signal:controller.signal})]).then(([config,list])=>{if(!controller.signal.aborted){setData(config);setNodes(list.items);setSelected(list.items[0]);setLoading(false);}},cause=>{if(!controller.signal.aborted){failed(cause);setLoading(false);}});return()=>controller.abort();},[attempt,onSessionExpired]);
+ useEffect(()=>{const controller=new AbortController();setLoading(true);setError(undefined);Promise.all([adminRequest<Configuration>('configuration',{signal:controller.signal}),adminRequest<{items:Node[]}>('processing-nodes',{signal:controller.signal})]).then(([config,list])=>{if(!controller.signal.aborted){const documentNodes=list.items.filter(node=>node.capabilities.includes('document'));setData(config);setNodes(documentNodes);setSelected(documentNodes[0]);setLoading(false);}},cause=>{if(!controller.signal.aborted){failed(cause);setLoading(false);}});return()=>controller.abort();},[attempt,onSessionExpired]);
  const headers={'Content-Type':'application/json','X-CSRF-Token':csrfToken??''};
  async function saveSettings(category:SettingsCategory,values:Values){try{const updated=await adminRequest<Pick<Configuration,'revision'|'values'|'updatedAt'>>(`configuration/${category}`,{method:'PUT',headers,body:JSON.stringify({revision:data!.revision,values})});setData(current=>current?{...current,...updated}:current);}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
  async function startNode(id:string){try{return await adminRequest<{taskId:string;state:string}>(`processing-nodes/${id}/start`,{method:'POST',headers});}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
@@ -241,37 +235,40 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
       key: 'nodes',
       label: '处理节点',
       children: (
-        <div className="node-layout">
-          <aside className="surface min-w-0" aria-label="处理节点列表">
-            <div className="surface-heading configuration-heading">
-              <h2 id="processing-nodes-title">节点列表</h2>
-              <span className="configuration-meta">{nodes.length} 个</span>
-            </div>
-            {nodes.length > 0 && <div className="node-picker">
-              <select aria-labelledby="processing-nodes-title" value={selected?.id ?? ''}
-                onChange={event => setSelected(nodes.find(node => node.id === event.target.value))}>
-                {nodes.map(node => <option value={node.id} key={node.id}>{node.name} · {nodeCapabilities(node)}</option>)}
-              </select>
-            </div>}
-            {nodes.length > 0 && <ul className="node-list">
-              {nodes.map(node => <li key={node.id}>
-                <button type="button" className="node-option" aria-pressed={selected?.id === node.id} onClick={() => setSelected(node)}>
-                  <span className="node-option-name">{node.name}</span>
-                  <span className="node-option-meta">
-                    <span>{nodeCapabilities(node)}</span>
-                    <NodeState status={nodeStatuses[node.id]} checking={selected?.id === node.id} />
-                  </span>
-                </button>
-              </li>)}
-            </ul>}
-            <p className="node-list-note">实例状态与解析 API 连通性分别检查。节点清单随代码发布维护。</p>
-          </aside>
-          {selected ? <NodeEditor key={selected.id} node={selected} editable={editable} cloudEnabled={data.bootstrap.cloudControlEnabled}
-            refreshKey={attempt} onSave={saveNode} onStart={startNode} onStatus={nodeStatusChanged} />
-            : <section className="surface configuration-body">
-              <h2 className="font-semibold">尚未配置节点</h2>
-              <p className="mt-2 text-console-muted">节点清单由代码发布维护。</p>
-            </section>}
+        <div className="grid gap-5">
+          <ComputeStatusPanel workload="asr" onSessionExpired={onSessionExpired} />
+          {data.bootstrap.documentAckEnabled ? <ComputeStatusPanel workload="document-parser" onSessionExpired={onSessionExpired} /> : <div className="node-layout">
+            <aside className="surface min-w-0" aria-label="文档解析节点列表">
+              <div className="surface-heading configuration-heading">
+                <h2 id="processing-nodes-title">文档解析节点</h2>
+                <span className="configuration-meta">{nodes.length} 个</span>
+              </div>
+              {nodes.length > 0 && <div className="node-picker">
+                <select aria-labelledby="processing-nodes-title" value={selected?.id ?? ''}
+                  onChange={event => setSelected(nodes.find(node => node.id === event.target.value))}>
+                  {nodes.map(node => <option value={node.id} key={node.id}>{node.name} · {node.resourceClass.toUpperCase()}</option>)}
+                </select>
+              </div>}
+              {nodes.length > 0 && <ul className="node-list">
+                {nodes.map(node => <li key={node.id}>
+                  <button type="button" className="node-option" aria-pressed={selected?.id === node.id} onClick={() => setSelected(node)}>
+                    <span className="node-option-name">{node.name}</span>
+                    <span className="node-option-meta">
+                      <span>{node.resourceClass.toUpperCase()}</span>
+                      <NodeState status={nodeStatuses[node.id]} checking={selected?.id === node.id} />
+                    </span>
+                  </button>
+                </li>)}
+              </ul>}
+              <p className="node-list-note">实例状态与解析 API 连通性分别检查。节点清单随代码发布维护。</p>
+            </aside>
+            {selected ? <NodeEditor key={selected.id} node={selected} editable={editable} cloudEnabled={data.bootstrap.cloudControlEnabled}
+              refreshKey={attempt} onSave={saveNode} onStart={startNode} onStatus={nodeStatusChanged} />
+              : <section className="surface configuration-body">
+                <h2 className="font-semibold">尚未配置文档解析节点</h2>
+                <p className="mt-2 text-console-muted">节点清单由代码发布维护。</p>
+              </section>}
+          </div>}
         </div>
       ),
     },
@@ -284,7 +281,7 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
             <h2>{label}</h2>
           </div>
           <div className="configuration-body document-entry">
-            <p>使用处理节点上已保存的调用方式和提取参数试用解析服务。</p>
+            <p>{data.bootstrap.documentAckEnabled ? '文档试用按需申请 CPU 算力，并使用 Docling 服务的默认解析参数。' : '使用处理节点上已保存的调用方式和提取参数试用解析服务。'}</p>
             <div className="flex flex-wrap gap-2">
               <Button type="primary" disabled={!editable} onClick={() => setTrialOpen(true)}>文档解析试用</Button>
               <Button onClick={() => setTab('nodes')}>管理处理节点</Button>

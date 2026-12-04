@@ -3,13 +3,27 @@ import type pg from 'pg';
 import {config} from '../helpers.js';
 import {defaults,validateValues,applyValues,rejectSecrets} from '../../src/modules/runtime-settings/registry.js';
 import {extractionConfig} from '../support/extraction-config.js';
-import {nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
+import {documentAckNode,nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {loadProcessingNodesConfig} from '../../src/config/processing-nodes.js';
 import {snapshotForSource,kbEmbedding} from '../../src/modules/kb/profile.js';
 
 const node:ProcessingNode={id:'11111111-1111-4111-8111-111111111111',name:'GPU node',capabilities:['document'],resourceClass:'gpu',mode:'ecs',regionId:'cn-beijing',instanceId:'i-unit12345678',privateIp:'172.18.102.103',baseUrl:'http://172.18.102.103:8000',healthPath:'/health',tokenEnv:null,concurrency:1,idleSeconds:60,startupSeconds:600,queueSeconds:3600,revision:1};
 describe('typed runtime registry (no database/cloud)',()=>{
+ it('uses one stable ACK document identity, checks /ready, and rejects external origins',()=>{
+  const env={APP_ENV:'test',PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np0123456789',
+   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'http://docling-cpu.ns-applications.svc.cluster.local:8000'};
+  const bootstrap=loadProcessingNodesConfig(env);
+  expect(loadProcessingNodesConfig({}).documentAck).toBeUndefined();
+  expect(()=>loadProcessingNodesConfig({...env,APP_ENV:'production'})).toThrow('INVALID_CONFIG:APP_ENV');
+  const ack=bootstrap.documentAck!;
+  const snapshot=documentAckNode(ack);
+  expect(snapshot.id).toBe(loadProcessingNodesConfig(env).documentAck?.nodeId);
+  expect(snapshot).toMatchObject({resourceClass:'cpu',capabilities:['document'],healthPath:'/ready'});
+  expect(nodeConfig(snapshot,bootstrap)).toMatchObject({baseUrl:env.PROCESSING_NODE_DOCUMENT_ACK_BASE_URL,healthPath:'/ready',concurrency:2});
+  expect(()=>loadProcessingNodesConfig({...env,PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'https://parser.example.com'})).toThrow('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+ });
  it('keeps seeded nodes unavailable when local processing is disabled',async()=>{
   const bootstrap=loadProcessingNodesConfig({PROCESSING_NODES_ENABLED:'false',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true'});
   expect(bootstrap).toMatchObject({enabled:false,cloudControlEnabled:false});

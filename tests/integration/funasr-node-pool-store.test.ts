@@ -3,26 +3,30 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 import { FunAsrNodePoolStore, type FunAsrNodePoolState } from '../../src/modules/funasr/node-pool-store.js';
+import { DocumentAckNodePoolStore } from '../../src/modules/processing-nodes/document-ack.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 
 const database = process.env.TEST_DATABASE_MIGRATION_URL;
 const workerDatabase = process.env.TEST_DATABASE_WORKER_URL;
+const adminDatabase = process.env.TEST_DATABASE_ADMIN_URL;
 function isolated(url: string | undefined): url is string {
   return !!url && new URL(url).hostname === '127.0.0.1' && /^\/huahuo_test_[a-z0-9_]+$/u.test(new URL(url).pathname);
 }
-if (!isolated(database) || !isolated(workerDatabase) || new URL(database).pathname !== new URL(workerDatabase).pathname) {
+if (!isolated(adminDatabase) || !isolated(database) || !isolated(workerDatabase)
+  || new URL(adminDatabase).pathname !== new URL(database).pathname || new URL(workerDatabase).pathname !== new URL(database).pathname) {
   throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
 }
 const migrationConfig = loadTestConfig('migrate', { DATABASE_URL: database });
 const migrator = poolFor(migrationConfig);
 const worker = new pg.Pool({ connectionString: workerDatabase });
+const admin = new pg.Pool({ connectionString: adminDatabase });
 const replica = new pg.Pool({ connectionString: workerDatabase });
 const target = () => ({ regionId: 'cn-beijing', clusterId: 'c-' + randomUUID(), nodePoolId: 'np-' + randomUUID() });
 
 beforeAll(() => migrate(migrationConfig), 20_000);
-afterAll(() => Promise.all([migrator.end(), worker.end(), replica.end()]));
+afterAll(() => Promise.all([migrator.end(), worker.end(), replica.end(), admin.end()]));
 
 describe('FunASR node pool coordination', () => {
   it('serializes one pool across replicas and persists intent before the lock is released', async () => {
@@ -71,6 +75,41 @@ describe('FunASR node pool coordination', () => {
     await expect(first.withLock(async () => undefined)).resolves.toBe(true);
   });
 
+  it('shares one physical lock and idle window across workloads while persisting separate capacities', async () => {
+    const poolTarget = target();
+    const asr = new FunAsrNodePoolStore(worker, poolTarget);
+    const document = new DocumentAckNodePoolStore(replica, poolTarget, randomUUID());
+    const adminDocument = new DocumentAckNodePoolStore(admin, poolTarget, randomUUID());
+    const startedAt = new Date('2026-12-01T08:00:00Z');
+    const idleSince = new Date('2026-12-01T08:01:00Z');
+    await asr.withLock(async (initial, save, client) => {
+      expect(await document.withLock(async () => { throw new Error('competing coordinator'); })).toBe(false);
+      expect(await transaction(replica, tx => document.tryLockTransaction(tx))).toBe(false);
+      await save({ ...initial, startedAt, readyAt: startedAt, maxConcurrency: 2, idleSince });
+      await expect(document.read(client)).resolves.toMatchObject({ startedAt, idleSince, readyAt: null, maxConcurrency: null });
+      await save({ ...initial, startedAt, readyAt: startedAt, maxConcurrency: 2, idleSince },
+        { readyAt: idleSince, maxConcurrency: 6, startupTimedOut: true });
+    });
+    await expect(asr.read()).resolves.toMatchObject({ readyAt: startedAt, maxConcurrency: 2, startupTimedOut: false });
+    await expect(document.read()).resolves.toMatchObject({ readyAt: idleSince, maxConcurrency: 6, startupTimedOut: true });
+    await transaction(admin, async tx => {
+      expect(await adminDocument.tryLockTransaction(tx)).toBe(true);
+      expect((await adminDocument.read(tx)).idleSince).toEqual(idleSince);
+      await adminDocument.markBusy(tx);
+    });
+    expect((await asr.read()).idleSince).toBeNull();
+    await expect(admin.query('UPDATE public.funasr_ack_node_pools SET desired_operation=NULL WHERE pool_key=$1',
+      [asr.key])).rejects.toMatchObject({ code: '42501' });
+
+    await asr.withLock(async (state, save) => {
+      // Invalidate both gates before a resize, even if the response is then lost.
+      await save({ ...state, readyAt: null, maxConcurrency: null, desiredOperation: 0, operationAt: idleSince });
+    });
+    for (const store of [asr, document]) {
+      await expect(store.read()).resolves.toMatchObject({ desiredOperation: 0, readyAt: null, maxConcurrency: null });
+    }
+  });
+
   it('counts only eligible queued jobs and unfinished slots belonging to the configured pool', async () => {
     const first = new FunAsrNodePoolStore(worker, target());
     const second = new FunAsrNodePoolStore(worker, target());
@@ -115,8 +154,12 @@ describe('FunASR node pool coordination', () => {
     const index = (await worker.query(`SELECT indexdef FROM pg_indexes WHERE schemaname='public'
       AND indexname='funasr_jobs_ack_pool_unfinished'`)).rows[0];
     expect(index?.indexdef).toContain('(ack_pool_key) WHERE (finished_at IS NULL)');
+    const pending = (await worker.query(`SELECT indexdef FROM pg_indexes WHERE schemaname='public'
+      AND indexname='tasks_pending_document_node'`)).rows[0];
+    expect(pending?.indexdef).toContain('(pending_document_node_id) WHERE');
+    expect(pending?.indexdef).toContain('cancel_requested_at IS NULL');
     const foreignKeys = (await worker.query(`SELECT conname FROM pg_constraint WHERE contype='f'
-      AND conrelid IN ('public.funasr_ack_node_pools'::regclass, 'public.funasr_jobs'::regclass)`)).rows;
+      AND conrelid IN ('public.funasr_ack_node_pools'::regclass, 'public.funasr_jobs'::regclass, 'public.tasks'::regclass)`)).rows;
     expect(foreignKeys).toEqual([]);
   });
 });

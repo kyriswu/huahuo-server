@@ -1,3 +1,11 @@
+## 文档 ACK 按需算力只读核对（2026-12-02）
+
+核对 App 本机提交 `4558c1e60987e8b3fd714831368d624e0eb44462`。`lib/features/home/data/cd_content_asset_repository.dart` 的 `createFile` 通过 `_create` 向 `/api/v1/content-assets` 提交原文件 Resource，并解析资产的 `contentStatus`。文档算力准备由 Server Worker 完成，管理端节点池状态使用独立 Admin 接口。 [解析算力手册](runbooks/document-parser-machine.md#ack-cpu-按任务申请和回收)
+
+## ASR 管理状态只读核对（2026-12-02）
+
+核对 App 提交 `4558c1e60987e8b3fd714831368d624e0eb44462` 的本机工作区，已有用户改动。`lib/features/home/data/cd_content_asset_repository.dart` 的 `createAudio` 和 `_create` 通过 `POST /api/v1/content-assets` 提交原始音频 Resource，列表和详情解析 `contentStatus`。文件 SHA-256 为 `1804680f6071296a5007d6494557d7db1469236818a6a558d00c4a331c308ebd`。节点池观测由内部 Admin API 提供，App 继续通过资产状态读取转写进度。 [管理后台状态](runbooks/funasr-compute.md#管理后台的-asr-状态)
+
 ## FunASR ACK CPU 按任务启停只读核对（2026-11-30）
 
 App HEAD 为 `fe6a02c12794029dba620ab7ffd85b1f464e4de8`，工作区干净。`lib/features/inspiration/data/inspiration_store.dart` 仍把录音落为本地 `recording.m4a`，文件 SHA-256 为 `f30eafb32c6ea6ac6c2472688cd67274fe1f88ce2d51b77e89c10875d2ed5065`。该 checkout 尚未接入云端 ASR 任务查询。

@@ -11,6 +11,8 @@ import {RuntimeSettings} from '../runtime-settings/service.js';
 import {applyValues} from '../runtime-settings/registry.js';
 import {DomainError,transaction} from '../identity/store.js';
 import {assertSuperadmin,type AdminScope} from './service.js';
+import {digest} from '../../lib/crypto.js';
+import type {ParserContext} from '../../lib/document-parser-machine/index.js';
 
 type State='running'|'completed'|'failed'|'cancelled';
 interface Trial {
@@ -32,7 +34,8 @@ export class AdminDocumentTrials {
   this.expiration=setInterval(()=>this.prune(),60000);this.expiration.unref();
  }
  async authorize(scope:AdminScope){await transaction(this.pool,tx=>assertSuperadmin(tx,scope));}
- async capabilities(){const state=await this.settings.load(),onlineNodes=(await this.nodes.list()).filter(n=>n.capabilities.includes('document')).map(n=>({id:n.id,name:n.name}));
+ private async documentNodes(){const ack=this.nodes.ackDocumentNode();return ack?[ack]:(await this.nodes.list()).filter(n=>n.capabilities.includes('document'));}
+ async capabilities(){const state=await this.settings.load(),onlineNodes=(await this.documentNodes()).map(n=>({id:n.id,name:n.name}));
   return {parserEnabled:onlineNodes.length>0,
    retentionSeconds:TTL/1000,unavailableReason:!onlineNodes.length?'no_online_node':null,onlineNodes,configRevision:state.revision};
  }
@@ -43,7 +46,7 @@ export class AdminDocumentTrials {
   let source:ReturnType<typeof sourceFromUrl>;
   try{source=sourceFromUrl(input.url,config);}catch(e){if(e instanceof DocumentPreparationError)throw new DomainError(400,e.code);throw e;}
   if(!supported.test(source.fileName))throw new DomainError(400,'ADMIN_TRIAL_FILE_INVALID');
-  const node=(await this.nodes.list()).find(n=>n.capabilities.includes('document'));
+  const [node]=await this.documentNodes();
   if(!node)throw new DomainError(503,'ADMIN_TRIAL_PARSER_NOT_CONFIGURED');
   // Re-check after capability reads so concurrent submissions cannot both enter.
   if(this.closed||[...this.jobs.values()].some(j=>j.state==='running'))throw new DomainError(429,'ADMIN_TRIAL_BUSY');
@@ -56,18 +59,24 @@ export class AdminDocumentTrials {
    job.controller.signal.throwIfAborted();job.phase='parsing';this.changed(job);const parsing=performance.now();
    const target=nodeConfig(node,config.processingNodes),extraction=nodeDocumentConfig(node);
    job.nodeId=node.id;job.configHash=extraction.configHash;
-   // Probe the configured API directly. User task admission, machine power,
-   // durable callbacks and restart recovery belong to the business workflow.
-   if(target.healthPath)try{
-    const healthy=await new ServiceHttpClient({fetchImpl:fetchTrial,dependency:'processing_node',operation:'health'}).request(new URL(target.baseUrl.replace(/\/$/,'')+target.healthPath),{method:'GET',headers:target.apiToken?{Authorization:`Bearer ${target.apiToken}`}:{},signal:job.controller.signal},{timeoutMs:5000},async response=>response.ok);
-    if(!healthy)throw Error('NOT_READY');
-   }catch{throw new DomainError(503,'ADMIN_TRIAL_SERVICE_UNREACHABLE');}
-   job.result=await new DocumentExtractionClient(extraction,fetchTrial).extract([{
+   const extract=(context:ParserContext)=>new DocumentExtractionClient(extraction,fetchTrial).extract([{
     ...source,source_resource_id:job.id,parse_run_id:randomUUID(),
-   }],{baseUrl:target.baseUrl,headers:target.apiToken?{Authorization:`Bearer ${target.apiToken}`}:{},signal:job.controller.signal},{
+   }],context,{
     beforeSubmit:async()=>{job.controller.signal.throwIfAborted();},submitted:async id=>{job.remoteJobId=id;},
     cancellation:async()=>job.cancelRequested?'send':false,
    });
+   if(node.ackPool){
+    job.phase='waiting_for_capacity';this.changed(job);
+    job.result=await this.nodes.withNode('document',{requestId:'trial:'+job.id,fingerprint:digest(job.id),nodeId:node.id,admissionSignal:job.controller.signal},async context=>{
+     job.phase='parsing';this.changed(job);return extract(context);
+    });
+   }else{
+    if(target.healthPath)try{
+     const healthy=await new ServiceHttpClient({fetchImpl:fetchTrial,dependency:'processing_node',operation:'health'}).request(new URL(target.baseUrl.replace(/\/$/,'')+target.healthPath),{method:'GET',headers:target.apiToken?{Authorization:`Bearer ${target.apiToken}`}:{},signal:job.controller.signal},{timeoutMs:5000},async response=>response.ok);
+     if(!healthy)throw Error('NOT_READY');
+    }catch{throw new DomainError(503,'ADMIN_TRIAL_SERVICE_UNREACHABLE');}
+    job.result=await extract({baseUrl:target.baseUrl,headers:target.apiToken?{Authorization:`Bearer ${target.apiToken}`}:{},signal:job.controller.signal});
+   }
    job.metrics.parseMs=performance.now()-parsing;this.finish(job,job.cancelRequested?'cancelled':'completed');
   }catch(error){const code=(error as {code?:unknown}).code;this.finish(job,job.cancelRequested?'cancelled':'failed',typeof code==='string'&&/^[A-Z][A-Z0-9_]{0,95}$/.test(code)?code:'ADMIN_TRIAL_FAILED');}
  }

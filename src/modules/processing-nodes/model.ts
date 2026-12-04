@@ -3,6 +3,8 @@ import type {ProcessingNodesConfig} from '../../config/processing-nodes.js';
 import {DomainError} from '../identity/store.js';
 import {createDocumentExtractionConfig,defaultDocumentApi,type DocumentApiSettings} from '../../config/document-extraction.js';
 import {rejectSecrets} from '../runtime-settings/registry.js';
+import type { DocumentAckConfig } from '../../config/document-ack.js';
+import type { AckPoolIdentity } from './ack-pool-store.js';
 export type {EciFallbackSettings as EciFallback} from '../../config/document-parser-eci.js';
 import {createDocumentParserEciConfig,type EciFallbackSettings as EciFallback} from '../../config/document-parser-eci.js';
 export type Capability='document'|'audio';
@@ -12,6 +14,13 @@ export interface ProcessingNode {
  concurrency:number;idleSeconds:number;startupSeconds:number;queueSeconds:number;revision:number;
  eciFallback?:EciFallback|null;
  documentApi?:DocumentApiSettings;
+ ackPool?:AckPoolIdentity;
+}
+export function documentAckNode(ack: DocumentAckConfig): ProcessingNode {
+ const { nodeId, regionId, clusterId, nodePoolId, baseUrl, concurrency, idleSeconds, startupSeconds } = ack;
+ return { id: nodeId, name: '文档解析 · ACK CPU', capabilities: ['document'], resourceClass: 'cpu', mode: 'always-on',
+  regionId: null, instanceId: null, privateIp: null, baseUrl, healthPath: '/ready', tokenEnv: null,
+  concurrency, idleSeconds, startupSeconds, queueSeconds: 3600, revision: 1, ackPool: { regionId, clusterId, nodePoolId } };
 }
 export function nodeDocumentConfig(node:ProcessingNode){
  const api=node.documentApi??defaultDocumentApi();
@@ -27,11 +36,12 @@ export function nodeConfig(node:ProcessingNode,bootstrap:ProcessingNodesConfig,r
    ||node.capabilities.some(c=>!['document','audio'].includes(c))||!Number.isSafeInteger(node.revision)||node.revision<1)throw Error();
   if(node.tokenEnv&&!/^PROCESSING_NODE_TOKEN_[A-Z0-9_]{1,64}$/.test(node.tokenEnv))throw Error();
   if(node.mode==='always-on'&&(node.instanceId||node.regionId||node.privateIp))throw Error();
+  if(node.ackPool&&(node.mode!=='always-on'||node.healthPath!=='/ready'||node.resourceClass!=='cpu'||node.capabilities.join()!=='document'))throw Error();
   const fallback=node.eciFallback;
   if(node.documentApi&&!node.capabilities.includes('document'))throw Error();
   if(node.capabilities.includes('document'))nodeDocumentConfig(node);
   if(fallback&&(node.mode!=='ecs'||node.resourceClass!=='gpu'||node.capabilities.length!==1||node.capabilities[0]!=='document'))throw Error();
-  const config=createDocumentParserConfig({mode:node.mode,baseUrl:node.baseUrl,healthPath:node.healthPath,
+  const config=createDocumentParserConfig({mode:node.mode,baseUrl:node.baseUrl,healthPath:node.healthPath,ackService:Boolean(node.ackPool),
    regionId:node.regionId??undefined,instanceId:node.instanceId??undefined,privateIp:node.privateIp??undefined,
    concurrency:node.concurrency,idleMs:node.idleSeconds*1000,startupTimeoutMs:node.startupSeconds*1000,queueTimeoutMs:node.queueSeconds*1000,
    ...bootstrap.coordination,coordinationId:node.id,credentials:bootstrap.credentials,

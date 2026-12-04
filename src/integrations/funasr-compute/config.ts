@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import type { AckEndpointMode } from './ack-node-pool.js';
 import type { KubernetesConnection } from './kubernetes.js';
 import { defaultAcsGpuHostResources, type AcsFunAsrOptions } from './types.js';
 
@@ -8,7 +9,7 @@ export type FunAsrComputeConfig =
   | { provider: 'disabled' }
   | { provider: 'fixed'; baseUrl: string }
   | { provider: 'ack-cpu'; baseUrl: string; regionId: string; clusterId: string; nodePoolId: string;
-      startupTimeoutMs: number; submissionConcurrency?: number }
+      startupTimeoutMs: number; submissionConcurrency?: number; endpointMode?: AckEndpointMode }
   | { provider: 'acs'; connection: KubernetesConnection; options: AcsFunAsrOptions };
 
 const IMAGE_REPOSITORY = 'huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr';
@@ -126,11 +127,15 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     };
     const baseUrlKey = 'FUNASR_ACK_BASE_URL';
     const concurrencyKey = 'FUNASR_ACK_SUBMISSION_CONCURRENCY';
+    const endpointModeKey = 'FUNASR_ACK_ENDPOINT_MODE';
+    const endpointMode = optional(endpointModeKey);
+    if (endpointMode !== undefined && endpointMode !== 'public' && endpointMode !== 'vpc') invalid(endpointModeKey);
     return { provider, baseUrl: readOrigin(required(baseUrlKey), baseUrlKey),
       regionId: identifier('FUNASR_ACK_REGION_ID', /^[a-z]{2,8}(?:-[a-z0-9]+)+$/u),
       clusterId: identifier('FUNASR_ACK_CLUSTER_ID', /^c[a-z0-9]{8,63}$/u),
       nodePoolId: identifier('FUNASR_ACK_NODE_POOL_ID', /^np[a-z0-9]{8,62}$/u),
       startupTimeoutMs: integer('FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS', 600, 1, 3600) * 1000,
+      ...(endpointMode && { endpointMode }),
       ...(optional(concurrencyKey) && { submissionConcurrency: integer(concurrencyKey, 1, 1, 32) }),
     };
   }

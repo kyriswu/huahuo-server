@@ -31,6 +31,10 @@ import type {Attempt} from '../../src/modules/tasks/engine.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
 import {knowledgeIndex} from '../../src/modules/kb/profile.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
+import {createWorkerAckPools} from '../../src/apps/worker.js';
+import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
+import {ComputeStatusCache} from '../../src/modules/processing-nodes/compute-status.js';
+import type {AckNodePoolSize} from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import {ParserExecutionDeferred,ParserExecutionError} from '../../src/lib/document-parser-machine/index.js';
 import type {KbSnapshot} from '../../src/modules/kb/types.js';
 import {decodeDocumentReference,encodeDocumentReference} from '../../src/modules/ingestion/document-reference.js';
@@ -103,11 +107,11 @@ let originalNodes:Record<string,unknown>[]=[];
 beforeAll(async()=>{vi.spyOn(OSS.prototype,'request').mockRejectedValue(new Error('OSS_NETWORK_FORBIDDEN'));await migrate(loadConfig('migrate',{DATABASE_URL:database}));await redis.connect();originalNodes=(await root.query('SELECT * FROM processing_nodes')).rows;await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));const address=server.address();if(!address||typeof address==='string')throw new Error('TEST_ADDRESS');baseUrl=`http://127.0.0.1:${address.port}`;});
 afterAll(async()=>{await root.query('UPDATE runtime_configuration SET "values"=\'{}\',revision=revision+1');await root.query('DELETE FROM processing_nodes');for(const row of originalNodes)await root.query('INSERT INTO processing_nodes(id,config,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5)',[row.id,JSON.stringify(row.config),row.revision,row.created_at,row.updated_at]);redis.disconnect();await root.end();await new Promise<void>(done=>server.close(()=>done()));await rm(directory,{recursive:true,force:true});});
 
-async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=false,serviceDefaults=false){
+async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=false,serviceDefaults=false,extra:Record<string,string>={}){
  scenario=state;autoCallback=state==='success'||state==='failed-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
-  RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),
+  RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
   };
  const apiConfig=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL}),workerConfig=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
  if(realKeyword)for(const cfg of [apiConfig,workerConfig])configureTestMilvus(cfg);
@@ -144,6 +148,102 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
 }
 
 describe('existing document workflows: real isolated PG/Redis/storage, loopback fake parser, no private requests',()=>{
+ it.each(['document only','shared with audio'])('holds the ACK CPU node through durable result receipt (%s)',async mode=>{
+  const shared=mode==='shared with audio',clusterId='c'+randomUUID().replaceAll('-',''),nodePoolId='np'+randomUUID().replaceAll('-','');
+  const asrOrigin='http://funasr-cpu.ns-applications.svc.cluster.local:8000';
+  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const fetchLocal=globalThis.fetch;
+  let ready=false,audioReady=false,size:AckNodePoolSize=0;
+  const resize:AckNodePoolSize[]=[];
+  const fakeAck={
+   async describe(){return {state:'active',desiredSize:size,totalNodes:size,name:'doc-cpu'};},
+   async setDesiredSize(value:AckNodePoolSize){resize.push(value);size=value;},
+  };
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin===asrOrigin){
+    expect(url.pathname).toBe('/readyz');
+    return Response.json({status:'ready',device:'cpu',max_concurrency:4},{status:audioReady?200:503});
+   }
+   if(url.origin!==origin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:ready?200:503});
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  try{
+   const s=await setup('async','pending',false,true,{
+    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:clusterId,
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:nodePoolId,PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,
+    PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+    ...(shared && {
+     FUNASR_COMPUTE_PROVIDER:'ack-cpu',FUNASR_ACK_SCALING_ENABLED:'true',FUNASR_ACK_REGION_ID:'cn-beijing',
+     FUNASR_ACK_CLUSTER_ID:clusterId,FUNASR_ACK_NODE_POOL_ID:nodePoolId,FUNASR_ACK_BASE_URL:asrOrigin,FUNASR_IDLE_MS:'1000',
+     FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),FUNASR_API_TOKEN:'fixture-token',
+    }),
+   });
+   try{
+    const ack=s.workerConfig.processingNodes.documentAck!;
+    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
+    const status=new ComputeStatusCache(s.prefix,redis,'document-parser');
+    const secondCloudClient={describe:vi.fn(fakeAck.describe),setDesiredSize:vi.fn(fakeAck.setDesiredSize)};
+    const deps={documentAckNodePool:shared?secondCloudClient:fakeAck,ackNodePool:fakeAck,cache:redis};
+    const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
+    const coordinator=pools.document!;
+    const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
+    if(shared){
+     expect(pools.audio?.coordinator).toBe(coordinator);
+     expect(replica.document).toBe(replica.audio?.coordinator);
+    }
+    await coordinator.collect();
+    expect((await status.read())?.state).toBe('standby');expect(resize).toEqual([]);
+
+    const created=await s.start();
+    expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
+    await Promise.all([coordinator.collect(),replica.document!.collect()]);await coordinator.collect();
+    expect(resize).toEqual([1]);expect((await status.read())?.state).toBe('warming_up');expect(await store.available()).toBe(false);
+    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
+    expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
+
+    ready=true;await coordinator.collect();expect(await store.available()).toBe(true);
+    if(shared)expect((await pools.audio!.store.read()).readyAt).toBeNull();
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[created.jobId]);
+    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
+    expect(postCount).toBe(1);expect(await store.counts()).toEqual({active:1,queued:0});
+    expect((await s.task(created.jobId)).external_state).toBe('submitted');
+    await coordinator.collect();expect((await status.read())?.state).toBe('working');
+    expect((await store.read()).idleSince).toBeNull();expect(resize).toEqual([1]);
+
+    const audioId=randomUUID();
+    if(shared){
+     // Persist the poll receipt in the state between result commit and remote ACK.
+     audioReady=true;
+     await s.workerPool.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,
+       ack_pool_key,remote_task_id,base_url,event_id,event_hash,delivery,asset_applied)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'poll',true)`,
+     [audioId,randomUUID(),randomUUID(),randomUUID(),randomUUID(),store.key,randomUUID(),asrOrigin,randomUUID(),'a'.repeat(64)]);
+    }
+    const [id,remote]=[...remoteJobs][0]!;await deliverCallback!(remote.callbackUrl,id,remote.response);
+    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
+    expect((await s.task(created.jobId)).state).toBe('succeeded');expect(postCount).toBe(1);
+    expect(await store.counts()).toEqual({active:0,queued:0});
+    await replica.document!.collect();expect((await status.read())?.state).toBe('idle');
+    if(shared){
+     expect(await pools.audio!.store.counts()).toEqual({active:1,queued:0});
+     expect(await pools.audio!.store.read()).toMatchObject({maxConcurrency:4,idleSince:null});
+     expect(await store.read()).toMatchObject({maxConcurrency:ack.concurrency,idleSince:null});
+     expect((await status.read())?.releaseEligibleAt).toBeNull();
+     // The last confirmation releases audio occupancy. Another replica starts the single idle window.
+     await s.workerPool.query('UPDATE funasr_jobs SET finished_at=now() WHERE task_id=$1',[audioId]);
+     await replica.audio!.coordinator.collect();
+     expect((await store.read()).idleSince).toBeInstanceOf(Date);
+    }
+    await vi.waitFor(async()=>{await coordinator.collect();expect(resize).toEqual([1,0]);},{timeout:2500,interval:100});
+    expect(secondCloudClient.describe).not.toHaveBeenCalled();
+    expect(secondCloudClient.setDesiredSize).not.toHaveBeenCalled();
+    await coordinator.collect();expect((await status.read())?.state).toBe('standby');
+   }finally{await s.close();}
+  }finally{routing.mockRestore();}
+ },15_000);
  it('runs existing authenticated PDF ingestion end to end and preserves exact KB output/receipts',async()=>{
   const s=await setup('sync');try{
    const created=await s.start(),version=(await root.query('SELECT processing_snapshot FROM rag_ingestion_versions WHERE id=$1',[created.documentVersionId])).rows[0];

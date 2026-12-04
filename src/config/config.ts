@@ -218,13 +218,26 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!['content','ai','commercial','maintenance'].includes(q)))fail('WORKER_QUEUES');
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
+  const processingNodes = loadProcessingNodesConfig(env);
+  const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
+  const documentAck = processingNodes.documentAck;
+  if (documentAck && funAsr?.role === 'worker' && funAsr.compute.provider === 'ack-cpu'
+    && documentAck.nodePoolId === funAsr.compute.nodePoolId) {
+    if (documentAck.regionId !== funAsr.compute.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
+    if (documentAck.clusterId !== funAsr.compute.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
+    if (documentAck.baseUrl === funAsr.compute.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+    if (!processingNodes.cloudControlEnabled) fail('PROCESSING_NODES_CLOUD_CONTROL_ENABLED');
+    const sharedIdleMs = documentAck.idleSeconds * 1000;
+    if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
+    funAsr.idleMs = sharedIdleMs;
+  }
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' ? loadAgentBaseUrl(env) : undefined,
     metrics: loadMetricsConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
-    processingNodes:loadProcessingNodesConfig(env),runtimeRevision:0,uploadHardMaxBytes,
-    funAsr: loadFunAsrWorkflowConfig(role, env, billingMode),
+    processingNodes, runtimeRevision:0,uploadHardMaxBytes,
+    funAsr,
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{content:2,ai:1,commercial:1,maintenance:1}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),

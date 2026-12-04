@@ -1,6 +1,14 @@
 # FunASR 算力适配器
 
-Server 的异步转写默认关闭。`ack-cpu` 在测试环境按任务启停 ACK CPU 节点池。`acs` 每轮默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。`fixed` 使用已有 GPU 服务。
+测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
+
+## 管理后台的 ASR 状态
+
+在「运行配置 → 处理节点 → ASR 语音转写」查看 Worker 上报的节点池名称、ID、区域、实际和期望节点数、排队或在途任务，以及服务就绪后的提交并发上限。已确认节点归零且工作队列为空时，页面显示「待命」，并保留算力来源、节点池信息和任务计数。在途数量包含提交、推理及等待确认的结果。
+
+后台每 5 秒读取一次只读接口 `GET /admin/api/v1/asr/compute-status`，沿用管理员会话。ACK 查询出错时，上报「节点状态暂不可用」并将节点数标为待确认。未收到 Worker 上报或上报超过 60 秒时，接口返回 `snapshot: null`，页面显示「暂无运行信息」。Worker 与 Admin 共用部署的 `REDIS_CACHE_URL` 和 `REDIS_KEY_PREFIX`。Redis 只保存短期观测，调度、扩缩容及任务状态继续由 Worker、ACK 和 PostgreSQL 协调。 [ACK 节点池观测字段](https://www.alibabacloud.com/help/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-describeclusternodepooldetail)
+
+当前状态来源为 `ack-cpu` Worker。后续 GPU 节点池可以继续使用 `ack-node-pool` 目标类型和 `gpu` 设备字段。固定机器可扩展独立的 `target.kind`，由相应适配器提供运行状态，复用同一只读接口和状态页面。
 
 ## 测试环境 ACK CPU 按任务启停
 
@@ -13,17 +21,20 @@ Server 的异步转写默认关闭。`ack-cpu` 在测试环境按任务启停 AC
 - 在启动节点前核对 Pod 的 ACR 拉取身份能访问 `huahuo/huahuo-funasr` 仓库。现有 `sa-huahuo-server` 的免密拉取在本次试跑返回 `insufficient_scope`。正式接入时使用已获该仓库拉取权限的身份或给 Deployment 引用对应的 `imagePullSecrets`。临时试跑凭据由 Job 单独引用并在清理时删除。
 - Worker 复用 `ALIYUN_RAM_ACCESS_KEY_ID`、`ALIYUN_RAM_ACCESS_KEY_SECRET` 及可选 `ALIYUN_RAM_SECURITY_TOKEN`。RAM 权限包含测试集群的 `cs:DescribeClusterNodePoolDetail` 和 `cs:ModifyClusterNodePool`。FunASR 使用可达的私网回调 origin，并配置相同的 `CALLBACK_SECRET` 和允许的回调 origin。使用集群内 API Service 时，先核对测试集群 NetworkPolicy 对该 FunASR Pod 的回调授权。切换算力来源或节点池前，先完成旧 Worker 的在途任务和回收。 [ACK 节点池接口](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-modifyclusternodepool)
 
-以下为同集群 ACK 配置示例。分别按 `deploy/k8s/config/api.env.example` 和 `worker.env.example` 放入对应的私有运行配置。Compose 沿用这些键，两个 origin 按实际私网互访地址填写。
+以下为 FunASR 的同集群 ACK 配置示例。与 Docling 共池时，两边填写相同地域、集群 ID 和节点池 ID，空闲窗口在公共配置中设置。 [共池部署配置](../../deploy/k8s/README.md#测试-cpu-服务共用单节点)
+
+分别按 `deploy/k8s/config/api.env.example` 和 `worker.env.example` 放入对应的私有运行配置。Compose 沿用这些键，两个 origin 按实际私网互访地址填写。
 
 ```dotenv
 APP_ENV=test
 FUNASR_COMPUTE_PROVIDER=ack-cpu
 FUNASR_ACK_SCALING_ENABLED=true
 FUNASR_ACK_REGION_ID=cn-beijing
+FUNASR_ACK_ENDPOINT_MODE=vpc
 FUNASR_ACK_CLUSTER_ID=c0123456789abcdef0123456789abcdef
 FUNASR_ACK_NODE_POOL_ID=np0123456789abcdef0123456789abcdef
 FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000
-FUNASR_IDLE_MS=300000
+FUNASR_IDLE_MS=
 FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS=600
 FUNASR_ACK_SUBMISSION_CONCURRENCY=
 FUNASR_COMPUTE_CALLBACK_ORIGIN=http://huahuo-api.ns-applications.svc.cluster.local:3000
@@ -31,15 +42,17 @@ FUNASR_CALLBACK_SECRET=<existing-funasr-callback-secret>
 FUNASR_API_TOKEN=<existing-funasr-api-token>
 ```
 
+测试 ACK 内的 Worker 使用 `FUNASR_ACK_ENDPOINT_MODE=vpc` 访问阿里云同地域 VPC 接入点。默认使用 `public`，适用于从 VPC 外调用的环境。 [ACK API 接入点](https://www.alibabacloud.com/help/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-endpoint)
+
 Worker 在节点池达到 `1` 且 `/readyz` 返回 HTTP 200、`status: ready`、`device: cpu` 及正整数 `max_concurrency` 后才提交。各副本在同一个数据库锁内使用 Pod 容量分配名额。`FUNASR_ACK_SUBMISSION_CONCURRENCY` 留空即随 Pod 调整。填写时取 Pod 容量与配置值中的较小值。已有测试配置若曾固定为 `1`，希望使用全部 Pod 容量时移除该值。CPU 镜像默认每路使用四个线程，并按 Pod 可见 CPU 和内存自动决定路数。上传中、提交结果未知、推理中和待确认结果均占用名额。 [FunASR 接口契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#同步转写与业务调度)
 
 429 退避至少遵守 `Retry-After`。如果还没有提交结果未知的请求，确认被拒的任务退回业务队列。202 响应丢失时，向原服务用同一业务任务 ID 作为 `Idempotency-Key`、同一份原音频和提交前持久化的回调地址重放。任务完成确认前保留所关联的原始 Resource。FunASR 在 Deployment 中通过已有 Secret 读取分别对应 Worker 的 `FUNASR_API_TOKEN` 和 API Server 的 `FUNASR_CALLBACK_SECRET`，并把 Worker 的 `FUNASR_COMPUTE_CALLBACK_ORIGIN` 加入允许的回调来源。切换镜像前先完成旧 Pod 的任务和结果确认。CPU 镜像摘要通过 Deployment 配置，`FUNASR_COMPUTE_IMAGE` 继续供 ACS 使用。
 
 FunASR 对成功和失败事件各尝试一次签名回调。Server 等远端任务 ID 落库后认领回调，提交结果事务后返回 `2xx`。早回调收到 `409` 或回调传输失败时，回调等待期结束后查询原任务。拉取到结果先使用同一幂等流程落库，再 POST ACK。已落库的回调结果也允许幂等 ACK 确认，覆盖回调 `2xx` 响应丢失。查询的 `409` 继续退避，FunASR 在 30 秒未收到 ACK 后可重新交付同一事件。`410` 会在任务锁内重读本地记录，缺少事件时将任务标记为 `FUNASR_DELIVERY_RECONCILIATION_REQUIRED` 供对账。已就绪的单实例明确报告 `404` 任务丢失时，Worker 从原始 Resource 重新排队获取当前容量，沿用业务任务 ID 并轮换回调地址。 [查询与确认契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#按任务-id-查询并确认)
 
-空闲窗口从确认排队和在途均为空后开始，默认 5 分钟。缩容请求前重读队列，节点池确认到 `0` 后才重新扩容。扩缩容意图、ACK 受理状态和空闲起点均保存在数据库中。伸缩写请求配置 15 秒超时预算，超时后根据节点池实际状态继续协调。启动预算到期会记录告警，待处理任务继续保留。若已受理的变更长时间没有完成，日志会提示核查 ACK 的变更状态，Worker 等待节点池恢复到可确认的状态。
+共享池的空闲窗口从确认语音任务、文档分配及两边待交付结果均为空后开始，默认 5 分钟。缩容请求前重读队列，节点池确认到 `0` 后才重新扩容。扩缩容意图、ACK 受理状态和空闲起点均保存在数据库中。伸缩写请求配置 15 秒超时预算，超时后根据节点池实际状态继续协调。启动预算到期会记录告警，待处理任务继续保留。若已受理的变更长时间没有完成，日志会提示核查 ACK 的变更状态，Worker 等待节点池恢复到可确认的状态。
 
-账单核对可按 `funasr.ack.ready` 的 `startupMs`、`funasr.ack.stopped` 的 `runtimeMs`、`funasr.ack.queue` 的排队和在途数量，以及 `funasr.ack.resize_failed` 的失败原因筛选 Worker 日志。`runtimeMs` 取扩容申请到观察到节点归零的时间，包括冷启动、推理、空闲窗口和缩容确认，适合与 ACK 账单时间对照。
+共池模式按 `compute.ack.resize_requested`、`compute.ack.resize_failed` 和 `compute.ack.stopped` 核对物理节点池的伸缩操作和失败原因。`compute.ack.stopped` 的 `runtimeMs` 从申请扩容算到确认节点归零，包含冷启动、推理、空闲窗口和缩容确认。分别查 `funasr.ack.ready`、`document.ack.ready` 的 `startupMs`，以及 `funasr.ack.queue`、`document.ack.queue` 的排队与在途数。独立节点池的伸缩事件使用对应服务前缀。
 
 本地单元与契约测试通过 1267 项。上一轮隔离 PostgreSQL 17.9 和 Redis 7.4.8 集成通过 479 项、跳过 7 项，其中 FunASR 工作流 9 项。迁移演练从 `0001` 升到 `0008`，重复执行无待应用迁移，业务 Schema 物理外键为 0。
 
@@ -103,7 +116,7 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_TASK_CREDITS` | 仅 api-server。每笔任务预计保留的额度，默认 0。设为正数时使用现有计费账本，任务失败或取消后释放 |
 | `FUNASR_CALLBACK_WAIT_MS` | 仅 Worker。收到 202 后等回调多久才补查，默认 120000 毫秒 |
 | `FUNASR_TASK_TIMEOUT_MS`、`FUNASR_UPLOAD_TIMEOUT_MS` | 仅 Worker。单笔转写和单次上传的等待预算，默认 1800000 和 120000 毫秒 |
-| `FUNASR_IDLE_MS` | 仅 Worker。空闲窗口，`ack-cpu` 默认 300000 毫秒，`fixed` 和 `acs` 默认 10000 毫秒 |
+| `FUNASR_IDLE_MS` | 仅 Worker。独立 `ack-cpu` 默认 300000 毫秒，`fixed` 和 `acs` 默认 10000 毫秒。共池时留空，使用公共 `PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` |
 | `FUNASR_ACK_SUBMISSION_CONCURRENCY` | 仅 ACK CPU Worker。可选并发上限 1–32，留空使用 `/readyz` 的 `max_concurrency` |
 | `FUNASR_COMPUTE_FIXED_BASE_URL` | 固定 GPU 服务的 HTTP(S) origin |
 | `FUNASR_COMPUTE_KUBE_API_URL` | ACS Kubernetes API 的私网 HTTPS origin |
