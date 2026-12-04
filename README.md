@@ -1,10 +1,12 @@
 # 花火 Server
 
-花火应用的独立后端，使用 Fastify、TypeScript/ESM、PostgreSQL、Redis 和 BullMQ。一个仓库、一份应用镜像，按 API、Admin、Worker、Scheduler 四个角色分别运行；宿主入口统一鉴权并转发，数据库迁移由一次性 `migrate` 执行。
+花火应用的独立后端，使用 Fastify、TypeScript/ESM、PostgreSQL、Redis 和 BullMQ。主服务使用同一份应用镜像，按 API、Admin、Worker、Scheduler 四个角色分别运行；宿主入口统一鉴权并转发，数据库迁移由一次性 `migrate` 执行。
 
 本文说明首次运行、依赖、服务关系、开发与发布入口。实际配置以代码、`compose.yaml` 和环境模板为准；功能状态与验收边界见 [开发进度](docs/progress.md)。
 
 业务代码、数据库、API 和文档统一使用 `ContentAsset`（资产）与 `Resource`（原文件）。底层索引模式使用 `hybrid` 和 `keyword`。 [资产与搜索术语](docs/content-assets.md)
+
+[视频音轨提取服务](services/audio-extractor/README.md) 在本仓库独立构建和部署。它由 Go HTTP 服务与 C/libav 工作进程组成，使用独立的 Compose 配置。主服务尚未自动调用该模块。
 
 ## 运行环境与工具
 

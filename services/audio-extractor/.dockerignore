@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!CMakeLists.txt
+!src/
+!src/**
+!tests/
+!tests/**
+!go.mod
+!go.sum
+!service/
+!service/*.go
