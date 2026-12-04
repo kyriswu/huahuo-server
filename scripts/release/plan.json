@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261204-content-asset-insight",
-  "baseRevision": "5a17013f0cc21ff6437cb4ecbe794f624d0a62f6",
+  "id": "20261204-insight-template-agent",
+  "baseRevision": "14b820522f9dd9e87e02a9ac2930ad20f86291df",
   "services": [
     "api-server",
     "admin",
@@ -9,13 +9,11 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [
-      "0017_content_asset_insight.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261204-content-asset-insight/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "保留 0016 纲要选择。0017 仅新增一条洞察模板场景和一个发布版本，不回填用户资产。约束和部分索引需扫描任务及运行表。"
+      "mode": "none",
+      "reason": "复用现有任务、事件和模板运行记录，无新增数据权限或回填。"
     }
   },
   "configuration": {

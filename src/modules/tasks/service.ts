@@ -3,17 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
-import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, insightKind, linkOutlineKind, isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, insightKind, linkOutlineKind, isFunAsrTask } from './model.js';
+import type { InsightExecutor } from '../content-assets/insight-executor.js';
 import { assertInsightRetry } from '../content-assets/insight.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
- return t.kind === 'demo.digest' || t.kind === linkOutlineKind || t.kind === insightKind;
+ return t.kind === 'demo.digest' || t.kind === linkOutlineKind || (t.kind === insightKind && t.error_code !== 'INSIGHT_OUTCOME_UNKNOWN');
 }
 export class TaskService {
- constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
+ constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
  async authorized(tx:pg.PoolClient,scope:Scope,id:string,locking=false) {
   await assertScope(tx,scope);
   const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.id=$1 AND t.user_id=$2 AND ((t.workspace_id IS NULL AND t.kind=ANY($3::text[])) OR w.state='ready') ${locking?'FOR UPDATE OF t':''}`,[id,scope.userId,accountAssetTaskKinds]);
@@ -35,16 +36,23 @@ export class TaskService {
  async detail(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);return {task:taskDto(t),retryActions:[{action:'runtime',title:'重试',allowed:supportsRuntimeRetry(t)&&t.state==='failed'&&t.retryable&&t.external_state==='none'&&t.attempt_no<9}]};});}
  async running(scope:Scope){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const r=await tx.query<TaskRow>("SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.user_id=$1 AND ((t.workspace_id IS NULL AND t.kind=ANY($2::text[])) OR w.state='ready') AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY t.created_at LIMIT 100",[scope.userId,accountAssetTaskKinds]);return {items:r.rows.map(taskDto)};});}
  async events(scope:Scope,id:string,after:number,limit:number){return transaction(this.pool,async tx=>{await this.authorized(tx,scope,id);const r=await tx.query('SELECT sequence,state,created_at FROM task_events WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,after,limit+1]);const items=r.rows.slice(0,limit).map(e=>({sequence:e.sequence,state:e.state,createdAt:e.created_at.toISOString()}));return {taskId:id,items,nextSequence:items.at(-1)?.sequence??after,hasMore:r.rows.length>limit};});}
- async result(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);if(t.state!=='succeeded')throw new DomainError(409,'TASK_RESULT_NOT_READY');const r=await tx.query('SELECT id,digest,byte_count FROM task_results WHERE task_id=$1 AND id=$2',[id,t.result_id]);if(!r.rows[0])throw new DomainError(409,'TASK_RESULT_NOT_READY');return {taskId:id,resultId:r.rows[0].id,digest:r.rows[0].digest,byteCount:r.rows[0].byte_count};});}
+ async result(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);if(t.state!=='succeeded')throw new DomainError(409,'TASK_RESULT_NOT_READY');
+  if(t.kind===insightKind && t.result_id===t.id){
+   const {rows:[run]}=await tx.query<{result_text:string}>(`SELECT result_text FROM ai_template_runs
+     WHERE id=$1 AND user_id=$2 AND scene_key='content_asset_insight' AND state='succeeded'`,[id,scope.userId]);
+   if(!run)throw new DomainError(409,'TASK_RESULT_NOT_READY');
+   return {taskId:id,resultId:t.id,digest:hash(run.result_text),byteCount:Buffer.byteLength(run.result_text)};
+  }
+  const r=await tx.query('SELECT id,digest,byte_count FROM task_results WHERE task_id=$1 AND id=$2',[id,t.result_id]);if(!r.rows[0])throw new DomainError(409,'TASK_RESULT_NOT_READY');return {taskId:id,resultId:r.rows[0].id,digest:r.rows[0].digest,byteCount:r.rows[0].byte_count};});}
  async mutate(scope:Scope,id:string,action:'cancel'|'retry',key:string,input:unknown){return transaction(this.pool,async tx=>{
   // Serialize idempotency before the task lock, consistently across all mutations.
   await assertScope(tx,scope);
   return idempotent(tx,this.secret,scope.userId,`task.${action}:${id}`,key,input,async()=>{
-   const t=await this.authorized(tx,scope,id,true);await this.change(tx,t,action);await audit(tx,scope,`task.${action}`,id);
+   const t=await this.authorized(tx,scope,id,true);await this.change(tx,t,action,scope);await audit(tx,scope,`task.${action}`,id);
    const r=await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1',[id]);return {task:taskDto(r.rows[0]!)};
   });
  });}
- async change(tx:pg.PoolClient,t:TaskRow,action:'cancel'|'retry') {
+ async change(tx:pg.PoolClient,t:TaskRow,action:'cancel'|'retry',scope?:Scope) {
   if(action==='retry'){
    if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||!supportsRuntimeRetry(t))throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
    if(t.attempt_no>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
@@ -59,6 +67,12 @@ export class TaskService {
    }
    await tx.query("UPDATE tasks SET state='queued',version=version+1,max_attempts=LEAST(attempt_no+3,9),error_code=NULL,retryable=false,available_at=now() WHERE id=$1 AND attempt_no<9",[t.id]);
    // A bounded lifetime attempt budget prevents unlimited automated/admin retries.
+   if(t.kind===insightKind){
+    if(!scope||!this.insight)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
+    await event(tx,t.id);
+    await this.insight.claim(tx,scope,t.id);
+    return;
+   }
    await enqueueIntent(tx,t.id);
   } else {
    if(terminal(t.state))return;

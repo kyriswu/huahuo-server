@@ -6,7 +6,8 @@ import { resolveTraceId } from '../../lib/trace.js';
 import { MaxSourceChars } from '../ai-templates/model.js';
 import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
 import { DomainError, type Scope } from '../identity/store.js';
-import { enqueueIntent, event, insightKind, terminal, type TaskRow } from '../tasks/model.js';
+import type { InsightExecutor } from './insight-executor.js';
+import { event, insightKind, terminal, type TaskRow } from '../tasks/model.js';
 import { originalAudioResource } from './original-audio.js';
 
 export interface InsightInput {
@@ -134,13 +135,13 @@ export async function assertInsightRetry(tx: pg.PoolClient, task: TaskRow) {
   if (result.insightStatus !== 'failed' || result.taskId !== task.id) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
 }
 
-export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string): Promise<InsightStatus> {
+export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string, executor: InsightExecutor): Promise<InsightStatus> {
   const asset = await lockedAsset(tx, scope.userId, id);
   const target = (await tx.query<{ content_markdown: string }>(
     "SELECT content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
   const { result, row } = await state(tx, scope.userId, id, Boolean(target?.content_markdown.trim()));
   if (result.insightStatus === 'succeeded' || result.insightStatus === 'processing') return result;
-  // A timeout may have executed. Only an explicit retry of that exact task is safe.
+  // A timeout may have executed. No replacement until the outcome is known.
   if (row?.error_code === 'INSIGHT_OUTCOME_UNKNOWN') return result;
   const { input } = await source(tx, scope.userId, id, asset);
   if (row?.id && row.state === 'failed' && (row.retryable || row.attempt_no >= 9)) {
@@ -152,7 +153,7 @@ export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,max_attempts,created_at)
     VALUES($1,$2,$3,'ai','queued',$1,$4,$5,1,clock_timestamp())`,
     [taskId, scope.userId, insightKind, reference(id), resolveTraceId(scope.traceId)]);
-  await enqueueIntent(tx, taskId);
   await event(tx, taskId);
+  await executor.claim(tx, scope, taskId);
   return { insightStatus: 'processing', taskId };
 }

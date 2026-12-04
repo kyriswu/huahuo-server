@@ -10,6 +10,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { Envelope, Id, Text, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
+import type { InsightExecutor } from './insight-executor.js';
 import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
 import { contentAssetImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
@@ -65,7 +66,7 @@ const contentAssetDetail=Type.Object({
 const contentAssetListItem=Type.Object({originalResourceId:Type.Optional(Id),processing:Type.Optional(RecordingProcessingSchema),contentAssetId:Id,folderId:Type.Union([Id,Type.Null()]),title:Type.String(),state:Type.Literal('active'),contentAssetRevisionId:Id,etag:Type.String(),contentCursor:Type.String(),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,sourceKind:Type.String(),sourceRef:Type.Union([Type.Object({kind:Type.String(),id:Type.String()},Strict),Type.Null()]),createdAt:Type.String({format:'date-time'}),updatedAt:Type.String({format:'date-time'}),preview:Type.String({maxLength:CONTENT_ASSET_PREVIEW_LENGTH})},Strict);
 const tag=Type.Object({tagId:Id,displayName:Type.String(),normalizedName:Type.String(),source:Type.Union([Type.Literal('manual'),Type.Literal('extracted')])},Strict);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Object({suggestionId:Id,contentAssetRevisionId:Id,labels:Type.Array(Type.String()),provider:Type.String(),status:Type.String(),createdAt:Type.String()},Strict)),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Union([Type.Null(),Type.Object({taskId:Id,status:Type.String(),outcome:Type.Union([Type.String(),Type.Null()]),provider:Type.Union([Type.String(),Type.Null()]),errorCode:Type.Union([Type.String(),Type.Null()])},Strict)])},Strict);
-export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService){const guard=auth;
+export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
  registerRecorderSyncRoutes(app,contentAssets);
  app.put<{Params:{contentAssetId:string};Body:{runId:string}}>('/api/v1/content-assets/:contentAssetId/outline-selection',{
   preHandler:guard,
@@ -123,7 +124,9 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  },async (req,reply)=>{
   if (req.body !== undefined && (!req.body || typeof req.body!=='object' || Array.isArray(req.body) || Object.keys(req.body).length))
    throw new DomainError(400,'INSIGHT_INPUT_INVALID');
-  const result=await contentAssets.startInsight(scope(req),req.params.contentAssetId,idempotencyKey(req,'required')!);
+  if (!insight) throw new DomainError(503,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
+  const authMethod=req.headers['x-huahuo-auth-method']==='cookie'?'cookie':'bearer';
+  const result=await contentAssets.startInsight({...scope(req),authMethod},req.params.contentAssetId,idempotencyKey(req,'required')!,insight);
   return reply.code(result.insightStatus==='processing'?202:200).send(success(result,req.id));
  });
  app.get<{Params:{contentAssetId:string};Querystring:{revisionId?:string}}>('/api/v1/content-assets/:contentAssetId',{

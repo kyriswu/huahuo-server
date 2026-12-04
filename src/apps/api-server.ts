@@ -13,6 +13,7 @@ import { StorageService } from '../modules/storage/service.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { registerContentAssetRoutes } from '../modules/content-assets/routes.js';
+import { InsightExecutor } from '../modules/content-assets/insight-executor.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
 import { registerIngestionRoutes } from '../modules/ingestion/routes.js';
@@ -92,10 +93,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription));
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool), new AiTemplateAgentClient(options.config.agentBaseUrl));
+ const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
+ const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
+   app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
+ app.addHook('onClose',async()=>insight.drain());
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
  registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
- registerContentAssetRoutes(app,assets,storageService);
+ registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight),options.config.demoTasks);return app;
 }

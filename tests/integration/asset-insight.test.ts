@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
-import { InsightJobs } from '../../src/modules/content-assets/insight-jobs.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
-import { ServiceRecordingOutlineProvider } from '../../src/modules/funasr/outline-provider.js';
 import { persistAudioTranscript } from '../../src/modules/funasr/transcript-data.js';
 import { FunAsrTranscripts } from '../../src/modules/funasr/transcript.js';
 import { transaction } from '../../src/modules/identity/store.js';
@@ -31,40 +29,49 @@ const root = poolFor(migrator), api = poolFor(config);
 const worker = poolFor(loadTestConfig('worker', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_WORKER_URL) }));
 const assets = new ContentAssetService(api, config.appTokenSecret!, config);
 const markdown = '## 观点\n材料中的变化值得展开。';
-const calls: { key: string; prompt: string; text: string; stream: boolean }[] = [];
-const loseResponse = new Set<string>();
+const calls: { key: string; userId: string; sessionId: string; method: string; prompt: string; text: string; stream: boolean }[] = [];
+const failOnce = new Map<string, number>();
 const injectImage = new Set<string>();
+let gate: Promise<void> | undefined;
+let release: (() => void) | undefined;
+function holdAgent() {
+  gate = new Promise<void>(resolve => { release = resolve; });
+  return () => release?.();
+}
+afterEach(() => { release?.(); gate = undefined; release = undefined; });
 const agent = createServer(async (request, reply) => {
   const key = request.headers['x-idempotency-key'];
-  if (request.method !== 'POST' || request.url !== '/generate' || typeof key !== 'string'
-    || request.headers.authorization !== 'Bearer fixture-service') {
+  const userId = request.headers['x-huahuo-user-id'], sessionId = request.headers['x-huahuo-session-id'];
+  const method = request.headers['x-huahuo-auth-method'];
+  if (request.method !== 'POST' || request.url !== '/internal/v1/ai-template-runs' || typeof key !== 'string'
+    || typeof userId !== 'string' || typeof sessionId !== 'string' || !request.headers['x-trace-id']
+    || (method !== 'bearer' && method !== 'cookie') || request.headers.authorization || request.headers.cookie) {
     reply.writeHead(401).end();
     return;
   }
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk);
-  calls.push({ ...JSON.parse(Buffer.concat(chunks).toString()), key });
-  if (loseResponse.delete(key)) reply.writeHead(504).end();
-  else {
-    const text = injectImage.delete(key) ? '![图](https://example.test/image)' : markdown;
+  calls.push({ ...JSON.parse(Buffer.concat(chunks).toString()), key, userId, sessionId, method });
+  await gate;
+  const failure = failOnce.get(userId);
+  if (failure) {
+    failOnce.delete(userId);
+    reply.writeHead(failure).end();
+  } else {
+    const text = injectImage.delete(userId) ? '![图](https://example.test/image)' : markdown;
     reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text }));
   }
 });
 
 let server: Awaited<ReturnType<typeof buildApiServer>>;
-let engine: TaskEngine;
-let jobs: InsightJobs;
+const engine = new TaskEngine(worker);
 beforeAll(async () => {
   await migrate(migrator);
   agent.listen(0, '127.0.0.1');
   await once(agent, 'listening');
   const address = agent.address();
   if (!address || typeof address === 'string') throw new Error('FIXTURE_AGENT_REQUIRED');
-  const provider = new ServiceRecordingOutlineProvider({ url: `http://127.0.0.1:${address.port}/generate`, token: 'fixture-service' });
-  jobs = new InsightJobs(worker, provider, new ContentAssetService(worker, '', { ...config, tagExtractorProvider: 'deterministic' }));
-  engine = new TaskEngine(worker, 15_000, undefined, undefined, undefined, undefined, undefined,
-    undefined, undefined, undefined, undefined, undefined, undefined, jobs);
-  server = await buildApiServer({ config });
+  server = await buildApiServer({ config: { ...config, agentBaseUrl: `http://127.0.0.1:${address.port}` } });
 }, 20_000);
 afterAll(async () => {
   await Promise.all([server?.close(), root.end(), api.end(), worker.end(),
@@ -90,10 +97,20 @@ async function fixture(raw = '当前材料', germination = '', audio = false) {
   return { scope, headers, asset, id, path, get, post, start };
 }
 
-async function claim(taskId: string) {
-  const attempt = await engine.claim(taskId, randomUUID());
-  if (!attempt) throw new Error('INSIGHT_TASK_NOT_CLAIMABLE');
-  return attempt;
+const received = (id: string) => vi.waitFor(() => {
+  expect(calls.some(call => call.key === id)).toBe(true);
+}, { interval: 20, timeout: 3000 });
+
+async function settled(headers: Record<string, string>, id: string, errorCode?: string) {
+  const task = await vi.waitFor(async () => {
+    const res = await server.inject({ url: '/api/v1/tasks/' + id, headers });
+    expect(res.statusCode, res.body).toBe(200);
+    const current = res.json().data.task;
+    expect(['succeeded', 'failed']).toContain(current.state);
+    return current;
+  }, { interval: 20, timeout: 3000 });
+  expect(task).toMatchObject(errorCode ? { state: 'failed', error: { code: errorCode } } : { state: 'succeeded' });
+  return task;
 }
 
 it('deduplicates concurrent requests, publishes once and preserves the selected outline and tags', async () => {
@@ -109,6 +126,7 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   const before = (await f.get()).json().data;
   expect(before.insightStatus).toBe('idle');
   const key = randomUUID();
+  const resume = holdAgent();
   const responses = await Promise.all([f.post(undefined, key), f.post(undefined, key), f.post(undefined, randomUUID(), {})]);
   const taskId = responses[0].json().data.taskId as string;
   for (const response of responses) {
@@ -118,10 +136,20 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   expect((await f.get()).json().data).toMatchObject({ insightStatus: 'processing', insightTaskId: taskId });
   const taskCount = async () => (await root.query('SELECT id FROM tasks WHERE user_id=$1', [f.scope.userId])).rowCount;
   const count = await taskCount();
-  expect(await engine.execute(await claim(taskId))).toBe(true);
+  await received(taskId);
+  expect(await engine.claim(taskId, randomUUID())).toBeNull();
+  expect((await root.query('SELECT 1 FROM task_outbox WHERE task_id=$1', [taskId])).rowCount).toBe(0);
+  expect((await root.query('SELECT body FROM task_inputs WHERE id=$1', [taskId])).rows[0].body).not.toContain(f.scope.sessionId);
+  resume();
+  const done = await settled(f.headers, taskId);
+  const result = await f.get('/api/v1/tasks/' + taskId + '/result');
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json().data).toMatchObject({ taskId, resultId: done.resultId, byteCount: Buffer.byteLength(markdown) });
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(await taskCount()).toBe(count);
-  expect(calls.filter(c => c.key === taskId)).toEqual([{ key: taskId, prompt: expect.any(String), text: '当前材料', stream: false }]);
+  expect(calls.filter(c => c.key === taskId)).toEqual([{
+    key: taskId, userId: f.scope.userId, sessionId: f.scope.sessionId, method: 'bearer', prompt: expect.any(String), text: '当前材料', stream: false,
+  }]);
   const after = (await f.get()).json().data;
   expect(after).toMatchObject({ insightStatus: 'succeeded', outlineSelection: before.outlineSelection });
   expect(after.etag).not.toBe(before.etag);
@@ -148,8 +176,7 @@ it.each(['queued', 'running'])('preserves an existing %s tag task when only insi
   const f = await fixture();
   const tagged = new ContentAssetService(api, config.appTokenSecret!, { ...config, tagExtractorProvider: 'deterministic' });
   const tag = await tagged.requestTagExtraction(f.scope, f.id, randomUUID());
-  const insightId = await f.start();
-  const completeInsight = async () => expect(await engine.execute(await claim(insightId))).toBe(true);
+  const completeInsight = async () => settled(f.headers, await f.start());
   if (state === 'queued') await completeInsight();
   const tags = new TaskEngine(worker, 15_000, undefined, undefined, {
     provider: 'fixture',
@@ -158,7 +185,7 @@ it.each(['queued', 'running'])('preserves an existing %s tag task when only insi
       return { provider: 'fixture', labels: ['材料'] };
     },
   });
-  expect(await tags.execute(await claim(tag.taskId))).toBe(true);
+  expect(await tags.execute((await tags.claim(tag.taskId, randomUUID()))!)).toBe(true);
   expect(await assets.contentAssetTags(f.scope, f.id)).toMatchObject({
     extraction: { taskId: tag.taskId, outcome: 'applied' }, tags: [{ displayName: '材料' }],
   });
@@ -181,57 +208,114 @@ it('checks account ownership, idempotency and source readiness without exposing 
     input: { contentAssetId: f.id, sourceRevision: f.asset.parts.raw!.partRevisionId },
   })).statusCode).toBe(400);
   const taskId = await f.start();
+  await settled(f.headers, taskId);
   expect((await other.get('/api/v1/tasks/' + taskId)).statusCode).toBe(404);
+  expect((await other.get('/api/v1/tasks/' + taskId + '/result')).statusCode).toBe(404);
   expect((await other.post('/api/v1/tasks/' + taskId + '/retry', randomUUID(), {})).statusCode).toBe(404);
 });
 
 it('rejects model-generated image references before any body or success receipt is saved', async () => {
-  const f = await fixture(), taskId = await f.start();
-  injectImage.add(taskId);
-  const attempt = await claim(taskId);
-  await expect(engine.execute(attempt)).rejects.toMatchObject({ code: 'AI_TEMPLATE_AGENT_RESPONSE_INVALID' });
-  await engine.fail(attempt, 'AI_TEMPLATE_AGENT_RESPONSE_INVALID', false);
+  const f = await fixture();
+  injectImage.add(f.scope.userId);
+  const taskId = await f.start();
+  await settled(f.headers, taskId, 'AI_TEMPLATE_AGENT_RESPONSE_INVALID');
   expect((await f.get()).json().data).toMatchObject({ insightStatus: 'failed', etag: f.asset.etag });
   expect((await assets.getContentAsset(f.scope, f.id)).parts.germination!.contentMarkdown).toBe('');
   const next = await f.start();
   expect(next).not.toBe(taskId);
-  expect(await engine.execute(await claim(next))).toBe(true);
+  await settled(f.headers, next);
 });
 
-it('creates a genuinely absent germination part and retries an uncertain response only on explicit request', async () => {
+it('creates a genuinely absent germination part and retries a rejected call only on explicit request', async () => {
   const f = await fixture();
   await root.query("DELETE FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [f.id]);
+  failOnce.set(f.scope.userId, 429);
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
-  loseResponse.add(taskId);
-  const attempt = await claim(taskId);
-  await expect(engine.execute(attempt)).rejects.toMatchObject({ code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: true });
-  await engine.fail(attempt, 'INSIGHT_OUTCOME_UNKNOWN', true);
-  expect((await f.get(taskPath)).json().data.task.state).toBe('failed');
+  await settled(f.headers, taskId, 'INSIGHT_PROVIDER_REJECTED');
+  expect((await f.get(taskPath)).json().data).toMatchObject({ task: { state: 'failed' }, retryActions: [{ allowed: true }] });
+  expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect((await f.get()).json().data).toMatchObject({ insightStatus: 'failed', insightTaskId: taskId });
   expect((await f.post()).json().data).toMatchObject({ insightStatus: 'failed', taskId });
-  const retry = await f.post(taskPath + '/retry', randomUUID(), {});
-  expect(retry.statusCode, retry.body).toBe(200);
-  expect(await engine.execute(await claim(taskId))).toBe(true);
+  const key = randomUUID();
+  const retries = await Promise.all([f.post(taskPath + '/retry', key, {}), f.post(taskPath + '/retry', key, {})]);
+  for (const retry of retries) expect(retry.statusCode, retry.body).toBe(200);
+  await settled(f.headers, taskId);
   const received = calls.filter(c => c.key === taskId);
   expect(received).toHaveLength(2);
   expect(received[1]).toEqual(received[0]);
   expect((await f.get()).json().data.parts[2].contentMarkdown).toBe(markdown);
 });
 
-it('fences a worker whose lease expired after sending and recovers without a second remote dispatch', async () => {
+it('blocks replay of an unknown outcome, including a legacy retryable flag or a changed source', async () => {
   const f = await fixture();
+  failOnce.set(f.scope.userId, 504);
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
-  const attempt = await claim(taskId);
-  const result = await jobs.execute(attempt);
+  await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
+  expect((await f.get(taskPath)).json().data.task).toMatchObject({
+    state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: false },
+  });
+  expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
+  await root.query('UPDATE tasks SET retryable=true WHERE id=$1', [taskId]);
+  expect((await f.get(taskPath)).json().data.retryActions).toMatchObject([{ allowed: false }]);
+  expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
+  await assets.putContentAssetPart(f.scope, f.id, 'raw', '修改后的原文', f.asset.etag, randomUUID());
+  expect((await f.post()).json().data).toMatchObject({ insightStatus: 'failed', taskId });
+  expect(await engine.claim(taskId, randomUUID())).toBeNull();
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
+  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
+});
+
+it('lets only the owner retry a legacy task using the current trusted session without storing it', async () => {
+  const f = await fixture(), other = await fixture();
+  const taskId = randomUUID(), retryPath = '/api/v1/tasks/' + taskId + '/retry';
+  // Pre-upgrade Worker rejected this task before sending. No AI run or session was persisted.
+  await transaction(root, async tx => {
+    const input = { assetId: f.id, title: f.asset.title, sourceRevision: f.asset.parts.raw!.partRevisionId,
+      contentRevision: null, targetRevision: f.asset.parts.germination!.partRevisionId };
+    await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)', [taskId, f.scope.userId, JSON.stringify(input)]);
+    await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,
+      max_attempts,attempt_no,error_code,retryable) VALUES($1,$2,'content-asset.insight','ai','failed',$1,$3,$4,
+      1,1,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',true)`, [taskId, f.scope.userId, 'insight:' + f.id, f.scope.traceId]);
+  });
+  expect((await other.post(retryPath, randomUUID(), {})).statusCode).toBe(404);
+  await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [f.scope.sessionId]);
+  expect((await f.post(retryPath, randomUUID(), {})).statusCode).toBe(401);
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(0);
+  const sessionId = randomUUID();
+  const headers = { ...fixtureScopeHeaders(await insertFixtureSession(root, f.scope.userId, sessionId)), 'x-huahuo-auth-method': 'cookie' };
+  const retry = await server.inject({ method: 'POST', url: retryPath, headers: { ...headers, 'x-idempotency-key': randomUUID() }, payload: {} });
+  expect(retry.statusCode, retry.body).toBe(200);
+  await settled(headers, taskId);
+  expect(calls.filter(c => c.key === taskId)).toMatchObject([{ userId: f.scope.userId, sessionId, method: 'cookie' }]);
+  expect((await root.query('SELECT body FROM task_inputs WHERE id=$1', [taskId])).rows[0].body).not.toContain(sessionId);
+  expect((await assets.getContentAsset({ ...f.scope, sessionId }, f.id)).parts.germination!.contentMarkdown).toBe(markdown);
+});
+
+it('rejects expired and mismatched sessions without contacting the model or registering a task', async () => {
+  const f = await fixture(), other = await fixture();
+  await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE id=$1", [f.scope.sessionId]);
+  expect((await f.post()).statusCode).toBe(401);
+  const res = await server.inject({ method: 'POST', url: f.path + '/insight',
+    headers: { ...f.headers, 'x-huahuo-session-id': other.scope.sessionId, 'x-idempotency-key': randomUUID() } });
+  expect(res.statusCode).toBe(401);
+  expect((await root.query("SELECT 1 FROM tasks WHERE kind='content-asset.insight' AND user_id=$1", [f.scope.userId])).rowCount).toBe(0);
+  expect(calls.filter(c => c.userId === f.scope.userId)).toHaveLength(0);
+});
+
+it('fences an API attempt whose lease expired after sending and recovers without a second remote dispatch', async () => {
+  const f = await fixture(), resume = holdAgent();
+  const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
+  await received(taskId);
   expect((await f.post(taskPath + '/cancel', randomUUID(), {})).statusCode).toBe(409);
   await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [taskId]);
-  expect(await engine.finish(attempt, result.digest, result.bytes, result.apply)).toBe(false);
   const scheduler = poolFor(loadTestConfig('scheduler', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_SCHEDULER_URL) }));
   try { await new TaskScheduler(scheduler, { publish: async () => {} }).recover(); }
   finally { await scheduler.end(); }
+  resume();
   expect((await f.get(taskPath)).json().data.task).toMatchObject({
-    state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: true },
+    state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: false },
   });
+  expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
   expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
@@ -239,18 +323,19 @@ it('fences a worker whose lease expired after sending and recovers without a sec
 
 it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edit or commit a success record', async part => {
   const f = await fixture();
-  const attempt = await claim(await f.start());
-  const result = await jobs.execute(attempt);
+  const resume = holdAgent();
+  const taskId = await f.start();
+  await received(taskId);
   const edited = await assets.putContentAssetPart(f.scope, f.id, part, '用户的新内容', f.asset.etag, randomUUID());
   const code = part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'INSIGHT_TARGET_CHANGED';
-  await expect(engine.finish(attempt, result.digest, result.bytes, result.apply)).rejects.toMatchObject({ code });
-  await engine.fail(attempt, code, false);
+  resume();
+  await settled(f.headers, taskId, code);
   expect((await assets.getContentAsset(f.scope, f.id)).etag).toBe(edited.etag);
-  expect((await root.query('SELECT state FROM ai_template_runs WHERE id=$1', [attempt.task.id])).rows[0].state).toBe('failed');
+  expect((await root.query('SELECT state FROM ai_template_runs WHERE id=$1', [taskId])).rows[0].state).toBe('failed');
   if (part === 'raw') {
     const next = await f.start();
-    expect(next).not.toBe(attempt.task.id);
-    await engine.execute(await claim(next));
+    expect(next).not.toBe(taskId);
+    await settled(f.headers, next);
     expect(calls.find(c => c.key === next)?.text).toBe('用户的新内容');
   } else {
     expect((await f.post()).json().data.insightStatus).toBe('succeeded');
@@ -273,15 +358,15 @@ it('uses corrected audio text and fences another segment edit even when raw has 
   const edit = (text: string, revision: number) =>
     transcripts.edit(f.scope, f.id, transcriptionId + ':0', { text, revision }, randomUUID());
   await edit('第一次校对', 0);
-  const attempt = await claim(await f.start());
-  const result = await jobs.execute(attempt);
-  expect(calls.find(c => c.key === attempt.task.id)?.text).toBe('第一次校对');
+  const resume = holdAgent();
+  const taskId = await f.start();
+  await received(taskId);
+  expect(calls.find(c => c.key === taskId)?.text).toBe('第一次校对');
   await edit('第二次校对', 1);
-  await expect(engine.finish(attempt, result.digest, result.bytes, result.apply))
-    .rejects.toMatchObject({ code: 'AI_TEMPLATE_SOURCE_CHANGED' });
-  await engine.fail(attempt, 'AI_TEMPLATE_SOURCE_CHANGED', false);
+  resume();
+  await settled(f.headers, taskId, 'AI_TEMPLATE_SOURCE_CHANGED');
   const next = await f.start();
-  expect(await engine.execute(await claim(next))).toBe(true);
+  await settled(f.headers, next);
   expect(calls.find(c => c.key === next)?.text).toBe('第二次校对');
   expect((await assets.getContentAsset(f.scope, f.id)).parts.raw).toEqual(f.asset.parts.raw);
 });
