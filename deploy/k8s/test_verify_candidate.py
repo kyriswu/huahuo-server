@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -198,6 +199,172 @@ class ExistingRolloutTest(unittest.TestCase):
         cluster.live["api"]["spec"]["template"]["spec"]["nodeSelector"] = {"kubernetes.io/arch": "amd64"}
         self.assertEqual(self.run_rollout(cluster), 1)
         self.assertEqual(cluster.events, [])
+
+
+class FakeAudioCluster:
+    name = "huahuo-audio-extractor"
+    repository = "huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-server"
+    image = repository + "@sha256:" + "2" * 64
+    dormant_image = "example.invalid/huahuo-audio-extractor:bootstrap"
+    selector = {"app.kubernetes.io/name": name}
+
+    def __init__(self, *, dormant=False):
+        self.events = []
+        self.actions = []
+        self.denied = False
+        self.pending_pvc = False
+        self.tip_changed = False
+        self.generation_changed = False
+        self.drift_dry_run = False
+        self.dep = {
+            "kind": "Deployment",
+            "metadata": {"uid": "extractor-uid", "name": self.name, "namespace": "ns-applications", "generation": 3},
+            "spec": {
+                "replicas": 0 if dormant else 1, "strategy": {"type": "Recreate"},
+                "selector": {"matchLabels": self.selector},
+                "template": {
+                    "metadata": {"labels": self.selector},
+                    "spec": {
+                        "serviceAccountName": "sa-huahuo-server", "automountServiceAccountToken": False,
+                        "nodeSelector": {"alibabacloud.com/nodepool-id": "permanent-test", "kubernetes.io/arch": "arm64",
+                                         "kubernetes.io/os": "linux"},
+                        "containers": [{
+                            "name": "extractor",
+                            "image": self.dormant_image if dormant else self.repository + "@sha256:" + "1" * 64,
+                            "readinessProbe": {"httpGet": {"path": "/readyz", "port": "http"}},
+                            "ports": [{"name": "http", "containerPort": 8080}],
+                            "env": [{"name": "CLIENTS_FILE", "value": "/run/extractor/clients.json"}],
+                            "volumeMounts": [
+                                {"name": "data", "mountPath": "/data"},
+                                {"name": "clients", "mountPath": "/run/extractor", "readOnly": True},
+                            ],
+                        }],
+                        "volumes": [
+                            {"name": "data", "persistentVolumeClaim": {"claimName": self.name + "-data"}},
+                            {"name": "clients", "secret": {"secretName": self.name + "-clients"}},
+                        ],
+                    },
+                },
+            },
+        }
+        self.observe()
+
+    def observe(self):
+        replicas = self.dep["spec"]["replicas"]
+        self.dep["status"] = {"observedGeneration": self.dep["metadata"]["generation"], **dict.fromkeys(
+            ("replicas", "updatedReplicas", "availableReplicas", "readyReplicas"), replicas)}
+
+    def kubectl(self, context, operation, *args, **kwargs):
+        assert context == "test-ack"
+        self.actions.append(args)
+        if args[:2] == ("auth", "can-i"):
+            if self.denied and args[2] == "patch":
+                raise release.VerificationError("permission denied")
+            assert args[3] in {f"deployment/{self.name}", f"service/{self.name}",
+                               f"persistentvolumeclaim/{self.name}-data"}
+            return "yes"
+        if args[:2] == ("get", f"deployment/{self.name}"):
+            current = copy.deepcopy(self.dep)
+            if self.generation_changed and "write" in self.events:
+                current["metadata"]["generation"] += 1
+            return json.dumps(current)
+        if args[:2] == ("get", f"service/{self.name}"):
+            return json.dumps({"spec": {"type": "ClusterIP", "selector": self.selector,
+                                        "ports": [{"name": "http", "port": 8080, "targetPort": "http"}]}})
+        if args[:2] == ("get", f"persistentvolumeclaim/{self.name}-data"):
+            return json.dumps({"spec": {"accessModes": ["ReadWriteOnce"]},
+                               "status": {"phase": "Pending" if self.pending_pvc else "Bound"}})
+        assert args[:2] == ("patch", f"deployment/{self.name}"), args
+        dry = "--dry-run=server" in args
+        self.events.append("dry" if dry else "write")
+        operations = json.loads(args[args.index("--patch") + 1])
+        aliases = {"uid": self.dep["metadata"]["uid"], "generation": self.dep["metadata"]["generation"], "name": "extractor"}
+        assert [item["value"] for item in operations if item["op"] == "test"] == list(aliases.values())
+        updated = copy.deepcopy(self.dep)
+        updated["metadata"]["generation"] += 1
+        for item in (op for op in operations if op["op"] == "replace"):
+            if item["path"] == "/spec/template/spec/containers/0/image":
+                updated["spec"]["template"]["spec"]["containers"][0]["image"] = item["value"]
+            else:
+                assert item["path"] == "/spec/replicas" and self.dep["spec"]["replicas"] == 0 and item["value"] == 1
+                updated["spec"]["replicas"] = item["value"]
+        if dry and self.drift_dry_run:
+            updated["spec"]["strategy"]["type"] = "RollingUpdate"
+        if not dry:
+            self.dep = updated
+            self.observe()
+        return json.dumps(updated)
+
+    def git(self, command, operation, **kwargs):
+        assert command[:3] == ["git", "-C", "/trusted/checkout"]
+        if command[3:] == ["remote", "get-url", "origin"]:
+            return "git@github.com:kyriswu/huahuo-server.git\n"
+        assert command[3:] == ["ls-remote", "--exit-code", "origin", "refs/heads/test"]
+        self.events.append("tip")
+        return ("b" if self.tip_changed else "a") * 40 + "\trefs/heads/test\n"
+
+
+class AudioRolloutTest(unittest.TestCase):
+    def run_candidate(self, cluster, *, preflight=False):
+        with tempfile.TemporaryDirectory() as temporary:
+            report = Path(temporary) / "failure.json"
+            arguments = ["verify-candidate.py", "--context", "test-ack", "--workload", "audio-extractor",
+                         "--failure-report", str(report)]
+            if preflight:
+                arguments += ["--preflight-only"]
+            else:
+                arguments += ["--rollout-existing", "--image", cluster.image, "--rollout-deadline", "4900",
+                              "--source-checkout", "/trusted/checkout", "--expected-test-sha", "a" * 40]
+            with (patch.object(release.sys, "argv", arguments),
+                  patch.object(release, "kubectl", cluster.kubectl),
+                  patch.object(release, "run", cluster.git),
+                  patch.object(release.time, "time", return_value=1000),
+                  patch.object(release.time, "sleep")):
+                status = release.main()
+            return status, json.loads(report.read_text()) if report.exists() else None
+
+    def test_preflight_uses_named_permissions_and_resource_reads_only(self):
+        cluster = FakeAudioCluster(dormant=True)
+        self.assertEqual(self.run_candidate(cluster, preflight=True), (0, None))
+        self.assertTrue(cluster.actions)
+        self.assertFalse(cluster.events)
+
+    def test_first_release_activates_dormant_workload_via_shared_patch(self):
+        cluster = FakeAudioCluster(dormant=True)
+        self.assertEqual(self.run_candidate(cluster), (0, None))
+        self.assertEqual(cluster.events, ["dry", "tip", "write"])
+        self.assertEqual(cluster.dep["spec"]["replicas"], 1)
+        self.assertEqual(cluster.dep["spec"]["template"]["spec"]["containers"][0]["image"], cluster.image)
+
+    def test_updates_one_active_replica_and_does_not_restart_a_matching_digest(self):
+        cluster = FakeAudioCluster()
+        self.assertEqual(self.run_candidate(cluster), (0, None))
+        self.assertEqual(cluster.events, ["dry", "tip", "write"])
+        self.assertEqual(cluster.dep["spec"]["replicas"], 1)
+        cluster.events.clear()
+        self.assertEqual(self.run_candidate(cluster), (0, None))
+        self.assertNotIn("write", cluster.events)
+
+    def test_guards_before_first_write_and_returns_bounded_stages(self):
+        for scenario, stage in (("denied", "authorization"), ("pending_pvc", "preflight"),
+                                ("tip_changed", "preflight"), ("drift_dry_run", "rollout")):
+            with self.subTest(scenario=scenario):
+                cluster = FakeAudioCluster(dormant=True)
+                setattr(cluster, scenario, True)
+                self.assertEqual(self.run_candidate(cluster), (1, {"stage": stage}))
+                self.assertNotIn("write", cluster.events)
+
+    def test_observation_rejects_concurrent_deployment_change(self):
+        cluster = FakeAudioCluster()
+        cluster.generation_changed = True
+        self.assertEqual(self.run_candidate(cluster), (1, {"stage": "rollout"}))
+        self.assertIn("write", cluster.events)
+
+    def test_zero_replicas_allow_first_activation_only(self):
+        cluster = FakeAudioCluster(dormant=True)
+        cluster.dep["spec"]["template"]["spec"]["containers"][0]["image"] = cluster.image
+        self.assertEqual(self.run_candidate(cluster), (1, {"stage": "preflight"}))
+        self.assertFalse(cluster.events)
 
 
 if __name__ == "__main__":

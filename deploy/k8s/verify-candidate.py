@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a candidate Server image and optionally release it to test ACK."""
+"""Verify a candidate workload image and optionally release it to test ACK."""
 
 import argparse
 import copy
@@ -21,6 +21,12 @@ ROLLOUT_SECONDS = 180
 MAX_ROLLOUT_SECONDS = 3900
 RELEASE_ORDER = ("worker", "scheduler", "api", "admin")
 DB_ROLES = {role: "huahuo_normal" for role in RUNTIME_ROLES} | {"migrate": "huahuo_migrator"}
+AUDIO_ROLE = "audio-extractor"
+AUDIO_NAME = f"huahuo-{AUDIO_ROLE}"
+AUDIO_CONTAINER = "extractor"
+AUDIO_BOOTSTRAP_IMAGE = "example.invalid/huahuo-audio-extractor:bootstrap"
+AUDIO_REPOSITORY = "huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-server"
+AUDIO_ROLLOUT_SECONDS = 720
 TARGET_GUARD = """
 import {spawnSync} from 'node:child_process';
 import {loadConfig} from './dist/config/config.js';
@@ -362,15 +368,18 @@ def deployment_ready(deployment):
             and all(status.get(key) == desired for key in ("replicas", "updatedReplicas", "availableReplicas")))
 
 
-def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMMAND_TIMEOUT_SECONDS):
+def patch_image(context, role, deployment, image, *, container_name=None, replicas=None,
+                dry_run=False, timeout=COMMAND_TIMEOUT_SECONDS):
     metadata = deployment["metadata"]
     image_path = "/spec/template/spec/containers/0/image"
     operations = [
         {"op": "test", "path": "/metadata/uid", "value": metadata["uid"]},
         {"op": "test", "path": "/metadata/generation", "value": metadata["generation"]},
-        {"op": "test", "path": "/spec/template/spec/containers/0/name", "value": role},
+        {"op": "test", "path": "/spec/template/spec/containers/0/name", "value": container_name or role},
         {"op": "replace", "path": image_path, "value": image},
     ]
+    if replicas is not None:
+        operations.append({"op": "replace", "path": "/spec/replicas", "value": replicas})
     operation = f"{'dry run image update for' if dry_run else 'update image for'} {role}"
     options = ["--dry-run=server"] if dry_run else []
     updated = parse_object(kubectl(context, operation, "patch", f"deployment/huahuo-{role}", "--type=json",
@@ -378,6 +387,8 @@ def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMM
                                     timeout=timeout), operation)
     expected_spec = copy.deepcopy(deployment["spec"])
     expected_spec["template"]["spec"]["containers"][0]["image"] = image
+    if replicas is not None:
+        expected_spec["replicas"] = replicas
     if updated["metadata"]["uid"] != metadata["uid"] or updated["spec"] != expected_spec:
         raise VerificationError(f"{role} image update returned an unexpected Deployment")
     return updated
@@ -451,19 +462,28 @@ def remaining_rollout_time(deadline):
     return min(COMMAND_TIMEOUT_SECONDS, remaining)
 
 
-def wait_for_rollout(context, role, updated, image, old_uids, deadline):
+def wait_for_rollout(context, role, updated, image, old_uids, deadline, *, container_name=None):
     expected = updated["metadata"]
+    container_name = container_name or role
     while True:
         deployment = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
         metadata = deployment["metadata"]
         if (metadata["uid"] != expected["uid"] or metadata["generation"] != expected["generation"]
-                or not pod_uses_image(deployment["spec"]["template"], role, image)):
+                or not pod_uses_image(deployment["spec"]["template"], container_name, image)):
             raise VerificationError(f"{role} Deployment changed during rollout")
         progress = deployment.get("status", {})
         if progress.get("observedGeneration") == expected["generation"] and any(
             condition.get("reason") == "ProgressDeadlineExceeded" for condition in progress.get("conditions", [])
         ):
             raise VerificationError(f"{role} Deployment exceeded its progress deadline")
+        if old_uids is None:
+            # The separate single-replica Recreate workload only needs named
+            # Deployment access. Server roles below verify individual Pod handoff.
+            if deployment_ready(deployment) and progress.get("readyReplicas") == deployment["spec"]["replicas"]:
+                print(f"{role} digest ready", flush=True)
+                return
+            time.sleep(min(2, remaining_rollout_time(deadline)))
+            continue
         pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
         old_count = 0
         ready_count = 0
@@ -471,8 +491,8 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline):
             pod_meta = pod["metadata"]
             status = pod.get("status", {})
             state = next((container["state"] for container in status.get("containerStatuses", [])
-                          if container["name"] == role), {})
-            if pod_meta["uid"] in old_uids or not pod_uses_image(pod, role, image):
+                          if container["name"] == container_name), {})
+            if pod_meta["uid"] in old_uids or not pod_uses_image(pod, container_name, image):
                 old_count += 1
                 if "terminated" in state:
                     exit_code = state["terminated"].get("exitCode")
@@ -515,18 +535,145 @@ def deploy_existing(context, deployments, image, timeout):
             raise VerificationError(f"{role} Deployment drifted before release completion")
 
 
+def audio_image(image):
+    return re.fullmatch(re.escape(AUDIO_REPOSITORY) + r"@sha256:[a-f0-9]{64}", image or "") is not None
+
+
+def check_audio_permissions(context):
+    deployment = f"deployment/{AUDIO_NAME}"
+    for verb, resource in (
+        ("get", deployment), ("patch", deployment), ("get", f"service/{AUDIO_NAME}"),
+        ("get", f"persistentvolumeclaim/{AUDIO_NAME}-data"),
+    ):
+        kubectl(context, f"verify permission to {verb} {resource}", "auth", "can-i", verb, resource, "--quiet")
+
+
+def check_audio_resources(context):
+    deployment = get_deployment(context, AUDIO_ROLE)
+    spec = deployment["spec"]
+    meta = deployment["metadata"]
+    template = spec["template"]
+    pod = template["spec"]
+    containers = pod["containers"]
+    selector = {"app.kubernetes.io/name": AUDIO_NAME}
+    node = pod.get("nodeSelector", {})
+    pool = node.get("alibabacloud.com/nodepool-id", "")
+    if (deployment.get("kind") != "Deployment" or meta.get("name") != AUDIO_NAME or meta.get("namespace") != NAMESPACE
+            or not meta.get("uid") or meta.get("deletionTimestamp") or type(meta.get("generation")) is not int
+            or type(spec.get("replicas")) is not int or spec["replicas"] not in (0, 1)
+            or spec.get("paused") or spec.get("strategy", {}).get("type") != "Recreate"
+            or spec.get("selector") != {"matchLabels": selector}
+            or template.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/name") != AUDIO_NAME
+            or node.get("kubernetes.io/os") != "linux" or node.get("kubernetes.io/arch") != "arm64"
+            or pool == "REPLACE_WITH_VERIFIED_PERMANENT_POOL" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", pool)
+            or pod.get("serviceAccountName") != "sa-huahuo-server" or pod.get("automountServiceAccountToken") is not False
+            or pod.get("initContainers") or len(containers) != 1 or containers[0].get("name") != AUDIO_CONTAINER):
+        raise VerificationError("existing audio extractor Deployment does not match the test release controls")
+    container = containers[0]
+    if spec["replicas"] == 0:
+        counts = deployment.get("status", {})
+        if container.get("image") != AUDIO_BOOTSTRAP_IMAGE or any(counts.get(key, 0) != 0 for key in (
+                "replicas", "readyReplicas", "availableReplicas", "updatedReplicas", "terminatingReplicas")):
+            raise VerificationError("zero replicas are only accepted for a dormant first installation")
+    elif not audio_image(container.get("image")):
+        raise VerificationError("existing audio extractor image must be pinned to the approved registry")
+    probe = container.get("readinessProbe", {}).get("httpGet", {})
+    ports = container.get("ports", [])
+    mounts = {mount["name"]: mount for mount in container.get("volumeMounts", [])}
+    volumes = {volume["name"]: volume for volume in pod.get("volumes", [])}
+    env = {entry["name"]: entry.get("value") for entry in container.get("env", [])}
+    data_mount = mounts.get("data", {})
+    client_mount = mounts.get("clients", {})
+    claim = volumes.get("data", {}).get("persistentVolumeClaim", {})
+    secret = volumes.get("clients", {}).get("secret", {})
+    if (probe.get("path") != "/readyz" or probe.get("port") != "http"
+            or not any(port.get("name") == "http" and port.get("containerPort") == 8080 for port in ports)
+            or env.get("CLIENTS_FILE") != "/run/extractor/clients.json"
+            or data_mount.get("mountPath") != "/data" or data_mount.get("readOnly")
+            or client_mount.get("mountPath") != "/run/extractor" or client_mount.get("readOnly") is not True
+            or claim.get("claimName") != f"{AUDIO_NAME}-data" or claim.get("readOnly")
+            or secret.get("secretName") != f"{AUDIO_NAME}-clients" or secret.get("optional")):
+        raise VerificationError("audio extractor readiness, storage or Secret mount does not match")
+    service = parse_object(kubectl(context, "read audio extractor Service", "get", f"service/{AUDIO_NAME}", "-o", "json"),
+                           "read audio extractor Service")["spec"]
+    service_ports = service.get("ports", [])
+    if (service.get("type") != "ClusterIP" or service.get("selector") != selector or service.get("externalIPs")
+            or len(service_ports) != 1 or service_ports[0].get("name") != "http"
+            or service_ports[0].get("port") != 8080 or service_ports[0].get("targetPort") != "http"):
+        raise VerificationError("audio extractor ClusterIP Service does not match")
+    pvc = parse_object(kubectl(context, "read audio extractor PVC", "get", f"persistentvolumeclaim/{AUDIO_NAME}-data", "-o", "json"),
+                       "read audio extractor PVC")
+    if (pvc.get("status", {}).get("phase") != "Bound" or pvc["spec"].get("volumeMode", "Filesystem") != "Filesystem"
+            or pvc["spec"].get("accessModes") not in (["ReadWriteOnce"], ["ReadWriteOncePod"])):
+        raise VerificationError("audio extractor PVC must be Bound and have single-writer filesystem access")
+    return deployment
+
+
+def verify_audio_tip(source_checkout, sha):
+    git = ["git", "-C", source_checkout]
+    origin = run([*git, "remote", "get-url", "origin"], "read audio extractor source origin").strip()
+    if origin not in {
+        "https://github.com/kyriswu/huahuo-server", "https://github.com/kyriswu/huahuo-server.git",
+        "git@github.com:kyriswu/huahuo-server.git", "ssh://git@github.com/kyriswu/huahuo-server.git",
+    }:
+        raise VerificationError("unexpected audio extractor source repository")
+    tip = run([*git, "ls-remote", "--exit-code", "origin", "refs/heads/test"], "verify audio extractor source tip")
+    if tip.strip() != f"{sha}\trefs/heads/test":
+        raise VerificationError("audio extractor test branch tip changed")
+
+
+def verify_audio_candidate(args):
+    stage = "authorization"
+    try:
+        check_audio_permissions(args.context)
+        stage = "preflight"
+        deployment = check_audio_resources(args.context)
+        if args.preflight_only:
+            return 0
+        timeout = args.rollout_timeout or AUDIO_ROLLOUT_SECONDS
+        if time.time() + timeout + 60 > args.rollout_deadline:
+            raise VerificationError("not enough command time remains for the audio extractor rollout")
+        image = args.image
+        replicas = 1 if deployment["spec"]["replicas"] == 0 else None
+        options = {"container_name": AUDIO_CONTAINER, "replicas": replicas}
+        stage = "rollout"
+        patch_image(args.context, AUDIO_ROLE, deployment, image, dry_run=True, **options)
+        stage = "preflight"
+        verify_audio_tip(args.source_checkout, args.expected_test_sha)
+        if time.time() + timeout + 60 > args.rollout_deadline:
+            raise VerificationError("not enough command time remains for the audio extractor rollout")
+        stage = "rollout"
+        deadline = time.monotonic() + timeout
+        if replicas or not pod_uses_image(deployment["spec"]["template"], AUDIO_CONTAINER, image):
+            deployment = patch_image(args.context, AUDIO_ROLE, deployment, image,
+                                     timeout=remaining_rollout_time(deadline), **options)
+        wait_for_rollout(args.context, AUDIO_ROLE, deployment, image, None, deadline, container_name=AUDIO_CONTAINER)
+        return 0
+    except VerificationError as error:
+        print(f"verify-candidate: {error}", file=sys.stderr)
+    except (KeyError, TypeError, IndexError, AttributeError):
+        print("verify-candidate: unexpected audio extractor Kubernetes resource shape", file=sys.stderr)
+    if args.failure_report is not None:
+        args.failure_report.write_text(json.dumps({"stage": stage}), encoding="utf-8")
+    return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
-    parser.add_argument("--image", required=True, help="Image pinned by sha256 digest")
+    parser.add_argument("--workload", choices=("server", AUDIO_ROLE), default="server")
+    parser.add_argument("--image", help="Image pinned by sha256 digest")
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
+    release_mode.add_argument("--preflight-only", action="store_true", help="Inspect the prepared audio extractor resources")
     parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS", help="Total wait for an existing rollout (default and max 3900)")
     parser.add_argument("--rollout-deadline", type=int, metavar="UNIX_TIME", help="Deadline of the caller's release command")
     parser.add_argument("--expected-db-host")
     parser.add_argument("--expected-db-port", type=int)
     parser.add_argument("--expected-database")
+    parser.add_argument("--source-checkout", help="Trusted test source checkout for audio extractor rollout")
+    parser.add_argument("--expected-test-sha", help="Exact test branch tip required before audio extractor rollout")
     parser.add_argument("--failure-report", type=Path, help="Private path for a short release diagnosis")
     args = parser.parse_args()
     if not args.context.strip():
@@ -535,6 +682,23 @@ def main():
         parser.error("--rollout-timeout requires --rollout-existing and must be between 1 and 3900 seconds")
     if args.rollout_deadline is not None and not args.rollout_existing:
         parser.error("--rollout-deadline requires --rollout-existing")
+    database_options = (args.expected_db_host, args.expected_db_port, args.expected_database)
+    source_options = (args.source_checkout, args.expected_test_sha)
+    if args.workload == AUDIO_ROLE:
+        if any(value is not None for value in database_options) or args.bootstrap_empty_db:
+            parser.error("the audio extractor does not use the Server database")
+        if args.preflight_only:
+            if args.image or any(value is not None for value in source_options):
+                parser.error("audio extractor preflight does not accept an image or source")
+        elif (not args.rollout_existing or not audio_image(args.image) or args.rollout_deadline is None
+                or not args.source_checkout or not re.fullmatch(r"[a-f0-9]{40}", args.expected_test_sha or "")
+                or (args.rollout_timeout is not None and args.rollout_timeout > AUDIO_ROLLOUT_SECONDS)):
+            parser.error("audio extractor rollout requires an approved image digest, exact test tip and deadline")
+        return verify_audio_candidate(args)
+    if args.preflight_only or any(value is not None for value in source_options):
+        parser.error("audio extractor options require --workload audio-extractor")
+    if args.image is None:
+        parser.error("--image is required")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -544,7 +708,7 @@ def main():
         if not 1 <= port <= 65535:
             parser.error("database port must be between 1 and 65535")
         target = (args.expected_db_host, port, args.expected_database)
-    elif any(value is not None for value in (args.expected_db_host, args.expected_db_port, args.expected_database)):
+    elif any(value is not None for value in database_options):
         parser.error("database target options require --bootstrap-empty-db or --rollout-existing")
     try:
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
