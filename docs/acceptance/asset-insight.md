@@ -32,7 +32,7 @@
 - Node 26.11.0、pnpm 10.15.1 下类型检查、Lint 和构建通过。单元测试 1,280 项、契约测试 15 项通过。管理端构建有打包体积提示。
 - 独立 PostgreSQL 17.9、Redis 7.4.8 集成测试通过 531 项，跳过 7 项文档解析、知识库及搜索的可选依赖测试。隔离库从 0015 应用 0016、0017 后重放无新增迁移。验证约束、索引、权限、业务外键数量为零及资产 CRUD。
 - [洞察集成测试](../../tests/integration/asset-insight.test.ts) 的 10 个用例使用真实数据库角色、本地 HTTP Agent 替身和任务执行器。覆盖并发、跨用户、失败重试、租约失效、首次缺行、校对及编辑冲突、去重与标签并发。另运行了纲要、润色、录音和后台模板管理回归。
-- [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659) 已更新并回读。
+- [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659) 已更新并回读。已新增并回读[生成深度洞察](https://app.apifox.com/project/8965877/apis/api-544708973)、[查询任务](https://app.apifox.com/project/8965877/apis/api-544708995)和[重试任务](https://app.apifox.com/project/8965877/apis/api-544708998)。
 
 ## 测试环境发布清单
 
