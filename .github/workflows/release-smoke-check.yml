@@ -50,7 +50,6 @@ jobs:
         run: |
           python3 -B deploy/k8s/test_build_and_push.py
           python3 -B deploy/k8s/test_verify_candidate.py
-          python3 -B deploy/k8s/test_verify_from_ecs.py
 
   integration:
     name: PostgreSQL and Redis integration

@@ -56,7 +56,6 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_ACK_AUDIO_EXTRACTOR_AUTO_RELEASE: ${{ vars.TEST_ACK_AUDIO_EXTRACTOR_AUTO_RELEASE }}
         run: node scripts/release/test-release-trigger.mjs
 
   release:
@@ -85,7 +84,6 @@ jobs:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Confirm the public test API before deploying
-        if: needs.candidate.outputs.lane != 'audio-extractor'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
@@ -135,7 +133,6 @@ jobs:
         if: steps.deploy_ack.outcome == 'failure'
         run: exit 1
       - name: Confirm the public test API after deploying
-        if: needs.candidate.outputs.lane != 'audio-extractor'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null

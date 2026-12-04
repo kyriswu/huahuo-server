@@ -55,19 +55,6 @@ describe('ACK deployment result', () => {
     { ...failure, digest: 'untrusted' }, { ...failure, stage: 'untrusted' }])('rejects malformed voiceprint failure receipts', async marker => {
     await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
-  it('labels extractor release failures and rejects receipts with voiceprint diagnostics', async () => {
-    const lane = 'audio-extractor';
-    const error: unknown = await failedInvocation({ ...failure, lane }, lane).catch((value: unknown) => value);
-    expect(error).toMatchObject({ message: 'TEST_ACK_AUDIO_EXTRACTOR_AUTHORIZATION', digest });
-    expect(releaseFailureTitle(error)).toBe('音频提取发布授权校验失败');
-    await expect(failedInvocation({ ...failure, lane, stage: 'build', reason: 'apt' }, lane)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
-  });
-  it('only accepts a deployment receipt for the selected extractor lane', async () => {
-    const lane = 'audio-extractor', extractor = { ...env, TEST_RELEASE_LANE: lane };
-    await expect(releaseAckImage(extractor, cloudResponse('deployed', { lane }))).resolves.toEqual({ sha, digest });
-    await expect(releaseAckImage(extractor, cloudResponse('deployed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-    await expect(releaseAckImage(env, cloudResponse('deployed', { lane }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-  });
   it('keeps the ordinary Server failure code for the same marker', async () => {
     await expect(failedInvocation(failure, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
