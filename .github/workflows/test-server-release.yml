@@ -36,7 +36,7 @@ jobs:
         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'test' &&
         github.event.workflow_run.head_repository.full_name == 'kyriswu/huahuo-server'))
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 35
     outputs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}

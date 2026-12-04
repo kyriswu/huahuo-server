@@ -89,7 +89,7 @@ if [[ "$rollout" == --rollout ]]; then
         "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs?branch=test&event=push&head_sha=$sha&per_page=100" |
         jq -e --arg sha "$sha" '
           (.total_count == (.workflow_runs | length)) and
-          (.workflow_runs | map(select(.path==".github/workflows/voiceprint-ci.yml" and .head_sha==$sha and
+          (.workflow_runs | map(select(.path==".github/workflows/voiceprint-ci.yml" and .head_sha==$sha and .id>0 and
             .head_branch=="test" and .event=="push" and .head_repository.full_name=="kyriswu/huahuo-server"))
            | max_by(.id) | .status=="completed" and .conclusion=="success")' >/dev/null
       exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
