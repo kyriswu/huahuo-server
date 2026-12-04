@@ -8,9 +8,9 @@
 
 `GET /api/v1/link-extractions/{taskId}` 使用同一账号的登录态。处理中返回 HTTP 200 和 `data.state`；成功后从 `data.result` 读取 title、platform、contentType、markdown、contentAssetId，失败后从 `data.error` 读取 code、userMessage、retryable。终态为 succeeded、failed 或 cancelled。其它用户、非链接任务或不可见的结果资产返回 404。创作页保存 taskId，断线后继续查询。
 
-原文入库后，导入任务即为 succeeded，原文 Markdown 可直接使用。新导入的 `result.outline` 包含独立的 `taskId` 和 `state`，继续轮询同一查询接口至纲要终态。成功时 `outline.markdown` 为资产当前纲要；失败时读取 `outline.error.code` 和 `retryable`。允许重试时，携带用户凭据和新的幂等键调用 `POST /api/v1/tasks/{纲要任务ID}/retry`，请求体为 `{"stage":"runtime"}`。原文无需重复导入。历史成功任务没有 `result.outline`。
+原文入库后，导入任务即为 succeeded，原文 Markdown 可直接使用。新导入的 `result.outline` 包含独立的 `taskId` 和 `state`，继续轮询同一查询接口至纲要终态。成功时 `outline.markdown` 为本次任务生成的纲要，当前选择以资产详情为准；失败时读取 `outline.error.code` 和 `retryable`。允许重试时，携带用户凭据和新的幂等键调用 `POST /api/v1/tasks/{纲要任务ID}/retry`，请求体为 `{"stage":"runtime"}`。原文无需重复导入。历史成功任务没有 `result.outline`。
 
-纲要复用 Worker 的 RECORDING_OUTLINE_SERVICE_URL 和 RECORDING_OUTLINE_SERVICE_TOKEN 及 ai 队列。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，用户修改任一部分后，旧任务结束为 AI_TEMPLATE_SOURCE_CHANGED。新 Worker 兼容已排队的旧导入任务；迁移 0011 后先切换 Worker，再让新版 API 接收带 thoughts 的请求。
+纲要复用 Worker 的 RECORDING_OUTLINE_SERVICE_URL 和 RECORDING_OUTLINE_SERVICE_TOKEN 及 ai 队列。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。新 Worker 兼容已排队的旧导入任务；迁移 0011 后先切换 Worker，再让新版 API 接收带 thoughts 的请求。
 
 按完整 hostname 在本地识别平台。四个平台共用一个 JustOneApiAdapter；长链按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，Worker 请求一次完整短链，只读首个跳转响应的 Location。同平台长链含 ID 时直接请求详情；未返回可用跳转、首跳等待超过 4 秒或同平台中间页未含 ID 时，用原链接调用供应商分享解析。跨平台或未收录目标停止处理。仅 Worker 读取 JUSTONE_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。替换供应商时实现 LinkProvider，在应用组装时注入 LinkExtractor。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
 

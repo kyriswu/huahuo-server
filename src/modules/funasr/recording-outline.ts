@@ -13,23 +13,27 @@ import { RunTimeoutMs } from '../ai-templates/runs.js';
 
 export async function enqueueRecordingOutline(tx: pg.PoolClient, userId: string, traceId: string, assetId: string, revision: string) {
   // All callers hold the parent asset lock, including the ASR receipt transaction.
-  await enqueueOutline(tx,userId,traceId,recordingOutlineKind,outlineReference(assetId,revision));
+  const {rows:[input]} = await tx.query<OutlineTaskInput>(`SELECT a.title,p.part_revision_id AS "outlineRevision"
+    FROM content_assets a LEFT JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='outline'
+    WHERE a.content_asset_id=$1 AND a.user_id=$2`,[assetId,userId]);
+  if (!input) throw new OutlineError('RECORDING_INPUT_MISSING');
+  await enqueueOutline(tx,userId,traceId,recordingOutlineKind,outlineReference(assetId,revision),input);
 }
 
-interface LinkOutlineInput { sessionId: string; title: string; outlineRevision: string; thoughts?: string }
+interface OutlineTaskInput { sessionId?: string; title: string; outlineRevision: string | null; thoughts?: string }
 export async function enqueueLinkOutline(tx: pg.PoolClient, scope: Scope,
   asset: Awaited<ReturnType<ContentAssetService['saveExtractedLink']>>, thoughts?: string) {
-  const input: LinkOutlineInput = {sessionId:scope.sessionId,title:asset.title,outlineRevision:asset.parts.outline!.partRevisionId,thoughts};
-  const inputId = randomUUID();
-  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES ($1,$2,$3)',[inputId,scope.userId,JSON.stringify(input)]);
+  const input = {sessionId:scope.sessionId,title:asset.title,outlineRevision:asset.parts.outline!.partRevisionId,thoughts};
   const reference = 'link-outline:' + asset.contentAssetId + ':' + asset.parts.raw!.partRevisionId;
-  return enqueueOutline(tx,scope.userId,scope.traceId,linkOutlineKind,reference,inputId);
+  return enqueueOutline(tx,scope.userId,scope.traceId,linkOutlineKind,reference,input);
 }
 
-async function enqueueOutline(tx: pg.PoolClient, userId: string, traceId: string, kind: string, reference: string, inputId?: string) {
+async function enqueueOutline(tx: pg.PoolClient, userId: string, traceId: string, kind: string, reference: string, input: OutlineTaskInput) {
   const id = randomUUID();
+  // The shared ID distinguishes structured input from legacy recordings with a plain-text title.
+  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES ($1,$2,$3)',[id,userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
-    VALUES($1,$2,$3,'ai','queued',$4,$5,$6,$7)`, [id,userId,kind,traceId,newTaskMaxAttempts(),reference,inputId ?? null]);
+    VALUES($1,$2,$3,'ai','queued',$4,$5,$6,$1)`, [id,userId,kind,traceId,newTaskMaxAttempts(),reference]);
   await enqueueIntent(tx,id);
   await event(tx,id);
   return id;
@@ -57,13 +61,14 @@ export class RecordingOutlineJobs implements TaskExecutor {
     if (isLink && !this.assets) throw new OutlineError('LINK_OUTLINE_NOT_CONFIGURED',true);
     if (isLink && !this.provider) throw new OutlineError('LINK_OUTLINE_PROVIDER_UNAVAILABLE',true);
     if (!this.provider) throw new OutlineError('RECORDING_OUTLINE_PROVIDER_UNAVAILABLE');
+    if (!this.assets) throw new OutlineError('RECORDING_OUTLINE_NOT_CONFIGURED');
     const prepared = await transaction(this.pool, async tx => {
       if (!await lockOwnedAttemptTx(tx,attempt)) throw new OutlineError('TASK_LEASE_LOST');
-      let link: LinkOutlineInput | undefined;
-      if (isLink) {
+      let snapshot: OutlineTaskInput | undefined;
+      if (isLink || task.input_id === task.id) {
         const {rows:[input]} = await tx.query<{body:string}>('SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,task.user_id]);
-        if (!input) throw new OutlineError('LINK_INPUT_UNAVAILABLE');
-        link = JSON.parse(input.body) as LinkOutlineInput;
+        if (!input) throw new OutlineError(isLink ? 'LINK_INPUT_UNAVAILABLE' : 'RECORDING_INPUT_MISSING');
+        snapshot = JSON.parse(input.body) as OutlineTaskInput;
       }
       const source = (await tx.query<{ title: string; text: string }>(`SELECT a.title,p.content_markdown AS text
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
@@ -86,11 +91,11 @@ export class RecordingOutlineJobs implements TaskExecutor {
       if (!template) throw new OutlineError('AI_TEMPLATE_UNAVAILABLE');
       if (!source.text.trim() || source.text.length > MaxSourceChars) throw new OutlineError('AI_TEMPLATE_SOURCE_INVALID');
       // Older and custom published templates may have no placeholder for the importer's instruction.
-      const thoughts = link?.thoughts;
+      const thoughts = snapshot?.thoughts;
       const promptTemplate = thoughts && !matchPromptVariables(template.prompt).some(v => v.name === 'thoughts')
         ? {...template,prompt:template.prompt+'\n请优先按照以下用户要求从原文提取内容：\n{{thoughts}}'}
         : template;
-      const prompt = renderPrompt('content_asset_outline',promptTemplate,link?.title ?? previous?.title ?? source.title,
+      const prompt = renderPrompt('content_asset_outline',promptTemplate,snapshot?.title ?? previous?.title ?? source.title,
         thoughts ? {thoughts} : {},MaxRenderedPromptChars);
       if (!prompt) throw new OutlineError('AI_TEMPLATE_PROMPT_INVALID');
       const input = { prompt, text: source.text };
@@ -100,9 +105,10 @@ export class RecordingOutlineJobs implements TaskExecutor {
         }
         await tx.query(`UPDATE ai_template_runs SET state='running',error_code=NULL,error_status=NULL,
           finished_at=NULL,deadline_at=clock_timestamp()+interval '1 day' WHERE id=$1`,[task.id]);
-        return { input, link };
+        return { input, snapshot };
       }
-      if (!isLink) {
+      if (!snapshot) {
+        // Old queued recordings only retain the title on first execution and cannot safely auto-select.
         const inputId = randomUUID();
         await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,task.user_id,source.title]);
         await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[task.id,inputId]);
@@ -111,7 +117,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
         source_revision,idempotency_key,request_hash,trace_id,deadline_at)
         VALUES($1,$2,'content_asset_outline',$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '1 day')`,
       [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,(isLink?'link-outline:':'recorder-outline:')+task.id,hash(JSON.stringify(input)),task.trace_id]);
-      return { input, link };
+      return { input, snapshot };
     });
     let text = prepared.result;
     if (!text) {
@@ -135,27 +141,21 @@ export class RecordingOutlineJobs implements TaskExecutor {
         const source = (await tx.query(`SELECT 1 FROM content_assets a JOIN content_asset_parts p
           ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
           JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
-          WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' FOR SHARE OF ${isLink?'u':'a,u'}`,[assetId,task.user_id,revision])).rowCount;
+          WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' FOR SHARE OF u`,[assetId,task.user_id,revision])).rowCount;
         if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
-        if (prepared.link) {
-          try {
-            await this.assets!.applyLinkOutline(tx,{userId:task.user_id!,sessionId:prepared.link.sessionId,traceId:task.trace_id},
-              assetId,revision,prepared.link.outlineRevision,markdown);
-          } catch (error) {
-            if (error instanceof DomainError) throw new OutlineError(error.code);
-            throw error;
-          }
-        }
         const updated = await tx.query(`UPDATE ai_template_runs SET result_text=$2,state='succeeded',finished_at=clock_timestamp()
           WHERE id=$1 AND state='running'`,[task.id,markdown]);
         if (updated.rowCount !== 1) throw new OutlineError(isLink?'LINK_OUTLINE_OUTCOME_UNKNOWN':'RECORDING_OUTLINE_OUTCOME_UNKNOWN');
+        try {
+          await this.assets!.autoSelectOutline(tx,{userId:task.user_id!,sessionId:prepared.snapshot?.sessionId ?? '',traceId:task.trace_id},
+            assetId,task.id,prepared.snapshot?.outlineRevision ?? null);
+        } catch (error) {
+          if (error instanceof DomainError) throw new OutlineError(error.code);
+          throw error;
+        }
       };
-      // Finish the link task, adopt its outline and persist the AI result in one lease-fenced transaction.
-      if (isLink) return {digest:hash(markdown),bytes:Buffer.byteLength(markdown),apply:save};
-      await transaction(this.pool, async tx => {
-        if (!await lockOwnedAttemptTx(tx,attempt)) throw new OutlineError('RECORDING_OUTLINE_OUTCOME_UNKNOWN');
-        await save(tx);
-      });
+      // Commit task completion, the run and its conditional selection together under the task lease.
+      return {digest:hash(markdown),bytes:Buffer.byteLength(markdown),apply:save};
     }
     return {digest: hash(text),bytes: Buffer.byteLength(text)};
   }

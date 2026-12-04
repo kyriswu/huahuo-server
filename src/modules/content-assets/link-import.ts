@@ -46,14 +46,15 @@ export async function readLinkTask(pool: pg.Pool, storage: StorageService, scope
       state: TaskState; error_code: string | null; retryable: boolean;
       outline_id: string | null; outline_state: TaskState; outline_markdown: string; outline_error: string | null; can_retry: boolean;
       asset_id: string | null; title: string; markdown: string; platform: string; content_type: string;
-    }>(`SELECT o.id AS outline_id,o.state AS outline_state,op.content_markdown AS outline_markdown,
+    }>(`SELECT o.id AS outline_id,o.state AS outline_state,r.result_text AS outline_markdown,
         o.error_code AS outline_error,(o.retryable AND o.attempt_no < 9) AS can_retry,t.state,t.error_code,t.retryable,a.content_asset_id AS asset_id,a.title,
         coalesce(p.content_markdown,'') AS markdown,j.source_platform AS platform,j.source_content_type AS content_type
       FROM tasks t LEFT JOIN content_jobs j ON j.task_id=t.id AND j.operation='import'
       LEFT JOIN content_assets a ON a.content_asset_id=j.content_asset_id AND a.user_id=t.user_id AND a.state='active'
       LEFT JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
       LEFT JOIN tasks o ON o.id=j.outline_task_id AND o.user_id=t.user_id AND o.kind='content-asset.link-outline'
-      LEFT JOIN content_asset_parts op ON op.content_asset_id=a.content_asset_id AND op.part='outline'
+      LEFT JOIN ai_template_runs r ON r.id=o.id AND r.user_id=t.user_id AND r.content_asset_id=a.content_asset_id
+        AND r.scene_key='content_asset_outline' AND r.state='succeeded'
       WHERE t.id=$1 AND t.user_id=$2 AND t.workspace_id IS NULL AND t.kind=$3`, [taskId,scope.userId,linkExtractionKind]);
     if (!row) throw new DomainError(404,'TASK_NOT_FOUND');
     const status = {taskId,state:row.state};

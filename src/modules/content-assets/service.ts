@@ -1,3 +1,5 @@
+import { originalAudioResource } from './original-audio.js';
+import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
@@ -34,7 +36,15 @@ interface ContentAssetStateRow {
  etag: string;
  state: 'active' | 'deleted';
 }
+interface OutlineSelection {
+ runId: string;
+ itemKey: string;
+ templateVersion: number;
+ sourceRevision: string;
+}
+
 interface ContentAssetRow extends ContentAssetStateRow {
+ selected_outline_run_id: string | null;
  folder_id: string | null;
  title: string;
  asset_kind: AssetKind;
@@ -55,13 +65,7 @@ export interface AudioTranscriptionInput {
 export interface AudioTranscriptionQueue {
  enqueue(tx: pg.PoolClient, scope: Scope, input: AudioTranscriptionInput): Promise<void>;
 }
-export async function originalAudioResource(tx: pg.PoolClient, userId: string, assetId: string) {
- const { rows } = await tx.query<{ resource_id: string }>(`SELECT DISTINCT r.resource_id
-  FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
-  WHERE ref.content_asset_id=$1 AND ref.usage='original' AND r.user_id=$2
-   AND r.status='ready' AND r.mime_type LIKE 'audio/%' LIMIT 2`, [assetId, userId]);
- return rows.length === 1 ? rows[0]!.resource_id : undefined;
-}
+export { originalAudioResource };
 interface FolderRow {
  folder_id: string;
  user_id: string;
@@ -137,6 +141,12 @@ export class ContentAssetService {
   const savedParts = await tx.query(
    'SELECT part,part_revision_id,content_markdown,content_sha256 FROM content_asset_parts WHERE content_asset_id=$1', [contentAssetId],
   );
+  const outlineSelection = contentAsset.selected_outline_run_id ? (await tx.query<OutlineSelection>(
+   `SELECT id AS "runId",item_key AS "itemKey",template_version AS "templateVersion",source_revision AS "sourceRevision"
+    FROM ai_template_runs WHERE id=$1 AND user_id=$2 AND content_asset_id=$3
+    AND scene_key='content_asset_outline' AND state='succeeded'`,
+   [contentAsset.selected_outline_run_id,scope.userId,contentAssetId],
+  )).rows[0] : null;
   const currentParts = new Map(savedParts.rows.map(part => [part.part, part]));
   const refs = await tx.query<{resource_id:string;sha256:string|null;mime_type:string;ref_order:number;usage:string;anchor:string|null;alt:string|null}>(
    `SELECT r.resource_id,r.sha256,r.mime_type,ref.ref_order,ref.usage,ref.anchor,ref.alt
@@ -149,6 +159,7 @@ export class ContentAssetService {
   return {
    contentAssetId: contentAsset.content_asset_id, folderId: folder?.folder_id ?? null, title: contentAsset.title, state: contentAsset.state,
    contentAssetRevisionId: contentAsset.content_asset_revision_id,
+   outlineSelection: outlineSelection ?? null,
    parts: Object.fromEntries(parts.map(part => {
     const saved = currentParts.get(part);
     return [part, saved
@@ -299,8 +310,10 @@ export class ContentAssetService {
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
    const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
+   const dto = await this.contentAssetDto(tx, scope, id, contentAsset);
    return {
-    ...await this.contentAssetDto(tx, scope, id, contentAsset),
+    ...dto,
+    ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
     contentStatus: contentAsset.processing_status,
     ...(contentAsset.source_kind===RECORDER_SOURCE_KIND && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
@@ -497,10 +510,67 @@ export class ContentAssetService {
    return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,key);
   });
  }
- async applyLinkOutline(tx:pg.PoolClient,scope:Scope,id:string,rawRevision:string,outlineRevision:string,markdown:string){
-  return this.updateAssetInTransaction(tx,scope,id,{parts:{outline:markdown}},undefined,undefined,{rawRevision,outlineRevision});
+ async startInsight(scope: Scope, assetId: string, key: string) {
+  const id = assetId.toLowerCase();
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   // Even a replay must be authorized against the current asset.
+   const asset = await this.findContentAsset(tx, scope, id, 'FOR UPDATE OF asset');
+   if (asset?.state !== 'active') throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
+   return idempotent(tx, this.secret, scope.userId, 'content-asset.insight', key, {id},
+    () => enqueueInsight(tx, scope, id));
+  });
  }
- private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,key:string|undefined,expected?:{rawRevision:string;outlineRevision:string}){
+
+ // Called under the task lease, in the same transaction as the successful run.
+ async saveInsight(tx: pg.PoolClient, userId: string, input: InsightInput, markdown: string) {
+  const id = input.assetId;
+  await checkInsightInput(tx, userId, input);
+  const asset = (await this.findContentAsset(tx, {userId}, id))!;
+  const previous = Number(asset.content_asset_revision);
+  const revision = randomUUID();
+  await tx.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
+    VALUES($1,$2,'germination',1,$3,$4) ON CONFLICT(content_asset_id,part) DO UPDATE
+    SET part_revision_id=excluded.part_revision_id,revision=content_asset_parts.revision+1,
+        content_markdown=excluded.content_markdown,content_sha256=excluded.content_sha256,updated_at=now()`,
+   [randomUUID(), id, markdown, sha(markdown)]);
+  await tx.query(`UPDATE content_assets SET content_asset_revision=content_asset_revision+1,
+    content_asset_revision_id=$2,etag=$3,updated_at=now() WHERE content_asset_id=$1 AND user_id=$4`,
+   [id, revision, etag(id, previous + 1), userId]);
+  // Neither title nor raw changed. Preserve applicable tag work without scheduling more.
+  const revisions = [id, userId, asset.content_asset_revision_id, revision];
+  await tx.query(`UPDATE content_jobs c SET content_asset_revision_id=$4 FROM tasks t
+    WHERE c.content_asset_id=$1 AND c.content_asset_revision_id=$3 AND c.operation='tag_extract'
+    AND t.id=c.task_id AND t.user_id=$2 AND t.kind='content-asset.tag-extract'
+    AND t.state IN ('queued','running','retry_scheduled')`, revisions);
+  await tx.query(`UPDATE content_asset_tag_suggestions SET content_asset_revision_id=$4
+    WHERE content_asset_id=$1 AND user_id=$2 AND content_asset_revision_id=$3 AND status='pending'`, revisions);
+  await this.cursor(tx,userId,'content_asset',id,'updated',false,revision,previous+1,asset.content_asset_revision_id,previous);
+ }
+
+ async selectOutline(scope: Scope, id: string, runId: string, ifMatch: string, key: string) {
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   return idempotent(tx, this.secret, scope.userId, 'content-asset.outline-select', key, {id,runId,ifMatch},
+    () => this.adoptOutline(tx, scope, id, runId, ifMatch));
+  });
+ }
+
+ async autoSelectOutline(tx: pg.PoolClient, scope: Scope, id: string, runId: string, outlineRevision: string | null) {
+  await this.adoptOutline(tx, scope, id, runId, undefined, outlineRevision);
+ }
+
+ private async adoptOutline(tx: pg.PoolClient, scope: Scope, id: string, runId: string,
+   ifMatch: string | undefined, outlineRevision?: string | null) {
+  const {rows:[run]} = await tx.query<{id:string; source_revision:string; result_text:string}>(
+   `SELECT id,source_revision,result_text FROM ai_template_runs
+    WHERE id=$1 AND user_id=$2 AND content_asset_id=$3 AND scene_key='content_asset_outline'
+    AND state='succeeded'`, [runId,scope.userId,id]);
+  if (!run) throw new DomainError(404,'AI_TEMPLATE_RUN_NOT_FOUND');
+  return this.updateAssetInTransaction(tx,scope,id,{parts:{outline:run.result_text}},ifMatch,undefined,
+   {runId:run.id,rawRevision:run.source_revision,outlineRevision});
+ }
+ private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,key:string|undefined,selection?:{runId:string;rawRevision:string;outlineRevision?:string|null}){
    await this.lockTree(tx,scope.userId,true);
    checkContentAssetParts(input.parts??{},'input');
    // Existing image pins can survive a partial body edit. Serialize their writes
@@ -518,18 +588,27 @@ export class ContentAssetService {
    return idempotent(tx,this.secret,scope.userId,'content-asset.update',key,{id,input:normalized,ifMatch},async()=>{
     const asset=await this.findContentAsset(tx,scope,id,'FOR UPDATE OF asset');
     if(!asset||asset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-    if(!expected && asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
+    if(selection?.outlineRevision === undefined && asset.etag!==ifMatch)throw new DomainError(412,'CONTENT_ASSET_REVISION_MISMATCH');
     if (input.folderId !== undefined) await this.assertActiveFolder(tx, scope.userId, input.folderId);
     const previous=(await tx.query<{part:string;part_revision_id:string;revision:number;content_markdown:string}>('SELECT part,part_revision_id,revision,content_markdown FROM content_asset_parts WHERE content_asset_id=$1',[id])).rows;
-    if(expected && (asset.source_kind!=='link'
-      || previous.find(p=>p.part==='raw')?.part_revision_id!==expected.rawRevision
-      || previous.find(p=>p.part==='outline')?.part_revision_id!==expected.outlineRevision)){
-     throw new DomainError(409,'AI_TEMPLATE_SOURCE_CHANGED');
+    if (selection) {
+     if (previous.find(p => p.part === 'raw')?.part_revision_id !== selection.rawRevision)
+      throw new DomainError(409,'AI_TEMPLATE_SOURCE_CHANGED');
+     const outline = previous.find(p => p.part === 'outline');
+     if (selection.outlineRevision !== undefined &&
+         (!selection.outlineRevision || asset.selected_outline_run_id || outline?.content_markdown ||
+          (outline?.part_revision_id ?? null) !== selection.outlineRevision))
+      return this.contentAssetDto(tx,scope,id,asset);
     }
     const complete=Object.fromEntries(previous.map(p=>[p.part,p.content_markdown]));
     const canonicalParts=restoreOwnedImageParts(complete,prepared);
     checkContentAssetParts(canonicalParts);
     const changed=Object.entries(canonicalParts).filter(([part,text])=>complete[part]!==text);
+    const outlineChanged = changed.some(([part]) => part === 'outline');
+    const selectedRunId = selection?.runId ?? (outlineChanged ? null : asset.selected_outline_run_id);
+    // Different runs can produce identical Markdown. Selection changes still advance both revisions.
+    if (selection && selectedRunId !== asset.selected_outline_run_id && !outlineChanged)
+     changed.push(['outline',canonicalParts.outline!]);
     Object.assign(complete,canonicalParts);
     const pendingAudio=asset.asset_kind==='audio' && asset.processing_status==='processing';
     const previousAudio=pendingAudio && input.resourceRefs ? await originalAudioResource(tx,scope.userId,id) : undefined;
@@ -546,8 +625,8 @@ export class ContentAssetService {
     const placementChanged = folderId !== asset.folder_id;
     if(!changed.length&&!refsChanged&&title===asset.title&&!placementChanged&&!supersedesAudio)return this.contentAssetDto(tx,scope,id);
     const v=Number(asset.content_asset_revision)+1,rid=randomUUID();
-    await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,updated_at=now() WHERE content_asset_id=$1',
-     [id,title,v,rid,etag(id,v),folderId]);
+    await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,updated_at=now() WHERE content_asset_id=$1',
+     [id,title,v,rid,etag(id,v),folderId,selectedRunId]);
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
      await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256,updated_at=now()',[partRevisionId,id,part,revision,text,sha(text)]);

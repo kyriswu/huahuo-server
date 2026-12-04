@@ -125,9 +125,13 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
     await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'outline','用户已编辑',asset.etag,randomUUID());
     return '旧的自动纲要';
    });
-   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
-   await runner.fail(attempt,'AI_TEMPLATE_SOURCE_CHANGED',false);
-   expect((await contentAssets.getContentAsset(f.scope,result.contentAssetId)).parts.outline!.contentMarkdown).toBe('用户已编辑');
+   await runner.execute(attempt);
+   const edited=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+   expect(edited.parts.outline!.contentMarkdown).toBe('用户已编辑');
+   expect(edited.outlineSelection).toBeNull();
+   expect((await get(taskId)).result.outline).toMatchObject({state:'succeeded',markdown:'旧的自动纲要'});
+   const history=await api.inject({url:'/api/v1/content-assets/'+result.contentAssetId+'/ai-outline-results',headers});
+   expect(history.json().data.items).toMatchObject([{runId:outlineId,itemKey:'smart_outline'}]);
    return;
   }else await runner.execute(attempt);
   expect(resolve).toHaveBeenCalledTimes(1);
@@ -135,6 +139,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'succeeded',markdown:'第一句。第二句。'}});
   const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
   expect(saved.parts.outline!.contentMarkdown).toBe('第一句。第二句。');
+  expect(saved.outlineSelection).toMatchObject({runId:outlineId,itemKey:'smart_outline',sourceRevision:saved.parts.raw!.partRevisionId});
   expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
  }finally{await api.close();}
 });

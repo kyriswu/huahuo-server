@@ -3,13 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
-import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, linkOutlineKind, isFunAsrTask } from './model.js';
+import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, insightKind, linkOutlineKind, isFunAsrTask } from './model.js';
+import { assertInsightRetry } from '../content-assets/insight.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
- return t.kind === 'demo.digest' || t.kind === linkOutlineKind;
+ return t.kind === 'demo.digest' || t.kind === linkOutlineKind || t.kind === insightKind;
 }
 export class TaskService {
  constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
@@ -47,6 +48,7 @@ export class TaskService {
   if(action==='retry'){
    if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||!supportsRuntimeRetry(t))throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
    if(t.attempt_no>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
+   if(t.kind===insightKind)await assertInsightRetry(tx,t);
    // A terminal failure releases the old reservation. A new execution must
    // reserve the same amount again, within this task mutation's transaction.
    if(t.reservation_id){
@@ -60,6 +62,10 @@ export class TaskService {
    await enqueueIntent(tx,t.id);
   } else {
    if(terminal(t.state))return;
+   // An accepted request cannot be recalled. Preserve its ID even while an explicit retry is queued.
+   if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
+     AND scene_key='content_asset_insight' AND (state='running' OR error_code='INSIGHT_OUTCOME_UNKNOWN')`,[t.id])).rowCount)
+     throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
    const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest'].includes(t.kind);
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
@@ -73,7 +79,9 @@ export class TaskService {
  }
  async adminDetail(scope:AdminScope,id:string){if(!scope.adminId)throw new DomainError(403,'ADMIN_FORBIDDEN');const r=await this.pool.query<TaskRow>('SELECT * FROM tasks WHERE id=$1',[id]);if(!r.rows[0])throw new DomainError(404,'TASK_NOT_FOUND');return {task:taskDto(r.rows[0])};}
  async adminRetry(scope:AdminScope,id:string,key:string,reason:string,trace:string){if(scope.role!=='superadmin')throw new DomainError(403,'ADMIN_FORBIDDEN');return transaction(this.pool,tx=>idempotent(tx,this.secret,scope.adminId,`admin.retry:${id}`,key,{reason},async()=>{
-  const r=await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id]);if(!r.rows[0])throw new DomainError(404,'TASK_NOT_FOUND');await this.change(tx,r.rows[0],'retry');
+  const r=await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[id]);if(!r.rows[0])throw new DomainError(404,'TASK_NOT_FOUND');
+  if(r.rows[0].kind===insightKind)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
+  await this.change(tx,r.rows[0],'retry');
   await tx.query('INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id) VALUES($1,$2,$3,$4,$5,$6)',[randomUUID(),scope.adminId,'task.retry',id,reason,trace]);
   return {task:taskDto((await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1',[id])).rows[0]!)};
  }));}

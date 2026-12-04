@@ -1,4 +1,5 @@
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
+import { type InsightJobs, failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { RecordingOutlineJobs, failRecordingOutlineRun } from '../funasr/recording-outline.js';
 import { recordingOutlineKind } from '../funasr/recording-status.js';
 import type { TextIngestionJobs } from '../text-ingestion/jobs.js';
@@ -6,7 +7,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -32,6 +33,7 @@ export class TaskEngine {
   readonly asr?: ExternalTaskExecutor,
   readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
+  readonly insight?: Pick<InsightJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -70,6 +72,10 @@ export class TaskEngine {
   if(a.task.kind===funAsrTaskKind&&this.asr?.fail)return this.asr.fail(a,code,retryable);
   const outcome=await this.transaction(async tx=>{
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return {applied:false,result:null,stepOutcome:'stale' as TaskStepOutcome};
+  if(t.kind===insightKind){
+   await failInsightAttempt(tx,t,code,retryable);
+   return {applied:true,result:'failure' as const,stepOutcome:'recorded' as const};
+  }
   const retry=retryable&&t.attempt_no-t.resume_count<t.max_attempts&&t.external_state==='none',delay=retryDelay(t.attempt_no-t.resume_count);
   const state=t.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed';
   await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt,code]);
@@ -115,6 +121,11 @@ export class TaskEngine {
   try{const result=await this.executeOwned(a);a.stepOutcome??='stale';return result;}catch(error){if(error instanceof ParserExecutionDeferred)return this.defer(a,error.delayMs);throw error;}
  }
  private async executeOwned(a:Attempt){
+  if(a.task.kind===insightKind){
+   if(!this.insight)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',true);
+   const result=await this.insight.execute(a);
+   return this.finish(a,result.digest,result.bytes,result.apply);
+  }
   if(a.task.kind===linkExtractionKind){
    if (!this.linkJobs) throw new Error('LINK_WORKER_NOT_CONFIGURED');
    return this.linkJobs.execute(a,this);
@@ -139,13 +150,14 @@ export class TaskEngine {
    if(!input)return this.fail(a,'INPUT_UNAVAILABLE',false);
    const spec=JSON.parse(String(input.body)) as {contentAssetId:string;contentAssetRevisionId:string;tagSetVersion:number};
    if(!Number.isSafeInteger(spec.tagSetVersion)||spec.tagSetVersion<0)return this.fail(a,'TAG_INPUT_INVALID',false);
-   const asset=(await this.pool.query(`SELECT asset.*,p.content_markdown FROM content_assets asset
+   const asset=(await this.pool.query(`SELECT asset.*,p.content_markdown,j.content_asset_revision_id AS job_revision FROM content_assets asset
+     JOIN content_jobs j ON j.content_asset_id=asset.content_asset_id AND j.task_id=$3 AND j.operation='tag_extract'
      LEFT JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
-     WHERE asset.content_asset_id=$1 AND asset.user_id=$2`,[spec.contentAssetId,a.task.user_id])).rows[0];
+     WHERE asset.content_asset_id=$1 AND asset.user_id=$2`,[spec.contentAssetId,a.task.user_id,a.task.id])).rows[0];
    const outcome=(status:string)=>this.finish(a,hash(status),0,async tx=>{
      await tx.query('UPDATE content_jobs SET outcome=$2,provider=$3 WHERE task_id=$1',[a.task.id,status,this.tagExtractor.provider]);
    });
-   if(!asset||asset.state!=='active'||asset.content_asset_revision_id!==spec.contentAssetRevisionId||spec.tagSetVersion!==Number(asset.tag_set_version))return outcome('stale');
+   if(!asset||asset.state!=='active'||asset.content_asset_revision_id!==asset.job_revision||spec.tagSetVersion!==Number(asset.tag_set_version))return outcome('stale');
    if(!asset.content_markdown?.trim())return outcome('needs-readable-text');
    let extracted:{provider:string;labels:unknown};
    try { extracted=await extractBoundedTags(this.tagExtractor,{contentAssetId:spec.contentAssetId,contentAssetRevisionId:spec.contentAssetRevisionId,title:asset.title,rawText:asset.content_markdown}); }
@@ -156,7 +168,12 @@ export class TaskEngine {
      const locked=(await tx.query(`SELECT asset.* FROM content_assets asset
        WHERE asset.content_asset_id=$1 AND asset.user_id=$2 FOR UPDATE OF asset`,[spec.contentAssetId,a.task.user_id])).rows[0];
      let status='stale';
-     if(locked?.state==='active' && locked.content_asset_revision_id===spec.contentAssetRevisionId){
+     // Only an insight-only write carries a pending tag job to the new asset revision.
+     const currentJob = locked && (locked.content_asset_revision_id===asset.job_revision ||
+       (await tx.query(`SELECT 1 FROM content_jobs WHERE task_id=$1 AND content_asset_id=$2
+         AND operation='tag_extract' AND content_asset_revision_id=$3`,
+         [a.task.id,spec.contentAssetId,locked.content_asset_revision_id])).rowCount===1);
+     if(locked?.state==='active' && currentJob){
        // Only the first automatic extraction may write the effective set.
        const automatic=spec.tagSetVersion===0 && Number(locked.tag_set_version)===0 && !locked.tag_manual_override;
        if(automatic){
@@ -178,7 +195,7 @@ export class TaskEngine {
        }else if(spec.tagSetVersion===Number(locked.tag_set_version)){
          await tx.query(`INSERT INTO content_asset_tag_suggestions(suggestion_id,user_id,content_asset_id,task_id,content_asset_revision_id,expected_tag_set_version,labels,provider)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(task_id) DO NOTHING`,
-           [randomUUID(),locked.user_id,spec.contentAssetId,a.task.id,spec.contentAssetRevisionId,spec.tagSetVersion,JSON.stringify(labels),extracted.provider]);
+           [randomUUID(),locked.user_id,spec.contentAssetId,a.task.id,locked.content_asset_revision_id,spec.tagSetVersion,JSON.stringify(labels),extracted.provider]);
          status='suggested';
        }
      }

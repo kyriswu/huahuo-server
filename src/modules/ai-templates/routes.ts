@@ -9,13 +9,13 @@ import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import type { AiTemplateAgentClient } from './agent-client.js';
-import { ItemKeySchema, RunRequestSchema, SceneKeySchema, validateRunVariables, type RunRequest, type SceneKey } from './model.js';
+import { ItemKeySchema, RunRequestSchema, PublicSceneKeySchema, validateRunVariables, type RunRequest, type PublicSceneKey } from './model.js';
 import { runData, RunTimeoutMs, type AiTemplateRuns } from './runs.js';
 
 const runPath = '/api/v1/ai-template-runs';
 const errors = { 400: ErrorSchema, 401: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema, 504: ErrorSchema };
 const revision = Type.Integer({ minimum: 1 });
-const runFields = { runId: Id, sceneKey: SceneKeySchema, itemKey: ItemKeySchema, templateVersion: revision };
+const runFields = { runId: Id, sceneKey: PublicSceneKeySchema, itemKey: ItemKeySchema, templateVersion: revision };
 const RunResult = Envelope(Type.Object({
   ...runFields,
   state: Type.Literal('succeeded'),
@@ -30,7 +30,7 @@ const RunResult = Envelope(Type.Object({
 }));
 const Pending = Envelope(Type.Object({ ...runFields, state: Type.Literal('running') }));
 const ListResponse = Envelope(Type.Object({
-  sceneKey: SceneKeySchema,
+  sceneKey: PublicSceneKeySchema,
   parentKey: Type.Union([ItemKeySchema, Type.Null()], { description: '当前分组键，顶层目录为 null。' }),
   title: Type.String(),
   revision: { ...revision, description: '已发布的模板目录版本。' },
@@ -103,7 +103,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
       description: '读取后台已发布的目录。content_asset_outline 用于资产纲要，editor_polish 用于自由创作润色。'
         + 'App 根据 data.items 展示当前可选项，选中 kind=template 的条目后用其 itemKey 发起生成。',
       params: Type.Object({
-        sceneKey: { ...SceneKeySchema, description: 'content_asset_outline 为资产纲要，editor_polish 为自由创作润色。' },
+        sceneKey: { ...PublicSceneKeySchema, description: 'content_asset_outline 为资产纲要，editor_polish 为自由创作润色。' },
       }, Strict),
       querystring: Type.Object({
         parentKey: Type.Optional({ ...ItemKeySchema, description: '展开分组时传该分组的 itemKey，省略时读取顶层目录。' }),
@@ -111,7 +111,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
       response: { 200: ListResponse, 400: ErrorSchema, 401: ErrorSchema, 404: ErrorSchema, 503: ErrorSchema },
     },
   }, async req => {
-    const { sceneKey } = req.params as { sceneKey: SceneKey };
+    const { sceneKey } = req.params as { sceneKey: PublicSceneKey };
     const { parentKey } = req.query as { parentKey?: string };
     return success(await runs.list(sceneKey, parentKey, scoped(req)), req.id);
   });
