@@ -15,6 +15,7 @@
 | `TEST_ACK_BUILDER_INSTANCE_ID` | 受保护工作流中固定的北京 Node01 ECS 实例 ID |
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
+| `TEST_ACK_AUDIO_EXTRACTOR_AUTO_RELEASE` | 仓库级变量。完成首次部署验收后可设为 `true`，启用独立音频提取的自动发布 |
 
 Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令接收唯一参数 `sha`，使用受保护 `main` 上的 `verify-from-ecs.sh "$sha" --rollout`。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。构建或预检耗时过长、剩余时间不足时，执行器在更新 Deployment 前停止。提交结果不确定或轮询失败时，先查云助手调用和构建机日志。
 
@@ -25,6 +26,14 @@ Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调�
 独立声纹代码和 CI 合入 `test` 后，同一工作流核对合并 PR、Server CI 及该提交最近一次成功的 Voiceprint push CI。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
 
 Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其中的 `verify-from-ecs.sh`。该入口核对测试分支头、合并提交相对第一父提交的变更以及重命名两端，并再次核对声纹 CI。纯声纹变更交给同一归档中的 `voiceprint/release-from-node01.sh`，使用受审的 `voiceprint/k8s.yaml`、既有 ACR 和测试 ACK 权限。独立宿主控制文件在 `main` 维护。声纹服务单独保存镜像和验收结果，成功回执沿用原有 SHA、digest、deployed 格式。
+
+### 音频提取服务
+
+先将发布控制和经审核的 [Audio Extractor CI](../../.github/workflows/audio-extractor-ci.yml) 合入 `main`，再将同一份 CI 同步至 `test`。独立音频提取 PR 可修改服务目录及其 CI，连同 README 和文档一并提交。Server 业务变更和声纹变更各走自己的 PR。音频提取支持 squash 合并。
+
+控制端核对 `test` 最新 SHA、已合并 PR、Server push CI，以及该 SHA 的 Audio Extractor push CI，要求 CI 文件与受保护 `main` 一致。CI 分别在 ARM64 和 AMD64 构建并验证镜像。Node01 再核对该提交和独立 CI，使用同一固定命令在现有 ACR 发布镜像，再更新独立 Deployment。
+
+初次运行由运维人员按 [音频提取首次部署](audio-extractor/README.md) 核对 ACK 资源。从 `main` 手动运行 Test server release 时，当前 `test` 头须为音频提取候选，并通过同一 SHA 的两项 push CI。启用自动发布前先确认该次手动部署和实际提取验收。
 
 ## 内网构建 ECS
 

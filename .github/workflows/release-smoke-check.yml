@@ -46,6 +46,8 @@ jobs:
         run: pnpm test
       - name: Test the Node01 voiceprint release locally
         run: python3 -B deploy/k8s/voiceprint/test_release.py
+      - name: Test the Node01 audio extractor release locally
+        run: python3 -B deploy/k8s/audio-extractor/test_release.py
 
   integration:
     name: PostgreSQL and Redis integration

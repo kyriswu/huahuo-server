@@ -12,6 +12,7 @@ sha=$1
 digest=
 result=passed
 stage=setup
+scope=server
 failure_report=
 rollout=${2:-}
 exec 3>&1
@@ -20,6 +21,8 @@ report() {
   trap - EXIT
   if ((status == 0)); then
     printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+  elif [[ "$scope" == audio-extractor ]]; then
+    printf '{"version":1,"sha":"%s","status":"failed","lane":"audio-extractor","stage":"preflight","digest":null}\n' "$sha" >&3
   else
     local detail
     if [[ -n "$failure_report" ]] && detail=$(jq -ce \
@@ -83,18 +86,20 @@ verify_test_tip
 if [[ "$rollout" == --rollout ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   case "$scope" in
-    voiceprint)
-      # This script and the voiceprint entry point came from the same protected main archive.
+    voiceprint|audio-extractor)
+      # The release entry point and this verifier come from the same protected main archive.
       curl --noproxy '*' -fsS --max-time 12 \
         "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs?branch=test&event=push&head_sha=$sha&per_page=100" |
-        jq -e --arg sha "$sha" '
+        jq -e --arg sha "$sha" --arg workflow ".github/workflows/$scope-ci.yml" '
           (.total_count == (.workflow_runs | length)) and
-          (.workflow_runs | map(select(.path==".github/workflows/voiceprint-ci.yml" and .head_sha==$sha and
+          (.workflow_runs | map(select(.path==$workflow and .head_sha==$sha and .id>0 and
             .head_branch=="test" and .event=="push" and .head_repository.full_name=="kyriswu/huahuo-server"))
            | max_by(.id) | .status=="completed" and .conclusion=="success")' >/dev/null
-      exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
+      export HUAHUO_TEST_RELEASE_STARTED_AT="$started_at"
+      exec bash "$control_dir/$scope/release-from-node01.sh" "$sha" >&3
       ;;
     server) ;;
+    mixed-audio-extractor) printf '%s\n' 'Audio Extractor changes must have a standalone test PR.'; exit 1 ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac
 fi
