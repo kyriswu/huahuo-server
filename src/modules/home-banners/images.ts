@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { imageSize } from 'image-size';
 import { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
 import { DomainError } from '../identity/store.js';
-import { maxBannerImageBytes, maxEncodedImageLength } from './image-limits.js';
+import { bannerImageHeight, bannerImageWidth, maxBannerImageBytes, maxEncodedImageLength } from './image-limits.js';
 
 const formats = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' } as const;
 function imageFormat(bytes: Buffer): keyof typeof formats {
@@ -23,6 +24,16 @@ export class BannerImages {
     if (bytes.length > maxBannerImageBytes) throw new DomainError(413, 'HOME_BANNER_IMAGE_TOO_LARGE');
     if (bytes.toString('base64') !== encoded) throw new DomainError(400, 'HOME_BANNER_IMAGE_FORMAT_INVALID');
     const format = imageFormat(bytes);
+    let metadata: ReturnType<typeof imageSize>;
+    try { metadata = imageSize(bytes); }
+    catch { throw new DomainError(400, 'HOME_BANNER_IMAGE_FORMAT_INVALID'); }
+    // A quarter-turn in EXIF swaps the dimensions seen when the image is displayed.
+    const transposed = metadata.orientation !== undefined && metadata.orientation >= 5 && metadata.orientation <= 8;
+    const width = transposed ? metadata.height : metadata.width;
+    const height = transposed ? metadata.width : metadata.height;
+    if (width !== bannerImageWidth || height !== bannerImageHeight) {
+      throw new DomainError(400, 'HOME_BANNER_IMAGE_DIMENSIONS_INVALID');
+    }
     const hash = createHash('sha256').update(bytes).digest('hex');
     const key = `home-banners/${id.toLowerCase()}/${hash}.${format}`;
     const url = this.oss.objectUrl(key);

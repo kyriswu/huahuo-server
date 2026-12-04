@@ -38,4 +38,14 @@ export function registerHomeBannerAdminRoutes(app: FastifyInstance, banners: Hom
         413: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema },
     },
   }, async req => success(await banners.save(guard.scope(req), (req.params as { id: string }).id, req.body as BannerSaveInput, req.id), req.id));
+
+  app.delete<{ Params: { id: string }; Body: { revision: number } }>(path + '/:id', {
+    onRequest: [guard.auth, guard.csrf],
+    schema: {
+      params: Type.Object({ id: Id }, Strict),
+      body: Type.Object({ revision: Type.Integer({ minimum: 1, maximum: 2147483647 }) }, Strict),
+      response: { 200: Envelope(Type.Object({ deleted: Type.Literal(true) })), 400: ErrorSchema, 401: ErrorSchema,
+        403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema },
+    },
+  }, async req => success(await banners.remove(guard.scope(req), req.params.id, req.body.revision, req.id), req.id));
 }

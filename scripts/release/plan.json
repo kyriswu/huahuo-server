@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261204-outline-selection",
-  "baseRevision": "b6f6fde31e183aa2370b444d30e24c2129abe14c",
+  "id": "20261204-home-banner-management",
+  "baseRevision": "5a17013f0cc21ff6437cb4ecbe794f624d0a62f6",
   "services": [
     "api-server",
     "admin",
@@ -10,12 +10,12 @@
   ],
   "database": {
     "migrations": [
-      "0016_outline_selection.sql"
+      "0017_home_banner_deletion.sql"
     ],
-    "verifySql": "scripts/release/changes/20261204-outline-selection/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261204-home-banner-management/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "资产增加可空纲要运行 ID，历史正文保留，来源不回填。"
+      "reason": "新增可为空的删除时间。历史轮播图沿用原状态；删除时下架并记录时间，原图保留。"
     }
   },
   "configuration": {

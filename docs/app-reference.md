@@ -14,6 +14,10 @@ Server 继续使用现有资产创建、详情和任务查询接口。通过隔�
 
 SenseVoiceSmall CPU 2.0 工作流沿用同一套客户端请求和状态。现有 App checkout 未读取 Pod 容量或调用 FunASR，动态配额、提交重放和一次回调后的查询兜底由 Server 处理。
 
+## 首页轮播图跳转（2026-12-04）
+
+核对 App 提交 `535fcb2`。轮播图收到 `type=scheme` 的外部网页链接时，App 的 `CDAppSchemeRouter` 读取外层参数 `outside=1`，把内层 `url` 交给系统打开。普通 H5 网页在 App 内打开。本次依据为源码，真机安装包版本待核对。[App 路由](https://github.com/kyriswu/huahuo-ai/blob/535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3/lib/navigation/cd_app_scheme_router.dart#L41) · [系统浏览器调用](https://github.com/kyriswu/huahuo-ai/blob/535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3/lib/core/platform/cd_external_link.dart#L6)
+
 ## 首页轮播图（2026-11-30）
 
 只读核对同级 App 提交 `3f7b663`。首页的 `lib/features/home/presentation/cd_home_page.dart` 已调用独白路由。`lib/navigation/cd_app_scheme_router.dart` 注册 `dubai`，`lib/core/routing/cd_scheme_router.dart` 解析单值查询参数并传给目标页。独白页目前接收参数，尚未用 `title`、`subtitle` 绘制文案。首页轮播组件、列表拉取和 H5 点击交互由客户端接入。 [客户端接口](contract-compatibility.md#首页轮播图2026-11-30)

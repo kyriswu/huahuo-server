@@ -18,7 +18,7 @@ export class HomeBanners {
     const rows = await transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       const { rows } = await tx.query<Pick<BannerRow, 'id' | 'img_url' | 'title' | 'type' | 'url'>>(
-        'SELECT id, img_url, title, type, url FROM home_banners WHERE enabled ORDER BY sort_order, id',
+        'SELECT id, img_url, title, type, url FROM home_banners WHERE enabled AND deleted_at IS NULL ORDER BY sort_order, id',
       );
       return rows;
     });
@@ -30,7 +30,7 @@ export class HomeBanners {
   async listAdmin(scope: AdminScope) {
     const rows = await transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      return (await tx.query<BannerRow>(`SELECT ${adminFields} FROM home_banners ORDER BY sort_order, id`)).rows;
+      return (await tx.query<BannerRow>(`SELECT ${adminFields} FROM home_banners WHERE deleted_at IS NULL ORDER BY sort_order, id`)).rows;
     });
     return { items: await Promise.all(rows.map(async item => ({
       ...item, previewUrl: await this.images?.previewUrl(item.id, item.img_url),
@@ -50,7 +50,7 @@ export class HomeBanners {
         ? await tx.query<BannerRow>(`INSERT INTO home_banners (id, img_url, title, type, url, sort_order, enabled)
             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (id) DO NOTHING RETURNING ${adminFields}`, values)
         : await tx.query<BannerRow>(`UPDATE home_banners SET img_url=$2, title=$3, type=$4, url=$5,
-            sort_order=$6, enabled=$7, revision=revision+1 WHERE id=$1 AND revision=$8 RETURNING ${adminFields}`,
+            sort_order=$6, enabled=$7, revision=revision+1 WHERE id=$1 AND revision=$8 AND deleted_at IS NULL RETURNING ${adminFields}`,
           [...values, input.revision]);
       if (!item) throw new DomainError(409, 'HOME_BANNER_REVISION_CONFLICT');
       await tx.query(
@@ -61,6 +61,26 @@ export class HomeBanners {
       // Publish the row only after OSS accepts the bytes. A stale revision never uploads.
       await upload?.upload();
       return item;
+    });
+  }
+
+  remove(scope: AdminScope, id: string, revision: number, traceId: string) {
+    return transaction(this.pool, async tx => {
+      await assertAdminSession(tx, scope);
+      const { rows: [banner] } = await tx.query<{ revision: number; deleted: boolean }>(
+        'SELECT revision, deleted_at IS NOT NULL AS deleted FROM home_banners WHERE id=$1 FOR UPDATE', [id],
+      );
+      if (!banner) throw new DomainError(404, 'HOME_BANNER_NOT_FOUND');
+      if (banner.deleted && banner.revision === revision + 1) return { deleted: true };
+      if (banner.deleted || banner.revision !== revision) throw new DomainError(409, 'HOME_BANNER_REVISION_CONFLICT');
+
+      await tx.query('UPDATE home_banners SET enabled=false, deleted_at=now(), revision=revision+1 WHERE id=$1', [id]);
+      await tx.query(
+        `INSERT INTO admin_audit_events (id, admin_id, action, target_id, reason, trace_id)
+         VALUES ($1,$2,'home_banner.delete',$3,$4,$5)`,
+        [randomUUID(), scope.adminId, id, JSON.stringify({ revision: revision + 1 }), traceId],
+      );
+      return { deleted: true };
     });
   }
 }
