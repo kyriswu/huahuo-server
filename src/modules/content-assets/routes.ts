@@ -43,7 +43,11 @@ const createContentAssetBody = Type.Object({
   description: '随资产创建关联的附件。使用上传完成响应中的 resourceId，原始音频的 usage 填 original。',
  })),
 }, Strict);
+const outlineSelection = Type.Union([Type.Null(), Type.Object({
+ runId: Id, itemKey: Type.String(), templateVersion: Type.Integer(), sourceRevision: Id,
+}, Strict)]);
 const contentAssetDetail=Type.Object({
+ outlineSelection,
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
   title: Type.String({ description: '部分的展示名称。' }),
@@ -58,6 +62,18 @@ const tag=Type.Object({tagId:Id,displayName:Type.String(),normalizedName:Type.St
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Object({suggestionId:Id,contentAssetRevisionId:Id,labels:Type.Array(Type.String()),provider:Type.String(),status:Type.String(),createdAt:Type.String()},Strict)),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Union([Type.Null(),Type.Object({taskId:Id,status:Type.String(),outcome:Type.Union([Type.String(),Type.Null()]),provider:Type.Union([Type.String(),Type.Null()]),errorCode:Type.Union([Type.String(),Type.Null()])},Strict)])},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService){const guard=auth;
  registerRecorderSyncRoutes(app,contentAssets);
+ app.put<{Params:{contentAssetId:string};Body:{runId:string}}>('/api/v1/content-assets/:contentAssetId/outline-selection',{
+  preHandler:guard,
+  schema:{
+   description:'采用当前原文版本的已成功纲要。需携带资产 If-Match 和 X-Idempotency-Key。',
+   params:contentAssetParams,querystring:empty,body:Type.Object({runId:Id},Strict),
+   response:{200:Envelope(Type.Object({outlineSelection},{additionalProperties:true})),...errors},
+  },
+ },async req=>{
+  const asset = await contentAssets.selectOutline(scope(req),req.params.contentAssetId,req.body.runId,
+   String(req.headers['if-match']??''),idempotencyKey(req,'required')!);
+  return success(await contentAssetView(req,asset),req.id);
+ });
  app.post<{Body:{url:string;thoughts?:string}}>('/api/v1/link-extractions',{
   preHandler:guard,schema:{body:Type.Object({url:Type.String({minLength:1,maxLength:4096}),thoughts:Type.Optional(Type.String({maxLength:1000,description:'AI 提取要求；留空自动生成智能纲要。'}))},Strict),querystring:empty,
    response:{202:Envelope(Type.Object({taskId:Id},Strict)),...errors}},

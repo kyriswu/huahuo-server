@@ -21,13 +21,29 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 | `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`。从资产详情 GET 的 `data.parts` 数组按 `part == "raw"` 找到原文，取其 `partRevisionId` 作为 `sourceRevision`。润色输入为 `{text}`。 |
 | `GET /api/v1/ai-template-runs/:runId` | 读取同一用户的运行状态或结果。进行中返回 202，成功返回 200，失败使用 Server 错误信封。 |
 | `GET /api/v1/content-assets/:contentAssetId/ai-outline-results` | 返回当前原文版本下每个已生成模板的最新成功记录，用于「已整理」。记录含 `itemKey`、`runId`、`templateVersion` 和生成时间。 |
+| `GET /api/v1/content-assets/:contentAssetId` | `data.parts` 为数组，按 `part` 取 `outline.contentMarkdown` 和 `raw.partRevisionId`。顶层 `data.outlineSelection` 是当前选择或 `null`。保留 `data.etag`。 |
+| `PUT /api/v1/content-assets/:contentAssetId/outline-selection` | JSON 请求体 `{"runId":"<UUID>"}`，请求头 `If-Match` 使用资产 ETag，`X-Idempotency-Key` 使用本次保存的键。200 返回资产写入响应，含新 `data.etag`、`data.outlineSelection` 和按键组织的 `data.parts.outline.contentMarkdown`。 |
 
-App 切换纲要模板时，先读 `GET /api/v1/ai-template-scenes/content_asset_outline/items`，按 `data.items` 动态展示后台已发布的模板。选中 `kind: "template"` 的条目后，将它的 `itemKey` 和资产的原文版本传给生成接口，并为这次生成使用新的幂等键。若读取目录后所选模板已停用，生成接口返回 `404 AI_TEMPLATE_UNAVAILABLE`，App 可重新读取目录。
+### 纲要切换与恢复
 
-成功的 `data` 包含 `runId`、`sceneKey`、`itemKey`、`templateVersion`、
-`state: "succeeded"` 和 `result`。润色结果为 `{text}`，纲要为
-`{contentAssetId, sourceRevision, outlineMarkdown}`。用户选择应用纲要时，可调用
-现有资产 `PUT /parts/outline` 并携带 `If-Match` 与新的保存幂等键。
+1. 详情页展示资产保存的纲要。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。与当前 raw 的版本不同则标记「基于旧版原文」。空值或旧响应缺字段时，展示已有正文，模板来源未知。
+2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
+3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
+4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。
+5. 链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以资产详情为准。
+6. 手动编辑正文使用既有 `PUT /parts/outline` 或资产 PATCH。纲要正文实际变化时解除 AI 绑定，历史仍可切回。替换未绑定的非空纲要前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
+
+| 状态与错误码 | App 处理 |
+| --- | --- |
+| 412 `CONTENT_ASSET_REVISION_MISMATCH` | 刷新详情，用户确认后用新 ETag 和新键重新选择。 |
+| 409 `AI_TEMPLATE_SOURCE_CHANGED` | 刷新详情和已整理列表，按新原文重新整理。 |
+| 409 `IDEMPOTENCY_CONFLICT` / `IDEMPOTENCY_KEY_EXPIRED` | 核对最新选择，新的保存操作用新键。 |
+| 404 `AI_TEMPLATE_RUN_NOT_FOUND` / `CONTENT_ASSET_NOT_FOUND` | 目标运行不可采用或资产不可用，刷新列表或退出详情。 |
+| 404 `AI_TEMPLATE_UNAVAILABLE` | 新生成时模板已停用，刷新目录。 |
+
+只读核对 App 提交 `535fcb2`。修改 `cd_content_asset_repository.dart` 的生成返回值以保留 runId，扩展详情解析并增加历史查询和选择请求。`cd_remote_asset_page.dart` 从服务端恢复选择，取消本页缓存和链接任务正文优先显示，保存期间避免重复切换。`cd_outline_template_sheet.dart` 依据服务端历史展示切换入口，并区分当前项与待选项。
+
+### 提示词与响应格式
 
 例如，提示词 `请用 {{语气}} 为 {{目标.读者}} 润色以下文字。` 可使用以下请求体。
 
@@ -57,7 +73,7 @@ SSE 的 `delta` 携带 `runId`、`text`，`result` 使用与 JSON 一致的成�
 进行中返回 202 JSON，开流前的失败使用 HTTP 错误信封，开流后的失败发终态
 `error`。断线后可用已有 `runId` 或原幂等键查询。用原幂等键重取已完成的
 结果时，可以重新选择返回格式。主动「重新整理」使用新幂等键。
-当前 Flutter 通用客户端声明 JSON，期限为 15 秒，响应上限为 64 KiB。生成接口
+当前 Flutter 纲要生成请求使用 JSON，轮询总期限为 95 秒。生成接口
 允许最多 50,000 个输入字符、10,000 个输出字符，Server 执行期限为 90 秒。
 
 ## Server 调用 Agent
@@ -73,6 +89,10 @@ Server 将终态写入业务库，并为 App 转换 SSE 事件。内部接口的
 受信私网 origin。
 
 ## 验收
+
+2026-12-04 在 Node 26.11.0 下通过类型检查、Lint、构建和 1,280 项单元测试。隔离 PostgreSQL / Redis 集成测试通过 520 项，跳过 7 项。模型与平台提取使用替身。迁移 0015 → 0016 和重复执行通过，业务外键为零，核对了结果查询索引和运行角色权限。手动切换、同文不同运行、旧原文、跨账号、自动采用、编辑后清空和旧录音任务分别由 AI 模板、资产和录音处理集成测试覆盖。
+
+迁移先于新版 API 和 Worker 执行。新字段可空，历史资产保留原纲要，用户可从已整理列表主动选择。缺少入队时纲要版本的旧录音任务仅保存生成记录。交接时先排空旧 Worker，再切换 API，避免旧进程写纲要时遗漏选择信息。本次测试发布基准为 [ACK 成功回执](https://github.com/kyriswu/huahuo-server/actions/runs/47111533619) 对应的 b6f6fde。
 
 `tests/integration/ai-templates.test.ts` 用真实隔离 PostgreSQL/Redis、API 和
 Admin 各自的数据库账号，以及本机 Agent HTTP 替身验证配置发布、并发冲突、

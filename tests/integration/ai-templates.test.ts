@@ -34,7 +34,8 @@ const upstream = createServer(async (request, reply) => {
   fakeCalls.push(input);
   arrived?.();
   await hold;
-  const text = '花火生成结果';
+  const text = input.text === '切换纲要样例' && input.prompt.includes('会议')
+    ? '## 会议决议' : '花火生成结果';
   if (!input.stream) {
     reply.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text }));
     return;
@@ -293,6 +294,13 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       const pending = await generate(payload, idempotency);
       expect(pending.statusCode).toBe(202);
       expect(pending.json().data.state).toBe('running');
+      const premature = await api.inject({
+        method: 'PUT', url: `/api/v1/content-assets/${input.contentAssetId}/outline-selection`,
+        headers: { ...fixture.headers, 'if-match': contentAsset.etag, 'x-idempotency-key': randomUUID() },
+        payload: { runId: pending.json().data.runId },
+      });
+      expect(premature.statusCode).toBe(404);
+      expect(premature.json().error.code).toBe('AI_TEMPLATE_RUN_NOT_FOUND');
       expect(fakeCalls).toHaveLength(before + 1);
       expect((await generate({ ...payload, itemKey: alternative.itemKey }, idempotency)).statusCode).toBe(409);
     } finally {
@@ -333,5 +341,115 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const stale = await generate(payload);
     expect(stale.statusCode).toBe(409);
     expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
+  });
+
+  it('reopens the exact selected run and switches between saved outlines without another generation', async () => {
+    const asset = await contentAssets.createContentAsset(fixture.scope, {
+      title: '会议', parts: { raw: '切换纲要样例' },
+    }, randomUUID());
+    const input = { contentAssetId: asset.contentAssetId, sourceRevision: asset.parts.raw!.partRevisionId };
+    const path = `/api/v1/content-assets/${asset.contentAssetId}`;
+    const read = async (suffix = '') => {
+      const response = await api.inject({ url: path + suffix, headers: fixture.headers });
+      expect(response.statusCode).toBe(200);
+      return response.json().data;
+    };
+    const run = async (itemKey: string) => {
+      const response = await generate({ sceneKey: 'content_asset_outline', itemKey, input });
+      expect(response.statusCode).toBe(200);
+      const { runId, templateVersion, result } = response.json().data;
+      return { selection: { runId, itemKey, templateVersion, sourceRevision: input.sourceRevision }, markdown: result.outlineMarkdown };
+    };
+    const select = (runId: string, etag: string, key = randomUUID()) => api.inject({
+      method: 'PUT', url: path + '/outline-selection',
+      headers: { ...fixture.headers, 'if-match': etag, 'x-idempotency-key': key }, payload: { runId },
+    });
+    const apply = async (saved: Awaited<ReturnType<typeof run>>, etag: string, key = randomUUID()) => {
+      const response = await select(saved.selection.runId, etag, key);
+      expect(response.statusCode).toBe(200);
+      const updated = response.json().data;
+      expect(updated.outlineSelection).toEqual(saved.selection);
+      expect(updated.parts.outline.contentMarkdown).toBe(saved.markdown);
+      expect(await read()).toMatchObject({
+        outlineSelection: saved.selection, etag: updated.etag,
+        parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', contentMarkdown: saved.markdown })]),
+      });
+      return updated;
+    };
+
+    const meeting = await run('work_meeting');
+    const review = await run('personal_review');
+    expect(review.markdown).not.toBe(meeting.markdown);
+    expect(await read()).toMatchObject({ etag: asset.etag, outlineSelection: null });
+    const key = randomUUID();
+    const first = await apply(meeting, asset.etag, key);
+    expect((await select(meeting.selection.runId, asset.etag, key)).json().data.etag).toBe(first.etag);
+    const conflict = await select(review.selection.runId, asset.etag, key);
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await select(review.selection.runId, asset.etag)).statusCode).toBe(412);
+
+    const latest = await run('work_meeting');
+    expect(latest.selection.runId).not.toBe(meeting.selection.runId);
+    expect(latest.markdown).toBe(meeting.markdown);
+    expect(await read()).toMatchObject({ etag: first.etag, outlineSelection: meeting.selection });
+    const results = (await read('/ai-outline-results')).items;
+    expect(results).toHaveLength(2);
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ runId: latest.selection.runId, itemKey: 'work_meeting' }),
+      expect.objectContaining({ runId: review.selection.runId, itemKey: 'personal_review' }),
+    ]));
+    const calls = fakeCalls.length;
+    const replacement = await apply(latest, first.etag);
+    expect(replacement.etag).not.toBe(first.etag);
+    expect(replacement.contentCursor).not.toBe(first.contentCursor);
+    const switched = await apply(review, replacement.etag);
+    const back = await apply(latest, switched.etag);
+
+    const edit = await api.inject({
+      method: 'PUT', url: path + '/parts/outline', payload: { contentMarkdown: '手动修改' },
+      headers: { ...fixture.headers, 'if-match': back.etag, 'x-idempotency-key': randomUUID() },
+    });
+    expect(edit.statusCode).toBe(200);
+    expect((await read()).outlineSelection).toBeNull();
+    expect((await read('/ai-outline-results')).items).toEqual(results);
+    const restored = await apply(review, edit.json().data.etag);
+    const changed = await contentAssets.updateContentAsset(fixture.scope, asset.contentAssetId,
+      { parts: { raw: '更新后的会议内容' } }, restored.etag, randomUUID());
+    expect((await read('/ai-outline-results')).items).toEqual([]);
+    const stale = await select(latest.selection.runId, changed.etag);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
+    expect(await read()).toMatchObject({
+      etag: changed.etag, outlineSelection: review.selection,
+      parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', contentMarkdown: review.markdown })]),
+    });
+    expect(fakeCalls).toHaveLength(calls);
+  });
+
+  it('rejects runs from another asset, account or scene without changing the target', async () => {
+    const foreign = await account();
+    const create = (owner: typeof fixture) => contentAssets.createContentAsset(owner.scope,
+      { title: '笔记', parts: { raw: '同一份原文' } }, randomUUID());
+    const mine = await create(fixture);
+    const other = await create(fixture);
+    const theirs = await create(foreign);
+    const outlineRun = await generate({
+      sceneKey: 'content_asset_outline', itemKey: 'smart_outline',
+      input: { contentAssetId: mine.contentAssetId, sourceRevision: mine.parts.raw!.partRevisionId },
+    });
+    const runId = outlineRun.json().data.runId;
+    const editorRunId = (await generate(editorBody)).json().data.runId;
+    const select = (owner: typeof fixture, asset: typeof mine, id: string) => api.inject({
+      method: 'PUT', url: `/api/v1/content-assets/${asset.contentAssetId}/outline-selection`,
+      headers: { ...owner.headers, 'if-match': asset.etag, 'x-idempotency-key': randomUUID() }, payload: { runId: id },
+    });
+    expect((await select(foreign, mine, runId)).statusCode).toBe(404);
+    for (const [owner, target, id] of [[fixture, other, runId], [foreign, theirs, runId], [fixture, mine, editorRunId]] as const) {
+      const rejected = await select(owner, target, id);
+      expect(rejected.statusCode).toBe(404);
+      expect(rejected.json().error.code).toBe('AI_TEMPLATE_RUN_NOT_FOUND');
+      expect((await contentAssets.getContentAsset(owner.scope, target.contentAssetId)).etag).toBe(target.etag);
+    }
   });
 });

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261203-test-recorder-detail",
-  "baseRevision": "89781ca99732559988202bf28a89b15d8b6ccb69",
+  "id": "20261204-outline-selection",
+  "baseRevision": "b6f6fde31e183aa2370b444d30e24c2129abe14c",
   "services": [
     "api-server",
     "admin",
@@ -9,11 +9,13 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261203-test-recorder-detail/verify-db.sql",
+    "migrations": [
+      "0016_outline_selection.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261204-outline-selection/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "录音卡清单与音频资产详情只读取已有字段和转写校对记录，无迁移或回填。"
+      "reason": "资产增加可空纲要运行 ID，历史正文保留，来源不回填。"
     }
   },
   "configuration": {
