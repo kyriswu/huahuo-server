@@ -10,6 +10,7 @@ import { Redis } from 'ioredis';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { QueueName } from './model.js';
+import { defaultTaskConcurrency } from './task-policy.js';
 import { TaskEngine } from './engine.js';
 import { StorageJobs } from '../storage/jobs.js';
 import { storageFor } from '../storage/port.js';
@@ -24,7 +25,7 @@ import type {FastifyBaseLogger} from 'fastify';
 import { taskLogFields, withTaskTrace } from './observability.js';
 import { RedisTemporaryUploads } from '../storage/temporary-uploads.js';
 import { TemporaryUploadCleaner } from '../storage/temporary-upload-cleaner.js';
-export const concurrency:Record<QueueName,number>={content:2,ai:1,commercial:1,maintenance:1};
+export const concurrency:Record<QueueName,number>={...defaultTaskConcurrency};
 export class TaskWorkers {
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
  private cleanupTimer?:NodeJS.Timeout;private cleanup?:Promise<void>;private cleanupActive=false;

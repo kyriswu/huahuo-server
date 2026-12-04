@@ -22,4 +22,11 @@
 !resources/
 !resources/**
 
+!native/
+!native/audio-extractor/
+!native/audio-extractor/main.c
+!native/audio-extractor/media.c
+!native/audio-extractor/media.h
+!native/audio-extractor/NOTICE.md
+
 !scripts/clean-build.mjs

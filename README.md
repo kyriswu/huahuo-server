@@ -6,7 +6,15 @@
 
 业务代码、数据库、API 和文档统一使用 `ContentAsset`（资产）与 `Resource`（原文件）。底层索引模式使用 `hybrid` 和 `keyword`。 [资产与搜索术语](docs/content-assets.md)
 
-[视频音轨提取服务](services/audio-extractor/README.md) 在本仓库独立构建和部署。它由 Go HTTP 服务与 C/libav 工作进程组成，使用独立的 Compose 配置。主服务尚未自动调用该模块。
+Server 镜像包含 `/usr/local/bin/audio-extract`。在 Worker 容器的 `/app` 下，可同步把本地 MP4/MOV 的 AAC 音轨转换为 16 kHz 单声道 PCM16 WAV：
+
+```sh
+node dist/entrypoints/worker.js --extract-audio /tmp/video.mp4 /tmp/audio.wav
+```
+
+调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用沿用内容队列默认并发上限（2），每个转换在独立沙箱进程中执行。输入和输出文件由调用方管理，转换过程只访问本地文件。
+
+旧版部署参见 [Go HTTP 音轨提取服务](services/audio-extractor/README.md)。
 
 ## 运行环境与工具
 
