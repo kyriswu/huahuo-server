@@ -2,6 +2,9 @@ import OSS from 'ali-oss';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
 import { testOssConfig } from '../support/oss-upload.js';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -43,6 +46,21 @@ it('signs only part 1 with the real OSS SDK, binding method, path, upload ID, si
 
 const partEtag='"D41D8CD98F00B204E9800998ECF8427E"';
 const part={PartNumber:'1',Size:'13',ETag:partEtag};
+
+it('streams a generated file in one non-overwriting PUT without local staging or multipart state', async()=>{
+  const directory=await mkdtemp(join(tmpdir(),'oss-generated-test-'));
+  try {
+    const path=join(directory,'generated.wav');await writeFile(path,Buffer.alloc(44));
+    const upload=vi.spyOn(OSS.prototype,'put').mockResolvedValue({});
+    const storage=new AliyunOssStorageAdapter(testOssConfig);
+    await storage.putFile('resource-id',path,'audio/wav','request-id');
+    expect(upload).toHaveBeenCalledWith('uploads/resource-id',path,expect.objectContaining({mime:'audio/wav',
+      meta:{'upload-session':'request-id'},headers:{'x-oss-forbid-overwrite':'true'},timeout:testOssConfig.timeoutMs}));
+    await expect(new AliyunOssStorageAdapter({...testOssConfig,maxBytes:43}).putFile('resource-id',path,'audio/wav','request-id'))
+      .rejects.toMatchObject({code:'STORAGE_UPLOAD_ARGUMENT_INVALID'});
+    expect(upload).toHaveBeenCalledOnce();
+  } finally { await rm(directory,{recursive:true,force:true}); }
+});
 function listed(parts:unknown=part,isTruncated='false'){
   return {res:{status:200,headers:{}},data:{UploadId:'remote-upload-id',Bucket:'fixture-assets',Key:'uploads/resource-id',IsTruncated:isTruncated,Part:parts}};
 }

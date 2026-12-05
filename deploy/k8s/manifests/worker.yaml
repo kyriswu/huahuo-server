@@ -112,9 +112,11 @@ spec:
             requests:
               cpu: "500m"
               memory: "512Mi"
+              ephemeral-storage: "8Gi"
             limits:
               cpu: "2"
               memory: "1Gi"
+              ephemeral-storage: "10Gi"
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -124,8 +126,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir:
-            medium: Memory
-            sizeLimit: 128Mi
+            sizeLimit: 8Gi
         - name: db-ca
           configMap:
             name: huahuo-db-ca

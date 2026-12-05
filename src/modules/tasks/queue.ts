@@ -5,7 +5,7 @@ import { JustOneApiAdapter } from '../../integrations/justone-api.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
 import { ServiceRecordingOutlineProvider } from '../funasr/outline-provider.js';
 import { TextIngestionJobs } from '../text-ingestion/jobs.js';
-import { Worker } from 'bullmq';
+import { DelayedError, UnrecoverableError, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
@@ -25,6 +25,8 @@ import type {FastifyBaseLogger} from 'fastify';
 import { taskLogFields, withTaskTrace } from './observability.js';
 import { RedisTemporaryUploads } from '../storage/temporary-uploads.js';
 import { TemporaryUploadCleaner } from '../storage/temporary-upload-cleaner.js';
+import { audioPreparationJob } from './audio-preparation.js';
+import { prepareAudioObject, type AudioPreparationInput } from './audio-object.js';
 export const concurrency:Record<QueueName,number>={...defaultTaskConcurrency};
 export class TaskWorkers {
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
@@ -45,7 +47,9 @@ export class TaskWorkers {
   private readonly logger?: FastifyBaseLogger,
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
+  prepareAudio: typeof prepareAudioObject = prepareAudioObject,
  ){
+  const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   const assets = new ContentAssetService(pool,'',config);
   const linkJobs = new LinkExtractionJobs(assets,
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}));
@@ -55,11 +59,29 @@ export class TaskWorkers {
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
   this.workers=config.workerQueues.map(name=>{
-   const w=new Worker(name,async job=>{
+   const w=new Worker(name,async (job,token)=>{
     // A delivery already fetched during pause remains recoverable from the PG outbox.
-    if(this.stopping)return;
+    if(this.stopping){
+     if(job.name===audioPreparationJob){await job.moveToDelayed(Date.now()+1000,token);throw new DelayedError();}
+     return;
+    }
     this.active++;
-    try{return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
+    try{
+    if(name==='content'&&job.name===audioPreparationJob){
+     if(!audioStorage)throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');
+     try{
+      const output=await prepareAudio(job.data as AudioPreparationInput,audioStorage,AbortSignal.timeout(65*60_000));
+      this.logger?.info({event:'audio.preparation.succeeded',jobId:job.id,sizeBytes:output.sizeBytes},'Audio prepared');
+      return output;
+     }catch(error){
+      const candidate=error instanceof Error?error.message:'';
+      const code=/^(?:AUDIO_|VIDEO_|STORAGE_|UPLOAD_)[A-Z_]+$/u.test(candidate)?candidate:'AUDIO_PREPARATION_FAILED';
+      this.logger?.warn({event:'audio.preparation.failed',jobId:job.id,code},'Audio preparation failed');
+      if(/INVALID|MISMATCH|NOT_CONFIGURED|TOO_LARGE|AUDIO_EXTRACTION_FAILED/u.test(code))throw new UnrecoverableError(code);
+      throw new Error(code,{cause:error});
+     }
+    }
+    return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;

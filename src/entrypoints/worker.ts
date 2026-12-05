@@ -5,7 +5,10 @@ import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
 import { ApplicationMetrics } from '../plugins/metrics.js';
 
-if (process.argv[2] === '--extract-audio') {
+if (process.argv[2] === '--prepare-audio') {
+  const { runAudioPreparation } = await import('./worker-audio.js');
+  process.exitCode = await runAudioPreparation(process.argv.slice(3), loadConfig('worker'));
+} else if (process.argv[2] === '--extract-audio') {
   const { runWorkerAudio } = await import('./worker-audio.js');
   const abort = new AbortController();
   const stop = () => abort.abort();

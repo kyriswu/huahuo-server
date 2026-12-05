@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261205-worker-download-proxy",
-  "baseRevision": "056124c8783f4a2f5b6928722dcf1c428e4e99fa",
+  "id": "20261205-stateless-audio-object",
+  "baseRevision": "c880750f68e0ce527a01342c0c1f0eac7371e3f5",
   "services": [
     "api-server",
     "admin",
@@ -13,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "下载视频并提取本地 WAV，数据库结构和数据无须变更。"
+      "reason": "无状态文件转换仅沿用现有 Redis 队列并上传 OSS，不创建资产、不调用 ASR、不写业务表；数据库和现有数据无须变更。"
     }
   },
   "configuration": {

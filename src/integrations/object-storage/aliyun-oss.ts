@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import OSS from 'ali-oss';
 import type { Readable } from 'node:stream';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { StoragePort, StoredObject, ObjectMetadata, SignedObjectOptions, UploadedPart, SignedUpload } from '../../modules/storage/port.js';
@@ -110,6 +110,14 @@ export class AliyunOssStorageAdapter implements StoragePort {
     const queries={uploadId:uploadId(remoteUploadId),partNumber:1};
     const url=await this.signer.signatureUrlV4('PUT',expiresSeconds,{headers,queries},objectKey(this.config.keyPrefix,key),['content-length']);
     return {url,headers};
+  }
+  /** Stream a generated file in one PUT without a second local copy or multipart state. */
+  async putFile(key:string,path:string,contentType:string,uploadSessionId:string):Promise<void>{
+    uploadContentType(contentType);
+    const session=uploadSession(uploadSessionId),file=await lstat(path);
+    if(!file.isFile()||file.size<1||file.size>Math.min(singlePartMaxBytes,this.config.maxBytes))throw uploadError('STORAGE_UPLOAD_ARGUMENT_INVALID');
+    await this.client.put(objectKey(this.config.keyPrefix,key),path,{mime:contentType,
+      meta:{'upload-session':session},headers:{'x-oss-forbid-overwrite':'true'},timeout:this.config.timeoutMs});
   }
   async inspectUploadPart(key:string,remoteUploadId:string):Promise<UploadedPart>{
     let result;

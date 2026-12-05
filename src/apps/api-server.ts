@@ -38,6 +38,12 @@ import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
 import { registerRecorderBindingRoutes } from '../modules/recorder-bindings/routes.js';
 import { RecorderBindingService } from '../modules/recorder-bindings/service.js';
 import { RecordingProcessing, registerRecordingProcessing } from '../modules/funasr/recording-processing.js';
+import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
+import { audioObjectLink, type AudioFileResult, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
+import { DomainError } from '../lib/domain-error.js';
+declare module 'fastify' { interface FastifyInstance {
+ prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
+} }
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
 }) {
@@ -76,6 +82,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);
  const storageService = new StorageService(pool,options.config,undefined,uploads);
+ let audioPreparation: AudioPreparationClient | undefined;
+ // Internal business callers decide what to do with the file. Preparation creates no asset or ASR task.
+ app.decorate('prepareAudio', async (input: AudioPreparationInput) => {
+  if(options.config.storageDriver!=='aliyun-oss')throw new DomainError(503,'AUDIO_STORAGE_NOT_CONFIGURED');
+  audioPreparation ??= new AudioPreparationClient(options.config);
+  return audioObjectLink(await audioPreparation.prepare(input), storageService.storage);
+ });
+ app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);

@@ -15,6 +15,18 @@ node dist/entrypoints/worker.js --extract-audio 'https://example.com/video.mp4' 
 
 调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用使用内容队列默认并发值（2），每个转换在独立沙箱进程中执行。每次命令独立计数，与运行中任务队列的并发名额分开。远程视频流式下载到输出目录旁的临时文件，转换完成或失败后删除，支持最多 2 GiB 视频和 5 次重定向，并沿用环境中的代理设置。输入和输出文件由调用方管理，输出所在文件系统需有空间同时容纳视频和 WAV。该文件入口由调用方显式启动，现有链接导入业务尚未接入。
 
+API Server 的内部同步调用入口为 `await app.prepareAudio({requestId, videoUrl})`。`requestId` 由上游生成 UUID，同一次调用重试时复用；`videoUrl` 是直接下载 MP4/MOV（AAC 音轨）的 HTTP(S) 链接。调用沿用现有 `content` 队列和 Worker 并发名额，等待文件结果后返回 `{objectKey, version, mimeType, sizeBytes, url, expiresAt}`，其中 URL 有效 15 分钟。相同请求 ID 不允许更换链接；已完成队列结果按 1 小时/1000 条策略随新任务完成清理，重试重新签发 URL。
+
+Worker 的处理函数只下载、调用 C/libav 转 WAV、流式单次 PUT 到 OSS，然后返回对象信息。它不创建资产、不调用 FunASR、不认领 Resource、不写任何业务表，也不新增数据库；队列沿用现有 Redis 保存排队和返回结果的必要元数据。返回值没有业务 `resourceId`，上游需要时自行登记，转写、收录及 OSS 对象的后续保留/删除由上游负责。没有新增公开 HTTP 接口，也没有自动接入现有收录业务。
+
+在现有 Worker 内可通过同一个队列调用并获得 JSON 文件结果：
+
+```sh
+node dist/entrypoints/worker.js --prepare-audio 'https://example.com/video.mp4'
+```
+
+Worker 内存上限为 1 GiB，`/tmp` 为 8 GiB 磁盘 `emptyDir`（临时存储请求 8 GiB、上限 10 GiB）。原视频最多 2 GiB、WAV 最多 1 GiB，默认两个转换最多暂存约 6 GiB；提高队列并发前须重新核算容量。所有本地临时文件在调用退出时清理。OSS 使用现有配置，不安装 ffmpeg 可执行文件或数据库。
+
 ## 运行环境与工具
 
 | 工具或依赖 | 版本 / 要求 | 用途 |

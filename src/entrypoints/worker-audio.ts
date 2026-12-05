@@ -1,5 +1,26 @@
 import { extractAudio } from '../modules/tasks/audio-input.js';
 import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
+import { randomUUID } from 'node:crypto';
+import type { AppConfig } from '../config/config.js';
+import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
+import { audioObjectLink } from '../modules/tasks/audio-object.js';
+import { storageFor } from '../modules/storage/port.js';
+
+/** Exercise the same internal API-to-Worker call and return file results as JSON. */
+export async function runAudioPreparation(urls: string[], config: AppConfig): Promise<number> {
+  if (!urls.length || urls.length > 100) { console.error('Usage: worker --prepare-audio VIDEO_URL [VIDEO_URL ...]'); return 2; }
+  const client = new AudioPreparationClient(config);
+  try {
+    const storage = storageFor(config);
+    const objects = await Promise.all(urls.map(videoUrl => client.prepare({ requestId: randomUUID(), videoUrl })));
+    console.log(JSON.stringify(await Promise.all(objects.map(object => audioObjectLink(object, storage)))));
+    return 0;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    console.error(/^[A-Z_]+$/u.test(message) ? message : 'AUDIO_PREPARATION_FAILED');
+    return 1;
+  } finally { await client.close(); }
+}
 
 export async function runWorkerAudio(args: string[], signal: AbortSignal): Promise<number> {
   if (args.length === 0 || args.length % 2 !== 0 || args.some(path => path === '')) {
