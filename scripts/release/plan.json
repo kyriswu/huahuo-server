@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261205-worker-video-download",
-  "baseRevision": "6a1d14f47677dbb9afc7b19fdc94c13a50e77bb3",
+  "id": "20261205-worker-download-proxy",
+  "baseRevision": "056124c8783f4a2f5b6928722dcf1c428e4e99fa",
   "services": [
     "api-server",
     "admin",

@@ -9,16 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadVideo } from '../../src/modules/tasks/video-download.js';
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
-vi.mock('node:https', () => ({ request: vi.fn() }));
+vi.mock('node:https', async importOriginal => ({ ...await importOriginal<typeof import('node:https')>(), request: vi.fn() }));
 
 describe('video download', () => {
   let directory: string;
   beforeEach(async () => {
     vi.resetAllMocks();
+    for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'ALL_PROXY', 'all_proxy']) vi.stubEnv(key, '');
     directory = await mkdtemp(join(tmpdir(), 'video-download-'));
     vi.mocked(lookup).mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
   });
-  afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+  afterEach(async () => { vi.unstubAllEnvs(); await rm(directory, { recursive: true, force: true }); });
 
   function respond(status: number, headers: Record<string, string>, body: string) {
     vi.mocked(request).mockImplementationOnce(((_url: unknown, _options: unknown, callback: (response: unknown) => void) => {
@@ -37,6 +38,46 @@ describe('video download', () => {
     const connected = vi.fn();
     options.lookup('public.example', {}, connected);
     expect(connected).toHaveBeenCalledWith(null, '8.8.8.8', 4);
+  });
+
+  it('uses the configured proxy with the checked IP and original TLS hostname', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
+    respond(200, { 'content-length': '5' }, 'video');
+    const target = join(directory, 'via-proxy');
+    await downloadVideo('https://public.example/video', target, new AbortController().signal);
+    const [targetUrl, options] = vi.mocked(request).mock.calls[0]! as unknown as [URL, { servername: string; headers: Record<string, string>; agent: unknown }];
+    expect(targetUrl.hostname).toBe('8.8.8.8');
+    expect(options.servername).toBe('public.example');
+    expect(options.headers.host).toBe('public.example');
+    expect(options.agent).toBeTruthy();
+    expect(await readFile(target, 'utf8')).toBe('video');
+  });
+
+  it('respects NO_PROXY for the original hostname', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
+    vi.stubEnv('NO_PROXY', '.example');
+    respond(200, { 'content-length': '5' }, 'video');
+    await downloadVideo('https://public.example/video', join(directory, 'direct'), new AbortController().signal);
+    const [targetUrl, options] = vi.mocked(request).mock.calls[0]! as unknown as [URL, { agent: unknown }];
+    expect(targetUrl.hostname).toBe('public.example');
+    expect(options.agent).toBe(false);
+  });
+
+  it('supports a public IPv6 literal through the proxy without setting DNS SNI', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
+    respond(200, { 'content-length': '5' }, 'video');
+    await downloadVideo('https://[2606:4700:4700::1111]/video', join(directory, 'ipv6'), new AbortController().signal);
+    const [targetUrl, options] = vi.mocked(request).mock.calls[0]! as unknown as [URL, { servername?: string; headers: Record<string, string> }];
+    expect(targetUrl.hostname).toBe('[2606:4700:4700::1111]');
+    expect(options.servername).toBeUndefined();
+    expect(options.headers.host).toBe('[2606:4700:4700::1111]');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('rejects embedded URL credentials before contacting a proxy', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
+    await expect(downloadVideo('https://user:password@public.example/video', join(directory, 'credentials'), new AbortController().signal)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
   });
 
   it.each(['127.0.0.1', '169.254.169.254', '10.0.0.1', '::1', '::ffff:127.0.0.1'])(

@@ -1,11 +1,12 @@
 import { lookup } from 'node:dns/promises';
 import { open, unlink } from 'node:fs/promises';
-import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import ipaddr from 'ipaddr.js';
+import { getProxyForUrl } from 'proxy-from-env';
 
 const maxBytes = 2 * 1024 * 1024 * 1024;
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -45,22 +46,30 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   }
   const addresses = await addressesFor(url, signal);
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  const proxy = getProxyForUrl(url.href);
+  const originalHost = url.hostname.replace(/^\[|\]$/gu, '');
   for (const address of addresses) {
+    const target = new URL(url);
+    if (proxy) target.hostname = address.family === 6 ? `[${address.address}]` : address.address;
+    const proxyOptions = { keepAlive: false, proxyEnv: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy } };
+    const agent = proxy ? (url.protocol === 'https:' ? new HttpsAgent(proxyOptions) : new HttpAgent(proxyOptions)) : false;
     try {
       return await new Promise((resolve, reject) => {
-        const outgoing = request(url, {
-          agent: false,
+        const outgoing = request(target, {
+          agent,
           family: address.family,
           signal,
           timeout: 30_000,
           lookup: (_host, _options, callback) => callback(null, address.address, address.family),
-          headers: { 'accept-encoding': 'identity' },
+          ...(proxy && !isIP(originalHost) ? { servername: originalHost } : {}),
+          headers: { host: url.host, 'accept-encoding': 'identity' },
         }, resolve);
         outgoing.once('timeout', () => outgoing.destroy(downloadError('VIDEO_DOWNLOAD_TIMEOUT')));
         outgoing.once('error', reject);
         outgoing.end();
       });
     } catch {
+      if (agent) agent.destroy();
       signal.throwIfAborted();
     }
   }
