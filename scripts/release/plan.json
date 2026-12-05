@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261205-worker-local-audio",
-  "baseRevision": "e022a242341bb0d2aeaa8fb5d4224577df119454",
+  "id": "20261205-worker-video-download",
+  "baseRevision": "6a1d14f47677dbb9afc7b19fdc94c13a50e77bb3",
   "services": [
     "api-server",
     "admin",
@@ -13,15 +13,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "音轨提取读取本地视频并写入 WAV 文件，数据库结构和数据无须变更。"
+      "reason": "下载视频并提取本地 WAV，数据库结构和数据无须变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {

@@ -74,6 +74,9 @@ importers:
       ioredis:
         specifier: 5.6.1
         version: 5.6.1
+      ipaddr.js:
+        specifier: 2.5.0
+        version: 2.5.0
       jose:
         specifier: 6.1.0
         version: 6.1.0

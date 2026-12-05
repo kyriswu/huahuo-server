@@ -6,13 +6,14 @@
 
 业务代码、数据库、API 和文档统一使用 `ContentAsset`（资产）与 `Resource`（原文件）。底层索引模式使用 `hybrid` 和 `keyword`。 [资产与搜索术语](docs/content-assets.md)
 
-Server 镜像包含 `/usr/local/bin/audio-extract`。在 Worker 容器的 `/app` 下，可同步把本地 MP4/MOV 的 AAC 音轨转换为 16 kHz 单声道 PCM16 WAV：
+Server 镜像包含 `/usr/local/bin/audio-extract`。在 Worker 容器的 `/app` 下，可同步把本地 MP4/MOV 或可直接下载此类视频的 HTTP(S) 链接的 AAC 音轨转换为 16 kHz 单声道 PCM16 WAV：
 
 ```sh
 node dist/entrypoints/worker.js --extract-audio /tmp/video.mp4 /tmp/audio.wav
+node dist/entrypoints/worker.js --extract-audio 'https://example.com/video.mp4' /tmp/audio.wav
 ```
 
-调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用沿用内容队列默认并发上限（2），每个转换在独立沙箱进程中执行。输入和输出文件由调用方管理，转换过程只访问本地文件。
+调用完成时返回退出状态。输出路径须不存在，所在目录须可写。追加多组输入和输出路径时，本次调用使用内容队列默认并发值（2），每个转换在独立沙箱进程中执行。每次命令独立计数，与运行中任务队列的并发名额分开。远程视频流式下载到输出目录旁的临时文件，转换完成或失败后删除，支持最多 2 GiB 视频和 5 次重定向。输入和输出文件由调用方管理，输出所在文件系统需有空间同时容纳视频和 WAV。该文件入口由调用方显式启动，现有链接导入业务尚未接入。
 
 ## 运行环境与工具
 

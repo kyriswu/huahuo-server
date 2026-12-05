@@ -1,0 +1,101 @@
+import { lookup } from 'node:dns/promises';
+import { EventEmitter } from 'node:events';
+import { request } from 'node:https';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { downloadVideo } from '../../src/modules/tasks/video-download.js';
+
+vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
+vi.mock('node:https', () => ({ request: vi.fn() }));
+
+describe('video download', () => {
+  let directory: string;
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    directory = await mkdtemp(join(tmpdir(), 'video-download-'));
+    vi.mocked(lookup).mockResolvedValue([{ address: '8.8.8.8', family: 4 }] as never);
+  });
+  afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
+
+  function respond(status: number, headers: Record<string, string>, body: string) {
+    vi.mocked(request).mockImplementationOnce(((_url: unknown, _options: unknown, callback: (response: unknown) => void) => {
+      const req = new EventEmitter() as EventEmitter & { end: () => void };
+      req.end = () => { queueMicrotask(() => callback(Object.assign(Readable.from([body]), { statusCode: status, headers }))); };
+      return req;
+    }) as never);
+  }
+
+  it('streams the video while pinning the validated address', async () => {
+    respond(200, { 'content-length': '5' }, 'video');
+    const target = join(directory, 'video.mp4');
+    await downloadVideo('https://public.example/video', target, new AbortController().signal);
+    expect(await readFile(target, 'utf8')).toBe('video');
+    const options = vi.mocked(request).mock.calls[0]![1] as { lookup: (host: string, options: unknown, callback: (error: null, address: string, family: number) => void) => void };
+    const connected = vi.fn();
+    options.lookup('public.example', {}, connected);
+    expect(connected).toHaveBeenCalledWith(null, '8.8.8.8', 4);
+  });
+
+  it.each(['127.0.0.1', '169.254.169.254', '10.0.0.1', '::1', '::ffff:127.0.0.1'])(
+    'refuses a private or reserved IP address %s', async address => {
+      vi.mocked(lookup).mockResolvedValue([{ address, family: address.includes(':') ? 6 : 4 }] as never);
+      await expect(downloadVideo('https://public.example/video', join(directory, 'v'), new AbortController().signal)).rejects.toThrow();
+      expect(request).not.toHaveBeenCalled();
+    });
+
+  it('revalidates every redirect and stops before contacting a private address', async () => {
+    respond(302, { location: 'https://internal.example/video' }, '');
+    vi.mocked(lookup).mockResolvedValueOnce([{ address: '8.8.8.8', family: 4 }] as never)
+      .mockResolvedValueOnce([{ address: '10.0.0.1', family: 4 }] as never);
+    await expect(downloadVideo('https://public.example/video', join(directory, 'v'), new AbortController().signal)).rejects.toThrow();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows an allowed redirect to a second public address', async () => {
+    respond(302, { location: 'https://cdn.example/video' }, '');
+    respond(200, { 'content-length': '5' }, 'video');
+    const target = join(directory, 'redirected');
+    await downloadVideo('https://public.example/video', target, new AbortController().signal);
+    expect(await readFile(target, 'utf8')).toBe('video');
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels a slow DNS lookup without starting an HTTP request', async () => {
+    vi.mocked(lookup).mockImplementation(() => new Promise(() => {}) as never);
+    const controller = new AbortController();
+    const download = downloadVideo('https://public.example/video', join(directory, 'cancelled'), controller.signal);
+    controller.abort();
+    await expect(download).rejects.toMatchObject({ name: 'AbortError' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('rejects a hostname with any private DNS answer', async () => {
+    vi.mocked(lookup).mockResolvedValue([{ address: '8.8.8.8', family: 4 }, { address: '10.0.0.1', family: 4 }] as never);
+    await expect(downloadVideo('https://public.example/video', join(directory, 'mixed'), new AbortController().signal)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('tries another validated address if the first connection fails', async () => {
+    vi.mocked(lookup).mockResolvedValue([{ address: '2001:4860:4860::8888', family: 6 }, { address: '8.8.8.8', family: 4 }] as never);
+    vi.mocked(request).mockImplementationOnce((() => {
+      const req = new EventEmitter() as EventEmitter & { end: () => void };
+      req.end = () => { queueMicrotask(() => req.emit('error', new Error('connection failed'))); };
+      return req;
+    }) as never);
+    respond(200, { 'content-length': '5' }, 'video');
+    const target = join(directory, 'retry');
+    await downloadVideo('https://public.example/video', target, new AbortController().signal);
+    expect(await readFile(target, 'utf8')).toBe('video');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses oversized and incomplete responses', async () => {
+    respond(200, { 'content-length': '2147483649' }, '');
+    await expect(downloadVideo('https://public.example/video', join(directory, 'large'), new AbortController().signal)).rejects.toThrow();
+    respond(200, { 'content-length': '10' }, 'short');
+    await expect(downloadVideo('https://public.example/video', join(directory, 'short'), new AbortController().signal)).rejects.toThrow();
+  });
+});
