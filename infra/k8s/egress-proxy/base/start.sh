@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+umask 077
+
+# Never fall back to a wildcard listener when the node address is missing.
+case "${NODE_IP:-}" in
+  ""|*[!0-9.]*|0.0.0.0)
+    printf '%s\n' 'An IPv4 node address is required for the proxy listener.' >&2
+    exit 1
+    ;;
+esac
+case "$NODE_IP" in
+  *.*.*.*) ;;
+  *)
+    printf '%s\n' 'An IPv4 node address is required for the proxy listener.' >&2
+    exit 1
+    ;;
+esac
+{
+  cat /etc/egress-proxy/proxy.cfg
+  while read -r cidr || [ -n "$cidr" ]; do
+    case "$cidr" in
+      ""|\#*) continue ;;
+      *[!0-9./]*)
+        printf '%s\n' 'Client entries must be IPv4 CIDRs.' >&2
+        exit 1
+        ;;
+    esac
+    printf 'allow * %s * 443 HTTP_CONNECT\n' "$cidr"
+  done < /etc/egress-proxy/clients.txt
+  printf 'deny *\nproxy -4 -p3128 -i%s\n' "$NODE_IP"
+} > /tmp/egress-proxy.cfg
+exec /bin/3proxy /tmp/egress-proxy.cfg

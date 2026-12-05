@@ -7,7 +7,7 @@ import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigg
 const fail = code => { throw Error(code); };
 const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
-  '.github/workflows/release-smoke-check.yml', '.github/release-impact/package.json',
+  '.github/workflows/release-smoke-check.yml', '.github/workflows/egress-proxy-check.yml', '.github/release-impact/package.json',
   '.github/release-impact/pnpm-lock.yaml', '.github/release-impact/report.mjs',
   'scripts/release/release-events.mjs', 'scripts/release/test-release-source.mjs',
   'scripts/release/test-release-trigger.mjs', 'scripts/release/main-release-readiness.mjs',
@@ -19,7 +19,7 @@ const controlFiles = new Set([
   '.codex/config.toml', 'scripts/codegraph-worktree.sh',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
-  || path.startsWith('deploy/k8s/')
+  || path.startsWith('deploy/k8s/') || path.startsWith('infra/k8s/egress-proxy/')
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 const voiceprintWorkflow = '.github/workflows/voiceprint-ci.yml';
 const scopeScript = fileURLToPath(new URL('../../deploy/k8s/test-release-scope.py', import.meta.url));
