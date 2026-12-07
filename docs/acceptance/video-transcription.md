@@ -40,3 +40,11 @@ FunASR 继续使用已有的 multipart 提交、签名回调、补查、结果�
 `compatibility.tasks` 的判断适用于现有测试 ACK 的发布顺序。受保护 main `92be6a1` 的控制器先更新 Worker，等待所有旧 Worker Pod 退出及新 digest 就绪，再依次更新 Scheduler、API 和 Admin。在 API 切换之前，旧 API 不会创建新类型的视频任务。控制器的 6 项测试通过，包括旧 Worker 仍存活时等待、退出码 124 时终止切换。回退到旧消费者之前必须先停新提交及提取重试，并排空存量视频任务。[受保护的发布控制器](https://github.com/kyriswu/huahuo-server/blob/92be6a133cc306d3a1e62f4f24922b8f0aa1fb18/deploy/k8s/verify-candidate.py#L454)
 
 滚动更新前仍需在目标库核实迁移账本。如果 `0018` 待执行，应使用同一候选镜像的既有迁移 Job，复核运行角色权限后再继续正常发布。代码和交接演练的成功记录与集群发布回执分别保存。
+
+## 2026-12-07 测试环境发布验收
+
+`test` 提交 `73dc6ff321c4748ff0dc1db6f7fe4d9eef8846d1` 已通过 push CI。首次发布在 `migrate/db-preflight` 返回 `MIGRATIONS_PENDING`，当时四个角色仍使用上次成功版本。Node01 核实目标库为 17，待执行项只有 `[18]`。按名称提交的迁移 Job 使用已审的迁移程序，其回执为 `current=18`、`applied=[18]`。此前一次运维检查因缺少列举 Job 的权限，在创建迁移 Job 之前停止；确认未创建 Job 后，恢复过程沿用原有按名称访问权限和数据库迁移锁。[提交 CI](https://github.com/kyriswu/huahuo-server/actions/runs/47740833850) · [首次发布](https://github.com/kyriswu/huahuo-server/actions/runs/47741283718/attempts/1)
+
+12 月 7 日北京时间 11:44，第二次发布返回 `deployed`。在 ACK 按名称回读确认 Worker、Scheduler、API 和 Admin 均为 1/1 Ready，实际镜像与成功记录一致。公网 `/health/live` 和 `/health/ready` 返回 200，匿名请求 `/api/v1/me/status` 返回 401。此次线上验收覆盖发布、健康及匿名鉴权，真实视频和 FunASR 推理留给业务联调。[正式发布回执](https://github.com/kyriswu/huahuo-server/actions/runs/47741283718/job/146381509699)
+
+迁移使用的镜像摘要为 `sha256:ed73b65157fce0295ea4c89299128afcea0b60bd845111137886b70ffdace5d8`。发布流程从同一提交重新构建，最终部署摘要为 `sha256:c94077031cbc98febadfbbf9de72435644b0f149468048d1a6346e8be8eee7de`。已核对迁移 Pod 与当前 Worker Pod 的控制器归属和 ARM64 调度条件。现有运行时标识及可读取的仓库信息不足以证明这两次构建的 ARM64 镜像内容逐字节相同。
