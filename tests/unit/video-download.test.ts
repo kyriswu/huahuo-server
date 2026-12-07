@@ -59,6 +59,22 @@ describe('video download', () => {
     await expect(downloadVideo('https://public.example/media', join(directory,'over'), signal, budget)).rejects.toThrow('VIDEO_DOWNLOAD_TOO_LARGE');
   });
 
+  it('bounds the wait for the first response of a link candidate without consuming its byte budget', async () => {
+    const budget = { remaining: 100 };
+    vi.useFakeTimers();
+    try {
+      vi.mocked(lookup).mockImplementation(() => new Promise(() => undefined));
+      const pending = downloadVideo('https://slow.example/file', join(directory,'slow'), new AbortController().signal, budget);
+      const rejected = expect(pending).rejects.toThrow('VIDEO_DOWNLOAD_TIMEOUT');
+      await vi.advanceTimersByTimeAsync(8000);
+      await rejected;
+      expect(budget.remaining).toBe(100);
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the configured proxy with the checked IP and original TLS hostname', async () => {
     vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
     respond(200, { 'content-length': '5' }, 'video');
