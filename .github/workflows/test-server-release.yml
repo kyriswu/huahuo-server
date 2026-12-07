@@ -1,4 +1,5 @@
 name: Test server release
+run-name: "测试环境更新 · ${{ github.event.workflow_run.head_sha || '手动恢复' }} · CI ${{ github.event.workflow_run.id || 'manual' }}"
 
 # All runner-side control code and dependencies come from main, never test.
 # This does not replace the authenticated release-smoke workflow.
