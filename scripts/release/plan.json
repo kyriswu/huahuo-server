@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261204-insight-template-agent",
-  "baseRevision": "14b820522f9dd9e87e02a9ac2930ad20f86291df",
+  "id": "20261205-stateless-audio-object",
+  "baseRevision": "c880750f68e0ce527a01342c0c1f0eac7371e3f5",
   "services": [
     "api-server",
     "admin",
@@ -13,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有任务、事件和模板运行记录，无新增数据权限或回填。"
+      "reason": "无状态文件转换仅沿用现有 Redis 队列并上传 OSS，不创建资产、不调用 ASR、不写业务表；数据库和现有数据无须变更。"
     }
   },
   "configuration": {

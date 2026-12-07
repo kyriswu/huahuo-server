@@ -21,6 +21,7 @@ export interface StoragePort {
  removeMany?(keys:string[]):Promise<void>;
  signUrl?(key:string, expiresSeconds?:number, options?:SignedObjectOptions):Promise<string> | string;
  beginUpload?(key:string,contentType:string,uploadSessionId:string):Promise<string>;
+ putFile?(key:string,path:string,contentType:string,uploadSessionId:string):Promise<void>;
  signUploadPart?(key:string,remoteUploadId:string,contentType:string,bytes:number,expiresSeconds:number):Promise<SignedUpload>;
  inspectUploadPart?(key:string,remoteUploadId:string):Promise<UploadedPart>;
  completeUpload?(key:string,remoteUploadId:string,etag:string):Promise<void>;

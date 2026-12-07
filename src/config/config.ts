@@ -1,6 +1,7 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
 import { loadRecordingOutlineConfig, type RecordingOutlineSettings } from './recording-outline.js';
 import type { QueueName } from '../modules/tasks/model.js';
+import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
@@ -253,7 +254,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
     recordingOutline: role==='worker' ? loadRecordingOutlineConfig(env) : undefined,
-    taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{content:2,ai:1,commercial:1,maintenance:1}},
+    taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{...defaultTaskConcurrency}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
     role, host: env.HOST ?? (['worker','scheduler'].includes(role) ? '127.0.0.1' : '0.0.0.0'),
