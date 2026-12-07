@@ -1,11 +1,11 @@
 SELECT 'link_card_json_snapshot' AS check_name, ('{"title":"test"}' IS JSON OBJECT) AS ok
 UNION ALL
 SELECT 'link_card_source_columns', count(*) = 3
-FROM information_schema.columns
-WHERE table_schema = 'public' AND (table_name, column_name, data_type) IN (
-    ('content_jobs', 'source_platform', 'text'),
-    ('content_jobs', 'outline_task_id', 'uuid'),
-    ('task_inputs', 'body', 'text')
+FROM pg_attribute
+WHERE attnum > 0 AND NOT attisdropped AND (attrelid, attname, atttypid) IN (
+    ('public.content_jobs'::regclass, 'source_platform', 'text'::regtype),
+    ('public.content_jobs'::regclass, 'outline_task_id', 'uuid'::regtype),
+    ('public.task_inputs'::regclass, 'body', 'text'::regtype)
 )
 UNION ALL
 SELECT 'link_card_lookup_indexes', count(*) = 3
