@@ -80,7 +80,7 @@ export class TaskService {
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
      AND scene_key='content_asset_insight' AND (state='running' OR error_code='INSIGHT_OUTCOME_UNKNOWN')`,[t.id])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
-   const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest'].includes(t.kind);
+   const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest','content-asset.extract-original'].includes(t.kind);
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';

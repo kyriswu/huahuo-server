@@ -67,6 +67,8 @@ describe('recording ContentAsset transcription with isolated PostgreSQL', () => 
       parts: { raw: { contentMarkdown: '会议正文。' } },
     });
     expect(ready.parts.raw!.partRevisionId).not.toBe(input.rawRevisionId);
+    expect((await root.query("SELECT external_reference FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[scope.userId])).rows)
+      .toEqual([{external_reference:'initial-outline:'+asset.contentAssetId+':'+ready.parts.raw!.partRevisionId}]);
     expect((await root.query("SELECT content_asset_revision_id FROM content_jobs WHERE content_asset_id=$1 AND operation='tag_extract'", [asset.contentAssetId])).rows).toEqual([
       { content_asset_revision_id: ready.contentAssetRevisionId },
     ]);
@@ -124,10 +126,14 @@ describe('recording ContentAsset transcription with isolated PostgreSQL', () => 
     await apiService.deleteContentAsset(scope, restored.contentAssetId, etag, randomUUID(), true);
     expect(await finish('删除前的转写')).toBe(false);
 
+    const legacy = await create();
+    await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[legacy.contentAssetId]);
+    expect(await finish('历史音频新完成的转写')).toBe(true);
     const failed = await create();
     expect(await finish(null)).toBe(true);
     expect(await apiService.getContentAsset(scope, failed.contentAssetId)).toMatchObject({
       contentStatus: 'failed', resourceRefs: [original(audio)], parts: { raw: { contentMarkdown: '' } },
     });
+    expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[scope.userId])).rowCount).toBe(0);
   });
 });

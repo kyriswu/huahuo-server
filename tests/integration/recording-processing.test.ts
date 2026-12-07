@@ -7,6 +7,7 @@ import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixtu
 import { transaction } from '../../src/modules/identity/store.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { RecordingProcessing, readRecordingProcessing } from '../../src/modules/funasr/recording-processing.js';
+import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import { RecordingOutlineJobs } from '../../src/modules/funasr/recording-outline.js';
 import { enqueueRecordingTranscription } from '../../src/modules/funasr/recording-transcription.js';
 import { transcriptionQueue } from '../../src/modules/funasr/store.js';
@@ -22,16 +23,24 @@ const workerConfig = loadTestConfig('worker',{...process.env,APP_ENV:'test',DATA
 const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig);
 const workerAssets = new ContentAssetService(worker,'',{...apiConfig,tagExtractorProvider:'disabled'});
 const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
+const recorderFixtures:string[]=[];
 beforeAll(async () => { await migrate(migrator); });
-afterAll(async () => { await Promise.all([root.end(),api.end(),worker.end()]); });
+afterAll(async () => {
+  try {
+    // Simulated unfinished ASR receipts must not register demand against a later suite's shared CPU pool.
+    await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE asset_id=ANY($1::uuid[]) AND finished_at IS NULL',[recorderFixtures]);
+  } finally { await Promise.all([root.end(),api.end(),worker.end()]); }
+});
 
 async function fixture(raw: string) {
   const userId = await insertFixtureUser(root), sessionId=randomUUID(), scope={userId,sessionId,traceId:randomUUID()};
   await insertFixtureSession(root,userId,sessionId);
-  const asset = await apiAssets.createContentAsset(scope,
-    {title:'卡内录音',assetKind:'audio',parts:{raw}},randomUUID());
+  let asset = await apiAssets.createContentAsset(scope,
+    {title:'卡内录音',assetKind:'audio',parts:{raw:''}},randomUUID());
+  recorderFixtures.push(asset.contentAssetId);
   // The recorder ingest flow has its own tests. Seed an existing owned recording here.
-  await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",[asset.contentAssetId,randomUUID()]);
+  await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2,initial_outline_pending=DEFAULT WHERE content_asset_id=$1",[asset.contentAssetId,randomUUID()]);
+  if(raw)asset=await apiAssets.putContentAssetPart(scope,asset.contentAssetId,'raw',raw,asset.etag,randomUUID());
   const queue = transcriptionQueue(0,new BillingService(api,apiConfig));
   const service = new RecordingProcessing(api,apiConfig.appTokenSecret!,queue);
   const status = () => transaction(api,tx=>readRecordingProcessing(tx,userId,asset.contentAssetId));
@@ -142,3 +151,51 @@ it('refuses ASR replay for a locally terminal job with an unresolved provider su
   expect((await status())?.allowedActions).toEqual([]);
   await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });
+
+it.each(['created','draft','legacy','long','preexisting-outline','edited-outline','changed-source'] as const)(
+  'generates and conditionally adopts a new note’s first outline (%s)',async mode=>{
+    const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,traceId:randomUUID()};
+    await insertFixtureSession(root,userId,sessionId);
+    const createKey=randomUUID(),input={title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
+    const asset=await apiAssets.createContentAsset(scope,input,createKey);
+    const id=asset.contentAssetId;
+    const tasks=async()=>(await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[userId])).rows;
+    expect((await apiAssets.createContentAsset(scope,input,createKey)).contentAssetId).toBe(id);
+    let current=asset;
+    if(mode!=='created'){
+      expect(await tasks()).toEqual([]);
+      if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[id]);
+      const saveKey=randomUUID(),text=mode==='long'?'字'.repeat(50001):'首段正文';
+      current=await apiAssets.putContentAssetPart(scope,id,'raw',text,asset.etag,saveKey);
+      await apiAssets.putContentAssetPart(scope,id,'raw',text,asset.etag,saveKey);
+    }
+    if(mode==='legacy'||mode==='long'){expect(await tasks()).toEqual([]);return;}
+    const queued=await tasks();
+    expect(queued).toHaveLength(1);
+    const generate=vi.fn().mockResolvedValue('自动生成的纲要');
+    const jobs=new RecordingOutlineJobs(worker,{generate},workerAssets);
+    const engine=new TaskEngine(worker);
+    const attempt=(await engine.claim(queued[0]!.id,randomUUID()))!;
+    const result=await jobs.execute(attempt);
+    if(mode==='edited-outline')await apiAssets.putContentAssetPart(scope,id,'outline','用户保存的纲要',current.etag,randomUUID());
+    if(mode==='changed-source'){
+      await apiAssets.putContentAssetPart(scope,id,'raw','第二次修改',current.etag,randomUUID());
+      await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+    }else expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
+    const detail=await apiAssets.getContentAsset(scope,id);
+    expect(generate).toHaveBeenCalledTimes(1);
+    const results=await new AiTemplateRuns(api).outlineResults(scope,id);
+    expect(results.items).toEqual(mode==='changed-source'?[]:[expect.objectContaining({runId:attempt.task.id,itemKey:'smart_outline'})]);
+    if(mode==='changed-source')expect(detail.parts.outline!.contentMarkdown).toBe('');
+    else if(mode==='edited-outline'||mode==='preexisting-outline'){
+      expect(detail.parts.outline!.contentMarkdown).toBe('用户保存的纲要');
+      expect(detail.outlineSelection).toBeNull();
+      expect((await root.query('SELECT state FROM ai_template_runs WHERE id=$1',[attempt.task.id])).rows).toEqual([{state:'succeeded'}]);
+    }
+    else{
+      expect(detail.outlineSelection).toMatchObject({runId:attempt.task.id,itemKey:'smart_outline',sourceRevision:current.parts.raw!.partRevisionId});
+      expect(detail.outlineTemplateTitle).toBe('智能纲要');
+      expect(detail.parts.outline!.contentMarkdown).toBe('自动生成的纲要');
+    }
+    expect(await tasks()).toEqual(queued);
+  });

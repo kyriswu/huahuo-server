@@ -1,7 +1,8 @@
+import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
-import { enqueueIntent, event, hash, linkOutlineKind, newTaskMaxAttempts } from '../tasks/model.js';
+import { enqueueIntent, event, hash, initialOutlineKind, linkOutlineKind, newTaskMaxAttempts } from '../tasks/model.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskExecutor } from '../tasks/execution.js';
 import { readPublished } from '../ai-templates/catalog.js';
@@ -18,6 +19,21 @@ export async function enqueueRecordingOutline(tx: pg.PoolClient, userId: string,
     WHERE a.content_asset_id=$1 AND a.user_id=$2`,[assetId,userId]);
   if (!input) throw new OutlineError('RECORDING_INPUT_MISSING');
   await enqueueOutline(tx,userId,traceId,recordingOutlineKind,outlineReference(assetId,revision),input);
+}
+
+// The caller holds the asset lock. Consuming the opt-in and enqueuing share its transaction.
+export async function enqueueInitialOutline(tx: pg.PoolClient, scope: Pick<Scope,'userId'|'traceId'>,
+  assetId: string, rawRevision: string, raw: string) {
+  if (!replaceContentAssetImages(raw,'').trim()) return;
+  const { rows: [asset] } = await tx.query<{ title: string; outlineRevision: string; empty: boolean }>(
+    `UPDATE content_assets a SET initial_outline_pending=false FROM content_asset_parts p
+     WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.initial_outline_pending
+       AND p.content_asset_id=a.content_asset_id AND p.part='outline'
+     RETURNING a.title,p.part_revision_id AS "outlineRevision",
+       (a.selected_outline_run_id IS NULL AND p.content_markdown='' AND p.revision=1) AS empty`, [assetId,scope.userId]);
+  if (!asset || raw.length > MaxSourceChars) return;
+  await enqueueOutline(tx,scope.userId,scope.traceId,initialOutlineKind,'initial-outline:'+assetId+':'+rawRevision,
+    {title:asset.title,outlineRevision:asset.empty ? asset.outlineRevision : null});
 }
 
 interface OutlineTaskInput { sessionId?: string; title: string; outlineRevision: string | null; thoughts?: string }
@@ -73,9 +89,11 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const source = (await tx.query<{ title: string; text: string }>(`SELECT a.title,p.content_markdown AS text
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
-        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.source_kind=$4
-        FOR SHARE OF a`, [assetId,task.user_id,revision,isLink?'link':'recorder_card'])).rows[0];
+        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (
+          CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file') ELSE a.source_kind=$5 END)
+        FOR SHARE OF a`, [assetId,task.user_id,revision,task.kind===initialOutlineKind,isLink?'link':'recorder_card'])).rows[0];
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
+      if (task.kind === initialOutlineKind) source.text = replaceContentAssetImages(source.text,'');
       const previous = (await tx.query<{state:string; result_text: string | null; request_hash: string; template_version:number; title:string}>(
         `SELECT r.state,r.result_text,r.request_hash,r.template_version,i.body AS title FROM ai_template_runs r
          JOIN tasks t ON t.id=r.id JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
@@ -113,10 +131,11 @@ export class RecordingOutlineJobs implements TaskExecutor {
         await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,task.user_id,source.title]);
         await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[task.id,inputId]);
       }
+      const runKeyPrefix = task.kind===initialOutlineKind ? 'initial-outline:' : isLink ? 'link-outline:' : 'recorder-outline:';
       await tx.query(`INSERT INTO ai_template_runs(id,user_id,scene_key,item_key,template_version,content_asset_id,
         source_revision,idempotency_key,request_hash,trace_id,deadline_at)
         VALUES($1,$2,'content_asset_outline',$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '1 day')`,
-      [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,(isLink?'link-outline:':'recorder-outline:')+task.id,hash(JSON.stringify(input)),task.trace_id]);
+      [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,runKeyPrefix+task.id,hash(JSON.stringify(input)),task.trace_id]);
       return { input, snapshot };
     });
     let text = prepared.result;

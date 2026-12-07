@@ -31,7 +31,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。
-5. 链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以资产详情为准。
+5. 新建手写笔记、直接上传的音频和文件首次取得正文后会自动生成智能纲要。App 无需主动发起生成请求。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以资产详情为准。
 6. 手动编辑正文使用既有 `PUT /parts/outline` 或资产 PATCH。纲要正文实际变化时解除 AI 绑定，历史仍可切回。替换未绑定的非空纲要前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
 
 | 状态与错误码 | App 处理 |
@@ -99,3 +99,11 @@ Server 将终态写入业务库，并为 App 转换 SSE 事件。内部接口的
 Admin 各自的数据库账号，以及本机 Agent HTTP 替身验证配置发布、并发冲突、
 回滚、目录子项、身份和 CSRF、两场景的变量匹配、幂等执行、JSON/SSE、账号归属、纲要应用与原文版本。
 只读核对 App 提交 `fe6a02c`，`free_writing_page.dart` 和 `compose_inspiration_page.dart` 的 AI 润色按钮当前显示「AI 润色暂未接入」。本轮验收覆盖 Admin 与 Server HTTP 契约。
+
+### 首次自动纲要的本地验收
+
+迁移 `0024` 的列默认值为 false，仅新版创建入口显式启用。两种新增任务分别由 `content` 和 `ai` 队列消费。发布交接需要先完成迁移，排空并更新消费这两个队列的 Worker、更新 Scheduler，再开放新版资产创建入口。旧 Worker 无法识别新增任务类型。历史资产没有待回填作业。
+
+测试基准为 `83b6e38`。受保护发布程序按 Worker、Scheduler、API、Admin 的顺序逐个更新，每个角色都要等旧 Pod 数为零且新版全部就绪后才继续。交接期间旧 API 创建的资产沿用列默认值，旧版排队任务仍由新版 Worker 按原类型处理。若新版 API 已经接流后需要回退，先停止新任务的产生，保留新版 Worker 和 Scheduler 处理已启用资产的待转写、待解析和待生成任务，再评估消费者回退。保留已应用的迁移。 [ACK 交接程序](https://github.com/kyriswu/huahuo-server/blob/4755371e77d183993d9ab73a605a3fc12d4a0026/deploy/k8s/verify-candidate.py#L454-L508)
+
+本地使用隔离 PostgreSQL 和 Redis 从 `0023` 升级到 `0024`，重复执行没有待迁移项。集成测试 586 项通过，8 项按条件跳过，业务表外键数为零。覆盖草稿首次保存、音频回调重放、按版本读取文件原件、解析中编辑或移除原件、无文本文件、历史资产和手动纲要保护。文件和模型调用使用本地模拟服务，解析请求验证了文件字节及 `ocr_enabled=false`、`export_images=false`。 [笔记与纲要测试](../../tests/integration/recording-processing.test.ts) · [转写测试](../../tests/integration/content-asset-asr.test.ts) · [文件解析测试](../../tests/integration/document-extraction.test.ts)

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-asset-detail",
-  "baseRevision": "89e95f4a24f761196b2ee620528faa93eec14edd",
+  "id": "20261207-initial-asset-outline",
+  "baseRevision": "83b6e382fea360c083f16c58a137730baf6603a9",
   "services": [
     "api-server",
     "admin",
@@ -10,12 +10,12 @@
   ],
   "database": {
     "migrations": [
-      "0023_ai_outline_template_titles.sql"
+      "0024_initial_asset_outline.sql"
     ],
-    "verifySql": "scripts/release/changes/20261207-asset-detail/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261207-initial-asset-outline/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新增只读视图，按已采用纲要的模板版本读取保存时的标题。沿用已有的模板目录和运行记录，无需修改或回填业务数据。"
+      "reason": "新写入的资产显式启用首次纲要。历史资产保持默认 false，无存量任务或回填。"
     }
   },
   "configuration": {

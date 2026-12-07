@@ -96,13 +96,21 @@ it('updates all shared-queue consumers before API handover, including late reque
   const oldWorkers = [createTaskWorkers(workerPool, roleConfig('worker')), createTaskWorkers(workerPool, roleConfig('worker'))];
   const nextConfig = roleConfig('worker');
   // Shorten only the fixture's delivery repair interval. Production remains 30s.
-  const nextScheduler = new TaskScheduler(schedulerPool, publisher, randomUUID(), 50);
+  // The shared test DB can also contain outstanding parser or ASR requests from other suites.
+  // Deliver those to a separate Redis prefix so the handover workers consume only this fixture.
+  const accepted = new Set<string>();
+  const otherFixtures = new QueuePublisher({...schedulerConfig,queuePrefix:schedulerConfig.queuePrefix+'-other'});
+  const nextScheduler = new TaskScheduler(schedulerPool, {
+    publish: delivery => (accepted.has(delivery.task_id) ? publisher : otherFixtures).publish(delivery),
+  }, randomUUID(), 50);
   let next: TaskWorkers | undefined;
   const accept = async (api: typeof oldApi, text: string, key = randomUUID()) => {
     const response = await api.inject({ method: 'POST', url: '/api/v1/tasks/demo',
       headers: { ...fixtureScopeHeaders(bearer), 'x-idempotency-key': key }, payload: { workspaceId, text } });
     expect(response.statusCode).toBe(200);
-    return response.json().data.task.taskId as string;
+    const id=response.json().data.task.taskId as string;
+    accepted.add(id);
+    return id;
   };
   try {
     await until(async () => oldWorkers.every(worker => worker.healthy()));
@@ -147,7 +155,7 @@ it('updates all shared-queue consumers before API handover, including late reque
     expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=ANY($1::uuid[])', [ids])).rows[0].n).toBe(ids.length);
   } finally {
     await Promise.all(oldWorkers.map(worker => worker.close())); await next?.close();
-    await Promise.all([oldApi.close(), nextApi.close()]);
+    await Promise.all([oldApi.close(), nextApi.close(), otherFixtures.close()]);
   }
 }, 30000);
 

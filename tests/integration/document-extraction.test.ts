@@ -1,4 +1,5 @@
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
+import {Readable} from 'node:stream';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp,rm} from 'node:fs/promises';
@@ -14,6 +15,8 @@ import {RagIngestionJobs} from '../../src/modules/rag/jobs.js';
 import {RagIngestionRepository} from '../../src/modules/rag/repository.js';
 import {ResourceClaims} from '../../src/modules/storage/resource-claims.js';
 import {RedisTemporaryUploads} from '../../src/modules/storage/temporary-uploads.js';
+import {AssetFileExtractionJobs} from '../../src/modules/content-assets/file-extraction.js';
+import {ContentAssetService} from '../../src/modules/content-assets/service.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
 import {TaskService} from '../../src/modules/tasks/service.js';
 import {TaskScheduler} from '../../src/modules/tasks/scheduler.js';
@@ -48,7 +51,7 @@ if(!database||!/^huahuo_test_/.test(new URL(database).pathname.slice(1))||!redis
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:database})),redis=new Redis(redisUrl,{lazyConnect:true,maxRetriesPerRequest:0});redis.on('error',()=>undefined);
 const directory=await mkdtemp(join(tmpdir(),'document-extraction-test-'));
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
-type Scenario='success'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'cancel-error';
+type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
 let hold=false,lastResponse:ExtractionResponse|undefined,autoCallback=true,getCount=0;
 let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promise<void>)|undefined;
@@ -83,19 +86,33 @@ const server=createServer((req,res)=>{void(async()=>{
  }
  if(req.method==='POST'&&['/extract','/extract-async'].includes(req.url??'')){
   postCount++;const parts:Buffer[]=[];for await(const b of req)parts.push(Buffer.from(b));
-  expect(req.headers['content-type']).toBe('application/json');
-  const payload=JSON.parse(Buffer.concat(parts).toString()) as {inputs:Array<{kind:string;uri:string;mime_type:string}>;file_contexts:FileContext[];config?:unknown;callback_url:string};
-  const contexts=payload.file_contexts;
-  expect(payload.inputs).toHaveLength(contexts.length);
-  expect(payload.inputs[0]).toMatchObject({kind:'uri',mime_type:expect.any(String)});
-  expect(new URL(payload.inputs[0]!.uri).protocol).toMatch(/^https?:$/);
-  expect(payload).not.toHaveProperty('files');
-  const config=payload.config??null;requests.push({inputs:payload.inputs,contexts,config,traceId:typeof req.headers['x-trace-id']==='string'?req.headers['x-trace-id']:undefined});
+  let contexts:FileContext[],callbackUrl:string;
+  const contentType=req.headers['content-type']!;
+  if(contentType.startsWith('multipart/form-data;')){
+   const form=await new Response(Buffer.concat(parts),{headers:{'content-type':contentType}}).formData();
+   const file=form.get('files') as File;
+   expect(file.name).toBe('source.pdf');
+   expect(Buffer.from(await file.arrayBuffer())).toEqual(pdf);
+   const config=JSON.parse(String(form.get('config')));
+   contexts=JSON.parse(String(form.get('file_contexts')));
+   callbackUrl=String(form.get('callback_url'));
+   requests.push({inputs:[],contexts,config});
+  }else{
+   expect(contentType).toBe('application/json');
+   const payload=JSON.parse(Buffer.concat(parts).toString()) as {inputs:Array<{kind:string;uri:string;mime_type:string}>;file_contexts:FileContext[];config?:unknown;callback_url:string};
+   contexts=payload.file_contexts;callbackUrl=payload.callback_url;
+   expect(payload.inputs).toHaveLength(contexts.length);
+   expect(payload.inputs[0]).toMatchObject({kind:'uri',mime_type:expect.any(String)});
+   expect(new URL(payload.inputs[0]!.uri).protocol).toMatch(/^https?:$/);
+   expect(payload).not.toHaveProperty('files');
+   requests.push({inputs:payload.inputs,contexts,config:payload.config??null,traceId:typeof req.headers['x-trace-id']==='string'?req.headers['x-trace-id']:undefined});
+  }
   let body=sampleExtraction(contexts[0]!);lastResponse=body;
+  if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
   if(scenario==='failed-file'){scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{index:0,error:'temporary file failure'}]};}
   if(req.url==='/extract-async'){
-   const id=randomUUID(),callbackUrl=payload.callback_url;expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
+   const id=randomUUID();expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
    if(scenario==='accepted-without-reply'){res.writeHead(503);res.end('{}');return;}
    await beforeAsyncReply?.();if(autoCallback)await deliverCallback!(callbackUrl,id,body);res.writeHead(202);res.end(JSON.stringify({job_id:replyJobId??id}));return;
   }
@@ -148,6 +165,55 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
 }
 
 describe('existing document workflows: real isolated PG/Redis/storage, loopback fake parser, no private requests',()=>{
+ it.each(['extract','edited','legacy','blank','attach','unsupported','replaced'] as const)('writes native file text and schedules only its first outline (%s)',async mode=>{
+  const s=await setup('async');
+  const config=mockOssUploadConfig(s.workerConfig);
+  config.rag.sourceAllowedHosts=[];
+  const apiAssets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
+  const workerAssets=new ContentAssetService(s.workerPool,'',config);
+  const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,workerAssets);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  try{
+   const resourceId=randomUUID(),objectKey=randomUUID(),ref={resourceId,usage:'original'};
+   await s.storage.put(objectKey,Readable.from([pdf]),'application/pdf',pdf.length);
+   const read=vi.spyOn(s.storage,'read');
+   if(mode==='blank')scenario='blank-file';
+   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,$4,'application/pdf',100,$5,'oss-version:r1','aliyun-oss',$3,'ready')`,[resourceId,s.scope.userId,testOssConfig.bucket,mode==='unsupported'?'legacy.doc':'source.pdf',objectKey]);
+   const asset=await apiAssets.createContentAsset(s.scope,{title:'文档',assetKind:'file',parts:{raw:''},resourceRefs:mode==='legacy'||mode==='attach'?[]:[ref]},randomUUID());
+   if(mode==='legacy'||mode==='attach'){
+    if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[asset.contentAssetId]);
+    await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[ref]},asset.etag,randomUUID());
+   }
+   const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
+   const queued=await tasks('content-asset.extract-original');
+   if(mode==='legacy'||mode==='unsupported'){expect(queued).toEqual([]);return;}
+   expect(queued).toHaveLength(1);
+   expect(await tasks('content-asset.initial-outline')).toEqual([]);
+   if(mode==='replaced') beforeAsyncReply=async()=>{
+    await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[]},asset.etag,randomUUID());
+   };
+   if(mode==='edited') beforeAsyncReply=async()=>{
+    await apiAssets.putContentAssetPart(s.scope,asset.contentAssetId,'raw','用户自己写入的正文',asset.etag,randomUUID());
+   };
+   expect(await s.run(await s.attempt(queued[0]!.id),engine)).toBeUndefined();
+   expect((await s.task(queued[0]!.id)).state).toBe('succeeded');
+   expect(postCount).toBe(1);
+   expect(requests[0]!.config).toEqual({ocr_enabled:false,export_images:false});
+   expect(read).toHaveBeenCalledExactlyOnceWith(objectKey,undefined,'oss-version:r1');
+   expect(errors).toEqual([]);
+   const detail=await apiAssets.getContentAsset(s.scope,asset.contentAssetId);
+   const raw=detail.parts.raw!.contentMarkdown;
+   if(mode==='blank'||mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
+   if(mode==='edited'){expect(raw).toBe('用户自己写入的正文');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
+   expect(raw).toContain('Native body');expect(raw).not.toContain('<KBIMAGE');
+   expect(detail.contentStatus).toBe('ready');
+   const outlines=await tasks('content-asset.initial-outline');
+   expect(outlines).toHaveLength(1);
+   expect((await s.task(outlines[0]!.id)).external_reference).toBe('initial-outline:'+asset.contentAssetId+':'+detail.parts.raw!.partRevisionId);
+   expect(errors).toEqual([]);
+  }finally{await files.close();await s.close();}
+ });
  it.each(['document only','shared with audio'])('holds the ACK CPU node through durable result receipt (%s)',async mode=>{
   const shared=mode==='shared with audio',clusterId='c'+randomUUID().replaceAll('-',''),nodePoolId='np'+randomUUID().replaceAll('-','');
   const asrOrigin='http://funasr-cpu.ns-applications.svc.cluster.local:8000';
