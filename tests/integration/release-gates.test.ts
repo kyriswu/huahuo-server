@@ -129,8 +129,9 @@ describe('release database gates on real isolated PostgreSQL', () => {
     expect(label('owner')).toBe(await realpath(process.cwd()));
     const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
-    const checkAs = (role: string, stage: string) => `SET LOCAL ROLE ${role};
-      SELECT '${stage}', bool_and(ok) FROM (${sql}) AS checks; RESET ROLE;`;
+    const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
+    const checkAs = (role: string, stage: string, assertions = sql) => `SET LOCAL ROLE ${role};
+      SELECT '${stage}', bool_and(ok) FROM (${assertions}) AS checks; RESET ROLE;`;
     const table = 'public.funasr_ack_node_pools';
     const input = `BEGIN;
       CREATE ROLE fixture_rds_platform NOLOGIN;
@@ -138,6 +139,19 @@ describe('release database gates on real isolated PostgreSQL', () => {
       GRANT fixture_rds_platform TO huahuo_admin;
       CREATE ROLE huahuo_normal LOGIN;
       GRANT SELECT, INSERT, UPDATE ON ${table} TO huahuo_normal;
+      GRANT ALL ON public.app_configs TO fixture_rds_platform;
+      GRANT SELECT, INSERT, UPDATE ON public.app_configs TO huahuo_normal;
+      ${checkAs('huahuo_normal', 'app configs ordinary runtime', appConfigs)}
+      ${checkAs('huahuo_admin', 'app configs platform account used as runtime', appConfigs)}
+      REVOKE UPDATE ON public.app_configs FROM huahuo_admin;
+      ${checkAs('huahuo_normal', 'app configs missing explicit grant', appConfigs)}
+      SET LOCAL ROLE huahuo_migrator;
+      GRANT UPDATE ON public.app_configs TO huahuo_admin;
+      RESET ROLE;
+      GRANT DELETE ON public.app_configs TO huahuo_normal;
+      ${checkAs('huahuo_normal', 'app configs excess runtime grant', appConfigs)}
+      REVOKE DELETE ON public.app_configs FROM huahuo_normal;
+      ${checkAs('huahuo_normal', 'app configs restored grants', appConfigs)}
       ${checkAs('huahuo_normal', 'ordinary runtime')}
       ${checkAs('huahuo_migrator', 'migration owner')}
       ${checkAs('huahuo_admin', 'platform account used as runtime')}
@@ -162,6 +176,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const result = execFileSync('docker', ['exec', '-i', container, 'psql', '-XqAt',
       '-v', 'ON_ERROR_STOP=1', '-U', 'huahuo_bootstrap', '-d', database], { input, encoding: 'utf8', timeout: 15000 });
     expect(result.trim().split('\n')).toEqual([
+      'app configs ordinary runtime|t', 'app configs platform account used as runtime|f',
+      'app configs missing explicit grant|f', 'app configs excess runtime grant|f', 'app configs restored grants|t',
       'ordinary runtime|t', 'migration owner|t', 'platform account used as runtime|f',
       'inherited read cannot replace explicit grant|f', 'extra control column|f', 'public control column|f',
       'restored explicit grants|t', 'privileged runtime|f', 'runtime inherits platform permissions|f',
