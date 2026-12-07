@@ -386,11 +386,11 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       expect(response.statusCode).toBe(200);
       return response.json().data;
     };
-    const run = async (itemKey: string) => {
+    const run = async (itemKey: string, title: string) => {
       const response = await generate({ sceneKey: 'content_asset_outline', itemKey, input });
       expect(response.statusCode).toBe(200);
       const { runId, templateVersion, result } = response.json().data;
-      return { selection: { runId, itemKey, templateVersion, sourceRevision: input.sourceRevision }, markdown: result.outlineMarkdown };
+      return { selection: { runId, itemKey, templateVersion, sourceRevision: input.sourceRevision }, markdown: result.outlineMarkdown, title };
     };
     const select = (runId: string, etag: string, key = randomUUID()) => api.inject({
       method: 'PUT', url: path + '/outline-selection',
@@ -404,24 +404,31 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       expect(updated.parts.outline.contentMarkdown).toBe(saved.markdown);
       expect(await read()).toMatchObject({
         outlineSelection: saved.selection, etag: updated.etag,
-        parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', contentMarkdown: saved.markdown })]),
+        parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: saved.title, contentMarkdown: saved.markdown })]),
       });
       return updated;
     };
 
-    const meeting = await run('work_meeting');
-    const review = await run('personal_review');
-    expect(review.markdown).not.toBe(meeting.markdown);
-    expect(await read()).toMatchObject({ etag: asset.etag, outlineSelection: null });
+    const defaultParts = [
+      { part: 'raw', title: '内容' }, { part: 'outline', title: '纲要' }, { part: 'germination', title: '深度洞察' },
+    ];
+    expect((await read()).parts).toMatchObject(defaultParts);
+    const meeting = await run('work_meeting', '工作会议');
+    expect(await read()).toMatchObject({ etag: asset.etag, outlineSelection: null, parts: defaultParts });
     const key = randomUUID();
     const first = await apply(meeting, asset.etag, key);
+    const review = await run('personal_review', '个人复盘');
+    expect(review.markdown).not.toBe(meeting.markdown);
+    expect((await read()).parts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ part: 'outline', title: meeting.title, contentMarkdown: meeting.markdown }),
+    ]));
     expect((await select(meeting.selection.runId, asset.etag, key)).json().data.etag).toBe(first.etag);
     const conflict = await select(review.selection.runId, asset.etag, key);
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe('IDEMPOTENCY_CONFLICT');
     expect((await select(review.selection.runId, asset.etag)).statusCode).toBe(412);
 
-    const latest = await run('work_meeting');
+    const latest = await run('work_meeting', '工作会议');
     expect(latest.selection.runId).not.toBe(meeting.selection.runId);
     expect(latest.markdown).toBe(meeting.markdown);
     expect(await read()).toMatchObject({ etag: first.etag, outlineSelection: meeting.selection });
@@ -443,7 +450,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       headers: { ...fixture.headers, 'if-match': back.etag, 'x-idempotency-key': randomUUID() },
     });
     expect(edit.statusCode).toBe(200);
-    expect((await read()).outlineSelection).toBeNull();
+    expect(await read()).toMatchObject({ outlineSelection: null, parts: defaultParts });
     expect((await read('/ai-outline-results')).items).toEqual(results);
     const restored = await apply(review, edit.json().data.etag);
     const changed = await contentAssets.updateContentAsset(fixture.scope, asset.contentAssetId,
@@ -454,9 +461,29 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
     expect(await read()).toMatchObject({
       etag: changed.etag, outlineSelection: review.selection,
-      parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', contentMarkdown: review.markdown })]),
+      parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: review.title, contentMarkdown: review.markdown })]),
     });
     expect(fakeCalls).toHaveLength(calls);
+
+    const scene = (await admin.inject({ url: adminOutline, headers: auth })).json().data as SceneView;
+    const catalog = structuredClone(scene.draft);
+    const renamed = catalog.items.find(item => item.itemKey === review.selection.itemKey)!;
+    renamed.title = '新版个人复盘';
+    const published = await admin.inject({
+      method: 'POST', url: adminOutline + '/publish', headers: auth, payload: { draftRevision: scene.draftRevision, catalog },
+    });
+    expect(published.statusCode).toBe(200);
+    try {
+      expect((await read()).parts).toEqual(expect.arrayContaining([
+        expect.objectContaining({ part: 'outline', title: review.title }),
+      ]));
+    } finally {
+      const restore = await admin.inject({
+        method: 'POST', url: adminOutline + '/restore', headers: auth,
+        payload: { draftRevision: published.json().data.draftRevision, version: scene.publishedRevision },
+      });
+      expect(restore.statusCode).toBe(200);
+    }
   });
 
   it('rejects runs from another asset, account or scene without changing the target', async () => {

@@ -58,10 +58,11 @@ const contentAssetDetail=Type.Object({
  insightStatus, insightTaskId: Type.Optional(Id),
  iconUrl: Type.Optional(imageUrl),
  subtitle: Type.Optional(linkSubtitle),
+ durationMs: Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]*)?$', description: '音频资产返回毫秒整数字符串，时长未知时返回空字符串。' })),
  outlineSelection,
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
-  title: Type.String({ description: '部分的展示名称。' }),
+  title: Type.String({ description: '分栏展示名称。outline 返回当前已保存纲要在生成时的模板名称，未关联模板时返回「纲要」。' }),
   partRevisionId: Type.String({ description: '部分修订标识，缺少存储记录时以 absent- 开头。' }),
   contentMarkdown: Type.String(),
   contentSha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
@@ -162,9 +163,10 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   preHandler:guard,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
  },async req=>{
   const owner=scope(req);
-  const {audioTranscript,linkPlatform,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
+  const {audioTranscript,linkPlatform,outlineTemplateTitle,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
   const view=await contentAssetView(req,asset);
-  const parts = Object.entries(contentAssetPartTitles).map(([part, title]) => ({ part, title, ...view.parts[part]! }));
+  const titles = { ...contentAssetPartTitles, outline: outlineTemplateTitle ?? contentAssetPartTitles.outline };
+  const parts = Object.entries(titles).map(([part, title]) => ({ part, title, ...view.parts[part]! }));
   const display = await contentAssetDetailView(storage,owner,view,audioTranscript,linkPlatform);
   return success({...view,parts,...display},req.id);
  });

@@ -351,7 +351,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       const path = `/api/v1/content-assets/${created.contentAssetId}`;
       const draft = await api.inject({ method: 'GET', url: path, headers });
       expect(draft.statusCode, draft.body).toBe(200);
-      expect(draft.json().data).toMatchObject({ assetKind: 'audio', contentStatus: 'draft', resourceRefs: [attachment] });
+      expect(draft.json().data).toMatchObject({ assetKind: 'audio', contentStatus: 'draft', durationMs: '83500', resourceRefs: [attachment] });
 
       const transcript = '会议转写';
       const saved = await api.inject({
@@ -363,7 +363,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(ready.statusCode, ready.body).toBe(200);
       const detail = ready.json().data;
       expect(detail).toMatchObject({
-        contentStatus: 'ready', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: transcript })]), resourceRefs: [attachment],
+        contentStatus: 'ready', durationMs: '83500', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: transcript })]), resourceRefs: [attachment],
         content: { text: transcript, format: 'markdown', resources: [
           { resourceId, mimeType, usage: 'original', url: expect.any(String), expiresAt: expect.any(String) },
         ] },
@@ -394,6 +394,10 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(refreshed.json().data.items).toContainEqual(expect.objectContaining({
         contentAssetId: mixed.contentAssetId, originalResourceId: resourceId, durationMs: '83500',
       }));
+      const mixedDetail = await api.inject({ url: `/api/v1/content-assets/${mixed.contentAssetId}`, headers });
+      expect(mixedDetail.statusCode, mixedDetail.body).toBe(200);
+      expect(mixedDetail.json().data.durationMs).toBe('83500');
+      expect(mixedDetail.json().data.content).not.toHaveProperty('transcription');
     } finally { await api.close(); }
   });
   it('renders fresh URLs outside stored receipts and never reads image bytes to create a view', async () => {

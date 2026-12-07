@@ -29,6 +29,8 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
+音频资产在详情顶层返回 `data.durationMs`，例如 `"83500"` 表示 83.5 秒。优先读原音文件的时长，缺失时取对应转写的时长并换算为毫秒。两处都取不到时返回空字符串 `""`。即使 `content` 为 `null`，也可以读取顶层时长。其他资产类型省略该字段。已有的 `data.content.transcription.durationMs` 沿用整数类型。
+
 链接原文卡片使用详情顶层的两个可选字符串。
 
 - `data.subtitle` 取自链接识别时保存的原文标题快照，资产改名或编辑正文后仍保留。缺少快照、标题为空或标题与该渠道的通用占位文字相同时，省略此字段，客户端显示原文地址。
@@ -43,6 +45,10 @@
 `content.resources` 包含可用于展示的已关联资源。支持直读的存储返回签名 `url` 和 `expiresAt`，其余情况用 `resourceId` 标识资源。内嵌图片继续在 Markdown 中渲染。
 
 详情 GET 的 `data.parts` 是按展示顺序返回的数组，目前依次为 `raw`（内容）、`outline`（纲要）、`germination`（深度洞察）。每项包含稳定标识 `part`、展示名 `title`、修订标识 `partRevisionId`、正文 `contentMarkdown` 和本次返回正文的 `contentSha256`。按 `part` 找指定项，新增 Markdown 部分可按标题和正文展示。空正文仍返回该项；缺少存储记录时，修订标识为 `absent-{contentAssetId}-{part}`。创建和编辑响应继续使用按部分标识取值的对象。App 共用的创建与详情解析器需要分别支持这两种形态。
+
+纲要 Tab 直接显示 `part == "outline"` 这一项的 `title`。保存「智能纲要」后，即使又生成了「灵感记录」，Tab 仍显示「智能纲要」。保存「灵感记录」后才显示新名称。只修改原文会保留已采用的模板名。没有已采用的模板时显示「纲要」。已核对 App `535fcb2`，详情页面已用各部分的 `title` 渲染 Tab。
+
+2026-12-07 在隔离 PostgreSQL 和 Redis 上验收了原音时长、转写回退、缺时长及纲要切换。迁移 `0023` 从测试环境已部署的 `0022` 演练升级，重复执行无待迁移项，业务库外键数为零。集成测试 572 项通过，8 项按条件跳过。已回读核对 Apifox 的详情字段与音频示例。[转写用例](../tests/integration/funasr-workflow.test.ts) · [纲要选择用例](../tests/integration/ai-templates.test.ts) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
 资产详情另有独立的 `insightStatus` 和可选的 `insightTaskId`。用户通过 `POST /api/v1/content-assets/{contentAssetId}/insight` 发起一次性生成，成功后从 `parts` 中读取 `part == "germination"` 的正文。见[洞察状态与重试](acceptance/asset-insight.md)。
 

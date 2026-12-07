@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-app-configs",
-  "baseRevision": "84f30678ad74c9bebd755f9b2d919eb689249710",
+  "id": "20261207-asset-detail",
+  "baseRevision": "89e95f4a24f761196b2ee620528faa93eec14edd",
   "services": [
     "api-server",
     "admin",
@@ -10,13 +10,12 @@
   ],
   "database": {
     "migrations": [
-      "0021_app_configs.sql",
-      "0022_custom_app_configs.sql"
+      "0023_ai_outline_template_titles.sql"
     ],
-    "verifySql": "scripts/release/changes/20261207-app-configs/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261207-asset-detail/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "空库不写入展示项。从 0021 升级时，根据旧客服记录保留已公开字段和版本。自定义配置由运营录入，历史未公开数据需在后台保存后才对 App 可见。测试库已执行 0021 和 0022。恢复发布时核对迁移账本、表的显式授权及各服务实际登录账号的有效权限。"
+      "mode": "none",
+      "reason": "新增只读视图，按已采用纲要的模板版本读取保存时的标题。沿用已有的模板目录和运行记录，无需修改或回填业务数据。"
     }
   },
   "configuration": {
