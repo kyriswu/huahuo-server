@@ -7,7 +7,8 @@ import type { TemporaryUpload } from './temporary-uploads.js';
  * A busy caller retries; no file data or long-lived upload connection holds this lock.
  * The session lock disappears if the process/connection dies.
  */
-export async function withUploadLock<T>(pool: pg.Pool, uploadId: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function withUploadLock<T>(pool: pg.Pool, uploadId: string, fn: (client: pg.PoolClient) => Promise<T>,
+  onSession?: (client: pg.PoolClient | undefined) => void): Promise<T> {
   const client = await pool.connect();
   const key = `storage-upload:${uploadId}`;
   let locked = false;
@@ -18,6 +19,7 @@ export async function withUploadLock<T>(pool: pg.Pool, uploadId: string, fn: (cl
   const onError = () => { connectionLost = true; discard = true; };
   client.on('error', onError);
   try {
+    onSession?.(client);
     const ownership = await client.query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [key]);
     locked = ownership.rows[0]?.acquired === true;
     if (!locked) throw new DomainError(409, 'UPLOAD_BUSY');
@@ -30,6 +32,7 @@ export async function withUploadLock<T>(pool: pg.Pool, uploadId: string, fn: (cl
       catch { discard = true; }
     }
     // Never return a possibly locked connection to the pool.
+    onSession?.(undefined);
     client.release(discard);
     client.off('error', onError);
   }

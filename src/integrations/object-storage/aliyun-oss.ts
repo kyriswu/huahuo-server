@@ -34,6 +34,13 @@ function ossVersion(value:string|undefined):string|undefined {
   if(!version||version.length>1024||invalidHeader(version,true))throw new Error('STORAGE_VERSION_INVALID');
   return version;
 }
+/** HEAD stores etag:<value>; older direct PUTs stored the provider ETag itself. */
+function strongEtag(version: string): string {
+  const value = version.startsWith('etag:') ? version.slice('etag:'.length) : version;
+  const tag = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+  if (!tag || tag.length > 1024 || invalidHeader(tag, true) || /[",*]/u.test(tag)) throw new Error('STORAGE_VERSION_INVALID');
+  return `"${tag}"`;
+}
 const singlePartMaxBytes=5*1024*1024*1024;
 function uploadError(code:string,cause?:unknown):Error & {code:string} {
   return Object.assign(new Error(code,{cause}),{code});
@@ -83,11 +90,21 @@ export class AliyunOssStorageAdapter implements StoragePort {
     if(version!==undefined&&(typeof version!=='string'||!version||version.length>1024||invalidHeader(version,true)))throw new Error('STORAGE_METADATA_INVALID');
     return {bytes:Number(length),contentType:type.split(';',1)[0]!.trim().toLowerCase(),etag,version:version&&version!=='null'?`oss-version:${version}`:`etag:${etag}`,...(session===undefined?{}:{uploadSessionId:uploadSession(session,'STORAGE_METADATA_INVALID')})};
   }
-  async read(key: string, range?: { start: number; end: number }): Promise<Readable> {
+  async read(key: string, range?: { start: number; end: number }, version?: string): Promise<Readable> {
     const name = objectKey(this.config.keyPrefix, key);
-    const options = range ? { headers: { Range: `bytes=${range.start}-${range.end}` } } : {};
-    const result = await this.client.getStream(name, options);
-    return result.stream as Readable;
+    const versionId = ossVersion(version);
+    // Legacy put/stat used the key itself when OSS supplied no ETag.
+    const etag = version !== undefined && version !== key && !versionId ? strongEtag(version) : undefined;
+    const result = await this.client.getStream(name, {
+      headers: { ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}), ...(etag ? { 'If-Match': etag } : {}) },
+      ...(versionId ? { subres: { versionId } } : {}),
+    });
+    const stream = result.stream as Readable;
+    if (versionId && result.res.headers['x-oss-version-id'] !== versionId) {
+      stream.destroy();
+      throw new Error('STORAGE_VERSION_MISMATCH');
+    }
+    return stream;
   }
   async remove(key:string,version?:string):Promise<void>{const versionId=ossVersion(version);await this.client.delete(objectKey(this.config.keyPrefix,key),{...(versionId?{versionId}:{}),timeout:this.controlTimeoutMs});}
   async deleteMulti(keys:string[]):Promise<void>{if(keys.length===0)return;for(let i=0;i<keys.length;i+=1000)await this.client.deleteMulti(keys.slice(i,i+1000).map(key=>objectKey(this.config.keyPrefix,key)),{quiet:true});}

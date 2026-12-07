@@ -7,7 +7,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -17,6 +17,7 @@ import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../..
 import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
+import type { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export type { Attempt, TaskStepOutcome } from './execution.js';
 export class TaskEngine {
  constructor(
@@ -33,6 +34,7 @@ export class TaskEngine {
   readonly asr?: ExternalTaskExecutor,
   readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
+  readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -53,7 +55,7 @@ export class TaskEngine {
   const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no};
  });}
- async heartbeat(a:Attempt){const r=await this.pool.query(`WITH locked AS MATERIALIZED (
+ async heartbeat(a:Attempt){const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
   SELECT id,lease_owner,version,attempt_no,state,lease_until FROM tasks WHERE id=$1 FOR UPDATE
  ) UPDATE tasks t SET lease_until=clock_timestamp()+$5*interval '1 millisecond' FROM locked l
  WHERE t.id=l.id AND l.lease_owner=$2 AND l.version=$3 AND l.attempt_no=$4
@@ -123,6 +125,10 @@ export class TaskEngine {
   if(a.task.kind===insightKind){
    // Legacy queued work has no live request scope. The owner can retry via API.
    return this.fail(a,'AUTH_SESSION_EXPIRED',true);
+  }
+  if(a.task.kind===videoPreparationKind){
+   if(!this.video)return this.fail(a,'VIDEO_WORKER_NOT_CONFIGURED',false);
+   return this.video.execute(a,this);
   }
   if(a.task.kind===linkExtractionKind){
    if (!this.linkJobs) throw new Error('LINK_WORKER_NOT_CONFIGURED');

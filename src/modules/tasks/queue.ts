@@ -27,6 +27,7 @@ import { RedisTemporaryUploads } from '../storage/temporary-uploads.js';
 import { TemporaryUploadCleaner } from '../storage/temporary-upload-cleaner.js';
 import { audioPreparationJob } from './audio-preparation.js';
 import { prepareAudioObject, type AudioPreparationInput } from './audio-object.js';
+import { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export const concurrency:Record<QueueName,number>={...defaultTaskConcurrency};
 export class TaskWorkers {
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
@@ -50,6 +51,7 @@ export class TaskWorkers {
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
+  const videoJobs = audioStorage && new VideoTranscriptionJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
   const linkJobs = new LinkExtractionJobs(assets,
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}));
@@ -82,7 +84,7 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
@@ -122,6 +124,7 @@ export class TaskWorkers {
     if(this.stopping)return;
     this.cleanupActive=true;
     try{
+     for(const taskId of await videoJobs!.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
      const result=await this.uploadCleaner!.sweep(10);
      for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
     }catch{this.logger?.warn({code:'UPLOAD_CLEANUP_UNAVAILABLE'},'Temporary upload cleanup unavailable');}

@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -40,6 +41,11 @@ export class MockOssStorageAdapter extends LocalStorageAdapter {
     const result=await super.put(key,input,contentType,maxBytes);
     this.metadata.set(key,{bytes:result.bytes,contentType:result.contentType,version:`etag:"fixture-${key}"`,etag:`"fixture-${key}"`});
     return result;
+  }
+  async putFile(key: string, path: string, contentType: string, uploadSessionId: string): Promise<void> {
+    const result = await super.put(key, createReadStream(path), contentType, testOssConfig.maxBytes);
+    this.metadata.set(key, { bytes: result.bytes, contentType, version: `oss-version:${randomUUID()}`,
+      etag: `"${result.sha256}"`, uploadSessionId });
   }
   /** Fixture response metadata; this performs no content sniffing or hashing. */
   async head(key:string):Promise<ObjectMetadata>{

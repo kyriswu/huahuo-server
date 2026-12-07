@@ -1,3 +1,7 @@
+## 视频上传转写（2026-12-07，本地验收）
+
+上传完成后，用户可提交视频转写。资产通过 Worker 提取音轨并使用已有 FunASR 工作流写回全文与分段。新增 0018 迁移。本地已用隔离 PostgreSQL、Redis 和 ARM64 C 程序贯通，OSS 和 FunASR 使用替身。[接口与验收证据](acceptance/video-transcription.md)
+
 ## 文档解析 ACK CPU 算力（2026-12-02，本地候选）
 
 测试环境的 FunASR 和 Docling 可以共用 `nodepool-cpu`。同一物理池共用伸缩锁和空闲起点，各服务分别探测就绪和分配执行名额。两类任务及其待确认结果全部清空后，默认持续空闲 300 秒归零。测试集群业务链路待部署后验收。 [按需算力手册](runbooks/document-parser-machine.md#ack-cpu-按任务申请和回收) · [Docling 部署清单](../deploy/k8s/docling-cpu.yaml)

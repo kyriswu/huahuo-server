@@ -1,3 +1,5 @@
+import { advanceContentCursor } from './content-cursor.js';
+import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource } from './original-audio.js';
 import type { InsightExecutor } from './insight-executor.js';
 import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
@@ -64,7 +66,7 @@ export interface AudioTranscriptionInput {
  language?: 'auto';
 }
 export interface AudioTranscriptionQueue {
- enqueue(tx: pg.PoolClient, scope: Scope, input: AudioTranscriptionInput): Promise<void>;
+ enqueue(tx: pg.PoolClient, scope: Pick<Scope,'userId'|'traceId'>, input: AudioTranscriptionInput): Promise<void>;
 }
 export { originalAudioResource };
 interface FolderRow {
@@ -131,7 +133,6 @@ export class ContentAssetService {
   );
   if (!result.rowCount) throw new DomainError(404, 'FOLDER_NOT_FOUND');
  }
- private async cursor(tx:pg.PoolClient, userId: string,kind:string,id:string,change:string,tombstone:boolean,revisionId:string|null,version:number|null,previousRevisionId:string|null,previousVersion:number|null){await tx.query('INSERT INTO account_content_state(user_id) VALUES($1) ON CONFLICT DO NOTHING',[userId]);const c=await tx.query<{next_cursor:string}>("UPDATE account_content_state SET next_cursor=next_cursor+1,updated_at=now() WHERE user_id=$1 RETURNING next_cursor",[userId]);const cursor=String(c.rows[0]!.next_cursor),eventId=randomUUID(),operationId=randomUUID();await tx.query('INSERT INTO content_events(event_id,user_id,cursor,operation_id,object_kind,object_id,change_type,tombstone,revision_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[eventId,userId,cursor,operationId,kind,id,change,tombstone,revisionId]);return {eventId,cursor,operationId,occurredAt:new Date().toISOString(),objectKind:kind,objectId:id,changeType:change,tombstone,resourcePinDelta:{added:[],released:[]},...(revisionId?{revisionId}:{}) ,...(previousRevisionId?{previousRevisionId}:{}),...(version!==null?{version}:{}) ,...(previousVersion!==null?{previousVersion}:{})};}
  private async contentAssetDto(tx: pg.PoolClient, scope: Scope, contentAssetId: string, lockedAsset?: ContentAssetRow) {
   const contentAsset = lockedAsset ?? await this.findContentAsset(tx, scope, contentAssetId);
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
@@ -199,10 +200,10 @@ export class ContentAssetService {
    return { folders: rows.map(folder => toFolderDto(folder, folder.content_cursor)) };
   });
  }
- async createFolder(scope:Scope,input:{displayName:string;parentFolderId?:string|null},key:string){if(!input.displayName.trim())throw new DomainError(400,'FOLDER_NAME_INVALID');return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.create',key,input,async()=>{if(input.parentFolderId){const p=await tx.query("SELECT 1 FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state='active'",[input.parentFolderId,scope.userId]);if(!p.rowCount)throw new DomainError(404,'PARENT_FOLDER_NOT_FOUND');}const id=randomUUID(),rev=randomUUID();try{await tx.query('INSERT INTO asset_folders(folder_id,user_id,parent_folder_id,display_name,normalized_name,current_revision_id) VALUES($1,$2,$3,$4,$5,$6)',[id,scope.userId,input.parentFolderId??null,input.displayName.trim(),normalize(input.displayName),rev]);}catch(e){if((e as {code?:string}).code==='23505')throw new DomainError(409,'FOLDER_NAME_CONFLICT');throw e;}await this.cursor(tx,scope.userId,'folder',id,'created',false,rev,1,null,null);return this.folderDto(tx,id);});});}
- async updateFolder(scope:Scope,id:string,displayName:string,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.update',key,{id,displayName,ifMatch},async()=>{const f=(await tx.query('SELECT * FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state=\'active\' FOR UPDATE',[id,scope.userId])).rows[0];if(!f)throw new DomainError(404,'FOLDER_NOT_FOUND');if(folderEtag(id,Number(f.revision))!==ifMatch)throw new DomainError(412,'FOLDER_REVISION_MISMATCH');const rev=randomUUID(),v=Number(f.revision)+1;await tx.query('UPDATE asset_folders SET display_name=$2,normalized_name=$3,current_revision_id=$4,revision=$5,updated_at=now() WHERE folder_id=$1',[id,displayName.trim(),normalize(displayName),rev,v]);await this.cursor(tx,scope.userId,'folder',id,'updated',false,rev,v,f.current_revision_id,Number(f.revision));return this.folderDto(tx,id);});});}
+ async createFolder(scope:Scope,input:{displayName:string;parentFolderId?:string|null},key:string){if(!input.displayName.trim())throw new DomainError(400,'FOLDER_NAME_INVALID');return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.create',key,input,async()=>{if(input.parentFolderId){const p=await tx.query("SELECT 1 FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state='active'",[input.parentFolderId,scope.userId]);if(!p.rowCount)throw new DomainError(404,'PARENT_FOLDER_NOT_FOUND');}const id=randomUUID(),rev=randomUUID();try{await tx.query('INSERT INTO asset_folders(folder_id,user_id,parent_folder_id,display_name,normalized_name,current_revision_id) VALUES($1,$2,$3,$4,$5,$6)',[id,scope.userId,input.parentFolderId??null,input.displayName.trim(),normalize(input.displayName),rev]);}catch(e){if((e as {code?:string}).code==='23505')throw new DomainError(409,'FOLDER_NAME_CONFLICT');throw e;}await advanceContentCursor(tx,scope.userId,'folder',id,'created',false,rev,1,null,null);return this.folderDto(tx,id);});});}
+ async updateFolder(scope:Scope,id:string,displayName:string,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.update',key,{id,displayName,ifMatch},async()=>{const f=(await tx.query('SELECT * FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state=\'active\' FOR UPDATE',[id,scope.userId])).rows[0];if(!f)throw new DomainError(404,'FOLDER_NOT_FOUND');if(folderEtag(id,Number(f.revision))!==ifMatch)throw new DomainError(412,'FOLDER_REVISION_MISMATCH');const rev=randomUUID(),v=Number(f.revision)+1;await tx.query('UPDATE asset_folders SET display_name=$2,normalized_name=$3,current_revision_id=$4,revision=$5,updated_at=now() WHERE folder_id=$1',[id,displayName.trim(),normalize(displayName),rev,v]);await advanceContentCursor(tx,scope.userId,'folder',id,'updated',false,rev,v,f.current_revision_id,Number(f.revision));return this.folderDto(tx,id);});});}
  private async assertNoCycle(tx:pg.PoolClient,userId:string,id:string,parent:string|null){if(!parent)return;const r=await tx.query(`WITH RECURSIVE chain(id) AS (SELECT $1::uuid UNION ALL SELECT parent_folder_id FROM asset_folders f JOIN chain c ON f.folder_id=c.id WHERE f.parent_folder_id IS NOT NULL) SELECT 1 FROM chain WHERE id=$2 LIMIT 1`,[parent,id]);if(r.rowCount)throw new DomainError(409,'FOLDER_CYCLE');const p=await tx.query("SELECT 1 FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state='active'",[parent,userId]);if(!p.rowCount)throw new DomainError(404,'PARENT_FOLDER_NOT_FOUND');}
- async moveFolder(scope:Scope,id:string,parent:string|null,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.move',key,{id,parent,ifMatch},async()=>{const f=(await tx.query('SELECT * FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state=\'active\' FOR UPDATE',[id,scope.userId])).rows[0];if(!f)throw new DomainError(404,'FOLDER_NOT_FOUND');if(folderEtag(id,Number(f.revision))!==ifMatch)throw new DomainError(412,'FOLDER_REVISION_MISMATCH');await this.assertNoCycle(tx,scope.userId,id,parent);const rev=randomUUID(),v=Number(f.revision)+1;await tx.query('UPDATE asset_folders SET parent_folder_id=$2,current_revision_id=$3,revision=$4,updated_at=now() WHERE folder_id=$1',[id,parent,rev,v]);return this.cursor(tx,scope.userId,'folder',id,'moved',false,rev,v,f.current_revision_id,Number(f.revision));});});}
+ async moveFolder(scope:Scope,id:string,parent:string|null,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);await this.lockTree(tx,scope.userId);return idempotent(tx,this.secret,scope.userId,'folder.move',key,{id,parent,ifMatch},async()=>{const f=(await tx.query('SELECT * FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state=\'active\' FOR UPDATE',[id,scope.userId])).rows[0];if(!f)throw new DomainError(404,'FOLDER_NOT_FOUND');if(folderEtag(id,Number(f.revision))!==ifMatch)throw new DomainError(412,'FOLDER_REVISION_MISMATCH');await this.assertNoCycle(tx,scope.userId,id,parent);const rev=randomUUID(),v=Number(f.revision)+1;await tx.query('UPDATE asset_folders SET parent_folder_id=$2,current_revision_id=$3,revision=$4,updated_at=now() WHERE folder_id=$1',[id,parent,rev,v]);return advanceContentCursor(tx,scope.userId,'folder',id,'moved',false,rev,v,f.current_revision_id,Number(f.revision));});});}
  async deleteFolder(scope:Scope,id:string,ifMatch:string,key:string,restore=false){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);await this.lockTree(tx,scope.userId);
@@ -221,7 +222,7 @@ export class ContentAssetService {
     for(const folder of folders){
      const revision=Number(folder.revision)+1,revisionId=randomUUID();
      await tx.query('UPDATE asset_folders SET state=$2,deleted_by_folder_id=$3,revision=$4,current_revision_id=$5,updated_at=now() WHERE folder_id=$1',[folder.folder_id,state,restore?null:id,revision,revisionId]);
-     receipts.push(await this.cursor(tx,scope.userId,'folder',folder.folder_id,restore?'restored':'deleted',!restore,revisionId,revision,folder.current_revision_id,Number(folder.revision)));
+     receipts.push(await advanceContentCursor(tx,scope.userId,'folder',folder.folder_id,restore?'restored':'deleted',!restore,revisionId,revision,folder.current_revision_id,Number(folder.revision)));
     }
     return {affectedObjectCount:receipts.length,firstContentCursor:receipts[0]!.cursor,contentCursor:receipts.at(-1)!.cursor};
    });
@@ -246,9 +247,9 @@ export class ContentAssetService {
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
    const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding);
-   const recorderIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND).map(item=>item.contentAssetId);
-   if(!recorderIds.length)return page;
-   const states=await readRecordingProcessingBatch(tx,scope.userId,recorderIds);
+   const processingIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND || item.sourceKind===videoSourceKind).map(item=>item.contentAssetId);
+   if(!processingIds.length)return page;
+   const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
    return {...page,items:page.items.map(item=>({...item,processing:states.get(item.contentAssetId)}))};
   });
  }
@@ -317,7 +318,7 @@ export class ContentAssetService {
     ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
     contentStatus: contentAsset.processing_status,
-    ...(contentAsset.source_kind===RECORDER_SOURCE_KIND && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
+    ...((contentAsset.source_kind===RECORDER_SOURCE_KIND || contentAsset.source_kind===videoSourceKind) && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
     audioTranscript,
    };
   });
@@ -370,7 +371,7 @@ export class ContentAssetService {
   for(const tagId of ids)await tx.query("INSERT INTO content_asset_tags(content_asset_id,tag_id,source) VALUES($1,$2,'manual')",[contentAssetId,tagId]);
   const updated=(await tx.query('UPDATE content_assets SET tag_set_version=tag_set_version+1,tag_manual_override=true WHERE content_asset_id=$1 RETURNING tag_set_version',[contentAssetId])).rows[0];
   await tx.query("UPDATE content_asset_tag_suggestions SET status='stale' WHERE content_asset_id=$1 AND status='pending'",[contentAssetId]);
-  await this.cursor(tx,userId,'content_asset',contentAssetId,'updated',false,null,Number(updated.tag_set_version),null,null);
+  await advanceContentCursor(tx,userId,'content_asset',contentAssetId,'updated',false,null,Number(updated.tag_set_version),null,null);
  }
  async contentAssetTags(scope:Scope,contentAssetId:string){return transaction(this.pool,async tx=>{
   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await assertScope(tx,scope);return this.tagDto(tx,scope,contentAssetId);
@@ -430,7 +431,13 @@ export class ContentAssetService {
    JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
    WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND p.part_revision_id=$3
     AND asset.asset_kind='audio' AND asset.state='active' AND asset.processing_status='processing'
-   ${lock?'FOR UPDATE OF asset':''}`,[input.assetId,userId,input.rawRevisionId]);
+    AND NOT EXISTS (SELECT 1 FROM video_transcription_jobs j
+      WHERE j.asset_id=asset.content_asset_id AND j.audio_resource_id=$4 AND NOT EXISTS (
+        SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
+        WHERE ref.content_asset_id=j.asset_id AND ref.usage='source-video' AND r.resource_id=j.source_resource_id
+          AND asset.source_kind='video' AND asset.source_id=j.source_resource_id::text
+          AND r.user_id=asset.user_id AND r.status='ready' AND r.object_version=j.source_version))
+   ${lock?'FOR UPDATE OF asset':''}`,[input.assetId,userId,input.rawRevisionId,input.resourceId]);
   if(asset && await originalAudioResource(tx,userId,input.assetId)===input.resourceId)return asset;
  }
  async isAudioTranscriptionCurrent(tx:pg.PoolClient,userId:string,input:AudioTranscriptionInput){
@@ -449,7 +456,7 @@ export class ContentAssetService {
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,randomUUID(),text,sha(text)]);
    if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,revisionId);
   }
-  await this.cursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
+  await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
   return true;
  }
  async saveExtractedLink(tx: pg.PoolClient, scope: Scope, url: string, body: Awaited<ReturnType<LinkExtractor['extract']>>) {
@@ -459,14 +466,33 @@ export class ContentAssetService {
    title:body.title, sourceKind:'link', assetKind:'link', sourceId:url, parts:{raw:body.markdown}
   });
  }
+ async submitVideoTranscription(scope: Scope, input: VideoTranscriptionInput, key: string) {
+  const sourceId = input.videoResourceId.toLowerCase();
+  const folderId = input.folderId?.toLowerCase() ?? null;
+  return transaction(this.pool, async tx => {
+   await assertScope(tx,scope);
+   await this.lockTree(tx,scope.userId,true);
+   return idempotent(tx,this.secret,scope.userId,'video-transcription.create',key,{sourceId,folderId,title:input.title},async () => {
+    const {bucket,credits} = videoAdmission(this.config);
+    await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId]);
+    const source = await requireVideoResource(tx,scope.userId,sourceId,bucket);
+    const asset = await this.createAssetInTransaction(tx,scope,{
+     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:videoSourceKind, sourceId,
+     resourceRefs:[{resourceId:sourceId,usage:'source-video'}], parts:{raw:''},
+    },undefined,'video');
+    const taskId = await enqueueVideoPreparation(tx,scope,asset.contentAssetId,asset.parts.raw!.partRevisionId,sourceId,source.object_version,credits);
+    return {contentAssetId:asset.contentAssetId,taskId};
+   });
+  });
+ }
  async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
   if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
   return transaction(this.pool,async tx=>{await assertScope(tx,scope);return this.createAssetInTransaction(tx,scope,input,key);});
  }
- private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,recordingMode?:'manual'|'auto'){
+ private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,processingMode?:'manual'|'auto'|'video'){
   await this.lockTree(tx,scope.userId,true);
   checkContentAssetParts(input.parts,'input');
-  if (!recordingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
+  if (!processingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
   const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,(input.assetKind??inferAssetKind(input.sourceKind))==='link');
   const normalized={...input,parts:prepared.parts,imageOrigins:prepared.imageOrigins};
   return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,normalized,async()=>{
@@ -475,7 +501,7 @@ export class ContentAssetService {
    await this.assertActiveFolder(tx, scope.userId, input.folderId ?? null);
    const id=randomUUID(),rid=randomUUID();
    const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
-   const contentStatus:ContentStatus=input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
+   const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
    await tx.query(
     'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
     [id,scope.userId,input.title.trim(),input.sourceKind??'manual',input.sourceId??null,rid,etag(id,1),input.folderId??null,assetKind,contentStatus],
@@ -486,10 +512,10 @@ export class ContentAssetService {
     const text=canonicalParts[part]??'',partRevisionId=part==='raw'?rawRevisionId:randomUUID();
     await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,1,$4,$5)',[partRevisionId,id,part,text,sha(text)]);
    }
-   await this.cursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
-   const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (recordingMode === 'auto' || (!recordingMode && this.audioTranscription))
+   await advanceContentCursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
+   const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (processingMode === 'auto' || (!processingMode && this.audioTranscription))
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
-   if (recordingMode === 'auto') {
+   if (processingMode === 'auto') {
     if (!originalAudio) throw new DomainError(409,'RECORDING_UPLOAD_MISMATCH');
     const status = await enqueueRecordingTranscription(tx, scope, {
      assetId: id, resourceId: originalAudio, rawRevisionId, language: 'auto',
@@ -498,7 +524,7 @@ export class ContentAssetService {
    } else if (originalAudio && this.audioTranscription) {
     await tx.query("UPDATE content_assets SET processing_status='processing' WHERE content_asset_id=$1",[id]);
     await this.audioTranscription.enqueue(tx,scope,{assetId:id,resourceId:originalAudio,rawRevisionId});
-   } else if (recordingMode !== 'manual') {
+   } else if (!processingMode) {
     if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,rid);
     await this.indexContentAsset(tx,scope,id);
    }
@@ -546,7 +572,7 @@ export class ContentAssetService {
     AND t.state IN ('queued','running','retry_scheduled')`, revisions);
   await tx.query(`UPDATE content_asset_tag_suggestions SET content_asset_revision_id=$4
     WHERE content_asset_id=$1 AND user_id=$2 AND content_asset_revision_id=$3 AND status='pending'`, revisions);
-  await this.cursor(tx,userId,'content_asset',id,'updated',false,revision,previous+1,asset.content_asset_revision_id,previous);
+  await advanceContentCursor(tx,userId,'content_asset',id,'updated',false,revision,previous+1,asset.content_asset_revision_id,previous);
  }
 
  async selectOutline(scope: Scope, id: string, runId: string, ifMatch: string, key: string) {
@@ -618,6 +644,7 @@ export class ContentAssetService {
      if(originals.length!==1 || originals[0]!.resourceId.toLowerCase()!==await originalAudioResource(tx,scope.userId,id))
       throw new DomainError(409,'RECORDING_ORIGINAL_IMMUTABLE');
     }
+    if (asset.source_kind === videoSourceKind && input.resourceRefs) await preserveVideoRefs(tx,id,input.resourceRefs);
     const refsChanged=updatesRefs?await syncContentAssetRefs(tx,scope,id,complete,input.resourceRefs):false;
     const supersedesAudio=pendingAudio && (Object.hasOwn(input.parts??{},'raw')
      || Boolean(refsChanged && input.resourceRefs && previousAudio!==await originalAudioResource(tx,scope.userId,id)));
@@ -637,7 +664,7 @@ export class ContentAssetService {
      const contentStatus:ContentStatus=complete.raw?.trim()?'ready':'draft';
      await tx.query('UPDATE content_assets SET processing_status=$2 WHERE content_asset_id=$1',[id,contentStatus]);
     }
-    await this.cursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
+    await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     if(this.config?.tagExtractorProvider!=='disabled' && (!pendingAudio || complete.raw?.trim()))await this.task(tx,scope,id,rid);
     if(rawChanged)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
@@ -666,7 +693,7 @@ export class ContentAssetService {
      const version=Number(contentAsset.content_asset_revision)+1,revisionId=randomUUID(),nextEtag=etag(item.contentAssetId,version);
      await tx.query('UPDATE content_assets SET content_asset_revision=$2,content_asset_revision_id=$3,etag=$4,folder_id=$5,updated_at=now() WHERE content_asset_id=$1',
       [item.contentAssetId,version,revisionId,nextEtag,folderId]);
-     await this.cursor(tx,scope.userId,'content_asset',item.contentAssetId,'moved',false,revisionId,version,contentAsset.content_asset_revision_id,Number(contentAsset.content_asset_revision));
+     await advanceContentCursor(tx,scope.userId,'content_asset',item.contentAssetId,'moved',false,revisionId,version,contentAsset.content_asset_revision_id,Number(contentAsset.content_asset_revision));
      if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,item.contentAssetId);
      receipts.push({contentAssetId:item.contentAssetId,status:'moved',etag:nextEtag});
     }
@@ -696,7 +723,7 @@ export class ContentAssetService {
    await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
    await enqueueIntent(tx,taskId);await event(tx,taskId);
   }
-  return this.cursor(tx,scope.userId,'content_asset',id,restore?'restored':'deleted',!restore,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
+  return advanceContentCursor(tx,scope.userId,'content_asset',id,restore?'restored':'deleted',!restore,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
  }
  async deleteContentAsset(scope:Scope,id:string,ifMatch:string,key:string,restore=false){
   return transaction(this.pool,async tx=>{

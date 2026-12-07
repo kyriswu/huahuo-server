@@ -15,6 +15,7 @@ export interface TaskRow {
 }
 export const terminal = (s:TaskState) => ['succeeded','failed','cancelled'].includes(s);
 export const funAsrTaskKind = 'content-asset.transcribe';
+export const videoPreparationKind = 'content-asset.prepare-video-audio';
 export const funAsrTaskReference = (taskId:string) => 'funasr:'+taskId;
 export const isFunAsrTask = (t:TaskRow) => t.kind===funAsrTaskKind&&t.external_reference===funAsrTaskReference(t.id);
 // Capture policy only on INSERT; redelivery must preserve the task's original limit.
@@ -44,7 +45,7 @@ export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
 export const linkExtractionKind = 'content-asset.link-extract';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const insightKind = 'content-asset.insight';
-export const accountAssetTaskKinds = [insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,'content-asset.recording-outline'];
+export const accountAssetTaskKinds = [insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,
   attempt:t.attempt_no-t.resume_count,resultId:t.result_id,createdAt:t.created_at.toISOString(),updatedAt:t.updated_at.toISOString(),
