@@ -1,5 +1,24 @@
 # Server 契约与阶段记录
 
+## App 展示配置（2026-12-07）
+
+`GET /api/v1/app-config` 供登录前和登录后读取，无请求参数，无需用户令牌。成功返回 HTTP 200，客户端可以缓存 60 秒。初始 `data` 为 `{}`。运营人员在管理台自行新增配置，保存后填写的键就是 `data` 的属性名。值保留原始 JSON 类型。显示名称、版本和修改时间仅供后台使用。
+
+```json
+{
+  "success": true,
+  "data": {
+    "supportEmail": "support@example.com",
+    "showHelpEntry": false
+  },
+  "traceId": "example-trace"
+}
+```
+
+示例中的两个键都由运营人员创建。客户端按页面约定取键，并处理键缺失的情况。显式保存的 `false`、`0`、空字符串和 `null` 都会返回。错误请求沿用标准错误响应。 [Apifox 接口](https://app.apifox.com/project/8965877/apis/api-545566493)
+
+运营管理员和超级管理员可在「App 展示配置」中点击「新增配置」，填写配置键、可选显示名称和值。文本可直接填写，JSON 模式支持数值、布尔值、对象、数组和 `null`。首次保存要求键唯一，编辑时使用读取到的版本；重名新增与并发编辑冲突都返回 HTTP 409。 [服务端契约](../src/modules/app-configs/model.ts) · [管理台](../admin-ui/src/app-configs.tsx)
+
 ## App 单设备登录与会话替换（2026-12-07）
 
 `POST /api/v1/auth/login` 验证短信验证码成功后返回 200 和新会话。服务端按 `clientType=app` 与安装级 `clientId` 处理换机。同账号的其他 App 安装会话在登录事务中被撤销并记录换机原因。当前安装的旧令牌按普通重登失效，Web 会话独立。幂等重放沿用原结果或返回原有的 409 幂等错误。

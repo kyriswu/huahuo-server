@@ -37,6 +37,34 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it.each([false, true])('upgrades existing App configuration data when extra legacy fields are present: %s', async hasExtra => {
+    const client = await pool.connect();
+    const schema = probe();
+    const baseline = packaged.find(file => file.version === 21)!;
+    const upgrade = packaged.find(file => file.version === 22)!;
+    await client.query('BEGIN');
+    try {
+      // Restore a v21 table inside this transaction and run the actual migration SQL unchanged.
+      await client.query(`CREATE SCHEMA ${schema}`);
+      await client.query(`ALTER TABLE public.app_configs SET SCHEMA ${schema}`);
+      await client.query(baseline.sql);
+      const contact = { email: 'legacy@example.com' };
+      const oldContact = hasExtra ? { ...contact, internalNote: 'operator fixture' } : contact;
+      const unknown = { internalValue: 'retained for administrator' };
+      const updatedAt = new Date('2026-12-01T08:00:00Z');
+      await client.query(`INSERT INTO public.app_configs(key,value,revision,updated_at) VALUES
+        ('support_contact',$1,4,$3),('old_hidden',$2,3,$3)`, [JSON.stringify(oldContact), JSON.stringify(unknown), updatedAt]);
+      await client.query(upgrade.sql);
+      const result = await client.query('SELECT key,value,revision,published,updated_at FROM public.app_configs');
+      const rows = Object.fromEntries(result.rows.map(({ key, ...row }) => [key, row]));
+      expect(rows).toEqual({
+        old_hidden: { value: unknown, revision: 3, published: false, updated_at: updatedAt },
+        supportContact: { value: contact, revision: 4, published: true, updated_at: updatedAt },
+        ...(hasExtra && { support_contact: { value: oldContact, revision: 4, published: false, updated_at: updatedAt } }),
+      });
+    } finally { await client.query('ROLLBACK'); client.release(); }
+  });
+
   it('requires a valid trace on each new task', async () => {
     const client = await pool.connect(), id = randomUUID();
     const insert = `INSERT INTO public.tasks(id,kind,queue,state,trace_id)

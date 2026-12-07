@@ -16,6 +16,8 @@ import { registerAiTemplateAdminRoutes } from '../ai-templates/admin-routes.js';
 import type { AiTemplateCatalog } from '../ai-templates/catalog.js';
 import { registerHomeBannerAdminRoutes } from '../home-banners/routes.js';
 import type { HomeBanners } from '../home-banners/service.js';
+import { registerAppConfigAdminRoutes } from '../app-configs/routes.js';
+import type { AppConfigs } from '../app-configs/service.js';
 import type {ProcessingNodes} from '../processing-nodes/service.js';
 import type {ProcessingNode} from '../processing-nodes/model.js';
 import type {RuntimeSettings} from '../runtime-settings/service.js';
@@ -39,7 +41,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners},
+ configuration:{settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners;appConfigs:AppConfigs},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -53,6 +55,7 @@ export function registerAdminRoutes(
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  registerHomeBannerAdminRoutes(app,configuration.homeBanners,{auth,csrf,scope});
+ registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  const adminSchema=Type.Object({adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
  const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';

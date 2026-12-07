@@ -30,6 +30,8 @@ import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
 import { HomeBanners } from '../modules/home-banners/service.js';
 import { registerHomeBannerRoutes } from '../modules/home-banners/routes.js';
+import { AppConfigs } from '../modules/app-configs/service.js';
+import { publicAppConfigPath, registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
@@ -52,7 +54,12 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const pool=dependencies.pool??poolFor(options.config);
  const app=await buildBase({...options,dependencies});
  const settings=new RuntimeSettings(pool,options.config);
- app.addHook('onRequest',(req,_reply,done)=>{const path=req.routeOptions.url;if(path?.startsWith('/api/v1/')&&!path.startsWith('/api/v1/auth/'))void settings.enter(done);else done();});
+ app.addHook('onRequest', (req, _reply, done) => {
+   const path = req.routeOptions.url;
+   if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && path !== publicAppConfigPath) {
+     void settings.enter(done);
+   } else done();
+ });
  const callbacks=new DocumentCallbacks(pool,options.config);
  if(!dependencies.pool)app.addHook('onClose',async()=>{await pool.end();});
  const uploads=new RedisTemporaryUploads(options.config);
@@ -113,6 +120,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
  registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
+ registerAppConfigRoutes(app, new AppConfigs(pool));
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);

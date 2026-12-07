@@ -1,3 +1,9 @@
+## App 展示配置（2026-12-07，本地验收）
+
+后台管理台「App 展示配置」初始为空。运营管理员和超级管理员可以随时增加自己的配置键、可选显示名称和任意 JSON 值。匿名 `GET /api/v1/app-config` 返回已保存的公开键和值，管理台沿用 CSRF、事务审计及乐观锁。现有 Flutter 客户端仍从本地读取联系方式。Apifox 已记录登录前调用方式和后台自定义键值示例。 [Apifox 接口](https://app.apifox.com/project/8965877/apis/api-545566493) · [接口契约](contract-compatibility.md#app-展示配置2026-12-07) · [App 源码核对](app-reference.md#app-展示配置2026-12-07)
+
+Node 26.11.0 的类型检查、Lint 和生产构建通过。完整单元及契约测试 1,359 项通过，标准隔离 PostgreSQL/Redis 集成测试 572 项通过、8 项按条件跳过。真实依赖验证自定义键的新增、编辑、匿名读取、类型保留、并发冲突和 0021 数据升级。Chrome 配合管理 API 替身验证了从空列表连续创建不同配置、编辑和重名提示。本机预览另用真实 Admin 会话打开新版表单、填写草稿并检查匿名接口，验收结束时预览列表为空。 [接口集成用例](../tests/integration/app-configs.test.ts) · [迁移升级用例](../tests/integration/migration-upgrade.test.ts)
+
 ## App 单设备登录与会话替换（2026-12-07，本地验收）
 
 新手机验证登录后获得 200。旧安装的访问或刷新凭据收到 401，`WWW-Authenticate` 的 Bearer `reason` 为 `AUTH_SESSION_REPLACED`。历史多安装会话在下一次成功 App 登录时收敛。迁移 `0020` 只增加默认值为 false 的标志，已在隔离数据库从 0019 升级，重复执行零待处理。 [接口契约](contract-compatibility.md#app-单设备登录与会话替换2026-12-07) · [App 源码核对](app-reference.md#app-换机提示与登录设备标识2026-12-07)

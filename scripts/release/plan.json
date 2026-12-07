@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-single-app-session",
-  "baseRevision": "76aba949457a63d07e619df0a2d9622ea7d93698",
+  "id": "20261207-app-configs",
+  "baseRevision": "84f30678ad74c9bebd755f9b2d919eb689249710",
   "services": [
     "api-server",
     "admin",
@@ -10,12 +10,13 @@
   ],
   "database": {
     "migrations": [
-      "0020_session_replaced_by_login.sql"
+      "0021_app_configs.sql",
+      "0022_custom_app_configs.sql"
     ],
-    "verifySql": "scripts/release/changes/20261207-single-app-session/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261207-app-configs/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "新增布尔字段使用常量默认值 false。已有账号下次成功登录 App 时，由登录事务记录被其他安装替换的会话。"
+      "mode": "inline",
+      "reason": "空库不写入展示项。从 0021 升级时，根据旧客服记录保留已公开字段和版本。自定义配置由运营录入，历史未公开数据需在后台保存后才对 App 可见。"
     }
   },
   "configuration": {
