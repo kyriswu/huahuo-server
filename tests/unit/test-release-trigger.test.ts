@@ -172,6 +172,14 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(testReleaseIntent(context(), fixture([...files, { filename: 'src/modules/rag/jobs.ts' }]).read))
       .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
+  it('does not deploy Server when only the egress proxy changes', async () => {
+    const files = [{ filename: 'infra/k8s/egress-proxy/overlays/test/clients.txt' },
+      { filename: '.github/workflows/egress-proxy-check.yml' }];
+    await expect(testReleaseIntent(context(), fixture(files).read))
+      .resolves.toEqual({ deploy: false, reason: 'no-application-change' });
+    await expect(testReleaseIntent(context(), fixture([...files, { filename: 'src/business.ts' }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  });
   it.each(['src/business.ts', 'compose.yaml', '.env.example', 'migrations/0003_new.sql', 'scripts/release/unknown.mjs'])('requires an updated plan for %s', async filename => {
     await expect(testReleaseIntent(context(), fixture([{ filename }]).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
