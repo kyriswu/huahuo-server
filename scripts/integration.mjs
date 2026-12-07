@@ -19,6 +19,7 @@ const searchBenchmark = process.argv.includes('--search-benchmark');
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;
+const drainDatabase = `${database}_drain`;
 const resources = [];
 let tempDirectory;
 let child;
@@ -92,7 +93,13 @@ try {
   const nativeFixture = process.argv.find(arg => arg.startsWith('--video-native-fixture='));
   if (nativeFixture) testEnv.TEST_VIDEO_NATIVE_FIXTURE = realpathSync(nativeFixture.slice('--video-native-fixture='.length));
   Object.assign(testEnv, { APP_ENV: 'test', PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', DATABASE_SSL_MODE: 'disable', RAG_PROVIDER_MODE: 'disabled', RAG_RERANK_PROVIDER: 'disabled', ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-access-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-access-secret', SMS_ALIYUN_SIGN_NAME: '花火测试', SMS_ALIYUN_TEMPLATE_CODE: 'SMS_123456', ALLOW_MOCK_PROVIDERS: 'false', LOG_LEVEL: 'silent', REDIS_CACHE_URL: `redis://127.0.0.1:${redisPort}/14`, REDIS_QUEUE_URL: `redis://127.0.0.1:${redisPort}/15` });
-  for (const role of ['MIGRATOR', 'API', 'ADMIN', 'WORKER', 'SCHEDULER']) testEnv[`TEST_DATABASE_${role === 'MIGRATOR' ? 'MIGRATION' : role}_URL`] = `postgresql://huahuo_${role.toLowerCase()}:${variables[`POSTGRES_${role}_PASSWORD`]}@127.0.0.1:${pgPort}/${database}`;
+  for (const role of ['MIGRATOR', 'API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
+    const roleKey = role === 'MIGRATOR' ? 'MIGRATION' : role;
+    const url = new URL(`postgresql://huahuo_${role.toLowerCase()}:${variables[`POSTGRES_${role}_PASSWORD`]}@127.0.0.1:${pgPort}/${database}`);
+    testEnv[`TEST_DATABASE_${roleKey}_URL`] = url.href;
+    url.pathname = drainDatabase;
+    testEnv[`TEST_DRAIN_DATABASE_${roleKey}_URL`] = url.href;
+  }
   if (milvus) Object.assign(testEnv, {
     TEST_MILVUS_MODE: 'local', TEST_MILVUS_ADDRESS: `127.0.0.1:${boundPort(milvus, 19530)}`,
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
@@ -115,6 +122,9 @@ try {
   }
   if (!ready) throw new IntegrationError('TEST_DEPENDENCIES_NOT_READY');
   checkInterrupted();
+  // The handover scheduler scans the entire SQL outbox, independently of the Redis prefix.
+  docker(['exec', postgres.id, 'createdb', '--username', variables.POSTGRES_USER, drainDatabase], 'TEST_DRAIN_DATABASE_CREATE_FAILED');
+  docker(['exec', '--env', `POSTGRES_DB=${drainDatabase}`, postgres.id, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh'], 'TEST_DRAIN_DATABASE_BOOTSTRAP_FAILED');
   if (withCloudMilvus) {
     const connection = cloudMilvusConfig(process.env);
     // Proxy usage must be explicit; a Docker-only host.docker.internal proxy

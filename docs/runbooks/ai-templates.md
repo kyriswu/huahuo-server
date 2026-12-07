@@ -107,3 +107,5 @@ Admin 各自的数据库账号，以及本机 Agent HTTP 替身验证配置发�
 测试基准为 `83b6e38`。受保护发布程序按 Worker、Scheduler、API、Admin 的顺序逐个更新，每个角色都要等旧 Pod 数为零且新版全部就绪后才继续。交接期间旧 API 创建的资产沿用列默认值，旧版排队任务仍由新版 Worker 按原类型处理。若新版 API 已经接流后需要回退，先停止新任务的产生，保留新版 Worker 和 Scheduler 处理已启用资产的待转写、待解析和待生成任务，再评估消费者回退。保留已应用的迁移。 [ACK 交接程序](https://github.com/kyriswu/huahuo-server/blob/4755371e77d183993d9ab73a605a3fc12d4a0026/deploy/k8s/verify-candidate.py#L454-L508)
 
 本地使用隔离 PostgreSQL 和 Redis 从 `0023` 升级到 `0024`，重复执行没有待迁移项。集成测试 586 项通过，8 项按条件跳过，业务表外键数为零。覆盖草稿首次保存、音频回调重放、按版本读取文件原件、解析中编辑或移除原件、无文本文件、历史资产和手动纲要保护。文件和模型调用使用本地模拟服务，解析请求验证了文件字节及 `ocr_enabled=false`、`export_images=false`。 [笔记与纲要测试](../../tests/integration/recording-processing.test.ts) · [转写测试](../../tests/integration/content-asset-asr.test.ts) · [文件解析测试](../../tests/integration/document-extraction.test.ts)
+
+Worker 交接测试在同一临时 PostgreSQL 实例中使用独立数据库，使 Scheduler 只调度该用例创建的任务。测试使用真实 Redis 队列，核对旧 Worker 排空后，交接前后的请求均由新 Worker 各执行一次。 [交接测试](../../tests/integration/release-drain.test.ts)
