@@ -666,6 +666,9 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const transcriptionPath = `${assetPath}/transcription`;
     const initialDetail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(initialDetail.statusCode).toBe(200);
+    const list = await api.inject({ url: '/api/v1/content-assets', headers, query: { assetKind: 'audio' } });
+    expect(list.statusCode, list.body).toBe(200);
+    expect(list.json().data.items).toContainEqual(expect.objectContaining({ contentAssetId, originalResourceId: resourceId, durationMs: '4523' }));
     expect(initialDetail.json().data.content.transcription.segments).toEqual([
       { startMs: 0, endMs: 2000, text: firstSegment },
       { startMs: 2100, endMs: 4523, text: secondSegment },

@@ -3,6 +3,7 @@ import { DomainError, type Scope } from '../identity/store.js';
 import { Id, Strict } from '../identity/schemas.js';
 import type { StorageService } from '../storage/service.js';
 import type { ContentAssetService } from './service.js';
+import { contentAssetSourceUrl } from './source-url.js';
 
 export const ContentAssetDisplayContentSchema = Type.Object({
   text: Type.Union([Type.String(), Type.Null()]),
@@ -24,17 +25,6 @@ export const ContentAssetDisplayContentSchema = Type.Object({
 
 type Detail = Awaited<ReturnType<ContentAssetService['getContentAsset']>>;
 
-function displaySourceUrl(asset: Omit<Detail, 'audioTranscript'>) {
-  if (asset.assetKind !== 'link' && asset.assetKind !== 'file' && asset.assetKind !== 'image') return;
-  if (!asset.sourceRef) return;
-  try {
-    const url = new URL(asset.sourceRef.id);
-    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) return url.href;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function contentAssetDisplayContent(
   storage: StorageService, scope: Scope, asset: Omit<Detail, 'audioTranscript'>, transcript: Detail['audioTranscript'],
 ) {
@@ -45,7 +35,8 @@ export async function contentAssetDisplayContent(
   const raw = asset.parts.raw?.contentMarkdown ?? '';
   const text = transcript?.text ?? (asset.assetKind === 'creative' || raw.trim() ? raw : null);
   const format = transcript ? 'text' : text === null ? null : 'markdown';
-  const sourceUrl = displaySourceUrl(asset);
+  const sourceUrl = asset.assetKind === 'link' || asset.assetKind === 'file' || asset.assetKind === 'image'
+    ? contentAssetSourceUrl(asset.sourceRef?.id) : undefined;
   const refs = asset.resourceRefs.filter(ref => {
     if (ref.usage === 'inline-image') return false;
     if (asset.assetKind === 'audio') return ref.usage === 'original' && ref.mimeType.startsWith('audio/');

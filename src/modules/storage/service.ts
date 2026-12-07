@@ -171,7 +171,7 @@ export class StorageService {
    return {uploadId:id,status:'cancel_pending' as const};
   });
  }
- async playbacks(scope:Scope,ids:string[],workspaceId?:string){
+ async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail'){
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
@@ -203,7 +203,14 @@ export class StorageService {
   }
   for(const upload of pending.filter(item=>!item.bindingId || activeBindings.has(item.bindingId)))rows.push({resource_id:upload.id,mime_type:upload.mimeType,file_name:upload.fileName,size_bytes:upload.object!.bytes,object_key:upload.id,object_version:upload.object!.version});
   const exp=Date.now()+15*60_000;
-  return Promise.all(rows.map(async row=>({resourceId:row.resource_id,url:await signUrl(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,contentEncoding:'identity',version:row.object_version}),mimeType:row.mime_type,fileName:row.file_name,sizeBytes:Number(row.size_bytes),expiresAt:new Date(exp).toISOString()})));
+  return Promise.all(rows.map(async row=>{
+   const sizeBytes=Number(row.size_bytes);
+   // Outside OSS IMG's format and size limits, the client can still scale the signed original.
+   const thumbnail=view==='thumbnail' && sizeBytes<=20*1024*1024 && /^image\/(?:jpeg|png|bmp|gif|webp|tiff|heic|avif)$/iu.test(row.mime_type);
+   const url=await signUrl(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
+    contentEncoding:'identity',version:row.object_version,...(thumbnail && {thumbnail:true})});
+   return {resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
+  }));
  }
  async playback(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');

@@ -435,7 +435,34 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 
 创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，缺省时从 `sourceKind` 推断。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
 
-`GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。每页（包括空页）的 `data.assetKinds` 均返回完整枚举 `["audio","image","file","creative","link"]`。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。App 当前的 `CDContentAssetRepository.list` 仅传可选游标，继续读取全部类型。2026-11-27 已通过隔离 PostgreSQL 和 Redis 的 15 项资产分页集成测试，并回读确认 [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656) 的查询参数。
+`GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。每页（包括空页）的 `data.assetKinds` 均返回完整枚举 `["audio","image","file","creative","link"]`。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。App 的 `CDContentAssetRepository.list` 可传游标、类型集合和录音卡绑定 ID。2026-11-27 已通过隔离 PostgreSQL 和 Redis 的 15 项资产分页集成测试，并回读确认 [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656) 的查询参数。
+
+首页从同一响应的 `data.items[]` 读取下列字段。数量、时长和字数使用十进制整数字符串。 [列表路由](../src/modules/content-assets/routes.ts) · [分页查询](../src/modules/content-assets/content-asset-list.ts)
+
+| 适用资产 | 首页字段 |
+| --- | --- |
+| 全部 | `tags` 返回全部有效标签，每项含 `displayName`，无标签时为 `[]`。`wordCount` 为全文可见文字的字数，空正文为 `"0"`。 |
+| 图片 | `imageCount` 为图片总数。`thumbnails` 按展示顺序返回全部可直接加载的缩略图，每项含 `url`。无图时分别为 `"0"` 和 `[]`。历史图片缺少可直读地址时仍计入总数。 |
+| 音频 | 有关联原音时返回 UUID 字符串 `originalResourceId`，App 据此取得播放地址。`durationMs` 返回毫秒数，如 `"83500"`。原文件和转写均无时长时返回 `"0"`，App 按未知时长展示。 |
+| 链接、文件 | 链接资产的 `sourceRef.id` 提供可打开的 HTTP(S) 原文地址。链接和文件资产有可用图标时，`iconUrl` 提供可直接加载的地址。 |
+
+字数取当前 `raw` 正文。列表按正文修订复用已算出的字数，编辑或转写写入新修订后会重新计数，历史资产可直接读取。 [字数计算](../src/modules/content-assets/content-asset-word-count.ts)
+
+本次列表回归使用隔离的 PostgreSQL 和 Redis，覆盖完整标签、三张缩略图顺序、跨账号隔离、旧链接、普通录音及转写时长、编辑后的全文字数。图片用本地 OSS 测试替身验证签名和缩放参数。已回读核对原接口文档。 [分页测试](../tests/integration/content-asset-pagination.test.ts) · [图片及原音测试](../tests/integration/content-asset-images.test.ts) · [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)
+
+2026-12-07 只读核对 App `main@535fcb2`（工作树干净）。`_readSummary` 从列表项解析字段，接受 HTTPS 图片地址。首页卡片展示前三个标签和前两张缩略图，使用原音资源 ID 播放，并在「更多操作」优先显示 `wordCount`。详情字数取 Markdown 可见文字，去除空白后按 Unicode 字素计数。
+
+<details>
+<summary>App 源码依据（相对于 lib/features/home）</summary>
+
+| 文件和位置 | SHA-256 |
+| --- | --- |
+| `data/cd_content_asset_repository.dart:1298` | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+| `presentation/cd_home_asset_cards.dart:344` | `3660fa20ba5db7807259c0d251e92d4e74b8e6e44e948cfd126ffad27bdce350` |
+| `presentation/cd_home_page.dart:530` | `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639` |
+| `presentation/cd_remote_asset_actions.dart:176` | `1cc16e7f26e13d7eb3098fc869d60833f124037832c961ab8c5b53956d2ab780` |
+
+</details>
 
 资产列表在 `data.items[]` 的每项返回 `contentStatus`，资产详情在 `data` 返回。该字段由服务端维护，取值为 `draft`、`processing`、`ready`、`failed`。前端可结合 `assetKind` 和 `contentStatus` 选择对应的内容和状态展示。 [资产内容状态](content-assets.md#资产内容状态)
 

@@ -157,6 +157,7 @@ export class AliyunOssStorageAdapter implements StoragePort {
   }
   signUrl(key:string, expiresSeconds=900, options:SignedObjectOptions={}):Promise<string>{
     const queries:Record<string,string>={};
+    if(options.thumbnail)queries['x-oss-process']='image/resize,m_lfit,w_512,h_512,limit_1';
     for(const [name,value] of [['response-content-disposition',options.contentDisposition],['response-content-encoding',options.contentEncoding]] as const){
       if(value!==undefined){if(!value||invalidHeader(value))throw new Error('STORAGE_RESPONSE_HEADER_INVALID');queries[name]=value;}
     }

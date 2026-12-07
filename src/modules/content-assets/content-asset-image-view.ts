@@ -8,6 +8,31 @@ import type { StorageService } from '../storage/service.js';
 interface Part { contentMarkdown: string }
 interface ContentAsset { parts: Record<string, Part> }
 
+type ListMedia = { imageResourceIds: string[]; iconResourceId: string | null };
+
+export async function contentAssetListImageViews<T extends ListMedia>(storage: StorageService, scope: Scope, items: T[]) {
+  const ids = [...new Set(items.flatMap(item => item.iconResourceId ? [...item.imageResourceIds, item.iconResourceId] : item.imageResourceIds))];
+  const urls = new Map<string, string>();
+  try {
+    for (let offset = 0; offset < ids.length; offset += 1000) {
+      const links = await storage.playbacks(scope, ids.slice(offset, offset + 1000), undefined, 'thumbnail');
+      for (const link of links) {
+        if (link.mimeType.toLowerCase().startsWith('image/') && link.url.startsWith('https://')) urls.set(link.resourceId, link.url);
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof DomainError) || error.code !== 'DIRECT_READ_NOT_CONFIGURED') throw error;
+  }
+  return items.map(({ imageResourceIds, iconResourceId, ...item }) => {
+    const iconUrl = iconResourceId && urls.get(iconResourceId);
+    const thumbnails = imageResourceIds.flatMap(id => {
+      const url = urls.get(id);
+      return url ? [{ url }] : [];
+    });
+    return { ...item, thumbnails, ...(iconUrl ? { iconUrl } : {}) };
+  });
+}
+
 /** The client receives one editable Markdown field. Stored canonical content,
  * hashes and idempotency receipts never contain download tokens. */
 export async function contentAssetImageViews<T extends ContentAsset>(storage: StorageService, scope: Scope, contentAssets: T[]) {

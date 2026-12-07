@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-link-audio-sources",
-  "baseRevision": "a71768ac5533f110d4c0ab96a76ebfc41ec0a9ff",
+  "id": "20261207-home-asset-list",
+  "baseRevision": "11d564b4d0cb3f34e25e011859f3af88a70fbae2",
   "services": [
     "api-server",
     "admin",
@@ -13,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Worker 在任务执行期间解析媒体候选，沿用既有分段身份、WAV 对象及转写任务记录。"
+      "reason": "首页列表从当前正文、标签、资源引用和转写记录读取展示字段，沿用现有表结构和数据。"
     }
   },
   "configuration": {

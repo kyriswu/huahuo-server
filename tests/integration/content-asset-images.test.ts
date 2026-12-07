@@ -245,6 +245,65 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[picture])).rows[0].reference_count).toBe('1');
     expect((await root.query("SELECT resource_id FROM resource_refs WHERE user_id=$1 AND ref_kind='avatar'",[f.scope.userId])).rows).toEqual([{resource_id:picture}]);
   });
+  it('returns every ordered homepage thumbnail and signs only owned image and icon resources', async () => {
+    const owner = await fixture(), other = await fixture();
+    const first = await image(owner), second = await image(owner), third = await image(owner);
+    const outlineImage = await image(owner), foreign = await image(other);
+    await contentAssets.createContentAsset(other.scope, {
+      title: 'Foreign', assetKind: 'image', parts: { raw: `![foreign](asset://${foreign})` },
+    }, randomUUID());
+    const gallery = await contentAssets.createContentAsset(owner.scope, {
+      title: 'Gallery', assetKind: 'image',
+      parts: { raw: `![second](asset://${second})\n![third](asset://${third})`, outline: `![outline](asset://${outlineImage})` },
+      resourceRefs: [{ resourceId: first, usage: 'original' }],
+    }, randomUUID());
+    // An older inconsistent relationship must not expose another user's signed URL or image count.
+    await root.query(`INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,ref_order,usage)
+      VALUES($1,$2,10,'original')`, [gallery.contentAssetId, foreign]);
+    await contentAssets.createContentAsset(owner.scope, {
+      title: 'Empty', assetKind: 'image', parts: { raw: '' },
+    }, randomUUID());
+    for (const assetKind of ['link', 'file'] as const) {
+      await contentAssets.createContentAsset(owner.scope, {
+        title: assetKind, assetKind, parts: { raw: '正文' },
+        resourceRefs: [{ resourceId: second, usage: 'icon' }],
+      }, randomUUID());
+    }
+    const api = await buildApiServer({ config });
+    try {
+      const list = await api.inject({ url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer) });
+      expect(list.statusCode, list.body).toBe(200);
+      const items = list.json().data.items;
+      expect(items).toHaveLength(4);
+      const galleryItem = items.find((item: { title: string }) => item.title === 'Gallery');
+      expect(galleryItem.imageCount).toBe('3');
+      const signedObjectId = (value: string) => {
+        const url = new URL(value);
+        expect(url.protocol).toBe('https:');
+        expect(url.searchParams.has('x-oss-signature')).toBe(true);
+        return url.pathname.split('/').at(-1);
+      };
+      expect(galleryItem.thumbnails.map((item: { url: string }) => {
+        expect(new URL(item.url).searchParams.get('x-oss-process')).toContain('resize');
+        return signedObjectId(item.url);
+      })).toEqual([first, second, third]);
+      expect(items.find((item: { title: string }) => item.title === 'Empty')).toMatchObject({ imageCount: '0', thumbnails: [] });
+      for (const kind of ['link', 'file']) {
+        expect(signedObjectId(items.find((item: { assetKind: string }) => item.assetKind === kind).iconUrl)).toBe(second);
+      }
+      await root.query("UPDATE resources SET storage_bucket='retired-bucket' WHERE resource_id=$1", [second]);
+      const refreshed = await api.inject({ url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer) });
+      expect(refreshed.statusCode, refreshed.body).toBe(200);
+      const refreshedItems = refreshed.json().data.items;
+      expect(refreshedItems).toHaveLength(4);
+      const refreshedGallery = refreshedItems.find((item: { title: string }) => item.title === 'Gallery');
+      expect(refreshedGallery.imageCount).toBe('3');
+      expect(refreshedGallery.thumbnails.map((item: { url: string }) => signedObjectId(item.url))).toEqual([first, third]);
+      for (const kind of ['link', 'file']) {
+        expect(refreshedItems.find((item: { assetKind: string }) => item.assetKind === kind)).not.toHaveProperty('iconUrl');
+      }
+    } finally { await api.close(); }
+  });
   it('links the original audio attachment separately from the transcript and plays it by resource ID', async () => {
     const owner = await fixture(false), other = await fixture(false);
     const bytes = Buffer.from('original audio fixture');
@@ -269,6 +328,12 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       const created = response.json().data;
       expect(created.resourceRefs).toMatchObject([attachment]);
       expect(created.parts.raw.contentMarkdown).toBe('');
+      await root.query(`UPDATE resources SET meta='{"durationMs":83500}' WHERE resource_id=$1`, [resourceId]);
+      const list = await api.inject({ url: '/api/v1/content-assets', headers });
+      expect(list.statusCode, list.body).toBe(200);
+      expect(list.json().data.items).toMatchObject([{
+        contentAssetId: created.contentAssetId, originalResourceId: resourceId, durationMs: '83500', tags: [], wordCount: '0',
+      }]);
       expect((await root.query(
         'SELECT resource_id, usage, ref_order FROM content_asset_resource_refs WHERE content_asset_id=$1',
         [created.contentAssetId],
@@ -303,6 +368,23 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(new URL(playback.json().data.url).searchParams.has('x-oss-signature')).toBe(true);
       const denied = await api.inject({ method: 'GET', url: playbackPath, headers: fixtureScopeHeaders(other.bearer) });
       expect(denied.statusCode).toBe(404);
+
+      const extra = await storage.createUpload(owner.scope, { fileName: 'outline.m4a', mimeType, sizeBytes: BigInt(bytes.length) }, randomUUID());
+      await adapter.uploadPart(extra.uploadUrl, bytes, extra.headers);
+      await storage.complete(owner.scope, extra.uploadId, randomUUID());
+      const mixed = await contentAssets.createContentAsset(owner.scope, {
+        title: '多份原音', assetKind: 'audio', parts: { raw: '正文' },
+        resourceRefs: [
+          { resourceId: extra.resourceId, usage: 'original', anchor: 'outline' },
+          { resourceId, usage: 'original', anchor: 'raw' },
+          { resourceId: extra.resourceId, usage: 'original' },
+        ],
+      }, randomUUID());
+      const refreshed = await api.inject({ url: '/api/v1/content-assets', headers });
+      expect(refreshed.statusCode, refreshed.body).toBe(200);
+      expect(refreshed.json().data.items).toContainEqual(expect.objectContaining({
+        contentAssetId: mixed.contentAssetId, originalResourceId: resourceId, durationMs: '83500',
+      }));
     } finally { await api.close(); }
   });
   it('renders fresh URLs outside stored receipts and never reads image bytes to create a view', async () => {

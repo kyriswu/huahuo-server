@@ -34,6 +34,7 @@ const userIds: string[] = [], contentAssetIds: string[] = [];
 beforeAll(() => migrate(migrationConfig));
 afterAll(async () => {
   try {
+    await root.query('DELETE FROM content_asset_tags WHERE content_asset_id=ANY($1::uuid[])', [contentAssetIds]);
     await root.query('DELETE FROM asset_tags WHERE user_id=ANY($1::uuid[])', [userIds]);
     await root.query('DELETE FROM content_asset_parts WHERE content_asset_id=ANY($1::uuid[])', [contentAssetIds]);
     await root.query('DELETE FROM content_assets WHERE content_asset_id=ANY($1::uuid[])', [contentAssetIds]);
@@ -256,6 +257,9 @@ it('returns the persisted asset kind and content status in both list and detail 
     expect(list.json().data.items).toEqual(cases.map((item, index) => expect.objectContaining({
       contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
     })));
+    const audio = list.json().data.items.find((item: { assetKind: string }) => item.assetKind === 'audio');
+    expect(audio.durationMs).toBe('0');
+    expect(audio).not.toHaveProperty('originalResourceId');
     for (const [index, item] of cases.entries()) {
       const detail = await app.inject({ url: `${url}/${ids[index]}`, headers });
       expect(detail.statusCode, detail.body).toBe(200);
@@ -306,6 +310,19 @@ it('persists link creation and returns ready content status for saved text and i
     expect(unsafeLink.statusCode, unsafeLink.body).toBe(200);
     const unsafeDetail = await assertSaved(unsafeLink.json().data.contentAssetId, 'link', { text: 'Already saved', format: 'markdown' });
     expect(unsafeDetail.content.sourceUrl ?? null).toBeNull();
+    const legacyUrl = 'https://example.invalid/article?id=19';
+    const legacy = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
+      payload: { title: 'Legacy body link', assetKind: 'link', parts: { raw: `[打开链接](<${legacyUrl}>)\n\n想法` } } });
+    expect(legacy.statusCode, legacy.body).toBe(200);
+    const legacyId = legacy.json().data.contentAssetId;
+    contentAssetIds.push(legacyId);
+    const links = await app.inject({ url, headers, query: { assetKind: 'link' } });
+    expect(links.statusCode, links.body).toBe(200);
+    const linkItems = links.json().data.items;
+    expect(linkItems).toHaveLength(4);
+    expect(linkItems.find((item: { contentAssetId: string }) => item.contentAssetId === legacyId).sourceRef.id).toBe(legacyUrl);
+    expect(linkItems.find((item: { contentAssetId: string }) => item.contentAssetId === unsafeDetail.contentAssetId).sourceRef).toBeNull();
+    expect(linkItems.filter((item: { sourceRef: { id: string } | null }) => item.sourceRef?.id === 'https://example.invalid/source')).toHaveLength(2);
     const sourceUrl = 'https://example.invalid/original.pdf';
     const result = await app.inject({ method: 'POST', url: '/api/v1/content-asset-imports',
       headers: { ...headers, 'x-idempotency-key': randomUUID() },
@@ -345,6 +362,12 @@ it('keeps content status server-owned and updates it when ordinary writes change
     contentAssetIds.push(id);
     expect(saved).not.toHaveProperty('contentStatus');
     await assertDetailStatus(id, 'draft');
+    const assertListCount = async (wordCount: string) => {
+      const list = await app.inject({ url, headers });
+      expect(list.statusCode, list.body).toBe(200);
+      expect(list.json().data.items).toContainEqual(expect.objectContaining({ contentAssetId: id, wordCount }));
+    };
+    await assertListCount('0');
 
     const editUrl = `${url}/${id}`;
     let etag = saved.etag;
@@ -356,6 +379,8 @@ it('keeps content status server-owned and updates it when ordinary writes change
     expect(body.json().data).not.toHaveProperty('contentStatus');
     etag = body.json().data.etag;
     await assertDetailStatus(id, 'ready');
+    await assertListCount('4');
+    await assertListCount('4');
     const replay = await app.inject(createRequest);
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json().data).toEqual(saved);
@@ -370,15 +395,23 @@ it('keeps content status server-owned and updates it when ordinary writes change
     const cleared = await app.inject({ method: 'PUT', url: `${editUrl}/parts/raw`, headers: editHeaders(), payload: { contentMarkdown: '' } });
     expect(cleared.statusCode, cleared.body).toBe(200);
     await assertDetailStatus(id, 'draft');
+    await assertListCount('0');
   } finally { await app.close(); }
 });
 
 it('serves 20 metadata summaries over HTTP while detail retains the complete latest Markdown', async () => {
-  const f = await fixture(), ids = await seed(f, 21);
-  const content = '# 标题\n\n**重点** [链接](https://example.invalid/private)\n\n' + '😀'.repeat(3000);
+  const f = await fixture(), other = await fixture(), ids = await seed(f, 21);
+  const content = '# 标题\n\n**重点** [链接](https://example.invalid/private)\n\n' + '😀'.repeat(3000) + '\t👨‍👩‍👧‍👦 e\u0301';
   for (const [revision, body] of [[1, '旧正文不得出现在摘要中'], [2, content]] as const) {
     await root.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
       VALUES($1,$2,'raw',$3,$4,$5) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256`, [randomUUID(), ids[0], revision, body, createHash('sha256').update(body).digest('hex')]);
+  }
+  const labels = ['Alpha', 'Beta', 'Gamma', 'Omega'];
+  for (const displayName of [...labels, 'Foreign']) {
+    const tagId = randomUUID(), userId = displayName === 'Foreign' ? other.scope.userId : f.scope.userId;
+    await root.query(`INSERT INTO asset_tags(tag_id,user_id,normalized_name,display_name,source)
+      VALUES($1,$2,$3,$4,'manual')`, [tagId, userId, displayName.toLowerCase(), displayName]);
+    await root.query("INSERT INTO content_asset_tags(content_asset_id,tag_id,source) VALUES($1,$2,'manual')", [ids[0], tagId]);
   }
   const app = await buildApiServer({ config });
   try {
@@ -387,6 +420,9 @@ it('serves 20 metadata summaries over HTTP while detail retains the complete lat
     expect(response.statusCode, response.body).toBe(200);
     const page = response.json().data;
     expect(page.items).toHaveLength(20);
+    expect(page.items[0].tags.map((tag: {displayName: string}) => tag.displayName).sort()).toEqual(labels);
+    expect(page.items[0].wordCount).toBe('3008');
+    expect(page.items[1]).toMatchObject({ tags: [], wordCount: '0' });
     for (const item of page.items) {
       expect(item).not.toHaveProperty('parts');
       expect(item).not.toHaveProperty('resourceRefs');
