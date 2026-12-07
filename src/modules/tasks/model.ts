@@ -48,9 +48,11 @@ export const linkChildSettledSql = `t.kind='content-asset.link-extract' AND t.st
  SELECT child.state FROM link_media_parts part JOIN tasks child ON child.id=part.asr_task_id
  WHERE part.link_task_id=t.id AND part.asr_task_id IS NOT NULL ORDER BY part.node_index DESC LIMIT 1
 ) IN ('succeeded','failed','cancelled')`;
+export const initialOutlineKind = 'content-asset.initial-outline';
+export const extractOriginalKind = 'content-asset.extract-original';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const insightKind = 'content-asset.insight';
-export const accountAssetTaskKinds = [insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
+export const accountAssetTaskKinds = [initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,
   attempt:t.attempt_no-t.resume_count,resultId:t.result_id,createdAt:t.created_at.toISOString(),updatedAt:t.updated_at.toISOString(),

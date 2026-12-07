@@ -7,7 +7,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,extractOriginalKind,initialOutlineKind,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -35,6 +35,7 @@ export class TaskEngine {
   readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
   readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
+  readonly fileExtraction?: TaskExecutor,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -43,7 +44,7 @@ export class TaskEngine {
    AND (kind<>$2 OR ($3::boolean AND external_reference='funasr:'||id::text)) AND (
    (state IN ('queued','retry_scheduled') AND external_state='none') OR
    (state IN ('waiting_external','reconciling','cancel_requested') AND (lease_until IS NULL OR lease_until<now()) AND (
-    (kind IN ('rag.document-ingest','text.ingest') AND (external_reference LIKE 'xberg-bound:%' OR external_reference LIKE 'xberg-job:%' OR external_reference LIKE 'xberg-cancelling:%')) OR
+    (kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original') AND (external_reference LIKE 'xberg-bound:%' OR external_reference LIKE 'xberg-job:%' OR external_reference LIKE 'xberg-cancelling:%')) OR
     (kind='processing.node-start' AND external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     kind=$2))
@@ -83,7 +84,7 @@ export class TaskEngine {
   const state=t.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed';
   await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt,code]);
   if(state==='failed'){
-   if(t.kind===recordingOutlineKind||t.kind===linkOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
+   if(t.kind===initialOutlineKind||t.kind===recordingOutlineKind||t.kind===linkOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
    await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable});
   }
   else{
@@ -111,7 +112,7 @@ export class TaskEngine {
   // Cancellation fences business writes by advancing version. The same live
   // attempt may still hand off its durable parser receipt after its local step
   // ends; it may neither clear cancellation nor hand off an unknown POST intent.
-  const cancelling=row.state==='cancel_requested'&&row.version>a.version&&Boolean(row.cancel_requested_at)&&Boolean(requestId)&&['rag.document-ingest','text.ingest'].includes(row.kind);
+  const cancelling=row.state==='cancel_requested'&&row.version>a.version&&Boolean(row.cancel_requested_at)&&Boolean(requestId)&&['rag.document-ingest','text.ingest','content-asset.extract-original'].includes(row.kind);
   if(!cancelling&&(row.state!=='running'||row.version!==a.version))return false;
   const ready=requestId&&(await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[requestId])).rowCount;
   const delay=cancelling||ready?0:delayMs;
@@ -140,9 +141,14 @@ export class TaskEngine {
    if(!this.asr)throw new Error('FUNASR_WORKER_NOT_CONFIGURED');
    return this.asr.execute(a);
   }
-  if(a.task.kind===recordingOutlineKind||a.task.kind===linkOutlineKind){
+  if(a.task.kind===initialOutlineKind||a.task.kind===recordingOutlineKind||a.task.kind===linkOutlineKind){
    const result=await this.recordingOutline.execute(a);
    return this.finish(a,result.digest,result.bytes,result.apply);
+  }
+  if(a.task.kind===extractOriginalKind){
+   if (!this.fileExtraction) return this.fail(a,'FILE_EXTRACTION_NOT_CONFIGURED',false);
+   const result=await this.fileExtraction.execute(a);
+   return this.finish(a,result.digest,result.bytes);
   }
   if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes);}

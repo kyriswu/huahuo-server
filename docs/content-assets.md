@@ -52,6 +52,20 @@
 
 资产详情另有独立的 `insightStatus` 和可选的 `insightTaskId`。用户通过 `POST /api/v1/content-assets/{contentAssetId}/insight` 发起一次性生成，成功后从 `parts` 中读取 `part == "germination"` 的正文。见[洞察状态与重试](acceptance/asset-insight.md)。
 
+## 新资产首次自动生成智能纲要
+
+| 新资产 | 后台开始生成的时点 |
+| --- | --- |
+| 手写笔记 | 创建时带有正文，或空草稿首次保存可读正文。 |
+| 直接上传的音频 | 成功转写并将全文写入资产。创建时已带转写文本的音频直接使用该文本。 |
+| 直接上传的文件 | 用现有 Docling 解析原件，将提取的文字写入正文。导入时已携带正文的文件直接使用该正文。 |
+
+自动任务使用已发布的 `smart_outline`。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
+
+只有新版创建流程显式启用这项行为。已有资产维持原有流程，再次编辑历史草稿或完成历史音频的转写都不会补跑。后台沿用 50,000 个 UTF-16 代码单元的原文输入上限。PDF 和现代 Office 文件（DOCX、XLSX、PPTX）以及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件没有可提取的文字、原文超过纲要输入上限时均跳过自动生成。若提取的正文还超过资产原文的 500,000 字符存储上限，则只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
+
+App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 按原有详情接口重新读取即可展示。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
+
 ## 原始音频附件
 
 音视频导入或录音上传完成后，取完成响应中的 `data.resource.resourceId`。创建音频资产时传 `assetKind: "audio"` 和 `resourceRefs: [{ resourceId, usage: "original" }]`。服务端在创建事务中认领文件，把附件及用途写入已有的 `content_asset_resource_refs`，并登记资源引用。资源元数据保存在 `resources`。 [资产路由](../src/modules/content-assets/routes.ts) · [引用写入](../src/modules/content-assets/content-asset-images.ts)

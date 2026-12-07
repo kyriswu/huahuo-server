@@ -1,3 +1,5 @@
+import { enqueueInitialOutline } from '../funasr/recording-outline.js';
+import { enqueueOriginalExtraction, pendingFileOriginal, type FileExtractionInput } from './file-extraction.js';
 import { advanceContentCursor } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
@@ -48,6 +50,7 @@ interface OutlineSelection {
 }
 
 interface ContentAssetRow extends ContentAssetStateRow {
+ initial_outline_pending: boolean;
  selected_outline_run_id: string | null;
  folder_id: string | null;
  title: string;
@@ -471,8 +474,10 @@ export class ContentAssetService {
   await tx.query(`UPDATE content_assets SET processing_status=$2,content_asset_revision=$3,content_asset_revision_id=$4,
     etag=$5,updated_at=now() WHERE content_asset_id=$1`,[id,contentStatus,version,revisionId,etag(id,version)]);
   if(text && contentStatus==='ready'){
+   const rawRevision = randomUUID();
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
-    content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,randomUUID(),text,sha(text)]);
+    content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
+   if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
    if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,revisionId);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
@@ -520,10 +525,11 @@ export class ContentAssetService {
    await this.assertActiveFolder(tx, scope.userId, input.folderId ?? null);
    const id=randomUUID(),rid=randomUUID();
    const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
+   const initialOutline = !processingMode && ['creative','audio','file'].includes(assetKind);
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
    await tx.query(
-    'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-    [id,scope.userId,input.title.trim(),input.sourceKind??'manual',input.sourceId??null,rid,etag(id,1),input.folderId??null,assetKind,contentStatus],
+    'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status,initial_outline_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+    [id,scope.userId,input.title.trim(),input.sourceKind??'manual',input.sourceId??null,rid,etag(id,1),input.folderId??null,assetKind,contentStatus,initialOutline],
    );
    await syncContentAssetRefs(tx,scope,id,canonicalParts,input.resourceRefs);
    const rawRevisionId=randomUUID();
@@ -532,6 +538,11 @@ export class ContentAssetService {
     await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,1,$4,$5)',[partRevisionId,id,part,text,sha(text)]);
    }
    await advanceContentCursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
+   if (initialOutline && canonicalParts.raw?.trim()) {
+    await enqueueInitialOutline(tx,scope,id,rawRevisionId,canonicalParts.raw);
+   } else if (initialOutline && assetKind==='file') {
+    await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config);
+   }
    const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (processingMode === 'auto' || (!processingMode && this.audioTranscription))
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    if (processingMode === 'auto') {
@@ -549,6 +560,22 @@ export class ContentAssetService {
    }
    return this.contentAssetDto(tx,scope,id);
   });
+ }
+ async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
+  if (!text.trim() || text.includes('\0')) return;
+  await this.lockTree(tx,scope.userId,true);
+  const asset = await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
+  if (!asset?.initial_outline_pending) return;
+  const current = await pendingFileOriginal(tx,scope.userId,input.assetId,input.rawRevision);
+  if (current?.resourceId !== input.resourceId || current.objectKey !== input.objectKey || current.objectVersion !== input.objectVersion) return;
+  // The canonical raw part has the same size limit as a client edit.
+  try { checkContentAssetParts({raw:text}); }
+  catch (error) {
+   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return;
+   throw error;
+  }
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
+  await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
  }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
@@ -664,6 +691,9 @@ export class ContentAssetService {
       throw new DomainError(409,'RECORDING_ORIGINAL_IMMUTABLE');
     }
     if (asset.source_kind === videoSourceKind && input.resourceRefs) await preserveVideoRefs(tx,id,input.resourceRefs);
+    let rawRevision = previous.find(p => p.part==='raw')?.part_revision_id;
+    const trackFile = asset.initial_outline_pending && asset.asset_kind==='file' && !!input.resourceRefs && !complete.raw?.trim();
+    const previousFile = trackFile && rawRevision ? await pendingFileOriginal(tx,scope.userId,id,rawRevision) : undefined;
     const refsChanged=updatesRefs?await syncContentAssetRefs(tx,scope,id,complete,input.resourceRefs):false;
     const supersedesAudio=pendingAudio && (Object.hasOwn(input.parts??{},'raw')
      || Boolean(refsChanged && input.resourceRefs && previousAudio!==await originalAudioResource(tx,scope.userId,id)));
@@ -676,9 +706,16 @@ export class ContentAssetService {
      [id,title,v,rid,etag(id,v),folderId,selectedRunId]);
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
+     if (part==='raw') rawRevision=partRevisionId;
      await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256,updated_at=now()',[partRevisionId,id,part,revision,text,sha(text)]);
      }
     const rawChanged=changed.some(([part])=>part==='raw');
+    if (asset.initial_outline_pending && rawRevision) {
+     if (rawChanged && asset.asset_kind === 'creative') {
+      await enqueueInitialOutline(tx,scope,id,rawRevision,complete.raw ?? '');
+     }
+     if (trackFile && refsChanged) await enqueueOriginalExtraction(tx,scope,id,rawRevision,this.config,previousFile?.resourceId);
+    }
     if(rawChanged||supersedesAudio){
      const contentStatus:ContentStatus=complete.raw?.trim()?'ready':'draft';
      await tx.query('UPDATE content_assets SET processing_status=$2 WHERE content_asset_id=$1',[id,contentStatus]);

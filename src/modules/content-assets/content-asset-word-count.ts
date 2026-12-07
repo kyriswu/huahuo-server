@@ -7,7 +7,7 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 // The editable body renders each canonical image as a single image. OCR and
 // presentation attributes stored inside that node are absent from the displayed text.
-function displayMarkdown(source: string): string {
+export function replaceContentAssetImages(source: string, replacement: string): string {
   let images: ReturnType<typeof kbImages>;
   try {
     images = kbImages(source);
@@ -19,7 +19,7 @@ function displayMarkdown(source: string): string {
   const parts: string[] = [];
   let start = 0;
   for (const image of images) {
-    parts.push(source.slice(start, image.nodeStart), '<img>');
+    parts.push(source.slice(start, image.nodeStart), replacement);
     start = image.nodeEnd;
   }
   parts.push(source.slice(start));
@@ -28,7 +28,7 @@ function displayMarkdown(source: string): string {
 
 export function contentAssetWordCount(source: string): number {
   if (!source) return 0;
-  const fragment = parseFragment(markdown.render(displayMarkdown(source)));
+  const fragment = parseFragment(markdown.render(replaceContentAssetImages(source,'<img>')));
   const nodes: DefaultTreeAdapterTypes.ChildNode[] = fragment.childNodes.slice().reverse();
   const text: string[] = [];
   while (nodes.length) {

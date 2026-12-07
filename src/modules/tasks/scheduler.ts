@@ -66,7 +66,7 @@ export class TaskScheduler {
   const pending=await tx.query<{id:string}>(`SELECT t.id FROM tasks t WHERE t.available_at<=now() AND (
    (t.state IN ('queued','retry_scheduled') AND t.external_state='none') OR
    (t.state IN ('waiting_external','reconciling') AND (
-    (t.kind IN ('rag.document-ingest','text.ingest') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
+    (t.kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
     (t.kind='processing.node-start' AND t.external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     (t.kind=$2 AND t.external_reference='funasr:'||t.id::text))) OR

@@ -4,7 +4,7 @@ import type {AppConfig} from '../../config/config.js';
 import {canonical,digest,seal,unseal} from '../../lib/crypto.js';
 import {validateExtractionResponse,type ExtractionResponse,type FileContext} from '../../integrations/document-extraction.js';
 import {DomainError,transaction} from '../identity/store.js';
-import {enqueueIntent,event,parserRequestId} from '../tasks/model.js';
+import {enqueueIntent,event,extractOriginalKind,parserRequestId} from '../tasks/model.js';
 import {decodeDocumentReference,encodeDocumentReference} from './document-reference.js';
 
 export interface CallbackInbox {
@@ -44,7 +44,7 @@ export class DocumentCallbacks {
   await tx.query('UPDATE document_parse_callbacks SET job_id=$2 WHERE id=$1',[row.id,jobId]);
  }
  async authorize(id:string,token:string){
-  const row=(await this.pool.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE id=$1',[id])).rows[0];
+  const row=(await this.pool.query<CallbackInbox & {kind:string|null}>('SELECT c.*,t.kind FROM document_parse_callbacks c LEFT JOIN tasks t ON t.id=c.task_id WHERE c.id=$1',[id])).rows[0];
   if(!row||row.token_hash.length!==64||!/^[A-Za-z0-9_-]{43}$/.test(token)||!timingSafeEqual(Buffer.from(row.token_hash),Buffer.from(digest(token))))throw new DomainError(404,'DOCUMENT_CALLBACK_NOT_FOUND');
   return row;
  }
@@ -56,7 +56,7 @@ export class DocumentCallbacks {
   if(Buffer.byteLength(JSON.stringify(body))>initial.max_response_bytes)throw new DomainError(413,'DOCUMENT_CALLBACK_TOO_LARGE');
   let result:ExtractionResponse|null=null;
   if(b.state==='completed'){
-   try{result=validateExtractionResponse(b.result,initial.contexts);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
+   try{result=validateExtractionResponse(b.result,initial.contexts,initial.kind===extractOriginalKind);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
   }
   const jobId=b.job_id,resultHash=digest(canonical({job:b.job_id,state:b.state,result,error:b.error??null}));
   const received=await transaction(this.pool,async tx=>{
@@ -67,7 +67,7 @@ export class DocumentCallbacks {
    const duplicate=Boolean(row.result_hash);
    if(duplicate&&row.result_hash!==resultHash)throw new DomainError(409,'DOCUMENT_CALLBACK_EVENT_CONFLICT');
    let rebound=false;
-   if(task&&['rag.document-ingest','text.ingest'].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
+   if(task&&['rag.document-ingest','text.ingest','content-asset.extract-original'].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
     let reference;
     try{reference=decodeDocumentReference(task.external_reference);}catch{throw new DomainError(409,'DOCUMENT_CALLBACK_CONTEXT_CONFLICT');}
     // The authenticated inbox belongs to one immutable submission. A late callback

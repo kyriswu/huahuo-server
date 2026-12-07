@@ -1,3 +1,4 @@
+import { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { LinkExtractionJobs } from '../content-assets/link-import.js';
 import { LinkMediaJobs } from '../content-assets/link-media.js';
 import { ContentAssetService } from '../content-assets/service.js';
@@ -39,6 +40,7 @@ export class TaskWorkers {
  private computeCollectionActive = false;
  private readonly uploads?:RedisTemporaryUploads;private readonly uploadCleaner?:TemporaryUploadCleaner;
  private draining?:Promise<void>;private closing?:Promise<void>;private active=0;
+ private readonly fileExtraction:AssetFileExtractionJobs;
  private readonly nodeJobs:ProcessingNodeJobs;
  readonly connection:Redis;readonly workers:Worker[];private stopping=false;private readonly contentAssetIndex:ContentAssetIndexJobs;private readonly textIngestion:TextIngestionJobs;
  constructor(
@@ -55,6 +57,7 @@ export class TaskWorkers {
   const videoJobs = audioStorage && new VideoTranscriptionJobs(pool,config,audioStorage);
   const linkMedia = audioStorage && new LinkMediaJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
+  this.fileExtraction = new AssetFileExtractionJobs(pool,config,storageFor(config),assets);
   const linkJobs = new LinkExtractionJobs(assets,
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
@@ -87,7 +90,7 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
@@ -170,7 +173,7 @@ export class TaskWorkers {
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }

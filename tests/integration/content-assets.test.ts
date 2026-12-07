@@ -203,7 +203,7 @@ it('skips disabled automatic tags while preserving ContentAsset saves, content e
  expect(current).toMatchObject({title:'renamed',parts:{raw:{contentMarkdown:'second body'}}});
  expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[created.contentAssetId])).rows[0].n).toBe(0);
  expect((await root.query('SELECT count(*)::int n FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[created.contentAssetId])).rows[0].n).toBe(2);
- expect((await root.query('SELECT kind FROM tasks WHERE user_id=$1 ORDER BY created_at',[u.userId])).rows.map(t=>t.kind)).toEqual(['kb.content-asset-index','kb.content-asset-index']);
+ expect((await root.query('SELECT kind FROM tasks WHERE user_id=$1 ORDER BY kind',[u.userId])).rows.map(t=>t.kind)).toEqual(['content-asset.initial-outline','kb.content-asset-index','kb.content-asset-index']);
  const key=randomUUID();
  await expect(service.requestTagExtraction(u.scope,created.contentAssetId,key)).rejects.toMatchObject({statusCode:503,code:'TAG_PROVIDER_UNAVAILABLE'});
  expect((await root.query('SELECT count(*)::int n FROM api_idempotency WHERE key=$1',[key])).rows[0].n).toBe(0);
