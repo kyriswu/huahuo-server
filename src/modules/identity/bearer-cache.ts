@@ -11,7 +11,8 @@ export class BearerCache {
   private readonly prefix: string;
 
   constructor(private readonly redis: Redis, namespace: string, keyId: string, private readonly onError: () => void) {
-    this.prefix = `${namespace}:auth:bearer:v1:${keyId}:`;
+    // Only Web admissions may skip PostgreSQL. Legacy keys also contained App sessions.
+    this.prefix = `${namespace}:auth:bearer:web:v1:${keyId}:`;
   }
 
   async read(hash: string): Promise<Admission | undefined> {

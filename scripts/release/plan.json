@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-asset-link-cards",
-  "baseRevision": "f391e94f59cfdf6493bd5822298d78520edb26d3",
+  "id": "20261207-single-app-session",
+  "baseRevision": "76aba949457a63d07e619df0a2d9622ea7d93698",
   "services": [
     "api-server",
     "admin",
@@ -9,11 +9,13 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261207-asset-link-cards/verify-db.sql",
+    "migrations": [
+      "0020_session_replaced_by_login.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261207-single-app-session/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "资产列表和详情读取已有导入任务的渠道与原标题快照，复用原文地址和资源引用。旧链接缺少快照时按接口契约返回缺省值。"
+      "reason": "新增布尔字段使用常量默认值 false。已有账号下次成功登录 App 时，由登录事务记录被其他安装替换的会话。"
     }
   },
   "configuration": {

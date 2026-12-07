@@ -68,8 +68,8 @@ describe('unified users and authentication schema', () => {
     const userId = await insertFixtureUser(root), sessionId = randomUUID();
     const bearer = await insertFixtureSession(root, userId, sessionId);
     expect(await identity.authenticate(`Bearer ${bearer}`, 'users-fixture')).toMatchObject({ userId, sessionId });
-    const session = (await root.query('SELECT client_type,client_id,access_jti,access_hash FROM user_sessions WHERE id=$1', [sessionId])).rows[0];
-    expect(session).toMatchObject({ client_type: 'app', access_jti: sessionId, access_hash: hash(bearer) });
+    const session = (await root.query('SELECT client_type,client_id,access_jti,access_hash,replaced_by_login FROM user_sessions WHERE id=$1', [sessionId])).rows[0];
+    expect(session).toMatchObject({ client_type: 'app', access_jti: sessionId, access_hash: hash(bearer), replaced_by_login: false });
     expect(session.client_id).toBeTruthy();
     await root.query('UPDATE user_sessions SET access_jti=$2 WHERE id=$1', [sessionId,randomUUID()]);
     await expect(identity.authenticate(`Bearer ${bearer}`, 'users-fixture')).rejects.toMatchObject({ statusCode: 401 });

@@ -30,7 +30,8 @@ function fixture(existing=false){
    if(sql.startsWith('INSERT INTO user_identities')){state.existing=true;state.identityId=String(values[0]);return result();}
    if(sql.startsWith('UPDATE user_identities'))return result();
    if(sql.startsWith('SELECT id FROM users'))return result(state.status==='active'&&!state.deleted?[{id:state.userId}]:[]);
-   if(sql.startsWith('SELECT count(DISTINCT client_id)'))return result([{count:session&&!session.revoked?1:0}]);
+   // This fixture signs in one installation. Multi-device replacement uses real sessions in the integration suite.
+   if(sql.startsWith('SELECT 1 FROM user_sessions')&&sql.includes('s.replaced_by_login'))return result();
    if(sql.startsWith('SELECT id FROM workspaces'))return result([{id:'11111111-1111-4111-8111-111111111111'}]);
    if(sql.startsWith('INSERT INTO user_sessions')){session={id:String(values[0]),user_id:String(values[1]),accessJti:String(values[4]),accessHash:String(values[5]),revoked:false};state.sessionExpiresAt=values[7] as Date;return result();}
    if(sql.startsWith('INSERT INTO refresh_tokens')){refreshes.set(String(values[0]),{session_id:String(values[1]),consumed_at:null,valid:true});return result();}

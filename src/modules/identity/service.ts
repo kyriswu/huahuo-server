@@ -2,6 +2,7 @@ import { digest, seal, unseal, canonical } from '../../lib/crypto.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
+import { errors as jwtErrors } from 'jose';
 import type { AppConfig } from '../../config/config.js';
 import { createSmsProvider, type SmsProvider } from '../../integrations/sms.js';
 import { SmsProviderError } from '../../integrations/aliyun-sms.js';
@@ -14,8 +15,6 @@ export type ClientType='app'|'web';
 export interface LoginInput { phone:string; smsRequestId:string; smsCode:string; clientType:ClientType; clientId:string; agreementAccepted:boolean; agreementVersion:string; privacyVersion:string; clientVersion:string; timeZone?:string; }
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
 export interface IdentityOptions { sms?: SmsProvider; }
-const maxAppDevicesPerUser = 3;
-
 const lockSessionChanges = (tx: pg.PoolClient, userId: string) => lock(tx, `auth.logout:${userId}`);
 
 export class IdentityService {
@@ -96,11 +95,10 @@ export class IdentityService {
           await tx.query("INSERT INTO user_identities(id,user_id,provider,subject_hash,subject_masked,verified_at) VALUES($1,$2,'phone',$3,$4,now())",[randomUUID(),userId,subjectHash,maskedPhone(phone)]);
         }
         // Match protected writes: lock the affected sessions before locking the user.
-        const hasDeviceSlot = firstLogin || input.clientType === 'web' || await this.reserveAppDevice(tx, userId, input.clientId);
+        if (!firstLogin && input.clientType === 'app') await this.replaceAppSessions(tx, userId, input.clientId);
         // An existing suspended/deleted identity is not a new account.
         const user=await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE",[userId]);
         if(!user.rowCount)throw new DomainError(403,'AUTH_ACCOUNT_DISABLED');
-        if (!hasDeviceSlot) throw new DomainError(409, 'AUTH_DEVICE_LIMIT_REACHED');
         if(identity)await tx.query('UPDATE user_identities SET verified_at=coalesce(verified_at,now()),updated_at=now() WHERE id=$1',[identity.id]);
         await ensureDefault(tx,userId);
         const sessionId=randomUUID(),accessJti=randomUUID(),sessionExpiresAt=new Date(Date.now()+this.jwtSettings.refreshTtlSeconds*1000),pair=await this.makePair(userId,accessJti,false,sessionExpiresAt);
@@ -117,33 +115,26 @@ export class IdentityService {
       return result;
     });
   }
-  private async reserveAppDevice(tx: pg.PoolClient, userId: string, clientId: string): Promise<boolean> {
+  private async replaceAppSessions(tx: pg.PoolClient, userId: string, clientId: string): Promise<void> {
     // Hold the account lock through session creation, including while competing with logout.
     await lockSessionChanges(tx, userId);
-    const replaced = await tx.query<{ access_hash: string }>(`
-      UPDATE user_sessions SET revoked_at = now()
-      WHERE user_id = $1 AND client_type = 'app' AND client_id = $2
-        AND revoked_at IS NULL AND expires_at > now()
-      RETURNING access_hash`, [userId, clientId]);
-    if (replaced.rows.length > 0) {
-      const cache = this.bearerCache;
-      if (cache) afterCommit(tx, () => cache.invalidate(replaced.rows.map(row => row.access_hash)));
-      return true;
-    }
-
-    const devices = await tx.query<{ count: number }>(`
-      SELECT count(DISTINCT client_id)::integer AS count FROM user_sessions
-      WHERE user_id = $1 AND client_type = 'app' AND revoked_at IS NULL AND expires_at > now()`, [userId]);
-    return devices.rows[0]!.count < maxAppDevicesPerUser;
+    await tx.query(`
+      UPDATE user_sessions SET revoked_at = now(), replaced_by_login = (client_id <> $2)
+      WHERE user_id = $1 AND client_type = 'app'
+        AND revoked_at IS NULL AND expires_at > statement_timestamp()`, [userId, clientId]);
   }
 
   async authenticate(authorization: string | undefined, traceId:string, cacheBearer = false):Promise<Scope> {
     const access=authorization?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/)?.[1];
     if(!access)throw new DomainError(401,'UNAUTHORIZED');
+    const hash = digest(access);
     let claims;
     try { claims=await verifyAccessToken(await this.jwtKeys,this.jwtSettings,access); }
-    catch { throw new DomainError(401,'AUTH_TOKEN_INVALID'); }
-    const hash = digest(access);
+    catch (error) {
+      // A genuine device may have been replaced while its short-lived JWT was expiring.
+      if (error instanceof jwtErrors.JWTExpired) await this.checkSessionReplacement(hash);
+      throw new DomainError(401,'AUTH_TOKEN_INVALID');
+    }
     const cache = cacheBearer ? this.bearerCache : undefined;
     const cached = await cache?.read(hash);
     if (cached?.userId === claims.sub && claims.exp * 1000 > Date.now()) return Object.freeze({ ...cached, traceId });
@@ -151,8 +142,8 @@ export class IdentityService {
     // Activity is approximate metadata: update at most once a minute and never
     // wait for a business transaction's row lock.
     // A data-modifying CTE runs even when its RETURNING rows are not consumed.
-    const r=await this.pool.query<{id:string;user_id:string;valid_until:Date}>(`WITH admitted AS MATERIALIZED (
-      SELECT s.id,s.user_id,least(s.access_expires_at,s.expires_at) AS valid_until
+    const r=await this.pool.query<{id:string;user_id:string;client_type:ClientType;valid_until:Date}>(`WITH admitted AS MATERIALIZED (
+      SELECT s.id,s.user_id,s.client_type,least(s.access_expires_at,s.expires_at) AS valid_until
       FROM user_sessions s JOIN users u ON u.id=s.user_id
       WHERE u.status='active' AND u.deleted_at IS NULL AND s.access_jti=$1 AND s.user_id=$2 AND s.access_hash=$3
         AND s.revoked_at IS NULL AND s.access_expires_at>statement_timestamp() AND s.expires_at>statement_timestamp()
@@ -164,12 +155,26 @@ export class IdentityService {
         FOR NO KEY UPDATE OF candidate SKIP LOCKED
       )
       RETURNING s.id
-    ) SELECT id,user_id,valid_until FROM admitted`,[claims.jti,claims.sub,hash]);
+    ) SELECT id,user_id,client_type,valid_until FROM admitted`,[claims.jti,claims.sub,hash]);
     const row = r.rows[0];
-    if(!row)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+    if (!row) {
+      await this.checkSessionReplacement(hash);
+      throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+    }
     const admission = { userId: row.user_id, sessionId: row.id };
-    await cache?.remember(hash, admission, checkedAt, Math.min(row.valid_until.getTime(), claims.exp * 1000));
+    if (row.client_type === 'web') {
+      await cache?.remember(hash, admission, checkedAt, Math.min(row.valid_until.getTime(), claims.exp * 1000));
+    }
     return Object.freeze({ ...admission, traceId });
+  }
+
+  private async checkSessionReplacement(accessHash: string): Promise<void> {
+    const replaced = await this.pool.query(`
+      SELECT 1 FROM user_sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.access_hash = $1 AND s.client_type = 'app' AND s.replaced_by_login
+        AND s.revoked_at IS NOT NULL AND s.expires_at > statement_timestamp()
+        AND u.status = 'active' AND u.deleted_at IS NULL`, [accessHash]);
+    if (replaced.rowCount) throw new DomainError(401, 'AUTH_SESSION_REPLACED');
   }
   async invalidateBearerEvent(payload: string): Promise<void> {
     if (!this.bearerCache) return;
@@ -188,10 +193,11 @@ export class IdentityService {
       const found=await tx.query<{session_id:string;consumed_at:Date|null;valid:boolean}>('SELECT session_id,consumed_at,expires_at>now() valid FROM refresh_tokens WHERE token_hash=$1 FOR UPDATE',[digest(refresh)]);
       if(!found.rows[0] || !found.rows[0].valid)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
       const checkedAt = Date.now();
-      const r=await tx.query<{id:string;user_id:string;valid:boolean;revoked_at:Date|null;expires_at:Date;access_hash:string}>("SELECT s.id,s.user_id,s.expires_at,s.expires_at>now() valid,s.revoked_at,s.access_hash FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE s.id=$1 FOR UPDATE OF s",[found.rows[0].session_id]);
+      const r=await tx.query<{id:string;user_id:string;client_type:ClientType;valid:boolean;revoked_at:Date|null;replaced_by_login:boolean;expires_at:Date;access_hash:string}>("SELECT s.id,s.user_id,s.expires_at,s.expires_at>now() valid,s.revoked_at,s.access_hash,s.client_type,s.replaced_by_login FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE s.id=$1 FOR UPDATE OF s",[found.rows[0].session_id]);
       const s=r.rows[0];
       if(!s)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
-      const cache = this.bearerCache;
+      if (s.valid && s.revoked_at && s.replaced_by_login) throw new DomainError(401,'AUTH_SESSION_REPLACED');
+      const cache = s.client_type === 'web' ? this.bearerCache : undefined;
       if(found.rows[0].consumed_at){
         await tx.query('UPDATE user_sessions SET revoked_at=coalesce(revoked_at,now()) WHERE id=$1',[s.id]);
         await audit(tx,{userId:s.user_id,sessionId:s.id,traceId},'auth.refresh_reuse',s.id);
