@@ -18,16 +18,19 @@ const hosts = {
   xiaoyuzhou: ['www.xiaoyuzhoufm.com', 'xiaoyuzhoufm.com'],
 } as const;
 export type Platform = keyof typeof hosts | 'huahuo';
-export function identifyPlatform(input: string, huahuoHost?: string): Platform {
-  let url: URL;
-  try { url = new URL(input); } catch { throw new LinkError('LINK_UNSUPPORTED'); }
-  if (!['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password)
-    throw new LinkError('LINK_UNSUPPORTED');
+export function linkPlatformForUrl(input: string, huahuoHost?: string): Platform | undefined {
+  const url = URL.parse(input);
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password) return;
   for (const [platform, domains] of Object.entries(hosts)) {
     if ((domains as readonly string[]).includes(url.hostname)) return platform as Platform;
   }
   if (huahuoHost && url.hostname === huahuoHost) return 'huahuo';
-  throw new LinkError('LINK_UNSUPPORTED');
+}
+
+export function identifyPlatform(input: string, huahuoHost?: string): Platform {
+  const platform = linkPlatformForUrl(input, huahuoHost);
+  if (!platform) throw new LinkError('LINK_UNSUPPORTED');
+  return platform;
 }
 
 const errors = {

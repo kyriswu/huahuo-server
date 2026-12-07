@@ -199,6 +199,7 @@ it('rejects malformed and cross-account cursors without exposing another user’
 it('keeps SQL round trips bounded and independent of page length', async () => {
   const small = await fixture(), full = await fixture();
   await seed(small, 1); await seed(full, 21);
+  await root.query("UPDATE content_assets SET asset_kind='link' WHERE user_id=ANY($1::uuid[])", [[small.scope.userId, full.scope.userId]]);
   const measure = async (f: Fixture) => {
     const client = await pool.connect(), original = client.query.bind(client);
     let count = 0;
@@ -241,6 +242,7 @@ it('returns the persisted asset kind and content status in both list and detail 
     { assetKind: 'image', sourceKind: 'link', sourceId: 'https://example.invalid/image.png', contentStatus: 'ready' },
     { assetKind: 'audio', sourceKind: 'recording', sourceId: null, contentStatus: 'processing' },
     { assetKind: 'link', sourceKind: 'manual', sourceId: 'https://example.invalid/article', contentStatus: 'failed' },
+    { assetKind: 'link', sourceKind: 'link', sourceId: 'https://xhslink.com/a/preview', contentStatus: 'processing' },
     { assetKind: 'file', sourceKind: 'link', sourceId: 'https://example.invalid/report.pdf', contentStatus: 'processing' },
     { assetKind: 'file', sourceKind: 'import', sourceId: 'https://example.invalid/document', contentStatus: 'ready' },
   ];
@@ -256,6 +258,7 @@ it('returns the persisted asset kind and content status in both list and detail 
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toEqual(cases.map((item, index) => expect.objectContaining({
       contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
+      iconUrl: item.sourceId?.includes('xhslink.com') ? expect.stringContaining('xiaohongshu.com/') : null, subtitle: null,
     })));
     const audio = list.json().data.items.find((item: { assetKind: string }) => item.assetKind === 'audio');
     expect(audio.durationMs).toBe('0');
@@ -268,6 +271,8 @@ it('returns the persisted asset kind and content status in both list and detail 
         contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
       });
       if (item.contentStatus === 'processing' || item.contentStatus === 'failed') expect(data.content).toBeNull();
+      expect(data.iconUrl ?? null).toBe(list.json().data.items[index].iconUrl);
+      expect(data).not.toHaveProperty('subtitle');
       if (item.assetKind === 'creative') expect(data.content).toEqual({ text: '', format: 'markdown', resources: [] });
       if (item.assetKind === 'image') expect(data.content).toMatchObject({ sourceUrl: item.sourceId, resources: [] });
       const tags = await app.inject({ url: `${url}/${ids[index]}/tags`, headers });
@@ -310,7 +315,7 @@ it('persists link creation and returns ready content status for saved text and i
     expect(unsafeLink.statusCode, unsafeLink.body).toBe(200);
     const unsafeDetail = await assertSaved(unsafeLink.json().data.contentAssetId, 'link', { text: 'Already saved', format: 'markdown' });
     expect(unsafeDetail.content.sourceUrl ?? null).toBeNull();
-    const legacyUrl = 'https://example.invalid/article?id=19';
+    const legacyUrl = 'https://xhslink.com/a/19';
     const legacy = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
       payload: { title: 'Legacy body link', assetKind: 'link', parts: { raw: `[打开链接](<${legacyUrl}>)\n\n想法` } } });
     expect(legacy.statusCode, legacy.body).toBe(200);
@@ -320,7 +325,10 @@ it('persists link creation and returns ready content status for saved text and i
     expect(links.statusCode, links.body).toBe(200);
     const linkItems = links.json().data.items;
     expect(linkItems).toHaveLength(4);
-    expect(linkItems.find((item: { contentAssetId: string }) => item.contentAssetId === legacyId).sourceRef.id).toBe(legacyUrl);
+    const legacyItem = linkItems.find((item: { contentAssetId: string }) => item.contentAssetId === legacyId);
+    expect(legacyItem).toMatchObject({ sourceRef: { id: legacyUrl }, iconUrl: expect.stringContaining('xiaohongshu.com/'), subtitle: null });
+    const legacyDetail = await app.inject({ url: url + '/' + legacyId, headers });
+    expect(legacyDetail.json().data).toMatchObject({ iconUrl: legacyItem.iconUrl, content: { sourceUrl: legacyUrl } });
     expect(linkItems.find((item: { contentAssetId: string }) => item.contentAssetId === unsafeDetail.contentAssetId).sourceRef).toBeNull();
     expect(linkItems.filter((item: { sourceRef: { id: string } | null }) => item.sourceRef?.id === 'https://example.invalid/source')).toHaveLength(2);
     const sourceUrl = 'https://example.invalid/original.pdf';

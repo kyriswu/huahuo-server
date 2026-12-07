@@ -4,7 +4,7 @@ import MarkdownIt from 'markdown-it';
 import { DomainError } from '../identity/store.js';
 import { assetKinds, type AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
-import { contentAssetSourceUrl } from './source-url.js';
+import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
 import { contentAssetWordCount } from './content-asset-word-count.js';
 
 export const CONTENT_ASSET_PAGE_SIZE = 20;
@@ -54,7 +54,7 @@ interface ContentAssetListRow {
   content_asset_id: string; active_folder_id: string | null; title: string; state: string; content_asset_revision_id: string;
   etag: string; asset_kind: AssetKind; processing_status: ContentStatus; source_kind: string; source_id: string | null; created_at: Date; updated_at: Date;
   original_resource_id: string | null; cursor_updated_at: string; content_cursor: string; preview_markdown: string | null;
-  tag_names: string[]; image_ids: string[]; icon_id: string | null; duration_ms: unknown; duration_seconds: unknown;
+  tag_names: string[]; image_ids: string[]; icon_ids: string[]; duration_ms: unknown; duration_seconds: unknown;
   raw_revision: string | null; uncounted_markdown: string | null; legacy_link: string | null; has_more: boolean;
 }
 
@@ -88,6 +88,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, after?.contentAssetId]);
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
+  const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
   const result = await tx.query<ContentAssetListRow>(`WITH candidates AS MATERIALIZED (
       SELECT asset.user_id,asset.content_asset_id,asset.folder_id,asset.title,asset.state,asset.content_asset_revision_id,asset.etag,asset.asset_kind,asset.processing_status,asset.source_kind,asset.source_id,asset.created_at,asset.updated_at,
         to_char(asset.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at
@@ -102,7 +103,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       part.part_revision_id AS raw_revision,
       CASE WHEN part.part_revision_id <> ALL($${revisionParam}::uuid[]) THEN part.content_markdown END AS uncounted_markdown,
       CASE WHEN page.asset_kind='link' AND part.content_markdown LIKE '[打开链接](<%'
-        THEN substring(split_part(part.content_markdown, E'\\n\\n', 1) FROM '^\\[打开链接\\]\\(<([^<>[:space:]]+)>\\)$')
+        THEN substring(part.content_markdown FROM $${legacyLinkParam}::text)
       END AS legacy_link,
       ARRAY(SELECT t.display_name FROM content_asset_tags membership
         JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=page.user_id
@@ -112,10 +113,10 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
         WHERE page.asset_kind='image' AND ref.content_asset_id=page.content_asset_id AND r.mime_type ILIKE 'image/%'
           AND ((ref.usage='original' AND (ref.anchor IS NULL OR ref.anchor='raw')) OR (ref.usage='inline-image' AND ref.anchor='raw'))
         GROUP BY ref.resource_id ORDER BY min(ref.ref_order)) AS image_ids,
-      (SELECT ref.resource_id FROM content_asset_resource_refs ref
+      ARRAY(SELECT ref.resource_id FROM content_asset_resource_refs ref
         JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=page.user_id AND r.status='ready'
         WHERE page.asset_kind IN ('link','file') AND ref.content_asset_id=page.content_asset_id
-          AND ref.usage='icon' AND r.mime_type ILIKE 'image/%' ORDER BY ref.ref_order LIMIT 1) AS icon_id,
+          AND ref.usage='icon' AND r.mime_type ILIKE 'image/%' ORDER BY ref.ref_order) AS icon_ids,
       audio.resource_id AS original_resource_id, audio.duration_ms,
       coalesce(transcript.transcript->'durationSeconds', (
         SELECT j.transcript->'durationSeconds' FROM funasr_jobs j JOIN tasks task ON task.id=j.task_id AND task.user_id=page.user_id
@@ -148,7 +149,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       ...(asset.original_resource_id ? {originalResourceId:asset.original_resource_id} : {}),
       ...(asset.asset_kind === 'audio' ? { durationMs: audioDuration(asset) } : {}),
       ...(asset.asset_kind === 'image' ? { imageCount: String(asset.image_ids.length) } : {}),
-      imageResourceIds: asset.image_ids, iconResourceId: asset.icon_id,
+      imageResourceIds: asset.image_ids, iconResourceIds: asset.icon_ids,
       tags: asset.tag_names.map(displayName => ({ displayName })),
       wordCount: String(asset.raw_revision ? counts.get(asset.raw_revision)! : 0),
       contentAssetId: asset.content_asset_id, folderId: asset.active_folder_id, title: asset.title, state: asset.state,

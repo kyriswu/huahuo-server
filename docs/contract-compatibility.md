@@ -444,7 +444,8 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | 全部 | `tags` 返回全部有效标签，每项含 `displayName`，无标签时为 `[]`。`wordCount` 为全文可见文字的字数，空正文为 `"0"`。 |
 | 图片 | `imageCount` 为图片总数。`thumbnails` 按展示顺序返回全部可直接加载的缩略图，每项含 `url`。无图时分别为 `"0"` 和 `[]`。历史图片缺少可直读地址时仍计入总数。 |
 | 音频 | 有关联原音时返回 UUID 字符串 `originalResourceId`，App 据此取得播放地址。`durationMs` 返回毫秒数，如 `"83500"`。原文件和转写均无时长时返回 `"0"`，App 按未知时长展示。 |
-| 链接、文件 | 链接资产的 `sourceRef.id` 提供可打开的 HTTP(S) 原文地址。链接和文件资产有可用图标时，`iconUrl` 提供可直接加载的地址。 |
+| 全部 | 每项固定返回 `iconUrl` 和 `subtitle`。链接复用详情的渠道图标和识别时保存的原文标题，链接和文件也可展示已关联的图标。每个字段独立取值，取不到时为 JSON `null`。 |
+| 链接 | `sourceRef.id` 提供可打开的 HTTP(S) 原文地址，供跳转和副标题缺失时展示。 |
 
 字数取当前 `raw` 正文。列表按正文修订复用已算出的字数，编辑或转写写入新修订后会重新计数，历史资产可直接读取。 [字数计算](../src/modules/content-assets/content-asset-word-count.ts)
 

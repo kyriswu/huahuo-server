@@ -72,11 +72,62 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   expect(asset.parts.raw?.contentMarkdown).toBe(raw);
   const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{title:'新标题',parts:{raw:raw+' edited'}},asset.etag,randomUUID());
   expect((await get(taskId)).json().data.result).toEqual({...result,title:'新标题',markdown:raw+' edited'});
+  const detailUrl='/api/v1/content-assets/'+result.contentAssetId;
+  const detail=await api.inject({url:detailUrl,headers});
+  expect(detail.statusCode,detail.body).toBe(200);
+  expect(detail.json().data).toMatchObject({title:'新标题',subtitle:'article',
+   iconUrl:expect.stringMatching(/^https:\/\/res\.wx\.qq\.com\//u),content:{sourceUrl:origin}});
+  expect(detail.json().data).not.toHaveProperty('linkPlatform');
+  expect((await api.inject({url:detailUrl,headers:fixtureScopeHeaders(other.bearer)})).statusCode).toBe(404);
+  const list=async (h=headers)=>{
+   const response=await api.inject({url:'/api/v1/content-assets',headers:h});
+   expect(response.statusCode,response.body).toBe(200);
+   return response.json().data.items;
+  };
+  const [listed]=await list();
+  expect(listed).toMatchObject({contentAssetId:result.contentAssetId,title:'新标题',
+   iconUrl:detail.json().data.iconUrl,subtitle:detail.json().data.subtitle});
+  expect(listed).not.toHaveProperty('linkPlatform');
+  const otherLink=await contentAssets.createContentAsset(other.scope,{title:'手动链接',assetKind:'link',
+   sourceId:origin,parts:{raw:'另一账号的正文'}},randomUUID());
+  expect(await list(fixtureScopeHeaders(other.bearer))).toMatchObject([
+   {contentAssetId:otherLink.contentAssetId,iconUrl:listed.iconUrl,subtitle:null},
+  ]);
+  // Early imports recorded the channel before they began snapshotting the title.
+  await root.query("UPDATE content_jobs SET outline_task_id=NULL WHERE task_id=$1",[taskId]);
+  const legacyDetail=(await api.inject({url:detailUrl,headers})).json().data;
+  expect(legacyDetail.iconUrl).toBe(detail.json().data.iconUrl);
+  expect(legacyDetail).not.toHaveProperty('subtitle');
+  expect(await list()).toMatchObject([{contentAssetId:result.contentAssetId,iconUrl:legacyDetail.iconUrl,subtitle:null}]);
   expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
   expect((await post(origin,key)).json().data).toEqual({taskId});
   expect((await pool.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1',[f.userId])).rows[0].n).toBe(1);
   await contentAssets.deleteContentAsset(f.scope,result.contentAssetId,edited.etag,randomUUID());
   expect((await get(taskId)).statusCode).toBe(404);
+ } finally {await api.close();}
+});
+it('uses the original URL to recover a channel icon for links saved without import metadata',async()=>{
+ const f=await fixture(),api=await buildApiServer({config:cfg});
+ try {
+  for(const [sourceId,hasIcon] of [
+   ['https://xhslink.com/a/example',true],
+   ['https://xhslink.com.example.org/a/example',false],
+  ] as const){
+   const link=await contentAssets.createContentAsset(f.scope,{title:'自己的标题',assetKind:'link',sourceKind:'link',
+    sourceId,parts:{raw:'正文'}},randomUUID());
+   const response=await api.inject({url:'/api/v1/content-assets/'+link.contentAssetId,headers:fixtureScopeHeaders(f.bearer)});
+   expect(response.statusCode,response.body).toBe(200);
+   const data=response.json().data;
+   expect(data.content.sourceUrl).toBe(sourceId);
+   expect(data).not.toHaveProperty('subtitle');
+   if(hasIcon) expect(new URL(data.iconUrl).hostname).toBe('picasso-static.xiaohongshu.com');
+   else expect(data).not.toHaveProperty('iconUrl');
+   const list=await api.inject({url:'/api/v1/content-assets',headers:fixtureScopeHeaders(f.bearer)});
+   expect(list.statusCode,list.body).toBe(200);
+   expect(list.json().data.items).toContainEqual(expect.objectContaining({
+    contentAssetId:link.contentAssetId,iconUrl:data.iconUrl??null,subtitle:null,
+   }));
+  }
  } finally {await api.close();}
 });
 it.each(['default','custom','retry','edit','legacy'])('generates the link outline independently: %s',async mode=>{

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-home-asset-list",
-  "baseRevision": "11d564b4d0cb3f34e25e011859f3af88a70fbae2",
+  "id": "20261207-asset-link-cards",
+  "baseRevision": "f391e94f59cfdf6493bd5822298d78520edb26d3",
   "services": [
     "api-server",
     "admin",
@@ -10,10 +10,10 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261207-asset-link-cards/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "首页列表从当前正文、标签、资源引用和转写记录读取展示字段，沿用现有表结构和数据。"
+      "reason": "资产列表和详情读取已有导入任务的渠道与原标题快照，复用原文地址和资源引用。旧链接缺少快照时按接口契约返回缺省值。"
     }
   },
   "configuration": {

@@ -1,9 +1,10 @@
 import { Type } from '@sinclair/typebox';
+import { linkChannelIconUrl } from './link-card.js';
 import { DomainError, type Scope } from '../identity/store.js';
 import { Id, Strict } from '../identity/schemas.js';
 import type { StorageService } from '../storage/service.js';
 import type { ContentAssetService } from './service.js';
-import { contentAssetSourceUrl } from './source-url.js';
+import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
 
 export const ContentAssetDisplayContentSchema = Type.Object({
   text: Type.Union([Type.String(), Type.Null()]),
@@ -25,25 +26,27 @@ export const ContentAssetDisplayContentSchema = Type.Object({
 
 type Detail = Awaited<ReturnType<ContentAssetService['getContentAsset']>>;
 
-export async function contentAssetDisplayContent(
-  storage: StorageService, scope: Scope, asset: Omit<Detail, 'audioTranscript'>, transcript: Detail['audioTranscript'],
+export async function contentAssetDetailView(
+  storage: StorageService, scope: Scope, asset: Omit<Detail, 'audioTranscript' | 'linkPlatform'>,
+  transcript: Detail['audioTranscript'], linkPlatform?: string,
 ) {
-  if (asset.state !== 'active') return null;
-  const processingIncomplete = asset.contentStatus === 'processing' || asset.contentStatus === 'failed';
-  if (processingIncomplete && asset.sourceKind !== 'recorder_card') return null;
-
+  const isLink = asset.assetKind === 'link';
+  const hideContent = asset.sourceKind !== 'recorder_card' && (asset.contentStatus === 'processing' || asset.contentStatus === 'failed');
+  if (asset.state !== 'active' || (hideContent && !isLink)) return { content: null };
   const raw = asset.parts.raw?.contentMarkdown ?? '';
   const text = transcript?.text ?? (asset.assetKind === 'creative' || raw.trim() ? raw : null);
   const format = transcript ? 'text' : text === null ? null : 'markdown';
-  const sourceUrl = asset.assetKind === 'link' || asset.assetKind === 'file' || asset.assetKind === 'image'
-    ? contentAssetSourceUrl(asset.sourceRef?.id) : undefined;
+  const hasSourceUrl = isLink || asset.assetKind === 'file' || asset.assetKind === 'image';
+  const sourceUrl = hasSourceUrl ? contentAssetSourceUrl(asset.sourceRef?.id)
+    ?? (isLink ? contentAssetSourceUrl(legacyLinkMarkdownUrl.exec(raw)?.[1]) : undefined) : undefined;
+  const channelIcon = isLink ? linkChannelIconUrl(linkPlatform, sourceUrl) : undefined;
   const refs = asset.resourceRefs.filter(ref => {
+    if (hideContent) return !channelIcon && ref.usage === 'icon' && ref.mimeType.toLowerCase().startsWith('image/');
     if (ref.usage === 'inline-image') return false;
     if (asset.assetKind === 'audio') return ref.usage === 'original' && ref.mimeType.startsWith('audio/');
     if (asset.assetKind === 'image') return ref.mimeType.startsWith('image/');
     return true;
   });
-  if (text === null && !sourceUrl && refs.length === 0) return null;
 
   const links = new Map<string, Awaited<ReturnType<StorageService['playbacks']>>[number]>();
   try {
@@ -56,13 +59,16 @@ export async function contentAssetDisplayContent(
     if (!(error instanceof DomainError) || error.code !== 'DIRECT_READ_NOT_CONFIGURED') throw error;
   }
 
-  return {
+  const resources = refs.map(({ resourceId, mimeType, usage, alt }) => ({
+    resourceId, mimeType, usage, alt,
+    url: links.get(resourceId)?.url ?? null,
+    expiresAt: links.get(resourceId)?.expiresAt ?? null,
+  }));
+  const iconUrl = isLink ? channelIcon ?? resources.find(ref => ref.usage === 'icon'
+    && ref.mimeType.toLowerCase().startsWith('image/') && ref.url?.startsWith('https://'))?.url : undefined;
+  const content = hideContent || (text === null && !sourceUrl && !resources.length) ? null : {
     text, format,
-    resources: refs.map(({ resourceId, mimeType, usage, alt }) => ({
-      resourceId, mimeType, usage, alt,
-      url: links.get(resourceId)?.url ?? null,
-      expiresAt: links.get(resourceId)?.expiresAt ?? null,
-    })),
+    resources,
     ...(sourceUrl ? { sourceUrl } : {}),
     ...(transcript ? { transcription: {
       transcriptionId: transcript.transcriptionId, contentRevision: transcript.contentRevision,
@@ -70,4 +76,5 @@ export async function contentAssetDisplayContent(
       segments: transcript.segments,
     } } : {}),
   };
+  return { content, ...(iconUrl && { iconUrl }) };
 }

@@ -1,3 +1,6 @@
+// Older App versions stored the original URL as the entire first Markdown paragraph.
+export const legacyLinkMarkdownUrl = /^\[打开链接\]\(<([^<>\s]+)>\)(?:\n\n|$)/u;
+
 export function contentAssetSourceUrl(value: string | null | undefined) {
   if (!value) return;
   try {

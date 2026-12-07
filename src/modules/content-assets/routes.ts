@@ -15,7 +15,7 @@ import type { InsightExecutor } from './insight-executor.js';
 import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
 import { contentAssetImageViews, contentAssetListImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
-import { ContentAssetDisplayContentSchema, contentAssetDisplayContent } from './content-asset-detail-view.js';
+import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
@@ -52,8 +52,12 @@ const insightStatus = Type.Union([
  Type.Literal('idle'), Type.Literal('processing'), Type.Literal('succeeded'), Type.Literal('failed'),
 ], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
+const imageUrl = Type.String({format:'uri',pattern:'^https://'});
+const linkSubtitle = Type.String({ minLength: 1, maxLength: 240, description: '识别链接时保存的原文卡片标题。' });
 const contentAssetDetail=Type.Object({
  insightStatus, insightTaskId: Type.Optional(Id),
+ iconUrl: Type.Optional(imageUrl),
+ subtitle: Type.Optional(linkSubtitle),
  outlineSelection,
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
@@ -65,11 +69,11 @@ const contentAssetDetail=Type.Object({
  processing:Type.Optional(AssetProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
 },{additionalProperties:true});
 const decimalCount = Type.String({pattern:'^(0|[1-9][0-9]*)$'});
-const imageUrl = Type.String({format:'uri',pattern:'^https://'});
 const contentAssetListItem=Type.Object({
  tags:Type.Array(Type.Object({displayName:Type.String()},Strict)),
  wordCount:decimalCount, imageCount:Type.Optional(decimalCount), durationMs:Type.Optional(decimalCount),
- thumbnails:Type.Array(Type.Object({url:imageUrl},Strict)), iconUrl:Type.Optional(imageUrl),
+ thumbnails:Type.Array(Type.Object({url:imageUrl},Strict)),
+ iconUrl:Type.Union([imageUrl, Type.Null()]), subtitle:Type.Union([linkSubtitle, Type.Null()]),
  originalResourceId:Type.Optional(Id),processing:Type.Optional(AssetProcessingSchema),contentAssetId:Id,
  folderId:Type.Union([Id,Type.Null()]),title:Type.String(),state:Type.Literal('active'),contentAssetRevisionId:Id,
  etag:Type.String(),contentCursor:Type.String(),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,
@@ -158,10 +162,11 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   preHandler:guard,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
  },async req=>{
   const owner=scope(req);
-  const {audioTranscript,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
+  const {audioTranscript,linkPlatform,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
   const view=await contentAssetView(req,asset);
   const parts = Object.entries(contentAssetPartTitles).map(([part, title]) => ({ part, title, ...view.parts[part]! }));
-  return success({...view,parts,content:await contentAssetDisplayContent(storage,owner,view,audioTranscript)},req.id);
+  const display = await contentAssetDetailView(storage,owner,view,audioTranscript,linkPlatform);
+  return success({...view,parts,...display},req.id);
  });
  app.patch('/api/v1/content-assets/:contentAssetId',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()])),parts:Type.Optional(Type.Record(Type.String(),Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS}))),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64),anchor:Type.Optional(Type.String()),alt:Type.Optional(Type.String())},{additionalProperties:false})) )},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssetView(req,await contentAssets.updateContentAsset(scope(req),p.contentAssetId,req.body as Record<string, unknown>,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.delete('/api/v1/content-assets/:contentAssetId',{preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssets.deleteContentAsset(scope(req),p.contentAssetId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!),req.id);});

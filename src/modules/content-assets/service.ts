@@ -25,6 +25,7 @@ import { normalizeOwnedImageParts, restoreOwnedImageParts } from '../storage/ima
 import { syncContentAssetRefs, type ContentAssetResourceRef } from './content-asset-images.js';
 import { EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { listContentAssetPage } from './content-asset-list.js';
+import { linkChannelIconUrl, readLinkCards } from './link-card.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
 export const ASSET_TAG_PAGE_SIZE = 20;
@@ -248,9 +249,17 @@ export class ContentAssetService {
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
    const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding);
    const processingIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND || item.sourceKind===videoSourceKind).map(item=>item.contentAssetId);
-   if(!processingIds.length)return page;
    const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
-   return {...page,items:page.items.map(item=>({...item,processing:states.get(item.contentAssetId)}))};
+   const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
+   const cards=await readLinkCards(tx,scope.userId,linkIds);
+   return {...page,items:page.items.map(item => {
+    const card = cards.get(item.contentAssetId);
+    const channelIconUrl = item.assetKind === 'link' ? linkChannelIconUrl(card?.linkPlatform, item.sourceRef?.id) : undefined;
+    return {
+     ...item, channelIconUrl, subtitle: card?.subtitle ?? null,
+     ...(states.has(item.contentAssetId) && {processing:states.get(item.contentAssetId)}),
+    };
+   })};
   });
  }
  async listRecordings(scope: Scope, deviceId: string) {
@@ -313,8 +322,11 @@ export class ContentAssetService {
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
    const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
    const dto = await this.contentAssetDto(tx, scope, id, contentAsset);
+   const linkCard = contentAsset.state === 'active' && contentAsset.asset_kind === 'link'
+    ? (await readLinkCards(tx, scope.userId, [contentAsset.content_asset_id])).get(contentAsset.content_asset_id) : undefined;
    return {
     ...dto,
+    ...linkCard,
     ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
     contentStatus: contentAsset.processing_status,

@@ -266,7 +266,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     for (const assetKind of ['link', 'file'] as const) {
       await contentAssets.createContentAsset(owner.scope, {
         title: assetKind, assetKind, parts: { raw: '正文' },
-        resourceRefs: [{ resourceId: second, usage: 'icon' }],
+        resourceRefs: (assetKind === 'link' ? [second, third] : [second]).map(resourceId => ({ resourceId, usage: 'icon' })),
       }, randomUUID());
     }
     const api = await buildApiServer({ config });
@@ -289,9 +289,18 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       })).toEqual([first, second, third]);
       expect(items.find((item: { title: string }) => item.title === 'Empty')).toMatchObject({ imageCount: '0', thumbnails: [] });
       for (const kind of ['link', 'file']) {
-        expect(signedObjectId(items.find((item: { assetKind: string }) => item.assetKind === kind).iconUrl)).toBe(second);
+        const item = items.find((row: { assetKind: string }) => row.assetKind === kind);
+        expect(signedObjectId(item.iconUrl)).toBe(second);
+        expect(item.subtitle).toBeNull();
       }
+      const linkItem = items.find((item: { assetKind: string }) => item.assetKind === 'link');
+      const linkDetail = () => api.inject({ url: '/api/v1/content-assets/' + linkItem.contentAssetId, headers: fixtureScopeHeaders(owner.bearer) });
+      const linked = await linkDetail();
+      expect(linked.statusCode, linked.body).toBe(200);
+      expect(signedObjectId(linked.json().data.iconUrl)).toBe(second);
+      expect(linked.json().data).not.toHaveProperty('subtitle');
       await root.query("UPDATE resources SET storage_bucket='retired-bucket' WHERE resource_id=$1", [second]);
+      expect(signedObjectId((await linkDetail()).json().data.iconUrl)).toBe(third);
       const refreshed = await api.inject({ url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer) });
       expect(refreshed.statusCode, refreshed.body).toBe(200);
       const refreshedItems = refreshed.json().data.items;
@@ -299,9 +308,9 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       const refreshedGallery = refreshedItems.find((item: { title: string }) => item.title === 'Gallery');
       expect(refreshedGallery.imageCount).toBe('3');
       expect(refreshedGallery.thumbnails.map((item: { url: string }) => signedObjectId(item.url))).toEqual([first, third]);
-      for (const kind of ['link', 'file']) {
-        expect(refreshedItems.find((item: { assetKind: string }) => item.assetKind === kind)).not.toHaveProperty('iconUrl');
-      }
+      const refreshedLink = refreshedItems.find((item: { assetKind: string }) => item.assetKind === 'link');
+      expect(signedObjectId(refreshedLink.iconUrl)).toBe(third);
+      expect(refreshedItems.find((item: { assetKind: string }) => item.assetKind === 'file')).toMatchObject({ iconUrl: null, subtitle: null });
     } finally { await api.close(); }
   });
   it('links the original audio attachment separately from the transcript and plays it by resource ID', async () => {

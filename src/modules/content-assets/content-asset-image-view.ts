@@ -8,10 +8,11 @@ import type { StorageService } from '../storage/service.js';
 interface Part { contentMarkdown: string }
 interface ContentAsset { parts: Record<string, Part> }
 
-type ListMedia = { imageResourceIds: string[]; iconResourceId: string | null };
+type ListMedia = { imageResourceIds: string[]; iconResourceIds: string[]; channelIconUrl?: string };
 
 export async function contentAssetListImageViews<T extends ListMedia>(storage: StorageService, scope: Scope, items: T[]) {
-  const ids = [...new Set(items.flatMap(item => item.iconResourceId ? [...item.imageResourceIds, item.iconResourceId] : item.imageResourceIds))];
+  const ids = [...new Set(items.flatMap(item => item.channelIconUrl
+    ? item.imageResourceIds : [...item.imageResourceIds, ...item.iconResourceIds]))];
   const urls = new Map<string, string>();
   try {
     for (let offset = 0; offset < ids.length; offset += 1000) {
@@ -23,13 +24,14 @@ export async function contentAssetListImageViews<T extends ListMedia>(storage: S
   } catch (error) {
     if (!(error instanceof DomainError) || error.code !== 'DIRECT_READ_NOT_CONFIGURED') throw error;
   }
-  return items.map(({ imageResourceIds, iconResourceId, ...item }) => {
-    const iconUrl = iconResourceId && urls.get(iconResourceId);
+  return items.map(({ imageResourceIds, iconResourceIds, channelIconUrl, ...item }) => {
+    const iconResourceId = iconResourceIds.find(id => urls.has(id));
+    const iconUrl = channelIconUrl ?? (iconResourceId && urls.get(iconResourceId)) ?? null;
     const thumbnails = imageResourceIds.flatMap(id => {
       const url = urls.get(id);
       return url ? [{ url }] : [];
     });
-    return { ...item, thumbnails, ...(iconUrl ? { iconUrl } : {}) };
+    return { ...item, thumbnails, iconUrl };
   });
 }
 
