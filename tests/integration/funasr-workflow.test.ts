@@ -666,6 +666,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const transcriptionPath = `${assetPath}/transcription`;
     const initialDetail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(initialDetail.statusCode).toBe(200);
+    expect(initialDetail.json().data.durationMs).toBe('4523');
     const list = await api.inject({ url: '/api/v1/content-assets', headers, query: { assetKind: 'audio' } });
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toContainEqual(expect.objectContaining({ contentAssetId, originalResourceId: resourceId, durationMs: '4523' }));
@@ -715,10 +716,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const fullText = await api.inject({ method: 'GET', url: `${transcriptionPath}/text`, headers });
     expect(fullText.statusCode, fullText.body).toBe(200);
     expect(fullText.json().data).toEqual({ transcriptionId: taskId, contentRevision: '1', text: editedText });
+    await root.query(`UPDATE resources SET meta=jsonb_set(meta,'{durationMs}','5000') WHERE resource_id=$1`, [resourceId]);
     const assetDetail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(assetDetail.statusCode, assetDetail.body).toBe(200);
     expect(assetDetail.json().data).toMatchObject({
-      contentStatus: 'ready', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: scenario.funasr.originalText })]),
+      contentStatus: 'ready', durationMs: '5000', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: scenario.funasr.originalText })]),
       content: { text: editedText, format: 'text', transcription: { transcriptionId: taskId, contentRevision: '1', durationMs: 4523, language: 'zh' } },
     });
     expect(assetDetail.json().data.content.transcription.segments).toEqual([
@@ -799,6 +801,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await root.query('DELETE FROM content_asset_audio_transcripts WHERE content_asset_id=$1', [contentAssetId]);
     const legacy = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(legacy.statusCode).toBe(200);
+    expect(legacy.json().data.durationMs).toBe('4523');
     expect(legacy.json().data.content.transcription.segments).toEqual([
       { startMs: 0, endMs: 2000, text: firstSegment },
       { startMs: 2100, endMs: 4523, text: secondSegment },

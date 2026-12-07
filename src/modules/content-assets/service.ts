@@ -1,6 +1,6 @@
 import { advanceContentCursor } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
-import { originalAudioResource } from './original-audio.js';
+import { originalAudioResource, readAudioDuration } from './original-audio.js';
 import type { InsightExecutor } from './insight-executor.js';
 import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
@@ -322,13 +322,20 @@ export class ContentAssetService {
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
    const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
    const dto = await this.contentAssetDto(tx, scope, id, contentAsset);
+   const selection = dto.outlineSelection;
+   const outlineTemplateTitle = selection ? (await tx.query<{ title: string }>(
+    'SELECT title FROM ai_outline_template_titles WHERE template_version=$1 AND item_key=$2',
+    [selection.templateVersion, selection.itemKey],
+   )).rows[0]?.title : undefined;
    const linkCard = contentAsset.state === 'active' && contentAsset.asset_kind === 'link'
     ? (await readLinkCards(tx, scope.userId, [contentAsset.content_asset_id])).get(contentAsset.content_asset_id) : undefined;
    return {
     ...dto,
+    outlineTemplateTitle,
     ...linkCard,
     ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
+    ...(contentAsset.asset_kind === 'audio' ? { durationMs: await readAudioDuration(tx, scope.userId, id) } : {}),
     contentStatus: contentAsset.processing_status,
     ...((contentAsset.source_kind===RECORDER_SOURCE_KIND || contentAsset.source_kind===videoSourceKind) && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
     audioTranscript,

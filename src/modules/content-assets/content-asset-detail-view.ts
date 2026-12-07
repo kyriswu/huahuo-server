@@ -27,7 +27,7 @@ export const ContentAssetDisplayContentSchema = Type.Object({
 type Detail = Awaited<ReturnType<ContentAssetService['getContentAsset']>>;
 
 export async function contentAssetDetailView(
-  storage: StorageService, scope: Scope, asset: Omit<Detail, 'audioTranscript' | 'linkPlatform'>,
+  storage: StorageService, scope: Scope, asset: Omit<Detail, 'audioTranscript' | 'linkPlatform' | 'outlineTemplateTitle'>,
   transcript: Detail['audioTranscript'], linkPlatform?: string,
 ) {
   const isLink = asset.assetKind === 'link';

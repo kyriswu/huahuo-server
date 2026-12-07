@@ -6,6 +6,7 @@ import { assetKinds, type AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
 import { contentAssetWordCount } from './content-asset-word-count.js';
+import { audioDuration, pageAudioMetadataSql } from './original-audio.js';
 
 export const CONTENT_ASSET_PAGE_SIZE = 20;
 export const CONTENT_ASSET_PREVIEW_LENGTH = 200;
@@ -56,13 +57,6 @@ interface ContentAssetListRow {
   original_resource_id: string | null; cursor_updated_at: string; content_cursor: string; preview_markdown: string | null;
   tag_names: string[]; image_ids: string[]; icon_ids: string[]; duration_ms: unknown; duration_seconds: unknown;
   raw_revision: string | null; uncounted_markdown: string | null; legacy_link: string | null; has_more: boolean;
-}
-
-function audioDuration(row: ContentAssetListRow) {
-  if (typeof row.duration_ms === 'number' && Number.isSafeInteger(row.duration_ms) && row.duration_ms > 0)
-    return String(row.duration_ms);
-  const ms = typeof row.duration_seconds === 'number' ? Math.round(row.duration_seconds * 1000) : 0;
-  return Number.isSafeInteger(ms) && ms >= 0 ? String(ms) : '0';
 }
 
 function listSourceRef(asset: ContentAssetListRow) {
@@ -117,22 +111,11 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
         JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=page.user_id AND r.status='ready'
         WHERE page.asset_kind IN ('link','file') AND ref.content_asset_id=page.content_asset_id
           AND ref.usage='icon' AND r.mime_type ILIKE 'image/%' ORDER BY ref.ref_order) AS icon_ids,
-      audio.resource_id AS original_resource_id, audio.duration_ms,
-      coalesce(transcript.transcript->'durationSeconds', (
-        SELECT j.transcript->'durationSeconds' FROM funasr_jobs j JOIN tasks task ON task.id=j.task_id AND task.user_id=page.user_id
-        WHERE j.asset_id=page.content_asset_id AND j.resource_id=audio.resource_id AND j.asset_applied AND j.transcript IS NOT NULL
-        ORDER BY task.created_at DESC,j.task_id DESC LIMIT 1
-      )) AS duration_seconds
+      audio.resource_id AS original_resource_id, audio.duration_ms, audio.duration_seconds
     FROM (SELECT * FROM candidates ORDER BY updated_at DESC,content_asset_id LIMIT ${CONTENT_ASSET_PAGE_SIZE}) page
     LEFT JOIN asset_folders folder ON folder.folder_id=page.folder_id AND folder.user_id=$1 AND folder.state='active'
     LEFT JOIN content_asset_parts part ON part.content_asset_id=page.content_asset_id AND part.part='raw'
-    LEFT JOIN LATERAL (
-      SELECT r.resource_id, r.meta->'durationMs' AS duration_ms FROM content_asset_resource_refs ref
-      JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=page.user_id AND r.status='ready'
-      WHERE page.asset_kind='audio' AND ref.content_asset_id=page.content_asset_id AND ref.usage='original' AND r.mime_type ILIKE 'audio/%'
-      ORDER BY (ref.anchor IS NULL OR ref.anchor='raw') DESC, ref.ref_order LIMIT 1
-    ) audio ON true
-    LEFT JOIN content_asset_audio_transcripts transcript ON transcript.content_asset_id=page.content_asset_id AND transcript.resource_id=audio.resource_id
+    LEFT JOIN LATERAL (${pageAudioMetadataSql}) audio ON true
     ORDER BY page.updated_at DESC,page.content_asset_id ASC`, params);
   const rows = result.rows;
   const last = rows.at(-1);
@@ -147,7 +130,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
     assetKinds,
     items: rows.map(asset => ({
       ...(asset.original_resource_id ? {originalResourceId:asset.original_resource_id} : {}),
-      ...(asset.asset_kind === 'audio' ? { durationMs: audioDuration(asset) } : {}),
+      ...(asset.asset_kind === 'audio' ? { durationMs: audioDuration(asset) ?? '0' } : {}),
       ...(asset.asset_kind === 'image' ? { imageCount: String(asset.image_ids.length) } : {}),
       imageResourceIds: asset.image_ids, iconResourceIds: asset.icon_ids,
       tags: asset.tag_names.map(displayName => ({ displayName })),

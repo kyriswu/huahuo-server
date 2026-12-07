@@ -27,7 +27,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 
 ### 纲要切换与恢复
 
-1. 详情页展示资产保存的纲要。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。与当前 raw 的版本不同则标记「基于旧版原文」。空值或旧响应缺字段时，展示已有正文，模板来源未知。
+1. 在详情的 `data.parts` 中找到 `part == "outline"` 的一项，用 `title` 显示 Tab，用 `contentMarkdown` 展示对应正文。名称取自已采用结果所用的模板版本，缺少选择时显示「纲要」。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。当 `sourceRevision` 与当前 raw 的版本不同，保留该名称，可标记「基于旧版原文」。
 2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。

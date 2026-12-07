@@ -270,6 +270,8 @@ it('returns the persisted asset kind and content status in both list and detail 
       expect(data).toMatchObject({
         contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
       });
+      if (item.assetKind === 'audio') expect(data.durationMs).toBe('');
+      else expect(data).not.toHaveProperty('durationMs');
       if (item.contentStatus === 'processing' || item.contentStatus === 'failed') expect(data.content).toBeNull();
       expect(data.iconUrl ?? null).toBe(list.json().data.items[index].iconUrl);
       expect(data).not.toHaveProperty('subtitle');
