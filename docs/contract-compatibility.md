@@ -1,5 +1,13 @@
 # Server 契约与阶段记录
 
+## App 登录设备上限（2026-12-07）
+
+`POST /api/v1/auth/login` 验证短信验证码后，每个账号最多可让三个不同的 App 安装保持登录。服务端用 `clientType=app` 和 `clientId` 识别安装。名额计入未撤销且仍可续期的会话，即使访问令牌刚刚过期。Web 会话单独处理。
+
+已有三个名额被占用时，新安装登录返回 HTTP `409`，标准错误体的 `error.code` 为 `AUTH_DEVICE_LIMIT_REACHED`。客户端按业务码展示自己的文案，登录接口的其他 409 错误仍有各自的业务码。前三台继续使用。旧版本已登录超过三台的账号保留现有设备，有效设备数降到三台以下时才可增加新安装。
+
+同一安装重新验证登录会替换其旧会话，幂等重试在原会话仍有效时返回同一次登录结果。`POST /api/v1/auth/logout` 会撤销当前账号在该 App 安装上的可续期会话并释放名额，包括历史版本留下的重复会话。Web 的当前退出仍按单个会话处理。 [Apifox 登录接口](https://app.apifox.com/project/8965877/apis/api-532920379) · [Apifox 退出接口](https://app.apifox.com/project/8965877/apis/api-532920381) · [集成用例](../tests/integration/identity.test.ts)
+
 ## 首页轮播图（2026-11-30）
 
 登录后请求 `GET /api/v1/home/banners`，无请求参数。沿用宿主入口鉴权与标准 JSON 响应，成功返回 HTTP 200。客户端按 `data.items` 的顺序展示，空数组时隐藏轮播位。每项含四个必填字段。

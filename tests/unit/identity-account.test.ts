@@ -17,6 +17,7 @@ function fixture(existing=false){
  const result=(rows:unknown[]=[])=>({rows,rowCount:rows.length});
  const client=Object.assign(new EventEmitter(),{
   async query(sql:string,values:unknown[]=[]){
+   sql=sql.trimStart();
    calls.push({sql,values});
    if(/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory)/.test(sql))return result();
    if(sql.startsWith('INSERT INTO auth_rate_limits'))return result([{hits:1}]);
@@ -29,6 +30,7 @@ function fixture(existing=false){
    if(sql.startsWith('INSERT INTO user_identities')){state.existing=true;state.identityId=String(values[0]);return result();}
    if(sql.startsWith('UPDATE user_identities'))return result();
    if(sql.startsWith('SELECT id FROM users'))return result(state.status==='active'&&!state.deleted?[{id:state.userId}]:[]);
+   if(sql.startsWith('SELECT count(DISTINCT client_id)'))return result([{count:session&&!session.revoked?1:0}]);
    if(sql.startsWith('SELECT id FROM workspaces'))return result([{id:'11111111-1111-4111-8111-111111111111'}]);
    if(sql.startsWith('INSERT INTO user_sessions')){session={id:String(values[0]),user_id:String(values[1]),accessJti:String(values[4]),accessHash:String(values[5]),revoked:false};state.sessionExpiresAt=values[7] as Date;return result();}
    if(sql.startsWith('INSERT INTO refresh_tokens')){refreshes.set(String(values[0]),{session_id:String(values[1]),consumed_at:null,valid:true});return result();}

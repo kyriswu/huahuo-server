@@ -11,7 +11,7 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import { hashPassword, mac } from '../../src/modules/identity/crypto.js';
 import * as identityCrypto from '../../src/modules/identity/crypto.js';
 import { IdentityService } from '../../src/modules/identity/service.js';
-import { insertFixtureSession, insertFixtureUser } from './jwt-fixture.js';
+import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
 import { AuthMessages } from '../../src/integrations/auth-messages.js';
@@ -23,7 +23,7 @@ if(!migrationUrl||!/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathnam
 const secret='test-app-secret-'.repeat(4),adminSecret='test-admin-secret-'.repeat(4);
 const common={...process.env,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
 // Exercise live ticket isolation with an injected transport and an isolated database.
-const apiConfig={...loadConfig('api-server',{...common,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
+const apiConfig={...loadConfig('api-server',{...common,...testJwtEnv,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
 const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl}));
 const adminPool=poolFor(adminConfig);
@@ -46,9 +46,15 @@ const send=async(app:FastifyInstance,url:string,payload?:object,headers:Record<s
  return app.inject({method:method as 'POST',url,payload,headers,remoteAddress:ip});
 };
 const auth=(s:Pick<Session, 'accessToken'>)=>({authorization:'Bearer '+s.accessToken});
-async function ticket(){const phone='1380000'+String(next++).padStart(4,'0');const r=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'});expect(r.statusCode).toBe(200);const data=r.json().data;expect(data).toMatchObject({providerMode:'live'});expect(data).not.toHaveProperty('testCode');return {phone,...data,code:transport.codeFor(data.smsRequestId)};}
+const nextPhone=()=>'1380000'+String(next++).padStart(4,'0');
+async function ticket(phone=nextPhone()){const r=await send(api,'/api/v1/auth/sms-code',{phone,purpose:'sign_in'});expect(r.statusCode).toBe(200);const data=r.json().data;expect(data).toMatchObject({providerMode:'live'});expect(data).not.toHaveProperty('testCode');return {phone,...data,code:transport.codeFor(data.smsRequestId)};}
 function loginBody(t:{phone:string;smsRequestId:string;code:string},device='fixture-device') {return {phone:t.phone,smsRequestId:t.smsRequestId,smsCode:t.code,clientType:'app' as const,clientId:device,agreementAccepted:true,agreementVersion:'2026-08-20',privacyVersion:'2026-08-20',clientVersion:'p02-fixture',timeZone:'Asia/Shanghai'};}
-async function login():Promise<Session>{const t=await ticket(),r=await send(api,'/api/v1/auth/login',loginBody(t));expect(r.statusCode).toBe(200);return r.json().data;}
+async function deviceLoginBody(phone:string, clientId:string) {
+ // Advance only this phone's SMS cooldown in the isolated database.
+ await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE subject_hash=$1 AND created_at>now()-interval '60 seconds'",[mac(secret,'+86'+phone)]);
+ return loginBody(await ticket(phone),clientId);
+}
+async function login(body?:ReturnType<typeof loginBody>):Promise<Session>{const r=await send(api,'/api/v1/auth/login',body??loginBody(await ticket()));expect(r.statusCode).toBe(200);return r.json().data;}
 beforeAll(async () => {
  await migrate(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
  dependencies = createDependencies(apiConfig);
@@ -215,10 +221,7 @@ describe('P02 real PG identity and scope',()=>{
  });
  it('App and Web login share one user and default workspace while current logout preserves the other client',async()=>{
   const t=await ticket(),first=await send(api,'/api/v1/auth/login',loginBody(t,'device-a'));
-  await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE id=$1",[t.smsRequestId]);
-  const r=await send(api,'/api/v1/auth/sms-code',{phone:t.phone,purpose:'sign_in'});expect(r.statusCode).toBe(200);
-  const secondTicket=r.json().data;
-  const second=await send(api,'/api/v1/auth/login',{...loginBody({phone:t.phone,...secondTicket,code:transport.codeFor(secondTicket.smsRequestId)},'browser-b'),clientType:'web'});
+  const second=await send(api,'/api/v1/auth/login',{...await deviceLoginBody(t.phone,'browser-b'),clientType:'web'});
   expect(second.statusCode).toBe(200);const a=first.json().data,b=second.json().data;
   expect(a.user.userId).toBe(b.user.userId);
   expect((await root.query('SELECT client_type FROM user_sessions WHERE user_id=$1 ORDER BY client_type',[a.user.userId])).rows.map(row=>row.client_type)).toEqual(['app','web']);
@@ -229,6 +232,69 @@ describe('P02 real PG identity and scope',()=>{
   expect((await send(api,'/api/v1/me/status',undefined,auth(b),'GET')).statusCode).toBe(200);
   expect((await send(api,'/api/v1/auth/logout-all',undefined,auth(b))).statusCode).toBe(200);
   expect((await send(api,'/api/v1/auth/refresh',{refreshToken:b.refreshToken})).statusCode).toBe(401);
+ });
+ it('rejects a fourth App device, preserves the three sessions and admits a new device after logout',async()=>{
+  const phone=nextPhone(), path='/api/v1/auth/login';
+  const a=await login(await deviceLoginBody(phone,'A'));
+  const b=await login(await deviceLoginBody(phone,'B'));
+  const c=await login(await deviceLoginBody(phone,'C'));
+  const d=await deviceLoginBody(phone,'D');
+  const wrongCode=d.smsCode==='000000'?'111111':'000000';
+  expect((await send(api,path,{...d,smsCode:wrongCode})).statusCode).toBe(401);
+  const denied=await send(api,path,d);
+  expect(denied.statusCode).toBe(409);
+  expect(denied.json().error.code).toBe('AUTH_DEVICE_LIMIT_REACHED');
+  for(const original of [a,b,c])expect((await admit(original)).statusCode).toBe(204);
+
+  const web=await send(api,path,{...await deviceLoginBody(phone,'B'),clientType:'web'});
+  expect(web.statusCode).toBe(200);
+  const relogin=await deviceLoginBody(phone,'A'), headers={'x-idempotency-key':randomUUID()};
+  const replacement=await send(api,path,relogin,headers);
+  expect(replacement.statusCode).toBe(200);
+  const replay=await send(api,path,relogin,headers);
+  expect(replay.statusCode).toBe(200);
+  expect(replay.json().data.accessToken).toBe(replacement.json().data.accessToken);
+  expect(await dependencies.bearerCache!.get(bearerKey(a.accessToken))).toBe('!');
+  expect((await admit(a)).statusCode).toBe(401);
+  expect((await send(api,'/api/v1/auth/refresh',{refreshToken:a.refreshToken})).statusCode).toBe(401);
+  for(const active of [replacement.json().data,b,c,web.json().data])expect((await admit(active)).statusCode).toBe(204);
+
+  const oldB={accessToken:await insertFixtureSession(root,b.user.userId,randomUUID(),'B')};
+  expect((await admit(oldB)).statusCode).toBe(204);
+  expect((await send(api,'/api/v1/auth/logout',undefined,auth(b))).statusCode).toBe(200);
+  for(const ended of [b,oldB])expect((await admit(ended)).statusCode).toBe(401);
+  for(const active of [replacement.json().data,c,web.json().data])expect((await admit(active)).statusCode).toBe(204);
+  const admitted=await login(await deviceLoginBody(phone,'D'));
+  expect((await admit(admitted)).statusCode).toBe(204);
+ });
+ it('grants exactly one last App slot when two fresh devices log in concurrently',async()=>{
+  const phone=nextPhone();
+  const a=await login(await deviceLoginBody(phone,'A'));
+  await login(await deviceLoginBody(phone,'B'));
+  // A can still refresh. B also has a duplicate session from before the limit.
+  await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE access_hash=$1",[digest(a.accessToken)]);
+  await insertFixtureSession(root,a.user.userId,randomUUID(),'B');
+  const c=await deviceLoginBody(phone,'C'),d=await deviceLoginBody(phone,'D');
+  const results=await Promise.all([c,d].map(body=>send(api,'/api/v1/auth/login',body)));
+  expect(results.map(result=>result.statusCode).sort()).toEqual([200,409]);
+  expect(results.find(result=>result.statusCode===409)!.json().error.code).toBe('AUTH_DEVICE_LIMIT_REACHED');
+  expect((await send(api,'/api/v1/auth/refresh',{refreshToken:a.refreshToken})).statusCode).toBe(200);
+ });
+ it('preserves grandfathered devices above the limit and replaces every old session for a returning device',async()=>{
+  const phone=nextPhone(), a=await login(await deviceLoginBody(phone,'A')), userId=a.user.userId;
+  const oldA={accessToken:await insertFixtureSession(root,userId,randomUUID(),'A')};
+  const others=[];
+  for(const device of ['B','C','D'])others.push({accessToken:await insertFixtureSession(root,userId,randomUUID(),device)});
+  const denied=await send(api,'/api/v1/auth/login',await deviceLoginBody(phone,'E'));
+  expect(denied.statusCode).toBe(409);
+  for(const original of [a,oldA,...others])expect((await admit(original)).statusCode).toBe(204);
+  const replacement=await login(await deviceLoginBody(phone,'A'));
+  for(const original of [a,oldA])expect((await admit(original)).statusCode).toBe(401);
+  for(const active of [replacement,...others])expect((await admit(active)).statusCode).toBe(204);
+
+  await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second',expires_at=now()-interval '1 second' WHERE user_id=$1 AND client_id IN ('C','D')",[userId]);
+  const newcomer=await login(await deviceLoginBody(phone,'E'));
+  expect((await admit(newcomer)).statusCode).toBe(204);
  });
  it('refresh rotates, rejects old access, and reuse revokes the current family',async()=>{
   const s=await login();const r=await send(api,'/api/v1/auth/refresh',{refreshToken:s.refreshToken});expect(r.statusCode).toBe(200);const pair=r.json().data;
