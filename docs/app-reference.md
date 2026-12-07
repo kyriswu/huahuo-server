@@ -1,3 +1,12 @@
+## App 展示配置（2026-12-07）
+
+只读核对 App 的 `main` 提交 `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`。登录页的“联系客服”按钮调用 `openAuthSupport`。该函数读取构建时传入的微信链接、微信号、内置邮箱和包内二维码。当前 App 尚未调用 `GET /api/v1/app-config`。客户端接入时可读取运营为该入口约定的键，并在配置缺失或请求失败时沿用本机展示。 [接口契约](contract-compatibility.md#app-展示配置2026-12-07)
+
+| App 文件 | SHA-256 |
+| --- | --- |
+| `lib/features/auth/presentation/cd_login_page.dart` | `e50144cd23c9d77614b880f09987041af5c5a6b8fb46d548623205638ad4778e` |
+| `lib/features/auth/presentation/cd_auth_resources.dart` | `6931a2cc6e1555da4bdd303836937f8e75fbd5fcbd6596edb4c25bae5ed442bb` |
+
 ## App 换机提示与登录设备标识（2026-12-07）
 
 只读核对 App 提交 `535fcb2`。登录仓库的 `verifyCode` 向 `POST /api/v1/auth/login` 提交 `clientType: app` 和本机保存的 `clientId`。`_getClientId` 在没有可用安装标识时生成新值。当前 App 的 `CDApiClient` 在业务请求收到 401 后尝试刷新。换机提示需要在该重试分支之前读取 `WWW-Authenticate` 的 Bearer `reason` 参数，并在刷新失败时处理相同原因。当前客户端未接入这个提示。下表为本次只读核对的源文件。
