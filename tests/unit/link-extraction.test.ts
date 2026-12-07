@@ -97,10 +97,43 @@ describe('link extraction', () => {
     expect((await extractor.extract('https://www.bilibili.com/video/BV123?p=2',signal())).markdown).toBe('## 第一段\n\naudio/11\n\n## 第二段\n\naudio/22');
   });
   it('rejects an incomplete set of Bilibili part URLs before starting any transcription',async()=>{
-    const {extractor}=adapter({videoData:{title:'视频',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[
-      {page:1,cid:11,weblink:'https://media.example/1.mp4'},{page:2,cid:22,weblink:'https://www.bilibili.com/video/BV123?p=2'},
-    ]}});
-    await expect(extractor.resolve('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
+    const {extractor}=adapter({bvid:'BV123', cid:11, p:1, videoData:{title:'视频',state:0,bvid:'BV123',cid:11,rights:{pay:0},videos:2,pages:[
+      {page:1,cid:11},{page:2,cid:22,weblink:'https://www.bilibili.com/video/BV123?p=2'},
+    ]},dash_info:{dash:{audio:[{base_url:'https://cdn.example/first.m4s',codecs:'mp4a.40.2',mimeType:'audio/mp4'}]}}});
+    await expect(extractor.resolve('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({code:'LINK_PART_MEDIA_UNAVAILABLE'});
+  });
+
+  it('groups DASH audio aliases and CDN mirrors by rendition and binds them only to their current CID',async()=>{
+    const url='https://cdn.example/lecture.m4s',mirror='https://backup.example/lecture.m4s';
+    const first='https://cdn.example/other.mp4',large='https://cdn.example/large.m4s';
+    const {extractor}=adapter({bvid:'BV123',cid:'22',p:2,videoData:{bvid:'BV123',cid:22,title:'演示',state:0,rights:{pay:0,download:1},
+      videos:2,pages:[{page:1,cid:11,weblink:first},{page:2,cid:22}]},dash_info:{dash:{
+        video:[{baseUrl:'https://cdn.example/silent.m4s'}],audio:[
+          {baseUrl:'https://cdn.example/opus.webm',mimeType:'audio/webm',codecs:'opus'},
+          {baseUrl:large,mimeType:'audio/mp4',codecs:'mp4a.40.2',bandwidth:192000},
+          {baseUrl:url,base_url:url,backupUrl:[mirror],backup_url:[mirror],mime_type:'audio/mp4',codecs:'mp4a.40.2',bandwidth:96000},
+        ]}}});
+    const {nodes}=await extractor.resolve('https://www.bilibili.com/video/BV123',signal());
+    expect(nodes).toMatchObject([{id:'11',url:first,sources:[{urls:[first]}]},
+      {id:'22',url,sources:[{urls:[url,mirror]},{urls:[large]}]}]);
+  });
+
+  it('rejects conflicting DASH ownership, preview streams, download restrictions and partial segments',async()=>{
+    const url='https://cdn.example/part.m4s', page={page:1,cid:11};
+    const video={title:'演示',state:0,bvid:'BV123',cid:11,videos:1,rights:{pay:0},pages:[page]};
+    const dash={audio:[{baseUrl:url,mimeType:'audio/mp4',codecs:'mp4a.40.2'}]};
+    for (const [data,code] of [
+      [{bvid:'BV456',videoData:video,cid:11,dash_info:{dash}},'LINK_ACCESS_UNKNOWN'],
+      [{cid:22,videoData:video,dash_info:{dash}},'LINK_MEDIA_URL_UNAVAILABLE'],
+      [{p:2,videoData:video,dash_info:{dash}},'LINK_MEDIA_URL_UNAVAILABLE'],
+      [{videoData:video,dash_info:{dash,is_preview_play:1}},'LINK_ACCESS_UNKNOWN'],
+      [{videoData:{...video,rights:{pay:0,download:0}},dash_info:{dash}},'LINK_PRIVATE'],
+      [{videoData:video,dash_info:{durl:[{url},{url}]}},'LINK_MEDIA_URL_UNAVAILABLE'],
+    ] as const) {
+      await expect(adapter(data).extractor.resolve('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({code});
+    }
+    await expect(adapter({videoData:video,dash_info:{durl:[{url}]}}).extractor.resolve('https://www.bilibili.com/video/BV123',signal()))
+      .resolves.toMatchObject({nodes:[{id:'11',url}]});
   });
 
   it('takes a valid Douyin playback variant, without substituting its soundtrack or poster', async()=>{
@@ -115,6 +148,34 @@ describe('link extraction', () => {
     await expect(missing.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
     const restricted=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video_control:{allow_download:false},video:{play_addr:{url_list:[url]}}}});
     await expect(restricted.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_PRIVATE'});
+  });
+
+  it('prefers the H.264 and download renditions, merging genuine duplicate files without conflating the shared work URI',async()=>{
+    const cdn='https://cdn.example/', first=cdn+'h264', mirror=cdn+'h264-b', third=cdn+'h264-c', download=cdn+'save', play=cdn+'play', small=cdn+'small';
+    const {extractor,fetchImpl}=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',desc:'视频',video_control:{allow_download:true},video:{
+      play_addr_h264:{uri:'shared',file_hash:'h264-hash',url_list:[first,mirror,first]},
+      download_addr:{uri:'shared',url_list:[download]},
+      play_addr:{uri:'shared',file_hash:'main-hash',data_size:500,url_list:[play]},
+      play_addr_265:{uri:'shared',url_list:[play]},
+      bit_rate:[{play_addr:{file_hash:'h264-hash',url_list:[third]}},{play_addr:{uri:'shared',data_size:250,url_list:[small]}}],
+    }}});
+    const result=await extractor.resolve('https://www.douyin.com/video/123',signal());
+    expect(result.nodes).toMatchObject([{id:'123',url:first,sources:[{urls:[first,mirror,third]},{urls:[download]},{urls:[small]},{urls:[play]}]}]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries one smaller declared MP4 before the H.264 and download renditions', async()=>{
+    const address = (name:string, bytes:number) => ({url_list:[`https://cdn.example/${name}`],data_size:bytes});
+    const small=address('small',200), medium=address('medium',500), h264=address('h264',700), download=address('download',900);
+    const {extractor}=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video:{
+      play_addr_h264:h264,download_addr:download,bit_rate:[
+        {format:'mp4',play_addr:medium},{format:'mp4',play_addr:small},{format:'other',play_addr:address('other',100)},
+      ],
+    }}});
+    const {nodes}=await extractor.resolve('https://www.douyin.com/video/123',signal());
+    expect(nodes[0]).toMatchObject({url:small.url_list[0]});
+    if (nodes[0]?.kind!=='media') throw new Error('expected media');
+    expect(nodes[0].sources?.slice(0,3)).toEqual([small,h264,download].map(a=>({urls:a.url_list})));
   });
 
   it('requests XHS video detail V6 only when the exact video note lacks a usable V1 URL', async()=>{

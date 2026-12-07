@@ -8,8 +8,11 @@ import { pipeline } from 'node:stream/promises';
 import ipaddr from 'ipaddr.js';
 import { getProxyForUrl } from 'proxy-from-env';
 
-const maxBytes = 2 * 1024 * 1024 * 1024;
+export const videoDownloadByteLimit = 2 * 1024 * 1024 * 1024;
+export interface DownloadBudget { remaining: number }
 const redirects = new Set([301, 302, 303, 307, 308]);
+const nonMediaMime = /^(?:text\/html|application\/(?:xhtml\+xml|json|[\w.-]+\+json|dash\+xml|(?:vnd\.apple\.|x-)mpegurl))(?:\s*;|$)/iu;
+const nonMediaPrefix = /^\s*(?:<!doctype\s+html|<html(?:\s|>)|<\?xml|#EXTM3U|\{\s*"|\[\s*[{"])/iu;
 
 function downloadError(code: string): Error {
   return Object.assign(new Error(code), { code });
@@ -29,6 +32,9 @@ async function addressesFor(url: URL, signal: AbortSignal) {
     addresses = isIP(host)
       ? [{ address: host, family: isIP(host) }]
       : await Promise.race([lookup(host, { all: true, verbatim: true }), cancelled]);
+  } catch {
+    signal.throwIfAborted();
+    throw downloadError('VIDEO_DOWNLOAD_FAILED');
   } finally {
     signal.removeEventListener('abort', abort);
   }
@@ -48,6 +54,7 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   const proxy = getProxyForUrl(url.href);
   const originalHost = url.hostname.replace(/^\[|\]$/gu, '');
+  let lastError = 'VIDEO_DOWNLOAD_FAILED';
   for (const address of addresses) {
     const target = new URL(url);
     if (proxy) target.hostname = address.family === 6 ? `[${address.address}]` : address.address;
@@ -68,21 +75,20 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
         outgoing.once('error', reject);
         outgoing.end();
       });
-    } catch {
+    } catch (error) {
       if (agent) agent.destroy();
       signal.throwIfAborted();
+      lastError = error instanceof Error && error.message === 'VIDEO_DOWNLOAD_TIMEOUT' ? error.message : 'VIDEO_DOWNLOAD_FAILED';
     }
   }
-  throw downloadError('VIDEO_DOWNLOAD_FAILED');
+  throw downloadError(lastError);
 }
 
-/** Download one direct media URL into a new private file. */
-export async function downloadVideo(input: string, target: string, signal: AbortSignal): Promise<void> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]);
+async function mediaResponse(input: string, signal: AbortSignal) {
   let url: URL;
   try { url = new URL(input); } catch { throw downloadError('VIDEO_DOWNLOAD_URL_INVALID'); }
   for (let hop = 0; hop <= 5; hop++) {
-    const response = await responseFor(url, deadline);
+    const response = await responseFor(url, signal);
     const status = response.statusCode ?? 0;
     if (redirects.has(status) && response.headers.location && hop < 5) {
       response.destroy();
@@ -92,37 +98,60 @@ export async function downloadVideo(input: string, target: string, signal: Abort
     }
     if (status !== 200) {
       response.destroy();
-      throw downloadError('VIDEO_DOWNLOAD_FAILED');
+      throw downloadError(status === 401 || status === 403 ? 'VIDEO_DOWNLOAD_FORBIDDEN' : 'VIDEO_DOWNLOAD_FAILED');
     }
-    const length = response.headers['content-length'];
-    if (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) {
-      response.destroy();
-      throw downloadError('VIDEO_DOWNLOAD_TOO_LARGE');
-    }
-    let bytes = 0;
-    const limit = new Transform({
-      transform(chunk: Buffer, _encoding, callback) {
-        bytes += chunk.length;
-        callback(bytes > maxBytes ? downloadError('VIDEO_DOWNLOAD_TOO_LARGE') : null, chunk);
-      },
-    });
-    const file = await open(target, 'wx', 0o600).catch(error => {
-      response.destroy();
-      throw error;
-    });
-    try {
-      await pipeline(response, limit, file.createWriteStream(), { signal: deadline });
-      if (bytes === 0 || (length !== undefined && bytes !== Number(length))) {
-        throw downloadError('VIDEO_DOWNLOAD_INCOMPLETE');
-      }
-    } catch (error) {
-      await file.close().catch(() => undefined);
-      await unlink(target).catch(() => undefined);
-      throw error;
-    } finally {
-      await file.close().catch(() => undefined);
-    }
-    return;
+    return response;
   }
   throw downloadError('VIDEO_DOWNLOAD_FAILED');
+}
+
+/** Download one direct media URL into a new private file. Link candidates share a byte budget. */
+export async function downloadVideo(input: string, target: string, signal: AbortSignal, budget?: DownloadBudget): Promise<void> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]);
+  const headerTimeout = new AbortController();
+  const timer = budget && setTimeout(() => headerTimeout.abort(downloadError('VIDEO_DOWNLOAD_TIMEOUT')), 8_000);
+  const response = await mediaResponse(input, AbortSignal.any([deadline, headerTimeout.signal]))
+    .finally(() => clearTimeout(timer));
+  if (nonMediaMime.test(response.headers['content-type'] ?? '')) {
+    response.destroy();
+    throw downloadError('VIDEO_DOWNLOAD_NOT_MEDIA');
+  }
+  const length = response.headers['content-length'];
+  const maxBytes = budget?.remaining ?? videoDownloadByteLimit;
+  if (length !== undefined && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) {
+    response.destroy();
+    throw downloadError('VIDEO_DOWNLOAD_TOO_LARGE');
+  }
+  let bytes = 0;
+  let prefix = Buffer.alloc(0);
+  const limit = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      bytes += chunk.length;
+      if (budget) budget.remaining -= chunk.length;
+      if (bytes > maxBytes) return callback(downloadError('VIDEO_DOWNLOAD_TOO_LARGE'));
+      if (prefix.length < 128) {
+        prefix = Buffer.concat([prefix, chunk.subarray(0, 128 - prefix.length)]);
+        if (nonMediaPrefix.test(prefix.toString('utf8'))) return callback(downloadError('VIDEO_DOWNLOAD_NOT_MEDIA'));
+      }
+      callback(null, chunk);
+    },
+  });
+  const file = await open(target, 'wx', 0o600).catch(error => {
+    response.destroy();
+    throw error;
+  });
+  try {
+    await pipeline(response, limit, file.createWriteStream(), { signal: deadline });
+    if (!bytes || (length !== undefined && bytes !== Number(length))) throw downloadError('VIDEO_DOWNLOAD_INCOMPLETE');
+  } catch (error) {
+    await file.close().catch(() => undefined);
+    await unlink(target).catch(() => undefined);
+    deadline.throwIfAborted();
+    if (['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE', 'EPIPE'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      throw downloadError('VIDEO_DOWNLOAD_INCOMPLETE');
+    }
+    throw error;
+  } finally {
+    await file.close().catch(() => undefined);
+  }
 }

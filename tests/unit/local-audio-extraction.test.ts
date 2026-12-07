@@ -44,7 +44,7 @@ describe('local audio extraction', () => {
   });
 
   it('cleans partial audio after an unsuccessful child and never replaces a published file', async () => {
-    childResult(1);
+    childResult(3);
     await expect(extractLocalAudio(input, output)).rejects.toThrow('AUDIO_EXTRACTION_FAILED');
     expect(await readdir(directory)).toEqual(['video.mp4']);
     await writeFile(output, 'previous');
@@ -52,6 +52,12 @@ describe('local audio extraction', () => {
     await expect(extractLocalAudio(input, output)).rejects.toMatchObject({ code: 'EEXIST' });
     expect(await readFile(output, 'utf8')).toBe('previous');
     expect((await readdir(directory)).sort()).toEqual(['audio.wav', 'video.mp4']);
+  });
+
+  it.each([1, 2])('reports a native process or invocation failure (%i) separately from unsupported media', async code => {
+    childResult(code);
+    await expect(extractLocalAudio(input, output)).rejects.toThrow('AUDIO_EXTRACTOR_UNAVAILABLE');
+    expect(await readdir(directory)).toEqual(['video.mp4']);
   });
 
   it('waits for a cancelled child to close before cleaning the output', async () => {

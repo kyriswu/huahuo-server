@@ -507,6 +507,7 @@ describe('Douyin share link to transcript', () => {
     const share = 'https://v.douyin.com/fixture/';
     const videoId = '7712345678901234567';
     const direct = 'https://fixture.example/video.mp4?signature=short-lived';
+    const page = 'https://fixture.example/missing-media?signature=short-lived';
     const fetchHttp = globalThis.fetch;
     const providerHttp = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
@@ -515,7 +516,7 @@ describe('Douyin share link to transcript', () => {
         expect(url.pathname).toBe('/api/douyin/get-video-detail/v2');
         expect(url.searchParams.get('videoId')).toBe(videoId);
         return Response.json({ code: 0, data: { aweme_detail: { aweme_id: videoId, aweme_type: 0, desc: '视频分享',
-          video: { play_addr: { url_list: [direct] } } } } });
+          video: { play_addr_h264: { url_list: [page] }, download_addr: { url_list: [direct] } } } } });
       }
       if (url.hostname !== '127.0.0.1') throw new Error('UNEXPECTED_FIXTURE_DESTINATION');
       return fetchHttp(input, init);
@@ -525,6 +526,7 @@ describe('Douyin share link to transcript', () => {
     const video = fixture ? await readFile(join(fixture, 'input.mp4')) : Buffer.from('link-video-fixture');
     const wav = fixture ? await readFile(join(fixture, 'output.wav')) : Buffer.alloc(76, 0x51);
     const download = vi.spyOn(mediaDownload, 'downloadVideo').mockImplementation(async (source, path) => {
+      if (source === page) throw new Error('VIDEO_DOWNLOAD_NOT_MEDIA');
       expect(source).toBe(direct);
       await writeFile(path, video, { flag: 'wx' });
     });
@@ -585,7 +587,9 @@ describe('Douyin share link to transcript', () => {
     }, { timeout: 10000 });
     expect((await submit()).json().data).toEqual({ taskId });
     expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'link' }]);
-    expect(download).toHaveBeenCalledTimes(1);
+    expect(download.mock.calls.map(call => call[0])).toEqual([page, direct]);
+    const saved = await root.query('SELECT nodes FROM link_media_imports WHERE link_task_id=$1', [taskId]);
+    expect(saved.rows[0].nodes).toEqual([{ kind: 'media', format: 'video', id: videoId }]);
     expect(convert).toHaveBeenCalledTimes(1);
     expect(provider.calls.submitted).toBe(1);
   }, 40_000);

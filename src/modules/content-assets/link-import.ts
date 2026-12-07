@@ -138,10 +138,10 @@ export class LinkExtractionJobs {
           'UPLOAD_BUSY','UPLOAD_COORDINATION_UNAVAILABLE'].includes(error.code));
       }
       const code = error instanceof Error ? error.message : '';
-      if (['VIDEO_DOWNLOAD_FAILED','VIDEO_DOWNLOAD_TIMEOUT','VIDEO_DOWNLOAD_INCOMPLETE','AUDIO_OBJECT_NOT_READY'].includes(code)) {
+      if (['VIDEO_DOWNLOAD_FAILED','VIDEO_DOWNLOAD_TIMEOUT','VIDEO_DOWNLOAD_INCOMPLETE','AUDIO_EXTRACTOR_UNAVAILABLE','AUDIO_OBJECT_NOT_READY'].includes(code)) {
         return engine.fail(attempt,code,true);
       }
-      if (/^(?:VIDEO_DOWNLOAD_(?:ADDRESS_INVALID|URL_INVALID|TOO_LARGE)|AUDIO_(?:EXTRACTION_FAILED|OBJECT_IDENTITY_MISMATCH|OUTPUT_SIZE_INVALID))$/u.test(code)) {
+      if (/^(?:VIDEO_DOWNLOAD_(?:ADDRESS_INVALID|URL_INVALID|TOO_LARGE|FORBIDDEN|NOT_MEDIA)|AUDIO_(?:EXTRACTION_FAILED|OBJECT_IDENTITY_MISMATCH|OUTPUT_SIZE_INVALID))$/u.test(code)) {
         return engine.fail(attempt,code,false);
       }
       throw error;

@@ -7,6 +7,7 @@
 
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/intreadwrite.h>
 #include <libswresample/swresample.h>
 
 #define CHUNK 65536
@@ -126,6 +127,7 @@ typedef struct {
     AVChannelLayout input_layout;
     int input_rate, input_format;
     int64_t samples;
+    bool trim_edit;
 } Conversion;
 
 static int open_input(Conversion *c) {
@@ -271,7 +273,55 @@ static int convert(Conversion *c, const AVFrame *input) {
     return got;
 }
 
+/* MOV edit-list preroll can already be in the upsampled HE-AAC clock.
+ * libavcodec 59 multiplies start skip by two for SBR. When the packet's
+ * skip exactly matches the edit in output samples, use the MP4 timeline
+ * instead. Leave other skip data (especially end padding) to the decoder. */
+static void check_he_preroll(Conversion *c, AVPacket *packet) {
+    const AVStream *st = c->audio;
+    if (st->codecpar->profile != FF_PROFILE_AAC_HE && st->codecpar->profile != FF_PROFILE_AAC_HE_V2)
+        return;
+    if (packet->pts == AV_NOPTS_VALUE || st->start_time == AV_NOPTS_VALUE || packet->pts >= st->start_time)
+        return;
+    size_t size;
+    uint8_t *side = av_packet_get_side_data(packet, AV_PKT_DATA_SKIP_SAMPLES, &size);
+    if (!side || size < 10 || !AV_RL32(side))
+        return;
+    int64_t preroll = av_rescale_q(av_sat_sub64(st->start_time, packet->pts), st->time_base,
+                                   (AVRational){1, c->input_rate});
+    if (preroll == AV_RL32(side)) {
+        AV_WL32(side, 0);
+        c->trim_edit = true;
+    }
+}
+
+static int trim_edit_frame(const Conversion *c, AVFrame *f) {
+    if (f->pts == AV_NOPTS_VALUE)
+        return INVALID;
+    AVRational clock = {1, f->sample_rate};
+    int64_t position = av_rescale_q(av_sat_sub64(f->pts, c->audio->start_time), c->audio->time_base, clock);
+    int count = f->nb_samples;
+    if (position <= -count)
+        return 0;
+    int first = position < 0 ? (int)-position : 0;
+    if (c->audio->duration != AV_NOPTS_VALUE) {
+        int64_t end = av_rescale_q(c->audio->duration, c->audio->time_base, clock);
+        if (position >= end)
+            return 0;
+        count = FFMIN(count, av_sat_sub64(end, position));
+    }
+    count -= first;
+    if (count > 0 && first) {
+        TRY(av_frame_make_writable(f));
+        TRY(av_samples_copy(f->extended_data, f->extended_data, 0, first, count,
+                            f->ch_layout.nb_channels, f->format));
+    }
+    return count;
+}
+
 static int decode(Conversion *c, AVPacket *packet) {
+    if (packet)
+        check_he_preroll(c, packet);
     TRY(avcodec_send_packet(c->decoder, packet));
     for (;;) {
         AVFrame *f = c->decoded;
@@ -286,7 +336,13 @@ static int decode(Conversion *c, AVPacket *packet) {
             (f->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC &&
              av_channel_layout_compare(&c->input_layout, &f->ch_layout)))
             return INVALID;
-        TRY(convert(c, f));
+        if (c->trim_edit) {
+            int count = trim_edit_frame(c, f);
+            TRY(count);
+            f->nb_samples = count;
+        }
+        if (f->nb_samples)
+            TRY(convert(c, f));
         av_frame_unref(f);
     }
 }

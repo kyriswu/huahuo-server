@@ -39,6 +39,7 @@ const errors = {
   LINK_PRIVATE: [403, '内容访问受限'],
   LINK_DELETED: [404, '内容已失效'],
   LINK_MEDIA_URL_UNAVAILABLE: [422, '来源未提供可用的媒体直链'],
+  LINK_PART_MEDIA_UNAVAILABLE: [422, '来源未提供部分分 P 的音轨或视频地址'],
   LINK_ASR_UNAVAILABLE: [503, '暂不可转写'],
   LINK_EXTRACTION_TIMEOUT: [504, '链接解析超时'],
   LINK_MEDIA_PREPARATION_TIMEOUT: [504, '视频下载或音频提取超时'],
@@ -47,11 +48,13 @@ const mediaFailureMessages = {
   VIDEO_DOWNLOAD_ADDRESS_INVALID: '视频来源地址不支持下载',
   VIDEO_DOWNLOAD_URL_INVALID: '视频下载地址无效',
   VIDEO_DOWNLOAD_FAILED: '从来源下载视频失败',
+  VIDEO_DOWNLOAD_FORBIDDEN: '媒体来源拒绝了下载请求',
+  VIDEO_DOWNLOAD_NOT_MEDIA: '来源返回了网页或其他非媒体内容',
   VIDEO_DOWNLOAD_TIMEOUT: '视频下载超时',
   VIDEO_DOWNLOAD_INCOMPLETE: '视频下载中断，文件不完整',
-  VIDEO_DOWNLOAD_TOO_LARGE: '视频超过 2 GiB 的下载上限',
+  VIDEO_DOWNLOAD_TOO_LARGE: '媒体下载超过 2 GiB 上限',
   AUDIO_OUTPUT_SIZE_INVALID: '提取的音频大小不符合要求',
-  AUDIO_EXTRACTION_FAILED: '无法提取音轨，请确认视频包含支持的 AAC 音轨',
+  AUDIO_EXTRACTION_FAILED: '无法从取得的媒体文件中解码音轨',
   AUDIO_EXTRACTOR_UNAVAILABLE: '音频提取服务暂不可用',
   INSUFFICIENT_CREDITS: '积分不足，无法转写视频',
   FUNASR_NO_SPEECH: '音轨中未识别到可转写的语音',
@@ -74,9 +77,11 @@ export class LinkError extends DomainError {
   }
 }
 
+/** URLs within one rendition are mirrors. Signed addresses are only used in the current attempt. */
+export interface LinkMediaSource { urls: string[] }
 export type LinkNode =
   | { kind: 'markdown'; value: string }
-  | { kind: 'media'; id: string; title?: string; url?: string; format: 'audio' | 'video' };
+  | { kind: 'media'; id: string; title?: string; url?: string; sources?: LinkMediaSource[]; format: 'audio' | 'video' };
 export interface ResolvedLink { platform: Platform; title: string; nodes: LinkNode[] }
 
 // Normalize before handing a provider-supplied URL to an extractor which also accepts local paths.
@@ -126,7 +131,9 @@ export class LinkExtractor {
     signal.throwIfAborted();
     if (!title.trim() || !nodes.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
     for (const node of nodes) {
-      if (node.kind === 'media' && !mediaUrl(node.url)) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
+      if (node.kind === 'media' && !mediaUrl(node.url)) {
+        throw new LinkError(platform === 'bilibili' && nodes.length > 1 ? 'LINK_PART_MEDIA_UNAVAILABLE' : 'LINK_MEDIA_URL_UNAVAILABLE');
+      }
     }
     return { platform, title: [...title.trim()].slice(0, 240).join(''), nodes };
   }

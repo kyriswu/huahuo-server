@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-link-media-transcription",
-  "baseRevision": "73dc6ff321c4748ff0dc1db6f7fe4d9eef8846d1",
+  "id": "20261207-link-audio-sources",
+  "baseRevision": "a71768ac5533f110d4c0ab96a76ebfc41ec0a9ff",
   "services": [
     "api-server",
     "admin",
@@ -9,13 +9,11 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [
-      "0019_link_media_transcription.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261207-link-media-transcription/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新链接任务保存媒体顺序及临时 WAV 的归属。原有 FunASR 记录仍关联资产和原文版本，无需回填。"
+      "reason": "Worker 在任务执行期间解析媒体候选，沿用既有分段身份、WAV 对象及转写任务记录。"
     }
   },
   "configuration": {

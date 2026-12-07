@@ -83,6 +83,46 @@ it('rejects non-network link media before accessing storage or invoking the loca
   expect(f.convert).not.toHaveBeenCalled();
 });
 
+it('tries an alternate mirror on transport failure and skips mirrors after a media rejection', async () => {
+  const f = fixture();
+  const urls = ['h264-a', 'h264-b', 'download-a', 'download-b', 'play-a'].map(name => 'https://cdn.example/' + name);
+  const sources = [{ urls: urls.slice(0, 2) }, { urls: urls.slice(2, 4) }, { urls: urls.slice(4) }];
+  const convert = vi.fn(async (url: string, path: string) => {
+    if (url === urls[0]) throw new Error('VIDEO_DOWNLOAD_TIMEOUT');
+    if (url === urls[1] || url === urls[2]) throw new Error('AUDIO_EXTRACTION_FAILED');
+    await writeFile(path, wav);
+  });
+  await prepareLinkMediaObject({ storageKey: randomUUID(), mediaIdentity: 'a'.repeat(64), url: urls[0]!, sources },
+    f.storage, signal(), undefined, convert);
+  expect(convert.mock.calls.map(call => call[0])).toEqual([urls[0], urls[1], urls[2], urls[4]]);
+  expect(f.storage.putFile).toHaveBeenCalledOnce();
+});
+
+it('bounds link transfers across versions, skips unsafe locations and stops on operational errors', async () => {
+  const f = fixture(), url = 'https://cdn.example/media';
+  const input = { storageKey: randomUUID(), mediaIdentity: 'e'.repeat(64), url,
+    sources: [{ urls: [url, 'file:///local/input'] }, ...Array.from({ length: 5 }, (_, i) => ({ urls: [url + i] }))] };
+  const interrupted = vi.fn().mockRejectedValue(new Error('VIDEO_DOWNLOAD_INCOMPLETE'));
+  await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, interrupted)).rejects.toThrow('VIDEO_DOWNLOAD_INCOMPLETE');
+  expect(interrupted.mock.calls.map(call => call[0])).toEqual([url, url+'0', url+'1', url+'2']);
+  const denied = vi.fn().mockRejectedValue(new Error('VIDEO_DOWNLOAD_FORBIDDEN'));
+  await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, denied)).rejects.toThrow('VIDEO_DOWNLOAD_FORBIDDEN');
+  expect(denied.mock.calls.map(call => call[0])).toEqual([url, url+'0']);
+  const failed = vi.fn().mockRejectedValue(new Error('AUDIO_EXTRACTOR_UNAVAILABLE'));
+  await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, failed)).rejects.toThrow('AUDIO_EXTRACTOR_UNAVAILABLE');
+  expect(failed).toHaveBeenCalledOnce();
+  expect(f.storage.putFile).not.toHaveBeenCalled();
+});
+
+it('retains a confirmed decoder failure when all remaining candidates are unreachable', async () => {
+  const f = fixture(), url = 'https://cdn.example/a';
+  const input = { storageKey: randomUUID(), mediaIdentity: 'a'.repeat(64), url,
+    sources: [{ urls: [url, url + 'mirror'] }, { urls: [url + 'download'] }] };
+  const convert = vi.fn().mockRejectedValueOnce(new Error('AUDIO_EXTRACTION_FAILED')).mockRejectedValue(new Error('VIDEO_DOWNLOAD_TIMEOUT'));
+  await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, convert)).rejects.toThrow('AUDIO_EXTRACTION_FAILED');
+  expect(convert.mock.calls.map(call => call[0])).toEqual([url, url + 'download']);
+});
+
 it('cleans the generated file and distinguishes preparation timeout from caller cancellation',async()=>{
   const f=fixture(),controller=new AbortController(),timeout=new AbortController();
   const input={storageKey:randomUUID(),mediaIdentity:'d'.repeat(64),url:'https://cdn.example/video.mp4'};

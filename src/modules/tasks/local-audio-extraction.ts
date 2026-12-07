@@ -15,10 +15,11 @@ function runExtractor(input: string, output: string, signal?: AbortSignal): Prom
     child.once('close', code => {
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) reject(signal.reason);
-      else if (launchError) reject(Object.assign(new Error('AUDIO_EXTRACTOR_UNAVAILABLE', { cause: launchError }),
-        { code: 'AUDIO_EXTRACTOR_UNAVAILABLE' }));
-      else if (code !== 0) reject(Object.assign(new Error('AUDIO_EXTRACTION_FAILED'), { code: 'AUDIO_EXTRACTION_FAILED' }));
-      else done();
+      else if (code === 0 && !launchError) done();
+      else {
+        const reason = code === 3 && !launchError ? 'AUDIO_EXTRACTION_FAILED' : 'AUDIO_EXTRACTOR_UNAVAILABLE';
+        reject(Object.assign(new Error(reason, { cause: launchError }), { code: reason }));
+      }
     });
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();

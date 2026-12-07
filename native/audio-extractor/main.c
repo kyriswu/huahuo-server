@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include <libavutil/cpu.h>
+#include <libavutil/error.h>
 #include <libavutil/log.h>
 
 static int close_inherited(void) {
@@ -100,10 +101,13 @@ int main(int argc, char **argv) {
     close(STDOUT_FILENO);
     int input = open(argv[1], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     struct stat src;
-    if (input < 0 || fstat(input, &src) || !S_ISREG(src.st_mode) ||
-        src.st_size < 8 || src.st_size > MAX_INPUT_BYTES) {
-        ERROR("audio-extract: expected a regular input file of at most 2 GiB");
+    if (input < 0 || fstat(input, &src) || !S_ISREG(src.st_mode)) {
+        ERROR("audio-extract: expected a regular input file");
         return 2;
+    }
+    if (src.st_size < 8 || src.st_size > MAX_INPUT_BYTES) {
+        ERROR("audio-extract: input is outside media size limits");
+        return 3;
     }
 
     int output = open(argv[2], O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -134,10 +138,18 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (extract_aac_wav(input, src.st_size, output) < 0 || fsync(output)) {
-        if (ftruncate(output, 0))
+    int rc = extract_aac_wav(input, src.st_size, output);
+    if (rc < 0 || fsync(output)) {
+        if (ftruncate(output, 0)) {
             ERROR("audio-extract: failed to clear the output");
-        ERROR("audio-extract: unable to extract AAC from MP4/MOV within media limits");
+            return 1;
+        }
+        if (rc == AVERROR_INVALIDDATA || rc == AVERROR_EOF || rc == AVERROR_PATCHWELCOME ||
+            rc == AVERROR(EINVAL) || rc == AVERROR(EFBIG)) {
+            ERROR("audio-extract: unable to extract AAC from MP4/MOV within media limits");
+            return 3;
+        }
+        ERROR("audio-extract: extraction process failed");
         return 1;
     }
 

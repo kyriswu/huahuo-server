@@ -82,7 +82,7 @@ export class TaskWorkers {
       const candidate=error instanceof Error?error.message:'';
       const code=/^(?:AUDIO_|VIDEO_|STORAGE_|UPLOAD_)[A-Z_]+$/u.test(candidate)?candidate:'AUDIO_PREPARATION_FAILED';
       this.logger?.warn({event:'audio.preparation.failed',jobId:job.id,code},'Audio preparation failed');
-      if(/INVALID|MISMATCH|NOT_CONFIGURED|TOO_LARGE|AUDIO_EXTRACTION_FAILED/u.test(code))throw new UnrecoverableError(code);
+      if(/INVALID|MISMATCH|NOT_CONFIGURED|TOO_LARGE|AUDIO_EXTRACTION_FAILED|VIDEO_DOWNLOAD_(?:FORBIDDEN|NOT_MEDIA)/u.test(code))throw new UnrecoverableError(code);
       throw new Error(code,{cause:error});
      }
     }

@@ -18,4 +18,6 @@ The executable opens a regular input file and a separate empty output file
 before installing the Linux seccomp filter. Each conversion is limited to
 192 MiB of address space to limit memory usage inside the Worker container.
 The conversion has a five-minute limit and accepts files up to 2 GiB.
-Its output is 16 kHz mono PCM WAV.
+Its output is 16 kHz mono PCM WAV. Exit status 3 identifies rejected media
+and lets the Worker try another encoding. Status 1 indicates a processing
+or I/O failure, and status 2 indicates an invalid invocation or local file.

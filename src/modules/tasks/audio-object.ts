@@ -2,10 +2,10 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { LinkError, mediaUrl } from '../../lib/link-extraction/index.js';
+import { LinkError, mediaUrl, type LinkMediaSource } from '../../lib/link-extraction/index.js';
 import type { ObjectMetadata, StoragePort } from '../storage/port.js';
 import { findUploadedObject } from '../storage/upload-session.js';
-import { extractAudio } from './audio-input.js';
+import { extractAudio, extractLinkAudio } from './audio-input.js';
 
 export interface AudioPreparationInput { requestId: string; videoUrl: string }
 export interface AudioObject { objectKey: string; version: string; mimeType: 'audio/wav'; sizeBytes: number }
@@ -37,7 +37,7 @@ export async function prepareAudioObject(input: AudioPreparationInput, storage: 
 }
 
 /** The import owns the reserved Resource key. Signed CDN URLs can change between attempts. */
-export async function prepareLinkMediaObject(input: { storageKey: string; mediaIdentity: string; url: string },
+export async function prepareLinkMediaObject(input: { storageKey: string; mediaIdentity: string; url: string; sources?: LinkMediaSource[] },
   storage: StoragePort, signal: AbortSignal, publish?: AudioPublication, convert = extractAudio): Promise<AudioObject> {
   if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/u.test(input.storageKey) || !/^[a-f\d]{64}$/u.test(input.mediaIdentity)) {
     throw new Error('LINK_MEDIA_INPUT_INVALID');
@@ -47,7 +47,9 @@ export async function prepareLinkMediaObject(input: { storageKey: string; mediaI
   const timeout = AbortSignal.timeout(60 * 60_000);
   const deadline = AbortSignal.any([signal, timeout]);
   try {
-    return await prepareImmutableAudioObject(storage, input.storageKey, input.mediaIdentity, deadline, wav => convert(url, wav, deadline), publish);
+    const sources = input.sources?.length ? input.sources : [{ urls: [url] }];
+    return await prepareImmutableAudioObject(storage, input.storageKey, input.mediaIdentity, deadline,
+      wav => extractLinkAudio(sources, wav, deadline, convert), publish);
   } catch (error) {
     signal.throwIfAborted();
     if (timeout.aborted) throw new LinkError('LINK_MEDIA_PREPARATION_TIMEOUT');

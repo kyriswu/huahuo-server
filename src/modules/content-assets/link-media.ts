@@ -120,7 +120,7 @@ export class LinkMediaJobs {
       throw new LinkError('LINK_ACCESS_UNKNOWN');
     }
     if (!current.url) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
-    return this.prepare({ storageKey:part.resource_id,mediaIdentity:part.output_identity,url:current.url },this.storage,
+    return this.prepare({ storageKey:part.resource_id,mediaIdentity:part.output_identity,url:current.url,sources:current.sources },this.storage,
       attempt.signal ?? AbortSignal.timeout(60 * 60_000),operation => withUploadLock(this.pool,part.resource_id,async client => {
         // Mark the possible PUT before issuing it, so even a lost acknowledgement is collectible.
         const owned = await client.query(`WITH owned AS MATERIALIZED (

@@ -17,8 +17,8 @@
 | 来源 | 当前行为 | 联调关注点 |
 | --- | --- | --- |
 | 小红书 | V1 提取笔记与有序图片。视频缺少直链时用 V6 查同一笔记的 MP4 媒体地址 | 需供应商返回可访问且有 AAC 音轨的媒体。[笔记详情](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
-| 抖音 | 识别普通视频、图集及明确的私密、删除标记。未识别的作品类型返回访问状态待确认 | 免费公开回放需要真实样例核对其返回类型。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
-| 哔哩哔哩 | 检查付费标记、稿件状态和分 P 顺序。所有分 P 均有可直接下载的媒体文件时按序转写 | 供应商仅返回 cid 或播放网页时返回 `LINK_MEDIA_URL_UNAVAILABLE`。普通 B 站稿件仍取决于供应商是否提供逐 P 直链。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
+| 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档，保留 H.264 播放版和下载版。作者关闭下载时返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
+| 哔哩哔哩 | 逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
 | 小宇宙、花火 | 预留独立图文适配器。识别后缺少实现时返回 LINK_SOURCE_UNAVAILABLE | 尚无样例。HUAHUO_SHARE_HOST 可指定实际分享主机。花火还需核对分享标识的有效性与分享范围 |
 
@@ -64,3 +64,12 @@ Apifox「花火AI」主分支已通过新版 MCP 回读核对提交接口的 tho
 从抖音分享短链入口提交合成 MP4，实际运行当前仓库构建的 Linux ARM64 提取器。FunASR 替身逐字节核对收到的 16 kHz 单声道 PCM16 WAV。Worker 重启并收到重复签名回调后，原任务返回转写正文和纲要任务 ID，且只生成一份链接资产。附加用例覆盖跨用户读取、旧版任务交接、积分结算、取消、分 P 中途失败、临时对象回收及唤醒丢失。真实平台作品、目标环境 OSS 访问和模型识别质量仍需环境联调。
 
 默认 `pnpm test:integration` 使用转换替身。本地已有原生验收夹具时，可用 `pnpm test:integration --video-native-fixture=/绝对路径` 重跑。目录应包含合成输入 `input.mp4`、预期音频 `output.wav` 和调用提取器的可执行文件 `convert`，后者的两个参数分别为输入、输出路径。
+
+
+### 2026-12-07 音轨版本与失败归因
+
+在所有者许可下载的一条抖音作品上，原始播放文件和小码率版各含 28.839 秒的 HE-AACv2 音频。ARM64 提取器修正 MP4 起始裁剪后，两份文件均输出 461423 个 16 kHz 单声道采样，与独立解码器的帧数相同。该作品的 H.264 播放版和下载版继续输出与修复前逐字节相同的 WAV。测试文件及限时地址保存在本机，仓库仅记录验证结果。
+
+同一资源的镜像用于下载失败时的有限重试。原生提取器确认媒体不可解码时尝试另一个版本；进程未能运行时返回 `AUDIO_EXTRACTOR_UNAVAILABLE`。下载器区分来源拒绝读取（`VIDEO_DOWNLOAD_FORBIDDEN`）和返回网页等非媒体内容（`VIDEO_DOWNLOAD_NOT_MEDIA`）。候选及限时地址只在当前尝试中使用。所有版本共用单个分 P 的下载字节预算，每个分 P 最多尝试四个地址。
+
+B 站单 P 和双 P 的真实详情均包含当前 P 的三档 AAC-LC。双 P 的响应只提供 P1 音轨，P2 只有目录项。本机网络读取主地址得到 HTTP 403；即使能取得媒体元数据，也须分别验证实际 Worker 的 CDN 可读性和逐 P 交付。客户端继续向 `POST /api/v1/link-extractions` 提交链接，并从原任务的 `data.error` 读取错误。已核对 App 的 `CDContentAssetRepository` 提交、轮询及错误显示路径。

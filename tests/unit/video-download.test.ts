@@ -40,6 +40,25 @@ describe('video download', () => {
     expect(connected).toHaveBeenCalledWith(null, '8.8.8.8', 4);
   });
 
+  it.each([['text/html', '<html>'], ['application/json', '{"error":true}'], ['application/octet-stream', '  <!DOCTYPE html>']])(
+    'rejects error pages returned with a 200 response (%s)', async (mime, body) => {
+      respond(200, { 'content-type': mime }, body);
+      const path = join(directory, 'error.mp4');
+      await expect(downloadVideo('https://public.example/video', path, new AbortController().signal)).rejects.toThrow('VIDEO_DOWNLOAD_NOT_MEDIA');
+      await expect(readFile(path)).rejects.toMatchObject({code:'ENOENT'});
+    });
+
+  it('distinguishes CDN refusal and shares the byte budget across successful transfers', async () => {
+    const path = join(directory, 'audio.m4s'), signal = new AbortController().signal, budget = { remaining: 10 };
+    respond(403, {}, 'denied');
+    await expect(downloadVideo('https://public.example/media', path, signal, budget)).rejects.toThrow('VIDEO_DOWNLOAD_FORBIDDEN');
+    respond(200, { 'content-type':'application/octet-stream' }, 'media123');
+    await downloadVideo('https://public.example/media', path, signal, budget);
+    expect(budget.remaining).toBe(2);
+    respond(200, {'content-length':'3'}, 'abc');
+    await expect(downloadVideo('https://public.example/media', join(directory,'over'), signal, budget)).rejects.toThrow('VIDEO_DOWNLOAD_TOO_LARGE');
+  });
+
   it('uses the configured proxy with the checked IP and original TLS hostname', async () => {
     vi.stubEnv('HTTPS_PROXY', 'http://proxy.example:3128');
     respond(200, { 'content-length': '5' }, 'video');

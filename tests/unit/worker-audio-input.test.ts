@@ -22,7 +22,7 @@ describe('Worker audio input', () => {
     const output = join(directory, 'result.wav');
     vi.mocked(downloadVideo).mockImplementation(async (_url, path) => { await writeFile(path, 'video'); });
     await extractAudio('https://cdn.example.com/video.mp4?signature=secret', output, signal);
-    expect(downloadVideo).toHaveBeenCalledWith('https://cdn.example.com/video.mp4?signature=secret', expect.any(String), signal);
+    expect(downloadVideo).toHaveBeenCalledWith('https://cdn.example.com/video.mp4?signature=secret', expect.any(String), signal, undefined);
     const temporary = vi.mocked(downloadVideo).mock.calls[0]![1];
     expect(extractLocalAudio).toHaveBeenCalledWith(temporary, output, signal);
     expect(await readdir(directory)).toEqual([]);
