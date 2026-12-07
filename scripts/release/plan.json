@@ -1,27 +1,25 @@
 {
   "version": 1,
-  "id": "20261207-initial-asset-outline",
-  "baseRevision": "83b6e382fea360c083f16c58a137730baf6603a9",
-  "services": [
-    "api-server",
-    "admin",
-    "worker",
-    "scheduler"
-  ],
+  "id": "20261207-admin-auth-docs",
+  "baseRevision": "dcbb1e1d6dbdd91cea68c67e005fafcb3616faa2",
+  "services": ["admin"],
   "database": {
-    "migrations": [
-      "0024_initial_asset_outline.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261207-initial-asset-outline/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新写入的资产显式启用首次纲要。历史资产保持默认 false，无存量任务或回填。"
+      "reason": "本期仅更新 Admin 认证配置示例和运行文档，不改变数据库或存量数据。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      ".env.compose.local.example",
+      ".env.example",
+      ".env.host.example",
+      "deploy/k8s/config/admin.env.example"
+    ]
   },
   "dependencies": [],
   "backfill": {
