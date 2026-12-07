@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-asset-link-cards",
-  "baseRevision": "f391e94f59cfdf6493bd5822298d78520edb26d3",
+  "id": "20261207-app-device-limit",
+  "baseRevision": "5e2dce53b1030ed9328b98d30834f4edae22b198",
   "services": [
     "api-server",
     "admin",
@@ -10,10 +10,10 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261207-asset-link-cards/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261207-app-device-limit/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "资产列表和详情读取已有导入任务的渠道与原标题快照，复用原文地址和资源引用。旧链接缺少快照时按接口契约返回缺省值。"
+      "reason": "App 登录按已有会话的安装标识限制设备数。保留历史超额账号的会话，随退出或到期释放名额，无需修改历史数据。"
     }
   },
   "configuration": {
