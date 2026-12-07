@@ -11,7 +11,7 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import { hashPassword, mac } from '../../src/modules/identity/crypto.js';
 import * as identityCrypto from '../../src/modules/identity/crypto.js';
 import { IdentityService } from '../../src/modules/identity/service.js';
-import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
+import { fixtureAccessToken, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
 import { AuthMessages } from '../../src/integrations/auth-messages.js';
@@ -54,7 +54,8 @@ async function deviceLoginBody(phone:string, clientId:string) {
  await root.query("UPDATE otp_requests SET created_at=now()-interval '61 seconds' WHERE subject_hash=$1 AND created_at>now()-interval '60 seconds'",[mac(secret,'+86'+phone)]);
  return loginBody(await ticket(phone),clientId);
 }
-async function login(body?:ReturnType<typeof loginBody>):Promise<Session>{const r=await send(api,'/api/v1/auth/login',body??loginBody(await ticket()));expect(r.statusCode).toBe(200);return r.json().data;}
+type LoginBody = Omit<ReturnType<typeof loginBody>, 'clientType'> & { clientType: 'app' | 'web' };
+async function login(body?:LoginBody):Promise<Session>{const r=await send(api,'/api/v1/auth/login',body??loginBody(await ticket()));expect(r.statusCode).toBe(200);return r.json().data;}
 beforeAll(async () => {
  await migrate(loadConfig('migrate', { DATABASE_URL: migrationUrl }));
  dependencies = createDependencies(apiConfig);
@@ -67,11 +68,23 @@ beforeAll(async () => {
 }, 20000);
 afterAll(async()=>{await api?.close();await admin?.close();await root.end();await adminPool.end();});
 describe('P02 real PG identity and scope',()=>{
- const bearerKey = (access: string) => `${apiConfig.queuePrefix}:auth:bearer:v1:${apiConfig.jwt.keyId}:${digest(access)}`;
+ const webBearerKey = (access: string) => `${apiConfig.queuePrefix}:auth:bearer:web:v1:${apiConfig.jwt.keyId}:${digest(access)}`;
  const admit = (session: Pick<Session, 'accessToken'>) => send(api, '/internal/v1/gateway/auth', undefined, auth(session), 'GET');
- it('caches a verified Bearer session in Redis and skips PostgreSQL on the next admission', async () => {
-  const session = await login(), redis = dependencies.bearerCache!;
-  const key = bearerKey(session.accessToken);
+ const refresh = (session: Pick<Session, 'refreshToken'>) => send(api, '/api/v1/auth/refresh', { refreshToken: session.refreshToken });
+ const replacementChallenge = 'Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"';
+ function expectReplaced(response: Awaited<ReturnType<typeof send>>) {
+  expect(response.statusCode).toBe(401);
+  expect(response.headers['www-authenticate']).toBe(replacementChallenge);
+  expect(response.json().error.code).toBe('AUTH_SESSION_REPLACED');
+ }
+ function expectOrdinaryDenial(response: Awaited<ReturnType<typeof send>>) {
+  expect(response.statusCode).toBe(401);
+  expect(response.headers['www-authenticate']).not.toBe(replacementChallenge);
+  expect(response.json().error.code).not.toBe('AUTH_SESSION_REPLACED');
+ }
+ it('caches a verified Web Bearer session in Redis and skips PostgreSQL on the next admission', async () => {
+  const session = await login({...loginBody(await ticket()), clientType:'web'}), redis = dependencies.bearerCache!;
+  const key = webBearerKey(session.accessToken);
   expect(await redis.get(key)).toBeNull();
   const query = vi.spyOn(dependencies.pool!, 'query');
   try {
@@ -83,29 +96,29 @@ describe('P02 real PG identity and scope',()=>{
    });
    expect(await redis.pttl(key)).toBeGreaterThan(0);
    expect(await redis.pttl(key)).toBeLessThanOrEqual(15_000);
-   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('WITH admitted AS'))).toHaveLength(1);
+   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(1);
    await redis.del(key);
    expect((await admit(session)).statusCode).toBe(204);
-   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('WITH admitted AS'))).toHaveLength(2);
+   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(2);
   } finally { query.mockRestore(); }
  });
  it('replaces the cache on refresh and invalidates it before logout completes', async () => {
-  const session = await login(), redis = dependencies.bearerCache!;
+  const session = await login({...loginBody(await ticket()), clientType:'web'}), redis = dependencies.bearerCache!;
   expect((await admit(session)).statusCode).toBe(204);
   const response = await send(api, '/api/v1/auth/refresh', { refreshToken: session.refreshToken });
   expect(response.statusCode).toBe(200);
   const pair = response.json().data;
-  expect(await redis.get(bearerKey(session.accessToken))).toBe('!');
-  expect(JSON.parse((await redis.get(bearerKey(pair.accessToken)))!).userId).toBe(session.user.userId);
+  expect(await redis.get(webBearerKey(session.accessToken))).toBe('!');
+  expect(JSON.parse((await redis.get(webBearerKey(pair.accessToken)))!).userId).toBe(session.user.userId);
   expect((await admit(session)).statusCode).toBe(401);
   expect((await send(api, '/api/v1/auth/logout', undefined, auth(pair))).statusCode).toBe(200);
-  expect(await redis.get(bearerKey(pair.accessToken))).toBe('!');
+  expect(await redis.get(webBearerKey(pair.accessToken))).toBe('!');
   expect((await admit(pair)).statusCode).toBe(401);
  });
  it('invalidates a populated cache when PostgreSQL commits an account suspension', async () => {
-  const session = await login(), redis = dependencies.bearerCache!;
+  const session = await login({...loginBody(await ticket()), clientType:'web'}), redis = dependencies.bearerCache!;
   expect((await admit(session)).statusCode).toBe(204);
-  const key = bearerKey(session.accessToken);
+  const key = webBearerKey(session.accessToken);
   const client = await root.connect();
   try {
    await client.query('BEGIN');
@@ -233,68 +246,80 @@ describe('P02 real PG identity and scope',()=>{
   expect((await send(api,'/api/v1/auth/logout-all',undefined,auth(b))).statusCode).toBe(200);
   expect((await send(api,'/api/v1/auth/refresh',{refreshToken:b.refreshToken})).statusCode).toBe(401);
  });
- it('rejects a fourth App device, preserves the three sessions and admits a new device after logout',async()=>{
-  const phone=nextPhone(), path='/api/v1/auth/login';
-  const a=await login(await deviceLoginBody(phone,'A'));
-  const b=await login(await deviceLoginBody(phone,'B'));
-  const c=await login(await deviceLoginBody(phone,'C'));
-  const d=await deviceLoginBody(phone,'D');
-  const wrongCode=d.smsCode==='000000'?'111111':'000000';
-  expect((await send(api,path,{...d,smsCode:wrongCode})).statusCode).toBe(401);
-  const denied=await send(api,path,d);
-  expect(denied.statusCode).toBe(409);
-  expect(denied.json().error.code).toBe('AUTH_DEVICE_LIMIT_REACHED');
-  for(const original of [a,b,c])expect((await admit(original)).statusCode).toBe(204);
-
-  const web=await send(api,path,{...await deviceLoginBody(phone,'B'),clientType:'web'});
-  expect(web.statusCode).toBe(200);
-  const relogin=await deviceLoginBody(phone,'A'), headers={'x-idempotency-key':randomUUID()};
-  const replacement=await send(api,path,relogin,headers);
-  expect(replacement.statusCode).toBe(200);
-  const replay=await send(api,path,relogin,headers);
-  expect(replay.statusCode).toBe(200);
-  expect(replay.json().data.accessToken).toBe(replacement.json().data.accessToken);
-  expect(await dependencies.bearerCache!.get(bearerKey(a.accessToken))).toBe('!');
-  expect((await admit(a)).statusCode).toBe(401);
-  expect((await send(api,'/api/v1/auth/refresh',{refreshToken:a.refreshToken})).statusCode).toBe(401);
-  for(const active of [replacement.json().data,b,c,web.json().data])expect((await admit(active)).statusCode).toBe(204);
-
-  const oldB={accessToken:await insertFixtureSession(root,b.user.userId,randomUUID(),'B')};
-  expect((await admit(oldB)).statusCode).toBe(204);
-  expect((await send(api,'/api/v1/auth/logout',undefined,auth(b))).statusCode).toBe(200);
-  for(const ended of [b,oldB])expect((await admit(ended)).statusCode).toBe(401);
-  for(const active of [replacement.json().data,c,web.json().data])expect((await admit(active)).statusCode).toBe(204);
-  const admitted=await login(await deviceLoginBody(phone,'D'));
-  expect((await admit(admitted)).statusCode).toBe(204);
- });
- it('grants exactly one last App slot when two fresh devices log in concurrently',async()=>{
+ it('admits the new App, marks only replaced devices, and ignores stale admissions from the previous release',async()=>{
   const phone=nextPhone();
-  const a=await login(await deviceLoginBody(phone,'A'));
-  await login(await deviceLoginBody(phone,'B'));
-  // A can still refresh. B also has a duplicate session from before the limit.
-  await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE access_hash=$1",[digest(a.accessToken)]);
-  await insertFixtureSession(root,a.user.userId,randomUUID(),'B');
-  const c=await deviceLoginBody(phone,'C'),d=await deviceLoginBody(phone,'D');
-  const results=await Promise.all([c,d].map(body=>send(api,'/api/v1/auth/login',body)));
-  expect(results.map(result=>result.statusCode).sort()).toEqual([200,409]);
-  expect(results.find(result=>result.statusCode===409)!.json().error.code).toBe('AUTH_DEVICE_LIMIT_REACHED');
-  expect((await send(api,'/api/v1/auth/refresh',{refreshToken:a.refreshToken})).statusCode).toBe(200);
- });
- it('preserves grandfathered devices above the limit and replaces every old session for a returning device',async()=>{
-  const phone=nextPhone(), a=await login(await deviceLoginBody(phone,'A')), userId=a.user.userId;
-  const oldA={accessToken:await insertFixtureSession(root,userId,randomUUID(),'A')};
-  const others=[];
-  for(const device of ['B','C','D'])others.push({accessToken:await insertFixtureSession(root,userId,randomUUID(),device)});
-  const denied=await send(api,'/api/v1/auth/login',await deviceLoginBody(phone,'E'));
-  expect(denied.statusCode).toBe(409);
-  for(const original of [a,oldA,...others])expect((await admit(original)).statusCode).toBe(204);
-  const replacement=await login(await deviceLoginBody(phone,'A'));
-  for(const original of [a,oldA])expect((await admit(original)).statusCode).toBe(401);
-  for(const active of [replacement,...others])expect((await admit(active)).statusCode).toBe(204);
+  const initial=await login(await deviceLoginBody(phone,'old-phone'));
+  const rotated=await refresh(initial);
+  expect(rotated.statusCode).toBe(200);
+  const old: Session={...initial,...rotated.json().data};
+  const web=await login({...await deviceLoginBody(phone,'old-phone'),clientType:'web'});
+  const oldAdmission=await admit(old);
+  expect(oldAdmission.statusCode).toBe(204);
+  expect(await dependencies.bearerCache!.get(webBearerKey(old.accessToken))).toBeNull();
+  const nextDevice=await deviceLoginBody(phone,'new-phone');
+  const wrongCode=nextDevice.smsCode==='000000'?'111111':'000000';
+  expectOrdinaryDenial(await send(api,'/api/v1/auth/login',{...nextDevice,smsCode:wrongCode}));
+  expect((await admit(old)).statusCode).toBe(204);
 
-  await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second',expires_at=now()-interval '1 second' WHERE user_id=$1 AND client_id IN ('C','D')",[userId]);
-  const newcomer=await login(await deviceLoginBody(phone,'E'));
-  expect((await admit(newcomer)).statusCode).toBe(204);
+  const headers={'x-idempotency-key':randomUUID()};
+  const signed=await send(api,'/api/v1/auth/login',nextDevice,headers);
+  expect(signed.statusCode).toBe(200);
+  const current: Session=signed.json().data;
+  const retry=await send(api,'/api/v1/auth/login',nextDevice,headers);
+  expect(retry.statusCode).toBe(200);
+  expect(retry.json().data.accessToken).toBe(current.accessToken);
+
+  // Simulate a node still holding the previous version's positive cache entry.
+  const oldKey=`${apiConfig.queuePrefix}:auth:bearer:v1:${apiConfig.jwt.keyId}:${digest(old.accessToken)}`;
+  await dependencies.bearerCache!.set(oldKey,JSON.stringify({
+   userId:old.user.userId,sessionId:oldAdmission.headers['x-huahuo-session-id'],expiresAt:Date.now()+15_000,
+  }),'PX',15_000);
+  expectReplaced(await admit(old));
+  expectReplaced(await refresh(old));
+  expect((await admit(current)).statusCode).toBe(204);
+  expect((await admit(web)).statusCode).toBe(204);
+
+  const sameDevice = await login(await deviceLoginBody(phone,'new-phone'));
+  expectOrdinaryDenial(await admit(current));
+  expectOrdinaryDenial(await refresh(current));
+  const staleRetry=await send(api,'/api/v1/auth/login',nextDevice,headers);
+  expect(staleRetry.statusCode).toBe(409);
+  expect(staleRetry.json().error.code).toBe('LOGIN_REPLAY_EXPIRED');
+  expect((await send(api,'/api/v1/auth/logout',undefined,auth(sameDevice))).statusCode).toBe(200);
+  expectOrdinaryDenial(await admit(sameDevice));
+  expect((await admit(web)).statusCode).toBe(204);
+ });
+ it('accepts both concurrent logins and leaves exactly one App session usable',async()=>{
+  const phone=nextPhone();
+  const original=await login(await deviceLoginBody(phone,'original'));
+  const b=await deviceLoginBody(phone,'B'), c=await deviceLoginBody(phone,'C');
+  const sessions=await Promise.all([login(b),login(c)]);
+  const admissions=await Promise.all(sessions.map(admit));
+  expect(admissions.map(response=>response.statusCode).sort()).toEqual([204,401]);
+  for(const [index, admission] of admissions.entries()){
+   const response=await refresh(sessions[index]!);
+   if(admission.statusCode===401){expectReplaced(admission);expectReplaced(response);}
+   else expect(response.statusCode).toBe(200);
+  }
+  expectReplaced(await admit(original));
+  expect((await root.query("SELECT count(*)::integer AS active FROM user_sessions WHERE user_id=$1 AND client_type='app' AND revoked_at IS NULL",[original.user.userId])).rows[0].active).toBe(1);
+ });
+ it('replaces renewable legacy App sessions, including a known expired access JWT, while keeping ordinary failures distinct',async()=>{
+  const phone=nextPhone(), original=await login(await deviceLoginBody(phone,'A')), userId=original.user.userId;
+  const jti=randomUUID(), expiredAccess=await fixtureAccessToken(userId,jti,-10);
+  await root.query("UPDATE user_sessions SET access_jti=$2,access_hash=$3,access_expires_at=now()-interval '10 seconds' WHERE access_hash=$1",
+   [digest(original.accessToken),jti,digest(expiredAccess)]);
+  expectOrdinaryDenial(await admit({accessToken:expiredAccess}));
+  const oldB={accessToken:await insertFixtureSession(root,userId,randomUUID(),'B')};
+  const oldC={accessToken:await insertFixtureSession(root,userId,randomUUID(),'C')};
+  const newC=await login(await deviceLoginBody(phone,'C'));
+  expectReplaced(await admit({accessToken:expiredAccess}));
+  expectReplaced(await refresh(original));
+  expectReplaced(await admit(oldB));
+  expectOrdinaryDenial(await admit(oldC));
+  expectOrdinaryDenial(await admit({accessToken:await fixtureAccessToken(userId,randomUUID(),-10)}));
+  expectOrdinaryDenial(await admit({accessToken:'not.a.jwt'}));
+  expect((await admit(newC)).statusCode).toBe(204);
  });
  it('refresh rotates, rejects old access, and reuse revokes the current family',async()=>{
   const s=await login();const r=await send(api,'/api/v1/auth/refresh',{refreshToken:s.refreshToken});expect(r.statusCode).toBe(200);const pair=r.json().data;

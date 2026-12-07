@@ -12,6 +12,7 @@
 | --- | --- |
 | 通过 | 204，入口转发业务请求，并覆盖下述身份头 |
 | 无有效身份 | 401，阻止业务调用 |
+| App 会话已被另一安装替换 | 401，`WWW-Authenticate: Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"`。原生 `auth_request` 会把 401 的该响应头传给客户端 |
 | Cookie 写操作跨源 | 403，阻止业务调用 |
 | 依赖故障 | 5xx，拒绝业务调用，不能当作注销或跳转登录 |
 | 未登录的 Studio HTML 导航 | 401，另有 `X-Huahuo-Login-Redirect`，值为配置的 `<publicPath>/studio-login`；由入口生成浏览器重定向 |
@@ -22,11 +23,11 @@
 
 ## Bearer 会话缓存
 
-缓存键为 `<REDIS_KEY_PREFIX>:auth:bearer:v1:<APP_JWT_KEY_ID>:<JWT 的 SHA-256 小写十六进制>`，摘要只计算原始 JWT，不包含 `Bearer `。值是包含 `userId`、`sessionId` 两个 UUID 和 `expiresAt`（Unix 毫秒）的 JSON。它只代表此令牌已通过入口鉴权，工作区与资源权限仍由业务服务校验。追踪 ID 为每个请求单独生成。
+App 每次访问受保护接口均须通过 PostgreSQL 会话检查。Web Bearer 的放行缓存使用独立键空间，避免升级前的 App 放行记录命中。Web 缓存键为 `<REDIS_KEY_PREFIX>:auth:bearer:web:v1:<APP_JWT_KEY_ID>:<JWT 的 SHA-256 小写十六进制>`，摘要只计算原始 JWT，不包含 `Bearer `。值是包含 `userId`、`sessionId` 两个 UUID 和 `expiresAt`（Unix 毫秒）的 JSON。它只代表此令牌已通过入口鉴权，工作区与资源权限仍由业务服务校验。追踪 ID 为每个请求单独生成。
 
-Server 对每个 Bearer 请求先验签，再读 Redis。命中时直接使用缓存中的会话身份。缺键、失效标记 `!`、过期、读取故障或无法解析时，Server 查 PostgreSQL 并在确认会话有效后尝试写入缓存。有效期上限为从开始查库起 15 秒，并受 JWT、当前 access 和整个会话剩余有效期约束，命中不续期。Studio Cookie 鉴权与刷新继续使用原流程。
+Server 验签后检查 Web 放行缓存。只有从数据库确认属于 Web 的令牌才会写入放行记录。缺键、失效标记 `!`、过期、读取故障或无法解析时，Server 查 PostgreSQL 并在确认会话有效后尝试写入缓存。有效期上限为从开始查库起 15 秒，并受 JWT、当前 access 和整个会话剩余有效期约束，命中不续期。Studio Cookie 鉴权与刷新继续使用原流程。
 
-刷新令牌在数据库提交后标记旧摘要失效，并写入新令牌状态。注销当前/全部设备及刷新令牌复用撤销在返回前尝试标记对应摘要。数据库用户状态变更和会话状态变更提交后发出失效通知，API 实例监听并更新 Redis。失效标记阻挡并发旧状态回填，数据库仍可在重新启用账号后立即确认有效会话。Redis 写入失败或通知中断时，已缓存的放行状态可能持续到原定有效期结束。带事务的业务校验继续执行。
+Web 会话刷新在数据库提交后标记旧摘要失效，并写入新令牌状态。注销当前/全部设备及刷新令牌复用撤销在返回前尝试标记对应摘要。数据库用户状态变更和会话状态变更提交后发出失效通知，API 实例监听并更新 Redis。失效标记阻挡并发旧状态回填，数据库仍可在重新启用账号后立即确认有效会话。Redis 写入失败或通知中断时，已缓存的放行状态可能持续到原定有效期结束。带事务的业务校验继续执行。
 
 ## Studio Cookie 与退出
 

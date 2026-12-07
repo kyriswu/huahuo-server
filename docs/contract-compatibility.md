@@ -1,12 +1,16 @@
 # Server 契约与阶段记录
 
-## App 登录设备上限（2026-12-07）
+## App 单设备登录与会话替换（2026-12-07）
 
-`POST /api/v1/auth/login` 验证短信验证码后，每个账号最多可让三个不同的 App 安装保持登录。服务端用 `clientType=app` 和 `clientId` 识别安装。名额计入未撤销且仍可续期的会话，即使访问令牌刚刚过期。Web 会话单独处理。
+`POST /api/v1/auth/login` 验证短信验证码成功后返回 200 和新会话。服务端按 `clientType=app` 与安装级 `clientId` 处理换机。同账号的其他 App 安装会话在登录事务中被撤销并记录换机原因。当前安装的旧令牌按普通重登失效，Web 会话独立。幂等重放沿用原结果或返回原有的 409 幂等错误。
 
-已有三个名额被占用时，新安装登录返回 HTTP `409`，标准错误体的 `error.code` 为 `AUTH_DEVICE_LIMIT_REACHED`。客户端按业务码展示自己的文案，登录接口的其他 409 错误仍有各自的业务码。前三台继续使用。旧版本已登录超过三台的账号保留现有设备，有效设备数降到三台以下时才可增加新安装。
+旧手机下一次用被替换会话的访问令牌请求受保护接口时，入口返回 401 和以下响应头。App 应先检查 Bearer 的 `reason` 参数，再决定是否刷新。命中换机原因时应停止重试，清理此次请求对应的本地会话，同一会话只提示一次。公开入口的 401 响应体格式由宿主管理。
 
-同一安装重新验证登录会替换其旧会话，幂等重试在原会话仍有效时返回同一次登录结果。`POST /api/v1/auth/logout` 会撤销当前账号在该 App 安装上的可续期会话并释放名额，包括历史版本留下的重复会话。Web 的当前退出仍按单个会话处理。 [Apifox 登录接口](https://app.apifox.com/project/8965877/apis/api-532920379) · [Apifox 退出接口](https://app.apifox.com/project/8965877/apis/api-532920381) · [集成用例](../tests/integration/identity.test.ts)
+```http
+WWW-Authenticate: Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"
+```
+
+`POST /api/v1/auth/refresh` 对被替换的会话也返回此 401 响应头，标准 JSON 错误体中 `error.code` 为 `AUTH_SESSION_REPLACED`。原会话在绝对有效期内可识别换机原因，包括它最后签发的访问令牌已过期的情形。正常过期、主动退出、无效凭据和同一安装重登沿用普通 401。旧版本已有多台设备登录的账号，在该账号的下一次成功 App 登录时收敛到一个安装。[登录](https://app.apifox.com/project/8965877/apis/api-532920379) · [刷新](https://app.apifox.com/project/8965877/apis/api-532920380) · [集成用例](../tests/integration/identity.test.ts)
 
 ## 首页轮播图（2026-11-30）
 

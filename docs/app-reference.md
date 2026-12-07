@@ -1,9 +1,10 @@
-## App 登录设备上限（2026-12-07）
+## App 换机提示与登录设备标识（2026-12-07）
 
-只读核对 App 提交 `535fcb2`。登录仓库的 `verifyCode` 向 `POST /api/v1/auth/login` 提交 `clientType: app` 和本机保存的 `clientId`。`_getClientId` 在没有可用安装标识时生成新值。登录页按服务端的 `error.code` 选择提示文案。相关源文件 SHA-256 如下。
+只读核对 App 提交 `535fcb2`。登录仓库的 `verifyCode` 向 `POST /api/v1/auth/login` 提交 `clientType: app` 和本机保存的 `clientId`。`_getClientId` 在没有可用安装标识时生成新值。当前 App 的 `CDApiClient` 在业务请求收到 401 后尝试刷新。换机提示需要在该重试分支之前读取 `WWW-Authenticate` 的 Bearer `reason` 参数，并在刷新失败时处理相同原因。当前客户端未接入这个提示。下表为本次只读核对的源文件。
 
 | App 文件 | SHA-256 |
 | --- | --- |
+| `lib/core/network/cd_api_client.dart` | `2d62cdaf3416d70033486b93bc1f234447c811ae1c268462eec6a5ad31addfa8` |
 | `lib/features/auth/data/cd_http_auth_repository.dart` | `4ec571e9fc41c39e155ade6fb06b908d8176799079a2d11547ef18cba33b0796` |
 | `lib/features/auth/presentation/cd_login_page.dart` | `e50144cd23c9d77614b880f09987041af5c5a6b8fb46d548623205638ad4778e` |
 

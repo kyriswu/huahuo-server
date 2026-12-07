@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261207-app-device-limit",
-  "baseRevision": "5e2dce53b1030ed9328b98d30834f4edae22b198",
+  "id": "20261207-single-app-session",
+  "baseRevision": "76aba949457a63d07e619df0a2d9622ea7d93698",
   "services": [
     "api-server",
     "admin",
@@ -9,11 +9,13 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261207-app-device-limit/verify-db.sql",
+    "migrations": [
+      "0020_session_replaced_by_login.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261207-single-app-session/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "App 登录按已有会话的安装标识限制设备数。保留历史超额账号的会话，随退出或到期释放名额，无需修改历史数据。"
+      "reason": "新增布尔字段使用常量默认值 false。已有账号下次成功登录 App 时，由登录事务记录被其他安装替换的会话。"
     }
   },
   "configuration": {
