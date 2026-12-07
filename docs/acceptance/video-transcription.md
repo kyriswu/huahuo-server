@@ -31,4 +31,12 @@ FunASR 继续使用已有的 multipart 提交、签名回调、补查、结果�
 - 2026-12-07 在 `liuyucheng` 工作区运行 `pnpm test`，1,335 项单元与契约测试通过。运行 `pnpm test:integration`，548 项通过，7 项依赖 Milvus 的检索测试按配置跳过。类型检查、ESLint 和构建通过。
 - 上传、任务及结果回归位于 `tests/integration/funasr-workflow.test.ts`。使用隔离 PostgreSQL 和 Redis、真实 BullMQ、磁盘 OSS 替身及回环 HTTP FunASR 替身。提供方会逐字节校验提交的音频。默认集成测试使用转换替身，另一次本地 ARM64 联调以仓库内 C 源码编译的程序处理合成 MP4，并用该 WAV 跑通同一条链路。
 - API 和 Worker 异常路径分别见 `tests/integration/video-transcription-api.test.ts` 和 `tests/integration/video-preparation.test.ts`。只读核对了 App 上传实现，本次开发范围为后端。
-- 0018 在隔离库中从 0017 升级，重复迁移的新增项为零，逐角色检查授权和索引。原应用可继续读取旧资产。新增队列任务需要新版 Worker 处理，切换前先更新 Worker 和 Scheduler，回退旧 Worker 前停止新提交并处理完存量视频任务。发布清单保留该任务兼容性限制。真实 OSS、模型识别质量和测试集群容量需要环境联调。
+- 0018 在隔离库中从 0017 升级，重复迁移的新增项为零，逐角色检查授权和索引。原应用可继续读取旧资产。真实 OSS、模型识别质量和测试集群容量需要环境联调。
+
+## 测试 ACK 的有序滚动交接
+
+基准为测试环境上次成功的 `3a2a376`。已对该版本的 API、两个旧 Worker 与本次候选在隔离 PostgreSQL、Redis 和 BullMQ 上做跨版本交接。4 项定向用例验证了旧 API 创建的转写积压、新旧 API 交接时的迟到请求与幂等回放、新视频首次提交和提取失败后的手动重试。新 Worker 接手积压；旧 Worker 完全退出后才提交的新任务均由候选执行。OSS、音频转换和 FunASR 使用本地替身。
+
+`compatibility.tasks` 的判断适用于现有测试 ACK 的发布顺序。受保护 main `92be6a1` 的控制器先更新 Worker，等待所有旧 Worker Pod 退出及新 digest 就绪，再依次更新 Scheduler、API 和 Admin。在 API 切换之前，旧 API 不会创建新类型的视频任务。控制器的 6 项测试通过，包括旧 Worker 仍存活时等待、退出码 124 时终止切换。回退到旧消费者之前必须先停新提交及提取重试，并排空存量视频任务。[受保护的发布控制器](https://github.com/kyriswu/huahuo-server/blob/92be6a133cc306d3a1e62f4f24922b8f0aa1fb18/deploy/k8s/verify-candidate.py#L454)
+
+滚动更新前仍需在目标库核实迁移账本。如果 `0018` 待执行，应使用同一候选镜像的既有迁移 Job，复核运行角色权限后再继续正常发布。代码和交接演练的成功记录与集群发布回执分别保存。
