@@ -2,7 +2,7 @@ import type pg from 'pg';
 import {resolveTraceId} from '../../lib/trace.js';
 import { randomUUID } from 'node:crypto';
 import { DomainError, transaction } from '../identity/store.js';
-import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts,funAsrTaskKind,isFunAsrTask,insightKind } from './model.js';
+import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts,funAsrTaskKind,isFunAsrTask,insightKind,linkChildSettledSql } from './model.js';
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
@@ -68,6 +68,7 @@ export class TaskScheduler {
    (t.state IN ('waiting_external','reconciling') AND (
     (t.kind IN ('rag.document-ingest','text.ingest') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
     (t.kind='processing.node-start' AND t.external_reference LIKE 'node-start:%') OR
+    (${linkChildSettledSql}) OR
     (t.kind=$2 AND t.external_reference='funasr:'||t.id::text))) OR
    (t.state='cancel_requested' AND t.kind=$2 AND t.external_reference='funasr:'||t.id::text
      AND (t.lease_until IS NULL OR t.lease_until<now())))

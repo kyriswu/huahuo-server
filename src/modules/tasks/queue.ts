@@ -1,4 +1,5 @@
 import { LinkExtractionJobs } from '../content-assets/link-import.js';
+import { LinkMediaJobs } from '../content-assets/link-media.js';
 import { ContentAssetService } from '../content-assets/service.js';
 import { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../integrations/justone-api.js';
@@ -52,9 +53,11 @@ export class TaskWorkers {
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   const videoJobs = audioStorage && new VideoTranscriptionJobs(pool,config,audioStorage);
+  const linkMedia = audioStorage && new LinkMediaJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
   const linkJobs = new LinkExtractionJobs(assets,
-    new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}));
+    new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}),
+    asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const provider = config.recordingOutline ? new ServiceRecordingOutlineProvider(config.recordingOutline) : undefined;
   const outline = new RecordingOutlineJobs(pool,provider,assets);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
@@ -125,6 +128,7 @@ export class TaskWorkers {
     this.cleanupActive=true;
     try{
      for(const taskId of await videoJobs!.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
+     for(const resourceId of await linkMedia!.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
      const result=await this.uploadCleaner!.sweep(10);
      for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
     }catch{this.logger?.warn({code:'UPLOAD_CLEANUP_UNAVAILABLE'},'Temporary upload cleanup unavailable');}

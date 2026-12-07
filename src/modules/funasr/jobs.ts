@@ -10,7 +10,7 @@ import type { StoragePort } from '../storage/port.js';
 import type { Attempt, ExternalTaskExecutor } from '../tasks/execution.js';
 import { deferTaskAttemptTx } from '../tasks/external-continuation.js';
 import { finalizeTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
-import { hash } from '../tasks/model.js';
+import { hash, linkExtractionKind } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { FunAsrAllocations } from './allocations.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
@@ -57,7 +57,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const task = await lockOwnedAttemptTx(tx, a);
       if (!task) return;
       const job = await this.store.forTask(tx, task.id);
-      const eligible = job.base_url || job.event_id ? true : await this.store.assets.isAudioTranscriptionCurrent(tx, task.user_id!, assetInput(job));
+      const eligible = job.base_url || job.event_id ? true : await this.store.isCurrent(tx, task.user_id!, job);
       if (!job.base_url && eligible && !task.cancel_requested_at && !job.allocation_id && this.allocations) {
         job.allocation_id = await this.allocations.assign(tx, task.id);
       }
@@ -165,12 +165,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         if (current.ack_pool_key) return { state: 'superseded' } as const;
         return { state: 'changed' } as const;
       }
-      if (!replay && !await this.store.assets.isAudioTranscriptionCurrent(tx, task.user_id!, assetInput(current))) {
+      if (!replay && !await this.store.isCurrent(tx, task.user_id!, current)) {
         return { state: 'superseded' } as const;
       }
-      const resource = (await tx.query<AudioResource>(`SELECT object_key,object_version,mime_type,size_bytes,file_name FROM resources
-        WHERE resource_id=$1 AND user_id=$2 AND status='ready' AND storage_driver=$3
-          AND storage_bucket IS NOT DISTINCT FROM $4`, [current.resource_id, task.user_id, this.storageDriver, this.storageBucket ?? null])).rows[0];
+      const resource = await this.audioSource(tx,task.user_id!,current);
       if (!resource) return replay ? { state: 'replay_unavailable' } as const : { state: 'unavailable' } as const;
       const callbackUrl = current.callback_url ?? new URL(`/internal/v1/funasr/callbacks/${current.submission_id}`, this.config.callbackOrigin).href;
       await tx.query('UPDATE funasr_jobs SET upload_attempts=upload_attempts+1,callback_url=$2 WHERE task_id=$1',
@@ -211,6 +209,21 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         [a.task.id, response.taskId, this.config.callbackWaitMs]);
       await tx.query("UPDATE tasks SET external_state='submitted' WHERE id=$1", [a.task.id]);
     });
+  }
+
+  private async audioSource(tx: pg.PoolClient, user: string, job: FunAsrJob) {
+    if (job.link_task_id === null) {
+      return (await tx.query<AudioResource>(`SELECT object_key,object_version,mime_type,size_bytes,file_name FROM resources
+        WHERE resource_id=$1 AND user_id=$2 AND status='ready' AND storage_driver=$3
+          AND storage_bucket IS NOT DISTINCT FROM $4`, [job.resource_id,user,this.storageDriver,this.storageBucket ?? null])).rows[0];
+    }
+    if (this.storageDriver !== 'aliyun-oss' || !this.storageBucket) return;
+    return (await tx.query<AudioResource>(`SELECT p.resource_id::text AS object_key,p.output_version AS object_version,
+        p.output_bytes AS size_bytes,'audio/wav' AS mime_type,'audio.wav' AS file_name
+      FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
+      WHERE p.link_task_id=$1 AND p.resource_id=$2 AND p.asr_task_id=$3 AND parent.user_id=$4 AND parent.kind=$5
+        AND p.output_bucket=$6 AND p.output_version IS NOT NULL AND p.output_bytes>0`,
+    [job.link_task_id,job.resource_id,job.task_id,user,linkExtractionKind,this.storageBucket])).rows[0];
   }
 
   private deferRejectedSubmission(a: Attempt, delay: number) {
@@ -318,15 +331,24 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const task = await lockOwnedAttemptTx(tx, a);
       if (!task) return false;
       const job = await this.store.forTask(tx, task.id);
-      if (!job.event_id) {
+      if (!job.event_id && job.link_task_id === null) {
         await this.store.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
           { ...assetInput(job), text: null });
       }
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [task.id]);
-      const success = Boolean(job.transcript);
-      const cancelled = !success && (superseded || Boolean(task.cancel_requested_at) || Boolean(job.event_id && !job.asset_applied));
+      const abandonedLink = job.link_task_id !== null && (Boolean(task.cancel_requested_at) || !await this.store.isCurrent(tx,task.user_id!,job));
+      const success = Boolean(job.transcript) && !abandonedLink;
+      const cancelled = !success && (superseded || abandonedLink || Boolean(task.cancel_requested_at)
+        || Boolean(job.link_task_id === null && job.event_id && !job.asset_applied));
       const errorCode = success || cancelled ? null : job.error_code ?? failure ?? 'FUNASR_RESULT_MISSING';
-      await tx.query('UPDATE funasr_jobs SET finished_at=now(),error_code=$2 WHERE task_id=$1', [task.id, errorCode]);
+      if (abandonedLink && job.event_id) {
+        // Cancellation may race a receipt already written by the API. Drop unpublished text and
+        // retain the explicit receipt outcome for both duplicate callbacks and rolling upgrades.
+        await tx.query(`UPDATE funasr_jobs SET finished_at=now(),error_code='FUNASR_ASSET_SUPERSEDED',
+          transcript=NULL,segment_count=NULL,speaker_ids='{}' WHERE task_id=$1`,[task.id]);
+      } else {
+        await tx.query('UPDATE funasr_jobs SET finished_at=now(),error_code=$2 WHERE task_id=$1', [task.id,errorCode]);
+      }
       await tx.query('UPDATE task_attempts SET state=$3,error_code=$4,finished_at=now() WHERE task_id=$1 AND attempt_no=$2',
         [task.id, a.attempt, success ? 'succeeded' : cancelled ? 'cancelled' : 'failed', errorCode]);
       if (success) {

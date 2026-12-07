@@ -38,11 +38,33 @@ const errors = {
   LINK_PAID_CONTENT: [422, '付费内容不可导入'],
   LINK_PRIVATE: [403, '内容访问受限'],
   LINK_DELETED: [404, '内容已失效'],
+  LINK_MEDIA_URL_UNAVAILABLE: [422, '来源未提供可用的媒体直链'],
   LINK_ASR_UNAVAILABLE: [503, '暂不可转写'],
   LINK_EXTRACTION_TIMEOUT: [504, '链接解析超时'],
+  LINK_MEDIA_PREPARATION_TIMEOUT: [504, '视频下载或音频提取超时'],
+} as const;
+const mediaFailureMessages = {
+  VIDEO_DOWNLOAD_ADDRESS_INVALID: '视频来源地址不支持下载',
+  VIDEO_DOWNLOAD_URL_INVALID: '视频下载地址无效',
+  VIDEO_DOWNLOAD_FAILED: '从来源下载视频失败',
+  VIDEO_DOWNLOAD_TIMEOUT: '视频下载超时',
+  VIDEO_DOWNLOAD_INCOMPLETE: '视频下载中断，文件不完整',
+  VIDEO_DOWNLOAD_TOO_LARGE: '视频超过 2 GiB 的下载上限',
+  AUDIO_OUTPUT_SIZE_INVALID: '提取的音频大小不符合要求',
+  AUDIO_EXTRACTION_FAILED: '无法提取音轨，请确认视频包含支持的 AAC 音轨',
+  AUDIO_EXTRACTOR_UNAVAILABLE: '音频提取服务暂不可用',
+  INSUFFICIENT_CREDITS: '积分不足，无法转写视频',
+  FUNASR_NO_SPEECH: '音轨中未识别到可转写的语音',
+  FUNASR_COMPUTE_TIMEOUT: '等待转写服务超时',
+  FUNASR_TASK_TIMEOUT: '音频转写超时',
+  FUNASR_RESOURCE_UNAVAILABLE: '待转写的音频文件不可用',
+  FUNASR_TRANSCRIPTION_FAILED: '音频转写失败',
+  LINK_TRANSCRIPTION_FAILED: '音频转写未完成',
 } as const;
 export function linkFailureMessage(code: string): string {
-  return Object.hasOwn(errors, code) ? errors[code as keyof typeof errors][1] : '链接导入失败';
+  if (Object.hasOwn(errors, code)) return errors[code as keyof typeof errors][1];
+  if (Object.hasOwn(mediaFailureMessages, code)) return mediaFailureMessages[code as keyof typeof mediaFailureMessages];
+  return '链接导入失败';
 }
 export class LinkError extends DomainError {
   readonly userMessage: string;
@@ -55,6 +77,33 @@ export class LinkError extends DomainError {
 export type LinkNode =
   | { kind: 'markdown'; value: string }
   | { kind: 'media'; id: string; title?: string; url?: string; format: 'audio' | 'video' };
+export interface ResolvedLink { platform: Platform; title: string; nodes: LinkNode[] }
+
+// Normalize before handing a provider-supplied URL to an extractor which also accepts local paths.
+export function mediaUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 8192 || !/^https?:\/\//iu.test(value)) return;
+  const url = URL.parse(value);
+  if (url && url.hostname && !url.port && !url.username && !url.password) return url.href;
+}
+
+export function renderLink({ platform, title, nodes }: ResolvedLink, transcripts: ReadonlyMap<number, string>) {
+  const sections: string[] = [];
+  let contentType: 'article' | 'video' | 'audio' = 'article';
+  for (const [index, node] of nodes.entries()) {
+    if (node.kind === 'markdown') {
+      sections.push(node.value);
+      continue;
+    }
+    const transcript = transcripts.get(index);
+    if (!transcript?.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
+    contentType = node.format;
+    if (node.title) sections.push('## ' + plainText(node.title));
+    sections.push(plainText(transcript));
+  }
+  const markdown = sections.filter(Boolean).join('\n\n').trim();
+  if (!markdown || !title.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown };
+}
 export interface LinkProvider {
   resolve(platform: Platform, url: string, signal: AbortSignal): Promise<{ title: string; nodes: LinkNode[] }>;
 }
@@ -68,29 +117,33 @@ export class LinkExtractor {
     huahuoHost?: string; huahuo?: LinkProvider; xiaoyuzhou?: LinkProvider; media?: MediaServices;
   } = {}) {}
 
-  async extract(url: string, signal: AbortSignal) {
+  async resolve(url: string, signal: AbortSignal): Promise<ResolvedLink> {
+    signal.throwIfAborted();
     const platform = identifyPlatform(url, this.options.huahuoHost);
     const adapter = platform === 'huahuo' || platform === 'xiaoyuzhou' ? this.options[platform] : this.provider;
     if (!adapter) throw new LinkError('LINK_SOURCE_UNAVAILABLE');
     const { title, nodes } = await adapter.resolve(platform, url, signal);
-    const sections: string[] = [];
-    let contentType: 'article' | 'video' | 'audio' = 'article';
+    signal.throwIfAborted();
+    if (!title.trim() || !nodes.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
     for (const node of nodes) {
+      if (node.kind === 'media' && !mediaUrl(node.url)) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
+    }
+    return { platform, title: [...title.trim()].slice(0, 240).join(''), nodes };
+  }
+
+  async extract(url: string, signal: AbortSignal) {
+    const resolved = await this.resolve(url, signal);
+    const transcripts = new Map<number, string>();
+    for (const [index, node] of resolved.nodes.entries()) {
       signal.throwIfAborted();
-      if (node.kind === 'markdown') { sections.push(node.value); continue; }
+      if (node.kind === 'markdown') continue;
       if (!this.options.media) throw new LinkError('LINK_ASR_UNAVAILABLE');
       const audio = node.format === 'video' ? await this.options.media.audioFromVideo(node, signal) : node.url;
-      if (!audio) throw new LinkError('LINK_ACCESS_UNKNOWN');
-      const transcript = await this.options.media.transcribe(audio, signal);
-      if (!transcript.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
-      contentType = node.format;
-      if (node.title) sections.push('## ' + plainText(node.title));
-      sections.push(plainText(transcript));
+      if (!audio) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
+      transcripts.set(index, await this.options.media.transcribe(audio, signal));
     }
     signal.throwIfAborted();
-    const markdown = sections.filter(Boolean).join('\n\n').trim();
-    if (!markdown || !title.trim()) throw new LinkError('LINK_ACCESS_UNKNOWN');
-    return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown };
+    return renderLink(resolved, transcripts);
   }
 }
 

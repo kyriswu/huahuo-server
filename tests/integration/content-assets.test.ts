@@ -31,7 +31,7 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
  const raw='A ![](<https://cdn.example/cover>) B';
  const resolve=vi.fn(async (_platform: unknown, url:string)=>{
   if(url.endsWith('/paid')) throw new LinkError('LINK_PAID_CONTENT');
-  if(url.endsWith('/video')) return {title:'video',nodes:[{kind:'media' as const,id:'p1',format:'video' as const}]};
+  if(url.endsWith('/video')) return {title:'video',nodes:[{kind:'media' as const,id:'p1',format:'video' as const,url:'https://media.example/public.mp4'}]};
   return {title:'article',nodes:[{kind:'markdown' as const,value:raw}]};
  });
  const jobs=new LinkExtractionJobs(new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'}),new LinkExtractor({resolve}));

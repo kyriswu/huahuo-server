@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js';
+import * as mediaDownload from '../../src/modules/tasks/video-download.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
@@ -283,11 +284,13 @@ async function workflow(early: boolean, longRecording = false) {
   return startWorkflow(await fakeFunAsr(early, longRecording));
 }
 
-async function startWorkflow<T extends { base: string; originalText: string; verify(): void }>(funasr: T, ackNodePool?: AckNodePool,
-  options: { replicas?: number; cap?: number; idleMs?: number; video?: Buffer } = {}) {
+interface WorkflowOptions { replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean }
+interface WorkflowProvider { base: string; originalText: string; verify(): void }
+
+async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
-  const oss = options.video ? new MockOssStorageAdapter(storageRoot) : undefined;
+  const oss = options.video || options.linkMedia ? new MockOssStorageAdapter(storageRoot) : undefined;
   if (oss) {
     const stub = vi.spyOn(storagePorts, 'storageFor').mockReturnValue(oss);
     cleanup.push(async () => { stub.mockRestore(); });
@@ -320,6 +323,7 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
   const workerConfig = (replica: number, origin = callbackOrigin) => loadTestConfig('worker', {
     ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
     FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: origin,
+    ...(options.linkMedia && { JUSTONE_API_TOKEN: 'fixture-link-provider' }),
   });
   const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
   const configs = Array.from({ length: options.replicas ?? 1 }, (_, index) => workerConfig(index));
@@ -346,7 +350,7 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     const userId = await insertFixtureUser(root);
     const bearer = await insertFixtureSession(root, userId);
     const headers = fixtureScopeHeaders(bearer);
-    const resourceId = randomUUID(), objectKey = randomUUID();
+    const resourceId: string = randomUUID(), objectKey = randomUUID();
     const stored = await storageFor(apiConfig).put(objectKey, Readable.from([audio]), 'audio/wav', audio.length);
     await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
       VALUES($1,$2,'sample.wav','audio/wav',$3,$4,$5,'local','ready')`, [resourceId, userId, audio.length, objectKey, stored.version]);
@@ -399,9 +403,7 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     return { headers, assetPath, contentAssetId, resourceId: String(jobs.rows[0].resource_id), taskId: String(jobs.rows[0].task_id) };
   }
 
-  const initial = options.video && oss ? await submitVideo(options.video, oss) : await enqueue();
-
-  async function dispatchIfDue(taskId = initial.taskId, replica = 0) {
+  async function dispatchIfDue(taskId: string, replica = 0) {
     // Prioritize this fixture's intent so no other integration file's tasks are dispatched.
     const due = await root.query(`UPDATE task_outbox SET created_at='1900-01-01'
       WHERE task_id=$1 AND status='pending' AND available_at<=now() RETURNING id`, [taskId]);
@@ -412,7 +414,7 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     await scheduler.acknowledge(delivery!);
     return true;
   }
-  async function makeDue(taskId = initial.taskId) {
+  async function makeDue(taskId: string) {
     // Advance only a persisted, released continuation; keep the production scheduler and Worker claim paths.
     await root.query(`WITH due AS (
       UPDATE tasks SET available_at=now() WHERE id=$1 AND state IN ('queued','waiting_external','reconciling')
@@ -420,10 +422,10 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     ), poll AS (UPDATE funasr_jobs SET poll_at=now() FROM due WHERE task_id=due.id AND poll_at IS NOT NULL)
       UPDATE task_outbox SET available_at=now() FROM due WHERE task_id=due.id AND status='pending'`, [taskId]);
   }
-  async function state(taskId = initial.taskId) {
+  async function state(taskId: string) {
     return (await root.query<{ state: string }>('SELECT state FROM tasks WHERE id=$1', [taskId])).rows[0]?.state;
   }
-  async function finish({ taskId, assetPath, headers, resourceId } = initial) {
+  async function finish({ taskId, assetPath, headers, resourceId }: Awaited<ReturnType<typeof enqueue>>) {
     await vi.waitFor(async () => {
       funasr.verify();
       await dispatchIfDue(taskId);
@@ -448,14 +450,24 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     workers[0] = createWorkers(0, origin);
     await vi.waitFor(() => expect(workers[0]!.healthy()).toBe(true), { timeout: 5000 });
   }
-  async function waitForIdleRelease() {
+  async function waitForIdleRelease(taskId: string) {
     await vi.waitFor(async () => {
       const allocation = await root.query<{ provider: string; state: string }>(`SELECT a.provider,a.state
-        FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id WHERE j.task_id=$1`, [initial.taskId]);
+        FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id WHERE j.task_id=$1`, [taskId]);
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, callbackOrigin, ...initial, funasr, enqueue, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
+  return { api, callbackOrigin, oss, funasr, enqueue, submitVideo, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
+}
+
+async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
+  const env = await setupWorkflow(funasr, ackNodePool, options);
+  const initial = options.video && env.oss ? await env.submitVideo(options.video, env.oss) : await env.enqueue();
+  return { ...env, ...initial,
+    dispatchIfDue: (id = initial.taskId, replica = 0) => env.dispatchIfDue(id, replica),
+    makeDue: (id = initial.taskId) => env.makeDue(id), state: (id = initial.taskId) => env.state(id),
+    finish: (task = initial) => env.finish(task), waitForIdleRelease: () => env.waitForIdleRelease(initial.taskId),
+  };
 }
 
 describe('video upload to transcript', () => {
@@ -488,6 +500,95 @@ describe('video upload to transcript', () => {
     expect(detail.json().data.resourceRefs.map((ref: { usage: string }) => ref.usage).sort()).toEqual(['original', 'source-video']);
     await vi.waitFor(() => expect(provider.calls.acked).toHaveLength(1));
   }, 30000);
+});
+
+describe('Douyin share link to transcript', () => {
+  it('resumes the original import after a Worker restart and a replayed callback, creating one link asset', async () => {
+    const share = 'https://v.douyin.com/fixture/';
+    const videoId = '7712345678901234567';
+    const direct = 'https://fixture.example/video.mp4?signature=short-lived';
+    const fetchHttp = globalThis.fetch;
+    const providerHttp = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.href === share) return new Response(null, { status: 302, headers: { location: `https://www.douyin.com/video/${videoId}` } });
+      if (url.origin === 'https://api.justoneapi.com') {
+        expect(url.pathname).toBe('/api/douyin/get-video-detail/v2');
+        expect(url.searchParams.get('videoId')).toBe(videoId);
+        return Response.json({ code: 0, data: { aweme_detail: { aweme_id: videoId, aweme_type: 0, desc: '视频分享',
+          video: { play_addr: { url_list: [direct] } } } } });
+      }
+      if (url.hostname !== '127.0.0.1') throw new Error('UNEXPECTED_FIXTURE_DESTINATION');
+      return fetchHttp(input, init);
+    });
+    cleanup.push(async () => { providerHttp.mockRestore(); });
+    const fixture = process.env.TEST_VIDEO_NATIVE_FIXTURE;
+    const video = fixture ? await readFile(join(fixture, 'input.mp4')) : Buffer.from('link-video-fixture');
+    const wav = fixture ? await readFile(join(fixture, 'output.wav')) : Buffer.alloc(76, 0x51);
+    const download = vi.spyOn(mediaDownload, 'downloadVideo').mockImplementation(async (source, path) => {
+      expect(source).toBe(direct);
+      await writeFile(path, video, { flag: 'wx' });
+    });
+    cleanup.push(async () => { download.mockRestore(); });
+    const convert = vi.spyOn(nativeAudio, 'extractLocalAudio').mockImplementation(async (source, destination) => {
+      expect(await readFile(source)).toEqual(video);
+      if (fixture) await promisify(execFile)(join(fixture, 'convert'), [source, destination], { timeout: 20_000 });
+      else await writeFile(destination, wav, { flag: 'wx' });
+    });
+    cleanup.push(async () => { convert.mockRestore(); });
+    const provider = await fakeFunAsr(false, false, wav);
+    const env = await setupWorkflow(provider, undefined, { linkMedia: true });
+    const user = await insertFixtureUser(root), sessionId = randomUUID();
+    const headers = fixtureScopeHeaders(await insertFixtureSession(root, user, sessionId));
+    const key = randomUUID(), path = '/api/v1/link-extractions';
+    const submit = (requestKey = key) => env.api.inject({ method: 'POST', url: path,
+      headers: { ...headers, 'x-idempotency-key': requestKey }, payload: { url: share, thoughts: '总结视频' } });
+    // During the Worker rollout, old API pods still produce this exact header without ASR admission.
+    const legacy = (await submit(randomUUID())).json().data.taskId;
+    await root.query('UPDATE task_inputs SET body=$2 WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',
+      [legacy,JSON.stringify({sessionId,urlLength:share.length})+'\n'+share+'总结视频']);
+    expect(await env.dispatchIfDue(legacy)).toBe(true);
+    await vi.waitFor(async () => {
+      const response = await env.api.inject({url:path+'/'+legacy,headers});
+      expect(response.json().data).toMatchObject({state:'failed',error:{code:'LINK_ASR_UNAVAILABLE'}});
+    }, {timeout:6000});
+    expect((await root.query('SELECT 1 FROM funasr_jobs WHERE link_task_id=$1',[legacy])).rowCount).toBe(0);
+    expect(download).not.toHaveBeenCalled();
+    expect(provider.calls.submitted).toBe(0);
+
+    const accepted = await submit();
+    expect(accepted.statusCode, accepted.body).toBe(202);
+    const { taskId } = accepted.json().data;
+    const status = async () => (await env.api.inject({ url: path + '/' + taskId, headers })).json().data;
+    const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
+    expect((await env.api.inject({ url: path + '/' + taskId, headers: other })).statusCode).toBe(404);
+    expect(await env.dispatchIfDue(taskId)).toBe(true);
+    const child = await vi.waitFor(async () => {
+      const result = await root.query('SELECT task_id FROM funasr_jobs WHERE link_task_id=$1', [taskId]);
+      expect(result.rows, JSON.stringify(await status())).toHaveLength(1);
+      return String(result.rows[0].task_id);
+    }, { timeout: 12000 });
+    expect(await status()).toEqual({ taskId, state: 'waiting_external' });
+    expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1', [user])).rows).toHaveLength(0);
+    await vi.waitFor(async () => {
+      await env.dispatchIfDue(child);
+      provider.verify();
+      expect(await env.state(child)).toBe('waiting_external');
+    }, { timeout: 6000, interval: 25 });
+    await env.restartWorker();
+    expect(await provider.deliver()).toBe(204);
+    expect(await provider.deliver()).toBe(204);
+    await vi.waitFor(async () => {
+      await env.dispatchIfDue(child);
+      await env.dispatchIfDue(taskId);
+      expect(await status()).toMatchObject({ state: 'succeeded', taskId, result: { platform: 'douyin',
+        title: '视频分享', contentType: 'video', markdown: provider.originalText, outline: { taskId: expect.any(String) } } });
+    }, { timeout: 10000 });
+    expect((await submit()).json().data).toEqual({ taskId });
+    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'link' }]);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(convert).toHaveBeenCalledTimes(1);
+    expect(provider.calls.submitted).toBe(1);
+  }, 40_000);
 });
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {

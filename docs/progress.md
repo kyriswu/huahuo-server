@@ -1,3 +1,7 @@
+## 链接识别的视频转写（2026-12-07，本地验收）
+
+链接导入现已串通平台解析、Worker 的 C 音频提取、FunASR 回调及链接资产写入，客户端可用原导入任务 ID 查询正文和纲要。新增迁移 0019。用本地合成 MP4 和实际 ARM64 提取器验证过抖音短链入口，平台响应、OSS 和 FunASR 使用替身。[接口、来源支持范围与验收证据](acceptance/link-extraction.md)
+
 ## 视频上传转写（2026-12-07，本地验收）
 
 上传完成后，用户可提交视频转写。资产通过 Worker 提取音轨并使用已有 FunASR 工作流写回全文与分段。新增 0018 迁移。本地已用隔离 PostgreSQL、Redis 和 ARM64 C 程序贯通，OSS 和 FunASR 使用替身。[接口与验收证据](acceptance/video-transcription.md)

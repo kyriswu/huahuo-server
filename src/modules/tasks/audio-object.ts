@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { LinkError, mediaUrl } from '../../lib/link-extraction/index.js';
 import type { ObjectMetadata, StoragePort } from '../storage/port.js';
 import { findUploadedObject } from '../storage/upload-session.js';
 import { extractAudio } from './audio-input.js';
@@ -35,18 +36,39 @@ export async function prepareAudioObject(input: AudioPreparationInput, storage: 
   return prepareImmutableAudioObject(storage, objectKey, identity, signal, wav => convert(input.videoUrl, wav, signal));
 }
 
+/** The import owns the reserved Resource key. Signed CDN URLs can change between attempts. */
+export async function prepareLinkMediaObject(input: { storageKey: string; mediaIdentity: string; url: string },
+  storage: StoragePort, signal: AbortSignal, publish?: AudioPublication, convert = extractAudio): Promise<AudioObject> {
+  if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/u.test(input.storageKey) || !/^[a-f\d]{64}$/u.test(input.mediaIdentity)) {
+    throw new Error('LINK_MEDIA_INPUT_INVALID');
+  }
+  const url = mediaUrl(input.url);
+  if (!url) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
+  const timeout = AbortSignal.timeout(60 * 60_000);
+  const deadline = AbortSignal.any([signal, timeout]);
+  try {
+    return await prepareImmutableAudioObject(storage, input.storageKey, input.mediaIdentity, deadline, wav => convert(url, wav, deadline), publish);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.aborted) throw new LinkError('LINK_MEDIA_PREPARATION_TIMEOUT');
+    throw error;
+  }
+}
+
+export function audioObjectFromMetadata(objectKey: string, identity: string, object: ObjectMetadata): AudioObject {
+  if (object.uploadSessionId !== identity || object.contentType !== 'audio/wav'
+    || !Number.isSafeInteger(object.bytes) || object.bytes < 44 || object.bytes > 1024 ** 3 || !object.version) {
+    throw new Error('AUDIO_OBJECT_IDENTITY_MISMATCH');
+  }
+  return { objectKey, version: object.version, mimeType: 'audio/wav', sizeBytes: object.bytes };
+}
+
 /** A task may lose the PUT acknowledgement or its lease after publishing the WAV. */
 export async function prepareImmutableAudioObject(storage: StoragePort, objectKey: string, identity: string, signal: AbortSignal,
   generate: (wav: string, directory: string) => Promise<void>, publish?: AudioPublication): Promise<AudioObject> {
   const putFile = storage.putFile?.bind(storage);
   if (!putFile) throw new Error('AUDIO_STORAGE_NOT_CONFIGURED');
-  const result = (object: ObjectMetadata): AudioObject => {
-    if (object.uploadSessionId !== identity || object.contentType !== 'audio/wav'
-      || !Number.isSafeInteger(object.bytes) || object.bytes < 44 || object.bytes > 1024 ** 3 || !object.version) {
-      throw new Error('AUDIO_OBJECT_IDENTITY_MISMATCH');
-    }
-    return { objectKey, version: object.version, mimeType: 'audio/wav', sizeBytes: object.bytes };
-  };
+  const result = (object: ObjectMetadata) => audioObjectFromMetadata(objectKey, identity, object);
   signal.throwIfAborted();
   const existing = await findUploadedObject(storage, objectKey);
   if (existing) return result(existing);

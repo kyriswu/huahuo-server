@@ -6,56 +6,104 @@ import type { BillingService } from '../billing/service.js';
 import type { AudioTranscriptionInput, ContentAssetService } from '../content-assets/service.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
-import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
+import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, linkExtractionKind, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
 import { enqueueRecordingOutline } from './recording-outline.js';
 import { persistAudioTranscript } from './transcript-data.js';
 
-export interface FunAsrJob {
-  task_id: string; submission_id: string; asset_id: string; resource_id: string; raw_revision_id: string;
+type JobSource = { link_task_id: null; asset_id: string; raw_revision_id: string }
+  | { link_task_id: string; asset_id: null; raw_revision_id: null };
+export type FunAsrJob = JobSource & {
+  task_id: string; submission_id: string; resource_id: string;
   allocation_id: string | null; ack_pool_key: string | null; base_url: string | null; remote_task_id: string | null;
   callback_url: string | null;
   deadline_at: Date | null; poll_at: Date | null; upload_attempts: number; poll_attempts: number;
   event_id: string | null; event_hash: string | null; transcript: { text: string } | null;
   error_code: string | null; delivery: 'callback' | 'poll' | null; asset_applied: boolean; finished_at: Date | null;
-}
+};
 
-export const assetInput = (job: FunAsrJob): AudioTranscriptionInput => ({
+export const assetInput = (job: FunAsrJob & {link_task_id:null}): AudioTranscriptionInput => ({
   assetId: job.asset_id, resourceId: job.resource_id, rawRevisionId: job.raw_revision_id,
 });
 
+interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
+type TranscriptionScope = Pick<Scope,'userId'|'traceId'>;
+
+async function enqueueTranscription(tx: pg.PoolClient, scope: TranscriptionScope,
+  input: AudioTranscriptionInput | LinkTranscriptionInput, credits: number, billing: BillingService) {
+  const taskId = randomUUID(), language = 'linkTaskId' in input ? undefined : input.language;
+  const inputId = language !== undefined ? randomUUID() : null;
+  if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
+    [inputId,scope.userId,JSON.stringify({language})]);
+  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
+    VALUES($1,$2,$3,'content','queued',$4,$5,$6,$7)`,
+  [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
+  if ('linkTaskId' in input) {
+    await tx.query('INSERT INTO funasr_jobs(task_id,submission_id,resource_id,link_task_id) VALUES($1,$2,$3,$4)',
+      [taskId,randomUUID(),input.resourceId,input.linkTaskId]);
+    await tx.query('UPDATE link_media_parts SET asr_task_id=$3 WHERE link_task_id=$1 AND resource_id=$2',
+      [input.linkTaskId,input.resourceId,taskId]);
+  } else {
+    await tx.query('INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id) VALUES($1,$2,$3,$4,$5)',
+      [taskId,randomUUID(),input.assetId,input.resourceId,input.rawRevisionId]);
+  }
+  if (credits > 0) {
+    if (billing.config.billingMode === 'disabled') throw new DomainError(503,'BILLING_NOT_CONFIGURED');
+    const reservation = await billing.reserveCreditsTx(tx, { userId: scope.userId, taskId,
+      reservationKey: `funasr:${taskId}`, requestedCredits: BigInt(credits), ttlMs: 86_400_000 });
+    await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1', [taskId, reservation.reservationId]);
+  }
+  await enqueueIntent(tx, taskId);
+  await event(tx, taskId);
+  return taskId;
+}
+
 export function transcriptionQueue(credits: number, billing: BillingService) {
-  return { async enqueue(tx: pg.PoolClient, scope: Pick<Scope,'userId'|'traceId'>, input: AudioTranscriptionInput) {
-    const taskId = randomUUID();
-    const inputId = input.language !== undefined ? randomUUID() : null;
-    if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
-      [inputId,scope.userId,JSON.stringify({language:input.language})]);
-    await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
-      VALUES($1,$2,$3,'content','queued',$4,$5,$6,$7)`,
-    [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
-    await tx.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id) VALUES($1,$2,$3,$4,$5)`,
-      [taskId, randomUUID(), input.assetId, input.resourceId, input.rawRevisionId]);
-    if (credits > 0) {
-      if (billing.config.billingMode === 'disabled') throw new DomainError(503,'BILLING_NOT_CONFIGURED');
-      const reservation = await billing.reserveCreditsTx(tx, { userId: scope.userId, taskId,
-        reservationKey: `funasr:${taskId}`, requestedCredits: BigInt(credits), ttlMs: 86_400_000 });
-      await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1', [taskId, reservation.reservationId]);
-    }
-    await enqueueIntent(tx, taskId);
-    await event(tx, taskId);
+  return { async enqueue(tx: pg.PoolClient, scope: TranscriptionScope, input: AudioTranscriptionInput) {
+    await enqueueTranscription(tx,scope,input,credits,billing);
   } };
+}
+
+/** The parent holds its task lock. Serialize admission on the published WAV, including credit reservation and Outbox. */
+export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TranscriptionScope,
+  input: LinkTranscriptionInput, credits: number, billing: BillingService): Promise<string> {
+  const part = (await tx.query<{asr_task_id:string|null}>(`SELECT p.asr_task_id
+    FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
+    JOIN users u ON u.id=parent.user_id AND u.status='active' AND u.deleted_at IS NULL
+    WHERE parent.id=$1 AND p.resource_id=$2 AND parent.user_id=$3 AND parent.kind=$4
+      AND parent.state='running' AND parent.cancel_requested_at IS NULL AND p.output_version IS NOT NULL
+    FOR UPDATE OF p`,[input.linkTaskId,input.resourceId,scope.userId,linkExtractionKind])).rows[0];
+  if (!part) throw new DomainError(409,'LINK_MEDIA_SOURCE_CHANGED');
+  if (part.asr_task_id) {
+    const previous = await tx.query(`SELECT 1 FROM funasr_jobs j JOIN tasks child ON child.id=j.task_id
+      WHERE j.task_id=$1 AND j.link_task_id=$2 AND j.resource_id=$3 AND child.user_id=$4 AND child.kind=$5`,
+    [part.asr_task_id,input.linkTaskId,input.resourceId,scope.userId,funAsrTaskKind]);
+    if (!previous.rowCount) throw new DomainError(409,'LINK_MEDIA_SOURCE_CHANGED');
+    return part.asr_task_id;
+  }
+  return enqueueTranscription(tx,scope,input,credits,billing);
 }
 
 export class FunAsrStore {
   constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService) {}
 
   async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
-    const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,
+    const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
       allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
       CASE WHEN transcript IS NOT NULL THEN jsonb_build_object('text',transcript->>'text') END AS transcript,
       error_code,delivery,asset_applied,finished_at
       FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id])).rows[0];
     if (!job) throw new Error('FUNASR_JOB_MISSING');
     return job;
+  }
+
+  async isCurrent(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
+    if (job.link_task_id === null) return this.assets.isAudioTranscriptionCurrent(tx,userId,assetInput(job));
+    const part = await tx.query(`SELECT 1 FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
+      JOIN users u ON u.id=parent.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE p.link_task_id=$1 AND p.resource_id=$2 AND p.asr_task_id=$3 AND parent.user_id=$4 AND parent.kind=$5
+        AND parent.cancel_requested_at IS NULL AND parent.state NOT IN ('cancelled','failed','succeeded')`,
+    [job.link_task_id,job.resource_id,job.task_id,userId,linkExtractionKind]);
+    return Boolean(part.rowCount);
   }
 
   async receive(submissionId: string, receipt: FunAsrEvent) {
@@ -92,13 +140,15 @@ export class FunAsrStore {
     const transcript = receipt.status === 'succeeded' && receipt.result.text.trim() ? receipt.result : null;
     const error = receipt.status === 'failed' ? 'FUNASR_TRANSCRIPTION_FAILED' : transcript ? null : 'FUNASR_NO_SPEECH';
     const cancelled = Boolean(task.cancel_requested_at);
-    const applied = await this.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
-      { ...assetInput(job), text: cancelled ? null : transcript?.text ?? null });
+    const applied = job.link_task_id !== null ? await this.isCurrent(tx,task.user_id!,job)
+      : await this.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
+        { ...assetInput(job), text: cancelled ? null : transcript?.text ?? null });
     const saved = applied && !cancelled ? transcript : null;
-    if (saved) await persistAudioTranscript(tx, {
-      assetId: job.asset_id, resourceId: job.resource_id, transcriptionId: job.task_id, transcript: saved,
-    });
-    if (saved) {
+    const receiptError = job.link_task_id !== null && (!applied || cancelled) ? 'FUNASR_ASSET_SUPERSEDED' : error;
+    if (saved && job.link_task_id === null) {
+      await persistAudioTranscript(tx, {
+        assetId: job.asset_id, resourceId: job.resource_id, transcriptionId: job.task_id, transcript: saved,
+      });
       const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
         FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.source_kind='recorder_card'`,[job.asset_id,task.user_id])).rows[0];
@@ -107,7 +157,7 @@ export class FunAsrStore {
     await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
        transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10 WHERE task_id=$1`,
     [job.task_id, receipt.taskId, receipt.eventId, digest, delivery,
-      saved ? JSON.stringify(saved) : null, error, applied, saved?.segments.length ?? null,
+      saved ? JSON.stringify(saved) : null, receiptError, job.link_task_id === null && applied, saved?.segments.length ?? null,
       saved?.speakers.map(speaker => speaker.speakerId) ?? []]);
     return true;
   }

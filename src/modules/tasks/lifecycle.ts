@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { DomainError } from '../../lib/domain-error.js';
-import { event, terminal, type TaskRow } from './model.js';
+import { enqueueIntent, event, isFunAsrTask, terminal, type TaskRow } from './model.js';
 import { afterCommit } from '../identity/store.js';
 import { currentApplicationMetrics } from '../../plugins/metrics.js';
 
@@ -37,6 +37,12 @@ export async function finalizeTaskTx(tx: pg.PoolClient, task: TaskRow, outcome: 
   if (updated.rowCount !== 1) throw new DomainError(409, 'TASK_STATE_CHANGED');
   if (effect) await effect(tx);
   await event(tx, task.id);
+  if (isFunAsrTask(task)) {
+    const waiting = await tx.query<{link_task_id:string}>(`SELECT p.link_task_id FROM link_media_parts p
+      JOIN tasks parent ON parent.id=p.link_task_id AND parent.user_id=$2 AND parent.state='waiting_external'
+      WHERE p.asr_task_id=$1`,[task.id,task.user_id]);
+    if (waiting.rows[0]) await enqueueIntent(tx,waiting.rows[0].link_task_id);
+  }
   const metrics=currentApplicationMetrics(),elapsed=updated.rows[0]?.elapsed_seconds;
   if(metrics?.recordTaskTerminal&&typeof elapsed==='number'&&Number.isFinite(elapsed)&&elapsed>=0){
     afterCommit(tx,async()=>{metrics.recordTaskTerminal?.(task.kind,outcome.state,elapsed);});

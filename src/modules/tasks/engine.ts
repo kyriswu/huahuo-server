@@ -7,7 +7,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -39,15 +39,17 @@ export class TaskEngine {
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
  async claim(id:string,owner:string):Promise<Attempt|null>{return this.transaction(async tx=>{
-  const r=await tx.query<TaskRow>(`SELECT * FROM tasks WHERE id=$1 AND available_at<=now()
+  const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t WHERE id=$1 AND available_at<=now()
    AND (kind<>$2 OR ($3::boolean AND external_reference='funasr:'||id::text)) AND (
    (state IN ('queued','retry_scheduled') AND external_state='none') OR
    (state IN ('waiting_external','reconciling','cancel_requested') AND (lease_until IS NULL OR lease_until<now()) AND (
     (kind IN ('rag.document-ingest','text.ingest') AND (external_reference LIKE 'xberg-bound:%' OR external_reference LIKE 'xberg-job:%' OR external_reference LIKE 'xberg-cancelling:%')) OR
     (kind='processing.node-start' AND external_reference LIKE 'node-start:%') OR
+    (${linkChildSettledSql}) OR
     kind=$2))
   ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.asr)]);const t=r.rows[0];if(!t)return null;
   const continuation=Boolean(parserRequestId(t.external_reference))||
+   t.kind===linkExtractionKind&&t.state==='waiting_external'||
    t.kind==='processing.node-start'&&t.attempt_no>0||
    isFunAsrTask(t)&&t.attempt_no>0&&['waiting_external','reconciling','cancel_requested'].includes(t.state);
   if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await finalizeUnsuccessfulTaskTx(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}

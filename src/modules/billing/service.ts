@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { lockCreditReservationTx, releaseCreditReservationTx } from './reservations.js';
-import { funAsrTaskKind } from '../tasks/model.js';
+import { funAsrTaskKind, linkExtractionKind } from '../tasks/model.js';
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const asBig = (v: unknown) => BigInt(String(v ?? 0));
@@ -34,9 +34,13 @@ export class BillingService {
        (t.workspace_id IS NULL AND t.kind=$3 AND t.external_reference='funasr:'||t.id::text))
      FOR SHARE OF t`,[input.taskId,userId,funAsrTaskKind])).rows[0];
    if(!task)throw new DomainError(404,'TASK_NOT_FOUND');
-   if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j
-     JOIN content_assets a ON a.content_asset_id=j.asset_id WHERE j.task_id=$1 AND a.user_id=$2 AND a.state='active'`,
-     [input.taskId,userId])).rowCount)throw new DomainError(404,'TASK_NOT_FOUND');
+   if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j WHERE j.task_id=$1 AND (
+     EXISTS (SELECT 1 FROM content_assets a WHERE a.content_asset_id=j.asset_id AND a.user_id=$2 AND a.state='active')
+     OR EXISTS (SELECT 1 FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
+       WHERE p.asr_task_id=j.task_id AND p.link_task_id=j.link_task_id AND p.resource_id=j.resource_id
+         AND parent.user_id=$2 AND parent.kind=$3 AND parent.cancel_requested_at IS NULL
+         AND parent.state NOT IN ('succeeded','failed','cancelled')))`,
+     [input.taskId,userId,linkExtractionKind])).rowCount)throw new DomainError(404,'TASK_NOT_FOUND');
   }
   if(input.reservationId){
    const found=await tx.query<{task_id:string|null;run_id:string|null}>('SELECT task_id,run_id FROM credit_reservations WHERE reservation_id=$1 AND user_id=$2 FOR SHARE',[input.reservationId,userId]);

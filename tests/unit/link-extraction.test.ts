@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { identifyPlatform, LinkExtractor, type LinkProvider } from '../../src/lib/link-extraction/index.js';
+import { identifyPlatform, linkFailureMessage, LinkExtractor, renderLink, type LinkProvider } from '../../src/lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../src/integrations/justone-api.js';
 
 const signal = () => AbortSignal.timeout(5000);
@@ -18,7 +18,7 @@ describe('link extraction', () => {
     expect(() => identifyPlatform('https://id@mp.weixin.qq.com/s')).toThrow('LINK_UNSUPPORTED');
   });
   it('retains mixed article order, omits missing covers and never calls ASR', async () => {
-    const {fetchImpl,extractor} = adapter({title:'文章',html:'<p>段 A</p><video></video><img data-src="https://img.example/a.jpg"><video poster="https://img.example/b.jpg"></video><p>段 B</p><script>noise</script>'});
+    const {fetchImpl,extractor} = adapter({title:'文章',html:'<p>段 A</p><video src="https://media.example/a.mp4"></video><img data-src="https://img.example/a.jpg"><video poster="https://img.example/b.jpg"></video><p>段 B</p><script>noise</script>'});
     const result = await extractor.extract(articleUrl,signal());
     expect(result.markdown).toBe('段 A\n\n![](<https://img.example/a.jpg>)![](<https://img.example/b.jpg>)\n\n段 B');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -26,7 +26,7 @@ describe('link extraction', () => {
   });
   it('requires transcription for a video-only article and rejects paid previews before saving', async () => {
     const video = adapter({title:'视频',html:'<section><video poster="https://img.example/cover"></video></section>'});
-    await expect(video.extractor.extract(articleUrl,signal())).rejects.toMatchObject({code:'LINK_ASR_UNAVAILABLE'});
+    await expect(video.extractor.extract(articleUrl,signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
     const preview = adapter({title:'试读',html:'<mp-pay-preview><p>试读片段</p></mp-pay-preview>'});
     await expect(preview.extractor.extract(articleUrl,signal())).rejects.toMatchObject({code:'LINK_PAID_CONTENT'});
   });
@@ -85,14 +85,80 @@ describe('link extraction', () => {
     await expect(paid.extractor.extract('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({userMessage:'付费内容不可导入'});
     const denied=adapter({aweme_detail:{status:{is_private:true}}});
     await expect(denied.extractor.extract('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_PRIVATE'});
-    const video=adapter({aweme_detail:{aweme_type:0,aweme_id:'123'}});
+    const video=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video:{play_addr:{url_list:['https://media.example/a.mp4']}}}});
     await expect(video.extractor.extract('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({userMessage:'暂不可转写'});
   });
   it('keeps all Bilibili parts in source order across the media service boundary',async()=>{
-    const mock=vi.fn(async()=>Response.json({code:0,data:{videoData:{title:'演讲',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[{page:2,cid:22,part:'第二段'},{page:1,cid:11,part:'第一段'}]}}}));
+    const mock=vi.fn(async()=>Response.json({code:0,data:{videoData:{title:'演讲',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[
+      {page:2,cid:22,part:'第二段',weblink:'https://media.example/2.mp4'},{page:1,cid:11,part:'第一段',weblink:'https://media.example/1.mp4'},
+    ]}}}));
     const media={audioFromVideo:vi.fn(async(node:{id:string})=>'audio/'+node.id),transcribe:vi.fn(async(url:string)=>url)};
     const extractor=new LinkExtractor(new JustOneApiAdapter('test',mock),{media});
     expect((await extractor.extract('https://www.bilibili.com/video/BV123?p=2',signal())).markdown).toBe('## 第一段\n\naudio/11\n\n## 第二段\n\naudio/22');
+  });
+  it('rejects an incomplete set of Bilibili part URLs before starting any transcription',async()=>{
+    const {extractor}=adapter({videoData:{title:'视频',state:0,bvid:'BV123',rights:{pay:0},videos:2,pages:[
+      {page:1,cid:11,weblink:'https://media.example/1.mp4'},{page:2,cid:22,weblink:'https://www.bilibili.com/video/BV123?p=2'},
+    ]}});
+    await expect(extractor.resolve('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
+  });
+
+  it('takes a valid Douyin playback variant, without substituting its soundtrack or poster', async()=>{
+    const url='https://cdn.example/123.mp4?expire=fixture';
+    const {extractor}=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',desc:'片段',video:{
+      play_addr:{url_list:['file:///private/local']},play_addr_h264:{url_list:['',url]},
+    }}});
+    expect(await extractor.resolve('https://www.douyin.com/video/123',signal())).toMatchObject({
+      platform:'douyin',nodes:[{kind:'media',format:'video',id:'123',url}],
+    });
+    const missing=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',music:{play_url:{url_list:[url]}}}});
+    await expect(missing.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
+    const restricted=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video_control:{allow_download:false},video:{play_addr:{url_list:[url]}}}});
+    await expect(restricted.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_PRIVATE'});
+  });
+
+  it('requests XHS video detail V6 only when the exact video note lacks a usable V1 URL', async()=>{
+    const id='1234567890abcdef12345678',url='https://media.example/a.mp4?signature=short';
+    const {extractor,fetchImpl}=adapter([{note_list:[{id,title:'笔记',type:'video',video:{url:''}}]}],[
+      {id:'other',type:'video',video_info_v2:{}},
+      {id,type:'video',video_info_v2:{media:{stream:{h264:[
+        {master_url:'https://media.example/silent.mp4',audio_duration:0},
+        {master_url:'file:///private/file.mp4',backup_urls:[url],format:'mp4',audio_codec:'aac'},
+      ]}}}},
+    ]);
+    expect(await extractor.resolve('https://www.xiaohongshu.com/explore/'+id,signal())).toMatchObject({
+      nodes:[{kind:'media',id,url}],
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const request=new URL((fetchImpl.mock.calls[1] as unknown as [URL])[0]);
+    expect(request.pathname).toBe('/api/xiaohongshu/get-note-detail/v6');
+    expect(request.searchParams.get('noteId')).toBe(id);
+  });
+
+  it('renders a video-only article in source order, using IDs stable across rotating CDN credentials',async()=>{
+    const article=(sign:string)=>({title:'视频',html:'<video data-mpvid="a"><source src="https://cdn.example/a.mp4"></video>'
+      +'<video src="https://cdn.example/b.mp4?sign='+sign+'"></video>'});
+    const {extractor}=adapter(article('first'),article('second'));
+    const resolved=await extractor.resolve(articleUrl,signal());
+    expect(resolved.nodes).toMatchObject([{id:'a',url:'https://cdn.example/a.mp4'},{id:expect.stringMatching(/^path:/u)}]);
+    const fresh=await extractor.resolve(articleUrl,signal());
+    expect(fresh.nodes[1]).toMatchObject({...resolved.nodes[1],url:'https://cdn.example/b.mp4?sign=second'});
+    const transcripts=new Map([[1,'乙'],[0,'<甲>']]);
+    expect(renderLink(resolved,transcripts)).toMatchObject({contentType:'video',markdown:'&lt;甲&gt;\n\n乙'});
+    expect(()=>renderLink(resolved,new Map([[1,'乙']]))).toThrow('LINK_ACCESS_UNKNOWN');
+  });
+  it('rejects multiple WeChat parts whose only distinguishing data is an expiring URL query',async()=>{
+    const {extractor}=adapter({title:'视频',html:'<video src="https://cdn.example/p?id=1"></video><video src="https://cdn.example/p?id=2"></video>'});
+    await expect(extractor.resolve(articleUrl,signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
+  });
+  it('describes an unavailable direct URL, missing speech and video processing failures distinctly',()=>{
+    for (const code of ['LINK_MEDIA_URL_UNAVAILABLE','VIDEO_DOWNLOAD_TOO_LARGE','AUDIO_EXTRACTION_FAILED','FUNASR_NO_SPEECH','INSUFFICIENT_CREDITS']) {
+      expect(linkFailureMessage(code)).not.toBe('链接导入失败');
+    }
+  });
+  it('never downloads an iframe player as a video',async()=>{
+    const {extractor}=adapter({title:'播放器',html:'<iframe class="video-player" src="https://mp.weixin.qq.com/player?id=123"></iframe>'});
+    await expect(extractor.resolve(articleUrl,signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
   });
   it('keeps first-party and Xiaoyuzhou links off the external supplier',async()=>{
     const provider: LinkProvider={resolve:vi.fn()};

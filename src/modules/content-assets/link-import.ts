@@ -11,6 +11,7 @@ import { contentAssetPartImageView } from './content-asset-image-view.js';
 import { enqueueLinkOutline } from '../funasr/recording-outline.js';
 import { validateRunVariables } from '../ai-templates/model.js';
 import type { ContentAssetService } from './service.js';
+import type { LinkMediaJobs } from './link-media.js';
 
 export async function submitLink(assets: ContentAssetService, scope: Scope, key: string, url: string, instruction?: string) {
   identifyPlatform(url, assets.config?.huahuoShareHost);
@@ -18,7 +19,9 @@ export async function submitLink(assets: ContentAssetService, scope: Scope, key:
   validateRunVariables(thoughts ? {thoughts} : undefined);
   const payload = thoughts ? {url,thoughts} : {url};
   // The old header is a session UUID. New headers length-prefix the URL so both fields may contain newlines.
-  const header = JSON.stringify({sessionId:scope.sessionId,urlLength:url.length});
+  const funAsr = assets.config?.funAsr;
+  const header = JSON.stringify({sessionId:scope.sessionId,urlLength:url.length,
+    ...(funAsr?.role === 'api-server' && {asrCredits:funAsr.taskCredits})});
   return transaction(assets.pool, async tx => {
     await assertScope(tx,scope);
     const receipt = await idempotent(tx, assets.secret, scope.userId, 'content-asset.link-extraction', key, payload, async () => {
@@ -82,7 +85,8 @@ export async function readLinkTask(pool: pg.Pool, storage: StorageService, scope
 }
 
 export class LinkExtractionJobs {
-  constructor(private readonly assets: ContentAssetService, private readonly extractor: LinkExtractor) {}
+  constructor(private readonly assets: ContentAssetService, private readonly extractor: LinkExtractor,
+    private readonly media?: LinkMediaJobs) {}
 
   async execute(attempt: Attempt, engine: TaskEngine) {
     const task = attempt.task;
@@ -95,16 +99,29 @@ export class LinkExtractionJobs {
     const header = input.body.slice(0,boundary);
     // Already queued imports store only the session UUID on the first line.
     const payload = input.body.slice(boundary+1);
-    const {sessionId,urlLength} = header.startsWith('{')
-      ? JSON.parse(header) as {sessionId:string;urlLength:number}
-      : {sessionId:header,urlLength:payload.length};
+    const {sessionId,urlLength,asrCredits} = header.startsWith('{')
+      ? JSON.parse(header) as {sessionId:string;urlLength:number;asrCredits?:number}
+      : {sessionId:header,urlLength:payload.length,asrCredits:undefined};
     const url = payload.slice(0,urlLength);
     const thoughts = payload.slice(urlLength);
-    const deadline = AbortSignal.timeout(60_000);
-    const signal = attempt.signal ? AbortSignal.any([attempt.signal,deadline]) : deadline;
+    // Provider metadata lookup has its own deadline. Conversion and remote ASR run on independent budgets.
+    const resolveMetadata = async <T>(read:(signal:AbortSignal)=>Promise<T>) => {
+      const deadline = AbortSignal.timeout(60_000);
+      const signal = attempt.signal ? AbortSignal.any([attempt.signal,deadline]) : deadline;
+      try {
+        const result = await read(signal);
+        signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (deadline.aborted) throw new LinkError('LINK_EXTRACTION_TIMEOUT');
+        throw error;
+      }
+    };
     try {
-      const body = await this.extractor.extract(url,signal);
-      signal.throwIfAborted();
+      const body = this.media
+        ? await this.media.step(attempt,() => resolveMetadata(signal => this.extractor.resolve(url,signal)),asrCredits)
+        : await resolveMetadata(signal => this.extractor.extract(url,signal));
+      if (!body || attempt.signal?.aborted) return false;
       const scope = {userId:task.user_id,sessionId,traceId:task.trace_id};
       return await engine.finish(attempt,hash(body.markdown),Buffer.byteLength(body.markdown),async tx => {
         const asset = await this.assets.saveExtractedLink(tx,scope,url,body);
@@ -115,9 +132,17 @@ export class LinkExtractionJobs {
           [task.id,asset.contentAssetId,asset.contentAssetRevisionId,body.platform,body.contentType,outlineTaskId]);
       });
     } catch (error) {
-      if (deadline.aborted) return engine.fail(attempt,'LINK_EXTRACTION_TIMEOUT',true);
+      if (attempt.signal?.aborted) return false;
       if (error instanceof DomainError) {
-        return engine.fail(attempt,error.code,error instanceof LinkError && ['LINK_PROVIDER_UNAVAILABLE','LINK_EXTRACTION_TIMEOUT'].includes(error.code));
+        return engine.fail(attempt,error.code,['LINK_PROVIDER_UNAVAILABLE','LINK_EXTRACTION_TIMEOUT','LINK_MEDIA_PREPARATION_TIMEOUT',
+          'UPLOAD_BUSY','UPLOAD_COORDINATION_UNAVAILABLE'].includes(error.code));
+      }
+      const code = error instanceof Error ? error.message : '';
+      if (['VIDEO_DOWNLOAD_FAILED','VIDEO_DOWNLOAD_TIMEOUT','VIDEO_DOWNLOAD_INCOMPLETE','AUDIO_OBJECT_NOT_READY'].includes(code)) {
+        return engine.fail(attempt,code,true);
+      }
+      if (/^(?:VIDEO_DOWNLOAD_(?:ADDRESS_INVALID|URL_INVALID|TOO_LARGE)|AUDIO_(?:EXTRACTION_FAILED|OBJECT_IDENTITY_MISMATCH|OUTPUT_SIZE_INVALID))$/u.test(code)) {
+        return engine.fail(attempt,code,false);
       }
       throw error;
     }

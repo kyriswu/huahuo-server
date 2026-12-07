@@ -1,5 +1,5 @@
 import { ServiceHttpClient, readJsonResponse } from './http-client.js';
-import { identifyPlatform, isPlatformShortHost, imageMarkdown, LinkError, plainText, type LinkNode, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
+import { identifyPlatform, isPlatformShortHost, imageMarkdown, LinkError, mediaUrl, plainText, type LinkNode, type LinkProvider, type Platform } from '../lib/link-extraction/index.js';
 import { articleNodes } from '../lib/link-extraction/wechat.js';
 
 function object(value: unknown): Record<string, unknown> {
@@ -27,11 +27,15 @@ function mapBilibili(data: unknown, id: string) {
     throw new LinkError('LINK_PAID_CONTENT');
   if (video.state !== 0 || video.bvid !== id || rights.pay !== 0) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const pages = list(video.pages).map(object).sort((a,b) => Number(a.page) - Number(b.page));
-  if (!pages.length || pages.length !== video.videos || pages.some((page,i) => page.page !== i+1 || !Number.isSafeInteger(page.cid)))
+  if (!pages.length || pages.length !== video.videos || pages.some((page,i) => page.page !== i+1 || !Number.isSafeInteger(page.cid) || Number(page.cid) <= 0))
     throw new LinkError('LINK_ACCESS_UNKNOWN');
-  return { title: string(video.title), nodes: pages.map((p): LinkNode => ({
-    kind:'media', format:'video', id:String(p.cid), title:string(p.part),
-  })) };
+  if (new Set(pages.map(page => page.cid)).size !== pages.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  return { title: string(video.title), nodes: pages.map((page): LinkNode => {
+    // The ordinary weblink points at an HTML player. A cid or player URL is not a media file.
+    const link = mediaUrl(page.weblink);
+    const url = link && /\.(?:mp4|mov|m4a)$/iu.test(new URL(link).pathname) ? link : undefined;
+    return {kind:'media', format:'video', id:String(page.cid), title:string(page.part), url};
+  }) };
 }
 function mapDouyin(data: unknown, id: string) {
   const item = object(object(data).aweme_detail);
@@ -41,15 +45,34 @@ function mapDouyin(data: unknown, id: string) {
   const desc = string(item.desc), title = string(item.item_title) || desc || '抖音作品';
   if (item.aweme_type === 68) return {title, nodes:gallery(desc,list(item.images).map(i => string(list(object(i).url_list)[0])))};
   if (item.aweme_type !== 0) throw new LinkError('LINK_ACCESS_UNKNOWN');
-  const url = string(list(object(object(item.video).play_addr).url_list)[0]);
+  if (object(item.video_control).allow_download === false) throw new LinkError('LINK_PRIVATE');
+  const video = object(item.video);
+  const candidates = [video.play_addr, video.play_addr_h264, video.download_addr, video.play_addr_265,
+    ...list(video.bit_rate).map(rate => object(rate).play_addr)];
+  const url = candidates.flatMap(address => list(object(address).url_list)).map(mediaUrl).find(Boolean);
   return {title, nodes:[{kind:'media',format:'video',id,url} satisfies LinkNode]};
 }
-function mapNote(data: unknown, id: string) {
+async function mapNote(data: unknown, id: string, loadVideo: () => Promise<unknown>) {
   const item = list(data).flatMap(g => list(object(g).note_list)).map(object).find(note => note.id === id);
   if (!item) throw new LinkError('LINK_ACCESS_UNKNOWN');
   access(item);
   const desc = string(item.desc), title = string(item.title) || desc || '小红书笔记';
-  if (item.type === 'video') return {title, nodes:[{kind:'media',format:'video',id,url:string(object(item.video).url)} satisfies LinkNode]};
+  if (item.type === 'video') {
+    const video = object(item.video);
+    let url = [video.url, ...list(video.url_info_list).map(variant => object(variant).url)].map(mediaUrl).find(Boolean);
+    if (!url) {
+      const note = list(await loadVideo()).map(object).find(row => row.id === id);
+      if (!note) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
+      if (note.type !== 'video') throw new LinkError('LINK_ACCESS_UNKNOWN');
+      access(note);
+      const streams = object(object(object(note.video_info_v2).media).stream);
+      const renditions = [...list(streams.h264), ...list(streams.h265)].map(object).filter(stream =>
+        (!stream.format || string(stream.format).toLowerCase() === 'mp4') && stream.audio_duration !== 0
+        && (!stream.audio_codec || string(stream.audio_codec).toLowerCase() === 'aac'));
+      url = renditions.flatMap(stream => [stream.master_url, ...list(stream.backup_urls)]).map(mediaUrl).find(Boolean);
+    }
+    return {title, nodes:[{kind:'media',format:'video',id,url} satisfies LinkNode]};
+  }
   if (item.type !== 'normal') throw new LinkError('LINK_ACCESS_UNKNOWN');
   return {title, nodes:gallery(desc,list(item.images_list).map(i => string(object(i).url) || string(object(i).original)))};
 }
@@ -145,6 +168,6 @@ export class JustOneApiAdapter implements LinkProvider {
     const data = await this.get(endpoint.path, endpoint.key, id, signal);
     if (platform === 'bilibili') return mapBilibili(data,id);
     if (platform === 'douyin') return mapDouyin(data,id);
-    return mapNote(data,id);
+    return mapNote(data,id,() => this.get('xiaohongshu/get-note-detail/v6','noteId',id,signal));
   }
 }

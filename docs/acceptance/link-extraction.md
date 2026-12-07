@@ -16,13 +16,20 @@
 
 | 来源 | 当前行为 | 联调关注点 |
 | --- | --- | --- |
-| 小红书 | 用笔记详情 V1 提取正文和有序图片，视频进入媒体分支 | V6 仅面向视频下载。[V1](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
+| 小红书 | V1 提取笔记与有序图片。视频缺少直链时用 V6 查同一笔记的 MP4 媒体地址 | 需供应商返回可访问且有 AAC 音轨的媒体。[笔记详情](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
 | 抖音 | 识别普通视频、图集及明确的私密、删除标记。未识别的作品类型返回访问状态待确认 | 免费公开回放需要真实样例核对其返回类型。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
-| 哔哩哔哩 | 检查付费标记、稿件状态、分 P 总数和序号。按原序保留每个 cid | 详情中的 cid 是内容标识，各 P 的可用媒体地址仍需在转写服务接入时核实。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
+| 哔哩哔哩 | 检查付费标记、稿件状态和分 P 顺序。所有分 P 均有可直接下载的媒体文件时按序转写 | 供应商仅返回 cid 或播放网页时返回 `LINK_MEDIA_URL_UNAVAILABLE`。普通 B 站稿件仍取决于供应商是否提供逐 P 直链。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
 | 小宇宙、花火 | 预留独立图文适配器。识别后缺少实现时返回 LINK_SOURCE_UNAVAILABLE | 尚无样例。HUAHUO_SHARE_HOST 可指定实际分享主机。花火还需核对分享标识的有效性与分享范围 |
 
-媒体识别由 Worker 判断。转码服务暂无契约，需要转写的媒体任务结束为 failed，错误码 LINK_ASR_UNAVAILABLE，提示“暂不可转写”。公众号混排只取封面。付费、私密、已删除、访问状态不明分别映射为任务业务错误。单次解析限时 60 秒，可重试的上游故障使用已有任务退避策略。真实回放标记和媒体地址待联调。
+### 视频链接到正文
+
+1. API 受理链接，返回原导入 `taskId`。Worker 在 60 秒的详情解析预算内检查作品的访问状态并取得媒体地址。付费、私密、删除、访问状态不明或缺少直链的作品分别返回业务错误。
+2. Worker 用受控下载器获取媒体，每次跳转都校验目标地址。本地 C/libav 程序从 MP4/MOV 系列容器提取 AAC 音轨，输出 16 kHz 单声道 PCM16 WAV。原视频和中间文件用完即从临时目录移除。OSS 暂存 WAV，数据库记录对象身份、版本和节点顺序，重试时可重新解析短期播放地址。
+3. Worker 按分段顺序创建 FunASR 子任务，导入任务转为 `waiting_external` 并释放执行槽。FunASR 使用已有的 multipart、签名回调及结果补查。子任务终态唤醒原任务，Scheduler 可以补发丢失的唤醒。单次详情解析的 60 秒预算仅用于解析。
+4. 全部转写成功后，Worker 按原顺序生成 Markdown，在同一事务内创建一份链接资产、提交原任务并创建独立纲要任务。调用方查原 `taskId` 即可看到结果。任一分段失败会终止后续处理并返回原因。按次收费的环境按成功的 FunASR 分段结算，后续分段失败时已成功分段仍计费。子任务终态后，维护队列按对象身份清理临时 WAV。
+
+运行依赖沿用 Worker 已有的 JustOneAPI 凭据、OSS 和 FunASR 配置及 C 二进制。未启用转写时，图文导入继续工作，需要转写的视频返回 `LINK_ASR_UNAVAILABLE`。无语音返回 `FUNASR_NO_SPEECH`。下载上限 2 GiB，C 程序接收时长不超过 6 小时，WAV 上限 1 GiB。
 
 ## 图片、事务与重试
 
@@ -38,8 +45,22 @@
 
 隔离 PostgreSQL / Redis 上用真实 API 与 Worker 数据库角色验证了迁移 0007、幂等并发、用户隔离、失败提示、唯一资产、编辑后的最新标题及正文及删除后的可见性。平台内容采用测试替身。既有 FunASR 用于录音和音频资产；真实平台视频到转写结果仍待联调。
 
-只读核对了 App 的 `CDContentAssetRepository.importLink`。当前实现仍消费同步响应，需改为受理后查询；App 已将非空 thoughts 加入请求，需适配异步任务和 outline 状态。[飞书设计稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)
+2026-12-07 只读核对 App 的 `CDContentAssetRepository.waitForLinkExtraction`。客户端已按任务 ID 每 2 秒轮询，并接受 `waiting_external`。单次前台等待上限 2 分钟，超时会结束本次等待；服务端继续处理，同一账号仍可用原任务 ID 查询。[飞书设计稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)
 
 2026-11-30 使用隔离 PostgreSQL / Redis 验证了 0007 升至 0008、零物理外键、迁移重放、默认与自定义纲要、旧任务输入、幂等冲突、写入前编辑保护以及单独重试。平台解析与 AI 生成使用替身。
 
 Apifox「花火AI」主分支已通过新版 MCP 回读核对提交接口的 thoughts 和查询接口的 result.outline。[提交链接任务](https://app.apifox.com/project/8965877/apis/api-541196538) · [查询链接任务](https://app.apifox.com/project/8965877/apis/api-542251357)
+
+### 0019 与版本交接
+
+以测试 ACK 最近成功版本 `73dc6ff` 为基准追加 0019。它记录链接任务、媒体分段及 FunASR 关联，历史音频任务继续关联原资产。隔离库从 0018 升至 0019，并验证重复迁移和角色权限。
+
+任务兼容判断适用于测试环境已有的有序发布流程。先迁移，再按 Worker → Scheduler → API → Admin 更新。控制器等旧 Worker 全部退出后才更新 API。旧 API 写入的链接任务缺少转写准入信息，新 Worker 对这些任务沿用原行为。API 交接期间，数据库会拒绝旧回调处理器把新链接的成功结果记录为空；新版可通过回调重投或补查保存正文。回退旧 Worker 前须停收新视频链接，并先让已受理的链接转写任务结束。
+
+### 2026-12-07 本地验收
+
+类型检查、ESLint、构建以及 1,345 项单元和契约测试通过。隔离集成测试通过 559 项，7 项可选测试跳过。测试使用真实 PostgreSQL、Redis 和 BullMQ；以测试替身提供平台详情、CDN 文件、OSS 存储和 FunASR HTTP 协议。
+
+从抖音分享短链入口提交合成 MP4，实际运行当前仓库构建的 Linux ARM64 提取器。FunASR 替身逐字节核对收到的 16 kHz 单声道 PCM16 WAV。Worker 重启并收到重复签名回调后，原任务返回转写正文和纲要任务 ID，且只生成一份链接资产。附加用例覆盖跨用户读取、旧版任务交接、积分结算、取消、分 P 中途失败、临时对象回收及唤醒丢失。真实平台作品、目标环境 OSS 访问和模型识别质量仍需环境联调。
+
+默认 `pnpm test:integration` 使用转换替身。本地已有原生验收夹具时，可用 `pnpm test:integration --video-native-fixture=/绝对路径` 重跑。目录应包含合成输入 `input.mp4`、预期音频 `output.wav` 和调用提取器的可执行文件 `convert`，后者的两个参数分别为输入、输出路径。

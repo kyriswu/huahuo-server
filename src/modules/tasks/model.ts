@@ -43,6 +43,11 @@ export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
   ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';
+/** A link import admits media in source order and parks on its last admitted child. */
+export const linkChildSettledSql = `t.kind='content-asset.link-extract' AND t.state='waiting_external' AND (
+ SELECT child.state FROM link_media_parts part JOIN tasks child ON child.id=part.asr_task_id
+ WHERE part.link_task_id=t.id AND part.asr_task_id IS NOT NULL ORDER BY part.node_index DESC LIMIT 1
+) IN ('succeeded','failed','cancelled')`;
 export const linkOutlineKind = 'content-asset.link-outline';
 export const insightKind = 'content-asset.insight';
 export const accountAssetTaskKinds = [insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];

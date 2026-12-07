@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { expect, it, vi } from 'vitest';
-import { audioObjectLink, prepareAudioObject } from '../../src/modules/tasks/audio-object.js';
+import { audioObjectLink, prepareAudioObject, prepareLinkMediaObject } from '../../src/modules/tasks/audio-object.js';
 import type { ObjectMetadata, StoragePort } from '../../src/modules/storage/port.js';
 
 const wav = Buffer.alloc(84);
@@ -61,4 +61,45 @@ it.each(['file:///etc/passwd','https://user:password@example.test/a.mp4','not-a-
   const f=fixture();
   await expect(prepareAudioObject({...input(),videoUrl},f.storage,signal(),f.convert)).rejects.toThrow('VIDEO_DOWNLOAD_URL_INVALID');
   expect(f.convert).not.toHaveBeenCalled();expect(f.storage.putFile).not.toHaveBeenCalled();
+});
+
+it('reuses the reserved link Resource after a CDN signature rotation and checks its media identity',async()=>{
+  const f=fixture(),storageKey=randomUUID(),mediaIdentity='a'.repeat(64);
+  const input={storageKey,mediaIdentity,url:'https://cdn.example/video.mp4?sign=first'};
+  const publish=vi.fn(async operation=>operation());
+  const result=await prepareLinkMediaObject(input,f.storage,signal(),publish,f.convert);
+  expect(result).toMatchObject({objectKey:storageKey,version:'etag:fixture',sizeBytes:wav.length});
+  expect(f.objects.get(storageKey)?.uploadSessionId).toBe(mediaIdentity);
+  expect(publish).toHaveBeenCalledOnce();
+  expect(await prepareLinkMediaObject({...input,url:'https://cdn.example/video.mp4?sign=second'},f.storage,signal(),publish,f.convert)).toEqual(result);
+  await expect(prepareLinkMediaObject({...input,mediaIdentity:'b'.repeat(64)},f.storage,signal(),publish,f.convert))
+    .rejects.toThrow('AUDIO_OBJECT_IDENTITY_MISMATCH');
+  expect(f.convert).toHaveBeenCalledOnce();
+});
+
+it('rejects non-network link media before accessing storage or invoking the local extractor',async()=>{
+  const f=fixture(),input={storageKey:randomUUID(),mediaIdentity:'c'.repeat(64),url:'/private/local.mp4'};
+  await expect(prepareLinkMediaObject(input,f.storage,signal(),undefined,f.convert)).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
+  expect(f.convert).not.toHaveBeenCalled();
+});
+
+it('cleans the generated file and distinguishes preparation timeout from caller cancellation',async()=>{
+  const f=fixture(),controller=new AbortController(),timeout=new AbortController();
+  const input={storageKey:randomUUID(),mediaIdentity:'d'.repeat(64),url:'https://cdn.example/video.mp4'};
+  const deadline=vi.spyOn(AbortSignal,'timeout').mockReturnValue(timeout.signal);
+  try {
+    const convert=async (url:string,path:string) => {
+      await f.convert(url,path);
+      timeout.abort(new DOMException('deadline','TimeoutError'));
+    };
+    await expect(prepareLinkMediaObject(input,f.storage,controller.signal,undefined,convert))
+      .rejects.toMatchObject({code:'LINK_MEDIA_PREPARATION_TIMEOUT'});
+    controller.abort();
+    await expect(prepareLinkMediaObject(input,f.storage,controller.signal,undefined,convert))
+      .rejects.toMatchObject({name:'AbortError'});
+    expect(f.storage.putFile).not.toHaveBeenCalled();
+    for(const path of f.paths)await expect(readFile(path)).rejects.toMatchObject({code:'ENOENT'});
+  } finally {
+    deadline.mockRestore();
+  }
 });
