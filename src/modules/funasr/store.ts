@@ -24,7 +24,7 @@ export const assetInput = (job: FunAsrJob): AudioTranscriptionInput => ({
 });
 
 export function transcriptionQueue(credits: number, billing: BillingService) {
-  return { async enqueue(tx: pg.PoolClient, scope: Scope, input: AudioTranscriptionInput) {
+  return { async enqueue(tx: pg.PoolClient, scope: Pick<Scope,'userId'|'traceId'>, input: AudioTranscriptionInput) {
     const taskId = randomUUID();
     const inputId = input.language !== undefined ? randomUUID() : null;
     if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
@@ -35,6 +35,7 @@ export function transcriptionQueue(credits: number, billing: BillingService) {
     await tx.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id) VALUES($1,$2,$3,$4,$5)`,
       [taskId, randomUUID(), input.assetId, input.resourceId, input.rawRevisionId]);
     if (credits > 0) {
+      if (billing.config.billingMode === 'disabled') throw new DomainError(503,'BILLING_NOT_CONFIGURED');
       const reservation = await billing.reserveCreditsTx(tx, { userId: scope.userId, taskId,
         reservationKey: `funasr:${taskId}`, requestedCredits: BigInt(credits), ttlMs: 86_400_000 });
       await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1', [taskId, reservation.reservationId]);

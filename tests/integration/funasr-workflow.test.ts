@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,11 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import { ComputeStatusCache } from '../../src/modules/processing-nodes/compute-status.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import * as storagePorts from '../../src/modules/storage/port.js';
+import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js';
+import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
@@ -86,7 +91,7 @@ async function listenFunAsr(handle: (request: IncomingMessage, response: ServerR
   return { base, verify: () => { if (failure) throw failure; } };
 }
 
-async function fakeFunAsr(early: boolean, longRecording: boolean) {
+async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
   const segments = longRecording ? Array.from({ length: 6000 }, (_, index) => ({
@@ -125,7 +130,7 @@ async function fakeFunAsr(early: boolean, longRecording: boolean) {
         { headers: { 'Content-Type': String(request.headers['content-type']) } }).formData();
       const upload = multipart.get('file') as File;
       expect(upload.type).toBe('audio/wav');
-      expect(Buffer.from(await upload.arrayBuffer())).toEqual(audio);
+      expect(Buffer.from(await upload.arrayBuffer())).toEqual(expectedAudio);
       callbackUrl = String(multipart.get('callback_url'));
       expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
       if (early) {
@@ -279,15 +284,21 @@ async function workflow(early: boolean, longRecording = false) {
 }
 
 async function startWorkflow<T extends { base: string; originalText: string; verify(): void }>(funasr: T, ackNodePool?: AckNodePool,
-  options: { replicas?: number; cap?: number; idleMs?: number } = {}) {
+  options: { replicas?: number; cap?: number; idleMs?: number; video?: Buffer } = {}) {
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
+  const oss = options.video ? new MockOssStorageAdapter(storageRoot) : undefined;
+  if (oss) {
+    const stub = vi.spyOn(storagePorts, 'storageFor').mockReturnValue(oss);
+    cleanup.push(async () => { stub.mockRestore(); });
+  }
   const env = {
     ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', REDIS_KEY_PREFIX: 'funasr-workflow-' + randomUUID(),
     REDIS_QUEUE_URL: redis, REDIS_CACHE_URL: process.env.REDIS_CACHE_URL,
     APP_TOKEN_SECRET: 'funasr-workflow-test-app-token-secret',
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
-    STORAGE_DRIVER: 'local', STORAGE_LOCAL_ROOT: storageRoot,
+    STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
+    ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
     PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: 'content',
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
@@ -353,7 +364,42 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
     expect(tasks.rows).toHaveLength(1);
     return { headers, assetPath, contentAssetId, resourceId, taskId: tasks.rows[0]!.id };
   }
-  const initial = await enqueue();
+  async function submitVideo(source: Buffer, storage: MockOssStorageAdapter) {
+    const userId = await insertFixtureUser(root);
+    const headers = fixtureScopeHeaders(await insertFixtureSession(root, userId));
+    const post = (url: string, payload: Record<string, unknown>, key: string = randomUUID()) =>
+      api.inject({ method: 'POST', url, headers: { ...headers, 'idempotency-key': key }, payload });
+    const token = await post('/api/v1/media/upload-token', { fileName: 'sample.mp4', mimeType: 'video/mp4', sizeBytes: source.length });
+    expect(token.statusCode, token.body).toBe(200);
+    const upload = token.json().data;
+    await storage.uploadPart(upload.uploadUrl, source, upload.headers);
+    const receipt = await post(`/api/v1/media/uploads/${upload.uploadId}/complete`, {});
+    expect(receipt.statusCode, receipt.body).toBe(200);
+    const payload = { videoResourceId: receipt.json().data.resource.resourceId, title: '视频转写' };
+    const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
+    const denied = await api.inject({ method: 'POST', url: '/api/v1/video-transcriptions',
+      headers: { ...other, 'idempotency-key': randomUUID() }, payload });
+    expect(denied.statusCode).toBe(404);
+    const key = randomUUID();
+    const created = await post('/api/v1/video-transcriptions', payload, key);
+    expect(created.statusCode, created.body).toBe(202);
+    const { contentAssetId, taskId: prepareId } = created.json().data;
+    expect((await post('/api/v1/video-transcriptions', payload, key)).json().data).toEqual(created.json().data);
+    const assetPath = `/api/v1/content-assets/${contentAssetId}`;
+    const pending = await api.inject({ method: 'GET', url: assetPath, headers });
+    expect(pending.json().data).toMatchObject({ contentStatus: 'processing', processing: { stage: 'preparing_audio' } });
+    expect(await dispatchIfDue(prepareId)).toBe(true);
+    await vi.waitFor(async () => {
+      const { rows } = await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [prepareId]);
+      expect(rows[0]).toEqual({ state: 'succeeded', error_code: null });
+    }, { timeout: 10000 });
+    const jobs = await root.query('SELECT task_id,resource_id FROM funasr_jobs WHERE asset_id=$1', [contentAssetId]);
+    expect(jobs.rows).toHaveLength(1);
+    expect(jobs.rows[0].resource_id).not.toBe(payload.videoResourceId);
+    return { headers, assetPath, contentAssetId, resourceId: String(jobs.rows[0].resource_id), taskId: String(jobs.rows[0].task_id) };
+  }
+
+  const initial = options.video && oss ? await submitVideo(options.video, oss) : await enqueue();
 
   async function dispatchIfDue(taskId = initial.taskId, replica = 0) {
     // Prioritize this fixture's intent so no other integration file's tasks are dispatched.
@@ -411,6 +457,38 @@ async function startWorkflow<T extends { base: string; originalText: string; ver
   }
   return { api, callbackOrigin, ...initial, funasr, enqueue, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
 }
+
+describe('video upload to transcript', () => {
+  it('claims the uploaded video, registers the generated WAV once, and saves the provider result', async () => {
+    // On a Linux development host the fixture runner can call the production extractor.
+    // CI uses a conversion double, keeping the SQL, Redis, queue and provider protocol real.
+    const fixture = process.env.TEST_VIDEO_NATIVE_FIXTURE;
+    const video = fixture ? await readFile(join(fixture, 'input.mp4')) : Buffer.from('video-test-input');
+    const wav = fixture ? await readFile(join(fixture, 'output.wav')) : Buffer.alloc(76, 0x55);
+    const converter = vi.spyOn(nativeAudio, 'extractLocalAudio').mockImplementation(async (source, destination) => {
+      expect(await readFile(source)).toEqual(video);
+      if (fixture) await promisify(execFile)(join(fixture, 'convert'), [source, destination], { timeout: 20000 });
+      else await writeFile(destination, wav, { flag: 'wx' });
+    });
+    cleanup.push(async () => { converter.mockRestore(); });
+    const provider = await fakeFunAsr(false, false, wav);
+    const scenario = await startWorkflow(provider, undefined, { video });
+    await vi.waitFor(async () => {
+      provider.verify();
+      await scenario.dispatchIfDue();
+      expect(await scenario.state()).toBe('succeeded');
+    }, { timeout: 10000 });
+    expect(converter).toHaveBeenCalledTimes(1);
+    expect(provider.calls.submitted).toBe(1);
+    const response = await scenario.api.inject({ method: 'GET', url: scenario.assetPath + '/transcription/text', headers: scenario.headers });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().data.text).toBe(provider.originalText);
+    const detail = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
+    expect(detail.json().data).toMatchObject({ contentStatus: 'ready', content: { resources: [{ usage: 'original', mimeType: 'audio/wav' }] } });
+    expect(detail.json().data.resourceRefs.map((ref: { usage: string }) => ref.usage).sort()).toEqual(['original', 'source-video']);
+    await vi.waitFor(() => expect(provider.calls.acked).toHaveLength(1));
+  }, 30000);
+});
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
   it('queues one recorder outline for the newly transcribed raw revision when the callback is replayed', async () => {

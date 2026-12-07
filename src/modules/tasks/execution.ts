@@ -1,4 +1,5 @@
 import type { TaskRow } from './model.js';
+import type pg from 'pg';
 
 export type TaskStepOutcome = 'recorded' | 'deferred' | 'stale' | 'retry_scheduled' | 'reconciling';
 
@@ -8,6 +9,8 @@ export interface Attempt {
   version: number;
   attempt: number;
   signal?: AbortSignal;
+  /** An attempt holding a session during storage I/O can renew its lease on that connection. */
+  heartbeatClient?: pg.PoolClient;
   stepOutcome?: TaskStepOutcome;
 }
 

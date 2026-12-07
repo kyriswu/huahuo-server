@@ -6,10 +6,10 @@ import { terminal, type TaskState } from '../tasks/model.js';
 export const recordingOutlineKind = 'content-asset.recording-outline';
 export const outlineReference = (assetId: string, revision: string) => 'recording-outline:' + assetId + ':' + revision;
 export type RecordingAction = 'start' | 'retry';
-type Phase = 'pending' | 'transcribing' | 'outlining' | 'completed' | 'failed';
+type Phase = 'pending' | 'preparing_audio' | 'transcribing' | 'outlining' | 'completed' | 'failed';
 export interface RecordingProcessingStatus {
   stage: Phase;
-  failedStage: 'transcription' | 'outline' | null;
+  failedStage: 'audio_preparation' | 'transcription' | 'outline' | null;
   errorCode: string | null;
   allowedActions: RecordingAction[];
   taskId: string | null;
@@ -17,16 +17,25 @@ export interface RecordingProcessingStatus {
 }
 
 const nullableId = Type.Union([Id,Type.Null()]);
-export const RecordingProcessingSchema = Type.Object({
-  stage: Type.Union([Type.Literal('pending'),Type.Literal('transcribing'),Type.Literal('outlining'),Type.Literal('completed'),Type.Literal('failed')]),
-  failedStage: Type.Union([Type.Null(),Type.Literal('transcription'),Type.Literal('outline')]),
+const recorderStages = [Type.Literal('pending'),Type.Literal('transcribing'),Type.Literal('outlining'),Type.Literal('completed'),Type.Literal('failed')];
+const recorderFailures = [Type.Null(),Type.Literal('transcription'),Type.Literal('outline')];
+const processingFields = {
   errorCode: Type.Union([Type.Null(),Type.String()]),
   allowedActions: Type.Array(Type.Union([Type.Literal('start'),Type.Literal('retry')])),
   taskId: nullableId,outlineRunId: nullableId,
+};
+export const RecordingProcessingSchema = Type.Object({
+  stage:Type.Union(recorderStages),failedStage:Type.Union(recorderFailures),...processingFields,
+},Strict);
+export const AssetProcessingSchema = Type.Object({
+  stage:Type.Union([...recorderStages,Type.Literal('preparing_audio')]),
+  failedStage:Type.Union([...recorderFailures,Type.Literal('audio_preparation')]),...processingFields,
 },Strict);
 
 interface Row {
   id: string; has_text: boolean; asr_unknown: boolean;
+  prepare_task: string | null; prepare_state: TaskState | null; prepare_error: string | null; prepare_retryable: boolean;
+  asr_applied: boolean; source_current: boolean;
   asr_state: TaskState | null; asr_task: string | null; asr_error: string | null;
   outline_state: TaskState | null; outline_task: string | null; outline_error: string | null; run_id: string | null;
 }
@@ -35,7 +44,16 @@ function status(row: Row): RecordingProcessingStatus {
   const result: RecordingProcessingStatus = {
     stage: 'pending', failedStage: null, errorCode: null, allowedActions: ['start'], taskId: null, outlineRunId: null,
   };
-  const outline = row.has_text;
+  if (row.prepare_task && row.asr_applied) return {...result,stage:'completed',taskId:row.asr_task,allowedActions:[]};
+  if (row.prepare_task && !row.source_current) return {...result,stage:'failed',taskId:row.asr_task ?? row.prepare_task,
+    failedStage:row.asr_task ? 'transcription' : 'audio_preparation',errorCode:'VIDEO_SOURCE_CHANGED',allowedActions:[]};
+  if (row.prepare_task && !row.asr_task) {
+    const failed = row.prepare_state === 'failed' || row.prepare_state === 'cancelled';
+    return {...result,stage:failed ? 'failed' : 'preparing_audio',taskId:row.prepare_task,
+      failedStage:failed ? 'audio_preparation' : null,errorCode:failed ? row.prepare_error ?? 'VIDEO_PREPARATION_FAILED' : null,
+      allowedActions:failed && (row.prepare_retryable || row.prepare_state === 'cancelled') ? ['retry'] : []};
+  }
+  const outline = !row.prepare_task && row.has_text;
   const state = outline ? row.outline_state : row.asr_state;
   if (!state) return result;
   result.taskId = outline ? row.outline_task : row.asr_task;
@@ -59,23 +77,34 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
   const result = new Map<string, RecordingProcessingStatus>();
   if (!ids.length) return result;
   const { rows } = await tx.query<Row>(`SELECT a.content_asset_id AS id, asr.unknown AS asr_unknown,
+      v.id AS prepare_task,v.state AS prepare_state,v.error_code AS prepare_error,v.retryable AS prepare_retryable,asr.applied AS asr_applied,
+      EXISTS (SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
+        WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='source-video' AND r.resource_id=v.source_resource_id
+          AND r.user_id=a.user_id AND r.status='ready' AND r.object_version=v.source_version AND a.source_id=v.source_resource_id::text) AS source_current,
       trim(p.content_markdown) <> '' AS has_text, asr.id AS asr_task, asr.state AS asr_state, asr.error_code AS asr_error,
       outline.id AS outline_task, outline.state AS outline_state, outline.error_code AS outline_error,
       run.id AS run_id
     FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
-    LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,
+    LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,t.retryable,j.raw_revision_id,j.audio_resource_id,j.source_resource_id,j.source_version
+      FROM video_transcription_jobs j JOIN tasks t ON t.id=j.task_id AND t.user_id=a.user_id
+      WHERE a.source_kind='video' AND j.asset_id=a.content_asset_id AND t.kind='content-asset.prepare-video-audio'
+      ORDER BY t.created_at DESC,t.id DESC LIMIT 1) v ON true
+    LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
         (j.upload_attempts>0 AND j.event_id IS NULL AND NOT (
           j.finished_at IS NOT NULL AND j.remote_task_id IS NULL AND
           coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
         )) AS unknown FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
-      WHERE j.asset_id=a.content_asset_id AND j.raw_revision_id=p.part_revision_id AND t.user_id=a.user_id
+      WHERE j.asset_id=a.content_asset_id AND j.raw_revision_id=coalesce(v.raw_revision_id,p.part_revision_id) AND t.user_id=a.user_id
+      AND (v.id IS NULL OR j.resource_id=v.audio_resource_id)
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) asr ON true
     LEFT JOIN LATERAL (SELECT t.* FROM tasks t WHERE t.user_id=a.user_id AND t.kind='content-asset.recording-outline'
       AND t.external_reference='recording-outline:'||a.content_asset_id::text||':'||p.part_revision_id::text
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) outline ON true
     LEFT JOIN ai_template_runs run ON run.id=outline.id AND run.user_id=a.user_id AND run.state='succeeded'
     WHERE a.content_asset_id=ANY($1::uuid[]) AND a.user_id=$2 AND a.asset_kind='audio'
-      AND a.source_kind='recorder_card' AND a.state='active'`, [ids,userId]);
+      AND a.state='active' AND (a.source_kind='recorder_card' OR (v.id IS NOT NULL AND (
+        (v.raw_revision_id=p.part_revision_id AND a.processing_status IN ('processing','failed'))
+        OR (asr.applied AND a.processing_status='ready'))))`, [ids,userId]);
   for (const row of rows) result.set(row.id, status(row));
   return result;
 }

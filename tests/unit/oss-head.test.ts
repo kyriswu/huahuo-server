@@ -26,6 +26,48 @@ it('distinguishes an OSS version ID from an ETag', async () => {
   expect((await new AliyunOssStorageAdapter(testOssConfig).head('resource-id')).version).toBe('oss-version:real-object-version');
 });
 it.each([
+  { version: 'oss-version:saved-version', query: 'saved-version', ifMatch: undefined },
+  { version: 'etag:"fixture-etag"', query: null, ifMatch: '"fixture-etag"' },
+  { version: '"fixture-etag"', query: null, ifMatch: '"fixture-etag"' },
+])('pins the streamed SDK GET to the Resource version: $version', async ({ version, query, ifMatch }) => {
+  const body = Readable.from(['chunk']);
+  const request = vi.spyOn(new OSS(testOssConfig).urllib, 'request').mockImplementation(async (...args: unknown[]) => {
+    const [url, params] = args as [string, { method: string; headers: Record<string, string> }];
+    expect(params.method).toBe('GET');
+    expect(new URL(url).pathname).toBe('/uploads/resource-id');
+    expect(new URL(url).searchParams.get('versionId')).toBe(query);
+    expect(params.headers['If-Match']).toBe(ifMatch);
+    expect(params.headers.Range).toBe('bytes=0-4');
+    return { status: 206, headers: { etag: '"fixture-etag"', 'x-oss-version-id': 'saved-version' }, res: body };
+  });
+  const storage = new AliyunOssStorageAdapter(testOssConfig);
+  expect(await storage.read('resource-id', { start: 0, end: 4 }, version)).toBe(body);
+  body.destroy();
+  expect(request).toHaveBeenCalledOnce();
+});
+it('rejects broad ETag conditions and closes a stream with the wrong version', async () => {
+  const body = Readable.from(['unexpected']);
+  const request = vi.spyOn(OSS.prototype, 'request').mockResolvedValue({ status: 200, headers: { 'x-oss-version-id': 'other' }, res: body });
+  const storage = new AliyunOssStorageAdapter(testOssConfig);
+  for (const version of ['etag:*', 'etag:"a","b"', 'oss-version:']) {
+    await expect(storage.read('resource-id', undefined, version)).rejects.toThrow('STORAGE_VERSION_INVALID');
+  }
+  await expect(storage.read('resource-id', undefined, 'oss-version:original')).rejects.toThrow('STORAGE_VERSION_MISMATCH');
+  expect(body.destroyed).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
+});
+it('reads a legacy object whose missing ETag was recorded as the key', async () => {
+  const body = Readable.from(['legacy']);
+  const request = vi.spyOn(OSS.prototype, 'request').mockResolvedValue({ status: 200, headers: {}, res: body });
+  const storage = new AliyunOssStorageAdapter(testOssConfig);
+  expect(await storage.read('resource-id', undefined, 'resource-id')).toBe(body);
+  const [params] = request.mock.calls[0]! as [{ method: string; headers: Record<string,string>; subres?: object }];
+  expect(params.method).toBe('GET');
+  expect(params.headers['If-Match']).toBeUndefined();
+  expect(params.subres).toBeUndefined();
+  body.destroy();
+});
+it.each([
   {key:'opaque-resource-id',mime:'application/json'},
   {key:'extraction.json.gz',mime:'application/json'},
   {key:'picture.bin',mime:'image/png'},

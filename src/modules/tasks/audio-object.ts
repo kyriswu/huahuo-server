@@ -9,6 +9,7 @@ import { extractAudio } from './audio-input.js';
 export interface AudioPreparationInput { requestId: string; videoUrl: string }
 export interface AudioObject { objectKey: string; version: string; mimeType: 'audio/wav'; sizeBytes: number }
 export interface AudioFileResult extends AudioObject { url: string; expiresAt: string }
+export type AudioPublication = (operation: () => Promise<AudioObject>) => Promise<AudioObject>;
 
 /** The upstream caller signs a fresh URL; cached queue results contain no expiring credentials. */
 export async function audioObjectLink(object: AudioObject, storage: StoragePort): Promise<AudioFileResult> {
@@ -29,9 +30,16 @@ export function checkAudioPreparationInput(input: AudioPreparationInput): void {
 export async function prepareAudioObject(input: AudioPreparationInput, storage: StoragePort, signal: AbortSignal,
   convert = extractAudio): Promise<AudioObject> {
   checkAudioPreparationInput(input);
-  if (!storage.putFile) throw new Error('AUDIO_STORAGE_NOT_CONFIGURED');
   const objectKey = `audio-extractions/${input.requestId}.wav`;
   const identity = createHash('sha256').update(JSON.stringify([input.requestId,input.videoUrl])).digest('hex');
+  return prepareImmutableAudioObject(storage, objectKey, identity, signal, wav => convert(input.videoUrl, wav, signal));
+}
+
+/** A task may lose the PUT acknowledgement or its lease after publishing the WAV. */
+export async function prepareImmutableAudioObject(storage: StoragePort, objectKey: string, identity: string, signal: AbortSignal,
+  generate: (wav: string, directory: string) => Promise<void>, publish?: AudioPublication): Promise<AudioObject> {
+  const putFile = storage.putFile?.bind(storage);
+  if (!putFile) throw new Error('AUDIO_STORAGE_NOT_CONFIGURED');
   const result = (object: ObjectMetadata): AudioObject => {
     if (object.uploadSessionId !== identity || object.contentType !== 'audio/wav'
       || !Number.isSafeInteger(object.bytes) || object.bytes < 44 || object.bytes > 1024 ** 3 || !object.version) {
@@ -45,20 +53,28 @@ export async function prepareAudioObject(input: AudioPreparationInput, storage: 
   const directory = await mkdtemp(join(tmpdir(), 'audio-object-'));
   try {
     const wav = join(directory, 'audio.wav');
-    await convert(input.videoUrl, wav, signal);
+    await generate(wav, directory);
     signal.throwIfAborted();
     const { size } = await stat(wav);
     if (size < 44 || size > 1024 ** 3) throw new Error('AUDIO_OUTPUT_SIZE_INVALID');
-    try { await storage.putFile(objectKey, wav, 'audio/wav', identity); }
-    catch (error) {
-      // A lost PUT response can still have published the immutable object.
+    const upload = async () => {
+      signal.throwIfAborted();
+      try { await putFile(objectKey, wav, 'audio/wav', identity); }
+      catch (error) {
+        // A lost PUT response can still have published the immutable object.
+        const published = await findUploadedObject(storage, objectKey);
+        if (!published) throw error;
+        return result(published);
+      }
       const published = await findUploadedObject(storage, objectKey);
-      if (!published) throw error;
+      if (!published) throw new Error('AUDIO_OBJECT_NOT_READY');
       return result(published);
-    }
-    const published = await findUploadedObject(storage, objectKey);
-    if (!published) throw new Error('AUDIO_OBJECT_NOT_READY');
-    return result(published);
+    };
+    if (!publish) return await upload();
+    return await publish(async () => {
+      const existing = await findUploadedObject(storage, objectKey);
+      return existing ? result(existing) : upload();
+    });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261205-stateless-audio-object",
-  "baseRevision": "c880750f68e0ce527a01342c0c1f0eac7371e3f5",
+  "id": "20261207-video-transcription",
+  "baseRevision": "3a2a376a3c6b96729e56c2c09443436d05cd4eef",
   "services": [
     "api-server",
     "admin",
@@ -9,11 +9,13 @@
     "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0018_video_transcription_jobs.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261207-video-transcription/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "无状态文件转换仅沿用现有 Redis 队列并上传 OSS，不创建资产、不调用 ASR、不写业务表；数据库和现有数据无须变更。"
+      "reason": "新增视频任务表、索引、角色授权并扩展任务类型约束，已有资产和转写记录无需回填。"
     }
   },
   "configuration": {
@@ -29,7 +31,7 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "smoke": "health"

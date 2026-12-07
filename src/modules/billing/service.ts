@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { lockCreditReservationTx, releaseCreditReservationTx } from './reservations.js';
+import { funAsrTaskKind } from '../tasks/model.js';
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const asBig = (v: unknown) => BigInt(String(v ?? 0));
@@ -27,8 +28,15 @@ export class BillingService {
  // then use the owned records loaded/created in this transaction.
  private async requireReferences(tx: pg.PoolClient,userId:string,input:{taskId?:string|null;reservationId?:string|null;runId?:string|null}) {
   if(input.taskId){
-   const task=await tx.query('SELECT t.id FROM tasks t JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.id=$1 AND t.user_id=$2 FOR SHARE OF t',[input.taskId,userId]);
-   if(!task.rowCount)throw new DomainError(404,'TASK_NOT_FOUND');
+   const task=(await tx.query<{workspace_id:string|null}>(`SELECT t.workspace_id FROM tasks t
+     LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id
+     WHERE t.id=$1 AND t.user_id=$2 AND (w.id IS NOT NULL OR
+       (t.workspace_id IS NULL AND t.kind=$3 AND t.external_reference='funasr:'||t.id::text))
+     FOR SHARE OF t`,[input.taskId,userId,funAsrTaskKind])).rows[0];
+   if(!task)throw new DomainError(404,'TASK_NOT_FOUND');
+   if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j
+     JOIN content_assets a ON a.content_asset_id=j.asset_id WHERE j.task_id=$1 AND a.user_id=$2 AND a.state='active'`,
+     [input.taskId,userId])).rowCount)throw new DomainError(404,'TASK_NOT_FOUND');
   }
   if(input.reservationId){
    const found=await tx.query<{task_id:string|null;run_id:string|null}>('SELECT task_id,run_id FROM credit_reservations WHERE reservation_id=$1 AND user_id=$2 FOR SHARE',[input.reservationId,userId]);
