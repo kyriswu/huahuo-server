@@ -14,6 +14,10 @@ export type ClientType='app'|'web';
 export interface LoginInput { phone:string; smsRequestId:string; smsCode:string; clientType:ClientType; clientId:string; agreementAccepted:boolean; agreementVersion:string; privacyVersion:string; clientVersion:string; timeZone?:string; }
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
 export interface IdentityOptions { sms?: SmsProvider; }
+const maxAppDevicesPerUser = 3;
+
+const lockSessionChanges = (tx: pg.PoolClient, userId: string) => lock(tx, `auth.logout:${userId}`);
+
 export class IdentityService {
   private readonly secret: string;
   private readonly jwtSettings: JwtSettings;
@@ -91,9 +95,12 @@ export class IdentityService {
           await tx.query('INSERT INTO users(id,time_zone) VALUES($1,$2)',[userId,zone]);
           await tx.query("INSERT INTO user_identities(id,user_id,provider,subject_hash,subject_masked,verified_at) VALUES($1,$2,'phone',$3,$4,now())",[randomUUID(),userId,subjectHash,maskedPhone(phone)]);
         }
+        // Match protected writes: lock the affected sessions before locking the user.
+        const hasDeviceSlot = firstLogin || input.clientType === 'web' || await this.reserveAppDevice(tx, userId, input.clientId);
         // An existing suspended/deleted identity is not a new account.
         const user=await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE",[userId]);
         if(!user.rowCount)throw new DomainError(403,'AUTH_ACCOUNT_DISABLED');
+        if (!hasDeviceSlot) throw new DomainError(409, 'AUTH_DEVICE_LIMIT_REACHED');
         if(identity)await tx.query('UPDATE user_identities SET verified_at=coalesce(verified_at,now()),updated_at=now() WHERE id=$1',[identity.id]);
         await ensureDefault(tx,userId);
         const sessionId=randomUUID(),accessJti=randomUUID(),sessionExpiresAt=new Date(Date.now()+this.jwtSettings.refreshTtlSeconds*1000),pair=await this.makePair(userId,accessJti,false,sessionExpiresAt);
@@ -110,6 +117,26 @@ export class IdentityService {
       return result;
     });
   }
+  private async reserveAppDevice(tx: pg.PoolClient, userId: string, clientId: string): Promise<boolean> {
+    // Hold the account lock through session creation, including while competing with logout.
+    await lockSessionChanges(tx, userId);
+    const replaced = await tx.query<{ access_hash: string }>(`
+      UPDATE user_sessions SET revoked_at = now()
+      WHERE user_id = $1 AND client_type = 'app' AND client_id = $2
+        AND revoked_at IS NULL AND expires_at > now()
+      RETURNING access_hash`, [userId, clientId]);
+    if (replaced.rows.length > 0) {
+      const cache = this.bearerCache;
+      if (cache) afterCommit(tx, () => cache.invalidate(replaced.rows.map(row => row.access_hash)));
+      return true;
+    }
+
+    const devices = await tx.query<{ count: number }>(`
+      SELECT count(DISTINCT client_id)::integer AS count FROM user_sessions
+      WHERE user_id = $1 AND client_type = 'app' AND revoked_at IS NULL AND expires_at > now()`, [userId]);
+    return devices.rows[0]!.count < maxAppDevicesPerUser;
+  }
+
   async authenticate(authorization: string | undefined, traceId:string, cacheBearer = false):Promise<Scope> {
     const access=authorization?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/)?.[1];
     if(!access)throw new DomainError(401,'UNAUTHORIZED');
@@ -190,10 +217,14 @@ export class IdentityService {
     await transaction(this.pool,async tx=>{
       // Serialize account-wide revocation before taking session share locks;
       // concurrent logout calls must not deadlock while upgrading those locks.
-      await lock(tx,`auth.logout:${scope.userId}`);
+      await lockSessionChanges(tx, scope.userId);
       await assertScope(tx,scope);
+      // Older App installs may still have multiple renewable sessions for the same client ID.
+      const currentDevice = `AND (id = $2 OR (client_type = 'app' AND expires_at > now() AND client_id = (
+        SELECT client_id FROM user_sessions WHERE id = $2 AND user_id = $1 AND client_type = 'app'
+      )))`;
       const revoked = await tx.query<{ access_hash: string }>(`UPDATE user_sessions SET revoked_at=now()
-        WHERE user_id=$1 AND revoked_at IS NULL ${all?'':'AND id=$2'} RETURNING access_hash`,all?[scope.userId]:[scope.userId,scope.sessionId]);
+        WHERE user_id=$1 AND revoked_at IS NULL ${all?'':currentDevice} RETURNING access_hash`,all?[scope.userId]:[scope.userId,scope.sessionId]);
       const cache = this.bearerCache;
       if (cache) afterCommit(tx, () => cache.invalidate(revoked.rows.map(row => row.access_hash)));
       await audit(tx,scope,all?'auth.logout_all':'auth.logout',scope.sessionId);

@@ -1,3 +1,12 @@
+## App 登录设备上限（2026-12-07）
+
+只读核对 App 提交 `535fcb2`。登录仓库的 `verifyCode` 向 `POST /api/v1/auth/login` 提交 `clientType: app` 和本机保存的 `clientId`。`_getClientId` 在没有可用安装标识时生成新值。登录页按服务端的 `error.code` 选择提示文案。相关源文件 SHA-256 如下。
+
+| App 文件 | SHA-256 |
+| --- | --- |
+| `lib/features/auth/data/cd_http_auth_repository.dart` | `4ec571e9fc41c39e155ade6fb06b908d8176799079a2d11547ef18cba33b0796` |
+| `lib/features/auth/presentation/cd_login_page.dart` | `e50144cd23c9d77614b880f09987041af5c5a6b8fb46d548623205638ad4778e` |
+
 ## 文档 ACK 按需算力只读核对（2026-12-02）
 
 核对 App 本机提交 `4558c1e60987e8b3fd714831368d624e0eb44462`。`lib/features/home/data/cd_content_asset_repository.dart` 的 `createFile` 通过 `_create` 向 `/api/v1/content-assets` 提交原文件 Resource，并解析资产的 `contentStatus`。文档算力准备由 Server Worker 完成，管理端节点池状态使用独立 Admin 接口。 [解析算力手册](runbooks/document-parser-machine.md#ack-cpu-按任务申请和回收)
