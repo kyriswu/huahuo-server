@@ -1,8 +1,0 @@
-build*/
-data/
-clients*.json
-.env*
-*.key
-*.pem
-__pycache__/
-.DS_Store

@@ -27,8 +27,6 @@ node dist/entrypoints/worker.js --prepare-audio 'https://example.com/video.mp4'
 
 Worker 内存上限为 1 GiB，`/tmp` 为 8 GiB 磁盘 `emptyDir`（临时存储请求 8 GiB、上限 10 GiB）。原视频最多 2 GiB、WAV 最多 1 GiB，默认两个转换最多暂存约 6 GiB；提高队列并发前须重新核算容量。所有本地临时文件在调用退出时清理。OSS 使用现有配置，不安装 ffmpeg 可执行文件或数据库。
 
-本分支保留了旧版 [Go + C 独立音轨提取服务](services/audio-extractor/README.md) 的源码与 Compose 配置。
-
 ## 运行环境与工具
 
 | 工具或依赖 | 版本 / 要求 | 用途 |
