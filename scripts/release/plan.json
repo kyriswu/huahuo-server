@@ -31,7 +31,7 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": false,
+    "tasks": true,
     "configuration": true
   },
   "smoke": "health"
