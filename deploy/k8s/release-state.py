@@ -1,0 +1,154 @@
+"""Validate ACK release selection and retain each Deployment's successful digest."""
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+SERVICES = ("worker", "scheduler", "api-server", "admin", "h5")
+RUNTIME = ("worker", "scheduler", "api", "admin")
+SHA = re.compile(r"[a-f0-9]{40}")
+DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+MAX_JSON_BYTES = 4 * 1024 * 1024
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("ACK release state validation failed")
+
+
+def valid(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def role(service):
+    return "api" if service == "api-server" else service
+
+
+def prepare(plan, state, sha, *, has_h5, had_h5):
+    require(valid(SHA, sha) and state.get("version") == 1 and state.get("status") == "deployed"
+            and valid(SHA, state.get("sha")) and valid(DIGEST, state.get("digest")))
+    require(valid(SHA, plan.get("baseRevision")))
+    require(sha == state["sha"] or plan["baseRevision"] == state["sha"])
+    services = plan.get("services")
+    require(isinstance(services, list) and 1 <= len(services) <= len(SERVICES)
+            and all(isinstance(item, str) and item in SERVICES for item in services))
+    require(len(set(services)) == len(services))
+    require(not had_h5 or has_h5)
+    require("h5" not in services or has_h5)
+    require(not (has_h5 and not had_h5) or "h5" in services)
+    expected = (*RUNTIME, *(("h5",) if had_h5 else ()))
+    digests = state.get("roleDigests", {item: state["digest"] for item in expected})
+    require(isinstance(digests, dict) and set(digests) == set(expected)
+            and all(valid(DIGEST, value) for value in digests.values()))
+    migrations = plan["database"]["migrations"]
+    require(isinstance(migrations, list))
+    require(not migrations or set(SERVICES[:-1]).issubset(services))
+    changes = plan["configuration"]["changes"]
+    require(isinstance(changes, list))
+    for change in changes:
+        targets = change["roles"]
+        require(isinstance(targets, list) and targets
+                and all(isinstance(item, str) and item in (*SERVICES, "migrate") for item in targets))
+        require(change.get("operation") in ("add", "change", "remove") and type(change.get("required")) is bool)
+        if change["operation"] != "remove" or change["required"]:
+            require(all(item == "migrate" or item in services for item in targets))
+    return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5,
+            "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
+
+
+def success_record(prepared, sha, digest):
+    require(valid(SHA, sha) and valid(DIGEST, digest) and prepared["revision"] == sha)
+    digests = dict(prepared["roleDigests"])
+    for service in prepared["services"]:
+        digests[role(service)] = digest
+    expected = {*RUNTIME, *({"h5"} if prepared["hasH5"] else set())}
+    require(set(digests) == expected and all(valid(DIGEST, value) for value in digests.values()))
+    return {"version": 1, "sha": sha, "status": "deployed", "digest": digest,
+            "roleDigests": digests, "updatedRoles": list(prepared["services"])}
+
+
+def matches(role_digests, deployments, repository):
+    try:
+        items = deployments["items"]
+        if not isinstance(items, list) or len(items) != len(role_digests):
+            return False
+        seen = set()
+        for item in items:
+            metadata = item["metadata"]
+            name = metadata["name"]
+            key = name.removeprefix("huahuo-")
+            if (key not in role_digests or name != f"huahuo-{key}" or key in seen
+                    or item["kind"] != "Deployment" or metadata.get("namespace") != "ns-applications"
+                    or metadata.get("deletionTimestamp")):
+                return False
+            seen.add(key)
+            container, = item["spec"]["template"]["spec"]["containers"]
+            if container["name"] != key or container["image"] != f"{repository}@{role_digests[key]}":
+                return False
+            desired = item["spec"]["replicas"]
+            generation = metadata["generation"]
+            status = item.get("status", {})
+            if (type(desired) is not int or desired < 1 or type(generation) is not int or generation < 1
+                    or status.get("observedGeneration") != generation
+                    or any(status.get(field) != desired for field in ("replicas", "updatedReplicas", "availableReplicas"))):
+                return False
+        return seen == set(role_digests)
+    except (KeyError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def read_json(stream):
+    source = stream.read(MAX_JSON_BYTES + 1)
+    require(len(source) <= MAX_JSON_BYTES)
+    result = json.loads(source)
+    require(isinstance(result, dict))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    selection = commands.add_parser("prepare")
+    selection.add_argument("--state", type=Path, required=True)
+    selection.add_argument("--sha", required=True)
+    selection.add_argument("--has-h5", choices=("true", "false"), required=True)
+    selection.add_argument("--had-h5", choices=("true", "false"), required=True)
+    baseline = commands.add_parser("matches")
+    baseline.add_argument("--digests", required=True)
+    baseline.add_argument("--repository", required=True)
+    record = commands.add_parser("record")
+    record.add_argument("--sha", required=True)
+    record.add_argument("--digest", required=True)
+    initial = commands.add_parser("initial")
+    initial.add_argument("--sha", required=True)
+    initial.add_argument("--digest", required=True)
+    initial.add_argument("--has-h5", choices=("true", "false"), required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "prepare":
+            with args.state.open() as stream:
+                state = read_json(stream)
+            result = prepare(read_json(sys.stdin), state, args.sha,
+                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true")
+        elif args.command == "matches":
+            digests = json.loads(args.digests)
+            require(isinstance(digests, dict) and set(RUNTIME).issubset(digests)
+                    and set(digests).issubset((*RUNTIME, "h5"))
+                    and all(valid(DIGEST, value) for value in digests.values()))
+            return 0 if matches(digests, read_json(sys.stdin), args.repository) else 1
+        elif args.command == "record":
+            result = success_record(read_json(sys.stdin), args.sha, args.digest)
+        else:
+            has_h5 = args.has_h5 == "true"
+            result = success_record({"revision": args.sha, "roleDigests": {}, "hasH5": has_h5,
+                                     "services": list(SERVICES if has_h5 else SERVICES[:-1])}, args.sha, args.digest)
+        print(json.dumps(result, separators=(",", ":")))
+        return 0
+    except (OSError, ValueError, KeyError, TypeError):
+        print("ACK release state validation failed", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
