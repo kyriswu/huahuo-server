@@ -139,9 +139,11 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
-    def run_rollout(self, cluster, *, block_gate=False, concurrent_change=False):
+    def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
+        if services is not None:
+            arguments += ["--services", *services]
 
         def check(context, role, stage, pod, *args, **kwargs):
             cluster.events.append(f"gate:{role}/{stage}")
@@ -197,6 +199,93 @@ class ExistingRolloutTest(unittest.TestCase):
         cluster = FakeCluster()
         cluster.live["api"]["spec"]["template"]["spec"]["nodeSelector"] = {"kubernetes.io/arch": "amd64"}
         self.assertEqual(self.run_rollout(cluster), 1)
+        self.assertEqual(cluster.events, [])
+
+    def test_h5_only_release_leaves_all_runtime_deployments_unchanged(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("h5",)), 0)
+
+        self.assertEqual(cluster.live, before)
+        self.assertFalse(any(event.startswith(("dry:", "patch:")) for event in cluster.events))
+
+    def test_admin_only_release_preserves_every_unselected_deployment(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("admin",)), 0)
+
+        self.assertEqual(cluster.live["admin"]["spec"]["template"]["spec"]["containers"][0]["image"], NEW)
+        self.assertEqual(cluster.live["admin"]["metadata"]["generation"], 2)
+        for role in ("worker", "scheduler", "api"):
+            with self.subTest(unselected_role=role):
+                self.assertEqual(cluster.live[role], before[role])
+        self.assertEqual([event for event in cluster.events if event.startswith("patch:")], ["patch:admin"])
+
+    def test_selected_services_follow_release_order_and_wait_for_worker_handoff(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("api-server", "scheduler", "worker")), 0)
+
+        self.assertEqual([event for event in cluster.events if event.startswith("patch:")],
+                         ["patch:worker", "patch:scheduler", "patch:api"])
+        self.assertLess(cluster.events.index("old-worker-visible"), cluster.events.index("old-worker-gone"))
+        self.assertLess(cluster.events.index("old-worker-gone"), cluster.events.index("patch:scheduler"))
+        for role in ("worker", "scheduler", "api"):
+            with self.subTest(selected_role=role):
+                self.assertEqual(cluster.live[role]["spec"]["template"]["spec"]["containers"][0]["image"], NEW)
+        self.assertEqual(cluster.live["admin"], before["admin"])
+
+    def test_selected_release_still_stops_for_database_gate_or_unselected_runtime_drift(self):
+        for blocked in ("db-preflight", "unselected-runtime-drift"):
+            with self.subTest(blocked=blocked):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+
+                self.assertEqual(self.run_rollout(cluster, services=("admin",),
+                                                 block_gate=blocked == "db-preflight",
+                                                 concurrent_change=blocked == "unselected-runtime-drift"), 1)
+
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+                self.assertEqual(cluster.live["admin"], before["admin"])
+                if blocked == "unselected-runtime-drift":
+                    self.assertEqual(cluster.live["scheduler"]["metadata"]["generation"], 2)
+                else:
+                    self.assertEqual(cluster.live, before)
+
+    def test_invalid_service_selections_reject_before_any_deployment_patch(self):
+        for services in (("admin", "admin"), ("unknown",), (), ("",)):
+            with self.subTest(services=services):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+                try:
+                    result = self.run_rollout(cluster, services=services)
+                except SystemExit as failure:
+                    result = failure.code
+
+                self.assertNotEqual(result, 0)
+                self.assertEqual(cluster.live, before)
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_service_selection_cannot_enable_partial_bootstrap(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+        arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--bootstrap-empty-db",
+                     "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test",
+                     "--services", "admin"]
+
+        with (patch.object(release.sys, "argv", arguments),
+              patch.object(release, "kubectl", cluster.kubectl),
+              patch.object(release, "read_workload", side_effect=AssertionError("bootstrap reached Kubernetes"))):
+            try:
+                result = release.main()
+            except SystemExit as failure:
+                result = failure.code
+
+        self.assertNotEqual(result, 0)
+        self.assertEqual(cluster.live, before)
         self.assertEqual(cluster.events, [])
 
 
