@@ -80,4 +80,4 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。先验证 H5 配置和构建产物、对 H5 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run；既有应用验收和切换后创建或滚动更新 H5，检查就绪与公开域名健康，再记录发布成功。已有 H5 的 digest 纳入下次基准校验，旧角色仍保留原有数据库与依赖门禁。
 
-H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.kzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。服务的创建/查询、NetworkPolicy 创建/查询权限需由现有测试发布身份具备。
+H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。

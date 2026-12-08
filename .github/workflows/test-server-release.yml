@@ -151,8 +151,8 @@ jobs:
       - name: Confirm the public test H5 after deploying
         if: needs.candidate.outputs.has_h5 == 'true'
         run: |
-          curl -fsS --max-time 8 https://h5-test.kzkeyouxiang.cn/health/ready |
+          curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "h5" and .data.status == "ready"' >/dev/null
-          curl -fsS --max-time 8 https://h5-test.kzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
+          curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
           test -s /tmp/huahuo-h5.html
-          printf '%s\n' '- H5: https://h5-test.kzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"

@@ -172,12 +172,12 @@ if [[ "$with_h5" == true ]]; then
   stage=h5-preflight
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --env APP_ENV=test --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
-    --env H5_PUBLIC_BASE_URL=https://h5-test.kzkeyouxiang.cn \
+    --env H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn \
     "$image" node --input-type=module -e '
       import {access} from "node:fs/promises";
       import {loadH5Config} from "./dist/config/h5.js";
       const config = loadH5Config();
-      if (config.publicBaseUrl !== "https://h5-test.kzkeyouxiang.cn" || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
+      if (config.publicBaseUrl !== "https://h5-test.hzkeyouxiang.cn" || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
       await access("dist/h5-ui/index.html");'
   python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
 fi
@@ -199,8 +199,8 @@ if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
     stage=h5-smoke
-    curl --noproxy '*' --resolve h5-test.kzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
-      https://h5-test.kzkeyouxiang.cn/health/ready |
+    curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
+      https://h5-test.hzkeyouxiang.cn/health/ready |
       jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
 fi
 
