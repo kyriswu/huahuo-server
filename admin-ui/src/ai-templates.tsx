@@ -1,4 +1,4 @@
-import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tooltip } from 'antd';
+import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tag, Tooltip } from 'antd';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 
 import type { AiTemplateCatalog } from '../../src/modules/ai-templates/catalog.js';
@@ -255,7 +255,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
               disabled={!!pending} aria-pressed={scene === option.key} onClick={() => changeScene(option.key)}>
               {option.label}
               {option.key === 'image_interpretation' &&
-                <span className="rounded border border-console-line px-1.5 text-xs leading-5 text-console-muted">内部</span>}
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>内部</Tag>}
             </button>)}
           </div>
           {view && <div className="template-revision">
