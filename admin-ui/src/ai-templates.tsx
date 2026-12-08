@@ -265,12 +265,19 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
         {image && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
           <div className="template-editor-fields">
             <p className="template-scene-help">
-              此提示词供服务端内部的单张图片解读使用。{canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
+              {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
             </p>
             <Field label="图片解读提示词">
               {id => <Input.TextArea id={id} rows={8} maxLength={10_000} showCount
                 value={prompt} readOnly={!canEditPrompt || !!pending} onChange={event => setPrompt(event.target.value)} />}
             </Field>
+            <div className="grid min-w-0 gap-2">
+              <p className="template-scene-help">服务端内部调用，每次一张图。</p>
+              <pre className="overflow-x-auto rounded-md bg-console-canvas px-3 py-2 text-xs"><code>{
+                'const images = createImageInterpretations(storageService);\n'
+                + 'const { text } = await images.interpret(scope, resourceId);'
+              }</code></pre>
+            </div>
           </div>
         </section>}
         {catalog && <div className={insight ? undefined : 'template-layout'}>
