@@ -75,3 +75,9 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 短信验证码保留为独立验收项。本轮 ACK 首发校验短信配置的格式。在新短信服务接入后，另行验证真实下发、验证码校验及失败处理。
 
 首次操作中断时先核对数据库迁移记录、Job、Deployment 和宿主日志。已发生写入或部分部署时，空库检查或已有工作负载检查会停止后续首次执行。普通候选验收仍可按原方式验证已初始化数据库。
+
+## H5 容器
+
+候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。先验证 H5 配置和构建产物、对 H5 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run；既有应用验收和切换后创建或滚动更新 H5，检查就绪与公开域名健康，再记录发布成功。已有 H5 的 digest 纳入下次基准校验，旧角色仍保留原有数据库与依赖门禁。
+
+H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.kzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。服务的创建/查询、NetworkPolicy 创建/查询权限需由现有测试发布身份具备。

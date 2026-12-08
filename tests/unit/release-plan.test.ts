@@ -40,6 +40,10 @@ describe('reviewed release plan', () => {
     expect(await validateReleasePlan(await readReleasePlan(root), root)).toEqual({ id: plan.id, baseRevision: base, revision,
       migrationCount: 0, changedFileCount: 1, serviceCount: 4, smoke: 'authenticated', automaticReleaseReady: true });
   });
+  it('accepts an H5-only release without backend configuration', async () => {
+    plan.services = ['h5']; await save();
+    expect(await readReleasePlan(root)).toMatchObject({ services: ['h5'] });
+  });
   it('permits a test health plan without interpreting it as production approval', async () => {
     plan.smoke = 'health'; expect((await validateReleasePlan(plan, root)).smoke).toBe('health');
   });

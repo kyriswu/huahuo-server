@@ -99,6 +99,9 @@ if [[ "$rollout" == --rollout ]]; then
   esac
 fi
 
+with_h5=false
+if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
+
 gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
 gateway_smoke() {
@@ -130,18 +133,25 @@ if [[ -n "$rollout" ]]; then
     printf '%s\n' 'The candidate plan must use the last successfully deployed ACK revision as its base.' >&2
     exit 1
   fi
+  baseline_roles=(huahuo-worker huahuo-scheduler huahuo-api huahuo-admin)
+  if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then
+    [[ "$with_h5" == true ]] || { printf '%s\n' 'Removing H5 requires a separate reviewed retirement.'; exit 1; }
+    baseline_roles+=(huahuo-h5)
+  fi
   baseline_matches() {
     kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
-      get deployment huahuo-worker huahuo-scheduler huahuo-api huahuo-admin -o json |
-      jq -e --arg image "$repository@$deployed_digest" \
-        '[.items[] | .spec.template.spec.containers[0].image] | length==4 and all(.[]; .==$image)' >/dev/null
+      get deployment "${baseline_roles[@]}" -o json |
+      jq -e --arg image "$repository@$deployed_digest" --argjson count "${#baseline_roles[@]}" \
+        '[.items[] | .spec.template.spec.containers[0].image] | length==$count and all(.[]; .==$image)' >/dev/null
   }
   baseline_matches || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
   stage=setup
   db_target
   stage=gateway-preflight
   gateway_smoke
-  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))")
+  h5_reserve=0
+  if [[ "$with_h5" == true ]]; then h5_reserve=360; fi
+  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))")
 fi
 
 cd -- "$source_dir"
@@ -158,6 +168,19 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   verify_test_tip
 fi
 if [[ -n "$rollout" ]]; then stage=baseline; baseline_matches; fi
+if [[ "$with_h5" == true ]]; then
+  stage=h5-preflight
+  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --env APP_ENV=test --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
+    --env H5_PUBLIC_BASE_URL=https://h5-test.kzkeyouxiang.cn \
+    "$image" node --input-type=module -e '
+      import {access} from "node:fs/promises";
+      import {loadH5Config} from "./dist/config/h5.js";
+      const config = loadH5Config();
+      if (config.publicBaseUrl !== "https://h5-test.kzkeyouxiang.cn" || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
+      await access("dist/h5-ui/index.html");'
+  python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
+fi
 stage=verify
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
@@ -172,6 +195,15 @@ if [[ -n "$rollout" ]]; then
   fi
   result=deployed
 fi
+if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
+    stage=h5-rollout
+    python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
+    stage=h5-smoke
+    curl --noproxy '*' --resolve h5-test.kzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
+      https://h5-test.kzkeyouxiang.cn/health/ready |
+      jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
+fi
+
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=record
   record_name=first-release.json

@@ -42,6 +42,7 @@ jobs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}
       lane: ${{ steps.candidate.outputs.lane }}
+      has_h5: ${{ steps.h5.outputs.enabled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +59,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/test-release-trigger.mjs
+      - name: Detect H5 in the verified test commit
+        id: h5
+        if: steps.candidate.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.candidate.outputs.target_sha }}
+        run: |
+          enabled=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$TARGET_SHA?recursive=1" \
+            --jq 'if .truncated then error("Incomplete candidate tree") else any(.tree[]; .path == "src/entrypoints/h5.ts") end')
+          printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   release:
     name: Deploy to test ACK
@@ -137,3 +148,11 @@ jobs:
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
+      - name: Confirm the public test H5 after deploying
+        if: needs.candidate.outputs.has_h5 == 'true'
+        run: |
+          curl -fsS --max-time 8 https://h5-test.kzkeyouxiang.cn/health/ready |
+            jq -e '.success == true and .data.service == "h5" and .data.status == "ready"' >/dev/null
+          curl -fsS --max-time 8 https://h5-test.kzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
+          test -s /tmp/huahuo-h5.html
+          printf '%s\n' '- H5: https://h5-test.kzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
