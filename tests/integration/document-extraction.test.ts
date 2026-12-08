@@ -2,7 +2,7 @@ import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {Readable} from 'node:stream';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Redis} from 'ioredis';
@@ -15,6 +15,7 @@ import {RagIngestionJobs} from '../../src/modules/rag/jobs.js';
 import {RagIngestionRepository} from '../../src/modules/rag/repository.js';
 import {ResourceClaims} from '../../src/modules/storage/resource-claims.js';
 import {RedisTemporaryUploads} from '../../src/modules/storage/temporary-uploads.js';
+import {RecordingOutlineJobs} from '../../src/modules/funasr/recording-outline.js';
 import {AssetFileExtractionJobs} from '../../src/modules/content-assets/file-extraction.js';
 import {ContentAssetService} from '../../src/modules/content-assets/service.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
@@ -28,6 +29,7 @@ import {StorageService} from '../../src/modules/storage/service.js';
 import {mockKnowledgeIndex} from '../support/kb-index.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
+import { plainText } from '../../src/lib/link-extraction/index.js';
 import {sampleExtraction} from '../support/document-extraction.js';
 import {DocumentExtractionClient,type ExtractionResponse,type FileContext} from '../../src/integrations/document-extraction.js';
 import type {Attempt} from '../../src/modules/tasks/engine.js';
@@ -50,6 +52,14 @@ const database=process.env.TEST_DATABASE_MIGRATION_URL,redisUrl=process.env.REDI
 if(!database||!/^huahuo_test_/.test(new URL(database).pathname.slice(1))||!redisUrl||!['127.0.0.1','localhost'].includes(new URL(redisUrl).hostname)||Number(new URL(redisUrl).pathname.slice(1))<10)throw new Error('ISOLATED_REAL_DEPENDENCIES_REQUIRED');
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:database})),redis=new Redis(redisUrl,{lazyConnect:true,maxRetriesPerRequest:0});redis.on('error',()=>undefined);
 const directory=await mkdtemp(join(tmpdir(),'document-extraction-test-'));
+const photoFixture=process.env.TEST_PHOTO_OCR_FIXTURE;
+const realPhotoFiles=photoFixture ? (await readdir(photoFixture)).filter(name=>/^source\.(png|jpe?g)$/iu.test(name)) : ['source.png'];
+if(realPhotoFiles.length!==1)throw new Error('EXPECTED_ONE_PHOTO_FIXTURE');
+const realPhotoName=realPhotoFiles[0]!;
+const photoName='unit-photo.png';
+const photoMime='image/png';
+const photoBytes=Buffer.from('fixture photo bytes');
+const expectedPhotoText='截图中的文字';
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
 type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
@@ -86,13 +96,17 @@ const server=createServer((req,res)=>{void(async()=>{
  }
  if(req.method==='POST'&&['/extract','/extract-async'].includes(req.url??'')){
   postCount++;const parts:Buffer[]=[];for await(const b of req)parts.push(Buffer.from(b));
-  let contexts:FileContext[],callbackUrl:string;
+  let contexts:(FileContext|null)[],callbackUrl:string;
+  let recognized:string|undefined;
   const contentType=req.headers['content-type']!;
   if(contentType.startsWith('multipart/form-data;')){
    const form=await new Response(Buffer.concat(parts),{headers:{'content-type':contentType}}).formData();
    const file=form.get('files') as File;
-   expect(file.name).toBe('source.pdf');
-   expect(Buffer.from(await file.arrayBuffer())).toEqual(pdf);
+   const bytes=Buffer.from(await file.arrayBuffer());
+   if(file.name===photoName){
+    expect(file.type).toBe(photoMime);expect(bytes).toEqual(photoBytes);
+    recognized=expectedPhotoText;
+   }else{expect(file.name).toBe('source.pdf');expect(bytes).toEqual(pdf);}
    const config=JSON.parse(String(form.get('config')));
    contexts=JSON.parse(String(form.get('file_contexts')));
    callbackUrl=String(form.get('callback_url'));
@@ -107,7 +121,8 @@ const server=createServer((req,res)=>{void(async()=>{
    expect(payload).not.toHaveProperty('files');
    requests.push({inputs:payload.inputs,contexts,config:payload.config??null,traceId:typeof req.headers['x-trace-id']==='string'?req.headers['x-trace-id']:undefined});
   }
-  let body=sampleExtraction(contexts[0]!);lastResponse=body;
+  let body:ExtractionResponse=recognized===undefined ? sampleExtraction(contexts[0]!) :
+   {summary:{inputs:1,results:1,errors:0},results:[{input_index:0,content:recognized,...contexts[0],content_format:'kb-markdown-v1',images:[],kb:{uploaded_resources:[]}}],errors:[]};lastResponse=body;
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
   if(scenario==='failed-file'){scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{index:0,error:'temporary file failure'}]};}
@@ -164,7 +179,119 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,task,close,prefix,nodePrefix,nodeId,documentApi};
 }
 
-describe('existing document workflows: real isolated PG/Redis/storage, loopback fake parser, no private requests',()=>{
+describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
+ it.skipIf(!photoFixture)('reads an uploaded image through the real local Docling service and returns its OCR in asset detail',async()=>{
+  const folder=photoFixture!;
+  const origin=new URL((await readFile(join(folder,'parser-origin.txt'),'utf8')).trim());
+  if(origin.protocol!=='http:' || origin.hostname!=='127.0.0.1' || !origin.port || origin.href!==origin.origin+'/')throw Error('LOOPBACK_DOCLING_REQUIRED');
+  const image=await readFile(join(folder,realPhotoName));
+  const expected=(await readFile(join(folder,'expected.txt'),'utf8')).trim();
+  expect(expected.length).toBeGreaterThan(0);
+  const s=await setup('async','success',false,true);
+  const apiConfig=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  const api=await buildApiServer({config:apiConfig});
+  const assets=new ContentAssetService(s.workerPool,workerConfig.appTokenSecret!,workerConfig);
+  const files=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,assets);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  try{
+   const address=new URL(await api.listen({host:'127.0.0.1',port:0}));
+   workerConfig.apiServiceBaseUrl='http://host.docker.internal:'+address.port;
+   await root.query(`UPDATE processing_nodes SET config=config||jsonb_build_object('baseUrl',$2::text,'healthPath','/ready') WHERE id=$1`,[s.nodeId,origin.origin]);
+   const id=randomUUID(),key=randomUUID(),mime=realPhotoName.toLowerCase().endsWith('.png')?'image/png':'image/jpeg';
+   await s.storage.putFile(key,join(folder,realPhotoName),mime,randomUUID());
+   const meta=await s.storage.head(key);
+   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+     VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,s.scope.userId,realPhotoName,mime,image.length,key,meta.version,testOssConfig.bucket]);
+   const headers=fixtureScopeHeaders(s.bearer);
+   const created=await api.inject({method:'POST',url:'/api/v1/content-assets',headers:{...headers,'x-idempotency-key':randomUUID()},
+    payload:{assetKind:'image',title:'单图识字验收',parts:{raw:'![图片 1](asset://'+id+')'}}});
+   expect(created.statusCode,created.body).toBe(200);
+   const assetId=created.json().data.contentAssetId;
+   const {rows:[job]}=await root.query<{id:string}>(`SELECT t.id FROM content_jobs j JOIN tasks t ON j.task_id=t.id WHERE j.content_asset_id=$1 AND t.kind='content-asset.extract-original'`,[assetId]);
+   expect(job).toBeDefined();
+   const taskId=job!.id;
+   await engine.execute(await s.attempt(taskId));
+   const receipt=await vi.waitFor(async()=>{
+    const {rows:[row]}=await root.query(`SELECT job_id,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1`,[taskId]);
+    expect(row?.terminal_state).toBe('completed');
+    return row!;
+   },{timeout:180000,interval:250});
+   await writeFile(join(folder,'docling-result.json'),JSON.stringify(receipt.result,null,2));
+   const parsed=receipt.result.results[0];
+   expect(parsed?.metadata?.ocr_used,JSON.stringify(receipt.result.errors)).toBe(true);
+   expect(parsed.source_resource_id).toBe(id);
+   expect(parsed.parse_run_id).toBe(taskId);
+   const text:string=parsed.content;
+   const resumed=await s.attempt(taskId);
+   await engine.execute(resumed);
+   const detail=await api.inject({url:'/api/v1/content-assets/'+assetId,headers});
+   expect(detail.statusCode,detail.body).toBe(200);
+   const data=detail.json().data;
+   const rawPart=data.parts.find((p:{part:string})=>p.part==='raw');
+   const raw:string=rawPart.contentMarkdown.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]');
+   const outlines=await root.query('SELECT id,state FROM tasks WHERE user_id=$1 AND external_reference=$2 AND kind=$3',
+    [s.scope.userId,'initial-outline:'+assetId+':'+rawPart.partRevisionId,'content-asset.initial-outline']);
+   await writeFile(join(folder,'asset-result.json'),JSON.stringify({assetId,taskId,parserJobId:receipt.job_id,ocrStatus:data.ocrStatus,raw,outlineTasks:outlines.rows},null,2));
+   expect(text).toContain(expected);
+   expect(data.ocrStatus).toBe('succeeded');
+   expect(raw).toBe('[原图]\n\n'+plainText(text.trim()));
+   expect(data.content.text).toBe(rawPart.contentMarkdown);
+   expect((await s.task(taskId)).state).toBe('succeeded');
+   expect(outlines.rows).toEqual([{id:expect.any(String),state:'queued'}]);
+  }finally{await files.close();await api.close();await s.close();}
+ },240000);
+ it.each(['success','blank','edited','multiple'] as const)('imports one photo with OCR and protects the original (%s)',async mode=>{
+  const s=await setup('async');
+  const config=mockOssUploadConfig(s.workerConfig);
+  const assets=new ContentAssetService(s.workerPool,config.appTokenSecret!,config);
+  const api=new ContentAssetService(s.apiPool,config.appTokenSecret!,mockOssUploadConfig(s.apiConfig));
+  const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,assets);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  try {
+   const resourceId=randomUUID(),key=randomUUID();
+   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,$6,$7,$3,$4,'oss-version:1','aliyun-oss',$5,'ready')`,[resourceId,s.scope.userId,photoBytes.length,key,testOssConfig.bucket,photoName,photoMime]);
+   await s.storage.put(key,Readable.from([photoBytes]),photoMime,photoBytes.length);
+   const raw='![图片 1](asset://'+resourceId+')';
+   const input={title:'图片笔记',assetKind:'image' as const,parts:{raw:mode==='multiple'?raw+'\n\n'+raw:raw}};
+   const idem=randomUUID();
+   const asset=await api.createContentAsset(s.scope,input,idem);
+   expect((await api.createContentAsset(s.scope,input,idem)).contentAssetId).toBe(asset.contentAssetId);
+   const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE kind=$1 AND user_id=$2',[kind,s.scope.userId])).rows;
+   const jobs=await tasks('content-asset.extract-original');
+   if(mode==='multiple'){expect(jobs).toHaveLength(0);return;}
+   expect(jobs).toHaveLength(1);
+   expect((await api.getContentAsset(s.scope,asset.contentAssetId)).ocrStatus).toBe('processing');
+   if(mode==='blank')scenario='blank-file';
+   if(mode==='edited')beforeAsyncReply=async()=>{await api.putContentAssetPart(s.scope,asset.contentAssetId,'raw','用户编辑',asset.etag,randomUUID());};
+   await s.run(await s.attempt(jobs[0]!.id),engine);
+   expect(errors).toEqual([]);
+   expect(requests[0]).toMatchObject({contexts:[{source_resource_id:resourceId,parse_run_id:jobs[0]!.id}],config:{ocr_enabled:true,export_images:false}});
+   expect((await s.task(jobs[0]!.id)).state).toBe('succeeded');
+   const detail=await api.getContentAsset(s.scope,asset.contentAssetId);
+   expect(detail.ocrStatus).toBe(mode==='edited'?undefined:mode==='blank'?'no_text':'succeeded');
+   const result=detail.parts.raw!.contentMarkdown;
+   if(mode==='edited')expect(result).toBe('用户编辑');
+   else expect(result).toContain(resourceId);
+   if(mode==='success')expect(result).toContain(expectedPhotoText);
+   const outlines=await tasks('content-asset.initial-outline');
+   expect(outlines).toHaveLength(mode==='success'?1:0);
+   if(mode==='success'){
+    const generate=vi.fn(async(_id:string,input:{text:string})=>{
+     expect(input.text).toContain(expectedPhotoText);
+     expect(input.text).not.toContain(resourceId);
+     return '本地测试纲要';
+    });
+    const attempt=await s.attempt(outlines[0]!.id);
+    const outline=await new RecordingOutlineJobs(s.workerPool,{generate},assets).execute(attempt);
+    expect(await engine.finish(attempt,outline.digest,outline.bytes,outline.apply)).toBe(true);
+    const adopted=await api.getContentAsset(s.scope,asset.contentAssetId);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(adopted.outlineTemplateTitle).toBe('智能纲要');
+    expect(adopted.parts.outline!.contentMarkdown).toBe('本地测试纲要');
+   }
+  }finally{await files.close();await s.close();}
+ },10000);
  it.each(['extract','edited','legacy','blank','attach','unsupported','replaced'] as const)('writes native file text and schedules only its first outline (%s)',async mode=>{
   const s=await setup('async');
   const config=mockOssUploadConfig(s.workerConfig);

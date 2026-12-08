@@ -1,5 +1,7 @@
+import { kbImages } from '../../lib/kb-images.js';
+import { plainText } from '../../lib/link-extraction/index.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
-import { enqueueOriginalExtraction, pendingFileOriginal, type FileExtractionInput } from './file-extraction.js';
+import { enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, type FileExtractionInput } from './file-extraction.js';
 import { advanceContentCursor } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
@@ -332,8 +334,11 @@ export class ContentAssetService {
    )).rows[0]?.title : undefined;
    const linkCard = contentAsset.state === 'active' && contentAsset.asset_kind === 'link'
     ? (await readLinkCards(tx, scope.userId, [contentAsset.content_asset_id])).get(contentAsset.content_asset_id) : undefined;
+   const ocrStatus = contentAsset.asset_kind==='image' && contentAsset.state==='active'
+    ? await readImageOcrStatus(tx,scope.userId,id) : undefined;
    return {
     ...dto,
+    ...(ocrStatus && {ocrStatus}),
     outlineTemplateTitle,
     ...linkCard,
     ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
@@ -525,7 +530,11 @@ export class ContentAssetService {
    await this.assertActiveFolder(tx, scope.userId, input.folderId ?? null);
    const id=randomUUID(),rid=randomUUID();
    const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
-   const initialOutline = !processingMode && ['creative','audio','file'].includes(assetKind);
+   const raw=canonicalParts.raw??'';
+   const photos=assetKind==='image' ? kbImages(raw) : [];
+   const photo=photos.length===1 ? photos[0] : undefined;
+   const singlePhoto=photo && !raw.slice(0,photo.nodeStart).trim() && !raw.slice(photo.nodeEnd).trim() ? photo : undefined;
+   const initialOutline = !!singlePhoto || !processingMode && ['creative','audio','file'].includes(assetKind);
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
    await tx.query(
     'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status,initial_outline_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
@@ -538,7 +547,9 @@ export class ContentAssetService {
     await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,1,$4,$5)',[partRevisionId,id,part,text,sha(text)]);
    }
    await advanceContentCursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
-   if (initialOutline && canonicalParts.raw?.trim()) {
+   if (singlePhoto) {
+    await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config,{image:{resourceId:singlePhoto.resourceId,revisionId:rid}});
+   } else if (initialOutline && canonicalParts.raw?.trim()) {
     await enqueueInitialOutline(tx,scope,id,rawRevisionId,canonicalParts.raw);
    } else if (initialOutline && assetKind==='file') {
     await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config);
@@ -562,20 +573,24 @@ export class ContentAssetService {
   });
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
-  if (!text.trim() || text.includes('\0')) return;
+  const photo=input.source==='single-image';
   await this.lockTree(tx,scope.userId,true);
   const asset = await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
-  if (!asset?.initial_outline_pending) return;
-  const current = await pendingFileOriginal(tx,scope.userId,input.assetId,input.rawRevision);
-  if (current?.resourceId !== input.resourceId || current.objectKey !== input.objectKey || current.objectVersion !== input.objectVersion) return;
+  if (!asset?.initial_outline_pending) return 'superseded';
+  const current = await pendingFileOriginal(tx,scope.userId,input.assetId,input.rawRevision,photo?input.resourceId:undefined);
+  if (current?.resourceId !== input.resourceId || current.objectKey !== input.objectKey || current.objectVersion !== input.objectVersion) return 'superseded';
+  if (!text.trim()) return 'no_text';
+  if (text.includes('\0')) return 'failed';
+  if (photo) text=current.raw+'\n\n'+plainText(text.trim());
   // The canonical raw part has the same size limit as a client edit.
   try { checkContentAssetParts({raw:text}); }
   catch (error) {
-   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return;
+   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
    throw error;
   }
   const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
   await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
+  return 'succeeded';
  }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
@@ -714,7 +729,7 @@ export class ContentAssetService {
      if (rawChanged && asset.asset_kind === 'creative') {
       await enqueueInitialOutline(tx,scope,id,rawRevision,complete.raw ?? '');
      }
-     if (trackFile && refsChanged) await enqueueOriginalExtraction(tx,scope,id,rawRevision,this.config,previousFile?.resourceId);
+     if (trackFile && refsChanged) await enqueueOriginalExtraction(tx,scope,id,rawRevision,this.config,{previousId:previousFile?.resourceId});
     }
     if(rawChanged||supersedesAudio){
      const contentStatus:ContentStatus=complete.raw?.trim()?'ready':'draft';
