@@ -20,7 +20,7 @@ export async function prepareMainRelease(context, plan, read) {
   if (ref.ref !== 'refs/heads/main' || ref.object?.type !== 'commit') failed();
   if (ref.object.sha !== context.controlSha) return { status: 'skipped', reason: 'main-moved' };
   if (plan?.version !== 1 || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(plan.id) || !isSha(plan.baseRevision)
-    || !Array.isArray(plan.services) || plan.services.some(role => !['api-server', 'admin', 'worker', 'scheduler'].includes(role))
+    || !Array.isArray(plan.services) || plan.services.some(role => !['api-server', 'admin', 'worker', 'scheduler', 'h5'].includes(role))
     || !Array.isArray(plan.database?.migrations) || plan.database.migrations.some(file => !/^[0-9]{4}_[a-z0-9_]+\.sql$/.test(file))
     || !Array.isArray(plan.configuration?.changes) || plan.configuration.changes.some(change => !/^[A-Z][A-Z0-9_]{0,127}$/.test(change.key))) failed();
   return { status: 'prepared', sha: context.controlSha, planId: plan.id, services: plan.services,
