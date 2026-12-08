@@ -1,8 +1,9 @@
 {
   "version": 1,
-  "id": "20261208-xiaohongshu-manual-outline",
-  "baseRevision": "5408c4d3b59907c3c3b5caf74d53cf4e19e8a818",
+  "id": "20261208-xiaohongshu-long-image-outline",
+  "baseRevision": "5955ed9fdc57fc8f349f796edb1c10260cb84122",
   "services": [
+    "worker",
     "api-server"
   ],
   "database": {
@@ -10,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "手动生成时只读复用同账号、同原文版本已有的图片解读结果，无数据库变更或历史回填。"
+      "reason": "在现有任务输入记录内按顺序分段保存新生成的长解读结果，无数据库结构变更和历史回填。"
     }
   },
   "configuration": {
