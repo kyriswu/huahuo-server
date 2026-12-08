@@ -261,7 +261,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       <header className="page-heading">
         <div>
           <h1 className="page-title" id="ai-templates-title">AI 模板配置</h1>
-          <p className="page-description">管理不同 AI 场景的提示词。</p>
+          <p className="page-description">管理不同 AI 场景的系统提示词。正文或图片作为用户消息单独传入。</p>
         </div>
         {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
           loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
@@ -301,7 +301,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
             <p className="template-scene-help">
               {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
             </p>
-            <Field label="图片解读提示词">
+            <Field label="图片解读系统提示词">
               {id => <Input.TextArea id={id} rows={8} maxLength={10_000} showCount
                 value={prompt} readOnly={!canEditPrompt || !!pending} onChange={event => setPrompt(event.target.value)} />}
             </Field>

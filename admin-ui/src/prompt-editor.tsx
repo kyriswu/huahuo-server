@@ -34,7 +34,7 @@ export function PromptEditor({ value, maxLength, onChange, labelAside }: {
   return (
     <div className="grid min-w-0 gap-2">
       <div className="template-prompt-heading">
-        <label htmlFor={id} className="font-medium">提示词</label>
+        <label htmlFor={id} className="font-medium">系统提示词</label>
         {labelAside}
       </div>
       <div className="prompt-editor">
