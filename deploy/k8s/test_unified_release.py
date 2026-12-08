@@ -295,10 +295,23 @@ class UnifiedReleaseTests(unittest.TestCase):
         cluster.live = {}
         rollout_seconds = release.ROLLOUT_SECONDS * (len(ROLES) + 1)
         post_migration_checks = 1 + len(release.ROLES) + len(release.RUNTIME_ROLES)
-        required_after_preflight = 915 + post_migration_checks * release.JOB_WAIT_SECONDS + rollout_seconds + 60
+        command_overhead = 2 * release.COMMAND_TIMEOUT_SECONDS
+        required_after_preflight = (915 + command_overhead
+                                    + post_migration_checks * (release.JOB_WAIT_SECONDS + command_overhead)
+                                    + rollout_seconds + 60)
         with patch.object(release.time, "time", return_value=1000):
             result, _ = self.run_release(cluster, bootstrap=True,
                                          deadline=1000 + required_after_preflight - 1)
+        self.assertEqual(result, 1)
+        self.assertNotIn("migrate-empty-db", cluster.events)
+        self.assertFalse(any(event.startswith(("patch:", "create:")) for event in cluster.events))
+
+    def test_bootstrap_reserves_job_submission_and_log_reads_before_database_write(self):
+        cluster = UnifiedCluster(first_h5=True)
+        cluster.live = {}
+        # The old 3375-second estimate omitted 330 seconds of bounded kubectl calls.
+        with patch.object(release.time, "time", return_value=1000):
+            result, _ = self.run_release(cluster, bootstrap=True, deadline=1000 + 3375)
         self.assertEqual(result, 1)
         self.assertNotIn("migrate-empty-db", cluster.events)
         self.assertFalse(any(event.startswith(("patch:", "create:")) for event in cluster.events))

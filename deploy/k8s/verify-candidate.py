@@ -661,7 +661,10 @@ def main():
                                                   if args.bootstrap_empty_db else MAX_ROLLOUT_SECONDS)
         if args.bootstrap_empty_db:
             # Reserve migration, remaining verification Jobs, rollout and gateway checks before the first DB write.
-            budget = 915 + (1 + len(ROLES) + len(RUNTIME_ROLES)) * JOB_WAIT_SECONDS + rollout_timeout + 60
+            command_overhead = 2 * COMMAND_TIMEOUT_SECONDS  # Job submission and log read.
+            budget = (915 + command_overhead
+                      + (1 + len(ROLES) + len(RUNTIME_ROLES)) * (JOB_WAIT_SECONDS + command_overhead)
+                      + rollout_timeout + 60)
             if args.rollout_deadline is not None and time.time() + budget > args.rollout_deadline:
                 raise VerificationError("not enough command time remains for migration, verification and rollout")
             migrate_empty_database(args.context, workloads["migrate"], target)
