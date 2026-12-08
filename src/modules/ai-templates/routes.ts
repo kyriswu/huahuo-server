@@ -150,7 +150,7 @@ export function registerAiTemplateRoutes(app: FastifyInstance, runs: AiTemplateR
         + '切换模板发起新生成时使用新的 X-Idempotency-Key。'
         + '默认一次性返回 JSON。发送 Accept: text/event-stream 选择 SSE。'
         + '流式成功以 result 事件结束，其数据与 JSON 的成功响应一致。进行中和开流前的错误使用 JSON。'
-        + '可用 variables 为提示词的同名占位符提供字符串值。系统变量优先，未匹配的占位符会移除。',
+        + '可用 variables 为提示词的同名占位符提供字符串值。系统变量（含服务端 UTC 时间 currentTime）优先于场景常量，场景常量优先于请求变量；未匹配的占位符会移除。',
       body: RunRequestSchema,
       response: {
         200: { content: {

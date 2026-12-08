@@ -95,7 +95,7 @@ export class AiTemplateRuns {
         return { run: await expireRun(tx, previous) };
       }
 
-      const { catalog, revision } = await readPublished(tx, request.sceneKey);
+      const { catalog, revision, constants } = await readPublished(tx, request.sceneKey);
       const template = visibleTemplates(catalog).find(item => item.itemKey === request.itemKey);
       if (!template) throw new DomainError(404, 'AI_TEMPLATE_UNAVAILABLE');
       if (!executorAvailable) throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
@@ -117,7 +117,7 @@ export class AiTemplateRuns {
       if (!text.trim() || text.length > MaxSourceChars || text.includes('\u0000')) {
         throw new DomainError(400, 'AI_TEMPLATE_SOURCE_INVALID');
       }
-      const prompt = renderPrompt(request.sceneKey, template, sourceTitle, variables, MaxRenderedPromptChars);
+      const prompt = renderPrompt(request.sceneKey, template, sourceTitle, variables, MaxRenderedPromptChars, { constants });
       if (!prompt || prompt.includes('\u0000')) {
         throw new DomainError(400, 'AI_TEMPLATE_PROMPT_INVALID');
       }

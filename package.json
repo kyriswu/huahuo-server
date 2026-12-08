@@ -12,10 +12,10 @@
     "pnpm": "10.15.1"
   },
   "scripts": {
-    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui",
+    "build": "node scripts/clean-build.mjs && tsc -p tsconfig.build.json && pnpm build:admin-ui && pnpm build:h5-ui",
     "build:admin-ui": "vite build admin-ui",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p admin-ui/tsconfig.json",
-    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui",
+    "lint": "eslint src tests scripts/*.mjs scripts/release/*.mjs admin-ui h5-ui",
     "release:smoke": "node scripts/release/smoke.mjs",
     "release:check": "node dist/entrypoints/release-plan.js",
     "release:review": "node dist/entrypoints/release-plan.js --review",
@@ -53,7 +53,11 @@
     "rag:consistency": "node --env-file=.env scripts/rag-consistency.mjs",
     "rag:verify-milvus": "pnpm build && node --env-file=.env scripts/verify-milvus.mjs",
     "admin:bootstrap": "node dist/entrypoints/admin-bootstrap.js",
-    "admin:revoke-sessions": "node dist/entrypoints/admin-revoke-sessions.js"
+    "admin:revoke-sessions": "node dist/entrypoints/admin-revoke-sessions.js",
+    "build:h5-ui": "vite build h5-ui",
+    "start:h5": "node --enable-source-maps dist/entrypoints/h5.js",
+    "dev:h5-ui": "vite h5-ui",
+    "dev:h5": "node --watch --import tsx src/entrypoints/h5.ts"
   },
   "dependencies": {
     "@alicloud/dysmsapi20170525": "4.6.0",

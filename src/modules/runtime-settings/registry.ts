@@ -1,12 +1,14 @@
 import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
 import {defaultTaskConcurrency} from '../tasks/task-policy.js';
+import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
 export type Category='rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 export const DRAIN_TIMEOUT_KEY='deployment.drainTimeoutMs';
 export const DEFAULT_DRAIN_TIMEOUT_MS=600000;
 export const MAX_DRAIN_TIMEOUT_MS=3600000;
-export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string';default:unknown;min?:number;max?:number;options?:string[];effect:string;}
+export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';default:unknown;min?:number;max?:number;options?:string[];effect:string;}
 export const settings:SettingDefinition[]=[
+ {key:imageInterpretationPromptKey,category:'features',label:'图片解读提示词',description:'单张图片解读时发送给模型的提示词。',type:'text',min:1,max:10000,default:defaultImageInterpretationPrompt,effect:'保存后对后续请求生效'},
  {key:DRAIN_TIMEOUT_KEY,category:'deployment',label:'服务排空上限（毫秒）',description:'旧服务最多等待10–60分钟；工作完成后立即退出，达到上限强制结束。首次排空信号固定本次预算，重复停止信号不延长。',type:'number',min:DEFAULT_DRAIN_TIMEOUT_MS,max:MAX_DRAIN_TIMEOUT_MS,default:DEFAULT_DRAIN_TIMEOUT_MS,effect:'用于后续排空；发布期间请勿调整，不改变已开始的排空预算'},
  {key:'rag.denseCandidates',category:'rag',label:'向量召回候选数',description:'资产混合检索中向量分支的候选数量。',type:'number',min:1,max:200,default:20,effect:'后续查询，执行中查询保持原参数'},
  {key:'rag.bm25Candidates',category:'rag',label:'关键词召回候选数',description:'BM25 关键词分支的候选数量；最终返回数量仍由请求 topK 决定。',type:'number',min:1,max:200,default:20,effect:'后续查询'},
@@ -52,7 +54,8 @@ export function validateValues(values:Values,base:AppConfig):Values{
   const d=settings.find(d=>d.key===key);if(!d)throw new DomainError(400,'CONFIGURATION_KEY_UNKNOWN');
   if(d.type==='number'&&(!Number.isSafeInteger(value)||Number(value)<d.min!||Number(value)>d.max!)
    ||d.type==='boolean'&&typeof value!=='boolean'||d.type==='select'&&!d.options!.includes(value as string)
-   ||d.type==='string'&&(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(value)))throw new DomainError(400,'CONFIGURATION_INVALID');
+   ||d.type==='string'&&(typeof value!=='string'||!/^[A-Za-z0-9._-]{1,64}$/.test(value))
+   ||d.type==='text'&&(typeof value!=='string'||value.trim().length<d.min!||value.length>d.max!||value.includes('\u0000')||/\p{Surrogate}/u.test(value)))throw new DomainError(400,'CONFIGURATION_INVALID');
   all[key]=structuredClone(value);
  }
  if(Number(all['tasks.retryBaseMs'])>Number(all['tasks.retryMaxMs'])||Number(all['storage.maxUploadBytes'])>base.uploadHardMaxBytes)throw new DomainError(400,'CONFIGURATION_INVALID');
@@ -62,6 +65,7 @@ export function validateValues(values:Values,base:AppConfig):Values{
 export function applyValues(base:AppConfig,values:Values,revision:number):AppConfig{
  const v=validateValues(values,base);
  return {...base,runtimeRevision:revision,maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
+  imageInterpretationPrompt:v[imageInterpretationPromptKey] as string,
   billingPolicyVersion:v['billing.policyVersion'] as string,tagExtractorProvider:v['features.tagProvider'] as AppConfig['tagExtractorProvider'],
   rag:{...base.rag,enabled:v['features.documentIngestion'] as boolean,
    plainTextMaxChars:Number(v['rag.plainTextMaxChars']),embeddingBatchSize:Number(v['rag.embeddingBatchSize']),indexingConcurrency:Number(v['rag.indexConcurrency']),

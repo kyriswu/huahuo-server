@@ -7,7 +7,7 @@ export function createApiRequest(baseUrl, { admissionMode = 'gateway', fetchImpl
   const base = new URL(baseUrl);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.pathname !== '/' || base.search || base.hash) throw new Error('TEST_API_URL_INVALID');
   if (!['gateway', 'isolated-auth-subrequest'].includes(admissionMode)) throw new Error('TEST_API_ADMISSION_MODE_INVALID');
-  const publicApi = new Set(['/api/v1/auth/sms-code', '/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/app-config']);
+  const publicApi = new Set(['/api/v1/auth/sms-code', '/api/v1/auth/login', '/api/v1/auth/refresh']);
   return async (path, options = {}) => {
     if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new Error('TEST_API_PATH_INVALID');
     const url = new URL(path, base);
@@ -18,7 +18,7 @@ export function createApiRequest(baseUrl, { admissionMode = 'gateway', fetchImpl
     if (admissionMode === 'isolated-auth-subrequest') {
       for (const name of Object.keys(headers)) if (name.startsWith('x-huahuo-')) delete headers[name];
     }
-    if (admissionMode === 'isolated-auth-subrequest' && url.pathname.startsWith('/api/v1/') && !publicApi.has(url.pathname)) {
+    if (admissionMode === 'isolated-auth-subrequest' && url.pathname.startsWith('/api/v1/') && !publicApi.has(url.pathname) && !url.pathname.startsWith('/api/v1/public/')) {
       const authHeaders = { 'x-forwarded-method': options.method ?? 'GET', 'x-forwarded-uri': url.pathname + url.search };
       for (const name of ['authorization', 'cookie', 'origin', 'accept', 'x-trace-id']) if (headers[name] !== undefined) authHeaders[name] = headers[name];
       const admission = await fetchImpl(new URL('/internal/v1/gateway/auth', base), { method: 'GET', headers: authHeaders, redirect: 'manual', signal: options.signal });

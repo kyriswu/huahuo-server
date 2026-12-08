@@ -62,7 +62,7 @@ describe('legacy isolated HTTP gateway adapter', () => {
     const paths: string[] = [];
     const base = await listen((req, res) => { paths.push(req.url!); expect(req.headers['x-huahuo-user-id']).toBeUndefined(); res.writeHead(200); res.end(); });
     const request = createApiRequest(base, { admissionMode: 'isolated-auth-subrequest' });
-    const publicPaths = ['/health/ready', '/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/auth/sms-code', '/api/v1/app-config'];
+    const publicPaths = ['/health/ready', '/api/v1/auth/login', '/api/v1/auth/refresh', '/api/v1/auth/sms-code', '/api/v1/public/app-config', '/api/v1/public/future-feature'];
     for (const path of publicPaths) {
       expect((await request(path, { headers: { 'X-Huahuo-User-Id': 'forged' } })).status).toBe(200);
     }

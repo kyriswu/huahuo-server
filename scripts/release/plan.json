@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-worker-outline-agent",
-  "baseRevision": "c28baf7df4f532af4ddb1186c4a9a2492f120d3e",
+  "baseRevision": "d16cdd4d2381f4f3f86c77b964e01c7766379fe7",
   "services": [
     "worker",
     "api-server"

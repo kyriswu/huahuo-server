@@ -16,7 +16,7 @@ const migrator = loadTestConfig('migrate', { ...process.env, DATABASE_URL: datab
 const pool = poolFor(migrator);
 const adminId = randomUUID();
 const origin = 'http://admin.test';
-const appPath = '/api/v1/app-config', adminPath = '/admin/api/v1/app-configs';
+const appPath = '/api/v1/public/app-config', adminPath = '/admin/api/v1/app-configs';
 const testKeys = new Set<string>();
 let api: Awaited<ReturnType<typeof buildApiServer>>;
 let admin: Awaited<ReturnType<typeof buildAdminServer>>;

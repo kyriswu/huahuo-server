@@ -1,5 +1,6 @@
 import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tabs} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
+import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
 import {DocumentTrial} from './document-trial';
 import {ComputeStatusPanel} from './compute-status';
@@ -8,7 +9,7 @@ import './configuration.css';
 type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type SettingsCategory=Exclude<Category,'document'>;
 type Values=Record<string,unknown>;
-interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string';min?:number;max?:number;options?:string[];effect:string;}
+interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
 interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
@@ -38,7 +39,7 @@ function errorText(cause:unknown){
 
 function SettingsEditor({data,category,editable,save}:{data:Configuration;category:SettingsCategory;editable:boolean;save:(values:Values)=>Promise<void>}){
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
- const fields=data.definitions.filter(d=>d.category===category);
+ const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
  async function submit(values:Values){
   setSaving(true);setError(undefined);setSaved(false);
@@ -72,6 +73,7 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
                   : definition.type === 'select' ? <Select options={definition.options?.map(value => ({
                     value, label: optionLabels[value] ?? value,
                   }))} />
+                  : definition.type === 'text' ? <Input.TextArea rows={6} maxLength={definition.max} showCount />
                   : <Input />}
               </Form.Item>
             ))}

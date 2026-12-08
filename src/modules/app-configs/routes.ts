@@ -8,9 +8,8 @@ import { appConfigKeyPattern, isAppConfigKey } from './constraints.js';
 import { AppConfigItem, PublicConfig, SaveConfigBody } from './model.js';
 import type { AppConfigs } from './service.js';
 
-export const publicAppConfigPath = '/api/v1/app-config';
 export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfigs) {
-  app.get(publicAppConfigPath, {
+  app.get('/app-config', {
     onSend: async (_req, reply, payload) => {
       if (reply.statusCode === 200) reply.header('Cache-Control', 'private, max-age=60');
       return payload;

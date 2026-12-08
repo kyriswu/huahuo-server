@@ -511,4 +511,61 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       expect((await contentAssets.getContentAsset(owner.scope, target.contentAssetId)).etag).toBe(target.etag);
     }
   });
+
+  it('saves scene constants immediately, independently of template publication and rollback', async () => {
+    const read = async () => (await admin.inject({ url: adminEditor, headers: auth })).json().data as SceneView;
+    const original = await read();
+    const catalog = structuredClone(original.draft);
+    const peer = catalog.items.find(item => item.itemKey === 'relation_peer');
+    if (!peer || peer.kind !== 'template') throw new Error('Missing peer template');
+    peer.prompt = '{{公共规则}} 读者：{{读者}}';
+    const constants = [{ name: '公共规则', value: '按{{templateTitle}}修改；时间：{{currentTime}}；只做最小必要修改。' }];
+    const save = (value = constants, headers = auth) => admin.inject({ method: 'PUT',
+      url: adminEditor + '/constants', headers, payload: { constants: value } });
+    let current = original;
+    try {
+      const published = await admin.inject({ method: 'POST', url: adminEditor + '/publish', headers: auth,
+        payload: { draftRevision: current.draftRevision, catalog } });
+      expect(published.statusCode).toBe(200);
+      current = published.json().data;
+      expect((await save(constants, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+      const saved = await save();
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect((await read())).toMatchObject({ constants, draftRevision: current.draftRevision,
+        publishedRevision: current.publishedRevision, draft: catalog });
+      const before = Date.now();
+      const key = randomUUID();
+      const body = { ...editorBody, variables: { 公共规则: 'forged', currentTime: 'forged', 读者: '作者' } };
+      const generated = await generate(body, key, 'text/event-stream');
+      expect(generated.body).toContain('event: result');
+      const prompt = fakeCalls.at(-1)!.prompt;
+      expect(prompt).toMatch(/^按平等交流修改；时间：\d{4}-.*Z；只做最小必要修改。 读者：作者$/u);
+      const timestamp = prompt.split('时间：')[1]!.split('；')[0]!;
+      expect(Date.parse(timestamp)).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(timestamp)).toBeLessThanOrEqual(Date.now());
+      const count = fakeCalls.length;
+      await save([{ name: '公共规则', value: '新规则' }]);
+      await generate(body, key);
+      expect(fakeCalls).toHaveLength(count);
+      await generate(editorBody);
+      expect(fakeCalls.at(-1)?.prompt).toBe('新规则 读者：');
+      const restored = await admin.inject({ method: 'POST', url: adminEditor + '/restore', headers: auth,
+        payload: { draftRevision: current.draftRevision, version: original.publishedRevision } });
+      expect(restored.statusCode).toBe(200);
+      current = restored.json().data;
+      expect(current.constants).toEqual([{ name: '公共规则', value: '新规则' }]);
+      const invalid = await save([{ name: '循环', value: '{{循环}}' }]);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().error.code).toBe('AI_TEMPLATE_CONSTANTS_INVALID');
+      expect((await read()).constants).toEqual(current.constants);
+      const unsupported = await admin.inject({ method: 'PUT', url: adminEditor.replace('editor_polish', 'content_asset_insight') + '/constants',
+        headers: auth, payload: { constants } });
+      expect(unsupported.statusCode).toBe(400);
+    } finally {
+      await save(original.constants);
+      await admin.inject({ method: 'POST', url: adminEditor + '/publish', headers: auth,
+        payload: { draftRevision: current.draftRevision, catalog: original.draft } });
+    }
+  });
+
 });

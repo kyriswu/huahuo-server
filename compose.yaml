@@ -215,6 +215,25 @@ services:
     mem_limit: ${ADMIN_MEMORY_LIMIT:-512m}
     cpus: ${ADMIN_CPU_LIMIT:-1.0}
 
+  h5:
+    <<: *backend
+    image: ${H5_IMAGE:-${BACKEND_IMAGE:-huahuo-server:dev}}
+    command: ['node', '--enable-source-maps', 'dist/entrypoints/h5.js']
+    environment:
+      NODE_ENV: production
+      APP_ENV: ${APP_ENV:-development}
+      SERVICE_ROLE: h5
+      HOST: 0.0.0.0
+      PORT: '3000'
+      H5_PUBLIC_BASE_URL: ${H5_PUBLIC_BASE_URL:-http://localhost:3002}
+      HEALTHCHECK_URL: http://127.0.0.1:3000/health/ready
+    ports:
+      - '${H5_BIND_HOST:-127.0.0.1}:${H5_HOST_PORT:-3002}:3000'
+    healthcheck: *health
+    stop_grace_period: 30s
+    mem_limit: ${H5_MEMORY_LIMIT:-256m}
+    cpus: ${H5_CPU_LIMIT:-0.5}
+
   worker:
     <<: *backend
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
