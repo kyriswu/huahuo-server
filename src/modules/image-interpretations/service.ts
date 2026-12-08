@@ -5,9 +5,9 @@ import { ImageInterpretationAgent } from './agent.js';
 import { imageInterpretationPromptKey } from './prompt.js';
 
 /** Compose the library with a business module's existing storage service. */
-export function createImageInterpretations(storage: StorageService): ImageInterpretations {
+export function createImageInterpretations(storage: StorageService, forTask = false): ImageInterpretations {
   const settings = new RuntimeSettings(storage.pool, storage.config);
-  return new ImageInterpretations(storage, async () => {
+  return new ImageInterpretations(forTask ? { playback: storage.playbackForTask.bind(storage) } : storage, async () => {
     const prompt = currentRuntimeConfig()?.imageInterpretationPrompt;
     if (prompt !== undefined) return prompt;
     const { values } = await settings.load();

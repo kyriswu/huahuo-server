@@ -172,17 +172,25 @@ export class StorageService {
   });
  }
  async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail'){
+  return this.readPlaybacks(scope,ids,workspaceId,view,false);
+ }
+ private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,claimedOnly:boolean){
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
   if(this.config.storageDriver!=='aliyun-oss'||!this.config.storageAliyunOss||!this.storage.signUrl)throw new DomainError(503,'DIRECT_READ_NOT_CONFIGURED');
   const signUrl=this.storage.signUrl.bind(this.storage),bucket=this.config.storageAliyunOss.bucket;
   const {rows,permanent}=await transaction(this.pool,async tx=>{
-   await this.authorize(tx,scope,workspaceId);
+   if(claimedOnly){
+    // Background jobs only need to read session state and never read temporary uploads.
+    const session=await tx.query(`SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now()`,[scope.sessionId,scope.userId]);
+    if(!session.rowCount)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+   }else await this.authorize(tx,scope,workspaceId);
    const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version FROM resources r
     WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready' AND r.storage_driver='aliyun-oss' AND r.storage_bucket=$3`,[unique,scope.userId,bucket])).rows;
    // A deleting/deleted resource must never become readable through an old Redis receipt.
-   const permanent=(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
+   const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
    return {rows,permanent};
   });
   const registered=new Set(permanent);
@@ -215,6 +223,12 @@ export class StorageService {
  async playback(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
   const result=(await this.playbacks(scope,[id]))[0];
+  if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  return result;
+ }
+ async playbackForTask(scope:Scope,id:string){
+  if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  const [result]=await this.readPlaybacks(scope,[id],undefined,undefined,true);
   if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
   return result;
  }
