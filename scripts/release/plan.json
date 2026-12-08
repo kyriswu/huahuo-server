@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261208-xiaohongshu-image-outline",
-  "baseRevision": "9973706a85e866be4f78fcc08e463152fa6b4d29",
+  "id": "20261208-xiaohongshu-manual-outline",
+  "baseRevision": "5408c4d3b59907c3c3b5caf74d53cf4e19e8a818",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有资产、任务输入和临时上传记录处理新导入的小红书纯图笔记，无结构变更和历史回填。"
+      "reason": "手动生成时只读复用同账号、同原文版本已有的图片解读结果，无数据库变更或历史回填。"
     }
   },
   "configuration": {
