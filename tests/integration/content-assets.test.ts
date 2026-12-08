@@ -1,6 +1,8 @@
 import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
 import { LinkExtractionJobs } from '../../src/modules/content-assets/link-import.js';
+import { LinkImageInterpretations } from '../../src/modules/content-assets/link-image-interpretation.js';
 import {LinkError,LinkExtractor} from '../../src/lib/link-extraction/index.js';
+import { JustOneApiAdapter } from '../../src/integrations/justone-api.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {buildApiServer} from '../../src/apps/api-server.js';
@@ -14,6 +16,14 @@ import {ContentAssetService} from '../../src/modules/content-assets/service.js';
 import {DeterministicTagExtractor} from '../../src/modules/content-assets/tag-extractor.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
 import {TaskService} from '../../src/modules/tasks/service.js';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {StorageService} from '../../src/modules/storage/service.js';
+import {TemporaryUploadCleaner} from '../../src/modules/storage/temporary-upload-cleaner.js';
+import {mockOssUploadConfig,MockOssStorageAdapter} from '../support/oss-upload.js';
 type GraphEdge={source:string;target:string;relationType:string;evidence?:{sharedTags?:Array<{tagName:string}>}};const edgeList=(graph:{edges:readonly unknown[]})=>graph.edges as GraphEdge[];
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;if(!migrationUrl)throw new Error('TEST_DB_REQUIRED');
 const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=new TaskEngine(worker,15000,undefined,undefined,new DeterministicTagExtractor());
@@ -195,6 +205,107 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
  }finally{await api.close();}
 });
+it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('generates outlines for newly imported Xiaohongshu image notes (%s)',async mode=>{
+ const f=await fixture();
+ const directory=await mkdtemp(join(tmpdir(),'link-images-test-'));
+ const blobs=new MockOssStorageAdapter(directory);
+ const interpreted=['第一张公告的正文','第二张草地上的小猫','第三张牌子上的文字'];
+ const modelCalls:string[]=[];
+ const upstream=createServer(async (request,response)=>{
+  const chunks:Buffer[]=[];
+  for await(const chunk of request)chunks.push(Buffer.from(chunk));
+  const input=JSON.parse(Buffer.concat(chunks).toString());
+  expect(request.url).toBe('/internal/v1/image-interpretations');
+  expect(request.headers['x-huahuo-user-id']).toBe(f.userId);
+  expect(request.headers['x-huahuo-session-id']).toBe(f.scope.sessionId);
+  expect(input.prompt).toContain('请根据图片内容选择解读方式');
+  expect(input.mimeType).toBe('image/png');
+  const media=await blobs.head(new URL(input.imageUrl).pathname.split('/').at(-1)!);
+  expect(media.uploadSessionId).toBeTruthy();
+  modelCalls.push(media.uploadSessionId!);
+  response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:interpreted[modelCalls.length-1]}));
+ });
+ upstream.listen(0,'127.0.0.1');
+ await once(upstream,'listening');
+ const address=upstream.address();
+ if(!address||typeof address==='string')throw new Error('LINK_IMAGE_TEST_LISTENER_MISSING');
+ const workerConfig=mockOssUploadConfig({...cfg,role:'worker',tagExtractorProvider:'disabled',queuePrefix:'link-image-'+randomUUID(),
+  agentBaseUrl:'http://127.0.0.1:'+address.port});
+ const storage=new StorageService(worker,workerConfig,blobs);
+ const assetService=new ContentAssetService(worker,'',workerConfig);
+ const api=await buildApiServer({config:cfg});
+ const images=['https://sns-img.xhscdn.com/z.png','https://sns-img.xhscdn.com/a.png','https://sns-img.xhscdn.com/y.png'];
+ if(mode==='badHost')images[1]='https://xhscdn.com.example.test/a.png';
+ const download=vi.fn(async (_url:string,file:string)=>{
+  const fixture=mode==='badImage' && download.mock.calls.length===2
+   ? '3c68746d6c3e' : '89504e470d0a1a0a0000000d49484452';
+  await writeFile(file,Buffer.from(fixture,'hex'));
+ });
+ const upstreamImages=new LinkImageInterpretations(storage,download);
+ const noteId='1234567890abcdef12345678', url='https://www.xiaohongshu.com/explore/'+noteId;
+ const desc=mode==='caption'?'有可读正文。 #旅行[话题]#':'#旅行[话题]# #随手拍';
+ const metadata=vi.fn<typeof fetch>(async()=>Response.json({code:0,data:[{note_list:[{id:noteId,title:'小红书笔记',type:'normal',desc,
+  images_list:images.map(url=>({url}))}]}]}));
+ const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
+ const generate=vi.fn(async()=> '基于原帖全部图片的纲要');
+ const outline=new RecordingOutlineJobs(worker,{generate},assetService,upstreamImages);
+ const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,linkJobs);
+ const claim=async(id:string)=>{
+  const attempt=await runner.claim(id,randomUUID());
+  expect(attempt).toBeTruthy();
+  return attempt!;
+ };
+ const headers=fixtureScopeHeaders(f.bearer), path='/api/v1/link-extractions';
+ try {
+  const receipt=await api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{url}});
+  expect(receipt.statusCode,receipt.body).toBe(202);
+  const {taskId}=receipt.json().data;
+  await runner.execute(await claim(taskId));
+  const get=async()=>(await api.inject({url:path+'/'+taskId,headers})).json().data.result;
+  const result=await get(), outlineId=result.outline.taskId;
+  expect(result.outline.state).toBe('queued');
+  expect(download).not.toHaveBeenCalled();
+  if(mode==='legacy')await root.query(`UPDATE task_inputs SET body=(body::jsonb-'linkImageOutline')::text
+    WHERE id=(SELECT input_id FROM tasks WHERE id=$1)`,[outlineId]);
+  const attempt=await claim(outlineId);
+  if(mode==='badImage'||mode==='badHost'){
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_IMAGE_INTERPRETATION_FAILED'});
+   await runner.fail(attempt,'LINK_IMAGE_INTERPRETATION_FAILED',false);
+   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'failed',error:{code:'LINK_IMAGE_INTERPRETATION_FAILED'}}});
+   expect(modelCalls).toHaveLength(mode==='badImage'?1:0);
+   expect(download).toHaveBeenCalledTimes(mode==='badImage'?2:0);
+   expect(generate).not.toHaveBeenCalled();
+  }else{
+   if(mode==='retry'){
+    generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
+    await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_PROVIDER_REJECTED'});
+    await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
+    await runner.fail(attempt,'LINK_OUTLINE_PROVIDER_REJECTED',true);
+    const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
+    expect(retry.statusCode,retry.body).toBe(200);
+    await runner.execute(await claim(outlineId));
+   }else await runner.execute(attempt);
+   if(mode==='caption'||mode==='legacy'){
+    expect(download).not.toHaveBeenCalled();
+    expect(generate).toHaveBeenCalledWith(outlineId,expect.objectContaining({text:result.markdown}),expect.any(AbortSignal),expect.anything());
+   }else{
+    expect(download.mock.calls.map(call=>call[0])).toEqual(images);
+    expect(modelCalls).toHaveLength(3);
+    expect(generate).toHaveBeenLastCalledWith(outlineId,expect.objectContaining({text:interpreted.join('\n\n')}),expect.any(AbortSignal),expect.anything());
+   }
+   expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'succeeded',markdown:'基于原帖全部图片的纲要'}});
+   const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+   expect(saved.outlineSelection).toMatchObject({itemKey:'smart_outline',runId:outlineId});
+  }
+  expect(await storage.uploads.due()).toEqual(expect.arrayContaining(modelCalls));
+  const cleaner=new TemporaryUploadCleaner(worker,blobs,storage.uploads,workerConfig);
+  expect(await cleaner.sweep()).toMatchObject({removed:modelCalls.length,failures:[]});
+ }finally{
+  await api.close(); await storage.close();
+  await new Promise<void>(resolve=>upstream.close(()=>resolve()));
+  await rm(directory,{recursive:true,force:true});
+ }
+},15000);
 it('skips disabled automatic tags while preserving ContentAsset saves, content events, indexing and explicit request outcomes',async()=>{
  const u=await fixture(),settings:typeof cfg={...cfg,tagExtractorProvider:'disabled',kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};
  const service=new ContentAssetService(pool,cfg.appTokenSecret!,settings);
