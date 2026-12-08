@@ -3,6 +3,7 @@ import { currentRuntimeConfig, RuntimeSettings } from '../runtime-settings/servi
 import type { StorageService } from '../storage/service.js';
 import { ImageInterpretationAgent } from './agent.js';
 import { imageInterpretationPromptKey } from './prompt.js';
+export const maxInterpretationImageBytes = 20 * 1024 * 1024;
 
 /** Compose the library with a business module's existing storage service. */
 export function createImageInterpretations(storage: StorageService, forTask = false): ImageInterpretations {
@@ -23,14 +24,19 @@ export class ImageInterpretations {
     signal?.throwIfAborted();
     // Reuse ownership, session, temporary receipt, binding and OSS bucket checks.
     const image = await this.storage.playback(scope, resourceId.toLowerCase());
+    const text = await this.interpretSignedImage(scope,image,signal);
+    return { resourceId: image.resourceId, text };
+  }
+
+  async interpretSignedImage(scope: Scope, image: {url:string;mimeType:string;sizeBytes:number}, signal?: AbortSignal) {
     if (!/^image\/(?:jpeg|png|webp|gif)$/u.test(image.mimeType)) throw new DomainError(400, 'IMAGE_INTERPRETATION_FORMAT_UNSUPPORTED');
-    if (!Number.isSafeInteger(image.sizeBytes) || image.sizeBytes < 1 || image.sizeBytes > 20 * 1024 * 1024)
+    if (!Number.isSafeInteger(image.sizeBytes) || image.sizeBytes < 1 || image.sizeBytes > maxInterpretationImageBytes)
       throw new DomainError(413, 'IMAGE_INTERPRETATION_TOO_LARGE');
     signal?.throwIfAborted();
     const prompt = await this.prompt();
     signal?.throwIfAborted();
     const text = await this.agent.generate({ prompt, imageUrl: image.url, mimeType: image.mimeType }, scope, signal);
     signal?.throwIfAborted();
-    return { resourceId: image.resourceId, text };
+    return text;
   }
 }

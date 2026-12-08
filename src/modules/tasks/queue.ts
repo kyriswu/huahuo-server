@@ -1,6 +1,7 @@
 import { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { LinkExtractionJobs } from '../content-assets/link-import.js';
 import { LinkMediaJobs } from '../content-assets/link-media.js';
+import { LinkImageInterpretations } from '../content-assets/link-image-interpretation.js';
 import { ContentAssetService } from '../content-assets/service.js';
 import { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../integrations/justone-api.js';
@@ -16,6 +17,7 @@ import type { QueueName } from './model.js';
 import { defaultTaskConcurrency } from './task-policy.js';
 import { TaskEngine } from './engine.js';
 import { StorageJobs } from '../storage/jobs.js';
+import { StorageService } from '../storage/service.js';
 import { storageFor } from '../storage/port.js';
 import { BillingService } from '../billing/service.js';
 import { tagExtractorFor } from '../content-assets/tag-extractor.js';
@@ -55,6 +57,9 @@ export class TaskWorkers {
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
+  if (audioStorage && (config.workerQueues.includes('ai') || config.workerQueues.includes('maintenance'))) {
+   this.uploads = new RedisTemporaryUploads(config);
+  }
   const videoJobs = audioStorage && new VideoTranscriptionJobs(pool,config,audioStorage);
   const linkMedia = audioStorage && new LinkMediaJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
@@ -63,7 +68,8 @@ export class TaskWorkers {
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const provider = config.agentBaseUrl ? new AgentOutlineProvider(new AiTemplateAgentClient(config.agentBaseUrl)) : undefined;
-  const outline = new RecordingOutlineJobs(pool,provider,assets);
+  const linkImages = audioStorage && this.uploads && new LinkImageInterpretations(new StorageService(pool,config,audioStorage,this.uploads));
+  const outline = new RecordingOutlineJobs(pool,provider,assets,linkImages);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
@@ -124,9 +130,8 @@ export class TaskWorkers {
    if (!signal.aborted && audio.status === 'rejected') this.logger?.warn({ code: 'FUNASR_ALLOCATION_CLEANUP_DEFERRED' }, 'FunASR allocation cleanup deferred');
    if (!signal.aborted && document.status === 'rejected') this.logger?.warn({ code: 'DOCUMENT_ACK_RECONCILIATION_DEFERRED' }, 'Document ACK reconciliation deferred');
   });
-  if(config.storageDriver==='aliyun-oss'&&config.workerQueues.includes('maintenance')){
-   this.uploads=new RedisTemporaryUploads(config);
-   this.uploadCleaner=new TemporaryUploadCleaner(pool,storageFor(config),this.uploads,config);
+  if(audioStorage&&this.uploads&&config.workerQueues.includes('maintenance')){
+   this.uploadCleaner=new TemporaryUploadCleaner(pool,audioStorage,this.uploads,config);
    const cleanup=async()=>{
     if(this.stopping)return;
     this.cleanupActive=true;
