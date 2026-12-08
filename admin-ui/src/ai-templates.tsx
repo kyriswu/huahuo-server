@@ -145,6 +145,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       });
       setView(next);
       setCatalog(next.draft);
+      setConstants(current => current === view.constants ? next.constants : current);
       if (action === 'restore') {
         setSelectedKey(null);
         setPanel(undefined);

@@ -4,14 +4,15 @@
   "baseRevision": "d16cdd4d2381f4f3f86c77b964e01c7766379fe7",
   "services": [
     "worker",
-    "api-server"
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "测试 ACK 的共享运行账号已能读取会话状态，本期复用既有权限。"
+      "reason": "本期仅修正 Admin 变量表单状态，并保留尚未发布的 Worker/API 纲要修复声明；不改数据库结构或数据。"
     }
   },
   "configuration": {
