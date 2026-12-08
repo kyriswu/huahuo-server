@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { canonical, digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import { linkOutlineKind, linkOutlineReference } from '../tasks/model.js';
+import { readLinkOutlineText, type LinkImageOutlineInput } from '../content-assets/link-outline-text.js';
 import { readPublished } from './catalog.js';
 import { listCatalog, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates, type RunRequest, type PublicSceneKey } from './model.js';
 import { renderPrompt } from './prompt-variables.js';
@@ -54,8 +55,8 @@ async function readOutlineText(tx: pg.PoolClient, userId: string, contentAssetId
     [contentAssetId, userId, linkOutlineKind, linkOutlineReference(contentAssetId, source.part_revision_id)],
   );
   if (!snapshot) return source.content_markdown;
-  const interpretation = JSON.parse(snapshot.body) as { linkImageOutline?: true; linkImageText?: string };
-  return interpretation.linkImageOutline === true ? interpretation.linkImageText ?? '' : source.content_markdown;
+  const interpretation = JSON.parse(snapshot.body) as LinkImageOutlineInput;
+  return interpretation.linkImageOutline === true ? readLinkOutlineText(tx, userId, interpretation) : source.content_markdown;
 }
 
 async function writeFailure(tx: pg.PoolClient, id: string, error: DomainError) {
