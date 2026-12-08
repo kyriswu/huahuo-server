@@ -71,8 +71,14 @@ let replyJobId:string|undefined;
 const requests:Array<{inputs:Array<{kind:string;uri:string;mime_type:string}>;contexts:Array<FileContext|null>;config:unknown;traceId?:string}> = [];
 const remoteJobs=new Map<string,{response:ExtractionResponse;cancelled:boolean;consumed?:boolean;callbackUrl:string}>();
 const errors:unknown[]=[];
+let interpretImage: ((request:{imageUrl:string;prompt:string},session:unknown)=>Promise<string>)|undefined;
 const server=createServer((req,res)=>{void(async()=>{
  req.url=req.url?.replace(/^\/node-[^/]+/,'');
+ if(req.url==='/internal/v1/image-interpretations'&&req.method==='POST'&&interpretImage){
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+  const text=await interpretImage(JSON.parse(Buffer.concat(chunks).toString()),req.headers['x-huahuo-session-id']);
+  res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text}));return;
+ }
  if(req.url?.startsWith('/source.')){sourceReads++;res.writeHead(200,{'content-type':'application/pdf'});res.end(pdf);return;}
  const jobMatch=/^\/jobs\/([A-Za-z0-9_-]+)(?:\/(result|ack))?$/.exec(req.url??'');
  if(jobMatch){
@@ -179,6 +185,13 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,task,close,prefix,nodePrefix,nodeId,documentApi};
 }
 
+async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:string, objectVersion:string, fileName:string, mimeType:string) {
+ await root.query(`UPDATE task_inputs SET body=(body::jsonb - 'resourceIds' || jsonb_build_object(
+   'source','single-image','resourceId',$2::text,'objectKey',$3::text,'objectVersion',$4::text,'fileName',$5::text,'mimeType',$6::text))::text WHERE id=$1`,
+  [taskId,resourceId,objectKey,objectVersion,fileName,mimeType]);
+ await root.query("UPDATE content_jobs SET provider='image-ocr' WHERE task_id=$1",[taskId]);
+}
+
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
  it.skipIf(!photoFixture)('reads an uploaded image through the real local Docling service and returns its OCR in asset detail',async()=>{
   const folder=photoFixture!;
@@ -210,6 +223,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const {rows:[job]}=await root.query<{id:string}>(`SELECT t.id FROM content_jobs j JOIN tasks t ON j.task_id=t.id WHERE j.content_asset_id=$1 AND t.kind='content-asset.extract-original'`,[assetId]);
    expect(job).toBeDefined();
    const taskId=job!.id;
+   await useLegacyPhotoJob(taskId,id,key,meta.version,realPhotoName,mime);
    await engine.execute(await s.attempt(taskId));
    const receipt=await vi.waitFor(async()=>{
     const {rows:[row]}=await root.query(`SELECT job_id,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1`,[taskId]);
@@ -240,7 +254,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(outlines.rows).toEqual([{id:expect.any(String),state:'queued'}]);
   }finally{await files.close();await api.close();await s.close();}
  },240000);
- it.each(['success','blank','edited','multiple'] as const)('imports one photo with OCR and protects the original (%s)',async mode=>{
+ it.each(['success','blank','edited'] as const)('drains a legacy photo OCR task and protects the original (%s)',async mode=>{
   const s=await setup('async');
   const config=mockOssUploadConfig(s.workerConfig);
   const assets=new ContentAssetService(s.workerPool,config.appTokenSecret!,config);
@@ -253,14 +267,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     VALUES($1,$2,$6,$7,$3,$4,'oss-version:1','aliyun-oss',$5,'ready')`,[resourceId,s.scope.userId,photoBytes.length,key,testOssConfig.bucket,photoName,photoMime]);
    await s.storage.put(key,Readable.from([photoBytes]),photoMime,photoBytes.length);
    const raw='![图片 1](asset://'+resourceId+')';
-   const input={title:'图片笔记',assetKind:'image' as const,parts:{raw:mode==='multiple'?raw+'\n\n'+raw:raw}};
+   const input={title:'图片笔记',assetKind:'image' as const,parts:{raw}};
    const idem=randomUUID();
    const asset=await api.createContentAsset(s.scope,input,idem);
    expect((await api.createContentAsset(s.scope,input,idem)).contentAssetId).toBe(asset.contentAssetId);
    const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE kind=$1 AND user_id=$2',[kind,s.scope.userId])).rows;
    const jobs=await tasks('content-asset.extract-original');
-   if(mode==='multiple'){expect(jobs).toHaveLength(0);return;}
    expect(jobs).toHaveLength(1);
+   await useLegacyPhotoJob(jobs[0]!.id,resourceId,key,'oss-version:1',photoName,photoMime);
    expect((await api.getContentAsset(s.scope,asset.contentAssetId)).ocrStatus).toBe('processing');
    if(mode==='blank')scenario='blank-file';
    if(mode==='edited')beforeAsyncReply=async()=>{await api.putContentAssetPart(s.scope,asset.contentAssetId,'raw','用户编辑',asset.etag,randomUUID());};
@@ -292,6 +306,92 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
   }finally{await files.close();await s.close();}
  },10000);
+ it.each(['one','nine','long','edited','failed','revoked'] as const)('interprets uploaded image notes before generating the outline (%s)',async mode=>{
+  const s=await setup('async');
+  const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
+  config.agentBaseUrl=baseUrl;
+  const api=await buildApiServer({config:apiConfig});
+  const assets=new ContentAssetService(s.workerPool,config.appTokenSecret!,config);
+  const fileJobs=new AssetFileExtractionJobs(s.workerPool,config,s.storage,assets);
+  const expectedTexts=Array.from({length:mode==='one'?1:9},(_,index)=>
+   [`图片 ${index+1} `,index%2===0?'公告中的原文':'草地上的小猫',mode==='long'?'长'.repeat(9000):''].join(''));
+  const resourceIds:string[]=expectedTexts.map(()=>randomUUID());
+  const calls:string[]=[];
+  let outlineSource='';
+  const generate=vi.fn(async(_id:string,input:{text:string})=>{
+   outlineSource=input.text;
+   return '整篇笔记的智能纲要';
+  });
+  const outline=new RecordingOutlineJobs(s.workerPool,{generate},assets);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,undefined,undefined,fileJobs);
+  try{
+   for(const resourceId of resourceIds)await root.query(`INSERT INTO resources
+    (resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'sample.jpg','image/jpeg',1024,$1,'oss-version:fixture','aliyun-oss',$3,'ready')`,[resourceId,s.scope.userId,testOssConfig.bucket]);
+   await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify({'imageInterpretation.prompt':'根据图片决定如何解读'})]);
+   const refs=resourceIds.map((id,index)=>`![图片 ${index+1}](asset://${id})`);
+   const request={method:'POST' as const,url:'/api/v1/content-assets',headers:{...fixtureScopeHeaders(s.bearer),'x-idempotency-key':randomUUID()},
+    payload:{assetKind:'image',title:'图片笔记',parts:{raw:refs.join('\n\n')}}};
+   const created=await api.inject(request);
+   expect(created.statusCode,created.body).toBe(200);
+   const assetId=created.json().data.contentAssetId;
+   expect((await api.inject(request)).json().data.contentAssetId).toBe(assetId);
+   const detail=async()=>api.inject({url:'/api/v1/content-assets/'+assetId,headers:fixtureScopeHeaders(s.bearer)});
+   expect((await detail()).json().data.ocrStatus).toBe('processing');
+   const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
+   const jobs=await tasks('content-asset.extract-original');
+   expect(jobs).toHaveLength(1);
+   expect(await tasks('content-asset.initial-outline')).toHaveLength(0);
+   interpretImage=async({imageUrl,prompt},session)=>{
+    expect(session).toBe(s.scope.sessionId);
+    expect(prompt).toBe('根据图片决定如何解读');
+    const id=new URL(imageUrl).pathname.split('/').at(-1)!;
+    const index=resourceIds.indexOf(id);
+    expect(index).toBeGreaterThanOrEqual(0);
+    calls.push(id);
+    if(index===0){
+     if(mode==='edited') await new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig)
+      .putContentAssetPart(s.scope,assetId,'raw','用户已编辑',created.json().data.etag,randomUUID());
+     if(mode==='failed') return '';
+     await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    return expectedTexts[index]!;
+   };
+   if(mode==='revoked')await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
+   const result=await s.run(await s.attempt(jobs[0]!.id),engine);
+   expect(postCount).toBe(0);
+   const outlines=await tasks('content-asset.initial-outline');
+   if(mode==='revoked'){
+    expect(result).toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+    expect(calls).toHaveLength(0);
+    expect(outlines).toHaveLength(0);
+    return;
+   }
+   const data=(await detail()).json().data;
+   const raw=data.parts.find((part:{part:string})=>part.part==='raw').contentMarkdown as string;
+   if(mode==='edited'||mode==='failed'){
+    expect(outlines).toHaveLength(0);
+    expect(data.ocrStatus).toBe(mode==='edited'?undefined:'failed');
+    if(mode==='edited')expect(raw).toBe('用户已编辑');
+    else expect(raw).not.toContain('草地上的小猫');
+    return;
+   }
+   expect(result).toBeUndefined();
+   expect(calls.sort()).toEqual([...resourceIds].sort());
+   expect(data.ocrStatus).toBe('succeeded');
+   expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(expectedTexts.map(text=>'[原图]\n\n'+text).join('\n\n'));
+   expect(outlines).toHaveLength(1);
+   await engine.execute(await s.attempt(outlines[0]!.id));
+   for(const [index,id] of resourceIds.entries()){
+    expect(outlineSource).not.toContain(id);
+    expect(outlineSource).toContain(`图片 ${index+1} `);
+   }
+   expect(outlineSource.length).toBeLessThanOrEqual(50_000);
+   expect(generate).toHaveBeenCalledTimes(1);
+   const adopted=(await detail()).json().data;
+   expect(adopted.parts.find((part:{part:string})=>part.part==='outline').contentMarkdown).toBe('整篇笔记的智能纲要');
+  }finally{interpretImage=undefined;await fileJobs.close();await api.close();await s.close();}
+ },15000);
  it.each(['extract','edited','legacy','blank','attach','unsupported','replaced'] as const)('writes native file text and schedules only its first outline (%s)',async mode=>{
   const s=await setup('async');
   const config=mockOssUploadConfig(s.workerConfig);

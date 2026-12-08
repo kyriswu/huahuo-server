@@ -1,4 +1,5 @@
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
+import type { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { RecordingOutlineJobs, failRecordingOutlineRun } from '../funasr/recording-outline.js';
 import { recordingOutlineKind } from '../funasr/recording-status.js';
@@ -35,7 +36,7 @@ export class TaskEngine {
   readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
   readonly linkJobs?: LinkExtractionJobs,
   readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
-  readonly fileExtraction?: TaskExecutor,
+  readonly fileExtraction?: Pick<AssetFileExtractionJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -149,7 +150,7 @@ export class TaskEngine {
   if(a.task.kind===extractOriginalKind){
    if (!this.fileExtraction) return this.fail(a,'FILE_EXTRACTION_NOT_CONFIGURED',false);
    const result=await this.fileExtraction.execute(a);
-   return this.finish(a,result.digest,result.bytes);
+   return this.finish(a,result.digest,result.bytes,result.apply);
   }
   if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes);}
