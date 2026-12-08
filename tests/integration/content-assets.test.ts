@@ -211,13 +211,19 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
  const blobs=new MockOssStorageAdapter(directory);
  const interpreted=['第一张公告的正文','第二张草地上的小猫','第三张牌子上的文字'];
  const modelCalls:string[]=[];
+ const manualInputs:string[]=[];
  const upstream=createServer(async (request,response)=>{
   const chunks:Buffer[]=[];
   for await(const chunk of request)chunks.push(Buffer.from(chunk));
   const input=JSON.parse(Buffer.concat(chunks).toString());
-  expect(request.url).toBe('/internal/v1/image-interpretations');
   expect(request.headers['x-huahuo-user-id']).toBe(f.userId);
   expect(request.headers['x-huahuo-session-id']).toBe(f.scope.sessionId);
+  if(request.url==='/internal/v1/ai-template-runs'){
+   manualInputs.push(input.text);
+   response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'手动生成的纲要'}));
+   return;
+  }
+  expect(request.url).toBe('/internal/v1/image-interpretations');
   expect(input.prompt).toContain('请根据图片内容选择解读方式');
   expect(input.mimeType).toBe('image/png');
   const media=await blobs.head(new URL(input.imageUrl).pathname.split('/').at(-1)!);
@@ -233,7 +239,7 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
   agentBaseUrl:'http://127.0.0.1:'+address.port});
  const storage=new StorageService(worker,workerConfig,blobs);
  const assetService=new ContentAssetService(worker,'',workerConfig);
- const api=await buildApiServer({config:cfg});
+ const api=await buildApiServer({config:{...cfg,agentBaseUrl:workerConfig.agentBaseUrl}});
  const images=['https://sns-img.xhscdn.com/z.png','https://sns-img.xhscdn.com/a.png','https://sns-img.xhscdn.com/y.png'];
  if(mode==='badHost')images[1]='https://xhscdn.com.example.test/a.png';
  const download=vi.fn(async (_url:string,file:string)=>{
@@ -263,8 +269,20 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
   await runner.execute(await claim(taskId));
   const get=async()=>(await api.inject({url:path+'/'+taskId,headers})).json().data.result;
   const result=await get(), outlineId=result.outline.taskId;
+  const imported=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+  const rawRevision=imported.parts.raw!.partRevisionId;
+  const generateManually=(sourceRevision:string)=>api.inject({
+   method:'POST',url:'/api/v1/ai-template-runs',headers:{...headers,'x-idempotency-key':randomUUID()},
+   payload:{sceneKey:'content_asset_outline',itemKey:'smart_outline',input:{contentAssetId:result.contentAssetId,sourceRevision}},
+  });
   expect(result.outline.state).toBe('queued');
   expect(download).not.toHaveBeenCalled();
+  if(mode==='images'){
+   const pending=await generateManually(rawRevision);
+   expect(pending.statusCode,pending.body).toBe(400);
+   expect(pending.json().error.code).toBe('AI_TEMPLATE_SOURCE_INVALID');
+   expect(manualInputs).toEqual([]);
+  }
   if(mode==='legacy')await root.query(`UPDATE task_inputs SET body=(body::jsonb-'linkImageOutline')::text
     WHERE id=(SELECT input_id FROM tasks WHERE id=$1)`,[outlineId]);
   const attempt=await claim(outlineId);
@@ -296,6 +314,20 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
    expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'succeeded',markdown:'基于原帖全部图片的纲要'}});
    const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
    expect(saved.outlineSelection).toMatchObject({itemKey:'smart_outline',runId:outlineId});
+   const manual=await generateManually(rawRevision);
+   expect(manual.statusCode,manual.body).toBe(200);
+   expect(manual.json().data.result).toMatchObject({sourceRevision:rawRevision,outlineMarkdown:'手动生成的纲要'});
+   expect(manualInputs).toEqual([mode==='caption'||mode==='legacy'?result.markdown:interpreted.join('\n\n')]);
+   if(mode==='images'){
+    const edited=await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'raw','人工补充的新正文',saved.etag,randomUUID());
+    const stale=await generateManually(rawRevision);
+    expect(stale.statusCode,stale.body).toBe(409);
+    expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
+    const regenerated=await generateManually(edited.parts.raw!.partRevisionId);
+    expect(regenerated.statusCode,regenerated.body).toBe(200);
+    expect(manualInputs).toEqual([interpreted.join('\n\n'),'人工补充的新正文']);
+    expect(download).toHaveBeenCalledTimes(images.length);
+   }
   }
   expect(await storage.uploads.due()).toEqual(expect.arrayContaining(modelCalls));
   const cleaner=new TemporaryUploadCleaner(worker,blobs,storage.uploads,workerConfig);

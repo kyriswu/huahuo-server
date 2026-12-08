@@ -3,7 +3,7 @@ import { kbImages } from '../../lib/kb-images.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError, transaction, type Scope, type TaskScope } from '../identity/store.js';
-import { enqueueIntent, event, hash, initialOutlineKind, linkOutlineKind, newTaskMaxAttempts, type TaskRow } from '../tasks/model.js';
+import { enqueueIntent, event, hash, initialOutlineKind, linkOutlineKind, linkOutlineReference, newTaskMaxAttempts, type TaskRow } from '../tasks/model.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskExecutor } from '../tasks/execution.js';
 import { readPublished } from '../ai-templates/catalog.js';
@@ -96,8 +96,7 @@ export async function enqueueLinkOutline(tx: pg.PoolClient, scope: Scope,
   asset: Awaited<ReturnType<ContentAssetService['saveExtractedLink']>>, thoughts?: string, interpretImages = false) {
   const input: OutlineTaskInput = {title:asset.title,outlineRevision:asset.parts.outline!.partRevisionId,thoughts,
     ...(interpretImages && {linkImageOutline:true})};
-  const reference = 'link-outline:' + asset.contentAssetId + ':' + asset.parts.raw!.partRevisionId;
-  return enqueueOutline(tx,scope,linkOutlineKind,reference,input);
+  return enqueueOutline(tx,scope,linkOutlineKind,linkOutlineReference(asset.contentAssetId,asset.parts.raw!.partRevisionId),input);
 }
 
 async function enqueueOutline(tx: pg.PoolClient, scope: TaskScope, kind: string, reference: string, input: OutlineTaskInput) {

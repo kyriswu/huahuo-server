@@ -51,6 +51,7 @@ export const linkChildSettledSql = `t.kind='content-asset.link-extract' AND t.st
 export const initialOutlineKind = 'content-asset.initial-outline';
 export const extractOriginalKind = 'content-asset.extract-original';
 export const linkOutlineKind = 'content-asset.link-outline';
+export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;
 export const insightKind = 'content-asset.insight';
 export const accountAssetTaskKinds = [initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
