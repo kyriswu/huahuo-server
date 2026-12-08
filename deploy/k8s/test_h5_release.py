@@ -50,10 +50,12 @@ class H5ReleaseTests(unittest.TestCase):
                             for args, _ in self.events))
 
     def test_first_release_creates_service_policy_and_deployment(self):
-        h5.release("test-ack", IMAGE)
+        with patch.object(h5, "wait_initial") as ready:
+            h5.release("test-ack", IMAGE)
+            ready.assert_called_once_with("test-ack", IMAGE)
         writes = [args for args, _ in self.events if args[0] == "create" and not any(arg.startswith("--dry-run=") for arg in args)]
         self.assertEqual(len(writes), 3)
-        self.assertTrue(any(args[:3] == ("rollout", "status", "deployment/huahuo-h5") for args, _ in self.events))
+        self.assertFalse(any(args[0] in ("list", "watch", "rollout") for args, _ in self.events))
 
     def test_existing_release_preflights_immutable_image_patch(self):
         self.live = workload()
@@ -91,6 +93,20 @@ class H5ReleaseTests(unittest.TestCase):
             h5.release("test-ack", IMAGE)
         self.assertFalse(any(args[0] == "create" and not any(arg.startswith("--dry-run=") for arg in args)
                              for args, _ in self.events))
+
+    def test_first_readiness_uses_get_until_the_exact_image_is_available(self):
+        pending = workload()
+        pending["status"]["availableReplicas"] = 0
+        with patch.object(h5.server, "get_deployment", side_effect=[pending, workload()]) as read, patch.object(h5.time, "sleep"):
+            h5.wait_initial("test-ack", IMAGE)
+            self.assertEqual(read.call_count, 2)
+
+    def test_first_readiness_rejects_a_changed_image(self):
+        changed = workload()
+        changed["spec"]["template"]["spec"]["containers"][0]["image"] = "another-image"
+        with patch.object(h5.server, "get_deployment", return_value=changed):
+            with self.assertRaises(h5.server.VerificationError):
+                h5.wait_initial("test-ack", IMAGE)
 
     def test_preflight_failure_prevents_creation(self):
         with patch.object(h5.server, "read_workload", side_effect=h5.server.VerificationError("invalid digest")):
