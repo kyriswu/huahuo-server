@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-h5-container",
-  "baseRevision": "c28baf7df4f532af4ddb1186c4a9a2492f120d3e",
+  "baseRevision": "4fd1cb4b1e93ce911fa3c666fb13325f2648f716",
   "services": [
     "api-server",
     "admin",
@@ -32,8 +32,7 @@
     ],
     "reviewedFiles": [
       "compose.yaml",
-      "src/config/h5.ts",
-      "src/config/config.ts"
+      "src/config/h5.ts"
     ],
     "verifyFile": "scripts/release/changes/20261208-h5-container/verify-config.mjs"
   },
