@@ -29,9 +29,13 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
-通过图片入口新建笔记时，正文只有一张已上传图片会触发后台 OCR。原图在处理过程中可以查看。详情的可选字段 `data.ocrStatus` 为 `processing`（识别中）、`succeeded`（已写回正文）、`no_text`（没有文字）或 `failed`（识别失败）。App 在识别中可重新读取同一详情。成功后，`raw` 部分保留图片并追加识别文字；智能纲要按已保存正文异步生成，沿用原文长度上限和已选纲要的保护规则。OCR 成功与纲要完成是两个时间点。多图、历史资产和用户已修改导致结果过期的笔记不会追加识别文字。
+通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。全部解读成功后，按上传顺序在每张原图后保存对应文字，再为该正文版本异步生成一次智能纲要。纲要只使用解读文字，超出 50,000 个 UTF-16 代码单元时会从每张图的解读中截取一部分，正文仍保存完整结果。
 
-本地单图实测使用项目的 `huahuo-doc-parse` 服务。先将服务绑定到本机回环地址，并允许 Docker 通过 `host.docker.internal` 回调本机 API。运行 `pnpm test:integration --photo-ocr-fixture=<目录>` 时，目录中放一张 `source.jpg` 或 `source.png`、`parser-origin.txt`（如 `http://127.0.0.1:18127`）和 `expected.txt`（期望在图上读到的一段文字）。测试走资产创建、Worker 提交图片、真实 Docling 回调、正文回写和详情读取，保存 `docling-result.json` 与 `asset-result.json`。数据库和 Redis 使用本次运行的隔离实例，已上传的原件放在本地测试存储。该用例验证首次纲要入队。
+原图在处理期间仍可查看。读取详情的可选字段 `data.ocrStatus` 可判断进度。 `processing` 表示解读中，`succeeded` 表示已写回正文且纲要随后异步生成，`failed` 表示处理失败，`no_text` 用于旧的单图 OCR 任务。某张图片解读失败时保留原图，用户处理期间修改的正文也会保留。历史资产不会补跑。
+
+隔离集成测试覆盖一张和九张图、正文顺序、超长解读、模型失败、会话失效和处理中编辑。测试运行真实 Server API、Worker、PostgreSQL 和 Redis，使用本地 Agent 替身及离线 OSS 签名验证业务链路。验收结果为单元测试 1,406 项、集成测试 602 项、API 契约 16 项通过。[集成测试](../tests/integration/document-extraction.test.ts)
+
+存量单图 OCR 任务的本地回归继续使用项目的 `huahuo-doc-parse`。运行 `pnpm test:integration --photo-ocr-fixture=<目录>` 时，目录中放 `source.jpg` 或 `source.png`、回环服务地址 `parser-origin.txt` 和期望文字 `expected.txt`。Docling 容器通过 `host.docker.internal` 回调本机 API。测试保存 `docling-result.json` 与 `asset-result.json`。
 
 2026-12-08 本地实测使用一张 1228 × 1280 的中文 JPEG 截图。花火 Docling 2.80.0（CPU，RapidOCR）回调返回一页，`ocr_used=true`，解析耗时 2.97 秒。资产详情保留原图及四段正文，`ocrStatus=succeeded`，该正文版本对应一条已排队的首次纲要任务。逐段核对发现部分折行处多出空格，末段句号遗漏。
 

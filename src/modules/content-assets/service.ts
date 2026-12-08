@@ -1,7 +1,6 @@
-import { kbImages } from '../../lib/kb-images.js';
 import { plainText } from '../../lib/link-extraction/index.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
-import { enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, type FileExtractionInput } from './file-extraction.js';
+import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { advanceContentCursor } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
@@ -531,10 +530,8 @@ export class ContentAssetService {
    const id=randomUUID(),rid=randomUUID();
    const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
    const raw=canonicalParts.raw??'';
-   const photos=assetKind==='image' ? kbImages(raw) : [];
-   const photo=photos.length===1 ? photos[0] : undefined;
-   const singlePhoto=photo && !raw.slice(0,photo.nodeStart).trim() && !raw.slice(photo.nodeEnd).trim() ? photo : undefined;
-   const initialOutline = !!singlePhoto || !processingMode && ['creative','audio','file'].includes(assetKind);
+   const photos=assetKind==='image' ? uploadedNoteImages(raw) : [];
+   const initialOutline = photos.length>0 || !processingMode && ['creative','audio','file'].includes(assetKind);
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
    await tx.query(
     'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status,initial_outline_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
@@ -547,8 +544,8 @@ export class ContentAssetService {
     await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,1,$4,$5)',[partRevisionId,id,part,text,sha(text)]);
    }
    await advanceContentCursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
-   if (singlePhoto) {
-    await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config,{image:{resourceId:singlePhoto.resourceId,revisionId:rid}});
+   if (photos.length) {
+    await enqueueImageInterpretation(tx,scope,id,rid,rawRevisionId,photos.map(photo=>photo.resourceId));
    } else if (initialOutline && canonicalParts.raw?.trim()) {
     await enqueueInitialOutline(tx,scope,id,rawRevisionId,canonicalParts.raw);
    } else if (initialOutline && assetKind==='file') {
@@ -571,6 +568,26 @@ export class ContentAssetService {
    }
    return this.contentAssetDto(tx,scope,id);
   });
+ }
+ async saveImageInterpretation(tx:pg.PoolClient, scope:Scope,
+  input:{assetId:string;rawRevision:string;resourceIds:string[]}, texts:string[]) {
+  await this.lockTree(tx,scope.userId,true);
+  const asset=await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
+  if (!asset?.initial_outline_pending || asset.state!=='active' || asset.asset_kind!=='image') return 'superseded';
+  const {rows:[part]}=await tx.query<{content_markdown:string}>(`SELECT content_markdown FROM content_asset_parts
+    WHERE content_asset_id=$1 AND part='raw' AND part_revision_id=$2`,[input.assetId,input.rawRevision]);
+  if (!part) return 'superseded';
+  const raw=part.content_markdown, images=uploadedNoteImages(raw);
+  if (images.length!==texts.length || images.some((photo,index)=>photo.resourceId!==input.resourceIds[index])) return 'superseded';
+  const content=images.map((photo,index)=>raw.slice(photo.nodeStart,photo.nodeEnd)+'\n\n'+plainText(texts[index]!)).join('\n\n');
+  try { checkContentAssetParts({raw:content}); }
+  catch (error) {
+   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
+   throw error;
+  }
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined);
+  await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,content,true);
+  return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
   const photo=input.source==='single-image';
