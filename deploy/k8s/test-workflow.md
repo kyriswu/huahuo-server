@@ -56,11 +56,17 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 2. 迁移账号跑 `db-preflight`，验证已执行迁移编号与校验和；API 执行清单声明的只读 `external` 检查。
 3. 五个角色跑 `db-verify`，验收目标数据库结构与声明的字段、权限或数据断言。四个运行角色继续执行 `runtime`，验证实际依赖与运行配置。
 
-现有库发布校验上一次成功 SHA 和实际 Deployment digest。发现待执行 SQL、候选不兼容或实际部署偏离记录时停止。待执行迁移按 [测试发布步骤](README.md#从镜像到-pod) 评审并执行，确认完成后再验收镜像。已确认的空库按下文完成首次部署。
+现有库发布校验上一次成功 SHA 和各 Deployment 实际使用的 digest。发现待执行 SQL、候选不兼容或实际部署偏离记录时停止。待执行迁移按 [测试发布步骤](README.md#从镜像到-pod) 评审并执行，确认完成后再验收镜像。已确认的空库按下文完成首次部署。
 
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
-滚动更新前先对所有角色做服务端 dry-run。更新 Worker 后等待新 Pod 就绪、旧 Pod 退出，再依次更新 Scheduler、API 和 Admin。验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。完成后更新 `last-release.json`，Actions Summary 同时记录提交和镜像。中断时先比对实际 Deployment 与成功记录，再处理未完成的发布。
+滚动更新以候选 `scripts/release/plan.json` 的 `services` 为准。服务名为 `worker`、`scheduler`、`api-server`、`admin`、`h5`，不从共享镜像 digest 变化推定所有角色都需重启。只对选中的角色做更新 dry-run 和实际 image patch；多个角色仍按 Worker、Scheduler、API、Admin、H5 的顺序处理，选中 Worker 时保留新 Pod 就绪与旧 Pod 退出的交接检查。未选中的角色继续保留原 Deployment、配置和镜像；原有只读配置、数据库、依赖、就绪及并发变更检查继续执行。新增 SQL 仍要求选择全部四个数据库运行角色，停用的非必需 ENV 残留不会强制重启角色。
+
+`last-release.json` 的 `roleDigests` 分别记录各角色的成功镜像，`updatedRoles` 记录该次选择的服务。旧的单 digest 记录在首次使用时按当时已部署的四个或五个角色展开，核对真实 Deployment 一致后才允许继续。已有 `roleDigests` 的记录必须完整且与实际运行状态一致，不再使用顶层 `digest` 覆盖其他角色。顶层 SHA 表示最近一次成功发布，顶层 digest 表示该候选镜像，不代表所有容器均已更新到这一镜像。发布完成前再次核对全体角色应使用的 digest 和就绪状态，再原子替换成功记录；中断时保留此前成功记录，先查实际部分更新，不盲目重跑。
+
+验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。Actions 的固定成功回执仍为 `version/sha/status/digest`，不改变云助手或调用器的契约。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
+
+`roleDigests` 的键为 `worker`、`scheduler`、`api`、`admin` 及已部署时的 `h5`；清单中的 `api-server` 在执行器内映射为 `api`。首次选择性发布后，旧的仅支持统一 digest 的控制脚本会因基准不符而拒绝继续；回退控制代码时应保留逐角色记录的读取与校验，不能将顶层 digest 当成全体容器的镜像。
 
 ## 首次部署到指定空库
 
@@ -78,6 +84,8 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 ## H5 容器
 
-候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。先验证 H5 配置和构建产物、对 H5 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run；既有应用验收和切换后创建或滚动更新 H5，检查就绪与公开域名健康，再记录发布成功。已有 H5 的 digest 纳入下次基准校验，旧角色仍保留原有数据库与依赖门禁。
+候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。普通发布只有 `services` 包含 `h5` 才验证其候选配置、构建产物并创建或滚动更新 H5；仅包含 H5 源码不会使 Admin 等其他发布顺带更新 H5。首次增加 H5 必须在清单中显式选择它，移除已有 H5 仍需独立退役安排。
+
+选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 不论本次是否选中，均纳入逐角色基准核对、最终就绪和公开健康检查。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
 
 H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。
