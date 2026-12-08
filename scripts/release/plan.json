@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261208-image-interpretation-internal-label",
-  "baseRevision": "132b89121b5d5e0aee22ab410fb5eb6e42327466",
+  "id": "20261208-public-api-prefix",
+  "baseRevision": "1af7e742acbc033f58ac4bf4ea2b5fb11ef33334",
   "services": [
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只增加 Admin 标签标识，复用现有配置，无迁移或回填。"
+      "reason": "仅调整 API 公开路由前缀；不改变数据库结构、数据或任务载荷。"
     }
   },
   "configuration": {
