@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261208-image-note-interpretation",
-  "baseRevision": "e8cfbae01b7ca830776b15de13d5d407704522fa",
+  "id": "20261208-h5-privacy-example",
+  "baseRevision": "d4ec124d6e55724039d4dc4c3c9aed9f434917d9",
   "services": [
-    "worker",
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261208-image-note-interpretation/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有内容任务、资源、资产正文及首次纲要表。仅处理新建图片资产，无历史回填。"
+      "reason": "仅将 H5 占位页更新为用户隐私协议示例，无数据库结构或数据变化。"
     }
   },
   "configuration": {
