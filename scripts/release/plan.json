@@ -1,9 +1,8 @@
 {
   "version": 1,
   "id": "20261208-h5-common-gate",
-  "baseRevision": "0f89520c4c01be605216b337881f378266c9d2ff",
+  "baseRevision": "7e3a01c956002083f320c44475422cd34053b7f7",
   "services": [
-    "api-server",
     "h5"
   ],
   "database": {
@@ -11,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "将 H5 纳入统一发布配置门禁，并包含自上次成功发布以来的公开 API 路由前缀调整；无数据库结构、数据或任务载荷变化。"
+      "reason": "将 H5 纳入统一发布配置门禁；无数据库结构、数据、任务载荷或现有 API 契约变化。"
     }
   },
   "configuration": {
