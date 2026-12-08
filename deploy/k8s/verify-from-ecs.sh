@@ -101,6 +101,8 @@ fi
 
 with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
+update_h5=$with_h5
+prepared_state=
 
 gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
@@ -122,36 +124,37 @@ gateway_smoke() {
   rm -f -- "$response"
 }
 
+deployment_matches() {
+  local expected_digests="$1"
+  local deployment_names=()
+  read -r -a deployment_names <<<"$(jq -r 'keys | map("huahuo-" + .) | join(" ")' <<<"$expected_digests")"
+  kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
+    get deployment "${deployment_names[@]}" -o json |
+    python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository"
+}
+
 if [[ -n "$rollout" ]]; then
   stage=baseline
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
-  deployed_digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$last_release")
-  database_baseline=$(git -C "$source_dir" show "$sha:scripts/release/plan.json" | jq -er '.baseRevision')
-  if [[ "$sha" != "$deployed_sha" && "$database_baseline" != "$deployed_sha" ]]; then
-    printf '%s\n' 'The candidate plan must use the last successfully deployed ACK revision as its base.' >&2
-    exit 1
-  fi
-  baseline_roles=(huahuo-worker huahuo-scheduler huahuo-api huahuo-admin)
-  if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then
-    [[ "$with_h5" == true ]] || { printf '%s\n' 'Removing H5 requires a separate reviewed retirement.'; exit 1; }
-    baseline_roles+=(huahuo-h5)
-  fi
-  baseline_matches() {
-    kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
-      get deployment "${baseline_roles[@]}" -o json |
-      jq -e --arg image "$repository@$deployed_digest" --argjson count "${#baseline_roles[@]}" \
-        '[.items[] | .spec.template.spec.containers[0].image] | length==$count and all(.[]; .==$image)' >/dev/null
-  }
-  baseline_matches || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
+  had_h5=false
+  if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then had_h5=true; fi
+  prepared_state=$(git -C "$source_dir" show "$sha:scripts/release/plan.json" |
+    python3 -I "$control_dir/release-state.py" prepare --state "$last_release" --sha "$sha" \
+      --has-h5 "$with_h5" --had-h5 "$had_h5")
+  baseline_digests=$(jq -c '.roleDigests' <<<"$prepared_state")
+  read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
+  update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
+  deployment_matches "$baseline_digests" || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
   stage=setup
   db_target
   stage=gateway-preflight
   gateway_smoke
   h5_reserve=0
-  if [[ "$with_h5" == true ]]; then h5_reserve=360; fi
-  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))")
+  if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
+  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))" \
+    --services "${selected_services[@]}")
 fi
 
 cd -- "$source_dir"
@@ -167,8 +170,8 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=source
   verify_test_tip
 fi
-if [[ -n "$rollout" ]]; then stage=baseline; baseline_matches; fi
-if [[ "$with_h5" == true ]]; then
+if [[ -n "$rollout" ]]; then stage=baseline; deployment_matches "$baseline_digests"; fi
+if [[ "$update_h5" == true ]]; then
   stage=h5-preflight
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --env APP_ENV=test --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
@@ -195,9 +198,11 @@ if [[ -n "$rollout" ]]; then
   fi
   result=deployed
 fi
-if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
+if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
+fi
+if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-smoke
     curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
       https://h5-test.hzkeyouxiang.cn/health/ready |
@@ -209,6 +214,13 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   record_name=first-release.json
   if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
-  printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"}\n' "$sha" "$digest" >"$release_record"
+  if [[ -n "$rollout" ]]; then
+    python3 -I "$control_dir/release-state.py" record --sha "$sha" --digest "$digest" \
+      <<<"$prepared_state" >"$release_record"
+  else
+    python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" \
+      --has-h5 "$with_h5" >"$release_record"
+  fi
+  deployment_matches "$(jq -c '.roleDigests' "$release_record")"
   mv -- "$release_record" "$state_dir/$record_name"
 fi

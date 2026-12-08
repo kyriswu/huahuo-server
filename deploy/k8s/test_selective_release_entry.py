@@ -1,0 +1,334 @@
+"""Exercise the real ACK release entry against a closed, offline fake host."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CONTROL = Path(__file__).resolve().parent
+ROLES = ("worker", "scheduler", "api", "admin", "h5")
+REPOSITORY = "registry.invalid/huahuo/server"
+BASE_SHA, H5_SHA, ADMIN_SHA = (digit * 40 for digit in "123")
+BASE_DIGEST, H5_DIGEST, ADMIN_DIGEST = ("sha256:" + digit * 64 for digit in "abc")
+
+# Every potentially remote command is replaced. Unknown arguments fail instead
+# of falling through to a real Git remote, cluster, registry, or HTTP endpoint.
+HOST_STUB = r'''
+import json, os, sys
+from pathlib import Path
+
+command, args = Path(sys.argv[0]).name, sys.argv[1:]
+fixture = json.loads(Path(os.environ["FAKE_RELEASE_FIXTURE"]).read_text())
+def fail():
+    sys.exit(f"unexpected offline {command} invocation: {args!r}")
+
+if command == "flock":
+    if args != ["-n", "9"]:
+        fail()
+elif command == "git":
+    if args[:2] != ["-C", os.environ["HUAHUO_TEST_SOURCE_CHECKOUT"]]:
+        fail()
+    args = args[2:]
+    if args == ["fetch", "--quiet", "--no-tags", "origin", "refs/heads/test"]:
+        pass
+    elif args == ["rev-parse", "--verify", "FETCH_HEAD"]:
+        print(os.environ["FAKE_RELEASE_TIP"])
+    elif len(args) == 2 and args[0] == "show":
+        sha, separator, path = args[1].partition(":")
+        if not separator or path != "scripts/release/plan.json" or sha not in fixture:
+            fail()
+        print(json.dumps(fixture[sha]["plan"]))
+    elif len(args) == 3 and args[:2] == ["cat-file", "-e"]:
+        sha, separator, path = args[2].partition(":")
+        if not separator or path != "src/entrypoints/h5.ts" or sha not in fixture:
+            fail()
+        sys.exit(0 if fixture[sha]["h5"] else 1)
+    else:
+        fail()
+elif command == "kubectl":
+    expected = ["--context", "offline-test", "--namespace", "ns-applications", "--request-timeout=8s"]
+    if args[:len(expected)] != expected:
+        fail()
+    args = args[len(expected):]
+    if args[:2] != ["get", "deployment"] or args[-2:] != ["-o", "json"]:
+        fail()
+    names = args[2:-2]
+    allowed = {"huahuo-" + role for role in ("worker", "scheduler", "api", "admin", "h5")}
+    if not names or len(set(names)) != len(names) or not set(names) <= allowed:
+        fail()
+    cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+        json.loads((cluster / (name.removeprefix("huahuo-") + ".json")).read_text()) for name in names]}))
+elif command == "curl":
+    options, urls = {}, []
+    index = 0
+    while index < len(args):
+        argument = args[index]
+        if argument in ("--silent", "--show-error", "--fail", "-fsS"):
+            index += 1
+        elif argument in ("--noproxy", "--resolve", "--max-time", "-o", "-w") and index + 1 < len(args):
+            options[argument] = args[index + 1]
+            index += 2
+        elif argument.startswith("https://"):
+            urls.append(argument)
+            index += 1
+        else:
+            fail()
+    if len(urls) != 1 or options.get("--noproxy") != "*" or options.get("--max-time") not in ("5", "8"):
+        fail()
+    url = urls[0]
+    host = "h5-test.hzkeyouxiang.cn" if url.startswith("https://h5-test.") else "test-api.hzkeyouxiang.cn"
+    if options.get("--resolve") != host + ":443:127.0.0.1":
+        fail()
+    if url == "https://test-api.hzkeyouxiang.cn/api/v1/me/status":
+        if "-o" not in options or options.get("-w") != "%{http_code}":
+            fail()
+        Path(options["-o"]).write_text(json.dumps({"success": False, "error": {"code": "UNAUTHORIZED"}}))
+        print("401", end="")
+    elif url in ("https://test-api.hzkeyouxiang.cn/health/live", "https://test-api.hzkeyouxiang.cn/health/ready",
+                 "https://h5-test.hzkeyouxiang.cn/health/ready"):
+        if "-o" in options or "-w" in options:
+            fail()
+        print(json.dumps({"success": True, "data": {"service": "h5" if host.startswith("h5-") else "api-server",
+                                                   "status": url.rsplit("/", 1)[1]}}))
+    else:
+        fail()
+elif command == "docker":
+    prefix = ["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+              "--security-opt", "no-new-privileges:true", "--env", "APP_ENV=test", "--env", "SERVICE_ROLE=h5",
+              "--env", "HOST=0.0.0.0", "--env", "PORT=3000", "--env", "H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn"]
+    image = os.environ["HUAHUO_TEST_ACR_REPOSITORY"] + "@" + os.environ["FAKE_RELEASE_DIGEST"]
+    if args[:len(prefix)] != prefix or args[len(prefix):-1] != [image, "node", "--input-type=module", "-e"]:
+        fail()
+else:
+    fail()
+'''
+
+CHILD_STUB = r'''
+import argparse, json, os
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--context", required=True)
+parser.add_argument("--image", required=True)
+is_verifier = Path(__file__).name == "verify-candidate.py"
+if is_verifier:
+    parser.add_argument("--services", nargs="+", choices=("worker", "scheduler", "api-server", "admin", "h5"))
+    parser.add_argument("--rollout-existing", action="store_true", required=True)
+    parser.add_argument("--rollout-deadline", type=int, required=True)
+    parser.add_argument("--expected-db-host", required=True)
+    parser.add_argument("--expected-db-port", required=True)
+    parser.add_argument("--expected-database", required=True)
+    parser.add_argument("--failure-report", required=True)
+else:
+    parser.add_argument("--check-only", action="store_true")
+args = parser.parse_args()
+expected_image = os.environ["HUAHUO_TEST_ACR_REPOSITORY"] + "@" + os.environ["FAKE_RELEASE_DIGEST"]
+assert args.context == "offline-test" and args.image == expected_image
+if is_verifier:
+    assert (args.expected_db_host, args.expected_db_port, args.expected_database) == ("offline.db.invalid", "5432", "offline_test")
+    # Preserve the existing verifier CLI contract: absence of --services means
+    # the four database roles. H5 belongs to the separate child entry.
+    services = args.services if args.services is not None else ("worker", "scheduler", "api-server", "admin")
+    selected = ["api" if service == "api-server" else service for service in services if service != "h5"]
+else:
+    selected = [] if args.check_only else ["h5"]
+cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
+for role in selected:
+    path = cluster / (role + ".json")
+    deployment = json.loads(path.read_text())
+    deployment["metadata"]["generation"] += 1
+    deployment["metadata"]["resourceVersion"] = str(int(deployment["metadata"]["resourceVersion"]) + 1)
+    deployment["spec"]["template"]["spec"]["containers"][0]["image"] = args.image
+    deployment["status"]["observedGeneration"] = deployment["metadata"]["generation"]
+    path.write_text(json.dumps(deployment, sort_keys=True) + "\n")
+    with Path(os.environ["FAKE_RELEASE_UPDATES"]).open("a") as updates:
+        updates.write(json.dumps({"role": role, "image": args.image}) + "\n")
+'''
+
+
+def plan(services, base_revision):
+    return {"version": 1, "id": "offline-selective-release", "baseRevision": base_revision, "services": services,
+            "database": {"migrations": []}, "configuration": {"mode": "candidate", "changes": []}}
+
+
+class SelectiveReleaseEntryTests(unittest.TestCase):
+    def setUp(self):
+        if shutil.which("jq") is None:
+            self.skipTest("the release entry requires an existing jq installation")
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.control = root / "control"
+        self.control.mkdir()
+        shutil.copy2(CONTROL / "verify-from-ecs.sh", self.control)
+        if (CONTROL / "release-state.py").exists():
+            shutil.copy2(CONTROL / "release-state.py", self.control)
+        (self.control / "test-release-scope.py").write_text('print("server")\n')
+        (self.control / "build-and-push.sh").write_text(
+            '#!/usr/bin/env bash\nset -euo pipefail\n'
+            '[[ $# == 3 && "$1" == "$FAKE_RELEASE_TIP" && "$2" == "$HUAHUO_TEST_ACR_REPOSITORY" ]]\n'
+            'printf "%s@%s\\n" "$2" "$FAKE_RELEASE_DIGEST"\n')
+        for child in ("verify-candidate.py", "release-h5.py"):
+            (self.control / child).write_text(CHILD_STUB)
+        binaries = root / "bin"
+        binaries.mkdir()
+        for command in ("git", "kubectl", "curl", "docker", "flock"):
+            executable = binaries / command
+            executable.write_text("#!" + sys.executable + "\n" + HOST_STUB)
+            executable.chmod(0o755)
+        source = root / "source"
+        source.mkdir()
+        self.state = root / "state"
+        self.state.mkdir()
+        self.cluster = root / "cluster"
+        self.cluster.mkdir()
+        self.updates = root / "updates.jsonl"
+        for role in ROLES:
+            deployment = {
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": {"name": "huahuo-" + role, "namespace": "ns-applications", "uid": role + "-uid",
+                             "generation": 7, "resourceVersion": "101", "labels": {"app.kubernetes.io/component": role}},
+                "spec": {"replicas": 2, "selector": {"matchLabels": {"component": role}},
+                         "template": {"metadata": {"labels": {"component": role}, "annotations": {"fixture": "preserve"}},
+                                      "spec": {"serviceAccountName": "sa-huahuo-server", "containers": [
+                                          {"name": role, "image": f"{REPOSITORY}@{BASE_DIGEST}",
+                                           "env": [{"name": "SERVICE_ROLE", "value": role}],
+                                           "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}}}]}}},
+                "status": {"observedGeneration": 7, "replicas": 2, "updatedReplicas": 2,
+                           "readyReplicas": 2, "availableReplicas": 2}}
+            (self.cluster / (role + ".json")).write_text(json.dumps(deployment, sort_keys=True) + "\n")
+        fixture = root / "fixture.json"
+        fixture.write_text(json.dumps({
+            BASE_SHA: {"h5": True, "plan": plan(list(ROLES), BASE_SHA)},
+            H5_SHA: {"h5": True, "plan": plan(["h5"], BASE_SHA)},
+            ADMIN_SHA: {"h5": True, "plan": plan(["admin"], H5_SHA)},
+        }))
+        self.env = {
+            **os.environ, "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+            "HUAHUO_TEST_SOURCE_CHECKOUT": str(source), "HUAHUO_TEST_ACR_REPOSITORY": REPOSITORY,
+            "HUAHUO_TEST_ACK_CONTEXT": "offline-test", "HUAHUO_TEST_ACK_STATE_DIR": str(self.state),
+            "HUAHUO_TEST_ACK_BOOTSTRAP_EMPTY_DB": "false", "HUAHUO_TEST_ACK_SMOKE_ENV": "",
+            "HUAHUO_TEST_ACK_EXPECTED_DB_HOST": "offline.db.invalid", "HUAHUO_TEST_ACK_EXPECTED_DB_PORT": "5432",
+            "HUAHUO_TEST_ACK_EXPECTED_DATABASE": "offline_test", "FAKE_RELEASE_FIXTURE": str(fixture),
+            "FAKE_RELEASE_CLUSTER": str(self.cluster), "FAKE_RELEASE_UPDATES": str(self.updates),
+        }
+
+    def initial_record(self, *, legacy):
+        record = {"version": 1, "sha": BASE_SHA, "status": "deployed", "digest": BASE_DIGEST}
+        if not legacy:
+            record["roleDigests"] = {role: BASE_DIGEST for role in ROLES}
+        (self.state / "first-release.json").write_text(json.dumps(record))
+
+    def snapshot(self):
+        return {role: (self.cluster / (role + ".json")).read_bytes() for role in ROLES}
+
+    def run_release(self, sha, digest):
+        return subprocess.run(
+            ["bash", str(self.control / "verify-from-ecs.sh"), sha, "--rollout"],
+            env={**self.env, "FAKE_RELEASE_TIP": sha, "FAKE_RELEASE_DIGEST": digest},
+            capture_output=True, text=True, timeout=20)
+
+    def release(self, sha, digest):
+        result = self.run_release(sha, digest)
+        logs = "\n".join(path.read_text() for path in self.state.glob("verify.*"))
+        self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}\n{logs}")
+        receipt = {"version": 1, "sha": sha, "status": "deployed", "digest": digest}
+        self.assertEqual(result.stdout, json.dumps(receipt, separators=(",", ":")) + "\n")
+
+    def assert_state_digests(self, sha, digest, expected):
+        record = json.loads((self.state / "last-release.json").read_text())
+        self.assertEqual(record["sha"], sha)
+        self.assertEqual(record["digest"], digest)
+        actual = {role: json.loads(raw)["spec"]["template"]["spec"]["containers"][0]["image"].split("@", 1)[1]
+                  for role, raw in self.snapshot().items()}
+        self.assertEqual(record.get("roleDigests"), expected)
+        self.assertEqual(record["roleDigests"], actual)
+
+    def test_legacy_h5_only_release_preserves_every_database_deployment(self):
+        self.initial_record(legacy=True)
+        before = self.snapshot()
+
+        self.release(H5_SHA, H5_DIGEST)
+
+        after = self.snapshot()
+        for role in ROLES[:-1]:
+            with self.subTest(unselected_role=role):
+                self.assertEqual(after[role], before[role], f"H5-only release changed {role} Deployment")
+        self.assertNotEqual(after["h5"], before["h5"])
+        with self.subTest(private_state="legacy record expands to per-role digests"):
+            self.assert_state_digests(H5_SHA, H5_DIGEST, {role: H5_DIGEST if role == "h5" else BASE_DIGEST for role in ROLES})
+        with self.subTest(actual_updates="only H5"):
+            self.assertEqual([json.loads(line)["role"] for line in self.updates.read_text().splitlines()], ["h5"])
+
+    def test_admin_after_h5_accepts_mixed_baseline_and_does_not_roll_h5_source(self):
+        self.initial_record(legacy=False)
+        original = self.snapshot()
+        self.release(H5_SHA, H5_DIGEST)
+        after_h5 = self.snapshot()
+
+        self.release(ADMIN_SHA, ADMIN_DIGEST)
+
+        after_admin = self.snapshot()
+        for role in ("worker", "scheduler", "api"):
+            with self.subTest(unselected_role=role):
+                self.assertEqual(after_admin[role], original[role], f"selective releases changed {role} Deployment")
+        with self.subTest(unselected_role="h5 during Admin-only release"):
+            self.assertEqual(after_admin["h5"], after_h5["h5"], "H5 source presence must not select an H5 rollout")
+        self.assertNotEqual(after_admin["admin"], after_h5["admin"])
+        with self.subTest(private_state="mixed baseline survives next release"):
+            self.assert_state_digests(ADMIN_SHA, ADMIN_DIGEST,
+                                     {**{role: BASE_DIGEST for role in ROLES}, "h5": H5_DIGEST, "admin": ADMIN_DIGEST})
+        with self.subTest(actual_updates="H5 then Admin only"):
+            self.assertEqual([json.loads(line)["role"] for line in self.updates.read_text().splitlines()], ["h5", "admin"])
+
+    def test_drifted_unselected_role_rejects_before_update_and_preserves_success_record(self):
+        self.initial_record(legacy=False)
+        first_record = (self.state / "first-release.json").read_bytes()
+        last_release = self.state / "last-release.json"
+        last_release.write_bytes(first_record)
+        worker_path = self.cluster / "worker.json"
+        worker = json.loads(worker_path.read_text())
+        worker["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{ADMIN_DIGEST}"
+        worker_path.write_text(json.dumps(worker, sort_keys=True) + "\n")
+        before = self.snapshot()
+
+        result = self.run_release(H5_SHA, H5_DIGEST)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout), {"version": 1, "sha": H5_SHA, "status": "failed", "stage": "baseline"})
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.updates.exists(), "baseline drift must fail before any Deployment update")
+        self.assertEqual(last_release.read_bytes(), first_record)
+        self.assertEqual((self.state / "first-release.json").read_bytes(), first_record)
+
+    def test_invalid_plan_selection_rejects_without_updates_or_a_success_record(self):
+        self.initial_record(legacy=True)
+        first_record = (self.state / "first-release.json").read_bytes()
+        before = self.snapshot()
+        fixture_path = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        fixture = json.loads(fixture_path.read_text())
+
+        for services in ([], ["h5", "h5"], ["api"], ["migrate"]):
+            with self.subTest(services=services):
+                fixture[H5_SHA]["plan"]["services"] = services
+                fixture_path.write_text(json.dumps(fixture))
+
+                result = self.run_release(H5_SHA, H5_DIGEST)
+
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(json.loads(result.stdout),
+                                 {"version": 1, "sha": H5_SHA, "status": "failed", "stage": "baseline"})
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(self.updates.exists(), "invalid selection must fail before any Deployment update")
+                self.assertFalse((self.state / "last-release.json").exists())
+                self.assertEqual((self.state / "first-release.json").read_bytes(), first_record)
+
+
+if __name__ == "__main__":
+    unittest.main()
