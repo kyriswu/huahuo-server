@@ -39,7 +39,7 @@
 | 字段 | 约定 |
 | --- | --- |
 | `id` / `baseRevision` | 发布编号 / 目标实际成功部署的完整 SHA；宿主在发布锁内再次核对 |
-| `services` | 本次实际更新的角色，1–4个；未列出的角色保留成功镜像、配置和容器。共享变更列全受影响角色；新增SQL迁移暂仍要求四角色 |
+| `services` | 本次实际更新的角色，1–5个：API、Admin、Worker、Scheduler、H5；未列出的角色保留成功镜像、配置和容器。共享变更列全受影响角色；新增SQL迁移暂仍要求四个数据库运行角色 |
 | `database.migrations` | 相对基准新增 SQL 的完整文件名清单；没有变化填 `[]` |
 | `database.verifySql` | 本期 `scripts/release/changes/<id>/verify-db.sql`；有 SQL 或数据库代码变化必须提供 |
 | `database.dataChange` | `none`、`inline` 或 `separate`；后两种必须说明理由 |
@@ -92,7 +92,7 @@ SELECT 'expected_column' AS check_name, EXISTS (
 1. **预检（含构建、配置）**：核对目标、发布锁、当前成功 SHA 与计划基准，以及控制代码与业务候选来源；获取候选提交、构建不可变镜像；确定配置快照。五角色 `release-gate config`，`migrate` 角色 `db-preflight`，必要的 `external` 检查。认证冒烟所需凭据要在写库前准备并验证。
 2. **迁移**：一次性 `migrate` 服务运行现有 `dist/entrypoints/migrate.js`；显式 `--no-deps`，不隐式启动或替换业务容器。无待执行项时返回空清单并显示“无需执行”，仍保留本阶段的校验结果。
 3. **迁移验收**：五角色执行 `release-gate db-verify`；四运行角色执行 `release-gate runtime`。候选的完整 schema/runtime settings 检查放在迁移后，避免先要求一个尚未创建的字段。
-4. **容器切换退出**：只更新清单`services`中的角色，顺序仍为Worker、Scheduler、API、Admin；API未列出时不进行API切流。候选健康通过才接流；旧服务使用下述数据库排空预算。Admin 试跑允许中断，不增加持久化或恢复机制。
+4. **容器切换退出**：只更新清单`services`中的角色，顺序为Worker、Scheduler、API、Admin、H5；API未列出时不进行API切流。候选健康通过才接流；旧服务使用下述数据库排空预算。Admin 试跑允许中断，不增加持久化或恢复机制。测试 ACK 的实际更新与逐角色记录格式见 [ACK 发布说明](../../deploy/k8s/test-workflow.md)。
 5. **冒烟清理**：运行清单指定的验收。认证模式调用已有固定六次 GET，缺少/过期凭据必须失败。通过后才清理未使用旧应用镜像，保留当前与上一个成功版，并记录实际 SHA、镜像、配置摘要、迁移编号、验收范围和是否发生强制退出。
 
 以上五阶段从进入远端发布开始。此前的 checkout、源分支、CI 或 OIDC 校验失败由 Actions 对应步骤显示，此时远端发布未开始，不生成虚假的 N/5 进度。收到远端阶段记录后，失败显示“已完成 N/5”、当前失败阶段及未执行阶段，不能把尚未执行的步骤标为通过。如果旧协议或本次调用只提供终态结果，只报告“终态复核”及能够证明的状态，不据此伪造五步执行过程。
