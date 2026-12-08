@@ -1,4 +1,6 @@
 import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
+import { AgentOutlineProvider } from '../../src/modules/funasr/outline-provider.js';
+import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
 import { LinkExtractionJobs } from '../../src/modules/content-assets/link-import.js';
 import { LinkImageInterpretations } from '../../src/modules/content-assets/link-image-interpretation.js';
 import {LinkError,LinkExtractor} from '../../src/lib/link-extraction/index.js';
@@ -205,12 +207,16 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect((await root.query('SELECT source_revision FROM ai_template_runs WHERE id=$1',[outlineId])).rows[0].source_revision).toBe(saved.parts.raw!.partRevisionId);
  }finally{await api.close();}
 });
-it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('generates outlines for newly imported Xiaohongshu image notes (%s)',async mode=>{
+it.each(['images','long','retry','caption','legacy','badImage','badHost'] as const)('generates outlines for newly imported Xiaohongshu image notes (%s)',async mode=>{
  const f=await fixture();
  const directory=await mkdtemp(join(tmpdir(),'link-images-test-'));
  const blobs=new MockOssStorageAdapter(directory);
- const interpreted=['第一张公告的正文','第二张草地上的小猫','第三张牌子上的文字'];
+ const interpreted=mode==='long'
+  ? Array.from({length:9},(_,i)=>i===0?'第一张长图'.padEnd(9995,'文'):`甲乙🐈 第${i+1}张长图`.padEnd(2100,'字'))
+  : ['第一张公告的正文','第二张草地上的小猫','第三张牌子上的文字'];
+ const retriesOutline=mode==='retry'||mode==='long';
  const modelCalls:string[]=[];
+ const automaticInputs:{runId:string;text:string}[]=[];
  const manualInputs:string[]=[];
  const upstream=createServer(async (request,response)=>{
   const chunks:Buffer[]=[];
@@ -219,6 +225,16 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
   expect(request.headers['x-huahuo-user-id']).toBe(f.userId);
   expect(request.headers['x-huahuo-session-id']).toBe(f.scope.sessionId);
   if(request.url==='/internal/v1/ai-template-runs'){
+   const runId=request.headers['x-idempotency-key'];
+   if(typeof runId==='string'){
+    automaticInputs.push({runId,text:input.text});
+    if(retriesOutline&&automaticInputs.length===1){
+     response.writeHead(429).end();
+     return;
+    }
+    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'基于原帖全部图片的纲要'}));
+    return;
+   }
    manualInputs.push(input.text);
    response.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text:'手动生成的纲要'}));
    return;
@@ -240,7 +256,7 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
  const storage=new StorageService(worker,workerConfig,blobs);
  const assetService=new ContentAssetService(worker,'',workerConfig);
  const api=await buildApiServer({config:{...cfg,agentBaseUrl:workerConfig.agentBaseUrl}});
- const images=['https://sns-img.xhscdn.com/z.png','https://sns-img.xhscdn.com/a.png','https://sns-img.xhscdn.com/y.png'];
+ const images=['z','a','y','b','x','c','w','d','v'].slice(0,interpreted.length).map(name=>`https://sns-img.xhscdn.com/${name}.png`);
  if(mode==='badHost')images[1]='https://xhscdn.com.example.test/a.png';
  const download=vi.fn(async (_url:string,file:string)=>{
   const fixture=mode==='badImage' && download.mock.calls.length===2
@@ -253,8 +269,8 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
  const metadata=vi.fn<typeof fetch>(async()=>Response.json({code:0,data:[{note_list:[{id:noteId,title:'小红书笔记',type:'normal',desc,
   images_list:images.map(url=>({url}))}]}]}));
  const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
- const generate=vi.fn(async()=> '基于原帖全部图片的纲要');
- const outline=new RecordingOutlineJobs(worker,{generate},assetService,upstreamImages);
+ const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl));
+ const outline=new RecordingOutlineJobs(worker,provider,assetService,upstreamImages);
  const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,linkJobs);
  const claim=async(id:string)=>{
   const attempt=await runner.claim(id,randomUUID());
@@ -292,10 +308,9 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
    expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'failed',error:{code:'LINK_IMAGE_INTERPRETATION_FAILED'}}});
    expect(modelCalls).toHaveLength(mode==='badImage'?1:0);
    expect(download).toHaveBeenCalledTimes(mode==='badImage'?2:0);
-   expect(generate).not.toHaveBeenCalled();
+   expect(automaticInputs).toEqual([]);
   }else{
-   if(mode==='retry'){
-    generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
+   if(retriesOutline){
     await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_PROVIDER_REJECTED'});
     await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
     await runner.fail(attempt,'LINK_OUTLINE_PROVIDER_REJECTED',true);
@@ -303,21 +318,21 @@ it.each(['images','retry','caption','legacy','badImage','badHost'] as const)('ge
     expect(retry.statusCode,retry.body).toBe(200);
     await runner.execute(await claim(outlineId));
    }else await runner.execute(attempt);
+   const text=mode==='caption'||mode==='legacy'?result.markdown:interpreted.join('\n\n');
    if(mode==='caption'||mode==='legacy'){
     expect(download).not.toHaveBeenCalled();
-    expect(generate).toHaveBeenCalledWith(outlineId,expect.objectContaining({text:result.markdown}),expect.any(AbortSignal),expect.anything());
    }else{
     expect(download.mock.calls.map(call=>call[0])).toEqual(images);
-    expect(modelCalls).toHaveLength(3);
-    expect(generate).toHaveBeenLastCalledWith(outlineId,expect.objectContaining({text:interpreted.join('\n\n')}),expect.any(AbortSignal),expect.anything());
+    expect(modelCalls).toHaveLength(images.length);
    }
+   expect(automaticInputs).toEqual(Array.from({length:retriesOutline?2:1},()=>({runId:outlineId,text})));
    expect(await get()).toMatchObject({markdown:result.markdown,outline:{state:'succeeded',markdown:'基于原帖全部图片的纲要'}});
    const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
    expect(saved.outlineSelection).toMatchObject({itemKey:'smart_outline',runId:outlineId});
    const manual=await generateManually(rawRevision);
    expect(manual.statusCode,manual.body).toBe(200);
    expect(manual.json().data.result).toMatchObject({sourceRevision:rawRevision,outlineMarkdown:'手动生成的纲要'});
-   expect(manualInputs).toEqual([mode==='caption'||mode==='legacy'?result.markdown:interpreted.join('\n\n')]);
+   expect(manualInputs).toEqual([text]);
    if(mode==='images'){
     const edited=await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'raw','人工补充的新正文',saved.etag,randomUUID());
     const stale=await generateManually(rawRevision);
