@@ -25,13 +25,14 @@ import { RagImageLinks } from '../modules/rag/image-links.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {DocumentCallbacks} from '../modules/ingestion/document-callbacks.js';
 import { registerInternalRoutes } from '../http/internal-routes.js';
+import { registerPublicApi } from '../http/public-api.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
 import { HomeBanners } from '../modules/home-banners/service.js';
 import { registerHomeBannerRoutes } from '../modules/home-banners/routes.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
-import { publicAppConfigPath, registerAppConfigRoutes } from '../modules/app-configs/routes.js';
+import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
@@ -56,7 +57,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && path !== publicAppConfigPath) {
+   if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
  });
@@ -120,7 +121,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
  registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
- registerAppConfigRoutes(app, new AppConfigs(pool));
+ registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, new AppConfigs(pool)));
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);

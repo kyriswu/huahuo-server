@@ -44,6 +44,12 @@ Web 会话刷新在数据库提交后标记旧摘要失效，并写入新令牌�
 
 配置仅为 `HUAHUO_STUDIO_AUTH_ENABLED`、`HUAHUO_STUDIO_ORIGIN`、`HUAHUO_AGENT_PUBLIC_PATH`。生产关闭 Studio；测试按需要开启。移除代理 Dashboard 后，没有 Dashboard 分支开关或分支探测脚本。
 
+## 统一公开业务路由
+
+无需用户身份的业务接口统一使用 `/api/v1/public/`。模块通过 `registerPublicApi` 注册相对路径，应用为这些路由设置 `publicApi: true` 与 OpenAPI `security: []`，并跳过用户运行配置加载。公开处理函数只访问共享公开数据，不读取用户 scope。App 展示配置的唯一应用路径是 `GET /api/v1/public/app-config`，旧 `/api/v1/app-config` 不保留兼容。
+
+宿主入口对该前缀不执行用户鉴权子请求，保留完整路径交给 Server；未知路径由应用返回 404。公开入口仍清除客户端自报身份、Authorization、Cookie 及旧 ServiceKey，不能把前缀后的内容重写为受保护、内部或管理路径。前缀之外继续沿用既有鉴权。宿主配置独立维护，不随应用发布或放入本仓库。
+
 ## 公开与内部业务边界
 
 - `/api/v1/...` 使用 Server 原路径；登录/刷新、健康、公钥及已有能力令牌路径按原方法和签名规则处理。
