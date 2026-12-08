@@ -125,7 +125,8 @@ export class LinkExtractionJobs {
       const scope = {userId:task.user_id,sessionId,authMethod,traceId:task.trace_id};
       return await engine.finish(attempt,hash(body.markdown),Buffer.byteLength(body.markdown),async tx => {
         const asset = await this.assets.saveExtractedLink(tx,scope,url,body);
-        const outlineTaskId = await enqueueLinkOutline(tx,scope,asset,thoughts);
+        const interpretImages = body.platform==='xiaohongshu' && body.contentType==='article' && body.imageOnly===true;
+        const outlineTaskId = await enqueueLinkOutline(tx,scope,asset,thoughts,interpretImages);
         await tx.query(`INSERT INTO content_jobs
           (task_id,content_asset_id,content_asset_revision_id,operation,source_platform,source_content_type,outline_task_id)
           VALUES ($1,$2,$3,'import',$4,$5,$6)`,

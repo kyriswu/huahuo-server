@@ -141,7 +141,10 @@ async function mapNote(data: unknown, id: string, loadVideo: () => Promise<unkno
     return {title, nodes:[{kind:'media',format:'video',id,url} satisfies LinkNode]};
   }
   if (item.type !== 'normal') throw new LinkError('LINK_ACCESS_UNKNOWN');
-  return {title, nodes:gallery(desc,list(item.images_list).map(i => string(object(i).url) || string(object(i).original)))};
+  const caption = desc.replace(/#[^#\r\n]+\[话题\]#/gu, ' ')
+    .replace(/(?:^|\s)#[\p{L}\p{M}\p{N}_-]+#?(?=\s|$)/gu, ' ').trim();
+  return {title, nodes:gallery(desc,list(item.images_list).map(i => string(object(i).url) || string(object(i).original))),
+    ...(!caption && {imageOnly:true as const})};
 }
 const endpoints = {
   xiaohongshu:{ path:'xiaohongshu/get-note-detail/v1', key:'noteId', id:/\/(?:explore|discovery\/item)\/([a-f\d]{24})(?:\/|$)/iu },

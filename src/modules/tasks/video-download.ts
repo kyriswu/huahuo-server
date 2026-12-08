@@ -84,10 +84,11 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   throw downloadError(lastError);
 }
 
-async function mediaResponse(input: string, signal: AbortSignal) {
+async function mediaResponse(input: string, signal: AbortSignal, validateUrl?: (url: URL) => void) {
   let url: URL;
   try { url = new URL(input); } catch { throw downloadError('VIDEO_DOWNLOAD_URL_INVALID'); }
   for (let hop = 0; hop <= 5; hop++) {
+    validateUrl?.(url);
     const response = await responseFor(url, signal);
     const status = response.statusCode ?? 0;
     if (redirects.has(status) && response.headers.location && hop < 5) {
@@ -106,11 +107,16 @@ async function mediaResponse(input: string, signal: AbortSignal) {
 }
 
 /** Download one direct media URL into a new private file. Link candidates share a byte budget. */
-export async function downloadVideo(input: string, target: string, signal: AbortSignal, budget?: DownloadBudget): Promise<void> {
+export function downloadVideo(input: string, target: string, signal: AbortSignal, budget?: DownloadBudget): Promise<void> {
+  return downloadMedia(input,target,signal,budget);
+}
+
+export async function downloadMedia(input: string, target: string, signal: AbortSignal, budget?: DownloadBudget,
+  validateUrl?: (url: URL) => void): Promise<void> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]);
   const headerTimeout = new AbortController();
   const timer = budget && setTimeout(() => headerTimeout.abort(downloadError('VIDEO_DOWNLOAD_TIMEOUT')), 8_000);
-  const response = await mediaResponse(input, AbortSignal.any([deadline, headerTimeout.signal]))
+  const response = await mediaResponse(input, AbortSignal.any([deadline, headerTimeout.signal]),validateUrl)
     .finally(() => clearTimeout(timer));
   if (nonMediaMime.test(response.headers['content-type'] ?? '')) {
     response.destroy();
