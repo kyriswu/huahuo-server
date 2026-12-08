@@ -383,7 +383,7 @@ def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMM
     return updated
 
 
-def prepare_rollout(context, workloads, image):
+def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER):
     check_shared_resources(context, workloads)
     deployments = {}
     pods = {}
@@ -413,7 +413,7 @@ def prepare_rollout(context, workloads, image):
         deployments[role] = deployment
         # An image-only patch preserves the live configuration. Verify against that same configuration.
         pods[role] = {**template, "containers": [{**containers[0], "image": image}]}
-    for role in RELEASE_ORDER:
+    for role in roles:
         patch_image(context, role, deployments[role], image, dry_run=True)
     return deployments, pods
 
@@ -489,7 +489,7 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline):
         time.sleep(min(2, remaining_rollout_time(deadline)))
 
 
-def deploy_existing(context, deployments, image, timeout):
+def deploy_existing(context, deployments, image, timeout, *, roles=RELEASE_ORDER):
     deadline = time.monotonic() + timeout
     # Reconfirm the dry-run targets before the first patch. Each patch tests identity and generation again.
     for role in RELEASE_ORDER:
@@ -497,8 +497,8 @@ def deploy_existing(context, deployments, image, timeout):
         expected = deployments[role]["metadata"]
         if any(current["metadata"][key] != expected[key] for key in ("uid", "generation")):
             raise VerificationError(f"{role} Deployment changed after preflight")
-    updated_deployments = {}
-    for role in RELEASE_ORDER:
+    updated_deployments = dict(deployments)
+    for role in roles:
         deployment = deployments[role]
         old_pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
         old_uids = {pod["metadata"]["uid"] for pod in old_pods if not pod_uses_image(pod, role, image)}
@@ -519,6 +519,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
     parser.add_argument("--image", required=True, help="Image pinned by sha256 digest")
+    parser.add_argument("--services", nargs="+", choices=("api-server", "worker", "scheduler", "admin", "h5"),
+                        help="Reviewed plan services to update; H5 is released by the caller")
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
@@ -535,6 +537,12 @@ def main():
         parser.error("--rollout-timeout requires --rollout-existing and must be between 1 and 3900 seconds")
     if args.rollout_deadline is not None and not args.rollout_existing:
         parser.error("--rollout-deadline requires --rollout-existing")
+    roles = RELEASE_ORDER
+    if args.services is not None:
+        if not args.rollout_existing or len(set(args.services)) != len(args.services):
+            parser.error("--services requires --rollout-existing and unique services")
+        selected = {"api" if service == "api-server" else service for service in args.services}
+        roles = tuple(role for role in RELEASE_ORDER if role in selected)
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -552,7 +560,7 @@ def main():
         if args.bootstrap_empty_db:
             check_initial_cluster(args.context, workloads)
         if args.rollout_existing:
-            deployments, live_pods = prepare_rollout(args.context, workloads, args.image)
+            deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles)
             pods.update(live_pods)
         for role in ROLES:
             check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing)
@@ -573,7 +581,7 @@ def main():
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
                 raise VerificationError("not enough command time remains for the rollout and gateway check")
             try:
-                deploy_existing(args.context, deployments, args.image, rollout_timeout)
+                deploy_existing(args.context, deployments, args.image, rollout_timeout, roles=roles)
             except VerificationError as error:
                 error.diagnostic = {"reason": "ROLLOUT_FAILED"}
                 raise
