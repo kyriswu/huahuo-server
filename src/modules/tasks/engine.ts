@@ -83,9 +83,10 @@ export class TaskEngine {
   const retry=retryable&&t.attempt_no-t.resume_count<t.max_attempts&&t.external_state==='none',delay=retryDelay(t.attempt_no-t.resume_count);
   const state=t.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed';
   await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt,code]);
+  const outline=t.kind===initialOutlineKind||t.kind===recordingOutlineKind||t.kind===linkOutlineKind;
+  if(outline && (state==='failed'||code==='LINK_OUTLINE_PROVIDER_REJECTED'))await failRecordingOutlineRun(tx,t.id,code);
   if(state==='failed'){
-   if(t.kind===initialOutlineKind||t.kind===recordingOutlineKind||t.kind===linkOutlineKind)await failRecordingOutlineRun(tx,t.id,code);
-   await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable});
+   await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable:retryable || (outline && code==='AUTH_SESSION_EXPIRED')});
   }
   else{
    await tx.query("UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$5*interval '1 millisecond' WHERE id=$1",[t.id,state,code,retryable,delay]);

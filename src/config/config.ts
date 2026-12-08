@@ -1,5 +1,4 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
-import { loadRecordingOutlineConfig, type RecordingOutlineSettings } from './recording-outline.js';
 import type { QueueName } from '../modules/tasks/model.js';
 import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
@@ -22,7 +21,6 @@ export interface AppConfig {
   telemetry: TelemetryConfig;
   processingNodes: ProcessingNodesConfig;
   funAsr?: FunAsrWorkflowConfig;
-  recordingOutline?: RecordingOutlineSettings;
   runtimeRevision: number;
   uploadHardMaxBytes: number;
   taskPolicy: { maxAttempts:number;retryBaseMs:number;retryMaxMs:number;concurrency:Record<QueueName,number> };
@@ -248,12 +246,11 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   }
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
-    agentBaseUrl: role === 'api-server' ? loadAgentBaseUrl(env) : undefined,
+    agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     metrics: loadMetricsConfig(role, env),
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
-    recordingOutline: role==='worker' ? loadRecordingOutlineConfig(env) : undefined,
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{...defaultTaskConcurrency}},
     queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),

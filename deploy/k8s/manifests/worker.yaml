@@ -25,6 +25,7 @@ spec:
       labels:
         app.kubernetes.io/name: huahuo-server
         app.kubernetes.io/component: worker
+        huahuo.io/agent-trusted: "true"
     spec:
       serviceAccountName: sa-huahuo-server
       automountServiceAccountToken: false

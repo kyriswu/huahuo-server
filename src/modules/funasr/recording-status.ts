@@ -33,7 +33,7 @@ export const AssetProcessingSchema = Type.Object({
 },Strict);
 
 interface Row {
-  id: string; has_text: boolean; asr_unknown: boolean;
+  id: string; has_text: boolean; outline_safe_to_retry: boolean; asr_unknown: boolean;
   prepare_task: string | null; prepare_state: TaskState | null; prepare_error: string | null; prepare_retryable: boolean;
   asr_applied: boolean; source_current: boolean;
   asr_state: TaskState | null; asr_task: string | null; asr_error: string | null;
@@ -66,7 +66,7 @@ function status(row: Row): RecordingProcessingStatus {
     result.failedStage = outline ? 'outline' : 'transcription';
     result.errorCode = (outline ? row.outline_error : row.asr_error) ?? 'RECORDING_PROCESSING_FAILED';
     // Finishing a local task does not prove a submitted remote job failed.
-    if (outline || !row.asr_unknown) {
+    if (outline ? row.outline_safe_to_retry : !row.asr_unknown) {
       result.allowedActions = ['retry'];
     }
   } else result.stage = outline ? 'outlining' : 'transcribing';
@@ -83,7 +83,8 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
           AND r.user_id=a.user_id AND r.status='ready' AND r.object_version=v.source_version AND a.source_id=v.source_resource_id::text) AS source_current,
       trim(p.content_markdown) <> '' AS has_text, asr.id AS asr_task, asr.state AS asr_state, asr.error_code AS asr_error,
       outline.id AS outline_task, outline.state AS outline_state, outline.error_code AS outline_error,
-      run.id AS run_id
+      CASE WHEN run.state='succeeded' THEN run.id END AS run_id,
+      (run.id IS NULL OR (run.state='failed' AND run.error_code='RECORDING_OUTLINE_PROVIDER_REJECTED')) AS outline_safe_to_retry
     FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,t.retryable,j.raw_revision_id,j.audio_resource_id,j.source_resource_id,j.source_version
       FROM video_transcription_jobs j JOIN tasks t ON t.id=j.task_id AND t.user_id=a.user_id
@@ -100,7 +101,7 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
     LEFT JOIN LATERAL (SELECT t.* FROM tasks t WHERE t.user_id=a.user_id AND t.kind='content-asset.recording-outline'
       AND t.external_reference='recording-outline:'||a.content_asset_id::text||':'||p.part_revision_id::text
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) outline ON true
-    LEFT JOIN ai_template_runs run ON run.id=outline.id AND run.user_id=a.user_id AND run.state='succeeded'
+    LEFT JOIN ai_template_runs run ON run.id=outline.id AND run.user_id=a.user_id
     WHERE a.content_asset_id=ANY($1::uuid[]) AND a.user_id=$2 AND a.asset_kind='audio'
       AND a.state='active' AND (a.source_kind='recorder_card' OR (v.id IS NOT NULL AND (
         (v.raw_revision_id=p.part_revision_id AND a.processing_status IN ('processing','failed'))

@@ -284,7 +284,7 @@ async function workflow(early: boolean, longRecording = false) {
   return startWorkflow(await fakeFunAsr(early, longRecording));
 }
 
-interface WorkflowOptions { replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean }
+interface WorkflowOptions { agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
 async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
@@ -302,7 +302,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
     ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
-    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: 'content',
+    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: options.agentOrigin ? 'content,ai' : 'content',
+    HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
     ...(ackNodePool && {
@@ -597,7 +598,13 @@ describe('Douyin share link to transcript', () => {
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
   it('queues one recorder outline for the newly transcribed raw revision when the callback is replayed', async () => {
-    const scenario = await workflow(true);
+    const calls: {headers:IncomingMessage['headers'];body:unknown}[]=[];
+    const agent = await listenFunAsr(async (req,res) => {
+      expect(req.url).toBe('/internal/v1/ai-template-runs');
+      calls.push({headers:req.headers,body:JSON.parse((await raw(req)).toString('utf8'))});
+      return json(res,200,{text:'录音纲要'});
+    });
+    const scenario = await startWorkflow(await fakeFunAsr(true,false),undefined,{agentOrigin:agent.base});
     // Seed the post-archive source before dispatch; this fixture uses local storage
     // so it can run the real ASR worker without a recording card or a cloud bucket.
     const sourceId = [randomUUID(),'sample.wav'].map(value => Buffer.from(value).toString('base64url')).join('.');
@@ -618,6 +625,19 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(queued).toEqual([{id:expect.any(String),external_reference:`recording-outline:${scenario.contentAssetId}:${writtenRevision}`,intents:1}]);
     expect(await scenario.funasr.deliver()).toBe(204);
     expect(await outlines()).toEqual(queued);
+    const outlineId = queued[0]!.id;
+    await scenario.dispatchIfDue(outlineId);
+    await vi.waitFor(async () => {
+      agent.verify();
+      expect(await scenario.state(outlineId)).toBe('succeeded');
+    },{timeout:6000});
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers).toMatchObject({'x-huahuo-user-id':asset!.user_id,
+      'x-huahuo-session-id':scenario.headers['x-huahuo-session-id'],'x-huahuo-auth-method':'bearer','x-idempotency-key':outlineId});
+    expect(calls[0]!.headers.authorization).toBeUndefined();
+    expect(calls[0]!.body).toMatchObject({stream:false,text:scenario.funasr.originalText});
+    const detail=await scenario.api.inject({url:scenario.assetPath,headers:scenario.headers});
+    expect(detail.json().data.processing).toMatchObject({stage:'completed',outlineRunId:outlineId});
   }, 20_000);
 
   it('stores an authenticated callback delivered before 202, rejects a bad signature and applies duplicates once', async () => {

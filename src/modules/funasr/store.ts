@@ -4,7 +4,7 @@ import type { FunAsrEvent } from '../../integrations/funasr/client.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import type { BillingService } from '../billing/service.js';
 import type { AudioTranscriptionInput, ContentAssetService } from '../content-assets/service.js';
-import { DomainError, transaction, type Scope } from '../identity/store.js';
+import { DomainError, transaction, type TaskScope } from '../identity/store.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, linkExtractionKind, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
 import { enqueueRecordingOutline } from './recording-outline.js';
@@ -26,14 +26,14 @@ export const assetInput = (job: FunAsrJob & {link_task_id:null}): AudioTranscrip
 });
 
 interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
-type TranscriptionScope = Pick<Scope,'userId'|'traceId'>;
 
-async function enqueueTranscription(tx: pg.PoolClient, scope: TranscriptionScope,
+
+async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
   input: AudioTranscriptionInput | LinkTranscriptionInput, credits: number, billing: BillingService) {
   const taskId = randomUUID(), language = 'linkTaskId' in input ? undefined : input.language;
-  const inputId = language !== undefined ? randomUUID() : null;
+  const inputId = language !== undefined || scope.sessionId ? randomUUID() : null;
   if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
-    [inputId,scope.userId,JSON.stringify({language})]);
+    [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod})]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
     VALUES($1,$2,$3,'content','queued',$4,$5,$6,$7)`,
   [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
@@ -58,13 +58,13 @@ async function enqueueTranscription(tx: pg.PoolClient, scope: TranscriptionScope
 }
 
 export function transcriptionQueue(credits: number, billing: BillingService) {
-  return { async enqueue(tx: pg.PoolClient, scope: TranscriptionScope, input: AudioTranscriptionInput) {
+  return { async enqueue(tx: pg.PoolClient, scope: TaskScope, input: AudioTranscriptionInput) {
     await enqueueTranscription(tx,scope,input,credits,billing);
   } };
 }
 
 /** The parent holds its task lock. Serialize admission on the published WAV, including credit reservation and Outbox. */
-export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TranscriptionScope,
+export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskScope,
   input: LinkTranscriptionInput, credits: number, billing: BillingService): Promise<string> {
   const part = (await tx.query<{asr_task_id:string|null}>(`SELECT p.asr_task_id
     FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
@@ -140,8 +140,17 @@ export class FunAsrStore {
     const transcript = receipt.status === 'succeeded' && receipt.result.text.trim() ? receipt.result : null;
     const error = receipt.status === 'failed' ? 'FUNASR_TRANSCRIPTION_FAILED' : transcript ? null : 'FUNASR_NO_SPEECH';
     const cancelled = Boolean(task.cancel_requested_at);
+    let scope: TaskScope = {userId:task.user_id!,traceId:task.trace_id};
+    if (job.link_task_id === null && task.input_id) {
+      const {rows:[input]} = await tx.query<{body:string}>(
+        'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,scope.userId]);
+      if (input) {
+        const {sessionId,authMethod} = JSON.parse(input.body) as Partial<TaskScope>;
+        scope = {...scope,sessionId,authMethod};
+      }
+    }
     const applied = job.link_task_id !== null ? await this.isCurrent(tx,task.user_id!,job)
-      : await this.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
+      : await this.assets.finishAudioTranscription(tx, scope,
         { ...assetInput(job), text: cancelled ? null : transcript?.text ?? null });
     const saved = applied && !cancelled ? transcript : null;
     const receiptError = job.link_task_id !== null && (!applied || cancelled) ? 'FUNASR_ASSET_SUPERSEDED' : error;
@@ -152,7 +161,7 @@ export class FunAsrStore {
       const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
         FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.source_kind='recorder_card'`,[job.asset_id,task.user_id])).rows[0];
-      if (source) await enqueueRecordingOutline(tx,task.user_id!,task.trace_id,job.asset_id,source.revision);
+      if (source) await enqueueRecordingOutline(tx,scope,job.asset_id,source.revision);
     }
     await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
        transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10 WHERE task_id=$1`,

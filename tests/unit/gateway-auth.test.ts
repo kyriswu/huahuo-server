@@ -34,7 +34,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('trusted business identity', () => {
   it('accepts only a complete scope and never falls back to a Bearer or ServiceKey', () => {
     const headers = { 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer' };
-    expect(readTrustedScope(headers, 'trace')).toEqual({ userId, sessionId, traceId: 'trace' });
+    expect(readTrustedScope(headers, 'trace')).toEqual({ userId, sessionId, authMethod: 'bearer', traceId: 'trace' });
     expect(Object.isFrozen(readTrustedScope(headers, 'trace'))).toBe(true);
     for (const value of [{}, { authorization: `Bearer ${access}` }, { 'x-huahuo-service-key': 'retired' },
       { ...headers, 'x-huahuo-user-id': `${userId},${userId}` }, { ...headers, 'x-huahuo-session-id': [sessionId] },

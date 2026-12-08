@@ -20,7 +20,7 @@ import {resolveTraceId} from '../../lib/trace.js';
 import {tagGraph,type GraphQuery} from './tag-graph.js';
 import type pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
-import { DomainError, assertScope, transaction, type Scope } from '../identity/store.js';
+import { DomainError, assertScope, transaction, type TaskScope, type Scope } from '../identity/store.js';
 import { enqueueIntent, event, newTaskMaxAttempts } from '../tasks/model.js';
 import type { AppConfig } from '../../config/config.js';
 import { RagQueryService } from '../rag/query-service.js';
@@ -72,7 +72,7 @@ export interface AudioTranscriptionInput {
  language?: 'auto';
 }
 export interface AudioTranscriptionQueue {
- enqueue(tx: pg.PoolClient, scope: Pick<Scope,'userId'|'traceId'>, input: AudioTranscriptionInput): Promise<void>;
+ enqueue(tx: pg.PoolClient, scope: TaskScope, input: AudioTranscriptionInput): Promise<void>;
 }
 export { originalAudioResource };
 interface FolderRow {
@@ -470,7 +470,7 @@ export class ContentAssetService {
  async isAudioTranscriptionCurrent(tx:pg.PoolClient,userId:string,input:AudioTranscriptionInput){
   return Boolean(await this.pendingAudioAsset(tx,userId,input));
  }
- async finishAudioTranscription(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,input:AudioTranscriptionInput & {text:string|null}){
+ async finishAudioTranscription(tx:pg.PoolClient,scope:TaskScope,input:AudioTranscriptionInput & {text:string|null}){
   const asset=await this.pendingAudioAsset(tx,scope.userId,input,true);
   if(!asset)return false;
   const id=asset.content_asset_id,version=Number(asset.content_asset_revision)+1,revisionId=randomUUID();

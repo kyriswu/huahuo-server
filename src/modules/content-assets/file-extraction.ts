@@ -13,6 +13,8 @@ import { replaceContentAssetImages } from './content-asset-word-count.js';
 import type { ContentAssetService } from './service.js';
 
 export interface FileExtractionInput {
+  sessionId?: string;
+  authMethod?: Scope['authMethod'];
   source?: 'single-image';
   assetId: string;
   rawRevision: string;
@@ -56,7 +58,7 @@ export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope,
   // These are the document formats accepted by the existing Docling parser.
   if (!image && (/^(?:image|audio|video)\//iu.test(original.mimeType) || !/\.(?:pdf|docx|pptx|xlsx|txt|md|html?|csv)$/iu.test(original.fileName))) return;
   const {resourceId,objectKey,objectVersion,fileName,mimeType} = original;
-  const input: FileExtractionInput = {assetId,rawRevision,resourceId,objectKey,objectVersion,fileName,mimeType,...(image && {source:'single-image'})};
+  const input: FileExtractionInput = {sessionId:scope.sessionId,authMethod:scope.authMethod,assetId,rawRevision,resourceId,objectKey,objectVersion,fileName,mimeType,...(image && {source:'single-image'})};
   const id = randomUUID();
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
@@ -103,7 +105,7 @@ export class AssetFileExtractionJobs {
         open:()=>this.storage.read(input.objectKey,undefined,input.objectVersion),
         save:async(tx,text)=>{
           const photo=input.source==='single-image';
-          const outcome=await this.assets.saveExtractedFileText(tx,{userId,sessionId:'',traceId:task.trace_id},input,photo?text:replaceContentAssetImages(text,''));
+          const outcome=await this.assets.saveExtractedFileText(tx,{userId,sessionId:input.sessionId ?? '',authMethod:input.authMethod,traceId:task.trace_id},input,photo?text:replaceContentAssetImages(text,''));
           if (photo) await tx.query('UPDATE content_jobs SET outcome=$2 WHERE task_id=$1',[task.id,outcome]);
         },
       });

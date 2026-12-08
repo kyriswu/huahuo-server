@@ -14,5 +14,5 @@ export function readTrustedScope(headers: IncomingHttpHeaders, traceId: string):
     || (method !== 'bearer' && method !== 'cookie')) {
     throw new DomainError(401, 'UNAUTHORIZED');
   }
-  return Object.freeze({ userId: userId.toLowerCase(), sessionId: sessionId.toLowerCase(), traceId });
+  return Object.freeze({ userId: userId.toLowerCase(), sessionId: sessionId.toLowerCase(), authMethod: method, traceId });
 }

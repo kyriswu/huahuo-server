@@ -148,6 +148,16 @@ try {
   });
   checkInterrupted();
   if (rehearsalExit !== 0) throw new IntegrationError('TEST_RELEASE_REHEARSAL_FAILED');
+
+  // The deployed runtime account can read session state. Give this disposable
+  // suite's dedicated Worker login only the columns it needs to exercise that path.
+  const fixtureOwner = new pg.Client({ connectionString: testEnv.TEST_DATABASE_MIGRATION_URL });
+  try {
+    await fixtureOwner.connect();
+    await fixtureOwner.query(`GRANT SELECT (id, user_id, revoked_at, expires_at, access_expires_at)
+      ON public.user_sessions TO huahuo_worker`);
+  } finally { await fixtureOwner.end(); }
+
   const exit = await new Promise((resolve, reject) => {
     const suite = photoFixture
       ? ['exec', 'vitest', 'run', 'tests/integration/document-extraction.test.ts', '-t', 'reads an uploaded image through the real local Docling service']

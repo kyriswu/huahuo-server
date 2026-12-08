@@ -162,7 +162,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();const bearer=await insertFixtureSession(root,userId,sessionId);
  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Extraction test',true,$3)",[workspaceId,userId,randomUUID()]);
  const uploads=new RedisTemporaryUploads(apiConfig),claims=new ResourceClaims(apiConfig,uploads);
- const scope={userId,sessionId,traceId:randomUUID()},repository=new RagIngestionRepository(apiPool,apiConfig,claims);
+ const scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()},repository=new RagIngestionRepository(apiPool,apiConfig,claims);
  const api=await buildApiServer({config:apiConfig});
  deliverCallback=async(url,id,result)=>{const target=new URL(url),response=await api.inject({method:'POST',url:target.pathname+target.search,payload:{event:'extraction.completed',event_id:randomUUID(),job_id:id,state:'completed',result}});expect(response.statusCode,response.body).toBe(200);if(target.searchParams.has('traceId')){expect(response.headers['x-trace-id']).toBe(target.searchParams.get('traceId'));expect(response.json().traceId).toBe(target.searchParams.get('traceId'));}};
  const start=async()=>{

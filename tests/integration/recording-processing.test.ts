@@ -33,7 +33,7 @@ afterAll(async () => {
 });
 
 async function fixture(raw: string) {
-  const userId = await insertFixtureUser(root), sessionId=randomUUID(), scope={userId,sessionId,traceId:randomUUID()};
+  const userId = await insertFixtureUser(root), sessionId=randomUUID(), scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
   await insertFixtureSession(root,userId,sessionId);
   let asset = await apiAssets.createContentAsset(scope,
     {title:'卡内录音',assetKind:'audio',parts:{raw:''}},randomUUID());
@@ -47,7 +47,7 @@ async function fixture(raw: string) {
   return {scope,asset,service,status};
 }
 
-it('reuses an in-flight outline, retries only the outline and publishes its result after logout',async () => {
+it('reuses an in-flight outline, retries only the outline and requires a fresh session after logout',async () => {
   const {scope,asset,service,status} = await fixture('可读的转写正文');
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
   const [first,second] = await Promise.all([submit('start'),submit('start')]);
@@ -57,18 +57,25 @@ it('reuses an in-flight outline, retries only the outline and publishes its resu
   await expect(engine.execute(unavailable)).rejects.toMatchObject({code:'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE'});
   await engine.fail(unavailable,'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE',false);
   expect(await status()).toMatchObject({stage:'failed',failedStage:'outline',allowedActions:['retry']});
+  // Previously queued recordings have a revision snapshot but no originating session.
+  await root.query("UPDATE task_inputs SET body=(body::jsonb - 'sessionId' - 'authMethod')::text WHERE id=$1",[first.taskId]);
   const retried=await submit('retry');
   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[scope.sessionId]);
   const generate=vi.fn().mockResolvedValue('这是纲要');
   const jobs = new RecordingOutlineJobs(worker,{generate},workerAssets);
+  const expired=(await engine.claim(retried.taskId!,randomUUID()))!;
+  await expect(jobs.execute(expired)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+  await engine.fail(expired,'AUTH_SESSION_EXPIRED',false);
+  expect(generate).not.toHaveBeenCalled();
+  const sessionId=randomUUID();
+  await insertFixtureSession(root,scope.userId,sessionId);
+  await service.submit({...scope,sessionId},asset.contentAssetId,'retry',randomUUID());
   const attempt=(await engine.claim(retried.taskId!,randomUUID()))!;
   const result=await jobs.execute(attempt);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(false);
   expect(generate).toHaveBeenCalledTimes(1);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:retried.taskId});
-  const sessionId=randomUUID();
-  await insertFixtureSession(root,scope.userId,sessionId);
   const reopened=await apiAssets.getContentAsset({...scope,sessionId},asset.contentAssetId);
   expect(reopened.outlineSelection).toMatchObject({runId:retried.taskId,itemKey:'smart_outline',sourceRevision:asset.parts.raw!.partRevisionId});
   expect(reopened.parts.outline!.contentMarkdown).toBe('这是纲要');
@@ -87,8 +94,14 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
   const engine=new TaskEngine(worker);
-  const attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+  let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
   const jobs=new RecordingOutlineJobs(worker,{generate:async ()=>'自动纲要'},workerAssets);
+  if (mode==='legacy') {
+    await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+    await engine.fail(attempt,'AUTH_SESSION_EXPIRED',false);
+    await service.submit(scope,id,'retry',randomUUID());
+    attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+  }
   const result=await jobs.execute(attempt);
   await engine.finish(attempt,result.digest,result.bytes,result.apply);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:queued.taskId});
@@ -113,33 +126,23 @@ it('retains the original audio when automatic ASR admission fails and permits a 
   const retry=await service.submit(scope,assetId,'retry',randomUUID());
   expect(retry).toMatchObject({stage:'transcribing',allowedActions:[]});
   expect((await root.query('SELECT 1 FROM funasr_jobs WHERE asset_id=$1',[assetId])).rowCount).toBe(2);
-  expect((await root.query('SELECT i.body FROM task_inputs i JOIN tasks t ON t.input_id=i.id WHERE t.id=$1',[retry.taskId])).rows[0].body).toBe('{"language":"auto"}');
+  expect(JSON.parse((await root.query('SELECT i.body FROM task_inputs i JOIN tasks t ON t.input_id=i.id WHERE t.id=$1',[retry.taskId])).rows[0].body)).toMatchObject({language:'auto',sessionId:scope.sessionId,authMethod:'bearer'});
 });
 
-it('recovers a lost outline response under its original remote key and fences an edited source',async () => {
+it('prevents a second Agent call after a lost response, including recovery before failure is recorded',async () => {
   const {scope,asset,service,status}=await fixture('记录正文');
   const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
   const engine=new TaskEngine(worker);
-  let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+  const attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
   const firstRemote=vi.fn().mockRejectedValue(new Error('response lost'));
   await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
     .toMatchObject({code:'RECORDING_OUTLINE_OUTCOME_UNKNOWN'});
+  await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
+    .toMatchObject({code:'RECORDING_OUTLINE_OUTCOME_UNKNOWN'});
+  expect(firstRemote).toHaveBeenCalledTimes(1);
   await engine.fail(attempt,'RECORDING_OUTLINE_OUTCOME_UNKNOWN',false);
-  expect((await status())?.allowedActions).toEqual(['retry']);
-  const retry=await service.submit(scope,asset.contentAssetId,'retry',randomUUID());
-  expect(retry.taskId).toBe(queued.taskId);
-  await root.query('UPDATE content_assets SET title=$2 WHERE content_asset_id=$1',[asset.contentAssetId,'已改名']);
-  const secondRemote=vi.fn().mockImplementation(async () => {
-    await root.query(`UPDATE content_asset_parts SET part_revision_id=$2,content_markdown='人工编辑'
-      WHERE content_asset_id=$1 AND part='raw'`,[asset.contentAssetId,randomUUID()]);
-    return '旧纲要';
-  });
-  attempt=(await engine.claim(retry.taskId!,randomUUID()))!;
-  const result=await new RecordingOutlineJobs(worker,{generate:secondRemote},workerAssets).execute(attempt);
-  await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects
-    .toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
-  expect(secondRemote.mock.calls[0]?.slice(0,2)).toEqual(firstRemote.mock.calls[0]?.slice(0,2));
-  expect((await root.query('SELECT result_text FROM ai_template_runs WHERE id=$1',[retry.taskId])).rows[0].result_text).toBeNull();
+  expect((await status())?.allowedActions).toEqual([]);
+  await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });
 
 it('refuses ASR replay for a locally terminal job with an unresolved provider submission',async () => {
@@ -154,7 +157,7 @@ it('refuses ASR replay for a locally terminal job with an unresolved provider su
 
 it.each(['created','draft','legacy','long','preexisting-outline','edited-outline','changed-source'] as const)(
   'generates and conditionally adopts a new note’s first outline (%s)',async mode=>{
-    const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,traceId:randomUUID()};
+    const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
     await insertFixtureSession(root,userId,sessionId);
     const createKey=randomUUID(),input={title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
     const asset=await apiAssets.createContentAsset(scope,input,createKey);

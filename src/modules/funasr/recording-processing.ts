@@ -11,7 +11,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import { enqueueIntent, event } from '../tasks/model.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
-import { enqueueRecordingOutline } from './recording-outline.js';
+import { enqueueRecordingOutline, renewOutlineSession } from './recording-outline.js';
 import { AssetProcessingSchema, readRecordingProcessing, type RecordingAction } from './recording-status.js';
 export { readRecordingProcessing, readRecordingProcessingBatch } from './recording-status.js';
 
@@ -54,14 +54,14 @@ export class RecordingProcessing {
           await touchVideoAsset(tx,scope.userId,id,'processing');
         } else if (!video && raw.has_text) {
           if (before.stage === 'failed' && before.taskId) {
-            // Reuse the same task/run UUID and the same remote idempotency key even when the previous response was lost.
+            await renewOutlineSession(tx,before.taskId,scope);
             const reset = await tx.query(`UPDATE tasks SET state='queued',version=version+1,resume_count=attempt_no,
               error_code=NULL,retryable=false,cancel_requested_at=NULL,available_at=clock_timestamp()
               WHERE id=$1 AND user_id=$2 AND state IN ('failed','cancelled')`,[before.taskId,scope.userId]);
             if (reset.rowCount !== 1) throw new DomainError(409,'TASK_STATE_CHANGED');
             await enqueueIntent(tx,before.taskId);
             await event(tx,before.taskId);
-          } else await enqueueRecordingOutline(tx, scope.userId, scope.traceId, id, raw.revision);
+          } else await enqueueRecordingOutline(tx, scope, id, raw.revision);
         } else {
           if (!this.asr) throw new DomainError(503, 'RECORDING_TRANSCRIPTION_UNAVAILABLE');
           const resourceId = await originalAudioResource(tx,scope.userId,id);
@@ -78,7 +78,7 @@ export class RecordingProcessing {
           const previous = before.taskId ? (await tx.query<{ body: string }>(`SELECT i.body FROM tasks t
             JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id WHERE t.id=$1 AND t.user_id=$2`,
             [before.taskId,scope.userId])).rows[0] : undefined;
-          const language = previous ? (JSON.parse(previous.body) as { language: string }).language : 'auto';
+          const language = previous ? (JSON.parse(previous.body) as { language?: string }).language ?? 'auto' : 'auto';
           if (language !== 'auto') throw new DomainError(409,'RECORDING_LANGUAGE_UNSUPPORTED');
           await this.asr.enqueue(tx,scope,{ assetId:id,resourceId,rawRevisionId:raw.revision,language });
         }

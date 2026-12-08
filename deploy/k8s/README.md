@@ -53,6 +53,7 @@ done
 
 - 配置键参考 [示例](config)。先使用隔离的 PostgreSQL、Redis 前缀和对象存储路径做验证。接管现有测试环境时，核对实际 PostgreSQL、Redis 队列地址和前缀、JWT 密钥、对象存储 Bucket 与前缀，以及外部依赖。API 与 Worker 共用 API Secret 中的 `APP_TOKEN_SECRET`。API 与 Worker 应使用现有的 OSS 或其他已验证的共享对象存储。若旧环境用 Compose 本地文件卷，先迁移并验证历史对象可读。
 - `common.env` 适合放非敏感的通用配置。API、Worker、Scheduler 和 Admin 从 `Secret/huahuo-db-runtime` 读取 `huahuo_normal` 的 `DATABASE_URL`，各角色的业务凭据放各自的 Secret。迁移 Job 在 `migrate.env` 中使用 `huahuo_migrator` 的 `DATABASE_URL`，并独立设置语句、连接和锁超时。
+- 自动纲要使用公共 ConfigMap 中与 API 相同的 `HUAHUO_AGENT_BASE_URL`。现有 ACK 发布器只更新镜像；首次发布此功能时，在新版 Worker 就绪后，将其 Deployment 的 `spec.template.metadata.labels["huahuo.io/agent-trusted"]` 设为字符串 `"true"` 并等待滚动更新完成。该标签对应 Agent 的入站策略。确认实际 Worker Pod 带有标签后，再验收录音自动纲要。新装环境的 Worker 清单已包含此标签。
 - 使用私有 RDS CA 时，用 `huahuo-db-ca` ConfigMap 在各 Pod 挂载 `/app/certs/ca.pem`，并在相关配置中指定此路径。ENV 更新会在新 Pod 创建时生效。
 - API Service 默认 `ClusterIP`。如果宿主需要用节点私网 IP 回源，先限定 NodePort 只接受可信入口来源，并从实际宿主验证访问边界，再启用下面的补丁。多节点或宿主在节点外时，以实际 CNI 与安全组配置验证来源识别。
 - Admin 通过独立的 `ClusterIP` Service `huahuo-admin:3000` 提供私有回源。以私有入口的实际探活结果确认可达性，也可用获授权的本地 `kubectl port-forward deployment/huahuo-admin 3001:3000` 访问。跨集群切换时，回源按目标集群的 Service 地址核对。

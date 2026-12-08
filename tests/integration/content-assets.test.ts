@@ -160,12 +160,13 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect(result.markdown).toBe(raw);
   const outlineId=result.outline.taskId;
   const attempt=await claim(outlineId);
-  if(mode==='retry'){
-   generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_OUTCOME_UNKNOWN',true));
-   await expect(runner.execute(attempt)).rejects.toMatchObject({code:'LINK_OUTLINE_OUTCOME_UNKNOWN'});
+  if(mode==='retry'||mode==='legacy'){
+   if(mode==='retry') generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
+   const code=mode==='retry'?'LINK_OUTLINE_PROVIDER_REJECTED':'AUTH_SESSION_EXPIRED';
+   await expect(runner.execute(attempt)).rejects.toMatchObject({code});
    // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
    await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
-   await runner.fail(attempt,'LINK_OUTLINE_OUTCOME_UNKNOWN',true);
+   await runner.fail(attempt,code,mode==='retry');
    expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
    const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
    expect(retry.statusCode,retry.body).toBe(200);
@@ -186,7 +187,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
    return;
   }else await runner.execute(attempt);
   expect(resolve).toHaveBeenCalledTimes(1);
-  expect(generate).toHaveBeenCalledWith(outlineId,{text:raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal));
+  expect(generate).toHaveBeenCalledWith(outlineId,{text:raw,prompt:custom?expect.stringContaining(instruction):expect.stringContaining('按该类材料最合适的结构')},expect.any(AbortSignal),expect.objectContaining({sessionId:f.scope.sessionId,authMethod:'bearer'}));
   expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'succeeded',markdown:'第一句。第二句。'}});
   const saved=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
   expect(saved.parts.outline!.contentMarkdown).toBe('第一句。第二句。');

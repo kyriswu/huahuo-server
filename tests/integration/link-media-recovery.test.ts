@@ -32,11 +32,18 @@ const scheduleConfig = loadTestConfig('scheduler',{...env,DATABASE_URL:process.e
 const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(workerConfig), scheduling = poolFor(scheduleConfig);
 const scheduler = new TaskScheduler(scheduling,{publish:async () => {}});
 const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
+const importTasks: string[] = [];
 let tmp: string;
 beforeAll(async () => { await migrate(migrateConfig); tmp = await mkdtemp(join(tmpdir(),'link-media-recovery-')); });
 afterAll(async () => {
-  await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
-  if (tmp) await rm(tmp,{recursive:true,force:true});
+  try {
+    // These recovery fixtures intentionally park ASR children. Release their demand
+    // before the next suite measures the shared CPU pool.
+    await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE link_task_id=ANY($1::uuid[]) AND finished_at IS NULL',[importTasks]);
+  } finally {
+    await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
+    if (tmp) await rm(tmp,{recursive:true,force:true});
+  }
 });
 
 async function scenario(options: {parts?:number; loseFirstAck?:boolean} = {}) {
@@ -60,6 +67,7 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean} = {}) {
   const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
     {execute:async () => false},undefined,links);
   const {taskId} = await submitLink(assets,scope,randomUUID(),'https://www.douyin.com/video/12345');
+  importTasks.push(taskId);
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());
   const run = async () => engine.execute((await claim())!);
   const parts = async () => (await root.query<{asr_task_id:string|null;resource_id:string;output_version:string|null}>(`

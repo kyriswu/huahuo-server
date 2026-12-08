@@ -5,7 +5,8 @@ import { ContentAssetService } from '../content-assets/service.js';
 import { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../integrations/justone-api.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
-import { ServiceRecordingOutlineProvider } from '../funasr/outline-provider.js';
+import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { AgentOutlineProvider } from '../funasr/outline-provider.js';
 import { TextIngestionJobs } from '../text-ingestion/jobs.js';
 import { DelayedError, UnrecoverableError, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -61,7 +62,7 @@ export class TaskWorkers {
   const linkJobs = new LinkExtractionJobs(assets,
     new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
-  const provider = config.recordingOutline ? new ServiceRecordingOutlineProvider(config.recordingOutline) : undefined;
+  const provider = config.agentBaseUrl ? new AgentOutlineProvider(new AiTemplateAgentClient(config.agentBaseUrl)) : undefined;
   const outline = new RecordingOutlineJobs(pool,provider,assets);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});

@@ -3,15 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
-import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, insightKind, linkOutlineKind, isFunAsrTask } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, insightKind, initialOutlineKind, linkOutlineKind, isFunAsrTask } from './model.js';
 import type { InsightExecutor } from '../content-assets/insight-executor.js';
 import { assertInsightRetry } from '../content-assets/insight.js';
+import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
- return t.kind === 'demo.digest' || t.kind === linkOutlineKind || (t.kind === insightKind && t.error_code !== 'INSIGHT_OUTCOME_UNKNOWN');
+ return t.kind === 'demo.digest' || ((t.kind === linkOutlineKind || t.kind === initialOutlineKind) && !t.error_code?.endsWith('_OUTCOME_UNKNOWN')) || (t.kind === insightKind && t.error_code !== 'INSIGHT_OUTCOME_UNKNOWN');
 }
 export class TaskService {
  constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
@@ -56,6 +57,7 @@ export class TaskService {
   if(action==='retry'){
    if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||!supportsRuntimeRetry(t))throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
    if(t.attempt_no>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
+   if((t.kind===linkOutlineKind || t.kind===initialOutlineKind) && scope)await renewOutlineSession(tx,t.id,scope);
    if(t.kind===insightKind)await assertInsightRetry(tx,t);
    // A terminal failure releases the old reservation. A new execution must
    // reserve the same amount again, within this task mutation's transaction.
