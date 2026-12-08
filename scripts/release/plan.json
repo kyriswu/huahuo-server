@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-h5-container",
-  "baseRevision": "132b89121b5d5e0aee22ab410fb5eb6e42327466",
+  "baseRevision": "1af7e742acbc033f58ac4bf4ea2b5fb11ef33334",
   "services": [
     "api-server",
     "admin",
