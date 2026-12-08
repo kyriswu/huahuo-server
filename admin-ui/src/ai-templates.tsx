@@ -388,20 +388,12 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
                 <Switch id="template-enabled" checked={selected.enabled} disabled={!!pending} onChange={enabled => updateItem({ ...selected, enabled })} />
               </div>}
               {selected?.kind === 'template' && <div className="template-prompt-section">
-                <PromptEditor key={selected.itemKey} maxLength={10_000} value={selected.prompt}
+                <PromptEditor key={selected.itemKey} maxLength={10_000} value={selected.prompt} variables={variables} disabled={!!pending}
                   onChange={prompt => updateItem({ ...selected, prompt })}
                   labelAside={insight ? null : <Tooltip title="接口返回由 App 每次调用选择。默认一次性返回 JSON，支持 SSE 流式返回。"
                     trigger={['hover', 'focus', 'click']}>
                     <button type="button" aria-label="JSON / SSE 返回方式说明" className="template-response-format">JSON / SSE</button>
                   </Tooltip>} />
-                {!!variables.length && <div className="template-variable-actions" role="group" aria-label="插入变量">
-                  <span>插入变量</span>
-                  {variables.map(variable => {
-                    const placeholder = '{{' + variable + '}}';
-                    return <Button size="small" key={variable} disabled={!!pending || selected.prompt.length + placeholder.length > 10_000}
-                      onClick={() => updateItem({ ...selected, prompt: selected.prompt + placeholder })}>{placeholder}</Button>;
-                  })}
-                </div>}
               </div>}
               {!selected && !insight && scene !== 'image_interpretation' && <SceneVariables
                 constants={constants} dirty={constantsDirty} saving={pending === 'constants'} onSave={() => void saveConstants()} systemVariables={systemPromptVariables[scene]} disabled={!!pending}

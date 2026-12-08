@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261208-template-prompt-roles",
-  "baseRevision": "57fc7d45c63a9194541ae55c49d9b951c5b9de51",
+  "id": "20261208-template-variable-insertion",
+  "baseRevision": "ecb62b55e0439245a229ea4780d8176afa4cfa18",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅修改 Admin 提示词角色文字说明，不改数据库结构或数据。"
+      "reason": "仅修改 Admin 模板变量的光标插入及引用次数展示，不改数据库结构或数据。"
     }
   },
   "configuration": {
