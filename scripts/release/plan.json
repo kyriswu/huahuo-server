@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-template-prompt-roles",
-  "baseRevision": "5ec1c51e849902bccb3b19caeddfca02a2f3bc29",
+  "baseRevision": "57fc7d45c63a9194541ae55c49d9b951c5b9de51",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅修改 Admin 提示词角色说明，并包含尚未上线的变量表单状态修正；不改数据库结构或数据。"
+      "reason": "仅修改 Admin 提示词角色文字说明，不改数据库结构或数据。"
     }
   },
   "configuration": {
