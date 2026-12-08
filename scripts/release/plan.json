@@ -1,10 +1,8 @@
 {
   "version": 1,
-  "id": "20261208-worker-outline-agent",
-  "baseRevision": "d16cdd4d2381f4f3f86c77b964e01c7766379fe7",
+  "id": "20261208-scene-variable-form-state",
+  "baseRevision": "5ec1c51e849902bccb3b19caeddfca02a2f3bc29",
   "services": [
-    "worker",
-    "api-server",
     "admin"
   ],
   "database": {
@@ -12,48 +10,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本期仅修正 Admin 变量表单状态，并保留尚未发布的 Worker/API 纲要修复声明；不改数据库结构或数据。"
+      "reason": "仅修正 Admin 变量表单的未保存状态，不改数据库结构或数据。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "RECORDING_OUTLINE_SERVICE_URL",
-        "operation": "remove",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "RECORDING_OUTLINE_SERVICE_TOKEN",
-        "operation": "remove",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "HUAHUO_AGENT_BASE_URL",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/recording-outline.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261208-worker-outline-agent/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
