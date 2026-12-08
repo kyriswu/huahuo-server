@@ -7,6 +7,7 @@ import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixtu
 import { transaction } from '../../src/modules/identity/store.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { RecordingProcessing, readRecordingProcessing } from '../../src/modules/funasr/recording-processing.js';
+import type { Catalog } from '../../src/modules/ai-templates/model.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import { RecordingOutlineJobs } from '../../src/modules/funasr/recording-outline.js';
 import { enqueueRecordingTranscription } from '../../src/modules/funasr/recording-transcription.js';
@@ -117,29 +118,49 @@ it('retains the original audio when automatic ASR admission fails and permits a 
 });
 
 it('recovers a lost outline response under its original remote key and fences an edited source',async () => {
-  const {scope,asset,service,status}=await fixture('记录正文');
-  const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
-  const engine=new TaskEngine(worker);
-  let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
-  const firstRemote=vi.fn().mockRejectedValue(new Error('response lost'));
-  await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
-    .toMatchObject({code:'RECORDING_OUTLINE_OUTCOME_UNKNOWN'});
-  await engine.fail(attempt,'RECORDING_OUTLINE_OUTCOME_UNKNOWN',false);
-  expect((await status())?.allowedActions).toEqual(['retry']);
-  const retry=await service.submit(scope,asset.contentAssetId,'retry',randomUUID());
-  expect(retry.taskId).toBe(queued.taskId);
-  await root.query('UPDATE content_assets SET title=$2 WHERE content_asset_id=$1',[asset.contentAssetId,'已改名']);
-  const secondRemote=vi.fn().mockImplementation(async () => {
-    await root.query(`UPDATE content_asset_parts SET part_revision_id=$2,content_markdown='人工编辑'
-      WHERE content_asset_id=$1 AND part='raw'`,[asset.contentAssetId,randomUUID()]);
-    return '旧纲要';
-  });
-  attempt=(await engine.claim(retry.taskId!,randomUUID()))!;
-  const result=await new RecordingOutlineJobs(worker,{generate:secondRemote},workerAssets).execute(attempt);
-  await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects
-    .toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
-  expect(secondRemote.mock.calls[0]?.slice(0,2)).toEqual(firstRemote.mock.calls[0]?.slice(0,2));
-  expect((await root.query('SELECT result_text FROM ai_template_runs WHERE id=$1',[retry.taskId])).rows[0].result_text).toBeNull();
+  const { rows: [publication] } = await root.query<{ catalog: Catalog; revision: number }>(
+    'SELECT catalog,revision FROM ai_template_published WHERE scene_key=$1', ['content_asset_outline']);
+  const catalog = structuredClone(publication!.catalog);
+  const { rows: [settings] } = await root.query('SELECT constants FROM ai_template_scenes WHERE scene_key=$1', ['content_asset_outline']);
+  await root.query('UPDATE ai_template_scenes SET constants=$2 WHERE scene_key=$1',
+    ['content_asset_outline', JSON.stringify([{ name: '重试上下文', value: '服务端时间：{{currentTime}}' }])]);
+  catalog.items = catalog.items.map(item => item.kind === 'template' ? { ...item, prompt: item.prompt + '\n{{重试上下文}}' } : item);
+  await root.query('UPDATE ai_template_versions SET catalog=$3 WHERE scene_key=$1 AND revision=$2',
+    ['content_asset_outline', publication!.revision, catalog]);
+  try {
+    const {scope,asset,service,status}=await fixture('记录正文');
+    const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
+    const engine=new TaskEngine(worker);
+    let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+    const firstRemote=vi.fn().mockRejectedValue(new Error('response lost'));
+    await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
+      .toMatchObject({code:'RECORDING_OUTLINE_OUTCOME_UNKNOWN'});
+    await engine.fail(attempt,'RECORDING_OUTLINE_OUTCOME_UNKNOWN',false);
+    expect((await status())?.allowedActions).toEqual(['retry']);
+    expect(firstRemote.mock.calls[0]?.[1].prompt).toContain('服务端时间：');
+    await root.query('UPDATE ai_template_scenes SET constants=$2 WHERE scene_key=$1',
+      ['content_asset_outline', JSON.stringify([{ name: '重试上下文', value: '已经改变的常量' }])]);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const retry=await service.submit(scope,asset.contentAssetId,'retry',randomUUID());
+    expect(retry.taskId).toBe(queued.taskId);
+    await root.query('UPDATE content_assets SET title=$2 WHERE content_asset_id=$1',[asset.contentAssetId,'已改名']);
+    const secondRemote=vi.fn().mockImplementation(async () => {
+      await root.query(`UPDATE content_asset_parts SET part_revision_id=$2,content_markdown='人工编辑'
+        WHERE content_asset_id=$1 AND part='raw'`,[asset.contentAssetId,randomUUID()]);
+      return '旧纲要';
+    });
+    attempt=(await engine.claim(retry.taskId!,randomUUID()))!;
+    const result=await new RecordingOutlineJobs(worker,{generate:secondRemote},workerAssets).execute(attempt);
+    await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects
+      .toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+    expect(secondRemote.mock.calls[0]?.slice(0,2)).toEqual(firstRemote.mock.calls[0]?.slice(0,2));
+    expect((await root.query('SELECT result_text FROM ai_template_runs WHERE id=$1',[retry.taskId])).rows[0].result_text).toBeNull();
+  } finally {
+    await root.query('UPDATE ai_template_versions SET catalog=$3 WHERE scene_key=$1 AND revision=$2',
+      ['content_asset_outline', publication!.revision, publication!.catalog]);
+    await root.query('UPDATE ai_template_scenes SET constants=$2 WHERE scene_key=$1',
+      ['content_asset_outline', JSON.stringify(settings!.constants)]);
+  }
 });
 
 it('refuses ASR replay for a locally terminal job with an unresolved provider submission',async () => {

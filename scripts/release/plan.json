@@ -1,16 +1,21 @@
 {
   "version": 1,
-  "id": "20261208-public-api-prefix",
-  "baseRevision": "0f89520c4c01be605216b337881f378266c9d2ff",
+  "id": "20261208-scene-template-variables",
+  "baseRevision": "7e3a01c956002083f320c44475422cd34053b7f7",
   "services": [
-    "api-server"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0025_scene_template_constants.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261208-scene-template-variables/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 API 公开路由前缀；不改变数据库结构、数据或任务载荷。"
+      "reason": "只追加普通场景常量和运行提示词字段，旧场景默认无常量，旧运行无需回填。"
     }
   },
   "configuration": {
