@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261208-template-variable-insertion",
-  "baseRevision": "ecb62b55e0439245a229ea4780d8176afa4cfa18",
+  "id": "20261208-image-note-interpretation",
+  "baseRevision": "e8cfbae01b7ca830776b15de13d5d407704522fa",
   "services": [
-    "admin"
+    "worker",
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261208-image-note-interpretation/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅修改 Admin 模板变量的光标插入及引用次数展示，不改数据库结构或数据。"
+      "reason": "沿用现有内容任务、资源、资产正文及首次纲要表。仅处理新建图片资产，无历史回填。"
     }
   },
   "configuration": {
