@@ -1,22 +1,27 @@
 {
   "version": 1,
-  "id": "20261208-public-api-prefix",
+  "id": "20261208-h5-common-gate",
   "baseRevision": "0f89520c4c01be605216b337881f378266c9d2ff",
   "services": [
-    "api-server"
+    "api-server",
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 API 公开路由前缀；不改变数据库结构、数据或任务载荷。"
+      "reason": "将 H5 纳入统一发布配置门禁，并包含自上次成功发布以来的公开 API 路由前缀调整；无数据库结构、数据或任务载荷变化。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/h5.ts",
+      "src/release/gates.ts",
+      "src/entrypoints/release-gate.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {

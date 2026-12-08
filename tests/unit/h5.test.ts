@@ -53,8 +53,8 @@ describe('isolated H5 container', () => {
 
 describe('H5 configuration without backend secrets', () => {
   it('accepts the dedicated test origin', () => {
-    expect(loadH5Config({ APP_ENV: 'test', H5_PUBLIC_BASE_URL: 'https://h5-test.hzkeyouxiang.cn' })).toMatchObject({ port: 3000, publicBaseUrl: 'https://h5-test.hzkeyouxiang.cn' });
-    expect(loadH5Config({}).port).toBe(3000);
+    expect(loadH5Config({ APP_ENV: 'test', H5_PUBLIC_BASE_URL: 'https://h5-test.hzkeyouxiang.cn' })).toMatchObject({ appEnv: 'test', port: 3000, publicBaseUrl: 'https://h5-test.hzkeyouxiang.cn' });
+    expect(loadH5Config({})).toMatchObject({ appEnv: 'development', port: 3000 });
   });
   it.each([
     { PORT: '0' }, { PORT: '3e3' }, { PORT: '65536' }, { APP_ENV: 'unknown' },
