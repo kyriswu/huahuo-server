@@ -1,0 +1,14 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: huahuo-h5-http
+  namespace: ns-applications
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: huahuo-server
+      app.kubernetes.io/component: h5
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 3000 }

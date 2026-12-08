@@ -5,7 +5,8 @@ import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const runtimeRoles = ['api-server', 'admin', 'worker', 'scheduler'] as const;
-type RuntimeRole = typeof runtimeRoles[number];
+const releaseRoles = [...runtimeRoles, 'h5'] as const;
+type RuntimeRole = typeof releaseRoles[number];
 type Role = RuntimeRole | 'migrate';
 export interface ReleasePlan {
   version: 1;
@@ -60,15 +61,15 @@ function parsePlan(input: unknown): ReleasePlan {
   const plan = object(input, ['version', 'id', 'baseRevision', 'services', 'database', 'configuration', 'dependencies', 'backfill', 'compatibility', 'smoke']);
   if (plan.version !== 1 || typeof plan.id !== 'string' || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(plan.id)
     || typeof plan.baseRevision !== 'string' || !/^[a-f0-9]{40}$/.test(plan.baseRevision)) fail();
-  const roles = uniqueStrings(plan.services, 4);
-  if (!roles.length || roles.some(role => !runtimeRoles.includes(role as RuntimeRole))) fail();
+  const roles = uniqueStrings(plan.services, 5);
+  if (!roles.length || roles.some(role => !releaseRoles.includes(role as RuntimeRole))) fail();
   const database = object(plan.database, ['migrations', 'verifySql', 'dataChange']);
   const migrations = uniqueStrings(database.migrations, 9999);
   if (migrations.some(name => !/^[0-9]{4}_[a-z0-9_]+\.sql$/.test(name))
     || new Set(migrations.map(name => name.slice(0, 4))).size !== migrations.length) fail();
   // Start with explicit role selection for ordinary code/config releases.
   // Schema upgrades keep the existing full-role handover until separately reviewed.
-  if (migrations.length && roles.length !== runtimeRoles.length) fail();
+  if (migrations.length && !runtimeRoles.every(role => roles.includes(role))) fail();
   if (database.verifySql !== null && database.verifySql !== `scripts/release/changes/${plan.id}/verify-db.sql`) fail();
   const dataChange = object(database.dataChange, ['mode', 'reason']);
   if (!['none', 'inline', 'separate'].includes(String(dataChange.mode)) || typeof dataChange.reason !== 'string'
@@ -84,8 +85,8 @@ function parsePlan(input: unknown): ReleasePlan {
       || !['add', 'change', 'remove'].includes(String(change.operation))
       || typeof change.required !== 'boolean' || typeof change.hasDefault !== 'boolean') fail();
     keys.add(change.key);
-    const requiredRoles = uniqueStrings(change.roles, 5);
-    if (!requiredRoles.length || requiredRoles.some(role => ![...runtimeRoles, 'migrate'].includes(role))) fail();
+    const requiredRoles = uniqueStrings(change.roles, 6);
+    if (!requiredRoles.length || requiredRoles.some(role => ![...releaseRoles, 'migrate'].includes(role))) fail();
     if ((change.operation !== 'remove' || change.required)
       && requiredRoles.some(role => role !== 'migrate' && !roles.includes(role))) fail();
   }

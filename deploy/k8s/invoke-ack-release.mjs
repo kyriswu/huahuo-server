@@ -20,6 +20,9 @@ const SERVER_STAGES = {
   'gateway-preflight': '测试 API 部署前健康检查失败',
   build: 'Server 镜像构建或推送失败',
   verify: '测试 ACK 验收失败',
+  'h5-preflight': 'H5 配置或部署预检失败',
+  'h5-rollout': 'H5 容器更新失败',
+  'h5-smoke': 'H5 域名健康检查失败',
   'gateway-smoke': '测试 API 部署后冒烟检查失败',
   record: 'Node01 写入发布记录失败',
 };
