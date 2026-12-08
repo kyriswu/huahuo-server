@@ -1,25 +1,23 @@
 {
   "version": 1,
-  "id": "20261207-admin-auth-docs",
-  "baseRevision": "dcbb1e1d6dbdd91cea68c67e005fafcb3616faa2",
-  "services": ["admin"],
+  "id": "20261208-single-image-ocr",
+  "baseRevision": "9ea76cd49256e0e768a57c38ac19e461429b3e16",
+  "services": [
+    "worker",
+    "api-server"
+  ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261208-single-image-ocr/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "本期仅更新 Admin 认证配置示例和运行文档，不改变数据库或存量数据。"
+      "reason": "仅为新创建的单图资产创建识字任务。沿用既有任务、回调和纲要表，无迁移或历史回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      ".env.compose.local.example",
-      ".env.example",
-      ".env.host.example",
-      "deploy/k8s/config/admin.env.example"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
