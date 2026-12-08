@@ -1,5 +1,6 @@
 import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tabs} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
+import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
 import {DocumentTrial} from './document-trial';
 import {ComputeStatusPanel} from './compute-status';
@@ -38,7 +39,7 @@ function errorText(cause:unknown){
 
 function SettingsEditor({data,category,editable,save}:{data:Configuration;category:SettingsCategory;editable:boolean;save:(values:Values)=>Promise<void>}){
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
- const fields=data.definitions.filter(d=>d.category===category);
+ const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
  async function submit(values:Values){
   setSaving(true);setError(undefined);setSaved(false);

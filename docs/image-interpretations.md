@@ -13,7 +13,7 @@ const { text } = await images.interpret(scope, resourceId, signal);
 
 库经 huahuo-agent 调用一次模型，结果由业务决定如何保存。调用方重试会再次执行模型。
 
-admin 在「系统配置 → 功能开关 → 图片解读提示词」修改并保存，最长 10,000 字符。保存后新的业务调用读取更新后的配置。已有运行配置快照的请求沿用其快照。
+超级管理员在「AI 模板配置 → 图片解读」修改并点击「保存提示词」，最长 10,000 字符。保存后新的业务调用读取更新后的配置。已有运行配置快照的请求沿用其快照。
 
 Server 先校验图片归属并签发可从公网访问的 OSS HTTPS 链接，再使用 `HUAHUO_AGENT_BASE_URL` 私网地址调用 Agent 的 `POST /internal/v1/image-interpretations`。
 

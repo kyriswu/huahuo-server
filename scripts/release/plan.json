@@ -1,11 +1,8 @@
 {
   "version": 1,
-  "id": "20261208-image-interpretation-service",
-  "baseRevision": "c28baf7df4f532af4ddb1186c4a9a2492f120d3e",
+  "id": "20261208-image-prompt-ai-templates",
+  "baseRevision": "4fd1cb4b1e93ce911fa3c666fb13325f2648f716",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
@@ -13,15 +10,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有运行配置和资源读取。使用默认提示词时不写新配置键，无迁移或回填。"
+      "reason": "只调整 Admin 提示词编辑入口，复用现有配置，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
