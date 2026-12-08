@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("server_release", Path(__file__).with_name("verify-candidate.py"))
@@ -73,9 +74,19 @@ def release(context, image, *, check_only=False):
         update(context, existing, image)
     else:
         server.kubectl(context, "create H5 Deployment", "create", "-f", "-", source=json.dumps(workload))
-        server.kubectl(context, "wait for H5 readiness", "rollout", "status", "deployment/huahuo-h5",
-                       "--timeout=180s", timeout=185)
+        wait_initial(context, image)
     print("H5 digest ready; Service huahuo-h5.ns-applications.svc.cluster.local:3000", flush=True)
+
+
+def wait_initial(context, image):
+    deadline = time.monotonic() + 180
+    while True:
+        deployment = server.get_deployment(context, "h5", timeout=server.remaining_rollout_time(deadline))
+        if not server.pod_uses_image(deployment["spec"]["template"], "h5", image):
+            raise server.VerificationError("H5 Deployment image changed during first readiness check")
+        if server.deployment_ready(deployment):
+            return
+        time.sleep(min(2, server.remaining_rollout_time(deadline)))
 
 
 def update(context, existing, image):
