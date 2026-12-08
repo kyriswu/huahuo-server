@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261208-image-prompt-ai-templates",
-  "baseRevision": "4fd1cb4b1e93ce911fa3c666fb13325f2648f716",
+  "id": "20261208-image-interpretation-internal-label",
+  "baseRevision": "132b89121b5d5e0aee22ab410fb5eb6e42327466",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只调整 Admin 提示词编辑入口，复用现有配置，无迁移或回填。"
+      "reason": "只增加 Admin 标签标识，复用现有配置，无迁移或回填。"
     }
   },
   "configuration": {
