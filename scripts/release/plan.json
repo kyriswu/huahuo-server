@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-public-api-prefix",
-  "baseRevision": "1af7e742acbc033f58ac4bf4ea2b5fb11ef33334",
+  "baseRevision": "0f89520c4c01be605216b337881f378266c9d2ff",
   "services": [
     "api-server"
   ],

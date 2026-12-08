@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cruise } from 'dependency-cruiser';
 
-const roles = ['api-server', 'admin', 'worker', 'scheduler'];
+const roles = ['api-server', 'admin', 'worker', 'scheduler', 'h5'];
 const planPath = 'scripts/release/plan.json';
 const sha = /^[a-f0-9]{40}$/;
 const source = /^src\/.*\.[cm]?[jt]sx?$/;

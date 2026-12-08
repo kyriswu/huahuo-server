@@ -10,7 +10,7 @@ from pathlib import Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=("api", "worker", "scheduler", "admin", "migrate"))
+    parser.add_argument("role", choices=("api", "worker", "scheduler", "admin", "h5", "migrate"))
     parser.add_argument("--image", required=True)
     args = parser.parse_args()
 

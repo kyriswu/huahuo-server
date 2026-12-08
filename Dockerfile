@@ -55,6 +55,7 @@ COPY scripts/clean-build.mjs ./scripts/clean-build.mjs
 COPY src ./src
 COPY resources ./resources
 COPY admin-ui ./admin-ui
+COPY h5-ui ./h5-ui
 RUN --mount=type=cache,id=huahuo-server-pnpm,target=/pnpm-store,sharing=locked \
     pnpm build && pnpm prune --prod --config.store-dir=/pnpm-store
 FROM ${NODE_IMAGE} AS runtime
