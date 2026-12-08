@@ -14,6 +14,8 @@
 
 Worker 仅从小红书图片 CDN 下载图片，每张最多 20 MiB，支持 JPEG、PNG、WebP 和 GIF。临时转存 OSS 后向 Agent 提交签名地址，解读结束后由现有临时上传清理器回收。图片解读失败时，`result.outline.error.code` 为 `LINK_IMAGE_INTERPRETATION_FAILED`，原帖仍可查看。图片解读服务未配置时返回 `LINK_IMAGE_INTERPRETATION_UNAVAILABLE`。如果图片已解读完毕，纲要模型重试会复用同一份文字。
 
+手动调用 `POST /api/v1/ai-template-runs` 整理这类笔记时，使用当前原文版本的图片解读结果。解读正文尚未可用时返回 `400 AI_TEMPLATE_SOURCE_INVALID`，无需向模型提交只有图片链接的 Markdown。编辑原文后按新原文生成。集成用例核对手动接口发给 Agent 的实际正文、解读前的响应及原文编辑后的版本校验。
+
 本地隔离验收使用真实 Server、Worker、PostgreSQL 和 Redis，以及小红书元数据、下载、OSS 和 Agent 测试替身。覆盖原图顺序、仅话题标签、有配文、历史任务、纲要重试、无效图片和临时对象清理。单元和接口契约共 1,427 项、集成 608 项通过。[链接导入用例](../../tests/integration/content-assets.test.ts)
 
 ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。缺少原鉴权方式的纲要任务返回 AUTH_SESSION_EXPIRED，由用户登录后重试。Agent 的执行结果未知时，Worker 保留原文并停止重试。
