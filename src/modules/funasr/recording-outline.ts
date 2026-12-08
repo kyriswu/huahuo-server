@@ -10,6 +10,7 @@ import { readPublished } from '../ai-templates/catalog.js';
 import { type Catalog, MaxOutputChars, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates } from '../ai-templates/model.js';
 import type { ContentAssetService } from '../content-assets/service.js';
 import type { LinkImageInterpretations } from '../content-assets/link-image-interpretation.js';
+import { readLinkOutlineText, storeLinkOutlineText, type LinkImageOutlineInput } from '../content-assets/link-outline-text.js';
 import { matchPromptVariables, renderPrompt } from '../ai-templates/prompt-variables.js';
 import { outlineReference, recordingOutlineKind } from './recording-status.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
@@ -52,9 +53,9 @@ function boundedImageTexts(texts: string[]) {
   return texts.map(value=>value.slice(0,maxPerImage).replace(/[\uD800-\uDBFF]$/u,'')).join('\n\n');
 }
 
-interface OutlineTaskInput {
+interface OutlineTaskInput extends LinkImageOutlineInput {
   sessionId?: string; authMethod?: Scope['authMethod']; title: string; outlineRevision: string | null;
-  thoughts?: string; imageInterpretation?: boolean; linkImageOutline?: true; linkImageText?: string;
+  thoughts?: string; imageInterpretation?: boolean;
 }
 // Structured snapshots have a task-owned input row keyed by task ID. Legacy recorder
 // inputs with a different ID contain a user-supplied plain-text title.
@@ -139,7 +140,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const task = await lockOwnedAttemptTx(tx,attempt);
       if (!task) throw new OutlineError('TASK_LEASE_LOST');
       const snapshot = await readOutlineSnapshot(tx,task);
-      if (!snapshot?.linkImageOutline || snapshot.linkImageText) return;
+      if (!snapshot?.linkImageOutline || snapshot.linkImageText || snapshot.linkImageTextPartIds?.length) return;
       const scope = await readOutlineScope(tx,task,snapshot);
       const {rows:[source]} = await tx.query<{raw:string}>(`SELECT p.content_markdown AS raw FROM content_assets a
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
@@ -164,8 +165,8 @@ export class RecordingOutlineJobs implements TaskExecutor {
       // Save the interpretation before contacting the outline model so outline
       // retries reuse the same text and never repeat completed image calls.
       const id = randomUUID();
-      await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
-        [id,context.scope.userId,JSON.stringify({...context.snapshot,linkImageText:text})]);
+      const body = await storeLinkOutlineText(tx,context.scope.userId,context.snapshot,text);
+      await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,context.scope.userId,body]);
       await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[task.id,id]);
     });
   }
@@ -193,7 +194,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
       if (task.kind === initialOutlineKind) source.text = snapshot?.imageInterpretation
         ? imageOutlineText(source.text) : replaceContentAssetImages(source.text,'');
-      if (isLink && snapshot?.linkImageOutline) source.text = snapshot.linkImageText ?? '';
+      if (isLink && snapshot?.linkImageOutline) source.text = await readLinkOutlineText(tx,task.user_id!,snapshot);
       const previous = (await tx.query<{state:string; error_code:string|null; result_text:string|null; request_hash:string; template_version:number; compiled_prompt:string|null}>(
         'SELECT state,error_code,result_text,request_hash,template_version,compiled_prompt FROM ai_template_runs WHERE id=$1 AND user_id=$2',
         [task.id,task.user_id])).rows[0];
