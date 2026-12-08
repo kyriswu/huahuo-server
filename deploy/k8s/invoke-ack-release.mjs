@@ -20,10 +20,7 @@ const SERVER_STAGES = {
   'gateway-preflight': '测试 API 部署前健康检查失败',
   build: 'Server 镜像构建或推送失败',
   verify: '测试 ACK 验收失败',
-  'h5-preflight': 'H5 配置或部署预检失败',
-  'h5-rollout': 'H5 容器更新失败',
-  'h5-smoke': 'H5 域名健康检查失败',
-  'gateway-smoke': '测试 API 部署后冒烟检查失败',
+  'gateway-smoke': '测试入口部署后冒烟检查失败',
   record: 'Node01 写入发布记录失败',
 };
 const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
@@ -108,7 +105,7 @@ function readServerFailure(receipt, sha) {
   if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
       typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && (typeof check !== 'string' ||
-      !/^(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
+      !/^(?:(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)|h5\/config)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
   if ((check !== undefined || reason !== undefined) && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
   if (job !== undefined && (!check || typeof job !== 'string' ||
