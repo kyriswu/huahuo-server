@@ -10,14 +10,14 @@ import './ai-templates.css';
 
 type Item = Catalog['items'][number];
 type SceneView = Awaited<ReturnType<AiTemplateCatalog['get']>>;
-type TemplateScene = SceneKey | 'image_interpretation';
+type TemplateScene = SceneKey | 'template_constants';
 type PromptSettings = { revision: number; values: Record<string, unknown> };
 const promptKey = imageInterpretationPromptKey;
 const scenes = [
   { key: 'content_asset_outline', label: '资产纲要' },
   { key: 'content_asset_insight', label: '深度洞察' },
   { key: 'editor_polish', label: '编辑器润色' },
-  { key: 'image_interpretation', label: '图片解读' },
+  { key: 'template_constants', label: '模板常量' },
 ] as const;
 const fallbackMessages: Record<string, string> = {
   AI_TEMPLATE_DRAFT_CONFLICT: '其他人已更新草稿。请先复制需要保留的内容，再重新加载。',
@@ -78,15 +78,15 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
   const [loadCount, setLoadCount] = useState(0);
   const [pending, setPending] = useState<'draft' | 'publish' | 'restore' | 'prompt'>();
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>();
-  const image = scene === 'image_interpretation';
-  const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
+  const showConstants = scene === 'template_constants';
+  const dirty = showConstants ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
   const path = `ai-template-scenes/${scene}`;
   const insight = scene === 'content_asset_insight';
 
   useEffect(() => {
     const controller = new AbortController();
     async function fetchScene() {
-      if (image) {
+      if (showConstants) {
         const settings = await adminRequest<PromptSettings>('configuration', { signal: controller.signal });
         if (controller.signal.aborted) return;
         const savedPrompt = settings.values[promptKey];
@@ -104,10 +104,10 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
     void fetchScene().catch(error => {
       if (controller.signal.aborted) return;
       if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
-      setNotice({ type: 'error', text: image ? '暂时无法加载图片解读提示词。' : '暂时无法加载模板配置。' });
+      setNotice({ type: 'error', text: showConstants ? '暂时无法加载图片解读提示词。' : '暂时无法加载模板配置。' });
     });
     return () => controller.abort();
-  }, [image, path, loadCount, onSessionExpired]);
+  }, [showConstants, path, loadCount, onSessionExpired]);
 
   function load(next: TemplateScene) {
     setView(undefined);
@@ -233,7 +233,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           <h1 className="page-title" id="ai-templates-title">AI 模板配置</h1>
           <p className="page-description">管理不同 AI 场景的提示词。</p>
         </div>
-        {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
+        {showConstants ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
           loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
         <div className="template-actions" role="group" aria-label="模板操作">
           {!insight && <Button disabled={!catalog || !!pending} onClick={() => setPanel('preview')}>预览</Button>}
@@ -261,8 +261,8 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           </div>}
         </div>
 
-        {!(image ? promptSettings : catalog) && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
-        {image && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
+        {!(showConstants ? promptSettings : catalog) && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
+        {showConstants && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
           <div className="template-editor-fields">
             <p className="template-scene-help">
               {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
@@ -374,7 +374,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           </section>
         </div>}
 
-        {!image && !insight && <details className="template-instructions">
+        {!showConstants && !insight && <details className="template-instructions">
           <summary>变量用法与 API 传参</summary>
           <div>
             <p>在提示词中写入 <code>{'{{语气}}'}</code> 或 <code>{'{{目标.读者}}'}</code>。同名变量会用相同颜色标记。</p>
