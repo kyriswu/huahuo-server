@@ -62,7 +62,7 @@ case "$bootstrap" in
       printf '%s\n' 'The first ACK release is already recorded.'
       exit 1
     fi
-    verification_args+=(--bootstrap-empty-db)
+    verification_args+=(--bootstrap-empty-db --rollout-deadline "$((started_at + 5100))")
     db_target
     ;;
   *) printf '%s\n' 'The ACK bootstrap setting must be true or false.'; exit 1 ;;
@@ -100,7 +100,10 @@ if [[ "$rollout" == --rollout ]]; then
 fi
 
 with_h5=false
-if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
+if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then
+  with_h5=true
+  verification_args+=(--with-h5)
+fi
 
 gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
@@ -120,6 +123,11 @@ gateway_smoke() {
     return 1
   fi
   rm -f -- "$response"
+  if [[ "${1:-}" == released && "$with_h5" == true ]]; then
+    curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
+      https://h5-test.hzkeyouxiang.cn/health/ready |
+      jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
+  fi
 }
 
 if [[ -n "$rollout" ]]; then
@@ -149,9 +157,7 @@ if [[ -n "$rollout" ]]; then
   db_target
   stage=gateway-preflight
   gateway_smoke
-  h5_reserve=0
-  if [[ "$with_h5" == true ]]; then h5_reserve=360; fi
-  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))")
+  verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100))")
 fi
 
 cd -- "$source_dir"
@@ -168,25 +174,12 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   verify_test_tip
 fi
 if [[ -n "$rollout" ]]; then stage=baseline; baseline_matches; fi
-if [[ "$with_h5" == true ]]; then
-  stage=h5-preflight
-  docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --env APP_ENV=test --env SERVICE_ROLE=h5 --env HOST=0.0.0.0 --env PORT=3000 \
-    --env H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn \
-    "$image" node --input-type=module -e '
-      import {access} from "node:fs/promises";
-      import {loadH5Config} from "./dist/config/h5.js";
-      const config = loadH5Config();
-      if (config.publicBaseUrl !== "https://h5-test.hzkeyouxiang.cn" || config.port !== 3000) throw new Error("H5_CONFIG_INVALID");
-      await access("dist/h5-ui/index.html");'
-  python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
-fi
 stage=verify
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
-if [[ -n "$rollout" ]]; then
+if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=gateway-smoke
-  gateway_smoke
+  gateway_smoke released
   if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
       --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
@@ -194,14 +187,6 @@ if [[ -n "$rollout" ]]; then
       "$image" node /tmp/release-smoke.mjs
   fi
   result=deployed
-fi
-if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
-    stage=h5-rollout
-    python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
-    stage=h5-smoke
-    curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
-      https://h5-test.hzkeyouxiang.cn/health/ready |
-      jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
 fi
 
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then

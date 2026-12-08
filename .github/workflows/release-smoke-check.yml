@@ -42,10 +42,6 @@ jobs:
       - name: Review release plan against its deployed base revision
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
-      - name: Verify H5 release controls
-        run: |
-          python3 -m unittest discover -s deploy/k8s -p 'test_h5_release.py'
-          bash -n deploy/k8s/verify-from-ecs.sh
       - name: Unit and contract tests
         run: pnpm test
       - name: Test the Node01 voiceprint release locally
@@ -54,6 +50,9 @@ jobs:
         run: |
           python3 -B deploy/k8s/test_build_and_push.py
           python3 -B deploy/k8s/test_verify_candidate.py
+          python3 -B deploy/k8s/test_unified_release.py
+          python3 -B deploy/k8s/test_verify_from_ecs.py
+          bash -n deploy/k8s/verify-from-ecs.sh
 
   integration:
     name: PostgreSQL and Redis integration

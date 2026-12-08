@@ -70,6 +70,19 @@ describe('ACK deployment result', () => {
     await expect(failedInvocation({ ...receipt, sha: 'c'.repeat(40) }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     await expect(failedInvocation({ ...receipt, reason: 'credentials=hidden' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
+  it('reports the H5 configuration failure through the common Server diagnostic receipt', async () => {
+    const diagnostic = { stage: 'verify', check: 'h5/config', reason: 'INVALID_CONFIGURATION',
+      job: 'huahuo-verify-h5-config-test' };
+    const receipt = { version: 1, sha, status: 'failed', ...diagnostic };
+    await expect(failedInvocation(receipt, 'server')).rejects.toMatchObject({
+      message: 'TEST_ACK_SERVER_FAILED', diagnostic,
+    });
+    const error: unknown = await failedInvocation(receipt, 'server').catch((value: unknown) => value);
+    expect(releaseFailureTitle(error)).toBe('h5 配置验收失败（应用配置未通过校验）');
+    await expect(failedInvocation({ ...receipt, sha: 'c'.repeat(40) }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+    await expect(failedInvocation({ ...receipt, job: 'huahuo-verify-worker-config-test' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+    await expect(failedInvocation({ ...receipt, check: 'untrusted/config' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
   it('accepts bounded current and previous reasons on a failed voiceprint build', async () => {
     await expect(failedInvocation({...failure,stage:'build',reason:'apt',previousBuildSha:sha,previousBuildReason:'python-base'})).rejects.toMatchObject({
       message:'TEST_ACK_VOICEPRINT_BUILD', buildReason:'apt', previousBuildSha:sha, previousBuildReason:'python-base',

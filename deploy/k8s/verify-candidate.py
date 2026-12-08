@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 NAMESPACE = "ns-applications"
+# Database-backed dependency checks; all five running roles appear in RELEASE_ORDER.
 RUNTIME_ROLES = ("api", "worker", "scheduler", "admin")
 ROLES = (*RUNTIME_ROLES, "migrate")
 JOB_DEADLINE_SECONDS = 120
@@ -19,7 +20,9 @@ COMMAND_TIMEOUT_SECONDS = 15
 LOG_LIMIT_BYTES = 16384
 ROLLOUT_SECONDS = 180
 MAX_ROLLOUT_SECONDS = 3900
-RELEASE_ORDER = ("worker", "scheduler", "api", "admin")
+RELEASE_ORDER = ("worker", "scheduler", "api", "admin", "h5")
+NETWORK_RESOURCES = {"h5": (("h5-service.yaml", "service/huahuo-h5"),
+                            ("h5-network-policy.yaml", "networkpolicy/huahuo-h5-http"))}
 DB_ROLES = {role: "huahuo_normal" for role in RUNTIME_ROLES} | {"migrate": "huahuo_migrator"}
 TARGET_GUARD = """
 import {spawnSync} from 'node:child_process';
@@ -150,7 +153,7 @@ def create_job(context, role, stage, workload_pod, target=None, *, rollout=False
     for key in ("args", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe", "ports"):
         container.pop(key, None)
     container.update(command=["node", "dist/entrypoints/release-gate.js", stage], imagePullPolicy="Always")
-    if target is not None:
+    if target is not None and role in DB_ROLES:
         container["command"] = target_command(role, target, "rollout-config" if rollout else "config")
     pod = {
         **workload_pod,
@@ -318,7 +321,7 @@ def check_shared_resources(context, workloads):
 
 def check_initial_cluster(context, workloads):
     check_shared_resources(context, workloads)
-    for role in RUNTIME_ROLES:
+    for role in (role for role in workloads if role != "migrate"):
         if kubectl(context, "check for existing application Deployment", "get", f"deployment/huahuo-{role}",
                    "--ignore-not-found", "-o", "name").strip():
             raise VerificationError("the first release requires no existing Server Deployments")
@@ -341,12 +344,84 @@ def migrate_empty_database(context, workload, target):
     print(f"Initialized test database with migrations 1–{current} ({job})", flush=True)
 
 
-def deploy_first(context, workloads):
-    for role in RELEASE_ORDER:
-        kubectl(context, f"create {role} Deployment", "create", "-f", "-", source=json.dumps(workloads[role]))
-        kubectl(context, f"wait for {role} readiness", "rollout", "status", f"deployment/huahuo-{role}",
-                f"--timeout={ROLLOUT_SECONDS}s", timeout=ROLLOUT_SECONDS + 5)
-    print("Created four test Server Deployments and verified their readiness", flush=True)
+def optional_resource(context, resource, *, timeout=COMMAND_TIMEOUT_SECONDS):
+    operation = f"read {resource}"
+    raw = kubectl(context, operation, "get", resource, "--ignore-not-found", "-o", "json", timeout=timeout)
+    return parse_object(raw, operation) if raw.strip() else None
+
+
+def prepare_network(context, workloads):
+    resources = []
+    for role in workloads:
+        for filename, resource in NETWORK_RESOURCES.get(role, ()):
+            source = (Path(__file__).parent / "manifests" / filename).read_text()
+            operation = f"parse {resource}"
+            candidate = parse_object(kubectl(context, operation, "create", "--dry-run=client", "--validate=false",
+                                             "-o", "json", "-f", "-", source=source), operation)
+            live = optional_resource(context, resource)
+            if live is not None:
+                actual = copy.deepcopy(live["spec"])
+                if candidate["kind"] == "Service":
+                    # Kubernetes owns the allocated ClusterIP and IP-family defaults.
+                    actual = {key: actual.get(key) for key in ("type", "selector", "ports")}
+                    if live["spec"].get("externalIPs"):
+                        raise VerificationError(f"{resource} must remain cluster internal")
+                if actual != candidate["spec"] or live.get("metadata", {}).get("deletionTimestamp"):
+                    raise VerificationError(f"{resource} drifted from the reviewed controls")
+            else:
+                kubectl(context, f"dry run {resource}", "create", "--dry-run=server", "-f", "-", source=source)
+                resources.append(source)
+    return resources
+
+
+def check_h5_configuration(role, template, candidate):
+    if role != "h5":
+        return
+    container = template["containers"][0]
+    expected = candidate["containers"][0]
+    if (container.get("env") != expected["env"] or container.get("envFrom")
+            or container.get("command") != expected.get("command") or container.get("args")
+            or container.get("volumeMounts") or template.get("volumes") or template.get("initContainers")
+            or template.get("automountServiceAccountToken") is not False):
+        raise VerificationError("h5 configuration drifted from the reviewed controls")
+
+
+def check_created_workload(role, deployment, workload):
+    metadata = deployment["metadata"]
+    spec = deployment["spec"]
+    template = spec["template"]["spec"]
+    expected = workload["spec"]
+    candidate = expected["template"]["spec"]
+    containers = template["containers"]
+    if (deployment["kind"] != "Deployment" or metadata["name"] != f"huahuo-{role}"
+            or metadata["namespace"] != NAMESPACE or metadata.get("deletionTimestamp")
+            or spec["replicas"] != expected["replicas"] or spec["selector"] != expected["selector"]
+            or spec["strategy"] != expected["strategy"] or len(containers) != 1
+            or containers[0]["name"] != role or containers[0]["image"] != candidate["containers"][0]["image"]
+            or template.get("initContainers") or template["serviceAccountName"] != candidate["serviceAccountName"]
+            or template.get("nodeSelector", {}).get("kubernetes.io/arch") != candidate["nodeSelector"]["kubernetes.io/arch"]):
+        raise VerificationError(f"create {role} returned an unexpected Deployment")
+    check_h5_configuration(role, template, candidate)
+
+
+def dry_run_creation(context, role, workload):
+    operation = f"dry run {role} Deployment"
+    admitted = parse_object(kubectl(context, operation, "create", "--dry-run=server", "-f", "-", "-o", "json",
+                                    source=json.dumps(workload)), operation)
+    check_created_workload(role, admitted, workload)
+
+
+def create_deployment(context, role, workload, image, deadline):
+    operation = f"create {role} Deployment"
+    deployment = parse_object(kubectl(context, operation, "create", "-f", "-", "-o", "json",
+                                      source=json.dumps(workload), timeout=remaining_rollout_time(deadline)), operation)
+    metadata = deployment["metadata"]
+    if (deployment["kind"] != "Deployment" or metadata["name"] != f"huahuo-{role}"
+            or metadata["namespace"] != NAMESPACE or not metadata["uid"] or metadata.get("deletionTimestamp")
+            or type(metadata["generation"]) is not int or not pod_uses_image(deployment["spec"]["template"], role, image)):
+        raise VerificationError(f"create {role} returned an unexpected Deployment")
+    check_created_workload(role, deployment, workload)
+    return deployment
 
 
 def get_deployment(context, role, *, timeout=COMMAND_TIMEOUT_SECONDS):
@@ -358,7 +433,7 @@ def get_deployment(context, role, *, timeout=COMMAND_TIMEOUT_SECONDS):
 def deployment_ready(deployment):
     desired = deployment["spec"]["replicas"]
     status = deployment.get("status", {})
-    return (status.get("observedGeneration") == deployment["metadata"]["generation"]
+    return (type(desired) is int and desired >= 1 and status.get("observedGeneration") == deployment["metadata"]["generation"]
             and all(status.get(key) == desired for key in ("replicas", "updatedReplicas", "availableReplicas")))
 
 
@@ -387,8 +462,15 @@ def prepare_rollout(context, workloads, image):
     check_shared_resources(context, workloads)
     deployments = {}
     pods = {}
-    for role in RELEASE_ORDER:
-        deployment = get_deployment(context, role)
+    for role in (role for role in RELEASE_ORDER if role in workloads):
+        deployment = optional_resource(context, f"deployment/huahuo-{role}")
+        if deployment is None:
+            if role not in NETWORK_RESOURCES:
+                raise VerificationError(f"existing {role} Deployment is missing")
+            dry_run_creation(context, role, workloads[role])
+            deployments[role] = None
+            pods[role] = workloads[role]["spec"]["template"]["spec"]
+            continue
         spec = deployment["spec"]
         metadata = deployment["metadata"]
         template = spec["template"]["spec"]
@@ -410,11 +492,13 @@ def prepare_rollout(context, workloads, image):
                 or not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", containers[0]["image"])
                 or not deployment_ready(deployment)):
             raise VerificationError(f"existing {role} is not a ready test Deployment matching the release controls")
+        check_h5_configuration(role, template, candidate["template"]["spec"])
         deployments[role] = deployment
         # An image-only patch preserves the live configuration. Verify against that same configuration.
         pods[role] = {**template, "containers": [{**containers[0], "image": image}]}
-    for role in RELEASE_ORDER:
-        patch_image(context, role, deployments[role], image, dry_run=True)
+    for role, deployment in deployments.items():
+        if deployment is not None:
+            patch_image(context, role, deployment, image, dry_run=True)
     return deployments, pods
 
 
@@ -489,27 +573,35 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline):
         time.sleep(min(2, remaining_rollout_time(deadline)))
 
 
-def deploy_existing(context, deployments, image, timeout):
+def deploy_existing(context, deployments, image, timeout, *, workloads=None, resources=()):
     deadline = time.monotonic() + timeout
-    # Reconfirm the dry-run targets before the first patch. Each patch tests identity and generation again.
-    for role in RELEASE_ORDER:
-        current = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
-        expected = deployments[role]["metadata"]
-        if any(current["metadata"][key] != expected[key] for key in ("uid", "generation")):
+    # Reconfirm every dry-run target before the first write. Image patches also test UID/generation.
+    for role, expected in deployments.items():
+        current = optional_resource(context, f"deployment/huahuo-{role}", timeout=remaining_rollout_time(deadline))
+        if expected is None:
+            if current is not None:
+                raise VerificationError(f"{role} Deployment appeared after preflight")
+        elif current is None or any(current["metadata"][key] != expected["metadata"][key] for key in ("uid", "generation")):
             raise VerificationError(f"{role} Deployment changed after preflight")
+    for source in resources:
+        kubectl(context, "create workload networking resource", "create", "-f", "-", source=source,
+                timeout=remaining_rollout_time(deadline))
     updated_deployments = {}
-    for role in RELEASE_ORDER:
-        deployment = deployments[role]
-        old_pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
-        old_uids = {pod["metadata"]["uid"] for pod in old_pods if not pod_uses_image(pod, role, image)}
-        updated = deployment
-        if not pod_uses_image(deployment["spec"]["template"], role, image):
-            updated = patch_image(context, role, deployment, image, timeout=remaining_rollout_time(deadline))
+    for role, deployment in deployments.items():
+        if deployment is None:
+            updated = create_deployment(context, role, workloads[role], image, deadline)
+            old_uids = set()
+        else:
+            old_pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
+            old_uids = {pod["metadata"]["uid"] for pod in old_pods if not pod_uses_image(pod, role, image)}
+            updated = deployment
+            if not pod_uses_image(deployment["spec"]["template"], role, image):
+                updated = patch_image(context, role, deployment, image, timeout=remaining_rollout_time(deadline))
         wait_for_rollout(context, role, updated, image, old_uids, deadline)
         updated_deployments[role] = updated
-    for role in RELEASE_ORDER:
+    for role, updated in updated_deployments.items():
         deployment = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
-        expected = updated_deployments[role]["metadata"]
+        expected = updated["metadata"]
         if (any(deployment["metadata"][key] != expected[key] for key in ("uid", "generation"))
                 or not deployment_ready(deployment)):
             raise VerificationError(f"{role} Deployment drifted before release completion")
@@ -519,6 +611,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
     parser.add_argument("--image", required=True, help="Image pinned by sha256 digest")
+    parser.add_argument("--with-h5", action="store_true", help="Include the H5 role from the verified candidate")
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
@@ -533,8 +626,8 @@ def main():
         parser.error("--context cannot be empty")
     if args.rollout_timeout is not None and (not args.rollout_existing or not 1 <= args.rollout_timeout <= MAX_ROLLOUT_SECONDS):
         parser.error("--rollout-timeout requires --rollout-existing and must be between 1 and 3900 seconds")
-    if args.rollout_deadline is not None and not args.rollout_existing:
-        parser.error("--rollout-deadline requires --rollout-existing")
+    if args.rollout_deadline is not None and not (args.rollout_existing or args.bootstrap_empty_db):
+        parser.error("--rollout-deadline requires a deployment mode")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -547,33 +640,41 @@ def main():
     elif any(value is not None for value in (args.expected_db_host, args.expected_db_port, args.expected_database)):
         parser.error("database target options require --bootstrap-empty-db or --rollout-existing")
     try:
-        workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
+        config_roles = (*ROLES, "h5") if args.with_h5 else ROLES
+        workloads = {role: read_workload(args.context, role, args.image) for role in config_roles}
+        resources = prepare_network(args.context, workloads)
         pods = {role: workload["spec"]["template"]["spec"] for role, workload in workloads.items()}
         if args.bootstrap_empty_db:
             check_initial_cluster(args.context, workloads)
+            deployments = {role: None for role in RELEASE_ORDER if role in workloads}
+            for role in deployments:
+                dry_run_creation(args.context, role, workloads[role])
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image)
             pods.update(live_pods)
-        for role in ROLES:
-            check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing)
+        for role in config_roles:
+            check(args.context, role, "config", pods[role], target if role in DB_ROLES else None, rollout=args.rollout_existing)
         if not args.bootstrap_empty_db:
             check(args.context, "migrate", "db-preflight", pods["migrate"])
         check(args.context, "api", "external", pods["api"])
+        rollout_timeout = args.rollout_timeout or (ROLLOUT_SECONDS * (len(config_roles) - 1)
+                                                  if args.bootstrap_empty_db else MAX_ROLLOUT_SECONDS)
         if args.bootstrap_empty_db:
+            # Reserve migration, remaining verification Jobs, rollout and gateway checks before the first DB write.
+            budget = 915 + (1 + len(ROLES) + len(RUNTIME_ROLES)) * JOB_WAIT_SECONDS + rollout_timeout + 60
+            if args.rollout_deadline is not None and time.time() + budget > args.rollout_deadline:
+                raise VerificationError("not enough command time remains for migration, verification and rollout")
             migrate_empty_database(args.context, workloads["migrate"], target)
             check(args.context, "migrate", "db-preflight", pods["migrate"])
         for role in ROLES:
             check(args.context, role, "db-verify", pods[role])
         for role in RUNTIME_ROLES:
             check(args.context, role, "runtime", pods[role])
-        if args.bootstrap_empty_db:
-            deploy_first(args.context, workloads)
-        if args.rollout_existing:
-            rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
+        if args.bootstrap_empty_db or args.rollout_existing:
             if args.rollout_deadline is not None and time.time() + rollout_timeout + 60 > args.rollout_deadline:
                 raise VerificationError("not enough command time remains for the rollout and gateway check")
             try:
-                deploy_existing(args.context, deployments, args.image, rollout_timeout)
+                deploy_existing(args.context, deployments, args.image, rollout_timeout, workloads=workloads, resources=resources)
             except VerificationError as error:
                 error.diagnostic = {"reason": "ROLLOUT_FAILED"}
                 raise
