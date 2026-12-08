@@ -8,7 +8,7 @@
 - `test` 是 Git 分支：提供测试服务器实际运行的业务代码和本期发布清单，镜像按选定的 test 提交构建。
 - 测试／生产环境是部署目标及各自配置，不是分支名称；正式生产尚未接入，不能从 main 的存在推定生产已部署。
 
-团队通过 PR 合入 `test`，等待合并提交的 push CI。main/test 同步通过 PR 完成，本地开发使用 `test`。
+团队通过 PR 合入 `test`，等待合并提交的 push CI。`main` 的所有代码 PR 均由 owner `kyriswu` 本人人工审核、合并，不限于发布控制文件；contributor 只能按现有规则更新非 main 分支。AI 只准备 main PR 与验证结果，不代 owner 合入 main。main/test 同步通过 PR 完成，本地开发使用 `test`。
 
 ## 权限与当前状态
 
@@ -19,7 +19,7 @@
 | 合入 `main` | 只有 owner |
 | 生产发布 | 人工发起，必须 owner 批准 |
 
-main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求 PR、strict `Server CI`、禁止删除/强推且无 bypass；独立的 owner-update 规则只给本仓库 owner 管理员 PR-only 例外。这个例外只针对 update 限制，不绕过原来的 PR 或 CI，owner 也须走满足检查的 PR。test 要求 PR、strict `Server CI`、禁止删除/强推且无 bypass，团队可按 PR 合并。
+main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求 PR、strict `Server CI`、禁止删除/强推且无 bypass；独立的 `main-owner-merge` 更新限制只给个人 owner 账号 `kyriswu` PR-only 例外，已从管理员角色例外收紧为该 User 账号并回读确认，覆盖整个 main 分支的所有文件。这个例外只针对 update 限制，不绕过原来的 PR 或 CI，owner 也须走满足检查的 PR。test 要求 PR、strict `Server CI`、禁止删除/强推且无 bypass，团队可按 PR 合并。
 
 `test` 和 `production` 两个 environment 均只允许 `main` 分支，管理员绕过已关闭。Production reviewer 为 `kyriswu`，允许本人发起后本人批准。
 
@@ -27,7 +27,7 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 ## 发布 Skill 审核保护
 
-`.github/CODEOWNERS` 只指定 `/.agents/skills/huahuo-release/` 与 `/.github/CODEOWNERS` 归 `@kyriswu` 审核，没有把 `.agents/skills/` 整体设为专属。新增其他 Skill 与普通业务代码不增加 owner 审核要求。
+`.github/CODEOWNERS` 只指定 `/.agents/skills/huahuo-release/` 与 `/.github/CODEOWNERS` 归 `@kyriswu` 审核，没有把 `.agents/skills/` 整体设为专属。在非 main 分支，新增其他 Skill 与普通业务代码不增加这项路径专属 Code Owner 审核要求；main 的所有 PR 仍须由 owner 本人审核、合并。
 
 配套规则 `release-skill-owner-review` 面向 main/test，要求 Code Owner 审核、推新提交后旧审核失效，通用审批人数为 0；它与原有 PR、CI、禁止强推规则叠加。仅 kyriswu 本人允许通过 PR 操作这条新增审核规则，避免自己发起的 PR 无法自己审批；命令行直推不在此例外中，原有 CI 仍不可绕过。规则文件也受自身保护。规则保存与 CODEOWNERS 合入目标分支后共同生效，不能仅凭文件存在宣称权限已启用；尚未使用真实协作者做拒绝测试。
 

@@ -1,9 +1,10 @@
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type pg from 'pg';
 import { loadConfig, type AppConfig, type Env, type Role } from '../config/config.js';
+import { loadH5Config, type H5Config } from '../config/h5.js';
 import { preflightMigrations } from '../db/migrate.js';
 import { createDependencies, isReady, poolFor } from '../plugins/dependencies.js';
 import { RuntimeSettings } from '../modules/runtime-settings/service.js';
@@ -21,17 +22,31 @@ export function checkReleaseConfiguration(plan: ReleasePlan, role: Role, env: En
 /** Read-only candidate inspection is useful even when coordinated deployment is required. */
 export function reviewReleaseConfiguration(plan: ReleasePlan, role: Role, env: Env = process.env): AppConfig {
   const config = loadConfig(role, env);
-  if (config.appEnv === 'production' && plan.smoke !== 'authenticated') fail('RELEASE_AUTHENTICATED_SMOKE_REQUIRED');
+  reviewConfigurationRequirements(plan, role, config.appEnv, env);
+  return config;
+}
+
+function reviewConfigurationRequirements(plan: ReleasePlan, role: Role | 'h5', appEnv: string, env: Env) {
+  if (appEnv === 'production' && plan.smoke !== 'authenticated') fail('RELEASE_AUTHENTICATED_SMOKE_REQUIRED');
   for (const change of plan.configuration.changes) {
     if (change.roles.includes(role) && change.operation !== 'remove' && change.required && !change.hasDefault && !env[change.key]?.trim()) {
       fail('RELEASE_CONFIGURATION_MISSING');
     }
   }
-  return config;
+}
+
+/** H5 uses the same plan and value assertions without opening backend dependencies. */
+export async function checkH5ReleaseConfiguration(plan: ReleasePlan, env: Env = process.env, root = process.cwd()) {
+  let config: H5Config;
+  try { config = loadH5Config(env); } catch { return fail('INVALID_CONFIG:H5'); }
+  reviewConfigurationRequirements(plan, 'h5', config.appEnv, env);
+  const result = await checkReleaseConfigurationAssertions(plan, 'h5', env, root);
+  try { await access(resolve(root, 'dist/h5-ui/index.html')); } catch { fail('RELEASE_H5_ASSETS_MISSING'); }
+  return result;
 }
 
 /** Runs inside each candidate role with its actual injected ENV, before writes. */
-export async function checkReleaseConfigurationAssertions(plan: ReleasePlan, role: Role, env: Env = process.env, root = process.cwd()) {
+export async function checkReleaseConfigurationAssertions(plan: ReleasePlan, role: Role | 'h5', env: Env = process.env, root = process.cwd()) {
   if (!plan.configuration.verifyFile) return { checkCount: 0 };
   try {
     await readConfigurationCheck(plan, root);

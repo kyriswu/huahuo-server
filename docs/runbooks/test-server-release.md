@@ -6,6 +6,12 @@
 
 测试 API 使用 `https://test-api.hzkeyouxiang.cn`。DNS 指向 Node01。已复核 HTTPS 证书有效，`/health/live` 与 `/health/ready` 返回 200，匿名访问 `/api/v1/me/status` 返回 401。候选公开地址与发布冒烟以此域名为准。
 
+## 运行角色与 H5 发布验收
+
+当前五个常驻角色为 API、Admin、Worker、Scheduler、H5；migrate 是一次性数据库迁移角色。H5 使用同一 Server 镜像和发布候选，通过统一的 `release-gate config` 验证应用配置、发布清单必填键、已审配置断言和 H5 静态构建产物，结果沿用相同的兼容性判断。H5 不读取数据库、Redis 或后端凭据，不执行数据库、后端依赖及外部服务验收。
+
+H5 配置门禁与 main 中的统一 ACK 发布控制配套上线：先由 owner 审核合入 main 控制 PR，再合入 test 业务 PR。配置检查通过不能单独证明已经部署；仍须核对同一发布的镜像、容器切换、域名冒烟和成功记录。
+
 ## ACK 发布恢复条件
 
 1. 在目标云账号确认共享 GitHub OIDC Provider `github-actions`、Server 专用 RAM 角色和 Node01 固定云助手命令匹配。角色信任要求本仓库的 `environment:test` OIDC subject。
