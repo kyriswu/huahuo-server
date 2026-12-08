@@ -1,4 +1,4 @@
-import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tooltip } from 'antd';
+import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tag, Tooltip } from 'antd';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 
 import type { AiTemplateCatalog } from '../../src/modules/ai-templates/catalog.js';
@@ -251,8 +251,12 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       <div className="surface template-workspace">
         <div className="template-toolbar">
           <div className="template-scenes" role="group" aria-label="应用场景">
-            {scenes.map(option => <button key={option.key} type="button" className="template-scene" disabled={!!pending}
-              aria-pressed={scene === option.key} onClick={() => changeScene(option.key)}>{option.label}</button>)}
+            {scenes.map(option => <button key={option.key} type="button" className="template-scene inline-flex items-center gap-2"
+              disabled={!!pending} aria-pressed={scene === option.key} onClick={() => changeScene(option.key)}>
+              {option.label}
+              {option.key === 'image_interpretation' &&
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>内部</Tag>}
+            </button>)}
           </div>
           {view && <div className="template-revision">
             <span className="template-revision-published">已发布 <span className="tabular-nums">v{view.publishedRevision}</span></span>
