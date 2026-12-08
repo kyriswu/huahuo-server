@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261208-h5-privacy-example",
-  "baseRevision": "57fc7d45c63a9194541ae55c49d9b951c5b9de51",
+  "baseRevision": "ecb62b55e0439245a229ea4780d8176afa4cfa18",
   "services": [
     "h5"
   ],

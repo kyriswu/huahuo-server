@@ -32,7 +32,7 @@ strong { font-weight: 600; color: var(--ink); }
 .skip-link:focus { transform: translateY(0); }
 .site-header { border-bottom: 1px solid var(--line); }
 .header-inner { max-width: 72rem; min-height: 5.5rem; margin-inline: auto; padding-inline: 2rem; display: flex; align-items: center; gap: 2rem; }
-.brand { display: inline-flex; align-items: center; gap: 0.625rem; color: var(--ink); text-decoration: none; font-size: 1.375rem; font-weight: 650; white-space: nowrap; }
+.brand { display: inline-flex; align-items: center; min-height: 2.75rem; gap: 0.625rem; color: var(--ink); text-decoration: none; font-size: 1.375rem; font-weight: 650; white-space: nowrap; }
 .brand-mark { width: 1.625rem; height: 1.625rem; color: var(--accent); }
 .brand-note { color: var(--muted); font-size: 0.875rem; }
 .header-link { display: inline-flex; align-items: center; min-height: 2.75rem; margin-left: auto; font-size: 0.875rem; text-decoration: none; }
