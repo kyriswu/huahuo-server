@@ -1,23 +1,27 @@
 {
   "version": 1,
-  "id": "20261208-single-image-ocr",
-  "baseRevision": "9ea76cd49256e0e768a57c38ac19e461429b3e16",
+  "id": "20261208-image-interpretation-service",
+  "baseRevision": "c28baf7df4f532af4ddb1186c4a9a2492f120d3e",
   "services": [
     "worker",
-    "api-server"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261208-single-image-ocr/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅为新创建的单图资产创建识字任务。沿用既有任务、回调和纲要表，无迁移或历史回填。"
+      "reason": "复用现有运行配置和资源读取。使用默认提示词时不写新配置键，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {

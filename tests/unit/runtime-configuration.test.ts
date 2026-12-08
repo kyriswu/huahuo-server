@@ -57,6 +57,13 @@ describe('typed runtime registry (no database/cloud)',()=>{
   expect(()=>validateValues({'storage.maxUploadBytes':2000},{...config(),uploadHardMaxBytes:1000})).toThrow('CONFIGURATION_INVALID');
  });
  it('creates independent default JSON snapshots',()=>{const a=defaults(),b=defaults();a['tasks.maxAttempts']=9;expect(b['tasks.maxAttempts']).toBe(3);});
+ it('accepts a single multiline image prompt and rejects empty, oversized or invalid text',()=>{
+  const prompt='请提取图片中的信息。\n保留表格结构。';
+  expect(applyValues(config(),{'imageInterpretation.prompt':prompt},1).imageInterpretationPrompt).toBe(prompt);
+  for(const value of ['', '  ', 'a'.repeat(10001), 'bad\u0000text', '\ud800', 42]){
+   expect(()=>validateValues({'imageInterpretation.prompt':value},config())).toThrow('CONFIGURATION_INVALID');
+  }
+ });
  it('uses one strict registry for stored values and Admin input',()=>{
   const base=config(),stored={'tasks.maxAttempts':5};
   const before=structuredClone(stored),values=validateValues(stored,base);

@@ -8,7 +8,7 @@ import './configuration.css';
 type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type SettingsCategory=Exclude<Category,'document'>;
 type Values=Record<string,unknown>;
-interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string';min?:number;max?:number;options?:string[];effect:string;}
+interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
 interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
@@ -72,6 +72,7 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
                   : definition.type === 'select' ? <Select options={definition.options?.map(value => ({
                     value, label: optionLabels[value] ?? value,
                   }))} />
+                  : definition.type === 'text' ? <Input.TextArea rows={6} maxLength={definition.max} showCount />
                   : <Input />}
               </Form.Item>
             ))}

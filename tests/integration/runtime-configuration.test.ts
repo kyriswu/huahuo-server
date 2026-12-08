@@ -145,8 +145,23 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(audits).toHaveLength(1);expect(JSON.parse(audits[0].reason)).toMatchObject({category:'tasks',before:{'tasks.maxAttempts':3}});
   const view=await get();expect(view.definitions.map((d:{category:string})=>d.category)).toEqual(expect.arrayContaining(['tasks','rag','storage','billing','features']));
   expect(JSON.stringify(view)).not.toContain('password_hash');
-  // Persist only the current validated registry, including its explicit defaults.
-  expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(view.values);
+  // New readers provide the default without storing an unknown key for older readers.
+  const persisted={...view.values};delete persisted['imageInterpretation.prompt'];
+  expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
+ });
+ it('saves one image prompt immediately through existing Admin configuration',async()=>{
+  const before=await get();
+  expect(before.definitions.find((d:{key:string})=>d.key==='imageInterpretation.prompt')).toMatchObject({type:'text',max:10000});
+  const prompt='请提取图中文字。\n保持表格结构。';
+  const saved=await save('features',{'imageInterpretation.prompt':prompt},before.revision);
+  expect(saved.statusCode,saved.body).toBe(200);
+  expect((await get()).values['imageInterpretation.prompt']).toBe(prompt);
+  await new RuntimeSettings(adminPool,adminConfig).run(async()=>{expect(currentRuntimeConfig()?.imageInterpretationPrompt).toBe(prompt);});
+  expect((await save('features',{'imageInterpretation.prompt':' '})).statusCode).toBe(400);
+  expect((await save('features',{'imageInterpretation.prompt':'forbidden'},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+  expect((await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values['imageInterpretation.prompt']).toBe(prompt);
+  expect((await save('features',{'imageInterpretation.prompt':before.values['imageInterpretation.prompt']})).statusCode).toBe(200);
+  expect((await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values).not.toHaveProperty(['imageInterpretation.prompt']);
  });
  it('keeps a consistent per-request snapshot across concurrent edits and refreshes subsequent work',async()=>{
   await save('tasks',{'tasks.maxAttempts':4});const settings=new RuntimeSettings(workerPool,workerConfig);
@@ -162,7 +177,9 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    const response=await save('deployment',{'deployment.drainTimeoutMs':900000});expect(response.statusCode,response.body).toBe(200);
    expect(app.drainTimeoutSnapshotMs()).toBe(900000);
    expect(await app.readDrainTimeoutMs()).toBe(900000);
-   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig));
+   const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
+   delete expected['imageInterpretation.prompt'];
+   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);
    expect((await save('deployment',{'deployment.drainTimeoutMs':600000},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
   }finally{await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton=true',[JSON.stringify(original)]);}
