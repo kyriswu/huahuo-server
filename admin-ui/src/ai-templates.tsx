@@ -264,9 +264,9 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
         {!(image ? promptSettings : catalog) && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
         {image && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
           <div className="template-editor-fields">
-            <p className="template-scene-help">{canEditPrompt
-              ? '保存后对后续的单张图片解读生效。'
-              : '当前账号只能查看提示词。修改需要超级管理员权限。'}</p>
+            <p className="template-scene-help">
+              此提示词供服务端内部的单张图片解读使用。{canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
+            </p>
             <Field label="图片解读提示词">
               {id => <Input.TextArea id={id} rows={8} maxLength={10_000} showCount
                 value={prompt} readOnly={!canEditPrompt || !!pending} onChange={event => setPrompt(event.target.value)} />}
