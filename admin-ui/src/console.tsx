@@ -130,7 +130,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'ai-templates' && <AiTemplatesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
       </main>

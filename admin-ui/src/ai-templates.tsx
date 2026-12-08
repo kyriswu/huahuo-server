@@ -3,16 +3,21 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 
 import type { AiTemplateCatalog } from '../../src/modules/ai-templates/catalog.js';
 import type { Catalog, SceneKey } from '../../src/modules/ai-templates/model.js';
+import { imageInterpretationPromptKey } from '../../src/modules/image-interpretations/prompt.js';
 import { PromptEditor } from './prompt-editor';
 import { AdminApiError, adminRequest } from './session';
 import './ai-templates.css';
 
 type Item = Catalog['items'][number];
 type SceneView = Awaited<ReturnType<AiTemplateCatalog['get']>>;
+type TemplateScene = SceneKey | 'image_interpretation';
+type PromptSettings = { revision: number; values: Record<string, unknown> };
+const promptKey = imageInterpretationPromptKey;
 const scenes = [
   { key: 'content_asset_outline', label: '资产纲要' },
   { key: 'content_asset_insight', label: '深度洞察' },
   { key: 'editor_polish', label: '编辑器润色' },
+  { key: 'image_interpretation', label: '图片解读' },
 ] as const;
 const fallbackMessages: Record<string, string> = {
   AI_TEMPLATE_DRAFT_CONFLICT: '其他人已更新草稿。请先复制需要保留的内容，再重新加载。',
@@ -60,43 +65,60 @@ function CatalogPreview({ catalog }: { catalog: Catalog }) {
   );
 }
 
-export function AiTemplatesPage({ csrfToken, onSessionExpired }: { csrfToken: string; onSessionExpired: () => void }) {
-  const [scene, setScene] = useState<SceneKey>('content_asset_outline');
+export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: {
+  canEditPrompt: boolean; csrfToken: string; onSessionExpired: () => void;
+}) {
+  const [scene, setScene] = useState<TemplateScene>('content_asset_outline');
+  const [promptSettings, setPromptSettings] = useState<PromptSettings>();
+  const [prompt, setPrompt] = useState('');
   const [view, setView] = useState<SceneView>();
   const [catalog, setCatalog] = useState<Catalog>();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [panel, setPanel] = useState<'preview' | 'history'>();
   const [loadCount, setLoadCount] = useState(0);
-  const [pending, setPending] = useState<'draft' | 'publish' | 'restore'>();
+  const [pending, setPending] = useState<'draft' | 'publish' | 'restore' | 'prompt'>();
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>();
-  const dirty = !!catalog && catalog !== view?.draft;
+  const image = scene === 'image_interpretation';
+  const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
   const path = `ai-template-scenes/${scene}`;
   const insight = scene === 'content_asset_insight';
 
   useEffect(() => {
     const controller = new AbortController();
-    adminRequest<SceneView>(path, { signal: controller.signal }).then(next => {
+    async function fetchScene() {
+      if (image) {
+        const settings = await adminRequest<PromptSettings>('configuration', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const savedPrompt = settings.values[promptKey];
+        if (typeof savedPrompt !== 'string') throw new Error('Image interpretation prompt is missing');
+        setPromptSettings(settings);
+        setPrompt(savedPrompt);
+        return;
+      }
+      const next = await adminRequest<SceneView>(path, { signal: controller.signal });
       if (controller.signal.aborted) return;
       setView(next);
       setCatalog(next.draft);
       setSelectedKey(null);
-    }).catch(error => {
+    }
+    void fetchScene().catch(error => {
       if (controller.signal.aborted) return;
       if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
-      setNotice({ type: 'error', text: '暂时无法加载模板配置。' });
+      setNotice({ type: 'error', text: image ? '暂时无法加载图片解读提示词。' : '暂时无法加载模板配置。' });
     });
     return () => controller.abort();
-  }, [path, loadCount, onSessionExpired]);
+  }, [image, path, loadCount, onSessionExpired]);
 
-  function load(next: SceneKey) {
+  function load(next: TemplateScene) {
     setView(undefined);
+    setPromptSettings(undefined);
     setCatalog(undefined);
     setNotice(undefined);
     if (next === scene) setLoadCount(value => value + 1);
     else setScene(next);
   }
 
-  function changeScene(next: SceneKey) {
+  function changeScene(next: TemplateScene) {
     if (next === scene) return;
     if (dirty && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
     load(next);
@@ -126,6 +148,30 @@ export function AiTemplatesPage({ csrfToken, onSessionExpired }: { csrfToken: st
       if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
       const message = error instanceof AdminApiError ? fallbackMessages[error.code ?? ''] : undefined;
       setNotice({ type: 'error', text: message ?? '保存失败，请稍后重试。' });
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  async function savePrompt() {
+    if (!canEditPrompt || !promptSettings || !dirty || !prompt.trim() || pending) return;
+    setPending('prompt');
+    setNotice(undefined);
+    try {
+      const settings = await adminRequest<PromptSettings>('configuration/features', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ revision: promptSettings.revision, values: { [promptKey]: prompt } }),
+      });
+      setPromptSettings(settings);
+      setPrompt(String(settings.values[promptKey]));
+      setNotice({ type: 'success', text: '提示词已保存，对后续图片解读生效。' });
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
+      const message = error instanceof AdminApiError && error.status === 409
+        ? '配置已被更新。请先复制需要保留的修改，再重新加载。'
+        : '保存提示词失败，请重试。';
+      setNotice({ type: 'error', text: message });
     } finally {
       setPending(undefined);
     }
@@ -185,15 +231,17 @@ export function AiTemplatesPage({ csrfToken, onSessionExpired }: { csrfToken: st
       <header className="page-heading">
         <div>
           <h1 className="page-title" id="ai-templates-title">AI 模板配置</h1>
-          <p className="page-description">管理资产纲要、深度洞察和编辑器润色的提示词。</p>
+          <p className="page-description">管理不同 AI 场景的提示词。</p>
         </div>
+        {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
+          loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
         <div className="template-actions" role="group" aria-label="模板操作">
           {!insight && <Button disabled={!catalog || !!pending} onClick={() => setPanel('preview')}>预览</Button>}
           <Button disabled={!view || !!pending} onClick={() => setPanel('history')}>发布记录</Button>
           <Button disabled={!dirty || !!pending} loading={pending === 'draft'} onClick={() => void save('draft')}>保存草稿</Button>
           <Button type="primary" disabled={!catalog || !!pending || (!dirty && !view?.hasUnpublishedDraft)}
             loading={pending === 'publish'} onClick={() => void save('publish')}>保存并发布</Button>
-        </div>
+        </div>)}
       </header>
 
       {notice && <Alert type={notice.type} title={notice.text} showIcon action={notice.type === 'error'
@@ -213,7 +261,25 @@ export function AiTemplatesPage({ csrfToken, onSessionExpired }: { csrfToken: st
           </div>}
         </div>
 
-        {!catalog && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
+        {!(image ? promptSettings : catalog) && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
+        {image && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
+          <div className="template-editor-fields">
+            <p className="template-scene-help">
+              {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
+            </p>
+            <Field label="图片解读提示词">
+              {id => <Input.TextArea id={id} rows={8} maxLength={10_000} showCount
+                value={prompt} readOnly={!canEditPrompt || !!pending} onChange={event => setPrompt(event.target.value)} />}
+            </Field>
+            <div className="grid min-w-0 gap-2">
+              <p className="template-scene-help">服务端内部调用，每次一张图。</p>
+              <pre className="overflow-x-auto rounded-md bg-console-canvas px-3 py-2 text-xs"><code>{
+                'const images = createImageInterpretations(storageService);\n'
+                + 'const { text } = await images.interpret(scope, resourceId);'
+              }</code></pre>
+            </div>
+          </div>
+        </section>}
         {catalog && <div className={insight ? undefined : 'template-layout'}>
           {!insight && <section className="template-directory" aria-labelledby="template-directory-title">
             <div className="template-directory-heading">
@@ -308,7 +374,7 @@ export function AiTemplatesPage({ csrfToken, onSessionExpired }: { csrfToken: st
           </section>
         </div>}
 
-        {!insight && <details className="template-instructions">
+        {!image && !insight && <details className="template-instructions">
           <summary>变量用法与 API 传参</summary>
           <div>
             <p>在提示词中写入 <code>{'{{语气}}'}</code> 或 <code>{'{{目标.读者}}'}</code>。同名变量会用相同颜色标记。</p>
