@@ -84,12 +84,12 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
 }
 
 // Docling accepts the original as a multipart file. Stream it from pinned storage
-// and send the per-request options to disable OCR and image export.
+// and send the per-request options to enable OCR for standalone images only.
 function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,headers:Headers) {
   const boundary='huahuo-'+randomUUID();
   headers.set('Content-Type','multipart/form-data; boundary='+boundary);
   const fields: Record<string,string> = {
-    file_contexts:JSON.stringify(contexts),config:JSON.stringify({ocr_enabled:false,export_images:false}),
+    file_contexts:JSON.stringify(contexts),config:JSON.stringify({ocr_enabled:file.mimeType.toLowerCase().startsWith('image/'),export_images:false}),
   };
   if (callbackUrl) fields.callback_url=callbackUrl;
   const name=file.fileName.replace(/[^a-z0-9._-]/giu,'_');

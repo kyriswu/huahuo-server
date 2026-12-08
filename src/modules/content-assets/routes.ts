@@ -67,6 +67,7 @@ const contentAssetDetail=Type.Object({
   contentMarkdown: Type.String(),
   contentSha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
  }, { additionalProperties: true }), { description: '按展示顺序返回。按 part 查找，各项可扩展。' }),
+ ocrStatus:Type.Optional(Type.Union([Type.Literal('processing'),Type.Literal('succeeded'),Type.Literal('no_text'),Type.Literal('failed')])),
  processing:Type.Optional(AssetProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
 },{additionalProperties:true});
 const decimalCount = Type.String({pattern:'^(0|[1-9][0-9]*)$'});

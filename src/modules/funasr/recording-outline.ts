@@ -90,7 +90,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (
-          CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file') ELSE a.source_kind=$5 END)
+          CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file','image') ELSE a.source_kind=$5 END)
         FOR SHARE OF a`, [assetId,task.user_id,revision,task.kind===initialOutlineKind,isLink?'link':'recorder_card'])).rows[0];
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
       if (task.kind === initialOutlineKind) source.text = replaceContentAssetImages(source.text,'');
