@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261208-scene-variable-form-state",
-  "baseRevision": "5ec1c51e849902bccb3b19caeddfca02a2f3bc29",
+  "id": "20261208-h5-privacy-example",
+  "baseRevision": "57fc7d45c63a9194541ae55c49d9b951c5b9de51",
   "services": [
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅修正 Admin 变量表单的未保存状态，不改数据库结构或数据。"
+      "reason": "仅将 H5 占位页更新为用户隐私协议示例，无数据库结构或数据变化。"
     }
   },
   "configuration": {
