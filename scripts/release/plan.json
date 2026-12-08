@@ -32,7 +32,8 @@
     ],
     "reviewedFiles": [
       "compose.yaml",
-      "src/config/h5.ts"
+      "src/config/h5.ts",
+      "src/config/config.ts"
     ],
     "verifyFile": "scripts/release/changes/20261208-h5-container/verify-config.mjs"
   },
