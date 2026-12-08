@@ -5,6 +5,8 @@ import type { AiTemplateCatalog } from '../../src/modules/ai-templates/catalog.j
 import type { Catalog, SceneKey } from '../../src/modules/ai-templates/model.js';
 import { imageInterpretationPromptKey } from '../../src/modules/image-interpretations/prompt.js';
 import { PromptEditor } from './prompt-editor';
+import { SceneVariables } from './scene-variables';
+import { systemPromptVariables, type TemplateConstant } from '../../src/modules/ai-templates/prompt-variables.js';
 import { AdminApiError, adminRequest } from './session';
 import './ai-templates.css';
 
@@ -24,7 +26,8 @@ const fallbackMessages: Record<string, string> = {
   AI_TEMPLATE_PROMPT_REQUIRED: '请为每个可用模板填写提示词。',
   AI_TEMPLATE_PARENT_INVALID: '请为子模板选择已有分组。',
   AI_TEMPLATE_TEXT_INVALID: '文案或提示词含有无效字符，请检查复制的内容。',
-  BAD_REQUEST: '请检查标题、提示词和展示数量。',
+  AI_TEMPLATE_CONSTANTS_INVALID: '请检查常量名：不能重复或与系统变量重名，内容不能循环引用，嵌套最多 8 层。',
+  BAD_REQUEST: '请检查标题、提示词、常量和展示数量。',
 };
 
 const partitionItems = (items: Item[], parentKey: string | null) => items.filter(item =>
@@ -72,14 +75,16 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
   const [promptSettings, setPromptSettings] = useState<PromptSettings>();
   const [prompt, setPrompt] = useState('');
   const [view, setView] = useState<SceneView>();
+  const [constants, setConstants] = useState<TemplateConstant[]>([]);
   const [catalog, setCatalog] = useState<Catalog>();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [panel, setPanel] = useState<'preview' | 'history'>();
   const [loadCount, setLoadCount] = useState(0);
-  const [pending, setPending] = useState<'draft' | 'publish' | 'restore' | 'prompt'>();
+  const [pending, setPending] = useState<'draft' | 'publish' | 'restore' | 'prompt' | 'constants'>();
   const [notice, setNotice] = useState<{ type: 'error' | 'success'; text: string }>();
   const image = scene === 'image_interpretation';
   const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
+  const constantsDirty = !!view && constants !== view.constants;
   const path = `ai-template-scenes/${scene}`;
   const insight = scene === 'content_asset_insight';
 
@@ -99,6 +104,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       if (controller.signal.aborted) return;
       setView(next);
       setCatalog(next.draft);
+      setConstants(next.constants);
       setSelectedKey(null);
     }
     void fetchScene().catch(error => {
@@ -120,7 +126,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
 
   function changeScene(next: TemplateScene) {
     if (next === scene) return;
-    if (dirty && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
+    if ((dirty || constantsDirty) && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
     load(next);
   }
 
@@ -153,6 +159,27 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
     }
   }
 
+  async function saveConstants() {
+    if (!view || !constantsDirty || pending) return;
+    setPending('constants');
+    setNotice(undefined);
+    try {
+      const result = await adminRequest<{ constants: TemplateConstant[] }>(`${path}/constants`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ constants }),
+      });
+      setConstants(result.constants);
+      setView(current => current ? { ...current, constants: result.constants } : current);
+      setNotice({ type: 'success', text: '变量已保存，对后续调用生效。' });
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
+      const message = error instanceof AdminApiError ? fallbackMessages[error.code ?? ''] : undefined;
+      setNotice({ type: 'error', text: message ?? '保存变量失败，请重试。' });
+    } finally {
+      setPending(undefined);
+    }
+  }
+
   async function savePrompt() {
     if (!canEditPrompt || !promptSettings || !dirty || !prompt.trim() || pending) return;
     setPending('prompt');
@@ -177,6 +204,8 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
     }
   }
 
+  const variables = scene === 'image_interpretation' ? []
+    : [...systemPromptVariables[scene], ...constants.map(item => item.name).filter(Boolean)];
   const selected = insight ? catalog?.items[0] : catalog?.items.find(item => item.itemKey === selectedKey);
 
   function updateItem(item: Item) {
@@ -245,7 +274,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       </header>
 
       {notice && <Alert type={notice.type} title={notice.text} showIcon action={notice.type === 'error'
-        ? <Button size="small" onClick={() => { if (!dirty || window.confirm('重新加载并放弃未保存的修改？')) load(scene); }}>重新加载</Button>
+        ? <Button size="small" onClick={() => { if ((!dirty && !constantsDirty) || window.confirm('重新加载并放弃未保存的修改？')) load(scene); }}>重新加载</Button>
         : undefined} />}
 
       <div className="surface template-workspace">
@@ -364,15 +393,18 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
                     trigger={['hover', 'focus', 'click']}>
                     <button type="button" aria-label="JSON / SSE 返回方式说明" className="template-response-format">JSON / SSE</button>
                   </Tooltip>} />
-                {!!view?.variables.length && <div className="template-variable-actions" role="group" aria-label="插入系统变量">
-                  <span>插入系统变量</span>
-                  {view.variables.map(variable => {
+                {!!variables.length && <div className="template-variable-actions" role="group" aria-label="插入变量">
+                  <span>插入变量</span>
+                  {variables.map(variable => {
                     const placeholder = '{{' + variable + '}}';
                     return <Button size="small" key={variable} disabled={!!pending || selected.prompt.length + placeholder.length > 10_000}
                       onClick={() => updateItem({ ...selected, prompt: selected.prompt + placeholder })}>{placeholder}</Button>;
                   })}
                 </div>}
               </div>}
+              {!selected && !insight && scene !== 'image_interpretation' && <SceneVariables
+                constants={constants} dirty={constantsDirty} saving={pending === 'constants'} onSave={() => void saveConstants()} systemVariables={systemPromptVariables[scene]} disabled={!!pending}
+                onChange={setConstants} />}
             </fieldset>
             {!selected && <p className="template-scene-help">选中目录项可编辑展示文案和提示词。</p>}
           </section>
@@ -382,9 +414,10 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           <summary>变量用法与 API 传参</summary>
           <div>
             <p>在提示词中写入 <code>{'{{语气}}'}</code> 或 <code>{'{{目标.读者}}'}</code>。同名变量会用相同颜色标记。</p>
+            <p>公共内容可在“场景设置”中配置为命名常量。<code>{'{{currentTime}}'}</code> 由服务端自动提供当前 UTC 时间，无需 API 传参。</p>
             <p><code>POST /api/v1/ai-template-runs</code> 的请求体可添加顶层 <code>variables</code>。字段名自定，值为字符串。</p>
             <pre>{'{ "variables": { "语气": "简洁", "目标.读者": "项目组" } }'}</pre>
-            <p>变量按名称逐字匹配，区分大小写。系统变量优先，缺值的占位符会移除，多余字段会忽略。</p>
+            <p>变量按名称逐字匹配，区分大小写。系统变量优先于场景常量，场景常量优先于 API 传参。缺值的占位符会移除，多余字段会忽略。</p>
           </div>
         </details>}
       </div>

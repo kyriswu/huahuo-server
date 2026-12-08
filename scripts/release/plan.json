@@ -3,14 +3,20 @@
   "id": "20261208-h5-common-gate",
   "baseRevision": "7e3a01c956002083f320c44475422cd34053b7f7",
   "services": [
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler",
     "h5"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0025_scene_template_constants.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261208-h5-common-gate/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "将 H5 纳入统一发布配置门禁；无数据库结构、数据、任务载荷或现有 API 契约变化。"
+      "reason": "只追加普通场景常量和运行提示词字段，旧场景默认无常量，旧运行无需回填。 H5 仅接入统一发布门禁，不额外读写数据库。"
     }
   },
   "configuration": {

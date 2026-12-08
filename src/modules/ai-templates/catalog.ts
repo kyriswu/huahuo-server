@@ -3,18 +3,19 @@ import type pg from 'pg';
 
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { DomainError, transaction } from '../identity/store.js';
-import { validateCatalog, type Catalog, type SceneKey } from './model.js';
-import { systemPromptVariables } from './prompt-variables.js';
+import { validateCatalog, validateConstants, type Catalog, type SceneKey } from './model.js';
+import { systemPromptVariables, type TemplateConstant } from './prompt-variables.js';
 
-type DraftRow = { draft: Catalog; draft_revision: number; published_revision: number };
+type DraftRow = { draft: Catalog; draft_revision: number; published_revision: number; constants: TemplateConstant[] };
 type VersionRow = { revision: number; published_at: Date; restored_from: number | null };
 type Edit =
   | { action: 'save' | 'publish'; draftRevision: number; catalog: Catalog }
   | { action: 'restore'; draftRevision: number; version: number };
 
 export async function readPublished(tx: pg.PoolClient, scene: SceneKey) {
-  const { rows: [version] } = await tx.query<{ catalog: Catalog; revision: number }>(
-    'SELECT catalog, revision FROM ai_template_published WHERE scene_key=$1', [scene],
+  const { rows: [version] } = await tx.query<{ catalog: Catalog; revision: number; constants: TemplateConstant[] }>(
+    `SELECT p.catalog,p.revision,s.constants FROM ai_template_published p
+     JOIN ai_template_scenes s ON s.scene_key=p.scene_key WHERE p.scene_key=$1`, [scene],
   );
   if (!version) throw new DomainError(503, 'AI_TEMPLATE_CATALOG_UNAVAILABLE');
   return version;
@@ -25,7 +26,7 @@ export class AiTemplateCatalog {
 
   private async view(tx: pg.PoolClient, scene: SceneKey) {
     const { rows: [row] } = await tx.query<DraftRow & { has_unpublished_draft: boolean }>(
-      `SELECT s.draft, s.draft_revision, s.published_revision, s.draft IS DISTINCT FROM v.catalog AS has_unpublished_draft
+      `SELECT s.draft, s.draft_revision, s.published_revision, s.constants, s.draft IS DISTINCT FROM v.catalog AS has_unpublished_draft
        FROM ai_template_scenes s JOIN ai_template_versions v ON v.scene_key=s.scene_key AND v.revision=s.published_revision
        WHERE s.scene_key=$1`, [scene],
     );
@@ -37,10 +38,11 @@ export class AiTemplateCatalog {
     return {
       sceneKey: scene,
       draft: row.draft,
+      constants: row.constants,
       draftRevision: row.draft_revision,
       publishedRevision: row.published_revision,
       hasUnpublishedDraft: row.has_unpublished_draft,
-      variables: [...systemPromptVariables[scene]],
+      variables: [...systemPromptVariables[scene], ...row.constants.map(item => item.name)],
       history: history.map(version => ({
         version: version.revision, publishedAt: version.published_at.toISOString(), restoredFrom: version.restored_from,
       })),
@@ -53,6 +55,21 @@ export class AiTemplateCatalog {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
       await assertAdminSession(tx, scope);
       return this.view(tx, scene);
+    });
+  }
+
+  saveConstants(scene: SceneKey, scope: AdminScope, constants: TemplateConstant[], traceId: string) {
+    return transaction(this.pool, async tx => {
+      await assertAdminSession(tx, scope);
+      if (scene === 'content_asset_insight') throw new DomainError(400, 'AI_TEMPLATE_CONSTANTS_UNSUPPORTED');
+      validateConstants(constants);
+      const result = await tx.query('UPDATE ai_template_scenes SET constants=$2 WHERE scene_key=$1',
+        [scene, JSON.stringify(constants)]);
+      if (!result.rowCount) throw new DomainError(503, 'AI_TEMPLATE_CATALOG_UNAVAILABLE');
+      await tx.query(`INSERT INTO admin_audit_events (id,admin_id,action,target_id,reason,trace_id)
+        VALUES ($1,$2,'ai_template.constants',$3,$4,$5)`,
+      [randomUUID(), scope.adminId, scene, '更新场景常量', traceId]);
+      return { constants };
     });
   }
 

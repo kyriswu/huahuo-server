@@ -94,14 +94,14 @@ export class RecordingOutlineJobs implements TaskExecutor {
         FOR SHARE OF a`, [assetId,task.user_id,revision,task.kind===initialOutlineKind,isLink?'link':'recorder_card'])).rows[0];
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
       if (task.kind === initialOutlineKind) source.text = replaceContentAssetImages(source.text,'');
-      const previous = (await tx.query<{state:string; result_text: string | null; request_hash: string; template_version:number; title:string}>(
-        `SELECT r.state,r.result_text,r.request_hash,r.template_version,i.body AS title FROM ai_template_runs r
+      const previous = (await tx.query<{state:string; result_text: string | null; request_hash: string; template_version:number; title:string; compiled_prompt:string|null}>(
+        `SELECT r.state,r.result_text,r.request_hash,r.template_version,r.compiled_prompt,i.body AS title FROM ai_template_runs r
          JOIN tasks t ON t.id=r.id JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
          WHERE r.id=$1 AND r.user_id=$2`,[task.id,task.user_id])).rows[0];
       if (previous?.state === 'succeeded' && previous.result_text) return { result: previous.result_text };
       // Reconciliation must retain the originally published template and title even after catalog or title changes.
-      const publication = previous ? (await tx.query<{catalog:Catalog;revision:number}>(
-        "SELECT catalog,revision FROM ai_template_versions WHERE scene_key='content_asset_outline' AND revision=$1",
+      const publication = previous ? (await tx.query<{catalog:Catalog;revision:number;constants:{name:string;value:string}[]}>(
+        "SELECT catalog,revision,'[]'::jsonb AS constants FROM ai_template_versions WHERE scene_key='content_asset_outline' AND revision=$1",
         [previous.template_version])).rows[0] : await readPublished(tx,'content_asset_outline');
       if (!publication) throw new OutlineError('AI_TEMPLATE_UNAVAILABLE');
       const { catalog, revision: templateVersion } = publication;
@@ -113,8 +113,8 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const promptTemplate = thoughts && !matchPromptVariables(template.prompt).some(v => v.name === 'thoughts')
         ? {...template,prompt:template.prompt+'\n请优先按照以下用户要求从原文提取内容：\n{{thoughts}}'}
         : template;
-      const prompt = renderPrompt('content_asset_outline',promptTemplate,snapshot?.title ?? previous?.title ?? source.title,
-        thoughts ? {thoughts} : {},MaxRenderedPromptChars);
+      const prompt = previous?.compiled_prompt ?? renderPrompt('content_asset_outline',promptTemplate,snapshot?.title ?? previous?.title ?? source.title,
+        thoughts ? {thoughts} : {},MaxRenderedPromptChars, { constants: publication.constants });
       if (!prompt) throw new OutlineError('AI_TEMPLATE_PROMPT_INVALID');
       const input = { prompt, text: source.text };
       if (previous) {
@@ -133,9 +133,9 @@ export class RecordingOutlineJobs implements TaskExecutor {
       }
       const runKeyPrefix = task.kind===initialOutlineKind ? 'initial-outline:' : isLink ? 'link-outline:' : 'recorder-outline:';
       await tx.query(`INSERT INTO ai_template_runs(id,user_id,scene_key,item_key,template_version,content_asset_id,
-        source_revision,idempotency_key,request_hash,trace_id,deadline_at)
-        VALUES($1,$2,'content_asset_outline',$3,$4,$5,$6,$7,$8,$9,clock_timestamp()+interval '1 day')`,
-      [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,runKeyPrefix+task.id,hash(JSON.stringify(input)),task.trace_id]);
+        source_revision,idempotency_key,request_hash,trace_id,compiled_prompt,deadline_at)
+        VALUES($1,$2,'content_asset_outline',$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()+interval '1 day')`,
+      [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,runKeyPrefix+task.id,hash(JSON.stringify(input)),task.trace_id,prompt]);
       return { input, snapshot };
     });
     let text = prepared.result;

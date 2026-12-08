@@ -1,6 +1,7 @@
 import { Type, type Static } from '@sinclair/typebox';
 import { Id, Strict, Text } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
+import { validTemplateConstants } from './prompt-variables.js';
 
 export const MaxSourceChars = 50_000;
 export const MaxOutputChars = 10_000;
@@ -30,10 +31,20 @@ const TemplateSchema = Type.Object({
   parentKey: Type.Union([ItemKeySchema, Type.Null()]),
   prompt: Type.String({ maxLength: MaxPromptChars }),
 }, Strict);
+export const TemplateConstantsSchema = Type.Array(Type.Object({
+  name: Type.String({ minLength: 1, maxLength: 64 }),
+  value: Type.String({ maxLength: MaxPromptChars }),
+}, Strict), { maxItems: 50 });
+
+export function validateConstants(constants: Static<typeof TemplateConstantsSchema>): void {
+  if (!validTemplateConstants(constants)) throw new DomainError(400, 'AI_TEMPLATE_CONSTANTS_INVALID');
+}
+
 export const CatalogSchema = Type.Object({
   title: Text(64),
   displayLimit: DisplayLimit,
   items: Type.Array(Type.Union([GroupSchema, TemplateSchema]), { maxItems: 50 }),
+
 }, Strict);
 export type Catalog = Static<typeof CatalogSchema>;
 export type Template = Static<typeof TemplateSchema>;
