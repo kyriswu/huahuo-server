@@ -84,11 +84,11 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 ## 录音转写详情与单段保存
 
-录音详情页使用 `GET /api/v1/content-assets/{contentAssetId}`。有可用转写时，`data.content.transcription.segments` 按保存顺序返回各段的 `startMs`、`endMs` 和当前 `text`。时间是相对音频起点的整数毫秒，校对文字后保持不变。无分段时返回空数组，可展示 `data.content.text` 全文，不补造时间戳。尚无可用转写时，`content` 可为 `null` 或不含 `transcription`。
+录音详情页使用 `GET /api/v1/content-assets/{contentAssetId}`。有可用转写时，`data.content.transcription.segments` 按保存顺序返回各段的 `startMs`、`endMs`、当前 `text` 和 `speakerId`。时间是相对音频起点的整数毫秒，校对文字后保持不变。`speakerId` 在每段都返回，例如 `speaker_0`，仅用于区分同一条录音中的说话人。未识别说话人或历史分段缺少标识时返回 `null`。无分段时返回空数组，可展示 `data.content.text` 全文，不补造时间戳。尚无可用转写时，`content` 可为 `null` 或不含 `transcription`。
 
 2026-12-03 核对 App 源码，`cd_remote_asset_page.dart` 仍将 `detail.raw` 作为单段展示。App 需解析上述数组，逐项构造 `CDImportAnalysisSegment(text: segment.text, timestamp: Duration(milliseconds: segment.startMs))`。已有展示组件支持此时间戳。本次仅调整服务端统一资产详情，以下两个全文读取接口保持不变。
 
-[FunASR 工作流集成测试](../tests/integration/funasr-workflow.test.ts) 的 11 项用例通过，覆盖多段、校对、6000 段长录音、旧任务、空分段及跨用户访问。测试使用独立 PostgreSQL、Redis 和模拟 ASR 服务。已同步并回读 [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)。
+2026-12-09，隔离 PostgreSQL 和 Redis 的集成套件通过 609 项、跳过 9 项。其中 FunASR 工作流使用本地替身，通过 13 项。详情回归覆盖多位说话人、校对后保留标识、历史分段缺少标识时返回 `null`、6000 段长录音、空分段及跨用户访问。Apifox 已回读确认字段定义及字符串和 `null` 示例。 [集成测试](../tests/integration/funasr-workflow.test.ts) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
 `GET /api/v1/content-assets/{contentAssetId}/transcription` 一次返回已保存的纯全文 `text`、标题、创建日期、来源、内容状态、`resourceId`、音频时长和语言码。服务直接读取全文供前端渲染。处理中 `contentStatus` 为 `processing`，`text` 和 `contentRevision` 为 `null`。历史结果缺少语言码时，`language` 为 `null`。播放地址、标签、纲要和深度洞察沿用资源播放、资产标签及 `outline` / `germination` 部分接口。
 

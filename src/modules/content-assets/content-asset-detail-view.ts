@@ -20,6 +20,7 @@ export const ContentAssetDisplayContentSchema = Type.Object({
     durationMs: Type.Integer({ minimum: 0 }), language: Type.Union([Type.String(), Type.Null()]),
     segments: Type.Array(Type.Object({
       startMs: Type.Integer({ minimum: 0 }), endMs: Type.Integer({ minimum: 0 }), text: Type.String(),
+      speakerId: Type.Union([Type.String(), Type.Null()]),
     }, Strict)),
   }, Strict)),
 }, Strict);

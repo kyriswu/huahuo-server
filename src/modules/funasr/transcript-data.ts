@@ -81,7 +81,9 @@ export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTra
   return {
     transcriptionId: ref.transcriptionId, contentRevision,
     text: transcript.text, durationSeconds: transcript.durationSeconds, language: transcript.language ?? null,
-    segments: transcript.segments.map(({ startMs, endMs, text }) => ({ startMs, endMs, text })),
+    segments: transcript.segments.map(({ startMs, endMs, text, speakerId }) => ({
+      startMs, endMs, text, speakerId: speakerId ?? null,
+    })),
   };
 }
 
