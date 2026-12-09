@@ -158,8 +158,20 @@ describe('link extraction', () => {
     });
     const missing=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',music:{play_url:{url_list:[url]}}}});
     await expect(missing.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
-    const restricted=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',video_control:{allow_download:false},video:{play_addr:{url_list:[url]}}}});
-    await expect(restricted.extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code:'LINK_PRIVATE'});
+  });
+
+  it.each([false, 0])('uses public Douyin playback when allow_download is %s', async allowDownload => {
+    const url = 'https://cdn.example/play.mp4';
+    const detail = {
+      aweme_type:0, aweme_id:'123', video_control:{allow_download:allowDownload},
+      video:{play_addr:{url_list:[url]},download_addr:{url_list:['https://cdn.example/download.mp4']}},
+    };
+    const resolve = (item: unknown) =>
+      adapter({aweme_detail:item}).extractor.resolve('https://www.douyin.com/video/123',signal());
+    await expect(resolve(detail)).resolves.toMatchObject({nodes:[{url,sources:[{urls:[url]}]}]});
+    await expect(resolve({...detail,status:{is_private:true}})).rejects.toMatchObject({code:'LINK_PRIVATE'});
+    await expect(resolve({...detail,video:{...detail.video,play_addr:{url_list:[]}}}))
+      .rejects.toMatchObject({code:'LINK_MEDIA_URL_UNAVAILABLE'});
   });
 
   it('prefers the H.264 and download renditions, merging genuine duplicate files without conflating the shared work URI',async()=>{
