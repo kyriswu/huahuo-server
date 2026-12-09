@@ -19,8 +19,11 @@ export const ContentAssetDisplayContentSchema = Type.Object({
     transcriptionId: Id, contentRevision: Type.String({ pattern: '^[0-9]+$' }),
     durationMs: Type.Integer({ minimum: 0 }), language: Type.Union([Type.String(), Type.Null()]),
     segments: Type.Array(Type.Object({
+      segmentId: Type.String(),
       startMs: Type.Integer({ minimum: 0 }), endMs: Type.Integer({ minimum: 0 }), text: Type.String(),
       speakerId: Type.Union([Type.String(), Type.Null()]),
+      speakerNumber: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+      speakerName: Type.Union([Type.String(), Type.Null()]),
     }, Strict)),
   }, Strict)),
 }, Strict);

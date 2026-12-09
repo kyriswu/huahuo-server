@@ -1,3 +1,9 @@
+## 音视频转写发言人改名（2026-12-09）
+
+只读核对 App `main` 提交 `535fcb2`，检出时工作区干净。`lib/features/home/data/cd_content_asset_repository.dart` 的 `detail` 和 `_readDetail` 使用现有详情接口并读取顶层 `etag`，音频正文仍来自 `parts`。SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。
+
+`lib/features/home/presentation/cd_remote_asset_page.dart` 将音频原文组装为一个 `CDImportAnalysisSegment`。SHA-256 为 `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c`。发言人改名接线以 App 团队的改造请求为依据。本地后端 HTTP 验收使用测试数据。 [App 对接请求](https://r1mn4zjib7v.feishu.cn/wiki/VSB1wYI3niGnZekW0F7cazEEnsh) · [资产转写契约](content-assets.md#录音转写详情与单段保存)
+
 ## 音频资产详情说话人标识（2026-12-09）
 
 只读核对 App 提交 `535fcb2`。`CDContentAssetRepository.detail` 请求 `GET /api/v1/content-assets/{contentAssetId}`，`_readDetail` 从 `parts` 读取音频正文。`cd_remote_asset_page.dart` 当前将音频正文组装为单段展示。服务端在 `data.content.transcription.segments` 中提供各段 `speakerId`，可供客户端接入分段展示时读取。 [资产详情契约](content-assets.md#录音转写详情与单段保存)
