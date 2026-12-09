@@ -5,6 +5,7 @@ import { LinkImageInterpretations } from '../content-assets/link-image-interpret
 import { ContentAssetService } from '../content-assets/service.js';
 import { LinkExtractor } from '../../lib/link-extraction/index.js';
 import { JustOneApiAdapter } from '../../integrations/justone-api.js';
+import { XiaoyuzhouAdapter } from '../../integrations/xiaoyuzhou.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
 import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { AgentOutlineProvider } from '../funasr/outline-provider.js';
@@ -65,7 +66,9 @@ export class TaskWorkers {
   const assets = new ContentAssetService(pool,'',config);
   this.fileExtraction = new AssetFileExtractionJobs(pool,config,storageFor(config),assets);
   const linkJobs = new LinkExtractionJobs(assets,
-    new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{huahuoHost:config.huahuoShareHost}),
+    new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{
+      huahuoHost:config.huahuoShareHost, xiaoyuzhou:new XiaoyuzhouAdapter(),
+    }),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const provider = config.agentBaseUrl ? new AgentOutlineProvider(new AiTemplateAgentClient(config.agentBaseUrl)) : undefined;
   const linkImages = audioStorage && this.uploads && new LinkImageInterpretations(new StorageService(pool,config,audioStorage,this.uploads));
