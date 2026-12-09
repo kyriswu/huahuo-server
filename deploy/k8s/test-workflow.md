@@ -28,7 +28,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 ## 内网构建 ECS
 
-构建机使用既有的 Git 读权限、Git、Docker/Buildx、jq、Python 3、kubectl 和 flock。Docker 凭据使用已有的 ACR VPC 仓库推送权限。宿主固定命令从受保护的控制版本执行 [verify-from-ecs.sh](verify-from-ecs.sh)，并使用以下宿主配置。
+构建机使用既有的 Git 读权限、Git、Docker/Buildx、jq、Python 3、curl、timeout、kubectl、flock 和系统 PATH 中的阿里云 CLI。Docker 凭据使用已有的 ACR VPC 仓库推送权限。宿主固定命令从受保护的控制版本执行 [verify-from-ecs.sh](verify-from-ecs.sh)，并使用以下宿主配置。
 
 | 变量 | 对应值 |
 | --- | --- |
@@ -45,6 +45,22 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 | `HUAHUO_TEST_ACK_SMOKE_ENV` | 可选，宿主私有的验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区 |
 
 宿主核对 `origin/test` 仍是传入的完整 SHA，用 [build-and-push.sh](build-and-push.sh) 从 Git 归档构建并推送，取得 `仓库@sha256:…`。手动发布演练使用 `bash deploy/k8s/verify-from-ecs.sh "$TEST_SHA" --rollout`。只验收候选镜像时省略 `--rollout`。GitHub 发布只接受包含目标 SHA 和 digest 的 `deployed` 回执。构建及验收详情保存在 ECS 的私有状态目录。
+
+### 每次发布自动签发 ACK 凭据
+
+`verify-from-ecs.sh` 核对 test 提交后，在首次访问集群以及构建和迁移之前执行 [refresh-test-credentials.sh](refresh-test-credentials.sh)。脚本通过 Node01 IMDSv2 获取现有实例角色的 STS，核对实例 ID 和账号，再读取指定测试集群的 15 分钟私网 kubeconfig，为 `ns-applications/huahuo-server-test-release` 签发两小时令牌。令牌剩余时间须超过 90 分钟，足以覆盖 85 分钟的远端执行预算。脚本验证实际身份和 API Deployment 读取权限后，原子替换 `$HUAHUO_TEST_ACK_STATE_DIR/credentials/test-kubeconfig`，默认根目录为 `/var/lib/huahuo-test-ack`。父目录权限为 `0700`，文件为 `0600`。 [ACK 临时 kubeconfig API](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-describeclusteruserkubeconfig)
+
+本次执行导出的 `KUBECONFIG` 由 Server、H5 和声纹分支的子进程共同继承。旧运行令牌过期或文件缺失时重新签发，刷新过程使用实例身份。失败保留旧文件，中止当前发布，并通过现有回执的 `credentials` 阶段和 `CREDENTIAL_*` 原因码显示具体失败位置。临时证书、私钥和响应只存放在私有临时目录，进程正常退出或收到终止信号时清理。
+
+启用前，由账号 `1472289886746775` 的现有授权维护者完成一次性准备。
+
+1. 确认 node01 的系统 PATH 可以调用阿里云 CLI，当前实例角色可通过 IMDSv2 获取 STS。
+2. 将 [单集群 RAM 权限清单](test-token-issuer-policy.json) 附加到该现有实例角色。如果 Agent 已为同一实例角色配置相同的单集群权限，可复用该授权。
+3. 在指定测试 ACK 应用 [令牌签发 ClusterRole](test-token-issuer.yaml)。通过 ACK 的授权页面，为上述 RAM 角色添加自定义角色 `huahuo-server-test-token-issuer`，范围选择 `ns-applications`。它只允许为 `huahuo-server-test-release` 创建令牌。该发布 ServiceAccount 沿用现有部署权限。 [ACK 自定义授权](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/best-practices-of-authorization)
+4. 核对现有 RAM 和 ACK 权限条目并保留它们。GrantPermissions API 会覆盖目标主体的已有集群授权，调用时须带上完整的既有条目。 [授权 API](https://help.aliyun.com/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-grantpermissions)
+5. 权限预置验证后，再合入受保护 main 的控制变更。固定云助手命令会归档整个 `deploy/k8s`，自动带入新脚本。用准确 test SHA 验收一次正常发布，分别记录续签、rollout 和成功回执。
+
+本次没有新增应用 ENV、Secret 或数据库迁移。撤销续签接入时，只移除此次增加的实例角色策略和自定义角色授权，并恢复经过审核的发布控制版本。已签发的短期令牌按有效期到期。
 
 ## ACK 验收
 

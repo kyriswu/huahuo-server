@@ -37,6 +37,7 @@ describe('Node01 first-parent release scope', () => {
     mkdirSync(join(control,'voiceprint'),{recursive:true}); mkdirSync(bin);
     for (const file of ['verify-from-ecs.sh','test-release-scope.py']) cpSync(resolve('deploy/k8s',file),join(control,file));
     const writeExecutable = (file: string, script: string) => writeFileSync(file,'#!/bin/sh\n'+script+'\n',{mode:0o755});
+    writeExecutable(join(control,'refresh-test-credentials.sh'), 'printf fresh > "$3"; echo TEST_ACK_CREDENTIAL_REFRESHED');
     writeExecutable(join(control,'voiceprint/release-from-node01.sh'), 'printf \'{"sha":"%s","status":"deployed"}\\n\' "$1"');
     writeExecutable(join(bin,'flock'),'exit 0');
     writeExecutable(join(bin,'curl'), 'printf \'{}\\n\'');

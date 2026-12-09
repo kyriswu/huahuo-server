@@ -16,6 +16,7 @@ const BUILD_REASONS = new Set(['apt', 'pip', 'python-base', 'model', 'acr-push',
 const SERVER_STAGES = {
   setup: 'Node01 发布初始化失败',
   source: 'Node01 未能确认待发布提交',
+  credentials: 'Node01 更新测试 ACK 发布凭据失败',
   baseline: '测试 ACK 当前版本与发布基准核对失败',
   'gateway-preflight': '测试 API 部署前健康检查失败',
   build: 'Server 镜像构建或推送失败',
@@ -28,6 +29,17 @@ const SERVER_STAGES = {
 };
 const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
 const SERVER_REASONS = {
+  CREDENTIAL_INPUT_INVALID: '发布凭据目录或目标参数无效',
+  CREDENTIAL_BUSY: '其他操作正在刷新发布凭据',
+  CREDENTIAL_WRITE_FAILED: '发布凭据文件更新失败',
+  CREDENTIAL_METADATA_FAILED: '无法获取 Node01 实例角色的短期身份',
+  CREDENTIAL_CLOUD_ACCESS_FAILED: '无法获取测试 ACK 临时 kubeconfig',
+  CREDENTIAL_CONFIG_INVALID: '测试 ACK 临时 kubeconfig 校验失败',
+  CREDENTIAL_TARGET_MISMATCH: '凭据所属账号、实例或集群端点不匹配',
+  CREDENTIAL_TOKEN_ISSUE_FAILED: 'Server 发布令牌签发请求失败',
+  CREDENTIAL_TOKEN_INVALID: '发布令牌无效或剩余时间不足',
+  CREDENTIAL_VERIFY_FAILED: '新发布身份或读取权限校验失败',
+  CREDENTIAL_REFRESH_FAILED: '发布凭据刷新未完成',
   INSUFFICIENT_CPU: 'ACK 节点可调度 CPU 不足',
   INSUFFICIENT_MEMORY: 'ACK 节点可调度内存不足',
   UNSCHEDULABLE: 'ACK 无法为验收 Pod 分配节点',
@@ -109,8 +121,11 @@ function readServerFailure(receipt, sha) {
       typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && (typeof check !== 'string' ||
       !/^(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
-  if ((check !== undefined || reason !== undefined) && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
+  if (check !== undefined && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
+  if (reason !== undefined && stage !== (reason.startsWith('CREDENTIAL_') ? 'credentials' : 'verify')) {
+    fail('TEST_ACK_REMOTE_FAILED');
+  }
   if (job !== undefined && (!check || typeof job !== 'string' ||
       !new RegExp(`^huahuo-verify-${check.replace('/', '-')}-[a-z0-9]{1,15}$`).test(job))) fail('TEST_ACK_REMOTE_FAILED');
   const error = new VerificationError('TEST_ACK_SERVER_FAILED');
@@ -128,7 +143,7 @@ function readSuccess(item, sha, lane) {
   let parsed;
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
-  if (!succeeded && lane !== 'voiceprint') readServerFailure(parsed, sha);
+  if (!succeeded && (lane !== 'voiceprint' || parsed.stage === 'credentials')) readServerFailure(parsed, sha);
   const { reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||

@@ -80,6 +80,28 @@ verify_test_tip() {
 stage=source
 verify_test_tip
 
+# The saved Cloud Assistant command loads this protected-main entry. Refresh
+# before the first cluster call, including voiceprint and H5 handoffs.
+stage=credentials
+credentials_dir="$state_dir/credentials"
+if [[ -e "$credentials_dir" || -L "$credentials_dir" ]]; then
+  [[ -d "$credentials_dir" && ! -L "$credentials_dir" && -O "$credentials_dir" ]] || exit 1
+else
+  mkdir -m 0700 -- "$credentials_dir"
+fi
+chmod 0700 "$credentials_dir"
+export KUBECONFIG="$credentials_dir/test-kubeconfig"
+if ! credential_result=$(bash "$control_dir/refresh-test-credentials.sh" cn-beijing \
+    c9a2fc630daa742ee85b5d0e2e7bbbaac "$KUBECONFIG" "$context" 2>&1); then
+  reason=CREDENTIAL_REFRESH_FAILED
+  if [[ "$credential_result" =~ ^TEST_ACK_CREDENTIAL_[A-Z_]+$ ]]; then reason=${credential_result#TEST_ACK_}; fi
+  failure_report=$(mktemp "$state_dir/credential-failure.XXXXXX")
+  jq -n --arg reason "$reason" '{reason:$reason}' >"$failure_report"
+  exit 1
+fi
+[[ "$credential_result" == TEST_ACK_CREDENTIAL_REFRESHED ]]
+stage=source
+
 if [[ "$rollout" == --rollout ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   case "$scope" in
