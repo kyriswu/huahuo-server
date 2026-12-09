@@ -53,15 +53,31 @@ const insightStatus = Type.Union([
 ], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
 const imageUrl = Type.String({format:'uri',pattern:'^https://'});
-const assetKindIconUrls: Record<AssetKind, string> = {
- audio: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_sound_icon/36f5d118-569b-4369-bbe2-38620f2d27b6.png',
- image: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_image_icon/ac815040-9c69-4f72-a58f-a21282a5c293.png',
- file: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_file_icon/a7d495d4-20c6-400a-8508-d46f355dfce2.png',
- creative: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
- link: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
+const assetKindFilterDetails: Record<AssetKind, { label: string; icon_url: string }> = {
+ audio: {
+  label: '音频',
+  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_sound_icon/36f5d118-569b-4369-bbe2-38620f2d27b6.png',
+ },
+ image: {
+  label: '图片',
+  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_image_icon/ac815040-9c69-4f72-a58f-a21282a5c293.png',
+ },
+ file: {
+  label: '文件',
+  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_file_icon/a7d495d4-20c6-400a-8508-d46f355dfce2.png',
+ },
+ creative: {
+  label: '自由创作',
+  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
+ },
+ link: {
+  label: '链接',
+  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
+ },
 };
 const assetKindFilters = Type.Array(Type.Object({
  kind: AssetKindSchema,
+ label: Type.String({ minLength: 1, description: '筛选项的中文显示名称。' }),
  icon_url: { ...imageUrl, description: '筛选项图标的 HTTPS 地址。' },
 }, Strict), {
  minItems: assetKinds.length,
@@ -163,7 +179,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   return success({
    ...page,
    items: await contentAssetListImageViews(storage, owner, page.items),
-   assetKinds: page.assetKinds.map(kind => ({ kind, icon_url: assetKindIconUrls[kind] })),
+   assetKinds: page.assetKinds.map(kind => ({ kind, ...assetKindFilterDetails[kind] })),
   }, req.id);
  });
  app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
