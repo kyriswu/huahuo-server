@@ -1,22 +1,28 @@
 {
   "version": 1,
-  "id": "20261209-douyin-public-playback",
+  "id": "20261209-app-config-files",
   "baseRevision": "9c0465f620ce607f3cee14c1f935558911d9ba14",
   "services": [
-    "worker"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0026_app_config_deletion.sql"],
+    "verifySql": "scripts/release/changes/20261209-app-config-files/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 Worker 对抖音公开视频播放地址的选择，沿用现有任务和存储格式，无需回填。"
+      "reason": "新增可空删除时间和删除状态约束，现有配置保留。候选仍包含 Worker 公共视频播放地址处理。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      { "key": "APP_PUBLIC_BASE_URL", "operation": "change", "roles": ["admin"], "required": false, "hasDefault": true }
+    ],
+    "reviewedFiles": ["compose.yaml"],
+    "verifyFile": "scripts/release/changes/20261209-app-config-files/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {

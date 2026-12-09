@@ -121,7 +121,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
  registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
- registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, new AppConfigs(pool)));
+ registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, new AppConfigs(pool, options.config)));
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);
