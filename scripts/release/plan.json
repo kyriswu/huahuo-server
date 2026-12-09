@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261209-bilibili-public-playback",
-  "baseRevision": "f378942d095ed24c23c10d384163a6d219daa53f",
+  "id": "20261209-bilibili-cdn-playback",
+  "baseRevision": "9c28c24824eb57cff1884cd2d7fc1ca61d308be9",
   "services": [
     "worker"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 Worker 对哔哩哔哩公开视频下载标记的处理，沿用现有任务和存储格式，无需回填。"
+      "reason": "调整 Worker 下载公开媒体的请求头和候选地址重试，沿用现有任务和存储格式，无需回填。"
     }
   },
   "configuration": {
