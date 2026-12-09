@@ -167,6 +167,11 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.control = root / "control"
         self.control.mkdir()
         shutil.copy2(CONTROL / "verify-from-ecs.sh", self.control)
+        (self.control / "refresh-test-credentials.sh").write_text(
+            '#!/usr/bin/env bash\nset -euo pipefail\n'
+            'if [[ ${FAKE_RELEASE_CREDENTIAL_FAILURE:-false} == true ]]; then\n'
+            '  echo TEST_ACK_CREDENTIAL_TOKEN_ISSUE_FAILED >&2; exit 1\nfi\n'
+            'printf fresh > "$3"\necho TEST_ACK_CREDENTIAL_REFRESHED\n')
         if (CONTROL / "release-state.py").exists():
             shutil.copy2(CONTROL / "release-state.py", self.control)
         (self.control / "test-release-scope.py").write_text('print("server")\n')
@@ -328,6 +333,22 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
                 self.assertFalse(self.updates.exists(), "invalid selection must fail before any Deployment update")
                 self.assertFalse((self.state / "last-release.json").exists())
                 self.assertEqual((self.state / "first-release.json").read_bytes(), first_record)
+
+    def test_credential_failure_stops_before_build_and_preserves_deployments_and_records(self):
+        self.initial_record(legacy=False)
+        first_record = (self.state / "first-release.json").read_bytes()
+        before = self.snapshot()
+        self.env["FAKE_RELEASE_CREDENTIAL_FAILURE"] = "true"
+
+        result = self.run_release(H5_SHA, H5_DIGEST)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout), {"version": 1, "sha": H5_SHA, "status": "failed",
+                         "stage": "credentials", "reason": "CREDENTIAL_TOKEN_ISSUE_FAILED"})
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.updates.exists())
+        self.assertFalse((self.state / "last-release.json").exists())
+        self.assertEqual((self.state / "first-release.json").read_bytes(), first_record)
 
 
 if __name__ == "__main__":

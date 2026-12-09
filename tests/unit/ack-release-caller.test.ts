@@ -79,6 +79,13 @@ describe('ACK deployment result', () => {
       await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     }
   });
+  it.each(['server', 'voiceprint'])('reports a shared credential failure before the %s lane starts', async lane => {
+    const receipt = { version: 1, sha, status: 'failed', stage: 'credentials', reason: 'CREDENTIAL_TOKEN_ISSUE_FAILED' };
+    const error: unknown = await failedInvocation(receipt, lane).catch((value: unknown) => value);
+    expect(error).toMatchObject({ message: 'TEST_ACK_SERVER_FAILED', diagnostic: { stage: 'credentials', reason: 'CREDENTIAL_TOKEN_ISSUE_FAILED' } });
+    expect(releaseFailureTitle(error)).toContain('令牌签发请求失败');
+    await expect(failedInvocation({ ...receipt, reason: 'raw-secret' }, lane)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
   it('discloses a previous failure on a successful voiceprint retry only', async () => {
     const voiceprint={...env,TEST_RELEASE_LANE:'voiceprint'};
     const previous={previousBuildSha:'c'.repeat(40),previousBuildReason:'model'};
