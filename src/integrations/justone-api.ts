@@ -69,7 +69,6 @@ function mapBilibili(data: unknown, id: string) {
     throw new LinkError('LINK_PAID_CONTENT');
   access(video);
   access(info);
-  if (rights.download === 0 || rights.download === false) throw new LinkError('LINK_PRIVATE');
   if (video.state !== 0 || video.bvid !== id || (response.bvid !== undefined && response.bvid !== id)
     || rights.pay !== 0 || info.is_preview_play === 1 || info.is_preview_play === true) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const pages = list(video.pages).map(object).sort((a,b) => Number(a.page) - Number(b.page));

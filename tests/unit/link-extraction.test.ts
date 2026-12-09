@@ -130,7 +130,17 @@ describe('link extraction', () => {
       {id:'22',url,sources:[{urls:[url,mirror]},{urls:[large]}]}]);
   });
 
-  it('rejects conflicting DASH ownership, preview streams, download restrictions and partial segments',async()=>{
+  it.each([0, false])('accepts public Bilibili audio when rights.download is %s', async download => {
+    const url = 'https://cdn.example/lecture.m4s';
+    const videoData = {
+      title:'演示', state:0, bvid:'BV123', cid:11, videos:1, rights:{pay:0,download}, pages:[{page:1,cid:11}],
+    };
+    const {extractor} = adapter({videoData,dash_info:{dash:{audio:[{baseUrl:url,codecs:'mp4a.40.2'}]}}});
+    await expect(extractor.resolve('https://www.bilibili.com/video/BV123',signal()))
+      .resolves.toMatchObject({nodes:[{id:'11',url}]});
+  });
+
+  it('rejects conflicting DASH ownership, preview streams, private videos and partial segments',async()=>{
     const url='https://cdn.example/part.m4s', page={page:1,cid:11};
     const video={title:'演示',state:0,bvid:'BV123',cid:11,videos:1,rights:{pay:0},pages:[page]};
     const dash={audio:[{baseUrl:url,mimeType:'audio/mp4',codecs:'mp4a.40.2'}]};
@@ -139,7 +149,8 @@ describe('link extraction', () => {
       [{cid:22,videoData:video,dash_info:{dash}},'LINK_MEDIA_URL_UNAVAILABLE'],
       [{p:2,videoData:video,dash_info:{dash}},'LINK_MEDIA_URL_UNAVAILABLE'],
       [{videoData:video,dash_info:{dash,is_preview_play:1}},'LINK_ACCESS_UNKNOWN'],
-      [{videoData:{...video,rights:{pay:0,download:0}},dash_info:{dash}},'LINK_PRIVATE'],
+      [{videoData:{...video,is_private:true,rights:{pay:0,download:0}},dash_info:{dash}},'LINK_PRIVATE'],
+      [{videoData:{...video,rights:{pay:0,download:false}},dash_info:{}},'LINK_MEDIA_URL_UNAVAILABLE'],
       [{videoData:video,dash_info:{durl:[{url},{url}]}},'LINK_MEDIA_URL_UNAVAILABLE'],
     ] as const) {
       await expect(adapter(data).extractor.resolve('https://www.bilibili.com/video/BV123',signal())).rejects.toMatchObject({code});
