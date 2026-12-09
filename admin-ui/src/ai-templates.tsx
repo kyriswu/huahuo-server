@@ -145,6 +145,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       });
       setView(next);
       setCatalog(next.draft);
+      setConstants(current => current === view.constants ? next.constants : current);
       if (action === 'restore') {
         setSelectedKey(null);
         setPanel(undefined);
@@ -260,7 +261,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
       <header className="page-heading">
         <div>
           <h1 className="page-title" id="ai-templates-title">AI 模板配置</h1>
-          <p className="page-description">管理不同 AI 场景的提示词。</p>
+          <p className="page-description">管理不同 AI 场景的系统提示词。正文或图片作为用户消息单独传入。</p>
         </div>
         {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
           loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
@@ -300,7 +301,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
             <p className="template-scene-help">
               {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
             </p>
-            <Field label="图片解读提示词">
+            <Field label="图片解读系统提示词">
               {id => <Input.TextArea id={id} rows={8} maxLength={10_000} showCount
                 value={prompt} readOnly={!canEditPrompt || !!pending} onChange={event => setPrompt(event.target.value)} />}
             </Field>
@@ -387,20 +388,12 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
                 <Switch id="template-enabled" checked={selected.enabled} disabled={!!pending} onChange={enabled => updateItem({ ...selected, enabled })} />
               </div>}
               {selected?.kind === 'template' && <div className="template-prompt-section">
-                <PromptEditor key={selected.itemKey} maxLength={10_000} value={selected.prompt}
+                <PromptEditor key={selected.itemKey} maxLength={10_000} value={selected.prompt} variables={variables} disabled={!!pending}
                   onChange={prompt => updateItem({ ...selected, prompt })}
                   labelAside={insight ? null : <Tooltip title="接口返回由 App 每次调用选择。默认一次性返回 JSON，支持 SSE 流式返回。"
                     trigger={['hover', 'focus', 'click']}>
                     <button type="button" aria-label="JSON / SSE 返回方式说明" className="template-response-format">JSON / SSE</button>
                   </Tooltip>} />
-                {!!variables.length && <div className="template-variable-actions" role="group" aria-label="插入变量">
-                  <span>插入变量</span>
-                  {variables.map(variable => {
-                    const placeholder = '{{' + variable + '}}';
-                    return <Button size="small" key={variable} disabled={!!pending || selected.prompt.length + placeholder.length > 10_000}
-                      onClick={() => updateItem({ ...selected, prompt: selected.prompt + placeholder })}>{placeholder}</Button>;
-                  })}
-                </div>}
               </div>}
               {!selected && !insight && scene !== 'image_interpretation' && <SceneVariables
                 constants={constants} dirty={constantsDirty} saving={pending === 'constants'} onSave={() => void saveConstants()} systemVariables={systemPromptVariables[scene]} disabled={!!pending}

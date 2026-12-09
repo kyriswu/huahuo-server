@@ -2,13 +2,13 @@
 
 从通过 CI 的 `test` 提交构建，使用 ACR VPC 地址推送。ACK 用同一个 digest 执行验收 Job，再滚动更新现有 Deployment。结果记录 Git SHA 和镜像 digest。新环境的一次性空库部署使用下文的首发模式。
 
-本分支提供 ACK 部署清单和演练工具。受保护 `main` 的正式发布入口仍在 [PR #57](https://github.com/kyriswu/huahuo-server/pull/57) 审查。
+测试 ACK 的实际发布控制来自受保护 `main`，以 [main 的 ACK 发布说明](https://github.com/kyriswu/huahuo-server/blob/main/deploy/k8s/test-workflow.md) 与对应控制脚本为准；`test` 提供业务代码和候选清单。
 
 ## GitHub Actions
 
 既有 **Server CI** 跑类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[Server CI](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
 
-[Test server release 候选工作流](https://github.com/kyriswu/huahuo-server/pull/57/files) 等待合入受保护的 `main`，用于部署通过 CI 的 `test` 提交到测试 ACK。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用一次固定云助手命令并等待部署回执。先完成 Node01 发布权限、固定命令和公网入口验收，再合入工作流。合入后从 `main` 手动运行并核对部署回执，通过后再开启 `test` push CI 后的自动发布。
+[Test server release](https://github.com/kyriswu/huahuo-server/blob/main/.github/workflows/test-server-release.yml) 使用受保护 `main` 的控制代码，在 `test` 合并提交通过 push CI 后部署到测试 ACK。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用固定云助手命令并等待部署回执。手动恢复从 `main` 启动，执行同样的校验。
 
 | 变量 | 对应值 |
 | --- | --- |
@@ -48,11 +48,17 @@
 2. 迁移账号跑 `db-preflight`，验证已执行迁移编号与校验和；API 执行清单声明的只读 `external` 检查。
 3. 五个角色跑 `db-verify`，验收目标数据库结构与声明的字段、权限或数据断言。四个运行角色继续执行 `runtime`，验证实际依赖与运行配置。
 
-现有库发布校验上一次成功 SHA 和实际 Deployment digest。发现待执行 SQL、候选不兼容或实际部署偏离记录时停止。待执行迁移按 [测试发布步骤](README.md#从镜像到-pod) 评审并执行，确认完成后再验收镜像。已确认的空库按下文完成首次部署。
+现有库发布校验上一次成功 SHA 和各 Deployment 实际使用的 digest。发现待执行 SQL、候选不兼容或实际部署偏离记录时停止。待执行迁移按 [测试发布步骤](README.md#从镜像到-pod) 评审并执行，确认完成后再验收镜像。已确认的空库按下文完成首次部署。
 
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
-滚动更新前先对所有角色做服务端 dry-run。更新 Worker 后等待新 Pod 就绪、旧 Pod 退出，再依次更新 Scheduler、API 和 Admin。验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。完成后更新 `last-release.json`，Actions Summary 同时记录提交和镜像。中断时先比对实际 Deployment 与成功记录，再处理未完成的发布。
+滚动更新以候选 `scripts/release/plan.json` 的 `services` 为准。服务名为 `worker`、`scheduler`、`api-server`、`admin`、`h5`，不从共享镜像 digest 变化推定所有角色都需重启。只对选中的角色做更新 dry-run 和实际 image patch；多个角色仍按 Worker、Scheduler、API、Admin、H5 的顺序处理，选中 Worker 时保留新 Pod 就绪与旧 Pod 退出的交接检查。未选中的角色继续保留原 Deployment、配置和镜像；原有只读配置、数据库、依赖、就绪及并发变更检查继续执行。新增 SQL 仍要求选择全部四个数据库运行角色，停用的非必需 ENV 残留不会强制重启角色。
+
+`last-release.json` 的 `roleDigests` 分别记录各角色的成功镜像，`updatedRoles` 记录该次选择的服务。旧的单 digest 记录在首次使用时按当时已部署的四个或五个角色展开，核对真实 Deployment 一致后才允许继续。已有 `roleDigests` 的记录必须完整且与实际运行状态一致，不再使用顶层 `digest` 覆盖其他角色。顶层 SHA 表示最近一次成功发布，顶层 digest 表示该候选镜像，不代表所有容器均已更新到这一镜像。发布完成前再次核对全体角色应使用的 digest 和就绪状态，再原子替换成功记录；中断时保留此前成功记录，先查实际部分更新，不盲目重跑。
+
+验收 Node01 上的 HTTPS 健康与匿名拒绝，配置了专用账号时继续执行带身份的冒烟。Actions 的固定成功回执仍为 `version/sha/status/digest`，不改变云助手或调用器的契约。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
+
+`roleDigests` 的键为 `worker`、`scheduler`、`api`、`admin` 及已部署时的 `h5`；清单中的 `api-server` 在执行器内映射为 `api`。首次选择性发布后，旧的仅支持统一 digest 的控制脚本会因基准不符而拒绝继续；回退控制代码时应保留逐角色记录的读取与校验，不能将顶层 digest 当成全体容器的镜像。
 
 ## 首次部署到指定空库
 
@@ -67,3 +73,11 @@
 验证码保留为独立验收项。在私有 API 配置中填写测试群 Webhook 和可选签名密钥。ACK 首发只校验配置，真实下发和验证码校验另行验收。
 
 首次操作中断时先核对数据库迁移记录、Job、Deployment 和宿主日志。已发生写入或部分部署时，空库检查或已有工作负载检查会停止后续首次执行。普通候选验收仍可按原方式验证已初始化数据库。
+
+## H5 容器
+
+候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。普通发布只有 `services` 包含 `h5` 才验证其候选配置、构建产物并创建或滚动更新 H5；仅包含 H5 源码不会使 Admin 等其他发布顺带更新 H5。首次增加 H5 必须在清单中显式选择它，移除已有 H5 仍需独立退役安排。
+
+选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 不论本次是否选中，均纳入逐角色基准核对、最终就绪和公开健康检查。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
+
+公开入口、首发权限及时间预算以受保护 main 的 ACK 发布说明为准。
