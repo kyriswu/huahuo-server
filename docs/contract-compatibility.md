@@ -478,9 +478,11 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 
 `GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。
 
-每页（包括空页）的 `data.assetKinds` 返回五个 `{kind, icon_url}` 对象，按 `audio`、`image`、`file`、`creative`、`link` 排列。`kind` 用作查询参数 `assetKind` 的值，`icon_url` 为测试环境应用配置中的五个公开 PNG 地址，按类型固定返回。本次测试联调使用 App `main` 的 `70d63a3`，它能同时读取对象和字符串两种形态。较早版本与当前 `develop`、`zzy` 的筛选器仍依赖字符串数组。 [App 筛选项解析](https://github.com/kyriswu/huahuo-ai/blob/70d63a3074f32ba3d51286f81f3c2d5d78e40be0/lib/features/home/data/cd_content_asset_repository.dart#L1451-L1467)
+每页（包括空页）的 `data.assetKinds` 返回五个 `{kind, label, icon_url}` 对象，按 `audio`、`image`、`file`、`creative`、`link` 排列。`kind` 用作查询参数 `assetKind` 的值，`label` 是可直接显示的中文名称，依次为「音频」「图片」「文件」「自由创作」「链接」。`icon_url` 为测试环境应用配置中的五个公开 PNG 地址，按类型固定返回。
 
-隔离 PostgreSQL 和 Redis 的 15 项资产分页集成测试验证了筛选首页、续页、空页和无筛选列表的返回值。五个公开图标地址均返回 HTTP 200 和 `image/png`。Apifox 已回读确认成功响应结构和完整示例。 [分页回归](../tests/integration/content-asset-pagination.test.ts) · [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)
+只读核对 App `main` 的 `86b66a5`，当前解析对象的 `kind` 和 `icon_url`，也能读取旧字符串数组。App 可在筛选项解析时读取 `label` 供界面展示。 [App 筛选项解析](https://github.com/kyriswu/huahuo-ai/blob/86b66a5499fa71dea5bc79a22997f143183db742/lib/features/home/data/cd_content_asset_repository.dart#L1451-L1467)
+
+隔离 PostgreSQL 和 Redis 的 15 项资产分页集成测试验证了筛选首页、续页、空页和无筛选列表的类型、中文名称及图标地址。五个公开图标地址均返回 HTTP 200 和 `image/png`。Apifox 已回读确认成功响应结构和完整示例。 [分页回归](../tests/integration/content-asset-pagination.test.ts) · [Apifox 资产列表](https://app.apifox.com/project/8965877/apis/api-539018656)
 
 首页从同一响应的 `data.items[]` 读取下列字段。数量、时长和字数使用十进制整数字符串。 [列表路由](../src/modules/content-assets/routes.ts) · [分页查询](../src/modules/content-assets/content-asset-list.ts)
 
