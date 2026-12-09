@@ -6,6 +6,12 @@
 
 ## App 展示配置（2026-12-07，本地验收）
 
+2026-12-09 增加文件值和单条删除。管理端将文件上传到私有 OSS，配置值保存可匿名访问的固定 API 地址，请求时跳转到有效期五分钟的 OSS 签名地址。删除清除配置值并保留版本记录，允许安全重建同名键。只读核对 Flutter 登录页仍使用 `openAuthSupport` 读取构建配置。公开 `GET /api/v1/public/app-config` 沿用键值对象和 60 秒缓存。 [接口契约](contract-compatibility.md#app-展示配置2026-12-07)
+
+隔离 PostgreSQL 和 Redis 已验证从 0025 升级到 0026、重放无待执行项和零物理外键。完整单元与契约测试 1,439 项通过，隔离集成 612 项通过、9 项跳过，包含 OSS 上传替身、上传失败回滚、单条删除、并发冲突及同名键重建。Chrome 使用构建后的后台与模拟 API 验证了文本、JSON、选文件、删除确认和取消。真实 OSS 公开读写仍待目标环境验证。 [集成用例](../tests/integration/app-configs.test.ts)
+
+同日更新本机独立预览的 Admin 和 API，专用 PostgreSQL 从 0022 升级到 0026，原有配置行数一致。Chrome 使用已有预览账号验证选文件、创建临时文本配置、读取、删除和退出。测试桶启用了「阻止公共访问」，复用轮播图的私有 OSS 签名机制后，真实测试使用一像素 PNG 完成写入、匿名跳转、下载字节比对和删除后旧地址返回 404。测试对象已清理。Apifox 配置列表说明已同步并回读。 [本机管理页](http://127.0.0.1:3001/admin#app-configs) · [Apifox 配置列表](https://app.apifox.com/project/8965877/apis/api-545566493)
+
 后台管理台「App 展示配置」初始为空。运营管理员和超级管理员可以随时增加自己的配置键、可选显示名称和任意 JSON 值。匿名 `GET /api/v1/app-config` 返回已保存的公开键和值，管理台沿用 CSRF、事务审计及乐观锁。现有 Flutter 客户端仍从本地读取联系方式。Apifox 已记录登录前调用方式和后台自定义键值示例。 [Apifox 接口](https://app.apifox.com/project/8965877/apis/api-545566493) · [接口契约](contract-compatibility.md#app-展示配置2026-12-07) · [App 源码核对](app-reference.md#app-展示配置2026-12-07)
 
 Node 26.11.0 的类型检查、Lint 和生产构建通过。完整单元及契约测试 1,359 项通过，标准隔离 PostgreSQL/Redis 集成测试 572 项通过、8 项按条件跳过。真实依赖验证自定义键的新增、编辑、匿名读取、类型保留、并发冲突和 0021 数据升级。Chrome 配合管理 API 替身验证了从空列表连续创建不同配置、编辑和重名提示。本机预览另用真实 Admin 会话打开新版表单、填写草稿并检查匿名接口，验收结束时预览列表为空。 [接口集成用例](../tests/integration/app-configs.test.ts) · [迁移升级用例](../tests/integration/migration-upgrade.test.ts)

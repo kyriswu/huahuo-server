@@ -1,22 +1,40 @@
 {
   "version": 1,
-  "id": "20261209-transcript-speaker-name",
-  "baseRevision": "ca18c599461ac939ef3574a1af46c3c1fd184f67",
+  "id": "20261209-app-config-files",
+  "baseRevision": "eaff19b230129f1da1f230f96271d8b4fac9b009",
   "services": [
-    "api-server"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261209-transcript-speaker-name/verify-db.sql",
+    "migrations": [
+      "0026_app_config_deletion.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261209-app-config-files/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有资产转写 JSONB，按需保存用户改名和发言人序号，历史数据留到实际编辑时处理。"
+      "reason": "新增可空删除时间和删除状态约束，现有配置保留，无需回填。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "APP_PUBLIC_BASE_URL",
+        "operation": "change",
+        "roles": [
+          "admin"
+        ],
+        "required": true,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      "compose.yaml"
+    ],
+    "verifyFile": "scripts/release/changes/20261209-app-config-files/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {

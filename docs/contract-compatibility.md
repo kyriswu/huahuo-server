@@ -25,6 +25,10 @@ App 展示配置改为 `GET /api/v1/public/app-config`。旧的 `/api/v1/app-con
 
 运营管理员和超级管理员可在「App 展示配置」中点击「新增配置」，填写配置键、可选显示名称和值。文本可直接填写，JSON 模式支持数值、布尔值、对象、数组和 `null`。首次保存要求键唯一，编辑时使用读取到的版本；重名新增与并发编辑冲突都返回 HTTP 409。 [服务端契约](../src/modules/app-configs/model.ts) · [管理台](../admin-ui/src/app-configs.tsx)
 
+文件模式支持不超过 5 MiB 的图片或其他文件。保存成功后，App 在原配置键下收到公开 API 的固定文件地址字符串。使用该地址发送 GET 并跟随 HTTP 302 可读取 OSS 文件。缓存或保存地址时使用原始 URL，签名地址有效期为五分钟。更换文件或删除配置后，旧的固定地址返回 404。最新列表会省略已删除的键，客户端仍可能读到最长 60 秒的列表缓存。 [接口实现](../src/modules/app-configs/routes.ts)
+
+管理端写入私有 OSS 的 `<STORAGE_ALIYUN_OSS_KEY_PREFIX>/app-configs/<配置键>/`。Admin 和 API 使用同一桶、前缀和 `APP_PUBLIC_BASE_URL`。Admin 需要该前缀的对象写权限，API 签名身份需要读权限。JPEG、PNG 和 WebP 按图片内容类型保存，其余格式以附件下载。管理入口如有请求体大小限制，需允许最多 7 MiB 的上传请求以容纳 Base64 编码。 [文件保存](../src/modules/app-configs/files.ts)
+
 ## App 单设备登录与会话替换（2026-12-07）
 
 `POST /api/v1/auth/login` 验证短信验证码成功后返回 200 和新会话。服务端按 `clientType=app` 与安装级 `clientId` 处理换机。同账号的其他 App 安装会话在登录事务中被撤销并记录换机原因。当前安装的旧令牌按普通重登失效，Web 会话独立。幂等重放沿用原结果或返回原有的 409 幂等错误。
