@@ -6,10 +6,12 @@ export interface StoredTranscript {
   durationSeconds: number;
   language?: string;
   speakers?: { speakerId: string; personId?: string; displayName?: string }[];
+  speakerNumbers?: Record<string, number>;
   segments: {
     startMs: number;
     endMs: number;
     speakerId: string | null;
+    speakerName?: string;
     text: string;
     originalText?: string;
     revision?: number;
@@ -70,19 +72,35 @@ export async function readLegacyAudioTranscript(tx: pg.PoolClient, transcription
   return { transcript, contentRevision: String(contentRevision) };
 }
 
-export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTranscriptRef) {
+export async function readAudioTranscript(tx: pg.PoolClient, ref: AudioTranscriptRef) {
   const current = ref.persisted
     ? (await tx.query<AudioTranscript>(`
       SELECT transcript, content_revision::text AS "contentRevision"
       FROM content_asset_audio_transcripts WHERE transcription_id=$1`, [ref.transcriptionId])).rows[0]
     : await readLegacyAudioTranscript(tx, ref.transcriptionId);
   if (!current) throw new DomainError(404, 'TRANSCRIPT_NOT_FOUND');
-  const { transcript, contentRevision } = current;
+  return current;
+}
+
+export function audioSpeakerNumbers(transcript: StoredTranscript) {
+  const numbers = new Map(Object.entries(transcript.speakerNumbers ?? {}));
+  for (const { speakerId } of transcript.segments) {
+    if (speakerId != null && !numbers.has(speakerId)) numbers.set(speakerId, numbers.size + 1);
+  }
+  return numbers;
+}
+
+export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTranscriptRef) {
+  const { transcript, contentRevision } = await readAudioTranscript(tx, ref);
+  const numbers = audioSpeakerNumbers(transcript);
   return {
     transcriptionId: ref.transcriptionId, contentRevision,
     text: transcript.text, durationSeconds: transcript.durationSeconds, language: transcript.language ?? null,
-    segments: transcript.segments.map(({ startMs, endMs, text, speakerId }) => ({
+    segments: transcript.segments.map(({ startMs, endMs, text, speakerId, speakerName }, index) => ({
+      segmentId: `${ref.transcriptionId}:${index}`,
       startMs, endMs, text, speakerId: speakerId ?? null,
+      speakerNumber: speakerId == null ? null : numbers.get(speakerId) ?? null,
+      speakerName: speakerName ?? null,
     })),
   };
 }

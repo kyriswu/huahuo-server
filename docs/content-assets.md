@@ -84,7 +84,32 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 ## 录音转写详情与单段保存
 
-录音详情页使用 `GET /api/v1/content-assets/{contentAssetId}`。有可用转写时，`data.content.transcription.segments` 按保存顺序返回各段的 `startMs`、`endMs`、当前 `text` 和 `speakerId`。时间是相对音频起点的整数毫秒，校对文字后保持不变。`speakerId` 在每段都返回，例如 `speaker_0`，仅用于区分同一条录音中的说话人。未识别说话人或历史分段缺少标识时返回 `null`。无分段时返回空数组，可展示 `data.content.text` 全文，不补造时间戳。尚无可用转写时，`content` 可为 `null` 或不含 `transcription`。
+录音和上传视频的转写详情使用 `GET /api/v1/content-assets/{contentAssetId}`。有可用转写时，`data.content.transcription.segments` 按保存顺序返回各段。各段均包含以下字段。
+
+| 字段 | 说明 |
+| --- | --- |
+| `segmentId` | 由转写 ID 和原始分段序号组成的稳定标识。 |
+| `startMs`、`endMs`、`text` | 相对音频起点的整数毫秒和当前转写文字。 |
+| `speakerId` | 同一次转写内的发言人标识，例如 `speaker_0`。缺少标识时为 `null`。 |
+| `speakerNumber` | 按发言人首次出现的顺序从 1 编号，同一标识共用一个序号。缺少标识时为 `null`。 |
+| `speakerName` | 本段已保存的自定义显示名称。值为 `null` 时，App 可显示「发言人 1」或「未知发言人」。 |
+
+无分段时返回空数组，可展示 `data.content.text` 全文。尚无可用转写时，`content` 可为 `null` 或省略 `transcription`。
+
+### 保存发言人显示名称
+
+`PATCH /api/v1/content-assets/{contentAssetId}/transcription/speaker-name` 需要资产所属账号登录。传资产详情的 `etag` 作为 `If-Match`，并传 `X-Idempotency-Key`。
+
+| 操作 | 请求体 | 保存范围 |
+| --- | --- | --- |
+| 仅修改这段 | `{"scope":"segment","segmentId":"<详情中的 segmentId>","speakerName":"嘉宾"}` | 仅指定分段，支持缺少发言人标识的分段。 |
+| 修改全部 | `{"scope":"speaker","speakerId":"speaker_0","speakerName":"嘉宾"}` | 当前转写内该标识对应的全部分段，覆盖此前的单段名称。 |
+
+名称去除首尾空白后需有 1 至 128 个字符。成功返回 `data.etag`、`data.speakerName` 和 `data.updatedSegmentCount`。重复设置相同名称返回变更段数 0 和当前 `etag`。使用相同请求和幂等键可重放原结果，旧 `If-Match` 返回 `412 CONTENT_ASSET_REVISION_MISMATCH`。
+
+服务在同一事务内保存转写 JSON、推进资产版本并写入内容变更事件。发言人标识、序号、原始回执和文字校对版本沿用已保存的值。历史录音使用原始分段顺序派生编号，在首次保存改名时按需写入现有资产转写 JSON。 [Apifox 改名接口](https://app.apifox.com/project/8965877/apis/api-546414697) · [Apifox 详情接口](https://app.apifox.com/project/8965877/apis/api-539018659)
+
+### 读取全文与校对文字
 
 2026-12-03 核对 App 源码，`cd_remote_asset_page.dart` 仍将 `detail.raw` 作为单段展示。App 需解析上述数组，逐项构造 `CDImportAnalysisSegment(text: segment.text, timestamp: Duration(milliseconds: segment.startMs))`。已有展示组件支持此时间戳。本次仅调整服务端统一资产详情，以下两个全文读取接口保持不变。
 

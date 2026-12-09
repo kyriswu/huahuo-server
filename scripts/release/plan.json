@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261209-audio-detail-speaker-id",
-  "baseRevision": "9c0465f620ce607f3cee14c1f935558911d9ba14",
+  "id": "20261209-transcript-speaker-name",
+  "baseRevision": "ca18c599461ac939ef3574a1af46c3c1fd184f67",
   "services": [
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261209-transcript-speaker-name/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "详情读取已保存的转写分段说话人标识，历史分段缺少标识时在 HTTP 响应中返回 null。"
+      "reason": "复用现有资产转写 JSONB，按需保存用户改名和发言人序号，历史数据留到实际编辑时处理。"
     }
   },
   "configuration": {

@@ -54,6 +54,10 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   const proxy = getProxyForUrl(url.href);
   const originalHost = url.hostname.replace(/^\[|\]$/gu, '');
+  // Bilibili public playback CDN requests require the site's Referer.
+  const playbackHeaders = /\.bilivideo\.(?:com|cn)$/u.test(originalHost)
+    ? { referer: 'https://www.bilibili.com/', 'user-agent': 'Huahuo/0.3' }
+    : {};
   let lastError = 'VIDEO_DOWNLOAD_FAILED';
   for (const address of addresses) {
     const target = new URL(url);
@@ -69,7 +73,7 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
           timeout: 30_000,
           lookup: (_host, _options, callback) => callback(null, address.address, address.family),
           ...(proxy && !isIP(originalHost) ? { servername: originalHost } : {}),
-          headers: { host: url.host, 'accept-encoding': 'identity' },
+          headers: { host: url.host, 'accept-encoding': 'identity', ...playbackHeaders },
         }, resolve);
         outgoing.once('timeout', () => outgoing.destroy(downloadError('VIDEO_DOWNLOAD_TIMEOUT')));
         outgoing.once('error', reject);

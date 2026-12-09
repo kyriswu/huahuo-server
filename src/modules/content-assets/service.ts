@@ -1,7 +1,7 @@
 import { plainText } from '../../lib/link-extraction/index.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
-import { advanceContentCursor } from './content-cursor.js';
+import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
 import type { InsightExecutor } from './insight-executor.js';
@@ -34,7 +34,6 @@ import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transc
 export const ASSET_TAG_PAGE_SIZE = 20;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
-const etag=(id:string,version:number)=>`"content-asset-${id}-${version}"`;
 const folderEtag=(id:string,version:number)=>`"folder-${id}-${version}"`;
 interface ContentAssetStateRow {
  content_asset_id: string;
@@ -632,25 +631,12 @@ export class ContentAssetService {
   const id = input.assetId;
   await checkInsightInput(tx, userId, input);
   const asset = (await this.findContentAsset(tx, {userId}, id))!;
-  const previous = Number(asset.content_asset_revision);
-  const revision = randomUUID();
   await tx.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
     VALUES($1,$2,'germination',1,$3,$4) ON CONFLICT(content_asset_id,part) DO UPDATE
     SET part_revision_id=excluded.part_revision_id,revision=content_asset_parts.revision+1,
         content_markdown=excluded.content_markdown,content_sha256=excluded.content_sha256,updated_at=now()`,
    [randomUUID(), id, markdown, sha(markdown)]);
-  await tx.query(`UPDATE content_assets SET content_asset_revision=content_asset_revision+1,
-    content_asset_revision_id=$2,etag=$3,updated_at=now() WHERE content_asset_id=$1 AND user_id=$4`,
-   [id, revision, etag(id, previous + 1), userId]);
-  // Neither title nor raw changed. Preserve applicable tag work without scheduling more.
-  const revisions = [id, userId, asset.content_asset_revision_id, revision];
-  await tx.query(`UPDATE content_jobs c SET content_asset_revision_id=$4 FROM tasks t
-    WHERE c.content_asset_id=$1 AND c.content_asset_revision_id=$3 AND c.operation='tag_extract'
-    AND t.id=c.task_id AND t.user_id=$2 AND t.kind='content-asset.tag-extract'
-    AND t.state IN ('queued','running','retry_scheduled')`, revisions);
-  await tx.query(`UPDATE content_asset_tag_suggestions SET content_asset_revision_id=$4
-    WHERE content_asset_id=$1 AND user_id=$2 AND content_asset_revision_id=$3 AND status='pending'`, revisions);
-  await advanceContentCursor(tx,userId,'content_asset',id,'updated',false,revision,previous+1,asset.content_asset_revision_id,previous);
+  await advanceContentAssetMetadataRevision(tx, userId, id, asset);
  }
 
  async selectOutline(scope: Scope, id: string, runId: string, ifMatch: string, key: string) {

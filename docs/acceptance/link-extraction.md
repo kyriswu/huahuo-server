@@ -27,8 +27,8 @@ ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL �
 | 来源 | 当前行为 | 联调关注点 |
 | --- | --- | --- |
 | 小红书 | V1 提取笔记与有序图片。视频缺少直链时用 V6 查同一笔记的 MP4 媒体地址 | 需供应商返回可访问且有 AAC 音轨的媒体。[笔记详情](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
-| 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档，保留 H.264 播放版和下载版。作者关闭下载时返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
-| 哔哩哔哩 | 逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
+| 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档。作者关闭下载时仅尝试播放地址，缺少有效播放地址时返回 `LINK_MEDIA_URL_UNAVAILABLE`。私密或禁止访问的作品返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
+| 哔哩哔哩 | 公开免费视频关闭下载时仍尝试提取。逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
 | 小宇宙、花火 | 预留独立图文适配器。识别后缺少实现时返回 LINK_SOURCE_UNAVAILABLE | 尚无样例。HUAHUO_SHARE_HOST 可指定实际分享主机。花火还需核对分享标识的有效性与分享范围 |
 
@@ -80,6 +80,8 @@ Apifox「花火AI」主分支已通过新版 MCP 回读核对提交接口的 tho
 
 在所有者许可下载的一条抖音作品上，原始播放文件和小码率版各含 28.839 秒的 HE-AACv2 音频。ARM64 提取器修正 MP4 起始裁剪后，两份文件均输出 461423 个 16 kHz 单声道采样，与独立解码器的帧数相同。该作品的 H.264 播放版和下载版继续输出与修复前逐字节相同的 WAV。测试文件及限时地址保存在本机，仓库仅记录验证结果。
 
-同一资源的镜像用于下载失败时的有限重试。原生提取器确认媒体不可解码时尝试另一个版本；进程未能运行时返回 `AUDIO_EXTRACTOR_UNAVAILABLE`。下载器区分来源拒绝读取（`VIDEO_DOWNLOAD_FORBIDDEN`）和返回网页等非媒体内容（`VIDEO_DOWNLOAD_NOT_MEDIA`）。候选及限时地址只在当前尝试中使用。所有版本共用单个分 P 的下载字节预算，每个分 P 最多尝试四个地址。
+同一资源的镜像用于下载失败时的有限重试。某个地址返回 401 或 403 后，继续尝试供应商为该分 P 返回的其他地址。原生提取器确认媒体不可解码时尝试另一个版本；进程未能运行时返回 `AUDIO_EXTRACTOR_UNAVAILABLE`。下载器区分来源拒绝读取（`VIDEO_DOWNLOAD_FORBIDDEN`）和返回网页等非媒体内容（`VIDEO_DOWNLOAD_NOT_MEDIA`）。候选及限时地址只在当前尝试中使用。所有版本共用单个分 P 的下载字节预算，每个分 P 最多尝试四个地址。
 
 B 站单 P 和双 P 的真实详情均包含当前 P 的三档 AAC-LC。双 P 的响应只提供 P1 音轨，P2 只有目录项。本机网络读取主地址得到 HTTP 403；即使能取得媒体元数据，也须分别验证实际 Worker 的 CDN 可读性和逐 P 交付。客户端继续向 `POST /api/v1/link-extractions` 提交链接，并从原任务的 `data.error` 读取错误。已核对 App 的 `CDContentAssetRepository` 提交、轮询及错误显示路径。
+
+本地回归使用一条公开单 P 视频。修改前四个候选地址均被 B 站 CDN 拒绝。下载器现在只对 `bilivideo.com` 和 `bilivideo.cn` 的媒体子域发送 B 站公开站点的 Referer 与花火 User-Agent，每次跳转重新判断。本地 HTTP API 受理短链，Worker 从真实 CDN 下载并用原生提取器生成 10,347,634 字节的 16 kHz WAV，随后在隔离数据库中创建转写任务。详情接口使用 B 站公开数据模拟 JustOneAPI 响应，WAV 使用本地存储替身，真实 JustOneAPI 与 FunASR 链路待联调。
