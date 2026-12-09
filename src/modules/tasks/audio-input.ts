@@ -22,11 +22,11 @@ export async function extractAudio(input: string, output: string, signal: AbortS
 const candidateFailures = ['AUDIO_EXTRACTION_FAILED', 'VIDEO_DOWNLOAD_FORBIDDEN', 'VIDEO_DOWNLOAD_NOT_MEDIA',
   'VIDEO_DOWNLOAD_TOO_LARGE', 'VIDEO_DOWNLOAD_INCOMPLETE', 'VIDEO_DOWNLOAD_TIMEOUT', 'VIDEO_DOWNLOAD_FAILED'];
 
-/** Exhaust only provider-supplied locations for this part. Never re-download another mirror of a rejected file. */
+/** Try only provider-supplied locations for this part, under one shared budget. */
 export async function extractLinkAudio(sources: LinkMediaSource[], output: string, signal: AbortSignal, convert = extractAudio) {
   const budget = { remaining: videoDownloadByteLimit };
   const tried = new Set<string>();
-  const rejectedResponses = new Set<string>();
+  let sawNonMediaResponse = false;
   let failure: unknown = new LinkError('LINK_MEDIA_URL_UNAVAILABLE');
   let priority = candidateFailures.length;
   for (const [index, source] of sources.entries()) {
@@ -45,10 +45,10 @@ export async function extractLinkAudio(sources: LinkMediaSource[], output: strin
         if (rank < 0) throw error;
         if (rank < priority) { failure = error; priority = rank; }
         if (code === 'AUDIO_EXTRACTION_FAILED' || code === 'VIDEO_DOWNLOAD_TOO_LARGE') break;
-        if (code === 'VIDEO_DOWNLOAD_FORBIDDEN' || code === 'VIDEO_DOWNLOAD_NOT_MEDIA') {
-          if (rejectedResponses.has(code)) throw failure;
-          rejectedResponses.add(code);
-          // Try an independent rendition before another URL for the same rejected response.
+        if (code === 'VIDEO_DOWNLOAD_NOT_MEDIA') {
+          if (sawNonMediaResponse) throw failure;
+          sawNonMediaResponse = true;
+          // Try an independent rendition after a source returns non-media content.
           if (index + 1 < sources.length) break;
         }
       }
