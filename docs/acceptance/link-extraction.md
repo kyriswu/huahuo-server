@@ -80,6 +80,8 @@ Apifox「花火AI」主分支已通过新版 MCP 回读核对提交接口的 tho
 
 在所有者许可下载的一条抖音作品上，原始播放文件和小码率版各含 28.839 秒的 HE-AACv2 音频。ARM64 提取器修正 MP4 起始裁剪后，两份文件均输出 461423 个 16 kHz 单声道采样，与独立解码器的帧数相同。该作品的 H.264 播放版和下载版继续输出与修复前逐字节相同的 WAV。测试文件及限时地址保存在本机，仓库仅记录验证结果。
 
-同一资源的镜像用于下载失败时的有限重试。原生提取器确认媒体不可解码时尝试另一个版本；进程未能运行时返回 `AUDIO_EXTRACTOR_UNAVAILABLE`。下载器区分来源拒绝读取（`VIDEO_DOWNLOAD_FORBIDDEN`）和返回网页等非媒体内容（`VIDEO_DOWNLOAD_NOT_MEDIA`）。候选及限时地址只在当前尝试中使用。所有版本共用单个分 P 的下载字节预算，每个分 P 最多尝试四个地址。
+同一资源的镜像用于下载失败时的有限重试。某个地址返回 401 或 403 后，继续尝试供应商为该分 P 返回的其他地址。原生提取器确认媒体不可解码时尝试另一个版本；进程未能运行时返回 `AUDIO_EXTRACTOR_UNAVAILABLE`。下载器区分来源拒绝读取（`VIDEO_DOWNLOAD_FORBIDDEN`）和返回网页等非媒体内容（`VIDEO_DOWNLOAD_NOT_MEDIA`）。候选及限时地址只在当前尝试中使用。所有版本共用单个分 P 的下载字节预算，每个分 P 最多尝试四个地址。
 
 B 站单 P 和双 P 的真实详情均包含当前 P 的三档 AAC-LC。双 P 的响应只提供 P1 音轨，P2 只有目录项。本机网络读取主地址得到 HTTP 403；即使能取得媒体元数据，也须分别验证实际 Worker 的 CDN 可读性和逐 P 交付。客户端继续向 `POST /api/v1/link-extractions` 提交链接，并从原任务的 `data.error` 读取错误。已核对 App 的 `CDContentAssetRepository` 提交、轮询及错误显示路径。
+
+本地回归使用一条公开单 P 视频。修改前四个候选地址均被 B 站 CDN 拒绝。下载器现在只对 `bilivideo.com` 和 `bilivideo.cn` 的媒体子域发送 B 站公开站点的 Referer 与花火 User-Agent，每次跳转重新判断。本地 HTTP API 受理短链，Worker 从真实 CDN 下载并用原生提取器生成 10,347,634 字节的 16 kHz WAV，随后在隔离数据库中创建转写任务。详情接口使用 B 站公开数据模拟 JustOneAPI 响应，WAV 使用本地存储替身，真实 JustOneAPI 与 FunASR 链路待联调。

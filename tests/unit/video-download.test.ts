@@ -139,6 +139,20 @@ describe('video download', () => {
     expect(lookup).toHaveBeenCalledTimes(2);
   });
 
+  it('sends Bilibili playback headers only to its CDN domains, including across redirects', async () => {
+    respond(302, { location: 'https://cdn.bilivideo.cn/audio' }, '');
+    respond(302, { location: 'https://bilivideo.com.example.org/audio' }, '');
+    respond(200, { 'content-length': '5' }, 'audio');
+    await downloadVideo('https://cdn.bilivideo.com/audio', join(directory, 'audio'), new AbortController().signal);
+    const headers = vi.mocked(request).mock.calls.map(call =>
+      (call[1] as { headers: Record<string, string> }).headers);
+    for (const header of headers.slice(0, 2)) {
+      expect(header).toMatchObject({ referer:'https://www.bilibili.com/', 'user-agent':'Huahuo/0.3' });
+    }
+    expect(headers[2]).not.toHaveProperty('referer');
+    expect(headers[2]).not.toHaveProperty('user-agent');
+  });
+
   it('cancels a slow DNS lookup without starting an HTTP request', async () => {
     vi.mocked(lookup).mockImplementation(() => new Promise(() => {}) as never);
     const controller = new AbortController();

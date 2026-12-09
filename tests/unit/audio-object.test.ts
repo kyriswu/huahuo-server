@@ -107,11 +107,28 @@ it('bounds link transfers across versions, skips unsafe locations and stops on o
   expect(interrupted.mock.calls.map(call => call[0])).toEqual([url, url+'0', url+'1', url+'2']);
   const denied = vi.fn().mockRejectedValue(new Error('VIDEO_DOWNLOAD_FORBIDDEN'));
   await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, denied)).rejects.toThrow('VIDEO_DOWNLOAD_FORBIDDEN');
-  expect(denied.mock.calls.map(call => call[0])).toEqual([url, url+'0']);
+  expect(denied.mock.calls.map(call => call[0])).toEqual([url, url+'0', url+'1', url+'2']);
   const failed = vi.fn().mockRejectedValue(new Error('AUDIO_EXTRACTOR_UNAVAILABLE'));
   await expect(prepareLinkMediaObject(input, f.storage, signal(), undefined, failed)).rejects.toThrow('AUDIO_EXTRACTOR_UNAVAILABLE');
   expect(failed).toHaveBeenCalledOnce();
   expect(f.storage.putFile).not.toHaveBeenCalled();
+});
+
+it('uses a provider-supplied backup after media addresses return 401 or 403', async () => {
+  const f = fixture();
+  const first = 'https://cdn.example/first';
+  const second = 'https://cdn.example/second';
+  const backup = 'https://cdn.example/backup';
+  const convert = vi.fn(async (url: string, path: string) => {
+    if (url !== backup) throw new Error('VIDEO_DOWNLOAD_FORBIDDEN');
+    await writeFile(path, wav);
+  });
+  await prepareLinkMediaObject({
+    storageKey: randomUUID(), mediaIdentity: 'a'.repeat(64), url: first,
+    sources: [{ urls: [first] }, { urls: [second, backup] }],
+  }, f.storage, signal(), undefined, convert);
+  expect(convert.mock.calls.map(call => call[0])).toEqual([first, second, backup]);
+  expect(f.storage.putFile).toHaveBeenCalledOnce();
 });
 
 it('retains a confirmed decoder failure when all remaining candidates are unreachable', async () => {
