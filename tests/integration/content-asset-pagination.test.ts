@@ -111,7 +111,7 @@ it('returns no next cursor for an empty page or exactly 20 contentAssets', async
   expect(page.nextCursor).toBeNull();
 });
 
-it('filters before pagination, returns every kind and binds cursors to the filter', async () => {
+it('filters before pagination, returns ordered kind and icon options on every page, and binds cursors to the filter', async () => {
   const f = await fixture(), ids = await seed(f, 43);
   const images = ids.filter((_, i) => i % 2 === 0);
   await root.query("UPDATE content_assets SET asset_kind='image' WHERE content_asset_id=ANY($1::uuid[])", [images]);
@@ -124,18 +124,28 @@ it('filters before pagination, returns every kind and binds cursors to the filte
   )).rows.map(row => row.content_asset_id);
   const app = await buildApiServer({config});
   const get = (query: Record<string, string | string[]>) => app.inject({url: '/api/v1/content-assets', headers: fixtureScopeHeaders(f.bearer), query});
+  const filterIconBase = 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files';
+  const filterIconFiles = {
+    audio: 'filter_sound_icon/36f5d118-569b-4369-bbe2-38620f2d27b6.png',
+    image: 'filter_image_icon/ac815040-9c69-4f72-a58f-a21282a5c293.png',
+    file: 'filter_file_icon/a7d495d4-20c6-400a-8508-d46f355dfce2.png',
+    creative: 'filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
+    link: 'filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
+  };
+  const filterOptions = assetKinds.map(kind => ({ kind, icon_url: `${filterIconBase}/${filterIconFiles[kind]}` }));
   try {
     const first = await get({assetKind: 'image'});
     expect(first.statusCode, first.body).toBe(200);
     const page = first.json().data;
-    expect(page.assetKinds).toEqual(assetKinds);
+    expect(page.assetKinds).toEqual(filterOptions);
     expect(page.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(0, 20));
     const last = (await get({assetKind: 'image', cursor: page.nextCursor})).json().data;
+    expect(last.assetKinds).toEqual(filterOptions);
     expect(last.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(20));
     expect(last.nextCursor).toBeNull();
-    expect((await get({assetKind: 'audio'})).json().data).toEqual({assetKinds, items: [], nextCursor: null});
+    expect((await get({assetKind: 'audio'})).json().data).toEqual({assetKinds: filterOptions, items: [], nextCursor: null});
     const all = (await get({})).json().data;
-    expect(all.assetKinds).toEqual(assetKinds);
+    expect(all.assetKinds).toEqual(filterOptions);
     const mixed = await get({assetKind: ['image', 'file']});
     expect(mixed.statusCode, mixed.body).toBe(200);
     const mixedPage = mixed.json().data;

@@ -1,40 +1,22 @@
 {
   "version": 1,
-  "id": "20261209-app-config-files",
-  "baseRevision": "eaff19b230129f1da1f230f96271d8b4fac9b009",
+  "id": "20261209-asset-kind-icons",
+  "baseRevision": "959b46ca5b35cf05689aec4d999d5d6eebd7f301",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0026_app_config_deletion.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261209-app-config-files/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增可空删除时间和删除状态约束，现有配置保留，无需回填。"
+      "reason": "变更仅组装资产列表 HTTP 响应，不读取或改写额外数据库字段。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "APP_PUBLIC_BASE_URL",
-        "operation": "change",
-        "roles": [
-          "admin"
-        ],
-        "required": true,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "compose.yaml"
-    ],
-    "verifyFile": "scripts/release/changes/20261209-app-config-files/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
