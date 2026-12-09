@@ -25,7 +25,7 @@
   },
   "compatibility": {
     "database": true,
-    "api": false,
+    "api": true,
     "tasks": true,
     "configuration": true
   },
