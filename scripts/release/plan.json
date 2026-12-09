@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "20261209-xiaoyuzhou-audio",
+  "id": "20261209-xiaoyuzhou-audio-worker",
   "baseRevision": "a530a0eb573241dd3ec15720c74dd19344412db8",
   "services": [
     "worker"
@@ -18,12 +18,7 @@
     "changes": [],
     "reviewedFiles": []
   },
-  "dependencies": [
-    {
-      "name": "xiaoyuzhou-public-audio",
-      "checkFile": "scripts/release/changes/20261209-xiaoyuzhou-audio/verify-external.mjs"
-    }
-  ],
+  "dependencies": [],
   "backfill": {
     "required": false,
     "reference": null
