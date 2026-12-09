@@ -28,7 +28,7 @@ ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL �
 | --- | --- | --- |
 | 小红书 | V1 提取笔记与有序图片。视频缺少直链时用 V6 查同一笔记的 MP4 媒体地址 | 需供应商返回可访问且有 AAC 音轨的媒体。[笔记详情](https://docs.justoneapi.com/zh/api/xiaohongshu-rednote/note-details-v1) |
 | 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档。作者关闭下载时仅尝试播放地址，缺少有效播放地址时返回 `LINK_MEDIA_URL_UNAVAILABLE`。私密或禁止访问的作品返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
-| 哔哩哔哩 | 逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
+| 哔哩哔哩 | 公开免费视频关闭下载时仍尝试提取。逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
 | 小宇宙、花火 | 预留独立图文适配器。识别后缺少实现时返回 LINK_SOURCE_UNAVAILABLE | 尚无样例。HUAHUO_SHARE_HOST 可指定实际分享主机。花火还需核对分享标识的有效性与分享范围 |
 

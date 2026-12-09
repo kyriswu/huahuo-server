@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261209-douyin-public-playback",
-  "baseRevision": "9c0465f620ce607f3cee14c1f935558911d9ba14",
+  "id": "20261209-bilibili-public-playback",
+  "baseRevision": "f378942d095ed24c23c10d384163a6d219daa53f",
   "services": [
     "worker"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 Worker 对抖音公开视频播放地址的选择，沿用现有任务和存储格式，无需回填。"
+      "reason": "仅调整 Worker 对哔哩哔哩公开视频下载标记的处理，沿用现有任务和存储格式，无需回填。"
     }
   },
   "configuration": {
