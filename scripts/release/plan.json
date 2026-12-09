@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261209-asset-kind-icons",
-  "baseRevision": "959b46ca5b35cf05689aec4d999d5d6eebd7f301",
+  "id": "20261209-asset-kind-labels",
+  "baseRevision": "18e7acbb698ab1b1131f511f1d90c01cc5c77760",
   "services": [
     "api-server"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "变更仅组装资产列表 HTTP 响应，不读取或改写额外数据库字段。"
+      "reason": "资产列表的筛选项使用固定中文展示名称，无数据库读写变化。"
     }
   },
   "configuration": {
