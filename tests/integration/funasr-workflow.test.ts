@@ -92,16 +92,17 @@ async function listenFunAsr(handle: (request: IncomingMessage, response: ServerR
   return { base, verify: () => { if (failure) throw failure; } };
 }
 
-async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio) {
+async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio,
+  sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string }[]) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
-  const segments = longRecording ? Array.from({ length: 6000 }, (_, index) => ({
+  const segments = sampleSegments ?? (longRecording ? Array.from({ length: 6000 }, (_, index) => ({
     start_ms: index * 3000, end_ms: (index + 1) * 3000,
     speaker_id: `speaker_${index % 2}`, text: `第 ${index + 1} 段原文。`,
   })) : [
     { start_ms: 0, end_ms: 2000, speaker_id: 'speaker_0', text: firstSegment },
     { start_ms: 2100, end_ms: 4523, speaker_id: 'speaker_1', text: secondSegment },
-  ];
+  ]);
   const originalText = segments.map(segment => segment.text).join('');
   const result = Buffer.from(JSON.stringify({
     task_id: taskId, event_id: eventId, status: 'succeeded', event: 'task.succeeded', error: null,
@@ -499,6 +500,17 @@ describe('video upload to transcript', () => {
     const detail = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
     expect(detail.json().data).toMatchObject({ contentStatus: 'ready', content: { resources: [{ usage: 'original', mimeType: 'audio/wav' }] } });
     expect(detail.json().data.resourceRefs.map((ref: { usage: string }) => ref.usage).sort()).toEqual(['original', 'source-video']);
+    const rename = await scenario.api.inject({ method: 'PATCH', url: scenario.assetPath + '/transcription/speaker-name',
+      headers: { ...scenario.headers, 'if-match': detail.json().data.etag, 'x-idempotency-key': randomUUID() },
+      payload: { scope: 'segment', segmentId: detail.json().data.content.transcription.segments[0].segmentId, speakerName: '视频嘉宾' } });
+    expect(rename.statusCode, rename.body).toBe(200);
+    const refreshed = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
+    expect(refreshed.json().data).toMatchObject({ etag: rename.json().data.etag,
+      content: { transcription: { segments: [
+        { speakerId: 'speaker_0', speakerNumber: 1, speakerName: '视频嘉宾' },
+        { speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
+      ] } },
+    });
     await vi.waitFor(() => expect(provider.calls.acked).toHaveLength(1));
   }, 30000);
 });
@@ -679,7 +691,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
-  it('returns timed segments on asset detail and keeps transcription reads text-only after edits', async () => {
+  it('returns timed segments with speaker IDs on asset detail and keeps transcription reads text-only after edits', async () => {
     const scenario = await workflow(true);
     const originalRevision = await scenario.finish();
     const { api, headers, assetPath, contentAssetId, resourceId, taskId } = scenario;
@@ -691,8 +703,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toContainEqual(expect.objectContaining({ contentAssetId, originalResourceId: resourceId, durationMs: '4523' }));
     expect(initialDetail.json().data.content.transcription.segments).toEqual([
-      { startMs: 0, endMs: 2000, text: firstSegment },
-      { startMs: 2100, endMs: 4523, text: secondSegment },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
     ]);
     const result = await api.inject({ method: 'GET', url: transcriptionPath, headers });
     expect(result.statusCode, result.body).toBe(200);
@@ -744,8 +756,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       content: { text: editedText, format: 'text', transcription: { transcriptionId: taskId, contentRevision: '1', durationMs: 4523, language: 'zh' } },
     });
     expect(assetDetail.json().data.content.transcription.segments).toEqual([
-      { startMs: 0, endMs: 2000, text: edit.text },
-      { startMs: 2100, endMs: 4523, text: secondSegment },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: edit.text, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
     ]);
 
     const otherUserId = await insertFixtureUser(root);
@@ -756,6 +768,79 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       method: 'PATCH', url: patchUrl, headers: { ...otherHeaders, 'idempotency-key': randomUUID() },
       payload: { text: '非所有者修改', revision: 1 },
     })).statusCode).toBe(404);
+  }, 20_000);
+
+  it('renames a single segment or a whole speaker in a historical recording without altering the original result', async () => {
+    const sample = [
+      { speaker_id: 'speaker_12', text: '第一段。' },
+      { speaker_id: null, text: '第二段。' },
+      { speaker_id: 'speaker_12', text: '第三段。' },
+      { speaker_id: 'speaker_3', text: '第四段。' },
+    ].map((segment, index) => ({ ...segment, start_ms: index * 1000, end_ms: (index + 1) * 1000 }));
+    const { api, headers, assetPath, contentAssetId, taskId, finish } =
+      await startWorkflow(await fakeFunAsr(true, false, audio, sample));
+    await finish();
+    await root.query('DELETE FROM content_asset_audio_transcripts WHERE content_asset_id=$1', [contentAssetId]);
+    const rawReceipt = async () => (await root.query('SELECT transcript FROM funasr_jobs WHERE task_id=$1', [taskId])).rows[0]?.transcript;
+    const receipt = await rawReceipt();
+    const detail = async () => {
+      const response = await api.inject({ url: assetPath, headers });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().data;
+    };
+    const original = await detail();
+    const initial = original.content.transcription.segments;
+    expect(initial.map((segment: { speakerNumber: number | null }) => segment.speakerNumber)).toEqual([1, null, 1, 2]);
+    const rename = (etag: string, payload: object, key = randomUUID().toString(), auth = headers) => api.inject({
+      method: 'PATCH', url: `${assetPath}/transcription/speaker-name`,
+      headers: { ...auth, 'if-match': etag, 'x-idempotency-key': key }, payload,
+    });
+    const single = { scope: 'segment', segmentId: initial[0].segmentId, speakerName: '  单段名称  ' };
+    const group = { scope: 'speaker', speakerId: 'speaker_12', speakerName: '嘉宾' };
+    const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
+    expect((await rename(original.etag, single, randomUUID(), other)).json().error.code).toBe('CONTENT_ASSET_NOT_FOUND');
+    expect((await rename(original.etag, { ...single, speakerName: '  ' })).json().error.code).toBe('TRANSCRIPT_SPEAKER_NAME_INVALID');
+    expect((await rename(original.etag, { ...single, segmentId: `${randomUUID()}:0` })).json().error.code).toBe('TRANSCRIPT_SEGMENT_NOT_FOUND');
+    expect((await rename(original.etag, { ...group, speakerId: 'speaker_5' })).json().error.code).toBe('TRANSCRIPT_SPEAKER_NOT_FOUND');
+    expect((await rename(original.etag, { ...group, speakerId: null })).statusCode).toBe(400);
+
+    const key = randomUUID();
+    const one = await rename(original.etag, single, key);
+    expect(one.statusCode, one.body).toBe(200);
+    const oneReceipt = one.json().data;
+    expect(oneReceipt).toEqual({ etag: expect.any(String), speakerName: '单段名称', updatedSegmentCount: 1 });
+    expect(oneReceipt.etag).not.toBe(original.etag);
+    expect((await rename(original.etag, single, key)).json().data).toEqual(oneReceipt);
+    expect((await rename(original.etag, group, key)).json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect((await detail()).content.transcription.segments).toEqual([
+      { ...initial[0], speakerName: '单段名称' }, initial[1], initial[2], initial[3],
+    ]);
+
+    const unknown = await rename(oneReceipt.etag, { ...single, segmentId: initial[1].segmentId, speakerName: '未知嘉宾' });
+    expect(unknown.statusCode, unknown.body).toBe(200);
+    const stale = await rename(oneReceipt.etag, group);
+    expect(stale.statusCode, stale.body).toBe(412);
+    expect(stale.json().error.code).toBe('CONTENT_ASSET_REVISION_MISMATCH');
+    const all = await rename(unknown.json().data.etag, group);
+    expect(all.statusCode, all.body).toBe(200);
+    const allReceipt = all.json().data;
+    expect(allReceipt).toEqual({ etag: expect.any(String), speakerName: '嘉宾', updatedSegmentCount: 2 });
+    expect((await rename(allReceipt.etag, group)).json().data).toEqual({ ...allReceipt, updatedSegmentCount: 0 });
+
+    const updated = await detail();
+    expect(updated.etag).toBe(allReceipt.etag);
+    expect(updated.content.transcription).toEqual({
+      ...original.content.transcription, segments: [
+        { ...initial[0], speakerName: '嘉宾' }, { ...initial[1], speakerName: '未知嘉宾' },
+        { ...initial[2], speakerName: '嘉宾' }, initial[3],
+      ],
+    });
+    expect(updated.content.text).toBe(original.content.text);
+    expect(updated.parts).toEqual(original.parts);
+    const saved = (await root.query(`SELECT transcript->'speakerNumbers' AS numbers
+      FROM content_asset_audio_transcripts WHERE transcription_id=$1`, [taskId])).rows[0];
+    expect(saved?.numbers).toEqual({ speaker_12: 1, speaker_3: 2 });
+    expect(await rawReceipt()).toEqual(receipt);
   }, 20_000);
 
   it('updates the audio asset JSON for the last of 6000 segments and keeps the original result', async () => {
@@ -807,7 +892,10 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const { transcription } = detail.json().data.content;
     expect(transcription).not.toHaveProperty('speakers');
     expect(transcription.segments).toHaveLength(6000);
-    expect(transcription.segments[5999]).toEqual({ startMs: 17_997_000, endMs: 18_000_000, text: '第 6000 段，已校对。' });
+    expect(transcription.segments[5999]).toEqual({
+      segmentId: `${taskId}:5999`, startMs: 17_997_000, endMs: 18_000_000, text: '第 6000 段，已校对。',
+      speakerId: 'speaker_1', speakerNumber: 2, speakerName: null,
+    });
   }, 20_000);
 
   it('reads legacy original text, materializes historical edits and preserves simultaneous edits', async () => {
@@ -819,12 +907,13 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(untimed.statusCode).toBe(200);
     expect(untimed.json().data.content).toMatchObject({ text: funasr.originalText, transcription: { segments: [] } });
     await root.query('DELETE FROM content_asset_audio_transcripts WHERE content_asset_id=$1', [contentAssetId]);
+    await root.query(`UPDATE funasr_jobs SET transcript=transcript #- '{segments,1,speakerId}' WHERE task_id=$1`, [taskId]);
     const legacy = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(legacy.statusCode).toBe(200);
     expect(legacy.json().data.durationMs).toBe('4523');
     expect(legacy.json().data.content.transcription.segments).toEqual([
-      { startMs: 0, endMs: 2000, text: firstSegment },
-      { startMs: 2100, endMs: 4523, text: secondSegment },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: null, speakerNumber: null, speakerName: null },
     ]);
     const path = `${assetPath}/transcription`;
     const original = await api.inject({ method: 'GET', url: path, headers });

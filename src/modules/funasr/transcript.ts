@@ -1,23 +1,34 @@
 import type pg from 'pg';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
-import { originalAudioResource } from '../content-assets/service.js';
+import { advanceContentAssetMetadataRevision } from '../content-assets/content-cursor.js';
+import { originalAudioResource } from '../content-assets/original-audio.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
-import { editAudioTranscript, findAudioTranscript, persistAudioTranscript, readAudioTranscriptText, readLegacyAudioTranscript } from './transcript-data.js';
+import { audioSpeakerNumbers, editAudioTranscript, findAudioTranscript, persistAudioTranscript,
+  readAudioTranscript, readAudioTranscriptText, readLegacyAudioTranscript } from './transcript-data.js';
 
 interface Asset {
   title: string;
   source_kind: string;
   created_at: Date;
   processing_status: ContentStatus;
+  asset_kind: string;
+  content_asset_revision: string;
+  content_asset_revision_id: string;
+  etag: string;
 }
+
+export type SpeakerNameEdit = { speakerName: string } & (
+  { scope: 'segment'; segmentId: string } | { scope: 'speaker'; speakerId: string }
+);
 
 export class FunAsrTranscripts {
   constructor(private readonly pool: pg.Pool, private readonly secret: string) {}
 
   private async readAsset(tx: pg.PoolClient, scope: Scope, id: string, edit = false) {
     await assertScope(tx, scope);
-    const asset = (await tx.query<Asset>(`SELECT title,source_kind,created_at,processing_status
+    const asset = (await tx.query<Asset>(`SELECT title,source_kind,created_at,processing_status,
+      asset_kind,content_asset_revision,content_asset_revision_id,etag
       FROM content_assets WHERE content_asset_id=$1 AND user_id=$2 AND state='active' ${edit ? 'FOR UPDATE' : 'FOR SHARE'}`, [id, scope.userId])).rows[0];
     if (!asset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
 
@@ -74,6 +85,37 @@ export class FunAsrTranscripts {
         if (!result) throw new DomainError(409, 'TRANSCRIPT_SEGMENT_REVISION_CONFLICT');
         return { segmentId, ...result };
       });
+    });
+  }
+
+  async renameSpeaker(scope: Scope, id: string, input: SpeakerNameEdit, ifMatch: string, key: string) {
+    const speakerName = input.speakerName.trim();
+    if (!speakerName || [...speakerName].length > 128 || /[\p{Cc}\uD800-\uDFFF]/u.test(speakerName)) {
+      throw new DomainError(400, 'TRANSCRIPT_SPEAKER_NAME_INVALID');
+    }
+    return transaction(this.pool, async tx => {
+      const { asset, resourceId, ref } = await this.readAsset(tx, scope, id, true);
+      return idempotent(tx, this.secret, scope.userId, 'content-asset.transcript.rename-speaker', key,
+        { id, ...input, speakerName, ifMatch }, async () => {
+          if (asset.etag !== ifMatch) throw new DomainError(412, 'CONTENT_ASSET_REVISION_MISMATCH');
+          if (!ref || !resourceId || asset.asset_kind !== 'audio') throw new DomainError(404, 'TRANSCRIPT_NOT_FOUND');
+          const current = await readAudioTranscript(tx, ref);
+          const { transcript } = current;
+          const matches = input.scope === 'segment'
+            ? transcript.segments.filter((_, index) => `${ref.transcriptionId}:${index}` === input.segmentId)
+            : transcript.segments.filter(segment => segment.speakerId === input.speakerId);
+          if (!matches.length) {
+            throw new DomainError(404, input.scope === 'segment' ? 'TRANSCRIPT_SEGMENT_NOT_FOUND' : 'TRANSCRIPT_SPEAKER_NOT_FOUND');
+          }
+          const changed = matches.filter(segment => segment.speakerName !== speakerName);
+          if (!changed.length) return { etag: asset.etag, speakerName, updatedSegmentCount: 0 };
+
+          for (const segment of changed) segment.speakerName = speakerName;
+          transcript.speakerNumbers = Object.fromEntries(audioSpeakerNumbers(transcript));
+          await persistAudioTranscript(tx, { assetId: id, resourceId, transcriptionId: ref.transcriptionId, ...current });
+          const etag = await advanceContentAssetMetadataRevision(tx, scope.userId, id, asset);
+          return { etag, speakerName, updatedSegmentCount: changed.length };
+        });
     });
   }
 }

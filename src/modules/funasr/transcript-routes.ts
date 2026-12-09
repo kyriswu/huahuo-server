@@ -5,7 +5,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { idempotencyKey } from '../identity/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
-import type { FunAsrTranscripts } from './transcript.js';
+import type { FunAsrTranscripts, SpeakerNameEdit } from './transcript.js';
 
 const base = '/api/v1/content-assets/:contentAssetId/transcription';
 const asset = Type.Object({ contentAssetId: Id }, Strict);
@@ -51,5 +51,24 @@ export function registerFunAsrTranscripts(app: FastifyInstance, transcripts: Fun
     const { contentAssetId, segmentId: id } = request.params;
     const owner = scope(request);
     return success(await transcripts.edit(owner, contentAssetId, id, request.body, idempotencyKey(request, 'required')!), request.id);
+  });
+
+  app.patch<{ Params: { contentAssetId: string }; Body: SpeakerNameEdit; Headers: { 'if-match': string } }>(`${base}/speaker-name`, {
+    bodyLimit: 4096,
+    schema: {
+      params: asset, querystring: noQuery, headers: Type.Object({ 'if-match': Type.String({ minLength: 1 }) }),
+      body: Type.Union([
+        Type.Object({ scope: Type.Literal('segment'), segmentId, speakerName: Type.String() }, Strict),
+        Type.Object({ scope: Type.Literal('speaker'), speakerId: Type.String({ pattern: '^[A-Za-z0-9_-]{1,128}$' }),
+          speakerName: Type.String() }, Strict),
+      ]),
+      response: { 200: Envelope(Type.Object({ etag: Type.String(), speakerName: Type.String(),
+        updatedSegmentCount: Type.Integer({ minimum: 0 }) }, Strict)), ...errors, 412: ErrorSchema, 413: ErrorSchema },
+    },
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const receipt = await transcripts.renameSpeaker(scope(request), request.params.contentAssetId, request.body,
+      request.headers['if-match'], idempotencyKey(request, 'required')!);
+    return success(receipt, request.id);
   });
 }

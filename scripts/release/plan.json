@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261209-bilibili-cdn-playback",
-  "baseRevision": "9c28c24824eb57cff1884cd2d7fc1ca61d308be9",
+  "id": "20261209-transcript-speaker-name",
+  "baseRevision": "ca18c599461ac939ef3574a1af46c3c1fd184f67",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261209-transcript-speaker-name/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "调整 Worker 下载公开媒体的请求头和候选地址重试，沿用现有任务和存储格式，无需回填。"
+      "reason": "复用现有资产转写 JSONB，按需保存用户改名和发言人序号，历史数据留到实际编辑时处理。"
     }
   },
   "configuration": {

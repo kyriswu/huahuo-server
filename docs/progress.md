@@ -1,3 +1,9 @@
+## P07 音视频转写发言人改名（2026-12-09，本地验收）
+
+录音与上传视频的详情分段提供稳定 ID、发言人序号和显示名称。使用资产 `etag` 和幂等键保存单段或同一发言人的全部分段，沿用现有 JSONB，隔离升级保持版本 25。Apifox 已回读详情及保存的请求和响应示例。 [接口契约](content-assets.md#保存发言人显示名称) · [App 核对](app-reference.md#音视频转写发言人改名2026-12-09)
+
+类型检查、Lint 和构建通过。单元与契约测试通过 1,439 项。隔离 PostgreSQL 和 Redis 的集成测试通过 610 项、按条件跳过 9 项。FunASR 工作流使用本地 HTTP 替身，通过 14 项，覆盖上传视频改名、历史录音、未知发言人、批量覆盖、资产隔离、版本冲突和幂等重放。 [HTTP 集成用例](../tests/integration/funasr-workflow.test.ts)
+
 ## App 展示配置（2026-12-07，本地验收）
 
 后台管理台「App 展示配置」初始为空。运营管理员和超级管理员可以随时增加自己的配置键、可选显示名称和任意 JSON 值。匿名 `GET /api/v1/app-config` 返回已保存的公开键和值，管理台沿用 CSRF、事务审计及乐观锁。现有 Flutter 客户端仍从本地读取联系方式。Apifox 已记录登录前调用方式和后台自定义键值示例。 [Apifox 接口](https://app.apifox.com/project/8965877/apis/api-545566493) · [接口契约](contract-compatibility.md#app-展示配置2026-12-07) · [App 源码核对](app-reference.md#app-展示配置2026-12-07)
