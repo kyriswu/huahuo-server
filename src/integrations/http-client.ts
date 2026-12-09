@@ -10,8 +10,8 @@ export class ServiceHttpError extends Error {
   }
 }
 
-/** Read an untrusted response within a byte budget; release the connection on every exit. */
-export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
+/** Read an untrusted UTF-8 response within a byte budget; release the connection on every exit. */
+export async function readTextResponse(response: Response, maxBytes: number): Promise<string> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('HTTP_RESPONSE_LIMIT_INVALID');
   const reader = response.body?.getReader();
   if (!reader) throw new ServiceHttpError('HTTP_RESPONSE_EMPTY');
@@ -26,12 +26,17 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
       chunks.push(chunk.value);
     }
     if (!bytes) throw new ServiceHttpError('HTTP_RESPONSE_EMPTY');
-    try { return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown; }
-    catch { throw new ServiceHttpError('HTTP_RESPONSE_INVALID'); }
+    return Buffer.concat(chunks, bytes).toString('utf8');
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
+  const text = await readTextResponse(response, maxBytes);
+  try { return JSON.parse(text) as unknown; }
+  catch { throw new ServiceHttpError('HTTP_RESPONSE_INVALID'); }
 }
 
 /** Shared transport. Native fetch reuses Node's process-wide connection pool.

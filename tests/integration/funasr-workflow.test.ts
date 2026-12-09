@@ -608,6 +608,84 @@ describe('Douyin share link to transcript', () => {
   }, 40_000);
 });
 
+describe('Xiaoyuzhou share link to transcript', () => {
+  it('saves the audio transcript and uses it to generate the link outline', async () => {
+    const episodeId = '69f0d90f740bacea8777122d';
+    const share = `https://www.xiaoyuzhoufm.com/episode/${episodeId}`;
+    const audioUrl = 'https://media.xyzcdn.net/fixture/podcast.m4a';
+    const title = '播客单集标题';
+    const fetchHttp = globalThis.fetch;
+    const pageRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === '127.0.0.1') return fetchHttp(input, init);
+      expect(url.href).toBe(share);
+      const page = { props: { pageProps: { statusCode: 200, episode: {
+        eid: episodeId, type: 'EPISODE', status: 'NORMAL', title, payType: 'FREE', isPrivateMedia: false,
+        media: { mimeType: 'audio/mp4', source: { mode: 'PUBLIC', url: audioUrl } },
+        shownotes: '节目说明', comments: ['页面评论'], video: { url: 'https://media.xyzcdn.net/fixture/video.mp4' },
+      } } } };
+      return new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(page)}</script>`);
+    });
+    cleanup.push(async () => { pageRequest.mockRestore(); });
+    const sourceAudio = Buffer.from('podcast-audio-fixture');
+    const wav = Buffer.alloc(76, 0x52);
+    const download = vi.spyOn(mediaDownload, 'downloadVideo').mockImplementation(async (source, path) => {
+      expect(source).toBe(audioUrl);
+      await writeFile(path, sourceAudio, { flag: 'wx' });
+    });
+    cleanup.push(async () => { download.mockRestore(); });
+    const convert = vi.spyOn(nativeAudio, 'extractLocalAudio').mockImplementation(async (source, destination) => {
+      expect(await readFile(source)).toEqual(sourceAudio);
+      await writeFile(destination, wav, { flag: 'wx' });
+    });
+    cleanup.push(async () => { convert.mockRestore(); });
+    const asr = await fakeFunAsr(true, false, wav);
+    const outlineInputs: unknown[] = [];
+    const agent = await listenFunAsr(async (request, response) => {
+      expect(request.url).toBe('/internal/v1/ai-template-runs');
+      outlineInputs.push(JSON.parse((await raw(request)).toString('utf8')));
+      return json(response, 200, { text: '播客纲要' });
+    });
+    const env = await setupWorkflow(asr, undefined, { linkMedia: true, agentOrigin: agent.base });
+    const user = await insertFixtureUser(root);
+    const headers = fixtureScopeHeaders(await insertFixtureSession(root, user));
+    const path = '/api/v1/link-extractions';
+    const accepted = await env.api.inject({ method: 'POST', url: path, headers: { ...headers, 'x-idempotency-key': randomUUID() },
+      payload: { url: share + '?share=ignored' } });
+    expect(accepted.statusCode, accepted.body).toBe(202);
+    const { taskId } = accepted.json().data;
+    const status = async () => (await env.api.inject({ url: `${path}/${taskId}`, headers })).json().data;
+    expect(await env.dispatchIfDue(taskId)).toBe(true);
+    const childId = await vi.waitFor(async () => {
+      const result = await root.query<{ task_id: string }>('SELECT task_id FROM funasr_jobs WHERE link_task_id=$1', [taskId]);
+      expect(result.rows, JSON.stringify(await status())).toHaveLength(1);
+      return result.rows[0]!.task_id;
+    }, { timeout: 6000 });
+    expect(await status()).toEqual({ taskId, state: 'waiting_external' });
+    const { contentAssetId, outline } = await vi.waitFor(async () => {
+      await env.dispatchIfDue(childId);
+      await env.dispatchIfDue(taskId);
+      asr.verify();
+      const result = await status();
+      expect(result).toMatchObject({ state: 'succeeded', result: { platform: 'xiaoyuzhou', title, contentType: 'audio',
+        markdown: asr.originalText, outline: { taskId: expect.any(String) } } });
+      return result.result;
+    }, { timeout: 10_000 });
+    const detail = await env.api.inject({ url: `/api/v1/content-assets/${contentAssetId}`, headers });
+    expect(detail.json().data).toMatchObject({ assetKind: 'link', parts: expect.arrayContaining([
+      expect.objectContaining({ part: 'raw', contentMarkdown: asr.originalText }),
+    ]) });
+    await vi.waitFor(async () => {
+      await env.dispatchIfDue(outline.taskId);
+      agent.verify();
+      expect(await status()).toMatchObject({ result: { outline: { state: 'succeeded', markdown: '播客纲要' } } });
+    }, { timeout: 6000 });
+    expect(outlineInputs).toEqual([expect.objectContaining({ text: asr.originalText, stream: false })]);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(asr.calls.submitted).toBe(1);
+  }, 30_000);
+});
+
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
   it('queues one recorder outline for the newly transcribed raw revision when the callback is replayed', async () => {
     const calls: {headers:IncomingMessage['headers'];body:unknown}[]=[];
