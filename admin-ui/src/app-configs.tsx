@@ -1,12 +1,25 @@
-import { Alert, Button, Drawer, Empty, Form, Input, Radio, Skeleton, Tag } from 'antd';
+import { Alert, Button, Drawer, Empty, Form, Input, Popconfirm, Radio, Skeleton, Tag } from 'antd';
 import { useEffect, useState } from 'react';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
+import { maxConfigFileBytes } from '../../src/modules/app-configs/file-limits';
 import type { AppConfigItem } from '../../src/modules/app-configs/model';
 import { AdminApiError, adminRequest } from './session';
 
 const path = 'app-configs';
 type SessionProps = { csrfToken: string; onSessionExpired: () => void };
-type Fields = { key: string; label?: string; format: 'text' | 'json'; content?: string };
+type Fields = { key: string; label?: string; format: 'text' | 'json' | 'file'; content?: string };
+
+function readFileAsBase64(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => {
+      const data = String(reader.result);
+      resolve(data.slice(data.indexOf(',') + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 function formatValue(value: AppConfigItem['value'], pretty = false): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, pretty ? 2 : undefined);
@@ -20,6 +33,8 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
   onReload: () => void;
 }) {
   const [form] = Form.useForm<Fields>();
+  const format = Form.useWatch('format', form);
+  const [file, setFile] = useState<File>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [conflict, setConflict] = useState(false);
@@ -30,6 +45,10 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
   };
 
   async function save({ key, label, format, content = '' }: Fields) {
+    if (format === 'file' && !file) {
+      setError('请选择要上传的文件。');
+      return;
+    }
     let value: AppConfigItem['value'] = content;
     if (format === 'json') {
       try {
@@ -46,15 +65,21 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
     setSaving(true);
     setError(undefined);
     try {
-      const saved = await adminRequest<AppConfigItem>(`${path}/${encodeURIComponent(key)}`, {
+      const upload = format === 'file' && file;
+      const input = upload ? { filename: upload.name, fileBase64: await readFileAsBase64(upload) } : { value };
+      const saved = await adminRequest<AppConfigItem>(`${path}/${encodeURIComponent(key)}${upload ? '/file' : ''}`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ value, ...(name ? { label: name } : {}), expectedRevision: item?.revision ?? 0 }),
+        body: JSON.stringify({ ...input, ...(name ? { label: name } : {}), expectedRevision: item?.revision ?? 0 }),
       });
       onSaved(saved);
     } catch (cause) {
       if (cause instanceof AdminApiError && cause.status === 401) onSessionExpired();
       else if (cause instanceof AdminApiError && cause.status === 409) setConflict(true);
-      else if (cause instanceof AdminApiError && cause.status === 413) setError('配置值超过允许的大小，请缩短后再保存。');
+      else if (cause instanceof AdminApiError && cause.status === 413) {
+        setError(format === 'file' ? '请选择不超过 5 MB 的文件。' : '配置值超过允许的大小，请缩短后再保存。');
+      }
+      else if (cause instanceof AdminApiError && cause.code === 'APP_CONFIG_OSS_UNAVAILABLE') setError('文件上传需要配置可用的 OSS 和外部访问地址。');
+      else if (cause instanceof AdminApiError && cause.code === 'APP_CONFIG_FILE_UPLOAD_FAILED') setError('OSS 上传失败，配置未保存。请重试。');
       else if (cause instanceof AdminApiError && cause.status === 400) setError('配置未通过校验，请检查配置键、显示名称和值。');
       else setError('暂时无法保存配置，请重试。');
     } finally {
@@ -66,6 +91,7 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
     <Form<Fields> form={form} layout="vertical" initialValues={initial} disabled={saving} onFinish={save}
       onValuesChange={changed => {
         setError(undefined);
+        if (changed.format !== undefined) setFile(undefined);
         if (!item && changed.key !== undefined) setConflict(false);
       }}>
       <Form.Item name="label" label="显示名称（选填）">
@@ -80,14 +106,28 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
         <Input maxLength={64} disabled={!!item || saving} spellCheck={false} autoCapitalize="none" />
       </Form.Item>
       <Form.Item name="format" label="值格式">
-        <Radio.Group optionType="button" options={[{ label: '文本', value: 'text' }, { label: 'JSON', value: 'json' }]} />
+        <Radio.Group optionType="button" options={[
+          { label: '文本', value: 'text' }, { label: 'JSON', value: 'json' }, { label: '文件', value: 'file' },
+        ]} />
       </Form.Item>
-      <Form.Item name="content" label="配置值" extra="保存后，登录前也可通过 App 接口读取此值。">
+      {format === 'file' ? <Form.Item label="选择文件" htmlFor="app-config-file" extra="最大 5 MB。保存后，任何获得链接的人都可以访问文件。">
+        <input id="app-config-file" type="file" disabled={saving} onChange={event => {
+          const selected = event.currentTarget.files?.[0];
+          if (selected && (!selected.size || selected.size > maxConfigFileBytes)) {
+            event.currentTarget.value = '';
+            setFile(undefined);
+            setError('请选择非空且不超过 5 MB 的文件。');
+            return;
+          }
+          setFile(selected);
+          setError(undefined);
+        }} />
+      </Form.Item> : <Form.Item name="content" label="配置值" extra="保存后，登录前也可通过 App 接口读取此值。">
         <Input.TextArea autoSize={{ minRows: 4, maxRows: 14 }} />
-      </Form.Item>
+      </Form.Item>}
       {error && <Alert className="mb-4" type="error" title={error} showIcon />}
       {conflict && <Alert className="mb-4" type="warning" showIcon
-        title={item ? '其他管理员已更新此项。请复制要保留的修改，再加载最新列表。' : '此配置键已被其他管理员新增。请更换配置键，或加载最新列表后编辑。'}
+        title={item ? '此项已被修改或删除。请加载最新列表。' : '此配置键已被其他管理员新增。请更换配置键，或加载最新列表后编辑。'}
         action={<Button onClick={onReload}>加载最新列表</Button>} />}
       <div className="flex gap-2">
         <Button type="primary" htmlType="submit" loading={saving} disabled={conflict}>{item?.published === false ? '保存并公开' : '保存'}</Button>
@@ -103,6 +143,8 @@ export function AppConfigsPage({ csrfToken, onSessionExpired }: SessionProps) {
   const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState<AppConfigItem | null>();
   const [notice, setNotice] = useState<string>();
+  const [deleteError, setDeleteError] = useState<string>();
+  const [deleting, setDeleting] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -120,12 +162,14 @@ export function AppConfigsPage({ csrfToken, onSessionExpired }: SessionProps) {
     setEditing(undefined);
     setItems(undefined);
     setNotice(undefined);
+    setDeleteError(undefined);
     setLoadFailed(false);
     setAttempt(current => current + 1);
   }
 
   function edit(item: AppConfigItem | null) {
     setNotice(undefined);
+    setDeleteError(undefined);
     setEditing(item);
   }
 
@@ -135,15 +179,36 @@ export function AppConfigsPage({ csrfToken, onSessionExpired }: SessionProps) {
     setEditing(undefined);
   }
 
+  async function remove(item: AppConfigItem) {
+    setDeleting(item.key);
+    setNotice(undefined);
+    setDeleteError(undefined);
+    try {
+      await adminRequest(`${path}/${encodeURIComponent(item.key)}`, {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({ expectedRevision: item.revision }),
+      });
+      setItems(current => current?.filter(row => row.key !== item.key));
+      setNotice(`已删除「${item.label || item.key}」。`);
+    } catch (cause) {
+      if (cause instanceof AdminApiError && cause.status === 401) onSessionExpired();
+      else if (cause instanceof AdminApiError && cause.status === 409) setDeleteError('此项已被修改或删除，请重新加载列表。');
+      else setDeleteError('暂时无法删除配置，请重试。');
+    } finally {
+      setDeleting(undefined);
+    }
+  }
+
   return <section className="grid min-w-0 gap-4">
     <header className="page-heading">
       <h1 className="page-title">App 展示配置</h1>
       <div className="flex gap-2">
-        <Button onClick={reload}>重新加载</Button>
-        <Button type="primary" disabled={!items} onClick={() => edit(null)}>新增配置</Button>
+        <Button disabled={!!deleting} onClick={reload}>重新加载</Button>
+        <Button type="primary" disabled={!items || !!deleting} onClick={() => edit(null)}>新增配置</Button>
       </div>
     </header>
     {notice && <Alert type="success" title={notice} showIcon />}
+    {deleteError && <Alert type="error" title={deleteError} showIcon />}
     <div className="surface">
       {loadFailed ? <div className="p-5"><Alert type="error" showIcon title="暂时无法读取配置，请重新加载。" /></div>
         : !items ? <div className="p-5"><Skeleton active /></div>
@@ -157,7 +222,13 @@ export function AppConfigsPage({ csrfToken, onSessionExpired }: SessionProps) {
               </div>
               <span className="line-clamp-2 whitespace-pre-wrap text-sm text-console-muted wrap-anywhere">{formatValue(item.value) || '""'}</span>
             </div>
-            <Button aria-label={`编辑 ${item.label || item.key}`} onClick={() => edit(item)}>编辑</Button>
+            <div className="flex gap-2">
+              <Button disabled={!!deleting} aria-label={`编辑 ${item.label || item.key}`} onClick={() => edit(item)}>编辑</Button>
+              <Popconfirm title={`删除「${item.label || item.key}」？`} description="删除后，App 将不再读取此配置。"
+                okText="删除" cancelText="取消" onConfirm={() => remove(item)}>
+                <Button danger disabled={!!deleting} loading={deleting === item.key} aria-label={`删除 ${item.label || item.key}`}>删除</Button>
+              </Popconfirm>
+            </div>
           </li>)}</ul>}
     </div>
     {items && editing !== undefined && <ConfigEditor item={editing} items={items} csrfToken={csrfToken}

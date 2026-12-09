@@ -112,6 +112,13 @@ export class AliyunOssStorageAdapter implements StoragePort {
   objectUrl(key: string): string {
     return this.signer.generateObjectUrl(objectKey(this.config.keyPrefix, key));
   }
+  async putBuffer(key: string, bytes: Buffer, mime: string, contentDisposition: string) {
+    await this.client.put(objectKey(this.config.keyPrefix, key), bytes, {
+      mime,
+      timeout: this.controlTimeoutMs,
+      headers: { 'Content-Disposition': contentDisposition },
+    });
+  }
   /** Only the Server can initiate or publish an upload. The client receives a part-1 PUT capability. */
   async beginUpload(key:string,contentType:string,uploadSessionId:string):Promise<string>{
     uploadContentType(contentType);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import OSS from 'ali-oss';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -26,7 +27,11 @@ beforeAll(async () => {
   await migrate(migrator);
   const env = { ...process.env, ...testJwtEnv, LOG_LEVEL: 'silent',
     APP_TOKEN_SECRET: 'app-test-'.repeat(8), ADMIN_SESSION_SECRET: 'admin-test-'.repeat(8),
-    APP_PUBLIC_BASE_URL: 'http://api.test', ADMIN_PUBLIC_BASE_URL: origin };
+    APP_PUBLIC_BASE_URL: 'http://api.test', ADMIN_PUBLIC_BASE_URL: origin, STORAGE_DRIVER: 'aliyun-oss',
+    STORAGE_ALIYUN_OSS_BUCKET: 'fixture-app-configs', STORAGE_ALIYUN_OSS_KEY_PREFIX: 'huahuo',
+    STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com',
+    ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-secret',
+  };
   api = await buildApiServer({ config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }) });
   admin = await buildAdminServer({ config: loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL }) });
   const username = 'app-config-' + adminId, password = 'isolated-config-operator';
@@ -47,8 +52,96 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await pool.query('DELETE FROM app_configs WHERE key = ANY($1::text[])', [[...testKeys]]);
   testKeys.clear();
+});
+
+it('uploads to a private bucket and redirects anonymously only to the file selected by the current config', async () => {
+  const key = 'downloadGuide';
+  testKeys.add(key);
+  const put = vi.spyOn(OSS.prototype, 'put').mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
+  const bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const file = { expectedRevision: 0, filename: '使用说明.svg', fileBase64: bytes.toString('base64') };
+  const submit = (payload: object, headers: Record<string, string> = auth) => admin.inject({
+    method: 'PUT', url: adminPath + '/' + key + '/file', payload, headers,
+  });
+  expect((await submit(file, {})).statusCode).toBe(401);
+  expect((await submit(file, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+  expect((await submit({ ...file, fileBase64: '!!!' })).statusCode).toBe(400);
+  expect(put).not.toHaveBeenCalled();
+
+  const response = await submit(file);
+  expect(response.statusCode, response.body).toBe(200);
+  const object = expect.stringMatching(/^huahuo\/app-configs\/downloadGuide\/[a-f0-9-]+\.svg$/u);
+  expect(put).toHaveBeenCalledExactlyOnceWith(object, bytes, expect.objectContaining({
+    mime: 'application/octet-stream',
+    headers: { 'Content-Disposition': "attachment; filename*=UTF-8''%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.svg" },
+  }));
+  const objectKey = String(put.mock.calls[0]![0]);
+  const name = objectKey.split('/').at(-1)!;
+  const route = appPath + '/files/' + key + '/' + name;
+  const first = 'http://api.test' + route;
+  expect(response.json().data).toMatchObject({ key, value: first, revision: 1 });
+  expect((await api.inject(appPath)).json().data).toEqual({ [key]: first });
+  const redirect = await api.inject(route);
+  expect(redirect.statusCode, redirect.body).toBe(302);
+  expect(redirect.headers['cache-control']).toBe('no-store');
+  const target = new URL(redirect.headers.location!);
+  expect(target.origin).toBe('https://fixture-app-configs.oss-cn-beijing.aliyuncs.com');
+  expect(target.pathname).toBe('/' + objectKey);
+  expect(target.searchParams.get('x-oss-expires')).toBe('300');
+  expect(target.searchParams.has('x-oss-signature')).toBe(true);
+  expect((await api.inject(route.replace(key, 'otherKey'))).statusCode).toBe(404);
+  expect((await api.inject(route.replace(name, randomUUID()))).statusCode).toBe(404);
+  expect((await submit(file)).statusCode).toBe(409);
+  expect(put).toHaveBeenCalledTimes(1);
+
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const replacement = { ...file, expectedRevision: 1, filename: 'guide.png', fileBase64: png };
+  put.mockRejectedValueOnce(new Error('OSS_FAILURE'));
+  expect((await submit(replacement)).statusCode).toBe(502);
+  expect((await api.inject(appPath)).json().data).toEqual({ [key]: first });
+  const replaced = await submit(replacement);
+  expect(replaced.statusCode, replaced.body).toBe(200);
+  expect(put).toHaveBeenLastCalledWith(expect.stringMatching(/\.png$/u), Buffer.from(png, 'base64'), expect.objectContaining({
+    mime: 'image/png', headers: { 'Content-Disposition': "inline; filename*=UTF-8''guide.png" },
+  }));
+  expect((await api.inject(route)).statusCode).toBe(404);
+  const latestRoute = new URL(replaced.json().data.value).pathname;
+  expect((await api.inject(latestRoute)).statusCode).toBe(302);
+  const removed = await admin.inject({
+    method: 'DELETE', url: adminPath + '/' + key, headers: auth, payload: { expectedRevision: 2 },
+  });
+  expect(removed.statusCode, removed.body).toBe(200);
+  expect((await api.inject(latestRoute)).statusCode).toBe(404);
+});
+
+it('deletes a single config with CSRF, audit and revision checks, then permits safe key reuse', async () => {
+  const key = 'removeMe', other = 'keepMe';
+  expect((await save(key, 'original')).statusCode).toBe(200);
+  expect((await save(other, null)).statusCode).toBe(200);
+  const remove = (expectedRevision: number, headers: Record<string, string> = auth) => admin.inject({
+    method: 'DELETE', url: adminPath + '/' + key, headers, payload: { expectedRevision },
+  });
+  expect((await remove(1, {})).statusCode).toBe(401);
+  expect((await remove(1, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+  expect((await remove(2)).statusCode).toBe(409);
+  const results = await Promise.all([remove(1), remove(1)]);
+  expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
+  expect((await api.inject(appPath)).json().data).toEqual({ [other]: null });
+  expect((await admin.inject({ url: adminPath, headers: auth })).json().data.items)
+    .toEqual([expect.objectContaining({ key: other })]);
+  expect((await pool.query('SELECT label,value,published,deleted_at FROM app_configs WHERE key=$1', [key])).rows)
+    .toEqual([{ label: null, value: null, published: false, deleted_at: expect.any(Date) }]);
+  expect((await pool.query("SELECT reason FROM admin_audit_events WHERE action='app_config.delete' AND admin_id=$1 AND target_id=$2",
+    [adminId, key])).rows).toEqual([{ reason: '{"revision":2}' }]);
+  const recreated = await save(key, 'replacement');
+  expect(recreated.statusCode, recreated.body).toBe(200);
+  expect(recreated.json().data.revision).toBe(3);
+  expect((await remove(1)).statusCode).toBe(409);
+  expect((await save(key, 'stale edit', 1)).statusCode).toBe(409);
+  expect((await api.inject(appPath)).json().data).toEqual({ [key]: 'replacement', [other]: null });
 });
 
 function save(key: string, value: unknown, expectedRevision = 0, options: { label?: string; headers?: Record<string, string> } = {}) {
