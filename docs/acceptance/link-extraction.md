@@ -30,7 +30,14 @@ ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL �
 | 抖音 | 普通视频优先取供应商明确标为 MP4 且声明体积较小的一档。作者关闭下载时仅尝试播放地址，缺少有效播放地址时返回 `LINK_MEDIA_URL_UNAVAILABLE`。私密或禁止访问的作品返回 `LINK_PRIVATE`。图集沿用图片导入 | 同作品的不同版本可共用资源标识；按文件摘要和实际地址去重。[视频详情](https://docs.justoneapi.com/zh/api/douyin-tiktok-china/video-details-v2) |
 | 哔哩哔哩 | 公开免费视频关闭下载时仍尝试提取。逐 P 核对稿件、当前 CID 与页码，优先使用 DASH 独立音轨，可使用对应分 P 的完整媒体文件 | 多 P 缺少任一集的地址时在转写前返回 `LINK_PART_MEDIA_UNAVAILABLE`；单 P 缺地址返回 `LINK_MEDIA_URL_UNAVAILABLE`。[视频详情](https://docs.justoneapi.com/zh/api/bilibili/video-details-v2) |
 | 微信公众号 | 解析 HTML 正文，原位置保留图片。混排文章以封面替换播放器，缺封面跳过。纯视频进入媒体分支 | 用实际图文和付费试读样例核实播放器属性与访问标志。[文章详情](https://docs.justoneapi.com/zh/api/wechat-official-accounts/article-details-v6) |
-| 小宇宙、花火 | 预留独立图文适配器。识别后缺少实现时返回 LINK_SOURCE_UNAVAILABLE | 尚无样例。HUAHUO_SHARE_HOST 可指定实际分享主机。花火还需核对分享标识的有效性与分享范围 |
+| 小宇宙 | 从公开免费单集分享页取得音频直链，再使用现有转写链路。节目标题用于资产命名，正文只来自转写结果 | 支持 `/episode/{id}`。节目主页、付费或私密单集、缺少音频直链的单集会结束导入任务并返回对应业务错误 |
+| 花火 | 预留独立适配器。缺少实现时返回 `LINK_SOURCE_UNAVAILABLE` | `HUAHUO_SHARE_HOST` 可指定分享主机。仍需核对分享标识的有效性与分享范围 |
+
+### 小宇宙单集导入
+
+Worker 直接读取公开分享页的单集数据。单集 ID 用于校验页面和媒体节点，标题用于命名。节目说明、评论、图片和视频画面均跳过。成功后 `result.platform` 为 `xiaoyuzhou`，`result.contentType` 为 `audio`，`result.markdown` 和资产「内容」均显示转写文字。自动纲要以这份正文为输入。需要 OSS 和 FunASR 已启用，沿用既有音频转换和任务查询流程。
+
+2026-12-09 使用新适配器读取真实示例页，取得约 122 分钟的 M4A 直链，音频 CDN 返回 HTTP 200 和 `audio/mp4`。用项目原生提取器离线将合成 AAC/M4A 转换为 16 kHz 单声道 PCM16 WAV。本地隔离集成测试覆盖 API、Worker、PostgreSQL、Redis、转写签名回调、正文回读及纲要输入，共通过 613 项、跳过 9 项。该套件的下载、音频转换、OSS、FunASR 和 Agent 使用测试替身。App 已支持用原任务 ID 轮询异步导入，当前前台等待上限为 2 分钟，后台会继续处理。[示例单集](https://www.xiaoyuzhoufm.com/episode/69f0d90f740bacea8777122d) · [集成测试](../../tests/integration/funasr-workflow.test.ts)
 
 ### 视频链接到正文
 

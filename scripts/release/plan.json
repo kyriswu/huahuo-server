@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261209-asset-kind-labels",
-  "baseRevision": "18e7acbb698ab1b1131f511f1d90c01cc5c77760",
+  "id": "20261209-xiaoyuzhou-audio",
+  "baseRevision": "a530a0eb573241dd3ec15720c74dd19344412db8",
   "services": [
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "资产列表的筛选项使用固定中文展示名称，无数据库读写变化。"
+      "reason": "小宇宙链接复用现有媒体导入、转写和纲要队列，无数据库结构变更或历史回填。"
     }
   },
   "configuration": {
@@ -18,7 +18,12 @@
     "changes": [],
     "reviewedFiles": []
   },
-  "dependencies": [],
+  "dependencies": [
+    {
+      "name": "xiaoyuzhou-public-audio",
+      "checkFile": "scripts/release/changes/20261209-xiaoyuzhou-audio/verify-external.mjs"
+    }
+  ],
   "backfill": {
     "required": false,
     "reference": null
