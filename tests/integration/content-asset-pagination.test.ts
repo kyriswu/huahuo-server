@@ -111,7 +111,7 @@ it('returns no next cursor for an empty page or exactly 20 contentAssets', async
   expect(page.nextCursor).toBeNull();
 });
 
-it('filters before pagination, returns ordered kind and icon options on every page, and binds cursors to the filter', async () => {
+it('filters before pagination, returns ordered options with labels and icons, and binds cursors to the filter', async () => {
   const f = await fixture(), ids = await seed(f, 43);
   const images = ids.filter((_, i) => i % 2 === 0);
   await root.query("UPDATE content_assets SET asset_kind='image' WHERE content_asset_id=ANY($1::uuid[])", [images]);
@@ -132,7 +132,12 @@ it('filters before pagination, returns ordered kind and icon options on every pa
     creative: 'filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
     link: 'filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
   };
-  const filterOptions = assetKinds.map(kind => ({ kind, icon_url: `${filterIconBase}/${filterIconFiles[kind]}` }));
+  const filterLabels = { audio: '音频', image: '图片', file: '文件', creative: '自由创作', link: '链接' };
+  const filterOptions = assetKinds.map(kind => ({
+    kind,
+    label: filterLabels[kind],
+    icon_url: `${filterIconBase}/${filterIconFiles[kind]}`,
+  }));
   try {
     const first = await get({assetKind: 'image'});
     expect(first.statusCode, first.body).toBe(200);
