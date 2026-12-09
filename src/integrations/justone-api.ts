@@ -104,9 +104,10 @@ function mapDouyin(data: unknown, id: string) {
   if (item.aweme_type === 68) return {title, nodes:gallery(desc,list(item.images).map(i => string(list(object(i).url_list)[0])))};
   if (item.aweme_type !== 0) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const allowDownload = object(item.video_control).allow_download;
-  if (allowDownload === false || allowDownload === 0) throw new LinkError('LINK_PRIVATE');
   const video = object(item.video);
-  const playback = object(video.play_addr_h264), download = object(video.download_addr);
+  const playback = object(video.play_addr_h264);
+  // The download setting applies to the download rendition, not public playback.
+  const download = object(allowDownload === false || allowDownload === 0 ? undefined : video.download_addr);
   const rates = list(video.bit_rate).map(object).map(rate => ({format: string(rate.format), address: object(rate.play_addr)}))
     .sort((a,b) => sizeRank(a.address.data_size) - sizeRank(b.address.data_size));
   // Try one smaller, explicitly MP4 rendition first. Keep proven alternate encodings directly behind it.

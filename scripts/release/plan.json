@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261208-xiaohongshu-long-image-outline",
-  "baseRevision": "5955ed9fdc57fc8f349f796edb1c10260cb84122",
+  "id": "20261209-douyin-public-playback",
+  "baseRevision": "9c0465f620ce607f3cee14c1f935558911d9ba14",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "在现有任务输入记录内按顺序分段保存新生成的长解读结果，无数据库结构变更和历史回填。"
+      "reason": "仅调整 Worker 对抖音公开视频播放地址的选择，沿用现有任务和存储格式，无需回填。"
     }
   },
   "configuration": {
