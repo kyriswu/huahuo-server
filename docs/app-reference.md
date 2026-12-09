@@ -1,3 +1,7 @@
+## 音频资产详情说话人标识（2026-12-09）
+
+只读核对 App 提交 `535fcb2`。`CDContentAssetRepository.detail` 请求 `GET /api/v1/content-assets/{contentAssetId}`，`_readDetail` 从 `parts` 读取音频正文。`cd_remote_asset_page.dart` 当前将音频正文组装为单段展示。服务端在 `data.content.transcription.segments` 中提供各段 `speakerId`，可供客户端接入分段展示时读取。 [资产详情契约](content-assets.md#录音转写详情与单段保存)
+
 ## App 展示配置（2026-12-07）
 
 只读核对 App 的 `main` 提交 `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`。登录页的“联系客服”按钮调用 `openAuthSupport`。该函数读取构建时传入的微信链接、微信号、内置邮箱和包内二维码。当前 App 尚未调用 `GET /api/v1/app-config`。客户端接入时可读取运营为该入口约定的键，并在配置缺失或请求失败时沿用本机展示。 [接口契约](contract-compatibility.md#app-展示配置2026-12-07)
