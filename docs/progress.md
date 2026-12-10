@@ -1,6 +1,12 @@
-## Milvus 无正文检索（2026-11-19，测试发布候选）
+## Milvus 无正文检索（2026-11-19，测试发布验收）
 
 Server 提供独立的无正文资产和文档集合，支持稀疏关键词与 RRF 混合召回。默认候选关闭外部重排，正文按最终候选批量读取并按排名补齐失效片段。0022 在隔离 PostgreSQL 升级验证通过，复跑无待应用迁移。测试环境只读核对两套旧集合均为零点，已发布构建与待索引任务均为零，已确认 Jieba 可用。切换和退役继续走现有审核、CI 与维护门禁。 [候选与验收](runbooks/milvus-textless-search.md)
+
+隔离测试通过 1199 项单元与契约、498 项 PostgreSQL、Redis、Milvus 集成测试。304 个分块、并发 4、Top K 为 3 的合成语料对照里，两个模式的 Recall@3 均为 100%。以每轮 400 次请求核算吞吐，预热的 `keyword` 为 146.9 → 209.6 QPS，`hybrid` 为 120.4 → 171.2 QPS。未命中查询缓存时分别为 138.8 → 161.7 和 114.0 → 151.7 QPS。实验使用合成 embedding。 [验收方法](runbooks/milvus-textless-search.md)
+
+北京时间 17:42:24 完成五阶段维护。测试业务 SHA 为 `21dcb906`，控制 SHA 为 `a001e606`。首次预检因 migrate 容器未提供搜索配置被阻断，四运行角色和共享库当时仍在旧版。修正脚本后重新经过 PR、CI 和发布门禁。0022 校验和匹配，物理外键为零，四角色健康且排空无强退。实际测试 Milvus 的 `keyword` 和 `hybrid` 都通过冒烟，样本点已删除。 [控制 PR #47](https://github.com/kyriswu/huahuo-server/pull/47) · [业务 PR #48](https://github.com/kyriswu/huahuo-server/pull/48) · [预检修复 #49](https://github.com/kyriswu/huahuo-server/pull/49) · [test CI](https://github.com/kyriswu/huahuo-server/actions/runs/44497941984)
+
+17:43:59 退役两套零点旧集合，回读确认旧名已消失，两套新集合的 ID 与冒烟记录一致，字段无 `text`。测试环境使用 RRF，外部 rerank 关闭并保留配置入口。健康端点返回 200。App 保持在 `fe6a02c`。
 
 ## 资产术语与通用搜索模式（2026-11-19，测试环境）
 
