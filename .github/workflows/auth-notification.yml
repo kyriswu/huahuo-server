@@ -25,6 +25,6 @@ jobs:
     timeout-minutes: 4
     steps:
       # Pin shared trusted code; never execute the triggering branch or artifacts.
-      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@0e6e63530a6960c9cbc638c475fe70a5438d8fbe
+      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@d94c7a5d2698a16ec6b8e1d7061cf2faf9a31cec
         with:
           github-token: ${{ github.token }}
