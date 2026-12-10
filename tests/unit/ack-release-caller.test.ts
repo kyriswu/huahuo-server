@@ -16,7 +16,7 @@ const env = {
   ALIBABA_CLOUD_SECURITY_TOKEN: 'fixture',
 };
 
-function cloudResponse(status: 'passed' | 'deployed', extra = {}) {
+function cloudResponse(status: 'passed' | 'deployed' | 'awaiting-acceptance', extra = {}) {
   return {
     call: async (action: string) => action === 'InvokeCommand' ? { InvokeId: invokeId } : {
       Invocation: { InvocationResults: { InvocationResult: [{
@@ -40,6 +40,18 @@ describe('ACK deployment result', () => {
 
   it('rejects a verification-only receipt as evidence of deployment', async () => {
     await expect(releaseAckImage(env, cloudResponse('passed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+  });
+  it('requires a pending receipt with completed migrations until the owner confirms', async () => {
+    const maintenance = { ...env, TEST_RELEASE_LANE: 'server', TEST_MAINTENANCE_RUN: '41', TEST_RELEASE_OPERATION: 'maintenance' };
+    const pending = cloudResponse('awaiting-acceptance', { database: 'complete', deployments: 'complete', lastApplied: 30 });
+    await expect(releaseAckImage(maintenance, pending)).resolves.toMatchObject({ sha, digest, awaitingAcceptance: true });
+    await expect(releaseAckImage(maintenance, cloudResponse('deployed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(maintenance, cloudResponse('awaiting-acceptance'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(env, pending)).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+
+    const confirmation = { ...maintenance, TEST_RELEASE_OPERATION: 'confirm-maintenance', TEST_MAINTENANCE_RUN: '42' };
+    await expect(releaseAckImage(confirmation, pending)).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(confirmation, cloudResponse('deployed'))).resolves.toEqual({ sha, digest });
   });
   const failure = { version: 1, sha, status: 'failed', stage: 'authorization', digest };
   function failedInvocation(marker: object, lane = 'voiceprint') {

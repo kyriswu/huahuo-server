@@ -1,5 +1,5 @@
 name: Test server release
-run-name: "${{ inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
+run-name: "${{ inputs.operation == 'confirm-maintenance' && format('Test ACK acceptance {0} {1}', inputs.candidate_sha, inputs.maintenance_run_id) || inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
 
 # All runner-side control code and dependencies come from main, never test.
 # This does not replace the authenticated release-smoke workflow.
@@ -7,12 +7,15 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: '常规恢复或负责人确认的测试维护'
+        description: '常规恢复、发起测试维护、确认人工验收通过'
         type: choice
         default: recover
-        options: [recover, maintenance]
+        options: [recover, maintenance, confirm-maintenance]
       candidate_sha:
-        description: '维护发布填写已确认的完整 test SHA，并确认独立写入已暂停'
+        description: '维护填写完整 test SHA；发起维护时须确认独立写入已暂停'
+        type: string
+      maintenance_run_id:
+        description: '仅确认验收时填原维护运行 ID。确认即声明发码、兑换、核销均已通过'
         type: string
   workflow_run:
     workflows: [Server CI]
@@ -70,11 +73,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_OPERATION: ${{ inputs.operation }}
           REQUESTED_TEST_SHA: ${{ inputs.candidate_sha }}
+          REQUESTED_MAINTENANCE_RUN: ${{ inputs.maintenance_run_id }}
           REQUEST_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release/test-release-trigger.mjs
       - name: Detect H5 in the verified test commit
         id: h5
-        if: steps.candidate.outputs.deploy == 'true'
+        if: steps.candidate.outputs.deploy == 'true' && inputs.operation != 'confirm-maintenance'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.candidate.outputs.target_sha }}
@@ -84,7 +88,7 @@ jobs:
           printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   release:
-    name: Deploy to test ACK
+    name: ${{ inputs.operation == 'confirm-maintenance' && 'Confirm test ACK acceptance' || inputs.operation == 'maintenance' && 'Switch test ACK for manual acceptance' || 'Deploy to test ACK' }}
     needs: candidate
     if: needs.candidate.outputs.deploy == 'true'
     environment: test
@@ -98,6 +102,7 @@ jobs:
       TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
       TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
       TEST_MAINTENANCE_RUN: ${{ needs.candidate.outputs.maintenance_run }}
+      TEST_RELEASE_OPERATION: ${{ inputs.operation }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,6 +144,7 @@ jobs:
           }
           NODE
       - name: 核对待发布的测试提交
+        if: inputs.operation != 'confirm-maintenance'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/test-release-source.mjs
@@ -160,6 +166,7 @@ jobs:
         run: exit 1
       - name: Confirm the public test API after deploying
         id: public_api
+        if: inputs.operation != 'confirm-maintenance'
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
@@ -176,4 +183,4 @@ jobs:
         if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure')
         run: |
           printf '%s\n\n%s\n' '## 公开入口验收未通过' \
-            'Node01 已返回部署回执。由测试环境负责人核对公网入口和当前镜像。' >> "$GITHUB_STEP_SUMMARY"
+            '请核对公网入口和当前镜像。若是维护候选，先完成现场验收再确认。' >> "$GITHUB_STEP_SUMMARY"

@@ -89,17 +89,36 @@ verify_test_tip() {
   fi
 }
 stage=source
-verify_test_tip
+pending="$state_dir/maintenance-pending.json"
+acceptance_source=
 if [[ -n "$approval" ]]; then
   # GitHub records the protected control revision and the exact confirmed candidate.
   control_sha=$(git -C "$source_dir" ls-remote --exit-code origin refs/heads/main | cut -f1)
-  curl --noproxy '*' -fsS --max-time 12 "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs/$approval" |
-    jq -e --arg sha "$sha" --arg control "$control_sha" --arg id "$approval" '
+  run_title=$(curl --noproxy '*' -fsS --max-time 12 "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs/$approval" |
+    jq -er --arg control "$control_sha" --arg id "$approval" '
+      select(
       (.id|tostring)==$id and .run_attempt==1 and .status=="in_progress" and .event=="workflow_dispatch"
       and .path==".github/workflows/test-server-release.yml" and .head_branch=="main" and .head_sha==$control
       and .repository.id==1415659399 and .head_repository.id==1415659399
-      and .actor.id==5120703 and .triggering_actor.id==5120703
-      and .display_title==("Test ACK maintenance " + $sha)' >/dev/null
+      and .actor.id==5120703 and .triggering_actor.id==5120703) | .display_title')
+  if [[ "$run_title" != "Test ACK maintenance $sha" ]]; then
+    stage=acceptance
+    prefix="Test ACK acceptance $sha "
+    [[ "$run_title" == "$prefix"* ]] || exit 1
+    acceptance_source=${run_title#"$prefix"}
+    [[ "$acceptance_source" =~ ^[1-9][0-9]{0,15}$ && "$acceptance_source" != "$approval" ]] || exit 1
+    # Only a previously verified maintenance run can leave this draft. Its
+    # terminal Actions status may reflect lost polling after the host completed.
+    [[ -f "$pending" && ! -L "$pending" && -O "$pending" ]] || exit 1
+    digest=$(jq -er --arg sha "$sha" --arg run "$acceptance_source" '
+      select(.version==1 and .status=="deployed" and .sha==$sha and .maintenanceRun==$run)
+      | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$pending")
+  fi
+fi
+if [[ -z "$acceptance_source" ]]; then
+  verify_test_tip
+fi
+if [[ -n "$approval" && -z "$acceptance_source" ]]; then
   curl --noproxy '*' -fsS --max-time 12 \
     "https://api.github.com/repos/kyriswu/huahuo-server/actions/workflows/release-smoke-check.yml/runs?branch=test&event=push&status=success&head_sha=$sha&per_page=10" |
     jq -e --arg sha "$sha" 'any(.workflow_runs[]; .head_sha==$sha and .head_branch=="test"
@@ -130,7 +149,7 @@ fi
 [[ "$credential_result" == TEST_ACK_CREDENTIAL_REFRESHED ]]
 stage=source
 
-if [[ "$rollout" == --rollout ]]; then
+if [[ "$rollout" == --rollout && -z "$acceptance_source" ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   case "$scope" in
     voiceprint)
@@ -147,12 +166,12 @@ if [[ "$rollout" == --rollout ]]; then
     server) ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac
+  if [[ -e "$pending" || -L "$pending" ]]; then
+    stage=acceptance
+    printf '%s\n' 'A maintenance release is awaiting manual acceptance.' >&2
+    exit 1
+  fi
 fi
-
-with_h5=false
-if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
-update_h5=$with_h5
-prepared_state=
 
 gateway_host=test-api.hzkeyouxiang.cn
 gateway=https://$gateway_host
@@ -183,6 +202,20 @@ deployment_matches() {
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository"
 }
 
+if [[ -n "$acceptance_source" ]]; then
+  stage=acceptance
+  deployment_matches "$(jq -ec '.roleDigests' "$pending")"
+  gateway_smoke
+  mv -- "$pending" "$state_dir/last-release.json"
+  result=deployed
+  exit 0
+fi
+
+with_h5=false
+if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
+update_h5=$with_h5
+prepared_state=
+
 if [[ -n "$rollout" ]]; then
   stage=baseline
   last_release=$state_dir/last-release.json
@@ -212,9 +245,7 @@ if [[ -n "$rollout" ]]; then
     verification_args+=(--automatic-migrations "$automatic_migrations")
   fi
   if [[ -n "$approval" ]]; then
-    smoke_env=${HUAHUO_TEST_ACK_SMOKE_ENV:?Configure the dedicated maintenance acceptance accounts}
-    [[ -f "$smoke_env" && -r "$smoke_env" ]] || exit 1
-    verification_args+=(--maintenance-smoke-env "$smoke_env" --rollout-timeout 300)
+    verification_args+=(--membership-maintenance --rollout-timeout 300)
   fi
 fi
 
@@ -259,7 +290,6 @@ if [[ -n "$rollout" && -z "$approval" ]]; then
   fi
   result=deployed
 fi
-if [[ -n "$approval" ]]; then result=deployed; fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
@@ -278,11 +308,18 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
   if [[ -n "$rollout" ]]; then
     python3 -I "$control_dir/release-state.py" record --sha "$sha" --digest "$digest" \
-      <<<"$prepared_state" >"$release_record"
+      <<<"$prepared_state" |
+      jq --arg run "$approval" 'if $run=="" then . else . + {maintenanceRun:$run} end' >"$release_record"
   else
     python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" \
       --has-h5 "$with_h5" >"$release_record"
   fi
   deployment_matches "$(jq -c '.roleDigests' "$release_record")"
-  mv -- "$release_record" "$state_dir/$record_name"
+  if [[ -n "$approval" ]]; then
+    # Keep the proposed success record private until the owner confirms it.
+    mv -- "$release_record" "$pending"
+    result=awaiting-acceptance
+  else
+    mv -- "$release_record" "$state_dir/$record_name"
+  fi
 fi
