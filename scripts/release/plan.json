@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261209-asset-kind-icons",
-  "baseRevision": "959b46ca5b35cf05689aec4d999d5d6eebd7f301",
+  "id": "20261209-xiaoyuzhou-audio-worker",
+  "baseRevision": "a530a0eb573241dd3ec15720c74dd19344412db8",
   "services": [
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "变更仅组装资产列表 HTTP 响应，不读取或改写额外数据库字段。"
+      "reason": "小宇宙链接复用现有媒体导入、转写和纲要队列，无数据库结构变更或历史回填。"
     }
   },
   "configuration": {
