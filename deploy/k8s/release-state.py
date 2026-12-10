@@ -9,6 +9,7 @@ SERVICES = ("worker", "scheduler", "api-server", "admin", "h5")
 RUNTIME = ("worker", "scheduler", "api", "admin")
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+MIGRATION = re.compile(r"[0-9]{4}_[a-z0-9_]+\.sql")
 MAX_JSON_BYTES = 4 * 1024 * 1024
 
 
@@ -25,7 +26,7 @@ def role(service):
     return "api" if service == "api-server" else service
 
 
-def prepare(plan, state, sha, *, has_h5, had_h5):
+def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     require(valid(SHA, sha) and state.get("version") == 1 and state.get("status") == "deployed"
             and valid(SHA, state.get("sha")) and valid(DIGEST, state.get("digest")))
     require(valid(SHA, plan.get("baseRevision")))
@@ -42,8 +43,31 @@ def prepare(plan, state, sha, *, has_h5, had_h5):
     require(isinstance(digests, dict) and set(digests) == set(expected)
             and all(valid(DIGEST, value) for value in digests.values()))
     migrations = plan["database"]["migrations"]
-    require(isinstance(migrations, list))
+    require(isinstance(migrations, list) and all(valid(MIGRATION, item) for item in migrations))
     require(not migrations or set(SERVICES[:-1]).issubset(services))
+    automatic_migrations = []
+    if maintenance:
+        rollout = plan.get("rollout", {})
+        require(sha != state["sha"] and plan.get("id") == "20261210-independent-membership-redemption"
+                and rollout.get("mode") == "maintenance" and rollout.get("pendingPrerequisites", []) == []
+                and plan.get("compatibility") == {"database": False, "api": False, "tasks": True, "configuration": True}
+                and set(services) == set(SERVICES[:-1])
+                and migrations == ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql",
+                                   "0030_admin_redemption_codes.sql"]
+                and plan["database"].get("preflightSql") == "scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql")
+    elif "rollout" in plan:
+        rollout = plan["rollout"]
+        compatibility = plan.get("compatibility")
+        require(isinstance(rollout, dict) and rollout.get("mode") in ("automatic", "staged")
+                and rollout.get("pendingPrerequisites", []) == []
+                and isinstance(compatibility, dict)
+                and set(compatibility) == {"database", "api", "tasks", "configuration"}
+                and all(value is True for value in compatibility.values())
+                and "bootstrap" not in plan["database"])
+        if migrations and sha != state["sha"]:
+            automatic_migrations = sorted(int(item[:4]) for item in migrations)
+            require(automatic_migrations[0] > 1 and automatic_migrations == list(
+                range(automatic_migrations[0], automatic_migrations[-1] + 1)))
     changes = plan["configuration"]["changes"]
     require(isinstance(changes, list))
     for change in changes:
@@ -53,7 +77,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5):
         require(change.get("operation") in ("add", "change", "remove") and type(change.get("required")) is bool)
         if change["operation"] != "remove" or change["required"]:
             require(all(item == "migrate" or item in services for item in targets))
-    return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5,
+    return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "automaticMigrations": automatic_migrations,
             "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
 
 
@@ -110,6 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     selection = commands.add_parser("prepare")
+    selection.add_argument("--maintenance", action="store_true")
     selection.add_argument("--state", type=Path, required=True)
     selection.add_argument("--sha", required=True)
     selection.add_argument("--has-h5", choices=("true", "false"), required=True)
@@ -130,7 +155,7 @@ def main():
             with args.state.open() as stream:
                 state = read_json(stream)
             result = prepare(read_json(sys.stdin), state, args.sha,
-                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true")
+                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true", maintenance=args.maintenance)
         elif args.command == "matches":
             digests = json.loads(args.digests)
             require(isinstance(digests, dict) and set(RUNTIME).issubset(digests)

@@ -27,7 +27,7 @@ const SERVER_STAGES = {
   'gateway-smoke': '测试 API 部署后冒烟检查失败',
   record: 'Node01 写入发布记录失败',
 };
-const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
+const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'maintenance-baseline': '维护恢复基准', migrate: '数据库迁移', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
 const SERVER_REASONS = {
   CREDENTIAL_INPUT_INVALID: '发布凭据目录或目标参数无效',
   CREDENTIAL_BUSY: '其他操作正在刷新发布凭据',
@@ -50,6 +50,11 @@ const SERVER_REASONS = {
   DATABASE_TARGET_INVALID: '测试数据库目标校验失败',
   INVALID_CONFIGURATION: '应用配置未通过校验',
   MIGRATIONS_PENDING: '测试数据库还有待执行的迁移',
+  DATABASE_PREFLIGHT_FAILED: '本次数据库前置断言失败',
+  MIGRATION_SCOPE_CHANGED: '待执行迁移与已审清单不一致',
+  MIGRATION_JOB_FAILED: '迁移 Job 未完成已审清单',
+  MAINTENANCE_WRITERS_ACTIVE: '目标库仍存在客户端会话，写库前停止',
+  RELEASE_BUDGET_EXHAUSTED: '剩余时间不足以继续安全发布',
   DEPENDENCY_NOT_READY: '运行依赖未就绪',
   EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
   VERIFIER_FAILED: '验收任务失败，未返回更具体的原因',
@@ -77,13 +82,15 @@ function readConfig(env) {
   const sha = env.TEST_RELEASE_SHA;
   if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
+  const approval = env.TEST_MAINTENANCE_RUN;
+  if (approval && (env.TEST_RELEASE_LANE !== 'server' || !/^[1-9][0-9]{0,15}$/.test(approval))) fail('TEST_ACK_MAINTENANCE_INVALID');
 
   const accessKeyId = env.ALIBABA_CLOUD_ACCESS_KEY_ID;
   const accessKeySecret = env.ALIBABA_CLOUD_ACCESS_KEY_SECRET;
   const securityToken = env.ALIBABA_CLOUD_SECURITY_TOKEN;
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
-  return { instanceId, commandId, sha, accessKeyId, accessKeySecret, securityToken };
+  return { instanceId, commandId, sha, approval, accessKeyId, accessKeySecret, securityToken };
 }
 
 function createEcsClient({ accessKeyId, accessKeySecret, securityToken }) {
@@ -115,21 +122,34 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
   return item;
 }
 
+function readReleaseProgress({ database, deployments, lastApplied, failedVersion }, code) {
+  if ((database !== undefined && !['not-started', 'not-written', 'started', 'partial', 'complete'].includes(database))
+    || (deployments !== undefined && !['not-started', 'started', 'paused', 'restored', 'complete'].includes(deployments))
+    || [lastApplied, failedVersion].some(value => value !== undefined && (!Number.isInteger(value) || value < 1 || value > 9999))
+    || (lastApplied !== undefined && failedVersion !== undefined && lastApplied >= failedVersion)) fail(code);
+  if (database === undefined && (lastApplied !== undefined || failedVersion !== undefined)) fail(code);
+  if (database !== undefined || deployments !== undefined) return { database, deployments, lastApplied, failedVersion };
+}
+
 function readServerFailure(receipt, sha) {
-  const { version, status, sha: revision, stage, check, reason, job, ...rest } = receipt;
+  const { version, status, sha: revision, stage, check, reason, job, database, deployments, lastApplied, failedVersion, ...rest } = receipt;
   if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
       typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && (typeof check !== 'string' ||
-      !/^(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
+      !/^(?:(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)|migrate\/(migrate|maintenance-baseline))$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && stage !== (reason.startsWith('CREDENTIAL_') ? 'credentials' : 'verify')) {
     fail('TEST_ACK_REMOTE_FAILED');
   }
+  const prefix = check === 'migrate/migrate' ? 'huahuo-migrate' : `huahuo-verify-${check?.replace('/', '-')}`;
   if (job !== undefined && (!check || typeof job !== 'string' ||
-      !new RegExp(`^huahuo-verify-${check.replace('/', '-')}-[a-z0-9]{1,15}$`).test(job))) fail('TEST_ACK_REMOTE_FAILED');
+      !new RegExp(`^${prefix}-[a-z0-9]{1,15}$`).test(job))) fail('TEST_ACK_REMOTE_FAILED');
   const error = new VerificationError('TEST_ACK_SERVER_FAILED');
   error.diagnostic = { stage, ...(check && { check }), ...(reason && { reason }), ...(job && { job }) };
+  error.progress = readReleaseProgress({ database, deployments, lastApplied, failedVersion }, 'TEST_ACK_REMOTE_FAILED')
+    ?? (['setup', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
+      ? { database: 'not-started', deployments: 'not-started' } : undefined);
   throw error;
 }
 
@@ -144,7 +164,7 @@ function readSuccess(item, sha, lane) {
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
   if (!succeeded && (lane !== 'voiceprint' || parsed.stage === 'credentials')) readServerFailure(parsed, sha);
-  const { reason, previousBuildSha, previousBuildReason, ...marker } = parsed;
+  const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
     (reason !== undefined && (succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
@@ -153,6 +173,7 @@ function readSuccess(item, sha, lane) {
   if (!succeeded) {
     if (Object.keys(marker).sort().join(',') !== 'digest,sha,stage,status,version' || marker.status !== 'failed' ||
       !['build', 'authorization', 'rollout', 'preflight'].includes(marker.stage) ||
+      database !== undefined || deployments !== undefined || lastApplied !== undefined ||
       !(marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) fail(failureCode);
     const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
     if (marker.digest) error.digest = marker.digest;
@@ -162,7 +183,25 @@ function readSuccess(item, sha, lane) {
   }
   if (Object.keys(marker).sort().join(',') !== 'digest,sha,status,version' || marker.status !== 'deployed' ||
     typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail(failureCode);
-  return { sha, digest: marker.digest, ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
+  const progress = readReleaseProgress({ database, deployments, lastApplied }, failureCode);
+  if (progress && (lane === 'voiceprint' || deployments !== 'complete' || !['complete', 'not-started'].includes(database))) fail(failureCode);
+  return { sha, digest: marker.digest, ...(progress && { progress }),
+    ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
+}
+
+function formatReleaseProgress(progress, failed = false) {
+  if (!progress) return failed ? '- 执行进度待核实，请核对 Node01 回执和目标状态。\n' : '';
+  const database = { 'not-started': '迁移 Job 未启动', 'not-written': '迁移停止，本次没有提交 SQL',
+    started: '迁移 Job 已尝试，需核对数据库账本', partial: '部分迁移已提交', complete: '迁移 Job 与运行账号授权同步完成' };
+  const deployments = { 'not-started': '后端容器更新未开始', started: '后端容器更新已开始，需核对各角色镜像',
+    paused: '后端容器已暂停，等待核对账本和恢复方案',
+    restored: '核对旧结构和账本后已恢复旧版后端', complete: '后端容器更新已完成' };
+  return (progress.database ? `- 数据库 ${database[progress.database]}。\n` : '')
+    + (progress.lastApplied ? `- 本次最后确认提交的迁移 ${progress.lastApplied}。\n` : '')
+    + (progress.failedVersion ? `- 停止在迁移 ${progress.failedVersion}。\n` : '')
+    + (progress.deployments ? `- ${deployments[progress.deployments]}。\n` : '')
+    + (failed && ['started', 'partial', 'complete'].includes(progress.database)
+      ? '- 由测试环境负责人核对账本及当前镜像后决定继续步骤。\n' : '');
 }
 
 export function releaseFailureTitle(error) {
@@ -198,7 +237,8 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
   let submitted;
   try {
     submitted = await request('InvokeCommand', { CommandId: config.commandId, 'InstanceId.1': config.instanceId,
-      Parameters: JSON.stringify({ sha: config.sha }), RepeatMode: 'Once', ClientToken: randomUUID() });
+      Parameters: JSON.stringify({ sha: config.approval ? `${config.sha}.${config.approval}` : config.sha }),
+      RepeatMode: 'Once', ClientToken: randomUUID() });
   } catch { fail('TEST_ACK_SUBMISSION_UNKNOWN'); }
   const invokeId = submitted?.InvokeId;
   if (typeof invokeId !== 'string' || !/^t-[A-Za-z0-9]{5,80}$/.test(invokeId)) fail('TEST_ACK_SUBMISSION_UNKNOWN');
@@ -229,10 +269,11 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest, previousBuildSha, previousBuildReason } = await releaseAckImage();
+    const { sha, digest, previousBuildSha, previousBuildReason, progress } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## Test ACK deployment passed\n\n- Test SHA: \`${sha}\`\n- Image digest: \`${digest}\`\n`
+      `## 测试 ACK 已部署\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
+      + formatReleaseProgress(progress)
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
@@ -249,7 +290,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `failure_title=${title}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       const diagnostic = [code, ...details].map(value => `\`${value}\``).join(' / ');
-      await appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${title}\n\n- ${diagnostic}\n`
+      const status = known.progress?.lastApplied || ['started', 'complete'].includes(known.progress?.deployments)
+        ? '发布部分完成或尚待最终验收' : '发布停止';
+      await appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${status}\n\n${title}\n\n- ${diagnostic}\n`
+        + formatReleaseProgress(known.progress, true)
         + (known.buildReason ? `- Current failed build step: \`${known.buildReason}\`\n` : '')
         + (known.previousBuildReason ? `- Previous failed build step for \`${known.previousBuildSha}\`: \`${known.previousBuildReason}\`\n` : ''));
     }

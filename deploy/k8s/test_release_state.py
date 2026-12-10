@@ -127,10 +127,27 @@ class ReleaseStateTest(unittest.TestCase):
                                    has_h5=True, had_h5=True)
 
         self.assertEqual(prepared["services"], list(SERVICES[:-1]))
+        self.assertEqual(prepared["automaticMigrations"], [])
         record = release.success_record(prepared, CANDIDATE_SHA, NEW_DIGEST)
         self.assertEqual(record["updatedRoles"], list(SERVICES[:-1]))
         self.assertEqual(record["roleDigests"], {role: ROLE_DIGESTS[role] if role == "h5" else NEW_DIGEST
                                                 for role in ROLE_DIGESTS})
+
+    def test_new_rollout_plan_opt_in_and_compatibility_control_automatic_migrations(self):
+        candidate = plan(SERVICES[:-1], migrations=["0041_first.sql", "0042_second.sql"])
+        candidate["rollout"] = {"mode": "staged"}
+        candidate["compatibility"] = dict.fromkeys(("database", "api", "tasks", "configuration"), True)
+        prepared = release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
+        self.assertEqual(prepared["automaticMigrations"], [41, 42])
+        state = {**deployed_state(), "sha": CANDIDATE_SHA}
+        replay = release.prepare(candidate, state, CANDIDATE_SHA, has_h5=True, had_h5=True)
+        self.assertEqual(replay["automaticMigrations"], [])
+        for rollout in ({"mode": "maintenance"}, {"mode": "staged", "pendingPrerequisites": ["pending"]}):
+            with self.subTest(rollout=rollout), self.assertRaises(ValueError):
+                release.prepare({**candidate, "rollout": rollout}, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
+        candidate["compatibility"]["database"] = False
+        with self.assertRaises(ValueError):
+            release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
 
     def test_active_configuration_changes_cannot_target_an_unselected_service(self):
         for operation in ("add", "change", "remove"):

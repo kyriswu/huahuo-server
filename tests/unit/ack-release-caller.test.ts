@@ -34,6 +34,8 @@ function cloudResponse(status: 'passed' | 'deployed', extra = {}) {
 describe('ACK deployment result', () => {
   it('accepts the rollout receipt for the selected SHA and digest', async () => {
     await expect(releaseAckImage(env, cloudResponse('deployed'))).resolves.toEqual({ sha, digest });
+    await expect(releaseAckImage(env, cloudResponse('deployed', { database: 'complete', deployments: 'complete', lastApplied: 30 })))
+      .resolves.toMatchObject({ sha, digest, progress: { lastApplied: 30, database: 'complete' } });
   });
 
   it('rejects a verification-only receipt as evidence of deployment', async () => {
@@ -57,6 +59,15 @@ describe('ACK deployment result', () => {
   });
   it('keeps the ordinary Server failure code for the same marker', async () => {
     await expect(failedInvocation(failure, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
+  it('reports committed migrations and verifies the failure Job name', async () => {
+    const receipt = { version: 1, sha, status: 'failed', stage: 'verify', check: 'migrate/migrate',
+      reason: 'MIGRATION_JOB_FAILED', job: 'huahuo-migrate-abc', database: 'partial', deployments: 'not-started',
+      lastApplied: 28, failedVersion: 29 };
+    await expect(failedInvocation(receipt, 'server')).rejects.toMatchObject({
+      message: 'TEST_ACK_SERVER_FAILED', progress: { database: 'partial', deployments: 'not-started', lastApplied: 28, failedVersion: 29 },
+    });
+    await expect(failedInvocation({ ...receipt, job: 'other-job' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
   it('reports why the Worker configuration Job did not start and hides untrusted details', async () => {
     const diagnostic = { stage: 'verify', check: 'worker/config', reason: 'INSUFFICIENT_CPU',

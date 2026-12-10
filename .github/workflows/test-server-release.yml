@@ -1,10 +1,19 @@
 name: Test server release
-run-name: "测试环境更新 · ${{ github.event.workflow_run.head_sha || '手动恢复' }} · CI ${{ github.event.workflow_run.id || 'manual' }}"
+run-name: "${{ inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
 
 # All runner-side control code and dependencies come from main, never test.
 # This does not replace the authenticated release-smoke workflow.
 on:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: '常规恢复或负责人确认的测试维护'
+        type: choice
+        default: recover
+        options: [recover, maintenance]
+      candidate_sha:
+        description: '维护发布填写已确认的完整 test SHA，并确认独立写入已暂停'
+        type: string
   workflow_run:
     workflows: [Server CI]
     types: [completed]
@@ -42,6 +51,7 @@ jobs:
       deploy: ${{ steps.candidate.outputs.deploy }}
       target_sha: ${{ steps.candidate.outputs.target_sha }}
       lane: ${{ steps.candidate.outputs.lane }}
+      maintenance_run: ${{ steps.candidate.outputs.maintenance_run }}
       has_h5: ${{ steps.h5.outputs.enabled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +68,9 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_OPERATION: ${{ inputs.operation }}
+          REQUESTED_TEST_SHA: ${{ inputs.candidate_sha }}
+          REQUEST_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release/test-release-trigger.mjs
       - name: Detect H5 in the verified test commit
         id: h5
@@ -84,6 +97,7 @@ jobs:
     env:
       TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
       TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
+      TEST_MAINTENANCE_RUN: ${{ needs.candidate.outputs.maintenance_run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,6 +138,10 @@ jobs:
             process.exit(1);
           }
           NODE
+      - name: 核对待发布的测试提交
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/test-release-source.mjs
       - name: Obtain temporary test-server credentials
         uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1.1.0
         with:
@@ -132,10 +150,6 @@ jobs:
           audience: sts.aliyuncs.com
           role-session-expiration: 5400
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: 核对待发布的测试提交
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/release/test-release-source.mjs
       - name: Build on Node01 and release the digest to test ACK
         id: deploy_ack
         continue-on-error: true
@@ -145,10 +159,12 @@ jobs:
         if: steps.deploy_ack.outcome == 'failure'
         run: exit 1
       - name: Confirm the public test API after deploying
+        id: public_api
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
       - name: Confirm the public test H5 after deploying
+        id: public_h5
         if: needs.candidate.outputs.has_h5 == 'true'
         run: |
           curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/health/ready |
@@ -156,3 +172,8 @@ jobs:
           curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
           test -s /tmp/huahuo-h5.html
           printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record incomplete public verification
+        if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure')
+        run: |
+          printf '%s\n\n%s\n' '## 公开入口验收未通过' \
+            'Node01 已返回部署回执。由测试环境负责人核对公网入口和当前镜像。' >> "$GITHUB_STEP_SUMMARY"

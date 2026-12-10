@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { testReleaseIntent, readAutomaticReleaseReadiness, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
+import { testReleaseIntent, readTestReleaseReadiness, formatTestReleaseSummary, maintenanceRequest, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
 const repo = 'kyriswu/huahuo-server', control = 'a'.repeat(40), target = 'b'.repeat(40);
 const voiceprintRun = { id: 31, head_sha: target, head_branch: 'test', event: 'push', path: '.github/workflows/voiceprint-ci.yml',
   status: 'completed', conclusion: 'success', head_repository: { full_name: repo } };
@@ -19,12 +19,33 @@ function fixture(files: { filename: string; previous_filename?: string; status?:
   return { pr, read };
 }
 describe('native test deployment intent (read-only API fixtures)', () => {
+  it.each([
+    { actor: '123', attempt: '1', sha: target },
+    { actor: '5120703', attempt: '2', sha: target },
+    { actor: '5120703', attempt: '1', sha: 'test' },
+  ])('rejects maintenance with an invalid identity, attempt or SHA', ({ actor, attempt, sha }) => {
+    expect(() => maintenanceRequest({ REQUESTED_OPERATION: 'maintenance', GITHUB_ACTOR_ID: actor, GITHUB_ACTOR: 'kyriswu',
+      REQUEST_TRIGGERING_ACTOR: 'kyriswu', GITHUB_RUN_ATTEMPT: attempt, GITHUB_RUN_ID: '42', REQUESTED_TEST_SHA: sha },
+    { ...context(), eventName: 'workflow_dispatch' })).toThrow('TEST_RELEASE_MAINTENANCE_NOT_AUTHORIZED');
+  });
+  it('pins the owner approval to the candidate and refuses a moved test branch', async () => {
+    const approval = maintenanceRequest({ REQUESTED_OPERATION: 'maintenance', GITHUB_ACTOR_ID: '5120703', GITHUB_ACTOR: 'kyriswu',
+      REQUEST_TRIGGERING_ACTOR: 'kyriswu', GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: '42', REQUESTED_TEST_SHA: target },
+    { ...context(), eventName: 'workflow_dispatch' });
+    expect(approval).toEqual({ sha: target, run: '42' });
+    const request = async (url: string) => ({ ok: true, json: async () => url.endsWith('/main')
+      ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
+      : { ref: 'refs/heads/test', object: { type: 'commit', sha: 'c'.repeat(40) } } });
+    await expect(resolveTestReleaseTrigger({ ...context(), eventName: 'workflow_dispatch',
+      expectedTargetSha: approval.sha, maintenanceRun: approval.run }, 'synthetic-token', request))
+      .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  });
   it.each([true, false])('reads compatibility only from the exact tested commit (ready=%s)', async ready => {
     const plan = readyPlan(); plan.compatibility.api = ready;
     const paths: string[] = [];
-    expect(await readAutomaticReleaseReadiness(target, async (path: string) => {
+    expect(await readTestReleaseReadiness(target, async (path: string) => {
       paths.push(path); return planContent(plan);
-    })).toBe(ready);
+    })).toMatchObject({ automaticReleaseReady: ready, incompatible: ready ? [] : ['api'] });
     expect(paths).toEqual([`/contents/scripts/release/plan.json?ref=${target}`]);
   });
   it.each([
@@ -35,7 +56,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     planContent({ ...readyPlan(), compatibility: { api: true } }),
     planContent({ ...readyPlan(), compatibility: { ...readyPlan().compatibility, api: 'false' } }),
   ])('fails closed for malformed candidate readiness (%#)', async content => {
-    await expect(readAutomaticReleaseReadiness(target, async () => content)).rejects.toThrow('TEST_RELEASE_PLAN_NOT_VERIFIED');
+    await expect(readTestReleaseReadiness(target, async () => content)).rejects.toThrow('TEST_RELEASE_PLAN_NOT_VERIFIED');
   });
   it.each(['workflow_run', 'workflow_dispatch'])('never requests cloud work for incompatible %s', async eventName => {
     const c = { ...context(), eventName }, f = fixture([{ filename: 'scripts/release/plan.json' }]);
@@ -50,9 +71,27 @@ describe('native test deployment intent (read-only API fixtures)', () => {
               : f.read(url.replace('https://api.github.com/repos/' + repo, '')) };
     };
     const result = resolveTestReleaseTrigger(c, 'synthetic-token', request);
-    if (eventName === 'workflow_run') await expect(result).resolves.toMatchObject({ deploy: false, reason: 'release-prerequisites-required', automaticReleaseReady: false });
-    else await expect(result).rejects.toThrow('TEST_RELEASE_PREREQUISITES_REQUIRED');
+    await expect(result).resolves.toMatchObject({ deploy: false, reason: 'release-prerequisites-required', automaticReleaseReady: false });
     expect(urls.every(url => url.startsWith('https://api.github.com/repos/' + repo + '/'))).toBe(true);
+  });
+  it('holds an explicitly planned maintenance window even if all compatibility flags are true', async () => {
+    const plan = { ...readyPlan(), rollout: { mode: 'maintenance', impact: 'old writers', steps: 'wait for drain', recovery: 'inspect ledger' } };
+    const decision = await readTestReleaseReadiness(target, async () => planContent(plan));
+    expect(decision).toMatchObject({ mode: 'maintenance', automaticReleaseReady: false });
+    expect(formatTestReleaseSummary({ ...decision, reason: 'maintenance-approval-required', targetSha: target, deploy: false }))
+      .toContain('等待维护确认');
+  });
+  it('shows the exact incompatible areas and waits for outstanding prerequisites', async () => {
+    const plan = { ...readyPlan(), rollout: { mode: 'staged', impact: 'old clients', steps: 'phase 2', recovery: 'keep phase 1',
+      pendingPrerequisites: ['确认仍受支持的客户端'] } };
+    plan.compatibility.database = false;
+    plan.compatibility.api = false;
+    const decision = await readTestReleaseReadiness(target, async () => planContent(plan));
+    expect(decision).toMatchObject({ automaticReleaseReady: false, pendingPrerequisites: 1 });
+    const summary = formatTestReleaseSummary({ ...decision, reason: 'release-prerequisites-required', targetSha: target, deploy: false });
+    expect(summary).toContain('等待前置条件');
+    expect(summary).toContain('数据库、API');
+    expect(summary).toContain('本次未写库、未更新容器');
   });
   it('keeps compatible automatic deployment enabled after exact CI and plan checks', async () => {
     const c = context(), f = fixture([{ filename: 'scripts/release/plan.json' }]);
