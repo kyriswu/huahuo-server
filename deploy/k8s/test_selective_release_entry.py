@@ -12,7 +12,7 @@ import unittest
 
 CONTROL = Path(__file__).resolve().parent
 ROLES = ("worker", "scheduler", "api", "admin", "h5")
-REPOSITORY = "registry.invalid/huahuo/server"
+REPOSITORY = "huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/fixture/server"
 BASE_SHA, H5_SHA, ADMIN_SHA = (digit * 40 for digit in "123")
 BASE_DIGEST, H5_DIGEST, ADMIN_DIGEST = ("sha256:" + digit * 64 for digit in "abc")
 
@@ -292,6 +292,15 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(actual, receipt)
         self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
         self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
+
+    def test_wrong_registry_stops_before_credentials_or_build(self):
+        for repository in ("fixture/server", "docker.io/fixture/server"):
+            with self.subTest(repository=repository):
+                self.env["HUAHUO_TEST_ACR_REPOSITORY"] = repository
+                result = self.run_release(BASE_SHA, BASE_DIGEST)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(json.loads(result.stdout)["stage"], "registry")
+                self.assertFalse((self.state / "credentials").exists())
 
     def assert_state_digests(self, sha, digest, expected):
         record = json.loads((self.state / "last-release.json").read_text())

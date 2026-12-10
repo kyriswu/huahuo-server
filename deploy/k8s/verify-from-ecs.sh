@@ -56,6 +56,11 @@ control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
 repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the authorized ACR VPC repository}
 context=${HUAHUO_TEST_ACK_CONTEXT:?Set the test ACK kubeconfig context}
+if [[ ! "$repository" =~ ^huahuoai-docker-hub-registry-vpc\.cn-beijing\.cr\.aliyuncs\.com/[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$ ]]; then
+  stage=registry
+  printf '%s\n' 'The test release requires the Beijing ACR VPC registry and a namespace/repository path.' >&2
+  exit 1
+fi
 
 exec 9>"$state_dir/verify.lock"
 flock -n 9

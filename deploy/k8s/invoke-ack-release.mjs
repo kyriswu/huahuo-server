@@ -15,6 +15,7 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const BUILD_REASONS = new Set(['apt', 'pip', 'python-base', 'model', 'acr-push', 'digest', 'other']);
 const SERVER_STAGES = {
   setup: 'Node01 发布初始化失败',
+  registry: '请核对 Node01 的北京 ACR 内网镜像仓库地址',
   source: 'Node01 未能确认待发布提交',
   credentials: 'Node01 更新测试 K8s 集群 发布凭据失败',
   baseline: '测试 K8s 集群 当前版本与发布基准核对失败',
@@ -63,15 +64,19 @@ const SERVER_REASONS = {
 };
 const CALL_FAILURES = {
   TEST_ACK_SUBMISSION_UNKNOWN: '未能确认 Node01 是否收到发布命令',
-  TEST_ACK_POLL_FAILED: '无法查询 Node01 发布结果',
+  TEST_ACK_POLL_FAILED: 'Node01 已收到命令，发布结果待核实',
   TEST_ACK_TIMEOUT: '等待 Node01 发布结果超时',
   TEST_ACK_OUTPUT_INVALID: 'Node01 发布回执格式无效',
+  TEST_ACK_CLOUD_RESPONSE_INVALID: '云助手返回的查询结果无效，请核对原执行记录',
+  TEST_ACK_RESULT_MISMATCH: '云助手回执与本次执行不符',
   TEST_ACK_REMOTE_FAILED: 'Node01 发布失败，未返回具体原因',
   TEST_ACK_VOICEPRINT_BUILD: '声纹镜像构建失败',
   TEST_ACK_VOICEPRINT_AUTHORIZATION: '声纹发布授权校验失败',
   TEST_ACK_VOICEPRINT_PREFLIGHT: '声纹发布预检失败',
   TEST_ACK_VOICEPRINT_ROLLOUT: '声纹滚动更新失败',
 };
+const UNCONFIRMED_RESULT = new Set(['TEST_ACK_SUBMISSION_UNKNOWN', 'TEST_ACK_POLL_FAILED', 'TEST_ACK_TIMEOUT',
+  'TEST_ACK_OUTPUT_INVALID', 'TEST_ACK_CLOUD_RESPONSE_INVALID', 'TEST_ACK_RESULT_MISMATCH']);
 const { default: OpenApiClient } = createRequire(import.meta.url)('@alicloud/openapi-core');
 
 class VerificationError extends Error {}
@@ -153,7 +158,7 @@ function readServerFailure(receipt, sha) {
   const error = new VerificationError('TEST_ACK_SERVER_FAILED');
   error.diagnostic = { stage, ...(check && { check }), ...(reason && { reason }), ...(job && { job }) };
   error.progress = readReleaseProgress({ database, deployments, lastApplied, failedVersion }, 'TEST_ACK_REMOTE_FAILED')
-    ?? (['setup', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
+    ?? (['setup', 'registry', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
       ? { database: 'not-started', deployments: 'not-started' } : undefined);
   throw error;
 }
@@ -181,7 +186,9 @@ function readSuccess(item, sha, lane, maintenance) {
   let parsed;
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
-  if (!succeeded && (lane !== 'voiceprint' || parsed.stage === 'credentials')) readServerFailure(parsed, sha);
+  if (!succeeded && (lane !== 'voiceprint' || ['setup', 'registry', 'source', 'credentials'].includes(parsed.stage))) {
+    readServerFailure(parsed, sha);
+  }
   const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, deployment, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
@@ -265,28 +272,31 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
   const invokeId = submitted?.InvokeId;
   if (typeof invokeId !== 'string' || !/^t-[A-Za-z0-9]{5,80}$/.test(invokeId)) fail('TEST_ACK_SUBMISSION_UNKNOWN');
 
-  for (let attempt = 0; attempt < TOTAL_TIMEOUT_MS / POLL_INTERVAL_MS && remaining() > 0; attempt++) {
-    let response;
-    try {
-      response = await request('DescribeInvocationResults', { CommandId: config.commandId, InvokeId: invokeId,
-        InstanceId: config.instanceId, ContentEncoding: 'PlainText', MaxResults: 1 });
-    } catch (error) {
-      if (error instanceof VerificationError && error.message === 'TEST_ACK_TIMEOUT') throw error;
-      fail('TEST_ACK_POLL_FAILED');
-    }
-    if (remaining() <= 0) break;
-    const item = readInvocation(response, config, invokeId);
-    if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
+  let readFailures = 0;
+  try {
+    for (let attempt = 0; attempt < TOTAL_TIMEOUT_MS / POLL_INTERVAL_MS && remaining() > 0; attempt++) {
+      let item;
       try {
-        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, Boolean(config.approval));
+        const response = await request('DescribeInvocationResults', { CommandId: config.commandId, InvokeId: invokeId,
+          InstanceId: config.instanceId, ContentEncoding: 'PlainText', MaxResults: 1 });
+        item = readInvocation(response, config, invokeId);
+        readFailures = 0;
       } catch (error) {
-        if (error instanceof VerificationError) error.invokeId = invokeId;
-        throw error;
+        if (error instanceof VerificationError && error.message !== 'TEST_ACK_TIMEOUT') throw error;
+        if (remaining() <= 0) break;
+        if (++readFailures >= 3) fail('TEST_ACK_POLL_FAILED');
       }
+      if (remaining() <= 0) break;
+      if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
+        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, Boolean(config.approval));
+      }
+      await wait(Math.min(POLL_INTERVAL_MS, remaining()));
     }
-    if (remaining() > 0) await wait(Math.min(POLL_INTERVAL_MS, remaining()));
+    fail('TEST_ACK_TIMEOUT');
+  } catch (error) {
+    if (error instanceof VerificationError) error.invokeId = invokeId;
+    throw error;
   }
-  fail('TEST_ACK_TIMEOUT');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -317,7 +327,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `failure_title=${title}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       const diagnostic = [code, ...details].map(value => `\`${value}\``).join(' / ');
-      const status = known.progress?.lastApplied || ['started', 'complete'].includes(known.progress?.deployments)
+      const status = UNCONFIRMED_RESULT.has(code) ? '发布结果待核实，请先核对原命令执行记录'
+        : known.progress?.lastApplied || ['started', 'complete'].includes(known.progress?.deployments)
         ? '发布未完成，请核对迁移和容器状态' : '发布停止';
       await appendFile(process.env.GITHUB_STEP_SUMMARY, `## ${status}\n\n${title}\n\n- ${diagnostic}\n`
         + formatReleaseProgress(known.progress, true)

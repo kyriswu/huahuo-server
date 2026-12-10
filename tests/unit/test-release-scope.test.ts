@@ -3,6 +3,8 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+// @ts-expect-error The protected Actions entry is plain JavaScript.
+import { verifyRecoveryRange } from '../../scripts/release/test-release-trigger.mjs';
 
 describe('Node01 first-parent release scope', () => {
   let root: string;
@@ -21,6 +23,17 @@ describe('Node01 first-parent release scope', () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
   it('uses the existing Server lane for ordinary application changes', () => {
     writeFileSync(join(source,'src/next.ts'),'test'); expect(classify(merge())).toBe('server');
+  });
+  it('allows recovery after a reviewed merge and docs, then rejects an unplanned change behind a later docs commit', () => {
+    mkdirSync(join(source, 'scripts/release'), { recursive: true });
+    writeFileSync(join(source, 'scripts/release/plan.json'), '{}'); commit();
+    writeFileSync(join(source, 'src/business.py'), 'included in the same reviewed PR'); merge();
+    mkdirSync(join(source, 'docs'));
+    writeFileSync(join(source, 'docs/status.md'), 'release notes'); commit();
+    expect(() => verifyRecoveryRange(git('rev-parse', 'HEAD'), source)).not.toThrow();
+    renameSync(join(source, 'src/business.py'), join(source, 'docs/retired.py')); commit();
+    writeFileSync(join(source, 'docs/status.md'), 'updated release notes'); commit();
+    expect(() => verifyRecoveryRange(git('rev-parse', 'HEAD'), source)).toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
   it('rejects a rename across the release boundary', () => {
     renameSync(join(source,'src/business.py'), join(source,'services/voiceprint/app.py'));
@@ -44,7 +57,8 @@ describe('Node01 first-parent release scope', () => {
     writeExecutable(join(bin,'jq'), 'cat >/dev/null; exit 0');
     const state = join(root,'state');
     const output = execFileSync('bash',[join(control,'verify-from-ecs.sh'),sha,'--rollout'], { encoding:'utf8', env:{
-      ...process.env, PATH:bin+':'+process.env.PATH, HUAHUO_TEST_SOURCE_CHECKOUT:source, HUAHUO_TEST_ACR_REPOSITORY:'test',
+      ...process.env, PATH:bin+':'+process.env.PATH, HUAHUO_TEST_SOURCE_CHECKOUT:source,
+      HUAHUO_TEST_ACR_REPOSITORY:'huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/fixture/server',
       HUAHUO_TEST_ACK_CONTEXT:'test', HUAHUO_TEST_ACK_STATE_DIR:state,
     } });
     expect(JSON.parse(output)).toEqual({sha,status:'deployed'});

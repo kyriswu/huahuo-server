@@ -47,8 +47,9 @@ manifest=$control_dir/k8s.yaml
 [[ "$repository" =~ ^huahuoai-docker-hub-registry-vpc\.cn-beijing\.cr\.aliyuncs\.com/[a-z0-9._-]+/[a-z0-9._-]+$ ]] || fail 'expected the Beijing ACR VPC repository'
 
 mkdir -p -- "$state_dir"
-exec 9>"$state_dir/deploy.lock"
-flock -w 60 9 || fail 'another voiceprint deployment is running'
+# FD 9 holds the shared Server release lock across the exec from verify-from-ecs.sh.
+exec 8>"$state_dir/deploy.lock"
+flock -w 60 8 || fail 'another voiceprint deployment is running'
 remember_previous_build() {
   local previous_sha=$1 previous_reason
   [[ "$previous_sha" =~ ^[a-f0-9]{40}$ ]] || return 0

@@ -246,7 +246,10 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
   it.each(['src/business.ts', 'compose.yaml', '.env.example', 'migrations/0003_new.sql', 'scripts/release/unknown.mjs'])('requires an updated plan for %s', async filename => {
-    await expect(testReleaseIntent(context(), fixture([{ filename }]).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+    for (const eventName of ['workflow_run', 'workflow_dispatch']) {
+      await expect(testReleaseIntent({ ...context(), eventName }, fixture([{ filename }]).read))
+        .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+    }
   });
   it('does not hide application deletion behind a rename into docs', async () => {
     await expect(testReleaseIntent(context(), fixture([{ filename: 'docs/moved.ts', previous_filename: 'src/business.ts' }]).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
@@ -254,6 +257,21 @@ describe('native test deployment intent (read-only API fixtures)', () => {
   it('fails closed for incomplete file lists', async () => {
     const f = fixture([{ filename: 'docs/a.md' }]); f.pr.changed_files = 2;
     await expect(testReleaseIntent(context(), f.read)).rejects.toThrow('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+  });
+  it('skips a history-only merge only when its tree matches its first parent', async () => {
+    const empty = fixture([]);
+    const tree = 'd'.repeat(40);
+    const read = (parentTree: string) => async (path: string) => {
+      if (path === '/git/commits/' + target) return { sha: target, tree: { sha: tree }, parents: [{ sha: control }] };
+      if (path === '/git/commits/' + control) return { sha: control, tree: { sha: parentTree } };
+      return empty.read(path);
+    };
+    for (const eventName of ['workflow_run', 'workflow_dispatch']) {
+      await expect(testReleaseIntent({ ...context(), eventName }, read(tree)))
+        .resolves.toEqual({ deploy: false, reason: 'no-application-change' });
+      await expect(testReleaseIntent({ ...context(), eventName }, read('e'.repeat(40))))
+        .rejects.toThrow('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+    }
   });
   it('requires the PR to have merged into this repository test at the exact triggering SHA', async () => {
     const f = fixture([{ filename: 'scripts/release/plan.json' }]); f.pr.merge_commit_sha = control;

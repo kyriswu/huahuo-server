@@ -48,6 +48,20 @@ const retiredAudioWorkflow = '.github/workflows/audio-extractor-ci.yml';
 const retiredAudioSource = path => path.startsWith('services/audio-extractor/');
 const retiredAudioPath = path => path === retiredAudioWorkflow || retiredAudioSource(path);
 
+// A later docs-only PR can sit on top of application changes that never updated the plan.
+export function verifyRecoveryRange(target, cwd = process.cwd()) {
+  if (!isSha(target)) fail('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
+  let changed;
+  try {
+    if (git('rev-parse', '--is-shallow-repository') !== 'false') fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED');
+    const reviewed = git('log', '--first-parent', '-1', '--format=%H', target, '--', 'scripts/release/plan.json');
+    if (!isSha(reviewed)) fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED');
+    changed = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', reviewed, target, '--');
+  } catch { fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED'); }
+  if (changed.split('\0').some(path => path && !noApplicationChange(path))) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+}
+
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
 export async function testReleaseIntent(context, read) {
   const target = context.expectedTargetSha;
@@ -61,7 +75,7 @@ export async function testReleaseIntent(context, read) {
   if (matches.length !== 1) fail('TEST_RELEASE_MERGED_PR_REQUIRED');
   const pr = await read(`/pulls/${matches[0].number}`);
   if (!pr.merged || pr.merge_commit_sha !== target || pr.base?.ref !== 'test' || pr.base.repo?.full_name !== REPOSITORY
-    || pr.head?.repo?.full_name !== REPOSITORY || !Number.isSafeInteger(pr.changed_files) || pr.changed_files < 1) fail('TEST_RELEASE_MERGED_PR_REQUIRED');
+    || pr.head?.repo?.full_name !== REPOSITORY || !Number.isSafeInteger(pr.changed_files) || pr.changed_files < 0) fail('TEST_RELEASE_MERGED_PR_REQUIRED');
   const files = [];
   for (let page = 1; page <= 30; page++) {
     const batch = await read(`/pulls/${pr.number}/files?per_page=100&page=${page}`);
@@ -72,6 +86,14 @@ export async function testReleaseIntent(context, read) {
   if (files.length !== pr.changed_files || files.some(file => typeof file.filename !== 'string'
     || (file.status === 'renamed' && !file.previous_filename)
     || (file.previous_filename !== undefined && typeof file.previous_filename !== 'string'))) fail('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+  if (files.length === 0) {
+    const commit = await read(`/git/commits/${target}`);
+    const parentSha = commit?.parents?.[0]?.sha;
+    if (commit?.sha !== target || !isSha(parentSha) || !isSha(commit.tree?.sha)) fail('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+    const parent = await read(`/git/commits/${parentSha}`);
+    if (parent?.sha !== parentSha || parent.tree?.sha !== commit.tree.sha) fail('TEST_RELEASE_FILE_LIST_INCOMPLETE');
+    return { deploy: false, reason: 'no-application-change' };
+  }
   const paths = files.flatMap(file => [file.filename, ...(file.previous_filename ? [file.previous_filename] : [])]);
   // The retired service is absent from the Server image. Its deletion must not start a rollout.
   if (paths.some(retiredAudioPath)) {
@@ -87,10 +109,9 @@ export async function testReleaseIntent(context, read) {
     input: JSON.stringify(files.map(file => [file.filename, file.previous_filename ?? file.filename])), encoding: 'utf8',
   }).trim();
   if (scope === 'voiceprint') return { lane: 'voiceprint', deploy: true, reason: 'independent-voiceprint-service' };
-  if (scope !== 'server') fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  if (scope !== 'server' || !paths.every(noApplicationChange)) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   if (context.eventName === 'workflow_dispatch') return { deploy: true, reason: 'explicit-dispatch' };
-  if (paths.every(noApplicationChange)) return { deploy: false, reason: 'no-application-change' };
-  fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  return { deploy: false, reason: 'no-application-change' };
 }
 
 export async function verifyVoiceprintCi(target, read, wait = delay) {
@@ -115,6 +136,7 @@ export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetc
   const intent = await testReleaseIntent({ ...context, expectedTargetSha: revision.targetSha }, read);
   if (context.maintenanceRun && (!intent.deploy || intent.lane === 'voiceprint')) fail('TEST_RELEASE_MAINTENANCE_PLAN_REQUIRED');
   if (!intent.deploy) return { ...revision, ...intent };
+  if (intent.reason === 'explicit-dispatch') verifyRecoveryRange(revision.targetSha);
   if (intent.lane === 'voiceprint') {
     await verifyVoiceprintCi(revision.targetSha, read);
     return { ...revision, ...intent };
