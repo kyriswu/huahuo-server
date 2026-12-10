@@ -9,6 +9,8 @@ import { WorkspaceService } from '../modules/workspaces/service.js';
 import { registerIdentityRoutes } from '../modules/identity/routes.js';
 import { BillingService } from '../modules/billing/service.js';
 import { registerBillingRoutes } from '../modules/billing/routes.js';
+import { registerRecorderMembershipRedemption } from '../modules/membership-redemption/routes.js';
+import { RecorderMembershipRedemption } from '../modules/membership-redemption/service.js';
 import { StorageService } from '../modules/storage/service.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
@@ -89,6 +91,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerIdentityRoutes(app,identity,new WorkspaceService(pool,options.config.appTokenSecret!,resourceClaims));
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);
+ registerRecorderMembershipRedemption(app,new RecorderMembershipRedemption(billing));
  const storageService = new StorageService(pool,options.config,undefined,uploads);
  let audioPreparation: AudioPreparationClient | undefined;
  // Internal business callers decide what to do with the file. Preparation creates no asset or ASR task.
@@ -111,7 +114,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
- registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
+ registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!,options.config.billingMode !== 'disabled'));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});

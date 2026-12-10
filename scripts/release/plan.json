@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "id": "20261209-xiaoyuzhou-audio-worker",
-  "baseRevision": "a530a0eb573241dd3ec15720c74dd19344412db8",
+  "id": "20261210-recorder-membership-redemption",
+  "baseRevision": "db5071320dad98d2eaf5a92decf665ba619ec88c",
   "services": [
-    "worker"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0027_recorder_membership_redemption.sql"],
+    "verifySql": "scripts/release/changes/20261210-recorder-membership-redemption/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "小宇宙链接复用现有媒体导入、转写和纲要队列，无数据库结构变更或历史回填。"
+      "reason": "新建空的兑换码与会员发放记录表。码卡在独立内部发码操作登记，既有绑定和会员无需回填。"
     }
   },
   "configuration": {
