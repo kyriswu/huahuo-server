@@ -130,6 +130,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
+    const recorderCodes = (await readFile('scripts/release/changes/20261210-recorder-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const checkAs = (role: string, stage: string, assertions = sql) => `SET LOCAL ROLE ${role};
       SELECT '${stage}', bool_and(ok) FROM (${assertions}) AS checks; RESET ROLE;`;
     const table = 'public.funasr_ack_node_pools';
@@ -172,6 +173,17 @@ describe('release database gates on real isolated PostgreSQL', () => {
       REVOKE fixture_rds_platform FROM huahuo_normal;
       REVOKE UPDATE ON ${table} FROM huahuo_normal;
       ${checkAs('huahuo_normal', 'missing runtime capacity write')}
+      GRANT SELECT ON public.recorder_redemption_codes TO fixture_rds_platform;
+      GRANT SELECT, INSERT ON public.member TO huahuo_normal;
+      GRANT SELECT ON public.recorder_redemption_codes TO huahuo_normal;
+      GRANT UPDATE(grant_id, updated_at) ON public.recorder_redemption_codes TO huahuo_normal;
+      ${checkAs('huahuo_normal', 'redemption uses ordinary runtime', recorderCodes)}
+      ${checkAs('huahuo_admin', 'redemption platform account used as runtime', recorderCodes)}
+      REVOKE UPDATE(grant_id) ON public.recorder_redemption_codes FROM huahuo_normal;
+      ${checkAs('huahuo_normal', 'redemption missing runtime write', recorderCodes)}
+      GRANT UPDATE(grant_id) ON public.recorder_redemption_codes TO huahuo_normal;
+      GRANT SELECT(redemption_code) ON public.recorder_redemption_codes TO PUBLIC;
+      ${checkAs('huahuo_normal', 'redemption public column grant', recorderCodes)}
       ROLLBACK;`;
     const result = execFileSync('docker', ['exec', '-i', container, 'psql', '-XqAt',
       '-v', 'ON_ERROR_STOP=1', '-U', 'huahuo_bootstrap', '-d', database], { input, encoding: 'utf8', timeout: 15000 });
@@ -182,6 +194,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
       'inherited read cannot replace explicit grant|f', 'extra control column|f', 'public control column|f',
       'restored explicit grants|t', 'privileged runtime|f', 'runtime inherits platform permissions|f',
       'missing runtime capacity write|f',
+      'redemption uses ordinary runtime|t', 'redemption platform account used as runtime|f',
+      'redemption missing runtime write|f', 'redemption public column grant|f',
     ]);
   });
   it('does not initialize or recreate migration history when the target has no history table', async () => {
