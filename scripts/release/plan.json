@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "id": "20261210-app-config-json-download",
-  "baseRevision": "7428bb664c20cb6bf662da26e0595d2a66539ccc",
-  "services": ["api-server"],
+  "id": "20261210-h5-legal-pages",
+  "baseRevision": "ead5408c6c6af494b06dab685731ed20fa666135",
+  "services": ["h5"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "下载接口读取现有已发布配置并校验 JSON 中的文件引用，无需更新数据或结构。"
+      "reason": "H5 首页、用户协议和隐私政策只更新静态页面资源，无需更新数据或结构。"
     }
   },
   "configuration": {
