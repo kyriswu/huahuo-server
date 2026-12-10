@@ -10,6 +10,8 @@
 
 #170 由测试负责人选定窗口、确认独立写入停止后，从受保护 main 新发起 `maintenance` 并填写完整 test SHA。数据库与 API 兼容声明保留为 `false`。普通 CI 和常规恢复继续遵循各自的资格检查。
 
+同一次维护运行核对迁移账本、各角色镜像和入口健康后，自动记录已部署 SHA。业务方可以随时抽测和反馈。发现问题时，以实际部署的 SHA 为基准准备修复 PR，兼容的小修合入 `test` 并通过 CI 后自动发布。机器检查中断时，先核对实际账本、容器和入口状态，再决定恢复步骤。详见 [main 的测试维护手册](https://github.com/kyriswu/huahuo-server/blob/main/docs/runbooks/test-server-release.md#170-维护接入)。
+
 ## ACK 发布恢复条件
 
 1. 在目标云账号确认共享 GitHub OIDC Provider `github-actions`、Server 专用 RAM 角色和 Node01 固定云助手命令匹配。角色信任要求本仓库的 `environment:test` OIDC subject。
