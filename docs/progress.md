@@ -866,7 +866,7 @@ Typecheck、Lint、Build、27文件229项unit/contract、10文件115项隔离PG/
 
 ## v0.3.0 录音卡会员兑换（本地验收）
 
-支持内部 FF1 批量发码、设备登记、App 手动兑换与换绑领取。迁移 0027 增加兑换码和发放记录，按设备在一个事务中核销并更新账号会员。单元与契约 1,455 项通过，隔离 PostgreSQL 和 Redis 集成 624 项通过、9 项跳过。 [接口与验收](acceptance/recorder-membership-redemption.md)
+超级管理员可在后台按填写的数量和天数批量生成 12 位随机兑换码，并查看分页列表和核销状态。登录账号按登记天数兑换，每码核销一次。增量迁移 0028、0029 切换发放记录和兑换码表，0030 补充后台权限与列表索引。代码已在本地实现，App 独立输入入口和测试环境发布待接入。 [接口与验收](acceptance/recorder-membership-redemption.md)
 
 ## 原生 test 自动发布与 main 准备（候选）
 

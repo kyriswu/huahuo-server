@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
+import { transaction } from '../../src/modules/identity/store.js';
+import { issueRecorderRedemptionCodes } from '../../src/modules/membership-redemption/issuance.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -14,6 +16,7 @@ const migrator = loadTestConfig('migrate', { ...process.env, DATABASE_URL: migra
 const root = poolFor(migrator);
 const bindPath = '/api/v1/recorder-bindings';
 const redemptionPath = '/api/v1/membership/redemptions';
+const dayMs = 24 * 60 * 60 * 1_000;
 const env = {
   ...process.env, ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent',
   APP_TOKEN_SECRET: 'recorder-membership-integration'.repeat(2), APP_PUBLIC_BASE_URL: 'http://api.test',
@@ -29,13 +32,10 @@ async function account() {
 }
 type Account = Awaited<ReturnType<typeof account>>;
 const writeHeaders = (user: Account) => ({ ...user.headers, 'x-idempotency-key': randomUUID() });
-const randomBody = () => randomBytes(5).toString('hex').toUpperCase().slice(0, 9);
 
-async function issuedCard() {
-  const deviceId = '0' + randomBody();
-  const code = '1A' + randomBody();
-  await root.query('INSERT INTO recorder_redemption_codes(device_id,redemption_code) VALUES ($1,$2)', [deviceId, code]);
-  return { deviceId, code };
+async function issuedCode(grantDays = 7) {
+  const [card] = await transaction(root, tx => issueRecorderRedemptionCodes(tx, 1, grantDays));
+  return card!.redemption_code;
 }
 
 async function bind(user: Account, deviceId: string) {
@@ -44,21 +44,14 @@ async function bind(user: Account, deviceId: string) {
     payload: { deviceId, transferMode: 'manual', bindingCode: '000381' },
   });
   expect(response.statusCode, response.body).toBe(200);
-  return response.json<{ data: { bindingId: string; membershipRedemptionEligible?: boolean } }>().data;
+  const binding = response.json().data;
+  expect(binding).not.toHaveProperty('membershipRedemptionEligible');
+  return binding.bindingId as string;
 }
 
-async function unbind(user: Account, bindingId: string) {
-  const response = await api.inject({
-    method: 'DELETE', url: bindPath + '/' + bindingId, headers: writeHeaders(user),
-  });
-  expect(response.statusCode, response.body).toBe(200);
-}
-
-const redeem = (user: Account, redemptionCode: string) =>
-  api.inject({ method: 'POST', url: redemptionPath, headers: user.headers, payload: { redemptionCode } });
-const redemptionEligibility = async (user: Account, deviceId: string) => (await api.inject({
-  url: bindPath, query: { deviceId }, headers: user.headers,
-})).json<{ data: { items: { membershipRedemptionEligible?: boolean }[] } }>().data.items[0]?.membershipRedemptionEligible;
+const redeem = (user: Account, redemptionCode: string, app = api) =>
+  app.inject({ method: 'POST', url: redemptionPath, headers: user.headers, payload: { redemptionCode } });
+const useState = async (code: string) => (await root.query('SELECT grant_id FROM redemption_codes WHERE redemption_code=$1', [code])).rows;
 
 interface Receipt {
   grantId: string;
@@ -67,7 +60,7 @@ interface Receipt {
   expiresAt: string;
 }
 
-describe('recorder membership redemption against isolated PostgreSQL and Redis', () => {
+describe('independent membership redemption against isolated PostgreSQL and Redis', () => {
   beforeAll(async () => {
     await migrate(migrator);
     api = await buildApiServer({ config: loadTestConfig('api-server', { ...env, BILLING_MODE: 'development' }) });
@@ -78,132 +71,149 @@ describe('recorder membership redemption against isolated PostgreSQL and Redis',
     finally { await root.end(); }
   });
 
-  it('validates auth, request body, issuance and active ownership', async () => {
-    const [user, card] = await Promise.all([account(), issuedCard()]);
-    const request = { method: 'POST', url: redemptionPath, payload: { redemptionCode: card.code } } as const;
+  it('requires login, rejects legacy formats, and distinguishes unregistered codes', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode()]);
+    const request = { method: 'POST', url: redemptionPath, payload: { redemptionCode: code } } as const;
     expect((await api.inject(request)).statusCode).toBe(401);
-    expect((await api.inject({ ...request, headers: user.headers, payload: {
-      redemptionCode: card.code, bindingId: randomUUID(),
-    } })).statusCode).toBe(400);
-    for (const invalid of ['1-A123-ABCDE', '2A1234ABCDE', '1Ａ1234ABCDE']) {
-      expect((await redeem(user, invalid)).statusCode).toBe(400);
+    const invalidBody = await api.inject({ ...request, headers: user.headers, payload: {
+      redemptionCode: code, bindingId: randomUUID(),
+    } });
+    expect(invalidBody.statusCode).toBe(400);
+    expect(invalidBody.json().error.code).toBe('BAD_REQUEST');
+
+    for (const input of ['1-ABCDE-F2345', '1ABCDE23456', '7KF2-D9C4-RX8Q', '7KF2D9C4RX8O', '7KF2D9C4RX8K']) {
+      const invalid = await redeem(user, input);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().error.code).toBe('RECORDER_REDEMPTION_CODE_INVALID');
     }
-    for (const code of [card.code, '1F' + randomBody()]) {
-      const unavailable = await redeem(user, code);
-      expect(unavailable.statusCode).toBe(404);
-      expect(unavailable.json().error.code).toBe('RECORDER_REDEMPTION_UNAVAILABLE');
-    }
-    await bind(user, card.deviceId);
-    const disabled = await disabledApi.inject({ ...request, headers: user.headers });
+    const unavailable = await redeem(user, 'ZZZZZZZZZZZZ');
+    expect(unavailable.statusCode).toBe(404);
+    expect(unavailable.json().error.code).toBe('RECORDER_REDEMPTION_UNAVAILABLE');
+
+    const disabled = await redeem(user, code, disabledApi);
     expect(disabled.statusCode).toBe(503);
-    expect((await root.query('SELECT grant_id FROM recorder_redemption_codes WHERE device_id=$1',
-      [card.deviceId])).rows).toEqual([{ grant_id: null }]);
+    expect(disabled.json().error.code).toBe('BILLING_NOT_CONFIGURED');
+    expect(await useState(code)).toEqual([{ grant_id: null }]);
   });
 
-  it('lets the new owner claim an unused card and retains the original grant after another transfer', async () => {
-    const [original, recipient, card] = await Promise.all([account(), account(), issuedCard()]);
-    const originalBinding = await bind(original, card.deviceId);
-    expect(originalBinding.membershipRedemptionEligible).toBe(true);
-    await unbind(original, originalBinding.bindingId);
-
-    const recipientBinding = await bind(recipient, card.deviceId);
-    expect(recipientBinding.membershipRedemptionEligible).toBe(true);
-    expect(await redemptionEligibility(recipient, card.deviceId)).toBe(true);
-    expect((await redeem(original, card.code)).json().error.code).toBe('RECORDER_REDEMPTION_UNAVAILABLE');
-    const printed = ('1-' + card.code.slice(1, 6) + '-' + card.code.slice(6)).toLowerCase();
-    const first = await redeem(recipient, printed);
+  it('issues exactly seven days to an unbound account and preserves the original receipt', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode(7)]);
+    const first = await redeem(user, ' ' + code.toLowerCase() + ' ');
     expect(first.statusCode, first.body).toBe(200);
     const receipt = first.json<{ data: Receipt }>().data;
-    expect(receipt).toEqual({ grantId: expect.any(String), levelCode: 'pro', startsAt: expect.any(String), expiresAt: expect.any(String) });
-    expect(Date.parse(receipt.expiresAt)).toBeGreaterThan(Date.parse(receipt.startsAt));
-    expect((await redeem(recipient, card.code)).json().data).toEqual(receipt);
-    expect(await redemptionEligibility(recipient, card.deviceId)).toBe(false);
+    expect(Date.parse(receipt.expiresAt) - Date.parse(receipt.startsAt)).toBe(7 * dayMs);
+    expect((await redeem(user, code)).json().data).toEqual(receipt);
+    expect((await redeem(user, code, disabledApi)).json().data).toEqual(receipt);
     expect((await root.query(
-      `SELECT m.user_id,m.source_kind,m.level_code,m.starts_at,m.expires_at,g.status,g.expires_at AS current_expiry
-        FROM recorder_redemption_codes r
-        JOIN member m ON m.grant_id=r.grant_id
-        JOIN account_memberships g ON g.user_id=m.user_id WHERE r.device_id=$1`, [card.deviceId],
-    )).rows).toEqual([{ user_id: recipient.userId, source_kind: 'recorder_card_redemption', level_code: 'pro',
+      `SELECT g.user_id,g.source_kind,g.level_code,g.starts_at,g.expires_at,m.status,m.expires_at AS current_expiry
+        FROM redemption_codes r
+        JOIN membership_grants g ON g.grant_id=r.grant_id
+        JOIN account_memberships m ON m.user_id=g.user_id WHERE r.redemption_code=$1`, [code],
+    )).rows).toEqual([{ user_id: user.userId, source_kind: 'recorder_card_redemption', level_code: 'pro',
       starts_at: new Date(receipt.startsAt), expires_at: new Date(receipt.expiresAt),
       status: 'active', current_expiry: new Date(receipt.expiresAt) }]);
-    expect((await root.query('SELECT lot_id FROM credit_lots WHERE user_id=$1', [recipient.userId])).rows)
-      .toEqual([]);
-
-    await unbind(recipient, recipientBinding.bindingId);
-    expect((await bind(original, card.deviceId)).membershipRedemptionEligible).toBe(false);
-    const used = await redeem(original, card.code);
-    expect(used.statusCode).toBe(409);
-    expect(used.json().error.code).toBe('RECORDER_REDEMPTION_USED');
-    expect(used.body).not.toContain(recipient.userId);
-    expect((await root.query('SELECT user_id FROM member WHERE user_id=ANY($1::uuid[])',
-      [[original.userId, recipient.userId]])).rows).toEqual([{ user_id: recipient.userId }]);
+    expect((await root.query('SELECT lot_id FROM credit_lots WHERE user_id=$1', [user.userId])).rows).toEqual([]);
   });
 
-  it('returns the same three-month receipt for concurrent requests', async () => {
-    const [user, card] = await Promise.all([account(), issuedCard()]);
-    await bind(user, card.deviceId);
-    const results = await Promise.all([redeem(user, card.code), redeem(user, card.code), redeem(user, card.code)]);
+  it('keeps bindings independent and returns the original receipt after a device transfer', async () => {
+    const [holder, nextAccount, code] = await Promise.all([account(), account(), issuedCode()]);
+    const deviceId = randomBytes(5).toString('hex').toUpperCase();
+    const bindingId = await bind(holder, deviceId);
+    const bindings = await api.inject({ url: bindPath, headers: holder.headers });
+    expect(bindings.json().data.items[0]).not.toHaveProperty('membershipRedemptionEligible');
+    const valid = await redeem(nextAccount, code);
+    expect(valid.statusCode, valid.body).toBe(200);
+    const unbound = await api.inject({ method: 'DELETE', url: bindPath + '/' + bindingId, headers: writeHeaders(holder) });
+    expect(unbound.statusCode, unbound.body).toBe(200);
+    await bind(nextAccount, deviceId);
+    expect((await redeem(nextAccount, code)).json().data).toEqual(valid.json().data);
+    const used = await redeem(holder, code);
+    expect(used.statusCode, used.body).toBe(409);
+    expect(used.json().error.code).toBe('RECORDER_REDEMPTION_USED');
+    expect(used.body).not.toContain(nextAccount.userId);
+  });
+
+  it('returns a single one-day receipt for concurrent retries by one account', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode(1)]);
+    const results = await Promise.all([redeem(user, code), redeem(user, code), redeem(user, code)]);
     for (const result of results) expect(result.statusCode, result.body).toBe(200);
     const receipts = results.map(result => result.json<{ data: Receipt }>().data);
     const receipt = receipts[0]!;
     expect(receipts).toEqual([receipt, receipt, receipt]);
-    const expected = await root.query<{ expires_at: Date }>(
-      "SELECT (($1::timestamptz AT TIME ZONE 'UTC') + INTERVAL '3 months') AT TIME ZONE 'UTC' AS expires_at",
-      [receipt.startsAt],
-    );
-    expect(receipt.expiresAt).toBe(expected.rows[0]!.expires_at.toISOString());
-    expect((await root.query('SELECT grant_id FROM member WHERE user_id=$1', [user.userId])).rows)
+    expect(Date.parse(receipt.expiresAt) - Date.parse(receipt.startsAt)).toBe(dayMs);
+    expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=$1', [user.userId])).rows)
       .toEqual([{ grant_id: receipt.grantId }]);
-    const membership = await api.inject({ url: '/api/v1/membership', headers: user.headers });
-    expect(membership.json().data.membership)
-      .toMatchObject({ levelCode: 'pro', status: 'active', expiresAt: receipt.expiresAt });
   });
 
-  it('serializes two separately issued cards redeemed by the same account', async () => {
-    const [user, first, second] = await Promise.all([account(), issuedCard(), issuedCard()]);
-    await bind(user, first.deviceId);
-    await bind(user, second.deviceId);
-    const results = await Promise.all([redeem(user, first.code), redeem(user, second.code)]);
+  it('allows only one of two concurrent accounts to claim the same code', async () => {
+    const [first, second, code] = await Promise.all([account(), account(), issuedCode()]);
+    const results = await Promise.all([redeem(first, code), redeem(second, code)]);
+    expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
+    const accepted = results.find(result => result.statusCode === 200)!;
+    const refused = results.find(result => result.statusCode === 409)!;
+    expect(refused.json().error.code).toBe('RECORDER_REDEMPTION_USED');
+    const receipt = accepted.json<{ data: Receipt }>().data;
+    expect(await useState(code)).toEqual([{ grant_id: receipt.grantId }]);
+    expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=ANY($1::uuid[])',
+      [[first.userId, second.userId]])).rows).toEqual([{ grant_id: receipt.grantId }]);
+  });
+
+  it('serializes distinct codes for one account while membership stacking is pending', async () => {
+    const [user, first, second] = await Promise.all([account(), issuedCode(7), issuedCode(30)]);
+    const results = await Promise.all([redeem(user, first), redeem(user, second)]);
     expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
     const accepted = results.find(result => result.statusCode === 200)!;
     const refused = results.find(result => result.statusCode === 409)!;
     const receipt = accepted.json<{ data: Receipt }>().data;
     expect(refused.json().error.code).toBe('RECORDER_MEMBERSHIP_CONFLICT');
-    expect((await root.query('SELECT grant_id FROM member WHERE user_id=$1', [user.userId])).rows)
+    expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=$1', [user.userId])).rows)
       .toEqual([{ grant_id: receipt.grantId }]);
-    const codes = await root.query(
-      'SELECT grant_id FROM recorder_redemption_codes WHERE device_id=ANY($1::text[])', [[first.deviceId, second.deviceId]],
-    );
-    expect(codes.rows).toEqual(expect.arrayContaining([{ grant_id: null }, { grant_id: receipt.grantId }]));
+    expect((await root.query('SELECT grant_id FROM redemption_codes WHERE redemption_code=ANY($1::text[])',
+      [[first, second]])).rows).toEqual(expect.arrayContaining([{ grant_id: null }, { grant_id: receipt.grantId }]));
   });
 
-  it.each(['pro', 'max', 'pilot_paid'])('keeps a valid %s membership and leaves the code unused on conflict', async level => {
-    const [user, card] = await Promise.all([account(), issuedCard()]);
-    await bind(user, card.deviceId);
+  it.each(['pro', 'max', 'pilot_paid'])('keeps existing %s benefits and leaves the code usable', async level => {
+    const [user, code] = await Promise.all([account(), issuedCode()]);
     const expiry = level === 'pilot_paid' ? null : new Date(Date.UTC(new Date().getUTCFullYear() + 1, 1, 1));
     await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at)
       VALUES ($1,$2,$3,'active','credit-policy-v1','fixture',$4)`, [randomUUID(), user.userId, level, expiry]);
-    const rejected = await redeem(user, card.code);
+    const rejected = await redeem(user, code);
     expect(rejected.statusCode, rejected.body).toBe(409);
     expect(rejected.json().error.code).toBe('RECORDER_MEMBERSHIP_CONFLICT');
-    expect((await root.query('SELECT grant_id FROM recorder_redemption_codes WHERE device_id=$1',
-      [card.deviceId])).rows).toEqual([{ grant_id: null }]);
-    expect((await root.query('SELECT grant_id FROM member WHERE user_id=$1', [user.userId])).rows).toEqual([]);
+    expect(await useState(code)).toEqual([{ grant_id: null }]);
+    expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=$1', [user.userId])).rows).toEqual([]);
     expect((await root.query('SELECT level_code,expires_at FROM account_memberships WHERE user_id=$1',
       [user.userId])).rows).toEqual([{ level_code: level, expires_at: expiry }]);
+    const recipient = await account();
+    expect((await redeem(recipient, code)).statusCode).toBe(200);
   });
 
-  it('lets an expired membership redeem and reports the new active entitlement', async () => {
-    const [user, card] = await Promise.all([account(), issuedCard()]);
-    await bind(user, card.deviceId);
+  it('lets an expired member redeem and reports the configured new 30-day entitlement', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode(30)]);
     const oldExpiry = new Date('2020-01-01T00:00:00.000Z');
     await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at)
       VALUES ($1,$2,'pro','active','credit-policy-v1','fixture',$3)`, [randomUUID(), user.userId, oldExpiry]);
     const membership = () => api.inject({ url: '/api/v1/membership', headers: user.headers });
     expect((await membership()).json().data.membership).toMatchObject({ status: 'expired', expiresAt: oldExpiry.toISOString() });
-    const accepted = await redeem(user, card.code);
+    const accepted = await redeem(user, code);
     expect(accepted.statusCode, accepted.body).toBe(200);
     const receipt = accepted.json<{ data: Receipt }>().data;
+    expect(Date.parse(receipt.expiresAt) - Date.parse(receipt.startsAt)).toBe(30 * dayMs);
     expect((await membership()).json().data.membership).toMatchObject({ status: 'active', expiresAt: receipt.expiresAt });
+  });
+
+  it('rolls back both membership writes when the code cannot be marked used', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode()]);
+    await root.query('REVOKE UPDATE(updated_at) ON public.redemption_codes FROM huahuo_api');
+    try {
+      const failed = await redeem(user, code);
+      expect(failed.statusCode, failed.body).toBe(500);
+      expect(await useState(code)).toEqual([{ grant_id: null }]);
+      expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=$1', [user.userId])).rows).toEqual([]);
+      expect((await root.query('SELECT membership_id FROM account_memberships WHERE user_id=$1', [user.userId])).rows).toEqual([]);
+    } finally {
+      await root.query('GRANT UPDATE(updated_at) ON public.redemption_codes TO huahuo_api');
+    }
+    expect((await redeem(user, code)).statusCode).toBe(200);
   });
 });

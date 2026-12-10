@@ -114,7 +114,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
- registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!,options.config.billingMode !== 'disabled'));
+ registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});

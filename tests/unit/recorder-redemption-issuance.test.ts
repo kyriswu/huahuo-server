@@ -1,61 +1,59 @@
 import { EventEmitter } from 'node:events';
-import { FF1 } from '@noble/ciphers/ff1.js';
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  generateRecorderRedemptionCode, issueRecorderRedemptionCodes, parseRecorderIssuanceDevices,
-} from '../../src/modules/membership-redemption/issuance.js';
+import { transaction } from '../../src/modules/identity/store.js';
+import { normalizeRedemptionCode, redemptionCodeAlphabet } from '../../src/modules/membership-redemption/code-format.js';
+import { issueRecorderRedemptionCodes } from '../../src/modules/membership-redemption/issuance.js';
 
-const sampleKey = Buffer.from('2b7e151628aed2a6abf7158809cf4f3c', 'hex');
-const sampleSn = '0A7K9M2XQ4';
-const sampleCode = '1TNBSEGEV90';
+const sampleCode = '7KF2D9C4RX8Q';
 
-function stubIssueDatabase(rows: object[]) {
-  const query = vi.fn<(sql: string, args?: unknown[]) => Promise<{ rows: object[] }>>(
-    async sql => ({ rows: sql.startsWith('SELECT device_id') ? rows : [] }),
-  );
-  const release = vi.fn();
-  const client = Object.assign(new EventEmitter(), { query, release });
-  const pool = { connect: async () => client } as unknown as pg.Pool;
-  return { pool, query };
+function stubIssueDatabase(conflict: (attempt: number) => boolean) {
+  let attempts = 0;
+  const query = vi.fn(async (sql: string, params?: [string[], number]) => {
+    if (!sql.startsWith('INSERT')) return { rows: [] };
+    attempts++;
+    if (conflict(attempts)) return { rows: [] };
+    const [codes, grantDays] = params!;
+    return { rows: codes.map(redemptionCode => ({ redemption_code: redemptionCode, grant_days: grantDays })) };
+  });
+  const client = Object.assign(new EventEmitter(), { query, release: vi.fn() });
+  const pool = { connect: vi.fn(async () => client) } as unknown as pg.Pool;
+  return { pool, query, tx: client as unknown as pg.PoolClient };
 }
 
-describe('recorder redemption V1 issuance', () => {
-  it('uses an FF1 implementation that agrees with the NIST radix-36 AES-128 sample', () => {
-    // NIST FF1 samples, sample 3.
-    const tweak = Buffer.from('7777pqrs777', 'ascii');
-    const input = Array.from({ length: 19 }, (_value, index) => index);
-    expect(FF1(36, sampleKey, tweak).encrypt(input)).toEqual([
-      10, 9, 29, 31, 4, 0, 22, 21, 21, 9, 20, 13, 30, 5, 0, 9, 14, 30, 22,
-    ]);
-    expect(generateRecorderRedemptionCode(sampleSn, sampleKey)).toBe(sampleCode);
-    expect(() => generateRecorderRedemptionCode(sampleSn, new Uint8Array(32))).toThrow('INVALID_KEY');
+describe('recorder redemption code issuance', () => {
+  it('normalizes only the new ASCII format', () => {
+    expect(normalizeRedemptionCode(' ' + sampleCode.toLowerCase() + ' ')).toBe(sampleCode);
+    for (const invalid of ['1-7KF2D-9C4RX', '7KF2D9C4RX8O', '7KF2D9C4RX8K', '7KF2D9C4RX8ſ', '7KF2D9C4RX8', '７KF2D9C4RX8Q']) {
+      expect(normalizeRedemptionCode(invalid)).toBeUndefined();
+    }
   });
 
-  it('keeps leading zeroes, de-duplicates input and rejects invalid serials before writing', () => {
-    expect(parseRecorderIssuanceDevices(`${sampleSn}\r\n0000000001\r\n${sampleSn}\r\n`)).toEqual([sampleSn, '0000000001']);
-    expect(() => parseRecorderIssuanceDevices(`${sampleSn}\nshort\n`)).toThrow('INVALID_SN_LIST');
-    expect(() => generateRecorderRedemptionCode(`${sampleSn}\n`, sampleKey)).toThrow('INVALID_SN_LIST');
-  });
-
-  it('exports printable codes after a committed registration and skips already redeemed rows', async () => {
-    const redeemedSn = '0000000001';
-    const { pool, query } = stubIssueDatabase([
-      { device_id: redeemedSn, redemption_code: generateRecorderRedemptionCode(redeemedSn, sampleKey), grant_id: 'used' },
-      { device_id: sampleSn, redemption_code: sampleCode, grant_id: null },
-    ]);
-    await expect(issueRecorderRedemptionCodes(pool, [sampleSn, redeemedSn], sampleKey))
-      .resolves.toEqual([{ deviceId: sampleSn, printCode: '1-TNBSE-GEV90' }]);
-    expect(query.mock.calls[1]?.[0]).toContain('ON CONFLICT (device_id) DO NOTHING');
-    expect(query.mock.calls[1]?.[1]).toEqual([[sampleSn, redeemedSn], [sampleCode, generateRecorderRedemptionCode(redeemedSn, sampleKey)]]);
+  it('generates replacements for collided codes and commits the filled batch', async () => {
+    const { pool, query } = stubIssueDatabase(attempt => attempt === 1);
+    const cards = await transaction(pool, tx => issueRecorderRedemptionCodes(tx, 4, 7));
+    expect(cards).toHaveLength(4);
+    expect(new Set(cards.map(card => card.redemption_code)).size).toBe(4);
+    expect(cards.every(card => card.grant_days === 7 && [...card.redemption_code].every(char => redemptionCodeAlphabet.includes(char))
+      && card.redemption_code.length === 12)).toBe(true);
+    const inserts = query.mock.calls.filter(([sql]) => sql.startsWith('INSERT'));
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0]?.[0]).toContain('ON CONFLICT (redemption_code) DO NOTHING');
     expect(query.mock.calls.at(-1)?.[0]).toBe('COMMIT');
   });
 
-  it('rolls back the batch on an existing mismatched code', async () => {
-    const { pool, query } = stubIssueDatabase([
-      { device_id: sampleSn, redemption_code: '10000000000', grant_id: null },
-    ]);
-    await expect(issueRecorderRedemptionCodes(pool, [sampleSn], sampleKey)).rejects.toThrow('RECORDER_REDEMPTION_ISSUE_CONFLICT');
+  it('rolls back when a batch cannot be filled after repeated collisions', async () => {
+    const { pool, query } = stubIssueDatabase(() => true);
+    await expect(transaction(pool, tx => issueRecorderRedemptionCodes(tx, 1, 7))).rejects.toThrow('REDEMPTION_ISSUE_UNAVAILABLE');
     expect(query.mock.calls.at(-1)?.[0]).toBe('ROLLBACK');
+  });
+
+  it('rejects an invalid quantity or duration before writing codes', async () => {
+    const { tx, query } = stubIssueDatabase(() => false);
+    await expect(issueRecorderRedemptionCodes(tx, 0, 7)).rejects.toThrow('INVALID_COUNT');
+    for (const days of [0, -7, 1.5, Infinity, 2_147_483_647]) {
+      await expect(issueRecorderRedemptionCodes(tx, 1, days)).rejects.toThrow('INVALID_GRANT_DAYS');
+    }
+    expect(query).not.toHaveBeenCalled();
   });
 });

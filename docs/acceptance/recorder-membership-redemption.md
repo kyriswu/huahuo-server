@@ -1,52 +1,51 @@
 # v0.3.0 录音卡会员兑换
 
-录音卡随盒附实体兑换码。用户绑定设备后手动输入卡面码，服务端按完整码找到设备 SN，核验登录账号当前有效绑定这台设备。未核销的设备换绑后由当前账号兑换。已发放会员归原领取账号，每台设备只能发放一次。
+录音卡随盒附实体兑换码。任意登录账号可手动提交已登记且未核销的码，领取该码登记的会员天数。服务端按成功核销的登录账号记录权益归属，同一个码只发放一次。
 
-[飞书后端设计](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf) · [Figma 录音卡会员赠送页面](https://www.figma.com/design/9Ft5SlWWUABP0sDJ1e2NGL/?node-id=1963-14389)
+[飞书后端设计](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf)
 
 ## App 对接
 
 | 接口 | 请求和响应 |
 | --- | --- |
-| `POST /api/v1/recorder-bindings` · `GET /api/v1/recorder-bindings` | 账务启用时，绑定结果或列表项增加可选的 `membershipRedemptionEligible`。设备已登记且未核销时为 `true`。客户端可据此显示输入入口。 |
-| `POST /api/v1/membership/redemptions` | 请求体为 `{"redemptionCode":"1-5YUY9-6WG36"}`，沿用客户端鉴权。成功响应的 `data` 包含 `grantId`、`levelCode`、`startsAt`、`expiresAt`。同一账号仍有效绑定该卡时，重试返回原回执。 |
-| `GET /api/v1/membership` | 返回当前权益。到期的 `active` 或 `grace_period` 会员在读取时显示为 `expired`，额度查询采用相同会员状态。 |
+| `POST /api/v1/membership/redemptions` | 只接收 `{"redemptionCode":"7K4MR9X3P6QT"}`，使用 App Bearer 登录鉴权。成功返回 `grantId`、`levelCode`、`startsAt` 和 `expiresAt`。原领取账号重复提交同一码时返回原回执。 |
+| `GET /api/v1/membership` | 查询当前账号权益。到期的 `active` 或 `grace_period` 状态读取为 `expired`。 |
+| `GET /api/v1/recorder-bindings`、`POST /api/v1/recorder-bindings` | 移除可选字段 `membershipRedemptionEligible`。App 从独立于设备绑定的入口提交兑换请求。 |
 
-兑换支持完整 V1 码或半角横线分组，英文字母大小写均可。POST 兑换时锁定绑定行、兑换码行及账号会员行，在一个事务内新增 `member`、回填 `grant_id` 并更新当前权益。
+卡面使用 12 位连续字母及数字，排除易混淆的 `0`、`1`、`I`、`L`、`O`。服务端去掉首尾空白，接受 ASCII 大小写输入并统一转成大写。用户不能通过请求指定天数或领取账号。
 
 | HTTP | 业务码及处理 |
 | --- | --- |
-| 400 | `RECORDER_REDEMPTION_CODE_INVALID` 表示卡面码格式错误。请求结构校验沿用统一错误。 |
-| 401 | 登录态或会话无效。 |
-| 404 | `RECORDER_REDEMPTION_UNAVAILABLE` 表示码未登记或当前没有本人有效绑定。 |
-| 409 | `RECORDER_REDEMPTION_USED` 表示设备已发放给其他账号。 `RECORDER_MEMBERSHIP_CONFLICT` 表示账号有现存付费权益，兑换码仍可用。 |
-| 503 | `BILLING_NOT_CONFIGURED` 或 `BILLING_POLICY_UNAVAILABLE` 表示账务功能或对应策略未就绪。 |
+| 400 | `RECORDER_REDEMPTION_CODE_INVALID` 表示兑换码格式错误。请求体结构错误沿用 `BAD_REQUEST`。 |
+| 401 | 登录凭证无效或会话失效。 |
+| 404 | `RECORDER_REDEMPTION_UNAVAILABLE` 表示格式正确但未登记。 `USER_NOT_FOUND` 表示待发放权益的登录账号已不可用。 |
+| 409 | `RECORDER_REDEMPTION_USED` 表示该码已由其他账号核销。 `RECORDER_MEMBERSHIP_CONFLICT` 表示当前权益暂无法合并，兑换码保持未核销。 |
+| 503 | `BILLING_NOT_CONFIGURED` 或 `BILLING_POLICY_UNAVAILABLE` 表示发放所需的账务配置未就绪，修复后可重试。 |
 
-App 基线为 `../huahuo-ai@535fcb2`。已核对 `lib/features/cd_record_card/data/cd_recorder_bindings_repository.dart` 的响应解析、`lib/features/cd_record_card/cd_account_recorder_pairing_flow.dart` 的绑卡成功回调和 `lib/features/home/presentation/cd_home_page.dart` 的设备详情入口。原型有手动输入和稍后兑换。App 仍待接入新的资格字段和兑换请求。
+首次发放从核销成功时开始，每天按 24 小时计算。服务端按码锁行，在一个事务内新增 `membership_grants`、更新 `account_memberships` 和回填 `redemption_codes.grant_id`。赠送档位沿用当前开发实现的 `pro`。已有权益的叠加方式待确认，当前保留冲突时不发放、不核销的处理。兑换未额外发积分。
 
-两个既有绑卡接口的 Apifox 文档已回读核对。花火 AI 主分支的会员查询、额度查询及兑换接口尚无对应条目。 [绑卡列表](https://app.apifox.com/project/8965877/apis/api-542191962) · [绑定录音卡](https://app.apifox.com/project/8965877/apis/api-542192095)
+App 基线为 `../huahuo-ai@535fcb2`。已核对绑卡结果和列表解析、绑卡成功回调与设备详情入口。当前 App 没有依赖已移除的资格字段，独立兑换入口待客户端接入。
 
-## 发码与启用
+已回读核对花火 AI Apifox 主分支的请求、响应说明和示例。 [会员兑换](https://app.apifox.com/project/8965877/apis/api-546808700) · [绑卡列表](https://app.apifox.com/project/8965877/apis/api-542191962) · [绑定录音卡](https://app.apifox.com/project/8965877/apis/api-542192095)
 
-内部发码工具从标准输入读取完整设备 SN，每行一台，最多 10,000 行。V1 用 AES-128 FF1 生成码体，输出按设备配对的印卡 CSV。下列命令在构建后运行。先在受控环境配置 `DATABASE_URL`（迁移所有者连接）及 `RECORDER_REDEMPTION_FF1_KEY_HEX`（32 个十六进制字符）。
+## 发码与印卡
 
-```sh
-umask 077
-node dist/entrypoints/recorder-redemption-issue.js < device-serials.txt > print-cards.csv
-```
+超级管理员登录管理后台，进入「兑换码管理」，填写生成数量和会员赠送天数，点击「生成」。每批最多 10,000 个码，最少赠送 1 天。天数须能计算出四位年份的接口到期时间。生成后页面刷新列表，以生成时间倒序分页显示兑换码、赠送天数、核销状态和生成时间。印卡使用未核销码的原值。
 
-重复导入同一 SN 和码可重印。已核销的设备不再输出到印卡 CSV。设备和码有冲突时整批回滚。V1 发码参数含前导零的 SN 保持原样。FF1 参数只供发码工具使用，API 通过库中明文码查 SN。
+后台 `GET /admin/api/v1/redemption-codes` 分页查询。后台 `POST /admin/api/v1/redemption-codes` 接收 `count` 和 `grantDays`，沿用后台 Cookie 会话、同源校验及 CSRF token，使用 `X-Idempotency-Key` 避免同一批生成请求因重试而重复执行。生成使用 Node 的安全随机数，通过主键去重，碰撞时补足随机码。批次写入和后台审计同事务提交，生成接口返回成功登记的数量，审计记录数量和赠送天数。
 
-本地实现暂用已有时限档位 `pro`，从核销时起按 UTC 增加 3 个自然月，月末由 PostgreSQL 自然月运算截到目标月的最后一天。购买档位和已有会员叠加继续保留为产品待定项。兑换操作只写会员记录和核销状态，未另发积分。API 沿用 `BILLING_MODE` 和 `BILLING_POLICY_VERSION`。
+## 迁移与发布
 
-## 迁移与验收
+测试环境实际发布基准为 `0be0aa0`，已应用迁移 0027。0028 将 `member` 原地改为 `membership_grants`，保留记录、索引和授权。0029 把空的旧码表切换为 `redemption_codes`，移除设备 SN 列，更新主键和格式约束，增加必填的 `grant_days`。如果目标仍有旧码，0029 会失败并回滚该文件。0030 为后台分页查询增加索引，并授予后台角色所需的列级读取和插入权限。 [测试发布记录](https://github.com/kyriswu/huahuo-server/actions/runs/48489827827)
 
-`0027_recorder_membership_redemption.sql` 新增两张空表及查询索引。API 只能读取兑换码及更新其核销相关列，发码登记使用内部工具。迁移不包含历史回填。演练基线为测试环境上次成功发布的 `db50713`。 [测试发布记录](https://github.com/kyriswu/huahuo-server/actions/runs/48299677059)
+发布清单标记数据库和 API 的不兼容变化。需协调迁移与 API 切换，执行新增迁移时沿用四个数据库运行角色的发布范围。此次验证在本地与隔离库进行，测试环境仍运行上一成功候选。
 
-定向用例覆盖先绑后兑、跨账号换绑、核销后重绑、旧账号拒绝、并发和回执重试、已有权益冲突、码卡登记重跑以及发码批次回滚。算法用 NIST 向量和项目 V1 固定样例验收。
+## 验收
 
-2026-12-10 使用 Node 26.11.0 和 pnpm 10.15.1 通过类型检查、Lint 和构建。单元及契约测试通过 1,455 项。真实隔离 PostgreSQL 17.9 和 Redis 7.4.8 集成通过 624 项，跳过 9 项。兑换和发码覆盖其中 11 项。增量演练从 0026 到 0027，重放无待执行迁移，四个运行角色权限、查询索引和业务 Schema 物理外键数为 0 均通过。发码测试使用固定测试密钥和隔离库，App 核对来自只读源码。
+定向用例覆盖后台会话、角色及 CSRF 校验、批量生成、并发重试、列表分页、用后台生成的码完成 App 兑换，以及未绑卡兑换、1 天、7 天和 30 天、大小写、旧码格式拒绝、未登记码、同一码并发、发放失败时事务回滚、已有权益冲突和同号重试。迁移验收覆盖表名、数据保留、角色权限、索引及业务物理外键数为 0。
 
-首次直接运行隔离套件时因原发布清单尚未登记 0027，升级演练停止。更新清单后重跑通过。单元套件的回环网络用例在默认沙箱超时，启用回环权限后全量重跑通过。CodeGraph 的现有索引覆盖绑卡、会员路由及已有调用方，新增符号未进入索引且本机 CLI 不可用，新增调用链用源码和真实 HTTP 测试复核。
+Node 26.11.0 和 pnpm 10.15.1 下通过类型检查、Lint、构建和 1,455 项单元及契约测试。升级演练从 0027 到 0030，应用 0028、0029、0030，重放无待执行迁移。
 
-测试库已应用 0027。首次滚动前的数据库验收发现 RDS 管理员账号通过平台角色继承了表的读取权限，普通运行账号的权限检查通过。验收 SQL 现在分别核对兑换码表的直接授权和应用实际使用账号的有效权限。本次修正仅更新验收规则，继续使用已应用的 0027。 [首次发布记录](https://github.com/kyriswu/huahuo-server/actions/runs/48484981198)
+真实隔离 PostgreSQL 和 Redis 集成测试通过 628 项，跳过 9 项。测试运行真实 Admin 与 App API，核对 7 天码从后台生成、App 核销到后台显示已核销。本地 Chrome 使用接口替身核对菜单、表单校验、网络失败后重试、列表翻页、手机宽度和普通运营账号的导航。
+
+CodeGraph 已核对现有 Admin 入口，索引尚未包含新增符号。新增调用关系通过当前源码及隔离 HTTP 集成测试核对。

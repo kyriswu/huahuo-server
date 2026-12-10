@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +117,33 @@ describe('release database gates on real isolated PostgreSQL', () => {
     }
   });
   const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
+  it('preserves the grant relation, an issued record and its API ACL during the rename', async () => {
+    const migration = files.find(file => file.name === '0028_rename_membership_grants.sql')!;
+    const grantId = randomUUID();
+    const userId = randomUUID();
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`ALTER TABLE public.membership_grants RENAME CONSTRAINT membership_grants_pkey TO member_pkey;
+        ALTER INDEX public.membership_grants_user_created RENAME TO member_user_created;
+        ALTER TABLE public.membership_grants RENAME TO member`);
+      await client.query(`INSERT INTO public.member (grant_id, user_id, source_kind, level_code, starts_at, expires_at)
+        VALUES ($1, $2, 'recorder_card_redemption', 'pro', now(), now() + interval '7 days')`, [grantId, userId]);
+      const { rows: [before] } = await client.query("SELECT 'public.member'::regclass::oid AS relation_oid");
+
+      await client.query(migration.sql);
+
+      const { rows: [after] } = await client.query(`SELECT 'public.membership_grants'::regclass::oid AS relation_oid,
+        to_regclass('public.member') IS NULL AS old_name_removed,
+        has_table_privilege('huahuo_api', 'public.membership_grants', 'SELECT')
+          AND has_table_privilege('huahuo_api', 'public.membership_grants', 'INSERT') AS api_access,
+        user_id FROM public.membership_grants WHERE grant_id=$1`, [grantId]);
+      expect(after).toEqual({ relation_oid: before.relation_oid, old_name_removed: true, api_access: true, user_id: userId });
+    } finally {
+      try { await client.query('ROLLBACK'); }
+      finally { client.release(); }
+    }
+  });
   it.skipIf(!ownedRun)('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {
     // Only the integration runner's own disposable PostgreSQL provides the
     // bootstrap session needed to simulate provider role memberships.
@@ -130,7 +157,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
-    const recorderCodes = (await readFile('scripts/release/changes/20261210-recorder-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
+    const recorderCodes = (await readFile('scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const checkAs = (role: string, stage: string, assertions = sql) => `SET LOCAL ROLE ${role};
       SELECT '${stage}', bool_and(ok) FROM (${assertions}) AS checks; RESET ROLE;`;
     const table = 'public.funasr_ack_node_pools';
@@ -173,16 +200,17 @@ describe('release database gates on real isolated PostgreSQL', () => {
       REVOKE fixture_rds_platform FROM huahuo_normal;
       REVOKE UPDATE ON ${table} FROM huahuo_normal;
       ${checkAs('huahuo_normal', 'missing runtime capacity write')}
-      GRANT SELECT ON public.recorder_redemption_codes TO fixture_rds_platform;
-      GRANT SELECT, INSERT ON public.member TO huahuo_normal;
-      GRANT SELECT ON public.recorder_redemption_codes TO huahuo_normal;
-      GRANT UPDATE(grant_id, updated_at) ON public.recorder_redemption_codes TO huahuo_normal;
+      GRANT SELECT ON public.redemption_codes TO fixture_rds_platform;
+      GRANT SELECT, INSERT ON public.membership_grants TO huahuo_normal;
+      GRANT SELECT ON public.redemption_codes TO huahuo_normal;
+      GRANT UPDATE(grant_id, updated_at) ON public.redemption_codes TO huahuo_normal;
+      GRANT INSERT(redemption_code, grant_days) ON public.redemption_codes TO huahuo_normal;
       ${checkAs('huahuo_normal', 'redemption uses ordinary runtime', recorderCodes)}
       ${checkAs('huahuo_admin', 'redemption platform account used as runtime', recorderCodes)}
-      REVOKE UPDATE(grant_id) ON public.recorder_redemption_codes FROM huahuo_normal;
+      REVOKE UPDATE(grant_id) ON public.redemption_codes FROM huahuo_normal;
       ${checkAs('huahuo_normal', 'redemption missing runtime write', recorderCodes)}
-      GRANT UPDATE(grant_id) ON public.recorder_redemption_codes TO huahuo_normal;
-      GRANT SELECT(redemption_code) ON public.recorder_redemption_codes TO PUBLIC;
+      GRANT UPDATE(grant_id) ON public.redemption_codes TO huahuo_normal;
+      GRANT SELECT(redemption_code) ON public.redemption_codes TO PUBLIC;
       ${checkAs('huahuo_normal', 'redemption public column grant', recorderCodes)}
       ROLLBACK;`;
     const result = execFileSync('docker', ['exec', '-i', container, 'psql', '-XqAt',

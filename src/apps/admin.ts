@@ -13,6 +13,7 @@ import {ProcessingNodes} from '../modules/processing-nodes/service.js';
 import {AdminDocumentTrials} from '../modules/admin/document-trials.js';
 import {ProcessingNodeJobs} from '../modules/processing-nodes/jobs.js';
 import { ComputeStatusCache } from '../modules/processing-nodes/compute-status.js';
+import { AdminRedemptionCodes } from '../modules/membership-redemption/admin-service.js';
 export async function buildAdminServer(options: BuildOptions) {
   const { config } = options;
   if (config.role !== 'admin') throw new Error('INVALID_ADMIN_ROLE');
@@ -37,7 +38,7 @@ export async function buildAdminServer(options: BuildOptions) {
   const trials=new AdminDocumentTrials(pool,config);app.addHook('preClose',()=>trials.close());
   const asrStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache);
   const documentStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache, 'document-parser');
-  registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {settings:new RuntimeSettings(pool,config),nodes,nodeJobs,trials,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,homeBanners:new HomeBanners(pool,config.storageAliyunOss),appConfigs:new AppConfigs(pool,config)}, reply => (
+  registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {settings:new RuntimeSettings(pool,config),nodes,nodeJobs,trials,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,homeBanners:new HomeBanners(pool,config.storageAliyunOss),appConfigs:new AppConfigs(pool,config),redemptionCodes:new AdminRedemptionCodes(pool,secret)}, reply => (
     reply
       .header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")

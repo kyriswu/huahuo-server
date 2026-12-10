@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261210-recorder-membership-redemption",
-  "baseRevision": "db5071320dad98d2eaf5a92decf665ba619ec88c",
+  "id": "20261210-independent-membership-redemption",
+  "baseRevision": "0be0aa0825101fddd6b5a6be2713dc902b7b24a2",
   "services": [
     "api-server",
     "admin",
@@ -9,11 +9,11 @@
     "scheduler"
   ],
   "database": {
-    "migrations": ["0027_recorder_membership_redemption.sql"],
-    "verifySql": "scripts/release/changes/20261210-recorder-membership-redemption/verify-db.sql",
+    "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql", "0030_admin_redemption_codes.sql"],
+    "verifySql": "scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新建空的兑换码与会员发放记录表。码卡在独立内部发码操作登记，既有绑定和会员无需回填。"
+      "reason": "原地重命名发放记录，将空登记表切换到独立随机码，并增加后台列表索引和列级授权。保留发放记录及关联 ID。如存在旧码，迁移将回滚。"
     }
   },
   "configuration": {
@@ -27,8 +27,8 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
-    "api": true,
+    "database": false,
+    "api": false,
     "tasks": true,
     "configuration": true
   },

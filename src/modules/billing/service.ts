@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { lockCreditReservationTx, releaseCreditReservationTx } from './reservations.js';
+import { membershipGrantExpiry } from './membership-period.js';
 import { funAsrTaskKind, linkExtractionKind } from '../tasks/model.js';
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -110,16 +111,16 @@ export class BillingService {
    const r = await tx.query('SELECT * FROM account_memberships WHERE user_id=$1', [input.userId]); return this.membershipRow(r.rows[0]);
   });
  }
- async grantRecorderMembershipTx(tx: pg.PoolClient, userId: string) {
+ async grantRecorderMembershipTx(tx: pg.PoolClient, userId: string, grantDays: number) {
   this.checkMode();
   await this.requireUser(tx,userId);
   const policy = await this.policy(tx);
   const { row } = await this.lockMembershipTx(tx,userId,policy.policy_version);
-  const { rows: [period] } = await tx.query<{ starts_at: Date; expires_at: Date }>(`
-   WITH period AS (SELECT date_trunc('milliseconds', clock_timestamp()) AS starts_at)
-   SELECT starts_at, (starts_at AT TIME ZONE 'UTC' + interval '3 months') AT TIME ZONE 'UTC' AS expires_at
-   FROM period`);
-  const { starts_at, expires_at } = period!;
+  const { rows: [period] } = await tx.query<{ starts_at: Date }>(
+   "SELECT date_trunc('milliseconds', clock_timestamp()) AS starts_at");
+  const { starts_at } = period!;
+  const expires_at = membershipGrantExpiry(starts_at, grantDays);
+  if (!expires_at) throw new DomainError(503, 'BILLING_POLICY_UNAVAILABLE');
   const active = row.status === 'active' || row.status === 'grace_period';
   const hasOtherMembership = row.level_code !== 'free' && (
    row.status === 'pending'
