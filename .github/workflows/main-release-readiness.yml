@@ -1,4 +1,4 @@
-name: 服务端 · 主分支发布检查
+name: 生成主分支发布摘要
 
 on:
   workflow_run:
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   prepare:
+    name: 核对代码检查并生成发布摘要
     if: >-
       github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
@@ -47,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/main-release-readiness.mjs
   verify-production-approval:
-    name: Verify production approval gate (no deployment)
+    name: 验证生产发布审批配置
     needs: prepare
     if: github.event_name == 'workflow_dispatch' && inputs.verify_approval && needs.prepare.outputs.prepared == 'true'
     environment:
