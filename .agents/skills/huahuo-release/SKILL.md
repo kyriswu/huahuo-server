@@ -69,7 +69,7 @@ AI 在提交、推送发布候选前，先向用户展示整个 Server 的服务
 
 测试 PR 创建后优先启用 GitHub 原生 Auto-merge，只有 CI、分支规则和负责人审核全部满足后才合入 test；无需自写轮询合并器。main 不自动合并，仍由 owner 审核操作。发布 Skill/CODEOWNERS 的修改仍须 owner 审核，其他 Skill 不增加专属审核要求。本地开发保持干净 test。
 
-test 合并提交的 push CI 成功后，受保护 main 的 `Test server release` 通过 workflow_run 自动执行。入口核验事件为本仓库 test push 的准确成功 CI、候选 SHA 仍是 test 头、控制 SHA 仍是 main；只读取合并 PR 的完整文件清单，不执行 test 的控制脚本或读取它的缓存/产物。涉及业务/SQL/ENV 的 PR 必须修改 `scripts/release/plan.json`，声明本次发布意图；只有白名单内的文档/Skill/已知发布控制文件同步可跳过应用部署，重命名的原路径也要核对。发布失败后不靠后续无关文档提交自动重试；查实际状态后重新准备修复，或显式重跑对应 CI／手动恢复入口。老候选过期时停止，不改选另一个版本。
+`test` 合并提交的 push CI 成功后，受保护 `main` 上的「发布到测试环境」自动核对该次 CI、当前 `test` 头和控制 SHA。它从 GitHub 读取合并 PR 的完整变更清单，核对重命名前后的路径。业务代码、SQL 或 ENV 有变更时，自动发布和手动恢复都要求该 PR 更新 `scripts/release/plan.json`。仅同步已知文档、Skill 或发布控制文件时，自动部署跳过。需要恢复时，先核对实际迁移和镜像，再从 `main` 运行 `recover`。候选过期时停止。
 
 main 的 push CI 成功后自动执行 `Main release readiness`，只生成准确候选与清单摘要；正式生产未接入，基准为未初始化，不取得生产云身份、不执行迁移或换容器。production 环境继续只由 owner 批准；可选审批门禁演练使用 deployment:false，不产生生产发布记录。后续接入生产时，必须在 owner 批准的 production job 后接真实发布执行器，不能把当前“准备完成”或审批演练当作生产发布成功。
 
