@@ -49,6 +49,15 @@ describe('HTTP routes and response envelope (no Dart runtime)',()=>{
    expect((await app.inject('/api/v1/home')).statusCode).toBe(404);
   }finally{await app.close();}
  });
+ it('keeps image interpretation out of HTTP routing and OpenAPI',async()=>{
+  const app=await buildApiServer({config:config(),dependencies:dependencies()});
+  try {
+   for(const url of ['/api/v1/image-interpretations','/internal/v1/image-interpretations']){
+    expect((await app.inject({method:'POST',url,payload:{resourceId:'00000000-0000-4000-8000-000000000001'}})).statusCode).toBe(404);
+    expect(app.swagger().paths?.[url]).toBeUndefined();
+   }
+  } finally {await app.close();}
+ });
  it('validates parameters and sanitizes unexpected errors',async()=>{
   const app=await buildApiServer({config:config(),dependencies:dependencies()});
   app.get('/test-error',async()=>{throw new Error('postgresql://secret-user:secret-password@private/db');});

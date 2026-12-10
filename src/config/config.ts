@@ -48,6 +48,7 @@ export interface AppConfig {
   appPublicBaseUrl: string;
   apiServiceBaseUrl?: string;
   agentBaseUrl?: string;
+  imageInterpretationPrompt?: string;
   storageQuotaBytes:number;
   tagExtractorProvider: 'deterministic' | 'disabled' | 'llm' | 'dify';
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };

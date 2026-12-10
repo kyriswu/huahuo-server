@@ -148,6 +148,17 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   // Persist only the current validated registry, including its explicit defaults.
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(view.values);
  });
+ it('saves one image prompt immediately through existing Admin configuration',async()=>{
+  const before=await get();
+  expect(before.definitions.find((d:{key:string})=>d.key==='imageInterpretation.prompt')).toMatchObject({type:'text',max:10000});
+  const prompt='请提取图中文字。\n保持表格结构。';
+  const saved=await save('features',{'imageInterpretation.prompt':prompt},before.revision);
+  expect(saved.statusCode,saved.body).toBe(200);
+  expect((await get()).values['imageInterpretation.prompt']).toBe(prompt);
+  await new RuntimeSettings(adminPool,adminConfig).run(async()=>{expect(currentRuntimeConfig()?.imageInterpretationPrompt).toBe(prompt);});
+  expect((await save('features',{'imageInterpretation.prompt':' '})).statusCode).toBe(400);
+  expect((await save('features',{'imageInterpretation.prompt':'forbidden'},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+ });
  it('keeps a consistent per-request snapshot across concurrent edits and refreshes subsequent work',async()=>{
   await save('tasks',{'tasks.maxAttempts':4});const settings=new RuntimeSettings(workerPool,workerConfig);
   let release!:()=>void;let entered!:()=>void;const gate=new Promise<void>(r=>release=r),start=new Promise<void>(r=>entered=r);
