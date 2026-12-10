@@ -1,3 +1,7 @@
+## 播放链接返回资源字节数（2026-11-19，本地验收）
+
+`GET /api/v1/media/resources/{resourceId}/playback` 的 `data.sizeBytes` 为必填正整数。正式资源读取 PostgreSQL 的 `resources.size_bytes`，有效的已完成临时上传读取完成时验过的对象字节数。HTTP 集成用例以同一文件验证认领前后均返回 13 字节。类型检查、Lint、构建、1199 项单元及契约测试、491 项集成测试通过，集成测试跳过 7 项。存储用例使用隔离的真实 PostgreSQL 和 Redis 以及本地 OSS 测试替身。参见 [App 源码核对](app-reference.md#播放链接字节数契约核对2026-11-19)。
+
 ## Milvus 无正文检索（2026-11-19，测试发布候选）
 
 Server 提供独立的无正文资产和文档集合，支持稀疏关键词与 RRF 混合召回。默认候选关闭外部重排，正文按最终候选批量读取并按排名补齐失效片段。0022 在隔离 PostgreSQL 升级验证通过，复跑无待应用迁移。测试环境只读核对两套旧集合均为零点，已发布构建与待索引任务均为零，已确认 Jieba 可用。切换和退役继续走现有审核、CI 与维护门禁。 [候选与验收](runbooks/milvus-textless-search.md)
