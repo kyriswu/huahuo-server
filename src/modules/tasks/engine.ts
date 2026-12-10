@@ -18,8 +18,6 @@ import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../..
 import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
-import type { VoiceprintJobs } from '../voiceprints/jobs.js';
-import { enrollmentKind } from '../voiceprints/model.js';
 import type { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export type { Attempt, TaskStepOutcome } from './execution.js';
 export class TaskEngine {
@@ -39,7 +37,6 @@ export class TaskEngine {
   readonly linkJobs?: LinkExtractionJobs,
   readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
   readonly fileExtraction?: Pick<AssetFileExtractionJobs,'execute'>,
-  readonly voiceprints?: Pick<VoiceprintJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -133,10 +130,6 @@ export class TaskEngine {
   if(a.task.kind===insightKind){
    // Legacy queued work has no live request scope. The owner can retry via API.
    return this.fail(a,'AUTH_SESSION_EXPIRED',true);
-  }
-  if(a.task.kind===enrollmentKind){
-   if(!this.voiceprints)return this.fail(a,'VOICEPRINT_SERVICE_UNAVAILABLE',false);
-   return this.voiceprints.execute(a,this);
   }
   if(a.task.kind===videoPreparationKind){
    if(!this.video)return this.fail(a,'VIDEO_WORKER_NOT_CONFIGURED',false);

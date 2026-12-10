@@ -587,22 +587,3 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 ## AI 模板配置
 
 支持资产纲要与编辑器润色目录、生成接口及纲要结果查询。两个场景的生成请求均可通过顶层 `variables` 给提示词中的同名变量传值。请求示例和隔离验证见 [AI 模板配置与 App 契约](runbooks/ai-templates.md)。
-
-## P07 声纹录入及名单管理
-
-本地实现沿用 [v.0.3.0 后端设计](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf#doxcnPULbAoHDKgiDg1e052mB3d)。以下接口使用 App Bearer 登录态和通用响应包装。写请求带 `Idempotency-Key`，人物重录、改名和删除使用 `If-Match` 传名单项的 `version`，支持裸值或双引号包裹的版本号。
-
-| 方法与路径 | 请求 | 成功 |
-|---|---|---|
-| GET /api/v1/voiceprints | 无 | 200，返回 `eligible`、`enabled`、`effective`、`count`、`limit`、`items`。名单项包含 `personId`、`isSelf`、`displayName`、`version` |
-| PATCH /api/v1/voiceprints/settings | `enabled` 布尔值 | 200，返回 `enabled`、`effective` |
-| POST /api/v1/voiceprints/enrollments | `resourceId`、`consentVersion`、`isSelf`、可选 `displayName`。他人姓名必填，本人默认「我」 | 202，返回 `data.task` |
-| POST /api/v1/voiceprints/{personId}/enrollments | `resourceId`、`consentVersion` | 202，返回 `data.task` |
-| PATCH /api/v1/voiceprints/{personId} | `displayName` | 200，返回更新后的名单项 |
-| DELETE /api/v1/voiceprints/{personId} | 无 | 200，返回 `personId` 和剩余 `count` |
-
-App 沿用通用上传取得 `resourceId` 后提交。样本应是当前账号尚未认领的音频，大小上限 7 MiB，推理复核解码时长 10–15 秒、有效人声至少 5 秒。录入任务类型为 `voiceprint.enroll`，使用现有任务详情查询状态，必要时调用任务取消。任务成功后刷新名单。临时推理错误由 Worker 有限重试，终态失败若要重试需重新上传样本。重录成功才替换模板并递增人物版本。归属不符按 404，缺少权益按 403，名额或重复本人按 409，人物版本过期按 412。失败任务的 `error.code` 用于区分质检失败和服务不可用。缺少推理配置时 503。
-
-会员状态沿用 `account_memberships`。`effective` 表示会员有效、已开启且名单非空。逐字稿自动标名与视频音轨接入属于后续阶段。 [路由](../src/modules/voiceprints/routes.ts) · [录入与重录](../src/modules/voiceprints/jobs.ts)
-
-Apifox 花火 AI 主分支已补充并回读既有任务详情的 `voiceprint.enroll` 说明和既有播放接口的声纹样本 404 说明。复用的任务运行列表及取消接口在该项目未找到原条目。 [任务详情](https://app.apifox.com/project/8965877/apis/api-544708995) · [原文件访问](https://app.apifox.com/project/8965877/apis/api-539018520)

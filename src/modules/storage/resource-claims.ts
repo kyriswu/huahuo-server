@@ -1,4 +1,3 @@
-import { maxSampleBytes } from '../voiceprints/model.js';
 import type { RecordingUpload } from '../recorder-sync/source.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -33,26 +32,23 @@ export class ResourceClaims {
       receipt.storageBucket !== this.config.storageAliyunOss?.bucket) throw new DomainError(409, 'RESOURCE_STORAGE_MISMATCH');
   return receipt;
  }
- async ensure(tx:pg.PoolClient,scope:Scope,workspaceId:string|undefined,resourceIds:readonly string[], recording?: RecordingUpload, purpose?: 'voiceprint'):Promise<void>{
+ async ensure(tx:pg.PoolClient,scope:Scope,workspaceId:string|undefined,resourceIds:readonly string[], recording?: RecordingUpload):Promise<void>{
   const ids=[...new Set(resourceIds.map(id=>id.toLowerCase()))].sort();if(!ids.length)return;
   if(ids.length>1000||ids.some(id=>!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/u.test(id)))throw new DomainError(400,'RESOURCE_IDS_INVALID');
   await this.lockAccount(tx,scope);
   if(workspaceId&&!(await tx.query("SELECT id FROM workspaces WHERE id=$1 AND user_id=$2 AND state='ready' FOR SHARE",[workspaceId,scope.userId])).rowCount)throw new DomainError(404,'WORKSPACE_NOT_FOUND');
   await tx.query(`WITH ordered AS MATERIALIZED(SELECT id FROM unnest($1::uuid[])x(id) ORDER BY id)
    SELECT pg_advisory_xact_lock(hashtextextended('storage-upload:'||id::text,0)) FROM ordered`,[ids]);
-  const existing=(await tx.query<{resource_id:string;user_id:string;status:string;private_sample:boolean}>('SELECT resource_id,user_id,status,(meta->>\'purpose\'=\'voiceprint\') AS private_sample FROM resources WHERE resource_id=ANY($1::uuid[]) ORDER BY resource_id FOR UPDATE',[ids])).rows;
-  if(existing.some(row=>row.user_id!==scope.userId||row.status!=='ready'||row.private_sample))throw new DomainError(404,'RESOURCE_NOT_FOUND');
-  if(purpose && existing.length)throw new DomainError(409,'VOICEPRINT_SAMPLE_ALREADY_CLAIMED');
+  const existing=(await tx.query<{resource_id:string;user_id:string;status:string}>('SELECT resource_id,user_id,status FROM resources WHERE resource_id=ANY($1::uuid[]) ORDER BY resource_id FOR UPDATE',[ids])).rows;
+  if(existing.some(row=>row.user_id!==scope.userId||row.status!=='ready'))throw new DomainError(404,'RESOURCE_NOT_FOUND');
   if(recording && existing.length)throw new DomainError(409,'RECORDING_UPLOAD_MISMATCH');
   const found=new Set(existing.map(row=>row.resource_id)),missing=ids.filter(id=>!found.has(id));if(!missing.length)return;
   const completed = await Promise.all(missing.map(id => this.requireCompletedUpload(scope, id, recording)));
-  if(purpose && completed.some(receipt => !receipt.mimeType.startsWith('audio/')))throw new DomainError(400,'VOICEPRINT_AUDIO_INVALID');
-  if(purpose && completed.some(receipt => receipt.sizeBytes>maxSampleBytes))throw new DomainError(413,'VOICEPRINT_AUDIO_TOO_LARGE');
   const added = completed.reduce((sum, receipt) => sum + BigInt(receipt.sizeBytes), 0n);
   if(!(await tx.query(`UPDATE users SET storage_used_bytes=storage_used_bytes+$2::bigint
    WHERE id=$1 AND storage_used_bytes+storage_reserved_bytes+$2::bigint<=$3::bigint RETURNING id`,[scope.userId,added,this.config.storageQuotaBytes])).rowCount)throw new DomainError(409,'STORAGE_QUOTA_EXCEEDED');
   for(const r of completed){
-   const meta = purpose ? {purpose} : recording?.durationMs === undefined ? {} : {durationMs: recording.durationMs};
+   const meta = recording?.durationMs === undefined ? {} : {durationMs: recording.durationMs};
    await tx.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status,meta)
     VALUES($1,$2,$3,$4,$5,NULL,$1,$6,$7,$8,'ready',$9::jsonb)`,[r.id,r.userId,r.fileName,r.mimeType,r.sizeBytes,r.object!.version,r.storageDriver,r.storageBucket,meta]);
    await tx.query(`INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,confirmed_bytes,status,expires_at)

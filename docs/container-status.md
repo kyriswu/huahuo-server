@@ -247,7 +247,3 @@ api-server/admin/worker/scheduler均运行最新`huahuo-server:dev`且healthy。
 Redis沿用既有容器；本地PostgreSQL未用作业务库，原数据卷保留。共享OSS和Milvus不随本次Schema初始化删除，不以旧向量测试样本冒充新业务链路验收。没有真实短信或模型调用。
 
 质量检查：typecheck/lint/build、229项unit/contract、115项独立PG/Redis integration、6项真实权限拓扑归档安全实验通过。证据在忽略提交的`.local/huahuo-unified-cutover/`与`.local/schema-archive-safety.log`。
-
-## P07 声纹录入角色接入
-
-API 使用 `VOICEPRINT_BASE_URL` 决定是否受理录入，`VOICEPRINT_CONSENT_VERSION` 默认 `v1`。Worker 的 content 角色消费录入任务，从私有对象读取样本，使用 `VOICEPRINT_API_TOKEN` 调用内网服务。仅 Worker 读取 `VOICEPRINT_ENCRYPTION_KEY`（64 位十六进制）及 `VOICEPRINT_KEY_VERSION`（默认 `v1`）。maintenance 队列解除终态样本的专用引用后，复用存储清理任务。部署需先应用 `0031_voiceprints.sql`，再更新 Worker 与 API。未配置服务地址时不受理录入。 [配置示例](../.env.example)

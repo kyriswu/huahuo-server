@@ -38,8 +38,6 @@ import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
-import { registerVoiceprints } from '../modules/voiceprints/routes.js';
-import { Voiceprints } from '../modules/voiceprints/service.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
 import { registerRecorderBindingRoutes } from '../modules/recorder-bindings/routes.js';
@@ -104,9 +102,6 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
- const voiceprint = options.config.voiceprint;
- registerVoiceprints(app, new Voiceprints(pool, resourceClaims, options.config.appTokenSecret!,
-   voiceprint?.role === 'api-server' && options.config.storageDriver === 'aliyun-oss' ? voiceprint.consentVersion : undefined));
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
  registerTextIngestionRoutes(app,textIngestion,storageService);
