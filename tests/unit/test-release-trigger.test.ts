@@ -12,7 +12,7 @@ function planContent(value: unknown) {
   const bytes = Buffer.from(JSON.stringify(value));
   return { type: 'file', path: 'scripts/release/plan.json', encoding: 'base64', size: bytes.length, content: bytes.toString('base64') };
 }
-function fixture(files: { filename: string; previous_filename?: string; status?: string }[]) {
+function fixture(files: { filename: string; previous_filename?: string; status?: string; additions?: number; deletions?: number; patch?: string }[]) {
   const pr = { number: 9, merged: true, merged_at: '2026-11-15T00:00:00Z', merge_commit_sha: target, changed_files: files.length,
     base: { ref: 'test', repo: { full_name: repo } }, head: { repo: { full_name: repo } } };
   const read = async (path: string) => path.includes('/commits/') ? [pr] : path.includes('/files?') ? files : pr;
@@ -144,6 +144,30 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       'docs/voiceprint.md'].map(filename => ({ filename }));
     await expect(testReleaseIntent({ ...context(), eventName }, fixture(files).read))
       .resolves.toEqual({ lane: 'voiceprint', deploy: true, reason: 'independent-voiceprint-service' });
+  });
+  const workflowTitleChanges = [
+    ['release-smoke-check.yml', 'Old CI', '检查并测试服务端代码'],
+    ['voiceprint-ci.yml', 'Old voiceprint check', '测试声纹识别服务'],
+    ['release-smoke.yml', 'Old API verification', '验证部署后的 API'],
+  ].map(([name, before, after]) => ({
+    filename: '.github/workflows/' + name, status: 'modified', additions: 1, deletions: 1,
+    patch: `@@ -1,2 +1,2 @@\n-name: ${before}\n+name: ${after}\n `,
+  }));
+  it.each(['workflow_run', 'workflow_dispatch'])('skips a workflow naming PR for %s', async eventName => {
+    const readiness = { filename: '.github/workflows/main-release-readiness.yml', status: 'modified' };
+    await expect(testReleaseIntent({ ...context(), eventName }, fixture([...workflowTitleChanges, readiness]).read))
+      .resolves.toEqual({ deploy: false, reason: 'no-application-change' });
+  });
+  it('keeps release review for incomplete or non-title changes in the voiceprint workflow', async () => {
+    for (const edit of [
+      { patch: undefined }, { additions: 2 },
+      { patch: '@@ -1 +1 @@\n-  pull_request:\n+  push:' },
+    ]) {
+      const files = workflowTitleChanges.map(file => file.filename.endsWith('/voiceprint-ci.yml') ? { ...file, ...edit } : file);
+      await expect(testReleaseIntent(context(), fixture(files).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+    }
+    await expect(testReleaseIntent(context(), fixture([...workflowTitleChanges, { filename: 'src/business.ts' }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
   it('checks the dedicated push CI on the exact tested SHA before releasing a voiceprint image', async () => {
     const files = fixture([{ filename: 'services/voiceprint/app.py' }]);

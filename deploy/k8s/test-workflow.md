@@ -4,7 +4,7 @@
 
 ## GitHub Actions
 
-既有 **Server CI** 跑类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[Server CI](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
+「检查并测试服务端代码」运行类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[服务端检查工作流](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
 
 [发布到测试环境](../../.github/workflows/test-server-release.yml) 使用受保护的 `main` 上的控制代码，在 `test` 合并提交通过 push CI 后部署到测试 K8s 集群。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用固定云助手命令并等待部署回执。手动恢复从 `main` 启动，执行同样的校验。
 
@@ -22,7 +22,7 @@ Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调�
 
 ### 声纹服务
 
-独立声纹代码和 CI 合入 `test` 后，同一工作流核对合并 PR、Server CI 及该提交最近一次成功的 Voiceprint push CI。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
+独立声纹代码和 CI 合入 `test` 后，同一工作流核对合并 PR、服务端必过检查 `Server CI` 及该提交最近一次成功的「测试声纹识别服务」push 检查。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
 
 Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其中的 `verify-from-ecs.sh`。该入口核对测试分支头、合并提交相对第一父提交的变更以及重命名两端，并再次核对声纹 CI。纯声纹变更交给同一归档中的 `voiceprint/release-from-node01.sh`，使用受审的 `voiceprint/k8s.yaml`、既有 ACR 和测试 K8s 集群 权限。独立宿主控制文件在 `main` 维护。声纹服务单独保存镜像和验收结果，成功回执沿用原有 SHA、digest、deployed 格式。
 

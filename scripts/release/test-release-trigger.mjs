@@ -38,6 +38,19 @@ const noApplicationChange = path => controlFiles.has(path) || path.startsWith('d
   || path.startsWith('.github/release-impact/') || /^tests\/(?:unit|contract|integration)\/.+\.test\.ts$/.test(path)
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 const voiceprintWorkflow = '.github/workflows/voiceprint-ci.yml';
+const titleOnlyWorkflows = new Set([
+  '.github/workflows/release-smoke-check.yml', '.github/workflows/release-smoke.yml', voiceprintWorkflow,
+]);
+
+function isWorkflowNamingChange(file) {
+  if (file.status !== 'modified' || file.previous_filename !== undefined) return false;
+  // This control workflow also changes its subscription to the renamed CI.
+  if (file.filename === '.github/workflows/main-release-readiness.yml') return true;
+  if (!titleOnlyWorkflows.has(file.filename) || file.additions !== 1 || file.deletions !== 1
+    || typeof file.patch !== 'string') return false;
+  const changes = file.patch.split('\n').filter(line => /^[+-]/.test(line));
+  return changes.length === 2 && /^-name: +\S/.test(changes[0]) && /^\+name: +\S/.test(changes[1]);
+}
 const scopeScript = fileURLToPath(new URL('../../deploy/k8s/test-release-scope.py', import.meta.url));
 const retiredAudioWorkflow = '.github/workflows/audio-extractor-ci.yml';
 const retiredAudioSource = path => path.startsWith('services/audio-extractor/');
@@ -77,6 +90,7 @@ export async function testReleaseIntent(context, read) {
     return { deploy: false, reason: 'retired-audio-removal' };
   }
   if (paths.includes('scripts/release/plan.json')) return { deploy: true, reason: 'reviewed-release-plan' };
+  if (files.every(isWorkflowNamingChange)) return { deploy: false, reason: 'no-application-change' };
   const scope = execFileSync('python3', ['-I', scopeScript], {
     input: JSON.stringify(files.map(file => [file.filename, file.previous_filename ?? file.filename])), encoding: 'utf8',
   }).trim();
