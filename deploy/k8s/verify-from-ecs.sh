@@ -160,7 +160,7 @@ gateway_smoke() {
   for path in live ready; do
     curl --silent --show-error --fail --max-time 5 --noproxy '*' \
       --resolve "$gateway_host:443:127.0.0.1" "$gateway/health/$path" |
-      jq -se --arg status "$path" 'length==1 and (.[0] | .success==true and .data.service=="api-server" and .data.status==$status)' >/dev/null
+      jq -se --arg status "$path" 'length==1 and (.[0] | .success==true and .data.service=="api-server" and .data.status==$status)' >/dev/null || return 1
   done
   response=$(mktemp "$state_dir/anonymous.XXXXXX")
   status=$(curl --silent --show-error --max-time 5 --noproxy '*' \
@@ -183,8 +183,41 @@ deployment_matches() {
 }
 
 check_maintenance_public() {
-  bash "$control_dir/check-test-public.sh" api
+  bash "$control_dir/check-test-public.sh" api || return 1
   if [[ "$1" == true ]]; then bash "$control_dir/check-test-public.sh" h5; fi
+}
+
+reconcile_ack_receipt_120() {
+  local recovered_sha=ead5408c6c6af494b06dab685731ed20fa666135
+  local recovered_digest=sha256:79d0e23af81445d61d188b5b1de23df43bf66b74a46ca662b3e7c79a0dddd9d5
+  local prior_plan prior_log matched_log= prepared record repaired
+  [[ -f "$last_release" && ! -L "$last_release" && -O "$last_release" ]] || return 1
+  git -C "$source_dir" merge-base --is-ancestor "$recovered_sha" "$sha" || return 1
+  prior_plan=$(git -C "$source_dir" show "$recovered_sha:scripts/release/plan.json") || return 1
+  jq -e '.id=="20261210-app-config-json-download" and .services==["api-server"]
+    and .database.migrations==[] and .configuration.changes==[]' <<<"$prior_plan" >/dev/null || return 1
+  for prior_log in "$state_dir"/verify."$recovered_sha".*; do
+    [[ -f "$prior_log" && ! -L "$prior_log" && -O "$prior_log" ]] || continue
+    if grep -qFx -- "Candidate $recovered_sha -> $recovered_digest" "$prior_log" &&
+       grep -qF -- 'jq: error: syntax error' "$prior_log" &&
+       grep -qF -- '$end >= $start then' "$prior_log" &&
+       grep -qFx -- 'jq: 1 compile error' "$prior_log"; then
+      matched_log=$prior_log
+      break
+    fi
+  done
+  [[ -n "$matched_log" ]] || return 1
+  prepared=$(python3 -I "$control_dir/release-state.py" prepare --state "$last_release" \
+    --sha "$recovered_sha" --has-h5 true --had-h5 true <<<"$prior_plan") || return 1
+  record=$(python3 -I "$control_dir/release-state.py" record --sha "$recovered_sha" \
+    --digest "$recovered_digest" <<<"$prepared") || return 1
+  deployment_matches "$(jq -c '.roleDigests' <<<"$record")" || return 1
+  gateway_smoke || return 1
+  check_maintenance_public true || return 1
+  repaired=$(mktemp "$state_dir/release.$recovered_sha.XXXXXX") || return 1
+  printf '%s\n' "$record" >"$repaired" || return 1
+  mv -- "$repaired" "$last_release" || return 1
+  printf 'Reconciled the verified ACK release receipt for %s.\n' "$recovered_sha"
 }
 
 with_h5=false
@@ -210,14 +243,21 @@ if [[ -n "$rollout" ]]; then
       jq -se --arg base "$previous_sha" 'length==1 and (.[0] | .id=="20261210-independent-membership-redemption" and .baseRevision==$base)' >/dev/null
     last_release=$legacy_pending
   fi
+  candidate_plan=$(git -C "$source_dir" show "$sha:scripts/release/plan.json")
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
+  # Run #120 completed the API rollout, then jq 1.6 rejected the optional timestamp.
+  if [[ -z "$approval" && "$last_release" == "$state_dir/last-release.json" &&
+        "$deployed_sha" == 7428bb664c20cb6bf662da26e0595d2a66539ccc ]] &&
+     jq -e '.baseRevision=="ead5408c6c6af494b06dab685731ed20fa666135"' <<<"$candidate_plan" >/dev/null; then
+    reconcile_ack_receipt_120 || exit 1
+    deployed_sha=ead5408c6c6af494b06dab685731ed20fa666135
+  fi
   had_h5=false
   if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then had_h5=true; fi
   selection_args=()
   if [[ -n "$approval" ]]; then selection_args+=(--maintenance); fi
-  prepared_state=$(git -C "$source_dir" show "$sha:scripts/release/plan.json" |
-    python3 -I "$control_dir/release-state.py" prepare --state "$last_release" --sha "$sha" \
-      --has-h5 "$with_h5" --had-h5 "$had_h5" "${selection_args[@]}")
+  prepared_state=$(python3 -I "$control_dir/release-state.py" prepare --state "$last_release" --sha "$sha" \
+    --has-h5 "$with_h5" --had-h5 "$had_h5" "${selection_args[@]}" <<<"$candidate_plan")
   baseline_digests=$(jq -c '.roleDigests' <<<"$prepared_state")
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
