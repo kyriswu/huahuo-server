@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "id": "20261210-h5-legal-pages",
-  "baseRevision": "ead5408c6c6af494b06dab685731ed20fa666135",
+  "id": "20261210-h5-docker-context",
+  "baseRevision": "af89033e97448276da2525da906c8263fcebd6a4",
   "services": ["h5"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 首页、用户协议和隐私政策只更新静态页面资源，无需更新数据或结构。"
+      "reason": "仅修正 Docker 构建时 H5 页面源码的纳入范围，沿用现有业务数据和表结构。"
     }
   },
   "configuration": {

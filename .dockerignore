@@ -10,6 +10,11 @@
 !admin-ui/vite.config.ts
 !admin-ui/src/
 !admin-ui/src/**
+!h5-ui/
+!h5-ui/index.html
+!h5-ui/vite.config.ts
+!h5-ui/src/
+!h5-ui/src/**
 !migrations/
 !migrations/**
 !scripts/
