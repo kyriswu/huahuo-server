@@ -40,9 +40,9 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 ### 飞书检查通知
 
-受保护的 `main` 上的 `服务端 · 检查结果通知` 汇报 `Server CI`。卡片显示检查结论、分支、提交和耗时，失败时链接到对应的检查任务。测试分支的 push CI 结束后即可发卡片。发布预检和部署结果在「Test server release」的运行记录中查看。
+受保护的 `main` 上的 `服务端 · 检查结果通知` 汇报 `Server CI`。卡片显示检查结论、分支、提交人和耗时，失败时链接到对应的检查任务。测试分支的 push CI 结束后即可发卡片。发布预检和部署结果在「Test server release」的运行记录中查看。
 
-在 Actions 的通知工作流中查看投递回执。发送超时且结果未知时，先检查群内是否收到卡片，再决定是否重跑通知。[共享通知说明](https://github.com/kyriswu/huahuo-monitor/blob/5e469497ab769733a8c3994173247f6235440d5e/notifications/README.md)
+在 Actions 的通知工作流中查看投递回执。发送超时且结果未知时，先检查群内是否收到卡片，再决定是否重跑通知。[共享通知说明](https://github.com/kyriswu/huahuo-monitor/blob/19c1cda028430df29a833ffa320e07a8627629d2/notifications/README.md)
 
 ## main 的自动准备与生产门禁
 

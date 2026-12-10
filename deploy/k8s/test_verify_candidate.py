@@ -152,7 +152,6 @@ class ExistingRolloutTest(unittest.TestCase):
                         progress["lastApplied"] = 28
                     raise release.VerificationError("simulated migration stop")
                 with (patch.object(release, "patch_maintenance") as patch_deployment,
-                      patch.object(release, "verify_maintenance_smoke"),
                       patch.object(release, "recheck_deployments"),
                       patch.object(release, "pause_roles") as pause,
                       patch.object(release, "start_roles") as start,
@@ -160,7 +159,7 @@ class ExistingRolloutTest(unittest.TestCase):
                       patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
                     with self.assertRaises(release.VerificationError):
                         release.release_membership_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
-                            history, NEW, "/test-credentials", release.time.time() + 4000, progress)
+                            history, NEW, release.time.time() + 4000, progress)
                     self.assertEqual(patch_deployment.call_count, 8)
                     pause.assert_called_once()
                     if database == "not-written":
