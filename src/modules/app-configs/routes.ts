@@ -27,7 +27,7 @@ export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfig
   app.get<{ Params: { key: string; name: string } }>(configFilesPath + '/:key/:name', {
     schema: {
       summary: '读取 App 展示配置中的文件',
-      description: '使用配置返回的完整文件地址，无需登录。当前配置引用该文件时跳转到短期 OSS 签名地址。',
+      description: '使用已公开配置中保存的完整文件地址，无需登录。配置值可以是单个链接，也可以在 JSON 对象或数组的任意字段保存链接。仅当前配置引用的文件可跳转到短期 OSS 签名地址。',
       params: Type.Object({
         key: Type.String({ pattern: appConfigKeyPattern }), name: Type.String({ pattern: configObjectNamePattern }),
       }, Strict),
