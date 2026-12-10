@@ -5,16 +5,17 @@ import { promisify } from 'node:util';
 import type pg from 'pg';
 import { loadConfig, type AppConfig, type Env, type Role } from '../config/config.js';
 import { preflightMigrations } from '../db/migrate.js';
+import { assertDatabaseConditions, validateAssertionSql } from '../db/release-assertions.js';
 import { createDependencies, isReady, poolFor } from '../plugins/dependencies.js';
 import { RuntimeSettings } from '../modules/runtime-settings/service.js';
 import { DEFAULT_DRAIN_TIMEOUT_MS, DRAIN_TIMEOUT_KEY, MAX_DRAIN_TIMEOUT_MS, validateValues, type Values } from '../modules/runtime-settings/registry.js';
-import { readConfigurationCheck, type ReleasePlan } from './plan.js';
+import { guardedMigrationVersions, isAutomaticReleaseReady, readConfigurationCheck, readDatabasePreflight, type ReleasePlan } from './plan.js';
 
 const execute = promisify(execFile);
 const fail = (code: string): never => { throw new Error(code); };
 
 export function checkReleaseConfiguration(plan: ReleasePlan, role: Role, env: Env = process.env): AppConfig {
-  if (!Object.values(plan.compatibility).every(value => value === true)) fail('RELEASE_PLAN_INCOMPATIBLE');
+  if (!isAutomaticReleaseReady(plan)) fail('RELEASE_PLAN_INCOMPATIBLE');
   return reviewReleaseConfiguration(plan, role, env);
 }
 
@@ -42,13 +43,21 @@ export async function checkReleaseConfigurationAssertions(plan: ReleasePlan, rol
   return { checkCount: 1 };
 }
 
-export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, root = process.cwd()) {
+export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, root = process.cwd(), verifyPreflight = true) {
   const history = await preflightMigrations(config, resolve(root, 'migrations'));
   // Initial provisioning is a separate, explicitly targeted operation. A release
   // must not silently initialize an unexpected empty database.
   if (history.current === 0) fail('RELEASE_DATABASE_NOT_INITIALIZED');
   const declared = new Set(plan.database.migrations.map(file => Number(file.slice(0, 4))));
   if (history.pending.some(version => !declared.has(version))) fail('RELEASE_UNDECLARED_MIGRATION');
+  if (verifyPreflight && plan.database.preflightSql && guardedMigrationVersions(plan).some(version => history.pending.includes(version))) {
+    try {
+      const sql = await readDatabasePreflight(plan, root);
+      if (sql === undefined) throw new Error('RELEASE_DB_PREFLIGHT_FAILED');
+      await runDatabaseAssertions(config, sql);
+    }
+    catch { fail('RELEASE_DB_PREFLIGHT_FAILED'); }
+  }
   const pool = poolFor(config); pool.on('error', () => undefined);
   try {
     const { rows } = await pool.query<{ values: Values }>('SELECT "values" FROM public.runtime_configuration WHERE singleton=true');
@@ -63,25 +72,12 @@ export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, 
 
 /** One prepared SELECT in a read-only transaction; false/empty assertions fail. */
 export async function runDatabaseAssertions(config: AppConfig, sql: string): Promise<number> {
-  if (!sql.trim() || Buffer.byteLength(sql) > 128 * 1024) fail('RELEASE_DB_ASSERTIONS_INVALID');
+  validateAssertionSql(sql);
   const pool = poolFor(config); pool.on('error', () => undefined);
   try {
     const client = await pool.connect();
-    try {
-      await client.query('BEGIN READ ONLY');
-      await client.query("SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', '3000', true)", [String(Math.min(config.statementTimeout, 30000))]);
-      // A named prepared query forces the extended protocol: PostgreSQL rejects
-      // a second statement, including COMMIT followed by a write.
-      const result = await client.query<{ check_name: string; ok: boolean }>({ name: 'release-assertions', text: sql });
-      if (result.command !== 'SELECT' || result.rows.length < 1 || result.rows.length > 200
-        || result.fields.length !== 2 || result.fields[0]?.name !== 'check_name' || result.fields[1]?.name !== 'ok'
-        || result.rows.some(row => typeof row.check_name !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(row.check_name) || row.ok !== true)
-        || new Set(result.rows.map(row => row.check_name)).size !== result.rows.length) fail('RELEASE_DB_ASSERTION_FAILED');
-      return result.rows.length;
-    } finally {
-      await client.query('ROLLBACK').catch(() => undefined);
-      client.release();
-    }
+    try { return await assertDatabaseConditions(client, sql, config.statementTimeout); }
+    finally { client.release(); }
   } catch (error) {
     if (error instanceof Error && /^RELEASE_DB_[A-Z_]+$/.test(error.message)) throw error;
     return fail('RELEASE_DB_VERIFICATION_FAILED');

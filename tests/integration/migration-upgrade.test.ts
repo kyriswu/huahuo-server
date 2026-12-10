@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../../src/config/config.js';
@@ -150,17 +150,35 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
       `CREATE TABLE ${first}(id int PRIMARY KEY,label text); INSERT INTO ${first} VALUES(1,'preserved');`,
       `CREATE TABLE ${second}(id int PRIMARY KEY); SELECT 1/0;`,
     ]);
+    const root = await mkdtemp(join(tmpdir(), 'huahuo-reviewed-upgrade-'));
     try {
-      await expect(migrate(config, directory)).rejects.toMatchObject({
+      await symlink(directory, join(root, 'migrations'));
+      await mkdir(join(root, 'scripts/release'), { recursive: true });
+      await writeFile(join(root, 'scripts/release/plan.json'), JSON.stringify({
+        version: 1, id: 'compatible-retry', baseRevision: '1'.repeat(40), services: ['api-server', 'worker', 'scheduler', 'admin'],
+        database: { migrations: [name(next), name(next + 1)], verifySql: null, dataChange: { mode: 'none', reason: '' } },
+        configuration: { mode: 'reuse', changes: [], reviewedFiles: [] }, dependencies: [],
+        backfill: { required: false, reference: null }, compatibility: { database: true, api: true, tasks: true, configuration: true },
+        rollout: { mode: 'automatic', impact: 'Additive fixture', steps: 'Apply pending versions', recovery: 'Retry reviewed suffix' },
+        smoke: 'health',
+      }));
+      const run = (expectedPending: number[]) => migrate(config, undefined, { root, expectedPending });
+      await expect(run([next + 1])).rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
+      expect(await exists(first)).toBe(false);
+      await expect(run([next, next + 1])).rejects.toMatchObject({
         message: 'MIGRATION_SQL_FAILED', code: 'MIGRATION_SQL_FAILED', failedVersion: next + 1, applied: [next],
       });
       expect(await exists(first)).toBe(true); expect(await exists(second)).toBe(false);
       expect((await history()).map(row => row.version)).toEqual([...packaged.map(file => file.version), next]);
       await writeFile(join(directory, name(next + 1)), `CREATE TABLE ${second}(id int PRIMARY KEY);`);
-      expect(await migrate(config, directory)).toEqual({ applied: [next + 1], current: next + 1 });
+      await expect(run([next, next + 1])).rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
+      expect(await run([next + 1])).toEqual({ applied: [next + 1], current: next + 1 });
       expect((await pool.query(`SELECT * FROM ${first}`)).rows).toEqual([{ id: 1, label: 'preserved' }]);
-      expect((await migrate(config, directory)).applied).toEqual([]);
-    } finally { await cleanup(directory, [first, second]); }
+      expect((await run([])).applied).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+      await cleanup(directory, [first, second]);
+    }
   });
 
   it.each(['gap', 'checksum', 'unknown'] as const)('rejects %s history before any pending DDL', async kind => {

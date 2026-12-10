@@ -5,17 +5,15 @@ import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigg
 const fail = code => { throw Error(code); };
 const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
-  '.github/workflows/release-smoke-check.yml', '.github/release-impact/package.json',
-  '.github/release-impact/pnpm-lock.yaml', '.github/release-impact/report.mjs',
+  '.github/workflows/release-smoke-check.yml', '.github/pull_request_template.md',
   'scripts/release/release-events.mjs', 'scripts/release/test-release-source.mjs',
   'scripts/release/test-release-trigger.mjs', 'scripts/release/main-release-readiness.mjs',
-  'scripts/release/deployment-policy.py', 'tests/unit/deployment-policy.test.ts',
-  'src/release/plan.ts', 'tests/unit/release-plan.test.ts',
-  'scripts/release/test-publish.mjs', 'tests/unit/test-publish.test.ts',
-  'tests/unit/test-release-source.test.ts', 'tests/unit/release-events.test.ts',
-  'tests/unit/test-release-trigger.test.ts', 'tests/unit/main-release-readiness.test.ts',
+  'scripts/release/deployment-policy.py',
+  'src/release/plan.ts',
+  'scripts/release/test-publish.mjs',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
+  || path.startsWith('.github/release-impact/') || /^tests\/(?:unit|contract|integration)\/.+\.test\.ts$/.test(path)
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
@@ -51,14 +49,14 @@ export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetc
   const read = githubReader(token, fetchImpl);
   const intent = await testReleaseIntent(context, read);
   if (!intent.deploy) return { ...revision, ...intent };
-  const automaticReleaseReady = await readAutomaticReleaseReadiness(revision.targetSha, read);
-  if (!automaticReleaseReady && context.eventName === 'workflow_dispatch') fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
-  return { ...revision, ...intent, automaticReleaseReady,
-    ...(!automaticReleaseReady ? { deploy: false, reason: 'release-prerequisites-required' } : {}) };
+  const readiness = await readTestReleaseReadiness(revision.targetSha, read);
+  return { ...revision, ...intent, ...readiness,
+    ...(!readiness.automaticReleaseReady ? { deploy: false, reason: readiness.mode === 'maintenance' && !readiness.pendingPrerequisites
+      ? 'maintenance-approval-required' : 'release-prerequisites-required' } : {}) };
 }
 
 /** Read JSON at the exact tested commit; never execute candidate files on the trusted runner. */
-export async function readAutomaticReleaseReadiness(target, read) {
+export async function readTestReleaseReadiness(target, read) {
   if (!isSha(target)) fail('TEST_RELEASE_PLAN_NOT_VERIFIED');
   const path = 'scripts/release/plan.json';
   const response = await read(`/contents/${path}?ref=${target}`);
@@ -75,20 +73,52 @@ export async function readAutomaticReleaseReadiness(target, read) {
     || !plan.compatibility || typeof plan.compatibility !== 'object' || Array.isArray(plan.compatibility)
     || Object.keys(plan.compatibility).length !== keys.length
     || keys.some(key => typeof plan.compatibility[key] !== 'boolean')) fail('TEST_RELEASE_PLAN_NOT_VERIFIED');
-  return keys.every(key => plan.compatibility[key] === true);
+  const rollout = plan.rollout;
+  if (Object.hasOwn(plan, 'rollout')) {
+    if (!rollout || typeof rollout !== 'object' || Array.isArray(rollout)
+      || !['automatic', 'staged', 'maintenance'].includes(rollout.mode)
+      || ![rollout.impact, rollout.steps, rollout.recovery].every(value => typeof value === 'string' && value.trim() && value.length <= 2000)
+      || (Object.hasOwn(rollout, 'pendingPrerequisites') && (!Array.isArray(rollout.pendingPrerequisites)
+        || rollout.pendingPrerequisites.length > 12
+        || rollout.pendingPrerequisites.some(value => typeof value !== 'string' || !value.trim() || value.length > 500)))) {
+      fail('TEST_RELEASE_PLAN_NOT_VERIFIED');
+    }
+  }
+  const incompatible = keys.filter(key => plan.compatibility[key] === false);
+  const mode = rollout?.mode ?? 'legacy';
+  const pendingPrerequisites = rollout?.pendingPrerequisites?.length ?? 0;
+  return { mode, incompatible, pendingPrerequisites,
+    automaticReleaseReady: mode !== 'maintenance' && !incompatible.length && !pendingPrerequisites };
+}
+
+export function formatTestReleaseSummary(result) {
+  const header = `## 测试 ACK 发布\n\n候选提交 \`${result.targetSha}\`\n\n`
+    + (typeof result.automaticReleaseReady === 'boolean'
+      ? `[本期发布清单](https://github.com/${REPOSITORY}/blob/${result.targetSha}/scripts/release/plan.json)\n\n` : '');
+  if (result.deploy) return header + (result.lane === 'voiceprint'
+    ? '声纹候选和 CI 已核对，进入独立发布。\n'
+    : '候选和 CI 已核对，进入 ACK 发布。部署结果见后续任务。\n');
+  if (result.automaticReleaseReady !== false) return header + '**无需部署。** 本次没有应用发布操作。\n';
+  const names = { database: '数据库', api: 'API', tasks: '任务', configuration: '配置' };
+  const incompatible = result.incompatible.map(key => names[key]).join('、');
+  const status = result.reason === 'maintenance-approval-required' ? '等待维护确认' : '等待前置条件';
+  return header + `**${status}。** 本次未写库、未更新容器。\n`
+    + (incompatible ? `\n兼容性待处理项 ${incompatible}。\n` : '')
+    + (result.pendingPrerequisites ? `\n发布清单还有 ${result.pendingPrerequisites} 项前置条件待完成。\n` : '')
+    + (result.reason === 'maintenance-approval-required'
+      ? '\n由测试环境负责人核对该提交、维护窗口与 PR 中的执行和恢复步骤。\n'
+      : '\n由候选负责人补齐前置条件或提供经过验证的切换方案。\n');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = await resolveTestReleaseTrigger(await readReleaseEventContext(), process.env.GH_TOKEN);
+    const context = await readReleaseEventContext();
+    const result = await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
     await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `Test candidate: ${result.targetSha}\n\n${result.deploy ? 'CI/source verified; entering the existing five-stage release.'
-        : result.reason === 'release-prerequisites-required'
-          ? 'Candidate review passed; this project has unmet release prerequisites. No cloud credentials or deployment command requested.'
-          : 'No application change; no cloud command or deployment executed.'}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
+    if (context.eventName === 'workflow_dispatch' && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
   } catch (error) {
     console.error(JSON.stringify({ status: 'failed', code: /^TEST_RELEASE_[A-Z_]+$/.test(error?.message) ? error.message : 'TEST_RELEASE_TRIGGER_FAILED' }));
     process.exitCode = 1;

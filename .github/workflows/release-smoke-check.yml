@@ -1,4 +1,4 @@
-name: Server CI
+name: 检查并测试服务端代码
 
 # Required check: "Server CI". Keep this job name stable for main protection.
 # This workflow uses only isolated local test resources, never production secrets.
@@ -33,12 +33,33 @@ jobs:
         run: |
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile
+      - name: Test impact rules when their implementation or workflow changes
+        env:
+          IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -n "$IMPACT_BASE_SHA" ]] && git diff --quiet "$IMPACT_BASE_SHA" HEAD -- .github/release-impact .github/workflows/release-smoke-check.yml; then
+            exit 0
+          fi
+          pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
+          node --test .github/release-impact/report.test.mjs
       - name: Typecheck
         run: pnpm typecheck
       - name: Lint
         run: pnpm lint
       - name: Build
         run: pnpm build
+      - name: Validate local and cloud database Compose templates
+        run: |
+          docker compose --env-file .env.compose.local.example config --quiet
+          docker compose --env-file .env.compose.cloud.example config --quiet
+      - name: Validate rendered ACK images, roles and entrypoints
+        shell: bash
+        run: |
+          image="example.invalid/huahuo-server@sha256:$(printf '%064d' 0)"
+          for role in api admin worker scheduler h5 migrate; do
+            python3 deploy/k8s/render.py "$role" --image "$image" |
+              ruby .github/release-impact/check-workload.rb "$role" "$image"
+          done
       - name: Verify H5 runtime and page artifacts
         run: |
           test -s dist/entrypoints/h5.js
@@ -111,16 +132,17 @@ jobs:
         with:
           node-version: '26.11.0'
           package-manager-cache: false
+      - name: Install locked impact analysis dependencies
+        run: |
+          npm install --global pnpm@10.15.1
+          pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
       - name: Generate advisory impact report
         timeout-minutes: 3
         env:
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           IMPACT_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
-        run: |
-          npm install --global pnpm@10.15.1
-          pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
-          node .github/release-impact/report.mjs
+        run: node .github/release-impact/report.mjs
       - name: Record unavailable report
         if: ${{ failure() }}
         run: |
-          printf '%s\n\n%s\n' '## Server 变更影响报告' '本次分析未完成。请查看报告任务日志。' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n\n%s\n' '## Server 变更影响报告' '影响待确认，本次分析未完成。请查看报告任务日志。' >> "$GITHUB_STEP_SUMMARY"

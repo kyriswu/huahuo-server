@@ -1,19 +1,20 @@
 {
   "version": 1,
-  "id": "20261210-independent-membership-redemption",
-  "baseRevision": "0be0aa0825101fddd6b5a6be2713dc902b7b24a2",
+  "id": "20261210-voiceprint-enrollment",
+  "baseRevision": "7428bb664c20cb6bf662da26e0595d2a66539ccc",
   "services": [
     "api-server",
     "admin",
     "worker",
-    "scheduler"
+    "scheduler",
+    "h5"
   ],
   "database": {
-    "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql", "0030_admin_redemption_codes.sql", "0031_voiceprints.sql"],
-    "verifySql": "scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql",
+    "migrations": ["0031_voiceprints.sql"],
+    "verifySql": "scripts/release/changes/20261210-voiceprint-enrollment/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "原地重命名发放记录，将空登记表切换到独立随机码，并增加后台列表索引和列级授权。保留发放记录及关联 ID。如存在旧码，迁移将回滚。声纹新增表与默认关闭的会员开关，无需回填。"
+      "reason": "新增声纹表和默认关闭的会员声纹开关，扩展账号级任务约束。现有记录无需回填。"
     }
   },
   "configuration": {
@@ -33,8 +34,8 @@
     "reference": null
   },
   "compatibility": {
-    "database": false,
-    "api": false,
+    "database": true,
+    "api": true,
     "tasks": false,
     "configuration": true
   },

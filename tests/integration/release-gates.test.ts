@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
-import { migrate } from '../../src/db/migrate.js';
+import { migrate, preflightMigrations } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { checkReleaseHistory, runDatabaseAssertions, verifyReleaseDatabase } from '../../src/release/gates.js';
 import { readReleasePlan, type ReleasePlan } from '../../src/release/plan.js';
@@ -144,6 +144,67 @@ describe('release database gates on real isolated PostgreSQL', () => {
       finally { client.release(); }
     }
   });
+  it.skipIf(!ownedRun)('stops before the membership rename when the old code table contains data', async () => {
+    const root = await realpath(process.cwd());
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(root);
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const database = `huahuo_test_${ownedRun}_membership`;
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', `POSTGRES_DB=${database}`, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = `/${database}`;
+    const config = { ...migrator, databaseUrl: url.href };
+    let fixturePool = poolFor(config);
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-membership-upgrade-'));
+    const baseline = join(candidate, 'baseline');
+    const preflightSql = 'scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql';
+    try {
+      await mkdir(baseline);
+      await mkdir(join(candidate, 'migrations'));
+      await mkdir(join(candidate, preflightSql, '..'), { recursive: true });
+      for (const file of files.filter(file => file.version <= 30)) {
+        await writeFile(join(candidate, 'migrations', file.name), file.sql);
+        if (file.version <= 27) await writeFile(join(baseline, file.name), file.sql);
+      }
+      await writeFile(join(candidate, preflightSql), await readFile(preflightSql));
+      const fixturePlan = { ...plan, id: '20261210-independent-membership-redemption',
+        database: { ...plan.database, migrations: files.filter(file => file.version >= 28 && file.version <= 30).map(file => file.name),
+          preflightSql, preflightThrough: '0029_independent_redemption_codes.sql' },
+        compatibility: { ...plan.compatibility, database: false, api: false },
+        rollout: { mode: 'maintenance', impact: 'Legacy callers use both tables.', steps: 'Pause writes.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await migrate(config, baseline);
+      await fixturePool.query("INSERT INTO public.recorder_redemption_codes(device_id, redemption_code) VALUES ('ABCDEF1234','1ABCDEF1234')");
+      const grant = randomUUID();
+      await fixturePool.query(`INSERT INTO public.member(grant_id,user_id,source_kind,level_code,starts_at,expires_at)
+        VALUES ($1,$2,'recorder_card_redemption','pro',now(),now()+interval '1 day')`, [grant, randomUUID()]);
+      await expect(migrate(config, undefined, { root: candidate, expectedPending: [28, 29, 30] }))
+        .rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
+      const maintenance = { root: candidate, expectedPending: [28, 29, 30], maintenance: true };
+      await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+        code: 'RELEASE_DB_PREFLIGHT_FAILED', failedVersion: 28, applied: [],
+      });
+      await expect(preflightMigrations(config, join(candidate, 'migrations')))
+        .resolves.toMatchObject({ current: 27, pending: [28, 29, 30] });
+      expect((await fixturePool.query("SELECT to_regclass('public.membership_grants') AS name")).rows[0].name).toBeNull();
+      expect((await fixturePool.query('SELECT grant_id FROM public.member')).rows).toEqual([{ grant_id: grant }]);
+
+      await fixturePool.query("DELETE FROM public.recorder_redemption_codes WHERE device_id='ABCDEF1234'");
+      await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+        code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 28, applied: [],
+      });
+      await fixturePool.end();
+      fixturePool = poolFor(config);
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [28, 29, 30], current: 30 });
+      expect((await fixturePool.query('SELECT grant_id FROM public.membership_grants')).rows).toEqual([{ grant_id: grant }]);
+      await expect(migrate(config, undefined, { root: candidate })).resolves.toEqual({ applied: [], current: 30 });
+    } finally {
+      await fixturePool.end();
+      await rm(candidate, { recursive: true, force: true });
+    }
+  }, 25000);
   it.skipIf(!ownedRun)('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {
     // Only the integration runner's own disposable PostgreSQL provides the
     // bootstrap session needed to simulate provider role memberships.
