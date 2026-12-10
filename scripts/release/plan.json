@@ -1,8 +1,8 @@
 {
   "version": 1,
   "id": "20261211-voiceprint-templates",
-  "baseRevision": "af89033e97448276da2525da906c8263fcebd6a4",
-  "services": ["api-server", "admin", "worker", "scheduler", "h5"],
+  "baseRevision": "44424d40d7324091883c085e129fa4c1a7ad6cef",
+  "services": ["api-server", "admin", "worker", "scheduler"],
   "database": {
     "migrations": ["0031_voiceprint_templates.sql"],
     "verifySql": "scripts/release/changes/20261211-voiceprint-templates/verify-db.sql",
@@ -13,8 +13,11 @@
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprint.ts"]
+    "changes": [
+      { "key": "VOICEPRINT_ASR_ENABLED", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true }
+    ],
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprint.ts", "deploy/k8s/config/api.env.example", "deploy/k8s/config/worker.env.example"],
+    "verifyFile": "scripts/release/changes/20261211-voiceprint-templates/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -25,14 +28,13 @@
     "database": true,
     "api": true,
     "tasks": true,
-    "configuration": false
+    "configuration": true
   },
   "rollout": {
     "mode": "staged",
-    "impact": "API 和 Worker 共用声纹模板状态，数据库迁移沿用全角色交接。H5 纳入基线后的镜像构建修正。",
-    "steps": "核对目标实际成功版本。先迁移，再用关闭声纹关联的配置更新两个角色，确认两端配置一致后再启用。",
-    "recovery": "关闭两个角色的关联开关，保留已经应用的新增迁移。",
-    "pendingPrerequisites": ["核对测试 ACK 成功基线、推理服务容量及目标配置。"]
+    "impact": "新增声纹模板表和可空的 FunASR 说话人字段。历史版本可继续读写既有转写数据。",
+    "steps": "用实际 API 和 Worker 配置确认声纹入口及 ASR 关联关闭，执行 0031 并复核索引、授权和字段，再逐个更新四个数据库运行角色。启用需单独验收。",
+    "recovery": "保留已提交的 0031 迁移，核对迁移账本与实际镜像后从当前阶段恢复。"
   },
   "smoke": "health"
 }
