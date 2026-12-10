@@ -273,7 +273,11 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         logs = "\n".join(path.read_text() for path in self.state.glob("verify.*"))
         self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}\n{logs}")
         receipt = {"version": 1, "sha": sha, "status": "deployed", "digest": digest}
-        self.assertEqual(result.stdout, json.dumps(receipt, separators=(",", ":")) + "\n")
+        actual = json.loads(result.stdout)
+        deployment = actual.pop("deployment")
+        self.assertEqual(actual, receipt)
+        self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
+        self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
 
     def assert_state_digests(self, sha, digest, expected):
         record = json.loads((self.state / "last-release.json").read_text())
@@ -305,6 +309,8 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(start.returncode, 0, "\n".join(path.read_text() for path in self.state.glob("verify.*")))
         self.assertEqual(json.loads(start.stdout)["status"], "awaiting-acceptance")
         self.assertEqual(json.loads(start.stdout)["lastApplied"], 30)
+        deployment = json.loads(start.stdout)["deployment"]
+        self.assertEqual(deployment["services"], ["worker", "scheduler", "api-server", "admin"])
         self.assertTrue(pending.exists())
         self.assertFalse(last.exists())
         before = self.snapshot()
@@ -325,6 +331,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         confirmed = self.run_release(H5_SHA, H5_DIGEST, run=102, tip=ADMIN_SHA)
         self.assertEqual(confirmed.returncode, 0, confirmed.stdout)
         self.assertEqual(json.loads(confirmed.stdout)["status"], "deployed")
+        self.assertEqual(json.loads(confirmed.stdout)["deployment"], deployment)
         self.assertFalse(pending.exists())
         self.assertEqual(self.snapshot(), before)
         self.assert_state_digests(H5_SHA, H5_DIGEST, {role: BASE_DIGEST if role == "h5" else H5_DIGEST for role in ROLES})

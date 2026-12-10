@@ -145,11 +145,15 @@ jobs:
           npm install --global pnpm@10.15.1
           pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
       - name: Generate advisory impact report
+        id: impact
         timeout-minutes: 3
         env:
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           IMPACT_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: node .github/release-impact/report.mjs
+      - name: ${{ format('影响服务 · {0}', steps.impact.outputs.affected_services) }}
+        if: steps.impact.outputs.affected_services != ''
+        run: echo '依据本次差异的影响报告汇总服务。'
       - name: Record unavailable report
         if: ${{ failure() }}
         run: |
