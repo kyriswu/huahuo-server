@@ -1,6 +1,6 @@
 # 花火 Server 标准发布
 
-测试发布入口正在迁移到 ACK。当前 `test` 推送只运行 CI，下文保留发布流程和验收约定。发布恢复条件见[测试服务器发布](test-server-release.md)。
+测试部署使用 ACK。以[测试服务器发布](test-server-release.md)中的实际入口和控件为准。
 
 `test` 提供业务代码和发布清单，普通 test PR 使用 GitHub 原生 Auto-merge，`main` 由 owner 合并。main/test 通过 PR 同步。正式生产尚未接入，成功基准为未初始化/null。测试发布以目标实际成功版本为基准，保留数据库和已应用迁移。
 
@@ -42,11 +42,14 @@
 | `services` | 本次实际更新的角色，1–5个：API、Admin、Worker、Scheduler、H5；未列出的角色保留成功镜像、配置和容器。共享变更列全受影响角色；新增SQL迁移暂仍要求四个数据库运行角色 |
 | `database.migrations` | 相对基准新增 SQL 的完整文件名清单；没有变化填 `[]` |
 | `database.verifySql` | 本期 `scripts/release/changes/<id>/verify-db.sql`；有 SQL 或数据库代码变化必须提供 |
+| `database.preflightSql` | 可选的 `scripts/release/changes/<id>/preflight-db.sql`，在本期第一条待执行迁移前检查旧结构和数据。条件随中间迁移失效时，用 `database.preflightThrough` 填最后适用的迁移文件名 |
+| `database.compatibilityEvidence` | 声明可滚动且 CI 发现改名、删表或删列、变更类型、默认值或新增约束等风险时，提供 `test` 指向在隔离库执行的旧版读写集成用例，或用 `retiredCallers` 引用旧调用方退出的依据 |
 | `database.dataChange` | `none`、`inline` 或 `separate`；后两种必须说明理由 |
 | `configuration` | `reuse` 或 `candidate`；变更键、角色、是否必填/有默认值和已审配置文件，无真实值 |
 | `dependencies` | 必要外部依赖及本期 `verify-external.mjs`；同一文件只运行一次 |
 | `backfill` | 独立作业的文档引用；只记录，不执行 |
 | `compatibility` | 已审数据库/API/任务/配置兼容判断；有一项未满足则不能走自动更新路径，先讨论方案 |
+| `rollout` | 可选，包含 `mode`（`automatic`、`staged` 或 `maintenance`）、`impact`、`steps`、`recovery`。只把当前阶段尚未完成的前提填进 `pendingPrerequisites`。现有格式仍可读取 |
 | `smoke` | `health` 或 `authenticated`；健康模式只用于明确接受该边界的测试环境，生产必须认证冒烟 |
 
 默认值足够、无需改变实际配置的新增变量可使用 `reuse`。代码已经停止读取、清单标记 `operation:remove` 且 `required:false` 的旧键也可复用成功配置：残留 ENV 值不再生效，无需仅为删掉它们另做候选配置。修改键、删除仍标记必需的键或新增无默认值的键使用 `candidate`，提前在目标环境准备。两种模式都保留 `reviewedFiles` 审查门禁，不能只靠声明推定旧键已停用。
@@ -68,6 +71,8 @@ CI 使用 `pnpm release:review` 校验干净的真实提交、基准祖先关系
 `pnpm db:generate descriptive_name` 从当前完整编号生成新文件，不覆盖已有文件。填写 SQL、必要普通索引/权限和兼容说明后去掉草稿标记；草稿不得发布。`0001_initial_schema.sql` 已冻结，新环境从它顺序建立，后续追加 `0002` 等，不对已有库重新执行初始化。
 
 执行器先验证完整文件清单和已应用历史，再进行写入；序号断档、未知历史或 checksum 不一致均失败。每文件一个事务，已有成功文件保留。执行器管理事务，SQL 不自行写 BEGIN/COMMIT/ROLLBACK；不支持事务外的 `CREATE INDEX CONCURRENTLY`。确需这种在线 DDL 时，先安排独立受控维护步骤，再在后续发布验收，而不是伪装成已执行的编号或自动扩大发布能力。
+
+写库前断言沿用一个只读 SELECT 返回 `check_name` 和布尔 `ok` 的约定。现场可先运行 `db-preflight`，真正执行时在迁移锁内对同一编号范围复查。如果前提依赖于业务停写，先由维护人确认所有相关写入已退出。数据库 advisory lock 负责串行化迁移，业务写入仍需由本期切换安排控制。
 
 本机开发的一次性新基线以空库验收。清单的 `database.bootstrap: "fresh-only"` 表明此候选需要新建数据库，并关闭数据库兼容性和自动部署资格。旧迁移链留在切换前的 Git 提交。现用旧库继续匹配原账本，新版本对旧账本的校验和差异失败关闭。新基线以后仍按编号追加。 [本机基线切换](local-development.md#本机基线切换)
 
@@ -169,9 +174,11 @@ Server发布独立执行，不查询Agent的提交、CI、发布记录或容器�
 
 CI审查与自动部署资格分开。`release:review`允许完整审查不兼容候选并运行测试，历史SQL、基准、配置清单和干净工作区约束不放宽。`release:check`默认仍严格拒绝不兼容候选。只读`release-gate`的config/db-preflight/db-verify/runtime/external模式也可检查不兼容候选，结果明确携带`automaticReleaseReady`；这些命令不执行迁移或替换运行角色，检查通过不能当成发布许可。
 
-当前 `test` 推送执行 CI，部署入口按 ACK 切换流程恢复。恢复后的入口先核对候选提交、同一提交的 push CI、PR 及变更列表，再读取发布清单。自动发布和常规手动恢复均需兼容项全部通过，缺失或无法读取的清单会阻止发布。 [测试服务器发布](test-server-release.md)
+受保护的 `main` 核对同一 `test` 提交的 push CI、PR 和完整变更列表，再读取该 SHA 的清单。兼容项有 `false` 或存在待完成前提时，摘要显示等待原因。已明确采用维护发布的候选显示等待维护确认。普通手动恢复采用同一资格规则。清单缺失或无效时资格检查失败。
 
-首次不兼容升级通过独立受审的维护安排落实，不能为获得CI或自动发布而将false改成true。完成后应保存真实部署SHA、镜像、配置快照及所需成功记录，后续清单以新实际成功基准开始，恢复普通自动流程。宿主实施与恢复操作留在仓库外。本仓控制变更需按团队流程先由owner审核合入main，再同步test；本地修改不代表GitHub自动入口或宿主已更新。
+维护候选保留真实兼容性，由测试环境负责人审核同一候选、目标和窗口。先核对实际 SHA、各角色镜像和账本，停流或停写并排空，再复查前置条件。执行已审迁移和服务切换，用专用测试账号完成代表性业务验收再记成功。中断时保持受影响入口在安全状态，按账本和实际镜像确定恢复点。宿主操作由已有权限的维护人执行。
+
+受保护 `main` 的控制代码先完成评审，再合入使用扩展清单的 `test` 候选。隔离 PostgreSQL 通过表 OID 和列编号报告实际改名，覆盖持久化结构风险。索引耗时、接口语义、权限以及新旧消费者交接仍以本次 PR 的证据为准。
 
 
 发布范围由本仓清单决定，当前为api-server/admin/worker/scheduler及一次性migrate。候选审查与自动发布资格的区别只针对本项目；它不是跨项目协调器。Server成功记录只记录Server，回退也只处理Server。其他项目的接入与发布按各自流程执行。

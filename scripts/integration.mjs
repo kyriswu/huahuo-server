@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,17 +158,30 @@ try {
       ON public.user_sessions TO huahuo_worker`);
   } finally { await fixtureOwner.end(); }
 
+  const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
+  const evidenceFile = !photoFixture && plan.database.compatibilityEvidence?.test;
+  const evidenceReport = evidenceFile ? join(tempDirectory, 'compatibility-test.json') : undefined;
   const exit = await new Promise((resolve, reject) => {
     const suite = photoFixture
       ? ['exec', 'vitest', 'run', 'tests/integration/document-extraction.test.ts', '-t', 'reads an uploaded image through the real local Docling service']
       : ['test:integration:inner'];
     child = spawn('pnpm', [...suite, '--maxWorkers=1', '--no-file-parallelism',
-      ...(withCloudMilvus ? ['--testTimeout=30000', '--reporter=verbose'] : [])], { cwd: root, env: testEnv, stdio: 'inherit' });
+      ...(withCloudMilvus ? ['--testTimeout=30000'] : []),
+      ...(withCloudMilvus || evidenceReport ? ['--reporter', withCloudMilvus ? 'verbose' : 'default'] : []),
+      ...(evidenceReport ? ['--reporter', 'json', `--outputFile.json=${evidenceReport}`] : [])],
+      { cwd: root, env: testEnv, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
   });
   checkInterrupted();
   if (exit !== 0) throw new IntegrationError('INTEGRATION_TESTS_FAILED');
+  if (evidenceReport) {
+    try {
+      const report = JSON.parse(readFileSync(evidenceReport, 'utf8'));
+      if (!report.testResults.some(file => file.name === join(root, evidenceFile)
+        && file.assertionResults.some(test => test.status === 'passed'))) throw new Error();
+    } catch { throw new IntegrationError('TEST_SCHEMA_COMPATIBILITY_EVIDENCE_NOT_EXECUTED'); }
+  }
   console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''} integration suite passed.`);
 } catch (error) {
   console.error(JSON.stringify({ code: error instanceof IntegrationError || error instanceof TestMilvusError ? error.message : 'INTEGRATION_RUNNER_FAILED' }));
@@ -191,7 +204,11 @@ try {
     } catch { cleanupFailed = true; }
   }
   if (tempDirectory) {
-    try { unlinkSync(join(tempDirectory, 'postgres.env')); rmdirSync(tempDirectory); }
+    try {
+      rmSync(join(tempDirectory, 'compatibility-test.json'), { force: true });
+      unlinkSync(join(tempDirectory, 'postgres.env'));
+      rmdirSync(tempDirectory);
+    }
     catch { cleanupFailed = true; }
   }
   process.removeListener('SIGINT', signalHandler);

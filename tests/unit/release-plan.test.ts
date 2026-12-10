@@ -65,6 +65,35 @@ describe('reviewed release plan', () => {
     plan.services = ['admin']; plan.database.migrations = ['0002_schema.sql'];
     await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INVALID');
   });
+  it('allows CI to review maintenance while the ordinary deploy check stops it', async () => {
+    plan.rollout = { mode: 'maintenance', impact: 'Legacy callers', steps: 'Pause writes', recovery: 'Reconcile the ledger' };
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: false });
+    await expect(validateReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INCOMPATIBLE');
+    plan.rollout.mode = 'staged';
+    plan.rollout.pendingPrerequisites = ['Confirm old callers have retired'];
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: false });
+    plan.rollout.pendingPrerequisites = [];
+    await expect(validateReleasePlan(plan, root)).resolves.toMatchObject({ automaticReleaseReady: true });
+  });
+  it('requires the optional preflight and compatibility evidence files to exist in the approved paths', async () => {
+    const migration = '0002_schema.sql';
+    plan.database.migrations = [migration];
+    const preflight = `scripts/release/changes/${plan.id}/preflight-db.sql`;
+    plan.database.preflightSql = preflight;
+    plan.database.preflightThrough = migration;
+    plan.database.compatibilityEvidence = { test: 'tests/integration/legacy-schema.test.ts' };
+    await put(`migrations/${migration}`, 'SELECT 1;');
+    await verifyFile();
+    commit();
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_FILE_INVALID');
+    await put(preflight, "SELECT 'old_rows' AS check_name, true AS ok;");
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_FILE_INVALID');
+    await put(plan.database.compatibilityEvidence.test, 'export {};');
+    commit();
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ migrationCount: 1 });
+    plan.database.preflightThrough = '0003_unknown.sql';
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INVALID');
+  });
   it('requires every cumulative migration since the deployed base, not just the latest commit', async () => {
     await put('migrations/0002_first.sql', 'SELECT 1;'); commit();
     await put('migrations/0003_second.sql', 'SELECT 2;'); await verifyFile(); commit();

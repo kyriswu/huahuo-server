@@ -11,6 +11,8 @@
   "database": {
     "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql", "0030_admin_redemption_codes.sql"],
     "verifySql": "scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql",
+    "preflightThrough": "0029_independent_redemption_codes.sql",
     "dataChange": {
       "mode": "none",
       "reason": "原地重命名发放记录，将空登记表切换到独立随机码，并增加后台列表索引和列级授权。保留发放记录及关联 ID。如存在旧码，迁移将回滚。"
@@ -31,6 +33,12 @@
     "api": false,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "maintenance",
+    "impact": "旧版 API 直接访问 member 和 recorder_redemption_codes。兑换码格式和绑卡响应同时变更。保留已有会员发放记录。",
+    "steps": "环境负责人确认窗口、暂停独立写入，并在受保护 main 的 Test server release 选择 maintenance 和准确 test SHA。先验配置、历史、旧码表、验收身份及停启权限。暂停四个后端角色并排空，锁内复查后执行 0028–0030。恢复候选镜像，以专用账号完成后台发码、API 兑换和后台核销。",
+    "recovery": "旧码表有记录时在写库前停止。确认没有提交本期迁移且旧表和账本在 0027 时可恢复旧版。若 0028 已提交或状态未知，保持相关入口暂停，按账本决定恢复。业务验收通过后记录发布成功。"
   },
   "smoke": "health"
 }
