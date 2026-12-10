@@ -1,4 +1,4 @@
-name: Main release readiness
+name: 服务端 · 主分支发布检查
 
 on:
   workflow_run:

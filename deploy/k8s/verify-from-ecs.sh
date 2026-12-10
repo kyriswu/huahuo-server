@@ -20,26 +20,63 @@ stage=setup
 failure_report=
 rollout=${2:-}
 exec 3>&1
+notify_release_result() {
+  local status=$1 detail=$2 services ended elapsed outcome
+  [[ "$rollout" == --rollout && -n "${prepared_state:-}" && -n "${log_file:-}" ]] || return 0
+  services=$(jq -ce '.services' <<<"$prepared_state") || return 1
+  if ((status == 0)); then
+    [[ "$result" == deployed && "$stage" == record ]] || return 0
+    outcome=success
+  else
+    case "$stage" in
+      h5-rollout|h5-smoke|record) ;;
+      *)
+        jq -e --argjson services "$services" '
+          ([.database] | inside(["started","complete","partial","not-written"])) or
+          ((.deployments // "not-started") != "not-started" and any($services[]; . != "h5"))' \
+          <<<"$detail" >/dev/null || return 0
+        ;;
+    esac
+    outcome=failure
+  fi
+  ended=$(date +%s) || return 1
+  elapsed=$((ended - started_at))
+  # Keep the best-effort send inside the existing command budget.
+  (( elapsed >= 0 && elapsed <= 5088 )) || return 1
+  jq -nc --arg sha "$sha" --arg attempt "${log_file##*.}" --arg status "$outcome" --arg stage "$stage" \
+    --argjson finished "$ended" --argjson seconds "$elapsed" --argjson services "$services" \
+    '{sha:$sha,attempt:$attempt,status:$status,stage:$stage,finishedAt:$finished,seconds:$seconds,services:$services}' |
+    timeout --kill-after=1s 9s runuser -u huahuo-notify -- /usr/bin/python3 -I \
+      /etc/huahuo-auth-notify/sender.py --deployment-stdin
+}
+
 report() {
   local status=$?
-  local detail
+  local detail=
   trap - EXIT
   if ((status == 0)); then
-    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
+    if [[ -n "$failure_report" ]]; then
+      detail=$(jq -ce \
         --arg sha "$sha" --arg status "$result" --arg digest "$digest" \
-        '{version:1,sha:$sha,status:$status,digest:$digest} + {database,deployments,lastApplied} | with_entries(select(.value != null))' "$failure_report"); then
-      printf '%s\n' "$detail" >&3
-    else
-      printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+        '{version:1,sha:$sha,status:$status,digest:$digest} + {database,deployments,lastApplied} | with_entries(select(.value != null))' \
+        "$failure_report") || detail=
+    fi
+    if [[ -z "$detail" ]]; then
+      detail=$(printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}' "$sha" "$result" "$digest")
     fi
   else
-    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
-        --arg sha "$sha" --arg stage "$stage" \
-        '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' "$failure_report"); then
-      printf '%s\n' "$detail" >&3
-    else
-      printf '{"version":1,"sha":"%s","status":"failed","stage":"%s"}\n' "$sha" "$stage" >&3
+    if [[ -n "$failure_report" ]]; then
+      detail=$(jq -ce --arg sha "$sha" --arg stage "$stage" \
+        '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' \
+        "$failure_report") || detail=
     fi
+    if [[ -z "$detail" ]]; then
+      detail=$(printf '{"version":1,"sha":"%s","status":"failed","stage":"%s"}' "$sha" "$stage")
+    fi
+  fi
+  printf '%s\n' "$detail" >&3
+  if ! notify_release_result "$status" "$detail" 3>&-; then
+    printf '%s\n' 'DEPLOYMENT_NOTICE_UNCONFIRMED' >&2 || true
   fi
   if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
