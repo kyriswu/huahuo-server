@@ -9,16 +9,20 @@ import { registerInternalRagRoutes } from '../modules/rag/internal-routes.js';
 import { registerInternalApi } from './internal-api.js';
 import { registerFunAsrCallbacks } from '../modules/funasr/routes.js';
 import type { FunAsrStore } from '../modules/funasr/store.js';
+import { registerVoiceprintRoutes } from '../modules/voiceprint/routes.js';
+import type { VoiceprintService } from '../modules/voiceprint/service.js';
 
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
   funAsr?: { store: FunAsrStore; secret: string };
+  voiceprints?: VoiceprintService;
 }) {
   registerInternalApi(app, internal => {
     registerGatewayAuthRoute(internal, services.identity);
     registerInternalRagRoutes(internal, services.ragQuery);
     registerDocumentCallbacks(internal, services.callbacks);
     if (services.funAsr) registerFunAsrCallbacks(internal, services.funAsr.store, services.funAsr.secret, services.settings);
+    if (services.voiceprints) registerVoiceprintRoutes(internal, services.voiceprints);
   }, services.settings);
 }

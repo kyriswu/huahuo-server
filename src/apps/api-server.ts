@@ -46,6 +46,8 @@ import { RecordingProcessing, registerRecordingProcessing } from '../modules/fun
 import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
 import { audioObjectLink, type AudioFileResult, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
 import { DomainError } from '../lib/domain-error.js';
+import { createVoiceprints } from '../modules/voiceprint/matching.js';
+import { VoiceprintService } from '../modules/voiceprint/service.js';
 declare module 'fastify' { interface FastifyInstance {
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
@@ -116,8 +118,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
+ const voiceprint = options.config.voiceprint;
+ const voice = voiceprint && createVoiceprints(voiceprint);
+ if (voice) app.addHook('onClose', async () => voice.store.close());
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
-  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {})});
+  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {}),
+  ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.inference, voice.matching,
+   storageService.storage, resourceClaims, options.config.storageDriver,
+   options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
  const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
    app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
