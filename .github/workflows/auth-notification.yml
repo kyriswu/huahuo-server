@@ -1,11 +1,11 @@
-name: Notify Auth elon
+name: 发送飞书通知
 
 on:
   workflow_run:
     workflows:
       - Server CI
-      - Release smoke
-      - Test server release
+      - 验证部署后的 API
+      - 发布到测试环境
     types: [completed]
 
 permissions:
@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   notify:
+    name: 发送本次运行结果
     if: github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main'
     environment:
       name: test
@@ -24,6 +25,6 @@ jobs:
     timeout-minutes: 4
     steps:
       # Pin shared trusted code; never execute the triggering branch or artifacts.
-      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@8df8ebdfe0351ef0892e548f9e23fac1705ed1aa
+      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@e355d23758054e60c3f24c663918da2853ce54c0
         with:
           github-token: ${{ github.token }}
