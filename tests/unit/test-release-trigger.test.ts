@@ -93,9 +93,13 @@ describe('native test deployment intent (read-only API fixtures)', () => {
   });
   it('treats impact reporting files as CI-only and still requires a plan for mixed application changes', async () => {
     const files = ['.github/workflows/release-smoke-check.yml', '.github/release-impact/package.json',
-      '.github/release-impact/pnpm-lock.yaml', '.github/release-impact/report.mjs'].map(filename => ({ filename }));
+      '.github/release-impact/pnpm-lock.yaml', '.github/release-impact/report.mjs', '.github/release-impact/report.test.mjs',
+      '.github/release-impact/check-workload.rb', '.github/pull_request_template.md',
+      'tests/integration/link-media-asr.test.ts'].map(filename => ({ filename }));
     await expect(testReleaseIntent(context(), fixture(files).read)).resolves.toEqual({ deploy: false, reason: 'no-application-change' });
     await expect(testReleaseIntent(context(), fixture([...files, { filename: 'src/modules/rag/jobs.ts' }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+    await expect(testReleaseIntent(context(), fixture([{ filename: 'tests/integration/moved.test.ts', previous_filename: 'src/business.ts' }]).read))
       .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
   it.each(['src/business.ts', 'compose.yaml', '.env.example', 'migrations/0003_new.sql', 'scripts/release/unknown.mjs'])('requires an updated plan for %s', async filename => {

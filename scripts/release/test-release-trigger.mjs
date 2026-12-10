@@ -5,17 +5,15 @@ import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigg
 const fail = code => { throw Error(code); };
 const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
-  '.github/workflows/release-smoke-check.yml', '.github/release-impact/package.json',
-  '.github/release-impact/pnpm-lock.yaml', '.github/release-impact/report.mjs',
+  '.github/workflows/release-smoke-check.yml', '.github/pull_request_template.md',
   'scripts/release/release-events.mjs', 'scripts/release/test-release-source.mjs',
   'scripts/release/test-release-trigger.mjs', 'scripts/release/main-release-readiness.mjs',
-  'scripts/release/deployment-policy.py', 'tests/unit/deployment-policy.test.ts',
-  'src/release/plan.ts', 'tests/unit/release-plan.test.ts',
-  'scripts/release/test-publish.mjs', 'tests/unit/test-publish.test.ts',
-  'tests/unit/test-release-source.test.ts', 'tests/unit/release-events.test.ts',
-  'tests/unit/test-release-trigger.test.ts', 'tests/unit/main-release-readiness.test.ts',
+  'scripts/release/deployment-policy.py',
+  'src/release/plan.ts',
+  'scripts/release/test-publish.mjs',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
+  || path.startsWith('.github/release-impact/') || /^tests\/(?:unit|contract|integration)\/.+\.test\.ts$/.test(path)
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
