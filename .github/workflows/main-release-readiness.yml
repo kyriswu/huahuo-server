@@ -1,8 +1,8 @@
-name: Main release readiness
+name: 生成主分支发布摘要
 
 on:
   workflow_run:
-    workflows: [Server CI]
+    workflows: [检查并测试服务端代码]
     types: [completed]
     branches: [main]
   workflow_dispatch:

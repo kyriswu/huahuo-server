@@ -1,4 +1,4 @@
-name: Voiceprint CI
+name: 测试声纹识别服务
 
 on:
   pull_request:

@@ -4,7 +4,7 @@ import type { AppConfig } from '../../config/config.js';
 import { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { DomainError, transaction } from '../identity/store.js';
-import { configFileUrl, configObjectKey, prepareConfigFile } from './files.js';
+import { configObjectKey, prepareConfigFile, referencesConfigFile } from './files.js';
 import { configLabel, encodeConfigValue, type AppConfigItem, type JsonValue, type SaveConfigBody, type SaveConfigFileBody } from './model.js';
 
 type Row = Omit<AppConfigItem, 'updatedAt'> & { updated_at: Date };
@@ -35,11 +35,12 @@ export class AppConfigs {
   }
 
   async fileLocation(key: string, name: string) {
-    const url = configFileUrl(this.config.appPublicBaseUrl, key, name);
-    const { rows } = await this.pool.query(
-      'SELECT 1 FROM app_configs WHERE key=$1 AND published AND value=to_jsonb($2::text)', [key, url],
+    const { rows: [current] } = await this.pool.query<{ value: JsonValue }>(
+      'SELECT value FROM app_configs WHERE key=$1 AND published', [key],
     );
-    if (!rows.length) throw new DomainError(404, 'APP_CONFIG_FILE_NOT_FOUND');
+    if (!current || !referencesConfigFile(current.value, key, name)) {
+      throw new DomainError(404, 'APP_CONFIG_FILE_NOT_FOUND');
+    }
     if (!this.oss) throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
     return this.oss.signUrl(configObjectKey(key, name), 300);
   }
