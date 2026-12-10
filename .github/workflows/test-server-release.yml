@@ -19,7 +19,7 @@ on:
         description: '仅确认验收时填原维护运行 ID。确认即声明发码、兑换、核销均已通过'
         type: string
   workflow_run:
-    workflows: [Server CI]
+    workflows: [检查并测试服务端代码]
     types: [completed]
     branches: [test]
 

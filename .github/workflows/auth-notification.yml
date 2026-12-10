@@ -3,7 +3,7 @@ name: 发送飞书通知
 on:
   workflow_run:
     workflows:
-      - Server CI
+      - 检查并测试服务端代码
       - 验证部署后的 API
       - 发布到测试环境
     types: [completed]
