@@ -17,7 +17,7 @@ DIGEST = "sha256:" + "d" * 64
 REPO = "huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-server"
 
 STUB = r'''#!/usr/bin/env python3
-import json, os, pathlib, sys
+import fcntl, json, os, pathlib, sys
 tool=pathlib.Path(sys.argv[0]).name
 args=sys.argv[1:]
 base=pathlib.Path(os.environ["FAKE_ROOT"])
@@ -38,9 +38,14 @@ if tool=="git":
     elif args[0]=="show": print("ARG VOICEPRINT_BUILD_SOURCE=official" if scenario=="beijing" else "FROM python:3.12")
     elif args[0] not in ("fetch","archive"): sys.exit(1)
 elif tool=="flock":
-    pass
+    fcntl.flock(int(args[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)
 elif tool=="docker":
     if "build" in args:
+        if scenario=="shared-lock":
+            with (base/"server.lock").open() as probe:
+                try: fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError: pass
+                else: sys.exit("shared Server release lock was released")
         sys.stdin.buffer.read()
         assert repo+":voiceprint-"+sha in args
         assert ("VOICEPRINT_BUILD_SOURCE=beijing" in args) == (scenario=="beijing")
@@ -146,6 +151,14 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {"version":1,"sha":SHA,"status":"failed","stage":"preflight","digest":None})
         self.assertFalse((self.root / "calls").exists())
+
+    def test_handoff_keeps_the_server_release_lock_while_building(self):
+        result = subprocess.run([
+            "bash", "-c", 'exec 9>"$FAKE_ROOT/server.lock"; flock -n 9 && exec bash "$1" "$2"',
+            "server-handoff", str(SCRIPTS / "release-from-node01.sh"), SHA,
+        ], env=dict(self.env, SCENARIO="shared-lock"), text=True, capture_output=True, timeout=25)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_deployed(result)
 
     def test_inspect_failure_has_no_confirmed_digest(self):
         result = self.invoke("release-from-node01.sh", SHA, "bad_digest")

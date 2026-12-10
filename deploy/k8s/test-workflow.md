@@ -6,11 +6,11 @@
 
 「检查并测试服务端代码」运行类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[服务端检查工作流](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
 
-[发布到测试环境](../../.github/workflows/test-server-release.yml) 使用受保护的 `main` 上的控制代码，在 `test` 合并提交通过 push CI 后部署到测试 K8s 集群。它先检查发布意图和兼容清单，取得 OIDC 临时身份后重新核对提交，再调用固定云助手命令并等待部署回执。手动恢复从 `main` 启动，执行同样的校验。
+[发布到测试环境](../../.github/workflows/test-server-release.yml) 使用受保护的 `main` 上的控制代码，在 `test` 合并提交通过 push CI 后部署到测试 K8s 集群。它先检查发布意图和兼容清单，发布任务再次核对候选 SHA 后才通过 OIDC 换取测试角色的临时云凭据，随后调用固定云助手命令并等待部署回执。手动恢复从 `main` 启动，执行同样的校验。
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
-部署回执同时记录已核对的更新服务和部署起止时间。计时从迁移与滚动更新阶段开始，到集群镜像核对完成为止。维护验收确认沿用待验收记录里的时间，验收等待时间独立于部署耗时。通知通过本次候选的完整 SHA 查找同一 test 提交的成功 push CI。
+部署回执记录实际更新的服务和部署起止时间。计时从迁移与滚动更新阶段开始，到集群镜像核对完成为止。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
 
 | 变量 | 对应值 |
 | --- | --- |
@@ -18,7 +18,7 @@
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
 
-Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令接收唯一参数 `sha`，使用受保护 `main` 上的 `verify-from-ecs.sh "$sha" --rollout`。普通值是候选 SHA，发起维护时传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护在同一次运行中核对迁移、镜像与入口，原子更新最近部署记录并返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
+Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令只接收 `sha`，交给 Node01 的 `/opt/huahuo-test-ack/ops/run-release.sh`。该宿主入口负责加载受保护的控制脚本并调用 `verify-from-ecs.sh`。普通值是候选 SHA，发起维护时传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护在同一次运行中核对迁移、镜像与入口，原子更新最近部署记录并返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
 
@@ -35,7 +35,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 | 变量 | 对应值 |
 | --- | --- |
 | `HUAHUO_TEST_SOURCE_CHECKOUT` | Server 的专用 Git checkout，`origin` 指向本仓库 |
-| `HUAHUO_TEST_ACR_REPOSITORY` | ACR VPC 域名、命名空间和 Server 仓库 |
+| `HUAHUO_TEST_ACR_REPOSITORY` | 现有北京 ACR 实例的 VPC 域名、命名空间和 Server 仓库。Node01 在签发集群凭据前校验地址 |
 | `HUAHUO_TEST_ACK_CONTEXT` | 已核验的目标测试 K8s 集群 kubeconfig context |
 | `HUAHUO_TEST_BUILD_PLATFORM` | `linux/arm64`。四个 Server Deployment 和验收、迁移 Job 使用对应节点选择条件 |
 | `HUAHUO_TEST_ACK_NODE_IMAGE` | 可选，同一 ACR 实例中按 digest 固定的基础镜像 |

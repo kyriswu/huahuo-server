@@ -58,6 +58,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          # Recovery may need the test first-parent history since its last reviewed plan.
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && inputs.operation != 'maintenance' && '0' || '1' }}
           persist-credentials: false
       - name: Verify trusted main control revision
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -65,7 +67,7 @@ jobs:
         with:
           node-version: '26.11.0'
           package-manager-cache: false
-      - name: Verify successful test CI and release intent
+      - name: 核对测试提交、代码检查和发布清单
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,6 +78,9 @@ jobs:
       - name: ${{ format('等待维护窗口 · {0}', steps.candidate.outputs.target_sha) }}
         if: steps.candidate.outputs.reason == 'maintenance-approval-required'
         run: echo '候选已通过代码检查，等待负责人确认维护窗口。'
+      - name: ${{ format('等待发布前置条件 · {0}', steps.candidate.outputs.target_sha) }}
+        if: steps.candidate.outputs.reason == 'release-prerequisites-required'
+        run: echo '候选已通过代码检查，请查看本次发布摘要中的兼容性和待办项。'
       - name: Detect H5 in the verified test commit
         id: h5
         if: steps.candidate.outputs.deploy == 'true'

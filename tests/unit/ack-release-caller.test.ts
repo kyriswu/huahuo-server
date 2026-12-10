@@ -41,6 +41,34 @@ describe('ACK deployment result', () => {
   it('rejects a verification-only receipt as evidence of deployment', async () => {
     await expect(releaseAckImage(env, cloudResponse('passed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
+  it('reads the same invocation again after a temporary result query failure', async () => {
+    const actions: string[] = [];
+    const cloud = cloudResponse('deployed');
+    const call = async (action: string, body: { InvokeId?: string }) => {
+      actions.push(action);
+      if (action === 'DescribeInvocationResults') {
+        expect(body.InvokeId).toBe(invokeId);
+        if (actions.length === 2) throw Error('offline fixture');
+      }
+      return cloud.call(action);
+    };
+    await expect(releaseAckImage(env, { call, wait: async () => {} })).resolves.toEqual({ sha, digest });
+    expect(actions).toEqual(['InvokeCommand', 'DescribeInvocationResults', 'DescribeInvocationResults']);
+  });
+  it('retains the accepted invocation ID after persistent read failure or timeout', async () => {
+    for (const expires of [false, true]) {
+      let time = 0, reads = 0, submissions = 0;
+      const call = async (action: string) => {
+        if (action === 'InvokeCommand') { submissions++; return { InvokeId: invokeId }; }
+        reads++;
+        throw Error('offline fixture');
+      };
+      await expect(releaseAckImage(env, { call, now: () => time, wait: async () => { time += expires ? 90 * 60_000 : 5000; } }))
+        .rejects.toMatchObject({ message: expires ? 'TEST_ACK_TIMEOUT' : 'TEST_ACK_POLL_FAILED', invokeId });
+      expect(submissions).toBe(1);
+      expect(reads).toBe(expires ? 1 : 3);
+    }
+  });
   it('accepts bounded deployment metadata on Server and rejects invalid evidence', async () => {
     const deployment = { startedAt: 1796904312, finishedAt: 1796904440, services: ['admin', 'h5'] };
     await expect(releaseAckImage(env, cloudResponse('deployed', { deployment }))).resolves.toMatchObject({ deployment });
@@ -121,6 +149,13 @@ describe('ACK deployment result', () => {
     expect(error).toMatchObject({ message: 'TEST_ACK_SERVER_FAILED', diagnostic: { stage: 'credentials', reason: 'CREDENTIAL_TOKEN_ISSUE_FAILED' } });
     expect(releaseFailureTitle(error)).toContain('令牌签发请求失败');
     await expect(failedInvocation({ ...receipt, reason: 'raw-secret' }, lane)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
+  it.each(['server', 'voiceprint'])('shows an invalid push destination before the %s lane starts', async lane => {
+    const receipt = { version: 1, sha, status: 'failed', stage: 'registry' };
+    const error: unknown = await failedInvocation(receipt, lane).catch((value: unknown) => value);
+    expect(error).toMatchObject({ message: 'TEST_ACK_SERVER_FAILED', invokeId,
+      progress: { database: 'not-started', deployments: 'not-started' } });
+    expect(releaseFailureTitle(error)).toContain('北京 ACR 内网镜像仓库');
   });
   it('discloses a previous failure on a successful voiceprint retry only', async () => {
     const voiceprint={...env,TEST_RELEASE_LANE:'voiceprint'};
