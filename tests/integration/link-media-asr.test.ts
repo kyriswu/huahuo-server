@@ -100,7 +100,8 @@ it.each([
 ])('settles a $state link poll after an old callback cannot record an empty success', async expected => {
   const f = await fixture(), child = await f.enqueue();
   const ids = {task_id:'task_'+randomUUID().replaceAll('-',''),event_id:'evt_'+randomUUID().replaceAll('-','')};
-  await root.query(`UPDATE funasr_jobs SET base_url=$2,remote_task_id=$3,upload_attempts=1,poll_at=now(),
+  // The worker's clock must already be past poll_at, regardless of the database clock.
+  await root.query(`UPDATE funasr_jobs SET base_url=$2,remote_task_id=$3,upload_attempts=1,poll_at='epoch',
     deadline_at=now()+interval '1 minute' WHERE task_id=$1`,[child,base,ids.task_id]);
 
   // This reproduces the old API's receipt write when its asset-only lookup returns no row.
