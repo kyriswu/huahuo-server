@@ -16,7 +16,7 @@
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
 
-Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令接收唯一参数 `sha`，使用受保护 `main` 上的 `verify-from-ecs.sh "$sha" --rollout`。普通值是候选 SHA，发起维护和人工验收确认都传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护切换返回 `awaiting-acceptance` 回执，负责人确认后才返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
+Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令接收唯一参数 `sha`，使用受保护 `main` 上的 `verify-from-ecs.sh "$sha" --rollout`。普通值是候选 SHA，发起维护时传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护在同一次运行中核对迁移、镜像与入口，原子更新最近部署记录并返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
 

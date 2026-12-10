@@ -1,6 +1,6 @@
 name: 发布到测试环境
-# The two maintenance run titles are part of Node01's approval handshake.
-run-name: "${{ inputs.operation == 'confirm-maintenance' && format('Test ACK acceptance {0} {1}', inputs.candidate_sha, inputs.maintenance_run_id) || inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
+# Node01 verifies the maintenance title before consuming the owner's window.
+run-name: "${{ inputs.operation == 'maintenance' && format('Test ACK maintenance {0}', inputs.candidate_sha) || format('测试环境更新 · {0} · CI {1}', github.event.workflow_run.head_sha || '手动恢复', github.event.workflow_run.id || 'manual') }}"
 
 # All runner-side control code and dependencies come from main, never test.
 # This does not replace the authenticated release-smoke workflow.
@@ -8,15 +8,12 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: '常规恢复、发起测试维护、确认人工验收通过'
+        description: '常规恢复或发起测试维护'
         type: choice
         default: recover
-        options: [recover, maintenance, confirm-maintenance]
+        options: [recover, maintenance]
       candidate_sha:
         description: '维护填写完整 test SHA；发起维护时须确认独立写入已暂停'
-        type: string
-      maintenance_run_id:
-        description: '仅确认验收时填原维护运行 ID。确认即声明发码、兑换、核销均已通过'
         type: string
   workflow_run:
     workflows: [检查并测试服务端代码]
@@ -74,7 +71,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_OPERATION: ${{ inputs.operation }}
           REQUESTED_TEST_SHA: ${{ inputs.candidate_sha }}
-          REQUESTED_MAINTENANCE_RUN: ${{ inputs.maintenance_run_id }}
           REQUEST_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
         run: node scripts/release/test-release-trigger.mjs
       - name: ${{ format('等待维护窗口 · {0}', steps.candidate.outputs.target_sha) }}
@@ -82,7 +78,7 @@ jobs:
         run: echo '候选已通过代码检查，等待负责人确认维护窗口。'
       - name: Detect H5 in the verified test commit
         id: h5
-        if: steps.candidate.outputs.deploy == 'true' && inputs.operation != 'confirm-maintenance'
+        if: steps.candidate.outputs.deploy == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.candidate.outputs.target_sha }}
@@ -92,7 +88,7 @@ jobs:
           printf 'enabled=%s\n' "$enabled" >> "$GITHUB_OUTPUT"
 
   release:
-    name: ${{ inputs.operation == 'confirm-maintenance' && '确认人工验收并记录发布结果' || inputs.operation == 'maintenance' && '维护并部署到测试 K8s 集群' || '部署到测试 K8s 集群' }}
+    name: ${{ inputs.operation == 'maintenance' && '维护并部署到测试 K8s 集群' || '部署到测试 K8s 集群' }}
     needs: candidate
     if: needs.candidate.outputs.deploy == 'true'
     environment: test
@@ -119,9 +115,7 @@ jobs:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Confirm the public test API before deploying
-        run: |
-          curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
-            jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
+        run: bash deploy/k8s/check-test-public.sh api
       - name: Install locked caller dependencies
         run: |
           npm install --global pnpm@10.15.1
@@ -148,7 +142,6 @@ jobs:
           }
           NODE
       - name: 核对待发布的测试提交
-        if: inputs.operation != 'confirm-maintenance'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/test-release-source.mjs
@@ -160,7 +153,7 @@ jobs:
           audience: sts.aliyuncs.com
           role-session-expiration: 5400
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: ${{ inputs.operation == 'confirm-maintenance' && '核对人工验收并写入发布记录' || '执行部署并核对测试 K8s 集群回执' }}
+      - name: 执行部署并核对测试 K8s 集群回执
         id: deploy_ack
         continue-on-error: true
         run: node deploy/k8s/invoke-ack-release.mjs
@@ -170,29 +163,20 @@ jobs:
         run: exit 1
       - name: Confirm the public test API after deploying
         id: public_api
-        if: inputs.operation != 'confirm-maintenance'
-        run: |
-          curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
-            jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
+        run: bash deploy/k8s/check-test-public.sh api
       - name: Confirm the public test H5 after deploying
         id: public_h5
         if: needs.candidate.outputs.has_h5 == 'true'
         run: |
-          curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/health/ready |
-            jq -e '.success == true and .data.service == "h5" and .data.status == "ready"' >/dev/null
-          curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
-          test -s /tmp/huahuo-h5.html
+          bash deploy/k8s/check-test-public.sh h5
           printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
       - name: Record incomplete public verification
         if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure')
         run: |
           printf '%s\n\n%s\n' '## 公开入口验收未通过' \
-            '请核对公网入口和当前镜像。若是维护候选，先完成现场验收再确认。' >> "$GITHUB_STEP_SUMMARY"
+            '请核对公布的 SHA、当前镜像和公网入口，再准备修复。' >> "$GITHUB_STEP_SUMMARY"
 
       # The Feishu formatter reads these completed steps from the exact run attempt.
-      - name: ${{ format('等待人工验收 · {0}', needs.candidate.outputs.target_sha) }}
-        if: steps.deploy_ack.outputs.release_status == 'awaiting-acceptance'
-        run: echo '已部署到测试 K8s 集群，等待人工验收。'
-      - name: ${{ format('{0} · {1}', inputs.operation == 'confirm-maintenance' && '验收通过，发布成功' || '发布成功', needs.candidate.outputs.target_sha) }}
+      - name: ${{ format('发布成功 · {0}', needs.candidate.outputs.target_sha) }}
         if: steps.deploy_ack.outputs.release_status == 'deployed'
         run: echo '测试环境发布成功。'
