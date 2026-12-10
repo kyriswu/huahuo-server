@@ -580,7 +580,7 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 
 ## 录音卡购机会员兑换
 
-绑卡结果和列表增加可选的 `membershipRedemptionEligible`。新兑换接口只接收 `redemptionCode`，由服务端核对登录账号的当前设备绑定。已确认现有 App 响应解析接受新增字段，实际兑换入口待 App 接入。 [接口与验收范围](acceptance/recorder-membership-redemption.md)
+登录后提交 12 位连续卡面码，服务端按兑换码登记的天数核销给当前账号。绑卡结果和列表移除此前可选的 `membershipRedemptionEligible`，App 基线的响应解析未使用该字段。实际手动兑换入口待 App 接入。 [接口与验收范围](acceptance/recorder-membership-redemption.md)
 
 ## AI 模板配置
 

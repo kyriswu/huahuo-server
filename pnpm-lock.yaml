@@ -32,9 +32,6 @@ importers:
       '@fastify/type-provider-typebox':
         specifier: 5.2.0
         version: 5.2.0(@sinclair/typebox@0.34.41)
-      '@noble/ciphers':
-        specifier: 2.5.0
-        version: 2.5.0
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -832,10 +829,6 @@ packages:
     engines: {node: ^22.20 || ^24.12 || >=25}
     cpu: [x64]
     os: [linux]
-
-  '@noble/ciphers@2.5.0':
-    resolution: {integrity: sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww==}
-    engines: {node: '>= 20.19.0'}
 
   '@opentelemetry/api@1.10.0':
     resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
@@ -4145,8 +4138,6 @@ snapshots:
 
   '@napi-rs/lzma-linux-x64-gnu@1.5.1':
     optional: true
-
-  '@noble/ciphers@2.5.0': {}
 
   '@opentelemetry/api@1.10.0': {}
 

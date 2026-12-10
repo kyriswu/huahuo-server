@@ -68,7 +68,6 @@
     "@fastify/static": "10.1.10",
     "@fastify/swagger": "9.5.1",
     "@fastify/type-provider-typebox": "5.2.0",
-    "@noble/ciphers": "2.5.0",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/context-async-hooks": "3.1.1",
     "@opentelemetry/core": "3.1.1",

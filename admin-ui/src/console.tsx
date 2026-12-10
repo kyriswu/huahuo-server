@@ -5,6 +5,7 @@ import { AppConfigsPage } from './app-configs';
 import { ConfigurationPage } from './configuration';
 import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
+import { RedemptionCodesPage } from './redemption-codes';
 import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
 
@@ -12,6 +13,7 @@ const sidebarPreferenceKey = 'huahuo.admin.sidebar.collapsed';
 
 const pages = {
   users: { label: '用户管理', icon: 'users' },
+  'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'home-banners': { label: '首页轮播图', icon: 'image' },
@@ -46,12 +48,12 @@ export function Brand() {
   );
 }
 
-function WorkspaceNavigation({ page }: { page: AdminPage }) {
+function WorkspaceNavigation({ page, canManageCodes }: { page: AdminPage; canManageCodes: boolean }) {
   return (
     <aside id="workspace-sidebar" className="console-sidebar">
       <div className="sidebar-brand"><Brand /></div>
       <nav aria-label="管理后台导航" className="console-nav">
-        {Object.entries(pages).map(([key, { label, icon }]) => (
+        {Object.entries(pages).filter(([key]) => key !== 'redemption-codes' || canManageCodes).map(([key, { label, icon }]) => (
           <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined} title={label}>
             <Icon name={icon} />
             <span>{label}</span>
@@ -73,12 +75,14 @@ interface AdminConsoleProps {
 
 export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, onSessionExpired }: AdminConsoleProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPreference);
-  const [page, setPage] = useState(currentPage);
+  const [requestedPage, setRequestedPage] = useState(currentPage);
+  const canManageCodes = admin.role === 'superadmin';
+  const page = requestedPage === 'redemption-codes' && !canManageCodes ? 'users' : requestedPage;
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
     function onHashChange() {
-      setPage(currentPage());
+      setRequestedPage(currentPage());
       window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', onHashChange);
@@ -124,11 +128,12 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         </div>
       </header>
 
-      <WorkspaceNavigation page={page} />
+      <WorkspaceNavigation page={page} canManageCodes={canManageCodes} />
 
       <main id="admin-main" ref={content} tabIndex={-1} className="console-content">
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
+        {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}

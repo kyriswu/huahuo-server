@@ -1,6 +1,6 @@
 ## 录音卡购机会员兑换（2026-12-10）
 
-只读基线为 App `main@535fcb2`，工作区干净。绑卡接口沿用 `deviceId`、蓝牙 `bindingCode`、`transferMode` 和幂等键。响应使用 Dart Map 模式匹配，可接受新增的可选兑换资格。配对完成后按 SN 打开设备详情，可供客户端接入「稍后兑换」入口。当前 App 源码尚未调用兑换接口。 [后端契约与验收](acceptance/recorder-membership-redemption.md)
+只读基线为 App `main@535fcb2`。绑卡接口沿用 `deviceId`、蓝牙 `bindingCode`、`transferMode` 和幂等键。当前 Dart 绑定响应解析不读取 `membershipRedemptionEligible`。当前 App 源码尚未调用兑换接口，接入时使用独立的手动输入入口，登录用户提交 `redemptionCode` 即可。 [后端契约与验收](acceptance/recorder-membership-redemption.md)
 
 | 已核对的 App 文件 | SHA-256 |
 | --- | --- |
