@@ -1,21 +1,15 @@
 import { appendFile, readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { CI_PATH, REPOSITORY, isSha, githubReader, readReleaseEventContext, verifyCiTrigger } from './release-events.mjs';
+import { REPOSITORY, isSha, githubReader, readReleaseEventContext, verifyCiTrigger } from './release-events.mjs';
 const failed = () => { throw Error('MAIN_RELEASE_PREPARATION_FAILED'); };
 export async function prepareMainRelease(context, plan, read) {
-  if (context.repository !== REPOSITORY || context.ref !== 'refs/heads/main' || !isSha(context.controlSha)) failed();
-  if (context.eventName === 'workflow_run') {
-    const trigger = verifyCiTrigger(context, 'main');
-    if (trigger.head_sha !== context.controlSha) return { status: 'skipped', reason: 'main-moved' };
-    const run = await read(`/actions/runs/${trigger.id}`);
-    verifyCiTrigger({ ...context, trigger: run }, 'main');
-    if (run.id !== trigger.id || run.head_sha !== context.controlSha) failed();
-  } else if (context.eventName === 'workflow_dispatch') {
-    const result = await read(`/actions/workflows/release-smoke-check.yml/runs?branch=main&event=push&head_sha=${context.controlSha}&per_page=100`);
-    const runs = result.workflow_runs?.filter(run => run.path === CI_PATH && run.head_sha === context.controlSha
-      && run.head_branch === 'main' && run.event === 'push' && run.head_repository?.full_name === REPOSITORY).sort((a, b) => b.id - a.id);
-    if (!runs?.length || runs[0].status !== 'completed' || runs[0].conclusion !== 'success') failed();
-  } else failed();
+  if (context.eventName !== 'workflow_run' || context.repository !== REPOSITORY
+    || context.ref !== 'refs/heads/main' || !isSha(context.controlSha)) failed();
+  const trigger = verifyCiTrigger(context, 'main');
+  if (trigger.head_sha !== context.controlSha) return { status: 'skipped', reason: 'main-moved' };
+  const run = await read(`/actions/runs/${trigger.id}`);
+  verifyCiTrigger({ ...context, trigger: run }, 'main');
+  if (run.id !== trigger.id || run.head_sha !== context.controlSha) failed();
   const ref = await read('/git/ref/heads/main');
   if (ref.ref !== 'refs/heads/main' || ref.object?.type !== 'commit') failed();
   if (ref.object.sha !== context.controlSha) return { status: 'skipped', reason: 'main-moved' };
@@ -33,7 +27,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const plan = JSON.parse(await readFile('scripts/release/plan.json', 'utf8'));
     const result = await prepareMainRelease(context, plan, githubReader(process.env.GH_TOKEN));
     console.log(JSON.stringify(result));
-    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `prepared=${result.status === 'prepared'}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       result.status === 'prepared' ? `Main candidate prepared: ${result.sha}\n\nPlan: ${result.planId}; migrations: ${result.migrationCount}.\n\nProduction is not connected; no production credentials, migration or container command executed. Production baseline remains uninitialized.\n`
         : 'Stale main CI skipped; no production operation executed.\n');
