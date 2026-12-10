@@ -38,17 +38,17 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 3. 核对合并提交的 push CI 和 `release:review` 输出。兼容项存在 `false` 的候选应先完成发布前置条件。
 4. 按[测试服务器发布](test-server-release.md)完成 ACK 切换与验收。CI 结果和发布结果分别记录。
 
-### 飞书 CI 通知
+### 飞书检查与发布通知
 
-受保护的 `main` 上的 `Notify Feishu of test CI` 监听本仓库推送到 `test` 的 `Server CI` 终态。成功显示绿色标题，失败显示红色标题。卡片副标题显示代码分支，正文列出短提交 SHA、北京时间起止、耗时和部署状态。变更重点用 Markdown 列表展示，最多三项，取关联 PR 的标题和「改动」段落。缺少 PR 时使用提交首行。GitHub Actions 和关联 PR 使用文字链接。失败时优先展示同一次运行尝试中的失败任务、步骤和已知原因。PR 检查、手动 CI 和已取消的运行不发卡片。
+受保护 `main` 上的「发送飞书通知」统一处理花火服务端的 Actions 消息。PR 和测试分支的代码检查完成后发检查卡片。测试发布单独发状态卡片，区分等待维护窗口、等待人工验收、发布成功和失败。两类卡片按提交短 SHA 对照。
 
-将发布通知群机器人的地址配置为仓库 Actions Secret `FEISHU_CI_WEBHOOK_URL`。机器人开启签名时，另配置 `FEISHU_CI_SIGNING_SECRET`。这两个 Secret 专用于 CI 通知，测试验证码使用自己的机器人配置。通知工作流须位于默认分支；地址缺失时，通知日志会记录跳过。
+发布状态以「发布到测试环境」同一次运行的校验结果为准。维护切换后先发等待人工验收，负责人确认并写入成功记录后才发发布成功。Node01 通过原发布命令返回回执，由「发送飞书通知」负责投递。Actions 中是同一个投递入口，按原运行 ID 和运行次数去重。
 
-飞书接受消息后，独立的通知工作流记录 `FEISHU_CI_NOTIFICATION_ACCEPTED`。HTTP 或飞书业务错误记录在通知工作流，CI 原结果独立保留。发送超时且投递结果未知时，先检查群内是否已收到卡片，再决定是否重新运行通知。 [飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)
+飞书的投递回执在通知运行中查看。发送超时且结果未知时，先查群内消息和原投递回执，再决定是否重跑通知。
 
 ## main 的自动准备与生产门禁
 
-owner 合入 main 后，main push CI 成功自动触发 `Main release readiness`。只复核准确 CI/main SHA 并生成 plan id、角色、迁移数量和配置键摘要，不输出真实配置值。生产尚未接入：基准仍未初始化，不取得生产身份、执行生产迁移或更新容器。
+owner 合入 main 后，main push CI 成功自动触发「生成主分支发布摘要」。只复核准确 CI/main SHA 并生成 plan id、角色、迁移数量和配置键摘要，不输出真实配置值。生产尚未接入：基准仍未初始化，不取得生产身份、执行生产迁移或更新容器。
 
 可选的 `verify_approval` 只演练已有 production 的 owner 审批门禁，使用 `deployment:false`，不会生成 GitHub 生产部署记录，也不访问服务器。生产接入后需在同一 owner 审批边界后连接真实发布执行器；当前准备成功不等于生产发布成功。
 
