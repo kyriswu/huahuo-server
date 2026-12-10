@@ -1,9 +1,11 @@
-name: 服务端 · 检查结果通知
+name: 发送飞书通知
 
 on:
   workflow_run:
     workflows:
       - Server CI
+      - 验证部署后的 API
+      - 发布到测试环境
     types: [completed]
 
 permissions:
@@ -14,6 +16,7 @@ permissions:
 
 jobs:
   notify:
+    name: 发送本次运行结果
     if: github.repository == 'kyriswu/huahuo-server' && github.ref == 'refs/heads/main'
     environment:
       name: test

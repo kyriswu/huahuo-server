@@ -16,11 +16,11 @@ const BUILD_REASONS = new Set(['apt', 'pip', 'python-base', 'model', 'acr-push',
 const SERVER_STAGES = {
   setup: 'Node01 发布初始化失败',
   source: 'Node01 未能确认待发布提交',
-  credentials: 'Node01 更新测试 ACK 发布凭据失败',
-  baseline: '测试 ACK 当前版本与发布基准核对失败',
+  credentials: 'Node01 更新测试 K8s 集群 发布凭据失败',
+  baseline: '测试 K8s 集群 当前版本与发布基准核对失败',
   'gateway-preflight': '测试 API 部署前健康检查失败',
   build: 'Server 镜像构建或推送失败',
-  verify: '测试 ACK 验收失败',
+  verify: '测试 K8s 集群 验收失败',
   'h5-preflight': 'H5 配置或部署预检失败',
   'h5-rollout': 'H5 容器更新失败',
   'h5-smoke': 'H5 域名健康检查失败',
@@ -34,18 +34,18 @@ const SERVER_REASONS = {
   CREDENTIAL_BUSY: '其他操作正在刷新发布凭据',
   CREDENTIAL_WRITE_FAILED: '发布凭据文件更新失败',
   CREDENTIAL_METADATA_FAILED: '无法获取 Node01 实例角色的短期身份',
-  CREDENTIAL_CLOUD_ACCESS_FAILED: '无法获取测试 ACK 临时 kubeconfig',
-  CREDENTIAL_CONFIG_INVALID: '测试 ACK 临时 kubeconfig 校验失败',
+  CREDENTIAL_CLOUD_ACCESS_FAILED: '无法获取测试 K8s 集群 临时 kubeconfig',
+  CREDENTIAL_CONFIG_INVALID: '测试 K8s 集群 临时 kubeconfig 校验失败',
   CREDENTIAL_TARGET_MISMATCH: '凭据所属账号、实例或集群端点不匹配',
   CREDENTIAL_TOKEN_ISSUE_FAILED: 'Server 发布令牌签发请求失败',
   CREDENTIAL_TOKEN_INVALID: '发布令牌无效或剩余时间不足',
   CREDENTIAL_VERIFY_FAILED: '新发布身份或读取权限校验失败',
   CREDENTIAL_REFRESH_FAILED: '发布凭据刷新未完成',
-  INSUFFICIENT_CPU: 'ACK 节点可调度 CPU 不足',
-  INSUFFICIENT_MEMORY: 'ACK 节点可调度内存不足',
-  UNSCHEDULABLE: 'ACK 无法为验收 Pod 分配节点',
-  IMAGE_PULL_FAILED: 'ACK 无法拉取候选镜像',
-  CONTAINER_START_FAILED: 'ACK 无法创建验收容器',
+  INSUFFICIENT_CPU: 'K8s 节点可调度 CPU 不足',
+  INSUFFICIENT_MEMORY: 'K8s 节点可调度内存不足',
+  UNSCHEDULABLE: 'K8s 集群无法为验收 Pod 分配节点',
+  IMAGE_PULL_FAILED: 'K8s 集群无法拉取候选镜像',
+  CONTAINER_START_FAILED: 'K8s 集群无法创建验收容器',
   DEADLINE_EXCEEDED: '验收任务超时',
   DATABASE_NOT_INITIALIZED: '测试数据库未初始化',
   DATABASE_TARGET_INVALID: '测试数据库目标校验失败',
@@ -59,7 +59,7 @@ const SERVER_REASONS = {
   DEPENDENCY_NOT_READY: '运行依赖未就绪',
   EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
   VERIFIER_FAILED: '验收任务失败，未返回更具体的原因',
-  ROLLOUT_FAILED: '测试 ACK 滚动更新失败',
+  ROLLOUT_FAILED: '测试 K8s 集群 滚动更新失败',
 };
 const CALL_FAILURES = {
   TEST_ACK_SUBMISSION_UNKNOWN: '未能确认 Node01 是否收到发布命令',
@@ -220,7 +220,7 @@ export function releaseFailureTitle(error) {
     return reason ? `${label}（${SERVER_REASONS[reason]}）` : label;
   }
   const label = error instanceof VerificationError && Object.hasOwn(CALL_FAILURES, error.message)
-    ? CALL_FAILURES[error.message] : '测试 ACK 发布失败';
+    ? CALL_FAILURES[error.message] : '测试 K8s 集群 发布失败';
   return error instanceof VerificationError && error.buildReason ? `${label}（${error.buildReason}）` : label;
 }
 
@@ -279,12 +279,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { sha, digest, awaitingAcceptance, previousBuildSha, previousBuildReason, progress } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## ${awaitingAcceptance ? '测试 ACK 已切换，等待人工验收' : '测试 ACK 已部署'}\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
+      `## ${awaitingAcceptance ? '已部署到测试 K8s 集群，等待人工验收' : '测试 K8s 集群回执已核验'}\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
       + (awaitingAcceptance ? `- 现场完成后台发码、App 兑换、后台核销确认后，由负责人从 main 新运行 confirm-maintenance，填写上述 SHA 和本次运行 ID ${process.env.TEST_MAINTENANCE_RUN}。\n` : '')
       + (process.env.TEST_RELEASE_OPERATION === 'confirm-maintenance' ? '- 负责人已确认发码、兑换和核销，当前镜像已重新核对，发布成功记录已写入。\n' : '')
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
-    console.log(JSON.stringify({ status: awaitingAcceptance ? 'awaiting-acceptance' : 'deployed', sha, digest }));
+    const status = awaitingAcceptance ? 'awaiting-acceptance' : 'deployed';
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `release_status=${status}\n`);
+    console.log(JSON.stringify({ status, sha, digest }));
   } catch (error) {
     const known = error instanceof VerificationError ? error : {};
     const code = known.message ?? 'TEST_ACK_VERIFICATION_FAILED';

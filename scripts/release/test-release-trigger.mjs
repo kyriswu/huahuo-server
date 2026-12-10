@@ -161,17 +161,17 @@ export async function readTestReleaseReadiness(target, read) {
 }
 
 export function formatTestReleaseSummary(result) {
-  const header = `## 测试 ACK 发布\n\n候选提交 \`${result.targetSha}\`\n\n`
+  const header = `## 发布到测试环境\n\n候选提交 \`${result.targetSha}\`\n\n`
     + (typeof result.automaticReleaseReady === 'boolean'
       ? `[本期发布清单](https://github.com/${REPOSITORY}/blob/${result.targetSha}/scripts/release/plan.json)\n\n` : '');
   if (result.deploy) return header + (result.lane === 'voiceprint'
     ? '声纹候选和 CI 已核对，进入独立发布。\n'
-    : result.maintenanceRun ? '负责人、候选和 CI 已核对，进入测试 ACK 维护预检。\n'
-      : '候选和 CI 已核对，进入 ACK 发布。部署结果见后续任务。\n');
+    : result.maintenanceRun ? '负责人、候选和 CI 已核对，进入测试 K8s 集群维护预检。\n'
+      : '候选和 CI 已核对，进入测试 K8s 集群部署。部署结果见后续任务。\n');
   if (result.automaticReleaseReady !== false) return header + '**无需部署。** 本次没有应用发布操作。\n';
   const names = { database: '数据库', api: 'API', tasks: '任务', configuration: '配置' };
   const incompatible = result.incompatible.map(key => names[key]).join('、');
-  const status = result.reason === 'maintenance-approval-required' ? '等待维护确认' : '等待前置条件';
+  const status = result.reason === 'maintenance-approval-required' ? '等待维护窗口' : '等待前置条件';
   return header + `**${status}。** 本次未写库、未更新容器。\n`
     + (incompatible ? `\n兼容性待处理项 ${incompatible}。\n` : '')
     + (result.pendingPrerequisites ? `\n发布清单还有 ${result.pendingPrerequisites} 项前置条件待完成。\n` : '')
@@ -190,7 +190,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       : await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\nreason=${result.reason ?? ''}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY && !maintenance?.confirmation) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
     if (context.eventName === 'workflow_dispatch' && !result.deploy && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');

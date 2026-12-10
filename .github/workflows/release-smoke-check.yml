@@ -1,4 +1,6 @@
+# Keep the workflow name used by test push events and downstream subscriptions.
 name: Server CI
+run-name: "检查并测试服务端代码 · ${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
 
 # Required check: "Server CI". Keep this job name stable for main protection.
 # This workflow uses only isolated local test resources, never production secrets.

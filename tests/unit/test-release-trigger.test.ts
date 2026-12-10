@@ -90,7 +90,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     const decision = await readTestReleaseReadiness(target, async () => planContent(plan));
     expect(decision).toMatchObject({ mode: 'maintenance', automaticReleaseReady: false });
     expect(formatTestReleaseSummary({ ...decision, reason: 'maintenance-approval-required', targetSha: target, deploy: false }))
-      .toContain('等待维护确认');
+      .toContain('等待维护窗口');
   });
   it('shows the exact incompatible areas and waits for outstanding prerequisites', async () => {
     const plan = { ...readyPlan(), rollout: { mode: 'staged', impact: 'old clients', steps: 'phase 2', recovery: 'keep phase 1',

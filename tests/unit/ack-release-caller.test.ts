@@ -89,7 +89,7 @@ describe('ACK deployment result', () => {
       message: 'TEST_ACK_SERVER_FAILED', diagnostic,
     });
     const error: unknown = await failedInvocation(receipt, 'server').catch((value: unknown) => value);
-    expect(releaseFailureTitle(error)).toBe('Worker 配置验收失败（ACK 节点可调度 CPU 不足）');
+    expect(releaseFailureTitle(error)).toBe('Worker 配置验收失败（K8s 节点可调度 CPU 不足）');
     await expect(failedInvocation({ ...receipt, sha: 'c'.repeat(40) }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     await expect(failedInvocation({ ...receipt, reason: 'credentials=hidden' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
