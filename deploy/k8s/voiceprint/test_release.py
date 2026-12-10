@@ -125,12 +125,19 @@ class ReleaseTest(unittest.TestCase):
         return subprocess.run(["bash", str(SCRIPTS / script), arg], text=True, capture_output=True, timeout=25,
                               env=dict(self.env, SCENARIO=scenario))
 
+    def assert_deployed(self, result, **extra):
+        receipt = json.loads(result.stdout)
+        deployment = receipt.pop("deployment")
+        self.assertEqual(receipt, {"version": 1, "sha": SHA, "status": "deployed", "digest": DIGEST, **extra})
+        self.assertEqual(deployment["services"], ["voiceprint"])
+        self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
+
     def test_success_and_retry(self):
         for _ in range(2):
             result = self.invoke("release-from-node01.sh", SHA)
             if result.returncode:
                 self.fail((result.stderr, [path.read_text() for path in self.root.glob("state/voiceprint/verify.*")]))
-            self.assertEqual(json.loads(result.stdout), {"version":1,"sha":SHA,"digest":DIGEST,"status":"deployed"})
+            self.assert_deployed(result)
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["build"] + ["apply-NetworkPolicy","apply-Service","apply-Deployment"] * 2)
 
@@ -156,7 +163,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(json.loads(current.stdout),dict(legacy,reason="pip",previousBuildSha=SHA,previousBuildReason="model"))
         retry=self.invoke("release-from-node01.sh", SHA, "beijing")
         self.assertEqual(retry.returncode,0,retry.stderr)
-        self.assertEqual(json.loads(retry.stdout),{"version":1,"sha":SHA,"status":"deployed","digest":DIGEST,"previousBuildSha":SHA,"previousBuildReason":"pip"})
+        self.assert_deployed(retry, previousBuildSha=SHA, previousBuildReason="pip")
 
     def test_first_parent_fallback_labels_the_actual_previous_build(self):
         state=self.root/"state"/"voiceprint"
@@ -166,8 +173,7 @@ class ReleaseTest(unittest.TestCase):
             (state/f"verify.{sha}.abcdef").write_text('#5 ERROR: failed to push image\n'+json.dumps(legacy)+'\n')
         retry=self.invoke("release-from-node01.sh", SHA, "beijing")
         self.assertEqual(retry.returncode,0,retry.stderr)
-        self.assertEqual(json.loads(retry.stdout),{"version":1,"sha":SHA,"status":"deployed","digest":DIGEST,
-            "previousBuildSha":"b"*40,"previousBuildReason":"acr-push"})
+        self.assert_deployed(retry, previousBuildSha="b"*40, previousBuildReason="acr-push")
 
     def test_read_only_build_classification_requires_a_failed_step(self):
         name=f"verify.{SHA}.abcdef"

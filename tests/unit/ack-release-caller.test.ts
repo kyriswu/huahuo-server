@@ -41,6 +41,21 @@ describe('ACK deployment result', () => {
   it('rejects a verification-only receipt as evidence of deployment', async () => {
     await expect(releaseAckImage(env, cloudResponse('passed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
+  it('accepts bounded deployment metadata on Server and rejects invalid evidence', async () => {
+    const deployment = { startedAt: 1796904312, finishedAt: 1796904440, services: ['admin', 'h5'] };
+    await expect(releaseAckImage(env, cloudResponse('deployed', { deployment }))).resolves.toMatchObject({ deployment });
+    for (const invalid of [{ ...deployment, services: ['admin', 'admin'] },
+      { ...deployment, services: ['unknown'] }, { ...deployment, finishedAt: deployment.startedAt - 1 },
+      { ...deployment, extra: 'private detail' }]) {
+      await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: invalid }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    }
+    await expect(releaseAckImage({ ...env, TEST_RELEASE_LANE: 'voiceprint' },
+      cloudResponse('deployed', { deployment }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    const isolated = { ...deployment, services: ['voiceprint'] };
+    await expect(releaseAckImage({ ...env, TEST_RELEASE_LANE: 'voiceprint' },
+      cloudResponse('deployed', { deployment: isolated }))).resolves.toMatchObject({ deployment: isolated });
+    await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: isolated }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+  });
   it('requires a pending receipt with completed migrations until the owner confirms', async () => {
     const maintenance = { ...env, TEST_RELEASE_LANE: 'server', TEST_MAINTENANCE_RUN: '41', TEST_RELEASE_OPERATION: 'maintenance' };
     const pending = cloudResponse('awaiting-acceptance', { database: 'complete', deployments: 'complete', lastApplied: 30 });
