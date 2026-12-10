@@ -13,6 +13,7 @@ const bytesPerMs = 32;
 const maxClipMs = 12_000;
 const minClipMs = 3_500;
 const maxSourceBytes = 1024 ** 3;
+let stagedBytes = 0;
 const maxWindows = 4;
 
 export interface TimeWindow { startMs: number; endMs: number }
@@ -22,29 +23,30 @@ interface SpeakerClip { speakerId: string; windows: TimeWindow[] }
 export function speakerClips(segments: readonly TimedSpeaker[], durationSeconds: number): SpeakerClip[] {
   const end = Math.round(durationSeconds * 1000);
   if (!Number.isSafeInteger(end) || end <= 0) return [];
-  const sorted = segments.filter(part => Number.isSafeInteger(part.startMs) && Number.isSafeInteger(part.endMs)
-    && part.startMs >= 0 && part.startMs < end && part.endMs > part.startMs)
-    .map(part => ({ speakerId: part.speakerId, startMs: part.startMs, endMs: Math.min(end, part.endMs) }))
-    .sort((a, b) => a.startMs - b.startMs);
-  const disjoint: TimedSpeaker[] = [];
-  for (const part of sorted) {
-    const previous = disjoint.at(-1);
-    if (previous && (part.startMs < previous.endMs
-      || (part.startMs === previous.endMs && part.speakerId === previous.speakerId))) {
-      previous.endMs = Math.max(previous.endMs, part.endMs);
-      if (part.speakerId !== previous.speakerId) previous.speakerId = null;
-    } else disjoint.push(part);
-  }
-
+  const boundaries = segments.filter(part => Number.isSafeInteger(part.startMs) && Number.isSafeInteger(part.endMs)
+    && part.startMs >= 0 && part.startMs < end && part.endMs > part.startMs).flatMap(part => [
+    { time: part.startMs, speakerId: part.speakerId, delta: 1 },
+    { time: Math.min(end, part.endMs), speakerId: part.speakerId, delta: -1 },
+  ]).sort((a, b) => a.time - b.time);
+  const active = new Map<string | null, number>();
   const grouped = new Map<string, TimeWindow[]>();
-  for (const { speakerId, startMs, endMs } of disjoint) {
-    // Drop overlapping speakers and very short fragments before sampling.
-    if (!speakerId || endMs - startMs < 500) continue;
-    const windows = grouped.get(speakerId) ?? [];
-    windows.push({ startMs, endMs });
-    grouped.set(speakerId, windows);
+  let startMs = 0;
+  for (const { time, speakerId, delta } of boundaries) {
+    const solo = active.size === 1 ? active.keys().next().value : undefined;
+    if (solo && time > startMs) {
+      const windows = grouped.get(solo) ?? [];
+      const prior = windows.at(-1);
+      if (prior?.endMs === startMs) prior.endMs = time;
+      else windows.push({ startMs, endMs: time });
+      grouped.set(solo, windows);
+    }
+    const count = (active.get(speakerId) ?? 0) + delta;
+    if (count) active.set(speakerId, count);
+    else active.delete(speakerId);
+    startMs = time;
   }
-  return [...grouped].flatMap(([speakerId, portions]) => {
+  return [...grouped].flatMap(([speakerId, allWindows]) => {
+    const portions = allWindows.filter(window => window.endMs - window.startMs >= 500);
     let left = maxClipMs;
     const windows: TimeWindow[] = [];
     portions.sort((a, b) => (b.endMs - b.startMs) - (a.endMs - a.startMs));
@@ -62,9 +64,12 @@ export function speakerClips(segments: readonly TimedSpeaker[], durationSeconds:
 export async function withStagedVoiceprintAudio<T>(open: () => Promise<Readable>, size: number, signal: AbortSignal,
   read: (file: string) => Promise<T>): Promise<T> {
   if (!Number.isSafeInteger(size) || size < 1 || size > maxSourceBytes) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
-  const directory = await mkdtemp(join(tmpdir(), 'huahuo-speaker-'));
-  const file = join(directory, 'source');
+  if (stagedBytes + size > maxSourceBytes) throw new Error('VOICEPRINT_TEMP_STORAGE_BUSY');
+  stagedBytes += size;
+  let directory: string | undefined;
   try {
+    directory = await mkdtemp(join(tmpdir(), 'huahuo-speaker-'));
+    const file = join(directory, 'source');
     signal.throwIfAborted();
     const input = await open();
     let received = 0;
@@ -77,7 +82,8 @@ export async function withStagedVoiceprintAudio<T>(open: () => Promise<Readable>
     if (received !== size) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
     return await read(file);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    try { if (directory) await rm(directory, { recursive: true, force: true }); }
+    finally { stagedBytes -= size; }
   }
 }
 

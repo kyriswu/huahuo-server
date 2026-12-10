@@ -19,6 +19,9 @@ import * as mediaDownload from '../../src/modules/tasks/video-download.js';
 import * as voiceprintMatching from '../../src/modules/voiceprint/matching.js';
 import * as voiceprintAudio from '../../src/modules/voiceprint/audio-clips.js';
 import type { Template } from '../../src/integrations/voiceprint/store.js';
+import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrations/voiceprint/connection.js';
+import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
+import { DomainError } from '../../src/lib/domain-error.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
@@ -42,8 +45,25 @@ const audio = Buffer.from('isolated ASR workflow audio fixture');
 const firstSegment = '这是回调转写的测试。';
 const secondSegment = '这是另一位说话人的内容。';
 const cleanup: Array<() => Promise<unknown>> = [];
+const fixtureDir = process.env.TEST_VOICEPRINT_FIXTURES;
+const localMilvus = {
+  MILVUS_ADDRESS: process.env.TEST_MILVUS_ADDRESS, MILVUS_USERNAME: process.env.TEST_MILVUS_USERNAME,
+  MILVUS_PASSWORD: process.env.TEST_MILVUS_PASSWORD, MILVUS_TLS: process.env.TEST_MILVUS_TLS,
+  VOICEPRINT_MILVUS_INDEX_TYPE: 'FLAT',
+};
 
-beforeAll(async () => migrate(migrateConfig), 20_000);
+beforeAll(async () => {
+  await migrate(migrateConfig);
+  if (!fixtureDir) return;
+  if (process.env.TEST_MILVUS_MODE !== 'local' || !/^127\.0\.0\.1:\d+$/u.test(localMilvus.MILVUS_ADDRESS ?? '')) {
+    throw new Error('ISOLATED_VOICEPRINT_MILVUS_REQUIRED');
+  }
+  const client = voiceprintMilvusClient(voiceprintConnection(localMilvus));
+  try {
+    await client.connectPromise;
+    await prepareVoiceprints(client, voiceprintTarget(localMilvus));
+  } finally { await client.closeConnection(); }
+}, 30_000);
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
@@ -96,7 +116,8 @@ async function listenFunAsr(handle: (request: IncomingMessage, response: ServerR
 }
 
 async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio,
-  sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string }[]) {
+  sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string }[],
+  voiceprintOptions?: { callbackDuringPoll: boolean }) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
   const segments = sampleSegments ?? (longRecording ? Array.from({ length: 6000 }, (_, index) => ({
@@ -111,7 +132,10 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     task_id: taskId, event_id: eventId, status: 'succeeded', event: 'task.succeeded', error: null,
     result: {
       text: originalText, language: 'zh', duration_seconds: segments.at(-1)!.end_ms / 1000, processing_seconds: 0.83,
-      segments, timestamps_ms: [], speakers: longRecording ? [
+      segments, timestamps_ms: [], speakers: voiceprintOptions ? [
+        { speaker_id: 'speaker_0', identity: { source: 'milvus', person_id: 'unverified', display_name: '上游姓名' } },
+        { speaker_id: 'speaker_1', identity: { source: 'milvus', person_id: 'unverified_other' } },
+      ] : longRecording ? [
         { speaker_id: 'speaker_1', identity: { source: 'milvus', person_id: 'person_123', display_name: '陈先生' } },
       ] : [],
     },
@@ -148,6 +172,10 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     }
     if (request.method === 'GET' && request.url === `/v1/tasks/${taskId}/result`) {
       calls.resultRequests.push(Date.now());
+      if (voiceprintOptions?.callbackDuringPoll) {
+        expect(await deliver()).toBeGreaterThanOrEqual(200);
+        return json(response, 410, { detail: 'Result has been consumed and deleted' });
+      }
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(result);
       return;
     }
@@ -781,36 +809,47 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
-  it.each([true, false])('associates authorized voiceprints after ASR delivery (callback=%s)', async early => {
-    const fixtureDir = process.env.TEST_VOICEPRINT_FIXTURES;
+  it.each(['callback', 'poll', 'callback-during-poll'] as const)('associates authorized voiceprints after %s', async delivery => {
+    const early = delivery === 'callback';
     const voiceprintEnv = {
       VOICEPRINT_BASE_URL: fixtureDir ? process.env.TEST_VOICEPRINT_BASE_URL : 'http://127.0.0.1:1',
       VOICEPRINT_API_TOKEN: fixtureDir ? process.env.VOICEPRINT_API_TOKEN : 'voiceprint-fixture-token',
       VOICEPRINT_THRESHOLD: '0.5', VOICEPRINT_MARGIN: '0.05', VOICEPRINT_ASR_ENABLED: 'true',
-      ...(fixtureDir ? { ZILLIZ_ENDPOINT: process.env.ZILLIZ_ENDPOINT, ZILLIZ_TOKEN: process.env.ZILLIZ_TOKEN }
+      ...(fixtureDir ? localMilvus
         : { MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture' }),
     };
+    let holdPut: (() => Promise<void>) | undefined;
+    const templates = new Map<string, Map<string, Template>>();
     if (!fixtureDir) {
-      const templates = new Map<string, Map<string, Template>>();
       const real = voiceprintMatching.createVoiceprints;
-      const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation(config => {
-        const voiceprints = real(config);
+      const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation((config, pool) => {
+        const voiceprints = real(config, pool);
         vi.spyOn(voiceprints.inference, 'model').mockResolvedValue('fixture-192');
         vi.spyOn(voiceprints.inference, 'embed').mockResolvedValue({
           modelId: 'fixture-192', vector: [1, ...Array<number>(191).fill(0)],
         });
-        vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) =>
-          (await clip.text()) === '5000' || !candidates.length ? { status: 'unknown', personId: null, score: 0.1 }
-            : { status: 'matched', personId: candidates[0]!.personId, score: 0.95 });
-        vi.spyOn(voiceprints.store, 'put').mockImplementation(async (userId, template) => {
+        vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) => {
+          if (await clip.text() === '5000') {
+            if (delivery === 'callback-during-poll' && clip.type === '') throw new DomainError(429, 'VOICEPRINT_SERVICE_BUSY');
+            return { status: 'unknown', personId: null, score: 0.1 };
+          }
+          return { status: 'matched', personId: candidates[0]!.personId, score: 0.95 };
+        });
+        vi.spyOn(voiceprints.store, 'put').mockImplementation(async (userId, id, template) => {
+          await holdPut?.();
           const roster = templates.get(userId) ?? new Map();
-          roster.set(template.personId, template);
+          roster.set(id, template);
           templates.set(userId, roster);
         });
-        vi.spyOn(voiceprints.store, 'candidates').mockImplementation(async (userId, model, people) =>
-          [...(templates.get(userId)?.values() ?? [])].filter(template =>
-            template.modelId === model && (!people || people.includes(template.personId))));
-        vi.spyOn(voiceprints.store, 'forget').mockImplementation(async (userId, personId) => { templates.get(userId)?.delete(personId); });
+        vi.spyOn(voiceprints.store, 'candidates').mockImplementation(async (userId, model, refs) =>
+          refs.flatMap(({ id }) => {
+            const template = templates.get(userId)?.get(id);
+            return template?.modelId === model ? [template] : [];
+          }));
+        vi.spyOn(voiceprints.store, 'remove').mockImplementation(async ids => {
+          for (const roster of templates.values()) for (const id of ids) roster.delete(id);
+        });
+        vi.spyOn(voiceprints.store, 'removeLegacy').mockResolvedValue(undefined);
         return voiceprints;
       });
       const decoder = vi.spyOn(voiceprintAudio, 'decodeVoiceprintClip').mockImplementation(async (_file, windows) =>
@@ -822,7 +861,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const provider = await fakeFunAsr(early, false, recording, [
       { start_ms: 0, end_ms: 4800, speaker_id: 'speaker_0', text: firstSegment },
       { start_ms: 5000, end_ms: 10_200, speaker_id: 'speaker_1', text: secondSegment },
-    ]);
+    ], { callbackDuringPoll: delivery === 'callback-during-poll' });
     const scenario = await startWorkflow(provider, undefined, { voiceprintEnv, sample: recording });
     const { api, headers } = scenario;
     const userId = headers['x-huahuo-user-id']!;
@@ -852,8 +891,29 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       await scenario.finish();
       expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
         [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
-      expect((await root.query('SELECT delivery FROM funasr_jobs WHERE task_id=$1',[scenario.taskId])).rows[0]?.delivery)
-        .toBe(early ? 'callback' : 'poll');
+      const rawReceipt = (await root.query("SELECT delivery,transcript->'speakers' AS speakers FROM funasr_jobs WHERE task_id=$1",
+        [scenario.taskId])).rows[0];
+      expect(rawReceipt).toEqual({ delivery: delivery === 'poll' ? 'poll' : 'callback', speakers: [
+        { speakerId: 'speaker_0', personId: 'unverified', displayName: '上游姓名' },
+        { speakerId: 'speaker_1', personId: 'unverified_other' },
+      ] });
+      if (!fixtureDir && early) {
+        let markStarted!: () => void, resume!: () => void;
+        const started = new Promise<void>(resolve => { markStarted = resolve; });
+        const release = new Promise<void>(resolve => { resume = resolve; });
+        holdPut = () => { markStarted(); return release; };
+        const inFlight = enroll(headers);
+        try {
+          await Promise.race([started, inFlight.then(response => { throw new Error(response.body); })]);
+          expect((await forget()).statusCode).toBe(200);
+          expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
+        } finally {
+          resume();
+          holdPut = undefined;
+        }
+        expect((await inFlight).json().error.code).toBe('VOICEPRINT_ENROLLMENT_SUPERSEDED');
+        expect(templates.get(userId)?.size).toBe(0);
+      }
     } finally {
       const removed = await forget();
       expect(removed.statusCode, removed.body).toBe(200);

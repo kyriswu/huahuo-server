@@ -3,26 +3,20 @@ import type { Readable } from 'node:stream';
 import type { VoiceprintMatching, Roster } from './matching.js';
 import { decodeVoiceprintClip, speakerClips, withStagedVoiceprintAudio, type TimedSpeaker } from './audio-clips.js';
 import { DomainError } from '../identity/store.js';
-import { lockVoiceprintRoster } from './service.js';
 
 export interface SpeakerLink { speakerId: string; personId: string }
 export interface RecognizedSpeakers { roster: Roster; links: SpeakerLink[] }
 export interface VoiceprintTranscript {
   durationSeconds: number;
   segments: TimedSpeaker[];
-  speakers?: { speakerId: string; personId?: string }[];
 }
 
 export class VoiceprintAssociation {
-  constructor(private readonly matching: VoiceprintMatching, private readonly closeStore: () => Promise<void>,
-    private readonly decode = decodeVoiceprintClip) {}
-
-  close() { return this.closeStore(); }
+  constructor(private readonly matching: VoiceprintMatching, private readonly decode = decodeVoiceprintClip) {}
 
   async recognize(userId: string, transcript: VoiceprintTranscript, open: () => Promise<Readable>, size: number,
     abort?: AbortSignal): Promise<RecognizedSpeakers | undefined> {
-    const linked = new Set(transcript.speakers?.filter(item => item.personId).map(item => item.speakerId));
-    const clips = speakerClips(transcript.segments, transcript.durationSeconds).filter(item => !linked.has(item.speakerId));
+    const clips = speakerClips(transcript.segments, transcript.durationSeconds);
     if (!clips.length) return;
     const timeout = AbortSignal.timeout(60_000);
     const signal = abort ? AbortSignal.any([abort, timeout]) : timeout;
@@ -38,6 +32,7 @@ export class VoiceprintAssociation {
         } catch (error) {
           if (error instanceof DomainError && error.statusCode === 422) continue;
           if (timeout.aborted || abort?.aborted) break;
+          if (matches.length && error instanceof DomainError && error.code === 'VOICEPRINT_SERVICE_BUSY') break;
           throw error;
         }
       }
@@ -47,7 +42,6 @@ export class VoiceprintAssociation {
   }
 
   async confirm(tx: pg.PoolClient, userId: string, association: RecognizedSpeakers) {
-    await lockVoiceprintRoster(tx, userId);
-    return await this.matching.isCurrent(userId, association.roster) ? association.links : [];
+    return await this.matching.isCurrent(tx, userId, association.roster) ? association.links : [];
   }
 }

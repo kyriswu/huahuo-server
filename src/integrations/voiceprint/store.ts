@@ -1,13 +1,14 @@
 import type { ConsistencyLevelEnum, MilvusClient } from '@zilliz/milvus2-sdk-node';
-import { digest } from '../../lib/crypto.js';
 import { checked, dimension, type VoiceprintTarget } from './schema.js';
 import { DomainError } from '../../lib/domain-error.js';
 
 export interface Template { personId: string; modelId: string; vector: number[] }
+export interface TemplateRef { id: string; personId: string }
 export interface TemplateStore {
-  put(userId: string, template: Template): Promise<void>;
-  candidates(userId: string, modelId: string, people?: readonly string[]): Promise<Template[]>;
-  forget(userId: string, personId: string): Promise<void>;
+  put(userId: string, id: string, template: Template, startBefore: number): Promise<void>;
+  candidates(userId: string, modelId: string, refs: readonly TemplateRef[]): Promise<Template[]>;
+  remove(ids: readonly string[]): Promise<void>;
+  removeLegacy(userId: string, personId: string): Promise<void>;
 }
 
 export const validPerson = (value: unknown): value is string =>
@@ -20,7 +21,6 @@ export const validVector = (value: unknown): value is number[] =>
 
 export const maxCandidates = 5;
 
-const templateId = (userId: string, personId: string, modelId: string) => digest(JSON.stringify([userId, personId, modelId]));
 // The SDK treats numeric Strong (zero) as falsy when composing a query.
 const strong = 'Strong' as unknown as ConsistencyLevelEnum;
 
@@ -31,13 +31,14 @@ export class MilvusVoiceprints implements TemplateStore {
     this.scope = { db_name: target.database, collection_name: target.collection };
   }
 
-  async put(userId: string, { personId, modelId, vector }: Template) {
+  async put(userId: string, id: string, { personId, modelId, vector }: Template, startBefore: number) {
     if (!userId || Buffer.byteLength(userId) > 256 || !validPerson(personId) || !validModel(modelId) || !validVector(vector)) {
       throw new Error('VOICEPRINT_TEMPLATE_INVALID');
     }
     await this.run(async client => {
+      if (performance.now() >= startBefore) throw new DomainError(409, 'VOICEPRINT_ENROLLMENT_SUPERSEDED');
       const result = await client.upsert({ ...this.scope, data: [{
-        template_id: templateId(userId, personId, modelId), user_id: userId, person_id: personId,
+        template_id: id, user_id: userId, person_id: personId,
         model_id: modelId, embedding: vector,
       }] });
       checked(result.status, 'UPSERT');
@@ -45,37 +46,45 @@ export class MilvusVoiceprints implements TemplateStore {
     });
   }
 
-  async candidates(userId: string, modelId: string, people?: readonly string[]) {
+  async candidates(userId: string, modelId: string, refs: readonly TemplateRef[]) {
     if (!userId || !validModel(modelId)) throw new Error('VOICEPRINT_SCOPE_INVALID');
-    if (people?.length === 0) return [];
-    const ids = people?.map(person => templateId(userId, person, modelId));
+    if (!refs.length) return [];
+    const byId = new Map(refs.map(ref => [ref.id, ref.personId]));
     return this.run(async client => {
       const result = await client.query({ ...this.scope, consistency_level: strong, limit: maxCandidates + 1,
-        filter: 'user_id == {owner} and model_id == {model}' + (ids ? ' and template_id in {ids}' : ''),
-        exprValues: { owner: userId, model: modelId, ...(ids && { ids }) },
+        filter: 'user_id == {owner} and model_id == {model} and template_id in {ids}',
+        exprValues: { owner: userId, model: modelId, ids: [...byId.keys()] },
         output_fields: ['template_id', 'user_id', 'model_id', 'person_id', 'embedding'],
       });
       checked(result.status, 'QUERY');
-      if (result.data.length > maxCandidates) throw new Error('VOICEPRINT_STORED_ROSTER_INVALID');
-      const templates = new Map<string, Template>();
+      const templates: Template[] = [];
       for (const row of result.data) {
         const personId: unknown = row.person_id;
-        if (!validPerson(personId) || row.user_id !== userId || row.model_id !== modelId || (people && !people.includes(personId))
-          || row.template_id !== templateId(userId, personId, modelId) || !validVector(row.embedding) || templates.has(personId)) {
-          throw new Error('VOICEPRINT_STORED_TEMPLATE_INVALID');
+        if (!validPerson(personId) || row.user_id !== userId || row.model_id !== modelId
+          || byId.get(String(row.template_id)) !== personId || !validVector(row.embedding)) {
+          return [];
         }
-        templates.set(personId, { personId, modelId, vector: row.embedding });
+        byId.delete(String(row.template_id));
+        templates.push({ personId, modelId, vector: row.embedding });
       }
-      return [...templates.values()];
+      return byId.size ? [] : templates;
     });
   }
 
-  async forget(userId: string, personId: string) {
-    if (!userId || !validPerson(personId)) throw new Error('VOICEPRINT_SCOPE_INVALID');
-    // Revocation covers all model versions of this person's template in this account.
+  async remove(ids: readonly string[]) {
+    if (!ids.length) return;
     await this.run(async client => {
       const result = await client.deleteEntities({ ...this.scope, consistency_level: 'Strong',
-        filter: 'user_id == {owner} and person_id == {person}', exprValues: { owner: userId, person: personId } });
+        filter: 'template_id in {ids}', exprValues: { ids: [...ids] } });
+      checked(result.status, 'DELETE');
+    });
+  }
+
+  async removeLegacy(userId: string, personId: string) {
+    await this.run(async client => {
+      const result = await client.deleteEntities({ ...this.scope, consistency_level: 'Strong',
+        filter: 'user_id == {owner} and person_id == {person} and not (template_id like "%-%")',
+        exprValues: { owner: userId, person: personId } });
       checked(result.status, 'DELETE');
     });
   }
@@ -95,7 +104,8 @@ export class MilvusVoiceprints implements TemplateStore {
         throw error;
       }
       return await operation(client);
-    } catch {
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
       throw new DomainError(503, 'VOICEPRINT_STORE_UNAVAILABLE');
     }
   }

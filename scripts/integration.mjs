@@ -16,6 +16,7 @@ const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
 const withMilvus = process.argv.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const searchBenchmark = process.argv.includes('--search-benchmark');
+const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;
@@ -68,6 +69,7 @@ process.once('SIGTERM', signalHandler);
 
 try {
   if (searchBenchmark && !withMilvus) throw new IntegrationError('TEST_SEARCH_BENCHMARK_REQUIRES_LOCAL_MILVUS');
+  if (voiceprintFixture && !withMilvus) throw new IntegrationError('TEST_VOICEPRINT_REQUIRES_LOCAL_MILVUS');
   if (withMilvus && withCloudMilvus) throw new IntegrationError('TEST_MILVUS_MODES_CONFLICT');
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], 'LOCAL_DOCKER_REQUIRED');
@@ -94,6 +96,15 @@ try {
   if (nativeFixture) testEnv.TEST_VIDEO_NATIVE_FIXTURE = realpathSync(nativeFixture.slice('--video-native-fixture='.length));
   const photoFixture = process.argv.find(arg => arg.startsWith('--photo-ocr-fixture='));
   if (photoFixture) testEnv.TEST_PHOTO_OCR_FIXTURE = realpathSync(photoFixture.slice('--photo-ocr-fixture='.length));
+  if (voiceprintFixture) {
+    const localProvider = /^http:\/\/127\.0\.0\.1:\d{1,5}$/u;
+    if (!localProvider.test(process.env.TEST_VOICEPRINT_BASE_URL ?? '') || !process.env.VOICEPRINT_API_TOKEN) {
+      throw new IntegrationError('TEST_VOICEPRINT_LOCAL_PROVIDER_REQUIRED');
+    }
+    testEnv.TEST_VOICEPRINT_FIXTURES = realpathSync(voiceprintFixture.slice('--voiceprint-fixtures='.length));
+    testEnv.TEST_VOICEPRINT_BASE_URL = process.env.TEST_VOICEPRINT_BASE_URL;
+    testEnv.VOICEPRINT_API_TOKEN = process.env.VOICEPRINT_API_TOKEN;
+  }
   Object.assign(testEnv, { APP_ENV: 'test', PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', DATABASE_SSL_MODE: 'disable', RAG_PROVIDER_MODE: 'disabled', RAG_RERANK_PROVIDER: 'disabled', ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-access-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-access-secret', SMS_ALIYUN_SIGN_NAME: '花火测试', SMS_ALIYUN_TEMPLATE_CODE: 'SMS_123456', ALLOW_MOCK_PROVIDERS: 'false', LOG_LEVEL: 'silent', REDIS_CACHE_URL: `redis://127.0.0.1:${redisPort}/14`, REDIS_QUEUE_URL: `redis://127.0.0.1:${redisPort}/15` });
   for (const role of ['MIGRATOR', 'API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
     const roleKey = role === 'MIGRATOR' ? 'MIGRATION' : role;
@@ -162,7 +173,9 @@ try {
   const evidenceFile = !photoFixture && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile ? join(tempDirectory, 'compatibility-test.json') : undefined;
   const exit = await new Promise((resolve, reject) => {
-    const suite = photoFixture
+    const suite = voiceprintFixture
+      ? ['exec', 'vitest', 'run', 'tests/integration/funasr-workflow.test.ts', '-t', 'associates authorized voiceprints']
+      : photoFixture
       ? ['exec', 'vitest', 'run', 'tests/integration/document-extraction.test.ts', '-t', 'reads an uploaded image through the real local Docling service']
       : ['test:integration:inner'];
     child = spawn('pnpm', [...suite, '--maxWorkers=1', '--no-file-parallelism',

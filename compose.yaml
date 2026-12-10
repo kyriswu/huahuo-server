@@ -93,6 +93,7 @@ x-app-env: &app-env
   REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-huahuo-dev}
 
 x-voiceprint-env: &voiceprint-env
+  VOICEPRINT_ASR_ENABLED: ${VOICEPRINT_ASR_ENABLED:-false}
   VOICEPRINT_BASE_URL: ${VOICEPRINT_BASE_URL:-}
   VOICEPRINT_API_TOKEN: ${VOICEPRINT_API_TOKEN:-}
   VOICEPRINT_CONSENT_VERSION: ${VOICEPRINT_CONSENT_VERSION:-v1}
@@ -248,10 +249,11 @@ services:
 
   worker:
     <<: *backend
+    tmpfs:
+      - /tmp:rw,nosuid,noexec,size=2g
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
     environment:
       <<: [*app-env, *processing-nodes-env, *voiceprint-env]
-      VOICEPRINT_ASR_ENABLED: ${VOICEPRINT_ASR_ENABLED:-false}
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}
       WORKER_QUEUES: ${WORKER_QUEUES:-content,ai,commercial,maintenance}

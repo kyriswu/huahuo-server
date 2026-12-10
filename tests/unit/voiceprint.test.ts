@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadVoiceprintConfig } from '../../src/config/voiceprint.js';
-import type { TemplateStore } from '../../src/integrations/voiceprint/store.js';
+import { voiceprintConnection } from '../../src/integrations/voiceprint/connection.js';
 import { speakerClips } from '../../src/modules/voiceprint/audio-clips.js';
-import { VoiceprintMatching } from '../../src/modules/voiceprint/matching.js';
 
 describe('voiceprint configuration and ASR clips', () => {
   it('uses a TLS Zilliz token and defaults the voiceprint target to default.speaker_voiceprint', () => {
@@ -16,6 +15,11 @@ describe('voiceprint configuration and ASR clips', () => {
     });
     expect(() => loadVoiceprintConfig({ ...env, ZILLIZ_ENDPOINT: 'http://zilliz.example.test' })).toThrow('ZILLIZ_ENDPOINT_OR_TOKEN');
     expect(() => loadVoiceprintConfig({ ...env, VOICEPRINT_THRESHOLD: '' })).toThrow('VOICEPRINT_THRESHOLD');
+    const legacy = { MILVUS_ADDRESS: 'legacy.example.test:19530', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture' };
+    expect(() => voiceprintConnection({ ...legacy, ZILLIZ_ENDPOINT: env.ZILLIZ_ENDPOINT })).toThrow('ZILLIZ_ENDPOINT_OR_TOKEN');
+    expect(() => voiceprintConnection({ ...legacy, ZILLIZ_TOKEN: env.ZILLIZ_TOKEN })).toThrow('ZILLIZ_ENDPOINT_OR_TOKEN');
+    expect(voiceprintConnection(legacy).address).toBe(legacy.MILVUS_ADDRESS);
+    expect(loadVoiceprintConfig({ VOICEPRINT_BASE_URL: env.VOICEPRINT_BASE_URL }, 'worker')).toBeUndefined();
   });
 
   it('combines clean fragments from one speaker and avoids overlapping or out-of-bounds audio', () => {
@@ -27,27 +31,19 @@ describe('voiceprint configuration and ASR clips', () => {
       { startMs: 6000, endMs: 7500, speakerId: 'first' },
       { startMs: 13000, endMs: 22000, speakerId: 'second' },
     ], 18)).toEqual([
-      { speakerId: 'first', windows: [{ startMs: 0, endMs: 2000 }, { startMs: 6000, endMs: 7500 }] },
-      { speakerId: 'second', windows: [{ startMs: 7500, endMs: 18000 }] },
+      { speakerId: 'first', windows: [{ startMs: 0, endMs: 2000 }, { startMs: 3000, endMs: 5250 }, { startMs: 6000, endMs: 7500 }] },
+      // The 500 ms tail after the overlap joins with the longer segment in the same model clip.
+      { speakerId: 'second', windows: [{ startMs: 5500, endMs: 6000 }, { startMs: 7500, endMs: 18000 }] },
     ]);
   });
 
-  it('invalidates a match when a candidate is revoked, added or replaced during inference', async () => {
-    const original = { personId: 'owner', modelId: 'fixed', vector: [1, 0] };
-    let active = [original];
-    const store: TemplateStore = { put: async () => {}, forget: async () => {}, candidates: async () => active };
-    const matching = new VoiceprintMatching(store, {
-      model: async () => 'fixed',
-      embed: async () => ({ modelId: 'fixed', vector: [1, 0] }),
-      recognize: async () => ({ status: 'matched', personId: 'owner', score: 0.9 }),
-    }, { threshold: 0.6, margin: 0.1 });
-    const roster = await matching.roster('first-account');
-    expect(await matching.isCurrent('first-account', roster)).toBe(true);
-    active = [];
-    expect(await matching.isCurrent('first-account', roster)).toBe(false);
-    active = [{ ...original, vector: [0, 1] }];
-    expect(await matching.isCurrent('first-account', roster)).toBe(false);
-    active = [original, { ...original, personId: 'added' }];
-    expect(await matching.isCurrent('first-account', roster)).toBe(false);
+  it('keeps both speakers when only a fraction of their intervals overlap', () => {
+    expect(speakerClips([
+      { speakerId: 'first', startMs: 0, endMs: 10_000 },
+      { speakerId: 'second', startMs: 9500, endMs: 18_000 },
+    ], 18)).toEqual([
+      { speakerId: 'first', windows: [{ startMs: 0, endMs: 9500 }] },
+      { speakerId: 'second', windows: [{ startMs: 10_000, endMs: 18_000 }] },
+    ]);
   });
 });

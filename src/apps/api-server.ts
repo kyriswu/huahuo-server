@@ -119,11 +119,11 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  const voiceprint = options.config.voiceprint;
- const voice = voiceprint && createVoiceprints(voiceprint);
+ const voice = voiceprint && createVoiceprints(voiceprint, pool);
  if (voice) app.addHook('onClose', async () => voice.store.close());
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
-  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets), secret: funAsr.callbackSecret } } : {}),
-  ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.inference, voice.matching,
+  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),
+  ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);

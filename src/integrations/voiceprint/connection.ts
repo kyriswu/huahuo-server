@@ -2,10 +2,11 @@ import { MilvusClient, type ClientConfig } from '@zilliz/milvus2-sdk-node';
 
 export function voiceprintConnection(env: Record<string, string | undefined>): ClientConfig {
   const token = env.ZILLIZ_TOKEN?.trim();
-  if (token) {
-    const endpoint = URL.parse(env.ZILLIZ_ENDPOINT?.trim() ?? '');
+  const addressSetting = env.ZILLIZ_ENDPOINT?.trim();
+  if (token || addressSetting) {
+    const endpoint = URL.parse(addressSetting ?? '');
     if (!endpoint || endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
-      || endpoint.pathname !== '/' || endpoint.search || endpoint.hash || !/^[!-~]+$/u.test(token)) {
+      || endpoint.pathname !== '/' || endpoint.search || endpoint.hash || !token || !/^[!-~]+$/u.test(token)) {
       throw new Error('INVALID_CONFIG:ZILLIZ_ENDPOINT_OR_TOKEN');
     }
     return { address: endpoint.host, ssl: true, token };

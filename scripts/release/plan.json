@@ -1,20 +1,20 @@
 {
   "version": 1,
-  "id": "20261210-h5-docker-context",
+  "id": "20261211-voiceprint-templates",
   "baseRevision": "af89033e97448276da2525da906c8263fcebd6a4",
-  "services": ["h5"],
+  "services": ["api-server", "admin", "worker", "scheduler", "h5"],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0031_voiceprint_templates.sql"],
+    "verifySql": "scripts/release/changes/20261211-voiceprint-templates/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅修正 Docker 构建时 H5 页面源码的纳入范围，沿用现有业务数据和表结构。"
+      "reason": "新增声纹登记元数据和链接音频关联字段。向量留在 Milvus。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprint.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -25,7 +25,14 @@
     "database": true,
     "api": true,
     "tasks": true,
-    "configuration": true
+    "configuration": false
+  },
+  "rollout": {
+    "mode": "staged",
+    "impact": "API 和 Worker 共用声纹模板状态，数据库迁移沿用全角色交接。H5 纳入基线后的镜像构建修正。",
+    "steps": "核对目标实际成功版本。先迁移，再用关闭声纹关联的配置更新两个角色，确认两端配置一致后再启用。",
+    "recovery": "关闭两个角色的关联开关，保留已经应用的新增迁移。",
+    "pendingPrerequisites": ["核对测试 ACK 成功基线、推理服务容量及目标配置。"]
   },
   "smoke": "health"
 }

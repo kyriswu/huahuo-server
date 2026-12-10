@@ -2,18 +2,17 @@ import type pg from 'pg';
 import type { VoiceprintConfig } from '../../config/voiceprint.js';
 import { maxClipBytes, unknownSpeaker, type VoiceprintClient } from '../../integrations/voiceprint/client.js';
 import { maxCandidates, validPerson, type TemplateStore } from '../../integrations/voiceprint/store.js';
-import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
+import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import type { StoragePort } from '../storage/port.js';
 import type { VoiceprintMatching } from './matching.js';
-
-export const lockVoiceprintRoster = (tx: pg.PoolClient, userId: string) => lock(tx, `voiceprint-roster:${userId}`);
+import type { VoiceprintRoster } from './roster.js';
 
 interface AudioResource { object_key: string; object_version: string; size_bytes: string | number; mime_type: string }
 
 export class VoiceprintService {
   constructor(private readonly pool: pg.Pool, private readonly store: TemplateStore,
-    private readonly inference: Pick<VoiceprintClient, 'embed' | 'model'>,
+    private readonly roster: VoiceprintRoster, private readonly inference: Pick<VoiceprintClient, 'embed'>,
     private readonly matching: VoiceprintMatching, private readonly storage: StoragePort,
     private readonly claims: Pick<ResourceClaims, 'requireCompletedUpload'>, private readonly storageDriver: string,
     private readonly storageBucket: string | undefined, private readonly config: Pick<VoiceprintConfig, 'consentVersion'>) {}
@@ -21,20 +20,23 @@ export class VoiceprintService {
   async enroll(scope: Scope, personId: string, resourceId: string, consentVersion: string) {
     if (!validPerson(personId)) throw new DomainError(400, 'VOICEPRINT_PERSON_INVALID');
     if (consentVersion !== this.config.consentVersion) throw new DomainError(400, 'VOICEPRINT_CONSENT_INVALID');
-    const source = await this.source(scope, resourceId);
-    const { modelId, vector } = await this.inference.embed(await this.readAudio(source));
-    // A request landing on an older model during a rollout must not publish that model's template.
-    if (modelId !== await this.inference.model()) throw new DomainError(409, 'VOICEPRINT_MODEL_MISMATCH');
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      await lockVoiceprintRoster(tx, scope.userId);
-      const roster = await this.store.candidates(scope.userId, modelId);
-      if (roster.length >= maxCandidates && !roster.some(item => item.personId === personId)) {
-        throw new DomainError(409, 'VOICEPRINT_LIMIT_REACHED');
-      }
-      await this.store.put(scope.userId, { personId, modelId, vector });
+    const id = await this.roster.begin(scope, personId);
+    let uploadFinished = false;
+    try {
+      const source = await this.source(scope, resourceId);
+      const { modelId, vector } = await this.inference.embed(await this.readAudio(source));
+      const startBefore = performance.now() + 30_000;
+      await this.roster.stage(scope, id, modelId);
+      await this.store.put(scope.userId, id, { personId, modelId, vector }, startBefore);
+      uploadFinished = true;
+      await this.roster.publish(scope, personId, modelId, id);
       return { personId, modelId };
-    });
+    } catch (error) {
+      await this.roster.abandon(scope.userId, id, uploadFinished).catch(() => undefined);
+      throw error;
+    } finally {
+      await this.roster.cleanup(scope.userId, personId).catch(() => undefined);
+    }
   }
 
   async recognize(scope: Scope, resourceId: string, people?: readonly string[]) {
@@ -47,19 +49,16 @@ export class VoiceprintService {
     const decision = await this.matching.match(await this.readAudio(source), roster);
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      await lockVoiceprintRoster(tx, scope.userId);
-      return await this.matching.isCurrent(scope.userId, roster, people) ? decision : unknownSpeaker;
+      return await this.matching.isCurrent(tx, scope.userId, roster, people) ? decision : unknownSpeaker;
     });
   }
 
-  forget(scope: Scope, personId: string) {
+  async forget(scope: Scope, personId: string) {
     if (!validPerson(personId)) throw new DomainError(400, 'VOICEPRINT_PERSON_INVALID');
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      await lockVoiceprintRoster(tx, scope.userId);
-      await this.store.forget(scope.userId, personId);
-      return { personId };
-    });
+    await this.roster.revoke(scope, personId);
+    await this.roster.cleanup(scope.userId, personId);
+    await this.store.removeLegacy(scope.userId, personId);
+    return { personId };
   }
 
   private async source(scope: Scope, resourceId: string): Promise<AudioResource & { size_bytes: number }> {

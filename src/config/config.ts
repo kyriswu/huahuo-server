@@ -251,7 +251,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     metrics: loadMetricsConfig(role, env),
-    voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
+    voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env, role) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
