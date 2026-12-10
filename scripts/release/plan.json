@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261210-voiceprint-enrollment",
-  "baseRevision": "7428bb664c20cb6bf662da26e0595d2a66539ccc",
+  "baseRevision": "ead5408c6c6af494b06dab685731ed20fa666135",
   "services": [
     "api-server",
     "admin",
@@ -12,6 +12,7 @@
   "database": {
     "migrations": ["0031_voiceprints.sql"],
     "verifySql": "scripts/release/changes/20261210-voiceprint-enrollment/verify-db.sql",
+    "compatibilityEvidence": { "test": "tests/integration/tasks.test.ts" },
     "dataChange": {
       "mode": "none",
       "reason": "新增声纹表和默认关闭的会员声纹开关，扩展账号级任务约束。现有记录无需回填。"
@@ -36,8 +37,14 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": false,
+    "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "staged",
+    "impact": "0031 增加声纹表和默认关闭的会员字段，扩展账号级任务类型。已有任务继续使用原任务类型和载荷。新声纹任务只由新版 API 根据实际配置投递。",
+    "steps": "先执行 0031 并检查索引、权限和零物理外键。受保护发布入口先滚动 Worker，等待旧 Worker 全部退出后再更新 Scheduler 和 API。随后更新 Admin 和 H5，并验证测试入口。",
+    "recovery": "保留已应用的 0031，优先修复后向前发布。若必须回退，在更新旧 Worker 前先停用新声纹录入并确认 voiceprint.enroll 非终态任务清空。"
   },
   "smoke": "health"
 }
