@@ -2,13 +2,16 @@ import type pg from 'pg';
 import { releaseCreditReservationTx } from '../billing/reservations.js';
 import { enqueueIntent, event, funAsrTaskKind, linkExtractionKind, videoPreparationKind, type TaskRow } from './model.js';
 import { finalizeTaskTx, type TerminalOutcome } from './lifecycle.js';
+import { enrollmentKind } from '../voiceprints/model.js';
 import { failVideoPreparationTx } from './video-preparation-state.js';
 
 /** Existing reservation cleanup adapter; task lifecycle itself has no charging rules. */
 export async function finalizeUnsuccessfulTaskTx(
   tx: pg.PoolClient, task: TaskRow, outcome: Exclude<TerminalOutcome, { state: 'succeeded' }>,
 ) {
-  await finalizeTaskTx(tx, task, outcome, async () => {
+  const enrollment = task.kind === enrollmentKind;
+  const terminal = enrollment && outcome.state === 'failed' ? { ...outcome, retryable: false } : outcome;
+  await finalizeTaskTx(tx, task, terminal, async () => {
     if (task.kind === videoPreparationKind) await failVideoPreparationTx(tx,task);
     if (task.kind === linkExtractionKind) {
       // Remote ASR may already have accepted the upload. Its own state machine reconciles

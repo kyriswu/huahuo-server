@@ -1,3 +1,9 @@
+## P07 声纹录入及名单管理（本地验收）
+
+实现账号级声纹名单、开关、异步录入、原子重录、改名和删除。增量迁移 `0031` 新增 `voiceprints` 并在 `account_memberships` 增加默认关闭的 `voiceprint_enabled`。录入任务复用现有 Task、Outbox、Server 鉴权和通用上传。样本认领后只供推理，任务终态由 maintenance Worker 释放引用。逐字稿自动标名及音视频识别接入为后续阶段。 [API 契约](contract-compatibility.md#p07-声纹录入及名单管理) · [App 依据](app-reference.md#p07-声纹录入及名单管理)
+
+Node 26.11.0 下类型检查、Lint、构建和 Compose 配置校验通过。1,455 项单元与契约测试通过。隔离 PostgreSQL、Redis 从 `0027` 升至 `0031`，重复迁移无待执行项且业务物理外键为 0。完整集成测试 631 项通过、9 项条件跳过，包含 3 项声纹专项用例。专项使用内网 HTTP 与 OSS 替身，验证模板认证加密、跨账号拒绝、重录失败后旧模板保留、取消、并发上限和样本清理。真实声纹推理、App 联调及目标环境发布待验。 [声纹集成用例](../tests/integration/voiceprints.test.ts)
+
 ## P07 音视频转写发言人改名（2026-12-09，本地验收）
 
 录音与上传视频的详情分段提供稳定 ID、发言人序号和显示名称。使用资产 `etag` 和幂等键保存单段或同一发言人的全部分段，沿用现有 JSONB，隔离升级保持版本 25。Apifox 已回读详情及保存的请求和响应示例。 [接口契约](content-assets.md#保存发言人显示名称) · [App 核对](app-reference.md#音视频转写发言人改名2026-12-09)

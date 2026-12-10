@@ -249,3 +249,7 @@ OSS 与 ECI 统一读取 `ALIYUN_RAM_ACCESS_KEY_ID`、`ALIYUN_RAM_ACCESS_KEY_SEC
 历史真实Milvus与公开向量验证证明过Dense/BM25/Hybrid、Analyzer、稳定写入和删除；这些证据不替代新public的新用户、新文档、新任务验收。原业务数据完整保留在封存Schema，但不复制到新public、不参与运行兼容查询；Milvus/OSS未清理，旧smoke不被当前业务查询返回。
 
 本次typecheck、lint、build、229项unit/contract、115项独立PG/Redis integration和额外6项隔离Schema归档安全检查通过。原库真实切换、四角色healthy、API数据库目标/基线checksum/Redis/readiness200及EdDSA/Ed25519/server-current JWKS均通过；初始化和重放实际使用既有配置的`huahuo_admin`。管理员保留逻辑确认`retainedAdminAccounts=0`（原管理员表即为空）。本轮模型与短信调用均为0，未做真实文件RAG入库；Mock、真实本地依赖和供应商验证分开记录。
+
+## P07 声纹录入推理
+
+Worker 使用 CPU 声纹内网服务的 `POST /v1/embeddings`。Server 校验模型标识、192 维单位向量、录音时长和有效人声。向量使用 AES-256-GCM 加密，账号、人物和模型标识参与完整性校验，数据库只持有密文和密钥版本。现有服务契约见 [声纹推理服务](../services/voiceprint/README.md)。本阶段集成使用本地 HTTP 和 OSS 替身，真实推理准确率、真实 OSS 和部署环境留待联调。

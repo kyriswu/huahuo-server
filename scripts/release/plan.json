@@ -9,17 +9,23 @@
     "scheduler"
   ],
   "database": {
-    "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql", "0030_admin_redemption_codes.sql"],
+    "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql", "0030_admin_redemption_codes.sql", "0031_voiceprints.sql"],
     "verifySql": "scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "原地重命名发放记录，将空登记表切换到独立随机码，并增加后台列表索引和列级授权。保留发放记录及关联 ID。如存在旧码，迁移将回滚。"
+      "reason": "原地重命名发放记录，将空登记表切换到独立随机码，并增加后台列表索引和列级授权。保留发放记录及关联 ID。如存在旧码，迁移将回滚。声纹新增表与默认关闭的会员开关，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      { "key": "VOICEPRINT_BASE_URL", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true },
+      { "key": "VOICEPRINT_CONSENT_VERSION", "operation": "add", "roles": ["api-server"], "required": false, "hasDefault": true },
+      { "key": "VOICEPRINT_API_TOKEN", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true },
+      { "key": "VOICEPRINT_ENCRYPTION_KEY", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true },
+      { "key": "VOICEPRINT_KEY_VERSION", "operation": "add", "roles": ["worker"], "required": false, "hasDefault": true }
+    ],
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprints.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -29,7 +35,7 @@
   "compatibility": {
     "database": false,
     "api": false,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "smoke": "health"

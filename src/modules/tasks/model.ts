@@ -1,3 +1,4 @@
+import { enrollmentKind } from '../voiceprints/model.js';
 import type pg from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
 import {currentRuntimeConfig} from '../runtime-settings/service.js';
@@ -53,7 +54,7 @@ export const extractOriginalKind = 'content-asset.extract-original';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;
 export const insightKind = 'content-asset.insight';
-export const accountAssetTaskKinds = [initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
+export const accountAssetTaskKinds = [enrollmentKind,initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,
   attempt:t.attempt_no-t.resume_count,resultId:t.result_id,createdAt:t.created_at.toISOString(),updatedAt:t.updated_at.toISOString(),

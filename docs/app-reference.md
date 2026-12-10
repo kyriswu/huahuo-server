@@ -460,3 +460,7 @@ App HEAD `20f61b78887f9288d1fd3227f326e6374d516f27`，原基线差异为空；�
 | `Flutter/src/lib/features/ui_v3/data/graph_repository.dart` | 当前图谱注入与加载边界 | `f4d2353747641f895c8140123d464974ac3b4b3e2a10296787184846d6077f9d` |
 
 请求和解析器另核对 domain_clients.dart:1372/1387、contract_models.dart 的 Search/ownerRef/relative path/敏感字段白名单，后端真实 Fastify + PG 的 tags CRUD、search、navigation 测试覆盖这些数据形状；没有执行 Dart runtime 或手机联调。
+
+## P07 声纹录入及名单管理
+
+只读核对 App `main@535fcb2`，确认 `lib/core/uploads/cd_upload_service.dart` 通过 `/api/v1/media/upload-token` 申请、向 OSS 上传、调用 `/api/v1/media/uploads/{uploadId}/complete` 后解析 `data.resource.resourceId`。该文件 SHA-256 为 `f2d9972b27b266b62c1bffd974d3d3e798ec1efc163406f30653e09a98713a99`。当前 App 源码尚未接入声纹录入、名单和开关接口。 [接口契约](contract-compatibility.md#p07-声纹录入及名单管理)
