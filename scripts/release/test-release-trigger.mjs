@@ -5,13 +5,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { resolveTestReleaseRevision } from './test-release-source.mjs';
 import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigger } from './release-events.mjs';
 const fail = code => { throw Error(code); };
+const RUN_ID = /^[1-9][0-9]{0,15}$/;
 export function maintenanceRequest(env, context) {
   if (!env.REQUESTED_OPERATION || env.REQUESTED_OPERATION === 'recover') return;
-  if (env.REQUESTED_OPERATION !== 'maintenance' || context.eventName !== 'workflow_dispatch'
+  const confirmation = env.REQUESTED_OPERATION === 'confirm-maintenance';
+  if ((!confirmation && env.REQUESTED_OPERATION !== 'maintenance') || context.eventName !== 'workflow_dispatch'
     || context.repository !== REPOSITORY || context.ref !== 'refs/heads/main'
     || env.GITHUB_ACTOR_ID !== '5120703' || env.GITHUB_ACTOR !== 'kyriswu' || env.REQUEST_TRIGGERING_ACTOR !== 'kyriswu'
-    || env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9][0-9]{0,15}$/.test(env.GITHUB_RUN_ID ?? '')
+    || env.GITHUB_RUN_ATTEMPT !== '1' || !RUN_ID.test(env.GITHUB_RUN_ID ?? '')
     || !isSha(env.REQUESTED_TEST_SHA)) fail('TEST_RELEASE_MAINTENANCE_NOT_AUTHORIZED');
+  if (confirmation) {
+    if (!RUN_ID.test(env.REQUESTED_MAINTENANCE_RUN ?? '') || env.REQUESTED_MAINTENANCE_RUN === env.GITHUB_RUN_ID) {
+      fail('TEST_RELEASE_MAINTENANCE_RUN_INVALID');
+    }
+    return { run: env.GITHUB_RUN_ID, sha: env.REQUESTED_TEST_SHA, confirmation };
+  }
+  if (env.REQUESTED_MAINTENANCE_RUN) fail('TEST_RELEASE_MAINTENANCE_RUN_INVALID');
   return { run: env.GITHUB_RUN_ID, sha: env.REQUESTED_TEST_SHA };
 }
 const controlFiles = new Set([
@@ -175,12 +184,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const context = await readReleaseEventContext();
     const maintenance = maintenanceRequest(process.env, context);
     if (maintenance) Object.assign(context, { expectedTargetSha: maintenance.sha, maintenanceRun: maintenance.run });
-    const result = await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
+    // Node01 independently verifies the confirmation and its original pending record.
+    const result = maintenance?.confirmation
+      ? { targetSha: maintenance.sha, deploy: true, lane: 'server', maintenanceRun: maintenance.run }
+      : await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
     await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
-    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
+    if (process.env.GITHUB_STEP_SUMMARY && !maintenance?.confirmation) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
     if (context.eventName === 'workflow_dispatch' && !result.deploy && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
   } catch (error) {
     console.error(JSON.stringify({ status: 'failed', code: /^TEST_RELEASE_[A-Z_]+$/.test(error?.message) ? error.message : 'TEST_RELEASE_TRIGGER_FAILED' }));

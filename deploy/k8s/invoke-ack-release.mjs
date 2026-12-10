@@ -26,6 +26,7 @@ const SERVER_STAGES = {
   'h5-smoke': 'H5 域名健康检查失败',
   'gateway-smoke': '测试 API 部署后冒烟检查失败',
   record: 'Node01 写入发布记录失败',
+  acceptance: '待验收记录、现行镜像或确认身份未通过核对',
 };
 const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'maintenance-baseline': '维护恢复基准', migrate: '数据库迁移', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
 const SERVER_REASONS = {
@@ -84,13 +85,16 @@ function readConfig(env) {
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
   const approval = env.TEST_MAINTENANCE_RUN;
   if (approval && (env.TEST_RELEASE_LANE !== 'server' || !/^[1-9][0-9]{0,15}$/.test(approval))) fail('TEST_ACK_MAINTENANCE_INVALID');
+  const operation = env.TEST_RELEASE_OPERATION;
+  if (Boolean(approval) !== ['maintenance', 'confirm-maintenance'].includes(operation)) fail('TEST_ACK_MAINTENANCE_INVALID');
+  const awaitingAcceptance = operation === 'maintenance';
 
   const accessKeyId = env.ALIBABA_CLOUD_ACCESS_KEY_ID;
   const accessKeySecret = env.ALIBABA_CLOUD_ACCESS_KEY_SECRET;
   const securityToken = env.ALIBABA_CLOUD_SECURITY_TOKEN;
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
-  return { instanceId, commandId, sha, approval, accessKeyId, accessKeySecret, securityToken };
+  return { instanceId, commandId, sha, approval, awaitingAcceptance, accessKeyId, accessKeySecret, securityToken };
 }
 
 function createEcsClient({ accessKeyId, accessKeySecret, securityToken }) {
@@ -153,7 +157,7 @@ function readServerFailure(receipt, sha) {
   throw error;
 }
 
-function readSuccess(item, sha, lane) {
+function readSuccess(item, sha, lane, awaitingAcceptance) {
   const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
   const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
   if (!succeeded && !(item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
@@ -181,11 +185,14 @@ function readSuccess(item, sha, lane) {
     if (previousBuildReason) Object.assign(error, { previousBuildSha, previousBuildReason });
     throw error;
   }
-  if (Object.keys(marker).sort().join(',') !== 'digest,sha,status,version' || marker.status !== 'deployed' ||
+  if (Object.keys(marker).sort().join(',') !== 'digest,sha,status,version' ||
+    marker.status !== (awaitingAcceptance ? 'awaiting-acceptance' : 'deployed') ||
     typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail(failureCode);
   const progress = readReleaseProgress({ database, deployments, lastApplied }, failureCode);
   if (progress && (lane === 'voiceprint' || deployments !== 'complete' || !['complete', 'not-started'].includes(database))) fail(failureCode);
+  if (awaitingAcceptance && !(database === 'complete' && deployments === 'complete' && lastApplied === 30)) fail(failureCode);
   return { sha, digest: marker.digest, ...(progress && { progress }),
+    ...(awaitingAcceptance && { awaitingAcceptance: true }),
     ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
 }
 
@@ -256,7 +263,7 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
     const item = readInvocation(response, config, invokeId);
     if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
       try {
-        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE);
+        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, config.awaitingAcceptance);
       } catch (error) {
         if (error instanceof VerificationError) error.invokeId = invokeId;
         throw error;
@@ -269,13 +276,15 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest, previousBuildSha, previousBuildReason, progress } = await releaseAckImage();
+    const { sha, digest, awaitingAcceptance, previousBuildSha, previousBuildReason, progress } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## 测试 ACK 已部署\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
+      `## ${awaitingAcceptance ? '测试 ACK 已切换，等待人工验收' : '测试 ACK 已部署'}\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
+      + (awaitingAcceptance ? `- 现场完成后台发码、App 兑换、后台核销确认后，由负责人从 main 新运行 confirm-maintenance，填写上述 SHA 和本次运行 ID ${process.env.TEST_MAINTENANCE_RUN}。\n` : '')
+      + (process.env.TEST_RELEASE_OPERATION === 'confirm-maintenance' ? '- 负责人已确认发码、兑换和核销，当前镜像已重新核对，发布成功记录已写入。\n' : '')
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
-    console.log(JSON.stringify({ status: 'deployed', sha, digest }));
+    console.log(JSON.stringify({ status: awaitingAcceptance ? 'awaiting-acceptance' : 'deployed', sha, digest }));
   } catch (error) {
     const known = error instanceof VerificationError ? error : {};
     const code = known.message ?? 'TEST_ACK_VERIFICATION_FAILED';

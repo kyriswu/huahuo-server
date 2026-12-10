@@ -36,6 +36,8 @@ elif command == "git":
     args = args[2:]
     if args == ["fetch", "--quiet", "--no-tags", "origin", "refs/heads/test"]:
         pass
+    elif args == ["ls-remote", "--exit-code", "origin", "refs/heads/main"]:
+        print("4" * 40 + "\trefs/heads/main")
     elif args == ["rev-parse", "--verify", "FETCH_HEAD"]:
         print(os.environ["FAKE_RELEASE_TIP"])
     elif len(args) == 2 and args[0] == "show":
@@ -79,9 +81,31 @@ elif command == "curl":
             index += 1
         else:
             fail()
-    if len(urls) != 1 or options.get("--noproxy") != "*" or options.get("--max-time") not in ("5", "8"):
+    if len(urls) != 1 or options.get("--noproxy") != "*":
         fail()
     url = urls[0]
+    if url.startswith("https://api.github.com/repos/kyriswu/huahuo-server/actions/"):
+        if options != {"--noproxy": "*", "--max-time": "12"}:
+            fail()
+        if "/runs?" in url and "head_sha=" + os.environ["FAKE_RELEASE_TIP"] + "&" in url:
+            print(json.dumps({"workflow_runs": [{"head_sha": os.environ["FAKE_RELEASE_TIP"], "head_branch": "test",
+                  "event": "push", "status": "completed", "conclusion": "success", "head_repository": {"id": 1415659399},
+                  "path": ".github/workflows/release-smoke-check.yml"}]}))
+        elif url.rsplit("/", 1)[1] in ("101", "102", "103"):
+            run = int(url.rsplit("/", 1)[1])
+            candidate = "2" * 40
+            title = "Test ACK maintenance " + candidate if run == 101 else (
+                "Test ACK acceptance " + candidate + (" 101" if run == 102 else " 999"))
+            print(json.dumps({"id": run, "status": "in_progress", "event": "workflow_dispatch",
+                "run_attempt": 1, "path": ".github/workflows/test-server-release.yml", "head_branch": "main",
+                "head_sha": "4" * 40, "repository": {"id": 1415659399}, "head_repository": {"id": 1415659399},
+                "actor": {"id": int(os.environ.get("FAKE_RELEASE_ACTOR", "5120703"))},
+                "triggering_actor": {"id": 5120703}, "display_title": title}))
+        else:
+            fail()
+        sys.exit(0)
+    if options.get("--max-time") not in ("5", "8"):
+        fail()
     host = "h5-test.hzkeyouxiang.cn" if url.startswith("https://h5-test.") else "test-api.hzkeyouxiang.cn"
     if options.get("--resolve") != host + ":443:127.0.0.1":
         fail()
@@ -125,6 +149,8 @@ if is_verifier:
     parser.add_argument("--expected-db-port", required=True)
     parser.add_argument("--expected-database", required=True)
     parser.add_argument("--failure-report", required=True)
+    parser.add_argument("--membership-maintenance", action="store_true")
+    parser.add_argument("--rollout-timeout", type=int)
 else:
     parser.add_argument("--check-only", action="store_true")
 args = parser.parse_args()
@@ -136,6 +162,9 @@ if is_verifier:
     # the four database roles. H5 belongs to the separate child entry.
     services = args.services if args.services is not None else ("worker", "scheduler", "api-server", "admin")
     selected = ["api" if service == "api-server" else service for service in services if service != "h5"]
+    if args.membership_maintenance:
+        assert args.rollout_timeout == 300 and set(selected) == {"worker", "scheduler", "api", "admin"}
+        Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": 30, "deployments": "complete"}))
 else:
     selected = [] if args.check_only else ["h5"]
 cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
@@ -233,10 +262,10 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
     def snapshot(self):
         return {role: (self.cluster / (role + ".json")).read_bytes() for role in ROLES}
 
-    def run_release(self, sha, digest):
+    def run_release(self, sha, digest, *, run=None, tip=None, actor="5120703"):
         return subprocess.run(
-            ["bash", str(self.control / "verify-from-ecs.sh"), sha, "--rollout"],
-            env={**self.env, "FAKE_RELEASE_TIP": sha, "FAKE_RELEASE_DIGEST": digest},
+            ["bash", str(self.control / "verify-from-ecs.sh"), f"{sha}.{run}" if run else sha, "--rollout"],
+            env={**self.env, "FAKE_RELEASE_TIP": tip or sha, "FAKE_RELEASE_DIGEST": digest, "FAKE_RELEASE_ACTOR": actor},
             capture_output=True, text=True, timeout=20)
 
     def release(self, sha, digest):
@@ -254,6 +283,52 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
                   for role, raw in self.snapshot().items()}
         self.assertEqual(record.get("roleDigests"), expected)
         self.assertEqual(record["roleDigests"], actual)
+
+    def test_maintenance_promotes_only_the_matching_draft_after_owner_confirmation(self):
+        self.initial_record(legacy=False)
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        maintenance = plan(["worker", "scheduler", "api-server", "admin"], BASE_SHA)
+        maintenance.update(id="20261210-independent-membership-redemption", rollout={"mode": "maintenance"},
+                           compatibility={"database": False, "api": False, "tasks": True, "configuration": True})
+        maintenance["database"] = {
+            "migrations": ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql",
+                           "0030_admin_redemption_codes.sql"],
+            "preflightSql": "scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql",
+        }
+        data[H5_SHA]["plan"] = maintenance
+        fixture.write_text(json.dumps(data))
+        pending = self.state / "maintenance-pending.json"
+        last = self.state / "last-release.json"
+
+        start = self.run_release(H5_SHA, H5_DIGEST, run=101)
+        self.assertEqual(start.returncode, 0, "\n".join(path.read_text() for path in self.state.glob("verify.*")))
+        self.assertEqual(json.loads(start.stdout)["status"], "awaiting-acceptance")
+        self.assertEqual(json.loads(start.stdout)["lastApplied"], 30)
+        self.assertTrue(pending.exists())
+        self.assertFalse(last.exists())
+        before = self.snapshot()
+        for failed in (self.run_release(ADMIN_SHA, ADMIN_DIGEST),
+                       self.run_release(ADMIN_SHA, ADMIN_DIGEST, run=102),
+                       self.run_release(H5_SHA, H5_DIGEST, run=103),
+                       self.run_release(H5_SHA, H5_DIGEST, run=102, actor="2")):
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertTrue(pending.exists())
+            self.assertFalse(last.exists())
+        drifted = self.cluster / "api.json"
+        drifted.write_bytes(json.dumps({**json.loads(before["api"]), "status": {}}).encode())
+        self.assertNotEqual(self.run_release(H5_SHA, H5_DIGEST, run=102).returncode, 0)
+        self.assertTrue(pending.exists())
+        self.assertFalse(last.exists())
+        drifted.write_bytes(before["api"])
+
+        confirmed = self.run_release(H5_SHA, H5_DIGEST, run=102, tip=ADMIN_SHA)
+        self.assertEqual(confirmed.returncode, 0, confirmed.stdout)
+        self.assertEqual(json.loads(confirmed.stdout)["status"], "deployed")
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.snapshot(), before)
+        self.assert_state_digests(H5_SHA, H5_DIGEST, {role: BASE_DIGEST if role == "h5" else H5_DIGEST for role in ROLES})
+        self.assertNotEqual(self.run_release(H5_SHA, H5_DIGEST, run=102).returncode, 0)
 
     def test_legacy_h5_only_release_preserves_every_database_deployment(self):
         self.initial_record(legacy=True)

@@ -644,19 +644,7 @@ def start_roles(context, active, original, deadline, image=None):
         wait_for_rollout(context, role, active[role], target, set(), deadline)
 
 
-def verify_maintenance_smoke(image, env_file, mode):
-    script = Path(__file__).with_name("membership-maintenance-smoke.mjs")
-    result = run(["docker", "run", "--rm", "--network", "host",
-                  "--add-host", "test-api.hzkeyouxiang.cn:127.0.0.1",
-                  "--add-host", "test-admin.hzkeyouxiang.cn:127.0.0.1", "--env-file", env_file,
-                  "--mount", f"type=bind,src={script},dst=/tmp/membership-smoke.mjs,readonly",
-                  image, "node", "/tmp/membership-smoke.mjs", mode], "membership maintenance smoke", timeout=50)
-    if result.strip() != "MEMBERSHIP_MAINTENANCE_SMOKE_PASSED":
-        raise VerificationError("membership maintenance smoke returned an unexpected result")
-    print(f"Membership maintenance smoke {mode} passed", flush=True)
-
-
-def release_membership_maintenance(context, original, workloads, pods, target, history, image, env_file, deadline, progress):
+def release_membership_maintenance(context, original, workloads, pods, target, history, image, deadline, progress):
     versions = [28, 29, 30]
     if history["current"] != 27 or history["pending"] != versions:
         raise VerificationError("maintenance requires the unapplied membership baseline", reason="MIGRATION_SCOPE_CHANGED")
@@ -667,7 +655,6 @@ def release_membership_maintenance(context, original, workloads, pods, target, h
     for role, deployment in original.items():
         patch_maintenance(context, role, deployment, 0, old_image(deployment), dry_run=True)
         patch_maintenance(context, role, deployment, deployment["spec"]["replicas"], image, dry_run=True)
-    verify_maintenance_smoke(image, env_file, "preflight")
     recheck_deployments(context, original, time.monotonic() + 60)
     jobs_after_pause = len(ROLES) + len(RUNTIME_ROLES) + 2
     if time.time() + drain_seconds + 300 + jobs_after_pause * JOB_WAIT_SECONDS + 120 > deadline:
@@ -688,7 +675,6 @@ def release_membership_maintenance(context, original, workloads, pods, target, h
             check(context, role, "runtime", pods[role], maintenance=True)
         progress["deployments"] = "started"
         start_roles(context, active, original, time.monotonic() + 300, image)
-        verify_maintenance_smoke(image, env_file, "verify")
         progress["deployments"] = "complete"
     except VerificationError:
         try:
@@ -717,7 +703,7 @@ def main():
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
     parser.add_argument("--automatic-migrations", type=migration_versions,
                         help="Versions declared by a reviewed compatible rollout plan")
-    parser.add_argument("--maintenance-smoke-env", help="Dedicated credentials for the approved membership maintenance")
+    parser.add_argument("--membership-maintenance", action="store_true", help="Perform the approved membership maintenance cutover")
     parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS", help="Total wait for an existing rollout (default and max 3900)")
     parser.add_argument("--rollout-deadline", type=int, metavar="UNIX_TIME", help="Deadline of the caller's release command")
     parser.add_argument("--expected-db-host")
@@ -741,9 +727,9 @@ def main():
         roles = tuple(role for role in RELEASE_ORDER if role in selected)
     if args.automatic_migrations and roles != RELEASE_ORDER:
         parser.error("--automatic-migrations requires all database runtime roles")
-    maintenance = args.maintenance_smoke_env is not None
+    maintenance = args.membership_maintenance
     if maintenance and (not args.rollout_existing or args.rollout_deadline is None or args.automatic_migrations
-                        or roles != RELEASE_ORDER or not Path(args.maintenance_smoke_env).is_absolute()):
+                        or roles != RELEASE_ORDER):
         parser.error("maintenance requires the bounded existing rollout and all database roles")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
@@ -775,7 +761,7 @@ def main():
         check(args.context, "api", "external", pods["api"], maintenance=maintenance)
         if maintenance:
             release_membership_maintenance(args.context, deployments, workloads, pods, target, history,
-                                           args.image, args.maintenance_smoke_env, args.rollout_deadline, progress)
+                                           args.image, args.rollout_deadline, progress)
             return 0
         if args.bootstrap_empty_db:
             progress["database"] = "started"

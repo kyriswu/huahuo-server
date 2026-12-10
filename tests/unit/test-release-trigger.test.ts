@@ -19,6 +19,17 @@ function fixture(files: { filename: string; previous_filename?: string; status?:
   return { pr, read };
 }
 describe('native test deployment intent (read-only API fixtures)', () => {
+  it('accepts a fresh owner confirmation bound to a different original run', () => {
+    const dispatch = { ...context(), eventName: 'workflow_dispatch' };
+    const confirmation = { REQUESTED_OPERATION: 'confirm-maintenance', GITHUB_ACTOR_ID: '5120703', GITHUB_ACTOR: 'kyriswu',
+      REQUEST_TRIGGERING_ACTOR: 'kyriswu', GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: '42', REQUESTED_TEST_SHA: target,
+      REQUESTED_MAINTENANCE_RUN: '41' };
+    expect(maintenanceRequest(confirmation, dispatch)).toEqual({ sha: target, run: '42', confirmation: true });
+    for (const update of [{ REQUESTED_MAINTENANCE_RUN: '42' }, { REQUESTED_MAINTENANCE_RUN: '' },
+      { GITHUB_RUN_ATTEMPT: '2' }, { REQUEST_TRIGGERING_ACTOR: 'other' }]) {
+      expect(() => maintenanceRequest({ ...confirmation, ...update }, dispatch)).toThrow(/TEST_RELEASE_MAINTENANCE_/);
+    }
+  });
   it.each([
     { actor: '123', attempt: '1', sha: target },
     { actor: '5120703', attempt: '2', sha: target },
