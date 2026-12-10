@@ -5,16 +5,37 @@ import { PUBLIC_API_PREFIX } from '../../http/public-api.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { rasterImageFormat, rasterImageMime } from '../../lib/raster-image.js';
 import { maxConfigFileBytes } from './file-limits.js';
+import type { JsonValue } from './model.js';
 
 export const configFilesPath = '/app-config/files';
 export const configObjectNamePattern = '^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}(\\.[a-z0-9]{1,12})?$';
 
+function configFilePath(key: string, name: string) {
+  return `${PUBLIC_API_PREFIX}${configFilesPath}/${key}/${name}`;
+}
+
 export function configFileUrl(base: string, key: string, name: string) {
-  const url = new URL(`${PUBLIC_API_PREFIX}${configFilesPath}/${key}/${name}`, base);
+  const url = new URL(configFilePath(key, name), base);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
     throw new DomainError(503, 'APP_CONFIG_FILE_URL_UNAVAILABLE');
   }
   return url.href;
+}
+
+export function referencesConfigFile(value: JsonValue, key: string, name: string): boolean {
+  const expectedPath = configFilePath(key, name);
+  const values = [value];
+  while (values.length) {
+    const candidate = values.pop();
+    if (typeof candidate === 'string') {
+      if (!/^https?:\/\//iu.test(candidate)) continue;
+      const url = URL.parse(candidate);
+      if (url?.pathname === expectedPath && !url.username && !url.password && !url.search && !url.hash) return true;
+    } else if (candidate && typeof candidate === 'object') {
+      for (const child of Object.values(candidate)) values.push(child);
+    }
+  }
+  return false;
 }
 
 export function configObjectKey(key: string, name: string) {

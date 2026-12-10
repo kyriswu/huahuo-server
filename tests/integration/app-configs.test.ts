@@ -117,6 +117,28 @@ it('uploads to a private bucket and redirects anonymously only to the file selec
   expect((await api.inject(latestRoute)).statusCode).toBe(404);
 });
 
+it('resolves file links in published JSON values regardless of field name, nesting, or saved origin', async () => {
+  const key = 'firmwarePackage';
+  const name = randomUUID() + '.bin';
+  const route = `${appPath}/files/${key}/${name}`;
+  const download = 'https://previous-api.test' + route;
+  const manifest = { version: '1.2.3', packageFiles: [{ firmwareUrl: download }], update_content: 'Firmware update' };
+
+  expect((await save(key, manifest)).statusCode).toBe(200);
+  expect((await api.inject(appPath)).json().data).toMatchObject({ [key]: manifest });
+  const response = await api.inject(route);
+  expect(response.statusCode, response.body).toBe(302);
+  expect(new URL(response.headers.location!).pathname).toBe(`/huahuo/app-configs/${key}/${name}`);
+
+  const otherKey = 'otherFirmwarePackage';
+  expect((await save(otherKey, { download })).statusCode).toBe(200);
+  expect((await api.inject(route.replace(key, otherKey))).statusCode).toBe(404);
+  expect((await save(key, { notes: `Previous release: ${download}`, [download]: true }, 1)).statusCode).toBe(200);
+  expect((await api.inject(route)).statusCode).toBe(404);
+  await pool.query('UPDATE app_configs SET published=false, value=$2::jsonb WHERE key=$1', [key, JSON.stringify(manifest)]);
+  expect((await api.inject(route)).statusCode).toBe(404);
+});
+
 it('deletes a single config with CSRF, audit and revision checks, then permits safe key reuse', async () => {
   const key = 'removeMe', other = 'keepMe';
   expect((await save(key, 'original')).statusCode).toBe(200);
