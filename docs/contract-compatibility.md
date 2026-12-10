@@ -27,6 +27,8 @@ App 展示配置改为 `GET /api/v1/public/app-config`。旧的 `/api/v1/app-con
 
 文件模式支持不超过 5 MiB 的图片或其他文件。保存成功后，App 在原配置键下收到公开 API 的固定文件地址字符串。使用该地址发送 GET 并跟随 HTTP 302 可读取 OSS 文件。缓存或保存地址时使用原始 URL，签名地址有效期为五分钟。更换文件或删除配置后，旧的固定地址返回 404。最新列表会省略已删除的键，客户端仍可能读到最长 60 秒的列表缓存。 [接口实现](../src/modules/app-configs/routes.ts)
 
+同一配置可以用 JSON 保存版本号、更新说明和文件链接。文件地址可放在对象或数组的任意层级，字段名由 App 和运营约定，例如 `download` 或 `firmware.url`。完整链接须作为独立字符串值保存。文件入口按当前已发布配置中的配置键和文件 ID 匹配，域名变化不影响此项校验。 [文件引用检查](../src/modules/app-configs/files.ts)
+
 管理端写入私有 OSS 的 `<STORAGE_ALIYUN_OSS_KEY_PREFIX>/app-configs/<配置键>/`。Admin 和 API 使用同一桶、前缀和 `APP_PUBLIC_BASE_URL`。Admin 需要该前缀的对象写权限，API 签名身份需要读权限。JPEG、PNG 和 WebP 按图片内容类型保存，其余格式以附件下载。管理入口如有请求体大小限制，需允许最多 7 MiB 的上传请求以容纳 Base64 编码。 [文件保存](../src/modules/app-configs/files.ts)
 
 ## App 单设备登录与会话替换（2026-12-07）

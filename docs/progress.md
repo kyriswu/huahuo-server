@@ -12,6 +12,10 @@ Node 26.11.0 下类型检查、Lint、构建和 Compose 配置校验通过。1,4
 
 ## App 展示配置（2026-12-07，本地验收）
 
+文件引用可作为独立 URL 字符串保存到任意名称的 JSON 字段，也可放在数组中。公开下载按当前配置的键和文件标识匹配，保留已有的字符串配置和五分钟 OSS 签名跳转。只读核对当前 App 源码未接入录音卡固件配置键。Apifox 配置列表说明已同步并回读。 [接口契约](contract-compatibility.md#app-展示配置2026-12-07)
+
+类型检查、相关 Lint 和构建通过。隔离 PostgreSQL、Redis 集成测试 632 项通过、9 项跳过。文件回归验证了自定义字段、嵌套数组、域名变更、跨配置键隔离及移除引用后拒绝重新签名。 [HTTP 回归用例](../tests/integration/app-configs.test.ts)
+
 2026-12-09 增加文件值和单条删除。管理端将文件上传到私有 OSS，配置值保存可匿名访问的固定 API 地址，请求时跳转到有效期五分钟的 OSS 签名地址。删除清除配置值并保留版本记录，允许安全重建同名键。只读核对 Flutter 登录页仍使用 `openAuthSupport` 读取构建配置。公开 `GET /api/v1/public/app-config` 沿用键值对象和 60 秒缓存。 [接口契约](contract-compatibility.md#app-展示配置2026-12-07)
 
 隔离 PostgreSQL 和 Redis 已验证从 0025 升级到 0026、重放无待执行项和零物理外键。完整单元与契约测试 1,439 项通过，隔离集成 612 项通过、9 项跳过，包含 OSS 上传替身、上传失败回滚、单条删除、并发冲突及同名键重建。Chrome 使用构建后的后台与模拟 API 验证了文本、JSON、选文件、删除确认和取消。真实 OSS 公开读写仍待目标环境验证。 [集成用例](../tests/integration/app-configs.test.ts)
