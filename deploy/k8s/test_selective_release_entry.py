@@ -287,7 +287,11 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         logs = "\n".join(path.read_text() for path in self.state.glob("verify.*"))
         self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}\n{logs}")
         receipt = {"version": 1, "sha": sha, "status": "deployed", "digest": digest}
-        self.assertEqual(result.stdout, json.dumps(receipt, separators=(",", ":")) + "\n")
+        actual = json.loads(result.stdout)
+        deployment = actual.pop("deployment")
+        self.assertEqual(actual, receipt)
+        self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
+        self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
 
     def assert_state_digests(self, sha, digest, expected):
         record = json.loads((self.state / "last-release.json").read_text())
@@ -325,7 +329,11 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         start = self.run_release(H5_SHA, H5_DIGEST, run=101)
         self.assertEqual(start.returncode, 0, "\n".join(path.read_text() for path in self.state.glob("verify.*")))
-        self.assertEqual(json.loads(start.stdout), {"version": 1, "sha": H5_SHA, "digest": H5_DIGEST, "status": "deployed",
+        receipt = json.loads(start.stdout)
+        deployment = receipt.pop("deployment")
+        self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
+        self.assertEqual(deployment["services"], ["worker", "scheduler", "api-server", "admin"])
+        self.assertEqual(receipt, {"version": 1, "sha": H5_SHA, "digest": H5_DIGEST, "status": "deployed",
                                                    "lastApplied": 30, "database": "complete", "deployments": "complete"})
         self.assertEqual(json.loads((self.state / "last-release.json").read_text())["maintenanceRun"], "101")
         self.assertFalse((self.state / "maintenance-pending.json").exists())

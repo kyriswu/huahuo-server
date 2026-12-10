@@ -104,6 +104,8 @@ jobs:
       TEST_MAINTENANCE_RUN: ${{ needs.candidate.outputs.maintenance_run }}
       TEST_RELEASE_OPERATION: ${{ inputs.operation }}
     steps:
+      - name: ${{ format('发布候选 · {0}', needs.candidate.outputs.target_sha) }}
+        run: echo '已确定本次发布的测试分支提交。'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -161,6 +163,10 @@ jobs:
       - name: ${{ steps.deploy_ack.outputs.failure_title || 'Node01 发布失败，查看 Actions 日志' }}
         if: steps.deploy_ack.outcome == 'failure'
         run: exit 1
+      # Publish verified rollout facts before checking external endpoints.
+      - name: ${{ format('部署回执 · {0}', steps.deploy_ack.outputs.deployment_details) }}
+        if: steps.deploy_ack.outputs.deployment_details != ''
+        run: echo '已核对本次实际部署范围和时间。'
       - name: Confirm the public test API after deploying
         id: public_api
         run: bash deploy/k8s/check-test-public.sh api

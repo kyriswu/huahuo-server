@@ -158,6 +158,19 @@ function readServerFailure(receipt, sha) {
   throw error;
 }
 
+function readDeployment(deployment, lane, failureCode) {
+  if (deployment === undefined) return;
+  if (!deployment || typeof deployment !== 'object'
+      || Object.keys(deployment).sort().join(',') !== 'finishedAt,services,startedAt') fail(failureCode);
+  const { startedAt, finishedAt, services } = deployment;
+  const allowed = lane === 'voiceprint' ? ['voiceprint'] : ['worker', 'scheduler', 'api-server', 'admin', 'h5'];
+  if (![startedAt, finishedAt].every(time => Number.isInteger(time) && time >= 1_000_000_000 && time <= 9_999_999_999)
+      || startedAt > finishedAt || !Array.isArray(services) || services.length === 0
+      || new Set(services).size !== services.length
+      || !services.every(service => allowed.includes(service))) fail(failureCode);
+  return { startedAt, finishedAt, services };
+}
+
 function readSuccess(item, sha, lane, maintenance) {
   const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
   const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
@@ -169,7 +182,7 @@ function readSuccess(item, sha, lane, maintenance) {
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
   if (!succeeded && (lane !== 'voiceprint' || parsed.stage === 'credentials')) readServerFailure(parsed, sha);
-  const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, ...marker } = parsed;
+  const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, deployment, ...marker } = parsed;
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
     (reason !== undefined && (succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
@@ -178,7 +191,7 @@ function readSuccess(item, sha, lane, maintenance) {
   if (!succeeded) {
     if (Object.keys(marker).sort().join(',') !== 'digest,sha,stage,status,version' || marker.status !== 'failed' ||
       !['build', 'authorization', 'rollout', 'preflight'].includes(marker.stage) ||
-      database !== undefined || deployments !== undefined || lastApplied !== undefined ||
+      database !== undefined || deployments !== undefined || lastApplied !== undefined || deployment !== undefined ||
       !(marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) fail(failureCode);
     const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
     if (marker.digest) error.digest = marker.digest;
@@ -192,7 +205,9 @@ function readSuccess(item, sha, lane, maintenance) {
   const progress = readReleaseProgress({ database, deployments, lastApplied }, failureCode);
   if (progress && (lane === 'voiceprint' || deployments !== 'complete' || !['complete', 'not-started'].includes(database))) fail(failureCode);
   if (maintenance && !(database === 'complete' && deployments === 'complete' && lastApplied === 30)) fail(failureCode);
+  const verifiedDeployment = readDeployment(deployment, lane, failureCode);
   return { sha, digest: marker.digest, ...(progress && { progress }),
+    ...(verifiedDeployment && { deployment: verifiedDeployment }),
     ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
 }
 
@@ -276,14 +291,17 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest, previousBuildSha, previousBuildReason, progress } = await releaseAckImage();
+    const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `## 测试 K8s 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
       + (process.env.TEST_RELEASE_OPERATION === 'maintenance' ? '- 维护部署已记录。业务可按需抽测，后续修复以该 SHA 为发布基准。\n' : '')
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
-    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, 'release_status=deployed\n');
+    if (process.env.GITHUB_OUTPUT) {
+      const published = deployment ? `deployment_details=${deployment.startedAt}:${deployment.finishedAt}:${deployment.services.join(',')}\n` : '';
+      await appendFile(process.env.GITHUB_OUTPUT, `release_status=deployed\n${published}`);
+    }
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
     const known = error instanceof VerificationError ? error : {};

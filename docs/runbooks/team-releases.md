@@ -50,7 +50,7 @@ main/test 分支规则已保存并通过 API 回读。main 的原规则仍要求
 
 owner 合入 main 后，main push CI 成功自动触发「生成主分支发布摘要」。只复核准确 CI/main SHA 并生成 plan id、角色、迁移数量和配置键摘要，不输出真实配置值。生产尚未接入：基准仍未初始化，不取得生产身份、执行生产迁移或更新容器。
 
-可选的 `verify_approval` 只演练已有 production 的 owner 审批门禁，使用 `deployment:false`，不会生成 GitHub 生产部署记录，也不访问服务器。生产接入后需在同一 owner 审批边界后连接真实发布执行器；当前准备成功不等于生产发布成功。
+后续接入生产时，真实发布执行器仍须经过 production 环境的 owner 审批。
 
 ## 共享资源与进度
 

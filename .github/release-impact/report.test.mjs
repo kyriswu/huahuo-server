@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,12 +28,35 @@ function fixture(t) {
   for (const role of ['api-server', 'admin', 'worker', 'scheduler', 'h5']) {
     write(`src/entrypoints/${role}.ts`, 'export {};');
   }
-  function run(base, branch = '') {
-    const env = { ...process.env, GITHUB_STEP_SUMMARY: '', IMPACT_TARGET_BRANCH: branch };
+  function run(base, branch = '', output = '') {
+    const env = { ...process.env, GITHUB_STEP_SUMMARY: '', GITHUB_OUTPUT: output, IMPACT_TARGET_BRANCH: branch };
     return execFileSync(process.execPath, [report, base], { cwd, env, encoding: 'utf8' });
   }
   return { cwd, write, commit, run };
 }
+
+test('emits bounded service impact for the current comparison without reusing the release plan', t => {
+  const { cwd, write, commit, run } = fixture(t);
+  const deployed = commit();
+  write('scripts/release/plan.json',JSON.stringify({baseRevision:deployed,services:['api-server']}));
+  const base = commit();
+  write('admin-ui/App.tsx','export {};');
+  const application = commit();
+  const output = join(cwd,'.git','impact.out');
+  const scope = revision => {
+    writeFileSync(output,'');
+    run(revision,'test',output);
+    return readFileSync(output,'utf8');
+  };
+  assert.equal(scope(base),'affected_services=admin\n');
+  assert.equal(scope('0'.repeat(40)),'affected_services=unknown\n');
+  write('docs/release.md','Docs only.');
+  const docs = commit();
+  assert.equal(scope(application),'affected_services=none\n');
+  write('services/voiceprint/Dockerfile','FROM scratch');
+  commit();
+  assert.equal(scope(docs),'affected_services=voiceprint\n');
+});
 
 test('reports cross-process contracts and runtime files outside the import graph', t => {
   const { write, commit, run } = fixture(t);

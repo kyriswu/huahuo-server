@@ -18,6 +18,7 @@ digest=
 result=passed
 stage=setup
 failure_report=
+deployment_details=null
 rollout=${2:-}
 exec 3>&1
 report() {
@@ -25,13 +26,13 @@ report() {
   local detail
   trap - EXIT
   if ((status == 0)); then
-    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
+    if [[ -z "$failure_report" ]] || ! detail=$(jq -ce \
         --arg sha "$sha" --arg status "$result" --arg digest "$digest" \
         '{version:1,sha:$sha,status:$status,digest:$digest} + {database,deployments,lastApplied} | with_entries(select(.value != null))' "$failure_report"); then
-      printf '%s\n' "$detail" >&3
-    else
-      printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+      printf -v detail '{"version":1,"sha":"%s","status":"%s","digest":"%s"}' "$sha" "$result" "$digest"
     fi
+    jq -c --argjson deployment "$deployment_details" '
+      if $deployment == null then . else . + {deployment:$deployment} end' <<<"$detail" >&3
   else
     if [[ -n "$failure_report" ]] && detail=$(jq -ce \
         --arg sha "$sha" --arg stage "$stage" \
@@ -274,6 +275,7 @@ if [[ "$update_h5" == true ]]; then
 fi
 stage=verify
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
+deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
 if [[ -n "$approval" ]]; then
   jq -se 'length == 1 and (.[0] | .database == "complete" and .deployments == "complete" and .lastApplied == 30)' \
@@ -308,16 +310,20 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=record
   record_name=first-release.json
   if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
-  release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
   if [[ -n "$rollout" ]]; then
-    python3 -I "$control_dir/release-state.py" record --sha "$sha" --digest "$digest" \
-      <<<"$prepared_state" |
-      jq --arg run "$approval" 'if $run=="" then . else . + {maintenanceRun:$run} end' >"$release_record"
+    release_record_json=$(python3 -I "$control_dir/release-state.py" record --sha "$sha" --digest "$digest" <<<"$prepared_state")
   else
-    python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" \
-      --has-h5 "$with_h5" >"$release_record"
+    release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5")
   fi
-  deployment_matches "$(jq -c '.roleDigests' "$release_record")"
+  deployment_matches "$(jq -c '.roleDigests' <<<"$release_record_json")"
+  # Keep the verified rollout facts with the record for the deployment receipt.
+  deployment_details=$(jq -c --argjson start "$deployment_started_at" --argjson end "$(date +%s)" '
+    if $end >= $start then {startedAt:$start,finishedAt:$end,services:.updatedRoles} else null end' <<<"$release_record_json")
+  release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
+  jq -c --arg run "$approval" --argjson deployment "$deployment_details" '
+    if $deployment == null then . else . + {deployment:$deployment} end
+    | if $run=="" then . else . + {maintenanceRun:$run} end' \
+    <<<"$release_record_json" >"$release_record"
   mv -- "$release_record" "$state_dir/$record_name"
   if [[ -n "$rollout" ]]; then result=deployed; fi
 fi

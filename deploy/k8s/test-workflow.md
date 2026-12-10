@@ -10,6 +10,8 @@
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
+部署回执同时记录已核对的更新服务和部署起止时间。计时从迁移与滚动更新阶段开始，到集群镜像核对完成为止。维护验收确认沿用待验收记录里的时间，验收等待时间独立于部署耗时。通知通过本次候选的完整 SHA 查找同一 test 提交的成功 push CI。
+
 | 变量 | 对应值 |
 | --- | --- |
 | `TEST_ACK_BUILDER_INSTANCE_ID` | 受保护工作流中固定的北京 Node01 ECS 实例 ID |
@@ -24,7 +26,7 @@ Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调�
 
 独立声纹代码和 CI 合入 `test` 后，同一工作流核对合并 PR、服务端必过检查 `Server CI` 及该提交最近一次成功的「测试声纹识别服务」push 检查。手动恢复也核对当前 `test` 头的合并 PR。应用发布清单的变更继续走 Server 发布。
 
-Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其中的 `verify-from-ecs.sh`。该入口核对测试分支头、合并提交相对第一父提交的变更以及重命名两端，并再次核对声纹 CI。纯声纹变更交给同一归档中的 `voiceprint/release-from-node01.sh`，使用受审的 `voiceprint/k8s.yaml`、既有 ACR 和测试 K8s 集群 权限。独立宿主控制文件在 `main` 维护。声纹服务单独保存镜像和验收结果，成功回执沿用原有 SHA、digest、deployed 格式。
+Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其中的 `verify-from-ecs.sh`。该入口核对测试分支头、合并提交相对第一父提交的变更以及重命名两端，并再次核对声纹 CI。纯声纹变更交给同一归档中的 `voiceprint/release-from-node01.sh`，使用受审的 `voiceprint/k8s.yaml`、既有 ACR 和测试 K8s 集群 权限。独立宿主控制文件在 `main` 维护。声纹成功回执记录 SHA、digest、声纹服务以及滚动更新的起止时间。
 
 ## 内网构建 ECS
 
