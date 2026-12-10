@@ -90,8 +90,6 @@ verify_test_tip() {
   fi
 }
 stage=source
-pending="$state_dir/maintenance-pending.json"
-acceptance_source=
 if [[ -n "$approval" ]]; then
   # GitHub records the protected control revision and the exact confirmed candidate.
   control_sha=$(git -C "$source_dir" ls-remote --exit-code origin refs/heads/main | cut -f1)
@@ -102,24 +100,10 @@ if [[ -n "$approval" ]]; then
       and .path==".github/workflows/test-server-release.yml" and .head_branch=="main" and .head_sha==$control
       and .repository.id==1415659399 and .head_repository.id==1415659399
       and .actor.id==5120703 and .triggering_actor.id==5120703) | .display_title')
-  if [[ "$run_title" != "Test ACK maintenance $sha" ]]; then
-    stage=acceptance
-    prefix="Test ACK acceptance $sha "
-    [[ "$run_title" == "$prefix"* ]] || exit 1
-    acceptance_source=${run_title#"$prefix"}
-    [[ "$acceptance_source" =~ ^[1-9][0-9]{0,15}$ && "$acceptance_source" != "$approval" ]] || exit 1
-    # Only a previously verified maintenance run can leave this draft. Its
-    # terminal Actions status may reflect lost polling after the host completed.
-    [[ -f "$pending" && ! -L "$pending" && -O "$pending" ]] || exit 1
-    digest=$(jq -er --arg sha "$sha" --arg run "$acceptance_source" '
-      select(.version==1 and .status=="deployed" and .sha==$sha and .maintenanceRun==$run)
-      | .digest | select(test("^sha256:[a-f0-9]{64}$"))' "$pending")
-  fi
+  [[ "$run_title" == "Test ACK maintenance $sha" ]] || exit 1
 fi
-if [[ -z "$acceptance_source" ]]; then
-  verify_test_tip
-fi
-if [[ -n "$approval" && -z "$acceptance_source" ]]; then
+verify_test_tip
+if [[ -n "$approval" ]]; then
   curl --noproxy '*' -fsS --max-time 12 \
     "https://api.github.com/repos/kyriswu/huahuo-server/actions/workflows/release-smoke-check.yml/runs?branch=test&event=push&status=success&head_sha=$sha&per_page=10" |
     jq -e --arg sha "$sha" 'any(.workflow_runs[]; .head_sha==$sha and .head_branch=="test"
@@ -150,7 +134,7 @@ fi
 [[ "$credential_result" == TEST_ACK_CREDENTIAL_REFRESHED ]]
 stage=source
 
-if [[ "$rollout" == --rollout && -z "$acceptance_source" ]]; then
+if [[ "$rollout" == --rollout ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
   case "$scope" in
     voiceprint)
@@ -167,11 +151,6 @@ if [[ "$rollout" == --rollout && -z "$acceptance_source" ]]; then
     server) ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac
-  if [[ -e "$pending" || -L "$pending" ]]; then
-    stage=acceptance
-    printf '%s\n' 'A maintenance release is awaiting manual acceptance.' >&2
-    exit 1
-  fi
 fi
 
 gateway_host=test-api.hzkeyouxiang.cn
@@ -181,12 +160,12 @@ gateway_smoke() {
   for path in live ready; do
     curl --silent --show-error --fail --max-time 5 --noproxy '*' \
       --resolve "$gateway_host:443:127.0.0.1" "$gateway/health/$path" |
-      jq -e --arg status "$path" '.success==true and .data.service=="api-server" and .data.status==$status' >/dev/null
+      jq -se --arg status "$path" 'length==1 and (.[0] | .success==true and .data.service=="api-server" and .data.status==$status)' >/dev/null
   done
   response=$(mktemp "$state_dir/anonymous.XXXXXX")
   status=$(curl --silent --show-error --max-time 5 --noproxy '*' \
     --resolve "$gateway_host:443:127.0.0.1" -o "$response" -w '%{http_code}' "$gateway/api/v1/me/status") || status=000
-  if [[ "$status" != 401 ]] || ! jq -e '.success==false and .error.code=="UNAUTHORIZED"' "$response" >/dev/null; then
+  if [[ "$status" != 401 ]] || ! jq -se 'length==1 and (.[0] | .success==false and .error.code=="UNAUTHORIZED")' "$response" >/dev/null; then
     rm -f -- "$response"
     printf '%s\n' 'The test gateway did not reject an anonymous request as expected.' >&2
     return 1
@@ -203,15 +182,10 @@ deployment_matches() {
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository"
 }
 
-if [[ -n "$acceptance_source" ]]; then
-  stage=acceptance
-  deployment_matches "$(jq -ec '.roleDigests' "$pending")"
-  gateway_smoke
-  deployment_details=$(jq -c '.deployment // null' "$pending")
-  mv -- "$pending" "$state_dir/last-release.json"
-  result=deployed
-  exit 0
-fi
+check_maintenance_public() {
+  bash "$control_dir/check-test-public.sh" api
+  if [[ "$1" == true ]]; then bash "$control_dir/check-test-public.sh" h5; fi
+}
 
 with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
@@ -222,6 +196,20 @@ if [[ -n "$rollout" ]]; then
   stage=baseline
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
+  # Older control revisions staged a verified cutover before business feedback.
+  # Only adopt it for a candidate based on that deployment, with the live roles checked below.
+  legacy_pending=$state_dir/maintenance-pending.json
+  if [[ -e "$legacy_pending" || -L "$legacy_pending" ]]; then
+    [[ -f "$legacy_pending" && ! -L "$legacy_pending" && -O "$legacy_pending" ]] || exit 1
+    legacy_sha=$(jq -ser 'select(length==1) | .[0] | select(.version==1 and .status=="deployed"
+      and (.maintenanceRun|test("^[1-9][0-9]{0,15}$"))
+      and (.digest as $d | .roleDigests | [.worker,.scheduler,.api,.admin] | all(.==$d)))
+      | .sha | select(test("^[a-f0-9]{40}$"))' "$legacy_pending")
+    previous_sha=$(jq -ser 'select(length==1) | .[0] | select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
+    git -C "$source_dir" show "$legacy_sha:scripts/release/plan.json" |
+      jq -se --arg base "$previous_sha" 'length==1 and (.[0] | .id=="20261210-independent-membership-redemption" and .baseRevision==$base)' >/dev/null
+    last_release=$legacy_pending
+  fi
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
   had_h5=false
   if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then had_h5=true; fi
@@ -238,6 +226,13 @@ if [[ -n "$rollout" ]]; then
   db_target
   stage=gateway-preflight
   gateway_smoke
+  if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
+    check_maintenance_public "$had_h5"
+  fi
+  if [[ "$last_release" == "$legacy_pending" ]]; then
+    stage=record
+    mv -- "$legacy_pending" "$state_dir/last-release.json"
+  fi
   h5_reserve=0
   if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))" \
@@ -282,16 +277,19 @@ stage=verify
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
-if [[ -n "$rollout" && -z "$approval" ]]; then
+if [[ -n "$approval" ]]; then
+  jq -se 'length == 1 and (.[0] | .database == "complete" and .deployments == "complete" and .lastApplied == 30)' \
+    "$failure_report" >/dev/null
+fi
+if [[ -n "$rollout" ]]; then
   stage=gateway-smoke
   gateway_smoke
-  if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
+  if [[ -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
       --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
       --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
       "$image" node /tmp/release-smoke.mjs
   fi
-  result=deployed
 fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
@@ -305,6 +303,10 @@ if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
 fi
 
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
+  if [[ -n "$approval" ]]; then
+    stage=public-smoke
+    check_maintenance_public "$with_h5"
+  fi
   stage=record
   record_name=first-release.json
   if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
@@ -324,11 +326,6 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     if $deployment == null then . else . + {deployment:$deployment} end
     | if $run=="" then . else . + {maintenanceRun:$run} end' \
     <<<"$release_record_json" >"$release_record"
-  if [[ -n "$approval" ]]; then
-    # Keep the proposed success record private until the owner confirms it.
-    mv -- "$release_record" "$pending"
-    result=awaiting-acceptance
-  else
-    mv -- "$release_record" "$state_dir/$record_name"
-  fi
+  mv -- "$release_record" "$state_dir/$record_name"
+  if [[ -n "$rollout" ]]; then result=deployed; fi
 fi

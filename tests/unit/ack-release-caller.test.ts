@@ -56,17 +56,15 @@ describe('ACK deployment result', () => {
       cloudResponse('deployed', { deployment: isolated }))).resolves.toMatchObject({ deployment: isolated });
     await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: isolated }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
-  it('requires a pending receipt with completed migrations until the owner confirms', async () => {
+  it('requires a deployed receipt with the complete approved migration and rollout', async () => {
     const maintenance = { ...env, TEST_RELEASE_LANE: 'server', TEST_MAINTENANCE_RUN: '41', TEST_RELEASE_OPERATION: 'maintenance' };
-    const pending = cloudResponse('awaiting-acceptance', { database: 'complete', deployments: 'complete', lastApplied: 30 });
-    await expect(releaseAckImage(maintenance, pending)).resolves.toMatchObject({ sha, digest, awaitingAcceptance: true });
+    const progress = { database: 'complete', deployments: 'complete', lastApplied: 30 };
+    await expect(releaseAckImage(maintenance, cloudResponse('deployed', progress))).resolves.toEqual({ sha, digest, progress });
     await expect(releaseAckImage(maintenance, cloudResponse('deployed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-    await expect(releaseAckImage(maintenance, cloudResponse('awaiting-acceptance'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-    await expect(releaseAckImage(env, pending)).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-
-    const confirmation = { ...maintenance, TEST_RELEASE_OPERATION: 'confirm-maintenance', TEST_MAINTENANCE_RUN: '42' };
-    await expect(releaseAckImage(confirmation, pending)).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-    await expect(releaseAckImage(confirmation, cloudResponse('deployed'))).resolves.toEqual({ sha, digest });
+    await expect(releaseAckImage(maintenance, cloudResponse('deployed', { ...progress, lastApplied: 29 }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(maintenance, cloudResponse('awaiting-acceptance', progress))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage({ ...maintenance, TEST_RELEASE_OPERATION: 'confirm-maintenance' }, cloudResponse('deployed')))
+      .rejects.toThrow('TEST_ACK_MAINTENANCE_INVALID');
   });
   const failure = { version: 1, sha, status: 'failed', stage: 'authorization', digest };
   function failedInvocation(marker: object, lane = 'voiceprint') {
