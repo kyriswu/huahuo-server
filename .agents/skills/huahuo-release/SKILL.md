@@ -71,7 +71,7 @@ AI 在提交、推送发布候选前，先向用户展示整个 Server 的服务
 
 test 合并提交的 push CI 成功后，受保护 main 的 `Test server release` 通过 workflow_run 自动执行。入口核验事件为本仓库 test push 的准确成功 CI、候选 SHA 仍是 test 头、控制 SHA 仍是 main；只读取合并 PR 的完整文件清单，不执行 test 的控制脚本或读取它的缓存/产物。涉及业务/SQL/ENV 的 PR 必须修改 `scripts/release/plan.json`，声明本次发布意图；只有白名单内的文档/Skill/已知发布控制文件同步可跳过应用部署，重命名的原路径也要核对。发布失败后不靠后续无关文档提交自动重试；查实际状态后重新准备修复，或显式重跑对应 CI／手动恢复入口。老候选过期时停止，不改选另一个版本。
 
-main 的 push CI 成功后自动执行 `Main release readiness`，只生成准确候选与清单摘要；正式生产未接入，基准为未初始化，不取得生产云身份、不执行迁移或换容器。production 环境继续只由 owner 批准；可选审批门禁演练使用 deployment:false，不产生生产发布记录。后续接入生产时，必须在 owner 批准的 production job 后接真实发布执行器，不能把当前“准备完成”或审批演练当作生产发布成功。
+main 的 push CI 成功后自动执行 `服务端 · 主分支发布检查`，只生成准确候选与清单摘要；正式生产未接入，基准为未初始化，不取得生产云身份、不执行迁移或换容器。production 环境继续只由 owner 批准；可选审批门禁演练使用 deployment:false，不产生生产发布记录。后续接入生产时，必须在 owner 批准的 production job 后接真实发布执行器，不能把当前“准备完成”或审批演练当作生产发布成功。
 
 自动化只使用已授权测试实例、现有 OIDC 身份与固定入口，不新建长期 GitHub token、付费资源或重置数据库。手动 workflow_dispatch 保留作测试恢复入口，仍须精确 test push CI 与 main 控制校验；不因自动化缺项绕过检查。
 

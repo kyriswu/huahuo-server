@@ -27,7 +27,24 @@ fixture = json.loads(Path(os.environ["FAKE_RELEASE_FIXTURE"]).read_text())
 def fail():
     sys.exit(f"unexpected offline {command} invocation: {args!r}")
 
-if command == "flock":
+if command == "timeout":
+    if args[:3] != ["--kill-after=1s", "9s", "runuser"]:
+        fail()
+    os.execvp(args[2], args[2:])
+elif command == "runuser":
+    if args != ["-u", "huahuo-notify", "--", "/usr/bin/python3", "-I",
+                "/etc/huahuo-auth-notify/sender.py", "--deployment-stdin"]:
+        fail()
+    body = json.load(sys.stdin)
+    if body["status"] == "success":
+        record = json.loads((Path(os.environ["HUAHUO_TEST_ACK_STATE_DIR"]) / "last-release.json").read_text())
+        assert record["sha"] == body["sha"]
+        assert record["updatedRoles"] == body["services"]
+    with Path(os.environ["FAKE_RELEASE_NOTICES"]).open("a") as notices:
+        notices.write(json.dumps(body) + "\n")
+    if os.environ.get("FAKE_RELEASE_NOTICE_FAIL") == "true":
+        sys.exit(1)
+elif command == "flock":
     if args != ["-n", "9"]:
         fail()
 elif command == "git":
@@ -167,6 +184,10 @@ if is_verifier:
         Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": 30, "deployments": "complete"}))
 else:
     selected = [] if args.check_only else ["h5"]
+failure = os.environ.get("FAKE_RELEASE_VERIFIER_FAILURE") if is_verifier else None
+if failure == "preflight":
+    Path(args.failure_report).write_text(json.dumps({"database":"not-started","deployments":"not-started"}))
+    raise SystemExit(1)
 cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
 for role in selected:
     path = cluster / (role + ".json")
@@ -178,6 +199,9 @@ for role in selected:
     path.write_text(json.dumps(deployment, sort_keys=True) + "\n")
     with Path(os.environ["FAKE_RELEASE_UPDATES"]).open("a") as updates:
         updates.write(json.dumps({"role": role, "image": args.image}) + "\n")
+if failure == "after-update":
+    Path(args.failure_report).write_text(json.dumps({"database":"not-started","deployments":"started"}))
+    raise SystemExit(1)
 '''
 
 
@@ -212,7 +236,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
             (self.control / child).write_text(CHILD_STUB)
         binaries = root / "bin"
         binaries.mkdir()
-        for command in ("git", "kubectl", "curl", "docker", "flock"):
+        for command in ("git", "kubectl", "curl", "docker", "flock", "timeout", "runuser"):
             executable = binaries / command
             executable.write_text("#!" + sys.executable + "\n" + HOST_STUB)
             executable.chmod(0o755)
@@ -223,6 +247,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.cluster = root / "cluster"
         self.cluster.mkdir()
         self.updates = root / "updates.jsonl"
+        self.notices = root / "notices.jsonl"
         for role in ROLES:
             deployment = {
                 "apiVersion": "apps/v1", "kind": "Deployment",
@@ -251,6 +276,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
             "HUAHUO_TEST_ACK_EXPECTED_DB_HOST": "offline.db.invalid", "HUAHUO_TEST_ACK_EXPECTED_DB_PORT": "5432",
             "HUAHUO_TEST_ACK_EXPECTED_DATABASE": "offline_test", "FAKE_RELEASE_FIXTURE": str(fixture),
             "FAKE_RELEASE_CLUSTER": str(self.cluster), "FAKE_RELEASE_UPDATES": str(self.updates),
+            "FAKE_RELEASE_NOTICES": str(self.notices),
         }
 
     def initial_record(self, *, legacy):
@@ -284,6 +310,35 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(record.get("roleDigests"), expected)
         self.assertEqual(record["roleDigests"], actual)
 
+    def test_success_notice_uses_final_release_record_and_does_not_change_receipt(self):
+        self.initial_record(legacy=False)
+        self.env["FAKE_RELEASE_NOTICE_FAIL"] = "true"
+
+        self.release(H5_SHA, H5_DIGEST)
+
+        notices = [json.loads(row) for row in self.notices.read_text().splitlines()]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["sha"], H5_SHA)
+        self.assertEqual(notices[0]["services"], ["h5"])
+        self.assertEqual(notices[0]["status"], "success")
+
+    def test_failure_notice_requires_evidence_of_an_attempted_change(self):
+        self.initial_record(legacy=False)
+        self.release(H5_SHA, H5_DIGEST)
+        self.notices.unlink()
+        self.env["FAKE_RELEASE_VERIFIER_FAILURE"] = "preflight"
+
+        self.assertEqual(self.run_release(ADMIN_SHA, ADMIN_DIGEST).returncode, 1)
+        self.assertFalse(self.notices.exists())
+
+        self.env["FAKE_RELEASE_VERIFIER_FAILURE"] = "after-update"
+        result = self.run_release(ADMIN_SHA, ADMIN_DIGEST)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout)["status"], "failed")
+        notice = json.loads(self.notices.read_text())
+        self.assertEqual(notice["status"], "failure")
+        self.assertEqual(notice["services"], ["admin"])
+        self.assertEqual(notice["sha"], ADMIN_SHA)
     def test_maintenance_promotes_only_the_matching_draft_after_owner_confirmation(self):
         self.initial_record(legacy=False)
         fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
@@ -307,6 +362,8 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(json.loads(start.stdout)["lastApplied"], 30)
         self.assertTrue(pending.exists())
         self.assertFalse(last.exists())
+        self.assertFalse(self.notices.exists())
+        original_record = json.loads(pending.read_text())
         before = self.snapshot()
         for failed in (self.run_release(ADMIN_SHA, ADMIN_DIGEST),
                        self.run_release(ADMIN_SHA, ADMIN_DIGEST, run=102),
@@ -322,6 +379,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertFalse(last.exists())
         drifted.write_bytes(before["api"])
 
+        self.assertFalse(self.notices.exists())
         confirmed = self.run_release(H5_SHA, H5_DIGEST, run=102, tip=ADMIN_SHA)
         self.assertEqual(confirmed.returncode, 0, confirmed.stdout)
         self.assertEqual(json.loads(confirmed.stdout)["status"], "deployed")
@@ -329,6 +387,12 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assert_state_digests(H5_SHA, H5_DIGEST, {role: BASE_DIGEST if role == "h5" else H5_DIGEST for role in ROLES})
         self.assertNotEqual(self.run_release(H5_SHA, H5_DIGEST, run=102).returncode, 0)
+        notices = [json.loads(line) for line in self.notices.read_text().splitlines()]
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["status"], "success")
+        self.assertEqual(notices[0]["services"], ["worker", "scheduler", "api-server", "admin"])
+        self.assertEqual(notices[0]["finishedAt"], original_record["rolloutFinishedAt"])
+        self.assertEqual(notices[0]["seconds"], original_record["rolloutSeconds"])
 
     def test_legacy_h5_only_release_preserves_every_database_deployment(self):
         self.initial_record(legacy=True)
