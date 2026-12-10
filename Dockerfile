@@ -12,9 +12,12 @@ RUN tar -xJf /tmp/libav.tar.xz --strip-components=1 && rm /tmp/libav.tar.xz \
     && ./configure --prefix=/opt/libav --enable-static --disable-shared \
         --enable-small --disable-debug --disable-autodetect --disable-network \
         --disable-doc --disable-programs --disable-everything \
-        --disable-avdevice --disable-avfilter --disable-swscale --disable-postproc \
-        --enable-demuxer=mov --enable-decoder=aac \
-        --enable-encoder=pcm_s16le --enable-muxer=wav \
+        --disable-avdevice --disable-swscale --disable-postproc --enable-ffmpeg \
+        --enable-demuxer=mov,wav,aac,mp3,ogg,flac,matroska \
+        --enable-decoder=aac,mp3,flac,opus,vorbis,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le \
+        --enable-parser=aac,mpegaudio,flac,opus,vorbis \
+        --enable-encoder=pcm_s16le --enable-muxer=wav,pcm_s16le --enable-protocol=file,pipe \
+        --enable-filter=aformat,anull,aresample,atrim \
         --extra-cflags='-ffunction-sections -fdata-sections' \
     && make -j"$(nproc)" install
 
@@ -63,6 +66,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 RUN mkdir -p /app/var/storage && chown node:node /app/var/storage
 COPY --from=audio-extractor /usr/local/bin/audio-extract /usr/local/bin/audio-extract
+COPY --from=audio-libav /opt/libav/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=audio-extractor /usr/local/share/doc/audio-extract/ /usr/local/share/doc/audio-extract/
 COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/node_modules ./node_modules

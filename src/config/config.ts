@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
+import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE, CONTENT_ASSET_RERANK_MODEL } from '../lib/search-index/model-profile.js';
 export const DEFAULT_CONTENT_ASSET_COLLECTION = 'huahuo_kb_content_asset_hybrid_chunks';
@@ -21,6 +22,7 @@ export interface AppConfig {
   telemetry: TelemetryConfig;
   processingNodes: ProcessingNodesConfig;
   funAsr?: FunAsrWorkflowConfig;
+  voiceprint?: VoiceprintConfig;
   runtimeRevision: number;
   uploadHardMaxBytes: number;
   taskPolicy: { maxAttempts:number;retryBaseMs:number;retryMaxMs:number;concurrency:Record<QueueName,number> };
@@ -249,6 +251,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     metrics: loadMetricsConfig(role, env),
+    voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env, role) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,

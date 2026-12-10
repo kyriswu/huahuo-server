@@ -16,6 +16,7 @@ import { FunAsrAllocations } from './allocations.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
 import { assetInput, type FunAsrJob, type FunAsrStore } from './store.js';
+import type { VoiceprintAssociation } from '../voiceprint/association.js';
 
 type Settings = Extract<FunAsrWorkflowConfig, { role: 'worker' }>;
 type Capacity = { compute: FunAsrCompute } | { coordinator: AckNodePoolCoordinator; store: FunAsrNodePoolStore };
@@ -32,7 +33,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   constructor(private readonly pool: pg.Pool, private readonly config: Settings,
     private readonly capacity: Capacity, private readonly client: FunAsrClient,
     private readonly storage: StoragePort, private readonly storageDriver: string, private readonly storageBucket: string | undefined,
-    private readonly store: FunAsrStore, private readonly billing: BillingService) {
+    private readonly store: FunAsrStore, private readonly billing: BillingService,
+    private readonly voiceprints?: VoiceprintAssociation, private readonly warnVoiceprint?: () => void) {
     if ('coordinator' in capacity) this.ack = capacity;
     else if (config.compute.provider !== 'ack-cpu') {
       this.allocations = new FunAsrAllocations(pool, capacity.compute, config.compute.provider, config.idleMs);
@@ -305,6 +307,30 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     return this.finish(a);
   }
 
+  private async recognizeSpeakers(a: Attempt, voiceprints: VoiceprintAssociation) {
+    try {
+      const source = await transaction(this.pool, async tx => {
+        const task = await lockOwnedAttemptTx(tx, a);
+        if (!task?.user_id || task.cancel_requested_at) return;
+        const current = await this.store.forTask(tx, task.id);
+        if (!current.transcript) return 'receipt-missing' as const;
+        if (current.link_task_id !== null && !await this.store.isCurrent(tx, task.user_id, current)) return;
+        const transcript = await this.store.voiceprintInput(tx, task.user_id, current);
+        if (!transcript) return;
+        const resource = await this.audioSource(tx, task.user_id, current);
+        if (resource) return { userId: task.user_id, transcript, resource };
+      });
+      if (source === 'receipt-missing') return source;
+      if (source) {
+        const { userId, transcript, resource } = source;
+        return await voiceprints.recognize(userId, transcript,
+          () => this.storage.read(resource.object_key, undefined, resource.object_version), Number(resource.size_bytes), a.signal);
+      }
+    } catch {
+      if (!a.signal?.aborted) this.warnVoiceprint?.();
+    }
+  }
+
   private deferAck(a: Attempt, job: FunAsrJob) {
     const left = job.ack_pool_key ? Infinity : remaining(job.deadline_at!);
     return this.defer(a, Math.min(left, retryMs(job.poll_attempts)), true, async tx => {
@@ -327,10 +353,18 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   }
 
   private async finish(a: Attempt, failure?: string, superseded = false) {
-    const finished = await transaction(this.pool, async tx => {
+    const voiceprints = this.voiceprints;
+    const matches = voiceprints && !a.signal?.aborted ? await this.recognizeSpeakers(a, voiceprints) : undefined;
+    if (a.signal?.aborted) return false;
+    const outcome = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
-      if (!task) return false;
+      if (!task) return 'stale';
       const job = await this.store.forTask(tx, task.id);
+      if (matches === 'receipt-missing' && job.transcript && !task.cancel_requested_at) {
+        // The callback committed after the first read. Resume from its saved receipt.
+        await deferTaskAttemptTx(tx, task, a, 0);
+        return 'deferred';
+      }
       if (!job.event_id && job.link_task_id === null) {
         await this.store.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
           { ...assetInput(job), text: null });
@@ -338,6 +372,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [task.id]);
       const abandonedLink = job.link_task_id !== null && (Boolean(task.cancel_requested_at) || !await this.store.isCurrent(tx,task.user_id!,job));
       const success = Boolean(job.transcript) && !abandonedLink;
+      if (success && matches && matches !== 'receipt-missing' && voiceprints && task.user_id && !task.cancel_requested_at) {
+        const current = await voiceprints.confirm(tx, task.user_id, matches);
+        await this.store.associateSpeakers(tx, task.user_id, job, current);
+      }
       const cancelled = !success && (superseded || abandonedLink || Boolean(task.cancel_requested_at)
         || Boolean(job.link_task_id === null && job.event_id && !job.asset_applied));
       const errorCode = success || cancelled ? null : job.error_code ?? failure ?? 'FUNASR_RESULT_MISSING';
@@ -361,9 +399,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         });
       } else await finalizeUnsuccessfulTaskTx(tx, { ...task, external_state: 'none' }, cancelled
         ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
-      return true;
+      return 'recorded';
     });
-    a.stepOutcome = finished ? 'recorded' : 'stale';
-    return finished;
+    a.stepOutcome = outcome;
+    return outcome === 'recorded';
   }
 }

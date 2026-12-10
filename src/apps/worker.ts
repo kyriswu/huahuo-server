@@ -18,6 +18,8 @@ import { storageFor } from '../modules/storage/port.js';
 import { TaskWorkers } from '../modules/tasks/queue.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
 import type { Dependencies } from '../plugins/dependencies.js';
+import { VoiceprintAssociation } from '../modules/voiceprint/association.js';
+import { createVoiceprints } from '../modules/voiceprint/matching.js';
 
 interface WorkerDependencies {
   ackNodePool?: AckNodePool;
@@ -68,10 +70,17 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     const compute = createFunAsrCompute(mode);
     if (compute) capacity = { compute };
   }
+  const voice = config.voiceprint && createVoiceprints(config.voiceprint, pool);
+  const association = voice && new VoiceprintAssociation(voice.matching);
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,
     new FunAsrClient({ apiToken: settings.apiToken, uploadTimeoutMs: settings.uploadTimeoutMs, strictTaskNotFound: mode?.provider === 'ack-cpu' }),
     storage, config.storageDriver, config.storageAliyunOss?.bucket ?? config.storageS3?.bucket,
-    new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config)), new BillingService(pool, config)) : undefined;
+    new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config), config.voiceprint?.asrEnabled),
+    new BillingService(pool, config),
+    association, () => logger?.warn({ code: 'VOICEPRINT_ASSOCIATION_UNAVAILABLE' }, 'ASR speaker identity association skipped')) : undefined;
   const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
-  return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck);
+  return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck, undefined, voice && {
+    cleanup: () => voice.roster.cleanup(),
+    close: () => voice.store.close(),
+  });
 }

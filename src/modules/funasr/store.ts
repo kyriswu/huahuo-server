@@ -8,7 +8,8 @@ import { DomainError, transaction, type TaskScope } from '../identity/store.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, linkExtractionKind, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
 import { enqueueRecordingOutline } from './recording-outline.js';
-import { persistAudioTranscript } from './transcript-data.js';
+import { persistAudioTranscript, type StoredTranscript } from './transcript-data.js';
+import type { SpeakerLink, VoiceprintTranscript } from '../voiceprint/association.js';
 
 type JobSource = { link_task_id: null; asset_id: string; raw_revision_id: string }
   | { link_task_id: string; asset_id: null; raw_revision_id: null };
@@ -84,7 +85,7 @@ export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskSco
 }
 
 export class FunAsrStore {
-  constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService) {}
+  constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService, private readonly associateVoiceprints = false) {}
 
   async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
     const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
@@ -104,6 +105,44 @@ export class FunAsrStore {
         AND parent.cancel_requested_at IS NULL AND parent.state NOT IN ('cancelled','failed','succeeded')`,
     [job.link_task_id,job.resource_id,job.task_id,userId,linkExtractionKind]);
     return Boolean(part.rowCount);
+  }
+
+  async voiceprintInput(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
+    const { rows: [result] } = await tx.query<VoiceprintTranscript>(`
+      SELECT (j.transcript->>'durationSeconds')::double precision AS "durationSeconds",
+        j.transcript->'segments' AS segments
+      FROM funasr_jobs j JOIN users u ON u.id=$3 AND u.status='active' AND u.deleted_at IS NULL
+      WHERE j.task_id=$1 AND j.event_id=$2 AND j.transcript IS NOT NULL
+        AND (j.link_task_id IS NOT NULL OR EXISTS (
+          SELECT 1 FROM content_asset_audio_transcripts tr JOIN content_assets a ON a.content_asset_id=tr.content_asset_id
+          WHERE tr.transcription_id=j.task_id AND tr.resource_id=j.resource_id AND tr.content_asset_id=j.asset_id
+            AND a.state='active' AND a.processing_status='ready' AND a.user_id=u.id
+        ))`, [job.task_id, job.event_id, userId]);
+    return result;
+  }
+
+  async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly SpeakerLink[]) {
+    if (!matches.length) return;
+    if (job.link_task_id !== null) {
+      await tx.query(`UPDATE funasr_jobs SET speaker_links=$3::jsonb WHERE task_id=$1 AND event_id=$2`,
+        [job.task_id, job.event_id, JSON.stringify(matches)]);
+      return;
+    }
+    const { rows: [result] } = await tx.query<{ speakers: StoredTranscript['speakers'] }>(`
+      SELECT tr.transcript->'speakers' AS speakers FROM content_assets a
+      JOIN content_asset_audio_transcripts tr ON tr.content_asset_id=a.content_asset_id
+      JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
+      WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
+        AND tr.transcription_id=$3 AND tr.resource_id=$4 FOR UPDATE OF a,tr`, [job.asset_id, userId, job.task_id, job.resource_id]);
+    if (!result?.speakers) return;
+    const associations = new Map(matches.map(match => [match.speakerId, match.personId]));
+    const speakers = result.speakers.map(({ speakerId }) => {
+      const personId = associations.get(speakerId);
+      return personId ? { speakerId, personId } : { speakerId };
+    });
+    await tx.query(`UPDATE content_asset_audio_transcripts SET transcript=jsonb_set(transcript,'{speakers}',$4::jsonb)
+      WHERE content_asset_id=$1 AND transcription_id=$2 AND resource_id=$3`,
+    [job.asset_id, job.task_id, job.resource_id, JSON.stringify(speakers)]);
   }
 
   async receive(submissionId: string, receipt: FunAsrEvent) {
@@ -156,7 +195,8 @@ export class FunAsrStore {
     const receiptError = job.link_task_id !== null && (!applied || cancelled) ? 'FUNASR_ASSET_SUPERSEDED' : error;
     if (saved && job.link_task_id === null) {
       await persistAudioTranscript(tx, {
-        assetId: job.asset_id, resourceId: job.resource_id, transcriptionId: job.task_id, transcript: saved,
+        assetId: job.asset_id, resourceId: job.resource_id, transcriptionId: job.task_id,
+        transcript: this.associateVoiceprints ? { ...saved, speakers: saved.speakers.map(({ speakerId }) => ({ speakerId })) } : saved,
       });
       const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
         FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'

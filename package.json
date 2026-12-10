@@ -51,6 +51,7 @@
     "db:generate": "node scripts/new-migration.mjs",
     "test:integration:inner": "vitest run tests/integration --exclude '**/.local/**'",
     "rag:consistency": "node --env-file=.env scripts/rag-consistency.mjs",
+    "voiceprint:prepare": "node --env-file-if-exists=.env --import tsx src/entrypoints/voiceprint-prepare.ts",
     "rag:verify-milvus": "pnpm build && node --env-file=.env scripts/verify-milvus.mjs",
     "admin:bootstrap": "node dist/entrypoints/admin-bootstrap.js",
     "admin:revoke-sessions": "node dist/entrypoints/admin-revoke-sessions.js",

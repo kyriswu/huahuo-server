@@ -92,6 +92,18 @@ x-app-env: &app-env
   SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
   REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-huahuo-dev}
 
+x-voiceprint-env: &voiceprint-env
+  VOICEPRINT_ASR_ENABLED: ${VOICEPRINT_ASR_ENABLED:-false}
+  VOICEPRINT_BASE_URL: ${VOICEPRINT_BASE_URL:-}
+  VOICEPRINT_API_TOKEN: ${VOICEPRINT_API_TOKEN:-}
+  VOICEPRINT_CONSENT_VERSION: ${VOICEPRINT_CONSENT_VERSION:-v1}
+  VOICEPRINT_THRESHOLD: ${VOICEPRINT_THRESHOLD:-}
+  VOICEPRINT_MARGIN: ${VOICEPRINT_MARGIN:-}
+  VOICEPRINT_MILVUS_DATABASE: ${VOICEPRINT_MILVUS_DATABASE:-default}
+  VOICEPRINT_MILVUS_COLLECTION: ${VOICEPRINT_MILVUS_COLLECTION:-speaker_voiceprint}
+  ZILLIZ_ENDPOINT: ${ZILLIZ_ENDPOINT:-}
+  ZILLIZ_TOKEN: ${ZILLIZ_TOKEN:-}
+
 x-processing-nodes-env: &processing-nodes-env
   # Node credentials and token references are resolved at runtime, never stored in the DB.
   PROCESSING_NODE_TOKEN_DOCUMENT: ${PROCESSING_NODE_TOKEN_DOCUMENT:-}
@@ -120,7 +132,7 @@ services:
     <<: *backend
     command: ['node', '--enable-source-maps', 'dist/entrypoints/api-server.js']
     environment:
-      <<: *app-env
+      <<: [*app-env, *voiceprint-env]
       SERVICE_ROLE: api-server
       HOST: 0.0.0.0
       PORT: '3000'
@@ -237,9 +249,10 @@ services:
 
   worker:
     <<: *backend
+    tmpfs: []
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
     environment:
-      <<: [*app-env, *processing-nodes-env]
+      <<: [*app-env, *processing-nodes-env, *voiceprint-env]
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}
       WORKER_QUEUES: ${WORKER_QUEUES:-content,ai,commercial,maintenance}
@@ -300,6 +313,8 @@ services:
     volumes:
       - user_files:/app/var/storage
       - ./infra/certs:/app/certs:ro
+      # Large audio files must use disk-backed scratch space.
+      - /tmp
     depends_on: *runtime-deps
     healthcheck:
       <<: *health

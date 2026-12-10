@@ -1,20 +1,23 @@
 {
   "version": 1,
-  "id": "20261210-h5-docker-context",
-  "baseRevision": "af89033e97448276da2525da906c8263fcebd6a4",
-  "services": ["h5"],
+  "id": "20261211-voiceprint-templates",
+  "baseRevision": "44424d40d7324091883c085e129fa4c1a7ad6cef",
+  "services": ["api-server", "admin", "worker", "scheduler"],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0031_voiceprint_templates.sql"],
+    "verifySql": "scripts/release/changes/20261211-voiceprint-templates/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅修正 Docker 构建时 H5 页面源码的纳入范围，沿用现有业务数据和表结构。"
+      "reason": "新增声纹登记元数据和链接音频关联字段。向量留在 Milvus。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      { "key": "VOICEPRINT_ASR_ENABLED", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true }
+    ],
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprint.ts", "deploy/k8s/config/api.env.example", "deploy/k8s/config/worker.env.example"],
+    "verifyFile": "scripts/release/changes/20261211-voiceprint-templates/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -26,6 +29,12 @@
     "api": true,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "staged",
+    "impact": "新增声纹模板表和可空的 FunASR 说话人字段。历史版本可继续读写既有转写数据。",
+    "steps": "用实际 API 和 Worker 配置确认声纹入口及 ASR 关联关闭，执行 0031 并复核索引、授权和字段，再逐个更新四个数据库运行角色。启用需单独验收。",
+    "recovery": "保留已提交的 0031 迁移，核对迁移账本与实际镜像后从当前阶段恢复。"
   },
   "smoke": "health"
 }

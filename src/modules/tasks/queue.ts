@@ -56,6 +56,7 @@ export class TaskWorkers {
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
+  private readonly voiceprints?: { cleanup(): Promise<void>; close(): Promise<void> },
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   if (audioStorage && (config.workerQueues.includes('ai') || config.workerQueues.includes('maintenance'))) {
@@ -133,16 +134,19 @@ export class TaskWorkers {
    if (!signal.aborted && audio.status === 'rejected') this.logger?.warn({ code: 'FUNASR_ALLOCATION_CLEANUP_DEFERRED' }, 'FunASR allocation cleanup deferred');
    if (!signal.aborted && document.status === 'rejected') this.logger?.warn({ code: 'DOCUMENT_ACK_RECONCILIATION_DEFERRED' }, 'Document ACK reconciliation deferred');
   });
-  if(audioStorage&&this.uploads&&config.workerQueues.includes('maintenance')){
-   this.uploadCleaner=new TemporaryUploadCleaner(pool,audioStorage,this.uploads,config);
+  if(config.workerQueues.includes('maintenance')&&(voiceprints||(audioStorage&&this.uploads))){
+   if(audioStorage&&this.uploads)this.uploadCleaner=new TemporaryUploadCleaner(pool,audioStorage,this.uploads,config);
    const cleanup=async()=>{
     if(this.stopping)return;
     this.cleanupActive=true;
     try{
-     for(const taskId of await videoJobs!.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
-     for(const resourceId of await linkMedia!.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
-     const result=await this.uploadCleaner!.sweep(10);
-     for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
+     await voiceprints?.cleanup().catch(()=>this.logger?.warn({code:'VOICEPRINT_CLEANUP_DEFERRED'},'Voiceprint cleanup deferred'));
+     if(this.uploadCleaner&&videoJobs&&linkMedia){
+      for(const taskId of await videoJobs.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
+      for(const resourceId of await linkMedia.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
+      const result=await this.uploadCleaner.sweep(10);
+      for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
+     }
     }catch{this.logger?.warn({code:'UPLOAD_CLEANUP_UNAVAILABLE'},'Temporary upload cleanup unavailable');}
     finally{this.cleanupActive=false;if(!this.stopping){this.cleanupTimer=setTimeout(()=>{this.cleanup=cleanup();},60_000);this.cleanupTimer.unref();}}
    };
@@ -182,7 +186,7 @@ export class TaskWorkers {
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.voiceprints?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }
