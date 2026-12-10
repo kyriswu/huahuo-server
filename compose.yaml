@@ -249,8 +249,7 @@ services:
 
   worker:
     <<: *backend
-    tmpfs:
-      - /tmp:rw,nosuid,noexec,size=2g
+    tmpfs: []
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
     environment:
       <<: [*app-env, *processing-nodes-env, *voiceprint-env]
@@ -314,6 +313,8 @@ services:
     volumes:
       - user_files:/app/var/storage
       - ./infra/certs:/app/certs:ro
+      # Large audio files must use disk-backed scratch space.
+      - /tmp
     depends_on: *runtime-deps
     healthcheck:
       <<: *health
