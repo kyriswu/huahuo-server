@@ -144,6 +144,7 @@ IFS=$'\t' read -r pool arch <"$scratch/target"
   fail 'the preconfigured permanent pool selector does not match the verified platform'
 
 stage=rollout
+rollout_started_at=$(date +%s)
 
 # Render only the protected main control template. Apply ingress restrictions before the workload.
 python3 "$control_dir/render.py" "$manifest" "$scratch" "$image" "$pool" "$arch"
@@ -165,4 +166,11 @@ for ((attempt=0; attempt<144; attempt++)); do
   sleep 5
 done
 ((attempt < 144)) || fail 'rollout or startup authentication probe failed to become ready'
-printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"%s}\n' "$sha" "$digest" "$previous_field" >&3
+rollout_finished_at=$(date +%s)
+deployment_field=
+if ((rollout_finished_at >= rollout_started_at)); then
+  printf -v deployment_field ',"deployment":{"startedAt":%s,"finishedAt":%s,"services":["voiceprint"]}' \
+    "$rollout_started_at" "$rollout_finished_at"
+fi
+printf '{"version":1,"sha":"%s","status":"deployed","digest":"%s"%s%s}\n' \
+  "$sha" "$digest" "$previous_field" "$deployment_field" >&3

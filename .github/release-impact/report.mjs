@@ -215,6 +215,7 @@ async function describe({ title, base, head, changes, plan }) {
     'src/entrypoints', 'deploy/k8s/manifests').split('\0')]);
   const queueFiles = new Set([...taskReferences(head, after), ...taskReferences(base, before)]);
   const candidates = new Set(reachable);
+  if (changed.some(file => /^(?:services\/voiceprint\/|deploy\/k8s\/voiceprint\/)/.test(file))) candidates.add('voiceprint');
   const classified = new Set();
   const risks = rules.flatMap(([label, pattern, review, affected = []]) => {
     const matches = changed.filter(file => pattern.test(file) || (pattern === taskPaths && queueFiles.has(file)));
@@ -253,7 +254,11 @@ async function describe({ title, base, head, changes, plan }) {
   }
   if (unresolved.size) risks.push(`- **影响待确认 · 未解析的本地导入** ${list([...unresolved].sort())}。`);
   output.push('', '**风险复核**', '', ...(risks.length ? risks : ['- 此比较区间未命中已配置的风险规则。']), '');
-  return output;
+  const affected = [...roles, 'voiceprint'].filter(role => candidates.has(role));
+  const unknown = risks.some(risk => risk.startsWith('- **影响待确认'))
+    || (!affected.length && changed.some(file => !reviewOnly.test(file)));
+  const scope = affected.length ? affected.join(',') + (unknown ? ':partial' : '') : unknown ? 'unknown' : 'none';
+  return { output, scope };
 }
 
 const head = process.argv[3] ?? git('rev-parse', 'HEAD').trim();
@@ -291,7 +296,13 @@ if (branch === 'test' && (!validBase || ranges[0].changes.some(change => change.
   }
 }
 
-for (const range of ranges) output.push(...await describe(range));
+let affectedServices = 'unknown';
+for (const [index, range] of ranges.entries()) {
+  const result = await describe(range);
+  output.push(...result.output);
+  if (index === 0 && validBase) affectedServices = result.scope;
+}
 const report = output.join('\n') + '\n';
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
 else process.stdout.write(report);
+if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `affected_services=${affectedServices}\n`);
