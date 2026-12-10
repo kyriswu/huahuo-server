@@ -1,4 +1,4 @@
-name: Release smoke
+name: 验证部署后的 API
 
 # Called only after the deployment job has made the candidate serve traffic.
 # The caller's cleanup job must depend on this job succeeding.
