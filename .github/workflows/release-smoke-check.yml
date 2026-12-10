@@ -22,6 +22,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: >-
+          ${{ format('PR 检查记录 · {0} · {1} · {2} · {3} · {4}',
+            github.event.pull_request.number, github.event.pull_request.base.ref,
+            github.event.pull_request.head.ref, github.event.pull_request.head.sha,
+            github.event.pull_request.head.repo.id) }}
+        if: github.event_name == 'pull_request'
+        run: echo '已记录本次 PR 的分支和提交。'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
