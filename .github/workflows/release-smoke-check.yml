@@ -1,4 +1,4 @@
-name: Server CI
+name: 检查并测试服务端代码
 
 # Required check: "Server CI". Keep this job name stable for main protection.
 # This workflow uses only isolated local test resources, never production secrets.
