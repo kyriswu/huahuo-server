@@ -145,10 +145,12 @@ jobs:
         if: steps.deploy_ack.outcome == 'failure'
         run: exit 1
       - name: Confirm the public test API after deploying
+        id: public_api
         run: |
           curl -fsS --max-time 8 https://test-api.hzkeyouxiang.cn/health/ready |
             jq -e '.success == true and .data.service == "api-server" and .data.status == "ready"' >/dev/null
       - name: Confirm the public test H5 after deploying
+        id: public_h5
         if: needs.candidate.outputs.has_h5 == 'true'
         run: |
           curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/health/ready |
@@ -156,3 +158,8 @@ jobs:
           curl -fsS --max-time 8 https://h5-test.hzkeyouxiang.cn/ -o /tmp/huahuo-h5.html
           test -s /tmp/huahuo-h5.html
           printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"
+      - name: Record incomplete public verification
+        if: failure() && (steps.public_api.outcome == 'failure' || steps.public_h5.outcome == 'failure')
+        run: |
+          printf '%s\n\n%s\n' '## 公开入口验收未通过' \
+            'Node01 已返回部署回执。由测试环境负责人核对公网入口和当前镜像。' >> "$GITHUB_STEP_SUMMARY"

@@ -139,11 +139,15 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
-    def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False):
+    def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
+                    automatic=False, migration_fails=False, remaining=450):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
         if services is not None:
             arguments += ["--services", *services]
+        if automatic:
+            arguments += ["--automatic-migrations", "[28,29,30]", "--rollout-deadline",
+                          str(int(release.time.time()) + remaining)]
 
         def check(context, role, stage, pod, *args, **kwargs):
             cluster.events.append(f"gate:{role}/{stage}")
@@ -152,13 +156,50 @@ class ExistingRolloutTest(unittest.TestCase):
                 raise release.VerificationError("database has pending migrations")
             if concurrent_change and (role, stage) == ("admin", "runtime"):
                 cluster.live["scheduler"]["metadata"]["generation"] += 1
+            if stage == "db-preflight" and kwargs.get("allowed_migrations"):
+                self.assertEqual(kwargs["allowed_migrations"], [28, 29, 30])
+                return {"current": 28, "target": 30, "pending": [29, 30]}
+
+        def migrate(context, workload, target, history, progress):
+            cluster.events.append("migration:29,30")
+            self.assertEqual(history["pending"], [29, 30])
+            if migration_fails:
+                raise release.VerificationError("migration failed")
 
         with (patch.object(release.sys, "argv", arguments),
               patch.object(release, "kubectl", cluster.kubectl),
               patch.object(release, "read_workload", lambda context, role, image: cluster.candidate(role)),
               patch.object(release, "check", check),
+              patch.object(release, "migrate_existing_database", migrate),
               patch.object(release.time, "sleep")):
             return release.main()
+
+    def test_compatible_increment_runs_after_preflight_and_before_rollout(self):
+        cluster = FakeCluster()
+        self.assertEqual(self.run_rollout(cluster, automatic=True), 0)
+        self.assertLess(cluster.events.index("gate:api/external"), cluster.events.index("migration:29,30"))
+        self.assertLess(cluster.events.index("migration:29,30"), cluster.events.index("gate:api/db-verify"))
+        self.assertLess(cluster.events.index("gate:admin/runtime"), cluster.events.index("patch:worker"))
+
+    def test_budget_and_migration_failure_stop_before_any_rollout(self):
+        for remaining, migration_fails in ((30, False), (450, True)):
+            with self.subTest(remaining=remaining, migration_fails=migration_fails):
+                cluster = FakeCluster()
+                self.assertEqual(self.run_rollout(cluster, automatic=True, remaining=remaining, migration_fails=migration_fails), 1)
+                self.assertEqual("migration:29,30" in cluster.events, migration_fails)
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_pending_migrations_must_be_the_exact_suffix_of_the_reviewed_list(self):
+        history = {"current": 28, "target": 30, "pending": [29, 30]}
+        source = {"status": "passed", "stage": "db-preflight", "role": "migrate",
+                  "automaticReleaseReady": True, "result": history}
+        with self.assertRaises(release.VerificationError):
+            release.verify_result(source, True, "migrate", "db-preflight")
+        self.assertEqual(release.verify_result(source, True, "migrate", "db-preflight",
+                                              allowed_migrations=[28, 29, 30]), "schema=28, pending=2")
+        history["pending"] = [30]
+        with self.assertRaises(release.VerificationError):
+            release.verify_result(source, True, "migrate", "db-preflight", allowed_migrations=[28, 29, 30])
 
     def test_waits_for_old_worker_even_when_deployment_status_already_looks_ready(self):
         cluster = FakeCluster()

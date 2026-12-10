@@ -17,14 +17,20 @@ rollout=${2:-}
 exec 3>&1
 report() {
   local status=$?
+  local detail
   trap - EXIT
   if ((status == 0)); then
-    printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
+        --arg sha "$sha" --arg status "$result" --arg digest "$digest" \
+        '{version:1,sha:$sha,status:$status,digest:$digest} + {database,deployments,lastApplied} | with_entries(select(.value != null))' "$failure_report"); then
+      printf '%s\n' "$detail" >&3
+    else
+      printf '{"version":1,"sha":"%s","status":"%s","digest":"%s"}\n' "$sha" "$result" "$digest" >&3
+    fi
   else
-    local detail
     if [[ -n "$failure_report" ]] && detail=$(jq -ce \
         --arg sha "$sha" --arg stage "$stage" \
-        '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job} | with_entries(select(.value != null))' "$failure_report"); then
+        '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' "$failure_report"); then
       printf '%s\n' "$detail" >&3
     else
       printf '{"version":1,"sha":"%s","status":"failed","stage":"%s"}\n' "$sha" "$stage" >&3
@@ -177,6 +183,10 @@ if [[ -n "$rollout" ]]; then
   if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))" \
     --services "${selected_services[@]}")
+  automatic_migrations=$(jq -c '.automaticMigrations' <<<"$prepared_state")
+  if [[ "$automatic_migrations" != '[]' ]]; then
+    verification_args+=(--automatic-migrations "$automatic_migrations")
+  fi
 fi
 
 cd -- "$source_dir"
