@@ -408,6 +408,24 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         with self.subTest(actual_updates="only H5"):
             self.assertEqual([json.loads(line)["role"] for line in self.updates.read_text().splitlines()], ["h5"])
 
+    def test_timing_metadata_failure_does_not_prevent_recording_the_deployed_image(self):
+        self.initial_record(legacy=True)
+        jq = Path(self.env["PATH"].split(os.pathsep, 1)[0]) / "jq"
+        real_jq = shutil.which("jq")
+        jq.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            "if any('finishedAt:' in arg for arg in sys.argv[1:]): sys.exit(3)\n"
+            f"os.execv({real_jq!r}, [{real_jq!r}, *sys.argv[1:]])\n"
+        )
+        jq.chmod(0o755)
+
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(json.loads(result.stdout)["status"], "deployed")
+        self.assertNotIn("deployment", json.loads(result.stdout))
+        self.assert_state_digests(H5_SHA, H5_DIGEST, {role: H5_DIGEST if role == "h5" else BASE_DIGEST for role in ROLES})
+
     def test_admin_after_h5_accepts_mixed_baseline_and_does_not_roll_h5_source(self):
         self.initial_record(legacy=False)
         original = self.snapshot()

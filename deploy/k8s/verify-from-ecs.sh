@@ -316,9 +316,11 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5")
   fi
   deployment_matches "$(jq -c '.roleDigests' <<<"$release_record_json")"
-  # Keep the verified rollout facts with the record for the deployment receipt.
-  deployment_details=$(jq -c --argjson start "$deployment_started_at" --argjson end "$(date +%s)" '
-    if $end >= $start then {startedAt:$start,finishedAt:$end,services:.updatedRoles} else null end' <<<"$release_record_json")
+  # Use names supported by jq 1.6. Optional card data must not block the release record.
+  if ! deployment_details=$(jq -c --argjson started_at "$deployment_started_at" --argjson finished_at "$(date +%s)" '
+    if $finished_at >= $started_at then {startedAt:$started_at,finishedAt:$finished_at,services:.updatedRoles} else null end' <<<"$release_record_json"); then
+    deployment_details=null
+  fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
   jq -c --arg run "$approval" --argjson deployment "$deployment_details" '
     if $deployment == null then . else . + {deployment:$deployment} end
