@@ -50,9 +50,9 @@ export async function preflightMigrations(config: AppConfig, directory = resolve
   } finally { await pool.end(); }
 }
 export async function migrate(config: AppConfig, directory?: string, options: {
-  root?: string; expectedPending?: readonly number[];
+  root?: string; expectedPending?: readonly number[]; maintenance?: boolean;
 } = {}) {
-  const { root = process.cwd(), expectedPending } = options;
+  const { root = process.cwd(), expectedPending, maintenance } = options;
   const files = loadMigrationFiles(directory ?? resolve(root, 'migrations'));
   // Custom migration directories build the historical schema for isolated tests.
   const plan = directory === undefined ? await readReleasePlan(root) : undefined;
@@ -73,11 +73,16 @@ export async function migrate(config: AppConfig, directory?: string, options: {
       }
       const history = await readHistory(client);
       const pending = pendingMigrations(files, history.rows);
+      const maintenanceAllowed = maintenance && config.appEnv === 'test'
+        && plan?.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance'
+        && !plan.rollout.pendingPrerequisites?.length && !!preflight && history.rows.length === 27
+        && expectedPending?.join(',') === '28,29,30';
+      if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {
         throw new Error('RELEASE_UNDECLARED_MIGRATION');
       }
-      if (expectedPending && (!plan?.rollout || !isAutomaticReleaseReady(plan) || !history.rows.length
+      if (expectedPending && (!plan?.rollout || !(maintenanceAllowed || isAutomaticReleaseReady(plan)) || !history.rows.length
         || pending.length !== expectedPending.length
         || pending.some((file, index) => file.version !== expectedPending[index] || !declared.has(file.version)))) {
         throw new Error('RELEASE_MIGRATIONS_CHANGED');
@@ -98,14 +103,20 @@ export async function migrate(config: AppConfig, directory?: string, options: {
         await client.query('BEGIN');
         try {
           await client.query("SELECT set_config('lock_timeout',$1,true)", [`${config.migrationLockTimeoutMs}ms`]);
+          if (maintenanceAllowed) {
+            const { rows: [state] } = await client.query<{ stopped: boolean }>(`SELECT NOT EXISTS (
+              SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+              AND backend_type='client backend' AND pid<>pg_backend_pid()) AS stopped`);
+            if (state?.stopped !== true) throw new Error('RELEASE_MAINTENANCE_WRITERS_ACTIVE');
+          }
           await client.query(sql);
           await assertNoPhysicalForeignKeys(client, 'MIGRATION_FOREIGN_KEYS_FORBIDDEN');
           await client.query('INSERT INTO public.schema_migrations(version,checksum) VALUES ($1,$2)', [version, checksum]);
           await client.query('COMMIT'); applied.push(version);
         } catch (error) {
           await client.query('ROLLBACK');
-          const code = error instanceof Error && error.message === 'MIGRATION_FOREIGN_KEYS_FORBIDDEN'
-            ? 'MIGRATION_FOREIGN_KEYS_FORBIDDEN' : 'MIGRATION_SQL_FAILED';
+          const code = error instanceof Error && ['MIGRATION_FOREIGN_KEYS_FORBIDDEN', 'RELEASE_MAINTENANCE_WRITERS_ACTIVE'].includes(error.message)
+            ? error.message : 'MIGRATION_SQL_FAILED';
           throw new MigrationExecutionError(code, version, applied, error);
         }
       }

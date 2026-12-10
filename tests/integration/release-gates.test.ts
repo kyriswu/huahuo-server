@@ -156,7 +156,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const url = new URL(migrationUrl!);
     url.pathname = `/${database}`;
     const config = { ...migrator, databaseUrl: url.href };
-    const fixturePool = poolFor(config);
+    let fixturePool = poolFor(config);
     const candidate = await mkdtemp(join(tmpdir(), 'huahuo-membership-upgrade-'));
     const baseline = join(candidate, 'baseline');
     const preflightSql = 'scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql';
@@ -182,7 +182,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
         VALUES ($1,$2,'recorder_card_redemption','pro',now(),now()+interval '1 day')`, [grant, randomUUID()]);
       await expect(migrate(config, undefined, { root: candidate, expectedPending: [28, 29, 30] }))
         .rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
-      await expect(migrate(config, undefined, { root: candidate })).rejects.toMatchObject({
+      const maintenance = { root: candidate, expectedPending: [28, 29, 30], maintenance: true };
+      await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
         code: 'RELEASE_DB_PREFLIGHT_FAILED', failedVersion: 28, applied: [],
       });
       await expect(preflightMigrations(config, join(candidate, 'migrations')))
@@ -191,7 +192,12 @@ describe('release database gates on real isolated PostgreSQL', () => {
       expect((await fixturePool.query('SELECT grant_id FROM public.member')).rows).toEqual([{ grant_id: grant }]);
 
       await fixturePool.query("DELETE FROM public.recorder_redemption_codes WHERE device_id='ABCDEF1234'");
-      await expect(migrate(config, undefined, { root: candidate })).resolves.toEqual({ applied: [28, 29, 30], current: 30 });
+      await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+        code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 28, applied: [],
+      });
+      await fixturePool.end();
+      fixturePool = poolFor(config);
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [28, 29, 30], current: 30 });
       expect((await fixturePool.query('SELECT grant_id FROM public.membership_grants')).rows).toEqual([{ grant_id: grant }]);
       await expect(migrate(config, undefined, { root: candidate })).resolves.toEqual({ applied: [], current: 30 });
     } finally {

@@ -43,14 +43,14 @@ export async function checkReleaseConfigurationAssertions(plan: ReleasePlan, rol
   return { checkCount: 1 };
 }
 
-export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, root = process.cwd()) {
+export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, root = process.cwd(), verifyPreflight = true) {
   const history = await preflightMigrations(config, resolve(root, 'migrations'));
   // Initial provisioning is a separate, explicitly targeted operation. A release
   // must not silently initialize an unexpected empty database.
   if (history.current === 0) fail('RELEASE_DATABASE_NOT_INITIALIZED');
   const declared = new Set(plan.database.migrations.map(file => Number(file.slice(0, 4))));
   if (history.pending.some(version => !declared.has(version))) fail('RELEASE_UNDECLARED_MIGRATION');
-  if (plan.database.preflightSql && guardedMigrationVersions(plan).some(version => history.pending.includes(version))) {
+  if (verifyPreflight && plan.database.preflightSql && guardedMigrationVersions(plan).some(version => history.pending.includes(version))) {
     try {
       const sql = await readDatabasePreflight(plan, root);
       if (sql === undefined) throw new Error('RELEASE_DB_PREFLIGHT_FAILED');

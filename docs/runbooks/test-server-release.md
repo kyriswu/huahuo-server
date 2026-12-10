@@ -8,6 +8,8 @@
 
 从通过 push CI 的 `test` 候选进入 `main` 的发布资格检查。显式采用兼容发布方式的候选可按清单执行已审增量。待完成的兼容条件、需要维护的候选和 Node01 现场阻断会在 Actions 摘要中说明。维护人使用同一候选，在暂停受影响调用并排空后复查数据，再执行已审步骤。操作和回执以受保护 `main` 的 ACK 手册为准。
 
+#170 由测试负责人选定窗口、确认独立写入停止后，从受保护 main 新发起 `maintenance` 并填写完整 test SHA。数据库与 API 兼容声明保留为 `false`。普通 CI 和常规恢复继续遵循各自的资格检查。
+
 ## ACK 发布恢复条件
 
 1. 在目标云账号确认共享 GitHub OIDC Provider `github-actions`、Server 专用 RAM 角色和 Node01 固定云助手命令匹配。角色信任要求本仓库的 `environment:test` OIDC subject。
