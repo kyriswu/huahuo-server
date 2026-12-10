@@ -14,14 +14,15 @@ try {
 
   const args = process.argv.slice(1);
   let expectedPending;
+  const maintenance = args[1] === 'maintenance';
   if (args.length) {
     expectedPending = JSON.parse(args[0]);
-    if (args.length !== 1 || !Array.isArray(expectedPending) || expectedPending.some((version, index) =>
+    if (args.length !== (maintenance ? 2 : 1) || !Array.isArray(expectedPending) || expectedPending.some((version, index) =>
       !Number.isInteger(version) || version < 2 || version > 9999 || (index > 0 && version !== expectedPending[index - 1] + 1))) {
       throw new Error('RELEASE_MIGRATIONS_CHANGED');
     }
   }
-  result = await migrate(config, undefined, { expectedPending });
+  result = await migrate(config, undefined, { expectedPending, maintenance });
   const pool = poolFor(config);
   try {
     await pool.query(runtimeGrants);

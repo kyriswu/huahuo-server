@@ -27,7 +27,7 @@ const SERVER_STAGES = {
   'gateway-smoke': '测试 API 部署后冒烟检查失败',
   record: 'Node01 写入发布记录失败',
 };
-const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', migrate: '数据库迁移', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
+const CHECK_NAMES = { config: '配置验收', 'db-preflight': '数据库预检', 'maintenance-baseline': '维护恢复基准', migrate: '数据库迁移', 'db-verify': '数据库验收', external: '外部依赖检查', runtime: '运行时检查' };
 const SERVER_REASONS = {
   CREDENTIAL_INPUT_INVALID: '发布凭据目录或目标参数无效',
   CREDENTIAL_BUSY: '其他操作正在刷新发布凭据',
@@ -53,6 +53,7 @@ const SERVER_REASONS = {
   DATABASE_PREFLIGHT_FAILED: '本次数据库前置断言失败',
   MIGRATION_SCOPE_CHANGED: '待执行迁移与已审清单不一致',
   MIGRATION_JOB_FAILED: '迁移 Job 未完成已审清单',
+  MAINTENANCE_WRITERS_ACTIVE: '目标库仍存在客户端会话，写库前停止',
   RELEASE_BUDGET_EXHAUSTED: '剩余时间不足以继续安全发布',
   DEPENDENCY_NOT_READY: '运行依赖未就绪',
   EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
@@ -81,13 +82,15 @@ function readConfig(env) {
   const sha = env.TEST_RELEASE_SHA;
   if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
+  const approval = env.TEST_MAINTENANCE_RUN;
+  if (approval && (env.TEST_RELEASE_LANE !== 'server' || !/^[1-9][0-9]{0,15}$/.test(approval))) fail('TEST_ACK_MAINTENANCE_INVALID');
 
   const accessKeyId = env.ALIBABA_CLOUD_ACCESS_KEY_ID;
   const accessKeySecret = env.ALIBABA_CLOUD_ACCESS_KEY_SECRET;
   const securityToken = env.ALIBABA_CLOUD_SECURITY_TOKEN;
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
-  return { instanceId, commandId, sha, accessKeyId, accessKeySecret, securityToken };
+  return { instanceId, commandId, sha, approval, accessKeyId, accessKeySecret, securityToken };
 }
 
 function createEcsClient({ accessKeyId, accessKeySecret, securityToken }) {
@@ -121,7 +124,7 @@ function readInvocation(response, { instanceId, commandId }, invokeId) {
 
 function readReleaseProgress({ database, deployments, lastApplied, failedVersion }, code) {
   if ((database !== undefined && !['not-started', 'not-written', 'started', 'partial', 'complete'].includes(database))
-    || (deployments !== undefined && !['not-started', 'started', 'complete'].includes(deployments))
+    || (deployments !== undefined && !['not-started', 'started', 'paused', 'restored', 'complete'].includes(deployments))
     || [lastApplied, failedVersion].some(value => value !== undefined && (!Number.isInteger(value) || value < 1 || value > 9999))
     || (lastApplied !== undefined && failedVersion !== undefined && lastApplied >= failedVersion)) fail(code);
   if (database === undefined && (lastApplied !== undefined || failedVersion !== undefined)) fail(code);
@@ -133,7 +136,7 @@ function readServerFailure(receipt, sha) {
   if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
       typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && (typeof check !== 'string' ||
-      !/^(?:(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)|migrate\/migrate)$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
+      !/^(?:(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)|migrate\/(migrate|maintenance-baseline))$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && stage !== (reason.startsWith('CREDENTIAL_') ? 'credentials' : 'verify')) {
@@ -191,7 +194,8 @@ function formatReleaseProgress(progress, failed = false) {
   const database = { 'not-started': '迁移 Job 未启动', 'not-written': '迁移停止，本次没有提交 SQL',
     started: '迁移 Job 已尝试，需核对数据库账本', partial: '部分迁移已提交', complete: '迁移 Job 与运行账号授权同步完成' };
   const deployments = { 'not-started': '后端容器更新未开始', started: '后端容器更新已开始，需核对各角色镜像',
-    complete: '后端容器更新已完成' };
+    paused: '后端容器已暂停，等待核对账本和恢复方案',
+    restored: '核对旧结构和账本后已恢复旧版后端', complete: '后端容器更新已完成' };
   return (progress.database ? `- 数据库 ${database[progress.database]}。\n` : '')
     + (progress.lastApplied ? `- 本次最后确认提交的迁移 ${progress.lastApplied}。\n` : '')
     + (progress.failedVersion ? `- 停止在迁移 ${progress.failedVersion}。\n` : '')
@@ -233,7 +237,8 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
   let submitted;
   try {
     submitted = await request('InvokeCommand', { CommandId: config.commandId, 'InstanceId.1': config.instanceId,
-      Parameters: JSON.stringify({ sha: config.sha }), RepeatMode: 'Once', ClientToken: randomUUID() });
+      Parameters: JSON.stringify({ sha: config.approval ? `${config.sha}.${config.approval}` : config.sha }),
+      RepeatMode: 'Once', ClientToken: randomUUID() });
   } catch { fail('TEST_ACK_SUBMISSION_UNKNOWN'); }
   const invokeId = submitted?.InvokeId;
   if (typeof invokeId !== 'string' || !/^t-[A-Za-z0-9]{5,80}$/.test(invokeId)) fail('TEST_ACK_SUBMISSION_UNKNOWN');

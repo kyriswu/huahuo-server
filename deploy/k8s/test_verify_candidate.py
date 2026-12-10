@@ -139,6 +139,38 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
+    def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
+        cluster = FakeCluster()
+        history = {"current": 27, "target": 30, "pending": [28, 29, 30], "drainTimeoutMs": 600000}
+        for database, expected in (("not-written", "restored"), ("partial", "paused"), ("started", "paused")):
+            with self.subTest(database=database):
+                progress = {"database": "not-started", "deployments": "not-started"}
+                def stop_at_migration(*_args, **_options):
+                    self.assertEqual(progress["deployments"], "paused")
+                    progress["database"] = database
+                    if database == "partial":
+                        progress["lastApplied"] = 28
+                    raise release.VerificationError("simulated migration stop")
+                with (patch.object(release, "patch_maintenance") as patch_deployment,
+                      patch.object(release, "verify_maintenance_smoke"),
+                      patch.object(release, "recheck_deployments"),
+                      patch.object(release, "pause_roles") as pause,
+                      patch.object(release, "start_roles") as start,
+                      patch.object(release, "check", return_value=history) as check,
+                      patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
+                    with self.assertRaises(release.VerificationError):
+                        release.release_membership_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                            history, NEW, "/test-credentials", release.time.time() + 4000, progress)
+                    self.assertEqual(patch_deployment.call_count, 8)
+                    pause.assert_called_once()
+                    if database == "not-written":
+                        self.assertEqual(check.call_args.args[2], "maintenance-baseline")
+                        start.assert_called_once()
+                        self.assertEqual(len(start.call_args.args), 4)
+                    else:
+                        start.assert_not_called()
+                    self.assertEqual(progress["deployments"], expected)
+
     def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
                     automatic=False, migration_fails=False, remaining=450):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",

@@ -26,7 +26,7 @@ def role(service):
     return "api" if service == "api-server" else service
 
 
-def prepare(plan, state, sha, *, has_h5, had_h5):
+def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     require(valid(SHA, sha) and state.get("version") == 1 and state.get("status") == "deployed"
             and valid(SHA, state.get("sha")) and valid(DIGEST, state.get("digest")))
     require(valid(SHA, plan.get("baseRevision")))
@@ -46,7 +46,16 @@ def prepare(plan, state, sha, *, has_h5, had_h5):
     require(isinstance(migrations, list) and all(valid(MIGRATION, item) for item in migrations))
     require(not migrations or set(SERVICES[:-1]).issubset(services))
     automatic_migrations = []
-    if "rollout" in plan:
+    if maintenance:
+        rollout = plan.get("rollout", {})
+        require(sha != state["sha"] and plan.get("id") == "20261210-independent-membership-redemption"
+                and rollout.get("mode") == "maintenance" and rollout.get("pendingPrerequisites", []) == []
+                and plan.get("compatibility") == {"database": False, "api": False, "tasks": True, "configuration": True}
+                and set(services) == set(SERVICES[:-1])
+                and migrations == ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql",
+                                   "0030_admin_redemption_codes.sql"]
+                and plan["database"].get("preflightSql") == "scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql")
+    elif "rollout" in plan:
         rollout = plan["rollout"]
         compatibility = plan.get("compatibility")
         require(isinstance(rollout, dict) and rollout.get("mode") in ("automatic", "staged")
@@ -125,6 +134,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     selection = commands.add_parser("prepare")
+    selection.add_argument("--maintenance", action="store_true")
     selection.add_argument("--state", type=Path, required=True)
     selection.add_argument("--sha", required=True)
     selection.add_argument("--has-h5", choices=("true", "false"), required=True)
@@ -145,7 +155,7 @@ def main():
             with args.state.open() as stream:
                 state = read_json(stream)
             result = prepare(read_json(sys.stdin), state, args.sha,
-                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true")
+                             has_h5=args.has_h5 == "true", had_h5=args.had_h5 == "true", maintenance=args.maintenance)
         elif args.command == "matches":
             digests = json.loads(args.digests)
             require(isinstance(digests, dict) and set(RUNTIME).issubset(digests)

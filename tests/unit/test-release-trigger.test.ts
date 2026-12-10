@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { testReleaseIntent, readTestReleaseReadiness, formatTestReleaseSummary, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
+import { testReleaseIntent, readTestReleaseReadiness, formatTestReleaseSummary, maintenanceRequest, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
 const repo = 'kyriswu/huahuo-server', control = 'a'.repeat(40), target = 'b'.repeat(40);
 const voiceprintRun = { id: 31, head_sha: target, head_branch: 'test', event: 'push', path: '.github/workflows/voiceprint-ci.yml',
   status: 'completed', conclusion: 'success', head_repository: { full_name: repo } };
@@ -19,6 +19,27 @@ function fixture(files: { filename: string; previous_filename?: string; status?:
   return { pr, read };
 }
 describe('native test deployment intent (read-only API fixtures)', () => {
+  it.each([
+    { actor: '123', attempt: '1', sha: target },
+    { actor: '5120703', attempt: '2', sha: target },
+    { actor: '5120703', attempt: '1', sha: 'test' },
+  ])('rejects maintenance with an invalid identity, attempt or SHA', ({ actor, attempt, sha }) => {
+    expect(() => maintenanceRequest({ REQUESTED_OPERATION: 'maintenance', GITHUB_ACTOR_ID: actor, GITHUB_ACTOR: 'kyriswu',
+      REQUEST_TRIGGERING_ACTOR: 'kyriswu', GITHUB_RUN_ATTEMPT: attempt, GITHUB_RUN_ID: '42', REQUESTED_TEST_SHA: sha },
+    { ...context(), eventName: 'workflow_dispatch' })).toThrow('TEST_RELEASE_MAINTENANCE_NOT_AUTHORIZED');
+  });
+  it('pins the owner approval to the candidate and refuses a moved test branch', async () => {
+    const approval = maintenanceRequest({ REQUESTED_OPERATION: 'maintenance', GITHUB_ACTOR_ID: '5120703', GITHUB_ACTOR: 'kyriswu',
+      REQUEST_TRIGGERING_ACTOR: 'kyriswu', GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: '42', REQUESTED_TEST_SHA: target },
+    { ...context(), eventName: 'workflow_dispatch' });
+    expect(approval).toEqual({ sha: target, run: '42' });
+    const request = async (url: string) => ({ ok: true, json: async () => url.endsWith('/main')
+      ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
+      : { ref: 'refs/heads/test', object: { type: 'commit', sha: 'c'.repeat(40) } } });
+    await expect(resolveTestReleaseTrigger({ ...context(), eventName: 'workflow_dispatch',
+      expectedTargetSha: approval.sha, maintenanceRun: approval.run }, 'synthetic-token', request))
+      .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  });
   it.each([true, false])('reads compatibility only from the exact tested commit (ready=%s)', async ready => {
     const plan = readyPlan(); plan.compatibility.api = ready;
     const paths: string[] = [];

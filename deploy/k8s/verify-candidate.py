@@ -232,7 +232,7 @@ def wait_for_job(context, job, timeout=JOB_WAIT_SECONDS):
     raise VerificationError("timed out waiting for verifier Job", reason=pending_reason or "DEADLINE_EXCEEDED")
 
 
-def verify_result(source, success, role, stage, *, allowed_migrations=()):
+def verify_result(source, success, role, stage, *, allowed_migrations=(), maintenance=False):
     if not success:
         if source == {"status": "failed", "code": "RELEASE_DATABASE_NOT_INITIALIZED"}:
             raise VerificationError("database is uninitialized; initialize the test database separately",
@@ -258,10 +258,10 @@ def verify_result(source, success, role, stage, *, allowed_migrations=()):
             or source["status"] != "passed" or source["stage"] != stage or source["role"] != expected_role
             or not isinstance(source["result"], dict)):
         raise VerificationError("verifier Job returned an invalid result")
-    if source["automaticReleaseReady"] is not True:
+    if source["automaticReleaseReady"] is not (not maintenance):
         raise VerificationError("candidate did not pass the automatic release compatibility checks")
     result = source["result"]
-    if stage == "db-preflight":
+    if stage in ("db-preflight", "maintenance-baseline"):
         pending = result.get("pending")
         if not isinstance(pending, list):
             raise VerificationError("database preflight returned an invalid pending migration list")
@@ -291,7 +291,7 @@ def verify_result(source, success, role, stage, *, allowed_migrations=()):
     return "dependencies and runtime settings ready"
 
 
-def check(context, role, stage, pod, target=None, *, rollout=False, allowed_migrations=()):
+def check(context, role, stage, pod, target=None, *, rollout=False, allowed_migrations=(), maintenance=False):
     job = None
     try:
         job = create_job(context, role, stage, pod, target, rollout=rollout)
@@ -304,7 +304,7 @@ def check(context, role, stage, pod, target=None, *, rollout=False, allowed_migr
             if success:
                 raise
             source = None
-        evidence = verify_result(source, success, role, stage, allowed_migrations=allowed_migrations)
+        evidence = verify_result(source, success, role, stage, allowed_migrations=allowed_migrations, maintenance=maintenance)
     except VerificationError as error:
         location = f" ({job})" if job else ""
         wrapped = VerificationError(f"{role}/{stage}{location}: {error}")
@@ -353,13 +353,15 @@ def migrate_empty_database(context, workload, target):
     print(f"Initialized test database with migrations 1–{current} ({job})", flush=True)
 
 
-def migrate_existing_database(context, workload, target, history, progress):
+def migrate_existing_database(context, workload, target, history, progress, *, maintenance=False):
     workload = copy.deepcopy(workload)
     workload["spec"]["activeDeadlineSeconds"] = JOB_DEADLINE_SECONDS
     container = workload["spec"]["template"]["spec"]["containers"][0]
     pending = history["pending"]
     container["command"] = [*target_command("migrate", target, "migrate-incremental"),
                             *container["command"][1:], json.dumps(pending)]
+    if maintenance:
+        container["command"].append("maintenance")
     # A dropped response during Job creation cannot prove that no write happened.
     progress["database"] = "started"
     diagnostic = {"check": "migrate/migrate", "reason": "MIGRATION_JOB_FAILED"}
@@ -382,10 +384,13 @@ def migrate_existing_database(context, workload, target, history, progress):
             if not success:
                 if result.get("code") == "RELEASE_DB_PREFLIGHT_FAILED":
                     diagnostic["reason"] = "DATABASE_PREFLIGHT_FAILED"
+                if result.get("code") == "RELEASE_MAINTENANCE_WRITERS_ACTIVE":
+                    diagnostic["reason"] = "MAINTENANCE_WRITERS_ACTIVE"
                 failed = result.get("failedVersion")
                 if type(failed) is int and len(applied) < len(pending) and failed == pending[len(applied)]:
                     progress["failedVersion"] = failed
-                if result.get("code") in ("RELEASE_DB_PREFLIGHT_FAILED", "MIGRATION_SQL_FAILED", "MIGRATION_FOREIGN_KEYS_FORBIDDEN"):
+                if result.get("code") in ("RELEASE_DB_PREFLIGHT_FAILED", "MIGRATION_SQL_FAILED",
+                                          "MIGRATION_FOREIGN_KEYS_FORBIDDEN", "RELEASE_MAINTENANCE_WRITERS_ACTIVE"):
                     progress["database"] = "partial" if applied else "not-written"
         raise VerificationError("migration Job did not finish the reviewed pending list")
     except VerificationError as error:
@@ -586,6 +591,121 @@ def migration_versions(value):
     return versions
 
 
+def patch_maintenance(context, role, current, replicas, image, *, dry_run=False):
+    metadata = current["metadata"]
+    spec = current["spec"]
+    container = spec["template"]["spec"]["containers"][0]
+    image_path = "/spec/template/spec/containers/0/image"
+    operations = [
+        {"op": "test", "path": "/metadata/uid", "value": metadata["uid"]},
+        {"op": "test", "path": "/metadata/generation", "value": metadata["generation"]},
+        {"op": "test", "path": "/spec/replicas", "value": spec["replicas"]},
+        {"op": "test", "path": image_path, "value": container["image"]},
+        {"op": "replace", "path": "/spec/replicas", "value": replicas},
+        {"op": "replace", "path": image_path, "value": image},
+    ]
+    options = ["--dry-run=server"] if dry_run else []
+    operation = "check maintenance update" if dry_run else "apply maintenance update"
+    updated = parse_object(kubectl(context, operation, "patch", f"deployment/huahuo-{role}", "--type=json",
+                                    "--patch", json.dumps(operations), *options, "-o", "json"), operation)
+    expected = copy.deepcopy(spec)
+    expected["replicas"] = replicas
+    expected["template"]["spec"]["containers"][0]["image"] = image
+    if updated["metadata"]["uid"] != metadata["uid"] or updated["spec"] != expected:
+        raise VerificationError("maintenance patch returned an unexpected workload")
+    return updated
+
+
+def old_image(deployment):
+    return deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+
+
+def pause_roles(context, active, deadline):
+    for role in reversed(RELEASE_ORDER):
+        if active[role]["spec"]["replicas"]:
+            active[role] = patch_maintenance(context, role, active[role], 0, old_image(active[role]))
+    for role, expected in active.items():
+        while True:
+            current = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
+            if current["metadata"]["uid"] != expected["metadata"]["uid"] or current["spec"] != expected["spec"]:
+                raise VerificationError("maintenance workload changed while draining")
+            status = current.get("status", {})
+            if (status.get("observedGeneration") == expected["metadata"]["generation"]
+                    and status.get("replicas", 0) == 0
+                    and not deployment_pods(context, role, current, timeout=remaining_rollout_time(deadline))):
+                break
+            time.sleep(min(2, remaining_rollout_time(deadline)))
+
+
+def start_roles(context, active, original, deadline, image=None):
+    for role in RELEASE_ORDER:
+        target = image or old_image(original[role])
+        active[role] = patch_maintenance(context, role, active[role], original[role]["spec"]["replicas"], target)
+        wait_for_rollout(context, role, active[role], target, set(), deadline)
+
+
+def verify_maintenance_smoke(image, env_file, mode):
+    script = Path(__file__).with_name("membership-maintenance-smoke.mjs")
+    result = run(["docker", "run", "--rm", "--network", "host",
+                  "--add-host", "test-api.hzkeyouxiang.cn:127.0.0.1",
+                  "--add-host", "test-admin.hzkeyouxiang.cn:127.0.0.1", "--env-file", env_file,
+                  "--mount", f"type=bind,src={script},dst=/tmp/membership-smoke.mjs,readonly",
+                  image, "node", "/tmp/membership-smoke.mjs", mode], "membership maintenance smoke", timeout=50)
+    if result.strip() != "MEMBERSHIP_MAINTENANCE_SMOKE_PASSED":
+        raise VerificationError("membership maintenance smoke returned an unexpected result")
+    print(f"Membership maintenance smoke {mode} passed", flush=True)
+
+
+def release_membership_maintenance(context, original, workloads, pods, target, history, image, env_file, deadline, progress):
+    versions = [28, 29, 30]
+    if history["current"] != 27 or history["pending"] != versions:
+        raise VerificationError("maintenance requires the unapplied membership baseline", reason="MIGRATION_SCOPE_CHANGED")
+    drain_ms = history.get("drainTimeoutMs")
+    if type(drain_ms) is not int or not 600000 <= drain_ms <= 3600000:
+        raise VerificationError("maintenance drain budget is invalid", reason="RELEASE_BUDGET_EXHAUSTED")
+    drain_seconds = drain_ms / 1000 + 30
+    for role, deployment in original.items():
+        patch_maintenance(context, role, deployment, 0, old_image(deployment), dry_run=True)
+        patch_maintenance(context, role, deployment, deployment["spec"]["replicas"], image, dry_run=True)
+    verify_maintenance_smoke(image, env_file, "preflight")
+    recheck_deployments(context, original, time.monotonic() + 60)
+    jobs_after_pause = len(ROLES) + len(RUNTIME_ROLES) + 2
+    if time.time() + drain_seconds + 300 + jobs_after_pause * JOB_WAIT_SECONDS + 120 > deadline:
+        raise VerificationError("maintenance has insufficient time to stop, verify and start", reason="RELEASE_BUDGET_EXHAUSTED")
+    active = dict(original)
+    try:
+        progress["deployments"] = "started"
+        pause_roles(context, active, time.monotonic() + drain_seconds)
+        progress["deployments"] = "paused"
+        history = check(context, "migrate", "db-preflight", pods["migrate"],
+                        allowed_migrations=versions, maintenance=True)
+        if history["current"] != 27 or history["pending"] != versions:
+            raise VerificationError("maintenance history changed during drain", reason="MIGRATION_SCOPE_CHANGED")
+        migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
+        for role in ROLES:
+            check(context, role, "db-verify", pods[role], maintenance=True)
+        for role in RUNTIME_ROLES:
+            check(context, role, "runtime", pods[role], maintenance=True)
+        progress["deployments"] = "started"
+        start_roles(context, active, original, time.monotonic() + 300, image)
+        verify_maintenance_smoke(image, env_file, "verify")
+        progress["deployments"] = "complete"
+    except VerificationError:
+        try:
+            if progress["database"] in ("not-started", "not-written"):
+                before = check(context, "migrate", "maintenance-baseline", pods["migrate"],
+                               allowed_migrations=versions, maintenance=True)
+                if before["current"] == 27 and before["pending"] == versions:
+                    start_roles(context, active, original, time.monotonic() + 300)
+                    progress["deployments"] = "restored"
+            elif progress["deployments"] == "started":
+                pause_roles(context, active, time.monotonic() + drain_seconds)
+                progress["deployments"] = "paused"
+        except VerificationError as recovery:
+            print(f"Maintenance requires operator recovery: {recovery}", file=sys.stderr)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True, help="Explicit test cluster kubeconfig context")
@@ -597,6 +717,7 @@ def main():
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
     parser.add_argument("--automatic-migrations", type=migration_versions,
                         help="Versions declared by a reviewed compatible rollout plan")
+    parser.add_argument("--maintenance-smoke-env", help="Dedicated credentials for the approved membership maintenance")
     parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS", help="Total wait for an existing rollout (default and max 3900)")
     parser.add_argument("--rollout-deadline", type=int, metavar="UNIX_TIME", help="Deadline of the caller's release command")
     parser.add_argument("--expected-db-host")
@@ -620,6 +741,10 @@ def main():
         roles = tuple(role for role in RELEASE_ORDER if role in selected)
     if args.automatic_migrations and roles != RELEASE_ORDER:
         parser.error("--automatic-migrations requires all database runtime roles")
+    maintenance = args.maintenance_smoke_env is not None
+    if maintenance and (not args.rollout_existing or args.rollout_deadline is None or args.automatic_migrations
+                        or roles != RELEASE_ORDER or not Path(args.maintenance_smoke_env).is_absolute()):
+        parser.error("maintenance requires the bounded existing rollout and all database roles")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -642,11 +767,16 @@ def main():
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles)
             pods.update(live_pods)
         for role in ROLES:
-            check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing)
+            check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
         if not args.bootstrap_empty_db:
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
-                            allowed_migrations=args.automatic_migrations or ())
-        check(args.context, "api", "external", pods["api"])
+                            allowed_migrations=[28, 29, 30] if maintenance else args.automatic_migrations or (),
+                            maintenance=maintenance)
+        check(args.context, "api", "external", pods["api"], maintenance=maintenance)
+        if maintenance:
+            release_membership_maintenance(args.context, deployments, workloads, pods, target, history,
+                                           args.image, args.maintenance_smoke_env, args.rollout_deadline, progress)
+            return 0
         if args.bootstrap_empty_db:
             progress["database"] = "started"
             migrate_empty_database(args.context, workloads["migrate"], target)
@@ -680,7 +810,7 @@ def main():
                 raise
     except VerificationError as error:
         print(f"verify-candidate: {error}", file=sys.stderr)
-        progress.update(error.diagnostic or {})
+        progress.update(error.diagnostic or ({"reason": error.reason} if error.reason else {}))
         return 1
     except (KeyError, TypeError, IndexError, AttributeError):
         print("verify-candidate: unexpected Kubernetes resource shape", file=sys.stderr)

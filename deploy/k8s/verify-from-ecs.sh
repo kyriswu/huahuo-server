@@ -3,12 +3,17 @@ set -euo pipefail
 umask 077
 started_at=$(date +%s)
 
-if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[a-f0-9]{40}$ || ( $# == 2 && "$2" != --rollout ) ]]; then
+if [[ $# -lt 1 || $# -gt 2 || ! "$1" =~ ^[a-f0-9]{40}(\.[1-9][0-9]{0,15})?$ || ( $# == 2 && "$2" != --rollout ) ]]; then
   printf '%s\n' 'Usage: bash verify-from-ecs.sh TEST_COMMIT_SHA [--rollout]' >&2
   exit 2
 fi
 
-sha=$1
+sha=${1%%.*}
+approval=
+if [[ "$1" != "$sha" ]]; then
+  [[ "${2:-}" == --rollout ]] || exit 2
+  approval=${1#*.}
+fi
 digest=
 result=passed
 stage=setup
@@ -85,6 +90,23 @@ verify_test_tip() {
 }
 stage=source
 verify_test_tip
+if [[ -n "$approval" ]]; then
+  # GitHub records the protected control revision and the exact confirmed candidate.
+  control_sha=$(git -C "$source_dir" ls-remote --exit-code origin refs/heads/main | cut -f1)
+  curl --noproxy '*' -fsS --max-time 12 "https://api.github.com/repos/kyriswu/huahuo-server/actions/runs/$approval" |
+    jq -e --arg sha "$sha" --arg control "$control_sha" --arg id "$approval" '
+      (.id|tostring)==$id and .run_attempt==1 and .status=="in_progress" and .event=="workflow_dispatch"
+      and .path==".github/workflows/test-server-release.yml" and .head_branch=="main" and .head_sha==$control
+      and .repository.id==1415659399 and .head_repository.id==1415659399
+      and .actor.id==5120703 and .triggering_actor.id==5120703
+      and .display_title==("Test ACK maintenance " + $sha)' >/dev/null
+  curl --noproxy '*' -fsS --max-time 12 \
+    "https://api.github.com/repos/kyriswu/huahuo-server/actions/workflows/release-smoke-check.yml/runs?branch=test&event=push&status=success&head_sha=$sha&per_page=10" |
+    jq -e --arg sha "$sha" 'any(.workflow_runs[]; .head_sha==$sha and .head_branch=="test"
+      and .event=="push" and .status=="completed" and .conclusion=="success" and .head_repository.id==1415659399
+      and .path==".github/workflows/release-smoke-check.yml")' >/dev/null
+  mkdir -- "$state_dir/maintenance-$approval"
+fi
 
 # The saved Cloud Assistant command loads this protected-main entry. Refresh
 # before the first cluster call, including voiceprint and H5 handoffs.
@@ -168,9 +190,11 @@ if [[ -n "$rollout" ]]; then
   deployed_sha=$(jq -er 'select(.status=="deployed") | .sha | select(test("^[a-f0-9]{40}$"))' "$last_release")
   had_h5=false
   if git -C "$source_dir" cat-file -e "$deployed_sha:src/entrypoints/h5.ts" 2>/dev/null; then had_h5=true; fi
+  selection_args=()
+  if [[ -n "$approval" ]]; then selection_args+=(--maintenance); fi
   prepared_state=$(git -C "$source_dir" show "$sha:scripts/release/plan.json" |
     python3 -I "$control_dir/release-state.py" prepare --state "$last_release" --sha "$sha" \
-      --has-h5 "$with_h5" --had-h5 "$had_h5")
+      --has-h5 "$with_h5" --had-h5 "$had_h5" "${selection_args[@]}")
   baseline_digests=$(jq -c '.roleDigests' <<<"$prepared_state")
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
@@ -186,6 +210,11 @@ if [[ -n "$rollout" ]]; then
   automatic_migrations=$(jq -c '.automaticMigrations' <<<"$prepared_state")
   if [[ "$automatic_migrations" != '[]' ]]; then
     verification_args+=(--automatic-migrations "$automatic_migrations")
+  fi
+  if [[ -n "$approval" ]]; then
+    smoke_env=${HUAHUO_TEST_ACK_SMOKE_ENV:?Configure the dedicated maintenance acceptance accounts}
+    [[ -f "$smoke_env" && -r "$smoke_env" ]] || exit 1
+    verification_args+=(--maintenance-smoke-env "$smoke_env" --rollout-timeout 300)
   fi
 fi
 
@@ -219,7 +248,7 @@ fi
 stage=verify
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
-if [[ -n "$rollout" ]]; then
+if [[ -n "$rollout" && -z "$approval" ]]; then
   stage=gateway-smoke
   gateway_smoke
   if [[ -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
@@ -230,6 +259,7 @@ if [[ -n "$rollout" ]]; then
   fi
   result=deployed
 fi
+if [[ -n "$approval" ]]; then result=deployed; fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"

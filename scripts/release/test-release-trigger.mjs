@@ -5,6 +5,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { resolveTestReleaseRevision } from './test-release-source.mjs';
 import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigger } from './release-events.mjs';
 const fail = code => { throw Error(code); };
+export function maintenanceRequest(env, context) {
+  if (!env.REQUESTED_OPERATION || env.REQUESTED_OPERATION === 'recover') return;
+  if (env.REQUESTED_OPERATION !== 'maintenance' || context.eventName !== 'workflow_dispatch'
+    || context.repository !== REPOSITORY || context.ref !== 'refs/heads/main'
+    || env.GITHUB_ACTOR_ID !== '5120703' || env.GITHUB_ACTOR !== 'kyriswu' || env.REQUEST_TRIGGERING_ACTOR !== 'kyriswu'
+    || env.GITHUB_RUN_ATTEMPT !== '1' || !/^[1-9][0-9]{0,15}$/.test(env.GITHUB_RUN_ID ?? '')
+    || !isSha(env.REQUESTED_TEST_SHA)) fail('TEST_RELEASE_MAINTENANCE_NOT_AUTHORIZED');
+  return { run: env.GITHUB_RUN_ID, sha: env.REQUESTED_TEST_SHA };
+}
 const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
   '.github/workflows/release-smoke-check.yml', '.github/release-impact/package.json',
@@ -91,12 +100,18 @@ export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetc
   const revision = await resolveTestReleaseRevision(context, token, fetchImpl);
   const read = githubReader(token, fetchImpl);
   const intent = await testReleaseIntent({ ...context, expectedTargetSha: revision.targetSha }, read);
+  if (context.maintenanceRun && (!intent.deploy || intent.lane === 'voiceprint')) fail('TEST_RELEASE_MAINTENANCE_PLAN_REQUIRED');
   if (!intent.deploy) return { ...revision, ...intent };
   if (intent.lane === 'voiceprint') {
     await verifyVoiceprintCi(revision.targetSha, read);
     return { ...revision, ...intent };
   }
   const readiness = await readTestReleaseReadiness(revision.targetSha, read);
+  if (context.maintenanceRun) {
+    if (readiness.mode !== 'maintenance' || readiness.pendingPrerequisites || readiness.id !== '20261210-independent-membership-redemption'
+      || readiness.incompatible.join(',') !== 'database,api') fail('TEST_RELEASE_MAINTENANCE_PLAN_REQUIRED');
+    return { ...revision, ...intent, ...readiness, deploy: true, maintenanceRun: context.maintenanceRun };
+  }
   return { ...revision, ...intent, ...readiness,
     ...(!readiness.automaticReleaseReady ? { deploy: false, reason: readiness.mode === 'maintenance' && !readiness.pendingPrerequisites
       ? 'maintenance-approval-required' : 'release-prerequisites-required' } : {}) };
@@ -134,7 +149,7 @@ export async function readTestReleaseReadiness(target, read) {
   const incompatible = keys.filter(key => plan.compatibility[key] === false);
   const mode = rollout?.mode ?? 'legacy';
   const pendingPrerequisites = rollout?.pendingPrerequisites?.length ?? 0;
-  return { mode, incompatible, pendingPrerequisites,
+  return { id: plan.id, mode, incompatible, pendingPrerequisites,
     automaticReleaseReady: mode !== 'maintenance' && !incompatible.length && !pendingPrerequisites };
 }
 
@@ -144,7 +159,8 @@ export function formatTestReleaseSummary(result) {
       ? `[本期发布清单](https://github.com/${REPOSITORY}/blob/${result.targetSha}/scripts/release/plan.json)\n\n` : '');
   if (result.deploy) return header + (result.lane === 'voiceprint'
     ? '声纹候选和 CI 已核对，进入独立发布。\n'
-    : '候选和 CI 已核对，进入 ACK 发布。部署结果见后续任务。\n');
+    : result.maintenanceRun ? '负责人、候选和 CI 已核对，进入测试 ACK 维护预检。\n'
+      : '候选和 CI 已核对，进入 ACK 发布。部署结果见后续任务。\n');
   if (result.automaticReleaseReady !== false) return header + '**无需部署。** 本次没有应用发布操作。\n';
   const names = { database: '数据库', api: 'API', tasks: '任务', configuration: '配置' };
   const incompatible = result.incompatible.map(key => names[key]).join('、');
@@ -159,13 +175,15 @@ export function formatTestReleaseSummary(result) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const context = await readReleaseEventContext();
+    const maintenance = maintenanceRequest(process.env, context);
+    if (maintenance) Object.assign(context, { expectedTargetSha: maintenance.sha, maintenanceRun: maintenance.run });
     const result = await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
-    if (context.eventName === 'workflow_dispatch' && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
+    if (context.eventName === 'workflow_dispatch' && !result.deploy && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');
   } catch (error) {
     console.error(JSON.stringify({ status: 'failed', code: /^TEST_RELEASE_[A-Z_]+$/.test(error?.message) ? error.message : 'TEST_RELEASE_TRIGGER_FAILED' }));
     process.exitCode = 1;
