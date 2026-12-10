@@ -15,6 +15,7 @@ export interface RecorderBinding {
   transcriptionLanguage: string;
   boundAt: string;
   updatedAt: string;
+  membershipRedemptionEligible?: boolean;
 }
 
 export interface BindRecorderInput {
@@ -71,7 +72,20 @@ async function currentOwner(tx: pg.PoolClient, deviceId: string) {
 }
 
 export class RecorderBindingService {
-  constructor(private readonly pool: pg.Pool, private readonly secret: string) {}
+  constructor(
+    private readonly pool: pg.Pool,
+    private readonly secret: string,
+    private readonly membershipRedemptionEnabled = false,
+  ) {}
+
+  private async withRedemptionEligibility(tx: pg.PoolClient, bindings: RecorderBinding[]) {
+    if (!this.membershipRedemptionEnabled || bindings.length === 0) return bindings;
+    const { rows } = await tx.query<{ device_id: string }>(`
+      SELECT device_id FROM recorder_redemption_codes WHERE device_id=ANY($1::text[]) AND grant_id IS NULL`,
+    [bindings.map(binding => binding.deviceId)]);
+    const eligible = new Set(rows.map(row => row.device_id));
+    return bindings.map(binding => ({ ...binding, membershipRedemptionEligible: eligible.has(binding.deviceId) }));
+  }
 
   async list(scope: Scope, deviceId?: string) {
     if (deviceId !== undefined) checkDeviceId(deviceId);
@@ -81,7 +95,7 @@ export class RecorderBindingService {
       const { rows } = await tx.query<BindingRow>(`SELECT ${columns} FROM recorder_bindings
         WHERE user_id=$1 AND unbound_at IS NULL ${deviceId === undefined ? '' : 'AND device_id=$2'}
         ORDER BY bound_at DESC, binding_id`, args);
-      return { items: rows.map(view) };
+      return { items: await this.withRedemptionEligibility(tx, rows.map(view)) };
     });
   }
 
@@ -124,7 +138,9 @@ export class RecorderBindingService {
         return { bindingId };
       });
       // A request replay must never advertise a historical binding as active.
-      return requireActiveRecorderBinding(tx, scope.userId, response.bindingId, true);
+      const binding = await requireActiveRecorderBinding(tx, scope.userId, response.bindingId, true);
+      const [eligible] = await this.withRedemptionEligibility(tx, [binding]);
+      return eligible!;
     });
   }
 

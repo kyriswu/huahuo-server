@@ -864,6 +864,10 @@ Typecheck、Lint、Build、27文件229项unit/contract、10文件115项隔离PG/
 真实 test 发布 Action 43725571994 五阶段通过，OK，无到期强退；四角色5b844ba健康、保留上一成功0771fd5与数据卷。正式生产未部署。详见 docs/acceptance/release-config-checklist.md。
 
 
+## v0.3.0 录音卡会员兑换（本地验收）
+
+支持内部 FF1 批量发码、设备登记、App 手动兑换与换绑领取。迁移 0027 增加兑换码和发放记录，按设备在一个事务中核销并更新账号会员。单元与契约 1,455 项通过，隔离 PostgreSQL 和 Redis 集成 624 项通过、9 项跳过。 [接口与验收](acceptance/recorder-membership-redemption.md)
+
 ## 原生 test 自动发布与 main 准备（候选）
 
 收敛为原生Auto-merge与workflow_run，保留现有五阶段和安全门禁；main自动生成准确候选摘要，生产未接入。移除临时总控脚本，细节与验证见 docs/acceptance/native-release-flow.md。

@@ -1,3 +1,13 @@
+## 录音卡购机会员兑换（2026-12-10）
+
+只读基线为 App `main@535fcb2`，工作区干净。绑卡接口沿用 `deviceId`、蓝牙 `bindingCode`、`transferMode` 和幂等键。响应使用 Dart Map 模式匹配，可接受新增的可选兑换资格。配对完成后按 SN 打开设备详情，可供客户端接入「稍后兑换」入口。当前 App 源码尚未调用兑换接口。 [后端契约与验收](acceptance/recorder-membership-redemption.md)
+
+| 已核对的 App 文件 | SHA-256 |
+| --- | --- |
+| `lib/features/cd_record_card/data/cd_recorder_bindings_repository.dart` | `b7a337ddf6b128c79212957829ac4d6f98351275780ec73f631fe2f35a6b6f18` |
+| `lib/features/cd_record_card/cd_account_recorder_pairing_flow.dart` | `48989c1538e7d6afac06ac3bc3200dc4b0a51f042bc2131c3255cf90d59bf617` |
+| `lib/features/home/presentation/cd_home_page.dart` | `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639` |
+
 ## 音视频转写发言人改名（2026-12-09）
 
 只读核对 App `main` 提交 `535fcb2`，检出时工作区干净。`lib/features/home/data/cd_content_asset_repository.dart` 的 `detail` 和 `_readDetail` 使用现有详情接口并读取顶层 `etag`，音频正文仍来自 `parts`。SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。

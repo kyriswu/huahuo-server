@@ -578,6 +578,10 @@ Note索引依赖功能开关；只改outline/germination不会按raw变化重建
 
 本轮证据沿用 `.local/architecture-review/reproductions.log`，没有为此次文字梳理重复跑测试。现有最新200个来源的查询范围限制、内部RAG运行时配置漏接属于另列审计项，不能把该限制当作File来源统一后的完整检索验收。
 
+## 录音卡购机会员兑换
+
+绑卡结果和列表增加可选的 `membershipRedemptionEligible`。新兑换接口只接收 `redemptionCode`，由服务端核对登录账号的当前设备绑定。已确认现有 App 响应解析接受新增字段，实际兑换入口待 App 接入。 [接口与验收范围](acceptance/recorder-membership-redemption.md)
+
 ## AI 模板配置
 
 支持资产纲要与编辑器润色目录、生成接口及纲要结果查询。两个场景的生成请求均可通过顶层 `variables` 给提示词中的同名变量传值。请求示例和隔离验证见 [AI 模板配置与 App 契约](runbooks/ai-templates.md)。

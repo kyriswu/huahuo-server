@@ -26,6 +26,9 @@ const Binding = Type.Object({
   bindingId: Id, deviceId: DeviceId, bindingCode: Type.Union([Text(256), Type.Null()]),
   modelCode: Type.Union([Text(128), Type.Null()]), displayName: Type.Union([Type.String(), Type.Null()]),
   transferMode: Mode, generationMode: Mode, transcriptionLanguage: Type.String(), boundAt: Timestamp, updatedAt: Timestamp,
+  membershipRedemptionEligible: Type.Optional(Type.Boolean({
+    description: '当前绑定设备已有未核销的购机会员兑换码时为 true。',
+  })),
 }, Strict);
 const errors = { 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 503: ErrorSchema };
 const bindingResponse = { 200: Envelope(Binding), ...errors };
