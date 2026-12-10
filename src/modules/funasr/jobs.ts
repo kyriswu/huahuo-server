@@ -313,13 +313,14 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         const task = await lockOwnedAttemptTx(tx, a);
         if (!task?.user_id || task.cancel_requested_at) return;
         const current = await this.store.forTask(tx, task.id);
-        if (!current.transcript) return;
+        if (!current.transcript) return 'receipt-missing' as const;
         if (current.link_task_id !== null && !await this.store.isCurrent(tx, task.user_id, current)) return;
         const transcript = await this.store.voiceprintInput(tx, task.user_id, current);
         if (!transcript) return;
         const resource = await this.audioSource(tx, task.user_id, current);
         if (resource) return { userId: task.user_id, transcript, resource };
       });
+      if (source === 'receipt-missing') return source;
       if (source) {
         const { userId, transcript, resource } = source;
         return await voiceprints.recognize(userId, transcript,
@@ -355,10 +356,15 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     const voiceprints = this.voiceprints;
     const matches = voiceprints && !a.signal?.aborted ? await this.recognizeSpeakers(a, voiceprints) : undefined;
     if (a.signal?.aborted) return false;
-    const finished = await transaction(this.pool, async tx => {
+    const outcome = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);
-      if (!task) return false;
+      if (!task) return 'stale';
       const job = await this.store.forTask(tx, task.id);
+      if (matches === 'receipt-missing' && job.transcript && !task.cancel_requested_at) {
+        // The callback committed after the first read. Resume from its saved receipt.
+        await deferTaskAttemptTx(tx, task, a, 0);
+        return 'deferred';
+      }
       if (!job.event_id && job.link_task_id === null) {
         await this.store.assets.finishAudioTranscription(tx, { userId: task.user_id!, traceId: task.trace_id },
           { ...assetInput(job), text: null });
@@ -366,7 +372,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [task.id]);
       const abandonedLink = job.link_task_id !== null && (Boolean(task.cancel_requested_at) || !await this.store.isCurrent(tx,task.user_id!,job));
       const success = Boolean(job.transcript) && !abandonedLink;
-      if (success && matches && voiceprints && task.user_id && !task.cancel_requested_at) {
+      if (success && matches && matches !== 'receipt-missing' && voiceprints && task.user_id && !task.cancel_requested_at) {
         const current = await voiceprints.confirm(tx, task.user_id, matches);
         await this.store.associateSpeakers(tx, task.user_id, job, current);
       }
@@ -393,9 +399,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         });
       } else await finalizeUnsuccessfulTaskTx(tx, { ...task, external_state: 'none' }, cancelled
         ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
-      return true;
+      return 'recorded';
     });
-    a.stepOutcome = finished ? 'recorded' : 'stale';
-    return finished;
+    a.stepOutcome = outcome;
+    return outcome === 'recorded';
   }
 }

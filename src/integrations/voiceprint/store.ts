@@ -1,4 +1,5 @@
 import type { ConsistencyLevelEnum, MilvusClient } from '@zilliz/milvus2-sdk-node';
+import { voiceprintMilvusTimeoutMs } from './connection.js';
 import { checked, dimension, type VoiceprintTarget } from './schema.js';
 import { DomainError } from '../../lib/domain-error.js';
 
@@ -37,7 +38,8 @@ export class MilvusVoiceprints implements TemplateStore {
     }
     await this.run(async client => {
       if (performance.now() >= startBefore) throw new DomainError(409, 'VOICEPRINT_ENROLLMENT_SUPERSEDED');
-      const result = await client.upsert({ ...this.scope, data: [{
+      // Upsert uses its own deadline, independent of the SDK client's default.
+      const result = await client.upsert({ ...this.scope, timeout: voiceprintMilvusTimeoutMs, data: [{
         template_id: id, user_id: userId, person_id: personId,
         model_id: modelId, embedding: vector,
       }] });

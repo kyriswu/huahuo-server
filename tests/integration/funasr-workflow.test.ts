@@ -18,10 +18,13 @@ import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js'
 import * as mediaDownload from '../../src/modules/tasks/video-download.js';
 import * as voiceprintMatching from '../../src/modules/voiceprint/matching.js';
 import * as voiceprintAudio from '../../src/modules/voiceprint/audio-clips.js';
+import { VoiceprintRoster } from '../../src/modules/voiceprint/roster.js';
 import type { Template } from '../../src/integrations/voiceprint/store.js';
 import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrations/voiceprint/connection.js';
 import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
 import { DomainError } from '../../src/lib/domain-error.js';
+import { FunAsrStore } from '../../src/modules/funasr/store.js';
+import { afterCommit } from '../../src/modules/identity/store.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
@@ -809,7 +812,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
-  it.each(['callback', 'poll', 'callback-during-poll'] as const)('associates authorized voiceprints after %s', async delivery => {
+  it.each(['callback', 'poll', 'callback-during-poll', 'callback-during-finish'] as const)('associates authorized voiceprints after %s', async delivery => {
     const early = delivery === 'callback';
     const voiceprintEnv = {
       VOICEPRINT_BASE_URL: fixtureDir ? process.env.TEST_VOICEPRINT_BASE_URL : 'http://127.0.0.1:1',
@@ -820,6 +823,9 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     };
     let holdPut: (() => Promise<void>) | undefined;
     const templates = new Map<string, Map<string, Template>>();
+    const removeTemplates = async (ids: readonly string[]) => {
+      for (const roster of templates.values()) for (const id of ids) roster.delete(id);
+    };
     if (!fixtureDir) {
       const real = voiceprintMatching.createVoiceprints;
       const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation((config, pool) => {
@@ -846,9 +852,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
             const template = templates.get(userId)?.get(id);
             return template?.modelId === model ? [template] : [];
           }));
-        vi.spyOn(voiceprints.store, 'remove').mockImplementation(async ids => {
-          for (const roster of templates.values()) for (const id of ids) roster.delete(id);
-        });
+        vi.spyOn(voiceprints.store, 'remove').mockImplementation(removeTemplates);
         vi.spyOn(voiceprints.store, 'removeLegacy').mockResolvedValue(undefined);
         return voiceprints;
       });
@@ -872,8 +876,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const otherUser = await insertFixtureUser(root);
     const otherHeaders = fixtureScopeHeaders(await insertFixtureSession(root, otherUser));
     const otherOwnedClip = await scenario.audioResource(otherUser, await sample('speaker1_b_cn_16k.wav'));
-    const enroll = (owner: typeof headers) => api.inject({
-      method: 'PUT', url, headers: owner, payload: { resourceId: enrollmentId, consentVersion: 'v1' },
+    const enroll = (owner: typeof headers, resourceId = enrollmentId) => api.inject({
+      method: 'PUT', url, headers: owner, payload: { resourceId, consentVersion: 'v1' },
     });
     const match = (owner: typeof headers, resourceId: string) => api.inject({
       method: 'POST', url: '/internal/v1/voiceprints/match', headers: owner, payload: { resourceId, personIds: [personId] },
@@ -888,7 +892,32 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       expect((await match(headers, otherId)).json().data).toMatchObject({ status: 'unknown', personId: null });
       expect((await match(otherHeaders, otherOwnedClip)).json().data).toMatchObject({ status: 'unknown', personId: null });
       expect((await match(otherHeaders, sameId)).statusCode).toBe(404);
+      let lateCallback: Promise<number> | undefined;
+      if (delivery === 'callback-during-finish') {
+        expect(await scenario.dispatchIfDue()).toBe(true);
+        await vi.waitFor(async () => {
+          expect(provider.calls.submitted).toBe(1);
+          expect(await scenario.state()).toBe('waiting_external');
+        });
+        const forTask = FunAsrStore.prototype.forTask;
+        let reads = 0;
+        const observe = vi.spyOn(FunAsrStore.prototype, 'forTask').mockImplementation(async function (this: FunAsrStore, tx, taskId) {
+          const job = await forTask.call(this, tx, taskId);
+          // Deliver the signed callback right after the first association read commits.
+          if (taskId === scenario.taskId && !job.event_id && ++reads === 2) {
+            afterCommit(tx, async () => { lateCallback = provider.deliver(); await lateCallback; });
+          }
+          return job;
+        });
+        cleanup.push(async () => { observe.mockRestore(); });
+        await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
+        await scenario.makeDue();
+      }
       await scenario.finish();
+      if (delivery === 'callback-during-finish') {
+        expect(await lateCallback).toBe(204);
+        expect(provider.calls.resultRequests).toEqual([]);
+      }
       expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
         [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
       const rawReceipt = (await root.query("SELECT delivery,transcript->'speakers' AS speakers FROM funasr_jobs WHERE task_id=$1",
@@ -898,20 +927,35 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         { speakerId: 'speaker_1', personId: 'unverified_other' },
       ] });
       if (!fixtureDir && early) {
-        let markStarted!: () => void, resume!: () => void;
-        const started = new Promise<void>(resolve => { markStarted = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        holdPut = () => { markStarted(); return release; };
-        const inFlight = enroll(headers);
-        try {
-          await Promise.race([started, inFlight.then(response => { throw new Error(response.body); })]);
+        async function whileWriting(check: () => Promise<void>) {
+          let markStarted!: () => void, resume!: () => void;
+          const started = new Promise<void>(resolve => { markStarted = resolve; });
+          const release = new Promise<void>(resolve => { resume = resolve; });
+          holdPut = () => { markStarted(); return release; };
+          const inFlight = enroll(headers);
+          try {
+            await Promise.race([started, inFlight.then(response => { throw new Error(response.body); })]);
+            await check();
+          } finally {
+            holdPut = undefined;
+            resume();
+          }
+          return inFlight;
+        }
+        expect((await whileWriting(async () => {
+          expect((await enroll(headers, randomUUID())).statusCode).toBe(404);
+        })).statusCode).toBe(200);
+
+        const revoked = await whileWriting(async () => {
           expect((await forget()).statusCode).toBe(200);
           expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
-        } finally {
-          resume();
-          holdPut = undefined;
-        }
-        expect((await inFlight).json().error.code).toBe('VOICEPRINT_ENROLLMENT_SUPERSEDED');
+          await root.query(`UPDATE voiceprint_templates SET cleanup_after=clock_timestamp()-interval '1 second'
+            WHERE user_id=$1 AND person_id=$2 AND state='retired'`, [userId, personId]);
+          await new VoiceprintRoster(root, { remove: removeTemplates }).cleanup(userId, personId);
+          expect((await root.query('SELECT 1 FROM voiceprint_templates WHERE user_id=$1 AND person_id=$2',
+            [userId, personId])).rowCount).toBe(0);
+        });
+        expect(revoked.json().error.code).toBe('VOICEPRINT_ENROLLMENT_SUPERSEDED');
         expect(templates.get(userId)?.size).toBe(0);
       }
     } finally {

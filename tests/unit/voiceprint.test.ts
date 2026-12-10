@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import type { MilvusClient } from '@zilliz/milvus2-sdk-node';
+import { describe, expect, it, vi } from 'vitest';
 import { loadVoiceprintConfig } from '../../src/config/voiceprint.js';
 import { voiceprintConnection } from '../../src/integrations/voiceprint/connection.js';
+import { MilvusVoiceprints } from '../../src/integrations/voiceprint/store.js';
 import { speakerClips } from '../../src/modules/voiceprint/audio-clips.js';
 
 describe('voiceprint configuration and ASR clips', () => {
@@ -45,5 +47,14 @@ describe('voiceprint configuration and ASR clips', () => {
       { speakerId: 'first', windows: [{ startMs: 0, endMs: 9500 }] },
       { speakerId: 'second', windows: [{ startMs: 10_000, endMs: 18_000 }] },
     ]);
+  });
+
+  it('sets a request-level deadline for Milvus upsert', async () => {
+    const upsert = vi.fn(async () => ({ status: { error_code: 'Success' }, upsert_cnt: 1 }));
+    const client = { connectPromise: Promise.resolve(), upsert } as unknown as MilvusClient;
+    const store = new MilvusVoiceprints({ database: 'default', collection: 'speaker_voiceprint', indexType: 'AUTOINDEX' }, () => client);
+    await store.put('user', 'template', { personId: 'person', modelId: 'fixture', vector: [1, ...Array<number>(191).fill(0)] },
+      performance.now() + 1000);
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ timeout: 8000 }));
   });
 });

@@ -21,18 +21,20 @@ export class VoiceprintService {
     if (!validPerson(personId)) throw new DomainError(400, 'VOICEPRINT_PERSON_INVALID');
     if (consentVersion !== this.config.consentVersion) throw new DomainError(400, 'VOICEPRINT_CONSENT_INVALID');
     const id = await this.roster.begin(scope, personId);
+    let stagedModelId: string | undefined;
     let uploadFinished = false;
     try {
       const source = await this.source(scope, resourceId);
       const { modelId, vector } = await this.inference.embed(await this.readAudio(source));
       const startBefore = performance.now() + 30_000;
       await this.roster.stage(scope, id, modelId);
+      stagedModelId = modelId;
       await this.store.put(scope.userId, id, { personId, modelId, vector }, startBefore);
       uploadFinished = true;
       await this.roster.publish(scope, personId, modelId, id);
       return { personId, modelId };
     } catch (error) {
-      await this.roster.abandon(scope.userId, id, uploadFinished).catch(() => undefined);
+      await this.roster.abandon(scope.userId, personId, id, stagedModelId, uploadFinished).catch(() => undefined);
       throw error;
     } finally {
       await this.roster.cleanup(scope.userId, personId).catch(() => undefined);

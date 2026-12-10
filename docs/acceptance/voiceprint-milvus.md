@@ -12,7 +12,7 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 
 | 请求 | 用途 |
 | --- | --- |
-| `PUT /internal/v1/voiceprints/:personId`，请求体为 `{resourceId, consentVersion}` | 用 CAM++ 模型登记模板。对同一账号、人物、模型再次登记会替换模板。 |
+| `PUT /internal/v1/voiceprints/:personId`，请求体为 `{resourceId, consentVersion}` | 用 CAM++ 模型登记模板。同一账号、人物和模型的模板以最后一次成功登记为准。 |
 | `POST /internal/v1/voiceprints/match`，请求体为 `{resourceId, personIds?}` | 在该账号已登记的候选中匹配。低分、打平、名单变更或缺少有效模板时返回 `unknown`。 |
 | `DELETE /internal/v1/voiceprints/:personId` | 撤销该账号下此人物各模型版本的模板。后续匹配立即排除该人物。在途登记失效时返回 `409 VOICEPRINT_ENROLLMENT_SUPERSEDED`。 |
 
@@ -20,11 +20,13 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 
 Worker 在持久化 FunASR 回执后，从独讲区间提取片段，再比对当前账号已登记的声纹。录音资产的关联保存为逐字稿的 `speakers[].personId`，链接音频单独保存到任务的 `speaker_links`。FunASR 原始回执供追溯。说话人信息不足或识别依赖暂时不可用时，转写仍可正常完成。保存关联前会核对名单和逐字稿，保留已编辑的分段。
 
+Compose 的 Worker 将录音暂存在挂载于 `/tmp` 的本机磁盘卷。每个处理流程退出时清理自己的暂存目录。
+
 ## 隔离联调
 
-启动本机 CAM++ 服务。给本机终端设置指向回环地址的 `TEST_VOICEPRINT_BASE_URL`，通过环境变量注入测试用 `VOICEPRINT_API_TOKEN`。将有权使用的样例放入同一目录，文件名为 `enroll.wav`、`speaker1_b_cn_16k.wav`、`speaker2_a_cn_16k.wav` 和 `asr.wav`。运行 `pnpm test:integration --milvus --voiceprint-fixtures=/path/to/fixtures` 会启动隔离 PostgreSQL、Redis 和 Milvus，并用回调、轮询以及回调与 HTTP 410 交错三种方式驱动应用。模型和 Milvus 使用真实服务，FunASR 回执使用替身。
+启动本机 CAM++ 服务。给本机终端设置指向回环地址的 `TEST_VOICEPRINT_BASE_URL`，通过环境变量注入测试用 `VOICEPRINT_API_TOKEN`。将有权使用的样例放入同一目录，文件名为 `enroll.wav`、`speaker1_b_cn_16k.wav`、`speaker2_a_cn_16k.wav` 和 `asr.wav`。运行 `pnpm test:integration --milvus --voiceprint-fixtures=/path/to/fixtures` 会启动隔离 PostgreSQL、Redis 和 Milvus，覆盖回调、轮询、回调与 HTTP 410 交错、回调在超时收尾时落库四条路径。模型和 Milvus 使用真实服务，FunASR 回执使用替身。
 
-修复版在本机 Milvus 2.6.26 和真实 CAM++ 上通过三种交付路径。另在隔离 PostgreSQL 和 Redis 上暂停向量写入，先完成撤销，再放行在途登记，确认旧登记返回 409、后续识别返回未知。迁移演练从 0030 升到 0031，重复执行无待处理迁移，运行角色权限和零物理外键检查通过。
+隔离 PostgreSQL 和 Redis 回归用例使用可暂停的向量存储替身，验证无效重试后原登记仍可成功，以及撤销并清理以后才落下的向量能被补清理。迁移演练从 0030 升到 0031，重复执行无待处理迁移，运行角色权限和零物理外键检查通过。
 
 ## 初版测试记录
 
