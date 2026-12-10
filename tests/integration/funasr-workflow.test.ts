@@ -16,6 +16,9 @@ import { promisify } from 'node:util';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js';
 import * as mediaDownload from '../../src/modules/tasks/video-download.js';
+import * as voiceprintMatching from '../../src/modules/voiceprint/matching.js';
+import * as voiceprintAudio from '../../src/modules/voiceprint/audio-clips.js';
+import type { Template } from '../../src/integrations/voiceprint/store.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
@@ -285,7 +288,10 @@ async function workflow(early: boolean, longRecording = false) {
   return startWorkflow(await fakeFunAsr(early, longRecording));
 }
 
-interface WorkflowOptions { agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean }
+interface WorkflowOptions {
+  agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
+  voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer;
+}
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
 async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
@@ -307,6 +313,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
+    ...options.voiceprintEnv,
     ...(ackNodePool && {
       FUNASR_COMPUTE_PROVIDER: 'ack-cpu', FUNASR_ACK_SCALING_ENABLED: 'true', FUNASR_ACK_REGION_ID: 'cn-beijing',
       FUNASR_ACK_CLUSTER_ID: `c${randomUUID().replaceAll('-', '')}`,
@@ -348,14 +355,19 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   cleanup.push(() => Promise.all(workers.map(worker => worker.close())));
   await vi.waitFor(() => expect(workers.every(worker => worker.healthy())).toBe(true), { timeout: 5000 });
 
+  async function audioResource(userId: string, sample: Buffer): Promise<string> {
+    const resourceId = randomUUID(), objectKey = randomUUID();
+    const stored = await storageFor(apiConfig).put(objectKey, Readable.from([sample]), 'audio/wav', sample.length);
+    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+      VALUES($1,$2,'voice.wav','audio/wav',$3,$4,$5,'local','ready')`, [resourceId,userId,sample.length,objectKey,stored.version]);
+    return resourceId;
+  }
+
   async function enqueue() {
     const userId = await insertFixtureUser(root);
     const bearer = await insertFixtureSession(root, userId);
     const headers = fixtureScopeHeaders(bearer);
-    const resourceId: string = randomUUID(), objectKey = randomUUID();
-    const stored = await storageFor(apiConfig).put(objectKey, Readable.from([audio]), 'audio/wav', audio.length);
-    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
-      VALUES($1,$2,'sample.wav','audio/wav',$3,$4,$5,'local','ready')`, [resourceId, userId, audio.length, objectKey, stored.version]);
+    const resourceId = await audioResource(userId, options.sample ?? audio);
     const created = await api.inject({
       method: 'POST', url: '/api/v1/content-assets', headers: { ...headers, 'idempotency-key': randomUUID() },
       payload: { title: '测试录音', sourceKind: 'recording', assetKind: 'audio', parts: { raw: '' }, resourceRefs: [{ resourceId, usage: 'original' }] },
@@ -432,7 +444,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       funasr.verify();
       await dispatchIfDue(taskId);
       expect(await state(taskId)).toBe('succeeded');
-    }, { timeout: 6000, interval: 50 });
+    }, { timeout: options.voiceprintEnv ? 20_000 : 6000, interval: 50 });
     const detail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(detail.statusCode, detail.body).toBe(200);
     expect(detail.json().data).toMatchObject({
@@ -459,7 +471,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, callbackOrigin, oss, funasr, enqueue, submitVideo, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
+  return { api, callbackOrigin, oss, funasr, enqueue, audioResource, submitVideo, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
 }
 
 async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
@@ -768,6 +780,86 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(calls.resultRequests[0]! - calls.acceptanceAt).toBeGreaterThanOrEqual(990);
     await scenario.waitForIdleRelease();
   }, 20_000);
+
+  it.each([true, false])('associates authorized voiceprints after ASR delivery (callback=%s)', async early => {
+    const fixtureDir = process.env.TEST_VOICEPRINT_FIXTURES;
+    const voiceprintEnv = {
+      VOICEPRINT_BASE_URL: fixtureDir ? process.env.TEST_VOICEPRINT_BASE_URL : 'http://127.0.0.1:1',
+      VOICEPRINT_API_TOKEN: fixtureDir ? process.env.VOICEPRINT_API_TOKEN : 'voiceprint-fixture-token',
+      VOICEPRINT_THRESHOLD: '0.5', VOICEPRINT_MARGIN: '0.05', VOICEPRINT_ASR_ENABLED: 'true',
+      ...(fixtureDir ? { ZILLIZ_ENDPOINT: process.env.ZILLIZ_ENDPOINT, ZILLIZ_TOKEN: process.env.ZILLIZ_TOKEN }
+        : { MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture' }),
+    };
+    if (!fixtureDir) {
+      const templates = new Map<string, Map<string, Template>>();
+      const real = voiceprintMatching.createVoiceprints;
+      const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation(config => {
+        const voiceprints = real(config);
+        vi.spyOn(voiceprints.inference, 'model').mockResolvedValue('fixture-192');
+        vi.spyOn(voiceprints.inference, 'embed').mockResolvedValue({
+          modelId: 'fixture-192', vector: [1, ...Array<number>(191).fill(0)],
+        });
+        vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) =>
+          (await clip.text()) === '5000' || !candidates.length ? { status: 'unknown', personId: null, score: 0.1 }
+            : { status: 'matched', personId: candidates[0]!.personId, score: 0.95 });
+        vi.spyOn(voiceprints.store, 'put').mockImplementation(async (userId, template) => {
+          const roster = templates.get(userId) ?? new Map();
+          roster.set(template.personId, template);
+          templates.set(userId, roster);
+        });
+        vi.spyOn(voiceprints.store, 'candidates').mockImplementation(async (userId, model, people) =>
+          [...(templates.get(userId)?.values() ?? [])].filter(template =>
+            template.modelId === model && (!people || people.includes(template.personId))));
+        vi.spyOn(voiceprints.store, 'forget').mockImplementation(async (userId, personId) => { templates.get(userId)?.delete(personId); });
+        return voiceprints;
+      });
+      const decoder = vi.spyOn(voiceprintAudio, 'decodeVoiceprintClip').mockImplementation(async (_file, windows) =>
+        new Blob([String(windows[0]!.startMs)]));
+      cleanup.push(async () => { stub.mockRestore(); decoder.mockRestore(); });
+    }
+    const sample = (name: string, fallback: Buffer = audio) => fixtureDir ? readFile(join(fixtureDir, name)) : Promise.resolve(fallback);
+    const recording = await sample('asr.wav');
+    const provider = await fakeFunAsr(early, false, recording, [
+      { start_ms: 0, end_ms: 4800, speaker_id: 'speaker_0', text: firstSegment },
+      { start_ms: 5000, end_ms: 10_200, speaker_id: 'speaker_1', text: secondSegment },
+    ]);
+    const scenario = await startWorkflow(provider, undefined, { voiceprintEnv, sample: recording });
+    const { api, headers } = scenario;
+    const userId = headers['x-huahuo-user-id']!;
+    const personId = randomUUID(), url = '/internal/v1/voiceprints/' + personId;
+    const enrollmentId = await scenario.audioResource(userId, await sample('enroll.wav'));
+    const sameId = await scenario.audioResource(userId, await sample('speaker1_b_cn_16k.wav'));
+    const otherId = await scenario.audioResource(userId, await sample('speaker2_a_cn_16k.wav', Buffer.from('5000')));
+    const otherUser = await insertFixtureUser(root);
+    const otherHeaders = fixtureScopeHeaders(await insertFixtureSession(root, otherUser));
+    const otherOwnedClip = await scenario.audioResource(otherUser, await sample('speaker1_b_cn_16k.wav'));
+    const enroll = (owner: typeof headers) => api.inject({
+      method: 'PUT', url, headers: owner, payload: { resourceId: enrollmentId, consentVersion: 'v1' },
+    });
+    const match = (owner: typeof headers, resourceId: string) => api.inject({
+      method: 'POST', url: '/internal/v1/voiceprints/match', headers: owner, payload: { resourceId, personIds: [personId] },
+    });
+    const forget = () => api.inject({ method: 'DELETE', url, headers });
+    expect((await enroll(otherHeaders)).statusCode).toBe(404);
+    try {
+      const created = await enroll(headers);
+      expect(created.statusCode, created.body).toBe(200);
+      expect(created.json().data).toEqual({ personId, modelId: expect.any(String) });
+      expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'matched', personId });
+      expect((await match(headers, otherId)).json().data).toMatchObject({ status: 'unknown', personId: null });
+      expect((await match(otherHeaders, otherOwnedClip)).json().data).toMatchObject({ status: 'unknown', personId: null });
+      expect((await match(otherHeaders, sameId)).statusCode).toBe(404);
+      await scenario.finish();
+      expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
+        [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
+      expect((await root.query('SELECT delivery FROM funasr_jobs WHERE task_id=$1',[scenario.taskId])).rows[0]?.delivery)
+        .toBe(early ? 'callback' : 'poll');
+    } finally {
+      const removed = await forget();
+      expect(removed.statusCode, removed.body).toBe(200);
+    }
+    expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
+  }, 60_000);
 
   it('returns timed segments with speaker IDs on asset detail and keeps transcription reads text-only after edits', async () => {
     const scenario = await workflow(true);

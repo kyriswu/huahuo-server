@@ -53,7 +53,7 @@ export class TaskWorkers {
   private readonly rag: TaskExecutor & { close(): Promise<void> },
   metrics?: TaskMetrics,
   private readonly logger?: FastifyBaseLogger,
-  asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
+  private readonly asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void>; close?(): Promise<void> },
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
  ){
@@ -182,7 +182,7 @@ export class TaskWorkers {
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.asr?.close?.();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }
