@@ -2,7 +2,9 @@ import { resolve } from 'node:path';
 import type pg from 'pg';
 import type { AppConfig } from '../config/config.js';
 import { poolFor } from '../plugins/dependencies.js';
+import { guardedMigrationVersions, isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
+import { assertDatabaseConditions } from './release-assertions.js';
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
 export class MigrationExecutionError extends Error {
   readonly applied: number[];
@@ -47,8 +49,16 @@ export async function preflightMigrations(config: AppConfig, directory = resolve
     finally { client.release(); }
   } finally { await pool.end(); }
 }
-export async function migrate(config: AppConfig, directory = resolve('migrations')) {
-  const files = loadMigrationFiles(directory);
+export async function migrate(config: AppConfig, directory?: string, options: {
+  root?: string; expectedPending?: readonly number[];
+} = {}) {
+  const { root = process.cwd(), expectedPending } = options;
+  const files = loadMigrationFiles(directory ?? resolve(root, 'migrations'));
+  // Custom migration directories build the historical schema for isolated tests.
+  const plan = directory === undefined ? await readReleasePlan(root) : undefined;
+  const declared = new Set(plan?.database.migrations.map(name => Number(name.slice(0, 4))));
+  const preflight = plan && await readDatabasePreflight(plan, root);
+  const guardVersions = new Set(plan && preflight !== undefined ? guardedMigrationVersions(plan) : []);
   const pool = poolFor(config); pool.on('error', () => undefined);
   try {
     await waitForDatabase(pool, config);
@@ -63,12 +73,28 @@ export async function migrate(config: AppConfig, directory = resolve('migrations
       }
       const history = await readHistory(client);
       const pending = pendingMigrations(files, history.rows);
+      if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
+        && pending.some(file => !declared.has(file.version))) {
+        throw new Error('RELEASE_UNDECLARED_MIGRATION');
+      }
+      if (expectedPending && (!plan?.rollout || !isAutomaticReleaseReady(plan) || !history.rows.length
+        || pending.length !== expectedPending.length
+        || pending.some((file, index) => file.version !== expectedPending[index] || !declared.has(file.version)))) {
+        throw new Error('RELEASE_MIGRATIONS_CHANGED');
+      }
+      // A fresh installation can apply history first. On retries, recheck before
+      // the first remaining migration in this plan, under the same migration lock.
+      const guardedVersion = pending.find(file => guardVersions.has(file.version))?.version;
       await assertNoPhysicalForeignKeys(client, 'DATABASE_FOREIGN_KEYS_FORBIDDEN');
       // No DDL precedes validation of every historical checksum and version.
       if (!history.exists) await client.query(`CREATE TABLE public.schema_migrations (
         version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
       const applied: number[] = [];
       for (const { version, sql, checksum } of pending) {
+        if (version === guardedVersion && preflight !== undefined) {
+          try { await assertDatabaseConditions(client, preflight, config.statementTimeout); }
+          catch (error) { throw new MigrationExecutionError('RELEASE_DB_PREFLIGHT_FAILED', version, applied, error); }
+        }
         await client.query('BEGIN');
         try {
           await client.query("SELECT set_config('lock_timeout',$1,true)", [`${config.migrationLockTimeoutMs}ms`]);

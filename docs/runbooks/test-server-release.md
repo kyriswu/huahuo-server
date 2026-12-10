@@ -6,10 +6,12 @@
 
 测试 API 使用 `https://test-api.hzkeyouxiang.cn`。DNS 指向 Node01。已复核 HTTPS 证书有效，`/health/live` 与 `/health/ready` 返回 200，匿名访问 `/api/v1/me/status` 返回 401。候选公开地址与发布冒烟以此域名为准。
 
+从通过 push CI 的 `test` 候选进入 `main` 的发布资格检查。显式采用兼容发布方式的候选可按清单执行已审增量。待完成的兼容条件、需要维护的候选和 Node01 现场阻断会在 Actions 摘要中说明。维护人使用同一候选，在暂停受影响调用并排空后复查数据，再执行已审步骤。操作和回执以受保护 `main` 的 ACK 手册为准。
+
 ## ACK 发布恢复条件
 
 1. 在目标云账号确认共享 GitHub OIDC Provider `github-actions`、Server 专用 RAM 角色和 Node01 固定云助手命令匹配。角色信任要求本仓库的 `environment:test` OIDC subject。
 2. 核对 Node01 的测试 ACK context、应用配置及当前成功发布记录。准备通过同一 SHA 的 push CI、满足发布计划前置条件的 `test` 候选。
 3. 按审查流程合入 [ACK 发布工作流](https://github.com/kyriswu/huahuo-server/pull/57)，从受保护的 `main` 手动运行。核对目标提交、镜像 digest、ACK 实际部署和测试入口健康后，再启用 `TEST_ACK_AUTO_RELEASE`。
 
-工作流的变量、权限和宿主校验见 [ACK 发布说明](https://github.com/kyriswu/huahuo-server/blob/codex/test-ack-rolling-release/deploy/k8s/test-workflow.md)。发布计划、迁移和恢复约定见[标准发布](standard-release.md)。已完成的历史验收见[验收记录](../acceptance/standard-release.md)。
+工作流的变量、权限和宿主校验见 [ACK 发布说明](https://github.com/kyriswu/huahuo-server/blob/main/deploy/k8s/test-workflow.md)。发布计划、迁移和恢复约定见[标准发布](standard-release.md)。已完成的历史验收见[验收记录](../acceptance/standard-release.md)。

@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readReleasePlan } from '../release/plan.js';
+import { isAutomaticReleaseReady, readReleasePlan } from '../release/plan.js';
+import { readSchema, schemaChanges } from '../release/schema-changes.js';
 import { loadConfig } from '../config/config.js';
 import { createDependencies, poolFor } from '../plugins/dependencies.js';
 import { migrate, preflightMigrations } from '../db/migrate.js';
@@ -50,7 +51,21 @@ try {
   if (before.current !== baseVersion || JSON.stringify(before.pending) !== JSON.stringify(expected)) {
     throw new Error('RELEASE_REHEARSAL_PLAN_MISMATCH');
   }
-  const upgraded = await migrate(config);
+  const schemaPool = poolFor(config);
+  const snapshot = async () => {
+    const before = await readSchema(schemaPool);
+    const upgraded = await migrate(config);
+    return { upgraded, changes: schemaChanges(before, await readSchema(schemaPool)) };
+  };
+  const { upgraded, changes } = await snapshot().finally(() => schemaPool.end());
+  if (changes.length) {
+    console.log(JSON.stringify({ stage: 'schema-changes', changes }));
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
+      `## Schema changes from PostgreSQL rehearsal\n\n${changes.map(change => `    ${JSON.stringify(change)}`).join('\n')}\n`);
+    if (plan.rollout && isAutomaticReleaseReady(plan) && !plan.database.compatibilityEvidence) {
+      throw new Error('RELEASE_SCHEMA_COMPATIBILITY_EVIDENCE_REQUIRED');
+    }
+  }
   if (upgraded.current !== before.target || JSON.stringify(upgraded.applied) !== JSON.stringify(expected)) {
     throw new Error('RELEASE_REHEARSAL_PLAN_MISMATCH');
   }

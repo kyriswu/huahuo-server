@@ -1,4 +1,4 @@
-import { readReleasePlan } from '../release/plan.js';
+import { isAutomaticReleaseReady, readReleasePlan } from '../release/plan.js';
 import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, verifyReleaseDatabase } from '../release/gates.js';
 import type { Role } from '../config/config.js';
 
@@ -23,7 +23,7 @@ try {
     result = await checkReleaseExternal(plan);
   }
   console.log(JSON.stringify({ status: 'passed', stage: mode, role,
-    automaticReleaseReady: Object.values(plan.compatibility).every(value => value === true), result }));
+    automaticReleaseReady: isAutomaticReleaseReady(plan), result }));
 } catch (error) {
   const code = error instanceof Error && /^(?:RELEASE_|MIGRATION_|DATABASE_|INVALID_CONFIG:)[A-Z0-9_:]+$/.test(error.message) ? error.message : 'RELEASE_GATE_FAILED';
   console.error(JSON.stringify({ status: 'failed', code })); process.exitCode = 1;
