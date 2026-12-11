@@ -63,6 +63,8 @@ Task 延后继续、回滚、未知外部结果不伪造处理完成；重试尝
 
 资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。资产查询日志使用 `event="rag.query.finished"` 和 `sourceType="content_asset"`，包含状态码、分阶段耗时和现有重排降级情况。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
 
+资产分块计划提交后记录 `event="rag.index.planned"`，其中 `chunkCount` 是总分块数，`reusedChunkCount` 是从已发布索引复用的分块数。恢复已有分块计划时沿用原先这条记录。用同一 `traceId` 查找 Worker 的 `event="http.client.completed"` 和 `dependency="embedding"`。其中 `inputChunkCount` 是该次百炼文档请求送出的分块数，重试各记一次。这些计数与正文分离，便于查阅。
+
 stream kind 为 node_status/document_trial/state；HTTP 200 下的 document_trial failed/cancelled 仍按 error/cancelled 结束。状态流与 Agent 原生模型输出流是不同指标族，不拿状态首事件当 LLM 首文本。
 
 既有 draining、in-flight 等生命周期 Gauge 保持原语义，未重新定义为用户数或任务积压。新增看板只引用实际产生的指标；后续新增业务指标需先定义事件边界、标签字典、失败分母和无数据含义。

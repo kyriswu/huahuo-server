@@ -46,7 +46,7 @@ export async function readJsonResponse(response: Response, maxBytes: number): Pr
 export class ServiceHttpClient {
   constructor(private readonly options: { fetchImpl?: typeof fetch; dependency?: string; operation?: string } = {}) {}
 
-  async request<T>(url: string | URL, init: RequestInit, options: { timeoutMs: number; operation?: string },
+  async request<T>(url: string | URL, init: RequestInit, options: { timeoutMs: number; operation?: string; inputChunkCount?: number },
     consume: (response: Response) => Promise<T>): Promise<T> {
     if (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1) throw new RangeError('HTTP_TIMEOUT_INVALID');
     const dependency = clientDependency(this.options.dependency), operation = clientOperation(options.operation ?? this.options.operation);
@@ -58,9 +58,11 @@ export class ServiceHttpClient {
     const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(new DOMException('Service request timed out', 'TimeoutError')), options.timeoutMs);
     let response: Response | undefined;
+    let inputChunkCount: number | undefined;
     let outcome: ClientOutcome = 'network_error';
     try {
       signal.throwIfAborted();
+      inputChunkCount = options.inputChunkCount;
       response = await (this.options.fetchImpl ?? fetch)(url, {
         ...init, headers: traceHeaders(init.headers), redirect: 'error', signal,
       });
@@ -83,7 +85,8 @@ export class ServiceHttpClient {
       if (response?.body && !response.body.locked) await response.body.cancel().catch(() => undefined);
       const seconds = Number(process.hrtime.bigint() - started) / 1e9;
       try { currentApplicationMetrics()?.recordOutbound?.({ dependency, operation, method, status: response?.status, outcome, seconds }); } catch { /* Telemetry never changes business results. */ }
-      logClientObservation({ dependency, operation, method, status: response?.status, outcome, durationMs: seconds * 1000, traceId: currentTraceId() });
+      logClientObservation({ dependency, operation, method, status: response?.status, outcome, durationMs: seconds * 1000,
+        traceId: currentTraceId(), ...(inputChunkCount === undefined ? {} : { inputChunkCount }) });
       span.end({ outcome, 'http.response.status_code': response?.status, ...(outcome === 'success' ? {} : { 'error.type': outcome }) }, outcome !== 'success');
     }
     });

@@ -41,7 +41,10 @@ export class BailianEmbeddingClient implements EmbeddingClient {
       const started=performance.now();
       const observation:EmbeddingAttempt={attempt,durationMs:0,succeeded:false};
       try{
-        return await this.http.request(`${this.options.baseUrl.replace(/\/$/,'')}/services/embeddings/text-embedding/text-embedding`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${this.options.apiKey}`},body:JSON.stringify(body),signal:requestOptions?.signal},{timeoutMs:this.options.timeoutMs},async response=>{
+        return await this.http.request(`${this.options.baseUrl.replace(/\/$/,'')}/services/embeddings/text-embedding/text-embedding`,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${this.options.apiKey}`},body:JSON.stringify(body),signal:requestOptions?.signal},{
+          timeoutMs:this.options.timeoutMs,
+          ...(body.parameters.text_type==='document'?{inputChunkCount:texts.length}:{}),
+        },async response=>{
           observation.status=response.status;observation.firstByteMs=performance.now()-started;
           if(!response.ok)throw new EmbeddingError('EMBEDDING_PROVIDER_UNAVAILABLE',`Embedding provider HTTP ${response.status}`,retryableStatus(response.status));
           let payload:unknown;

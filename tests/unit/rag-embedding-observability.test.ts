@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BailianEmbeddingClient, type EmbeddingAttempt } from '../../src/integrations/embedding.js';
-import { withTraceContext, tracedOperation } from '../../src/observability/telemetry.js';
+import { createApplicationTelemetry, withTelemetryRuntime, withTraceContext, tracedOperation } from '../../src/observability/telemetry.js';
+import { config } from '../helpers.js';
 
 const options = { baseUrl: 'https://embedding.test/v1', apiKey: 'test-only-not-a-real-key', model: 'test', dimensions: 2, timeoutMs: 1000, maxRetries: 2 };
 const vector = () => new Response(JSON.stringify({ output: { embeddings: [{ text_index: 0, embedding: [1, 2] }] } }));
@@ -23,9 +24,16 @@ describe('Embedding attempt observations', () => {
       const body=JSON.parse(String(init!.body)) as {input:{texts:string[]}};
       return new Response(JSON.stringify({output:{embeddings:body.input.texts.map((text,text_index)=>({text_index,embedding:[Number(text),1]})).reverse()}}));
     });
-    const result=await new BailianEmbeddingClient({...options,fetchImpl}).embed(Array.from({length:43},(_,i)=>String(i)));
-    expect(fetchImpl.mock.calls.map(c=>JSON.parse(String(c[1]!.body)).input.texts.length)).toEqual([20,20,3]);
-    expect(result.map(v=>v[0])).toEqual(Array.from({length:43},(_,i)=>i));
+    const runtime=createApplicationTelemetry(config('worker'));
+    const info=vi.fn<(fields:Record<string,unknown>)=>void>();
+    runtime.setLogger({info});
+    try{
+      const client=new BailianEmbeddingClient({...options,fetchImpl});
+      const result=await withTelemetryRuntime(runtime,()=>client.embed(Array.from({length:43},(_,i)=>String(i))));
+      expect(fetchImpl.mock.calls.map(c=>JSON.parse(String(c[1]!.body)).input.texts.length)).toEqual([20,20,3]);
+      expect(info.mock.calls.map(([event])=>event.inputChunkCount)).toEqual([20,20,3]);
+      expect(result.map(v=>v[0])).toEqual(Array.from({length:43},(_,i)=>i));
+    }finally{await runtime.shutdown();}
   });
   it.each([
     [{text_index:0,embedding:[1]}],
@@ -47,7 +55,17 @@ describe('Embedding attempt observations', () => {
     const attempts: EmbeddingAttempt[] = [];
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response('', { status: 503 })).mockResolvedValueOnce(vector());
     const client = new BailianEmbeddingClient({ ...options, fetchImpl });
-    expect(await client.embed(['private text'], { onAttempt: attempt => attempts.push(attempt) })).toEqual([[1, 2]]);
+    const runtime=createApplicationTelemetry(config('worker'));
+    const info=vi.fn<(fields:Record<string,unknown>)=>void>();
+    runtime.setLogger({info});
+    try{
+      expect(await withTelemetryRuntime(runtime,()=>client.embed(['private text'], { onAttempt: attempt => attempts.push(attempt) }))).toEqual([[1, 2]]);
+      expect(info.mock.calls.map(([event])=>event)).toEqual([
+        expect.objectContaining({event:'http.client.completed',inputChunkCount:1,statusCode:503}),
+        expect.objectContaining({event:'http.client.completed',inputChunkCount:1,statusCode:200}),
+      ]);
+      expect(JSON.stringify(info.mock.calls)).not.toMatch(/private text|test-only|authorization|vectors/iu);
+    }finally{await runtime.shutdown();}
     expect(attempts).toEqual([
       expect.objectContaining({ attempt: 0, status: 503, succeeded: false, durationMs: expect.any(Number), firstByteMs: expect.any(Number) }),
       expect.objectContaining({ attempt: 1, status: 200, succeeded: true, durationMs: expect.any(Number), firstByteMs: expect.any(Number) }),

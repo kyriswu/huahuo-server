@@ -11,6 +11,7 @@ import { splitKnowledgeContent, type KbDraft } from '../../src/modules/kb/split.
 import type { IndexMode, KbBuild, KbSnapshot, KbSource } from '../../src/modules/kb/types.js';
 import type { Attempt } from '../../src/modules/tasks/engine.js';
 import { config } from '../helpers.js';
+import { createApplicationTelemetry, withTelemetryRuntime } from '../../src/observability/telemetry.js';
 import { generateDiffEdits } from '../support/kb-diff.js';
 
 vi.mock('pg',async importOriginal=>{
@@ -118,7 +119,18 @@ function fixture(mode:IndexMode,options:{
 }
 
 it('batches repeated content asset chunks across boundaries while reusing only returned owned points',async()=>{
- const f=fixture('hybrid');await f.run();
+ const runtime=createApplicationTelemetry(config('worker'));
+ const info=vi.fn<(fields:Record<string,unknown>)=>void>();
+ runtime.setLogger({info});
+ const f=fixture('hybrid');
+ try{
+  await withTelemetryRuntime(runtime,()=>f.run());
+  expect(info).toHaveBeenCalledExactlyOnceWith(
+   expect.objectContaining({event:'rag.index.planned',chunkCount:513,reusedChunkCount:2}),
+   'Asset index planned',
+  );
+  expect(JSON.stringify(info.mock.calls)).not.toContain('Repeated paragraph.');
+ }finally{await runtime.shutdown();}
  expect(f.reuses.map(values=>(values[0] as string[]).length)).toEqual([256,256,1]);
  expect(f.reuses.every(values=>values.slice(1).join('|')===`source|user|${f.build.config_hash}`)).toBe(true);
  expect(f.inserts.map(values=>values.length/13)).toEqual([256,256,1]);
