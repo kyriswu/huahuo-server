@@ -21,7 +21,7 @@ import type { VoiceprintAssociation } from '../voiceprint/association.js';
 
 type Settings = Extract<FunAsrWorkflowConfig, { role: 'worker' }>;
 type AckCapacity = { coordinator: AckNodePoolCoordinator; store: FunAsrNodePoolStore; settings: AckCpuComputeConfig };
-type Capacity = { compute: FunAsrCompute; ackFallback?: AckCapacity } | AckCapacity;
+type Capacity = { compute: FunAsrCompute; ackFallback?: AckCapacity; reportGpu?: () => Promise<void> } | AckCapacity;
 interface AudioResource {
   object_key: string; object_version: string; mime_type: string; size_bytes: string; file_name: string;
 }
@@ -45,7 +45,9 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   }
 
   async collect(signal?: AbortSignal) {
-    await Promise.all([this.ack?.coordinator.collect(signal), this.allocations?.collect(signal)]);
+    const report = 'compute' in this.capacity ? this.capacity.reportGpu : undefined;
+    await Promise.all([this.ack?.coordinator.collect(signal), this.allocations?.collect(signal),
+      report?.().catch(() => undefined)]);
   }
 
   fail(a: Attempt, code: string, retryable: boolean): Promise<boolean> {
@@ -63,7 +65,13 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const job = await this.store.forTask(tx, task.id);
       const eligible = job.base_url || job.event_id ? true : await this.store.isCurrent(tx, task.user_id!, job);
       if (!job.base_url && eligible && !task.cancel_requested_at && !job.allocation_id && !job.ack_pool_key && this.allocations) {
-        job.allocation_id = await this.allocations.assign(tx, task.id);
+        if (this.config.compute.provider === 'acs' && await this.store.cpuOnly(tx, task)) {
+          if (!this.ack) throw new Error('FUNASR_ACK_CAPACITY_UNAVAILABLE');
+          job.ack_pool_key = this.ack.store.key;
+          await tx.query('UPDATE funasr_jobs SET ack_pool_key=$2 WHERE task_id=$1', [task.id, job.ack_pool_key]);
+        } else {
+          job.allocation_id = await this.allocations.assign(tx, task.id);
+        }
       }
       return { job, eligible, age: Date.now() - task.created_at.getTime(), cancelled: Boolean(task.cancel_requested_at),
         submissionUnknown: task.external_state === 'unknown' };

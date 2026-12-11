@@ -9,7 +9,7 @@ import './configuration.css';
 type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type SettingsCategory=Exclude<Category,'document'>;
 type Values=Record<string,unknown>;
-interface Definition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
+interface Definition {key:string;category:SettingsCategory | 'asr';label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
 interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
@@ -229,7 +229,7 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
  function failed(cause:unknown){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();setError(errorText(cause));}
  useEffect(()=>{const controller=new AbortController();setLoading(true);setError(undefined);Promise.all([adminRequest<Configuration>('configuration',{signal:controller.signal}),adminRequest<{items:Node[]}>('processing-nodes',{signal:controller.signal})]).then(([config,list])=>{if(!controller.signal.aborted){const documentNodes=list.items.filter(node=>node.capabilities.includes('document'));setData(config);setNodes(documentNodes);setSelected(documentNodes[0]);setLoading(false);}},cause=>{if(!controller.signal.aborted){failed(cause);setLoading(false);}});return()=>controller.abort();},[attempt,onSessionExpired]);
  const headers={'Content-Type':'application/json','X-CSRF-Token':csrfToken??''};
- async function saveSettings(category:SettingsCategory,values:Values){try{const updated=await adminRequest<Pick<Configuration,'revision'|'values'|'updatedAt'>>(`configuration/${category}`,{method:'PUT',headers,body:JSON.stringify({revision:data!.revision,values})});setData(current=>current?{...current,...updated}:current);}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
+ async function saveSettings(category:SettingsCategory | 'asr',values:Values){try{const updated=await adminRequest<Pick<Configuration,'revision'|'values'|'updatedAt'>>(`configuration/${category}`,{method:'PUT',headers,body:JSON.stringify({revision:data!.revision,values})});setData(current=>current?{...current,...updated}:current);}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
  async function startNode(id:string){try{return await adminRequest<{taskId:string;state:string}>(`processing-nodes/${id}/start`,{method:'POST',headers});}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
  async function saveNode(node:Node,revision:number){try{const updated=await adminRequest<Node>(`processing-nodes/${node.id}`,{method:'PUT',headers,body:JSON.stringify({node,revision})});setNodes(current=>current.map(item=>item.id===updated.id?updated:item));setSelected(updated);}catch(cause){if(cause instanceof AdminApiError&&cause.status===401)onSessionExpired?.();throw cause;}}
   const tabs = data && [
@@ -238,7 +238,9 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
       label: '处理节点',
       children: (
         <div className="grid gap-5">
-          <ComputeStatusPanel workload="asr" onSessionExpired={onSessionExpired} />
+          <ComputeStatusPanel workload="asr" onSessionExpired={onSessionExpired}
+            policy={{ current: data.values['asr.computePolicy'] === 'ack-cpu' ? 'ack-cpu' : 'gpu-first',
+              editable, save: value => saveSettings('asr', { 'asr.computePolicy': value }) }} />
           {data.bootstrap.documentAckEnabled ? <ComputeStatusPanel workload="document-parser" onSessionExpired={onSessionExpired} /> : <div className="node-layout">
             <aside className="surface min-w-0" aria-label="文档解析节点列表">
               <div className="surface-heading configuration-heading">

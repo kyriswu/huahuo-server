@@ -1263,6 +1263,38 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 });
 
 describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  it('pins CPU-only at creation across a policy change and restart, with no GPU request or duplicate upload', async () => {
+    const pool = fakeAckNodePool(0);
+    const cpu = await fakeCpuFunAsr(pool);
+    cpu.controls.model = 'Fun-ASR-Nano-2512';
+    const gpu: FunAsrCompute = { start: vi.fn(async () => {}), status: vi.fn<FunAsrCompute['status']>().mockResolvedValue({state:'starting'}),
+      release: vi.fn<FunAsrCompute['release']>().mockResolvedValue('released') };
+    const scenario = await setupWorkflow(cpu,pool,{gpuCompute:gpu});
+    const previous = (await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values;
+    const policy = (value: string) => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',
+      [JSON.stringify({...previous,'asr.computePolicy':value})]);
+    try {
+      await policy('ack-cpu');
+      const task = await scenario.enqueue();
+      await policy('gpu-first');
+      await scenario.restartWorker();
+      expect(await scenario.dispatchIfDue(task.taskId)).toBe(true);
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue(task.taskId);
+        expect(cpu.accepted).toHaveLength(1);
+      }, {timeout:6500});
+      expect(gpu.start).not.toHaveBeenCalled();
+      expect(gpu.status).not.toHaveBeenCalled();
+      expect(cpu.accepted[0]!.key).toBe(task.taskId);
+      expect(await cpu.deliver(cpu.accepted[0]!)).toBe(204);
+      await scenario.finish(task);
+      expect(cpu.calls.submissions).toHaveLength(1);
+      await vi.waitFor(async () => expect(await scenario.computeStatus.readGpu()).toMatchObject({
+        state:'standby',ackFallback:true,namespace:'funasr-gpu',queued:0,active:0,
+      }), {timeout:5000});
+    } finally { await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify(previous)]); }
+  }, 20000);
+
   it('queues CPU only after GPU fails and preserves the same task through signed delivery and ACK', async () => {
     const pool = fakeAckNodePool(0);
     const cpu = await fakeCpuFunAsr(pool);
@@ -1273,6 +1305,11 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       release: vi.fn<FunAsrCompute['release']>().mockResolvedValue('released'),
     };
     const scenario = await startWorkflow(cpu, pool, { gpuCompute: gpu });
+    // This task was queued under GPU-first. Saving CPU-only before first dispatch must not reroute it.
+    const previous = (await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values;
+    await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',
+      [JSON.stringify({...previous,'asr.computePolicy':'ack-cpu'})]);
+    cleanup.push(() => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify(previous)]));
     const job = async () => (await root.query(`SELECT allocation_id, ack_pool_key, base_url, event_id
       FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId])).rows[0];
     expect(await scenario.dispatchIfDue()).toBe(true);
@@ -1280,6 +1317,9 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     const allocation = (await job()).allocation_id;
     expect(allocation).toEqual(expect.any(String));
     expect((await job()).ack_pool_key).toBeNull();
+    await vi.waitFor(async () => expect(await scenario.computeStatus.readGpu()).toMatchObject({
+      state:'provisioning',queued:1,active:0,ackFallback:true,
+    }), {timeout:5000});
     expect(pool.changes).toEqual([]);
     expect(cpu.calls.submissions).toEqual([]);
 

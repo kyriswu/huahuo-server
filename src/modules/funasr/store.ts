@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { currentRuntimeConfig } from '../runtime-settings/service.js';
 import type pg from 'pg';
 import type { FunAsrEvent } from '../../integrations/funasr/client.js';
 import { resolveTraceId } from '../../lib/trace.js';
@@ -33,9 +34,12 @@ interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
 async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
   input: AudioTranscriptionInput | LinkTranscriptionInput, credits: number, billing: BillingService) {
   const taskId = randomUUID(), language = 'linkTaskId' in input ? undefined : input.language;
-  const inputId = language !== undefined || scope.sessionId ? randomUUID() : null;
+  // A missing policy is the historical GPU-first behaviour. Pin CPU requests before dispatch,
+  // including link children that would otherwise have no task input.
+  const cpuOnly = currentRuntimeConfig()?.asrComputePolicy === 'ack-cpu';
+  const inputId = cpuOnly || language !== undefined || scope.sessionId ? randomUUID() : null;
   if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
-    [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod})]);
+    [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod,...(cpuOnly && {asrComputePolicy:'ack-cpu'})})]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
     VALUES($1,$2,$3,'content','queued',$4,$5,$6,$7)`,
   [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
@@ -87,6 +91,14 @@ export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskSco
 
 export class FunAsrStore {
   constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService, private readonly associateVoiceprints = false) {}
+
+  async cpuOnly(tx: pg.PoolClient, task: TaskRow): Promise<boolean> {
+    if (!task.input_id) return false;
+    const { rows: [input] } = await tx.query<{body:string}>(
+      'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL', [task.input_id, task.user_id]);
+    if (!input) throw new Error('FUNASR_TASK_INPUT_MISSING');
+    return (JSON.parse(input.body) as { asrComputePolicy?: string }).asrComputePolicy === 'ack-cpu';
+  }
 
   async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
     const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,

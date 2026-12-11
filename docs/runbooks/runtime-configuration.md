@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 文档解析节点 | ECS 或常驻服务的连接、资源类型、健康路径、鉴权变量名、并发、启停时限和可选回退 | 新任务选址，已有任务保留节点快照 |
 | 文档解析 ACK 状态 | 节点池、实际与期望节点数、排队与在途任务、解析服务状态 | 启用 ACK 模式后只读展示 Worker 上报 |
-| ASR 语音转写 | 节点池、实际与期望节点数、排队与在途任务、服务状态和转写并发上限 | 只读展示 Worker 上报的运行状态 |
+| ASR 语音转写 | ACS GPU 和 ACK CPU 状态，GPU 优先或仅用 ACK CPU | 超级管理员保存后只影响新建的转写任务，已入队任务保留原策略 |
 | 解析与模型 | 文档试用入口；调用参数在各处理节点的高级设置中管理 | 试用读取配置、直连同一客户端；正式任务走持久调度 |
 | RAG 与检索 | 向量/关键词/融合候选数、RRF、检索客户端并发、Embedding索引批次/并发/超时/重试、重排超时/等待预算、手动正文上限 | 后续请求一致快照；索引构建持久化自己的批次/时限/重试 |
 | 任务策略 | 新任务最大次数、重试退避、四队列并发 | 次数在创建时保存；执行和每轮调度分别取快照；并发约 5 秒同步 |
@@ -20,7 +20,7 @@
 ## 当前处理服务
 
 - 文档解析使用基于 Docling 的纯 CPU 服务 `huahuo-doc-parse`。启用 ACK 模式时，新任务绑定文档 CPU 池，后台展示 Worker 上报的池和任务状态。现有 CPU ECS 节点仍可供尚未切换的环境使用。 [解析服务源码](https://github.com/kyriswu/huahuo-doc-parse/blob/main/README.md) · [按任务申请和回收](document-parser-machine.md#ack-cpu-按任务申请和回收)
-- ASR 语音转写使用 `huahuo-funasr` 的 CPU 部署。测试环境的 Worker 按任务协调 ACK CPU 节点池，后台读取 Worker 上报的设备类型和状态。 [转写算力手册](funasr-compute.md)
+- ASR 语音转写两路都使用 Nano。默认优先申请 ACS GPU，GPU 未能就绪时由原 ACK CPU 池接管。仅用 ACK CPU 时直接进入现有节点池。后台按 Worker 上报分别显示候选型号、调度与回收时限、任务及节点状态。 [转写算力手册](funasr-compute.md)
 
 每个 HTTP 业务请求/Worker 执行读取一版 DB 配置，通过 AsyncLocalStorage 隔离；执行中不随后台保存而改变。TXT、Markdown、CSV、PDF、Office 等源文件统一由外部服务读取 OSS 链接并解析；Server 不下载或转发源文件。CPU/GPU 参数不会自动互转。各文档节点分别保存 `documentApi`，无需共用 CPU/GPU 提取 JSON。现有 LLM/Dify 标签适配器仍未接入，选择它们不会凭空产生能力；生产拒绝 deterministic。
 

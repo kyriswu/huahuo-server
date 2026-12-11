@@ -1,14 +1,23 @@
 # FunASR 算力适配器
 
-测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。所有 ACS GPU 批次均未就绪且回收完成后，配置了 `FUNASR_COMPUTE_FALLBACK=ack-cpu` 的 Worker 会把任务交给已有 ACK CPU 池中的 `funasr-cpu` 服务。两路都使用同一版本的 Fun-ASR-Nano-2512。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 优先申请 ACS GPU，默认在北京三个可用区按 3、3、2 分批尝试八个单卡候选。GPU 未能就绪时，尚未提交的任务转给现有 ACK 集群的 `funasr-cpu`，继续与 Docling 共用 CPU 节点池。两路使用同一版本的 Nano。新环境默认关闭异步转写。
 
-## 管理后台的 ASR 状态
+## 管理后台的 ASR 状态和调度
 
-在「运行配置 → 处理节点 → ASR 语音转写」查看 Worker 上报的节点池名称、ID、区域、实际和期望节点数、排队或在途任务，以及服务就绪后的提交并发上限。已确认节点归零且工作队列为空时，页面显示「待命」，并保留算力来源、节点池信息和任务计数。在途数量包含提交、推理及等待确认的结果。
+在「运行配置 → 处理节点」查看 ACS GPU 和 ACK CPU。超级管理员选中策略后需要点击「保存策略」。普通管理员可查看当前策略与运行状态。
 
-后台每 5 秒读取一次只读接口 `GET /admin/api/v1/asr/compute-status`，沿用管理员会话。ACK 查询出错时，上报「节点状态暂不可用」并将节点数标为待确认。未收到 Worker 上报或上报超过 60 秒时，接口返回 `snapshot: null`，页面显示「暂无运行信息」。Worker 与 Admin 共用部署的 `REDIS_CACHE_URL` 和 `REDIS_KEY_PREFIX`。Redis 只保存短期观测，调度、扩缩容及任务状态继续由 Worker、ACK 和 PostgreSQL 协调。 [ACK 节点池观测字段](https://www.alibabacloud.com/help/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-describeclusternodepooldetail)
+| 新任务调度 | 行为 |
+| --- | --- |
+| GPU 优先 | 默认策略。先申请 ACS GPU，未能就绪时使用现有 ACK CPU 池。 |
+| 仅用 ACK CPU | 新转写任务跳过 GPU 申请，直接排入原 ACK CPU 池。 |
 
-当前状态来源为 `ack-cpu` Worker。后续 GPU 节点池可以继续使用 `ack-node-pool` 目标类型和 `gpu` 设备字段。固定机器可扩展独立的 `target.kind`，由相应适配器提供运行状态，复用同一只读接口和状态页面。
+`PUT /admin/api/v1/configuration/asr` 通过现有配置版本、CSRF、超级管理员校验和审计保存 `asr.computePolicy`。仅当 Worker 近期上报了 ACS 和 ACK 两种算力配置时才允许切换。默认值 `gpu-first` 不写入旧配置记录。选择 `ack-cpu` 后，转写任务在创建时把策略保存在原有任务输入中。已有排队任务、已选定的算力、重试和回调沿用原路径。链接和视频按各自的转写子任务创建时点确定策略。切换不触发扩容或抢占，空闲资源继续按原时限回收。
+
+Admin 每 5 秒读取 `GET /admin/api/v1/asr/compute-status`。Worker 在原有回收循环中上报两份独立的 Redis 快照，有效期 60 秒。原 `snapshot` 保留 ACK 节点池、区域、实际和期望节点数、排队及在途数、服务就绪后的并发上限。可选的 `gpu` 显示 ACS 命名空间、候选型号、每批等待和启动时限、空闲回收时间，以及已分配任务的状态。候选型号只表示调度范围。
+
+GPU 状态取自 Worker 持久化的分配和任务记录。GPU 已分配且尚未绑定就绪服务时计入等待数，通过 CUDA 就绪检查并绑定服务后计入在途数，包括提交、推理及结果确认。ACK 接管的任务单独统计。没有任务时区分待命、空闲待回收和回收中。打开页面只读快照，不请求集群资源。状态过期或校验异常时禁止保存策略。监控上报失败不改变任务执行。
+
+发布按 Worker、Scheduler、API、Admin 的顺序更新所有运行配置读取方。若需恢复不认识此键的旧版 Server，先切回 GPU 优先，确认已移除非默认键，等待所有指定仅用 CPU 的任务结束。保留现有 Nano 双镜像与 ACK 节点池。
 
 ## 测试环境 ACK CPU 按任务启停
 
@@ -17,7 +26,7 @@
 开启时先确认节点池和 FunASR 的部署符合以下条件。
 
 - 使用专用、非默认的 ACK 手工伸缩节点池，节点为按量 `PostPaid`，关闭集群自动伸缩和抢占配置。配置的节点池由花火控制在 `0` 或 `1`。Worker、API、Scheduler 和 Redis 等业务依赖运行在常驻容量上。 [ACK 手工伸缩](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/scale-a-node-pool-1)
-- 测试节点池 `nodepool-cpu` 使用 SenseVoiceSmall Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 已固定发布摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。若节点池配置了污点，补上对应的 toleration。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
+- 测试节点池 `nodepool-cpu` 使用 Nano 的 Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 是历史模板，部署时需固定与 GPU 同版的 Nano CPU 镜像摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。若节点池配置了污点，补上对应的 toleration。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
 - 在启动节点前核对 Pod 的 ACR 拉取身份能访问 `huahuo/huahuo-funasr` 仓库。现有 `sa-huahuo-server` 的免密拉取在本次试跑返回 `insufficient_scope`。正式接入时使用已获该仓库拉取权限的身份或给 Deployment 引用对应的 `imagePullSecrets`。临时试跑凭据由 Job 单独引用并在清理时删除。
 - Worker 复用 `ALIYUN_RAM_ACCESS_KEY_ID`、`ALIYUN_RAM_ACCESS_KEY_SECRET` 及可选 `ALIYUN_RAM_SECURITY_TOKEN`。RAM 权限包含测试集群的 `cs:DescribeClusterNodePoolDetail` 和 `cs:ModifyClusterNodePool`。FunASR 使用可达的私网回调 origin，并配置相同的 `CALLBACK_SECRET` 和允许的回调 origin。使用集群内 API Service 时，先核对测试集群 NetworkPolicy 对该 FunASR Pod 的回调授权。切换算力来源或节点池前，先完成旧 Worker 的在途任务和回收。 [ACK 节点池接口](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-modifyclusternodepool)
 

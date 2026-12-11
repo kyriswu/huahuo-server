@@ -1,0 +1,39 @@
+import type pg from 'pg';
+import type { AcsComputeStatus } from '../../contracts/compute-status.js';
+import type { FunAsrComputeConfig } from '../../integrations/funasr-compute/config.js';
+import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
+
+type Activity = Pick<AcsComputeStatus, 'active' | 'queued' | 'releasing'> & { allocated: boolean };
+
+export function gpuState(activity: Activity): AcsComputeStatus['state'] {
+  if (activity.active) return 'working';
+  if (activity.queued) return 'provisioning';
+  if (activity.allocated) return 'idle';
+  return activity.releasing ? 'releasing' : 'standby';
+}
+
+// Observe durable assignments across Workers. Calling compute.status() for display would
+// advance the ACS race and could create or delete Jobs. No cloud calls belong here.
+export function gpuReporter(pool: pg.Pool, mode: Extract<FunAsrComputeConfig, { provider: 'acs' }>,
+  idleMs: number, cache: ComputeStatusCache) {
+  const { options } = mode;
+  const target = {
+    namespace: options.namespace, models: [...new Set(options.candidates.map(item => item.model))],
+    candidateCount: options.candidates.length, batchSize: options.batchSize,
+    scheduleTimeoutSeconds: options.gpuScheduleTimeoutSeconds, startupTimeoutSeconds: options.startupTimeoutSeconds,
+    idleMs, ackFallback: Boolean(mode.ackFallback),
+  };
+  return async () => {
+    // base_url is persisted only after CUDA readiness. Exclude unassigned and ACK-bound tasks.
+    const { rows: [activity] } = await pool.query<Activity>(`SELECT
+      EXISTS(SELECT 1 FROM funasr_allocations WHERE provider='acs' AND state='active') AS allocated,
+      (SELECT count(*)::int FROM funasr_allocations WHERE provider='acs' AND state='releasing') AS releasing,
+      count(*) FILTER (WHERE j.base_url IS NULL)::int AS queued,
+      count(*) FILTER (WHERE j.base_url IS NOT NULL)::int AS active
+      FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id
+      WHERE j.finished_at IS NULL AND j.ack_pool_key IS NULL AND a.provider='acs'`);
+    if (!activity) return;
+    const { queued, active, releasing } = activity;
+    await cache.publishGpu({ ...target, queued, active, releasing, state: gpuState(activity), observedAt: Date.now() });
+  };
+}

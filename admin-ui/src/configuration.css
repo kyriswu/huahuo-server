@@ -209,6 +209,26 @@
   color: #a33f2b;
 }
 
+.asr-policy {
+  display: grid;
+  gap: 8px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--color-console-line);
+}
+
+.asr-policy-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+
+.asr-policy-controls .ant-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .asr-compute-details,
 .asr-compute-target {
   display: grid;

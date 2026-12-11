@@ -1,6 +1,7 @@
 import {describe,it,expect,vi} from 'vitest';
 import type pg from 'pg';
 import {config} from '../helpers.js';
+import {gpuState} from '../../src/modules/funasr/gpu-status.js';
 import {defaults,validateValues,applyValues,rejectSecrets} from '../../src/modules/runtime-settings/registry.js';
 import {extractionConfig} from '../support/extraction-config.js';
 import {documentAckNode,nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
@@ -55,6 +56,21 @@ describe('typed runtime registry (no database/cloud)',()=>{
   for(const values of [{'tasks.retryBaseMs':5000,'tasks.retryMaxMs':1000},{'storage.maxUploadBytes':2147483649},{'unknown':true},{'tasks.maxAttempts':1.5}])expect(()=>validateValues(values,config())).toThrow('CONFIGURATION_');
   expect(()=>validateValues({'features.tagProvider':'deterministic'},{...config(),appEnv:'production'})).toThrow('CONFIGURATION_TEST_PROVIDER_FORBIDDEN');
   expect(()=>validateValues({'storage.maxUploadBytes':2000},{...config(),uploadHardMaxBytes:1000})).toThrow('CONFIGURATION_INVALID');
+ });
+ it('separates ACS standby, provisioning, CUDA-ready assignments, idle retention and release',()=>{
+  const empty={active:0,queued:0,releasing:0,allocated:false};
+  expect(gpuState(empty)).toBe('standby');
+  expect(gpuState({...empty,allocated:true,queued:1})).toBe('provisioning');
+  expect(gpuState({...empty,allocated:true,active:1,queued:1,releasing:1})).toBe('working');
+  expect(gpuState({...empty,allocated:true})).toBe('idle');
+  expect(gpuState({...empty,releasing:1})).toBe('releasing');
+ });
+ it('allows only GPU-first or the existing ACK CPU pool for new ASR tasks',()=>{
+  expect(applyValues(config(),{},1).asrComputePolicy).toBe('gpu-first');
+  expect(applyValues(config(),{'asr.computePolicy':'ack-cpu'},2).asrComputePolicy).toBe('ack-cpu');
+  for(const value of ['acs-cpu','gpu-only',true,null,{}]) {
+   expect(()=>validateValues({'asr.computePolicy':value},config())).toThrow('CONFIGURATION_INVALID');
+  }
  });
  it('creates independent default JSON snapshots',()=>{const a=defaults(),b=defaults();a['tasks.maxAttempts']=9;expect(b['tasks.maxAttempts']).toBe(3);});
  it('accepts a single multiline image prompt and rejects empty, oversized or invalid text',()=>{

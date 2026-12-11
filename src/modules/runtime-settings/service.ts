@@ -63,6 +63,7 @@ export class RuntimeSettings {
    if(!policy||this.base.billingMode!=='disabled'&&policy.mode!==this.base.billingMode)throw new DomainError(400,'CONFIGURATION_BILLING_POLICY_INVALID');
    // Keep older instances compatible with ordinary configuration saves during rollout.
    const storedValues={...values};
+   if(storedValues['asr.computePolicy']==='gpu-first')delete storedValues['asr.computePolicy'];
    if(storedValues[imageInterpretationPromptKey]===defaultImageInterpretationPrompt)delete storedValues[imageInterpretationPromptKey];
    const result=await tx.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1,updated_by=$2,updated_at=now() WHERE singleton=true RETURNING revision,updated_at',[JSON.stringify(storedValues),scope.adminId]);
    const before=Object.fromEntries(Object.keys(patch).map(key=>[key,previous[key]]));
