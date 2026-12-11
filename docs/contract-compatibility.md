@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 会员状态与积分分离（2026-12-11）
+
+[会员接口](acceptance/recorder-membership-redemption.md)在关闭计费时也可用。兑换回执不变，发放不再返回两个计费配置错误。状态查询保留 `data.membership`，没有会员记录时 `membershipId` 为 `null`。历史 P04 客户端若在该接口读取积分或消费准入，需改用 `/api/v1/account/credits`。积分接口的注册条件、响应和结算规则不变。
+
 ## 账号级基础定位（2026-12-11）
 
 [账号级接口](acceptance/basic-positioning.md)调整为题库列表、整卷提交和报告查询。`GET /api/v1/me/basic-positioning` 仅返回最近任务和报告。`POST /api/v1/me/basic-positioning/analyses` 改用题库版本、分支与完整答案，移除逐题保存和暂缓接口。已核对 Apifox 花火AI 主分支，未找到原基础定位条目，未新增。既有任务和工作区引导接口不变。

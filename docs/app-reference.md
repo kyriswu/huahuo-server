@@ -1,3 +1,7 @@
+## 会员赠送和状态（2026-12-11）
+
+本地 App `main@535fcb2` 未找到两个会员接口的调用。另只读核对远端 App 的 `lib/features/membership/data/cd_membership_repository.dart`（Git blob `368ed298a1a0b8a1e4c784506ece442e3c2c1e6f`），兑换仍只提交 `redemptionCode`，并解析 `grantId`、`levelCode`、`startsAt`、`expiresAt`。未找到当前 App 对独立状态查询的解析，尚未做真机验证。旧版依赖积分字段的查询契约变更见 [会员接口](acceptance/recorder-membership-redemption.md)。
+
 ## 基础定位（2026-12-11）
 
 只读核对 App `main@535fcb2`。登录仓库提供账号会话，自由创作页的 `_listen` 已支持听写。当前 `lib` 未找到基础定位 API 调用。按[新契约](acceptance/basic-positioning.md)，App 一次取回两套题目，按用户选择展示，在内存中收集文字并整卷提交。退出后不续答。本次未修改 App。

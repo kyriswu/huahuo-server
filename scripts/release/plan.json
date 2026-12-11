@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261211-admin-navigation",
-  "baseRevision": "42e0e7513c8887930ea5ca981635f0bc6debeb7b",
+  "id": "20261211-membership-independent",
+  "baseRevision": "155cfebb6561a040a06c933f995f80b28cbb2a74",
   "services": [
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261211-membership-independent/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "本次仅更新管理后台的导航、主题与品牌素材。"
+      "reason": "复用现有会员和兑换码表，发布期间无数据修改。"
     }
   },
   "configuration": {
@@ -28,6 +28,12 @@
     "api": true,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "automatic",
+    "impact": "测试环境计费关闭，此前未注册会员状态查询。新增只读状态查询，兑换请求与成功回执不变。现有积分、消费接口和异步任务行为不变。",
+    "steps": "只读核对会员表及唯一索引，滚动更新 API，检查健康、会员鉴权和原有积分接口开关。",
+    "recovery": "失败时核对实际镜像和发布回执，恢复上一成功 API 镜像并保留已发放权益及核销记录。"
   },
   "smoke": "health"
 }

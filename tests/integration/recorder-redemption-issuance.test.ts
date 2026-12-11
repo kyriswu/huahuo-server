@@ -57,7 +57,7 @@ describe('admin redemption code issuance against isolated PostgreSQL and Redis',
     await migrate(migrator);
     admin = await buildAdminServer({ config: adminConfig });
     api = await buildApiServer({ config: loadTestConfig('api-server', {
-      ...env, BILLING_MODE: 'development', DATABASE_URL: process.env.TEST_DATABASE_API_URL,
+      ...env, BILLING_MODE: 'disabled', DATABASE_URL: process.env.TEST_DATABASE_API_URL,
     }) });
     supervisor = await signIn(superadminId, 'superadmin');
     operator = await signIn(operatorId, 'operator');

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { lockCreditReservationTx, releaseCreditReservationTx } from './reservations.js';
-import { membershipGrantExpiry } from './membership-period.js';
+import { type AccountMembership, lockMembershipTx, membershipRow, requireMembershipUser } from '../membership/account.js';
 import { funAsrTaskKind, linkExtractionKind } from '../tasks/model.js';
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -15,26 +15,11 @@ const monthStart = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.g
 const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
 const nextMonth = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
 
-export interface GrantInput { userId: string; levelCode?: 'free'|'pilot_paid'|'pro'|'max'; status?: 'pending'|'active'|'grace_period'|'cancelled'|'expired'|'refunded'|'revoked'; source: string; grantKey: string; expiresAt?: Date | null; monthlyCredits?: bigint; }
+export interface GrantInput { userId: string; levelCode?: AccountMembership['level_code']; status?: AccountMembership['status']; source: string; grantKey: string; expiresAt?: Date | null; monthlyCredits?: bigint; }
 export interface ReserveInput { userId: string; reservationKey: string; requestedCredits: bigint; taskId?: string | null; runId?: string | null; ttlMs?: number; }
-export const recorderMembershipSource = 'recorder_card_redemption';
-
-interface AccountMembership {
- membership_id: string;
- level_code: NonNullable<GrantInput['levelCode']>;
- status: NonNullable<GrantInput['status']>;
- source: string;
- policy_version: string;
- expires_at: Date | null;
-}
-
 export class BillingService {
  constructor(readonly pool: pg.Pool, readonly config: AppConfig) {}
  private checkMode() { if (this.config.billingMode === 'disabled') throw new DomainError(503, 'BILLING_NOT_CONFIGURED'); }
- private async requireUser(tx: pg.PoolClient, userId: string) {
-  const user=await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' FOR SHARE",[userId]);
-  if(!user.rowCount)throw new DomainError(404,'USER_NOT_FOUND');
- }
  // Validate external references once at the billing write boundary. Ledger rows
  // then use the owned records loaded/created in this transaction.
  private async requireReferences(tx: pg.PoolClient,userId:string,input:{taskId?:string|null;reservationId?:string|null;runId?:string|null}) {
@@ -71,18 +56,10 @@ export class BillingService {
   if (!r.rows[0] || (this.config.billingMode === 'live' && r.rows[0].mode !== 'live') || (this.config.billingMode === 'development' && r.rows[0].mode !== 'development')) throw new DomainError(503, 'BILLING_POLICY_UNAVAILABLE');
   return r.rows[0] as {policy_version:string; mode:string; monthly_credit_limit:string; currency:string};
  }
- private async lockMembershipTx(tx: pg.PoolClient, userId: string, policyVersion: string) {
-  const inserted = await tx.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source)
-    VALUES($1,$2,'free','active',$3,'development_fixture') ON CONFLICT(user_id) DO NOTHING`,
-  [randomUUID(), userId, policyVersion]);
-  const { rows: [row] } = await tx.query<AccountMembership>(
-   'SELECT * FROM account_memberships WHERE user_id=$1 FOR UPDATE', [userId]);
-  return { row: row!, inserted: inserted.rowCount === 1 };
- }
  async ensureAccountTx(tx: pg.PoolClient, userId: string) {
-  await this.requireUser(tx,userId);
+  await requireMembershipUser(tx,userId);
   const policy = await this.policy(tx);
-  await this.lockMembershipTx(tx,userId,policy.policy_version);
+  await lockMembershipTx(tx,userId,policy.policy_version);
   const start = monthStart(), end = nextMonth(start), key = `${userId}:${policy.policy_version}:${dateOnly(start)}`;
   // The account row serializes grants. A policy switch must not grant the same month twice.
   const granted=await tx.query("SELECT lot_id FROM credit_lots WHERE user_id=$1 AND lot_kind='monthly' AND period_start=$2 LIMIT 1",[userId,dateOnly(start)]);
@@ -94,12 +71,12 @@ export class BillingService {
  async grantEntitlement(input: GrantInput) {
   this.checkMode();
   return transaction(this.pool, async tx => {
-   await this.requireUser(tx,input.userId);
+   await requireMembershipUser(tx,input.userId);
    const policy = await this.policy(tx); const level = input.levelCode ?? 'free'; const status = input.status ?? 'active';
    if ((level === 'pro' || level === 'max') && !input.expiresAt) throw new DomainError(400, 'MEMBERSHIP_EXPIRY_REQUIRED');
    if ((level === 'free' || level === 'pilot_paid') && input.expiresAt) throw new DomainError(400, 'MEMBERSHIP_EXPIRY_INVALID');
-   const {row, inserted} = await this.lockMembershipTx(tx,input.userId,policy.policy_version);
-   if (!inserted && row.source === input.source && row.policy_version === policy.policy_version) return this.membershipRow(row);
+   const {row, inserted} = await lockMembershipTx(tx,input.userId,policy.policy_version);
+   if (!inserted && row.source === input.source && row.policy_version === policy.policy_version) return membershipRow(row);
    await tx.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,updated_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT(user_id) DO UPDATE SET level_code=EXCLUDED.level_code,status=EXCLUDED.status,policy_version=EXCLUDED.policy_version,source=EXCLUDED.source,expires_at=EXCLUDED.expires_at,updated_at=now()`,
     [randomUUID(), input.userId, level, status, policy.policy_version, input.source, input.expiresAt ?? null]);
@@ -108,31 +85,8 @@ export class BillingService {
     await tx.query(`INSERT INTO credit_lots(lot_id,user_id,lot_kind,policy_version,period_start,period_end,expires_at,granted_credits,available_credits,source,grant_key)
      VALUES($1,$2,'monthly',$3,$4,$5,$5::date,$6,$6,$7,$8) ON CONFLICT(grant_key) DO NOTHING`, [randomUUID(),input.userId,policy.policy_version,dateOnly(start),dateOnly(end),input.monthlyCredits,input.source,input.grantKey]);
    }
-   const r = await tx.query('SELECT * FROM account_memberships WHERE user_id=$1', [input.userId]); return this.membershipRow(r.rows[0]);
+   const r = await tx.query('SELECT * FROM account_memberships WHERE user_id=$1', [input.userId]); return membershipRow(r.rows[0]);
   });
- }
- async grantRecorderMembershipTx(tx: pg.PoolClient, userId: string, grantDays: number) {
-  this.checkMode();
-  await this.requireUser(tx,userId);
-  const policy = await this.policy(tx);
-  const { row } = await this.lockMembershipTx(tx,userId,policy.policy_version);
-  const { rows: [period] } = await tx.query<{ starts_at: Date }>(
-   "SELECT date_trunc('milliseconds', clock_timestamp()) AS starts_at");
-  const { starts_at } = period!;
-  const expires_at = membershipGrantExpiry(starts_at, grantDays);
-  if (!expires_at) throw new DomainError(503, 'BILLING_POLICY_UNAVAILABLE');
-  const active = row.status === 'active' || row.status === 'grace_period';
-  const hasOtherMembership = row.level_code !== 'free' && (
-   row.status === 'pending'
-   || (active && (row.expires_at === null || row.expires_at > starts_at))
-   || (row.status === 'cancelled' && row.expires_at !== null && row.expires_at > starts_at)
-  );
-  if (hasOtherMembership) throw new DomainError(409,'RECORDER_MEMBERSHIP_CONFLICT');
-  const levelCode = 'pro';
-  await tx.query(`UPDATE account_memberships SET level_code=$2,status='active',policy_version=$3,
-   source=$4,expires_at=$5,updated_at=$6 WHERE user_id=$1`,
-  [userId,levelCode,policy.policy_version,recorderMembershipSource,expires_at,starts_at]);
-  return {levelCode,startsAt:starts_at,expiresAt:expires_at};
  }
  async grantPermanentCredits(userId: string, credits: bigint, source: string, grantKey: string) {
   if (credits <= 0n) throw new DomainError(400, 'BILLING_AMOUNT_INVALID'); this.checkMode();
@@ -143,13 +97,6 @@ export class BillingService {
    return { granted: r.rowCount === 1, credits: asJson(credits) };
   });
  }
- private membershipRow(row: Record<string, unknown> | AccountMembership) {
-  const expiresAt = iso(row.expires_at as Date | string | null);
-  const status = (row.status === 'active' || row.status === 'grace_period') && expiresAt && Date.parse(expiresAt) <= Date.now()
-   ? 'expired' : String(row.status);
-  return {membershipId:String(row.membership_id),levelCode:String(row.level_code),status,expiresAt};
- }
- async membership(scope: Scope) { return this.creditSummary(scope); }
  async creditSummary(scope: Scope) { this.checkMode(); return transaction(this.pool, async tx => {
   await assertScope(tx,scope);
   const p=await this.ensureAccountTx(tx,scope.userId), m=(await tx.query('SELECT * FROM account_memberships WHERE user_id=$1',[scope.userId])).rows[0];
@@ -158,7 +105,7 @@ export class BillingService {
   const uncovered=(await tx.query('SELECT coalesce(sum(uncovered_credits),0)::text n FROM usage_periods WHERE user_id=$1',[scope.userId])).rows[0].n;
   const monthlyCredit={policyVersion:p.policy_version,quotaCredits:asJson(asBig(p.monthly_credit_limit)),periodStart:dateIso(monthly.period_start),periodEnd:dateIso(monthly.period_end),availableCredits:asJson(asBig(monthly.available_credits)),reservedCredits:asJson(asBig(monthly.reserved_credits)),settledCredits:asJson(asBig(monthly.settled_credits)),expiresAt:iso(monthly.expires_at)};
   const permanentLots=await tx.query("SELECT lot_id,source,granted_credits,available_credits,reserved_credits,created_at,expires_at FROM credit_lots WHERE user_id=$1 AND lot_kind='permanent' ORDER BY created_at DESC",[scope.userId]);
-  return {membership:this.membershipRow(m),monthlyCredit,permanentCredit:{availableCredits:asJson(asBig(permanent.available)),reservedCredits:asJson(asBig(permanent.reserved)),lots:permanentLots.rows.map(l=>({lotId:l.lot_id,originKind:l.source==='development_fixture'?'admin_grant':l.source,originalCredits:asJson(asBig(l.granted_credits)),availableCredits:asJson(asBig(l.available_credits)),reservedCredits:asJson(asBig(l.reserved_credits)),createdAt:iso(l.created_at),expiresAt:null})),nextCursor:null},account:{runAdmission:asBig(uncovered)>0n?'blocked_uncovered_credit':'allowed',outstandingUncoveredCredits:asJson(asBig(uncovered))}};
+  return {membership:membershipRow(m),monthlyCredit,permanentCredit:{availableCredits:asJson(asBig(permanent.available)),reservedCredits:asJson(asBig(permanent.reserved)),lots:permanentLots.rows.map(l=>({lotId:l.lot_id,originKind:l.source==='development_fixture'?'admin_grant':l.source,originalCredits:asJson(asBig(l.granted_credits)),availableCredits:asJson(asBig(l.available_credits)),reservedCredits:asJson(asBig(l.reserved_credits)),createdAt:iso(l.created_at),expiresAt:null})),nextCursor:null},account:{runAdmission:asBig(uncovered)>0n?'blocked_uncovered_credit':'allowed',outstandingUncoveredCredits:asJson(asBig(uncovered))}};
  }); }
  async quotaSummary(scope: Scope) { this.checkMode(); return transaction(this.pool, async tx => {
   await assertScope(tx,scope);
