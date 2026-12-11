@@ -16,8 +16,12 @@ interface ContentAssetIndexRow {
  created_at: Date;
  updated_at: Date;
  revision: string | null;
- content: string | null;
+ content?: string | null;
+ has_content?: boolean;
 }
+type SourceRead = 'full' | 'status';
+// Match String.trim() for assets whose saved body consists only of whitespace.
+const trimCharacters = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 export const uuidFor=(value:string)=>{const h=digest(value);return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;};
 export async function createBuild(tx:pg.PoolClient,source:KbSource,taskId:string,snapshot:KbSnapshot):Promise<KbBuild>{
  const {builds,chunks}=tablesForSource(source.type);
@@ -35,16 +39,24 @@ export async function createBuild(tx:pg.PoolClient,source:KbSource,taskId:string
  }
  return row;
 }
-export async function sourceState(tx:pg.PoolClient,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
+export async function sourceState(tx:pg.PoolClient,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];
  if(build.source_type==='content_asset'){
-  const row=(await tx.query<ContentAssetIndexRow>(`SELECT asset.state,asset.processing_status,asset.asset_kind,asset.created_at,asset.updated_at,p.part_revision_id::text AS revision,p.content_markdown AS content
+  const statusOnly=read==='status';
+  const projection=statusOnly ? 'coalesce(octet_length(btrim(p.content_markdown, $3)) > 0, false) AS has_content' : 'p.content_markdown AS content';
+  const assetParams=params.slice(0,2);
+  if(statusOnly)assetParams.push(trimCharacters);
+  const row=(await tx.query<ContentAssetIndexRow>(`SELECT asset.state,asset.processing_status,asset.asset_kind,asset.created_at,asset.updated_at,p.part_revision_id::text AS revision,${projection}
    FROM content_assets asset
    JOIN users u ON u.id=asset.user_id AND u.status='active' AND u.deleted_at IS NULL
    LEFT JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
-   WHERE asset.content_asset_id=$1 AND asset.user_id=$2 ${lock?'FOR UPDATE OF asset':''}`,params.slice(0,2))).rows[0];
+   WHERE asset.content_asset_id=$1 AND asset.user_id=$2 ${lock?'FOR UPDATE OF asset':''}`,assetParams)).rows[0];
   if(!row)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-  return {revision:row.revision??'',content:row.content??'',deleted:row.state!=='active'||row.processing_status!=='ready'||!String(row.content??'').trim(),format:'markdown',assetMetadata:{assetKind:row.asset_kind,createdAt:row.created_at.getTime(),updatedAt:row.updated_at.getTime()}};
+  const content=row.content??'';
+  const hasContent=statusOnly ? row.has_content : !!content.trim();
+  return {revision:row.revision??'',...(statusOnly?{}:{content}),
+   deleted:row.state!=='active'||row.processing_status!=='ready'||!hasContent,format:'markdown',
+   assetMetadata:{assetKind:row.asset_kind,createdAt:row.created_at.getTime(),updatedAt:row.updated_at.getTime()}};
  }
  if(build.source_type==='file'){
   const row=(await tx.query(`SELECT v.content_hash AS revision,v.canonical_content_uri AS uri,v.deleted_at,v.status,v.active

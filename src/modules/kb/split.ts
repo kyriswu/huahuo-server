@@ -48,6 +48,9 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
   const chunks:KbDraft[]=[];
   if(mode==='hybrid'&&!options.tokenizer)throw new Error('KB_TOKENIZER_REQUIRED');
   for(const range of ranges){
+    // An isolated long URL can straddle a chunk boundary and leave a searchable tail.
+    if(mode==='hybrid'&&range.sourceEnd-range.sourceStart>max
+      &&!embeddingText(content.slice(range.sourceStart,range.sourceEnd),range.headingPath).trim())continue;
     let cursor=range.sourceStart;
     while(cursor<range.sourceEnd){
       const previous=chunks.at(-1);
@@ -76,5 +79,7 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
       cursor=end;
     }
   }
-  return {chunks,...(structure?{structure}:{})};
+  const searchable=mode==='hybrid'?chunks.filter(chunk=>chunk.embeddingText.trim()):chunks;
+  searchable.forEach((chunk,ordinal)=>{chunk.ordinal=ordinal;});
+  return {chunks:searchable,...(structure?{structure}:{})};
 }
