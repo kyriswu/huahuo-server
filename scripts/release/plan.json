@@ -1,24 +1,35 @@
 {
   "version": 1,
-  "id": "20261211-admin-navigation",
-  "baseRevision": "42e0e7513c8887930ea5ca981635f0bc6debeb7b",
-  "services": [
-    "admin"
-  ],
+  "id": "20261211-rag-zilliz",
+  "baseRevision": "05efb453cf81884b17c5c5e9e4af1c1e0912cb21",
+  "services": ["api-server", "worker"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "本次仅更新管理后台的导航、主题与品牌素材。"
+      "reason": "RAG 连接现有测试集合，按完整集合名选择索引。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {"key": "MILVUS_ADDRESS", "operation": "add", "roles": ["api-server", "worker"], "required": true, "hasDefault": false},
+      {"key": "MILVUS_TOKEN", "operation": "add", "roles": ["api-server", "worker"], "required": true, "hasDefault": false},
+      {"key": "MILVUS_DATABASE", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true},
+      {"key": "MILVUS_TLS", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true},
+      {"key": "MILVUS_CREATE_IF_MISSING", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true},
+      {"key": "KB_CONTENT_ASSET_HYBRID_COLLECTION", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true},
+      {"key": "RAG_PROVIDER_MODE", "operation": "change", "roles": ["api-server", "worker"], "required": true, "hasDefault": false},
+      {"key": "RAG_EMBEDDING_BASE_URL", "operation": "add", "roles": ["api-server", "worker"], "required": true, "hasDefault": false},
+      {"key": "RAG_EMBEDDING_API_KEY", "operation": "add", "roles": ["api-server", "worker"], "required": true, "hasDefault": false}
+    ],
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "deploy/k8s/config/api.env.example", "deploy/k8s/config/admin.env.example", "deploy/k8s/manifests/worker.yaml"],
+    "verifyFile": "scripts/release/changes/20261211-rag-zilliz/verify-config.mjs"
   },
-  "dependencies": [],
+  "dependencies": [
+    {"name": "rag-zilliz", "checkFile": "scripts/release/changes/20261211-rag-zilliz/verify-external.mjs"}
+  ],
   "backfill": {
     "required": false,
     "reference": null
@@ -28,6 +39,12 @@
     "api": true,
     "tasks": true,
     "configuration": true
+  },
+  "rollout": {
+    "mode": "staged",
+    "impact": "API 和 Worker 使用同一测试集合和 Embedding 服务。",
+    "steps": "预置现有 ConfigMap 和 Secret 的键引用，验证候选配置与集合后逐个更新 Worker 和 API。",
+    "recovery": "核对并恢复配置，按照当前笔记修订重新登记索引。"
   },
   "smoke": "health"
 }

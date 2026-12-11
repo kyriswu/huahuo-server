@@ -27,7 +27,6 @@ export function snapshotForSource(config:AppConfig,sourceType:KbSourceType,forma
   snapshot.indexLayout='sparse-v1';
   snapshot.accountScope=true;
   snapshot.assetMetadata=true;
-  snapshot.target={...target,collection:target.collection+'_asset_v2'};
   snapshot.configHash=indexIdentityHash(snapshot);
  }else if(config.kb.indexLayout==='sparse-v1'){
   snapshot.pointIdentityHash=snapshot.configHash;

@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../../src/config/config.js';
 import { digest } from '../../src/lib/crypto.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
-import { config } from '../helpers.js';
+import { config, env } from '../helpers.js';
 
 const examples = ['.env.example', '.env.compose.local.example', '.env.compose.cloud.example', '.env.host.example',
   'specs/backend-plan/examples/.env.compose.local.example', 'specs/backend-plan/examples/.env.compose.cloud.example'];
@@ -41,7 +42,7 @@ describe('knowledge deployment configuration contract', () => {
     expect(document.mode).toBe('keyword');
     const { accountScope, assetMetadata, indexLayout, pointIdentityHash, ...stableAsset } = asset;
     expect({accountScope,assetMetadata,indexLayout}).toEqual({accountScope:true,assetMetadata:true,indexLayout:'sparse-v1'});
-    expect(asset.target.collection).toBe(settings.kb.contentAssetCollection+'_asset_v2');
+    expect(asset.target.collection).toBe(settings.kb.contentAssetCollection);
     expect(asset.configHash).not.toBe(pointIdentityHash);
     expect(pointIdentityHash).toBe(digest(JSON.stringify({
       ...stableAsset, mode: 'content-asset-hybrid',
@@ -51,5 +52,16 @@ describe('knowledge deployment configuration contract', () => {
       ...document, mode: 'document-keyword', configHash: '',
     })));
     expect(snapshotForSource(settings, 'text', 'markdown')).toEqual(document);
+  });
+
+  it('uses the configured physical asset collection name and accepts a token over TLS', () => {
+    const settings = loadConfig('worker', {
+      ...env, KB_CONTENT_ASSET_HYBRID_COLLECTION: 'existing_assets',
+      MILVUS_ADDRESS: 'milvus.example.test:19530', MILVUS_TOKEN: 'test-key',
+    });
+    expect(snapshotForSource(settings, 'content_asset', 'markdown').target.collection).toBe('existing_assets');
+    expect(settings.milvus).toMatchObject({ token: 'test-key', tls: true });
+    expect(() => loadConfig('worker', { ...env, MILVUS_TOKEN: 'test-key', MILVUS_TLS: 'false' }))
+      .toThrow('INVALID_CONFIG:MILVUS_TOKEN');
   });
 });

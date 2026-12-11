@@ -51,6 +51,18 @@ spec:
             - secretRef:
                 name: huahuo-worker-env
           env:
+            - name: MILVUS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-api-env
+                  key: MILVUS_TOKEN
+                  optional: true
+            - name: RAG_EMBEDDING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-api-env
+                  key: RAG_EMBEDDING_API_KEY
+                  optional: true
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

@@ -6,7 +6,7 @@
 
 | 来源 | 索引模式 | 现有处理 | 默认集合 |
 | --- | --- | --- | --- |
-| 资产正文 | `hybrid` | 保存当前 raw，按配置创建 Task/Outbox，分段、Embedding、写索引 | `huahuo_kb_content_asset_hybrid_chunks_asset_v2` |
+| 资产正文 | `hybrid` | 保存当前 raw，按配置创建 Task/Outbox，分段、Embedding、写索引 | `huahuo_kb_content_asset_hybrid_chunks` |
 | OSS 文件 | `keyword` | 外部解析器读取 OSS URL，保存规范正文、目录与图片回执，分段写入 | `huahuo_kb_keyword_chunks` |
 | 独立导入文本 | `keyword` | 保存原文，按现有分段规则写入 | `huahuo_kb_keyword_chunks` |
 
@@ -34,9 +34,11 @@ Embedding仍用现有百炼同步接口，单HTTP批次最多20条；输入预�
 
 ## Zilliz Cloud 连接
 
-使用 Zilliz Cloud 作为索引目标时，API 和 Worker 沿用 Node.js SDK `2.6.17`，通过 gRPC 连接。在私有环境文件中设置集群的公网 `MILVUS_ADDRESS`、`MILVUS_TLS=true` 和该集群的 `MILVUS_USERNAME`、`MILVUS_PASSWORD`。
+使用 Zilliz Cloud 作为索引目标时，API 和 Worker 沿用 Node.js SDK `2.6.17`，通过 gRPC 连接。在私有环境文件中设置集群的 `MILVUS_ADDRESS` 和 `MILVUS_TLS=true`。通过 `MILVUS_TOKEN` 设置 Zilliz API Key，或提供该集群的 `MILVUS_USERNAME` 与 `MILVUS_PASSWORD`。
 
 已发布的构建快照绑定原来的 Milvus 连接标识、数据库和集合。对于已有索引的环境，切换前需要在新目标重建并发布索引，使用已发布的快照验证 RAG 查询。
+
+测试 ACK 的 RAG 非敏感参数由已有的 `huahuo-config` 提供。`MILVUS_TOKEN` 和 `RAG_EMBEDDING_API_KEY` 保存在已有的 `huahuo-api-env` Secret。API 通过 `envFrom` 读取，Worker 分别引用两个键。轮换时更新该 Secret，逐个滚动 Worker 和 API。
 
 
 ## 0021 集合名称切换
@@ -64,7 +66,7 @@ pnpm test:integration --milvus 创建本项目独立临时 PostgreSQL/Redis/Milv
 
 ## 0025 资产按元数据直接召回
 
-资产统一使用 `_asset_v2` 集合。九字段和 API 条件见[资产搜索集合](../content-assets.md#资产搜索集合)。独立文档的集合布局由已有配置决定。
+0025 切换时曾使用带 `_asset_v2` 后缀的集合。当前运行配置使用完整集合名。仍在使用旧集合的部署应把现有物理名称填入 `KB_CONTENT_ASSET_HYBRID_COLLECTION`，直至完成新目标的索引切换。九字段和 API 条件见[资产搜索集合](../content-assets.md#资产搜索集合)。独立文档的集合布局由已有配置决定。
 
 1. 在已授权的目标和维护窗口内预建、加载新集合，并核对运行角色访问权限。候选构建可用 `MILVUS_CREATE_IF_MISSING=true pnpm rag:verify-milvus --asset-only` 准备新集合，此命令不重建旧集合或调用模型。运行服务仍使用已审的 Milvus 配置。
 2. 本次测试／开发共享库只读盘点确认没有旧资产、正文和索引构建。排空旧写入方后再次确认资产及关联仍为空，再应用 0024、0025。迁移不调度旧资产重建。

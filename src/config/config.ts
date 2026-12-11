@@ -61,6 +61,7 @@ export interface AppConfig {
 }
 export interface MilvusConfig {
   address?: string;
+  token?: string;
   username?: string;
   password?: string;
   database: string;
@@ -211,10 +212,12 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     documentCollection: env.KB_DOCUMENT_KEYWORD_COLLECTION?.trim() || 'huahuo_kb_keyword_chunks',
   };
   if(kb.contentAssetCollection===kb.documentCollection||![kb.contentAssetCollection,kb.documentCollection].every(v=>/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(v)))fail('KB_COLLECTIONS');
-  const assetIndexName=kb.contentAssetCollection+'_asset_v2';
   const documentIndexName=kb.documentCollection+(indexLayout==='sparse-v1'?'_sparse_v1':'');
-  if(assetIndexName.length>255||assetIndexName===documentIndexName)fail('KB_COLLECTIONS');
-  if(indexLayout==='sparse-v1'&&[kb.contentAssetCollection,kb.documentCollection].some(name=>name.length>245||name.endsWith('_sparse_v1')))fail('KB_COLLECTIONS');
+  if(kb.contentAssetCollection===documentIndexName||documentIndexName.length>255)fail('KB_COLLECTIONS');
+  if(indexLayout==='sparse-v1'&&kb.documentCollection.endsWith('_sparse_v1'))fail('KB_COLLECTIONS');
+  const milvusTls = bool('MILVUS_TLS', true);
+  const milvusToken = env.MILVUS_TOKEN?.trim();
+  if (milvusToken && (!milvusTls || !/^[!-~]+$/u.test(milvusToken))) fail('MILVUS_TOKEN');
   const maxUploadBytes=100*1024*1024;
   const uploadHardMaxBytes=integer('HTTP_UPLOAD_HARD_MAX_BYTES',2*1024*1024*1024,100*1024*1024,2*1024*1024*1024);
   const httpRequestTimeoutMs=integer('HTTP_REQUEST_TIMEOUT_MS',60_000,1_000,600_000);
@@ -300,10 +303,11 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000', tagExtractorProvider,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
+      ...(milvusToken ? { token: milvusToken } : {}),
       ...(env.MILVUS_USERNAME?.trim() ? { username: env.MILVUS_USERNAME.trim() } : {}),
       ...(env.MILVUS_PASSWORD?.trim() ? { password: env.MILVUS_PASSWORD.trim() } : {}),
       database: env.MILVUS_DATABASE?.trim() || 'default',
-      tls: bool('MILVUS_TLS', true),
+      tls: milvusTls,
       createIfMissing: bool('MILVUS_CREATE_IF_MISSING', false),
       searchConcurrency: 50,
       denseCandidates: 20,

@@ -72,7 +72,8 @@ class AsyncGate {
   }
 }
 export function createMilvusClient(config: MilvusConfig): MilvusClient {
-  const client = new MilvusClient({ address: config.address!, username: config.username!, password: config.password!, database: config.database, timeout: 15_000, maxRetries: 2, ssl: config.tls, logLevel: 'error', pool: { min: Math.min(2, config.searchConcurrency), max: config.searchConcurrency } });
+  const credentials = config.token ? { token: config.token } : { username: config.username, password: config.password };
+  const client = new MilvusClient({ address: config.address!, ...credentials, database: config.database, timeout: 15_000, maxRetries: 2, ssl: config.tls, logLevel: 'error', pool: { min: Math.min(2, config.searchConcurrency), max: config.searchConcurrency } });
   void client.connectPromise.catch(() => undefined);
   return client;
 }
@@ -92,7 +93,7 @@ class MilvusIndexDriver {
   this.collection=config.collection;this.gate=new AsyncGate(config.searchConcurrency);
   if(!Number.isSafeInteger(config.maxContentChars)||config.maxContentChars<1||config.maxContentChars>65535)incompatible('Invalid content limit');
   if(!Number.isSafeInteger(config.dimensions??1024)||(config.dimensions??1024)<1||(config.dimensions??1024)>65536)incompatible('Invalid vector dimensions');
-  if(!config.address||!config.username||!config.password)throw new MilvusError('MILVUS_CONFIG_INVALID','Milvus connection configuration is incomplete',false);
+  if(!config.address||!(config.token?config.tls:config.username&&config.password))throw new MilvusError('MILVUS_CONFIG_INVALID','Milvus connection configuration is incomplete',false);
  }
   async connect(): Promise<void> {
     if (this.closed) throw new MilvusError('MILVUS_CLIENT_CLOSED', 'Milvus client is closed', false);
