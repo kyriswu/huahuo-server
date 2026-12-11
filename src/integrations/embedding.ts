@@ -12,7 +12,7 @@ function retryableStatus(status:number){return status===408||status===425||statu
 function sleep(ms:number){return new Promise<void>(resolve=>setTimeout(resolve,ms));}
 function vectors(data:unknown,count:number,dimensions:number):number[][]{
   if(!Array.isArray(data)||data.length!==count)throw new EmbeddingError('EMBEDDING_RESPONSE_INVALID',`Embedding count mismatch: expected ${count}`,false);
-  const indexed=data.map((item:any)=>({index:item?.text_index,embedding:item?.embedding}));
+  const indexed=data.map((item:any)=>({index:item?.text_index??item?.index,embedding:item?.embedding}));
   if(new Set(indexed.map(v=>v.index)).size!==count||indexed.some(v=>!Number.isInteger(v.index)||v.index<0||v.index>=count))throw new EmbeddingError('EMBEDDING_RESPONSE_INVALID','Embedding indexes are invalid',false);
   indexed.sort((a,b)=>a.index-b.index);
   const result=indexed.map((v,i)=>{if(!Array.isArray(v.embedding)||v.embedding.some((n:any)=>typeof n!=='number'||!Number.isFinite(n)))throw new EmbeddingError('EMBEDDING_RESPONSE_INVALID',`Embedding ${i} is not finite`,false);if(v.embedding.length!==dimensions)throw new EmbeddingError('EMBEDDING_DIMENSION_MISMATCH',`Expected ${dimensions} dimensions, got ${v.embedding.length}`,false);return v.embedding as number[];});
