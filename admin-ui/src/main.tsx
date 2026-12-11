@@ -2,6 +2,7 @@ import { Alert, Button, ConfigProvider, Form, Input, Spin, type ThemeConfig } fr
 import zhCN from 'antd/locale/zh_CN';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import brandGlass from './brand/brand-glass.jpg';
 import { AdminApiError, adminRequest, getSession, login, logout, type AdminSession, type Credentials } from './session';
 import { AdminConsole, Brand } from './console';
 import './style.css';
@@ -11,16 +12,7 @@ function SignInFrame({ children }: { children: ReactNode }) {
     <main className="signin-layout">
       <div className="signin-brand-panel">
         <Brand />
-        <svg className="signin-art" aria-hidden="true" viewBox="0 0 440 440" fill="none">
-          <path className="signin-art-guide" d="M220 16v408M16 220h408" />
-          <path className="signin-art-outline" d="M220 24 275 165l141 55-141 55-55 141-55-141L24 220l141-55 55-141Z" />
-          <path className="signin-art-middle" d="M220 76c11 91 53 133 144 144-91 11-133 53-144 144-11-91-53-133-144-144 91-11 133-53 144-144Z" />
-          <path className="signin-art-core" d="M220 129 246 194l65 26-65 26-26 65-26-65-65-26 65-26 26-65Z" />
-          <circle className="signin-art-endpoints" cx="220" cy="24" r="3" />
-          <circle className="signin-art-endpoints" cx="416" cy="220" r="3" />
-          <circle className="signin-art-endpoints" cx="220" cy="416" r="3" />
-          <circle className="signin-art-endpoints" cx="24" cy="220" r="3" />
-        </svg>
+        <img className="signin-art" src={brandGlass} alt="" width={420} height={420} />
       </div>
       <div className="signin-content">
         <div className="signin-inner">{children}</div>
@@ -173,21 +165,22 @@ function AdminApp() {
 const root = document.getElementById('root');
 if (!root) throw new Error('Admin UI root is missing');
 
-const controlBorder = '#938a7e';
+const controlBorder = '#828f94';
+const accent = '#8c4813';
 
 const theme: ThemeConfig = {
   token: {
-    colorPrimary: '#a33f2b',
-    colorPrimaryHover: '#893322',
-    colorPrimaryActive: '#742a1b',
-    colorPrimaryBg: '#f8eae5',
-    colorText: '#252320',
-    colorTextSecondary: '#625e57',
-    colorTextPlaceholder: '#6c665e',
-    colorBorder: '#d9d4cb',
-    colorBorderSecondary: '#e7e2da',
-    colorBgLayout: '#f6f5f2',
-    colorFillAlter: '#f6f5f2',
+    colorPrimary: accent,
+    colorPrimaryHover: '#773d10',
+    colorPrimaryActive: '#65340e',
+    colorPrimaryBg: '#fff1e1',
+    colorText: '#252e34',
+    colorTextSecondary: '#526068',
+    colorTextPlaceholder: '#617077',
+    colorBorder: '#d3dfe1',
+    colorBorderSecondary: '#dfe7e8',
+    colorBgLayout: '#f0f4f5',
+    colorFillAlter: '#f3f6f6',
     colorSuccess: '#287050',
     colorWarning: '#8c581d',
     colorError: '#ae392c',
@@ -200,7 +193,7 @@ const theme: ThemeConfig = {
   },
   components: {
     Button: { primaryShadow: 'none', defaultShadow: 'none' },
-    Input: { colorBorder: controlBorder, activeBorderColor: '#a33f2b', hoverBorderColor: '#746b60', activeShadow: '0 0 0 2px #a33f2b22' },
+    Input: { colorBorder: controlBorder, activeBorderColor: accent, hoverBorderColor: '#64747b', activeShadow: '0 0 0 2px #8c481322' },
     InputNumber: { colorBorder: controlBorder },
     Select: { colorBorder: controlBorder },
   },

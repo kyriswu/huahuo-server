@@ -2,6 +2,7 @@ import { Alert, Button } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AppConfigsPage } from './app-configs';
+import brandMark from './brand/brand-mark.svg';
 import { ConfigurationPage } from './configuration';
 import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
@@ -12,7 +13,7 @@ import { UserManagement } from './users';
 const sidebarPreferenceKey = 'huahuo.admin.sidebar.collapsed';
 
 const pages = {
-  users: { label: '用户管理', icon: 'users' },
+  users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
@@ -21,6 +22,16 @@ const pages = {
 } as const;
 
 type AdminPage = keyof typeof pages;
+
+const categories = [
+  { id: 'users', label: '用户', heading: '用户管理', icon: 'users', pages: ['users'] },
+  { id: 'operations', label: '运营', heading: '运营管理', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
+  { id: 'configuration', label: '配置', heading: '后台配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
+] as const;
+
+function canOpenPage(page: AdminPage, canManageCodes: boolean) {
+  return page !== 'redemption-codes' || canManageCodes;
+}
 
 function currentPage(): AdminPage {
   const hash = window.location.hash.slice(1);
@@ -38,29 +49,55 @@ function readSidebarPreference() {
 export function Brand() {
   return (
     <div className="console-brand">
-      <span className="brand-mark">
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" width="20" height="20">
-          <path d="M12 1.5 14.9 9.1 22.5 12l-7.6 2.9-2.9 7.6-2.9-7.6L1.5 12l7.6-2.9L12 1.5Z" />
-        </svg>
-      </span>
-      <span className="brand-name">花火<span className="brand-qualifier">管理后台</span></span>
+      <img className="brand-mark" src={brandMark} alt="" width={34} height={34} />
+      <span className="brand-name">花火</span>
+      <span className="brand-qualifier">管理后台</span>
     </div>
   );
 }
 
-function WorkspaceNavigation({ page, canManageCodes }: { page: AdminPage; canManageCodes: boolean }) {
+type Category = typeof categories[number];
+
+function CategoryNavigation({ category, page, canManageCodes }: {
+  category: Category;
+  page: AdminPage;
+  canManageCodes: boolean;
+}) {
   return (
-    <aside id="workspace-sidebar" className="console-sidebar">
-      <div className="sidebar-brand"><Brand /></div>
-      <nav aria-label="管理后台导航" className="console-nav">
-        {Object.entries(pages).filter(([key]) => key !== 'redemption-codes' || canManageCodes).map(([key, { label, icon }]) => (
-          <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined} title={label}>
-            <Icon name={icon} />
-            <span>{label}</span>
+    <nav aria-label="后台分类" className="console-category-nav">
+      {categories.map(item => {
+        const active = item.id === category.id;
+        const target = active ? page : item.pages.find(key => canOpenPage(key, canManageCodes));
+        if (!target) return null;
+        return (
+          <a key={item.id} href={`#${target}`} aria-current={active ? 'true' : undefined}>
+            <Icon name={item.icon} size={21} />
+            <span>{item.label}</span>
           </a>
-        ))}
-      </nav>
-    </aside>
+        );
+      })}
+    </nav>
+  );
+}
+
+function ModuleNavigation({ category, page, canManageCodes }: {
+  category: Category;
+  page: AdminPage;
+  canManageCodes: boolean;
+}) {
+  return (
+    <nav id="workspace-sidebar" aria-label={category.heading} className="console-module-nav">
+      <p className="module-heading">{category.heading}</p>
+      {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => {
+        const { label, icon } = pages[key];
+        return (
+          <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined} title={label}>
+            <Icon name={icon} size={17} />
+            <span className="module-label">{label}</span>
+          </a>
+        );
+      })}
+    </nav>
   );
 }
 
@@ -77,7 +114,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPreference);
   const [requestedPage, setRequestedPage] = useState(currentPage);
   const canManageCodes = admin.role === 'superadmin';
-  const page = requestedPage === 'redemption-codes' && !canManageCodes ? 'users' : requestedPage;
+  const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
+  const category = categories.find(item => item.pages.some(key => key === page)) ?? categories[0];
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -99,7 +137,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
     }
   }
 
-  const toggleLabel = sidebarCollapsed ? '展开侧栏' : '收起侧栏';
+  const toggleLabel = sidebarCollapsed ? '展开模块导航' : '收起模块导航';
 
   return (
     <div className="console-shell" data-collapsed={sidebarCollapsed}>
@@ -108,13 +146,10 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         content.current?.focus();
       }}>跳到主要内容</a>
       <header className="console-topbar">
-        <div className="topbar-brand"><Brand /></div>
-        <div className="topbar-location">
+        <div className="topbar-start">
+          <Brand />
           <Button type="text" className="sidebar-toggle" aria-controls="workspace-sidebar" aria-expanded={!sidebarCollapsed}
             aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar} icon={<Icon name="sidebar" />} />
-          <span className="topbar-workspace">管理后台</span>
-          <span aria-hidden="true" className="topbar-slash">/</span>
-          <span className="topbar-page">{pages[page].label}</span>
         </div>
         <div className="topbar-account">
           <div className="account-identity">
@@ -128,17 +163,23 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         </div>
       </header>
 
-      <WorkspaceNavigation page={page} canManageCodes={canManageCodes} />
+      <CategoryNavigation category={category} page={page} canManageCodes={canManageCodes} />
 
-      <main id="admin-main" ref={content} tabIndex={-1} className="console-content">
-        {error && <Alert type="error" showIcon title={error} />}
-        {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
-        {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-      </main>
+      <div className="console-workspace">
+        <aside className="console-sidebar">
+          <ModuleNavigation category={category} page={page} canManageCodes={canManageCodes} />
+        </aside>
+
+        <main id="admin-main" ref={content} tabIndex={-1} className="console-content">
+          {error && <Alert type="error" showIcon title={error} />}
+          {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
+          {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+          {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+          {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+          {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+          {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        </main>
+      </div>
     </div>
   );
 }

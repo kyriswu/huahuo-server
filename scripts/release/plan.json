@@ -1,28 +1,16 @@
 {
   "version": 1,
-  "id": "20261211-basic-positioning",
-  "baseRevision": "c2ce0e3de528547e0c73f7e02812a13effd8e0d1",
+  "id": "20261211-admin-navigation",
+  "baseRevision": "42e0e7513c8887930ea5ca981635f0bc6debeb7b",
   "services": [
-    "api-server",
-    "admin",
-    "worker",
-    "scheduler"
+    "admin"
   ],
   "database": {
-    "migrations": [
-      "0033_basic_positioning.sql",
-      "0034_basic_positioning_question_list.sql",
-      "0035_retire_basic_positioning_drafts.sql"
-    ],
-    "preflightSql": "scripts/release/changes/20261211-basic-positioning/preflight-db.sql",
-    "preflightThrough": "0033_basic_positioning.sql",
-    "verifySql": "scripts/release/changes/20261211-basic-positioning/verify-db.sql",
-    "compatibilityEvidence": {
-      "retiredCallers": "测试候选基线 c2ce0e3（Worker、Scheduler、API、Admin）和 44424d4（H5）均无基础定位草稿读写和相关任务。0033 同批新建空表，0034 迁移标记后不再读写草稿。0035 锁表检查，非空或存在依赖即停止。旧定位分支未部署，当前 App 无旧调用。"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "0033 创建三表，写入初版题库与停用模板，0034 切换到两套 v2 题目并在分析表标记生效报告。0035 仅删除同批创建的空草稿表。无历史用户数据回填，任务约束校验需扫描 tasks。"
+      "mode": "none",
+      "reason": "本次仅更新管理后台的导航、主题与品牌素材。"
     }
   },
   "configuration": {
@@ -40,12 +28,6 @@
     "api": true,
     "tasks": true,
     "configuration": true
-  },
-  "rollout": {
-    "mode": "staged",
-    "impact": "新增账号级题库、整卷提交、报告与管理端模板。通用任务接口和工作区引导不变。保持基础定位模板停用，避免旧 Worker 收到新任务。H5 保持现有镜像。",
-    "steps": "核对上次 ACK 成功记录、各角色镜像和 0032 账本。按迁移器锁和语句超时执行 0033 至 0035，校验索引、权限、零外键及草稿表已移除。按 Worker、Scheduler、API、Admin 顺序更新并核对健康状态。真实模板另行联调和启用。",
-    "recovery": "保持模板停用。若空表保护触发，停止并核对数据来源，不清表。核实已提交迁移与工作负载镜像，保留账本，从失败阶段向前恢复。"
   },
   "smoke": "health"
 }
