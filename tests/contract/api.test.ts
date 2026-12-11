@@ -74,7 +74,16 @@ describe('HTTP routes and response envelope (no Dart runtime)',()=>{
    expect((await app.inject({method:'POST',url:'/api/v1/auth/login',headers:{'content-type':'application/json'},payload:'{broken'})).statusCode).toBe(400);
   }finally{await app.close();}
  });
- it('registers P04 billing paths only under explicit development policy',async()=>{
+ it('keeps membership routes independent of billing without exposing credit or usage routes', async () => {
+  const app = await buildApiServer({config:{...config(),billingMode:'disabled'},dependencies:dependencies()});
+  try {
+   await app.ready();
+   const paths = Object.keys(app.swagger().paths ?? {});
+   expect(paths).toEqual(expect.arrayContaining(['/api/v1/membership', '/api/v1/membership/redemptions']));
+   for (const path of ['/api/v1/account/credits', '/api/v1/home', '/api/v1/runs/{runId}/usage']) expect(paths).not.toContain(path);
+  } finally { await app.close(); }
+ });
+ it('registers P04 billing paths under explicit development policy',async()=>{
   const app=await buildApiServer({config:{...config(),billingMode:'development',billingPolicyVersion:'credit-policy-v1'},dependencies:dependencies()});
   try { await app.ready(); expect(Object.keys(app.swagger().paths ?? {})).toEqual(expect.arrayContaining(['/api/v1/membership','/api/v1/account/credits','/api/v1/home','/api/v1/runs/{runId}/usage'])); }
   finally { await app.close(); }

@@ -90,10 +90,74 @@ describe('independent membership redemption against isolated PostgreSQL and Redi
     expect(unavailable.statusCode).toBe(404);
     expect(unavailable.json().error.code).toBe('RECORDER_REDEMPTION_UNAVAILABLE');
 
-    const disabled = await redeem(user, code, disabledApi);
-    expect(disabled.statusCode).toBe(503);
-    expect(disabled.json().error.code).toBe('BILLING_NOT_CONFIGURED');
     expect(await useState(code)).toEqual([{ grant_id: null }]);
+  });
+
+  it('redeems and reads membership with billing disabled, without creating a credit account', async () => {
+    const [user, other, code] = await Promise.all([account(), account(), issuedCode(90)]);
+    const url = '/api/v1/membership';
+    const read = (who: Account) => disabledApi.inject({ url, headers: who.headers });
+    expect((await disabledApi.inject({ url })).statusCode).toBe(401);
+    const free = { membership: { membershipId: null, levelCode: 'free', status: 'active', expiresAt: null } };
+    expect((await read(user)).json().data).toEqual(free);
+    expect((await root.query('SELECT user_id FROM account_memberships WHERE user_id=$1', [user.userId])).rows).toEqual([]);
+
+    const granted = await redeem(user, code, disabledApi);
+    expect(granted.statusCode, granted.body).toBe(200);
+    const receipt = granted.json<{ data: Receipt }>().data;
+    expect(Date.parse(receipt.expiresAt) - Date.parse(receipt.startsAt)).toBe(90 * dayMs);
+    const status = await read(user);
+    expect(status.json().data).toEqual({ membership: {
+      membershipId: expect.any(String), levelCode: 'pro', status: 'active', expiresAt: receipt.expiresAt,
+    } });
+    expect((await read(other)).json().data).toEqual(free);
+    expect((await redeem(user, code, disabledApi)).json().data).toEqual(receipt);
+    expect((await redeem(other, code, disabledApi)).json().error.code).toBe('RECORDER_REDEMPTION_USED');
+    expect(await useState(code)).toEqual([{ grant_id: receipt.grantId }]);
+    expect((await disabledApi.inject({ url: '/api/v1/account/credits', headers: user.headers })).statusCode).toBe(404);
+    expect((await root.query(`SELECT
+      (SELECT count(*)::int FROM credit_lots WHERE user_id=$1) AS lots,
+      (SELECT count(*)::int FROM usage_periods WHERE user_id=$1) AS periods,
+      (SELECT count(*)::int FROM credit_ledger_entries WHERE user_id=$1) AS entries`, [user.userId])).rows)
+      .toEqual([{ lots: 0, periods: 0, entries: 0 }]);
+  });
+
+  it('keeps the billing policy check on credits only when the policy mode does not match', async () => {
+    const mismatched = await buildApiServer({ config: loadTestConfig('api-server', { ...env, BILLING_MODE: 'live' }) });
+    try {
+      const [user, code] = await Promise.all([account(), issuedCode()]);
+      const credits = () => mismatched.inject({ url: '/api/v1/account/credits', headers: user.headers });
+      expect((await credits()).json().error.code).toBe('BILLING_POLICY_UNAVAILABLE');
+      expect((await redeem(user, code, mismatched)).statusCode).toBe(200);
+      const result = await mismatched.inject({ url: '/api/v1/membership', headers: user.headers });
+      expect(result.json().data.membership.levelCode).toBe('pro');
+      expect((await credits()).json().error.code).toBe('BILLING_POLICY_UNAVAILABLE');
+    } finally { await mismatched.close(); }
+  });
+
+  it('does not initialize credits on a status read or change existing credit balances on redemption', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode()]);
+    const get = (url: string) => api.inject({ url, headers: user.headers });
+    expect((await get('/api/v1/membership')).json().data.membership.levelCode).toBe('free');
+    expect((await root.query('SELECT user_id FROM credit_lots WHERE user_id=$1', [user.userId])).rows).toEqual([]);
+    const before = (await get('/api/v1/account/credits')).json().data;
+    expect(before.monthlyCredit.quotaCredits).toBe(10_000_000);
+    expect((await redeem(user, code, disabledApi)).statusCode).toBe(200);
+    const after = (await get('/api/v1/account/credits')).json().data;
+    expect(after.membership.membershipId).toBe(before.membership.membershipId);
+    expect(after.membership.levelCode).toBe('pro');
+    expect({ ...after, membership: before.membership }).toEqual(before);
+    expect((await get('/api/v1/membership')).json().data).toEqual({ membership: after.membership });
+  });
+
+  it('rolls back an unrepresentable expiry without a billing error or consuming the code', async () => {
+    const [user, code] = await Promise.all([account(), issuedCode()]);
+    await root.query('UPDATE redemption_codes SET grant_days=2147483647 WHERE redemption_code=$1', [code]);
+    const failed = await redeem(user, code, disabledApi);
+    expect(failed.statusCode).toBe(503);
+    expect(failed.json().error.code).toBe('MEMBERSHIP_GRANT_UNAVAILABLE');
+    expect(await useState(code)).toEqual([{ grant_id: null }]);
+    expect((await root.query('SELECT user_id FROM account_memberships WHERE user_id=$1', [user.userId])).rows).toEqual([]);
   });
 
   it('issues exactly seven days to an unbound account and preserves the original receipt', async () => {

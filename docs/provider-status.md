@@ -1,3 +1,7 @@
+## 会员兑换（2026-12-11）
+
+[会员兑换和状态查询](acceptance/recorder-membership-redemption.md)只依赖已有账号、会话和会员数据。无需开启计费、配置支付渠道或调用外部服务。积分和消费保留原计费策略校验。
+
 ## 基础定位（2026-12-11）
 
 [定位分析](acceptance/basic-positioning.md)复用 Worker 的 `HUAHUO_AGENT_BASE_URL` 和非流式 Agent 客户端。v2 问卷不含首题追问，按用户所选分支发送 4 或 7 条问答。题目使用已发布的大标题，辅助说明和示例不作为模型输入。模板初始停用且提示词为空。隔离测试使用本地 HTTP 替身，真实提示词、语义质量及真实 Agent 的幂等行为尚未联调。

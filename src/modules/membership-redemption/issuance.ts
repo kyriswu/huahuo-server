@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type pg from 'pg';
-import { membershipGrantExpiry } from '../billing/membership-period.js';
+import { membershipGrantExpiry } from '../membership/membership-period.js';
 import { DomainError } from '../identity/store.js';
 import { redemptionCodeAlphabet, redemptionCodeLength } from './code-format.js';
 
