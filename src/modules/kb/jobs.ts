@@ -102,9 +102,11 @@ export class KnowledgeIndexJobs {
         });
         // EXISTS keeps both the lookup input and result bounded even when many
         // historical builds reference the same reusable point.
+        // An unpublished asset build may already have lost points to cleanup.
+        const publishedAsset=sourceType==='content_asset'?" AND b.published AND b.status='ready'":'';
         const reusable=new Set((mode==='hybrid'||build.snapshot.indexLayout==='sparse-v1')?(await tx.query<{point_id:string}>(`SELECT requested.point_id FROM unnest($1::text[]) AS requested(point_id)
          WHERE EXISTS(SELECT 1 FROM ${chunks} c JOIN ${builds} b ON b.id=c.build_id
-          WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4 AND b.cleanup_status<>'ready')`,
+          WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4 AND b.cleanup_status<>'ready'${publishedAsset})`,
          [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash])).rows.map(row=>row.point_id):[]);
         const values:unknown[]=[];
         const records=batch.map(({draft,pointId})=>{
@@ -182,8 +184,14 @@ export class KnowledgeIndexJobs {
    return s;
   });
   const retired=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted])).rows;
+  // A retried asset build skips its ready rows, even after a partial failure.
+  const retryProtection=type==='content_asset'
+   ?" OR (lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready')":'';
   for(const b of retired){
-   const ids=(await this.pool.query<{point_id:string}>(`SELECT c.point_id FROM ${chunks} c WHERE c.build_id=$1 AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.status IN ('pending','indexing','ready') AND lb.config_hash=$2 AND lb.source_revision=$3)`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);
+   const ids=(await this.pool.query<{point_id:string}>(`SELECT c.point_id FROM ${chunks} c WHERE c.build_id=$1
+    AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id
+     WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.config_hash=$2 AND lb.source_revision=$3
+      AND (lb.status IN ('pending','indexing','ready')${retryProtection}))`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);
    const index=this.index(b.snapshot);try{await index.deletePoints(ids);await this.pool.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2`,[b.id,b.task_id]);}finally{await index.close();}
   }
  }

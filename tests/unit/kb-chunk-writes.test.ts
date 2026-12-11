@@ -11,6 +11,7 @@ import { splitKnowledgeContent, type KbDraft } from '../../src/modules/kb/split.
 import type { IndexMode, KbBuild, KbSnapshot, KbSource } from '../../src/modules/kb/types.js';
 import type { Attempt } from '../../src/modules/tasks/engine.js';
 import { config } from '../helpers.js';
+import { generateDiffEdits } from '../support/kb-diff.js';
 
 vi.mock('pg',async importOriginal=>{
  const actual=await importOriginal<typeof import('pg')>();
@@ -27,6 +28,7 @@ vi.mock('../../src/modules/kb/split.js',()=>({splitKnowledgeContent:vi.fn()}));
 beforeEach(()=>vi.clearAllMocks());
 
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
+const vectorFor=(text:string)=>[1,Number.parseInt(digest(text).slice(0,12),16)];
 async function realDrafts(content:string,mode:IndexMode){
  const actual=await vi.importActual<typeof import('../../src/modules/kb/split.js')>('../../src/modules/kb/split.js');
  return (await actual.splitKnowledgeContent(content,mode,{tokenizer})).chunks;
@@ -35,7 +37,7 @@ async function realDrafts(content:string,mode:IndexMode){
 function fixture(mode:IndexMode,options:{
  count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean;
  body?:string;drafts?:KbDraft[];legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
- snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};
+ snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};revision?:string;
 }={}){
  const sourceType=mode==='hybrid'?'content_asset':'text';
  const settings=config(),body='Repeated paragraph.\n';
@@ -44,8 +46,8 @@ function fixture(mode:IndexMode,options:{
  const drafts:KbDraft[]=options.drafts??Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
   coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,
   contentHash:digest(body),inputHash:digest(body),charCount:body.length,tokenCount:body.length}));
- const source:KbSource={type:sourceType,id:'source',revision:'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
- const build:KbBuild={id:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
+ const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
+ const build:KbBuild={id:options.revision? 'build-'+options.revision:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
   task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:options.legacyCount??drafts.length,
   planned:options.planned??false,toc_status:'pending',toc:null};
  // Expected IDs use the existing persisted identity, including occurrence across
@@ -58,7 +60,7 @@ function fixture(mode:IndexMode,options:{
  });
  const previous=options.previous;
  const reusable=new Set(previous
-  ? previous.build.config_hash===build.config_hash?previous.pointIds:[]
+  ? previous.build.config_hash===build.config_hash&&previous.build.published?previous.pointIds:[]
   : options.reuse===false?[]:pointIds.filter((_,ordinal)=>ordinal===0||ordinal===256));
  const stored:Array<{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string}>=options.planned
   ? [drafts.at(-1)!].map(draft=>({ordinal:options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[draft.ordinal]!,source_start:draft.start,source_end:draft.end,content_hash:options.changedHash?'changed':draft.contentHash,index_status:'pending'})):[];
@@ -71,6 +73,7 @@ function fixture(mode:IndexMode,options:{
    reuses.push(values);
    expect(query).toContain("c.index_status='ready'");expect(query).toContain("b.cleanup_status<>'ready'");
    expect(query).toContain('b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4');
+   if(sourceType==='content_asset')expect(query).toContain("AND b.published AND b.status='ready'");
    return {rows:(values[0] as string[]).filter(id=>reusable.has(id)).map(point_id=>({point_id})),rowCount:0};
   }
   if(query.startsWith('INSERT INTO kb_')){
@@ -86,10 +89,12 @@ function fixture(mode:IndexMode,options:{
   if(query.startsWith('SELECT * FROM kb_')&&query.includes("index_status<>'ready'"))return {rows:stored.filter(row=>row.index_status!=='ready'),rowCount:stored.length};
   if(query.startsWith('UPDATE kb_')&&query.includes("SET index_status='ready'"))for(const row of stored)if((values[1] as string[]).includes(row.point_id))row.index_status='ready';
   if(previous&&query.startsWith('SELECT * FROM kb_')&&query.includes('NOT published AND cleanup_status')){
-   return {rows:[previous.build],rowCount:1};
+   return {rows:[{...previous.build,published:false,status:'superseded'}],rowCount:1};
   }
   if(previous&&query.startsWith('SELECT c.point_id')){
-   expect(query).toContain("lb.status IN ('pending','indexing','ready') AND lb.config_hash=$2 AND lb.source_revision=$3");
+   expect(query).toContain("lb.config_hash=$2 AND lb.source_revision=$3");
+   expect(query).toContain("lb.status IN ('pending','indexing','ready')");
+   if(sourceType==='content_asset')expect(query).toContain("lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready'");
    expect(values).toEqual([previous.build.id,previous.build.config_hash,source.revision]);
    const protectedIds=new Set(values[1]===build.config_hash?stored.map(row=>row.point_id):[]);
    const rows=previous.pointIds.filter(id=>!protectedIds.has(id)).map(point_id=>({point_id}));
@@ -103,13 +108,13 @@ function fixture(mode:IndexMode,options:{
  const deletePoints=vi.fn<(ids:readonly string[])=>Promise<void>>(async()=>{});
  const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
  const index=mode==='hybrid'?{...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]}:{...common,kind:'keyword' as const};
- vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:false,format:'markdown'});
+ vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:!source.content.trim(),format:'markdown'});
  vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts});
- const embed=vi.fn(async(texts:string[])=>texts.map(()=>[1,0]));
+ const embed=vi.fn(async(texts:string[])=>texts.map(vectorFor));
  const embedding=vi.fn<(snapshot:KbSnapshot)=>EmbeddingAdapter>(()=>({model:'fixture',dimensions:2,embed}));
  const jobs=new KnowledgeIndexJobs(pool,settings,{index:()=>index,tokenizer:async()=>tokenizer,embedding});
  const attempt={task:{id:build.task_id,user_id:source.userId,workspace_id:source.workspaceId??null},owner:'owner',version:1,attempt:1} as Attempt;
- return {run:()=>jobs.executeBuild(build.id,attempt,sourceType),sql,inserts,reuses,stored,pointIds,reusable,upsert,embed,embedding,close,deletePoints,build};
+ return {run:()=>jobs.executeBuild(build.id,attempt,sourceType),cleanup:()=>jobs.cleanup(sourceType,source.id,attempt),sql,inserts,reuses,stored,pointIds,reusable,upsert,embed,embedding,close,deletePoints,build};
 }
 
 it('batches repeated content asset chunks across boundaries while reusing only returned owned points',async()=>{
@@ -206,7 +211,7 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  const snapshot={...requested,configHash:prior.configHash,pointIdentityHash:prior.pointIdentityHash};
  const body=changeSection?original.replace('第三节','第三节更新'):original;
  const f=fixture('hybrid',{body,drafts:await realDrafts(body,'hybrid'),snapshot,previous:{
-  build:{...first.build,id:'old-build',source_revision:'old-revision',status:'superseded'},
+  build:{...first.build,id:'old-build',source_revision:'old-revision',status:'ready',published:true},
   pointIds:first.stored.map(row=>row.point_id),
  }});
  await f.run();
@@ -214,4 +219,47 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  expect(f.stored.map(row=>row.point_id).filter(id=>first.pointIds.includes(id))).toHaveLength(changeSection?3:4);
  expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith(changeSection?[first.pointIds[2]]:[]);
  if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:requested.indexing}));
+});
+
+async function applyDiffEdit(body:string,revision:string,points:Map<string,IndexPoint>,previous?:{build:KbBuild;pointIds:string[]}){
+ const drafts=await realDrafts(body,'hybrid');
+ const edit=fixture('hybrid',{body,drafts,reuse:false,revision,previous});
+ const misses=edit.pointIds.filter(id=>!points.has(id)).length;
+ if(body.trim())await edit.run();
+ else await edit.cleanup();
+ const embedded=edit.embed.mock.calls.flatMap(([texts])=>texts).length;
+ expect(embedded).toBe(misses);
+ for(const [batch] of edit.upsert.mock.calls)for(const point of batch)points.set(point.id,point);
+ for(const [ids] of edit.deletePoints.mock.calls)for(const id of ids)points.delete(id);
+ expect(edit.stored).toHaveLength(drafts.length);
+ expect(points.size).toBe(drafts.length);
+ for(const [ordinal,draft] of drafts.entries()){
+  const row=edit.stored[ordinal]!;
+  expect(row).toMatchObject({ordinal,source_start:draft.start,source_end:draft.end,content_hash:draft.contentHash,index_status:'ready'});
+  expect(points.get(row.point_id)).toMatchObject({content:body.slice(draft.start,draft.end),embedding:vectorFor(draft.embeddingText)});
+ }
+ return {build:{...edit.build,published:true,status:'ready'},pointIds:[...points.keys()],embedded};
+}
+
+it.each(Array.from({length:25},(_,index)=>1200+index))('matches a fresh split through 80 random RAG edits for seed %i',async seed=>{
+ const points=new Map<string,IndexPoint>();
+ const edits=generateDiffEdits(seed,80);
+ expect(generateDiffEdits(seed,80)).toEqual(edits);
+ let previous:Awaited<ReturnType<typeof applyDiffEdit>>|undefined;
+ for(const {step,operation,content} of edits){
+  try{
+   const current=await applyDiffEdit(content,String(step),points,previous);
+   previous=content.trim()?current:undefined;
+  }catch(error){throw new Error(`seed=${seed} step=${step} operation=${operation}`,{cause:error});}
+ }
+},30_000);
+
+it.each([255,256,257,513])('embeds one changed block when reordering %i blocks across write batches',async count=>{
+ const paragraphs=Array.from({length:count},(_,i)=>i===0?'a'.repeat(499):i===1?'b'.repeat(500):i===2?'c'.repeat(501):'duplicate '+i%20);
+ const points=new Map<string,IndexPoint>();
+ // Keep the final separator stable when moving repeated paragraphs.
+ const first=await applyDiffEdit(paragraphs.join('\n\n')+'\n\n','one',points);
+ paragraphs[128]='changed paragraph';
+ const next=await applyDiffEdit(paragraphs.reverse().join('\n\n')+'\n\n','two',points,first);
+ expect(next.embedded).toBe(1);
 });

@@ -14,7 +14,8 @@ import {ContentAssetIndexService} from '../../src/modules/ingestion/service.js';
 import {ContentAssetIndexJobs} from '../../src/modules/ingestion/jobs.js';
 import {KnowledgeIndexJobs} from '../../src/modules/kb/jobs.js';
 import {uuidFor} from '../../src/modules/kb/repository.js';
-import {snapshotForSource,kbEmbedding} from '../../src/modules/kb/profile.js';
+import {snapshotForSource,kbEmbedding,kbTokenizer} from '../../src/modules/kb/profile.js';
+import {splitKnowledgeContent} from '../../src/modules/kb/split.js';
 import {mockKnowledgeIndex} from '../support/kb-index.js';
 import {mockOssUploadConfig} from '../support/oss-upload.js';
 import type {KbBuild,KbSnapshot} from '../../src/modules/kb/types.js';
@@ -25,6 +26,9 @@ import {storageFor} from '../../src/modules/storage/port.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
 import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
+import {TaskScheduler} from '../../src/modules/tasks/scheduler.js';
+import {QueuePublisher} from '../../src/modules/tasks/publisher.js';
+import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {knowledgeIndex,type IndexFactory} from '../../src/modules/kb/profile.js';
 import {requireIndexKind} from '../../src/lib/search-index/factory.js';
@@ -34,6 +38,7 @@ import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.j
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import {RuntimeSettings} from '../../src/modules/runtime-settings/service.js';
 import {configureTestMilvus} from '../support/milvus.js';
+import {generateDiffEdits,type DiffPoint} from '../support/kb-diff.js';
 import {refreshLinkAssetIndexPage} from '../../src/entrypoints/refresh-link-asset-index.js';
 import {DataType,type ConsistencyLevelEnum} from '@zilliz/milvus2-sdk-node';
 import * as markdownInput from '../../src/lib/markdown-images.js';
@@ -60,12 +65,127 @@ const imageConfig=mockOssUploadConfig(config),imageAssets=new ContentAssetServic
 const indexing=new ContentAssetIndexService(pool,config),jobs=new ContentAssetIndexJobs(wp,workerConfig,deps),engine=new TaskEngine(wp,120000);
 async function fixture(withWorkspace=true){const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();const bearer=await insertFixtureSession(root,userId,sessionId);if(withWorkspace)await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'KB',true,$3)",[workspaceId,userId,randomUUID()]);return {bearer,workspaceId,scope:{userId,sessionId,traceId:randomUUID()}};}
 async function latest(id:string){return (await root.query<KbBuild>(`SELECT * FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND source_revision=(SELECT part_revision_id::text FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw' ORDER BY revision DESC LIMIT 1) ORDER BY created_at DESC LIMIT 1`,[id])).rows[0]!;}
+async function claimTask(taskId:string){
+ return vi.waitFor(async()=>{
+  const attempt=await engine.claim(taskId,randomUUID());
+  expect(attempt).toBeTruthy();
+  return attempt!;
+ },{interval:25,timeout:6000});
+}
 async function runContentAsset(id:string,indexer=jobs){return runBuild(await latest(id),indexer);}
-async function runBuild(b:KbBuild,indexer:ContentAssetIndexJobs){const a=await vi.waitFor(async()=>{const claim=await engine.claim(b.task_id,randomUUID());expect(claim).toBeTruthy();return claim!;},{interval:20,timeout:3000});const r=await indexer.execute(a);expect(await engine.finish(a,r.digest,r.bytes)).toBe(true);return b;}
+async function runBuild(b:KbBuild,indexer:ContentAssetIndexJobs){const a=await claimTask(b.task_id);const r=await indexer.execute(a);expect(await engine.finish(a,r.digest,r.bytes)).toBe(true);return b;}
+async function runAssetCleanup(userId:string){
+ const task=(await root.query<{id:string}>(
+  "SELECT id FROM tasks WHERE user_id=$1 AND kind='kb.content-asset-cleanup' AND state='queued' ORDER BY created_at DESC LIMIT 1",[userId])).rows[0]!;
+ const attempt=await claimTask(task.id);
+ const result=await jobs.executeCleanup(attempt);
+ expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
+}
 async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。'){const f=await fixture(false);const contentAsset=await assets.createContentAsset(f.scope,{title:'KB fixture',parts:{raw:body}},randomUUID());return {...f,contentAsset};}
+async function readAssetPoints(assetId:string,userId:string):Promise<DiffPoint[]>{
+ if(!process.env.TEST_MILVUS_ADDRESS)return [...memory.points.values()]
+  .filter(point=>point.sourceId===assetId&&point.userId===userId)
+  .map(point=>({pointId:point.id,buildId:point.assetMetadata!.buildId}));
+ const client=createMilvusClient(config.milvus);
+ try{
+  await client.connectPromise;
+  const points:DiffPoint[]=[];
+  const limit=256;
+  for(let offset=0;;offset+=limit){
+   const result=await client.query({collection_name:config.kb.contentAssetCollection,
+    filter:`source_id == ${JSON.stringify(assetId)} and user_id == ${JSON.stringify(userId)}`,
+    output_fields:['chunk_id','build_id'],limit,offset,consistency_level:'Strong' as unknown as ConsistencyLevelEnum});
+   expect(result.status.error_code).toBe('Success');
+   points.push(...result.data.map(row=>({pointId:String(row.chunk_id),buildId:String(row.build_id)})));
+   if(result.data.length<limit)return points;
+  }
+ }finally{await client.closeConnection();}
+}
+async function assertAssetConsistency(assetId:string,userId:string,content:string,revision:string){
+ const published=(await root.query<KbBuild>('SELECT * FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND user_id=$2 AND published',[assetId,userId])).rows;
+ if(!content.trim()){
+  expect(published).toEqual([]);
+  expect(await readAssetPoints(assetId,userId)).toEqual([]);
+  return;
+ }
+ expect(published).toHaveLength(1);
+ const build=published[0]!;
+ expect(build).toMatchObject({source_revision:revision,status:'ready'});
+ const {chunks}=await splitKnowledgeContent(content,'hybrid',{format:'markdown',tokenizer:await kbTokenizer(build.snapshot)});
+ const rows=(await root.query('SELECT * FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[build.id])).rows;
+ expect(rows).toHaveLength(chunks.length);
+ expect(build.chunk_count).toBe(chunks.length);
+ for(const draft of chunks){
+  expect(rows[draft.ordinal]).toMatchObject({ordinal:draft.ordinal,index_status:'ready',content_hash:draft.contentHash,input_hash:draft.inputHash,
+   source_start:draft.start,source_end:draft.end,core_start:draft.coreStart,core_end:draft.coreEnd});
+  expect(content.slice(draft.start,draft.end)).toBe(draft.content);
+ }
+ const byId=(a:{pointId:string},b:{pointId:string})=>a.pointId.localeCompare(b.pointId);
+ expect((await readAssetPoints(assetId,userId)).sort(byId)).toEqual(rows.map(row=>({pointId:String(row.point_id),buildId:build.id})).sort(byId));
+}
 beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:url}));await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true,"rag.embeddingBatchSize":2,"rag.embeddingMaxRetries":0}'::jsonb,revision=revision+1`);});
 afterAll(async()=>{await queries.close();await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing'-'rag.embeddingBatchSize'-'rag.embeddingMaxRetries',revision=revision+1`);await Promise.all([pool.end(),wp.end(),root.end()]);await rm(temp,{recursive:true,force:true});});
 describe('two-mode knowledge indexing with real dependencies and deterministic model',()=>{
+ it.skipIf(process.env.TEST_RAG_DIFF!=='true')('RAG diff delivers the latest revision through Redis after losing a job',async()=>{
+  const queuePrefix='rag-diff-'+randomUUID();
+  const schedulerConfig=loadConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,REDIS_KEY_PREFIX:queuePrefix});
+  const schedulerPool=poolFor(schedulerConfig);
+  const publisher=new QueuePublisher(schedulerConfig);
+  const scheduler=new TaskScheduler(schedulerPool,publisher);
+  const workerSettings={...workerConfig,queuePrefix,workerQueues:['content' as const]};
+  let workers:ReturnType<typeof createTaskWorkers>|undefined;
+  // The PG/Redis-only mode still consumes real queue jobs, using the suite's in-memory vector adapter.
+  const execute=ContentAssetIndexJobs.prototype.execute;
+  const memoryWorker=process.env.TEST_MILVUS_ADDRESS?undefined:
+   vi.spyOn(ContentAssetIndexJobs.prototype,'execute').mockImplementation(attempt=>execute.call(jobs,attempt));
+  try{
+   const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+   const oldBuild=await latest(id);
+   const body='anchoralpha\n\nnewgamma';
+   const saved=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
+   const current=await latest(id);
+   const queue=publisher.queues.get('content')!;
+   await queue.waitUntilReady();
+   const delivery=await vi.waitFor(async()=>{
+    await scheduler.dispatch();
+    const {rows}=await root.query<{id:string}>("SELECT id FROM task_outbox WHERE task_id=$1 AND status='sent'",[current.task_id]);
+    expect(rows).toHaveLength(1);
+    return rows[0]!;
+   },{interval:100,timeout:6000});
+   const original=await queue.getJob(delivery.id);
+   expect(original?.data).toEqual({taskId:current.task_id});
+   await original!.remove();
+   expect(await queue.getJob(delivery.id)).toBeUndefined();
+   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[delivery.id]);
+   await scheduler.recover();
+   await scheduler.dispatch();
+   expect((await queue.getJob(delivery.id))?.data).toEqual({taskId:current.task_id});
+   expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[current.task_id])).rows)
+    .toEqual([{id:delivery.id,status:'sent'}]);
+   workers=createTaskWorkers(wp,workerSettings);
+   await vi.waitFor(async()=>{
+    const task=(await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[current.task_id])).rows[0];
+    expect(task).toEqual({state:'succeeded',attempt_no:1});
+    expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[oldBuild.task_id])).rows[0])
+     .toEqual({state:'failed',error_code:'KB_SOURCE_SUPERSEDED'});
+   },{interval:50,timeout:35_000});
+   expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[current.task_id])).rows).toHaveLength(1);
+   await assertAssetConsistency(id,scope.userId,body,saved.parts.raw!.partRevisionId);
+   const found=(await queries.query(scope,{query:'newgamma',mode:'keyword',documentKey:id})).results;
+   expect(found.length).toBeGreaterThan(0);
+   expect(found[0]).toMatchObject({partRevisionId:saved.parts.raw!.partRevisionId,content:'newgamma'});
+   const {sourceStart,sourceEnd,content}=found[0]!;
+   expect([typeof sourceStart,typeof sourceEnd]).toEqual(['number','number']);
+   expect(body.slice(Number(sourceStart),Number(sourceEnd))).toBe(content);
+   expect((await queries.query(scope,{query:'obsoletebeta',mode:'keyword',documentKey:id})).results).toEqual([]);
+  }finally{
+   try{await workers?.close();}
+   finally{
+    memoryWorker?.mockRestore();
+    await Promise.all([publisher.close(),schedulerPool.end()]);
+   }
+  }
+ },60_000);
  it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
   const ackConfig=loadConfig('api-server',{...env,
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
@@ -254,7 +374,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await queries.query(f.scope,{query:'MVCC',mode:'keyword',documentKey:f.contentAsset.contentAssetId})).results[0]!.partRevisionId).toBe(changed.parts.raw!.partRevisionId);
   expect((await root.query('SELECT published FROM kb_content_asset_hybrid_builds WHERE id=$1',[old.id])).rows[0].published).toBe(false);
  });
- it.each(process.env.TEST_MILVUS_ADDRESS?(['bm25','sparse-v1'] as const):(['bm25'] as const))('embeds only a changed section and removes obsolete points using %s after editing and deleting a section',async indexLayout=>{
+ it.each(process.env.TEST_MILVUS_ADDRESS?(['bm25','sparse-v1'] as const):(['bm25'] as const))('RAG diff embeds only a changed section and removes obsolete points using %s after editing and deleting a section',async indexLayout=>{
   const settings={...config,kb:{...config.kb,indexLayout}};
   const workerSettings={...workerConfig,kb:{...workerConfig.kb,indexLayout}};
   const assetService=new ContentAssetService(pool,settings.appTokenSecret!,settings);
@@ -302,11 +422,13 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(await present([...new Set([...initialIds,...editedIds])])).toEqual([...editedIds].sort());
 
    embedded.length=0;
-   await assetService.updateContentAsset(f.scope,assetId,{parts:{raw:edited.replace(sections[2]!,'')}},update.etag,randomUUID());
+   const remaining=edited.replace(sections[2]!,'');
+   const saved=await assetService.updateContentAsset(f.scope,assetId,{parts:{raw:remaining}},update.etag,randomUUID());
    const remainingIds=await pointIds((await runContentAsset(assetId,indexer)).id);
    expect(remainingIds).toEqual(editedIds.filter((_id,ordinal)=>ordinal!==2));
    expect(embedded).toHaveLength(0);
    expect(await present(editedIds)).toEqual([...remainingIds].sort());
+   await assertAssetConsistency(assetId,f.scope.userId,remaining,saved.parts.raw!.partRevisionId);
   }finally{await client?.closeConnection();}
  });
  it('deduplicates repeated source intent and never publishes a late task',async()=>{
@@ -316,6 +438,93 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await expect(jobs.execute(a!)).rejects.toThrow('KB_SOURCE_SUPERSEDED');await runContentAsset(f.contentAsset.contentAssetId);
   expect((await queries.query(f.scope,{query:'second',mode:'keyword',documentKey:f.contentAsset.contentAssetId})).results.length).toBeGreaterThan(0);
  });
+ it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
+  const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
+  const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;
+  const prior=await runContentAsset(id);
+  const originalPoints=await readAssetPoints(id,scope.userId);
+  const saved=await assets.updateContentAsset(scope,id,{parts:{raw:edited}},contentAsset.etag,randomUUID());
+  const next=await latest(id);
+  const attempt=await claimTask(next.task_id);
+  let deleted:string[]=[];
+  const flaky=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:snapshot=>{
+   const index=requireIndexKind(factory(snapshot),'hybrid');
+   return {...index,deletePoints:async(ids,options)=>{
+    await index.deletePoints(ids,options);
+    if(ids.length&&!deleted.length){deleted=[...ids];throw new Error('TEST_DELETE_ACK_LOST');}
+   }};
+  }});
+  await expect(flaky.execute(attempt)).rejects.toThrow('TEST_DELETE_ACK_LOST');
+  expect(await engine.fail(attempt,'TEST_DELETE_ACK_LOST',true)).toBe(true);
+  expect(deleted).toHaveLength(1);
+  expect(originalPoints.map(point=>point.pointId)).toContain(deleted[0]);
+  expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).not.toContain(deleted[0]);
+  expect((await root.query('SELECT cleanup_status FROM kb_content_asset_hybrid_builds WHERE id=$1',[prior.id])).rows[0]?.cleanup_status).toBe('pending');
+  const undone=await assets.updateContentAsset(scope,id,{parts:{raw:original}},saved.etag,randomUUID());
+  const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts));
+  await runContentAsset(id,new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),model:snapshot.embedding!.model,dimensions:1024,embed})}));
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['obsoletebeta']);
+  await assertAssetConsistency(id,scope.userId,original,undone.parts.raw!.partRevisionId);
+  const retry=await claimTask(next.task_id);
+  await expect(jobs.execute(retry)).rejects.toMatchObject({code:'KB_SOURCE_SUPERSEDED'});
+  expect(await engine.fail(retry,'KB_SOURCE_SUPERSEDED',false)).toBe(true);
+ },30_000);
+ it('RAG diff preserves ready points of the current retry when a clear-body cleanup arrives late',async()=>{
+  const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+  const first=await runContentAsset(id);
+  const oldRows=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[first.id])).rows;
+  const blank=await assets.updateContentAsset(scope,id,{parts:{raw:''}},contentAsset.etag,randomUUID());
+  const edited='anchoralpha\n\nnewgamma';
+  const saved=await assets.updateContentAsset(scope,id,{parts:{raw:edited}},blank.etag,randomUUID());
+  const next=await latest(id), attempt=await claimTask(next.task_id);
+  const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts))
+   .mockRejectedValueOnce(Object.assign(new Error('TEST_EMBED_RETRY'),{retryable:true}));
+  const indexer=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),model:snapshot.embedding!.model,dimensions:1024,embed})});
+  await expect(indexer.execute(attempt)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
+  expect(await engine.fail(attempt,'KB_INDEX_PARTIAL_FAILURE',true)).toBe(true);
+  expect((await root.query('SELECT state FROM tasks WHERE id=$1',[next.task_id])).rows[0]?.state).toBe('retry_scheduled');
+  expect((await root.query('SELECT status,planned,published FROM kb_content_asset_hybrid_builds WHERE id=$1',[next.id])).rows[0])
+   .toEqual({status:'failed',planned:true,published:false});
+  await runAssetCleanup(scope.userId);
+  expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toEqual([oldRows[0]!.point_id]);
+  await runBuild(next,indexer);
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['newgamma','newgamma']);
+  await assertAssetConsistency(id,scope.userId,edited,saved.parts.raw!.partRevisionId);
+  const final=await assets.updateContentAsset(scope,id,{parts:{raw:'newgamma'}},saved.etag,randomUUID());
+  await runContentAsset(id,indexer);
+  expect(embed).toHaveBeenCalledTimes(2);
+  await assertAssetConsistency(id,scope.userId,'newgamma',final.parts.raw!.partRevisionId);
+ },30_000);
+ it('RAG diff indexes and quotes the body under a long Markdown heading',async()=>{
+  const heading='标题'.repeat(1500), sentence='海棠计划每周四提交。';
+  const body=`# ${heading}\n\n${sentence}`;
+  const {scope,contentAsset}=await create(body), id=contentAsset.contentAssetId;
+  await runContentAsset(id);
+  const revision=contentAsset.parts.raw!.partRevisionId;
+  await assertAssetConsistency(id,scope.userId,body,revision);
+  const {results}=await queries.query(scope,{query:'海棠计划',mode:'keyword',documentKey:id});
+  const hit=results.find(result=>String(result.content).includes(sentence));
+  expect(hit).toMatchObject({partRevisionId:revision,content:expect.stringContaining(sentence)});
+  expect(body.slice(Number(hit!.sourceStart),Number(hit!.sourceEnd))).toBe(hit!.content);
+ },30_000);
+ it('RAG diff matches a fresh split after a seeded sequence of edits',async()=>{
+  const seed=1207;
+  const initial='开头\n\n保留段落 😀\n\n结尾';
+  const {scope,contentAsset}=await create(initial),id=contentAsset.contentAssetId;
+  let body=initial, current=contentAsset;
+  await runContentAsset(id);
+  for(const edit of generateDiffEdits(seed,12)){
+   try{
+    if(edit.content!==body){
+     current=await assets.updateContentAsset(scope,id,{parts:{raw:edit.content}},current.etag,randomUUID());
+     body=edit.content;
+     if(body.trim())await runContentAsset(id);
+     else await runAssetCleanup(scope.userId);
+    }
+    await assertAssetConsistency(id,scope.userId,body,current.parts.raw!.partRevisionId);
+   }catch(error){throw new Error(`seed=${seed} step=${edit.step} operation=${edit.operation}`,{cause:error});}
+  }
+ },60_000);
  it('retries partial batches by stable point ID and never exposes building rows',async()=>{
   const f=await create('# first\n'+('first 字。'.repeat(90))+'\n\n# second\n'+('second 字。'.repeat(90)));const b=await latest(f.contentAsset.contentAssetId);const a=await engine.claim(b.task_id,randomUUID());
   const real=requireIndexKind(factory(b.snapshot),'hybrid');let writes=0;

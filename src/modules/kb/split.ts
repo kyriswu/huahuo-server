@@ -47,6 +47,8 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
   const ranges=structure?.toc.length ? structure.ranges : paragraphs(content,0,content.length);
   const chunks:KbDraft[]=[];
   if(mode==='hybrid'&&!options.tokenizer)throw new Error('KB_TOKENIZER_REQUIRED');
+  // The asset chunk table caps token_count even when the provider accepts more.
+  const inputBudget=mode==='hybrid'?Math.min(options.tokenizer!.maxInputTokens,8192):0;
   for(const range of ranges){
     // An isolated long URL can straddle a chunk boundary and leave a searchable tail.
     if(mode==='hybrid'&&range.sourceEnd-range.sourceStart>max
@@ -66,8 +68,8 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
       let input=mode==='hybrid'?embeddingText(raw,range.headingPath):raw;
       let tokens=mode==='hybrid'?await options.tokenizer!.count(input):0;
       // Shrink generated context first; if necessary split the source without dropping a codepoint.
-      if(mode==='hybrid'&&tokens>options.tokenizer!.maxInputTokens){input=embeddingText(raw,[]);tokens=await options.tokenizer!.count(input);}
-      while(mode==='hybrid'&&tokens>options.tokenizer!.maxInputTokens){
+      if(mode==='hybrid'&&tokens>inputBudget){input=embeddingText(raw,[]);tokens=await options.tokenizer!.count(input);}
+      while(mode==='hybrid'&&tokens>inputBudget){
         const core=boundaries(content,cursor,end);
         if(core.length<=2)throw new Error('KB_MODEL_INPUT_TOO_LONG');
         end=core[Math.max(1,Math.floor((core.length-1)/2))]!;

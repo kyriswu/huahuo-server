@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261211-rag-index-reuse",
-  "baseRevision": "a883d977a4109ccead89be4e7e6c00d4208427bf",
+  "id": "20261211-rag-edit-recovery",
+  "baseRevision": "eb5572c05898ad07976501fee2160a7389b1b693",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261211-rag-index-reuse/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261211-rag-edit-recovery/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "保存及索引任务沿用当前表结构、任务载荷和向量集合。"
+      "reason": "资产差分索引沿用当前表结构、任务载荷和向量集合。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 减少索引正文回读和重复写入，API 修正长文保存、索引复用和资产搜索排序。",
-    "steps": "只读核对现有索引表，依次滚动 Worker 与 API，随后用 HuoX 测试资产索引、检索和引用。",
-    "recovery": "先核对 test 当前成功快照、容器和索引任务，再按标准发布流程恢复受影响角色。"
+    "impact": "Worker 修复撤销编辑、迟到清理和超长 Markdown 标题的索引处理。",
+    "steps": "只读核对现有索引表，滚动 Worker，随后用 HuoX 核对编辑后的检索和原文引用。",
+    "recovery": "先核对 test 当前成功快照、Worker 镜像和索引任务，再按标准发布流程处理。"
   },
   "smoke": "health"
 }
