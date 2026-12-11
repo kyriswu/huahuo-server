@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 
 const shapes = {
-  users: <><circle cx="9" cy="8" r="3" /><path d="M3.5 20v-2a5.5 5.5 0 0 1 11 0v2M16 5.5a3 3 0 0 1 0 5.8M20.5 20v-2a5.5 5.5 0 0 0-3-4.9" /></>,
-  settings: <><path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h3m4 0h9" /><circle cx="11" cy="6" r="2" /><circle cx="16" cy="12" r="2" /><circle cx="9" cy="18" r="2" /></>,
-  template: <><rect x="5" y="3.5" width="14" height="17" rx="2" /><path d="M9 8h6m-6 4h6m-6 4h3" /></>,
-  ticket: <path d="M3 6h18v4a2 2 0 0 0 0 4v4H3v-4a2 2 0 0 0 0-4V6Zm11 3v1m0 4v1" />,
-  image: <><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="8" cy="10" r="1.5" /><path d="m5 17 4-4 3 3 4-6 5 6" /></>,
-  phone: <><rect x="6" y="2.5" width="12" height="19" rx="2.5" /><path d="M10 18.5h4" /></>,
+  users: <><circle cx="9.4" cy="7.2" r="3.1" /><path d="M3.5 20v-1.4a5.9 5.9 0 0 1 11.8 0V20M16.2 4.5a3 3 0 0 1 0 5.8m1.6 3.2a4.9 4.9 0 0 1 2.7 4.4V20" /></>,
+  operations: <path d="M5.8 9h3.7l7.1-4a1 1 0 0 1 1.5.9v12.2a1 1 0 0 1-1.5.9l-7.1-4H5.8a3 3 0 0 1 0-6ZM7.1 15l1.5 4.5a1.2 1.2 0 0 0 1.2.8h1.3M21 9.7a3.3 3.3 0 0 1 0 4.6" />,
+  settings: <><path d="M4 6.5h7.5m4 0H20M4 12h3m4 0h9M4 17.5h11m4 0h1" /><circle cx="13.5" cy="6.5" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="17.5" r="2" /></>,
+  template: <path d="M12 3.5H6.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M8 13h3.5M8 16.5h6m4.2-13a4.2 4.2 0 0 0 3.3 3.3 4.2 4.2 0 0 0-3.3 3.3 4.2 4.2 0 0 0-3.3-3.3 4.2 4.2 0 0 0 3.3-3.3Z" />,
+  ticket: <path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v2a3 3 0 0 0 0 6v2a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17v-2a3 3 0 0 0 0-6V7A1.5 1.5 0 0 1 5 5.5Zm8.5 3v.4m0 2.9v.4m0 2.9v.4" />,
+  image: <><rect x="3.5" y="4.5" width="17" height="13" rx="2.4" /><circle cx="8.3" cy="8.8" r="1.1" /><path d="m4.2 16.8 4.2-4 2.8 2.5 3.8-4 4.2 3.7M9 20.6h.2m2.7 0h.2m2.7 0h.2" /></>,
+  phone: <><rect x="6.2" y="3" width="11.6" height="18" rx="2.6" /><path d="M10 6h4m-3.2 12h2.4" /><rect x="9.2" y="9.3" width="5.6" height="5.7" rx="1.2" /></>,
   sidebar: <><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M9 4.5v15m7-11-3 3.5 3 3.5" /></>,
   logout: <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m4-12 4 4-4 4m-5-4h9" />,
   search: <><circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4.5 4.5" /></>,

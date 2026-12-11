@@ -1,7 +1,7 @@
 .users-page {
   display: grid;
   align-content: start;
-  gap: 24px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -13,7 +13,7 @@
   align-items: end;
   justify-content: start;
   gap: 12px;
-  padding: 20px;
+  padding: 16px;
   border-bottom: 1px solid var(--color-console-line);
 }
 
@@ -28,8 +28,8 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px 16px;
-  min-height: 56px;
-  padding: 16px 20px;
+  min-height: 48px;
+  padding: 12px 16px;
 }
 
 .user-results-heading h2 { font-size: 16px; font-weight: 600; }
@@ -40,7 +40,7 @@
 .user-table thead { background: var(--color-console-canvas); border-block: 1px solid var(--color-console-line); }
 
 .user-table th {
-  padding: 10px 20px;
+  padding: 9px 16px;
   color: var(--color-console-muted);
   text-align: start;
   font-size: 12px;
@@ -49,22 +49,22 @@
 }
 
 .user-table th span { font-weight: 400; }
-.user-table td { padding: 12px 20px; }
+.user-table td { padding: 8px 16px; }
 .user-table tr + tr { border-top: 1px solid var(--color-console-line); }
-.user-table tbody tr:hover, .user-table tbody tr:focus-within { background: #fbfaf8; }
+.user-table tbody tr:hover, .user-table tbody tr:focus-within { background: #f6f9f8; }
 .user-number { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.user-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.user-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 
 .user-initial {
   display: grid;
-  flex: 0 0 36px;
+  flex: 0 0 32px;
   place-items: center;
-  height: 36px;
+  height: 32px;
   overflow: hidden;
   border-radius: 8px;
-  background: #efece6;
-  color: #5d5146;
+  background: #e8efed;
+  color: #4f615c;
   font-weight: 600;
 }
 
@@ -97,8 +97,8 @@
   gap: 6px;
   padding: 3px 8px;
   border-radius: 6px;
-  color: #625e57;
-  background: #efeeeb;
+  color: var(--color-console-muted);
+  background: #edf1f0;
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
@@ -124,7 +124,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
-  padding: 12px 20px;
+  padding: 10px 16px;
   border-top: 1px solid var(--color-console-line);
   color: var(--color-console-muted);
   font-size: 12px;
