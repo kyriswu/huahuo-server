@@ -6,8 +6,8 @@ const options = { baseUrl: 'https://embedding.test/v1', apiKey: 'test-only-not-a
 const vector = () => new Response(JSON.stringify({ output: { embeddings: [{ text_index: 0, embedding: [1, 2] }] } }));
 
 describe('Embedding attempt observations', () => {
-  it('uses the native Beijing route, query/document semantics, and restores text_index order',async()=>{
-    const fetchImpl=vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({output:{embeddings:[{text_index:1,embedding:[3,4]},{text_index:0,embedding:[1,2]}]}})));
+  it.each(['text_index','index'])('uses the native Beijing route, query/document semantics, and restores %s order',async field=>{
+    const fetchImpl=vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({output:{embeddings:[{[field]:1,embedding:[3,4]},{[field]:0,embedding:[1,2]}]}})));
     const client=new BailianEmbeddingClient({...options,fetchImpl});
     const parent='00-1234567890abcdef1234567890abcdef-1234567890abcdef-01';
     expect(await withTraceContext({traceparent:parent},()=>tracedOperation('embedding.test',{},()=>client.embed(['one','two'],{textType:'query'})))).toEqual([[1,2],[3,4]]);
