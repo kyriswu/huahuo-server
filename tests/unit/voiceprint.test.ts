@@ -21,7 +21,7 @@ describe('voiceprint configuration and ASR clips', () => {
     expect(() => voiceprintConnection({ ...legacy, ZILLIZ_ENDPOINT: env.ZILLIZ_ENDPOINT })).toThrow('ZILLIZ_ENDPOINT_OR_TOKEN');
     expect(() => voiceprintConnection({ ...legacy, ZILLIZ_TOKEN: env.ZILLIZ_TOKEN })).toThrow('ZILLIZ_ENDPOINT_OR_TOKEN');
     expect(voiceprintConnection(legacy).address).toBe(legacy.MILVUS_ADDRESS);
-    expect(loadVoiceprintConfig({ VOICEPRINT_BASE_URL: env.VOICEPRINT_BASE_URL }, 'worker')).toBeUndefined();
+    expect(loadVoiceprintConfig(env)?.asrEnabled).toBe(false);
   });
 
   it('combines clean fragments from one speaker and avoids overlapping or out-of-bounds audio', () => {

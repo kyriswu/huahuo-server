@@ -51,10 +51,16 @@ export class VoiceprintClient {
     return form;
   }
 
-  async embed(audio: Blob) {
-    const data = await this.call('/v1/embeddings', 'embed', this.form(audio));
+  async embed(audio: Blob, appSample = false, signal?: AbortSignal) {
+    const data = await this.call('/v1/embeddings', 'embed', this.form(audio), signal);
     if (data?.dimension !== dimension || !validModel(data.modelId) || !validVector(data.vector)) {
       throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
+    }
+    if (appSample) {
+      const { durationMs, speechMs } = data;
+      if (typeof durationMs !== 'number' || !Number.isInteger(durationMs) || typeof speechMs !== 'number'
+        || !Number.isInteger(speechMs) || speechMs > durationMs) throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
+      if (durationMs < 10_000 || durationMs > 15_000 || speechMs < 5000) throw new DomainError(422, 'VOICEPRINT_AUDIO_INVALID');
     }
     return { modelId: data.modelId, vector: data.vector };
   }

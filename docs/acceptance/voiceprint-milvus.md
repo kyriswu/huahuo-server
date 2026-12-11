@@ -4,7 +4,36 @@
 
 API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZILLIZ_ENDPOINT` 与私有 `ZILLIZ_TOKEN` 要成对配置。两项都留空时，才读取自建 Milvus 的配置。服务使用已加载的集合。需要显式初始化时，可以用 `pnpm voiceprint:prepare` 核对字段、索引和一致性，并准备缺失的结构。
 
-启用关联时，在 API 和 Worker 同时设置 `VOICEPRINT_ASR_ENABLED=true`，两端填写相同的 `VOICEPRINT_BASE_URL`、`VOICEPRINT_API_TOKEN` 以及经目标设备录音标定的 `VOICEPRINT_THRESHOLD` 和 `VOICEPRINT_MARGIN`。只使用登记和直接匹配时，保持开关关闭，仅给 API 配置模型和 Milvus。录入调用方确认授权后传入当前 `VOICEPRINT_CONSENT_VERSION`，默认 `v1`。
+启用关联时，在 API 和 Worker 同时设置 `VOICEPRINT_ASR_ENABLED=true`，两端填写相同的 `VOICEPRINT_BASE_URL`、`VOICEPRINT_API_TOKEN` 以及经目标设备录音标定的 `VOICEPRINT_THRESHOLD` 和 `VOICEPRINT_MARGIN`。App 录入要求 API 和 Worker 同时配置阿里云 OSS、模型、阈值、分差和 Milvus，授权版本保持一致。设置 `VOICEPRINT_ASR_ENABLED=false` 时仍可录入、重录和清理样本。录入调用方确认授权后传入当前 `VOICEPRINT_CONSENT_VERSION`，默认 `v1`。
+
+## App 声纹管理（2026-12-11）
+
+客户端使用 Bearer 登录态。所有写请求需要 `Idempotency-Key`，同一操作重试时复用原键。重录、改名和删除还要通过 `If-Match` 传入名单中的 `version`，版本冲突时返回 412，重新读取名单后再操作。
+
+| 请求 | 请求体和结果 |
+| --- | --- |
+| `GET /api/v1/voiceprints` | 返回 `eligible`、`enabled`、`effective`、`count`、`limit` 和 `items`。人物包含 `personId`、`isSelf`、`displayName`、`version`。 |
+| `PATCH /api/v1/voiceprints/settings` | 提交 `{enabled}`，返回保存的偏好和实际生效状态。关闭后保留模板。 |
+| `POST /api/v1/voiceprints/enrollments` | 提交 `{resourceId, consentVersion, isSelf, displayName}`。本人可省略名称，默认为“我”。 |
+| `POST /api/v1/voiceprints/:personId/enrollments` | 提交 `{resourceId, consentVersion}`。成功后保留人物 ID、名称及本人标记，递增版本。 |
+| `PATCH /api/v1/voiceprints/:personId` | 提交 `{displayName}`，返回更新后的人物。名称去掉首尾空白后为 1 至 128 个字符。 |
+| `DELETE /api/v1/voiceprints/:personId` | 撤销人物各模型的模板并移出名单，返回 `personId` 和剩余人数。 |
+
+1. 每个账号最多 5 人，其中本人最多 1 人。开启、录入、重录和改名需要未过期的 Pro 或 Max 会员，状态为 `active` 或 `grace_period`。会员过期后仍可查看、关闭和删除。
+2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 15 秒，有效语音至少 5 秒。
+3. 新增和重录返回 HTTP 202 及 `data.task`。通过 `GET /api/v1/tasks/:taskId` 查询，或用 `POST /api/v1/tasks/:taskId/cancel` 取消。成功后刷新名单。临时故障由 Worker 自动重试，任务最终失败或取消后重新上传样本发起新任务。
+4. `content` 队列的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、会员、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
+5. `effective` 要求会员有效、用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
+
+### 表结构
+
+| 位置 | 用途 |
+| --- | --- |
+| `account_memberships.voiceprint_enabled` | 迁移 `0032` 新增，默认关闭，独立于实时会员资格。 |
+| `voiceprint_people` | 迁移 `0032` 新增，按账号和人物记录本人标记、名称、版本、授权版本及时间。每个账号最多一个本人。 |
+| `tasks` | 迁移 `0032` 扩展账号任务约束，允许 `voiceprint.enroll`。复用任务输入、事件与资源引用。 |
+| `voiceprint_templates` | 沿用 `0031` 的模板状态和索引。缺少人物或当前授权记录的模板不参与自动识别。 |
+| Milvus `default.speaker_voiceprint` | 沿用已有集合存放向量。PostgreSQL 不保存向量或向量密文。 |
 
 ## 内部入口
 
@@ -24,9 +53,15 @@ Compose 的 Worker 将录音暂存在挂载于 `/tmp` 的本机磁盘卷。每�
 
 ## 隔离联调
 
+运行 `pnpm test:integration --milvus --voiceprint`，用隔离 PostgreSQL、Redis 和 Milvus 测试 App 录入。OSS、CAM++ 和 FunASR 使用替身，转写流程的向量存储也使用替身。去掉 `--milvus` 可使用向量存储替身复测 App 录入。两种模式各通过 15 项，覆盖 10 秒及 15 秒边界、重录、任务取消、会员过期、并发、跨模型删除、事务回滚、写入回执丢失、清理重试和保留手工名称。迁移从 `0031` 升到 `0032` 后重复执行无待处理项，运行角色权限、索引和零物理外键检查通过。
+
 启动本机 CAM++ 服务。给本机终端设置指向回环地址的 `TEST_VOICEPRINT_BASE_URL`，通过环境变量注入测试用 `VOICEPRINT_API_TOKEN`。将有权使用的样例放入同一目录，文件名为 `enroll.wav`、`speaker1_b_cn_16k.wav`、`speaker2_a_cn_16k.wav` 和 `asr.wav`。运行 `pnpm test:integration --milvus --voiceprint-fixtures=/path/to/fixtures` 会启动隔离 PostgreSQL、Redis 和 Milvus，覆盖回调、轮询、回调与 HTTP 410 交错、回调在超时收尾时落库四条路径。模型和 Milvus 使用真实服务，FunASR 回执使用替身。
 
-隔离 PostgreSQL 和 Redis 回归用例使用可暂停的向量存储替身，验证无效重试后原登记仍可成功，以及撤销并清理以后才落下的向量能被补清理。迁移演练从 0030 升到 0031，重复执行无待处理迁移，运行角色权限和零物理外键检查通过。
+隔离 PostgreSQL 和 Redis 回归用例使用可暂停的向量存储替身，验证无效重试后原登记仍可成功，以及撤销并清理以后才落下的向量能被补清理。初版迁移演练从 0030 升到 0031，重复执行无待处理迁移，运行角色权限和零物理外键检查通过。
+
+## 测试环境分阶段发布
+
+首阶段只部署代码及 `0032`。在 API 与 Worker 的实际环境中确认模型地址为空、自动关联关闭，迁移前检查旧结构和历史任务。模型未配置时录入请求返回 `503 VOICEPRINT_SERVICE_UNAVAILABLE`，样本未被认领，也不投递新任务。测试 ACK 依次更新 Worker、Scheduler、API 和 Admin，保留 H5。部署后启用录入需要另行核对模型、集合、授权和阈值。隔离真实 Milvus 专项补测上述关停行为后通过 16 项，配置脚本的 8 组用例通过。
 
 ## 初版测试记录
 

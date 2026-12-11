@@ -188,7 +188,8 @@ export class StorageService {
     if(!session.rowCount)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
    }else await this.authorize(tx,scope,workspaceId);
    const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version FROM resources r
-    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready' AND r.storage_driver='aliyun-oss' AND r.storage_bucket=$3`,[unique,scope.userId,bucket])).rows;
+    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready' AND r.storage_driver='aliyun-oss' AND r.storage_bucket=$3
+      AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`,[unique,scope.userId,bucket])).rows;
    // A deleting/deleted resource must never become readable through an old Redis receipt.
    const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
    return {rows,permanent};

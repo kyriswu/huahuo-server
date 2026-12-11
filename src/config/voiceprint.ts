@@ -2,7 +2,7 @@ import type { ClientConfig } from '@zilliz/milvus2-sdk-node';
 import type { MatchPolicy } from '../integrations/voiceprint/client.js';
 import { voiceprintConnection } from '../integrations/voiceprint/connection.js';
 import { voiceprintTarget, type VoiceprintTarget } from '../integrations/voiceprint/schema.js';
-import type { Env, Role } from './config.js';
+import type { Env } from './config.js';
 
 export interface VoiceprintConfig {
   url: string;
@@ -20,9 +20,8 @@ export function voiceprintAsrEnabled(env: Env) {
   return asr === 'true';
 }
 
-export function loadVoiceprintConfig(env: Env, role: Role = 'api-server'): VoiceprintConfig | undefined {
+export function loadVoiceprintConfig(env: Env): VoiceprintConfig | undefined {
   const asrEnabled = voiceprintAsrEnabled(env);
-  if (role === 'worker' && !asrEnabled) return;
   const base = env.VOICEPRINT_BASE_URL?.trim();
   if (!base && !asrEnabled) return;
   const url = URL.parse(base ?? ''), token = env.VOICEPRINT_API_TOKEN?.trim();

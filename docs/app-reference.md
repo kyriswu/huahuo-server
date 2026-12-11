@@ -1,3 +1,12 @@
+## App 声纹管理（2026-12-11）
+
+只读核对 App `main@535fcb2`。`lib` 尚无声纹管理接口调用。现有上传流程在 `cd_upload_service.dart` 申请上传凭据并确认上传完成。声纹样本应单独上传，拿到 `resourceId` 后直接提交[声纹录入任务](acceptance/voiceprint-milvus.md)，跳过普通录音资产创建。
+
+| 已核对的 App 文件 | SHA-256 |
+| --- | --- |
+| `lib/core/uploads/cd_upload_service.dart` | `f2d9972b27b266b62c1bffd974d3d3e798ec1efc163406f30653e09a98713a99` |
+| `lib/features/home/data/cd_audio_entry_upload.dart` | `de3dbce33e954894ebd9a38cae255165a68e9b22ba8c9ac10f47ff8f4583d484` |
+
 ## 录音卡购机会员兑换（2026-12-10）
 
 只读基线为 App `main@535fcb2`。绑卡接口沿用 `deviceId`、蓝牙 `bindingCode`、`transferMode` 和幂等键。当前 Dart 绑定响应解析不读取 `membershipRedemptionEligible`。当前 App 源码尚未调用兑换接口，接入时使用独立的手动输入入口，登录用户提交 `redemptionCode` 即可。 [后端契约与验收](acceptance/recorder-membership-redemption.md)

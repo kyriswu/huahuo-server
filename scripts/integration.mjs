@@ -173,8 +173,9 @@ try {
   const evidenceFile = !photoFixture && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile ? join(tempDirectory, 'compatibility-test.json') : undefined;
   const exit = await new Promise((resolve, reject) => {
-    const suite = voiceprintFixture
-      ? ['exec', 'vitest', 'run', 'tests/integration/funasr-workflow.test.ts', '-t', 'associates authorized voiceprints']
+    const suite = voiceprintFixture || process.argv.includes('--voiceprint')
+      ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
+        '--exclude', '**/.local/**', '-t', 'voiceprint']
       : photoFixture
       ? ['exec', 'vitest', 'run', 'tests/integration/document-extraction.test.ts', '-t', 'reads an uploaded image through the real local Docling service']
       : ['test:integration:inner'];

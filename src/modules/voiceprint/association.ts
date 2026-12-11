@@ -1,11 +1,11 @@
 import type pg from 'pg';
 import type { Readable } from 'node:stream';
-import type { VoiceprintMatching, Roster } from './matching.js';
+import type { VoiceprintMatching, AuthorizedRoster } from './matching.js';
 import { decodeVoiceprintClip, speakerClips, withStagedVoiceprintAudio, type TimedSpeaker } from './audio-clips.js';
 import { DomainError } from '../identity/store.js';
 
 export interface SpeakerLink { speakerId: string; personId: string }
-export interface RecognizedSpeakers { roster: Roster; links: SpeakerLink[] }
+export interface RecognizedSpeakers { roster: AuthorizedRoster; links: SpeakerLink[] }
 export interface VoiceprintTranscript {
   durationSeconds: number;
   segments: TimedSpeaker[];
@@ -20,7 +20,7 @@ export class VoiceprintAssociation {
     if (!clips.length) return;
     const timeout = AbortSignal.timeout(60_000);
     const signal = abort ? AbortSignal.any([abort, timeout]) : timeout;
-    const roster = await this.matching.roster(userId, undefined, signal);
+    const roster = await this.matching.authorizedRoster(userId, signal);
     if (!roster.candidates.length) return;
     const links = await withStagedVoiceprintAudio(open, size, signal, async file => {
       const matches: SpeakerLink[] = [];
@@ -42,6 +42,8 @@ export class VoiceprintAssociation {
   }
 
   async confirm(tx: pg.PoolClient, userId: string, association: RecognizedSpeakers) {
-    return await this.matching.isCurrent(tx, userId, association.roster) ? association.links : [];
+    if (!await this.matching.stillAuthorized(tx, userId, association.roster)) return [];
+    const names = new Map(association.roster.refs.map(ref => [ref.personId, ref.displayName]));
+    return association.links.map(link => ({ ...link, displayName: names.get(link.personId)! }));
   }
 }
