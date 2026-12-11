@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
-import { DomainError, transaction } from '../identity/store.js';
+import { DomainError, lock, transaction } from '../identity/store.js';
 import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
@@ -70,11 +70,16 @@ export class PositioningJobs {
     return engine.finish(a, hash(serialized), Buffer.byteLength(serialized), async tx => {
       const account = await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE", [scope.userId]);
       if (!account.rowCount) throw new DomainError(409, 'POSITIONING_ACCOUNT_UNAVAILABLE');
+      // Serialize activation with submissions, including the first submission from a second device.
+      await lock(tx, 'basic-positioning:' + scope.userId);
       const saved = await tx.query(`UPDATE basic_positioning_analyses SET result=$4,completed_at=clock_timestamp()
         WHERE id=$1 AND user_id=$2 AND task_id=$3 AND result IS NULL`, [row.id, scope.userId, a.task.id, serialized]);
       if (saved.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
-      await tx.query(`UPDATE basic_positioning_questionnaires SET active_analysis_id=$2,updated_at=now()
-        WHERE user_id=$1 AND latest_analysis_id=$2`, [scope.userId, row.id]);
+      const latest = await tx.query<{ id: string }>(`SELECT id FROM basic_positioning_analyses
+        WHERE user_id=$1 ORDER BY version DESC LIMIT 1`, [scope.userId]);
+      if (latest.rows[0]?.id !== row.id) return;
+      await tx.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1 AND is_active', [scope.userId]);
+      await tx.query('UPDATE basic_positioning_analyses SET is_active=true WHERE user_id=$1 AND id=$2', [scope.userId, row.id]);
     });
   }
 }

@@ -2,7 +2,7 @@
 
 ## 账号级基础定位（2026-12-11）
 
-新增[四个问卷和分析接口](acceptance/basic-positioning.md)。原工作区定位与引导草稿继续独立读写。任务仍使用字符串 `taskType`，新增账号级取值 `basic-positioning.analyze`，沿用任务详情和运行时重试响应。定位模板仅在管理端配置，客户端模板列表和通用生成接口的场景枚举保持不变。
+[账号级接口](acceptance/basic-positioning.md)调整为题库列表、整卷提交和报告查询。`GET /api/v1/me/basic-positioning` 仅返回最近任务和报告。`POST /api/v1/me/basic-positioning/analyses` 改用题库版本、分支与完整答案，移除逐题保存和暂缓接口。已核对 Apifox 花火AI 主分支，未找到原基础定位条目，未新增。既有任务和工作区引导接口不变。
 
 ## 声纹录入（2026-12-11）
 

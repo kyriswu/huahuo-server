@@ -1,6 +1,6 @@
 ## 基础定位（2026-12-11）
 
-只读核对 App `main@535fcb2`。登录仓库提供账号会话，自由创作页的 `_listen` 已支持听写。当前 `lib` 未找到基础定位 API 调用。客户端可在用户确认听写文字后逐题提交，登录后及切换设备时从[账号问卷接口](acceptance/basic-positioning.md)恢复进度。本次未修改 App。
+只读核对 App `main@535fcb2`。登录仓库提供账号会话，自由创作页的 `_listen` 已支持听写。当前 `lib` 未找到基础定位 API 调用。按[新契约](acceptance/basic-positioning.md)，App 一次取回两套题目，按用户选择展示，在内存中收集文字并整卷提交。退出后不续答。本次未修改 App。
 
 | 已核对的 App 文件 | SHA-256 |
 | --- | --- |

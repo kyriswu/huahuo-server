@@ -1,30 +1,63 @@
 # v0.3.0 基础定位联调说明
 
-[飞书设计方案](https://r1mn4zjib7v.feishu.cn/docx/O0LRdeMSdoolV9xh3PLczbTknyf#doxcnKve0NG3zPmaim4vXGf7Acc) · [路由与响应](../../src/modules/basic-positioning/routes.ts) · [迁移 0033](../../migrations/0033_basic_positioning.sql)
+[题目列表完整响应 data](basic-positioning-questionnaire.json) · [路由](../../src/modules/basic-positioning/routes.ts) · [题库与迁移 0034](../../migrations/0034_basic_positioning_question_list.sql)
 
-## 问卷与分析
+## App 调用顺序
 
-所有入口使用登录账号，路径前缀为 `/api/v1/me/basic-positioning`。写请求携带 `Idempotency-Key`，网络重放保持同一键和请求内容。请求体不传工作区 ID 或用户 ID。下表描述成功信封内的 `data`。
+登录后使用账号级接口，用户和工作区 ID 不放进请求体。开始或重新定位时，App 每次从第一题开始。用户点击「有业务」或「没业务」选择分支，服务端不根据自述判断。未提交的答案只保存在当前答题页面的内存中，退出或闪退后丢弃。重新填写不影响已有报告。
 
-| 请求 | JSON 请求体 | 成功结果 |
-| --- | --- | --- |
-| GET 前缀本身 | 无 | 200，当前问卷、`latestTask` 和 `report` |
-| PUT `/answers/{questionId}` | `{"expectedVersion":0,"answer":"我做室内设计"}` | 200，更新后的问卷 |
-| POST `/defer` | `{"expectedVersion":1}` | 200，保留答案并返回新的版本和 `deferredAt` |
-| POST `/analyses` | `{"expectedVersion":5}` | 202，返回 `taskId`，同一问卷版本重复提交复用任务 |
+| 请求 | 成功结果 |
+| --- | --- |
+| GET `/api/v1/me/basic-positioning/questionnaire` | 200，返回 `questionnaireVersion` 和 `branches` |
+| POST `/api/v1/me/basic-positioning/analyses` | 202，创建分析任务并返回 `taskId` |
+| GET `/api/v1/me/basic-positioning` | 200，返回 `latestTask` 和 `report`，两者均可为 null |
 
-问卷包括 `questionnaireVersion`、`version`、`businessMode`、`answers`、`currentQuestion` 和 `deferredAt`。首次读取的版本为 0，首次写入绑定已发布题库。每次答题或暂缓都以服务端返回的最新 `version` 作为下次的 `expectedVersion`。提交分析不增加答题版本。旧版本写入返回 409，客户端应保留未提交文字并刷新进度。
+### 题目列表
 
-当前题目返回 `id`、`text`、`required` 和 `maxLength`。v1 每题必答，每题上限暂定 2,000 个字符。服务端按文字规则判断首题 `business_intro` 是否明确表达了当前业务状况。无法判断时返回同一 ID 和追问文案，继续按该 ID 提交，历次问答分别编号。确认后进入有业务 4 题或无业务 7 题。改答首题后，确认分支改变时移除旧分支答案。允许改答已答题，不允许跳题或代填另一分支。完成后 `currentQuestion` 为 null。
+`branches.business` 为有业务 4 题，`branches.no_business` 为没业务 7 题。按返回顺序展示。每题含稳定的 `id`、大标题 `title`、小文字 `description`、输入框示例 `placeholder`、必答标记 `required` 和长度限制 `maxLength`。示例已含“例如：”，输入框留空时展示，不能作为用户答案提交。当前 v2 每题必答，最多 2,000 个字符。
 
-- 非法题目或答案返回 400，答题不全时提交返回 409。未启用有效模板时提交返回 503，答案仍可读取。
-- 从 `GET /api/v1/tasks/{taskId}` 读取任务状态。若 `retryActions` 允许，向 `POST /api/v1/tasks/{taskId}/retry` 提交 `{"stage":"runtime"}`，带新幂等键。重试更新调用会话，沿用分析时的问答快照和模板版本。
-- 任务成功后刷新问卷。首次成功前 `report` 为 null。新任务排队、执行或失败时仍可读取之前生效的报告。旧任务晚完成只保存自己的结果。
+```json
+{
+  "id": "customer_region",
+  "title": "你的客户主要在哪里？",
+  "description": "可以说说主要服务的城市或地区。",
+  "placeholder": "例如：主要服务杭州，也接全国的线上客户。",
+  "required": true,
+  "maxLength": 2000
+}
+```
 
-## 数据消费与联调边界
+### 提交完整问卷
 
-报告含 `analysisId`、`resultSchemaVersion`、`facts`、`recommendations`。来源 `sourceAnswerIds` 关联该分析的冻结快照，编辑后的当前草稿可能已经不同。业务代码可调用 `BasicPositioning.readProfile(scope, r => r.facts)`，得到资料和结构版本及所选数据，无生效资料时返回 null。选题可单独选取用户现有服务对象、意向和 AI 建议。工作区创作设置由消费方叠加。
+携带 `Idempotency-Key`。同一次提交的网络重试复用键和请求体，主动重新定位使用新键。请求示例为有业务分支。
 
-后台 AI 模板的「基础定位」场景初始停用。填入已有提示词、打开「启用生成」并发布后，新提交绑定发布版本。Worker 使用 `prompt` 传模板，使用 `text` 传整份 JSON 问答，`stream` 为 false。按[结构定义](../../src/modules/basic-positioning/result.ts)校验字段、类型及引用。无效结果可手动重试。网络中断等无法确定上游是否执行的情况标记为 `POSITIONING_OUTCOME_UNKNOWN`，避免自动重复请求。
+```json
+{
+  "questionnaireVersion": "v2",
+  "businessMode": "business",
+  "answers": [
+    { "questionId": "customer_region", "answer": "杭州" },
+    { "questionId": "product_service", "answer": "室内设计和旧房改造" },
+    { "questionId": "desired_customer", "answer": "准备翻新旧房的家庭" },
+    { "questionId": "sustainable_topics", "answer": "开工准备和装修预算" }
+  ]
+}
+```
 
-[单元测试](../../tests/unit/basic-positioning.test.ts)验证分流、追问、改答和 JSON 校验。[隔离集成测试](../../tests/integration/basic-positioning.test.ts)使用 PostgreSQL、Redis、BullMQ、真实 Worker 与本地 HTTP 替身。真实 Agent 和 App 联调待完成。未新增题库编辑后台，未修改历史工作区问卷。
+只传所选分支的题目 ID 和答案。服务端按发布版本校验，依题库顺序补全标题和 `answerId`。第 3 题 `desired_customer` 表示想服务的客户，不能据此认定已服务过这些客户。输入框示例和辅助说明不进入 AI 问答快照。
+
+- 400 表示必答缺失、题目重复、跨分支或答案非法。
+- 409 表示题库版本不可用或幂等键冲突。旧分流题库 v1 不再接受新提交。
+- 503 表示题库或模板暂不可用。模板停用时不会创建任务，App 可在当前页面保留输入。
+
+### 查询和重试
+
+提交后即使退出页面，任务也会继续。通过 `GET /api/v1/tasks/{taskId}` 读取任务状态。若 `retryActions` 允许，可带新幂等键向 `POST /api/v1/tasks/{taskId}/retry` 提交 `{"stage":"runtime"}`。重试更新调用会话，沿用冻结的问答和模板版本。上游执行结果不明时不重复请求。
+
+报告含 `analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
+
+## 迁移及验收
+
+0034 保留旧题库和已提交分析，迁移生效标记，删除草稿表。已有 0033 实例升级前须确认旧定位接口和 Worker 不再读写，未提交草稿可丢弃。App 不再调用单题保存或稍后填写。原工作区引导接口不变。
+
+[单元测试](../../tests/unit/basic-positioning.test.ts)验证整卷校验和结果结构。[隔离集成测试](../../tests/integration/basic-positioning.test.ts)用 PostgreSQL、Redis、BullMQ 和本地 HTTP 替身核对 11 题原文、提交、重试与报告生效。真实提示词需在后台配置并发布，真实 Agent 和 App 尚未联调。

@@ -1,6 +1,6 @@
 ## 基础定位（2026-12-11，本地隔离验收）
 
-临时 PostgreSQL 从 0031 依次执行 0032、0033，重放无待执行迁移。0033 增加账号问卷、题库版本和分析记录，扩展模板与账号任务约束。API 写问卷，Scheduler 派发，Worker 消费 ai 队列，Admin 配置模板。新 Worker 就绪前保持模板停用。无新增环境变量，未操作开发库或部署环境。详见[联调说明](acceptance/basic-positioning.md)。
+临时 PostgreSQL 从 0031 依次升级到 0034，重复执行无新增迁移。0034 发布 v2 题库，把生效状态移入分析表并移除草稿表。API 受理整卷，Scheduler 投递，Worker 消费 ai 队列，Admin 配置模板。未操作开发库或部署环境。详见[联调说明](acceptance/basic-positioning.md)。
 
 ## App 展示配置（2026-12-07，本地隔离验收）
 

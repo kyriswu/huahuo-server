@@ -27,64 +27,13 @@ let apiPool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
 const calls: { prompt: string; stream: boolean; input: Snapshot; session?: string }[] = [];
 const result = {
-  "facts": {
-    "industry": {
-      "value": "室内设计",
-      "sourceAnswerIds": [
-        "a1"
-      ]
-    },
-    "productsOrServices": [
-      {
-        "value": "旧房改造",
-        "sourceAnswerIds": [
-          "a1"
-        ]
-      }
-    ],
-    "customerRegions": [
-      {
-        "value": "杭州",
-        "sourceAnswerIds": [
-          "a2"
-        ]
-      }
-    ],
-    "servedAudiences": [],
-    "intendedAudiences": [],
-    "intendedContentDirections": [],
-    "strengths": [],
-    "interests": [],
-    "readingHabits": [],
-    "workHistory": [],
-    "educationMajor": null
-  },
-  "recommendations": {
-    "targetAudiences": [
-      {
-        "value": "正在筹备旧房改造的杭州业主",
-        "sourceAnswerIds": [
-          "a1",
-          "a2"
-        ]
-      }
-    ],
-    "contentDirections": [
-      {
-        "value": "旧房改造的开工准备",
-        "sourceAnswerIds": [
-          "a1"
-        ]
-      }
-    ],
-    "firstTopic": {
-      "title": "旧房开工前要确认哪些事项？",
-      "angle": "按拆除、水电和居住安排整理一份准备清单。",
-      "sourceAnswerIds": [
-        "a1"
-      ]
-    }
-  }
+  facts: { industry: { value: '室内设计', sourceAnswerIds: ['a2'] },
+    productsOrServices: [{ value: '旧房改造', sourceAnswerIds: ['a2'] }],
+    customerRegions: [{ value: '杭州', sourceAnswerIds: ['a1'] }], servedAudiences: [],
+    intendedAudiences: [{ value: '业主', sourceAnswerIds: ['a3'] }], intendedContentDirections: [],
+    strengths: [], interests: [], readingHabits: [], workHistory: [], educationMajor: null },
+  recommendations: { targetAudiences: [{ value: '装修业主', sourceAnswerIds: ['a2','a3'] }],
+    contentDirections: [], firstTopic: { title: '开工准备', angle: '准备清单', sourceAnswerIds: ['a4'] } },
 };
 let responseText = JSON.stringify(result);
 let responseStatus = 200;
@@ -133,9 +82,29 @@ async function account(userId?: string) {
   };
 }
 type Account = Awaited<ReturnType<typeof account>>;
-const answer = (user: Account, question: string, text: string, expectedVersion: number, key?: string) =>
-  user.write(base + '/answers/' + question, { answer: text, expectedVersion }, key);
-const submit = (user: Account, expectedVersion: number) => user.write(base + '/analyses', { expectedVersion });
+const expected = {
+  "business": [
+    {"id":"customer_region","title":"你的客户主要在哪里？","description":"可以说说主要服务的城市或地区。","placeholder":"例如：主要服务杭州，也接全国的线上客户。"},
+    {"id":"product_service","title":"你提供什么产品或服务？","description":"可以说说你做什么、怎么交付，有什么优势。","placeholder":"例如：帮餐饮店制作短视频，提供策划、拍摄和剪辑服务。"},
+    {"id":"desired_customer","title":"你最想服务什么样的客户？","description":"可以说说他们是谁，有什么需求。","placeholder":"例如：想通过短视频获客，但没有拍摄团队的餐饮店老板。"},
+    {"id":"sustainable_topics","title":"你能持续分享哪些内容？","description":"想想你的经验里，哪些能帮助这些客户。","placeholder":"例如：餐饮拍摄技巧、门店获客案例、老板出镜方法。"}
+  ],
+  "no_business": [
+    {"id":"intended_audience","title":"你想把内容做给谁看？","description":"说说你想吸引哪些人，还没想好也没关系。","placeholder":"例如：刚入职场、想提升表达能力的年轻人。"},
+    {"id":"content_direction","title":"你想做什么内容方向？","description":"说说你想分享的话题，没有方向也可以写“还没想好”。","placeholder":"例如：职场沟通、工作效率和个人成长。"},
+    {"id":"strengths","title":"你擅长什么？","description":"可以说说你的技能，或别人经常找你帮忙的事。","placeholder":"例如：整理信息、写作，把复杂的事情讲清楚。"},
+    {"id":"interests","title":"你平时关注什么？","description":"哪些话题是你经常看、经常聊的？","placeholder":"例如：心理学、科技产品和个人成长。"},
+    {"id":"reading","title":"你平时有阅读习惯吗？","description":"可以分享一两本印象深刻的书，没有也没关系。","placeholder":"例如：《非暴力沟通》，让我更关注沟通和表达。"},
+    {"id":"work_history","title":"你之前做过哪些工作？","description":"可以说说岗位、行业，以及主要做过的事。","placeholder":"例如：做过三年产品运营，负责用户活动和内容策划。"},
+    {"id":"education_major","title":"你上学时学的是什么专业？","description":"说说专业名称，或主要学习的内容。","placeholder":"例如：新闻传播学，学过采访、写作和视频制作。"}
+  ]
+};
+const texts = ['杭州','室内设计、旧房改造','业主','施工准备'];
+function business(region = '杭州') {
+  return { questionnaireVersion: 'v2', businessMode: 'business',
+    answers: expected.business.map(({ id }, i) => ({ questionId: id, answer: i === 0 ? region : texts[i]! })) };
+}
+const submit = (user: Account, region = '杭州', key?: string) => user.write(base + '/analyses', business(region), key);
 async function deliver(taskId: string, state: string) {
   const { rows: [delivery] } = await root.query(`SELECT o.id,o.task_id,o.attempts,t.queue FROM task_outbox o
     JOIN tasks t ON t.id=o.task_id WHERE t.id=$1 AND t.workspace_id IS NULL AND t.queue='ai' ORDER BY o.created_at DESC`, [taskId]);
@@ -153,51 +122,36 @@ async function publish(revision: number) {
   await root.query("UPDATE ai_template_scenes SET published_revision=$1 WHERE scene_key='basic_positioning'", [revision]);
 }
 
-it('binds a bank, serializes first writes, resumes by account and invalidates the old branch', async () => {
-  const user = await account(), second = await account(user.scope.userId), other = await account();
-  expect((await user.get()).json().data).toMatchObject({ version: 0, report: null, currentQuestion: { id: 'business_intro' } });
-  expect((await user.write(base + '/defer', { expectedVersion: 0, userId: other.scope.userId })).statusCode).toBe(400);
-  const versions = await Promise.all([user, second].map(u => answer(u, 'business_intro', '我想做自媒体', 0)));
-  expect(versions.map(r => r.statusCode).sort()).toEqual([200, 409]);
-  expect((await second.get()).json().data.currentQuestion.text).toContain('是否已有');
-  const key = randomUUID();
-  const first = await answer(second, 'business_intro', '有', 1, key);
-  expect(first.json().data.currentQuestion.id).toBe('customer_region');
-  expect((await answer(second, 'business_intro', '有', 1, key)).json().data).toEqual(first.json().data);
-  expect((await answer(second, 'business_intro', '没有', 1, key)).statusCode).toBe(409);
-  expect((await answer(user, 'served_audience', '越序', 2)).statusCode).toBe(400);
-  expect((await answer(user, 'customer_region', '杭州', 2)).statusCode).toBe(200);
-  expect((await user.write(base + '/defer', { expectedVersion: 3 })).json().data.deferredAt).toBeTruthy();
-  await root.query("UPDATE basic_positioning_questionnaire_versions SET is_current=false WHERE version='v1'");
-  await root.query(`INSERT INTO basic_positioning_questionnaire_versions(version,definition,published_at,is_current)
-    SELECT 'test-v2',definition,now(),true FROM basic_positioning_questionnaire_versions WHERE version='v1'`);
-  try {
-    expect((await second.get()).json().data).toMatchObject({ version: 4, questionnaireVersion: 'v1', currentQuestion: { id: 'product_service' } });
-    expect((await other.get()).json().data).toMatchObject({ version: 0, questionnaireVersion: 'test-v2', answers: [] });
-    const changed = await answer(user, 'business_intro', '暂时没有业务', 4);
-    expect(changed.json().data).toMatchObject({ deferredAt: null, currentQuestion: { id: 'intended_audience' }, businessMode: 'no_business' });
-    expect(changed.json().data.answers).toHaveLength(1);
-    expect((await answer(user, 'customer_region', '杭州', 5)).statusCode).toBe(400);
-    expect((await submit(user, 5)).statusCode).toBe(409);
-  } finally {
-    await root.query("UPDATE basic_positioning_questionnaire_versions SET is_current=false WHERE version='test-v2'");
-    await root.query("UPDATE basic_positioning_questionnaire_versions SET is_current=true WHERE version='v1'");
+it('returns the exact 4 + 7 titles, hints and examples with no per-account progress', async () => {
+  const user = await account();
+  const path = base + '/questionnaire';
+  expect((await api.inject({ method: 'GET', url: path })).statusCode).toBe(401);
+  const response = await user.get(path);
+  expect(response.statusCode, response.body).toBe(200);
+  const withRules = (questions: typeof expected.business) => questions.map(q => ({ ...q, required: true, maxLength: 2000 }));
+  expect(response.json().data).toEqual({ questionnaireVersion: 'v2',
+    branches: { business: withRules(expected.business), no_business: withRules(expected.no_business) } });
+  expect((await user.get(path)).json().data).toEqual(response.json().data);
+  expect((await user.get()).json().data).toEqual({ latestTask: null, report: null });
+  expect((await user.write(base + '/defer', { expectedVersion: 0 })).statusCode).toBe(404);
+  expect((await user.write(base + '/answers/business_intro', { expectedVersion: 0, answer: '有' })).statusCode).toBe(404);
+  expect((await root.query("SELECT to_regclass('public.basic_positioning_questionnaires') AS draft")).rows[0].draft).toBeNull();
+  for (const payload of [{ expectedVersion: 1 }, { ...business(), businessMode: 'no_business' },
+    { ...business(), answers: business().answers.slice(1) }, { ...business(), userId: randomUUID() }]) {
+    expect((await user.write(base + '/analyses', payload)).statusCode).toBe(400);
   }
+  expect((await user.write(base + '/analyses', { ...business(), questionnaireVersion: 'v1' })).statusCode).toBe(409);
+  expect((await root.query('SELECT id FROM basic_positioning_analyses WHERE user_id=$1', [user.scope.userId])).rowCount).toBe(0);
 });
 
-it('freezes the complete input, gates publication, retries safely, and promotes only the newest submission', async () => {
+it('freezes complete submissions, deduplicates by key and promotes only the newest submission', async () => {
   const user = await account(), other = await account(), service = new BasicPositioning(apiPool, secret);
-  const questions = ['business_intro', 'business_intro', 'customer_region', 'product_service', 'served_audience', 'sustainable_topics'];
-  const texts = ['还在整理', '我做室内设计，主要接旧房改造。', '杭州', '装修', '业主', '施工'];
-  for (const [i, id] of questions.entries()) {
-    const res = await answer(user, id, texts[i]!, i);
-    expect(res.statusCode, res.body).toBe(200);
-  }
-  expect((await submit(user, 6)).statusCode).toBe(503);
+  expect((await submit(user)).statusCode).toBe(503);
   expect(await service.readProfile(user.scope, r => r.facts)).toBeNull();
   await publish(2);
   try {
-    const submissions = await Promise.all([submit(user, 6), submit(user, 6)]);
+    const key = randomUUID();
+    const submissions = await Promise.all([submit(user, '杭州', key), submit(user, '杭州', key)]);
     for (const res of submissions) expect(res.statusCode, res.body).toBe(202);
     const task = submissions[0].json().data.taskId;
     expect(submissions[1].json().data.taskId).toBe(task);
@@ -205,13 +159,14 @@ it('freezes the complete input, gates publication, retries safely, and promotes 
     expect((await other.get(taskUrl)).statusCode).toBe(404);
     expect((await other.write(taskUrl + '/retry', {})).statusCode).toBe(404);
     await publish(3);
-    expect((await answer(user, 'customer_region', '上海', 6)).statusCode).toBe(200);
+    expect((await submit(user, '上海', key)).statusCode).toBe(409);
     responseText = JSON.stringify({ ...result, facts: { ...result.facts, industry: { value: '错误', sourceAnswerIds: ['a99'] } } });
     await deliver(task, 'failed');
     expect((await user.get()).json().data.report).toBeNull();
-    expect(calls[0]).toMatchObject({ prompt: 'fixture-2', stream: false, input: { businessMode: 'business', questionnaireVersion: 'v1' } });
+    expect(calls[0]).toMatchObject({ prompt: 'fixture-2', stream: false, input: { businessMode: 'business', questionnaireVersion: 'v2' } });
     expect(calls[0]?.input.answers.map(x => x.answer)).toEqual(texts);
-    expect(calls[0]?.input.answers.map(x => x.answerId)).toEqual(['a1','a2','a3','a4','a5','a6']);
+    expect(calls[0]?.input.answers.map(x => x.answerId)).toEqual(['a1','a2','a3','a4']);
+    expect(calls[0]?.input.answers.map(x => x.question)).toEqual(expected.business.map(q => q.title));
     const second = await account(user.scope.userId);
     responseText = JSON.stringify(result);
     expect((await second.write(taskUrl + '/retry', {})).statusCode).toBe(200);
@@ -224,9 +179,8 @@ it('freezes the complete input, gates publication, retries safely, and promotes 
     });
     expect(await service.readProfile(other.scope, r => r.facts)).toBeNull();
     await deliver(task, 'succeeded');
-    const older = (await submit(user, 7)).json().data.taskId;
-    expect((await answer(user, 'customer_region', '宁波', 7)).statusCode).toBe(200);
-    const newest = (await submit(user, 8)).json().data.taskId;
+    const older = (await submit(user, '上海')).json().data.taskId;
+    const newest = (await submit(user, '宁波')).json().data.taskId;
     expect((await user.get()).json().data.report).toEqual(active);
     await deliver(newest, 'succeeded');
     const current = (await user.get()).json().data.report;
@@ -234,8 +188,7 @@ it('freezes the complete input, gates publication, retries safely, and promotes 
     await deliver(older, 'succeeded');
     expect((await user.get()).json().data.report).toEqual(current);
     expect(calls.map(c => c.prompt)).toEqual(['fixture-2','fixture-2','fixture-3','fixture-3']);
-    expect((await answer(user, 'customer_region', '北京', 8)).statusCode).toBe(200);
-    const failed = (await submit(user, 9)).json().data.taskId;
+    const failed = (await submit(user, '北京')).json().data.taskId;
     responseStatus = 503;
     await deliver(failed, 'failed');
     expect((await user.write('/api/v1/tasks/' + failed + '/retry', {})).statusCode).toBe(409);
@@ -249,17 +202,12 @@ it('freezes the complete input, gates publication, retries safely, and promotes 
 
 it('submits the seven-question branch and renews an expired session without losing its frozen answers', async () => {
   const user = await account(), device = await account(user.scope.userId);
-  const ids = ['business_intro','intended_audience','content_direction','strengths','interests','reading','work_history','education_major'];
-  const answers = ['还没有业务','新手','家居','设计','家装','设计书籍','设计实习','室内设计'];
-  for (const [i, id] of ids.entries()) {
-    const res = await answer(user, id, answers[i]!, i);
-    expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().data.currentQuestion?.id).toBe(ids[i + 1]);
-  }
+  const answers = ['新手','家居','设计','家装','设计书籍','设计实习','室内设计'];
   await publish(4);
   const count = calls.length;
   try {
-    const task = (await submit(user, 8)).json().data.taskId;
+    const task = (await user.write(base + '/analyses', { questionnaireVersion: 'v2', businessMode: 'no_business',
+      answers: expected.no_business.map(({ id }, i) => ({ questionId: id, answer: answers[i] })) })).json().data.taskId;
     const url = '/api/v1/tasks/' + task;
     await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [user.scope.sessionId]);
     await deliver(task, 'failed');
@@ -268,8 +216,8 @@ it('submits the seven-question branch and renews an expired session without losi
     expect((await device.write(url + '/retry', {})).statusCode).toBe(200);
     responseText = JSON.stringify({
       facts: { industry: null, productsOrServices: [], customerRegions: [], servedAudiences: [],
-        intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a2'] }], intendedContentDirections: [],
-        strengths: [], interests: [], readingHabits: [], workHistory: [], educationMajor: { value: '室内设计', sourceAnswerIds: ['a8'] } },
+        intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a1'] }], intendedContentDirections: [],
+        strengths: [], interests: [], readingHabits: [], workHistory: [], educationMajor: { value: '室内设计', sourceAnswerIds: ['a7'] } },
       recommendations: { targetAudiences: [], contentDirections: [], firstTopic: null },
     });
     await deliver(task, 'succeeded');

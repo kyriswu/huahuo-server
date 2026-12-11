@@ -1,6 +1,6 @@
 ## 基础定位（2026-12-11）
 
-[定位分析](acceptance/basic-positioning.md)复用 Worker 的 `HUAHUO_AGENT_BASE_URL` 和非流式 Agent 客户端。新增模板初始停用且提示词为空。隔离测试用本地 HTTP 服务模拟正常、非法引用和上游异常响应。真实提示词、模型语义质量及真实 Agent 的幂等行为尚未联调。
+[定位分析](acceptance/basic-positioning.md)复用 Worker 的 `HUAHUO_AGENT_BASE_URL` 和非流式 Agent 客户端。v2 问卷不含首题追问，按用户所选分支发送 4 或 7 条问答。题目使用已发布的大标题，辅助说明和示例不作为模型输入。模板初始停用且提示词为空。隔离测试使用本地 HTTP 替身，真实提示词、语义质量及真实 Agent 的幂等行为尚未联调。
 
 ## v0.2.0 录音卡（2026-11-27）
 
