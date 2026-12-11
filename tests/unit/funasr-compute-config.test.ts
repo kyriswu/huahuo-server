@@ -218,6 +218,7 @@ describe('FunASR compute configuration', () => {
     ['FUNASR_COMPUTE_CANDIDATES_JSON', '[{"model":"a/b","zone":"cn-beijing-i","driver":"580.95.05-open"}]'],
     ['FUNASR_COMPUTE_BATCH_SIZE', '0'],
     ['FUNASR_COMPUTE_BATCH_SIZE', '9'],
+    ['FUNASR_COMPUTE_GPU_WORKERS', '0'],
     ['FUNASR_COMPUTE_LIFETIME_SECONDS', '600'],
   ])('rejects invalid %s without reporting the supplied value', (key, value) => {
     expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, [key]: value })).toThrow(

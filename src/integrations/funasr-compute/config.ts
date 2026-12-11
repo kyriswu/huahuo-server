@@ -185,6 +185,9 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
 
   const startupTimeoutSeconds = integer('FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS', 600, 1, 3600);
   const lifetimeSeconds = integer('FUNASR_COMPUTE_LIFETIME_SECONDS', 3600, startupTimeoutSeconds + 1, 86400);
+  const gpuWorkersKey = 'FUNASR_COMPUTE_GPU_WORKERS';
+  const gpuWorkersMode = optional(gpuWorkersKey);
+  const gpuWorkerLimit = gpuWorkersMode && gpuWorkersMode !== 'auto' ? integer(gpuWorkersKey, 1, 1, 64) : undefined;
   return {
     provider,
     ...(ackFallback && { ackFallback }),
@@ -205,6 +208,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
       podCidrs,
       candidates: readCandidates(optional('FUNASR_COMPUTE_CANDIDATES_JSON')),
       batchSize: integer('FUNASR_COMPUTE_BATCH_SIZE', 3, 1, 8),
+      ...(gpuWorkerLimit !== undefined && { gpuWorkerLimit }),
       startupTimeoutSeconds,
       lifetimeSeconds,
     },

@@ -1,28 +1,36 @@
 {
   "version": 1,
-  "id": "20261211-rag-log-counts",
-  "baseRevision": "0017dcefd141cd2868d25ae301117ee78fea6067",
-  "services": [
-    "worker"
-  ],
+  "id": "20261212-funasr-adaptive-gpu",
+  "baseRevision": "6dcf1dca076a19d10014425d65dbaf958c2f473a",
+  "services": ["worker"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "日志直接使用现有的分块计划和向量化请求数据。"
+      "reason": "转写任务、分配记录和回调结果沿用现有结构。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "FUNASR_COMPUTE_GPU_WORKERS",
+        "operation": "add",
+        "roles": ["worker"],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "deploy/k8s/config/worker.env.example",
+      "src/integrations/funasr-compute/config.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261212-funasr-adaptive-gpu/verify-config.mjs"
   },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
+  "backfill": { "required": false, "reference": null },
   "compatibility": {
     "database": true,
     "api": true,
@@ -31,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 的百炼文档请求日志增加输入分块数，资产索引计划日志增加总分块数和复用数。",
-    "steps": "复用现有测试配置，滚动 Worker 并检查健康状态。",
-    "recovery": "按标准发布流程核对并恢复 Worker，保留现有数据和索引。"
+    "impact": "Worker 支持给新建 ACS GPU Pod 传入可选并发上限。默认由 FunASR 根据实际可用显存、CPU 和内存计算。",
+    "steps": "按现有发布流程滚动 Worker。核对 FunASR 新镜像摘要后更新 test 的 ACS GPU 镜像及 ACK CPU 备用镜像。用同一条长录音验证回调、入库及接口读取，并确认实际 GPU 推理路数。",
+    "recovery": "如新镜像出现异常，恢复 test 的上一个成功 FunASR 镜像摘要，等待正在执行的转写结束。根据部署回执核对 Worker 后再按现有流程恢复。"
   },
   "smoke": "health"
 }

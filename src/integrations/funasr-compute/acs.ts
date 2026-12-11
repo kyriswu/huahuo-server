@@ -143,6 +143,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       options.startupTimeoutSeconds, options.lifetimeSeconds, options.gpuScheduleTimeoutSeconds];
     if (options.batchSize < candidates.length) configuration.push(options.batchSize);
     if (options.callbackOrigin) configuration.push(['callbackOrigin', options.callbackOrigin]);
+    if (options.gpuWorkerLimit !== undefined) configuration.push(['gpuWorkers', String(options.gpuWorkerLimit)]);
     this.fingerprint = hash(JSON.stringify(configuration));
     this.privateNetwork.addSubnet('10.0.0.0', 8);
     this.privateNetwork.addSubnet('172.16.0.0', 12);
@@ -337,11 +338,14 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const name = record.name + '-' + index;
     const { cpu, memoryGiB } = candidate.resources ?? defaultAcsGpuHostResources;
     const resources = { cpu: String(cpu), memory: `${memoryGiB}Gi`, 'nvidia.com/gpu': '1' };
-    const { apiSecretName, callbackOrigin } = this.options;
+    const { apiSecretName, callbackOrigin, gpuWorkerLimit } = this.options;
     const env = [
       { name: 'DEVICE', value: 'cuda:0' },
       { name: 'API_TOKEN', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'API_TOKEN' } } },
     ];
+    if (gpuWorkerLimit !== undefined) {
+      env.push({ name: 'GPU_WORKERS', value: String(gpuWorkerLimit) });
+    }
     if (callbackOrigin) {
       env.push(
         { name: 'CALLBACK_ALLOWED_ORIGINS', value: callbackOrigin },
