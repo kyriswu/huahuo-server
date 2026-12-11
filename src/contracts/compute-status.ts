@@ -27,3 +27,23 @@ export const ComputeStatusSchema = Type.Object({
 }, { additionalProperties: false });
 
 export type ComputeStatus = Static<typeof ComputeStatusSchema>;
+
+/** Only non-sensitive scheduling fields and aggregate task counts may reach Admin. */
+export const AcsComputeStatusSchema = Type.Object({
+  namespace: Type.String({pattern:'^[a-z0-9][a-z0-9-]{0,62}$'}),
+  models: Type.Array(Type.String({pattern:'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$'}), { minItems: 1, maxItems: 8 }),
+  candidateCount: Type.Integer({ minimum: 1, maximum: 8 }),
+  batchSize: Type.Integer({ minimum: 1, maximum: 8 }),
+  scheduleTimeoutSeconds: Count,
+  startupTimeoutSeconds: Count,
+  idleMs: Count,
+  ackFallback: Type.Boolean(),
+  state: Type.Union([Type.Literal('standby'), Type.Literal('provisioning'), Type.Literal('working'),
+    Type.Literal('idle'), Type.Literal('releasing')]),
+  queued: Count,
+  active: Count,
+  releasing: Count,
+  observedAt: Timestamp,
+}, { additionalProperties: false });
+
+export type AcsComputeStatus = Static<typeof AcsComputeStatusSchema>;

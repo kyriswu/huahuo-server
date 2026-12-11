@@ -8,6 +8,7 @@ import { readFunAsrCpuCapacity } from '../integrations/funasr-compute/health.js'
 import { FunAsrClient } from '../integrations/funasr/client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
+import { gpuReporter } from '../modules/funasr/gpu-status.js';
 import { FunAsrJobs } from '../modules/funasr/jobs.js';
 import { AckNodePoolCoordinator, type AckPoolWorkload } from '../modules/processing-nodes/ack-pool-coordinator.js';
 import { ackComputeStatus, ComputeStatusCache } from '../modules/processing-nodes/compute-status.js';
@@ -71,7 +72,9 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
   const mode = settings?.compute;
   const pools = createWorkerAckPools(pool, config, logger, dependencies);
   const compute = mode && (dependencies?.funAsrCompute ?? createFunAsrCompute(mode));
-  const capacity = compute ? { compute, ackFallback: pools.audio } : pools.audio;
+  const reportGpu = mode?.provider === 'acs' && settings && dependencies?.cache
+    ? gpuReporter(pool, mode, settings.idleMs, new ComputeStatusCache(config.queuePrefix, dependencies.cache)) : undefined;
+  const capacity = compute ? { compute, ackFallback: pools.audio, reportGpu } : pools.audio;
   const voice = config.voiceprint && createVoiceprints(config.voiceprint, pool);
   const association = voice && config.voiceprint?.asrEnabled ? new VoiceprintAssociation(voice.matching) : undefined;
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,

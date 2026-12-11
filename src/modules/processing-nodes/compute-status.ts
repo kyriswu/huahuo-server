@@ -1,6 +1,6 @@
 import { Value } from '@sinclair/typebox/value';
 import type { Redis } from 'ioredis';
-import { ComputeStatusSchema, type ComputeStatus } from '../../contracts/compute-status.js';
+import { AcsComputeStatusSchema, ComputeStatusSchema, type AcsComputeStatus, type ComputeStatus } from '../../contracts/compute-status.js';
 import type { AckNodePoolSnapshot } from '../../integrations/funasr-compute/ack-node-pool.js';
 import type { AckNodePoolState } from './ack-pool-store.js';
 
@@ -8,9 +8,24 @@ const statusTtlSeconds = 60;
 
 export class ComputeStatusCache {
   private readonly key: string;
+  private readonly gpuKey: string;
 
   constructor(queuePrefix: string, private readonly redis?: Pick<Redis, 'get' | 'set'>, workload: 'asr' | 'document-parser' = 'asr') {
     this.key = `${queuePrefix}:${workload}:compute-status:v1`;
+    this.gpuKey = `${queuePrefix}:${workload}:acs-status:v1`;
+  }
+
+  async readGpu(): Promise<AcsComputeStatus | null> {
+    const raw = await this.redis?.get(this.gpuKey);
+    if (!raw) return null;
+    const status: unknown = JSON.parse(raw);
+    if (!Value.Check(AcsComputeStatusSchema, status)) throw new Error('ASR_ACS_STATUS_INVALID');
+    if (Math.abs(Date.now() - status.observedAt) > statusTtlSeconds * 1000) return null;
+    return status;
+  }
+
+  async publishGpu(status: AcsComputeStatus): Promise<void> {
+    await this.redis?.set(this.gpuKey, JSON.stringify(status), 'EX', statusTtlSeconds).catch(() => undefined);
   }
 
   async read(): Promise<ComputeStatus | null> {

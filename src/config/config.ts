@@ -50,6 +50,7 @@ export interface AppConfig {
   apiServiceBaseUrl?: string;
   agentBaseUrl?: string;
   imageInterpretationPrompt?: string;
+  asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
   tagExtractorProvider: 'deterministic' | 'disabled' | 'llm' | 'dify';
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };

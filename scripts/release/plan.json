@@ -1,22 +1,27 @@
 {
   "version": 1,
-  "id": "20261211-guarded-table-removal",
-  "baseRevision": "c54b77bdb209ec4da221978f2fa25dc48f2dcc65",
+  "id": "20261211-asr-compute-policy",
+  "baseRevision": "470e36eff338028df78650c603f64af6d47c0faf",
   "services": [
+    "worker",
+    "scheduler",
+    "api-server",
     "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261211-guarded-table-removal/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261211-asr-compute-policy/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "本期交付空表删除生成器与发布演练检查，沿用已应用到 0032 的数据库迁移。"
+      "reason": "策略沿用现有运行配置、审计及任务输入。旧任务继续使用创建时的调度方式，无需迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +36,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "发布工具支持受保护的空表删除。本次沿用 test 数据库和服务配置，选择 Admin 做一次最小范围滚动更新。",
-    "steps": "通过 Server CI 后沿用 ACK 发布流程，先只读核对迁移账本和各角色权限，再更新 Admin 并验收既有健康入口。",
-    "recovery": "核对 ACK 回执、迁移账本和 Admin 实际镜像。如需恢复，沿用现有流程恢复上一个兼容的 Admin 镜像。"
+    "impact": "现有四个角色共用严格的运行配置校验。默认 GPU 优先，新增可选的仅用 ACK CPU 策略及独立 ACS 状态。",
+    "steps": "核对运行配置与任务表，按 Worker、Scheduler、API、Admin 顺序滚动更新。Admin 最后开放策略修改，保留现有 Nano 双镜像、ACK 共池和回调配置。",
+    "recovery": "保持现有 Nano 双算力部署。若需恢复旧版 Server，先恢复 GPU 优先并核对配置内已无非默认策略，等待仅 CPU 的任务完成，再恢复旧版服务。"
   },
   "smoke": "health"
 }

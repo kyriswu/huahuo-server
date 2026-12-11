@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import type { ComputeStatus } from '../../src/contracts/compute-status';
+import { Alert, Button, Radio } from 'antd';
+import type { AcsComputeStatus, ComputeStatus } from '../../src/contracts/compute-status';
 import { AdminApiError, adminRequest } from './session';
 
 const statusCopy = {
@@ -37,8 +38,103 @@ function StatusTime({ value }: { value: number }) {
 
 type Workload = 'asr' | 'document-parser';
 
-export function ComputeStatusPanel({ workload, onSessionExpired }: { workload: Workload; onSessionExpired?: () => void }) {
-  const [snapshot, setSnapshot] = useState<ComputeStatus | null>();
+type Policy = 'gpu-first' | 'ack-cpu';
+type PolicyControl = { current: Policy; editable: boolean; save: (value: Policy) => Promise<void> };
+type ComputeReport = { snapshot: ComputeStatus | null; gpu?: AcsComputeStatus; gpuUnavailable?: boolean; ackUnavailable?: boolean };
+
+function PolicyEditor({ policy, available }: { policy: PolicyControl; available: boolean }) {
+  const [draft, setDraft] = useState<Policy>();
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  const dirty = draft !== undefined && draft !== policy.current;
+  const current = policy.current === 'gpu-first' ? 'GPU 优先' : '仅用 ACK CPU';
+  async function save() {
+    if (!draft || !dirty || saving || !available) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await policy.save(draft);
+      setDraft(undefined);
+      setSaved(true);
+    } catch (cause) {
+      const code = cause instanceof AdminApiError ? cause.code : undefined;
+      setError(code === 'CONFIGURATION_CONFLICT' ? '其他管理员已更新配置，请刷新配置后重新选择。'
+        : code === 'ASR_DUAL_COMPUTE_UNAVAILABLE' ? '暂时无法确认两种算力配置，请等待 Worker 上报后重试。'
+          : cause instanceof AdminApiError && cause.status === 403 ? '当前账号无权修改策略，请核对登录状态。'
+            : '未能确认保存结果，请刷新配置后核对。');
+    } finally { setSaving(false); }
+  }
+  return <div className="asr-policy">
+    <div className="asr-policy-controls">
+      <span id="asr-policy-label" className="font-medium">新任务调度</span>
+      {policy.editable ? <>
+        <Radio.Group value={draft ?? policy.current} aria-labelledby="asr-policy-label" disabled={saving || !available}
+          onChange={event => { setDraft(event.target.value); setSaved(false); setError(undefined); }}>
+          <Radio value="gpu-first">GPU 优先</Radio>
+          <Radio value="ack-cpu">仅用 ACK CPU</Radio>
+        </Radio.Group>
+        <Button type="primary" disabled={!dirty || !available} loading={saving} onClick={save}>保存策略</Button>
+      </> : <strong>{current}</strong>}
+      <span className="configuration-meta" role="status">
+        {dirty ? '尚未保存，当前策略为「' + current + '」' : saved ? '已保存「' + current + '」' : ''}
+      </span>
+    </div>
+    <p className="configuration-help">
+      {(draft ?? policy.current) === 'gpu-first'
+        ? '先申请 ACS GPU，未能就绪时由 ACK CPU 接管。'
+        : '直接使用现有 ACK CPU 节点池，跳过 GPU 申请。'}
+      已排队和执行中的转写沿用原策略。
+    </p>
+    {error && <Alert type="error" showIcon title={error} />}
+  </div>;
+}
+
+const gpuCopy = {
+  standby: ['待命', '当前没有分配给转写任务的 GPU。'],
+  provisioning: ['申请中', '正在申请 GPU 或等待转写服务就绪。'],
+  working: ['处理中', 'GPU 服务已通过就绪检查，在途任务包括提交、转写和结果确认。'],
+  idle: ['空闲待回收', '本轮任务已结束，等待回收算力。'],
+  releasing: ['回收中', '正在释放本轮 GPU 资源。'],
+} satisfies Record<AcsComputeStatus['state'], [string, string]>;
+
+function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyControl }) {
+  const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 GPU 状态上报，页面会自动重试。'];
+  return <section className="surface min-w-0" aria-labelledby="asr-gpu-title">
+    <header className="surface-heading configuration-heading">
+      <h2 id="asr-gpu-title">ASR 语音转写 · ACS GPU</h2>
+      <span className="configuration-status configuration-meta" data-state={gpu ? activityTone[gpu.state] : 'failed'} role="status">{label}</span>
+    </header>
+    {policy && gpu?.ackFallback !== false && <PolicyEditor policy={policy} available={Boolean(gpu?.ackFallback)} />}
+    <div className="configuration-body">
+      <p className="configuration-help">{detail}</p>
+      {gpu && <>
+        <dl className="asr-compute-details">
+          <div><dt>等待 GPU 就绪</dt><dd>{gpu.queued}</dd></div>
+          <div><dt>在途任务</dt><dd>{gpu.active}</dd></div>
+          <div><dt>回收中的实例组</dt><dd>{gpu.releasing}</dd></div>
+          <div><dt>各批候选数量</dt><dd>{Array.from({ length: Math.ceil(gpu.candidateCount / gpu.batchSize) },
+            (_, index) => Math.min(gpu.batchSize, gpu.candidateCount - index * gpu.batchSize)).join(' / ')}</dd></div>
+          <div><dt>每批调度等待</dt><dd>{gpu.scheduleTimeoutSeconds} 秒</dd></div>
+          <div><dt>启动上限</dt><dd>{gpu.startupTimeoutSeconds} 秒</dd></div>
+          <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
+        </dl>
+        <dl className="asr-compute-target">
+          <div><dt>候选 GPU 型号</dt><dd>{gpu.models.join('、')}</dd></div>
+          <div><dt>命名空间</dt><dd><code>{gpu.namespace}</code></dd></div>
+          <div><dt>观测时间</dt><dd><StatusTime value={gpu.observedAt} /></dd></div>
+        </dl>
+      </>}
+    </div>
+  </section>;
+}
+
+export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
+  workload: Workload; onSessionExpired?: () => void; policy?: PolicyControl;
+}) {
+  const [report, setReport] = useState<ComputeReport>();
+  const [hasGpu, setHasGpu] = useState(false);
+  const snapshot = report?.snapshot;
   const [unavailable, setUnavailable] = useState(false);
   const isDocument = workload === 'document-parser';
   const titleId = `${workload}-compute-title`;
@@ -49,9 +145,10 @@ export function ComputeStatusPanel({ workload, onSessionExpired }: { workload: W
     let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
-        const result = await adminRequest<{ snapshot: ComputeStatus | null }>(`${workload}/compute-status`, { signal: controller.signal });
+        const result = await adminRequest<ComputeReport>(`${workload}/compute-status`, { signal: controller.signal });
         if (controller.signal.aborted) return;
-        setSnapshot(result.snapshot);
+        setReport(result);
+        if (result.gpu || result.gpuUnavailable) setHasGpu(true);
         setUnavailable(false);
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -67,18 +164,25 @@ export function ComputeStatusPanel({ workload, onSessionExpired }: { workload: W
     return () => { controller.abort(); clearTimeout(timer); };
   }, [workload, onSessionExpired]);
 
-  const status = unavailable ? null : snapshot;
+  const gpu = unavailable ? undefined : report?.gpu;
+  const showGpu = !isDocument && (hasGpu || policy?.current === 'ack-cpu');
+  const ackUnavailable = unavailable || report?.ackUnavailable;
+  const status = ackUnavailable ? null : snapshot;
   const [label, detail] = status ? statusCopy[status.state]
-    : unavailable ? ['状态暂不可用', `暂时无法读取${action} Worker 的状态，页面会自动重试。`]
+    : ackUnavailable ? ['状态暂不可用', `暂时无法读取${action} Worker 的状态，页面会自动重试。`]
       : snapshot === undefined ? ['正在读取状态', `正在查询${action} Worker 的最新上报。`]
         : ['暂无运行信息', `${action} Worker 尚无近期状态上报。`];
-  const workloadDetail = isDocument && status ? documentStatusDetail[status.state] ?? detail : detail;
-  const tone = status ? activityTone[status.state] : unavailable ? 'failed' : undefined;
+  const workloadDetail = isDocument && status ? documentStatusDetail[status.state] ?? detail
+    : showGpu && status?.state === 'standby' ? '当前没有等待或在途的 CPU 转写任务。' : detail;
+  const tone = status ? activityTone[status.state] : ackUnavailable ? 'failed' : undefined;
 
-  return (
+  const gpuPanel = showGpu ? <GpuPanel gpu={gpu} policy={policy} /> : null;
+  if (gpu && !gpu.ackFallback) return gpuPanel;
+  return <>
+    {gpuPanel}
     <section className="surface" aria-labelledby={titleId}>
       <header className="surface-heading configuration-heading">
-        <h2 id={titleId}>{isDocument ? '文档解析' : 'ASR 语音转写'}</h2>
+        <h2 id={titleId}>{isDocument ? '文档解析' : showGpu ? 'ASR 语音转写 · ACK CPU' : 'ASR 语音转写'}</h2>
         <span className="configuration-status configuration-meta" data-state={tone} role="status">{label}</span>
       </header>
       <div className="configuration-body">
@@ -101,5 +205,5 @@ export function ComputeStatusPanel({ workload, onSessionExpired }: { workload: W
         </>}
       </div>
     </section>
-  );
+  </>;
 }
