@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { assertMigrationTransactionBoundary, isMigrationHistoryReady, loadMigrationFiles, pendingMigrations } from '../../src/db/migration-files.js';
+import { buildDropEmptyTable } from '../../src/release/drop-empty-table.js';
 
 const baseline = readFileSync('migrations/0001_initial_schema.sql');
 const directories: string[] = [];
@@ -106,5 +108,36 @@ describe('frozen deployed migration files and append-only history', () => {
     expect(generateMigration('another', directory)).toBe('0003_another.sql');
     expect(readFileSync(join(directory, '0002_add_probe.sql'), 'utf8')).toBe('SELECT 2;');
     expect(readFileSync(join(directory, '0001_initial_schema.sql'))).toEqual(baseline);
+  });
+
+  it('generates a guarded drop draft and reports the read-only verification query', () => {
+    const root = mkdtempSync(join(tmpdir(), 'huahuo-migration-cli-'));
+    directories.push(root);
+    const directory = join(root, 'migrations');
+    mkdirSync(directory);
+    writeFileSync(join(directory, '0001_initial_schema.sql'), baseline);
+    const script = fileURLToPath(new URL('../../scripts/new-migration.mjs', import.meta.url));
+    const run = (...args: string[]) => spawnSync(process.execPath, [script, ...args], {
+      cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH }, timeout: 5000,
+    });
+
+    for (const args of [
+      ['retire_legacy', '--drop-empty-table'],
+      ['retire_legacy', '--drop-empty-table', '--drop-empty-table'],
+      ['retire_legacy', '--unknown', 'legacy_items'],
+      ['retire_legacy', '--drop-empty-table', 'legacy_items', 'extra'],
+    ]) expect(run(...args)).toMatchObject({ status: 1, stdout: '', stderr: 'MIGRATION_NAME_INVALID\n' });
+    expect(run('retire_legacy', '--drop-empty-table', 'public.legacy_items'))
+      .toMatchObject({ status: 1, stdout: '', stderr: 'MIGRATION_DROP_TABLE_INVALID\n' });
+    expect(readdirSync(directory)).toEqual(['0001_initial_schema.sql']);
+
+    const { migrationSql, verifySql } = buildDropEmptyTable('legacy_items');
+    const name = '0002_retire_legacy.sql';
+    expect(run('retire_legacy', '--drop-empty-table', 'legacy_items'))
+      .toMatchObject({ status: 0, stdout: `migrations/${name}\n`, stderr: verifySql });
+    expect(readFileSync(join(directory, name), 'utf8')).toBe(`-- HUAHUO_MIGRATION_DRAFT\n${migrationSql}`);
+    expect(() => loadMigrationFiles(directory)).toThrow('MIGRATION_DRAFT_NOT_REVIEWED');
+    writeFileSync(join(directory, name), migrationSql);
+    expect(loadMigrationFiles(directory).at(-1)).toMatchObject({ name, sql: migrationSql });
   });
 });

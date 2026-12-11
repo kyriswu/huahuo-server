@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { buildDropEmptyTable, canDropEmptyTable } from './drop-empty-table.js';
 
 interface Column {
   number: number;
@@ -62,4 +63,25 @@ export function schemaChanges(before: readonly Relation[], after: readonly Relat
     }
   }
   return changes;
+}
+
+/** Only a complete, standalone template can account for a baseline table. */
+export function guardedDropTargets(before: readonly Relation[]) {
+  const targets = new Map<string, Relation>();
+  for (const relation of before) {
+    const table = /^public\.("?)([^"]+)\1$/.exec(relation.name)?.[2];
+    if (table && canDropEmptyTable(table)) {
+      targets.set(buildDropEmptyTable(table).migrationSql.trim(), relation);
+    }
+  }
+  return (sql: string) => targets.get(sql.replaceAll('\r\n', '\n').trim());
+}
+
+export function assertGuardedDrops(
+  before: readonly Relation[], after: readonly Relation[], guarded: ReadonlySet<string>,
+): void {
+  const remaining = new Set(after.map(table => table.oid));
+  if (before.some(table => !remaining.has(table.oid) && !guarded.has(table.oid))) {
+    throw new Error('RELEASE_DROP_TABLE_GUARD_REQUIRED');
+  }
 }

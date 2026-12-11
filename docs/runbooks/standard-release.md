@@ -80,6 +80,22 @@ CI 使用 `pnpm release:review` 校验干净的真实提交、基准祖先关系
 
 `MIGRATION_STATEMENT_TIMEOUT_MS` 默认 30 秒、上限 60 秒；`MIGRATION_LOCK_TIMEOUT_MS` 默认 10 秒。超预算先调查锁与方案，不盲目加大超时。部署总超时与单次 SQL 预算不同。迁移失败记录成功编号与失败编号，不输出 SQL 或连接信息。
 
+### 自动删除已停用的空表
+
+```bash
+pnpm db:generate retire_legacy --drop-empty-table legacy_items
+```
+
+命令输出迁移草稿路径和只读验收 SQL。每张退役的 `public` 表使用一份独立迁移，审查后只移除草稿标记。将新文件加入 `database.migrations`，将验收 SQL 放进本期 `verify-db.sql`。多条验收可用 `UNION ALL` 合成一条 SELECT。按原有清单记录 `database.compatibilityEvidence`，新增迁移覆盖四个数据库运行角色。
+
+隔离演练对比实际结构，发现旧表消失而本期缺少对应的标准迁移时，以 `RELEASE_DROP_TABLE_GUARD_REQUIRED` 停止自动发布。迁移在同一个 `READ COMMITTED` 事务中锁表、检查数据并执行 `DROP TABLE ... RESTRICT`。锁等待沿用现有超时，表非空、缺失、存在依赖关系或无法确认空表时，当前迁移失败且不推进账本。
+
+根据实际运行镜像、在途任务和可回退版本核对调用方。旧调用方仍在使用表时，先上线停止读写的版本，确认退出后在后续常规发布清理。发现已有数据时先明确保留、迁移或清理方案。目标表已经被手工删掉时，先核对实际结构与账本，由已审变更处理差异。保留已执行 SQL 和校验和。
+
+删表发生在滚动更新之前。迁移一旦提交，应用回退也不会恢复表或数据。发布失败后先核对表、迁移账本与各角色实际镜像，选择与当前结构兼容的版本恢复。
+
+### 验收 SQL 的格式
+
 只读验收文件必须是**一条 SELECT**（可 WITH/UNION），返回 `check_name` 文本和 `ok` 布尔两列，1—200 项、名称不重复、每项都为 true 才通过。例如：
 
 ```sql

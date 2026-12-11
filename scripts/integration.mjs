@@ -153,7 +153,8 @@ try {
   // Rehearse the actual declared deployed SQL baseline before the fresh business
   // suite initializes any tables. Both phases use only this runner's resources.
   const rehearsalExit = await new Promise((resolve, reject) => {
-    child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env: testEnv, stdio: 'inherit' });
+    const env = { ...testEnv, GITHUB_STEP_SUMMARY: process.env.GITHUB_STEP_SUMMARY };
+    child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
   });

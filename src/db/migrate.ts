@@ -51,6 +51,7 @@ export async function preflightMigrations(config: AppConfig, directory = resolve
 }
 export async function migrate(config: AppConfig, directory?: string, options: {
   root?: string; expectedPending?: readonly number[]; maintenance?: boolean;
+  beforeMigration?: (name: string, sql: string) => Promise<void>;
 } = {}) {
   const { root = process.cwd(), expectedPending, maintenance } = options;
   const files = loadMigrationFiles(directory ?? resolve(root, 'migrations'));
@@ -95,11 +96,12 @@ export async function migrate(config: AppConfig, directory?: string, options: {
       if (!history.exists) await client.query(`CREATE TABLE public.schema_migrations (
         version integer PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
       const applied: number[] = [];
-      for (const { version, sql, checksum } of pending) {
+      for (const { version, name, sql, checksum } of pending) {
         if (version === guardedVersion && preflight !== undefined) {
           try { await assertDatabaseConditions(client, preflight, config.statementTimeout); }
           catch (error) { throw new MigrationExecutionError('RELEASE_DB_PREFLIGHT_FAILED', version, applied, error); }
         }
+        if (options.beforeMigration) await options.beforeMigration(name, sql);
         await client.query('BEGIN');
         try {
           await client.query("SELECT set_config('lock_timeout',$1,true)", [`${config.migrationLockTimeoutMs}ms`]);
