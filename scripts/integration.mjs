@@ -15,6 +15,7 @@ const REDIS_IMAGE = 'redis:7.4.8-bookworm';
 const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
 const withMilvus = process.argv.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
+const ragDiff = process.argv.includes('--rag-diff');
 const searchBenchmark = process.argv.includes('--search-benchmark');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -118,6 +119,7 @@ try {
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
   if (searchBenchmark) testEnv.TEST_SEARCH_BENCHMARK = 'true';
+  if (ragDiff) testEnv.TEST_RAG_DIFF = 'true';
   const milvusHealthUrl = milvus ? `http://127.0.0.1:${boundPort(milvus, 9091)}/healthz` : undefined;
 
   const deadline = Date.now() + 60_000;
@@ -171,10 +173,12 @@ try {
   } finally { await fixtureOwner.end(); }
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
-  const evidenceFile = !photoFixture && plan.database.compatibilityEvidence?.test;
+  const evidenceFile = !photoFixture && !ragDiff && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile ? join(tempDirectory, 'compatibility-test.json') : undefined;
   const exit = await new Promise((resolve, reject) => {
-    const suite = voiceprintFixture || process.argv.includes('--voiceprint')
+    const suite = ragDiff
+      ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
+      : voiceprintFixture || process.argv.includes('--voiceprint')
       ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
         '--exclude', '**/.local/**', '-t', 'voiceprint']
       : photoFixture

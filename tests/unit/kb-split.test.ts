@@ -40,6 +40,16 @@ describe('knowledge base character rules and conservative hosted-model input bud
   expect(chunks.find(c=>c.content.includes('short'))!.content).toBe('###### C\nshort\n');
   expect(chunks.some(c=>c.start<c.coreStart)).toBe(true);
  });
+ it('keeps long Markdown headings and original offsets within the stored embedding budget',async()=>{
+  const heading='标题'.repeat(1500);
+  const paragraph='索引回归引用：海棠计划每周四提交。';
+  const body=`# ${heading}\n\n${paragraph}`;
+  const {chunks,structure}=await splitKnowledgeContent(body,'hybrid',{tokenizer});
+  expect(structure!.toc[0]!.title).toBe(heading);
+  expect(chunks.map(chunk=>body.slice(chunk.coreStart,chunk.coreEnd)).join('')).toBe(body);
+  expect(chunks.every(chunk=>chunk.tokenCount<=8192&&body.slice(chunk.start,chunk.end)===chunk.content)).toBe(true);
+  expect(chunks.at(-1)!.embeddingText).toContain(paragraph);
+ });
  it('does not treat fenced OCR as headings and retains stable image references',async()=>{
   const body='```\n# fake\n```\n\n![img](asset://images/abc.png)\n图片文字：数据库 OCR';
   const {chunks,structure}=await splitKnowledgeContent(body,'hybrid',{tokenizer});
