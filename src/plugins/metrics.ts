@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { telemetryIdentity } from '../observability/identity.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
-const taskKinds = new Set(['demo.digest', 'maintenance.check', 'storage.delete', 'content-asset.tag-extract',
+const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'maintenance.check', 'storage.delete', 'content-asset.tag-extract',
   'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
   'text.ingest', 'processing.node-start', 'content-asset.transcribe']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
