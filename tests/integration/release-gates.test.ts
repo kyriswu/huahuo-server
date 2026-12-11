@@ -9,6 +9,7 @@ import { migrate, preflightMigrations } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { checkReleaseHistory, runDatabaseAssertions, verifyReleaseDatabase } from '../../src/release/gates.js';
 import { readReleasePlan, type ReleasePlan } from '../../src/release/plan.js';
+import { buildDropEmptyTable } from '../../src/release/drop-empty-table.js';
 import { loadMigrationFiles } from '../../src/db/migration-files.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
@@ -203,6 +204,87 @@ describe('release database gates on real isolated PostgreSQL', () => {
     } finally {
       await fixturePool.end();
       await rm(candidate, { recursive: true, force: true });
+    }
+  }, 25000);
+  it('drops only an empty, unreferenced table and can retry safely', async () => {
+    if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    const labels = JSON.parse(docker('inspect', '--format', '{{json .Config.Labels}}', container));
+    expect(labels).toMatchObject({
+      'huahuo.test.run': ownedRun,
+      'huahuo.test.purpose': 'integration',
+      'huahuo.test.owner': await realpath(process.cwd()),
+    });
+    const database = `huahuo_test_${ownedRun}_drop_empty`;
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', `POSTGRES_DB=${database}`, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = `/${database}`;
+    const config = { ...migrator, databaseUrl: url.href };
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-guarded-drop-'));
+    const fixturePool = poolFor(config);
+    const migrations = join(candidate, 'migrations');
+    const filename = `${String(next).padStart(4, '0')}_retire_legacy.sql`;
+    const verifySql = 'scripts/release/changes/drop-empty-test/verify-db.sql';
+    const fixturePlan: ReleasePlan = { ...plan, id: 'drop-empty-test',
+      database: { ...plan.database, migrations: [filename], verifySql,
+        compatibilityEvidence: { retiredCallers: 'Only this test accesses the fixture.' } },
+      rollout: { mode: 'automatic', impact: 'Isolated table fixture', steps: 'Remove the empty table',
+        recovery: 'Check schema and migration history' } };
+    const guarded = buildDropEmptyTable('legacy_items');
+    const options = { root: candidate, expectedPending: [next] };
+    const assertUnapplied = () => expect(preflightMigrations(config, migrations))
+      .resolves.toMatchObject({ current, pending: [next] });
+    try {
+      await mkdir(migrations);
+      await mkdir(join(candidate, 'scripts/release/changes/drop-empty-test'), { recursive: true });
+      for (const file of files) await writeFile(join(migrations, file.name), file.sql);
+      await migrate(config, migrations);
+      await writeFile(join(migrations, filename), guarded.migrationSql);
+      await writeFile(join(candidate, verifySql), guarded.verifySql);
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await fixturePool.query('CREATE TABLE public.legacy_items (id integer PRIMARY KEY)');
+      await expect(checkReleaseHistory(config, fixturePlan, candidate)).resolves.toMatchObject({ pending: [next] });
+      await fixturePool.query('INSERT INTO public.legacy_items VALUES (1)');
+      await expect(migrate(config, undefined, options)).rejects.toMatchObject({
+        code: 'MIGRATION_SQL_FAILED', cause: { message: 'DROP_TABLE_NOT_EMPTY' }, failedVersion: next, applied: [],
+      });
+      await assertUnapplied();
+
+      await fixturePool.query('ALTER TABLE public.legacy_items ENABLE ROW LEVEL SECURITY; ALTER TABLE public.legacy_items FORCE ROW LEVEL SECURITY');
+      expect((await fixturePool.query('SELECT id FROM public.legacy_items')).rows).toEqual([]);
+      await expect(migrate(config, undefined, options)).rejects.toMatchObject({
+        code: 'MIGRATION_SQL_FAILED', cause: { code: '42501' },
+      });
+      await assertUnapplied();
+      await fixturePool.query('ALTER TABLE public.legacy_items DISABLE ROW LEVEL SECURITY');
+      expect((await fixturePool.query('SELECT id FROM public.legacy_items')).rows).toEqual([{ id: 1 }]);
+
+      await fixturePool.query('DELETE FROM public.legacy_items WHERE id = 1');
+      const serializableUrl = new URL(url);
+      serializableUrl.searchParams.set('options', '-c default_transaction_isolation=serializable');
+      await expect(migrate({ ...config, databaseUrl: serializableUrl.href }, undefined, options))
+        .rejects.toMatchObject({ code: 'MIGRATION_SQL_FAILED', cause: { message: 'DROP_TABLE_REQUIRES_READ_COMMITTED' } });
+      await assertUnapplied();
+
+      await fixturePool.query('CREATE VIEW public.legacy_items_view AS SELECT id FROM public.legacy_items');
+      await expect(migrate(config, undefined, options)).rejects.toMatchObject({
+        code: 'MIGRATION_SQL_FAILED', cause: { code: '2BP01' },
+      });
+      await assertUnapplied();
+      expect((await fixturePool.query('SELECT id FROM public.legacy_items_view')).rows).toEqual([]);
+      await fixturePool.query('DROP VIEW public.legacy_items_view');
+
+      await expect(migrate(config, undefined, options)).resolves.toEqual({ applied: [next], current: next });
+      await expect(verifyReleaseDatabase(config, fixturePlan, candidate)).resolves.toEqual({ assertionCount: 2, current: next });
+      const history = await preflightMigrations(config, migrations);
+      expect(history).toMatchObject({ applied: [...files.map(file => file.version), next], pending: [] });
+      await expect(migrate(config, undefined, { root: candidate, expectedPending: history.pending }))
+        .resolves.toEqual({ applied: [], current: next });
+    } finally {
+      try { await fixturePool.end(); }
+      finally { await rm(candidate, { recursive: true, force: true }); }
     }
   }, 25000);
   it.skipIf(!ownedRun)('distinguishes RDS platform membership, explicit admission grants and actual runtime permissions', async () => {

@@ -4,7 +4,7 @@ import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isAutomaticReleaseReady, readReleasePlan } from '../release/plan.js';
-import { readSchema, schemaChanges } from '../release/schema-changes.js';
+import { assertGuardedDrops, guardedDropTargets, readSchema, schemaChanges } from '../release/schema-changes.js';
 import { loadConfig } from '../config/config.js';
 import { createDependencies, poolFor } from '../plugins/dependencies.js';
 import { migrate, preflightMigrations } from '../db/migrate.js';
@@ -51,19 +51,32 @@ try {
   if (before.current !== baseVersion || JSON.stringify(before.pending) !== JSON.stringify(expected)) {
     throw new Error('RELEASE_REHEARSAL_PLAN_MISMATCH');
   }
+  const automatic = plan.rollout && isAutomaticReleaseReady(plan);
   const schemaPool = poolFor(config);
+  const guarded = new Set<string>();
   const snapshot = async () => {
-    const before = await readSchema(schemaPool);
-    const upgraded = await migrate(config);
-    return { upgraded, changes: schemaChanges(before, await readSchema(schemaPool)) };
+    const schemaBefore = await readSchema(schemaPool);
+    const targetFor = guardedDropTargets(schemaBefore);
+    const beforeMigration = async (name: string, sql: string) => {
+      const target = targetFor(sql);
+      if (!target || !plan.database.migrations.includes(name)) return;
+      // A previous migration may have replaced the original table under the same name.
+      const { rows } = await schemaPool.query<{ oid: string | null }>(
+        'SELECT to_regclass($1)::oid::text AS oid', [target.name]);
+      if (rows[0]?.oid === target.oid) guarded.add(target.oid);
+    };
+    const upgraded = await migrate(config, undefined, automatic ? { beforeMigration } : {});
+    return { upgraded, schemaBefore, schemaAfter: await readSchema(schemaPool) };
   };
-  const { upgraded, changes } = await snapshot().finally(() => schemaPool.end());
+  const { upgraded, schemaBefore, schemaAfter } = await snapshot().finally(() => schemaPool.end());
+  const changes = schemaChanges(schemaBefore, schemaAfter);
   if (changes.length) {
     console.log(JSON.stringify({ stage: 'schema-changes', changes }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `## Schema changes from PostgreSQL rehearsal\n\n${changes.map(change => `    ${JSON.stringify(change)}`).join('\n')}\n`);
-    if (plan.rollout && isAutomaticReleaseReady(plan) && !plan.database.compatibilityEvidence) {
-      throw new Error('RELEASE_SCHEMA_COMPATIBILITY_EVIDENCE_REQUIRED');
+    if (automatic) {
+      if (!plan.database.compatibilityEvidence) throw new Error('RELEASE_SCHEMA_COMPATIBILITY_EVIDENCE_REQUIRED');
+      assertGuardedDrops(schemaBefore, schemaAfter, guarded);
     }
   }
   if (upgraded.current !== before.target || JSON.stringify(upgraded.applied) !== JSON.stringify(expected)) {
@@ -90,7 +103,13 @@ try {
   console.log(JSON.stringify({ status: 'passed', stage, baseVersion,
     candidateVersion: upgraded.current, applied: upgraded.applied, replayApplied: repeated.applied }));
 } catch (error) {
-  console.error(JSON.stringify({ status: 'failed', code: error instanceof Error && /^(?:RELEASE_|MIGRATION_|DATABASE_)[A-Z_]+$/.test(error.message)
-    ? error.message : 'RELEASE_REHEARSAL_FAILED' }));
+  const code = error instanceof Error && /^(?:RELEASE_|MIGRATION_|DATABASE_)[A-Z_]+$/.test(error.message)
+    ? error.message : 'RELEASE_REHEARSAL_FAILED';
+  console.error(JSON.stringify({ status: 'failed', code }));
   process.exitCode = 1;
+  if (code === 'RELEASE_DROP_TABLE_GUARD_REQUIRED') {
+    const help = 'Generate a guarded migration for each retired table with `pnpm db:generate <name> --drop-empty-table <table>`.';
+    console.error(help);
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `\n${help}\n`);
+  }
 } finally { if (directory) await rm(directory, { recursive: true, force: true }); }
