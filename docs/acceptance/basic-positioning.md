@@ -56,8 +56,22 @@
 
 报告含 `analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
 
+### Markdown 报告
+
+优先展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。旧 JSON 报告不含该字段，继续使用结构化字段展示。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
+
+Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 JSON 文本传给 Agent。一次调用生成整份报告，原文和结构化字段保存在同一条分析结果中。模板需依次输出一级标题「基础定位报告」及核心判断，再输出四个二级标题「你的内容适合谁听」「你可以持续讲什么」「建议从哪里讲起」「还想问你一句」。每节都需要正文。缺段、错序、空段等错误触发 `POSITIONING_RESULT_INVALID`，不会覆盖旧报告。
+
+| 字段 | Markdown 报告的取值 |
+| --- | --- |
+| `facts` | 根据稳定题号映射已提交的答案，保留对应的答案编号。期望服务的客户进入 `intendedAudiences`。行业和已服务人群没有直接问题，分别保留 `null` 和空数组。 |
+| `recommendations.targetAudiences`、`contentDirections` | 提取对应章节的段落或列表项。模板未提供逐句引用，建议的 `sourceAnswerIds` 表示本次整份答卷的来源范围。 |
+| `recommendations.firstTopic` | 从选题章节按换行或冒号区分标题与切入角度。只有标题时保留原文，结构化字段为 `null`。 |
+
+[报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)同时展示 Markdown 和旧版 JSON。修改固定标题前需要同步调整服务端解析和验收用例。
+
 ## 迁移及验收
 
 0034 保留旧题库和已提交分析，迁移生效标记。0035 对同批创建的草稿表加锁，确认表为空且没有依赖后删除。发现记录时停止迁移，保留数据。App 不再调用单题保存或稍后填写。原工作区引导接口不变。
 
-[单元测试](../../tests/unit/basic-positioning.test.ts)验证整卷校验和结果结构。[隔离集成测试](../../tests/integration/basic-positioning.test.ts)用 PostgreSQL、Redis、BullMQ 和本地 HTTP 替身核对 11 题原文、提交、重试与报告生效。真实提示词需在后台配置并发布，真实 Agent 和 App 尚未联调。
+[单元测试](../../tests/unit/basic-positioning.test.ts)验证整卷校验、报告解析及异常输入。[隔离集成测试](../../tests/integration/basic-positioning.test.ts)用 PostgreSQL、Redis、BullMQ 和本地 HTTP 替身核对 11 题原文、提交、重试、跨会话读取及报告生效。2026-12-11 只读确认测试后台基础定位模板 v2 已发布并启用。Markdown 适配尚未部署，真实 Agent 和 App 尚未联调。

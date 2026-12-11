@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "id": "20261211-membership-independent",
-  "baseRevision": "155cfebb6561a040a06c933f995f80b28cbb2a74",
+  "id": "20261211-positioning-markdown",
+  "baseRevision": "f24ff841fb526d5284983d0346173c24c2e797f8",
   "services": [
-    "api-server"
+    "worker",
+    "api-server",
+    "admin",
+    "h5"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261211-membership-independent/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有会员和兑换码表，发布期间无数据修改。"
+      "reason": "报告沿用现有分析记录的 result JSONB，新增可选 markdown 字段。无需迁移、回填、写入配置或更改既有问卷与模板。"
     }
   },
   "configuration": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "测试环境计费关闭，此前未注册会员状态查询。新增只读状态查询，兑换请求与成功回执不变。现有积分、消费接口和异步任务行为不变。",
-    "steps": "只读核对会员表及唯一索引，滚动更新 API，检查健康、会员鉴权和原有积分接口开关。",
-    "recovery": "失败时核对实际镜像和发布回执，恢复上一成功 API 镜像并保留已发放权益及核销记录。"
+    "impact": "Worker 解析基础定位 Markdown 并保留旧 JSON 处理，API 返回可选原文，Admin 更新固定标题说明。累计包含此前合入但未发布的 H5 帮助中心及品牌资源。队列载荷、Scheduler 和运行配置不变。",
+    "steps": "核对各服务镜像和迁移账本，不执行新 SQL。依次滚动 Worker、API、Admin、H5，确认就绪和公开入口，再用测试账号检查题库、整卷提交与报告查询。",
+    "recovery": "失败先核实各服务实际镜像，保留已生成报告和既有任务，不重复投递结果未知的分析。旧 API 可读取结构化字段。旧 Worker 只接受 JSON，如需回退先暂停新的 Markdown 分析，优先向前修复。"
   },
   "smoke": "health"
 }

@@ -115,10 +115,10 @@ async function deliver(taskId: string, state: string) {
     expect(rows[0], JSON.stringify(rows)).toMatchObject({ state });
   }, { interval: 50, timeout: 4000 });
 }
-async function publish(revision: number) {
+async function publish(revision: number, prompt = 'fixture-' + revision) {
   await root.query(`INSERT INTO ai_template_versions(scene_key,revision,catalog)
     SELECT scene_key,$1,jsonb_set(jsonb_set(draft,'{items,0,enabled}','true'),'{items,0,prompt}',to_jsonb($2::text))
-    FROM ai_template_scenes WHERE scene_key='basic_positioning'`, [revision, 'fixture-' + revision]);
+    FROM ai_template_scenes WHERE scene_key='basic_positioning'`, [revision, prompt]);
   await root.query("UPDATE ai_template_scenes SET published_revision=$1 WHERE scene_key='basic_positioning'", [revision]);
 }
 
@@ -226,6 +226,50 @@ it('submits the seven-question branch and renews an expired session without losi
     expect(call.input.answers.map(a => a.answer)).toEqual(answers);
     expect(call.session).toBe(device.scope.sessionId);
     expect((await device.get()).json().data.report).toMatchObject(JSON.parse(responseText));
+  } finally {
+    await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
+    responseText = JSON.stringify(result);
+  }
+}, 15000);
+
+it('stores the original Markdown and reads the same report across sessions without a second generation', async () => {
+  const user = await account(), otherDevice = await account(user.scope.userId);
+  const service = new BasicPositioning(apiPool, secret);
+  const count = calls.length;
+  const prompt = '用五个固定标题输出 Markdown《基础定位报告》，不输出 JSON。';
+  const markdown = [
+    '', '# 基础定位报告', '专注旧房翻新。', '## 你的内容适合谁听', '**准备装修的业主**',
+    '## 你可以持续讲什么', '1. 进场准备', '2. 预算规划', '## 建议从哪里讲起',
+    '开工第一天：从现场保护讲起。', '## 还想问你一句', '你最常被问到什么？', '',
+  ].join('\r\n');
+  await publish(5, prompt);
+  try {
+    responseText = markdown;
+    const submitted = await submit(user);
+    expect(submitted.statusCode).toBe(202);
+    const taskId = submitted.json().data.taskId;
+    await publish(6);
+    await deliver(taskId, 'succeeded');
+    expect(calls).toHaveLength(count + 1);
+    expect(calls.at(-1)).toMatchObject({ prompt, stream: false, input: business() });
+    const { report, latestTask } = (await otherDevice.get()).json().data;
+    expect(latestTask).toMatchObject({ taskId, state: 'succeeded' });
+    expect(report).toMatchObject({
+      resultSchemaVersion: 'v1', markdown,
+      facts: { industry: null, customerRegions: [{ value: '杭州', sourceAnswerIds: ['a1'] }],
+        intendedAudiences: [{ value: '业主', sourceAnswerIds: ['a3'] }], servedAudiences: [] },
+      recommendations: { targetAudiences: [{ value: '准备装修的业主' }],
+        contentDirections: [{ value: '进场准备' }, { value: '预算规划' }],
+        firstTopic: { title: '开工第一天', angle: '从现场保护讲起。' } },
+    });
+    expect((await service.readProfile(user.scope, r => r.markdown))?.data).toBe(markdown);
+    const { rows } = await root.query('SELECT result, prompt_version FROM basic_positioning_analyses WHERE task_id=$1', [taskId]);
+    expect(rows[0]).toMatchObject({ prompt_version: '5', result: { markdown, facts: report.facts, recommendations: report.recommendations } });
+    responseText = '# 基础定位报告\n不完整的输出';
+    await deliver((await submit(user, '南京')).json().data.taskId, 'failed');
+    expect((await user.get()).json().data).toMatchObject({
+      report, latestTask: { error: { code: 'POSITIONING_RESULT_INVALID' } },
+    });
   } finally {
     await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
     responseText = JSON.stringify(result);

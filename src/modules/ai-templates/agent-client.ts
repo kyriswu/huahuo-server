@@ -10,11 +10,11 @@ const maxFrameBytes = MaxOutputChars * 6 + 512;
 
 const badResponse = () => new DomainError(502, 'AI_TEMPLATE_AGENT_RESPONSE_INVALID');
 
-function resultText(text: unknown): string {
+function resultText(text: unknown, preserveWhitespace = false): string {
   if (typeof text !== 'string' || !text.trim() || text.length > MaxOutputChars || text.includes('\u0000')) {
     throw badResponse();
   }
-  return text.trim();
+  return preserveWhitespace ? text : text.trim();
 }
 
 function decode(bytes: Uint8Array): unknown {
@@ -53,7 +53,7 @@ export class AiTemplateAgentClient {
   get available() { return Boolean(this.origin); }
 
   async *execute(input: AgentInput, scope: Scope, method: AuthMethod, signal: AbortSignal,
-    idempotencyKey?: string): AsyncGenerator<AgentEvent> {
+    idempotencyKey?: string, options: { preserveWhitespace?: boolean } = {}): AsyncGenerator<AgentEvent> {
     if (!this.origin) throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
     try {
       const response = await this.request(new URL('/internal/v1/ai-template-runs', this.origin), {
@@ -84,7 +84,7 @@ export class AiTemplateAgentClient {
       }
       if (!input.stream) {
         const result = await readJsonResponse(response, maxFrameBytes) as { text?: unknown } | null;
-        yield { type: 'result', text: resultText(result?.text) };
+        yield { type: 'result', text: resultText(result?.text, options.preserveWhitespace) };
         return;
       }
       let outputLength = 0;
@@ -92,7 +92,7 @@ export class AiTemplateAgentClient {
         if (!frame || typeof frame !== 'object') throw badResponse();
         const { type, text } = frame as { type?: unknown; text?: unknown };
         if (type === 'result') {
-          yield { type: 'result', text: resultText(text) };
+          yield { type: 'result', text: resultText(text, options.preserveWhitespace) };
           return;
         }
         if (type === 'error') throw new DomainError(502, 'AI_TEMPLATE_GENERATION_FAILED');
