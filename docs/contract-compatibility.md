@@ -6,7 +6,7 @@
 
 ## 账号级基础定位（2026-12-11）
 
-[账号级接口](acceptance/basic-positioning.md)调整为题库列表、整卷提交和报告查询。`GET /api/v1/me/basic-positioning` 仅返回最近任务和报告。`POST /api/v1/me/basic-positioning/analyses` 改用题库版本、分支与完整答案，移除逐题保存和暂缓接口。已核对 Apifox 花火AI 主分支，未找到原基础定位条目，未新增。既有任务和工作区引导接口不变。
+[账号级接口](acceptance/basic-positioning.md)包括[题库列表](https://app.apifox.com/project/8965877/apis/api-547439352)、[整卷提交](https://app.apifox.com/project/8965877/apis/api-547439354)和[报告查询](https://app.apifox.com/project/8965877/apis/api-547439355)。`GET /api/v1/me/basic-positioning` 在报告中增加可选 `markdown`，保留已有 `facts`、`recommendations` 及 v1 版本号。旧报告无须回填。已同步并回读 Apifox 花火AI 主分支的报告示例和模板状态说明。提交参数、既有任务和工作区引导接口不变。
 
 ## 声纹录入（2026-12-11）
 

@@ -54,7 +54,8 @@ export class PositioningJobs {
     let raw = '';
     try {
       const input = { prompt: row.prompt, text: JSON.stringify(row.answers_snapshot), stream: false };
-      for await (const frame of this.agent.execute(input, scope, row.auth_method, signal, 'positioning:' + a.task.input_id)) {
+      for await (const frame of this.agent.execute(input, scope, row.auth_method, signal,
+        'positioning:' + a.task.input_id, { preserveWhitespace: true })) {
         if (frame.type === 'result') raw = frame.text;
       }
     } catch (error) {

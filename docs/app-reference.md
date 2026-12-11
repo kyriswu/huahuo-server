@@ -4,6 +4,8 @@
 
 ## 基础定位（2026-12-11）
 
+Markdown 适配时再次核对本地 App `main@535fcb2`，工作区干净。`lib/features/home/data/cd_content_asset_repository.dart` 读取的是资产正文 `contentMarkdown`。基础定位的 `data.report.markdown` 为独立字段，未找到该报告的客户端解析，尚未真机验证。
+
 只读核对 App `main@535fcb2`。登录仓库提供账号会话，自由创作页的 `_listen` 已支持听写。当前 `lib` 未找到基础定位 API 调用。按[新契约](acceptance/basic-positioning.md)，App 一次取回两套题目，按用户选择展示，在内存中收集文字并整卷提交。退出后不续答。本次未修改 App。
 
 | 已核对的 App 文件 | SHA-256 |
