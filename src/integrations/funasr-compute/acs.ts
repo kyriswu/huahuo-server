@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
-import { checkFunAsrReady } from './health.js';
+import { checkNanoReady } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, validateAllocationId, type AcsFunAsrOptions, type AcsGpuCandidate,
   type FunAsrCompute, type FunAsrComputeRelease, type FunComputeStatus } from './types.js';
@@ -27,9 +27,9 @@ type Allocation = Reference & {
   podUid?: string;
 };
 type Job = Reference & { terminal: boolean; deleting: boolean };
-type Pod = Reference & { jobUid: string; ready: boolean; terminal: boolean; ip?: string };
+type Pod = Reference & { jobUid: string; scheduled: boolean; ready: boolean; terminal: boolean; ip?: string };
 type Snapshot = { jobs: Job[]; pods: Pod[] };
-type Probe = (url: string, signal?: AbortSignal) => Promise<boolean>;
+type Probe = typeof checkNanoReady;
 
 function object(value: unknown): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
@@ -96,8 +96,8 @@ function allocation(value: unknown, name: string): Allocation {
       || typeof fingerprint !== 'string' || typeof attempt !== 'string' || typeof jobUids !== 'string'
       || (submissionComplete !== 'true' && submissionComplete !== 'false')
       || (phase === 'batch_releasing' && submissionComplete !== 'true')
-      || typeof candidateCount !== 'string' || !/^[1-8]$/u.test(candidateCount)
-      || typeof batchOffset !== 'string' || !/^[0-7]$/u.test(batchOffset) || Number(batchOffset) >= Number(candidateCount)
+      || typeof candidateCount !== 'string' || !/^[1-9]$/u.test(candidateCount)
+      || typeof batchOffset !== 'string' || !/^[0-8]$/u.test(batchOffset) || Number(batchOffset) >= Number(candidateCount)
       || typeof startupDeadline !== 'string' || !Number.isSafeInteger(Number(startupDeadline))) {
     throw new FunAsrComputeError('FUNASR_COMPUTE_ALLOCATION_CONFLICT');
   }
@@ -124,7 +124,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
   private readonly privateNetwork = new BlockList();
 
   constructor(options: AcsFunAsrOptions, private readonly request: KubernetesTransport,
-    private readonly probe: Probe = checkFunAsrReady) {
+    private readonly probe: Probe = checkNanoReady) {
     this.options = structuredClone(options);
     const namespace = encodeURIComponent(options.namespace);
     this.configMaps = '/api/v1/namespaces/' + namespace + '/configmaps';
@@ -140,7 +140,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     });
     const configuration = [options.namespace, options.image, options.apiSecretName,
       options.imagePullSecretName, options.podCidrs, candidates,
-      options.startupTimeoutSeconds, options.lifetimeSeconds];
+      options.startupTimeoutSeconds, options.lifetimeSeconds, options.gpuScheduleTimeoutSeconds];
     if (options.batchSize < candidates.length) configuration.push(options.batchSize);
     if (options.callbackOrigin) configuration.push(['callbackOrigin', options.callbackOrigin]);
     this.fingerprint = hash(JSON.stringify(configuration));
@@ -179,6 +179,10 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     await this.submitBatch(id, claimed, signal);
   }
 
+  private nextOffset(record: Allocation): number {
+    return Math.min(record.batchOffset + this.options.batchSize, this.options.candidates.length);
+  }
+
   private async submitBatch(id: string, record: Allocation, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) {
       await this.completeSubmission(record, [], true);
@@ -187,7 +191,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
 
     // Mutation requests have their own timeout. Allow every POST to settle before deciding what can be cleaned.
-    const candidates = this.options.candidates.slice(record.batchOffset, record.batchOffset + this.options.batchSize);
+    const candidates = this.options.candidates.slice(record.batchOffset, this.nextOffset(record));
     const jobs = await Promise.allSettled(candidates.map((candidate, index) =>
       this.submitJob(record, candidate, record.batchOffset + index)));
     const jobUids = jobs.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value.uid] : []);
@@ -214,8 +218,13 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
     if (record.phase === 'selected') return this.selected(record, current, signal);
     if (record.phase === 'batch_releasing') return this.advanceBatch(id, record, current, signal);
-    if (Date.now() >= record.startupDeadline || current.jobs.every(job => job.terminal)) {
-      const hasAnotherBatch = record.submissionComplete && record.batchOffset + this.options.batchSize < record.candidateCount;
+    // Do not charge a scheduled Pod's image pull and model load to the GPU inventory wait.
+    const scheduleDeadline = record.startupDeadline
+      - (this.options.startupTimeoutSeconds - this.options.gpuScheduleTimeoutSeconds) * 1000;
+    const waitingForGpu = record.submissionComplete
+      && !current.pods.some(pod => pod.scheduled && !pod.terminal && record.jobUids.includes(pod.jobUid));
+    if (Date.now() >= (waitingForGpu ? scheduleDeadline : record.startupDeadline) || current.jobs.every(job => job.terminal)) {
+      const hasAnotherBatch = record.submissionComplete && this.nextOffset(record) < record.candidateCount;
       const retired = await this.update(record, { phase: hasAnotherBatch ? 'batch_releasing' : 'failed' });
       if (!retired) return { state: 'starting' };
       await this.clearJobs(current);
@@ -235,7 +244,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     if (current.jobs.length || current.pods.length) return { state: 'starting' };
     signal?.throwIfAborted();
     const attempt = randomUUID();
-    const batchOffset = record.batchOffset + this.options.batchSize;
+    const batchOffset = this.nextOffset(record);
     let next: Allocation | null;
     try {
       next = await this.update(record, {
@@ -272,7 +281,9 @@ export class AcsFunAsrCompute implements FunAsrCompute {
   }
 
   private assertConfiguration(record: Allocation): void {
-    if (record.fingerprint !== this.fingerprint) throw new FunAsrComputeError('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+    if (record.fingerprint !== this.fingerprint || record.candidateCount !== this.options.candidates.length) {
+      throw new FunAsrComputeError('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+    }
   }
 
   private async get(path: string, signal?: AbortSignal): Promise<unknown | null> {
@@ -401,7 +412,8 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       if (!belongs(metadata, record.name) || typeof jobUid !== 'string' || !ownedUids.has(jobUid)) return [];
       const status = object(pod.status);
       const terminal = Boolean(metadata.deletionTimestamp) || status.phase === 'Failed' || status.phase === 'Succeeded';
-      return [{ ...reference(metadata), jobUid, terminal, ready: !terminal && status.phase === 'Running' && condition(status, 'Ready'),
+      const scheduled = status.phase === 'Running' || condition(status, 'PodScheduled') || Boolean(object(pod.spec).nodeName);
+      return [{ ...reference(metadata), jobUid, terminal, scheduled, ready: !terminal && status.phase === 'Running' && condition(status, 'Ready'),
         ip: typeof status.podIP === 'string' ? status.podIP : undefined }];
     });
     return { jobs: ownedJobs, pods: ownedPods };
@@ -422,7 +434,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const probes = current.pods.filter(pod => live.has(pod.jobUid)).flatMap(pod => {
       const url = this.endpoint(pod);
       if (!url) return [];
-      return [this.probe(url, probeSignal).then(ready => {
+      return [this.probe(url, probeSignal, 'cuda:0').then(ready => {
         if (!ready) throw new FunAsrComputeError('FUNASR_COMPUTE_NOT_READY');
         return pod;
       })];
@@ -446,7 +458,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       return { state: 'starting' };
     }
     const url = this.endpoint(winner);
-    if (!url || (!probed && !await this.probe(url, signal))) return { state: 'starting' };
+    if (!url || (!probed && !await this.probe(url, signal, 'cuda:0'))) return { state: 'starting' };
     const latest = await this.getAllocation(record.name, signal);
     if (!latest) return { state: 'missing' };
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };

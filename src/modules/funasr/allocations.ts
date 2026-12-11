@@ -16,8 +16,8 @@ export class FunAsrAllocations {
     return id;
   }
 
-  async retire(id: string) {
-    await this.pool.query("UPDATE funasr_allocations SET state='releasing' WHERE id=$1 AND provider=$2 AND state='active'", [id, this.provider]);
+  async retire(id: string, client: Pick<pg.Pool, 'query'> = this.pool) {
+    await client.query("UPDATE funasr_allocations SET state='releasing' WHERE id=$1 AND provider=$2 AND state='active'", [id, this.provider]);
   }
 
   async collect(signal?: AbortSignal) {

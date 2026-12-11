@@ -7,6 +7,7 @@ import type { AcsFunAsrOptions } from '../../src/integrations/funasr-compute/typ
 const options: AcsFunAsrOptions = {
   namespace: 'asr',
   image: 'registry.example/funasr@sha256:' + 'a'.repeat(64),
+  gpuScheduleTimeoutSeconds: 45,
   apiSecretName: 'funasr-api',
   imagePullSecretName: 'funasr-acr',
   podCidrs: ['172.31.128.0/20'],
@@ -360,7 +361,7 @@ describe('ACS FunASR compute', () => {
     cluster.pods.push(cluster.pod(first!, '172.31.140.1'), cluster.pod(second!, '172.31.140.2'));
 
     expect(await compute.status('shared-asr')).toEqual({ state: 'starting' });
-    expect(ready).toHaveBeenCalledWith('http://172.31.140.2:8000', expect.any(AbortSignal));
+    expect(ready).toHaveBeenCalledWith('http://172.31.140.2:8000', expect.any(AbortSignal), 'cuda:0');
     expect(cluster.jobs().map(job => job.metadata.uid)).toEqual([second!.metadata.uid]);
     cluster.pods.shift();
     const recovered = new AcsFunAsrCompute(options, cluster.request, ready);
@@ -430,5 +431,56 @@ describe('ACS FunASR compute', () => {
     cluster.pods.splice(0, cluster.pods.length, cluster.pod(winner, new URL(url).hostname));
     expect(await new AcsFunAsrCompute(options, cluster.request, async () => true).status('concurrent-readiness'))
       .toEqual({ state: 'ready', baseUrl: url });
+  });
+});
+
+describe('Nano GPU-first allocation', () => {
+  it('expires an unscheduled GPU batch and reports failure without creating CPU Jobs', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute(options, cluster.request);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      await compute.start('unscheduled');
+      const gpu = cluster.pod(cluster.jobs()[0]!, '172.31.140.1', false);
+      cluster.pods.push({ ...gpu, status: { phase: 'Pending', conditions: [] } });
+      clock.mockReturnValue(1_800_000_044_999);
+      expect(await compute.status('unscheduled')).toEqual({ state: 'starting' });
+      clock.mockReturnValue(1_800_000_045_000);
+      expect(await compute.status('unscheduled')).toEqual({ state: 'failed' });
+      expect(cluster.jobs()).toHaveLength(0);
+      expect(cluster.jobSubmissions()).toHaveLength(2);
+      expect(await compute.release('unscheduled')).toBe('releasing');
+      cluster.pods.length = 0;
+      expect(await compute.release('unscheduled')).toBe('released');
+    } finally { clock.mockRestore(); }
+  });
+
+  it('keeps a scheduled GPU during image pull and never retries a selected workload on CPU', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute({ ...options, candidates: options.candidates.slice(0, 1) }, cluster.request, async () => true);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    try {
+      await compute.start('scheduled');
+      const gpu = cluster.pod(cluster.jobs()[0]!, '172.31.140.1');
+      cluster.pods.push({ ...gpu, status: { phase: 'Pending', conditions: [{ type: 'PodScheduled', status: 'True' }] } });
+      clock.mockReturnValue(1_800_000_060_000);
+      expect(await compute.status('scheduled')).toEqual({ state: 'starting' });
+      expect(cluster.jobs()).toHaveLength(1);
+      cluster.pods[0] = gpu;
+      expect(await compute.status('scheduled')).toMatchObject({ state: 'ready' });
+      cluster.failJobs();
+      expect(await compute.status('scheduled')).toEqual({ state: 'failed' });
+      expect(cluster.jobSubmissions()).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it('reports GPU failure promptly when all candidates are rejected at admission', async () => {
+    const cluster = new FakeCluster();
+    cluster.rejectJobSlots = [0, 1];
+    const compute = new AcsFunAsrCompute(options, cluster.request);
+    await compute.start('denied');
+    expect(await compute.status('denied')).toEqual({ state: 'failed' });
+    expect(cluster.jobs()).toHaveLength(0);
+    expect(cluster.jobSubmissions()).toHaveLength(2);
   });
 });

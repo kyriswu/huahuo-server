@@ -22,8 +22,13 @@ async function readReadyResponse(baseUrl: string, device: FunAsrDevice, signal?:
   }
 }
 
-export async function readFunAsrCpuCapacity(baseUrl: string, signal?: AbortSignal): Promise<number | null> {
-  const capacity = (await readReadyResponse(baseUrl, 'cpu', signal))?.max_concurrency;
+export async function readFunAsrCpuCapacity(baseUrl: string, signal?: AbortSignal, requireNano = false): Promise<number | null> {
+  const body = await readReadyResponse(baseUrl, 'cpu', signal);
+  return requireNano && body?.asr_model !== 'Fun-ASR-Nano-2512' ? null : readyCapacity(body);
+}
+
+function readyCapacity(body: Record<string, unknown> | null) {
+  const capacity = body?.max_concurrency;
   // The shared quota is stored in a PostgreSQL integer column.
   return typeof capacity === 'number' && Number.isInteger(capacity) && capacity > 0 && capacity <= 2_147_483_647
     ? capacity : null;
@@ -33,4 +38,10 @@ export async function checkFunAsrReady(baseUrl: string, signal?: AbortSignal, de
   return device === 'cpu'
     ? (await readFunAsrCpuCapacity(baseUrl, signal)) !== null
     : (await readReadyResponse(baseUrl, device, signal)) !== null;
+}
+
+/** ACS must never accept a previous-model image or a CPU process in a GPU slot. */
+export async function checkNanoReady(baseUrl: string, signal: AbortSignal | undefined, device: FunAsrDevice): Promise<boolean> {
+  const body = await readReadyResponse(baseUrl, device, signal);
+  return body?.asr_model === 'Fun-ASR-Nano-2512' && readyCapacity(body) !== null;
 }

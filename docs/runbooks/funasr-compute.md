@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
+测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。所有 GPU 批次均未就绪且回收完成后，ACS 再按需启动一个 Nano CPU Job。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
 
 ## 管理后台的 ASR 状态
 
@@ -86,7 +86,7 @@ FunASR 对成功和失败事件各尝试一次签名回调。Server 等远端任
 用 `createFunAsrCompute(loadFunAsrComputeConfig())` 创建实例。调用方先持久化本轮算力申请的 `allocationId`，将同一批等待的转写任务绑定到这个 ID。每轮使用一个新 ID，同一轮投递或 Worker 重启时沿用原 ID。
 
 1. 首个待转写请求经现有 Task、Outbox 和 BullMQ 入队。Worker 按当前算力申请的持久记录调用一次 `start(allocationId)`，提交第一批候选。同一 ID 防止重复创建，后续转写等待同一轮申请。
-2. Scheduler 负责到期投递和补偿。Worker 调用 `status(allocationId)`，返回 `starting` 时由现有异步任务流程安排下一次检查。当前批候选全部终止，或达到当前批启动期限仍未选定胜者时，适配器在确认本批 Job 和 Pod 均已回收后提交下一批。候选须 Pod Ready 且 Worker 通过 Pod 私网 IP 访问 `/readyz` 得到 `cuda:0` 才能获选。胜者写入 Kubernetes 后，适配器确认同批其余候选已回收，再返回 `ready` 和 `baseUrl`。
+2. Scheduler 负责到期投递和补偿。Worker 调用 `status(allocationId)`，返回 `starting` 时由现有异步任务流程安排下一次检查。当前批候选全部终止，或达到当前批启动期限仍未选定胜者时，适配器在确认本批 Job 和 Pod 均已回收后提交下一批。候选须 Pod Ready 且 Worker 通过 Pod 私网 IP 访问 `/readyz` 确认模型为 `Fun-ASR-Nano-2512`，并发容量为正整数，设备与候选类型一致（`cuda:0` 或 `cpu`）。胜者写入 Kubernetes 后，适配器确认同批其余候选已回收，再返回 `ready` 和 `baseUrl`。
 3. 转写任务持久化各自的 FunASR 远端任务 ID，并等待签名回调。仅在回调等待期限已过且本地没有终态时，才向提交任务的原实例查询兜底。等本轮没有待处理或在途转写，结果均已持久化并确认消费，再调用 `release(allocationId)`。返回 `releasing` 时继续用同一 ID 补偿释放，`released` 表示释放完成。固定 GPU 的释放只结束本轮借用。
 4. 全部候选批次用完仍未就绪时，本轮失败。创建应答不明且无法通过同名 Job 找回时，本轮进入失败清理流程。失败或取消后调用 `release(allocationId)` 完成释放，已提交的 Job 另有运行期限和完成后 TTL。需要继续等待算力时，由上层任务按有上限的退避策略使用新 `allocationId` 重试。
 
@@ -127,20 +127,30 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_API_SECRET_NAME`、`FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME` | 目标命名空间内已有的 FunASR API 和镜像拉取 Secret 名称。API Secret 的键为 `API_TOKEN` |
 | `FUNASR_COMPUTE_CALLBACK_ORIGIN` | ACS Pod 能访问的 Server 私网 HTTP(S) origin，仅含协议、主机和端口。设置后，每个候选 Pod 通过 `CALLBACK_ALLOWED_ORIGINS` 限定回调目的地，并从现有 API Secret 的 `CALLBACK_SECRET` 键读取独立签名密钥 |
 | `FUNASR_COMPUTE_POD_CIDRS` | 允许访问的 ACS Pod 私网 CIDR，多个值用逗号分隔 |
-| `FUNASR_COMPUTE_IMAGE` | 可选。必须是固定 SHA-256 摘要的 FunASR 镜像。启用回调后，覆盖镜像须支持签名回调 |
+| `FUNASR_COMPUTE_IMAGE` | ACS 必填，Linux AMD64 Nano GPU 镜像的完整 `仓库@sha256:摘要` |
+| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 ACK CPU 池；留空时只申请 GPU |
+| `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
+| `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批 GPU 等待调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限 |
 | `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。整个数组按给定顺序替换默认八项。每项指定 `model`、`zone`、`driver`，可加 `qos`（`default` 或 `best-effort`，省略为 `default`）和 `resources`（`cpu`、`memoryGiB`），每轮最多 8 项 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 每批并行候选数，默认 3，支持 1–8 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
 
-配置回调 origin 后，默认镜像摘要为 `sha256:58492f5445e18d102718de536b110b12fbc03278e94a41bc55e73f75d4349cbf`，原有未配置回调的调用沿用 `sha256:cbdfcf5ec862a4857d9852a22ba7fa805292170a060cbefde6c4a837443f9d2c`。每轮所有候选共用一个固定摘要。每个默认候选使用 `580.95.05-open` 驱动，申请一张卡、4 vCPU 和 15 GiB。自定义候选省略 `resources` 时也使用这组资源。同一卡型、可用区和资源规格可以各列一个 `default` 和 `best-effort` 候选，也可以配置不同的 CPU 与内存组合。默认同一时间最多可能占用三张卡。
+### ACS GPU 优先，ACK CPU 接管
+
+GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK 的 `funasr-cpu` Deployment。先排空旧转写，更新 CPU 镜像并验证 `/readyz`。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
+
+每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。三批全部未调度时，GPU 申请合计约 135 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
+
+ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退任务在取得 Nano 的 CPU 槽位前只计入等待队列。CPU 与 Docling 继续共用原节点池和一个伸缩控制器。已有入队和回调格式沿用，数据库无需迁移。
 
 | 默认批次 | 按顺序配置的候选 |
 | --- | --- |
 | 第一批 | I 区 A10 `default`、H 区 G28Ti `best-effort`、L 区 G49E `default` |
 | 第二批 | I 区 A10 `best-effort`、I 区 G28Ti `default`、L 区 G59 `default` |
 | 第三批 | L 区 L20 `default`、I 区 L20N `default` |
+| 最后一批 | 1 个 Nano CPU Job，前面三批都未就绪时才申请 |
 
 首批覆盖三个可用区并包含已有启动记录的 A10。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
 
