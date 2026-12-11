@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。所有 GPU 批次均未就绪且回收完成后，ACS 再按需启动一个 Nano CPU Job。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
+测试部署使用 `huahuo-funasr` 的 CPU 镜像。开启 `ack-cpu` 后，Worker 可统一管理 FunASR 与 Docling 共用的 ACK CPU 节点池。新环境默认关闭异步转写。已有 GPU 算力选项包括 ACS 和固定服务，其中 ACS 默认将北京 H、I、L 区的八个单卡候选分为 3、3、2 三批，批内并行申请。所有 ACS GPU 批次均未就绪且回收完成后，配置了 `FUNASR_COMPUTE_FALLBACK=ack-cpu` 的 Worker 会把任务交给已有 ACK CPU 池中的 `funasr-cpu` 服务。两路都使用同一版本的 Fun-ASR-Nano-2512。 [CPU 部署清单](../../deploy/k8s/funasr-cpu.yaml)
 
 ## 管理后台的 ASR 状态
 
@@ -139,7 +139,7 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 
 ### ACS GPU 优先，ACK CPU 接管
 
-GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK 的 `funasr-cpu` Deployment。先排空旧转写，更新 CPU 镜像并验证 `/readyz`。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
+GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
 
 每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。三批全部未调度时，GPU 申请合计约 135 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
 
@@ -150,7 +150,6 @@ ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退�
 | 第一批 | I 区 A10 `default`、H 区 G28Ti `best-effort`、L 区 G49E `default` |
 | 第二批 | I 区 A10 `best-effort`、I 区 G28Ti `default`、L 区 G59 `default` |
 | 第三批 | L 区 L20 `default`、I 区 L20N `default` |
-| 最后一批 | 1 个 Nano CPU Job，前面三批都未就绪时才申请 |
 
 首批覆盖三个可用区并包含已有启动记录的 A10。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
 
