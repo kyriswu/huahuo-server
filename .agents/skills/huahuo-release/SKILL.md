@@ -39,6 +39,19 @@ AI 在提交、推送发布候选前，先向用户展示整个 Server 的服务
 
 默认用独立的本地 PostgreSQL 与 Redis。准备测试发布时核对目标环境的成功记录、各角色镜像和迁移账本。首次写库前复查已审迁移和目标数据前提。CI 始终使用独立临时 PostgreSQL 和 Redis。
 
+### 删表候选的本地引用检查
+
+只在本期新增迁移包含删表时执行。提交或推送前，从候选工作树根目录逐表搜索。将 `legacy_items` 换成不带 schema 的实际表名。
+
+```bash
+table=legacy_items
+rg -n -i -F -w --no-heading \
+  -g '!migrations/**' -g '!scripts/release/changes/**' -g '!tests/**' \
+  -g '!docs/**' -g '!*.md' -- "$table" .
+```
+
+从命中的查询函数或 Repository 方法，用候选工作树的 CodeGraph 向上核对调用方，例如 `sh scripts/codegraph-worktree.sh explore <入口符号>`。遇到动态 SQL 时沿表名来源复核。索引不可用时沿源码核对。确认仍有读写时，报告 `文件:行号` 和调用方，暂停推送这份删表候选。
+
 ## 选择发布方式
 
 - 判断旧版能否读写新结构、新版能否处理历史数据和旧请求，以及已有消息、回调和回退版本能否处理新版产生的数据。对数据库、API、任务、配置、缓存、对象存储和外部依赖，跟踪本次实际受影响的调用方。
