@@ -20,7 +20,7 @@ const options: AcsFunAsrOptions = {
   lifetimeSeconds: 3600,
 };
 
-function defaultAcsOptions(): AcsFunAsrOptions {
+function defaultAcsOptions(overrides: Record<string, string> = {}): AcsFunAsrOptions {
   const config = loadFunAsrComputeConfig({
     FUNASR_COMPUTE_PROVIDER: 'acs',
     FUNASR_COMPUTE_KUBE_API_URL: 'https://kube.example.test:6443',
@@ -31,6 +31,7 @@ function defaultAcsOptions(): AcsFunAsrOptions {
     FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME: options.imagePullSecretName,
     FUNASR_COMPUTE_POD_CIDRS: options.podCidrs.join(','),
     FUNASR_COMPUTE_IMAGE: options.image,
+    ...overrides,
   });
   if (config.provider !== 'acs') throw new Error('Expected ACS configuration');
   return config.options;
@@ -128,6 +129,39 @@ function afterNextBatchClaim(cluster: FakeCluster, afterClaim: () => void): Kube
 }
 
 describe('ACS FunASR compute', () => {
+  it.each(['1', '2'])('sets an explicit GPU worker limit of %s on each candidate', async value => {
+    const cluster = new FakeCluster();
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_GPU_WORKERS: value });
+    await new AcsFunAsrCompute(config, cluster.request).start('asr:capped-gpu-workers');
+
+    const submissions = cluster.jobSubmissions();
+    expect(submissions).toHaveLength(config.batchSize);
+    for (const submission of submissions) {
+      expect(submission.body).toMatchObject({ spec: { parallelism: 1, template: { spec: { containers: [
+        { env: expect.arrayContaining([
+          { name: 'DEVICE', value: 'cuda:0' },
+          { name: 'GPU_WORKERS', value },
+        ]) },
+      ] } } } });
+    }
+    await expect(new AcsFunAsrCompute(defaultAcsOptions(), cluster.request).start('asr:capped-gpu-workers'))
+      .rejects.toThrow('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+  });
+
+  it('leaves automatic capacity to the GPU container for the default and explicit auto modes', async () => {
+    const cluster = new FakeCluster();
+    const auto = defaultAcsOptions({ FUNASR_COMPUTE_GPU_WORKERS: 'auto' });
+    await new AcsFunAsrCompute(auto, cluster.request).start('asr:auto-gpu-workers');
+    await expect(new AcsFunAsrCompute(defaultAcsOptions(), cluster.request).start('asr:auto-gpu-workers')).resolves.toBeUndefined();
+    const submissions = cluster.jobSubmissions();
+    expect(submissions).toHaveLength(auto.batchSize);
+    for (const submission of submissions) {
+      expect(submission.body).toMatchObject({ spec: { template: { spec: { containers: [
+        { env: expect.not.arrayContaining([expect.objectContaining({ name: 'GPU_WORKERS' })]) },
+      ] } } } });
+    }
+  });
+
   it('starts the first three of eight default candidates in parallel under one durable allocation', async () => {
     const config = defaultAcsOptions();
     expect(config.candidates).toHaveLength(8);

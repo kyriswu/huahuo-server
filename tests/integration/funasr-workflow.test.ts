@@ -120,7 +120,7 @@ async function listenFunAsr(handle: (request: IncomingMessage, response: ServerR
 }
 
 async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio,
-  sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string }[],
+  sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string; timestamps_ms?: number[][] }[],
   voiceprintOptions?: { callbackDuringPoll: boolean }) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
@@ -740,6 +740,26 @@ describe('Xiaoyuzhou share link to transcript', () => {
 });
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
+  it('persists a VAD-timed segment with missing CTC timestamps and returns it in asset detail', async () => {
+    const provider = await fakeFunAsr(true, false, audio, [
+      { start_ms: 0, end_ms: 2000, speaker_id: 'speaker_0', text: firstSegment, timestamps_ms: [[0, 2000]] },
+      { start_ms: 2100, end_ms: 4523, speaker_id: null, text: secondSegment, timestamps_ms: [] },
+    ]);
+    const scenario = await startWorkflow(provider);
+    await scenario.finish();
+    expect(provider.calls.callback).toBe(204);
+
+    const detail = await scenario.api.inject({ url: scenario.assetPath, headers: scenario.headers });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().data.content).toMatchObject({ text: provider.originalText, transcription: { segments: [
+      { startMs: 0, endMs: 2000, speakerId: 'speaker_0', text: firstSegment },
+      { startMs: 2100, endMs: 4523, speakerId: null, text: secondSegment },
+    ] } });
+    const fullText = await scenario.api.inject({ url: `${scenario.assetPath}/transcription/text`, headers: scenario.headers });
+    expect(fullText.statusCode).toBe(200);
+    expect(fullText.json().data.text).toBe(provider.originalText);
+  }, 20_000);
+
   it('queues one recorder outline for the newly transcribed raw revision when the callback is replayed', async () => {
     const calls: {headers:IncomingMessage['headers'];body:unknown}[]=[];
     const agent = await listenFunAsr(async (req,res) => {

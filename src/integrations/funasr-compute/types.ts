@@ -32,6 +32,7 @@ export interface AcsFunAsrOptions {
   podCidrs: readonly string[];
   candidates: readonly AcsGpuCandidate[];
   batchSize: number;
+  gpuWorkerLimit?: number;
   startupTimeoutSeconds: number;
   lifetimeSeconds: number;
 }
