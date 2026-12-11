@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261211-basic-positioning",
-  "baseRevision": "470e36eff338028df78650c603f64af6d47c0faf",
+  "baseRevision": "c2ce0e3de528547e0c73f7e02812a13effd8e0d1",
   "services": [
     "api-server",
     "admin",
@@ -18,7 +18,7 @@
     "preflightThrough": "0033_basic_positioning.sql",
     "verifySql": "scripts/release/changes/20261211-basic-positioning/verify-db.sql",
     "compatibilityEvidence": {
-      "retiredCallers": "测试环境基线 470e36e（Admin）、72b55e1（API 和 Scheduler）、c54b77b（Worker）、44424d4（H5）均无基础定位草稿读写和相关任务。0033 同批新建空表，0034 迁移标记后不再读写草稿。0035 锁表检查，非空或存在依赖即停止。旧定位分支未部署，当前 App 无旧调用。"
+      "retiredCallers": "测试候选基线 c2ce0e3（Worker、Scheduler、API、Admin）和 44424d4（H5）均无基础定位草稿读写和相关任务。0033 同批新建空表，0034 迁移标记后不再读写草稿。0035 锁表检查，非空或存在依赖即停止。旧定位分支未部署，当前 App 无旧调用。"
     },
     "dataChange": {
       "mode": "inline",

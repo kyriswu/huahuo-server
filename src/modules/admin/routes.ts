@@ -5,7 +5,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { Type } from '@sinclair/typebox';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
-import { ComputeStatusSchema } from '../../contracts/compute-status.js';
+import { AcsComputeStatusSchema, ComputeStatusSchema } from '../../contracts/compute-status.js';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError } from '../identity/store.js';
 import { AdminService, type AdminScope } from './service.js';
@@ -145,18 +145,32 @@ export function registerAdminRoutes(
  app.get('/admin/api/v1/resources/:resourceId',{preHandler:auth,schema:{params:Type.Object({resourceId:Id},Strict),response:{200:Envelope(Type.Object({resourceId:Id,userId:Id,referenceCount:Type.Integer({minimum:0}),fileName:Type.String(),mimeType:Type.String(),sizeBytes:Type.Integer(),status:Type.String(),createdAt:Type.String()})),...errors}}},async req=>success(await service.resource(scope(req),(req.params as {resourceId:string}).resourceId,req.id),req.id));
  app.get('/admin/api/v1/configuration',{preHandler:auth,schema:{response:{200:Envelope(ConfigurationResponse),...errors}}},async req=>success(await configuration.settings.view(),req.id));
  app.put('/admin/api/v1/configuration/:category',{preHandler:[auth,csrf],bodyLimit:262144,schema:{
-  params:Type.Object({category:Type.Union(['rag','tasks','storage','billing','features','deployment'].map(c=>Type.Literal(c)))},Strict),
+  params:Type.Object({category:Type.Union(['asr','rag','tasks','storage','billing','features','deployment'].map(c=>Type.Literal(c)))},Strict),
   body:Type.Object({revision:Type.Integer({minimum:1}),values:Type.Record(Type.String(),Type.Unknown())},Strict),
-  response:{200:Envelope(Type.Object({revision:Type.Integer(),values:Type.Record(Type.String(),Type.Unknown()),updatedAt:Type.String()})),...errors},
- }},async req=>{const b=req.body as {revision:number;values:Values};return success(await configuration.settings.save((req.params as {category:Category}).category,b.values,b.revision,scope(req),req.id),req.id);});
+  response:{200:Envelope(Type.Object({revision:Type.Integer(),values:Type.Record(Type.String(),Type.Unknown()),updatedAt:Type.String()})),...errors,503:ErrorSchema},
+ }},async req=>{
+  const b=req.body as {revision:number;values:Values};
+  const {category}=req.params as {category:Category};
+  if(category==='asr' && scope(req).role!=='superadmin') throw new DomainError(403,'ADMIN_FORBIDDEN');
+  if(category==='asr' && !(await configuration.asrStatus.readGpu().catch(()=>null))?.ackFallback) {
+   throw new DomainError(503,'ASR_DUAL_COMPUTE_UNAVAILABLE');
+  }
+  return success(await configuration.settings.save(category,b.values,b.revision,scope(req),req.id),req.id);
+ });
  for (const [workload,status] of [['asr',configuration.asrStatus],['document-parser',configuration.documentStatus]] as const) {
  app.get(`/admin/api/v1/${workload}/compute-status`, {
   preHandler: auth,
-  schema: { response: { 200: Envelope(Type.Object({ snapshot: Type.Union([ComputeStatusSchema, Type.Null()]) })), ...errors, 503: ErrorSchema } },
+  schema: { response: { 200: Envelope(Type.Object({ snapshot: Type.Union([ComputeStatusSchema, Type.Null()]),
+    gpu: Type.Optional(AcsComputeStatusSchema), gpuUnavailable: Type.Optional(Type.Boolean()), ackUnavailable: Type.Optional(Type.Boolean()) })), ...errors, 503: ErrorSchema } },
  }, async (req, reply) => {
   reply.header('Cache-Control', 'no-store');
-  const snapshot = await status.read().catch(() => { throw new DomainError(503, workload==='asr'?'ASR_COMPUTE_STATUS_UNAVAILABLE':'DOCUMENT_COMPUTE_STATUS_UNAVAILABLE'); });
-  return success({ snapshot }, req.id);
+  const [ack,gpu] = await Promise.allSettled([status.read(), workload==='asr' ? status.readGpu() : null]);
+  const device = gpu.status==='fulfilled' ? gpu.value : null;
+  if (ack.status==='rejected' && !device) throw new DomainError(503, workload==='asr'?'ASR_COMPUTE_STATUS_UNAVAILABLE':'DOCUMENT_COMPUTE_STATUS_UNAVAILABLE');
+  return success({
+   ...(ack.status==='fulfilled' ? {snapshot:ack.value} : {snapshot:null,ackUnavailable:true}),
+   ...(device ? {gpu:device} : gpu.status==='rejected' ? {gpuUnavailable:true} : {}),
+  }, req.id);
  });
  }
  app.get('/admin/api/v1/processing-nodes',{preHandler:auth,schema:{response:{200:Envelope(Type.Object({items:Type.Array(NodeSchema)})),...errors}}},async req=>success({items:await configuration.nodes.list()},req.id));

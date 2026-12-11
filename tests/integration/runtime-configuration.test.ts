@@ -131,6 +131,49 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(failure.body).not.toContain('not-for-admin');
   } finally { await cache.del(key); }
  });
+ it('requires live dual capacity and a superadmin to switch ASR policy with audit and revision protection', async () => {
+  const status = new ComputeStatusCache(adminConfig.queuePrefix, cache);
+  const key = adminConfig.queuePrefix + ':asr:acs-status:v1';
+  const url = '/admin/api/v1/asr/compute-status';
+  const read = () => app.inject({url,headers:{cookie:operatorCookie}});
+  const patch = {'asr.computePolicy':'ack-cpu'};
+  const gpu = {namespace:'asr-test',models:['A10','L20'],candidateCount:3,batchSize:2,scheduleTimeoutSeconds:45,
+   startupTimeoutSeconds:600,idleMs:10000,ackFallback:true,state:'standby',queued:0,active:0,releasing:0,observedAt:Date.now()} as const;
+  const before = await get();
+  expect(before.values['asr.computePolicy']).toBe('gpu-first');
+  try {
+   expect((await save('asr',patch)).statusCode).toBe(503);
+   await status.publishGpu({...gpu,models:[...gpu.models],observedAt:Date.now()-61_000});
+   expect((await read()).json().data).not.toHaveProperty('gpu');
+   expect((await save('asr',patch)).statusCode).toBe(503);
+   await status.publishGpu({...gpu, models:[...gpu.models],ackFallback:false});
+   expect((await save('asr',patch)).statusCode).toBe(503);
+   await status.publishGpu({...gpu,models:[...gpu.models]});
+   expect(await cache.ttl(key)).toBeGreaterThan(0);
+   expect((await read()).json().data).toMatchObject({snapshot:null,gpu});
+   const ackKey = adminConfig.queuePrefix + ':asr:compute-status:v1';
+   await cache.set(ackKey,'{"private":"invalid"}','EX',60);
+   try { expect((await read()).json().data).toMatchObject({snapshot:null,gpu,ackUnavailable:true}); }
+   finally { await cache.del(ackKey); }
+   expect((await app.inject({url:'/admin/api/v1/document-parser/compute-status',headers:{cookie:operatorCookie}})).json().data).not.toHaveProperty('gpu');
+   expect((await save('asr',patch,undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+   expect((await save('asr',{'asr.computePolicy':'acs-cpu'})).statusCode).toBe(400);
+   expect((await save('features',patch)).statusCode).toBe(400);
+   const saved=await save('asr',patch,before.revision);
+   expect(saved.statusCode,saved.body).toBe(200);
+   expect((await get()).values['asr.computePolicy']).toBe('ack-cpu');
+   expect((await save('asr',patch,before.revision)).statusCode).toBe(409);
+   const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[saved.json().traceId]);
+   expect(JSON.parse(audit.rows[0].reason)).toMatchObject({category:'asr',before:{'asr.computePolicy':'gpu-first'},after:patch});
+   expect((await save('asr',{'asr.computePolicy':'gpu-first'})).statusCode).toBe(200);
+   expect((await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values).not.toHaveProperty(['asr.computePolicy']);
+   await cache.set(key, JSON.stringify({...gpu,apiToken:'sensitive-fixture'}),'EX',60);
+   const invalid=await read();
+   expect(invalid.body).not.toContain('sensitive-fixture');
+   expect(invalid.json().data).toMatchObject({gpuUnavailable:true});
+   expect((await save('asr',patch)).statusCode).toBe(503);
+  } finally { await cache.del(key); }
+ });
  it('validates CSRF, current role, typed bounds, categories and secret-free complete parameters',async()=>{
   expect((await save('tasks',{'tasks.maxAttempts':4},undefined,{cookie:superCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':'bad'})).statusCode).toBe(403);
   expect((await save('tasks',{'tasks.maxAttempts':4},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
@@ -146,7 +189,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   const view=await get();expect(view.definitions.map((d:{category:string})=>d.category)).toEqual(expect.arrayContaining(['tasks','rag','storage','billing','features']));
   expect(JSON.stringify(view)).not.toContain('password_hash');
   // New readers provide the default without storing an unknown key for older readers.
-  const persisted={...view.values};delete persisted['imageInterpretation.prompt'];
+  const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
  });
  it('saves one image prompt immediately through existing Admin configuration',async()=>{
@@ -178,7 +221,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(app.drainTimeoutSnapshotMs()).toBe(900000);
    expect(await app.readDrainTimeoutMs()).toBe(900000);
    const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
-   delete expected['imageInterpretation.prompt'];
+   delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);
    expect((await save('deployment',{'deployment.drainTimeoutMs':600000},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
