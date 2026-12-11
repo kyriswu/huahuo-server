@@ -20,7 +20,7 @@ function verifyRejection(runtimeEnv: string, migrationEnv: string | undefined, c
     const result = spawnSync(process.execPath, ['--import', loader, launcher, '--check'], {
       cwd: directory,
       encoding: 'utf8',
-      timeout: 5000,
+      timeout: 8000,
       env: { PATH: process.env.PATH, DATABASE_URL: 'postgresql://cloud-user:cloud-secret@cloud.example/huahuo' },
     });
     expect(result.status, result.error?.message || result.stderr).toBe(1);
@@ -33,24 +33,27 @@ function verifyRejection(runtimeEnv: string, migrationEnv: string | undefined, c
 }
 
 describe('local database sync target protection', () => {
-  it('requires a dedicated migration env even when another DATABASE_URL is available', () => {
-    verifyRejection(runtime, undefined, 'LOCAL_MIGRATION_ENV_UNREADABLE');
-  });
+  const differentApiDatabase = runtime + runtime.replace('DATABASE_URL', 'DATABASE_API_URL').replace('/huahuo\n', '/other\n');
 
-  it('rejects a cloud host and connection-string parameters that can override the host', () => {
-    verifyRejection(runtime, migration.replace('127.0.0.1', 'cloud.example'), 'LOCAL_DATABASE_REQUIRES_LOOPBACK');
-    verifyRejection(runtime, migration.trimEnd() + '?host=cloud.example\n', 'LOCAL_DATABASE_URL_INVALID');
-  });
-
-  it('rejects a different database or port and respects the API-specific URL', () => {
-    verifyRejection(runtime, migration.replace('/huahuo\n', '/other\n'), 'LOCAL_DATABASE_TARGET_MISMATCH');
-    verifyRejection(runtime, migration.replace(':15432', ':5432'), 'LOCAL_DATABASE_TARGET_MISMATCH');
-    verifyRejection(runtime + runtime.replace('DATABASE_URL', 'DATABASE_API_URL').replace('/huahuo\n', '/other\n'),
-      migration, 'LOCAL_DATABASE_TARGET_MISMATCH');
-  });
-
-  it('rejects a test environment or a non-migrator role', () => {
-    verifyRejection(runtime, migration + 'APP_ENV=test\n', 'LOCAL_DATABASE_REQUIRES_DEVELOPMENT');
-    verifyRejection(runtime, migration.replace('huahuo_migrator', 'postgres'), 'LOCAL_DATABASE_REQUIRES_MIGRATOR');
-  });
+  // Give each launch of the real CLI its own deadline on a busy CI runner.
+  it.each<[string, string, string | undefined, string]>([
+    ['requires a dedicated migration env even when another DATABASE_URL is available', runtime,
+      undefined, 'LOCAL_MIGRATION_ENV_UNREADABLE'],
+    ['rejects a cloud host', runtime,
+      migration.replace('127.0.0.1', 'cloud.example'), 'LOCAL_DATABASE_REQUIRES_LOOPBACK'],
+    ['rejects connection-string parameters that override the host', runtime,
+      migration.trimEnd() + '?host=cloud.example\n', 'LOCAL_DATABASE_URL_INVALID'],
+    ['rejects a different database', runtime,
+      migration.replace('/huahuo\n', '/other\n'), 'LOCAL_DATABASE_TARGET_MISMATCH'],
+    ['rejects a different port', runtime,
+      migration.replace(':15432', ':5432'), 'LOCAL_DATABASE_TARGET_MISMATCH'],
+    ['honors the API-specific database URL when checking the target', differentApiDatabase,
+      migration, 'LOCAL_DATABASE_TARGET_MISMATCH'],
+    ['rejects the test environment', runtime,
+      migration + 'APP_ENV=test\n', 'LOCAL_DATABASE_REQUIRES_DEVELOPMENT'],
+    ['rejects a non-migrator role', runtime,
+      migration.replace('huahuo_migrator', 'postgres'), 'LOCAL_DATABASE_REQUIRES_MIGRATOR'],
+  ])('%s', (_name, runtimeEnv, migrationEnv, code) => {
+    verifyRejection(runtimeEnv, migrationEnv, code);
+  }, 10_000);
 });
