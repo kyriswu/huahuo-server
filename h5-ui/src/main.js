@@ -2,12 +2,20 @@ import privacy from './privacy.html?raw';
 import terms from './terms.html?raw';
 
 const { location, document } = globalThis;
-const pages = { '/privacy': privacy, '/terms': terms };
-const page = pages[location.pathname.replace(/\/$/, '')];
-if (page) {
-  const main = document.querySelector('main');
-  main.className = 'policy';
-  main.innerHTML = page;
-  document.title = main.querySelector('h1').textContent;
-  document.getElementById(location.hash.slice(1))?.scrollIntoView();
+const path = location.pathname.replace(/\/$/, '');
+
+if (path === '/help' || path === '/guide') {
+  document.documentElement.classList.add('help-page');
+  document.body.classList.add('help-page');
+  import('./help.js').then(({ renderHelpPage }) => renderHelpPage());
+} else {
+  const pages = { '/privacy': privacy, '/terms': terms };
+  const page = pages[path];
+  if (page) {
+    const main = document.querySelector('main');
+    main.className = 'policy';
+    main.innerHTML = page;
+    document.title = main.querySelector('h1').textContent;
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
 }

@@ -1,10 +1,10 @@
-html { color: #282723; background: #f6f4ef; font-family: system-ui, sans-serif; }
-body { margin: 0; }
-main { box-sizing: border-box; max-width: 40rem; margin: 12vh auto; padding: 2rem; }
-h1 { margin: 0 0 1rem; font-size: 2.5rem; }
-p { line-height: 1.7; }
-a { color: inherit; text-underline-offset: .2em; }
-a:focus-visible, summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+html:not(.help-page) { color: #282723; background: #f6f4ef; font-family: system-ui, sans-serif; }
+body:not(.help-page) { margin: 0; }
+body:not(.help-page) main { box-sizing: border-box; max-width: 40rem; margin: 12vh auto; padding: 2rem; }
+body:not(.help-page) h1 { margin: 0 0 1rem; font-size: 2.5rem; }
+body:not(.help-page) p { line-height: 1.7; }
+body:not(.help-page) a { color: inherit; text-underline-offset: .2em; }
+body:not(.help-page) a:focus-visible, body:not(.help-page) summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .agreement-links, .policy-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.5rem; }
 .agreement-links a, .policy-footer a { display: inline-flex; align-items: center; min-height: 44px; }
 .policy-footer { margin-block-start: 2rem; padding-block-start: .5rem; border-block-start: 1px solid #cbc8bf; }
