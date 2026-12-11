@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 声纹录入（2026-12-11）
+
+新增 [6 个声纹管理接口](acceptance/voiceprint-milvus.md)。任务查询沿用字符串 `taskType`，新增取值 `voiceprint.enroll`。录音详情沿用可空的 `speakerName`，识别成功时未命名分段可返回已登记名称。原有上传、任务与资产详情的请求和响应结构保持不变。
+
 ## 统一公开路由（2026-12-08）
 
 无需用户身份的业务接口统一放在 `/api/v1/public/` 下，使用 `registerPublicApi` 注册相对路径。该注册入口设置 `publicApi: true` 和 OpenAPI `security: []`，公开路由不加载用户运行配置。这里只能返回共享公开数据，不能依赖用户、会话或工作区身份。其他业务接口继续沿用既有身份及事务内权限检查。入口处理契约见[入口鉴权](runbooks/gateway-auth.md)。

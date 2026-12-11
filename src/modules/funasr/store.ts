@@ -8,7 +8,8 @@ import { DomainError, transaction, type TaskScope } from '../identity/store.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, linkExtractionKind, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
 import { enqueueRecordingOutline } from './recording-outline.js';
-import { persistAudioTranscript, type StoredTranscript } from './transcript-data.js';
+import { advanceContentAssetMetadataRevision } from '../content-assets/content-cursor.js';
+import { audioSpeakerNumbers, persistAudioTranscript, type StoredTranscript } from './transcript-data.js';
 import type { SpeakerLink, VoiceprintTranscript } from '../voiceprint/association.js';
 
 type JobSource = { link_task_id: null; asset_id: string; raw_revision_id: string }
@@ -121,28 +122,43 @@ export class FunAsrStore {
     return result;
   }
 
-  async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly SpeakerLink[]) {
+  async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly (SpeakerLink & { displayName: string })[]) {
     if (!matches.length) return;
     if (job.link_task_id !== null) {
       await tx.query(`UPDATE funasr_jobs SET speaker_links=$3::jsonb WHERE task_id=$1 AND event_id=$2`,
-        [job.task_id, job.event_id, JSON.stringify(matches)]);
+        [job.task_id, job.event_id, JSON.stringify(matches.map(({ speakerId, personId }) => ({ speakerId, personId })))]);
       return;
     }
-    const { rows: [result] } = await tx.query<{ speakers: StoredTranscript['speakers'] }>(`
-      SELECT tr.transcript->'speakers' AS speakers FROM content_assets a
+    const { rows: [result] } = await tx.query<{
+      transcript: StoredTranscript; asset_kind: string; content_asset_revision: string; content_asset_revision_id: string;
+    }>(`
+      SELECT tr.transcript,a.asset_kind,a.content_asset_revision,a.content_asset_revision_id FROM content_assets a
       JOIN content_asset_audio_transcripts tr ON tr.content_asset_id=a.content_asset_id
       JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
       WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.processing_status='ready'
         AND tr.transcription_id=$3 AND tr.resource_id=$4 FOR UPDATE OF a,tr`, [job.asset_id, userId, job.task_id, job.resource_id]);
-    if (!result?.speakers) return;
-    const associations = new Map(matches.map(match => [match.speakerId, match.personId]));
-    const speakers = result.speakers.map(({ speakerId }) => {
-      const personId = associations.get(speakerId);
-      return personId ? { speakerId, personId } : { speakerId };
-    });
-    await tx.query(`UPDATE content_asset_audio_transcripts SET transcript=jsonb_set(transcript,'{speakers}',$4::jsonb)
+    if (!result?.transcript.speakers) return;
+    const { transcript } = result;
+    const associations = new Map(matches.map(match => [match.speakerId, match]));
+    for (const speaker of result.transcript.speakers) {
+      const match = associations.get(speaker.speakerId);
+      if (match) speaker.personId = match.personId;
+    }
+    let named = false;
+    if (result.asset_kind === 'audio') {
+      for (const segment of transcript.segments) {
+        const match = segment.speakerId && associations.get(segment.speakerId);
+        if (match && !segment.speakerName) {
+          segment.speakerName = match.displayName;
+          named = true;
+        }
+      }
+    }
+    if (named) transcript.speakerNumbers = Object.fromEntries(audioSpeakerNumbers(transcript));
+    await tx.query(`UPDATE content_asset_audio_transcripts SET transcript=$4::jsonb
       WHERE content_asset_id=$1 AND transcription_id=$2 AND resource_id=$3`,
-    [job.asset_id, job.task_id, job.resource_id, JSON.stringify(speakers)]);
+    [job.asset_id, job.task_id, job.resource_id, JSON.stringify(transcript)]);
+    if (named) await advanceContentAssetMetadataRevision(tx, userId, job.asset_id, result);
   }
 
   async receive(submissionId: string, receipt: FunAsrEvent) {

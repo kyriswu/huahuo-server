@@ -47,6 +47,8 @@ import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
 import { audioObjectLink, type AudioFileResult, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
 import { DomainError } from '../lib/domain-error.js';
 import { createVoiceprints } from '../modules/voiceprint/matching.js';
+import { registerVoiceprints } from '../modules/voiceprint/app-routes.js';
+import { Voiceprints } from '../modules/voiceprint/people.js';
 import { VoiceprintService } from '../modules/voiceprint/service.js';
 declare module 'fastify' { interface FastifyInstance {
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
@@ -120,6 +122,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  const voiceprint = options.config.voiceprint;
  const voice = voiceprint && createVoiceprints(voiceprint, pool);
+ registerVoiceprints(app, new Voiceprints(pool, resourceClaims, options.config.appTokenSecret!,
+   options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
+   voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
  registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),

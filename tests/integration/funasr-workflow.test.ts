@@ -888,6 +888,12 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       const created = await enroll(headers);
       expect(created.statusCode, created.body).toBe(200);
       expect(created.json().data).toEqual({ personId, modelId: expect.any(String) });
+      await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+        VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
+        ON CONFLICT (user_id) DO UPDATE SET level_code='pro',status='active',expires_at=excluded.expires_at,voiceprint_enabled=true`,
+      [randomUUID(), userId]);
+      await root.query(`INSERT INTO voiceprint_people(user_id,person_id,is_self,display_name,consent_version,consented_at)
+        VALUES($1,$2,false,'芋圆','v1',now())`, [userId, personId]);
       expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'matched', personId });
       expect((await match(headers, otherId)).json().data).toMatchObject({ status: 'unknown', personId: null });
       expect((await match(otherHeaders, otherOwnedClip)).json().data).toMatchObject({ status: 'unknown', personId: null });
@@ -913,6 +919,17 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
         await scenario.makeDue();
       }
+      if (!fixtureDir && delivery === 'poll') {
+        const match = voiceprintMatching.VoiceprintMatching.prototype.match;
+        const edited = vi.spyOn(voiceprintMatching.VoiceprintMatching.prototype, 'match')
+          .mockImplementationOnce(async function (this: voiceprintMatching.VoiceprintMatching, ...args) {
+            await root.query(`UPDATE content_asset_audio_transcripts
+              SET transcript=jsonb_set(transcript,'{segments,0,speakerName}','"手动姓名"') WHERE transcription_id=$1`,
+            [scenario.taskId]);
+            return match.apply(this, args);
+          });
+        cleanup.push(async () => { edited.mockRestore(); });
+      }
       await scenario.finish();
       if (delivery === 'callback-during-finish') {
         expect(await lateCallback).toBe(204);
@@ -920,6 +937,10 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       }
       expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
         [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
+      const named = await root.query(`SELECT transcript->'segments'->0->>'speakerName' AS name,
+        transcript->'segments'->1->>'speakerName' AS other FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
+      [scenario.taskId]);
+      expect(named.rows[0]).toEqual({ name: !fixtureDir && delivery === 'poll' ? '手动姓名' : '芋圆', other: null });
       const rawReceipt = (await root.query("SELECT delivery,transcript->'speakers' AS speakers FROM funasr_jobs WHERE task_id=$1",
         [scenario.taskId])).rows[0];
       expect(rawReceipt).toEqual({ delivery: delivery === 'poll' ? 'poll' : 'callback', speakers: [

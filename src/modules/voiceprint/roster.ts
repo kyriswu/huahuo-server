@@ -3,14 +3,26 @@ import type pg from 'pg';
 import { maxCandidates, type TemplateRef, type TemplateStore } from '../../integrations/voiceprint/store.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 
-const lockRoster = (tx: pg.PoolClient, userId: string) => lock(tx, `voiceprint-roster:${userId}`);
+export const lockRoster = (tx: pg.PoolClient, userId: string) => lock(tx, `voiceprint-roster:${userId}`);
+
+export async function revokePerson(tx: pg.PoolClient, userId: string, personId: string) {
+  await tx.query(`UPDATE voiceprint_templates SET state='retired',
+    cleanup_after=CASE WHEN state='active' OR model_id IS NULL THEN clock_timestamp() ELSE cleanup_after END
+    WHERE user_id=$1 AND person_id=$2 AND state IN ('active','pending')`, [userId, personId]);
+  await tx.query('DELETE FROM voiceprint_people WHERE user_id=$1 AND person_id=$2', [userId, personId]);
+}
+
+export interface RegistrationOwner {
+  userId: string;
+  authorize(tx: pg.PoolClient): Promise<void>;
+}
 
 export class VoiceprintRoster {
   constructor(private readonly pool: pg.Pool, private readonly store: Pick<TemplateStore, 'remove'>) {}
 
-  async begin(scope: Scope, personId: string) {
+  async begin(scope: RegistrationOwner, personId: string) {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await scope.authorize(tx);
       await lockRoster(tx, scope.userId);
       const id = randomUUID();
       await tx.query(`INSERT INTO voiceprint_templates(template_id,user_id,person_id,state,cleanup_after)
@@ -19,9 +31,9 @@ export class VoiceprintRoster {
     });
   }
 
-  async stage(scope: Scope, id: string, modelId: string) {
+  async stage(scope: RegistrationOwner, id: string, modelId: string) {
     await transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await scope.authorize(tx);
       const changed = await tx.query(`UPDATE voiceprint_templates
         SET model_id=$3,cleanup_after=clock_timestamp()+interval '2 minutes'
         WHERE template_id=$1 AND user_id=$2 AND state='pending' AND cleanup_after>clock_timestamp()`,
@@ -30,21 +42,18 @@ export class VoiceprintRoster {
     });
   }
 
-  async publish(scope: Scope, personId: string, modelId: string, id: string) {
-    await transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      await lockRoster(tx, scope.userId);
-      const pending = await tx.query(`SELECT 1 FROM voiceprint_templates
-        WHERE template_id=$1 AND user_id=$2 AND person_id=$3 AND model_id=$4
-          AND state='pending' AND cleanup_after>clock_timestamp() FOR UPDATE`, [id, scope.userId, personId, modelId]);
-      if (!pending.rowCount) throw new DomainError(409, 'VOICEPRINT_ENROLLMENT_SUPERSEDED');
-      const roster = await this.read(tx, scope.userId, modelId);
-      const previous = roster.find(template => template.personId === personId);
-      if (roster.length >= maxCandidates && !previous) throw new DomainError(409, 'VOICEPRINT_LIMIT_REACHED');
-      if (previous) await tx.query(`UPDATE voiceprint_templates SET state='retired',cleanup_after=clock_timestamp()
-        WHERE template_id=$1`, [previous.id]);
-      await tx.query("UPDATE voiceprint_templates SET state='active',cleanup_after=NULL WHERE template_id=$1", [id]);
-    });
+  async publish(tx: pg.PoolClient, userId: string, personId: string, modelId: string, id: string) {
+    await lockRoster(tx, userId);
+    const pending = await tx.query(`SELECT 1 FROM voiceprint_templates
+      WHERE template_id=$1 AND user_id=$2 AND person_id=$3 AND model_id=$4
+        AND state='pending' AND cleanup_after>clock_timestamp() FOR UPDATE`, [id, userId, personId, modelId]);
+    if (!pending.rowCount) throw new DomainError(409, 'VOICEPRINT_ENROLLMENT_SUPERSEDED');
+    const roster = await this.read(tx, userId, modelId);
+    const previous = roster.find(template => template.personId === personId);
+    if (roster.length >= maxCandidates && !previous) throw new DomainError(409, 'VOICEPRINT_LIMIT_REACHED');
+    if (previous) await tx.query(`UPDATE voiceprint_templates SET state='retired',cleanup_after=clock_timestamp()
+      WHERE template_id=$1`, [previous.id]);
+    await tx.query("UPDATE voiceprint_templates SET state='active',cleanup_after=NULL WHERE template_id=$1", [id]);
   }
 
   async abandon(userId: string, personId: string, id: string, modelId: string | undefined, uploadFinished: boolean) {
@@ -60,9 +69,7 @@ export class VoiceprintRoster {
     await transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       await lockRoster(tx, scope.userId);
-      await tx.query(`UPDATE voiceprint_templates SET state='retired',
-        cleanup_after=CASE WHEN state='active' OR model_id IS NULL THEN clock_timestamp() ELSE cleanup_after END
-        WHERE user_id=$1 AND person_id=$2 AND state IN ('active','pending')`, [scope.userId, personId]);
+      await revokePerson(tx, scope.userId, personId);
     });
   }
 
@@ -77,6 +84,22 @@ export class VoiceprintRoster {
     await lockRoster(tx, userId);
     const current = await this.read(tx, userId, modelId, people);
     return current.length === expected.length && current.every((template, index) => template.id === expected[index]?.id);
+  }
+
+  async revokeDeletedAccounts() {
+    const { rows } = await this.pool.query<{ user_id: string }>(`
+      SELECT DISTINCT t.user_id FROM voiceprint_templates t LEFT JOIN users u ON u.id=t.user_id
+      WHERE t.state<>'retired' AND (u.id IS NULL OR u.deleted_at IS NOT NULL OR u.status='deleted') LIMIT 50`);
+    for (const { user_id: userId } of rows) {
+      await transaction(this.pool, async tx => {
+        await lockRoster(tx, userId);
+        if ((await tx.query("SELECT 1 FROM users WHERE id=$1 AND deleted_at IS NULL AND status<>'deleted'", [userId])).rowCount) return;
+        await tx.query(`UPDATE voiceprint_templates SET state='retired',
+          cleanup_after=CASE WHEN state='active' OR model_id IS NULL THEN clock_timestamp() ELSE cleanup_after END
+          WHERE user_id=$1 AND state<>'retired'`, [userId]);
+        await tx.query('DELETE FROM voiceprint_people WHERE user_id=$1', [userId]);
+      });
+    }
   }
 
   async cleanup(userId?: string, personId?: string) {

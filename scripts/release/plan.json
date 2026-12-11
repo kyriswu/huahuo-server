@@ -1,23 +1,47 @@
 {
   "version": 1,
-  "id": "20261211-voiceprint-templates",
-  "baseRevision": "44424d40d7324091883c085e129fa4c1a7ad6cef",
-  "services": ["api-server", "admin", "worker", "scheduler"],
+  "id": "20261211-voiceprint-people",
+  "baseRevision": "0c817476dd02fd1ffcdfe0767c1c7fadb04a25d0",
+  "services": [
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
+  ],
   "database": {
-    "migrations": ["0031_voiceprint_templates.sql"],
-    "verifySql": "scripts/release/changes/20261211-voiceprint-templates/verify-db.sql",
+    "migrations": [
+      "0032_voiceprint_people.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261211-voiceprint-people/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/voiceprint-app.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "新增声纹登记元数据和链接音频关联字段。向量留在 Milvus。"
-    }
+      "reason": "会员开关默认关闭。已有模板缺少人物和授权资料时排除在自动识别之外，不推断姓名或授权。"
+    },
+    "preflightSql": "scripts/release/changes/20261211-voiceprint-people/preflight-db.sql"
   },
   "configuration": {
-    "mode": "reuse",
+    "mode": "candidate",
     "changes": [
-      { "key": "VOICEPRINT_ASR_ENABLED", "operation": "add", "roles": ["api-server", "worker"], "required": false, "hasDefault": true }
+      {
+        "key": "VOICEPRINT_BASE_URL",
+        "operation": "change",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
     ],
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts", "src/config/voiceprint.ts", "deploy/k8s/config/api.env.example", "deploy/k8s/config/worker.env.example"],
-    "verifyFile": "scripts/release/changes/20261211-voiceprint-templates/verify-config.mjs"
+    "reviewedFiles": [
+      "src/config/config.ts",
+      "src/config/voiceprint.ts",
+      "deploy/k8s/config/api.env.example",
+      "deploy/k8s/config/worker.env.example"
+    ],
+    "verifyFile": "scripts/release/changes/20261211-voiceprint-people/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +56,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "新增声纹模板表和可空的 FunASR 说话人字段。历史版本可继续读写既有转写数据。",
-    "steps": "用实际 API 和 Worker 配置确认声纹入口及 ASR 关联关闭，执行 0031 并复核索引、授权和字段，再逐个更新四个数据库运行角色。启用需单独验收。",
-    "recovery": "保留已提交的 0031 迁移，核对迁移账本与实际镜像后从当前阶段恢复。"
+    "impact": "仅发布代码和 0032。API、Worker 的模型地址必须为空，自动关联必须关闭。写库前检查无历史录入任务。未配置模型时 API 在认领样本和创建任务前返回 503，旧 Worker 不会收到新任务。已有任务格式不变。",
+    "steps": "核对 0c81747 回执、各角色镜像及账本，检查实际配置。按迁移器锁和执行超时预算新增人物表及会员开关，扩展 tasks_check 并复核权限和索引。依次滚动 Worker、Scheduler、API、Admin，保留 H5。模型、集合、授权与阈值验收后另行启用。",
+    "recovery": "保持模型入口和自动关联关闭。检查账本、各角色镜像及入口，保留已应用迁移，从失败阶段向前恢复。"
   },
   "smoke": "health"
 }

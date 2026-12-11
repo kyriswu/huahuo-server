@@ -30,6 +30,7 @@ import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.
 import type {FastifyBaseLogger} from 'fastify';
 import { taskLogFields, withTaskTrace } from './observability.js';
 import { RedisTemporaryUploads } from '../storage/temporary-uploads.js';
+import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../voiceprint/jobs.js';
 import { TemporaryUploadCleaner } from '../storage/temporary-upload-cleaner.js';
 import { audioPreparationJob } from './audio-preparation.js';
 import { prepareAudioObject, type AudioPreparationInput } from './audio-object.js';
@@ -56,7 +57,7 @@ export class TaskWorkers {
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
-  private readonly voiceprints?: { cleanup(): Promise<void>; close(): Promise<void> },
+  private readonly voiceprints?: { jobs?: VoiceprintJobs; cleanup(): Promise<void>; close(): Promise<void> },
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   if (audioStorage && (config.workerQueues.includes('ai') || config.workerQueues.includes('maintenance'))) {
@@ -101,7 +102,7 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
@@ -144,6 +145,7 @@ export class TaskWorkers {
      if(this.uploadCleaner&&videoJobs&&linkMedia){
       for(const taskId of await videoJobs.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
       for(const resourceId of await linkMedia.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
+      await releaseFinishedVoiceprintSamples(pool, 10);
       const result=await this.uploadCleaner.sweep(10);
       for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
      }
