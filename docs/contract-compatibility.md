@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 账号级基础定位（2026-12-11）
+
+新增[四个问卷和分析接口](acceptance/basic-positioning.md)。原工作区定位与引导草稿继续独立读写。任务仍使用字符串 `taskType`，新增账号级取值 `basic-positioning.analyze`，沿用任务详情和运行时重试响应。定位模板仅在管理端配置，客户端模板列表和通用生成接口的场景枚举保持不变。
+
 ## 声纹录入（2026-12-11）
 
 新增 [6 个声纹管理接口](acceptance/voiceprint-milvus.md)。任务查询沿用字符串 `taskType`，新增取值 `voiceprint.enroll`。录音详情沿用可空的 `speakerName`，识别成功时未命名分段可返回已登记名称。原有上传、任务与资产详情的请求和响应结构保持不变。

@@ -10,16 +10,18 @@
   ],
   "database": {
     "migrations": [
-      "0032_voiceprint_people.sql"
+      "0032_voiceprint_people.sql",
+      "0033_basic_positioning.sql"
     ],
     "verifySql": "scripts/release/changes/20261211-voiceprint-people/verify-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/voiceprint-app.test.ts"
     },
     "dataChange": {
-      "mode": "none",
-      "reason": "会员开关默认关闭。已有模板缺少人物和授权资料时排除在自动识别之外，不推断姓名或授权。"
+      "mode": "inline",
+      "reason": "会员开关默认关闭。已有模板缺少人物和授权资料时排除在自动识别之外，不推断姓名或授权。0033 仅插入一份题库、一条停用模板及其版本，无历史问卷回填。任务约束校验需要扫描 tasks。"
     },
+    "preflightThrough": "0032_voiceprint_people.sql",
     "preflightSql": "scripts/release/changes/20261211-voiceprint-people/preflight-db.sql"
   },
   "configuration": {
@@ -56,9 +58,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "仅发布代码和 0032。API、Worker 的模型地址必须为空，自动关联必须关闭。写库前检查无历史录入任务。未配置模型时 API 在认领样本和创建任务前返回 503，旧 Worker 不会收到新任务。已有任务格式不变。",
-    "steps": "核对 0c81747 回执、各角色镜像及账本，检查实际配置。按迁移器锁和执行超时预算新增人物表及会员开关，扩展 tasks_check 并复核权限和索引。依次滚动 Worker、Scheduler、API、Admin，保留 H5。模型、集合、授权与阈值验收后另行启用。",
-    "recovery": "保持模型入口和自动关联关闭。检查账本、各角色镜像及入口，保留已应用迁移，从失败阶段向前恢复。"
+    "impact": "迁移 0032、0033。基础定位模板默认停用，Worker 就绪且完成联调后才可启用。API、Worker 的声纹模型地址必须为空，自动关联必须关闭。写库前检查无历史录入任务。未配置模型时 API 在认领样本和创建任务前返回 503，旧 Worker 不会收到新任务。已有任务格式不变。",
+    "steps": "核对 0c81747 回执、各角色镜像及账本，检查实际配置。按迁移器锁和执行超时预算新增人物表及会员开关，扩展 tasks_check 并复核权限和索引。确认题库版本、模板与会话读取权限。依次滚动 Worker、Scheduler、API、Admin，保留 H5。模型、集合、授权与阈值验收后另行启用。",
+    "recovery": "保持模型入口和自动关联关闭，暂停基础定位新提交，已受理任务保留给支持该类型的 Worker。检查账本、各角色镜像及入口，保留已应用迁移，从失败阶段向前恢复。"
   },
   "smoke": "health"
 }

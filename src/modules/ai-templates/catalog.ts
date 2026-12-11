@@ -61,7 +61,7 @@ export class AiTemplateCatalog {
   saveConstants(scene: SceneKey, scope: AdminScope, constants: TemplateConstant[], traceId: string) {
     return transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      if (scene === 'content_asset_insight') throw new DomainError(400, 'AI_TEMPLATE_CONSTANTS_UNSUPPORTED');
+      if (scene === 'content_asset_insight' || scene === 'basic_positioning') throw new DomainError(400, 'AI_TEMPLATE_CONSTANTS_UNSUPPORTED');
       validateConstants(constants);
       const result = await tx.query('UPDATE ai_template_scenes SET constants=$2 WHERE scene_key=$1',
         [scene, JSON.stringify(constants)]);
@@ -94,10 +94,11 @@ export class AiTemplateCatalog {
         catalog = edit.catalog;
       }
       validateCatalog(catalog, edit.action !== 'save');
-      if (scene === 'content_asset_insight') {
+      if (scene === 'content_asset_insight' || scene === 'basic_positioning') {
         const item = catalog.items[0];
-        if (catalog.items.length !== 1 || item?.kind !== 'template' || item.parentKey !== null || item.itemKey !== 'deep_insight') {
-          throw new DomainError(400, 'AI_TEMPLATE_INSIGHT_ITEM_REQUIRED');
+        const key = scene === 'basic_positioning' ? scene : 'deep_insight';
+        if (catalog.items.length !== 1 || item?.kind !== 'template' || item.parentKey !== null || item.itemKey !== key) {
+          throw new DomainError(400, scene === 'basic_positioning' ? 'AI_TEMPLATE_POSITIONING_ITEM_REQUIRED' : 'AI_TEMPLATE_INSIGHT_ITEM_REQUIRED');
         }
       }
 

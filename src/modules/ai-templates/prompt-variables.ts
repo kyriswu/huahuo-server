@@ -5,6 +5,7 @@ export type TemplateConstant = { name: string; value: string };
 export const reservedPromptVariables = ['templateTitle', 'sourceTitle', 'currentTime'] as const;
 export const systemPromptVariables = {
   content_asset_outline: [...reservedPromptVariables],
+  basic_positioning: [],
   content_asset_insight: ['templateTitle', 'sourceTitle'],
   editor_polish: ['templateTitle', 'currentTime'],
 } as const satisfies Record<SceneKey, readonly string[]>;
