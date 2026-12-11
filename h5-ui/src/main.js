@@ -1,3 +1,4 @@
+import brandLogoUrl from './brand-logo.png';
 import privacy from './privacy.html?raw';
 import terms from './terms.html?raw';
 
@@ -15,6 +16,8 @@ if (path === '/help' || path === '/guide') {
     const main = document.querySelector('main');
     main.className = 'policy';
     main.innerHTML = page;
+    const brandLogo = main.querySelector('img[data-brand-logo]');
+    if (brandLogo) brandLogo.src = brandLogoUrl;
     document.title = main.querySelector('h1').textContent;
     document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }

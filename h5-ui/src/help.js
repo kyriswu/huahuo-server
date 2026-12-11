@@ -1,6 +1,6 @@
 import './help.css';
 import helpHtml from './help.html?raw';
-import helpLogoUrl from './help-logo.png';
+import helpLogoUrl from './brand-logo.png';
 
 const { document, window, location, requestAnimationFrame, setTimeout, clearTimeout, navigator } = globalThis;
 
