@@ -12,9 +12,6 @@ export type FunAsrComputeConfig =
       startupTimeoutMs: number; submissionConcurrency?: number; endpointMode?: AckEndpointMode }
   | { provider: 'acs'; connection: KubernetesConnection; options: AcsFunAsrOptions };
 
-const IMAGE_REPOSITORY = 'huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr';
-const DEFAULT_IMAGE = IMAGE_REPOSITORY + '@sha256:cbdfcf5ec862a4857d9852a22ba7fa805292170a060cbefde6c4a837443f9d2c';
-const DEFAULT_CALLBACK_IMAGE = IMAGE_REPOSITORY + '@sha256:58492f5445e18d102718de536b110b12fbc03278e94a41bc55e73f75d4349cbf';
 const DEFAULT_CANDIDATES = [
   { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
   { model: 'G28Ti', zone: 'cn-beijing-h', driver: '580.95.05-open', qos: 'best-effort' },
@@ -156,9 +153,14 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   if (!DNS_LABEL.test(namespace)) invalid(namespaceKey);
   const callbackOriginKey = 'FUNASR_COMPUTE_CALLBACK_ORIGIN';
   const callbackOrigin = optional(callbackOriginKey);
-  const imageKey = 'FUNASR_COMPUTE_IMAGE';
-  const image = optional(imageKey) ?? (callbackOrigin ? DEFAULT_CALLBACK_IMAGE : DEFAULT_IMAGE);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(image)) invalid(imageKey);
+  const imageDigest = (key: string) => {
+    const value = required(key);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(value)) invalid(key);
+    return value;
+  };
+  const image = imageDigest('FUNASR_COMPUTE_IMAGE');
+  const cpuImage = imageDigest('FUNASR_COMPUTE_CPU_IMAGE');
+  if (cpuImage.slice(-64) === image.slice(-64)) invalid('FUNASR_COMPUTE_CPU_IMAGE');
   const apiSecretKey = 'FUNASR_COMPUTE_API_SECRET_NAME';
   const imagePullSecretKey = 'FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME';
   const cidrKey = 'FUNASR_COMPUTE_POD_CIDRS';
@@ -177,7 +179,9 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     },
     options: {
       namespace,
-      image,
+      image, cpuImage,
+      gpuScheduleTimeoutSeconds: integer('FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS',
+        Math.min(45, startupTimeoutSeconds), 1, startupTimeoutSeconds),
       apiSecretName: secretName(required(apiSecretKey), apiSecretKey),
       imagePullSecretName: secretName(required(imagePullSecretKey), imagePullSecretKey),
       ...(callbackOrigin ? { callbackOrigin: readCallbackOrigin(callbackOrigin, callbackOriginKey) } : {}),

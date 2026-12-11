@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFunAsrCompute, loadFunAsrComputeConfig } from '../../src/integrations/funasr-compute/index.js';
 import { FixedFunAsrCompute } from '../../src/integrations/funasr-compute/fixed.js';
-import { checkFunAsrReady, readFunAsrCpuCapacity } from '../../src/integrations/funasr-compute/health.js';
+import { checkFunAsrReady, checkNanoReady, readFunAsrCpuCapacity } from '../../src/integrations/funasr-compute/health.js';
 import { loadFunAsrWorkflowConfig } from '../../src/config/funasr.js';
 import { loadConfig } from '../../src/config/config.js';
 import { env } from '../helpers.js';
@@ -15,6 +15,8 @@ const ackEnvironment = {
 
 const acsEnvironment = {
   FUNASR_COMPUTE_PROVIDER: 'acs',
+  FUNASR_COMPUTE_IMAGE: 'registry.example/nano@sha256:' + '1'.repeat(64),
+  FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/nano@sha256:' + '2'.repeat(64),
   FUNASR_COMPUTE_KUBE_API_URL: 'https://kube.example.test:6443',
   FUNASR_COMPUTE_KUBE_CA_FILE: '/run/kube/ca.crt',
   FUNASR_COMPUTE_KUBE_TOKEN_FILE: '/run/kube/token',
@@ -111,7 +113,7 @@ describe('FunASR compute configuration', () => {
     });
     expect(config).toMatchObject({ options: {
       callbackOrigin: 'https://server.internal:8443',
-      image: expect.stringMatching(/@sha256:58492f5445e18d102718de536b110b12fbc03278e94a41bc55e73f75d4349cbf$/),
+      image: acsEnvironment.FUNASR_COMPUTE_IMAGE, cpuImage: acsEnvironment.FUNASR_COMPUTE_CPU_IMAGE,
     } });
     expect(loadFunAsrComputeConfig(acsEnvironment)).not.toHaveProperty('options.callbackOrigin');
   });
@@ -124,7 +126,7 @@ describe('FunASR compute configuration', () => {
       options: {
         namespace: 'funasr',
         batchSize: 3,
-        image: expect.stringMatching(/@sha256:cbdfcf5ec862a4857d9852a22ba7fa805292170a060cbefde6c4a837443f9d2c$/),
+        image: acsEnvironment.FUNASR_COMPUTE_IMAGE, cpuImage: acsEnvironment.FUNASR_COMPUTE_CPU_IMAGE,
         podCidrs: ['172.16.0.0/16', '10.2.0.0/24'],
         candidates: [
           { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
@@ -278,5 +280,33 @@ describe('FunASR compute readiness', () => {
     vi.stubGlobal('fetch', fetch);
     await expect(checkFunAsrReady('http://funasr.internal:8000', signal)).rejects.toThrow('cancelled');
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('Nano image and admission contract', () => {
+  it('requires two explicit, distinct image digests and reserves CPU startup time', () => {
+    for (const key of ['FUNASR_COMPUTE_IMAGE', 'FUNASR_COMPUTE_CPU_IMAGE']) {
+      for (const value of ['', 'registry.example/nano:latest']) {
+        expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, [key]: value })).toThrow('INVALID_CONFIG:' + key);
+      }
+    }
+    expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, FUNASR_COMPUTE_CPU_IMAGE: acsEnvironment.FUNASR_COMPUTE_IMAGE }))
+      .toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CPU_IMAGE');
+    const env = { ...acsEnvironment, FUNASR_API_TOKEN: 'fixture', FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://server.test',
+      FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '180', FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS: '30' };
+    expect(loadFunAsrWorkflowConfig('worker', env, 'disabled')).toMatchObject({
+      compute: { options: { gpuScheduleTimeoutSeconds: 30 } }, computeWaitMs: 4 * 240_000,
+    });
+    expect(() => loadFunAsrComputeConfig({ ...env, FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS: '181' }))
+      .toThrow('INVALID_CONFIG:FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS');
+  });
+
+  it.each(['cpu', 'cuda:0'] as const)('accepts only the Nano model and correct device on ACS %s', async device => {
+    const body = { status: 'ready', device, max_concurrency: 1, asr_model: 'Fun-ASR-Nano-2512' };
+    for (const [response, valid] of [[body, true], [{ ...body, device: 'other' }, false],
+      [{ ...body, asr_model: undefined }, false], [{ ...body, max_concurrency: 0 }, false]] as const) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(response)));
+      await expect(checkNanoReady('http://funasr.internal:8000', undefined, device)).resolves.toBe(valid);
+    }
   });
 });

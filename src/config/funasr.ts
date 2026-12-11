@@ -49,7 +49,8 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'
-      ? Math.ceil(compute.options.candidates.length / compute.options.batchSize) * (compute.options.startupTimeoutSeconds + 60) * 1000
+      ? (Math.ceil(compute.options.candidates.length / compute.options.batchSize) + 1)
+        * (compute.options.startupTimeoutSeconds + 60) * 1000
       : 120_000,
     idleMs: compute.provider === 'ack-cpu'
       ? integer('FUNASR_IDLE_MS', 300_000, 1000, 3_600_000)

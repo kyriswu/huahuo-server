@@ -25,6 +25,8 @@ export const defaultAcsGpuHostResources = { cpu: 4, memoryGiB: 15 } as const;
 export interface AcsFunAsrOptions {
   namespace: string;
   image: string;
+  cpuImage: string;
+  gpuScheduleTimeoutSeconds: number;
   apiSecretName: string;
   imagePullSecretName: string;
   callbackOrigin?: string;
