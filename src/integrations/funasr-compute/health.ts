@@ -22,8 +22,9 @@ async function readReadyResponse(baseUrl: string, device: FunAsrDevice, signal?:
   }
 }
 
-export async function readFunAsrCpuCapacity(baseUrl: string, signal?: AbortSignal): Promise<number | null> {
-  return readyCapacity(await readReadyResponse(baseUrl, 'cpu', signal));
+export async function readFunAsrCpuCapacity(baseUrl: string, signal?: AbortSignal, requireNano = false): Promise<number | null> {
+  const body = await readReadyResponse(baseUrl, 'cpu', signal);
+  return requireNano && body?.asr_model !== 'Fun-ASR-Nano-2512' ? null : readyCapacity(body);
 }
 
 function readyCapacity(body: Record<string, unknown> | null) {

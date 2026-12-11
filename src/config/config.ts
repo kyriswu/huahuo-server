@@ -10,6 +10,7 @@ import { isIPv4 } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
+import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
@@ -237,15 +238,19 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const processingNodes = loadProcessingNodesConfig(env);
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
-  if (documentAck && funAsr?.role === 'worker' && funAsr.compute.provider === 'ack-cpu'
-    && documentAck.nodePoolId === funAsr.compute.nodePoolId) {
-    if (documentAck.regionId !== funAsr.compute.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
-    if (documentAck.clusterId !== funAsr.compute.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
-    if (documentAck.baseUrl === funAsr.compute.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+  const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
+  if (documentAck && funAsr?.role === 'worker' && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId) {
+    if (documentAck.regionId !== ackAudio.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
+    if (documentAck.clusterId !== ackAudio.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
+    if (documentAck.baseUrl === ackAudio.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
     if (!processingNodes.cloudControlEnabled) fail('PROCESSING_NODES_CLOUD_CONTROL_ENABLED');
     const sharedIdleMs = documentAck.idleSeconds * 1000;
-    if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
-    funAsr.idleMs = sharedIdleMs;
+    if (funAsr.compute.provider === 'ack-cpu') {
+      if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
+      funAsr.idleMs = sharedIdleMs;
+    } else {
+      funAsr.ackFallbackIdleMs = sharedIdleMs;
+    }
   }
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),

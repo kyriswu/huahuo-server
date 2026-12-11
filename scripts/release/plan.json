@@ -2,7 +2,9 @@
   "version": 1,
   "id": "20261211-funasr-nano",
   "baseRevision": "72b55e16762ccb8bee4dc1f8627829bc39e20b36",
-  "services": ["worker"],
+  "services": [
+    "worker"
+  ],
   "database": {
     "migrations": [],
     "verifySql": null,
@@ -15,30 +17,48 @@
     "mode": "candidate",
     "changes": [
       {
-        "key": "FUNASR_COMPUTE_CPU_IMAGE",
+        "key": "FUNASR_COMPUTE_FALLBACK",
         "operation": "add",
-        "roles": ["worker"],
+        "roles": [
+          "worker"
+        ],
         "required": false,
-        "hasDefault": false
+        "hasDefault": true
       },
       {
         "key": "FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS",
         "operation": "add",
-        "roles": ["worker"],
+        "roles": [
+          "worker"
+        ],
         "required": false,
         "hasDefault": true
+      },
+      {
+        "key": "FUNASR_ACK_CALLBACK_ORIGIN",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
       }
     ],
     "reviewedFiles": [
       ".env.example",
       "compose.yaml",
       "src/config/funasr.ts",
-      "src/integrations/funasr-compute/config.ts"
+      "src/integrations/funasr-compute/config.ts",
+      "src/config/config.ts",
+      "deploy/k8s/config/worker.env.example"
     ],
     "verifyFile": "scripts/release/changes/20261211-funasr-nano/verify-config.mjs"
   },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
   "compatibility": {
     "database": true,
     "api": true,
@@ -48,8 +68,8 @@
   "rollout": {
     "mode": "staged",
     "impact": "先在当前 ACK 测试环境发布 Worker。此阶段沿用经校验的共享 CPU 池配置，API、Admin、Scheduler、H5 按现有回执的摘要继续运行。",
-    "steps": "由发布流水线验证原算力配置、现有数据库账本和 Worker 镜像。另行验收同一提交的 Nano GPU、CPU 镜像和 ACS 私网访问、拉取及回调。旧 ASR 提交全部确认后，将 Worker 和 API 的 ASR 配置切到 ACS，检查健康及新转写。",
-    "recovery": "先核对不可变镜像、当前环境配置和在途任务。切换后的问题优先修复 ACS 调度或镜像，GPU 不可用时继续使用同版本的 Nano CPU 镜像。"
+    "steps": "按现有流程验证账本、原配置和 Worker。验收 Nano GPU 和 CPU 镜像。ASR 排空后更新现有 ACK CPU Deployment，核对私网回调，再启用 ACS GPU 及 ACK CPU 接管。",
+    "recovery": "先核对不可变镜像、私网和在途任务。ACS GPU 无容量时，沿用现有 ACK 池的同版本 Nano CPU。"
   },
   "smoke": "health"
 }

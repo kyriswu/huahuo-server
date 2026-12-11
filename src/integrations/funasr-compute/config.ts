@@ -5,12 +5,28 @@ import { defaultAcsGpuHostResources, type AcsFunAsrOptions } from './types.js';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
+export interface AckCpuComputeConfig {
+  provider: 'ack-cpu';
+  baseUrl: string;
+  regionId: string;
+  clusterId: string;
+  nodePoolId: string;
+  startupTimeoutMs: number;
+  submissionConcurrency?: number;
+  endpointMode?: AckEndpointMode;
+  callbackOrigin?: string;
+}
+
 export type FunAsrComputeConfig =
   | { provider: 'disabled' }
   | { provider: 'fixed'; baseUrl: string }
-  | { provider: 'ack-cpu'; baseUrl: string; regionId: string; clusterId: string; nodePoolId: string;
-      startupTimeoutMs: number; submissionConcurrency?: number; endpointMode?: AckEndpointMode }
-  | { provider: 'acs'; connection: KubernetesConnection; options: AcsFunAsrOptions };
+  | AckCpuComputeConfig
+  | { provider: 'acs'; connection: KubernetesConnection; options: AcsFunAsrOptions; ackFallback?: AckCpuComputeConfig };
+
+export function ackCpuCompute(config: FunAsrComputeConfig | undefined): AckCpuComputeConfig | undefined {
+  if (config?.provider === 'ack-cpu') return config;
+  if (config?.provider === 'acs') return config.ackFallback;
+}
 
 const DEFAULT_CANDIDATES = [
   { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
@@ -115,7 +131,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     const key = 'FUNASR_COMPUTE_FIXED_BASE_URL';
     return { provider, baseUrl: readOrigin(required(key), key) };
   }
-  if (provider === 'ack-cpu') {
+  const readAckCpu = (): AckCpuComputeConfig => {
     if (env.APP_ENV !== 'test') invalid('APP_ENV');
     if (optional('FUNASR_ACK_SCALING_ENABLED') !== 'true') invalid('FUNASR_ACK_SCALING_ENABLED');
     const identifier = (key: string, format: RegExp) => {
@@ -127,7 +143,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     const endpointModeKey = 'FUNASR_ACK_ENDPOINT_MODE';
     const endpointMode = optional(endpointModeKey);
     if (endpointMode !== undefined && endpointMode !== 'public' && endpointMode !== 'vpc') invalid(endpointModeKey);
-    return { provider, baseUrl: readOrigin(required(baseUrlKey), baseUrlKey),
+    return { provider: 'ack-cpu', baseUrl: readOrigin(required(baseUrlKey), baseUrlKey),
       regionId: identifier('FUNASR_ACK_REGION_ID', /^[a-z]{2,8}(?:-[a-z0-9]+)+$/u),
       clusterId: identifier('FUNASR_ACK_CLUSTER_ID', /^c[a-z0-9]{8,63}$/u),
       nodePoolId: identifier('FUNASR_ACK_NODE_POOL_ID', /^np[a-z0-9]{8,62}$/u),
@@ -135,8 +151,13 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
       ...(endpointMode && { endpointMode }),
       ...(optional(concurrencyKey) && { submissionConcurrency: integer(concurrencyKey, 1, 1, 32) }),
     };
-  }
+  };
+  if (provider === 'ack-cpu') return readAckCpu();
   if (provider !== 'acs') return invalid('FUNASR_COMPUTE_PROVIDER');
+  const fallback = optional('FUNASR_COMPUTE_FALLBACK');
+  if (fallback && fallback !== 'ack-cpu') invalid('FUNASR_COMPUTE_FALLBACK');
+  const ackCallbackKey = 'FUNASR_ACK_CALLBACK_ORIGIN';
+  const ackFallback = fallback ? { ...readAckCpu(), callbackOrigin: readCallbackOrigin(required(ackCallbackKey), ackCallbackKey) } : undefined;
 
   const tokenFile = optional('FUNASR_COMPUTE_KUBE_TOKEN_FILE');
   const clientCertificateFile = optional('FUNASR_COMPUTE_KUBE_CLIENT_CERTIFICATE_FILE');
@@ -153,14 +174,9 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   if (!DNS_LABEL.test(namespace)) invalid(namespaceKey);
   const callbackOriginKey = 'FUNASR_COMPUTE_CALLBACK_ORIGIN';
   const callbackOrigin = optional(callbackOriginKey);
-  const imageDigest = (key: string) => {
-    const value = required(key);
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(value)) invalid(key);
-    return value;
-  };
-  const image = imageDigest('FUNASR_COMPUTE_IMAGE');
-  const cpuImage = imageDigest('FUNASR_COMPUTE_CPU_IMAGE');
-  if (cpuImage.slice(-64) === image.slice(-64)) invalid('FUNASR_COMPUTE_CPU_IMAGE');
+  const imageKey = 'FUNASR_COMPUTE_IMAGE';
+  const image = required(imageKey);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(image)) invalid(imageKey);
   const apiSecretKey = 'FUNASR_COMPUTE_API_SECRET_NAME';
   const imagePullSecretKey = 'FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME';
   const cidrKey = 'FUNASR_COMPUTE_POD_CIDRS';
@@ -171,6 +187,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   const lifetimeSeconds = integer('FUNASR_COMPUTE_LIFETIME_SECONDS', 3600, startupTimeoutSeconds + 1, 86400);
   return {
     provider,
+    ...(ackFallback && { ackFallback }),
     connection: {
       apiUrl: readOrigin(required(apiUrlKey), apiUrlKey, true),
       caFile: required('FUNASR_COMPUTE_KUBE_CA_FILE'),
@@ -179,7 +196,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     },
     options: {
       namespace,
-      image, cpuImage,
+      image,
       gpuScheduleTimeoutSeconds: integer('FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS',
         Math.min(45, startupTimeoutSeconds), 1, startupTimeoutSeconds),
       apiSecretName: secretName(required(apiSecretKey), apiSecretKey),

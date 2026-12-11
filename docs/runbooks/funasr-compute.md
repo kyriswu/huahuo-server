@@ -128,7 +128,8 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_CALLBACK_ORIGIN` | ACS Pod 能访问的 Server 私网 HTTP(S) origin，仅含协议、主机和端口。设置后，每个候选 Pod 通过 `CALLBACK_ALLOWED_ORIGINS` 限定回调目的地，并从现有 API Secret 的 `CALLBACK_SECRET` 键读取独立签名密钥 |
 | `FUNASR_COMPUTE_POD_CIDRS` | 允许访问的 ACS Pod 私网 CIDR，多个值用逗号分隔 |
 | `FUNASR_COMPUTE_IMAGE` | ACS 必填，Linux AMD64 Nano GPU 镜像的完整 `仓库@sha256:摘要` |
-| `FUNASR_COMPUTE_CPU_IMAGE` | ACS 必填，同一提交和模型锁构建的 Linux AMD64 Nano CPU 镜像，摘要须与 GPU 镜像不同 |
+| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 ACK CPU 池；留空时只申请 GPU |
+| `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批 GPU 等待调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限 |
 | `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。整个数组按给定顺序替换默认八项。每项指定 `model`、`zone`、`driver`，可加 `qos`（`default` 或 `best-effort`，省略为 `default`）和 `resources`（`cpu`、`memoryGiB`），每轮最多 8 项 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 每批并行候选数，默认 3，支持 1–8 |
@@ -136,13 +137,13 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
 
-### ACS 使用 Nano 的 GPU 和 CPU 镜像
+### ACS GPU 优先，ACK CPU 接管
 
-发布前先完成在途任务的结果确认，将同一版 Nano 的两个镜像推到目标集群可拉取的仓库。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs` 并同时传入两条镜像摘要。缺少任一摘要会使 ACS 配置校验失败。api-server 保持相同 provider 和已有的签名回调密钥。固定地址和 ACK 共池使用各自的调度流程。
+GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK 的 `funasr-cpu` Deployment。先排空旧转写，更新 CPU 镜像并验证 `/readyz`。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
 
-在某一批 GPU 中，若没有任何候选完成调度，默认 45 秒后回收该批。若已有 Pod 分配到节点，拉取镜像和加载模型可以继续到该批的启动期限，默认从提交开始共 600 秒。所有候选明确失败可以提前进入下一批。默认三批均无卡时共等待约 135 秒，另计轮询和清理时间。CPU 独享一个完整的启动期限。总算力等待预算为（GPU 批数 + 1）×（每批启动期限 + 60 秒）。任务的转写超时从绑定实例起另计。
+每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。三批全部未调度时，GPU 申请合计约 135 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
 
-CPU Job 使用 [ACS 通用型](https://help.aliyun.com/zh/ack/ack-argo-workflow-cluster/user-guide/select-the-computing-type-and-cpu-specification-of-the-workflow-pod)，4 vCPU、16 GiB、单路四线程，沿用私网地址范围、拉取凭据和回调设置，不绑定 GPU 可用区。先确认目标集群的 CPU 可用区在允许的 Pod CIDR 内。配置变更前排空旧申请。CPU 接管仅发生在选定服务之前，选中后会复用同一实例直至空闲回收。下次新申请仍从 GPU 开始。CPU 处理长录音要按实测调整 `FUNASR_TASK_TIMEOUT_MS` 和 `FUNASR_COMPUTE_LIFETIME_SECONDS`，并为冷启动、排队和回调留出时间。
+ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退任务在取得 Nano 的 CPU 槽位前只计入等待队列。CPU 与 Docling 继续共用原节点池和一个伸缩控制器。已有入队和回调格式沿用，数据库无需迁移。
 
 | 默认批次 | 按顺序配置的候选 |
 | --- | --- |

@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
+import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import { ComputeStatusCache } from '../../src/modules/processing-nodes/compute-status.js';
 import { execFile } from 'node:child_process';
@@ -205,7 +206,7 @@ function fakeAckNodePool(initial: AckNodePoolSize) {
 }
 
 async function fakeCpuFunAsr(pool: AckNodePool) {
-  const controls = { device: 'cpu', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
+  const controls = { device: 'cpu', model: 'Fun-ASR-Nano-2512', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
     proxyMissing: false, resultAvailable: false, resultConsumed: false, ackAvailable: true, failTranscription: false };
   const calls = {
     ready: 0, submissions: [] as { key: string; callbackUrl: string; at: number }[],
@@ -236,7 +237,7 @@ async function fakeCpuFunAsr(pool: AckNodePool) {
     if (request.method === 'GET' && request.url === '/readyz') {
       calls.ready++;
       return poolSnapshot.totalNodes === 0 ? json(response, 503, { detail: 'Models are not ready' })
-        : json(response, 200, { status: 'ready', device: controls.device, max_concurrency: controls.capacity });
+        : json(response, 200, { status: 'ready', device: controls.device, asr_model: controls.model, max_concurrency: controls.capacity });
     }
     expect(poolSnapshot.desiredSize).toBe(1);
     expect(controls.device).toBe('cpu');
@@ -321,7 +322,7 @@ async function workflow(early: boolean, longRecording = false) {
 
 interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
-  voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer;
+  voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -353,6 +354,14 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       ...(options.cap !== undefined && { FUNASR_ACK_SUBMISSION_CONCURRENCY: String(options.cap) }),
       FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '60',
     }),
+    ...(options.gpuCompute && {
+      FUNASR_COMPUTE_PROVIDER: 'acs', FUNASR_COMPUTE_FALLBACK: 'ack-cpu',
+      FUNASR_COMPUTE_IMAGE: 'registry.test/nano@sha256:' + 'a'.repeat(64),
+      FUNASR_COMPUTE_KUBE_API_URL: 'https://kube.test:6443', FUNASR_COMPUTE_KUBE_CA_FILE: '/run/test/ca.crt',
+      FUNASR_COMPUTE_KUBE_TOKEN_FILE: '/run/test/token', FUNASR_COMPUTE_NAMESPACE: 'funasr-gpu',
+      FUNASR_COMPUTE_API_SECRET_NAME: 'funasr', FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME: 'regcred',
+      FUNASR_COMPUTE_POD_CIDRS: '172.16.0.0/16',
+    }),
   };
   const apiConfig = loadTestConfig('api-server', {
     ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL, FUNASR_CALLBACK_SECRET: secret,
@@ -362,7 +371,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
   const workerConfig = (replica: number, origin = callbackOrigin) => loadTestConfig('worker', {
     ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
-    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: origin,
+    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute ? 'http://127.0.0.1:1' : origin,
+    ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
     ...(options.linkMedia && { JUSTONE_API_TOKEN: 'fixture-link-provider' }),
   });
   const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
@@ -381,7 +391,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
   const scheduler = new TaskScheduler(schedulerPool, publishers[0]!);
   const createWorkers = (replica: number, origin?: string) => createTaskWorkers(workerPools[replica]!,
-    origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool, cache });
+    origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool, cache, funAsrCompute: options.gpuCompute });
   const workers = configs.map((_, replica) => createWorkers(replica));
   cleanup.push(() => Promise.all(workers.map(worker => worker.close())));
   await vi.waitFor(() => expect(workers.every(worker => worker.healthy())).toBe(true), { timeout: 5000 });
@@ -1250,6 +1260,68 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       ],
     });
   }, 20_000);
+});
+
+describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  it('queues CPU only after GPU fails and preserves the same task through signed delivery and ACK', async () => {
+    const pool = fakeAckNodePool(0);
+    const cpu = await fakeCpuFunAsr(pool);
+    cpu.controls.model = 'SenseVoiceSmall';
+    const gpu: FunAsrCompute = {
+      start: vi.fn(async () => {}),
+      status: vi.fn<FunAsrCompute['status']>().mockResolvedValue({ state: 'starting' }),
+      release: vi.fn<FunAsrCompute['release']>().mockResolvedValue('released'),
+    };
+    const scenario = await startWorkflow(cpu, pool, { gpuCompute: gpu });
+    const job = async () => (await root.query(`SELECT allocation_id, ack_pool_key, base_url, event_id
+      FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId])).rows[0];
+    expect(await scenario.dispatchIfDue()).toBe(true);
+    await vi.waitFor(() => expect(gpu.status).toHaveBeenCalled());
+    const allocation = (await job()).allocation_id;
+    expect(allocation).toEqual(expect.any(String));
+    expect((await job()).ack_pool_key).toBeNull();
+    expect(pool.changes).toEqual([]);
+    expect(cpu.calls.submissions).toEqual([]);
+
+    vi.mocked(gpu.status).mockResolvedValue({ state: 'failed' } satisfies FunComputeStatus);
+    await scenario.makeDue();
+    expect(await scenario.dispatchIfDue()).toBe(true);
+    await vi.waitFor(async () => expect(await job()).toMatchObject({
+      allocation_id: null, ack_pool_key: expect.any(String), base_url: null, event_id: null,
+    }));
+    const gpuAttempts = vi.mocked(gpu.start).mock.calls.length;
+    await scenario.restartWorker();
+    await scenario.makeDue();
+    expect(await scenario.dispatchIfDue()).toBe(true);
+    await vi.waitFor(() => expect(pool.changes).toEqual([1]));
+    expect(cpu.calls.submissions).toEqual([]);
+    cpu.controls.model = 'Fun-ASR-Nano-2512';
+    cpu.controls.retryAfterSeconds = 1;
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(cpu.calls.submissions).toHaveLength(1);
+      expect(await job()).toMatchObject({ ack_pool_key: expect.any(String), base_url: null, allocation_id: null });
+    }, { timeout: 5000 });
+    cpu.controls.retryAfterSeconds = 0;
+    await scenario.makeDue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(cpu.accepted).toHaveLength(1);
+      const receipt = await root.query('SELECT remote_task_id FROM funasr_jobs WHERE task_id=$1', [scenario.taskId]);
+      expect(receipt.rows[0]?.remote_task_id).toBe(cpu.accepted[0]!.taskId);
+    }, { timeout: 5000 });
+    expect(await cpu.deliver(cpu.accepted[0]!)).toBe(204);
+    await scenario.finish();
+
+    expect(cpu.calls.submissions).toHaveLength(2);
+    for (const submission of cpu.calls.submissions) {
+      expect(submission).toMatchObject({ key: scenario.taskId, callbackUrl: expect.stringContaining(scenario.callbackOrigin) });
+    }
+    expect(cpu.accepted).toHaveLength(1);
+    expect(cpu.calls.acknowledgments).toHaveLength(1);
+    expect(vi.mocked(gpu.start).mock.calls).toHaveLength(gpuAttempts);
+    await vi.waitFor(() => expect(gpu.release).toHaveBeenCalledWith(allocation, expect.any(AbortSignal)), { timeout: 6000 });
+  });
 });
 
 describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider calls', () => {

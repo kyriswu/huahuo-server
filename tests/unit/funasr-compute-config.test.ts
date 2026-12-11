@@ -16,7 +16,6 @@ const ackEnvironment = {
 const acsEnvironment = {
   FUNASR_COMPUTE_PROVIDER: 'acs',
   FUNASR_COMPUTE_IMAGE: 'registry.example/nano@sha256:' + '1'.repeat(64),
-  FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/nano@sha256:' + '2'.repeat(64),
   FUNASR_COMPUTE_KUBE_API_URL: 'https://kube.example.test:6443',
   FUNASR_COMPUTE_KUBE_CA_FILE: '/run/kube/ca.crt',
   FUNASR_COMPUTE_KUBE_TOKEN_FILE: '/run/kube/token',
@@ -113,7 +112,7 @@ describe('FunASR compute configuration', () => {
     });
     expect(config).toMatchObject({ options: {
       callbackOrigin: 'https://server.internal:8443',
-      image: acsEnvironment.FUNASR_COMPUTE_IMAGE, cpuImage: acsEnvironment.FUNASR_COMPUTE_CPU_IMAGE,
+      image: acsEnvironment.FUNASR_COMPUTE_IMAGE,
     } });
     expect(loadFunAsrComputeConfig(acsEnvironment)).not.toHaveProperty('options.callbackOrigin');
   });
@@ -126,7 +125,7 @@ describe('FunASR compute configuration', () => {
       options: {
         namespace: 'funasr',
         batchSize: 3,
-        image: acsEnvironment.FUNASR_COMPUTE_IMAGE, cpuImage: acsEnvironment.FUNASR_COMPUTE_CPU_IMAGE,
+        image: acsEnvironment.FUNASR_COMPUTE_IMAGE,
         podCidrs: ['172.16.0.0/16', '10.2.0.0/24'],
         candidates: [
           { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
@@ -284,21 +283,34 @@ describe('FunASR compute readiness', () => {
 });
 
 describe('Nano image and admission contract', () => {
-  it('requires two explicit, distinct image digests and reserves CPU startup time', () => {
-    for (const key of ['FUNASR_COMPUTE_IMAGE', 'FUNASR_COMPUTE_CPU_IMAGE']) {
-      for (const value of ['', 'registry.example/nano:latest']) {
-        expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, [key]: value })).toThrow('INVALID_CONFIG:' + key);
-      }
+  it('requires a pinned GPU image and configures bounded GPU scheduling', () => {
+    for (const value of ['', 'registry.example/nano:latest']) {
+      expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, FUNASR_COMPUTE_IMAGE: value })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_IMAGE');
     }
-    expect(() => loadFunAsrComputeConfig({ ...acsEnvironment, FUNASR_COMPUTE_CPU_IMAGE: acsEnvironment.FUNASR_COMPUTE_IMAGE }))
-      .toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CPU_IMAGE');
-    const env = { ...acsEnvironment, FUNASR_API_TOKEN: 'fixture', FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://server.test',
+    const worker = { ...acsEnvironment, FUNASR_API_TOKEN: 'fixture', FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://server.test',
       FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '180', FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS: '30' };
-    expect(loadFunAsrWorkflowConfig('worker', env, 'disabled')).toMatchObject({
-      compute: { options: { gpuScheduleTimeoutSeconds: 30 } }, computeWaitMs: 4 * 240_000,
+    expect(loadFunAsrWorkflowConfig('worker', worker, 'disabled')).toMatchObject({
+      compute: { options: { gpuScheduleTimeoutSeconds: 30 } }, computeWaitMs: 3 * 240_000,
     });
-    expect(() => loadFunAsrComputeConfig({ ...env, FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS: '181' }))
+    expect(() => loadFunAsrComputeConfig({ ...worker, FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS: '181' }))
       .toThrow('INVALID_CONFIG:FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS');
+  });
+
+  it('selects the existing ACK pool with a separate CPU callback when fallback is enabled', () => {
+    const worker = { ...ackEnvironment, ...acsEnvironment, FUNASR_COMPUTE_FALLBACK: 'ack-cpu',
+      FUNASR_ACK_CALLBACK_ORIGIN: 'http://server.ns-applications.svc:3000' };
+    expect(loadFunAsrWorkflowConfig('worker', worker, 'disabled')).toMatchObject({
+      idleMs: 10_000, ackFallbackIdleMs: 300_000,
+      compute: { provider: 'acs', ackFallback: {
+        provider: 'ack-cpu', baseUrl: ackEnvironment.FUNASR_ACK_BASE_URL,
+        nodePoolId: ackEnvironment.FUNASR_ACK_NODE_POOL_ID, callbackOrigin: worker.FUNASR_ACK_CALLBACK_ORIGIN,
+      } },
+    });
+    expect(() => loadFunAsrComputeConfig({ ...worker, FUNASR_ACK_CALLBACK_ORIGIN: '' }))
+      .toThrow('INVALID_CONFIG:FUNASR_ACK_CALLBACK_ORIGIN');
+    expect(() => loadFunAsrComputeConfig({ ...worker, FUNASR_COMPUTE_FALLBACK: 'acs' }))
+      .toThrow('INVALID_CONFIG:FUNASR_COMPUTE_FALLBACK');
+    expect(() => loadFunAsrComputeConfig({ ...worker, APP_ENV: 'production' })).toThrow('INVALID_CONFIG:APP_ENV');
   });
 
   it.each(['cpu', 'cuda:0'] as const)('accepts only the Nano model and correct device on ACS %s', async device => {

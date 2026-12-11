@@ -1,11 +1,11 @@
-import { loadFunAsrComputeConfig, readCallbackOrigin, type FunAsrComputeConfig } from '../integrations/funasr-compute/config.js';
+import { ackCpuCompute, loadFunAsrComputeConfig, readCallbackOrigin, type FunAsrComputeConfig } from '../integrations/funasr-compute/config.js';
 import type { AppConfig, Env, Role } from './config.js';
 
 export type FunAsrWorkflowConfig =
   | { role: 'api-server'; callbackSecret: string; taskCredits: number }
   | { role: 'worker'; compute: Exclude<FunAsrComputeConfig, { provider: 'disabled' }>; callbackOrigin: string;
       apiToken: string; callbackWaitMs: number; taskTimeoutMs: number; computeWaitMs: number;
-      uploadTimeoutMs: number; idleMs: number };
+      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number };
 
 export const funAsrCallbackBodyLimit = 16 * 1024 * 1024;
 
@@ -40,7 +40,7 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   if (!apiToken || !/^[\x21-\x7e]+$/u.test(apiToken)) return invalid(tokenKey);
   const compute = loadFunAsrComputeConfig(env);
   if (compute.provider === 'disabled') return invalid(providerKey);
-  if (compute.provider === 'ack-cpu') {
+  if (ackCpuCompute(compute)) {
     if (!env.ALIYUN_RAM_ACCESS_KEY_ID?.trim()) return invalid('ALIYUN_RAM_ACCESS_KEY_ID');
     if (!env.ALIYUN_RAM_ACCESS_KEY_SECRET?.trim()) return invalid('ALIYUN_RAM_ACCESS_KEY_SECRET');
   }
@@ -49,9 +49,10 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'
-      ? (Math.ceil(compute.options.candidates.length / compute.options.batchSize) + 1)
+      ? Math.ceil(compute.options.candidates.length / compute.options.batchSize)
         * (compute.options.startupTimeoutSeconds + 60) * 1000
       : 120_000,
+    ...(compute.provider === 'acs' && compute.ackFallback && { ackFallbackIdleMs: 300_000 }),
     idleMs: compute.provider === 'ack-cpu'
       ? integer('FUNASR_IDLE_MS', 300_000, 1000, 3_600_000)
       : integer('FUNASR_IDLE_MS', 10_000, 1000, 600_000),

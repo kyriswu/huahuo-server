@@ -140,7 +140,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     });
     const configuration = [options.namespace, options.image, options.apiSecretName,
       options.imagePullSecretName, options.podCidrs, candidates,
-      options.startupTimeoutSeconds, options.lifetimeSeconds, options.cpuImage, options.gpuScheduleTimeoutSeconds];
+      options.startupTimeoutSeconds, options.lifetimeSeconds, options.gpuScheduleTimeoutSeconds];
     if (options.batchSize < candidates.length) configuration.push(options.batchSize);
     if (options.callbackOrigin) configuration.push(['callbackOrigin', options.callbackOrigin]);
     this.fingerprint = hash(JSON.stringify(configuration));
@@ -162,7 +162,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const attempt = randomUUID();
     const startupDeadline = Date.now() + this.options.startupTimeoutSeconds * 1000;
     const data = { fingerprint: this.fingerprint, attempt, startupDeadline: String(startupDeadline),
-      phase: 'submitting', submissionComplete: 'false', candidateCount: String(this.options.candidates.length + 1),
+      phase: 'submitting', submissionComplete: 'false', candidateCount: String(this.options.candidates.length),
       batchOffset: '0', jobUids: '[]' };
     let claimed: Allocation;
     try {
@@ -179,11 +179,6 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     await this.submitBatch(id, claimed, signal);
   }
 
-  // One CPU Job occupies the final index, never a free slot in the last GPU batch.
-  private device(record: Allocation) {
-    return record.batchOffset === this.options.candidates.length ? 'cpu' : 'cuda:0';
-  }
-
   private nextOffset(record: Allocation): number {
     return Math.min(record.batchOffset + this.options.batchSize, this.options.candidates.length);
   }
@@ -196,8 +191,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
 
     // Mutation requests have their own timeout. Allow every POST to settle before deciding what can be cleaned.
-    const candidates = this.device(record) === 'cpu' ? [null]
-      : this.options.candidates.slice(record.batchOffset, this.nextOffset(record));
+    const candidates = this.options.candidates.slice(record.batchOffset, this.nextOffset(record));
     const jobs = await Promise.allSettled(candidates.map((candidate, index) =>
       this.submitJob(record, candidate, record.batchOffset + index)));
     const jobUids = jobs.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value.uid] : []);
@@ -227,10 +221,10 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     // Do not charge a scheduled Pod's image pull and model load to the GPU inventory wait.
     const scheduleDeadline = record.startupDeadline
       - (this.options.startupTimeoutSeconds - this.options.gpuScheduleTimeoutSeconds) * 1000;
-    const waitingForGpu = this.device(record) === 'cuda:0' && record.submissionComplete
+    const waitingForGpu = record.submissionComplete
       && !current.pods.some(pod => pod.scheduled && !pod.terminal && record.jobUids.includes(pod.jobUid));
     if (Date.now() >= (waitingForGpu ? scheduleDeadline : record.startupDeadline) || current.jobs.every(job => job.terminal)) {
-      const hasAnotherBatch = record.submissionComplete && this.device(record) === 'cuda:0';
+      const hasAnotherBatch = record.submissionComplete && this.nextOffset(record) < record.candidateCount;
       const retired = await this.update(record, { phase: hasAnotherBatch ? 'batch_releasing' : 'failed' });
       if (!retired) return { state: 'starting' };
       await this.clearJobs(current);
@@ -287,7 +281,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
   }
 
   private assertConfiguration(record: Allocation): void {
-    if (record.fingerprint !== this.fingerprint || record.candidateCount !== this.options.candidates.length + 1) {
+    if (record.fingerprint !== this.fingerprint || record.candidateCount !== this.options.candidates.length) {
       throw new FunAsrComputeError('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
     }
   }
@@ -339,15 +333,13 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     throw new FunAsrComputeError('FUNASR_COMPUTE_STATE_CHANGED');
   }
 
-  private async submitJob(record: Allocation, candidate: AcsGpuCandidate | null, index: number): Promise<Reference | null> {
+  private async submitJob(record: Allocation, candidate: AcsGpuCandidate, index: number): Promise<Reference | null> {
     const name = record.name + '-' + index;
-    const { cpu, memoryGiB } = candidate?.resources ?? defaultAcsGpuHostResources;
-    const resources = candidate ? { cpu: String(cpu), memory: `${memoryGiB}Gi`, 'nvidia.com/gpu': '1' }
-      : { cpu: '4', memory: '16Gi' };
+    const { cpu, memoryGiB } = candidate.resources ?? defaultAcsGpuHostResources;
+    const resources = { cpu: String(cpu), memory: `${memoryGiB}Gi`, 'nvidia.com/gpu': '1' };
     const { apiSecretName, callbackOrigin } = this.options;
     const env = [
-      { name: 'DEVICE', value: this.device(record) },
-      ...(!candidate ? [{ name: 'CPU_WORKERS', value: '1' }, { name: 'CPU_THREADS', value: '4' }] : []),
+      { name: 'DEVICE', value: 'cuda:0' },
       { name: 'API_TOKEN', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'API_TOKEN' } } },
     ];
     if (callbackOrigin) {
@@ -356,10 +348,9 @@ export class AcsFunAsrCompute implements FunAsrCompute {
         { name: 'CALLBACK_SECRET', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'CALLBACK_SECRET' } } },
       );
     }
-    const podLabels = candidate ? { ...labels(record.name), 'alibabacloud.com/compute-class': 'gpu',
+    const podLabels = { ...labels(record.name), 'alibabacloud.com/compute-class': 'gpu',
       'alibabacloud.com/compute-qos': candidate.qos ?? 'default', 'alibabacloud.com/gpu-model-series': candidate.model,
-      'alibabacloud.com/gpu-driver-version': candidate.driver }
-      : { ...labels(record.name), 'alibabacloud.com/compute-class': 'general-purpose', 'alibabacloud.com/compute-qos': 'default' };
+      'alibabacloud.com/gpu-driver-version': candidate.driver };
     const body = {
       apiVersion: 'batch/v1', kind: 'Job',
       metadata: { name, namespace: this.options.namespace, labels: labels(record.name),
@@ -370,9 +361,9 @@ export class AcsFunAsrCompute implements FunAsrCompute {
         template: { metadata: { labels: podLabels }, spec: {
           restartPolicy: 'Never', automountServiceAccountToken: false,
           securityContext: { seccompProfile: { type: 'RuntimeDefault' } },
-          nodeSelector: { 'kubernetes.io/arch': 'amd64', ...(candidate && { 'topology.kubernetes.io/zone': candidate.zone }) },
+          nodeSelector: { 'kubernetes.io/arch': 'amd64', 'topology.kubernetes.io/zone': candidate.zone },
           imagePullSecrets: [{ name: this.options.imagePullSecretName }],
-          containers: [{ name: 'funasr', image: candidate ? this.options.image : this.options.cpuImage,
+          containers: [{ name: 'funasr', image: this.options.image,
             securityContext: { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001,
               allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } },
             ports: [{ name: 'http', containerPort: port }],
@@ -443,7 +434,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const probes = current.pods.filter(pod => live.has(pod.jobUid)).flatMap(pod => {
       const url = this.endpoint(pod);
       if (!url) return [];
-      return [this.probe(url, probeSignal, this.device(record)).then(ready => {
+      return [this.probe(url, probeSignal, 'cuda:0').then(ready => {
         if (!ready) throw new FunAsrComputeError('FUNASR_COMPUTE_NOT_READY');
         return pod;
       })];
@@ -467,7 +458,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       return { state: 'starting' };
     }
     const url = this.endpoint(winner);
-    if (!url || (!probed && !await this.probe(url, signal, this.device(record)))) return { state: 'starting' };
+    if (!url || (!probed && !await this.probe(url, signal, 'cuda:0'))) return { state: 'starting' };
     const latest = await this.getAllocation(record.name, signal);
     if (!latest) return { state: 'missing' };
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };
