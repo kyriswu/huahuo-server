@@ -124,6 +124,22 @@ const generate = (payload: object, idempotency = randomUUID() as string, accept?
   });
 
 describe('AI template configuration against isolated PostgreSQL', () => {
+  it('restricts the account positioning scene to one server template with no default prompt', async () => {
+    const sceneKey = 'basic_positioning';
+    const url = '/admin/api/v1/ai-template-scenes/' + sceneKey;
+    const view = (await admin.inject({ url, headers: auth })).json().data as SceneView;
+    expect(view.variables).toEqual([]);
+    expect(view.draft.items).toMatchObject([{ kind: 'template', itemKey: sceneKey, enabled: false, prompt: '' }]);
+    const item = view.draft.items[0]!;
+    for (const items of [[], [{ ...item, itemKey: 'alternate' }], [{ ...item, enabled: true }]]) {
+      const response = await admin.inject({ method: 'POST', url: url + '/publish', headers: auth,
+        payload: { draftRevision: view.draftRevision, catalog: { ...view.draft, items } } });
+      expect(response.statusCode).toBe(400);
+    }
+    expect((await api.inject({ url: '/api/v1/ai-template-scenes/' + sceneKey + '/items', headers: fixture.headers })).statusCode).toBe(400);
+    expect((await generate({ sceneKey, itemKey: sceneKey, input: { text: 'fixture' } })).statusCode).toBe(400);
+  });
+
   it('keeps deep insight configurable by operators and out of public template selection and execution', async () => {
     const sceneKey = 'content_asset_insight';
     const url = `/admin/api/v1/ai-template-scenes/${sceneKey}`;

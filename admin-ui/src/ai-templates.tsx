@@ -18,6 +18,7 @@ const promptKey = imageInterpretationPromptKey;
 const scenes = [
   { key: 'content_asset_outline', label: '资产纲要' },
   { key: 'content_asset_insight', label: '深度洞察' },
+  { key: 'basic_positioning', label: '基础定位' },
   { key: 'editor_polish', label: '编辑器润色' },
   { key: 'image_interpretation', label: '图片解读' },
 ] as const;
@@ -86,7 +87,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
   const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
   const constantsDirty = !!view && constants !== view.constants;
   const path = `ai-template-scenes/${scene}`;
-  const insight = scene === 'content_asset_insight';
+  const singleTemplate = scene === 'content_asset_insight' || scene === 'basic_positioning';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -207,7 +208,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
 
   const variables = scene === 'image_interpretation' ? []
     : [...systemPromptVariables[scene], ...constants.map(item => item.name).filter(Boolean)];
-  const selected = insight ? catalog?.items[0] : catalog?.items.find(item => item.itemKey === selectedKey);
+  const selected = singleTemplate ? catalog?.items[0] : catalog?.items.find(item => item.itemKey === selectedKey);
 
   function updateItem(item: Item) {
     setCatalog(current => current && ({ ...current, items: current.items.map(previous => previous.itemKey === item.itemKey ? item : previous) }));
@@ -266,7 +267,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
         {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
           loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
         <div className="template-actions" role="group" aria-label="模板操作">
-          {!insight && <Button disabled={!catalog || !!pending} onClick={() => setPanel('preview')}>预览</Button>}
+          {!singleTemplate && <Button disabled={!catalog || !!pending} onClick={() => setPanel('preview')}>预览</Button>}
           <Button disabled={!view || !!pending} onClick={() => setPanel('history')}>发布记录</Button>
           <Button disabled={!dirty || !!pending} loading={pending === 'draft'} onClick={() => void save('draft')}>保存草稿</Button>
           <Button type="primary" disabled={!catalog || !!pending || (!dirty && !view?.hasUnpublishedDraft)}
@@ -314,8 +315,8 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
             </div>
           </div>
         </section>}
-        {catalog && <div className={insight ? undefined : 'template-layout'}>
-          {!insight && <section className="template-directory" aria-labelledby="template-directory-title">
+        {catalog && <div className={singleTemplate ? undefined : 'template-layout'}>
+          {!singleTemplate && <section className="template-directory" aria-labelledby="template-directory-title">
             <div className="template-directory-heading">
               <h2 id="template-directory-title">模板目录</h2>
               <span className="template-count" title="最多可添加 50 个目录项">{catalog.items.length} / 50</span>
@@ -345,7 +346,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           <section className="template-form-panel" aria-labelledby="template-editor-title">
             <header className="template-form-heading">
               <h2 id="template-editor-title">{selected ? selected.title || '未命名' : '场景设置'}</h2>
-              {selected && !insight && <div className="template-item-actions" role="group" aria-label="目录项操作">
+              {selected && !singleTemplate && <div className="template-item-actions" role="group" aria-label="目录项操作">
                 <Button size="small" disabled={!!pending || selectedIndex < 1} onClick={() => moveItem(-1)}>上移</Button>
                 <Button size="small" disabled={!!pending || selectedIndex >= siblings.length - 1} onClick={() => moveItem(1)}>下移</Button>
                 <Popconfirm title={selected.kind === 'group' ? '移除分组并将子模板移到一级目录？' : '从草稿移除这个模板？'}
@@ -355,7 +356,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
               </div>}
             </header>
             <fieldset disabled={!!pending} className="template-editor-fields">
-              {insight ? <p className="template-scene-help">用户在资产详情发起生成时使用此提示词。每份资产最多成功生成一次。发布新版本不会更新已有洞察。提示词只支持下方系统变量，请要求模型直接输出 Markdown 正文。</p> : <div className="template-fields">
+              {scene === 'basic_positioning' ? <p className="template-scene-help">提交问卷后，系统将整份问答作为 JSON 发送给模型。请配置返回 facts 和 recommendations 的提示词。新版本仅用于新提交的分析。</p> : singleTemplate ? <p className="template-scene-help">用户在资产详情发起生成时使用此提示词。每份资产最多成功生成一次。发布新版本不会更新已有洞察。提示词只支持下方系统变量，请要求模型直接输出 Markdown 正文。</p> : <div className="template-fields">
                 <Field label="展示标题">
                   {id => <Input id={id} maxLength={64} value={selected?.title ?? catalog.title}
                     onChange={change => selected ? updateItem({ ...selected, title: change.target.value }) : setCatalog({ ...catalog, title: change.target.value })} />}
@@ -384,18 +385,18 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
                 </>}
               </div>}
               {selected && <div className="template-availability">
-                <label htmlFor="template-enabled">{insight ? '启用生成' : '上架'}</label>
+                <label htmlFor="template-enabled">{singleTemplate ? '启用生成' : '上架'}</label>
                 <Switch id="template-enabled" checked={selected.enabled} disabled={!!pending} onChange={enabled => updateItem({ ...selected, enabled })} />
               </div>}
               {selected?.kind === 'template' && <div className="template-prompt-section">
                 <PromptEditor key={selected.itemKey} maxLength={10_000} value={selected.prompt} variables={variables} disabled={!!pending}
                   onChange={prompt => updateItem({ ...selected, prompt })}
-                  labelAside={insight ? null : <Tooltip title="接口返回由 App 每次调用选择。默认一次性返回 JSON，支持 SSE 流式返回。"
+                  labelAside={singleTemplate ? null : <Tooltip title="接口返回由 App 每次调用选择。默认一次性返回 JSON，支持 SSE 流式返回。"
                     trigger={['hover', 'focus', 'click']}>
                     <button type="button" aria-label="JSON / SSE 返回方式说明" className="template-response-format">JSON / SSE</button>
                   </Tooltip>} />
               </div>}
-              {!selected && !insight && scene !== 'image_interpretation' && <SceneVariables
+              {!selected && !singleTemplate && scene !== 'image_interpretation' && <SceneVariables
                 constants={constants} dirty={constantsDirty} saving={pending === 'constants'} onSave={() => void saveConstants()} systemVariables={systemPromptVariables[scene]} disabled={!!pending}
                 onChange={setConstants} />}
             </fieldset>
@@ -403,7 +404,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           </section>
         </div>}
 
-        {!image && !insight && <details className="template-instructions">
+        {!image && !singleTemplate && <details className="template-instructions">
           <summary>变量用法与 API 传参</summary>
           <div>
             <p>在提示词中写入 <code>{'{{语气}}'}</code> 或 <code>{'{{目标.读者}}'}</code>。同名变量会用相同颜色标记。</p>

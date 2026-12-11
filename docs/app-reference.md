@@ -1,3 +1,12 @@
+## 基础定位（2026-12-11）
+
+只读核对 App `main@535fcb2`。登录仓库提供账号会话，自由创作页的 `_listen` 已支持听写。当前 `lib` 未找到基础定位 API 调用。按[新契约](acceptance/basic-positioning.md)，App 一次取回两套题目，按用户选择展示，在内存中收集文字并整卷提交。退出后不续答。本次未修改 App。
+
+| 已核对的 App 文件 | SHA-256 |
+| --- | --- |
+| `lib/features/auth/data/cd_http_auth_repository.dart` | `4ec571e9fc41c39e155ade6fb06b908d8176799079a2d11547ef18cba33b0796` |
+| `lib/features/inspiration/presentation/cd_free_writing_page.dart` | `a114284e5277a02422add58c2cfff54d325a99525ad19888bed63f7e0126ea74` |
+
 ## App 声纹管理（2026-12-11）
 
 只读核对 App `main@535fcb2`。`lib` 尚无声纹管理接口调用。现有上传流程在 `cd_upload_service.dart` 申请上传凭据并确认上传完成。声纹样本应单独上传，拿到 `resourceId` 后直接提交[声纹录入任务](acceptance/voiceprint-milvus.md)，跳过普通录音资产创建。

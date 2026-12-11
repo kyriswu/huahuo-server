@@ -8,7 +8,7 @@ import type pg from 'pg';
 import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,extractOriginalKind,initialOutlineKind,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
+import { type TaskRow, hash, event, enqueueIntent, retryDelay,positioningKind,extractOriginalKind,initialOutlineKind,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import { UnavailableTagExtractor, extractBoundedTags, validateTagLabels, type TagExtractor } from '../content-assets/tag-extractor.js';
@@ -18,6 +18,7 @@ import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../..
 import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
+import { allowPositioningRetry, type PositioningJobs } from '../basic-positioning/jobs.js';
 import type { VoiceprintJobs } from '../voiceprint/jobs.js';
 import { enrollmentKind } from '../voiceprint/model.js';
 import type { VideoTranscriptionJobs } from './video-transcription-jobs.js';
@@ -40,6 +41,7 @@ export class TaskEngine {
   readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
   readonly fileExtraction?: Pick<AssetFileExtractionJobs,'execute'>,
   readonly voiceprints?: Pick<VoiceprintJobs,'execute'>,
+  readonly positioning?: Pick<PositioningJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -90,7 +92,8 @@ export class TaskEngine {
   const outline=t.kind===initialOutlineKind||t.kind===recordingOutlineKind||t.kind===linkOutlineKind;
   if(outline && (state==='failed'||code==='LINK_OUTLINE_PROVIDER_REJECTED'))await failRecordingOutlineRun(tx,t.id,code);
   if(state==='failed'){
-   await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable:retryable || (outline && code==='AUTH_SESSION_EXPIRED')});
+   const manualRetry=t.kind===positioningKind && await allowPositioningRetry(tx,t.id,code);
+   await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable:retryable || manualRetry || (outline && code==='AUTH_SESSION_EXPIRED')});
   }
   else{
    await tx.query("UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$5*interval '1 millisecond' WHERE id=$1",[t.id,state,code,retryable,delay]);
@@ -133,6 +136,10 @@ export class TaskEngine {
   if(a.task.kind===insightKind){
    // Legacy queued work has no live request scope. The owner can retry via API.
    return this.fail(a,'AUTH_SESSION_EXPIRED',true);
+  }
+  if(a.task.kind===positioningKind){
+   if(!this.positioning)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',false);
+   return this.positioning.execute(a,this);
   }
   if(a.task.kind===enrollmentKind){
    if(!this.voiceprints)return this.fail(a,'VOICEPRINT_SERVICE_UNAVAILABLE',false);

@@ -47,6 +47,8 @@ import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
 import { audioObjectLink, type AudioFileResult, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
 import { DomainError } from '../lib/domain-error.js';
 import { createVoiceprints } from '../modules/voiceprint/matching.js';
+import { registerBasicPositioning } from '../modules/basic-positioning/routes.js';
+import { BasicPositioning } from '../modules/basic-positioning/service.js';
 import { registerVoiceprints } from '../modules/voiceprint/app-routes.js';
 import { Voiceprints } from '../modules/voiceprint/people.js';
 import { VoiceprintService } from '../modules/voiceprint/service.js';
@@ -120,6 +122,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
+ registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
  const voiceprint = options.config.voiceprint;
  const voice = voiceprint && createVoiceprints(voiceprint, pool);
  registerVoiceprints(app, new Voiceprints(pool, resourceClaims, options.config.appTokenSecret!,

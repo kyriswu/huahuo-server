@@ -8,6 +8,7 @@ import { JustOneApiAdapter } from '../../integrations/justone-api.js';
 import { XiaoyuzhouAdapter } from '../../integrations/xiaoyuzhou.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
 import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { PositioningJobs } from '../basic-positioning/jobs.js';
 import { AgentOutlineProvider } from '../funasr/outline-provider.js';
 import { TextIngestionJobs } from '../text-ingestion/jobs.js';
 import { DelayedError, UnrecoverableError, Worker } from 'bullmq';
@@ -72,7 +73,9 @@ export class TaskWorkers {
       huahuoHost:config.huahuoShareHost, xiaoyuzhou:new XiaoyuzhouAdapter(),
     }),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
-  const provider = config.agentBaseUrl ? new AgentOutlineProvider(new AiTemplateAgentClient(config.agentBaseUrl)) : undefined;
+  const agent = new AiTemplateAgentClient(config.agentBaseUrl);
+  const positioning = new PositioningJobs(pool,agent);
+  const provider = agent.available ? new AgentOutlineProvider(agent) : undefined;
   const linkImages = audioStorage && this.uploads && new LinkImageInterpretations(new StorageService(pool,config,audioStorage,this.uploads));
   const outline = new RecordingOutlineJobs(pool,provider,assets,linkImages);
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
@@ -102,7 +105,7 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
