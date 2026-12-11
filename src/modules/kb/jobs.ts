@@ -12,6 +12,7 @@ import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './prof
 import { createBuild,sourceContent,sourceState } from './repository.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
+import { logAssetIndexPlan } from '../../observability/telemetry.js';
 export class KbJobError extends Error{constructor(readonly code:string,readonly retryable=true){super(code);}}
 export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>;}
 interface StoredChunk{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string;}
@@ -94,6 +95,7 @@ export class KnowledgeIndexJobs {
       const plan=await splitKnowledgeContent(source.content,mode,{format:source.format,...(tokenizer?{tokenizer}:{})});
       drafts=plan.chunks;
       const occurrences=new Map<string,number>();
+      let reusedChunkCount=0;
       await transaction(this.pool,async tx=>{await check(tx);
        for(let offset=0;offset<plan.chunks.length;offset+=chunkWriteBatchSize){
         const batch=plan.chunks.slice(offset,offset+chunkWriteBatchSize).map(draft=>{
@@ -108,6 +110,7 @@ export class KnowledgeIndexJobs {
          WHERE EXISTS(SELECT 1 FROM ${chunks} c JOIN ${builds} b ON b.id=c.build_id
           WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4 AND b.cleanup_status<>'ready'${publishedAsset})`,
          [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash])).rows.map(row=>row.point_id):[]);
+        reusedChunkCount+=reusable.size;
         const values:unknown[]=[];
         const records=batch.map(({draft,pointId})=>{
          const fields=[id,draft.ordinal,pointId,draft.start,draft.end,draft.contentHash,draft.charCount,reusable.has(pointId)?'ready':'pending',...(sourceType==='content_asset'?[draft.coreStart,draft.coreEnd,draft.sectionId,draft.inputHash,draft.tokenCount]:[])];
@@ -117,6 +120,7 @@ export class KnowledgeIndexJobs {
        }
        await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',toc=$3::jsonb,toc_status='ready',updated_at=now() WHERE id=$1`,[id,plan.chunks.length,JSON.stringify(plan.structure?.toc??[])]);
       });
+      if(sourceType==='content_asset')logAssetIndexPlan(plan.chunks.length,reusedChunkCount,attempt.task.trace_id);
      }
      const rows=(await this.pool.query<StoredChunk>(`SELECT * FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' ORDER BY ordinal`,[id])).rows;
      if(mode==='hybrid'&&rows.length&&!drafts){

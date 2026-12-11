@@ -120,10 +120,14 @@ export class ApplicationTelemetry {
     };
   }
   setLogger(logger: { info(fields: Record<string, unknown>, message: string): unknown }) { this.logger = logger; }
-  logClient(fields: { dependency: string; operation: string; method: string; status?: number; outcome: string; durationMs: number; traceId?: string }) {
+  logClient(fields: { dependency: string; operation: string; method: string; status?: number; outcome: string; durationMs: number; traceId?: string; inputChunkCount?: number }) {
     const { status, ...observation } = fields;
     try { this.logger?.info({ event: 'http.client.completed', ...observation, statusCode: status, ...currentTelemetryFields() }, 'Outbound request completed'); }
     catch { /* Logging cannot alter a provider result. */ }
+  }
+  logAssetIndexPlan(chunkCount: number, reusedChunkCount: number, traceId?: string) {
+    try { this.logger?.info({ event: 'rag.index.planned', chunkCount, reusedChunkCount, traceId, ...currentTelemetryFields() }, 'Asset index planned'); }
+    catch { /* Logging cannot alter indexing. */ }
   }
   shutdown(): Promise<void> {
     return this.closed ??= (async () => {
@@ -161,3 +165,6 @@ export async function tracedOperation<T>(name: string, attributes: TelemetryAttr
 export function setCurrentSpanAttributes(attributes: TelemetryAttributes): void { trace.getSpan(context.active())?.setAttributes(safeAttributes(attributes)); }
 export function currentSpan(): Span | undefined { return trace.getSpan(context.active()); }
 export function logClientObservation(fields: Parameters<ApplicationTelemetry['logClient']>[0]) { runtime().logClient(fields); }
+export function logAssetIndexPlan(chunkCount: number, reusedChunkCount: number, traceId?: string) {
+  runtime().logAssetIndexPlan(chunkCount, reusedChunkCount, traceId);
+}

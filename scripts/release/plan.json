@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261211-rag-edit-recovery",
-  "baseRevision": "eb5572c05898ad07976501fee2160a7389b1b693",
+  "id": "20261211-rag-log-counts",
+  "baseRevision": "0017dcefd141cd2868d25ae301117ee78fea6067",
   "services": [
     "worker"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261211-rag-edit-recovery/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "资产差分索引沿用当前表结构、任务载荷和向量集合。"
+      "reason": "日志直接使用现有的分块计划和向量化请求数据。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 修复撤销编辑、迟到清理和超长 Markdown 标题的索引处理。",
-    "steps": "只读核对现有索引表，滚动 Worker，随后用 HuoX 核对编辑后的检索和原文引用。",
-    "recovery": "先核对 test 当前成功快照、Worker 镜像和索引任务，再按标准发布流程处理。"
+    "impact": "Worker 的百炼文档请求日志增加输入分块数，资产索引计划日志增加总分块数和复用数。",
+    "steps": "复用现有测试配置，滚动 Worker 并检查健康状态。",
+    "recovery": "按标准发布流程核对并恢复 Worker，保留现有数据和索引。"
   },
   "smoke": "health"
 }
