@@ -3,8 +3,7 @@ import pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Attempt } from '../tasks/execution.js';
 import { DomainError,transaction } from '../identity/store.js';
-import { indexChunks, type BoundVectorStoreAdapter } from '../../lib/rag-indexing/index.js';
-import type { EmbeddingAdapter } from '../../lib/rag-indexing/index.js';
+import { indexChunks, type BoundVectorStoreAdapter, type EmbeddingAdapter, type IndexItemResult } from '../../lib/rag-indexing/index.js';
 import { indexKeywordChunks } from '../../lib/search-index/keyword-indexing.js';
 import { requireIndexKind } from '../../lib/search-index/factory.js';
 import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
@@ -40,7 +39,7 @@ export class KnowledgeIndexJobs {
   const type='content_asset',userId=attempt.task.user_id!,{builds}=tablesForSource(type);
   return this.lock(type,id,async()=>{
    const current=await transaction(this.pool,async tx=>{
-    const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true);
+    const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true,'status');
     await this.lease(tx,attempt);
     if(state.deleted||!state.assetMetadata)return;
     const build=(await tx.query<KbBuild>(`SELECT * FROM ${builds} WHERE user_id=$1 AND source_id=$2
@@ -79,7 +78,14 @@ export class KnowledgeIndexJobs {
    try{source=await sourceContent(this.pool,this.config,build);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
    const index=this.index(build.snapshot);
    const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
-   const check=async(tx:pg.PoolClient)=>{const state=await sourceState(tx,build,true);await this.lease(tx,attempt);const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];if(owner?.task_id!==attempt.task.id)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);const newer=await tx.query(`SELECT 1 FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND source_revision=$4 AND (created_at,id)>(SELECT created_at,id FROM ${builds} WHERE id=$3) LIMIT 1`,[build.source_type,build.source_id,id,build.source_revision]);if(state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);};
+   const check=async(tx:pg.PoolClient)=>{
+    const state=await sourceState(tx,build,true,'status');
+    await this.lease(tx,attempt);
+    const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
+    if(owner?.task_id!==attempt.task.id)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    const newer=await tx.query(`SELECT 1 FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND source_revision=$4 AND (created_at,id)>(SELECT created_at,id FROM ${builds} WHERE id=$3) LIMIT 1`,[build.source_type,build.source_id,id,build.source_revision]);
+    if(state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+   };
    try{
     if(!build.published){
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
@@ -111,29 +117,40 @@ export class KnowledgeIndexJobs {
       });
      }
      const rows=(await this.pool.query<StoredChunk>(`SELECT * FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' ORDER BY ordinal`,[id])).rows;
-     const embedder=mode==='hybrid'?(this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot)):undefined;
-     if(mode==='hybrid'&&rows.length&&!drafts)drafts=(await splitKnowledgeContent(source.content,mode,{format:source.format,tokenizer:tokenizer!})).chunks;
+     if(mode==='hybrid'&&rows.length&&!drafts){
+      drafts=(await splitKnowledgeContent(source.content,mode,{format:source.format,tokenizer:tokenizer!})).chunks;
+      if(drafts.length!==build.chunk_count)throw new KbJobError('KB_PLAN_CHANGED',false);
+     }
      await transaction(this.pool,check);
      const writes=new Set<Promise<void>>();
      const write=(p:Promise<void>)=>{writes.add(p);void p.finally(()=>writes.delete(p)).catch(()=>{});return p;};
-     let items:import('../../lib/rag-indexing/index.js').IndexItemResult[];
+     let items:IndexItemResult[]=[];
      try{
-      if(mode==='hybrid'){
+      if(mode==='hybrid'&&rows.length){
        const hybrid=requireIndexKind(index,'hybrid');
-       const draftsByOrdinal=new Map(drafts?.map(draft=>[draft.ordinal,draft]));
-       const records=rows.map(row=>{const draft=draftsByOrdinal.get(row.ordinal)!;if(draft.contentHash!==row.content_hash)throw new KbJobError('KB_PLAN_CHANGED',false);return {id:row.point_id,embeddingText:draft.embeddingText,metadata:{content:draft.content}};});
+       const records=rows.map(row=>{
+        const draft=drafts?.[row.ordinal];
+        if(!draft||draft.ordinal!==row.ordinal||draft.contentHash!==row.content_hash)throw new KbJobError('KB_PLAN_CHANGED',false);
+        return {id:row.point_id,embeddingText:draft.embeddingText,metadata:{content:draft.content}};
+       });
+       const embedder=this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot);
        const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:async(vs,o)=>write(hybrid.upsert(vs.map(v=>({id:v.id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:String(v.metadata.content),embedding:v.embedding,...(assetMetadata?{assetMetadata}:{})})),o)),delete:async selector=>{if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');await index.deletePoints(selector.ids);}};
-       items=(await indexChunks(records,{embeddingAdapter:embedder!,tokenizer:tokenizer!,vectorStoreAdapter:store,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
-      }else{
+       items=(await indexChunks(records,{embeddingAdapter:embedder,tokenizer:tokenizer!,vectorStoreAdapter:store,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
+      }else if(mode==='keyword'){
        const keyword=requireIndexKind(index,'keyword');
        const points=rows.map(row=>({id:row.point_id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:source.content.slice(row.source_start,row.source_end)}));
        items=await indexKeywordChunks(points,{kind:'keyword',ensureReady:()=>keyword.ensureReady(),upsert:(rows,o)=>write(keyword.upsert(rows,o)),deletePoints:(ids,o)=>keyword.deletePoints(ids,o),searchKeyword:(q,o)=>keyword.searchKeyword(q,o),close:()=>keyword.close()},{...build.snapshot.indexing,maxContentChars:build.snapshot.rules.maxChars});
       }
      }finally{await Promise.allSettled([...writes]);}
-     await transaction(this.pool,async tx=>{await check(tx);await tx.query(`UPDATE ${chunks} SET index_status='ready' WHERE build_id=$1 AND point_id=ANY($2::text[])`,[id,items.filter(r=>r.status==='indexed').map(r=>r.id)]);});
-     if(items.some(r=>r.status==='failed'))throw new KbJobError('KB_INDEX_PARTIAL_FAILURE');
+     const indexedIds=items.filter(item=>item.status==='indexed').map(item=>item.id);
+     await transaction(this.pool,async tx=>{
+      await check(tx);
+      if(indexedIds.length)await tx.query(`UPDATE ${chunks} SET index_status='ready' WHERE build_id=$1 AND point_id=ANY($2::text[])`,[id,indexedIds]);
+     });
+     const failed=items.filter(item=>item.status==='failed');
+     if(failed.length)throw new KbJobError('KB_INDEX_PARTIAL_FAILURE',mode==='keyword'||failed.every(item=>item.retryable));
      if(assetMetadata){
-      const state=await transaction(this.pool,tx=>sourceState(tx,build));
+      const state=await transaction(this.pool,tx=>sourceState(tx,build,false,'status'));
       if(state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
       if(state.assetMetadata&&(rows.length!==(drafts?.length??build.chunk_count)||build.planned
        ||state.assetMetadata.updatedAt!==assetMetadata.updatedAt||state.assetMetadata.assetKind!==assetMetadata.assetKind)){
@@ -156,8 +173,14 @@ export class KnowledgeIndexJobs {
  private async cleanupLocked(type:KbSourceType,id:string,attempt:Attempt){
   const {builds,chunks}=tablesForSource(type);
   const scope={source_type:type,source_id:id,user_id:attempt.task.user_id!,workspace_id:attempt.task.workspace_id!};
-  const state=await transaction(this.pool,async tx=>{const s=await sourceState(tx,scope,true);await this.lease(tx,attempt);
-   await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND (source_revision<>$5 OR $6)`,[type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted]);return s;});
+  const state=await transaction(this.pool,async tx=>{
+   const s=await sourceState(tx,scope,true,'status');
+   await this.lease(tx,attempt);
+   const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
+   await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND (source_revision<>$5 OR $6)${changed}`,
+    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted]);
+   return s;
+  });
   const retired=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted])).rows;
   for(const b of retired){
    const ids=(await this.pool.query<{point_id:string}>(`SELECT c.point_id FROM ${chunks} c WHERE c.build_id=$1 AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.status IN ('pending','indexing','ready') AND lb.config_hash=$2 AND lb.source_revision=$3)`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);

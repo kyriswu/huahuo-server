@@ -1,29 +1,53 @@
 import type pg from 'pg';
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type {AppConfig} from '../../config/config.js';
 import {transaction,assertScope,DomainError,type Scope} from '../identity/store.js';
 import {enqueueIntent,event,newTaskMaxAttempts} from '../tasks/model.js';
 import {snapshotForSource} from '../kb/profile.js';
 import {createBuild,sourceState} from '../kb/repository.js';
 import {digest} from '../../lib/crypto.js';
-import type {KbBuild} from '../kb/types.js';
+import type {KbBuild,KbSnapshot} from '../kb/types.js';
 import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
+
+function indexProfile(snapshot:KbSnapshot){
+ return {...snapshot,configHash:undefined,pointIdentityHash:undefined,
+  indexing:{...snapshot.indexing,batchSize:undefined,concurrency:undefined,timeoutMs:undefined,maxRetries:undefined}};
+}
+
 export class ContentAssetIndexService {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig){}
  async schedule(tx:pg.PoolClient,scope:Scope,contentAssetId:string){
   await assertScope(tx,scope);
-  return this.scheduleOwned(tx,scope,contentAssetId);
+  return this.scheduleAsset(tx,scope,contentAssetId,'strict');
  }
- async scheduleOwned(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string){
+ scheduleOwned(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string){
+  return this.scheduleAsset(tx,scope,contentAssetId,'auto');
+ }
+ private async scheduleAsset(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,mode:'auto'|'strict'){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
   if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
-  if(Array.from(state.content!).length>this.config.rag.plainTextMaxChars)throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
-  const snapshot=snapshotForSource(this.config,'content_asset','markdown');
-  const old=(await tx.query<KbBuild>('SELECT * FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND source_revision=$2 AND config_hash=$3 AND user_id=$4',[contentAssetId,state.revision,snapshot.configHash,scope.userId])).rows[0];
-  if(old&&old.status!=='deleted'&&old.status!=='failed'&&old.cleanup_status!=='ready')return old;
+  const content=state.content??'';
+  if(Array.from(content).length>this.config.rag.plainTextMaxChars){
+   if(mode==='strict')throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
+   await this.scheduleCleanup(tx,scope,contentAssetId);
+   return;
+  }
+  const requested=snapshotForSource(this.config,'content_asset','markdown');
+  const candidates=(await tx.query<KbBuild>(`SELECT * FROM kb_content_asset_hybrid_builds
+   WHERE source_id=$1 AND user_id=$2 AND (source_revision=$3 OR (published AND status='ready' AND cleanup_status<>'ready'))
+   ORDER BY (source_revision=$3) DESC,created_at DESC,id DESC`,[contentAssetId,scope.userId,state.revision])).rows;
+  const profile=indexProfile(requested);
+  const compatible=candidates.find(build=>build.config_hash&&build.snapshot.pointIdentityHash
+   &&build.config_hash===build.snapshot.configHash
+   &&isDeepStrictEqual(indexProfile(build.snapshot),profile));
+  // Reuse and cleanup agree on config_hash, while the new job records its own execution settings.
+  const snapshot=compatible?{...requested,configHash:compatible.config_hash,pointIdentityHash:compatible.snapshot.pointIdentityHash}:requested;
+  const current=candidates.find(build=>build.source_revision===state.revision&&build.config_hash===snapshot.configHash);
+  if(current&&current.status!=='deleted'&&current.status!=='failed'&&current.cleanup_status!=='ready')return current;
   const taskId=randomUUID(),inputId=randomUUID();
-  const build=await createBuild(tx,{type:'content_asset',id:contentAssetId,revision:state.revision,userId:scope.userId,content:state.content!,format:'markdown'},taskId,snapshot);
+  const build=await createBuild(tx,{type:'content_asset',id:contentAssetId,revision:state.revision,userId:scope.userId,content,format:'markdown'},taskId,snapshot);
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({buildId:build.id})]);
   await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   await enqueueIntent(tx,taskId);await event(tx,taskId);return build;

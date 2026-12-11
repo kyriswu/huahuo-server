@@ -2,12 +2,13 @@ import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
+import { IndexingError, type EmbeddingAdapter } from '../../src/lib/rag-indexing/index.js';
 import type { IndexPoint } from '../../src/lib/search-index/types.js';
 import { KnowledgeIndexJobs } from '../../src/modules/kb/jobs.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
 import { sourceContent, sourceState } from '../../src/modules/kb/repository.js';
 import { splitKnowledgeContent, type KbDraft } from '../../src/modules/kb/split.js';
-import type { IndexMode, KbBuild, KbSource } from '../../src/modules/kb/types.js';
+import type { IndexMode, KbBuild, KbSnapshot, KbSource } from '../../src/modules/kb/types.js';
 import type { Attempt } from '../../src/modules/tasks/engine.js';
 import { config } from '../helpers.js';
 
@@ -25,22 +26,42 @@ vi.mock('../../src/modules/kb/repository.js',async importOriginal=>({
 vi.mock('../../src/modules/kb/split.js',()=>({splitKnowledgeContent:vi.fn()}));
 beforeEach(()=>vi.clearAllMocks());
 
-function fixture(mode:IndexMode,options:{count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean}={}){
+const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
+async function realDrafts(content:string,mode:IndexMode){
+ const actual=await vi.importActual<typeof import('../../src/modules/kb/split.js')>('../../src/modules/kb/split.js');
+ return (await actual.splitKnowledgeContent(content,mode,{tokenizer})).chunks;
+}
+
+function fixture(mode:IndexMode,options:{
+ count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean;
+ body?:string;drafts?:KbDraft[];legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
+ snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};
+}={}){
  const sourceType=mode==='hybrid'?'content_asset':'text';
- const settings=config(),snapshot=snapshotForSource(settings,sourceType,'markdown'),body='Repeated paragraph.\n';
- const drafts:KbDraft[]=Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
+ const settings=config(),body='Repeated paragraph.\n';
+ if(options.maxRetries!==undefined)settings.rag.embeddingMaxRetries=options.maxRetries;
+ const snapshot=options.snapshot??snapshotForSource(settings,sourceType,'markdown');
+ const drafts:KbDraft[]=options.drafts??Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
   coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,
   contentHash:digest(body),inputHash:digest(body),charCount:body.length,tokenCount:body.length}));
- const source:KbSource={type:sourceType,id:'source',revision:'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:body.repeat(drafts.length),format:'markdown'};
+ const source:KbSource={type:sourceType,id:'source',revision:'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
  const build:KbBuild={id:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
-  task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:drafts.length,
+  task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:options.legacyCount??drafts.length,
   planned:options.planned??false,toc_status:'pending',toc:null};
  // Expected IDs use the existing persisted identity, including occurrence across
  // batch boundaries; repeated content must not collapse distinct occurrences.
- const pointIds=drafts.map((draft,occurrence)=>digest(JSON.stringify([source.type,source.id,build.snapshot.pointIdentityHash??build.config_hash,draft.contentHash+draft.inputHash,occurrence])));
- const reusable=new Set([pointIds[0]!,pointIds[256]!]);
+ const occurrences=new Map<string,number>();
+ const pointIds=drafts.map(draft=>{
+  const key=draft.contentHash+draft.inputHash,occurrence=occurrences.get(key)??0;
+  occurrences.set(key,occurrence+1);
+  return digest(JSON.stringify([source.type,source.id,build.snapshot.pointIdentityHash??build.config_hash,key,occurrence]));
+ });
+ const previous=options.previous;
+ const reusable=new Set(previous
+  ? previous.build.config_hash===build.config_hash?previous.pointIds:[]
+  : options.reuse===false?[]:pointIds.filter((_,ordinal)=>ordinal===0||ordinal===256));
  const stored:Array<{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string}>=options.planned
-  ? [drafts.at(-1)!].map(draft=>({ordinal:draft.ordinal,point_id:pointIds[draft.ordinal]!,source_start:draft.start,source_end:draft.end,content_hash:options.changedHash?'changed':draft.contentHash,index_status:'pending'})):[];
+  ? [drafts.at(-1)!].map(draft=>({ordinal:options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[draft.ordinal]!,source_start:draft.start,source_end:draft.end,content_hash:options.changedHash?'changed':draft.contentHash,index_status:'pending'})):[];
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
   if(query.startsWith('SELECT * FROM kb_')&&query.includes('AND task_id=$4'))return {rows:[build],rowCount:1};
@@ -64,20 +85,31 @@ function fixture(mode:IndexMode,options:{count?:number;failBatch?:number;leaseLo
   }
   if(query.startsWith('SELECT * FROM kb_')&&query.includes("index_status<>'ready'"))return {rows:stored.filter(row=>row.index_status!=='ready'),rowCount:stored.length};
   if(query.startsWith('UPDATE kb_')&&query.includes("SET index_status='ready'"))for(const row of stored)if((values[1] as string[]).includes(row.point_id))row.index_status='ready';
+  if(previous&&query.startsWith('SELECT * FROM kb_')&&query.includes('NOT published AND cleanup_status')){
+   return {rows:[previous.build],rowCount:1};
+  }
+  if(previous&&query.startsWith('SELECT c.point_id')){
+   expect(query).toContain("lb.status IN ('pending','indexing','ready') AND lb.config_hash=$2 AND lb.source_revision=$3");
+   expect(values).toEqual([previous.build.id,previous.build.config_hash,source.revision]);
+   const protectedIds=new Set(values[1]===build.config_hash?stored.map(row=>row.point_id):[]);
+   const rows=previous.pointIds.filter(id=>!protectedIds.has(id)).map(point_id=>({point_id}));
+   return {rows,rowCount:rows.length};
+  }
   if(query.startsWith('SELECT 1 FROM kb_')||query.startsWith('SELECT * FROM kb_')||query.startsWith('UPDATE kb_')||['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
  const pool={options:{},query:sql,connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
  const upsert=vi.fn<(points:readonly IndexPoint[])=>Promise<void>>(async()=>{}),close=vi.fn(async()=>{});
- const common={ensureReady:async()=>{},upsert,deletePoints:async()=>{},close,searchKeyword:async()=>[]};
+ const deletePoints=vi.fn<(ids:readonly string[])=>Promise<void>>(async()=>{});
+ const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
  const index=mode==='hybrid'?{...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]}:{...common,kind:'keyword' as const};
  vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:false,format:'markdown'});
  vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts});
- const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
  const embed=vi.fn(async(texts:string[])=>texts.map(()=>[1,0]));
- const jobs=new KnowledgeIndexJobs(pool,settings,{index:()=>index,tokenizer:async()=>tokenizer,embedding:()=>({model:'fixture',dimensions:2,embed})});
+ const embedding=vi.fn<(snapshot:KbSnapshot)=>EmbeddingAdapter>(()=>({model:'fixture',dimensions:2,embed}));
+ const jobs=new KnowledgeIndexJobs(pool,settings,{index:()=>index,tokenizer:async()=>tokenizer,embedding});
  const attempt={task:{id:build.task_id,user_id:source.userId,workspace_id:source.workspaceId??null},owner:'owner',version:1,attempt:1} as Attempt;
- return {run:()=>jobs.executeBuild(build.id,attempt,sourceType),sql,inserts,reuses,stored,pointIds,reusable,upsert,embed,close,build};
+ return {run:()=>jobs.executeBuild(build.id,attempt,sourceType),sql,inserts,reuses,stored,pointIds,reusable,upsert,embed,embedding,close,deletePoints,build};
 }
 
 it('batches repeated content asset chunks across boundaries while reusing only returned owned points',async()=>{
@@ -115,4 +147,71 @@ it('resumes the persisted pending ordinal and still rejects a changed plan befor
  expect(f.inserts).toEqual([]);expect(f.upsert.mock.calls.flatMap(([points])=>points.map(point=>point.id))).toEqual([f.pointIds[512]]);
  const changed=fixture('hybrid',{planned:true,changedHash:true});await expect(changed.run()).rejects.toMatchObject({code:'KB_PLAN_CHANGED'});
  expect(changed.upsert).not.toHaveBeenCalled();
+});
+
+it('publishes both searchable paragraphs with exact source offsets and omits a bare URL',async()=>{
+ const body='正文\n\nhttps://example.org/a\n\n尾段';
+ const drafts=await realDrafts(body,'hybrid');
+ const f=fixture('hybrid',{body,drafts,reuse:false});
+ await f.run();
+ expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual(['正文\n\n','尾段']);
+ expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual(['正文\n\n','尾段']);
+ expect(f.stored.map(row=>row.ordinal)).toEqual([0,1]);
+ expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
+});
+
+it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publishes a body containing only a URL without embedding or upsert (%s)',async body=>{
+ const drafts=await realDrafts(body,'hybrid');
+ const f=fixture('hybrid',{body,drafts,reuse:false});
+ await f.run();
+ expect(f.inserts).toHaveLength(0);
+ expect(f.embed).not.toHaveBeenCalled();
+ expect(f.upsert).not.toHaveBeenCalled();
+ expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
+ expect((await realDrafts(body,'keyword')).map(draft=>draft.content).join('')).toBe(body);
+});
+
+it.each([{legacyCount:3},{invalidOrdinal:true}])('fails a stale persisted plan before writing index points (%j)',async oldPlan=>{
+ const body='正文\n\nhttps://example.org/a\n\n尾段';
+ const drafts=await realDrafts(body,'hybrid');
+ const f=fixture('hybrid',{body,drafts,planned:true,...oldPlan});
+ await expect(f.run()).rejects.toMatchObject({code:'KB_PLAN_CHANGED',retryable:false});
+ expect(f.embed).not.toHaveBeenCalled();
+ expect(f.upsert).not.toHaveBeenCalled();
+});
+
+it.each([false,true])('only marks a partial hybrid build retryable if every failed item can retry (%s)',async retryable=>{
+ const body='正文\n\n尾段';
+ const drafts=await realDrafts(body,'hybrid');
+ if(!retryable)drafts[1]!.embeddingText=' ';
+ const f=fixture('hybrid',{body,drafts,reuse:false,maxRetries:0});
+ if(retryable)f.embed.mockRejectedValueOnce(new IndexingError('INDEX_EMBEDDING_FAILED',true));
+ await expect(f.run()).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable});
+ expect(f.stored.map(row=>row.index_status)).toEqual(retryable?['pending','pending']:['ready','pending']);
+ expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(false);
+});
+
+it.each([false,true])('reuses four sections under new indexing settings and retires only obsolete points (%s)',async changeSection=>{
+ const original='# A\n第一节\n\n# B\n第二节\n\n# C\n第三节\n\n# D\n第四节';
+ const settings=config();
+ settings.rag.indexingConcurrency=1;
+ const prior=snapshotForSource(settings,'content_asset','markdown');
+ const first=fixture('hybrid',{body:original,drafts:await realDrafts(original,'hybrid'),snapshot:prior,reuse:false});
+ await first.run();
+ expect(first.embed.mock.calls.flatMap(([inputs])=>inputs)).toHaveLength(4);
+
+ settings.rag.indexingConcurrency=3;
+ const requested=snapshotForSource(settings,'content_asset','markdown');
+ // The scheduler records the requested execution settings under the compatible identity.
+ const snapshot={...requested,configHash:prior.configHash,pointIdentityHash:prior.pointIdentityHash};
+ const body=changeSection?original.replace('第三节','第三节更新'):original;
+ const f=fixture('hybrid',{body,drafts:await realDrafts(body,'hybrid'),snapshot,previous:{
+  build:{...first.build,id:'old-build',source_revision:'old-revision',status:'superseded'},
+  pointIds:first.stored.map(row=>row.point_id),
+ }});
+ await f.run();
+ expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toHaveLength(changeSection?1:0);
+ expect(f.stored.map(row=>row.point_id).filter(id=>first.pointIds.includes(id))).toHaveLength(changeSection?3:4);
+ expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith(changeSection?[first.pointIds[2]]:[]);
+ if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:requested.indexing}));
 });

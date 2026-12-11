@@ -1,54 +1,23 @@
 {
   "version": 1,
-  "id": "20261211-bailian-private-embedding",
-  "baseRevision": "b453418044789bbfe5c11da74254493e605f9720",
+  "id": "20261211-rag-index-reuse",
+  "baseRevision": "a883d977a4109ccead89be4e7e6c00d4208427bf",
   "services": [
     "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261211-rag-index-reuse/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "兼容既有百炼模型的两种返回字段，向量空间保持一致。"
+      "reason": "保存及索引任务沿用当前表结构、任务载荷和向量集合。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "RAG_EMBEDDING_BASE_URL",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "RAG_EMBEDDING_API_KEY",
-        "operation": "change",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "NO_PROXY",
-        "operation": "change",
-        "roles": [
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [],
-    "verifyFile": "scripts/release/changes/20261211-bailian-private-embedding/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -63,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 和 Worker 读取百炼私网返回的向量序号。",
-    "steps": "校验现有私网连接配置，然后依次滚动 Worker 和 API，复测知识库入库及检索。",
-    "recovery": "先复核实际容器和业务空间配置，保留原始资产并重试其索引。"
+    "impact": "Worker 减少索引正文回读和重复写入，API 修正长文保存、索引复用和资产搜索排序。",
+    "steps": "只读核对现有索引表，依次滚动 Worker 与 API，随后用 HuoX 测试资产索引、检索和引用。",
+    "recovery": "先核对 test 当前成功快照、容器和索引任务，再按标准发布流程恢复受影响角色。"
   },
   "smoke": "health"
 }

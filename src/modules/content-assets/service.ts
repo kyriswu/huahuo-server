@@ -822,9 +822,27 @@ export class ContentAssetService {
   if(!input.query.trim())throw new DomainError(400,'SEARCH_QUERY_EMPTY');
   if(!this.ragQuery)throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');
   const result=(input.ownerKinds?.length&&!input.ownerKinds.includes('content_asset'))||(input.contentAssetParts?.length&&!input.contentAssetParts.includes('raw'))?{results:[]}:await this.ragQuery.query(scope,{query:input.query,mode,sourceType:'content_asset',topK:Math.min(30,input.limit??20),filters:input});
-  const ids=[...new Set(result.results.map(r=>String(r.documentKey)))];
-  const contentAssets=await transaction(this.pool,async tx=>{await assertScope(tx,scope);return (await tx.query("SELECT asset.content_asset_id,asset.title,asset.updated_at FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",[ids,scope.userId])).rows;});
-  const results=contentAssets.flatMap(asset=>{const hit=result.results.find(r=>r.documentKey===asset.content_asset_id);return hit?[{ownerRef:{kind:'content_asset',id:asset.content_asset_id},revisionId:hit.revisionId,part:'raw',path:`content-assets/${asset.content_asset_id}.md`,title:asset.title,updatedAt:asset.updated_at.toISOString(),matchMode:mode,score:Number(hit.rerankScore??(mode==='hybrid'?hit.rrfScore:hit.keywordScore)),staleSource:false}]:[];});
+  const firstHits=new Map<string,Record<string,unknown>>();
+  for(const hit of result.results){
+   if(typeof hit.documentKey==='string'&&!firstHits.has(hit.documentKey))firstHits.set(hit.documentKey,hit);
+  }
+  const ids=[...firstHits.keys()];
+  const contentAssets=ids.length?await transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   return (await tx.query<{content_asset_id:string;title:string;updated_at:Date}>(
+    "SELECT asset.content_asset_id,asset.title,asset.updated_at FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",
+    [ids,scope.userId],
+   )).rows;
+  }):[];
+  const assetsById=new Map(contentAssets.map(asset=>[asset.content_asset_id,asset]));
+  const results=[...firstHits].flatMap(([id,hit])=>{
+   const asset=assetsById.get(id);
+   return asset?[{
+    ownerRef:{kind:'content_asset',id},revisionId:hit.revisionId,part:'raw',path:`content-assets/${id}.md`,
+    title:asset.title,updatedAt:asset.updated_at.toISOString(),matchMode:mode,
+    score:Number(hit.rerankScore??(mode==='hybrid'?hit.rrfScore:hit.keywordScore)),staleSource:false,
+   }]:[];
+  });
   return {mode,queryFingerprint:sha(`${scope.userId}:${normalize(input.query)}`),keywordReadiness:'current',vectorReadiness:mode==='hybrid'?'current':'unavailable',vectorStatus:mode==='hybrid'?'ready':'unavailable',contentCursor:String((await this.pool.query('SELECT next_cursor FROM account_content_state WHERE user_id=$1',[scope.userId])).rows[0]?.next_cursor??0),results};
  }
  async createContentAssetRelation(scope:Scope,id:string,input:{targetContentAssetId:string;relationType:string;rationale:string},key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.create',key,{id,...input},async()=>{if(!['references','supports','contradicts','related'].includes(input.relationType)||input.targetContentAssetId===id)throw new DomainError(400,'RELATION_INVALID');const ok=await tx.query("SELECT asset.content_asset_id FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",[[id,input.targetContentAssetId],scope.userId]);if(ok.rowCount!==2)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');const rid=randomUUID();await tx.query('INSERT INTO content_asset_relations(relation_id,user_id,source_content_asset_id,target_content_asset_id,relation_type,rationale,etag) VALUES($1,$2,$3,$4,$5,$6,$7)',[rid,scope.userId,id,input.targetContentAssetId,input.relationType,input.rationale,`"relation-${rid}-1"`]);return {relationId:rid,relationType:input.relationType,origin:'explicit',source:{contentAssetId:id,part:'raw'},target:{contentAssetId:input.targetContentAssetId,part:'raw'},rationale:input.rationale,version:1,etag:`"relation-${rid}-1"`};});});}
