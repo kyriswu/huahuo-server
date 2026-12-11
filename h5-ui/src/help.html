@@ -1,0 +1,1002 @@
+<div class="progress-bar" id="progressBar" aria-hidden="true"></div>
+
+<!-- Top Navigation Bar -->
+<header class="mast">
+  <div class="frame">
+    <a class="brand" href="#top" aria-label="无限花火使用说明首页">
+      <img alt="无限花火" width="30" height="30" data-help-logo>
+      <span>无限花火</span>
+      <span class="brand-badge">使用说明</span>
+    </a>
+    <div class="mast-actions">
+      <a class="icon-btn desktop-only" href="#faq">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        常见问题
+      </a>
+      <button class="icon-btn" type="button" id="focusSearchBtn" aria-label="搜索说明">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        搜索
+      </button>
+      <button class="icon-btn mobile-only" type="button" id="openDrawerBtn" aria-label="打开章节目录" aria-controls="mobileDrawer" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        目录
+      </button>
+    </div>
+  </div>
+</header>
+
+<!-- Mobile Slide-over TOC Drawer -->
+<div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+<aside class="drawer-panel" id="mobileDrawer" aria-label="章节目录" aria-hidden="true">
+  <div class="drawer-head">
+    <span>章节目录</span>
+    <button class="drawer-close" type="button" id="closeDrawerBtn" aria-label="关闭目录">×</button>
+  </div>
+  <div class="drawer-body" id="mobileTocBody"></div>
+</aside>
+
+<!-- Hero Banner -->
+<section class="hero">
+  <div class="frame">
+    <div class="hero-inner">
+      <div class="hero-kicker">
+        <span>无限花火 App · 用户帮助中心</span>
+      </div>
+      <h1>有哪一步卡住了？<br class="mobile-br">这里都能查到</h1>
+      <p class="hero-lead">从 5 分钟新手上手、录音卡同步、数字孪生养成，到每天的今日选题与 AI 写稿改稿——这份说明覆盖无限花火完整体验，随时翻查。</p>
+      <div class="hero-meta">
+        <span>适用版本：无限花火 App V1.0</span>
+        <span>配套硬件：擢科 AI 录音卡（可选）</span>
+        <span>更新：2026 年 12 月</span>
+      </div>
+
+      <!-- Live Search -->
+      <div class="search-wrap" role="search">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="searchInput" class="search-input" type="search" placeholder="搜功能或问题：录音卡、声纹、清理缓存…" autocomplete="off" aria-label="搜索使用说明与常见问题">
+        <button id="searchClear" class="search-clear" type="button" aria-label="清空搜索">×</button>
+        <div id="searchResults" class="search-results" role="region" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <!-- Quick Jump Horizontal Pills -->
+    <nav class="quick-pills" aria-label="快捷入口">
+      <a class="pill pill-hot" href="#quickstart">5 分钟上手</a>
+      <a class="pill" href="#today-topics">今日选题</a>
+      <a class="pill" href="#assets">我的资产</a>
+      <a class="pill" href="#recorder-card">录音卡同步</a>
+      <a class="pill" href="#digital-twin">数字孪生与定位</a>
+      <a class="pill" href="#ai-chat">AI 对话</a>
+      <a class="pill" href="#free-write">自由创作</a>
+      <a class="pill" href="#external-world">外部世界</a>
+      <a class="pill" href="#knowledge-graph">知识图谱</a>
+      <a class="pill" href="#settings">个人中心与设置</a>
+      <a class="pill" href="#faq">常见问题 FAQ</a>
+    </nav>
+  </div>
+</section>
+
+<!-- Main Content Grid -->
+<main class="frame">
+  <div class="layout">
+    <!-- Desktop Sticky TOC -->
+    <aside class="sidebar" aria-label="章节目录">
+      <div id="desktopTocBody">
+        <div class="toc-group-title">新手入门</div>
+        <ul class="toc-list">
+          <li><a href="#intro">认识无限花火</a></li>
+          <li><a href="#quickstart">5 分钟快速上手</a></li>
+        </ul>
+        <div class="toc-group-title">核心功能详解</div>
+        <ul class="toc-list">
+          <li><a href="#today-topics">1. 今日选题</a></li>
+          <li><a href="#assets">2. 我的资产与纲要</a></li>
+          <li><a href="#recorder-card">3. 录音卡连接与同步</a></li>
+          <li><a href="#digital-twin">4. 数字孪生与定位</a></li>
+          <li><a href="#ai-chat">5. AI 对话与记住</a></li>
+          <li><a href="#free-write">6. 自由创作与 AI 工具</a></li>
+          <li><a href="#external-world">7. 外部世界</a></li>
+          <li><a href="#knowledge-graph">8. 知识图谱</a></li>
+          <li><a href="#settings">9. 个人中心、声纹与账号</a></li>
+        </ul>
+        <div class="toc-group-title">答疑与支持</div>
+        <ul class="toc-list">
+          <li><a href="#faq">常见问题 FAQ</a></li>
+          <li><a href="#contact">联系我们</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <!-- Document Article -->
+    <article id="docArticle">
+
+      <!-- Section: Intro -->
+      <section class="doc-section" id="intro" data-section-title="认识无限花火">
+        <div class="section-eyebrow">新手入门</div>
+        <h2>认识无限花火</h2>
+        <p><strong>无限花火</strong>专为内容创作者打造，重点帮你解决创作里最卡壳的两件事：</p>
+        <ul>
+          <li><strong>不知道拍什么、写什么</strong>：每天早上 7 点，结合你的定位、近期真实热点和日常积累，为你准备好可以直接开拍的「今日选题」。</li>
+          <li><strong>有选题却写不出像自己的稿子</strong>：把你平时聊过的话、录下的经历和攒下的素材沉淀为「数字孪生」，让 AI 真正理解你的观点与说话方式，写出来的稿子有你自己的味道。</li>
+        </ul>
+
+        <div class="callout callout-warm">
+          <div class="callout-title">没有录音卡也能用吗？</div>
+          <p><strong>完全可以独立使用。</strong>没有购买或绑定录音卡，也能用手机录音、上传文件、收藏链接、看选题和写稿。如果你搭配了<strong>擢科 AI 录音卡</strong>，日常会议、客户沟通和随口灵感可以随时一键记录，回到手机后自动同步并转写整理。</p>
+        </div>
+
+        <h3>30 秒读懂 4 个核心词</h3>
+        <div class="card-grid">
+          <div class="concept-card">
+            <div class="concept-head">
+              <span class="concept-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
+              <h4>资产</h4>
+            </div>
+            <p>存进花火里的所有内容——录音卡录音、手机录音、上传的音视频/文档/图片、网页链接和自由创作稿件，都统称「资产」，在「我的资产」统一管理。</p>
+          </div>
+          <div class="concept-card">
+            <div class="concept-head">
+              <span class="concept-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+              <h4>资产用途</h4>
+            </div>
+            <p>决定这份资产能不能用来“养”你的数字孪生。只有<strong>「本人真实信息」</strong>和<strong>「仅作参考」</strong>两个选项，可在资产详情页随时切换。</p>
+          </div>
+          <div class="concept-card">
+            <div class="concept-head">
+              <span class="concept-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg></span>
+              <h4>数字孪生</h4>
+            </div>
+            <p>花火为你沉淀的个人认知档案，包含 5 个本人维度和 2 个 AI 自主学习维度；定位单独放在数字孪生入口里，用得越久越懂你。</p>
+          </div>
+          <div class="concept-card">
+            <div class="concept-head">
+              <span class="concept-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></span>
+              <h4>今日选题 / 外部世界</h4>
+            </div>
+            <p>「今日选题」是每天早上为你筛好的可拍题目；「外部世界」是追踪行业动态、挑好书和优质长文的订阅信息流。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section: Quickstart -->
+      <section class="doc-section" id="quickstart" data-section-title="5 分钟快速上手">
+        <div class="section-eyebrow">新手必看</div>
+        <h2>5 分钟快速上手</h2>
+        <p>首次打开无限花火，按下面 4 步走完，就能立刻跑通从「记录素材」到「写出第一篇像自己的稿子」的完整闭环。</p>
+
+        <div class="stepper">
+          <div class="step-card">
+            <div class="step-num">01</div>
+            <h3>登录账号与首次引导</h3>
+            <p>支持<strong>本机号码一键登录</strong>，或切换<strong>手机号 + 短信验证码登录</strong>（未注册手机号验证后自动创建账号）。</p>
+            <ul>
+              <li><strong>有录音卡</strong>：按提示打开蓝牙绑定，绑卡成功后<strong>随卡会员立即生效</strong>，随后可录入「声纹绑定」（可立即录或先跳过），再进入「基础定位」。</li>
+              <li><strong>暂未购卡</strong>：直接跳过绑卡进入「基础定位」；日后买了录音卡随时到左侧抽屉补绑，同样自动获赠会员。</li>
+            </ul>
+            <div class="shot-slot" data-shot="S01">
+              <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+              <div class="shot-body">
+                <div class="shot-meta"><span class="shot-id">S01</span><span class="shot-label">建议截图位 · 登录与首次绑卡引导</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+                <p class="shot-desc">展示一键登录页与「录音卡绑定成功 · 获赠会员生效」提示页（脱敏手机号）。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">02</div>
+            <h3>存入你的第一份资产</h3>
+            <p>选你最顺手的方式把内容放进花火：用手机或录音卡录一段想法、从首页导入音视频 / 图片 / PDF 等文件、粘贴公开网页链接，或直接在「自由创作」里写草稿。</p>
+            <p>保存成功后内容立即出现在首页顶部<strong>「我的资产」</strong>，音频、视频、文档与公开链接还会自动生成逐字稿或纲要。</p>
+            <div class="shot-slot" data-shot="S02">
+              <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+              <div class="shot-body">
+                <div class="shot-meta"><span class="shot-id">S02</span><span class="shot-label">建议截图位 · 首页双 Tab 与新建上传入口</span><span class="shot-ratio">推荐 4:3 局部截屏</span></div>
+                <p class="shot-desc">标注首页顶部「今日选题｜我的资产」切换条以及新建/上传资产按钮位置。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">03</div>
+            <h3>完成定位，并点「确认并采用」</h3>
+            <p>先花 1 分钟答完「基础定位」简短问卷（首题选择目前是否有具体业务），生成基础定位报告；想让选题和文风更贴合你，可到<strong>「数字孪生 → 定位」</strong>和 AI 做一次<strong>「深度定位」</strong>。</p>
+            <p><strong>关键一步</strong>：报告生成后请一定点击底部<strong>「确认并采用」</strong>，只有确认采用后，每天的「今日选题」和 AI 写稿才会正式按这份定位生效。</p>
+            <div class="shot-slot" data-shot="S03">
+              <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+              <div class="shot-body">
+                <div class="shot-meta"><span class="shot-id">S03</span><span class="shot-label">建议截图位 · 定位报告确认采用</span><span class="shot-ratio">推荐 4:3 局部截屏</span></div>
+                <p class="shot-desc">高亮标注定位报告底部的「确认并采用」按钮与顶部进度条（75% → 100%）。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">04</div>
+            <h3>挑一道选题，写出像你的第一篇稿子</h3>
+            <p>回到首页默认的<strong>「今日选题」</strong>，点开一道有共鸣的题，点击底部<strong>「AI 对话」</strong>让花火结合你的真实经历和口吻写出初稿；需要逐段打磨时，到<strong>「自由创作」</strong>使用 7 项 AI 工具精修保存。</p>
+            <div class="shot-slot" data-shot="S04">
+              <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+              <div class="shot-body">
+                <div class="shot-meta"><span class="shot-id">S04</span><span class="shot-label">建议截图位 · 从今日选题进入 AI 对话出稿</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+                <p class="shot-desc">展示点开「今日选题」详情 → 点击「AI 对话」生成初稿的连贯画面。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 1: Today Topics -->
+      <section class="doc-section" id="today-topics" data-section-title="1. 今日选题">
+        <div class="section-eyebrow">功能详解 · 01</div>
+        <h2>今日选题：每天早上 7 点，打开就有能拍的题</h2>
+        <p>打开无限花火 App，首页默认就是<strong>「今日选题」</strong>，顶部可在<strong>「今日选题｜我的资产」</strong>之间一键切换。</p>
+        <p>服务器每天凌晨结合你<strong>已采用的定位</strong>、<strong>数字孪生</strong>里有依据的个人条目以及<strong>「我的资产」</strong>为你筛选题目，<strong>早上 7 点准时分发</strong>。同一天反复打开，看到的都是当天这一批稳定筛选好的内容，方便随时回来挑题。</p>
+
+        <div class="triple-grid">
+          <div class="mini-card">
+            <span class="mini-card-tag">顶部快报卡</span>
+            <h4>时事热点切入</h4>
+            <p>基于近 72 小时真实热点榜单并核验原文后切入，标明热点来源，适合追热点、抢时效。</p>
+          </div>
+          <div class="mini-card">
+            <span class="mini-card-tag">时间轴清单</span>
+            <h4>时效性需求切入</h4>
+            <p>贴合季节变化、行业节点、目标人群当下阶段与临近任务，回应受众眼下最紧迫的问题。</p>
+          </div>
+          <div class="mini-card">
+            <span class="mini-card-tag">系列合集卡</span>
+            <h4>长青系列内容</h4>
+            <p>围绕长期问题与你自己的真实经历、方法沉淀，方便连续拍成个人代表作系列。</p>
+          </div>
+        </div>
+
+        <h3>看到合适的选题怎么做？</h3>
+        <ul>
+          <li><strong>先存进素材库</strong>：点保存到「我的资产」，选题会存为资产（默认用途为「仅作参考」），方便后续排期。</li>
+          <li><strong>直接找 AI 写稿</strong>：点底部<strong>「AI 对话」</strong>找素材、聊角度或出完整口播稿。下次再从这道选题详情进「AI 对话」，<strong>之前的聊天记录都在</strong>，直接接着聊。</li>
+          <li><strong>顶部提示未采用定位 / 条数较少时</strong>：未采用定位时，页首会提供「采用定位」和「完善定位」快捷入口。花火会自动合并重复题、淘汰没依据或硬凑的题；如果某天筛出的条数偏少，按页尾提示去完善深度定位或在「我的资产」多放些素材即可。</li>
+        </ul>
+
+        <div class="shot-slot" data-shot="S05">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S05</span><span class="shot-label">建议截图位 · 今日选题三类卡片</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">展示首页顶部横向热点快报卡、时效性需求时间轴清单，以及下方长青系列合集卡。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S06">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S06</span><span class="shot-label">建议截图位 · 单条选题详情页</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">展示要讲的问题、出题依据、讲述角度以及底部的「保存到我的资产」与「AI 对话」按钮。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 2: My Assets -->
+      <section class="doc-section" id="assets" data-section-title="2. 我的资产与纲要">
+        <div class="section-eyebrow">功能详解 · 02</div>
+        <h2>我的资产：把录音、文件、链接与稿件统一管起来</h2>
+        <p>从首页顶部切到<strong>「我的资产」</strong>，所有来源的内容都在这里集中查看、整理和调用。</p>
+
+        <h3>五类资产分别能看什么、改什么？</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>资产类型</th>
+                <th>详情页可以看到什么</th>
+                <th>支持直接编辑</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>音视频</strong><br><span class="cell-sub">录音卡 / 手机录音 / 上传音视频</span></td>
+                <td>顶部播放原音（视频自动提取并保存音轨），下方看「内容（逐字稿）」「纲要」「深度洞察」</td>
+                <td>逐字稿（逐段改字、改说话人）、纲要</td>
+              </tr>
+              <tr>
+                <td><strong>图片 / 拍照</strong></td>
+                <td>顶部原图可点开放大，「内容」显示识别出的文字，可看「纲要」「深度洞察」</td>
+                <td>识别出的文字内容</td>
+              </tr>
+              <tr>
+                <td><strong>公开链接 / 外部世界沉淀</strong></td>
+                <td>顶部保留原链接、平台标识和标题，下方查看解析正文、「纲要」「深度洞察」</td>
+                <td>导入后的正文、纲要（原链接保留）</td>
+              </tr>
+              <tr>
+                <td><strong>自由创作 / 文本</strong></td>
+                <td>标题、正文与插图；按需手动生成「纲要」「深度洞察」</td>
+                <td>标题、正文、插图、已生成纲要</td>
+              </tr>
+              <tr>
+                <td><strong>本地文档 / 文件</strong><br><span class="cell-sub">PDF / Word / Excel / TXT / MD</span></td>
+                <td>详情页按原排版只读预览原件；后台自动解析正文供检索与生成纲要</td>
+                <td>原件只读（详情页不支持改原文件文字）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">注：各类资产生成的「深度洞察」均为只读展示，可在深度洞察页签下点「AI 对话」继续围绕该洞察追问。</p>
+
+        <h3>录音详情页：逐段改错字，音字始终对齐</h3>
+        <ul>
+          <li><strong>逐段修改逐字稿</strong>：发现某一段人名或专词转错了，直接点那一段修改并保存。保存后只更新该段文字，<strong>原始录音和各段时间点全部保留</strong>。点改过的段落仍可精准回听当时原声；拖动进度条后文字自动跟到对应段落，单独翻看文字时播放位置不会跳走。</li>
+          <li><strong>修改说话人</strong>：开通会员并录过声纹后会自动标记人名，未匹配时标为「说话人一」「说话人二」。你可以只改这一处，也可以<strong>批量更正当前录音中同一人的所有标记</strong>（不会误改其他录音）。</li>
+        </ul>
+
+        <h3>智能纲要、8 类场景模板与深度洞察</h3>
+        <p>音频转写后，或文档、链接、图片解析成功后，会自动生成<strong>「智能纲要」</strong>（自由创作稿件由你主动点击生成）。「智能纲要」会自动识别内容所属场景，直接按对应结构输出；图片哪怕没有文字，只要完成了画面解读也能出纲要。</p>
+        <div class="pill-row pill-row-spaced">
+          <span class="tag-chip accent">智能纲要（自动匹配）</span>
+          <span class="tag-chip">灵感记录</span>
+          <span class="tag-chip">个人自述</span>
+          <span class="tag-chip">个人复盘</span>
+          <span class="tag-chip">客户沟通</span>
+          <span class="tag-chip">工作会议</span>
+          <span class="tag-chip">人物访谈</span>
+          <span class="tag-chip">知识学习</span>
+          <span class="tag-chip">创作内容</span>
+          <span class="tag-chip">通用纲要</span>
+        </div>
+        <ul>
+          <li><strong>「切换」vs「整理／重新整理」</strong>：在模板面板里，如果当前原文已经用该模板生成过结果，点<strong>「切换」</strong>会直接切回已有结果，不重复消耗 AI；点<strong>「整理／重新整理」</strong>才会发起新的 AI 生成。</li>
+          <li><strong>选错模板也有贴心提示</strong>：如果不小心把参数表选成了「知识学习」，系统不会直接拒答，而是在标题下方给出一条简短「模板提示」并推荐 1 个更合适的模板，同时基于现有信息给出克制忠实的整理。</li>
+          <li><strong>纲要失败可单独重试</strong>：如果某次纲要生成失败，原音仍可播放、逐字稿仍可查看，单独重试纲要即可。</li>
+        </ul>
+
+        <h3>用资产夹、标签和「资产用途」理顺素材库</h3>
+        <ul>
+          <li><strong>资产夹</strong>：每份资产<strong>只能属于一个资产夹</strong>，未指定时自动存进默认资产夹<strong>「未分类」</strong>。删除自己创建的资产夹时，<strong>里面的资产全部安全保留</strong>并回到「未分类」。</li>
+          <li><strong>标签</strong>：一份资产可以打多个标签。你手动添加的标签（如「未拍」「待整理」）和 AI 自动生成的标签分开管理、<strong>AI 绝不覆盖你的手动标签</strong>，展示与搜索时两者平级。</li>
+          <li><strong>资产用途（决定是否写入数字孪生）</strong>：
+            <ul>
+              <li><strong>录音卡自动同步</strong>的录音 → 默认<strong>「本人真实信息」</strong>。</li>
+              <li><strong>手机录音、主动上传文件/图片/视频、公开链接、外部世界沉淀、聊天保存、选题保存和自由创作</strong> → 默认<strong>「仅作参考」</strong>。</li>
+              <li>随时可以在资产详情页切换：改为「本人真实信息」后，文档、图片等各类资产也会提取本人信息写入数字孪生；改回「仅作参考」则停止后续蒸馏。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <div class="shot-slot" data-shot="S07">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S07</span><span class="shot-label">建议截图位 · 音视频资产详情页</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">标注顶部原音播放器、逐字稿逐段编辑、说话人批量改名，以及「资产用途」切换位置。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S08">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S08</span><span class="shot-label">建议截图位 · 纲要模板选择面板</span><span class="shot-ratio">推荐 4:3 局部截屏</span></div>
+            <p class="shot-desc">展示智能纲要与八类场景模板，突出「切换」与「整理／重新整理」按钮区别。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S09">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S09</span><span class="shot-label">建议截图位 · 图片 / 公开链接 / 本地文档详情对比</span><span class="shot-ratio">推荐 16:9 三屏拼图</span></div>
+            <p class="shot-desc">并排展示图片识字改字、公开链接保留出处、本地文档只读预览三种详情页。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S10">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S10</span><span class="shot-label">建议截图位 · 资产夹与标签管理</span><span class="shot-ratio">推荐 4:3 局部截屏</span></div>
+            <p class="shot-desc">展示「未分类」与自建资产夹切换，以及手动标签与 AI 标签同屏搜索效果。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 3: Recorder Card -->
+      <section class="doc-section" id="recorder-card" data-section-title="3. 录音卡连接与同步">
+        <div class="section-eyebrow">功能详解 · 03</div>
+        <h2>录音卡连接与同步：随身记录，回到手机自动整理</h2>
+        <p>配套的<strong>擢科 AI 录音卡</strong>与无限花火 App 深度协同，让日常对话、会议和灵感不用手动导出就能自动沉淀成资产。</p>
+
+        <h3>首次绑定、补绑与随卡会员</h3>
+        <ul>
+          <li><strong>首次登录绑卡</strong>：按引导授权蓝牙并选择你的录音卡完成绑定，绑定成功后<strong>随卡会员立即生效</strong>，接着可录声纹并完成基础定位。</li>
+          <li><strong>日后补绑</strong>：点首页左上角个人图标打开左侧抽屉，在录音卡卡片点<strong>「连接设备」</strong>即可补绑；补绑成功直接获赠会员，不强行打断去录声纹或做定位。</li>
+          <li><strong>一对一安全绑定</strong>：一张录音卡同一时间只绑定一个账号，避免多人误连；转让或换号前，需由原账号先解绑。</li>
+        </ul>
+
+        <h3>蓝牙优先自动连，大文件手动切「Wi-Fi传输」</h3>
+        <ul>
+          <li><strong>打开 App 自动连接与同步</strong>：绑定后，只要手机蓝牙开启且录音卡在附近，打开 App 会<strong>优先通过蓝牙自动连接</strong>并自动将未同步录音上传至服务器，随后自动转写并生成纲要。断开、离远或重启 App 后也会自动重连补传。</li>
+          <li><strong>手动加速「Wi-Fi传输」</strong>：遇到时长较长的大录音，可以在传输进度旁手动切换<strong>「Wi-Fi传输」</strong>（连接录音卡热点加速传到手机）。即使连热点期间手机暂时没外网，文件也会先安全保存在手机缓存里，恢复联网后自动续传到云端，不会重复扣费。</li>
+        </ul>
+
+        <h3>一看就懂：录音卡 6 种实时状态</h3>
+        <div class="state-grid">
+          <div class="state-card">
+            <div class="state-label"><span class="dot"></span>未连接</div>
+            <p>显示「连接设备」，未绑卡用户可由此完成补绑。</p>
+          </div>
+          <div class="state-card">
+            <div class="state-label"><span class="dot red"></span>录音中</div>
+            <p>红点与声波提示；<strong>录音期间不打断、不传文件</strong>，录完自动续传。</p>
+          </div>
+          <div class="state-card">
+            <div class="state-label"><span class="dot green"></span>已全部传输</div>
+            <p>卡内新录音均已安全到云端，点「查看文件」可浏览。</p>
+          </div>
+          <div class="state-card">
+            <div class="state-label"><span class="dot"></span>无录音</div>
+            <p>当前卡内暂无录音文件，随时可按下录音卡开始记录。</p>
+          </div>
+          <div class="state-card">
+            <div class="state-label"><span class="dot orange"></span>文件待传输</div>
+            <p>有待同步录音，靠近手机自动上传，也可点进去手动触发。</p>
+          </div>
+          <div class="state-card">
+            <div class="state-label"><span class="dot blue"></span>文件传输中</div>
+            <p>实时显示传输进度条，可随时点<strong>「Wi-Fi传输」</strong>加速。</p>
+          </div>
+        </div>
+
+        <!-- Built-in 3-Layer Storage Diagram -->
+        <div class="diagram-box" data-shot="S13">
+          <div class="diagram-title">三层存储安全链路（录音绝不轻易丢失 · 编号 S13）</div>
+          <div class="storage-flow">
+            <div class="storage-node">
+              <strong>① 录音卡内</strong>
+              <span>保底原始录音<br>日常同步保留原件</span>
+            </div>
+            <div class="storage-arrow">→</div>
+            <div class="storage-node">
+              <strong>② 手机缓存中转</strong>
+              <span>断网安全暂存<br>清缓存严禁删待传文件</span>
+            </div>
+            <div class="storage-arrow">→</div>
+            <div class="storage-node">
+              <strong>③ 云端「我的资产」</strong>
+              <span>自动转写与纲要<br>云端删除不触发重传</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout callout-safe">
+          <div class="callout-title">删云端、重导入与解绑的 3 条关键规则</div>
+          <p><strong>1. 删云端不丢卡内原件，也不会反复重传</strong>：在「我的资产」或录音卡主列表删除某条录音时，卡内原件仍保留，且下次连卡不会自动重传。<br>
+          <strong>2. 想把旧录音重新导回云端</strong>：进入「录音卡设置 → 卡内文件」手动勾选重新传输即可。<br>
+          <strong>3. 解绑会清空卡内录音</strong>：解绑前需保持已连接且停止录音/传输，二次确认解绑后将删除卡内全部录音，保护你的个人隐私；若录音卡丢失，请联系客服远程解绑。</p>
+        </div>
+
+        <div class="shot-slot" data-shot="S11">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S11</span><span class="shot-label">建议截图位 · 录音卡状态卡片</span><span class="shot-ratio">推荐 16:9 双卡拼图</span></div>
+            <p class="shot-desc">展示左侧抽屉里的录音卡卡片，重点突出「录音中」红点态与「文件传输中 · Wi-Fi传输」切换按钮。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S12">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S12</span><span class="shot-label">建议截图位 · 云端主列表 vs 卡内文件管理</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">直观对照录音卡一级主列表（已上传云端文件）与设置里的「卡内文件管理」（手动重传/删卡内原件）。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 4: Digital Twin & Positioning -->
+      <section class="doc-section" id="digital-twin" data-section-title="4. 数字孪生与定位">
+        <div class="section-eyebrow">功能详解 · 04</div>
+        <h2>数字孪生与定位：让 AI 真正懂你、像你说话</h2>
+        <p>你可以从首页顶部下拉、左侧抽屉「首页-我的 → 数字孪生」或「外部世界」页首进入<strong>「数字孪生」</strong>。</p>
+
+        <!-- Twin 5+2 Architecture Visual -->
+        <div class="twin-arch">
+          <div class="twin-row">
+            <div class="twin-row-head">
+              <span>独立入口：我的定位（基础定位 / 深度定位）</span>
+              <span class="twin-row-sub">决定给谁讲、讲什么，不计入 7 维度</span>
+            </div>
+            <p class="card-subnote">完整报告点「确认并采用」后生效；修改期间稳妥沿用上一版已采用报告。</p>
+          </div>
+          <div class="twin-row">
+            <div class="twin-row-head">
+              <span>5 个本人维度</span>
+              <span class="twin-row-sub">来自标为「本人真实信息」的资产蒸馏</span>
+            </div>
+            <div class="pill-row">
+              <span class="tag-chip accent">人生经历</span>
+              <span class="tag-chip accent">专业知识</span>
+              <span class="tag-chip accent">观点与洞察</span>
+              <span class="tag-chip accent">表达习惯</span>
+              <span class="tag-chip accent">方法与流程</span>
+            </div>
+          </div>
+          <div class="twin-row">
+            <div class="twin-row-head">
+              <span>2 个 AI 自主学习维度</span>
+              <span class="twin-row-sub">AI 结合定位消化拆解的外部认知条目（保留原作者出处）</span>
+            </div>
+            <div class="pill-row">
+              <span class="tag-chip">外部资讯（消化自「行业动态」）</span>
+              <span class="tag-chip">知识库藏（拆解自「行业知识」· 含学习材料源管理）</span>
+            </div>
+          </div>
+        </div>
+
+        <h3>把自己的资料“喂”进数字孪生，归属清清楚楚</h3>
+        <ul>
+          <li><strong>怎么提取（蒸馏）</strong>：录音卡同步的录音默认「本人真实信息」，转写后自动提取属于你的信息；手机录音、自己上传的复盘 PDF 或照片默认「仅作参考」，只要在详情页把用途改成<strong>「本人真实信息」</strong>，花火就会把其中属于你的部分写入数字孪生。</li>
+          <li><strong>绝不张冠李戴</strong>：客户或同事的经历永远归对方。比如访谈里客户说“我开店十年”，你说“建议先试销一周”，花火只会把你的试销建议写进本人维度；「外部资讯」和「知识库藏」同样严格保留原作者和出处，绝不会混写成你自己的经历。</li>
+          <li><strong>查出处、改内容、解冲突</strong>：
+            <ul>
+              <li>有录音发言支撑的条目，点<strong>「查看原话」</strong>直接跳回那一句听原声；其他条目点<strong>「查看依据」</strong>溯源。</li>
+              <li>发现哪条记错了或想补充，点页内<strong>「补充或修改」</strong>直接用自然语言跟 AI 说，更新后会标为「本人修改」或「本人补充」。</li>
+              <li>如果新录音和旧观点冲突，花火会聚合提醒你一次；你确认之前不会拿有冲突的新说法去出题或写稿。</li>
+            </ul>
+          </li>
+          <li><strong>管理「知识库藏」的学习源</strong>：不认同哪条外部认知，可单条「移出条目」；在「知识库藏」顶部打开二级<strong>「学习材料源管理」</strong>页，可区分查看「AI 自动精选」和「我手动添加」的书文，<strong>移出某份材料源时，它提炼出的所有条目会同步移出</strong>。</li>
+        </ul>
+
+        <h3>深度定位进度与修改规则</h3>
+        <ul>
+          <li>首次做深度定位聊到一半退出，进度停在 <strong>75%</strong>，下次点「定位」显示基础定位报告，点右上角「继续深度定位」回到你唯一的专用深度定位聊天。</li>
+          <li>完整报告生成但忘了点「确认并采用」就退出，下次进「定位」会弹提醒，点「去查看」回到聊天底部查看报告，点<strong>「确认并采用」</strong>后进度变为 <strong>100%</strong>。</li>
+          <li>以后随时可以点「继续修改」迭代深度报告；修改期间进度保持 100%，今日选题和写稿继续沿用上次确认的那版，直到新版点「确认并采用」才切换。</li>
+        </ul>
+
+        <div class="shot-slot" data-shot="S14">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S14</span><span class="shot-label">建议截图位 · 数字孪生主页面</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">完整呈现独立「定位」入口、5 个本人维度与 2 个 AI 自主学习维度。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S15">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S15</span><span class="shot-label">建议截图位 · 条目溯源与页内「补充或修改」</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">左图展示维度条目下的「查看原话 / 查看依据」，右图展示点「补充或修改」后的 AI 纠错对话。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S16">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S16</span><span class="shot-label">建议截图位 · 知识库藏与学习材料源管理</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">展示 AI 拆解后的认知条目卡片，以及顶部二级「学习材料源管理」页的增删联动。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 5: AI Chat -->
+      <section class="doc-section" id="ai-chat" data-section-title="5. AI 对话与记住">
+        <div class="section-eyebrow">功能详解 · 05</div>
+        <h2>AI 对话：随时问素材、聊选题、派创作任务</h2>
+
+        <h3>什么时候是新聊天，什么时候接着上次聊？</h3>
+        <ul>
+          <li><strong>首页底部「AI 对话」</strong>：每次点击都打开一段<strong>空白的新聊天</strong>，默认不带附件，适合随手开启新话题。</li>
+          <li><strong>从内容详情进入「AI 对话」</strong>：从同一份<strong>资产详情</strong>、同一条<strong>今日选题</strong>、同一条<strong>外部世界内容</strong>，或再次进入<strong>深度定位</strong>，都会自动回到上次对应的那段聊天，历史记录完整保留，无需重复交代背景。</li>
+        </ul>
+
+        <h3>聊天里的实用功能与保存规则</h3>
+        <ul>
+          <li><strong>按住说话，先改错字再发</strong>：支持微信式的语音输入，说完先呈现转写文字，确认无误或微调后再发送。</li>
+          <li><strong>聊天里发文件（自动存资产）</strong>：点「文件」上传成功后自动保存为文件资产（可选自建资产夹，不选进「未分类」）。如果上传中断，App 先自动重传，仍失败时点原消息上的<strong>「重新上传」</strong>；文件显示<strong>「AI 解析中」</strong>时可以直接先发问，App 会记住你的问题，解析完自动在原聊天里回答。如果 AI 某次没读出来，无需重传，直接提到刚才的文件接着问即可。</li>
+          <li><strong>发照片与沉淀为资产</strong>：聊天发的照片先存在「云空间」，点照片上的<strong>「沉淀为资产」</strong>选夹后会新建一条独立图片资产，原按钮变为「查看资产」（照片不支持直接追加到已有资产）。</li>
+          <li><strong>沉淀 AI 回复</strong>：AI 回复底部点<strong>「沉淀为资产」</strong>，可新建文本资产，也可点<strong>「补充到已有资产」</strong>（仅支持追加到正文可编辑的资产末尾）。</li>
+          <li><strong>删聊天不丢已存资产</strong>：删除整段聊天后，已经存入「我的资产」的文件、照片和 AI 回复全部保留；只有仅存在云空间、未点过「沉淀为资产」的聊天照片会随聊天一并删除。</li>
+          <li><strong>花火会「记住」你的习惯</strong>：在聊天里告诉花火“以后帮我写口播尽量用短句”等长期要求，花火会自动记住并在下次聊天沿用；想修改或忘掉，直接告诉它就行。</li>
+        </ul>
+
+        <div class="callout">
+          <div class="callout-title">不知道怎么跟 AI 开口？试试直接这样说</div>
+          <p>“帮我用我的经历写一条个人 IP 短视频脚本” · “按这个产品卖点写一条获客引流口播” · “帮我把这篇对标爆款文案改写成适合我行业的版本” · “给这篇稿子换几个更抓人的开头” · “帮我设计一个拍这条视频用的道具或情景” · “帮我分析一下这条视频为什么火”。</p>
+        </div>
+
+        <div class="shot-slot" data-shot="S17">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S17</span><span class="shot-label">建议截图位 · AI 对话主界面</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">标注语音转文字编辑态、发文件/图片入口，以及照片和 AI 回复底部的「沉淀为资产」按钮。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S18">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S18</span><span class="shot-label">建议截图位 · 沉淀为资产与选资产夹弹窗</span><span class="shot-ratio">推荐 4:3 局部截屏</span></div>
+            <p class="shot-desc">展示「新建资产」与「补充到已有资产」选项及资产夹选择列表（含「未分类」）。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 6: Free Creation -->
+      <section class="doc-section" id="free-write" data-section-title="6. 自由创作与 AI 工具">
+        <div class="section-eyebrow">功能详解 · 06</div>
+        <h2>自由创作与 7 项 AI 工具：像有主编逐段帮你改稿</h2>
+        <p>新建进入<strong>「自由创作」</strong>，可以随时写标题、写正文、插图，并点右上角<strong>「保存」</strong>存为文本资产（新稿已有输入时点左上角「返回」会贴心弹窗询问是否保存草稿）。</p>
+
+        <h3>7 个 AI 改稿工具一览</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>AI 工具</th>
+                <th>帮你做什么</th>
+                <th>输出与写入方式</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>社会关系转变</strong></td>
+                <td>先选与读者的关系（朋友、顾问等），再按对应身份口吻改写</td>
+                <td>替换选区或全文</td>
+              </tr>
+              <tr>
+                <td><strong>需求深化</strong></td>
+                <td>把读者遇到的难处和想解决的问题讲得更具体透彻</td>
+                <td>替换选区或全文</td>
+              </tr>
+              <tr>
+                <td><strong>差异化增强</strong></td>
+                <td>提炼你与大众观点的不同处，并用原稿事实讲清理由</td>
+                <td>替换选区或全文</td>
+              </tr>
+              <tr>
+                <td><strong>扩写</strong></td>
+                <td>基于原稿已有材料自然补充原因、经过或具体做法</td>
+                <td>替换选区或全文</td>
+              </tr>
+              <tr>
+                <td><strong>人设植入</strong></td>
+                <td>自然融入你的真实经历或观点（严分本人与客户经历）</td>
+                <td>替换选区或全文</td>
+              </tr>
+              <tr>
+                <td><strong>配图</strong></td>
+                <td>可选<strong>「影像增强成品配图」</strong>或<strong>「口播解释性画面」</strong>，给出可编辑的拍摄/配图文字建议</td>
+                <td><strong>保留原文</strong>，有选区插在选段后，无选区加在全文末尾</td>
+              </tr>
+              <tr>
+                <td><strong>原子化</strong></td>
+                <td>把文案重组为「一段只讲一个观点」的利落结构</td>
+                <td>写回后仍按<strong>同一篇稿件</strong>保存</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>安全改稿 4 步，不担心改坏原稿</h3>
+        <ol>
+          <li><strong>定范围</strong>：选中某段文字，AI 只改选中的部分；不选文字，则针对全文生效。</li>
+          <li><strong>看增删对比</strong>：生成后先停在确认页，清晰标出<strong>删掉的字、新增的字</strong>和<strong>修改总结</strong>。不满意可点「重新生成」（仍以本次改前原文重新生成，就算失败上一版也能查看采用），或直接放弃。</li>
+          <li><strong>写回编辑页</strong>：点击<strong>「完成」</strong>后修改才写回编辑页，写回后还支持<strong>一步撤销</strong>恢复原稿。</li>
+          <li><strong>记得保存</strong>：最后点右上角<strong>「保存」</strong>，正式保存整篇稿件。</li>
+        </ol>
+
+        <div class="shot-slot" data-shot="S19">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S19</span><span class="shot-label">建议截图位 · 自由创作 7 项 AI 工具面板</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">展示编辑器底部 7 个 AI 工具入口，以及「配图」的双模式选择面板。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S20">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S20</span><span class="shot-label">建议截图位 · 红绿差分确认页</span><span class="shot-ratio">推荐 9:16 或 4:3</span></div>
+            <p class="shot-desc">展示删减与新增高亮对比、上方修改总结，以及底部的「重新生成」「完成」按钮。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 7: External World -->
+      <section class="doc-section" id="external-world" data-section-title="7. 外部世界">
+        <div class="section-eyebrow">功能详解 · 07</div>
+        <h2>外部世界：追踪行业动态，挑好书长文喂给数字孪生</h2>
+        <p>点首页「今日推送」旁常驻的<strong>「外部世界 ›」</strong>（或从左侧抽屉进入），即可打开你的单页对话式行业信息流。</p>
+        <ul>
+          <li><strong>一页混排，随手切换</strong>：近期热点与长期知识同屏呈现；顶部可直达<strong>「查看数字孪生」</strong>或<strong>「修改定位」</strong>，横栏点<strong>「全部」</strong>或单个<strong>「领域名称」</strong>即可筛选视野。</li>
+          <li><strong>管理「我的领域」</strong>：点领域栏右侧进入领域管理页。平时<strong>单击推荐卡片</strong>直接进领域详情；点右上角<strong>「编辑」</strong>后，点下方卡片「+」加入我的领域、点上方卡片「×」移出，最后点<strong>「完成」</strong>保存并刷新信息流（底部「查看更多 / 全部」可浏览全量领域）。</li>
+          <li><strong>领域详情两栏：「行业动态」与「行业知识」</strong>：
+            <ul>
+              <li><strong>行业动态</strong>：汇总小红书、抖音、公众号等热点与前沿，关注领域后由 AI 自动消化进数字孪生的「外部资讯」。</li>
+              <li><strong>行业知识</strong>：精选图书与深度长文，<strong>不会全量灌入</strong>——AI 按你的定位自动精选少量核心学入「知识库藏」，你在列表里看中某本书或长文，随时点<strong>「+ 加入知识库藏」</strong>手动学习（已学习显示「✓ 已学习」）。</li>
+            </ul>
+          </li>
+          <li><strong>阅读原网页、直接问 AI、沉淀到资产</strong>：
+            <ul>
+              <li>点简介末尾的<strong>来源胶囊</strong>（保留媒体、博主、作者或播客名与平台标识）即可在 App 内打开原网页，右上角支持「复制链接」和「沉淀到资产」。</li>
+              <li><strong>不用先保存也能直接点「AI 对话」</strong>提问；之后如果沉淀到资产，从信息流和资产详情进入「AI 对话」<strong>共用同一段会话</strong>。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <div class="callout callout-warm">
+          <div class="callout-title">分清两个按钮：「沉淀到资产」vs「+ 加入知识库藏」</div>
+          <p><strong>「沉淀到资产」</strong>是把原网页存进你的<strong>「我的资产」</strong>素材库（自动解析正文、生成纲要、附「外部世界」标签，默认「仅作参考」；同一内容无论从信息流还是原网页保存，都只建一份，保存后按钮变为「查看资产」）。<br>
+          <strong>「+ 加入知识库藏」</strong>是让<strong>数字孪生</strong>把这本书或长文拆解成认知条目用于创作参考。两者互相独立。</p>
+        </div>
+
+        <div class="shot-slot" data-shot="S21">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S21</span><span class="shot-label">建议截图位 · 外部世界信息流与领域管理页</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">左图展示单页对话流卡片（来源胶囊、AI 对话、沉淀到资产），右图展示领域管理「编辑」态（+ / ×）。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S22">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S22</span><span class="shot-label">建议截图位 · 领域详情与 App 内原网页浏览</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">左图展示「行业动态 / 行业知识」及「+ 加入知识库藏」，右图展示 App 内原网页顶栏操作。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 8: Knowledge Graph -->
+      <section class="doc-section" id="knowledge-graph" data-section-title="8. 知识图谱">
+        <div class="section-eyebrow">功能详解 · 08</div>
+        <h2>知识图谱：把零散灵感连成你的思维网络</h2>
+        <p>当素材越攒越多时，<strong>知识图谱</strong>让你像浏览星图一样，一眼发现不同录音、文章与稿件之间的隐藏关联。</p>
+        <ul>
+          <li><strong>两个入口，两种视角</strong>：从<strong>知识图谱独立入口</strong>进入，先看「我的资产」全图，支持拖动、缩放、搜索，按来源、资产夹或标签筛选；从<strong>某份资产详情页</strong>进入，先聚焦这份资产以及与它直接相连的资料，点任意节点都能直达原资产详情。</li>
+          <li><strong>三种连线各代表什么</strong>：
+            <ul>
+              <li><strong>语义关联</strong>：哪怕两份资产标题和标签完全不同（如录音讲“老客怎么再来”、稿件写“提高复购”），AI 也会按实际含义自动连线，点击连线可看相关依据，两端互指。</li>
+              <li><strong>共同主题</strong>：拥有相同标签的多份资产可按共同主题聚在一起查看。</li>
+              <li><strong>引用</strong>：一份资产实际引用了另一份资料时显示为引用，一键回查原资料。</li>
+            </ul>
+          </li>
+          <li><strong>什么时候重算与怎么纠错</strong>：首次生成「智能纲要」时自动连线；平时改正文保持原连线不变，<strong>主动重新生成纲要</strong>时才会重算。如果手动取消了某条不准确的连线，原资产保留且之后重算也会记住你的纠正；资产移入回收站后自动隐藏，恢复后重新出现。</li>
+        </ul>
+
+        <div class="shot-slot" data-shot="S23">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S23</span><span class="shot-label">建议截图位 · 知识图谱全图与单资产聚焦视图</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">展示拖动缩放全图视角，以及从某份资产详情点入后的局部连线与关联依据浮层。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Module 9: Personal Center & Settings -->
+      <section class="doc-section" id="settings" data-section-title="9. 个人中心、声纹与账号">
+        <div class="section-eyebrow">功能详解 · 09</div>
+        <h2>个人中心、声纹、存储与账号安全</h2>
+        <p>点击首页左上角个人图标，左侧滑出<strong>「首页-我的」</strong>抽屉；整个个人中心分为清晰的三层，找任何功能都一目了然：</p>
+
+        <div class="triple-grid">
+          <div class="mini-card">
+            <span class="mini-card-tag">第 1 层 · 左侧抽屉</span>
+            <h4>首页-我的</h4>
+            <p>名片、会员卡、录音卡 6 态卡、数字孪生、外部世界、个人行业词、兑换码、联系客服与底部「设置」。</p>
+          </div>
+          <div class="mini-card">
+            <span class="mini-card-tag">第 2 层 · 点名片进</span>
+            <h4>我的账号</h4>
+            <p>头像、昵称、两步更换手机号、微信绑定与登录设备管理。</p>
+          </div>
+          <div class="mini-card">
+            <span class="mini-card-tag">第 3 层 · 底部进入</span>
+            <h4>设置</h4>
+            <p>声纹识别、三项偏好开关、云空间、回收站、清理缓存、关于我们、退出登录与注销账号。</p>
+          </div>
+        </div>
+
+        <h3>高频实用功能说明</h3>
+        <ul>
+          <li><strong>个人行业词（「首页-我的 → 个人行业词」）</strong>：录入你所在行业的专有名词、产品名、品牌名或常见人名，大幅提升录音转写准确率。词条<strong>仅对之后的新录音转写生效</strong>，不自动重跑或改动历史逐字稿。</li>
+          <li><strong>兑换码（「首页-我的 → 兑换码」）</strong>：拿到会员礼品卡时，输入兑换码点「立即领取」，会员有效期即刻刷新。</li>
+          <li><strong>声纹识别（「设置 → 声纹识别」，会员专享）</strong>：会员最多录入 <strong>5 个人</strong>（「我的声音」与「其他人的声音」），每条录满 <strong>10 秒</strong>即可确认。删除声纹或关闭开关只影响后续识别，不改历史逐字稿；会员到期转免费后功能暂停但<strong>历史声纹记录全部保留</strong>，续费自动恢复，无需重录。</li>
+          <li><strong>三项偏好开关（「设置」）</strong>：
+            <ul>
+              <li><strong>系统通知提醒</strong>：开启后，音频的转写与纲要全部完成时<strong>合并发一次通知</strong>，离开 App 也能第一时间知道。</li>
+              <li><strong>自动读取剪切板链接</strong>：不想自动识别剪贴板链接时可随时关闭。</li>
+              <li><strong>开启 AI 自动打标签</strong>：关闭后仅停止对新资产自动打标签，<strong>不删除已有标签</strong>。</li>
+            </ul>
+          </li>
+          <li><strong>云空间 vs 存储空间与清理缓存</strong>：
+            <ul>
+              <li><strong>「云空间」</strong>：查看云端 4 大类占用（音视频、上传文档与文件、图片与聊天照片、转写/纲要/洞察产物）；腾云空间可去「回收站」彻底清理。</li>
+              <li><strong>「存储空间与清理缓存」</strong>：管理手机本地缓存，<strong>默认不自动清理</strong>。手动清理后<strong>只清已安全上传到服务器的缓存</strong>，<strong>未上传和上传中的录音及文件受严格保护、绝不误删</strong>，也不影响卡内原件和云端资产。</li>
+            </ul>
+          </li>
+          <li><strong>回收站（「设置 → 回收站」）</strong>：删除整份资产后连同附属产物移入回收站，可<strong>一键恢复</strong>（资产、标签和知识图谱同步还原，原自建夹已删则回「未分类」），或二次确认彻底删除/清空。</li>
+        </ul>
+
+        <h3>换绑手机、远端下线、退出与注销</h3>
+        <ul>
+          <li><strong>更换手机号（「我的账号」）</strong>：经「原号验证 → 新号验证」两步完成。换绑完整保留你的资产、会员和<strong>已绑定的录音卡</strong>，不会掉绑；若新号已被他人注册会直接阻断、绝不合并覆盖。原手机号收不到验证码时，点步骤 1 底部<strong>「原手机号无法接收验证码？」</strong>找客服核验协助。</li>
+          <li><strong>登录设备管理（「我的账号」）</strong>：可随时将非本机设备远端「下线」，仅使该设备重新登录，不解绑录音卡、不删云端资产。</li>
+          <li><strong>退出登录（「设置」页底）</strong>：若有待上传任务会提前提醒；确认退出后自动停止旧录音卡重连与同步，切换账号严防串数据。</li>
+          <li><strong>7 天犹豫期注销（「设置」页底）</strong>：如果账号仍绑定着录音卡，系统会<strong>先弹窗拦截提醒解绑</strong>（录音卡丢失可联系客服远程解绑），防止硬件锁死。确认提交后进入 <strong>7 天犹豫期</strong>（不可提前），<strong>在此期间再次登录即可自动中断注销并恢复使用</strong>；满 7 天未登录则不可逆清理。</li>
+        </ul>
+
+        <div class="shot-slot" data-shot="S24">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S24</span><span class="shot-label">建议截图位 · 首页-我的抽屉与我的账号页</span><span class="shot-ratio">推荐 16:9 双屏拼图</span></div>
+            <p class="shot-desc">左图展示左侧抽屉全部常用入口，右图展示「我的账号」轻量页（换绑手机、微信绑定、设备管理）。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S25">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S25</span><span class="shot-label">建议截图位 · 设置页、声纹识别与个人行业词</span><span class="shot-ratio">推荐 16:9 双/三屏</span></div>
+            <p class="shot-desc">展示设置总览、声纹识别（录满 10 秒提示）及个人行业词管理页。</p>
+          </div>
+        </div>
+        <div class="shot-slot" data-shot="S26">
+          <div class="shot-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <div class="shot-body">
+            <div class="shot-meta"><span class="shot-id">S26</span><span class="shot-label">建议截图位 · 云空间、回收站与清理缓存</span><span class="shot-ratio">推荐 16:9 三屏拼图</span></div>
+            <p class="shot-desc">展示云空间四大类分布、回收站一键恢复，以及清理缓存页「受保护待上传文件」红线提示。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- FAQ Section -->
+      <section class="doc-section" id="faq" data-section-title="常见问题 FAQ">
+        <div class="section-eyebrow">高频答疑</div>
+        <h2>常见问题 FAQ</h2>
+        <p>按分类筛选，或直接使用顶部搜索框定位你的问题。</p>
+
+        <div class="faq-filters" role="tablist" aria-label="常见问题分类">
+          <button class="faq-chip active" type="button" data-faq-cat="all">全部（23）</button>
+          <button class="faq-chip" type="button" data-faq-cat="starter">新手与会员</button>
+          <button class="faq-chip" type="button" data-faq-cat="card">录音卡与同步</button>
+          <button class="faq-chip" type="button" data-faq-cat="asset">资产与纲要</button>
+          <button class="faq-chip" type="button" data-faq-cat="ai">AI 对话与写作</button>
+          <button class="faq-chip" type="button" data-faq-cat="twin">数字孪生与定位</button>
+          <button class="faq-chip" type="button" data-faq-cat="world">外部世界与图谱</button>
+          <button class="faq-chip" type="button" data-faq-cat="account">存储与账号</button>
+        </div>
+
+        <div class="faq-list" id="faqList">
+          <details class="faq-item" data-cat="starter" id="faq-1">
+            <summary><span class="faq-cat-pill">新手与会员</span>没有买录音卡，可以单独用无限花火 App 吗？</summary>
+            <div class="faq-ans"><p>可以。无限花火 App 完全支持独立使用，你可以用手机录音、上传本地文件/图片/视频、粘贴公开链接或直接自由创作，同样享受转写、纲要、数字孪生、今日选题和 AI 对话。录音卡是可选的随身采集硬件。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="starter" id="faq-2">
+            <summary><span class="faq-cat-pill">新手与会员</span>买了录音卡，赠送的会员什么时候生效？</summary>
+            <div class="faq-ans"><p>在录音卡绑定账号成功后立即生效。首次登录绑卡会顺次引导录声纹和基础定位；首次跳过、日后补绑的，补绑成功拿到会员后流程就结束了，之后想录声纹可随时前往「我的 → 设置 → 声纹识别」。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="starter" id="faq-3">
+            <summary><span class="faq-cat-pill">新手与会员</span>免费账号可以录声纹吗？会员到期后声纹会丢吗？</summary>
+            <div class="faq-ans"><p>声纹录入和声纹识别为会员专享，免费账号名额为 0。如果会员到期转为免费账号，声纹功能会停用，但<strong>之前上传的声纹记录全部保留</strong>；日后续费后自动恢复可用，不用重新录入。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="card" id="faq-4">
+            <summary><span class="faq-cat-pill">录音卡与同步</span>录音卡正在录音的时候，能把之前的文件传到手机吗？</summary>
+            <div class="faq-ans"><p>为了确保录音不中断，录音卡正在录音时暂不传输文件。等你结束录音后，只要设备在附近，App 会自动接续同步。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="card" id="faq-5">
+            <summary><span class="faq-cat-pill">录音卡与同步</span>在「我的资产」里删了一条录音，下次连录音卡会又自动传回来吗？</summary>
+            <div class="faq-ans"><p>不会。系统会记住已同步过的录音，云端删除后不会自动重传，同时卡内保底原件依然保留。以后如果想重新导回，到「录音卡设置 → 卡内文件」手动选中重新传输即可。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="card" id="faq-6">
+            <summary><span class="faq-cat-pill">录音卡与同步</span>手动「清理缓存」会把还没上传成功的录音删掉吗？</summary>
+            <div class="faq-ans"><p>绝对不会。手动清理缓存只清除<strong>已成功上传到服务器</strong>的本地缓存、缩略图和临时文件；所有<strong>未上传和正在上传中</strong>的录音卡缓存、手机录音和文件都会完整保留，且完全不影响卡内原件和云端资产。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="asset" id="faq-7">
+            <summary><span class="faq-cat-pill">资产与纲要</span>同一份资产能放在两个资产夹里吗？删掉资产夹里面的内容会丢吗？</summary>
+            <div class="faq-ans"><p>每份资产只能属于一个资产夹；如果想按多个维度归类查找，建议配合使用「标签」（一份资产可以打多个标签）。删除自己创建的资产夹时，里面的资产全部保留，自动回到默认资产夹「未分类」。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="asset" id="faq-8">
+            <summary><span class="faq-cat-pill">资产与纲要</span>逐字稿有错字可以只改那一段吗？改完还能听到原音吗？</summary>
+            <div class="faq-ans"><p>可以。录音详情支持逐段改字。保存后只更新所改段落的文字，原始录音和各段原有时间点全部保留，点击修改后的段落依然能回听当时原声。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="asset" id="faq-9">
+            <summary><span class="faq-cat-pill">资产与纲要</span>我改了会议逐字稿但没更新纲要，问 AI 总结会按哪份回答？</summary>
+            <div class="faq-ans"><p>AI 回答概括性问题时优先看已有纲要，所以仍会按原来的纲要回答；如果你问具体原话，AI 会去查逐字稿。希望总结同步更新时，在详情页点击重新生成纲要即可。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="asset" id="faq-10">
+            <summary><span class="faq-cat-pill">资产与纲要</span>纲要模板面板里点「切换」和点「整理／重新整理」有什么区别？</summary>
+            <div class="faq-ans"><p>当前原文已经用该模板生成过结果时，点「切换」直接展示已有结果，不重新调用 AI；还没有对应结果，或者想按新模板重新生成一份，点「整理／重新整理」才会发起新的 AI 生成。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="asset" id="faq-11">
+            <summary><span class="faq-cat-pill">资产与纲要</span>图片里没有文字，也能生成纲要吗？</summary>
+            <div class="faq-ans"><p>可以。只要图片完成了画面解读并生成了可见画面或场景描述，智能纲要就能据此整理出要点；如果图片尚未解析，系统也不会凭空编造画面。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="ai" id="faq-12">
+            <summary><span class="faq-cat-pill">AI 对话与写作</span>点「AI 对话」每次都是新聊天，还是接着上次聊？</summary>
+            <div class="faq-ans"><p>点首页底部「AI 对话」，每次打开空白的新聊天。从同一份资产、同一条今日选题、同一条外部世界内容进入「AI 对话」，或再次进入深度定位，都会回到上次对应的那段聊天，保留之前的问答。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="ai" id="faq-13">
+            <summary><span class="faq-cat-pill">AI 对话与写作</span>聊天里发的文件还在「AI 解析中」，我先问的问题还要重问吗？</summary>
+            <div class="faq-ans"><p>不用重问。App 会保留你刚才发的问题，文件解析成功后 AI 会在原聊天里自动回答。如果文件上传中途断开，App 会先自动重传，仍失败时在原聊天找到文件消息点「重新上传」即可。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="ai" id="faq-14">
+            <summary><span class="faq-cat-pill">AI 对话与写作</span>把整段 AI 聊天删了，之前存进「我的资产」的东西还在吗？</summary>
+            <div class="faq-ans"><p>都在。只要已经存入「我的资产」（包括上传的文件、点过「沉淀为资产」的照片和 AI 回复文本），删掉原聊天后依然能照常打开。只有只保存在云空间、从未点过「沉淀为资产」的聊天照片会随聊天一起删除。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="ai" id="faq-15">
+            <summary><span class="faq-cat-pill">AI 对话与写作</span>自由创作里点「配图」和「原子化」会怎么改我的稿子？</summary>
+            <div class="faq-ans"><p>「配图」提供「影像增强成品配图」和「口播解释性画面」两种模式，给出可编辑的拍摄/配图文字建议；点「完成」后<strong>保留原文</strong>，有选区插在选段后，无选区加在全文末尾。「原子化」将文案重组为一段一个观点，点「完成」并「保存」后仍按同一篇稿子保存。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="twin" id="faq-16">
+            <summary><span class="faq-cat-pill">数字孪生与定位</span>上传的 PDF 或照片怎么让数字孪生学进去？写错了怎么改？</summary>
+            <div class="faq-ans"><p>主动上传的文件、照片和手机录音默认「仅作参考」。打开它的资产详情页，将用途切换为<strong>「本人真实信息」</strong>，花火就会提取其中归属你本人的信息写入数字孪生。发现某条记错了，在数字孪生页面点「补充或修改」直接跟 AI 说即可修正。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="twin" id="faq-17">
+            <summary><span class="faq-cat-pill">数字孪生与定位</span>数字孪生里的「外部资讯」和「知识库藏」存的是书单或网址吗？</summary>
+            <div class="faq-ans"><p>不是简单的书单或网址清单，而是 AI 结合你的定位和 5 个本人维度，消化行业动态、拆解行业知识后沉淀出的<strong>认知条目</strong>（附带与你的关联、可用场景和出处）。不认同哪条可直接移出；在「知识库藏」顶部「学习材料源管理」中移出书文源时，对应条目也会同步移出。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="twin" id="faq-18">
+            <summary><span class="faq-cat-pill">数字孪生与定位</span>我改了深度定位但还没点「确认并采用」，今日选题和写稿用哪一版？</summary>
+            <div class="faq-ans"><p>都会继续用你上一次确认采用的那一版，且进度保持 100%。等你在新版深度报告上点击「确认并采用」，今日选题和写稿才会正式改用新版。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="world" id="faq-19">
+            <summary><span class="faq-cat-pill">外部世界与图谱</span>外部世界里「沉淀到资产」和「+ 加入知识库藏」有什么区别？</summary>
+            <div class="faq-ans"><p>「沉淀到资产」把原网页存进「我的资产」供你自己阅读、编辑、看纲要和进知识图谱；「+ 加入知识库藏」让数字孪生把这本书或长文拆解成认知条目用于创作参考。两者独立，且同一内容从信息流或原网页保存都只建一份资产。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="world" id="faq-20">
+            <summary><span class="faq-cat-pill">外部世界与图谱</span>知识图谱里，两份标签完全不同的资产为什么连在一起了？</summary>
+            <div class="faq-ans"><p>这是知识图谱的「语义关联」。当你给资产首次生成智能纲要时，AI 会按实际含义在你的资产库中检索相关片段并自动连线（即使标题和标签都不一样），点击连线可查看为什么相关。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="account" id="faq-21">
+            <summary><span class="faq-cat-pill">存储与账号</span>云空间和手机本地缓存有什么区别？</summary>
+            <div class="faq-ans"><p>「云空间」是你在花火云端存放文件、聊天图片和转写/纲要/洞察产物占用的空间，可通过「回收站」彻底清理不需要的资产来释放；「存储空间与清理缓存」管理的是手机本地的临时缓存，清理后不影响云端资产与录音卡原件。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="account" id="faq-22">
+            <summary><span class="faq-cat-pill">存储与账号</span>更换手机号后，我的资产、会员和已绑定的录音卡会丢吗？</summary>
+            <div class="faq-ans"><p>完全不会。换绑手机号只修改当前账号的登录号码，原有的云端资产、数字孪生、会员有效期和已绑定的录音卡序列号都会完整保留。如果新号已被其他账号绑定，系统会拦截，绝不会覆盖或合并数据。</p></div>
+          </details>
+
+          <details class="faq-item" data-cat="account" id="faq-23">
+            <summary><span class="faq-cat-pill">存储与账号</span>发起注销账号后后悔了怎么办？还绑着录音卡能直接注销吗？</summary>
+            <div class="faq-ans"><p>为防止录音卡锁死，若账号仍绑定着录音卡，发起注销前需先解绑（遗失可联系客服远程协助）。确认注销后进入 <strong>7 天犹豫期</strong>，<strong>在此期间只要你再次登录即可自动中断注销</strong>并恢复全部数据；满 7 天未登录才会不可逆注销。</p></div>
+          </details>
+        </div>
+      </section>
+
+      <!-- Contact Section -->
+      <section class="doc-section" id="contact" data-section-title="联系我们">
+        <div class="section-eyebrow">客户支持</div>
+        <h2>还是没解决？随时找我们</h2>
+        <div class="support-card">
+          <h3>无限花火客服支持</h3>
+          <p>如果你在绑卡、换绑手机号、录音卡遗失解绑或日常创作中遇到任何问题，可以直接在 App 内点击<strong>「首页左上角个人图标 → 联系客服」</strong>，或发送邮件给我们。</p>
+          <div class="support-actions">
+            <button class="btn-primary" type="button" id="copyEmailBtn">复制客服邮箱：hangzhoukyx@126.com</button>
+            <a class="btn-secondary" href="mailto:hangzhoukyx@126.com">发送邮件</a>
+          </div>
+        </div>
+      </section>
+
+    </article>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="frame footer-inner">
+    <div>© 2026 杭州课优享网络科技有限公司 · 无限花火 App</div>
+    <div class="footer-links">
+      <a href="#quickstart">5 分钟上手</a>
+      <a href="#faq">常见问题</a>
+      <a href="#top">返回顶部 ↑</a>
+    </div>
+  </div>
+</footer>
+
+<button class="back-top" id="backTopBtn" type="button" aria-label="返回顶部">
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+</button>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
