@@ -125,7 +125,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
  const voiceprint = options.config.voiceprint;
  const voice = voiceprint && createVoiceprints(voiceprint, pool);
- registerVoiceprints(app, new Voiceprints(pool, resourceClaims, options.config.appTokenSecret!,
+ registerVoiceprints(app, new Voiceprints(pool, resourceClaims, options.config.appTokenSecret!, options.config.billingPolicyVersion,
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());

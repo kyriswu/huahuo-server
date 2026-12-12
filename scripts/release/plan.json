@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261212-voiceprint-client",
-  "baseRevision": "32f3491a52a142b4c0a1ac49cec680523ef3e808",
+  "id": "20261212-voiceprint-account-access",
+  "baseRevision": "e046119dda7a1ef4f1c685d9c12e8bd812e1be8f",
   "services": [
     "worker",
     "api-server"
@@ -11,90 +11,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "声纹使用已发布的应用代码、已建表和现有测试集合。"
+      "reason": "沿用现有声纹名单、模板及账号开关。无批量数据变更或回填。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "VOICEPRINT_BASE_URL",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "ZILLIZ_ENDPOINT",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "VOICEPRINT_THRESHOLD",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "VOICEPRINT_MARGIN",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "VOICEPRINT_ASR_ENABLED",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "VOICEPRINT_API_TOKEN",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "ZILLIZ_TOKEN",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      "deploy/k8s/config/api.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "deploy/k8s/manifests/api.yaml",
-      "deploy/k8s/manifests/worker.yaml"
-    ],
-    "verifyFile": "scripts/release/changes/20261212-voiceprint-client/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -108,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "仅 API 和 Worker 启用声纹录入及自动关联。",
-    "steps": "在测试 ACK 给 Worker 和 API 注入 Deployment 中的非敏感配置与现有 Secret 引用，依次等待就绪。标准镜像发布使用实际 Pod 配置执行验收并复核回执。",
-    "recovery": "配置验收失败时保留最近成功镜像。按本次实际变更恢复原 Pod 配置，先 Worker 后 API，核对就绪和回执。"
+    "mode": "automatic",
+    "impact": "API 对所有已登录的有效账号开放声纹管理。Worker 录入和识别写回继续校验账号、授权和人物版本。任务载荷和响应结构兼容现有客户端。",
+    "steps": "先滚动 Worker，再滚动 API，按测试 ACK 现有流程验收就绪、镜像和回执。",
+    "recovery": "发生异常时核对两个角色的实际镜像并向前修复。恢复旧版本会重新启用会员限制，已登记的模板保留。"
   },
   "smoke": "health"
 }

@@ -19,11 +19,11 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 | `PATCH /api/v1/voiceprints/:personId` | 提交 `{displayName}`，返回更新后的人物。名称去掉首尾空白后为 1 至 128 个字符。 |
 | `DELETE /api/v1/voiceprints/:personId` | 撤销人物各模型的模板并移出名单，返回 `personId` 和剩余人数。 |
 
-1. 每个账号最多 5 人，其中本人最多 1 人。开启、录入、重录和改名需要未过期的 Pro 或 Max 会员，状态为 `active` 或 `grace_period`。会员过期后仍可查看、关闭和删除。
+1. 每个账号最多 5 人，其中本人最多 1 人。已登录的有效账号均可管理声纹，列表中的 `eligible` 固定返回 `true`。无会员记录的账号首次打开开关时，沿用已有的免费账号记录初始化逻辑保存偏好。
 2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 15 秒，有效语音至少 5 秒。
 3. 新增和重录返回 HTTP 202 及 `data.task`。通过 `GET /api/v1/tasks/:taskId` 查询，或用 `POST /api/v1/tasks/:taskId/cancel` 取消。成功后刷新名单。临时故障由 Worker 自动重试，任务最终失败或取消后重新上传样本发起新任务。
-4. `content` 队列的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、会员、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
-5. `effective` 要求会员有效、用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
+4. `content` 队列的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
+5. `effective` 要求用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
 
 ### 表结构
 

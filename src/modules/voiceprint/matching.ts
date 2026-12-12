@@ -3,7 +3,7 @@ import type { VoiceprintConfig } from '../../config/voiceprint.js';
 import { VoiceprintClient, unknownSpeaker, type Decision } from '../../integrations/voiceprint/client.js';
 import { voiceprintMilvusClient } from '../../integrations/voiceprint/connection.js';
 import { MilvusVoiceprints, type Template, type TemplateRef, type TemplateStore } from '../../integrations/voiceprint/store.js';
-import { membership } from './model.js';
+import { voiceprintEnabled } from './model.js';
 import { lockRoster, VoiceprintRoster } from './roster.js';
 
 export interface Roster { modelId: string; refs: TemplateRef[]; candidates: Template[] }
@@ -33,8 +33,7 @@ export class VoiceprintMatching {
   }
 
   async authorizedRoster(userId: string, signal?: AbortSignal): Promise<AuthorizedRoster> {
-    const state = await membership(this.pool, userId);
-    if (!state.enabled || !state.eligible) return { modelId: '', refs: [], candidates: [] };
+    if (!await voiceprintEnabled(this.pool, userId)) return { modelId: '', refs: [], candidates: [] };
     const modelId = await this.inference.model(signal);
     const refs = await this.authorizedRefs(this.pool, userId, modelId);
     return { modelId, refs, candidates: await this.store.candidates(userId, modelId, refs) };
@@ -42,8 +41,7 @@ export class VoiceprintMatching {
 
   async stillAuthorized(tx: pg.PoolClient, userId: string, roster: AuthorizedRoster) {
     await lockRoster(tx, userId);
-    const state = await membership(tx, userId, true);
-    if (!state.enabled || !state.eligible) return false;
+    if (!await voiceprintEnabled(tx, userId)) return false;
     const refs = await this.authorizedRefs(tx, userId, roster.modelId);
     return refs.length === roster.refs.length && refs.every((ref, i) =>
       ref.id === roster.refs[i]?.id && ref.version === roster.refs[i]?.version);

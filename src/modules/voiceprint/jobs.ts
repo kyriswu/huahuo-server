@@ -11,7 +11,7 @@ import type { Attempt } from '../tasks/execution.js';
 import type { TaskEngine } from '../tasks/engine.js';
 import { hash } from '../tasks/model.js';
 import {
-  enrollmentKind, enrollmentReference, membership, people, requireVoiceprintMembership, verifyTarget,
+  enrollmentKind, enrollmentReference, people, verifyTarget,
   type Enrollment, type EnrollmentTarget,
 } from './model.js';
 
@@ -70,7 +70,6 @@ export class VoiceprintJobs {
         if (!user.rowCount) throw new DomainError(401, 'UNAUTHORIZED');
         await lockRoster(tx, userId);
         if (consentVersion !== this.consentVersion) throw new DomainError(400, 'VOICEPRINT_CONSENT_INVALID');
-        requireVoiceprintMembership((await membership(tx, userId, true)).eligible);
         verifyTarget(await people(tx, userId), target);
       };
       const authorize = async (tx: pg.PoolClient) => {
