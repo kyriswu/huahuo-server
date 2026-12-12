@@ -1,9 +1,9 @@
-SELECT 'chat_history_schema',
+SELECT 'chat_history_schema' AS check_name,
   to_regclass('public.chat_conversations_history') IS NOT NULL
   AND to_regclass('public.chat_conversation_cleanup_due') IS NOT NULL
   AND to_regclass('public.chat_conversation_receipt_expiry') IS NOT NULL
   AND to_regclass('public.chat_turn_resources') IS NOT NULL
-  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='public.chat_conversations'::regclass AND attname='agent_inflight' AND NOT attisdropped)
+  AND EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='public.chat_conversations'::regclass AND attname='agent_inflight' AND NOT attisdropped) AS ok
 UNION ALL
 SELECT 'chat_api_permissions',
   has_table_privilege('huahuo_api','public.chat_conversations','UPDATE')
