@@ -26,7 +26,10 @@ const base = '/api/v1/chat/conversations';
 const objects = new Map<string, Buffer>();
 const threads = new Map<string, string>();
 const calls: { user: string; session: string; thread: string; text: string }[] = [];
+const contentByThread = new Map<string, unknown>();
 let imageCalls = 0;
+const ragAssets = [randomUUID(),randomUUID()];
+let continueAgent: (() => void) | undefined;
 let resumeReply: (()=>void)|undefined;
 let refuseLookup = false;
 let loseDeleteResponse = false;
@@ -54,17 +57,48 @@ const agent = createServer(async (req, res) => {
   if (req.url !== '/api/agents/huox/stream' || req.method !== 'POST' || body.memory?.resource !== user ||
     body.messages?.length !== 1 || body.messages[0].role !== 'user') { res.writeHead(400).end(); return; }
   const thread = String(body.memory.thread), text = String(body.messages[0].content);
+  contentByThread.set(thread,body.messages[0].content);
   calls.push({ user, session: String(req.headers['x-huahuo-session-id']), thread, text });
   const key = user + '/' + thread;
+  if (text === '请求被拒绝') { res.writeHead(403).end(); return; }
   const previous = threads.get(key);
   threads.set(key, text);
-  const frame = (type: string, payload: object) => 'data: ' + JSON.stringify({type, payload}) + '\n\n';
+  const frame = (type: string, payload: object) => 'data: ' + JSON.stringify({type, payload, runId:'agent-run-1', from:'AGENT'}) + '\n\n';
   res.writeHead(200, {'content-type':'text/event-stream'});
+  if (text === '实时重连') {
+    res.write(frame('start', {id:'huox', messageId:'agent-message-live'}));
+    await new Promise<void>(resolve => { continueAgent = resolve; });
+    res.end(frame('text-delta',{text:'连接恢复'}) + frame('finish',{stepResult:{reason:'stop'}}));
+    return;
+  }
+  if (text === '执行步骤' || text === '执行时断流') {
+    res.write(frame('start', {id:'huox', messageId:'agent-message-1'}));
+    res.write(frame('reasoning-start', {id:'r1'}));
+    res.write(frame('reasoning-delta', {id:'r1', text:'fixture-private-thought'}));
+    res.write(frame('reasoning-end', {id:'r1'}));
+    res.write(frame('text-delta', {text:'答'}));
+    res.write(frame('text-delta', {text:'案'}));
+    const search = {toolCallId:'call-1', toolName:'onlineSearch', args:{query:'fixture-private-query'}};
+    res.write(frame('tool-call', search));
+    res.write(frame('tool-call', search));
+    res.write(frame('tool-result', {...search, preliminary:true}));
+    if (text === '执行时断流') { res.end(); return; }
+    res.write(frame('tool-call', {toolCallId:'call-2', toolName:'skill', args:{name:'an-opening-design'}}));
+    res.write(frame('tool-result', {...search, result:{results:['fixture-private-result']}}));
+    res.write(frame('tool-result', {...search, result:{results:[]}}));
+    res.write(frame('tool-error', {toolCallId:'call-2', error:'fixture-private-error'}));
+    res.write(frame('tool-result', {toolCallId:'call-rag',toolName:'huahuoRagQueryTool',result:{
+      results:[...ragAssets,ragAssets[0]].map(documentKey=>({sourceType:'content_asset',documentKey,title:'fixture-private-spoof'}))}}));
+    res.write(frame('tool-call', {toolCallId:'call-3', toolName:'urlFetch'}));
+    res.end(frame('finish', {stepResult:{reason:'stop'}}));
+    return;
+  }
   res.write(frame('reasoning-delta', {text:'fixture-private-reasoning'}));
   res.write(frame('text-delta', {text: previous ?? '首次对话'}));
   if (text === '暂停生成') {
     await new Promise<void>(resolve => { resumeReply = resolve; });
     threads.set(key,'最后一段');
+    res.write(frame('tool-call',{toolCallId:'late-tool',toolName:'onlineSearch'}));
     res.write(frame('text-delta',{text:'最后一段'}));
   }
   res.end(text === '断流' ? '' : frame('finish', {stepResult:{reason:'stop'}}) + 'data: [DONE]\n\n');
@@ -204,6 +238,7 @@ describe('chat', () => {
       expect(threads.has(a.user+'/'+id)).toBe(true);
       expect((await reader.read()).done).toBe(true);
     } finally { resumeReply?.(); resumeReply=undefined; await active; }
+    expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(0);
     refuseLookup=true;
     try { await sweep(id); expect((await a.remove(id)).statusCode).toBe(202); }
     finally { refuseLookup=false; }
@@ -283,6 +318,7 @@ describe('chat', () => {
     expect(events.body).toContain('event: result');
     expect(events.body).not.toContain('fixture-private-reasoning');
     expect((await a.get(path+'/events',{'last-event-id':'1'})).body).not.toContain('event: delta');
+    expect((await a.get(path+'/events',{'last-event-id':'2'})).body).toBe('');
     expect(calls.filter(c=>c.thread===thread).map(c=>c.session)).toEqual(Array(2).fill(a.headers['x-huahuo-session-id']));
     const separate = await a.create();
     const fresh = await a.post(base+'/'+separate+'/messages',{input:{type:'text',text:'代号是什么？'}});
@@ -290,6 +326,77 @@ describe('chat', () => {
     expect((await a.get('/api/v1/chat/runs/'+fresh.json().data.runId)).json().data.answer).toBe('首次对话');
     const dbCheck = await root.query("SELECT count(*) FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace");
     expect(dbCheck.rows[0].count).toBe('0');
+  });
+  it('interleaves durable steps with text, resumes by event ID and returns the latest snapshots in history', async () => {
+    const a = await account(), b = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
+    await root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag)
+      VALUES($1,$2,'本轮素材',$5,'1'),($3,$4,'其他用户的素材',$6,'1')`,[ragAssets[0],a.user,ragAssets[1],b.user,randomUUID(),randomUUID()]);
+    for (const interrupted of [false, true]) {
+      const sent = await a.post(url, {input:{type:'text', text:interrupted ? '执行时断流' : '执行步骤'}});
+      const path = '/api/v1/chat/runs/'+sent.json().data.runId+'/events';
+      await deliver(sent.json().data.runId, interrupted ? 'reconciling' : 'succeeded');
+      const body = (await a.get(path)).body;
+      const frames = body.trimEnd().split('\n\n').map(block => {
+        const [id, name, data] = block.split('\n');
+        return {id:Number(id!.slice(4)), name:name!.slice(7), data:JSON.parse(data!.slice(6))};
+      });
+      expect(frames.map(f=>f.id)).toEqual(frames.map((_,i)=>i+1));
+      expect(frames.at(-1)?.name).toBe(interrupted ? 'error' : 'result');
+      expect(frames.filter(f=>f.name==='delta').map(f=>f.data.text).join('')).toBe('答案');
+      const steps = frames.filter(f=>f.name==='step').map(f=>f.data);
+      const firstTool = frames.findIndex(f=>f.data.toolCallId==='call-1');
+      expect(frames.slice(0,firstTool).filter(f=>f.name==='delta').map(f=>f.data.text).join('')).toBe('答案');
+      expect((await a.get(path, {'last-event-id':String(frames[firstTool]!.id)})).body).toBe(
+        body.split('\n\n').slice(firstTool+1).join('\n\n'));
+      expect((await a.get(path, {'last-event-id':String(frames.at(-1)!.id)})).body).toBe('');
+      expect((await b.get(path)).statusCode).toBe(404);
+      expect(steps[0]).toMatchObject({kind:'agent',agentId:'huox',status:'running',agentRunId:'agent-run-1',agentMessageId:'agent-message-1'});
+      expect(steps.filter(s=>s.toolCallId==='call-1').map(s=>s.status)).toEqual(['running',interrupted ? 'unknown' : 'completed']);
+      const history = (await a.get(url+'?limit=1')).json().data.items.at(-1);
+      expect(history.text).toBe('答案');
+      expect(history.steps).toEqual(Array.from(new Map(steps.map(s=>[s.stepId,s])).values()));
+      expect(history.steps[0].status).toBe(interrupted ? 'unknown' : 'completed');
+      expect(history.steps[1]).toMatchObject({kind:'reasoning',status:'completed',endedAt:expect.any(String)});
+      if (!interrupted) {
+        expect(history.steps[2]).toMatchObject({resultCount:1});
+        expect(history.steps[3]).toMatchObject({toolName:'skill',requestedSkill:'an-opening-design',status:'failed'});
+        expect(history.steps[4]).toMatchObject({resultCount:3,sources:[{contentAssetId:ragAssets[0],title:'本轮素材'}]});
+        expect(history.steps[4]).not.toHaveProperty('startedAt');
+        expect(history.steps[5]).toMatchObject({toolName:'urlFetch',status:'unknown'});
+      }
+      expect(JSON.stringify(history)+body).not.toContain('fixture-private');
+      expect(body).not.toContain(ragAssets[1]);
+      expect(body).not.toContain('sourceAssetIds');
+      if (!interrupted) {
+        await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[ragAssets[0]]);
+        expect((await a.get(path)).body).not.toContain('本轮素材');
+        expect((await a.get(url)).body).not.toContain('本轮素材');
+      }
+    }
+  });
+  it('continues the same dispatch after disconnecting an active SSE subscription', async () => {
+    const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
+    const sent = await a.post(url, {input:{type:'text',text:'实时重连'}});
+    const runId = sent.json().data.runId, path = '/api/v1/chat/runs/'+runId;
+    const delivered = deliver(runId,'succeeded');
+    const disconnect = new AbortController();
+    try {
+      const response = await fetch(apiOrigin+path+'/events', {headers:a.headers,signal:disconnect.signal});
+      const first = await response.body!.pipeThrough(new TextDecoderStream()).getReader().read();
+      expect(first.value).toContain('id: 1\nevent: step');
+      const {items} = (await a.get(url)).json().data;
+      expect(items[1].steps[0]).toMatchObject({agentId:'huox',status:'running'});
+      expect(items[1].startedAt).toBe((await a.get(path)).json().data.startedAt);
+    } finally {
+      disconnect.abort();
+      continueAgent?.();
+      await delivered;
+    }
+    const rest = (await a.get(path+'/events',{'last-event-id':'1'})).body;
+    expect(rest).not.toContain('id: 1\n');
+    expect(rest).toContain('连接恢复');
+    expect(rest).toContain('event: result');
+    expect(calls.filter(c=>c.thread===thread)).toHaveLength(1);
   });
   it('sends one interpreted image or one UTF-8 file and rejects mixed or foreign input', async () => {
     const a = await account(), b = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
@@ -303,7 +410,7 @@ describe('chat', () => {
       version:'oss-version:'+txt,uploadSessionId:txt}});
     objects.set(txt,bytes);
     for (const input of [{type:'text',text:123},{type:'text',text:' '},{type:'text',text:'含\0字'},
-      {type:'file',resourceId:[txt]},{type:'image',resourceId:png,text:'混合'},{type:'file',resourceId:[txt,txt]},
+      {type:'file',resourceId:[txt]},{type:'image',resourceId:png,text:' '},{type:'file',resourceId:txt,text:42},{type:'video',resourceId:png},{type:'file',resourceId:[txt,txt]},
       [{type:'image',resourceId:png},{type:'file',resourceId:txt}],{type:'file',resourceId:png}])
       expect((await a.post(url,{input})).statusCode).toBe(400);
     const denied = await b.post(base+'/'+await b.create()+'/messages',{input:{type:'file',resourceId:txt}});
@@ -325,6 +432,44 @@ describe('chat', () => {
     const bad = await a.post(url,{input:{type:'file',resourceId:invalid}});
     await deliver(bad.json().data.runId,'failed');
     expect((await a.get('/api/v1/chat/runs/'+bad.json().data.runId)).json().data.errorCode).toBe('CHAT_FILE_UNREADABLE');
+  });
+  it('keeps the question and its single attachment in one turn and sends the original image directly', async () => {
+    const user = await account(), thread = await user.create(), url = base+'/'+thread+'/messages';
+    const before = imageCalls;
+    const image = await resource(user.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const file = await resource(user.user,'text/plain',Buffer.from('报名日：周五'));
+    for (const [type,resourceId] of [['image',image],['file',file]] as const) {
+      const input = {type,resourceId,text:'报名日是哪天？'};
+      const key = randomUUID();
+      const sent = await user.post(url,{input},key);
+      expect(sent.statusCode,sent.body).toBe(202);
+      expect((await user.post(url,{input},key)).json().data).toEqual(sent.json().data);
+      expect((await user.post(url,{input:{...input,text:'其他问题'}},key)).statusCode).toBe(409);
+      await deliver(sent.json().data.runId,'succeeded');
+      const content = contentByThread.get(thread);
+      if (type==='image') {
+        expect(content).toEqual([{type:'text',text:input.text},{type:'image',mimeType:'image/png',image:expect.stringContaining(resourceId)}]);
+      } else {
+        expect(content).toContain(input.text);
+        expect(content).toContain('报名日：周五');
+      }
+      const history = (await user.get(url)).json().data.items;
+      expect(history.at(-2).input).toMatchObject(input);
+      expect(history.at(-2).input).not.toHaveProperty('url');
+    }
+    expect(calls.filter(c=>c.thread===thread)).toHaveLength(2);
+    expect(imageCalls).toBe(before);
+  });
+  it('permits a later turn after the Agent explicitly rejects a request', async () => {
+    const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
+    const rejected = await a.post(url,{input:{type:'text',text:'请求被拒绝'}});
+    await deliver(rejected.json().data.runId,'failed');
+    expect((await a.get('/api/v1/chat/runs/'+rejected.json().data.runId)).json().data).toMatchObject({
+      phase:'generating',errorCode:'CHAT_AGENT_REJECTED',answer:null,
+    });
+    const next = await a.post(url,{input:{type:'text',text:'重新提问'}});
+    expect(next.statusCode,next.body).toBe(202);
+    await deliver(next.json().data.runId,'succeeded');
   });
   it('does not automatically repeat a dispatched turn after a truncated response', async () => {
     const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';

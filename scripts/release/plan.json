@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "20261212-chat-history",
+  "id": "20261212-chat-attachment-steps",
   "baseRevision": "75e848ee2dddb7198c702f9eb5f587d6db16b185",
   "services": [
     "api-server",
@@ -11,15 +11,17 @@
   "database": {
     "migrations": [
       "0037_chat_conversations.sql",
-      "0038_chat_history_management.sql"
+      "0038_chat_history_management.sql",
+      "0039_chat_attachment_questions.sql",
+      "0040_chat_execution_steps.sql"
     ],
-    "verifySql": "scripts/release/changes/20261212-chat-history/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261212-chat-attachment-steps/verify-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/chat.test.ts"
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "0037 创建聊天业务表。0038 在本期新建的聊天表内登记已有轮次的 HuoX 请求状态，资产、原件和用户工作记忆沿用各自账本。"
+      "reason": "0037 与 0038 纳入从最近成功回执起的累计迁移。0039 放宽附件消息约束，0040 增加可空执行步骤列。已有聊天内容及资产引用保留。"
     }
   },
   "configuration": {
@@ -40,9 +42,12 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "基于测试 ACK 成功回执 75e848e 发布账号级聊天、历史会话改名和异步删除。复用既有 Agent 地址、任务队列和存储服务。",
-    "steps": "核对现有 0036 账本，执行 0037、0038 并验证聊天索引和角色权限。按 Worker、Scheduler、API、Admin 顺序滚动，检查就绪与公网入口。H5 沿用成功镜像。",
-    "recovery": "核对 ACK 成功记录、实际镜像和已提交迁移。数据库结构与回执保留，修复后继续向前发布；未知 Agent 请求保留待对账，避免重复发送或误清理。"
+    "impact": "API 接受单附件附带问题，并输出执行步骤和可重放的终态。Worker 按输入准备材料和生成回复。四个数据库角色参与迁移验收，H5 使用成功镜像。",
+    "steps": "核对已应用的迁移校验和，执行尚待应用的增量并验证索引、约束和角色权限。Worker、Scheduler、API、Admin 依次滚动，验证就绪和公网入口。",
+    "recovery": "保留已提交迁移及业务数据。用当前 Deployment 和迁移账本定位恢复点，再通过受保护的入口向前发布。",
+    "pendingPrerequisites": [
+      "测试 ACK 成功回执与当前四个后端 Deployment 镜像存在差异。须通过受保护发布流程核对并恢复基准后才可滚动更新。"
+    ]
   },
   "smoke": "health"
 }

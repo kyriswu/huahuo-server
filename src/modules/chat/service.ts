@@ -7,12 +7,26 @@ import { assertScope, DomainError, transaction, type Scope } from '../identity/s
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
+import type { ExecutionStep } from './execution.js';
 import { chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
+// A known PDF receipt may be re-claimed after a callback or an expired lease.
+const stateSql = `CASE WHEN t.state='reconciling' AND (t.external_reference LIKE 'xberg-bound:%'
+  OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')
+  THEN 'waiting_external' ELSE t.state END AS state`;
 const phaseSql = `CASE WHEN t.state='succeeded' THEN 'completed'
   WHEN m.input_type='text' OR t.external_reference LIKE 'huox:%' THEN 'generating'
   ELSE 'preparing' END AS phase`;
+
+// Both queries bind the authenticated user at $2. Recheck ownership and active state
+// on each read so replay cannot disclose an unavailable asset or a stale title.
+const publicStepSql = `CASE WHEN step ? 'sourceAssetIds' THEN (step - 'sourceAssetIds') ||
+  jsonb_build_object('sources', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'contentAssetId', a.content_asset_id, 'title', a.title) ORDER BY ids.ordinality),'[]'::jsonb)
+    FROM jsonb_array_elements_text(step->'sourceAssetIds') WITH ORDINALITY AS ids(id,ordinality)
+    JOIN content_assets a ON a.content_asset_id=ids.id::uuid AND a.user_id=$2 AND a.state='active'))
+  ELSE step END`;
 
 export class ChatService {
   constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly claims: ResourceClaims) {}
@@ -109,7 +123,7 @@ export class ChatService {
           fileName = r.file_name;
           await attachResource(tx, scope.userId, input.resourceId, 'chat_message', messageId);
         }
-        const text = input.type === 'text' ? input.text.trim() : null;
+        const text = input.text?.trim() ?? null;
         await tx.query(`INSERT INTO chat_turns(run_id,conversation_id,user_id,message_id,assistant_id,turn_no,
           session_id,auth_method,input_type,input_text,resource_id,file_name)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [
@@ -131,16 +145,27 @@ export class ChatService {
     return this.authorized(scope, async tx => {
       if (!(await tx.query('SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE', [id, scope.userId])).rowCount)
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
-      const { rows } = await tx.query(`SELECT m.run_id,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,t.state,t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
+      const { rows } = await tx.query(`WITH page AS (SELECT m.run_id,m.created_at,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,${stateSql},t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
         WHERE conversation_id=$1 AND m.user_id=$2 AND ($3::int IS NULL OR turn_no<$3)
-        ORDER BY turn_no DESC LIMIT $4`, [id, scope.userId, before, limit + 1]);
+        ORDER BY turn_no DESC LIMIT $4)
+        SELECT page.*,coalesce(page.answer, (SELECT string_agg(text,'' ORDER BY sequence)
+          FROM chat_reply_chunks WHERE run_id=page.run_id AND step IS NULL)) AS visible_text,
+          ARRAY(SELECT ${publicStepSql} FROM (
+            SELECT DISTINCT ON (step->>'stepId') step,
+              min(sequence) OVER (PARTITION BY step->>'stepId') AS first_sequence
+            FROM chat_reply_chunks WHERE run_id=page.run_id AND step IS NOT NULL
+            ORDER BY step->>'stepId',sequence DESC
+          ) latest ORDER BY first_sequence) AS steps
+        FROM page ORDER BY turn_no DESC`, [id, scope.userId, before, limit + 1]);
       const turns = rows.slice(0, limit).reverse();
       return { nextCursor: rows.length > limit ? turns[0]!.turn_no : null, items: turns.flatMap(row => {
-        const common = { runId: row.run_id, state: row.state, phase: row.phase, errorCode: row.error_code };
+        const common = { runId: row.run_id, startedAt: row.created_at.toISOString(), state: row.state, phase: row.phase, errorCode: row.error_code };
         const input = row.input_type === 'text' ? { type: 'text', text: row.input_text }
-          : { type: row.input_type, resourceId: row.resource_id, fileName: row.file_name };
+          : { type: row.input_type, resourceId: row.resource_id, fileName: row.file_name,
+              ...(row.input_text !== null && { text: row.input_text }) };
         return [{ ...common, messageId: row.message_id, role: 'user', input },
-          ...(row.answer === null ? [] : [{ ...common, messageId: row.assistant_id, role: 'assistant', text: row.answer }])];
+          ...(row.visible_text === null && !row.steps.length ? [] : [{ ...common, messageId: row.assistant_id, role: 'assistant',
+            ...(row.visible_text !== null && { text: row.visible_text }), steps: row.steps }])];
       }) };
     });
   }
@@ -148,15 +173,16 @@ export class ChatService {
   run(scope: Scope, id: string) {
     return this.authorized(scope, async tx => {
       const { rows: [row] } = await tx.query(`SELECT m.run_id AS "runId",conversation_id AS "conversationId",
-        message_id AS "messageId",assistant_id AS "assistantMessageId",answer,t.state,${phaseSql},t.error_code AS "errorCode"
-        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2`, [id, scope.userId]);
+        message_id AS "messageId",assistant_id AS "assistantMessageId",answer,m.created_at AS "startedAt",${stateSql},${phaseSql},t.error_code AS "errorCode",
+        (SELECT coalesce(max(sequence),0)+1 FROM chat_reply_chunks c WHERE c.run_id=m.run_id) AS "nextEventId"
+        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations v ON v.id=m.conversation_id WHERE v.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2`, [id, scope.userId]);
       if (!row) throw new DomainError(404, 'CHAT_RUN_NOT_FOUND');
       return row;
     });
   }
 
   async chunks(scope: Scope, id: string, after: number) {
-    return this.authorized(scope, async tx => (await tx.query<{sequence:number;text:string}>(`SELECT sequence,text
+    return this.authorized(scope, async tx => (await tx.query<{sequence:number;text:string;step:ExecutionStep|null}>(`SELECT sequence,text,${publicStepSql} AS step
       FROM chat_reply_chunks c JOIN chat_turns m USING(run_id) JOIN chat_conversations v ON v.id=m.conversation_id WHERE v.deleted_at IS NULL AND run_id=$1 AND m.user_id=$2
       AND sequence>$3 ORDER BY sequence LIMIT 128`, [id, scope.userId, after])).rows);
   }
