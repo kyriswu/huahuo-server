@@ -56,7 +56,7 @@ export class DocumentCallbacks {
   if(Buffer.byteLength(JSON.stringify(body))>initial.max_response_bytes)throw new DomainError(413,'DOCUMENT_CALLBACK_TOO_LARGE');
   let result:ExtractionResponse|null=null;
   if(b.state==='completed'){
-   try{result=validateExtractionResponse(b.result,initial.contexts,initial.kind===extractOriginalKind);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
+   try{result=validateExtractionResponse(b.result,initial.contexts,initial.kind===extractOriginalKind||initial.kind==='chat.reply');}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
   }
   const jobId=b.job_id,resultHash=digest(canonical({job:b.job_id,state:b.state,result,error:b.error??null}));
   const received=await transaction(this.pool,async tx=>{
@@ -67,7 +67,7 @@ export class DocumentCallbacks {
    const duplicate=Boolean(row.result_hash);
    if(duplicate&&row.result_hash!==resultHash)throw new DomainError(409,'DOCUMENT_CALLBACK_EVENT_CONFLICT');
    let rebound=false;
-   if(task&&['rag.document-ingest','text.ingest','content-asset.extract-original'].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
+   if(!row.consumed&&task&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
     let reference;
     try{reference=decodeDocumentReference(task.external_reference);}catch{throw new DomainError(409,'DOCUMENT_CALLBACK_CONTEXT_CONFLICT');}
     // The authenticated inbox belongs to one immutable submission. A late callback
