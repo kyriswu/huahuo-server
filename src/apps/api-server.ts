@@ -12,6 +12,8 @@ import { registerBillingRoutes } from '../modules/billing/routes.js';
 import { registerMembershipRoutes } from '../modules/membership-redemption/routes.js';
 import { RecorderMembershipRedemption } from '../modules/membership-redemption/service.js';
 import { StorageService } from '../modules/storage/service.js';
+import { ChatService } from '../modules/chat/service.js';
+import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { registerContentAssetRoutes } from '../modules/content-assets/routes.js';
@@ -108,6 +110,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
+ registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims));
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
  registerTextIngestionRoutes(app,textIngestion,storageService);
