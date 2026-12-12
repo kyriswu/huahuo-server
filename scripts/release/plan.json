@@ -1,25 +1,22 @@
 {
   "version": 1,
-  "id": "20261212-acs-a10-best-effort-first",
-  "baseRevision": "69801139c4bb32a13d4bfc120cb832c676d10c8d",
+  "id": "20261212-profile-recorder-redemption-prompt",
+  "baseRevision": "9256581d50d1262b1bcdd5979ef4f43e08bffea9",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 ACS 候选顺序，沿用现有任务、分配记录和回调结果。"
+      "reason": "资料查询按账号读取录音卡有效绑定和赠送会员发放记录，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/integrations/funasr-compute/config.ts",
-      "deploy/k8s/config/worker.env.example"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -34,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 首批申请北京 I 区 A10 BestEffort，普通 A10 进入第二批。API、Admin、Scheduler 和 H5 不调度 ACS GPU。",
-    "steps": "滚动 Worker 前确认没有在途 ACS 转写，发布后核对两批 A10 的生效顺序和 Worker 就绪。共享 test 已用该顺序完成三小时录音转写、回调和结果查询。",
-    "recovery": "如 BestEffort 调度需要恢复原先顺序，通过已有的 Worker 候选配置恢复普通 A10 优先。"
+    "impact": "用户资料 GET 响应增加必返布尔字段。查询使用已有表与权限，对旧客户端兼容。",
+    "steps": "仅滚动 API，核对 API 就绪、各角色镜像和公网入口。",
+    "recovery": "按实际 API 镜像状态向前修复。旧版本可继续读取现有数据，回退后 GET 响应缺少新增字段。"
   },
   "smoke": "health"
 }

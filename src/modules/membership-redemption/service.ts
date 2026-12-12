@@ -6,7 +6,7 @@ import { membershipGrantExpiry } from '../membership/membership-period.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { normalizeRedemptionCode } from './code-format.js';
 
-const recorderMembershipSource = 'recorder_card_redemption';
+export const recorderMembershipSource = 'recorder_card_redemption';
 
 interface RecordedGrant {
   grant_id: string;

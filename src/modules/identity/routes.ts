@@ -36,7 +36,7 @@ export function registerIdentityRoutes(app:FastifyInstance,identity:IdentityServ
  route('POST','/api/v1/auth/logout',undefined,S.obj({revoked:Type.Boolean(),scope:Type.String()}),r=>identity.logout(scope(r)),true,'optional');
  route('POST','/api/v1/auth/logout-all',undefined,S.obj({revoked:Type.Boolean(),scope:Type.String()}),r=>identity.logout(scope(r),true),true,'optional');
  route('GET','/api/v1/me/status',undefined,S.obj(S.StatusFields),r=>workspaces.getStatus(scope(r)));
- route('GET','/api/v1/me/profile',undefined,S.Profile,r=>workspaces.getProfile(scope(r)));
+ route('GET','/api/v1/me/profile',undefined,S.CurrentProfile,r=>workspaces.getProfile(scope(r)));
  route('PATCH','/api/v1/me/profile',S.ProfileBody,S.Profile,r=>workspaces.updateProfile(scope(r),r.body as {displayName:string;avatarResourceId?:string|null},key(r)));
  route('PUT','/api/v1/me/timezone',S.obj({timeZone:S.Text(64)},S.Strict),S.obj({timeZone:Type.String()}),r=>workspaces.timezone(scope(r),(r.body as {timeZone:string}).timeZone,key(r)));
  route('GET','/api/v1/workspaces',undefined,S.obj({items:Type.Array(S.Summary)}),r=>workspaces.list(scope(r)));

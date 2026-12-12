@@ -12,7 +12,11 @@ export const TokenFields={tokenType:Type.Literal('Bearer'),accessToken:Type.Stri
 export const LoginBody=obj({phone:Text(32),smsRequestId:Id,smsCode:Type.String({pattern:'^[0-9]{6}$'}),clientType:Type.Union([Type.Literal('app'),Type.Literal('web')]),clientId:Text(128),agreementAccepted:Type.Boolean(),agreementVersion:Text(64),privacyVersion:Text(64),clientVersion:Text(128),timeZone:Type.Optional(Text(64))},Strict);
 export const SmsBody=obj({phone:Text(32),purpose:Type.Literal('sign_in')},Strict);
 export const SmsResult=obj({smsRequestId:Id,cooldownSeconds:Type.Integer(),providerMode:Type.Union([Type.Literal('live'),Type.Literal('mock')])});
-export const Profile=obj({profile:obj({displayName:Type.String(),avatarResourceId:Nullable(Id),updatedAt:Type.String()})});
+const profileFields={displayName:Type.String(),avatarResourceId:Nullable(Id),updatedAt:Type.String()};
+export const Profile=obj({profile:obj(profileFields)});
+export const CurrentProfile=obj({profile:obj({...profileFields,shouldShowRecorderRedemptionPrompt:Type.Boolean({
+ description:'当前账号有有效的录音卡绑定，且从未成功领取过录音卡赠送会员时为 true。'
+})})});
 export const ProfileBody=obj({displayName:Text(120),avatarResourceId:Type.Optional(Nullable(Id))},Strict);
 export const SummaryFields={workspaceId:Id,displayName:Type.String(),state:Type.Union([Type.Literal('ready'),Type.Literal('disabled')]),isDefault:Type.Boolean(),etag:Type.String()};
 export const Summary=obj(SummaryFields);

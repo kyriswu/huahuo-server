@@ -53,6 +53,12 @@ const redeem = (user: Account, redemptionCode: string, app = api) =>
   app.inject({ method: 'POST', url: redemptionPath, headers: user.headers, payload: { redemptionCode } });
 const useState = async (code: string) => (await root.query('SELECT grant_id FROM redemption_codes WHERE redemption_code=$1', [code])).rows;
 
+async function readRedemptionPrompt(user: Account) {
+  const response = await disabledApi.inject({ url: '/api/v1/me/profile', headers: user.headers });
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json().data.profile.shouldShowRecorderRedemptionPrompt;
+}
+
 interface Receipt {
   grantId: string;
   levelCode: string;
@@ -182,14 +188,20 @@ describe('independent membership redemption against isolated PostgreSQL and Redi
   it('keeps bindings independent and returns the original receipt after a device transfer', async () => {
     const [holder, nextAccount, code] = await Promise.all([account(), account(), issuedCode()]);
     const deviceId = randomBytes(5).toString('hex').toUpperCase();
+    expect(await readRedemptionPrompt(holder)).toBe(false);
     const bindingId = await bind(holder, deviceId);
+    expect(await readRedemptionPrompt(holder)).toBe(true);
+    expect(await readRedemptionPrompt(nextAccount)).toBe(false);
     const bindings = await api.inject({ url: bindPath, headers: holder.headers });
     expect(bindings.json().data.items[0]).not.toHaveProperty('membershipRedemptionEligible');
     const valid = await redeem(nextAccount, code);
     expect(valid.statusCode, valid.body).toBe(200);
+    expect(await readRedemptionPrompt(holder)).toBe(true);
     const unbound = await api.inject({ method: 'DELETE', url: bindPath + '/' + bindingId, headers: writeHeaders(holder) });
     expect(unbound.statusCode, unbound.body).toBe(200);
+    expect(await readRedemptionPrompt(holder)).toBe(false);
     await bind(nextAccount, deviceId);
+    expect(await readRedemptionPrompt(nextAccount)).toBe(false);
     expect((await redeem(nextAccount, code)).json().data).toEqual(valid.json().data);
     const used = await redeem(holder, code);
     expect(used.statusCode, used.body).toBe(409);
@@ -199,8 +211,11 @@ describe('independent membership redemption against isolated PostgreSQL and Redi
 
   it('returns a single one-day receipt for concurrent retries by one account', async () => {
     const [user, code] = await Promise.all([account(), issuedCode(1)]);
+    await bind(user, randomBytes(5).toString('hex').toUpperCase());
+    expect(await readRedemptionPrompt(user)).toBe(true);
     const results = await Promise.all([redeem(user, code), redeem(user, code), redeem(user, code)]);
     for (const result of results) expect(result.statusCode, result.body).toBe(200);
+    expect(await readRedemptionPrompt(user)).toBe(false);
     const receipts = results.map(result => result.json<{ data: Receipt }>().data);
     const receipt = receipts[0]!;
     expect(receipts).toEqual([receipt, receipt, receipt]);
@@ -244,6 +259,8 @@ describe('independent membership redemption against isolated PostgreSQL and Redi
     const rejected = await redeem(user, code);
     expect(rejected.statusCode, rejected.body).toBe(409);
     expect(rejected.json().error.code).toBe('RECORDER_MEMBERSHIP_CONFLICT');
+    await bind(user, randomBytes(5).toString('hex').toUpperCase());
+    expect(await readRedemptionPrompt(user)).toBe(true);
     expect(await useState(code)).toEqual([{ grant_id: null }]);
     expect((await root.query('SELECT grant_id FROM membership_grants WHERE user_id=$1', [user.userId])).rows).toEqual([]);
     expect((await root.query('SELECT level_code,expires_at FROM account_memberships WHERE user_id=$1',
