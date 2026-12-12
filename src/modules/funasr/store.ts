@@ -18,7 +18,7 @@ type JobSource = { link_task_id: null; asset_id: string; raw_revision_id: string
 export type FunAsrJob = JobSource & {
   task_id: string; submission_id: string; resource_id: string;
   allocation_id: string | null; ack_pool_key: string | null; base_url: string | null; remote_task_id: string | null;
-  callback_url: string | null;
+  callback_url: string | null; gpu_recovered_at: Date | null;
   deadline_at: Date | null; poll_at: Date | null; upload_attempts: number; poll_attempts: number;
   event_id: string | null; event_hash: string | null; transcript: { text: string } | null;
   error_code: string | null; delivery: 'callback' | 'poll' | null; asset_applied: boolean; finished_at: Date | null;
@@ -102,7 +102,7 @@ export class FunAsrStore {
 
   async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
     const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
-      allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
+      allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,gpu_recovered_at,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
       CASE WHEN transcript IS NOT NULL THEN jsonb_build_object('text',transcript->>'text') END AS transcript,
       error_code,delivery,asset_applied,finished_at
       FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id])).rows[0];

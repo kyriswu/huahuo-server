@@ -82,7 +82,7 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     storage, config.storageDriver, config.storageAliyunOss?.bucket ?? config.storageS3?.bucket,
     new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config), config.voiceprint?.asrEnabled),
     new BillingService(pool, config),
-    association, () => logger?.warn({ code: 'VOICEPRINT_ASSOCIATION_UNAVAILABLE' }, 'ASR speaker identity association skipped')) : undefined;
+    association, logger) : undefined;
   const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
   return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck, undefined, voice && {
     jobs: config.storageAliyunOss && new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion),

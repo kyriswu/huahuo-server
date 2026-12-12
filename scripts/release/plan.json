@@ -1,16 +1,24 @@
 {
   "version": 1,
-  "id": "20261212-h5-help-support",
-  "baseRevision": "f28d3cad859262fa521373bbb68230347d744d55",
+  "id": "20261212-asr-gpu-admission",
+  "baseRevision": "207d4a14cd3e4fee09acec0f52b705ba33aabeab",
   "services": [
-    "h5"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0036_funasr_gpu_recovery.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261212-asr-gpu-admission/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-workflow.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "仅在 H5 用户帮助中心（产品使用说明）页面增加企业微信客服入口与二维码，无数据库结构或数据变化。"
+      "reason": "新增可空的 GPU 恢复时间，历史任务和旧 Worker 创建的任务均可按原状态读取。"
     }
   },
   "configuration": {
@@ -31,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 用户帮助中心页面新增企业微信在线客服按钮与扫码二维码，现有路由、首页与协议页面无破坏性变更。",
-    "steps": "滚动更新 H5 容器，核对新实例就绪、旧实例退出及公网入口健康。",
-    "recovery": "按实际 H5 镜像状态向前修复或回退至上一镜像版本，无数据迁移依赖。"
+    "impact": "调整 FunASR GPU 接单、执行期限和一次性故障恢复，保留既有业务任务及签名回调。",
+    "steps": "执行 0036 并核验列和角色权限，按迁移流程滚动更新四个运行角色，检查 Worker 接单日志与正常回调。",
+    "recovery": "保留新增可空列，回退 API 和 Worker 镜像。已恢复任务使用数据库中当前的提交标识继续对账。"
   },
   "smoke": "health"
 }

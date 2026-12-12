@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
@@ -36,7 +37,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     private readonly capacity: Capacity, private readonly client: FunAsrClient,
     private readonly storage: StoragePort, private readonly storageDriver: string, private readonly storageBucket: string | undefined,
     private readonly store: FunAsrStore, private readonly billing: BillingService,
-    private readonly voiceprints?: VoiceprintAssociation, private readonly warnVoiceprint?: () => void) {
+    private readonly voiceprints?: VoiceprintAssociation, private readonly logger?: FastifyBaseLogger) {
     if ('coordinator' in capacity) this.ack = capacity;
     else if (config.compute.provider !== 'ack-cpu') {
       this.allocations = new FunAsrAllocations(pool, capacity.compute, config.compute.provider, config.idleMs);
@@ -73,7 +74,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           job.allocation_id = await this.allocations.assign(tx, task.id);
         }
       }
-      return { job, eligible, age: Date.now() - task.created_at.getTime(), cancelled: Boolean(task.cancel_requested_at),
+      return { job, eligible, age: Date.now() - (job.gpu_recovered_at ?? task.created_at).getTime(), cancelled: Boolean(task.cancel_requested_at),
         submissionUnknown: task.external_state === 'unknown' };
     });
     if (!prepared) return false;
@@ -94,7 +95,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     }
     // A CPU slot remains in use until FunASR confirms delivery or loss of its process-local task.
     const left = job.ack_pool_key ? Infinity : remaining(job.deadline_at!);
-    if (!left) return this.finish(a, 'FUNASR_TASK_TIMEOUT');
+    if (!left) {
+      const recovered = !cancelled && (job.remote_task_id || submissionUnknown) ? await this.recoverLostGpu(a, job) : undefined;
+      return recovered ?? this.finish(a, 'FUNASR_TASK_TIMEOUT');
+    }
     if (!job.remote_task_id) {
       // A lost 202 is reconciled with the same request key and instance. A cancelled upload can still callback.
       if (cancelled && !job.ack_pool_key) return this.defer(a, left);
@@ -125,6 +129,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       return this.replaceAllocation(a, id);
     }
     const { baseUrl } = status;
+    this.logger?.info({ taskId: a.task.id, allocationId: id, ageMs: Date.now() - a.task.created_at.getTime() }, 'FunASR compute ready for upload');
     // Persist the provider destination before upload. Callbacks can arrive before the HTTP response.
     const job = await transaction(this.pool, async tx => {
       if (!await lockOwnedAttemptTx(tx, a)) return;
@@ -171,7 +176,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (job.base_url || job.event_id || job.allocation_id !== allocationId) return;
       if (retire) await this.allocations!.retire(allocationId, tx);
       // A pool key without a base URL records the queued fallback without occupying a CPU slot.
-      await tx.query('UPDATE funasr_jobs SET ack_pool_key=$2,allocation_id=NULL WHERE task_id=$1', [a.task.id, ack.store.key]);
+      await tx.query('UPDATE funasr_jobs SET ack_pool_key=$2,allocation_id=NULL,callback_url=NULL WHERE task_id=$1', [a.task.id, ack.store.key]);
     }, 'queued');
   }
 
@@ -193,7 +198,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (!task) return;
       const current = await this.store.forTask(tx, task.id);
       if (current.event_id) return { state: 'changed' } as const;
-      const replay = Boolean(current.ack_pool_key && task.external_state === 'unknown');
+      const replay = task.external_state === 'unknown';
       if (task.cancel_requested_at && !replay) {
         if (current.ack_pool_key) return { state: 'superseded' } as const;
         return { state: 'changed' } as const;
@@ -206,7 +211,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       const callbackOrigin = (current.ack_pool_key && this.ack?.settings.callbackOrigin) || this.config.callbackOrigin;
       const callbackUrl = current.callback_url ?? new URL(`/internal/v1/funasr/callbacks/${current.submission_id}`, callbackOrigin).href;
       await tx.query('UPDATE funasr_jobs SET upload_attempts=upload_attempts+1,callback_url=$2 WHERE task_id=$1',
-        [task.id, current.ack_pool_key ? callbackUrl : null]);
+        [task.id, callbackUrl]);
       await tx.query("UPDATE tasks SET external_state='unknown' WHERE id=$1", [task.id]);
       return { state: 'send', resource, callbackUrl, replay } as const;
     });
@@ -216,6 +221,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     if (prepared.state === 'replay_unavailable') return this.defer(a, retryMs(job.upload_attempts));
     if (prepared.state === 'unavailable') return this.finish(a, 'FUNASR_RESOURCE_UNAVAILABLE');
     const { resource } = prepared;
+    const started = performance.now();
+    const timing = { taskId: a.task.id, provider: job.ack_pool_key ? 'ack-cpu' : this.config.compute.provider,
+      attempt: job.upload_attempts + 1, replay: prepared.replay };
+    this.logger?.info({ ...timing, ageMs: Date.now() - a.task.created_at.getTime() }, 'FunASR upload started');
     let response;
     try {
       const body = await this.storage.read(resource.object_key, undefined, resource.object_version);
@@ -226,21 +235,35 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       }, a.signal);
     } catch (error) {
       if (a.signal?.aborted) return false;
-      if (error instanceof FunAsrError && error.status === 429 && job.ack_pool_key) {
-        const delay = Math.max(retryMs(job.upload_attempts), error.retryAfterMs ?? 0);
-        return prepared.replay ? this.defer(a, delay) : this.deferRejectedSubmission(a, delay);
+      this.logger?.warn({ ...timing, elapsedMs: Math.round(performance.now() - started),
+        code: error instanceof FunAsrError ? error.code : 'FUNASR_UPLOAD_SOURCE_ERROR',
+        status: error instanceof FunAsrError ? error.status : undefined }, 'FunASR upload did not return a receipt');
+      if (error instanceof FunAsrError && error.status === 429) {
+        const delay = job.ack_pool_key ? Math.max(retryMs(job.upload_attempts), error.retryAfterMs ?? 0)
+          : Math.max(1000, error.retryAfterMs ?? retryMs(job.upload_attempts));
+        if (prepared.replay) return this.defer(a, Math.min(delay, job.ack_pool_key ? Infinity : remaining(job.deadline_at!)));
+        const admissionEnd = (job.gpu_recovered_at ?? a.task.created_at).getTime() + this.config.computeWaitMs;
+        return this.deferRejectedSubmission(a, job.ack_pool_key ? delay : Math.min(delay, Math.max(0, admissionEnd - Date.now())));
       }
       if (error instanceof FunAsrError && !error.retryable && !prepared.replay) return this.finish(a, error.code);
       if (job.ack_pool_key) return this.defer(a, retryMs(job.upload_attempts));
-      if (!(error instanceof FunAsrError && error.status === 429) && job.upload_attempts >= 3) {
+      if (error instanceof FunAsrError && error.retryable) {
+        const recovered = await this.recoverLostGpu(a, job);
+        if (recovered !== undefined) return recovered;
+      }
+      if (prepared.replay && job.upload_attempts >= 3) {
         return this.defer(a, remaining(job.deadline_at!));
       }
       return this.defer(a, retryMs(job.upload_attempts));
     }
+    this.logger?.info({ ...timing, elapsedMs: Math.round(performance.now() - started),
+      ageMs: Date.now() - a.task.created_at.getTime() }, 'FunASR upload accepted');
     return this.defer(a, this.config.callbackWaitMs, false, async (tx, current) => {
       if (current.remote_task_id && current.remote_task_id !== response.taskId) throw new Error('FUNASR_SUBMISSION_RECEIPT_CONFLICT');
-      await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,poll_at=now()+$3*interval '1 millisecond' WHERE task_id=$1`,
-        [a.task.id, response.taskId, this.config.callbackWaitMs]);
+      await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,poll_at=now()+$3*interval '1 millisecond',
+        deadline_at=CASE WHEN ack_pool_key IS NULL AND event_id IS NULL AND remote_task_id IS NULL
+          THEN now()+$4*interval '1 millisecond' ELSE deadline_at END WHERE task_id=$1`,
+        [a.task.id, response.taskId, this.config.callbackWaitMs, this.config.taskTimeoutMs]);
       await tx.query("UPDATE tasks SET external_state='submitted' WHERE id=$1", [a.task.id]);
     });
   }
@@ -263,7 +286,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   private deferRejectedSubmission(a: Attempt, delay: number) {
     // A definite 429 before any uncertain submission does not occupy a Pod slot.
     // Keep the submission identity, callback URL, original Resource and retry history.
-    return this.defer(a, delay, false, async tx => {
+    return this.defer(a, delay, false, async (tx, current) => {
+      if (current.event_id || current.remote_task_id) return;
       await tx.query(`UPDATE funasr_jobs SET ack_pool_key=CASE WHEN $2 THEN ack_pool_key ELSE NULL END,
         base_url=NULL,deadline_at=NULL WHERE task_id=$1`, [a.task.id, Boolean(this.allocations && this.ack)]);
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
@@ -276,7 +300,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     catch (error) {
       if (a.signal?.aborted) return false;
       if (error instanceof FunAsrError && !error.retryable && !job.ack_pool_key) return this.finish(a, error.code);
-      return this.deferPoll(a, job, left);
+      return await this.recoverLostGpu(a, job) ?? this.deferPoll(a, job, left);
     }
     if (result.state === 'pending') return this.deferPoll(a, job, left);
     if (result.state === 'consumed') {
@@ -285,7 +309,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       return this.finish(a, job.ack_pool_key ? 'FUNASR_DELIVERY_RECONCILIATION_REQUIRED' : 'FUNASR_RESULT_CONSUMED');
     }
     if (result.state === 'missing') {
-      if (!job.ack_pool_key) return this.finish(a, 'FUNASR_REMOTE_TASK_LOST');
+      if (!job.ack_pool_key) {
+        if (this.config.compute.provider !== 'acs') return this.finish(a, 'FUNASR_REMOTE_TASK_LOST');
+        return await this.recoverLostGpu(a, job) ?? this.deferPoll(a, job, left);
+      }
       if (!await this.cpuReady(job.base_url!, a.signal)) return this.deferPoll(a, job, left);
       await this.ack?.coordinator.collect(a.signal);
       return this.restoreLostTask(a, job);
@@ -301,15 +328,26 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     return saved ? this.settle(a, saved) : false;
   }
 
+  private async recoverLostGpu(a: Attempt, job: FunAsrJob) {
+    if (!job.allocation_id || this.config.compute.provider !== 'acs' || !('compute' in this.capacity)) return;
+    try {
+      if (!await this.capacity.compute.selectedPodGone?.(job.allocation_id, a.signal)) return;
+    } catch {
+      a.signal?.throwIfAborted();
+      return;
+    }
+    if (job.gpu_recovered_at) return this.finish(a, 'FUNASR_REMOTE_TASK_LOST');
+    return this.restoreLostTask(a, job);
+  }
+
   private restoreLostTask(a: Attempt, job: FunAsrJob) {
-    // The authenticated provider-specific 404 and a ready single CPU process
-    // establish that its undelivered task store was lost. Fence old callbacks
-    // by rotating their URL, retaining the business ID as the replay key.
-    // The replacement can have a different capacity, so rejoin normal admission.
+    // Detach the lost process and fence its callbacks in the same transaction.
     return this.defer(a, 0, false, async (tx, current) => {
-      if (current.event_id || current.remote_task_id !== job.remote_task_id) return;
+      if (current.event_id || current.submission_id !== job.submission_id || current.remote_task_id !== job.remote_task_id) return;
+      if (current.allocation_id) await this.allocations!.retire(current.allocation_id, tx);
       await tx.query(`UPDATE funasr_jobs SET submission_id=$2,callback_url=NULL,remote_task_id=NULL,poll_at=NULL,
         poll_attempts=0,upload_attempts=0,deadline_at=NULL,
+        gpu_recovered_at=CASE WHEN allocation_id IS NULL THEN gpu_recovered_at ELSE now() END,allocation_id=NULL,
         ack_pool_key=CASE WHEN $3 THEN ack_pool_key ELSE NULL END,base_url=NULL WHERE task_id=$1`,
       [a.task.id, randomUUID(), Boolean(this.allocations && this.ack)]);
       await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
@@ -361,7 +399,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           () => this.storage.read(resource.object_key, undefined, resource.object_version), Number(resource.size_bytes), a.signal);
       }
     } catch {
-      if (!a.signal?.aborted) this.warnVoiceprint?.();
+      if (!a.signal?.aborted) this.logger?.warn({ code: 'VOICEPRINT_ASSOCIATION_UNAVAILABLE' }, 'ASR speaker identity association skipped');
     }
   }
 

@@ -322,7 +322,7 @@ async function workflow(early: boolean, longRecording = false) {
 
 interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
-  voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute;
+  voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -371,7 +371,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
   const workerConfig = (replica: number, origin = callbackOrigin) => loadTestConfig('worker', {
     ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
-    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute ? 'http://127.0.0.1:1' : origin,
+    FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute && !options.gpuCallbacks ? 'http://127.0.0.1:1' : origin,
     ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
     ...(options.linkMedia && { JUSTONE_API_TOKEN: 'fixture-link-provider' }),
   });
@@ -1283,6 +1283,136 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 });
 
 describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  async function gpuWorkflow() {
+    const pool = fakeAckNodePool(0);
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1));
+    const gone = vi.fn<NonNullable<FunAsrCompute['selectedPodGone']>>().mockResolvedValue(false);
+    const started = new Set<string>();
+    const compute: FunAsrCompute = { start: async id => { started.add(id); }, status: async () => ({ state: 'ready', baseUrl: provider.base }),
+      selectedPodGone: gone, release: async () => 'released' };
+    const scenario = await startWorkflow(provider, pool, { gpuCompute: compute, gpuCallbacks: true });
+    cleanup.push(() => vi.waitFor(async () => {
+      const stillAllocated = await root.query("SELECT id FROM funasr_allocations WHERE id=ANY($1::uuid[]) AND state<>'released'", [[...started]]);
+      expect(stillAllocated.rows).toEqual([]);
+    }, { timeout:8000 }));
+    const job = async () => (await root.query(`SELECT j.*,t.state,t.external_state,t.available_at FROM funasr_jobs j
+      JOIN tasks t ON t.id=j.task_id WHERE j.task_id=$1`, [scenario.taskId])).rows[0];
+    async function dispatch() {
+      await scenario.makeDue();
+      // The worker compares poll_at to its own clock, independently of the database clock.
+      await root.query("UPDATE funasr_jobs SET poll_at=now()-interval '1 minute' WHERE task_id=$1 AND poll_at IS NOT NULL", [scenario.taskId]);
+      expect(await scenario.dispatchIfDue()).toBe(true);
+    }
+    return { scenario, provider, gone, job, dispatch };
+  }
+
+  it('queues a definite GPU 429, pins uncertain replays and grants the execution window at 202', async () => {
+    const { scenario, provider, job, dispatch } = await gpuWorkflow();
+    provider.controls.retryAfterSeconds = 9;
+    await dispatch();
+    await vi.waitFor(async () => {
+      const row = await job();
+      expect(row).toMatchObject({ state:'queued', upload_attempts:1, base_url:null, deadline_at:null, external_state:'none' });
+      expect(row.available_at.getTime()-provider.calls.submissions[0]!.at).toBeGreaterThanOrEqual(8900);
+    });
+    provider.controls.loseReceiptOnce = true;
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'waiting_external', external_state:'unknown', upload_attempts:2 }));
+    const pinned = await job();
+    await scenario.restartWorker('http://127.0.0.1:1');
+    provider.controls.retryAfterSeconds = 1;
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'waiting_external', base_url:pinned.base_url,
+      submission_id:pinned.submission_id, callback_url:pinned.callback_url, upload_attempts:3, external_state:'unknown' }));
+    await root.query("UPDATE funasr_jobs SET deadline_at=now()+interval '20 seconds' WHERE task_id=$1", [scenario.taskId]);
+    await dispatch();
+    await vi.waitFor(async () => {
+      const row = await job();
+      expect(row.remote_task_id).toBe(provider.accepted[0]!.taskId);
+      expect(row.deadline_at.getTime()-Date.now()).toBeGreaterThan(60_000);
+    });
+    expect(provider.accepted).toHaveLength(1);
+    expect(new Set(provider.calls.submissions.map(s => s.key))).toEqual(new Set([pinned.submission_id]));
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+    await scenario.finish();
+  });
+
+  it('replaces one confirmed lost GPU, fences its callback, and stops after a second loss', async () => {
+    const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
+    await dispatch();
+    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    const original = provider.accepted[0]!;
+    const originalJob = await job();
+    provider.restart();
+    await dispatch();
+    await vi.waitFor(async () => { provider.verify(); expect((await job()).poll_attempts).toBe(1); });
+    expect(await job()).toMatchObject({ submission_id:original.key, gpu_recovered_at:null });
+    gone.mockResolvedValue(true);
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date), remote_task_id:null }));
+    expect(await provider.deliver(original)).toBe(404);
+    await scenario.restartWorker();
+    await dispatch();
+    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    expect((await job()).remote_task_id).toBe(provider.accepted[1]!.taskId);
+    expect((await job()).allocation_id).not.toBe(originalJob.allocation_id);
+    expect(provider.accepted[1]!.key).not.toBe(original.key);
+    provider.restart();
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'failed', error_code:'FUNASR_REMOTE_TASK_LOST' }));
+    expect(provider.accepted).toHaveLength(2);
+  });
+
+  it('recovers a lost GPU before its first 202 could be recorded and delivers the replacement once', async () => {
+    const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
+    provider.controls.loseReceiptOnce = true;
+    gone.mockImplementationOnce(async () => { provider.restart(); return true; });
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date),
+      remote_task_id:null, external_state:'none' }));
+    expect(provider.accepted).toHaveLength(1);
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(404);
+    await dispatch();
+    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    expect(provider.accepted).toHaveLength(2);
+    expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
+    await scenario.finish();
+  });
+
+  it('ends GPU admission at the capacity deadline after a definite 429', async () => {
+    const { scenario, provider, job, dispatch } = await gpuWorkflow();
+    provider.controls.retryAfterSeconds = 120;
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', upload_attempts:1, base_url:null }));
+    await root.query("UPDATE tasks SET created_at=now()-interval '2 days' WHERE id=$1", [scenario.taskId]);
+    await dispatch();
+    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', ack_pool_key:expect.any(String),
+      allocation_id:null, deadline_at:null, base_url:null }));
+    expect(provider.calls.submissions).toHaveLength(1);
+    expect(provider.accepted).toHaveLength(0);
+    // Cancel the unused fallback so this fixture leaves no queued work for later pool tests.
+    await root.query('UPDATE tasks SET cancel_requested_at=now() WHERE id=$1', [scenario.taskId]);
+    await dispatch();
+    await vi.waitFor(async () => expect((await job()).state).toBe('cancelled'));
+  });
+
+  it('keeps a signed result arriving during GPU loss confirmation', async () => {
+    const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
+    await dispatch();
+    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    const original = provider.accepted[0]!;
+    provider.restart();
+    gone.mockImplementationOnce(async () => {
+      expect(await provider.deliver(original)).toBe(204);
+      return true;
+    });
+    await dispatch();
+    await vi.waitFor(() => expect(gone).toHaveBeenCalled());
+    await scenario.finish();
+    expect(await job()).toMatchObject({ gpu_recovered_at:null, submission_id:original.key, event_id:original.eventId });
+    expect(provider.accepted).toHaveLength(1);
+  });
+
   it('pins CPU-only at creation across a policy change and restart, with no GPU request or duplicate upload', async () => {
     const pool = fakeAckNodePool(0);
     const cpu = await fakeCpuFunAsr(pool);
