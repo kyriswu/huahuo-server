@@ -81,10 +81,15 @@ export class TaskEngine {
    if(this.billing&&t.reservation_id)await this.billing.commitReservationTx(tx,t.reservation_id);
   });return true;
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
- async fail(a:Attempt,code:string,retryable:boolean){
+ async fail(a:Attempt,code:string,retryable:boolean,settledReference?:string){
   if(a.task.kind===funAsrTaskKind&&this.asr?.fail)return this.asr.fail(a,code,retryable);
   const outcome=await this.transaction(async tx=>{
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return {applied:false,result:null,stepOutcome:'stale' as TaskStepOutcome};
+  // Settle a definite provider response and the failed attempt under the same lease.
+  if(settledReference && t.external_reference===settledReference){
+   await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1",[t.id]);
+   t.external_state='none';
+  }
   if(t.kind===insightKind){
    await failInsightAttempt(tx,t,code,retryable);
    return {applied:true,result:'failure' as const,stepOutcome:'recorded' as const};
