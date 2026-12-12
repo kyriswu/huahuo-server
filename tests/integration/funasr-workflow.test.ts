@@ -842,6 +842,30 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
+  it('skips loading voiceprint segments for accounts with voiceprint disabled', async () => {
+    const provider = await fakeFunAsr(true, false, audio, [
+      { start_ms: 0, end_ms: 4800, speaker_id: 'speaker_0', text: firstSegment },
+    ]);
+    const scenario = await startWorkflow(provider, undefined, { voiceprintEnv: {
+      VOICEPRINT_BASE_URL: 'http://127.0.0.1:1', VOICEPRINT_API_TOKEN: 'voiceprint-fixture-token',
+      VOICEPRINT_THRESHOLD: '0.5', VOICEPRINT_MARGIN: '0.05', VOICEPRINT_ASR_ENABLED: 'true',
+      MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture',
+    } });
+    const userId = scenario.headers['x-huahuo-user-id']!;
+    await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+      VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',false)
+      ON CONFLICT (user_id) DO UPDATE SET voiceprint_enabled=false`, [randomUUID(), userId]);
+
+    const input = vi.spyOn(FunAsrStore.prototype, 'voiceprintInput');
+    const roster = vi.spyOn(voiceprintMatching.VoiceprintMatching.prototype, 'authorizedRoster');
+    cleanup.push(async () => { input.mockRestore(); roster.mockRestore(); });
+    await scenario.finish();
+
+    expect(input).toHaveBeenCalledOnce();
+    await expect(input.mock.results[0]?.value).resolves.toBeUndefined();
+    expect(roster).not.toHaveBeenCalled();
+  }, 30_000);
+
   it.each(['callback', 'poll', 'callback-during-poll', 'callback-during-finish'] as const)('associates authorized voiceprints after %s', async delivery => {
     const early = delivery === 'callback';
     const voiceprintEnv = {

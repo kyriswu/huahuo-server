@@ -125,6 +125,7 @@ export class FunAsrStore {
       SELECT (j.transcript->>'durationSeconds')::double precision AS "durationSeconds",
         j.transcript->'segments' AS segments
       FROM funasr_jobs j JOIN users u ON u.id=$3 AND u.status='active' AND u.deleted_at IS NULL
+      JOIN account_memberships membership ON membership.user_id=u.id AND membership.voiceprint_enabled
       WHERE j.task_id=$1 AND j.event_id=$2 AND j.transcript IS NOT NULL
         AND (j.link_task_id IS NOT NULL OR EXISTS (
           SELECT 1 FROM content_asset_audio_transcripts tr JOIN content_assets a ON a.content_asset_id=tr.content_asset_id
