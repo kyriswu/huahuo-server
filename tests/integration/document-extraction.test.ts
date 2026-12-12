@@ -1,3 +1,4 @@
+import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
 import {ChatJobs} from '../../src/modules/chat/jobs.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {Readable} from 'node:stream';
@@ -204,12 +205,12 @@ async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:str
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
- it.each(['success','blank-file','revoked'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
+ it.each(['success','blank-file','revoked','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
   const s=await setup('async',state==='revoked'?'success':state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
   if (state==='revoked') beforeAsyncReply=async () => {
    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
   };
-  autoCallback=true;
+  autoCallback=state!=='pending';
   const workerConfig=mockOssUploadConfig(s.workerConfig);
   const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
   const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
@@ -229,6 +230,22 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const sent=await post(path,{input:{type:'file',resourceId,text:'请查找表格中的金额'}});
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
+   if(state==='pending'){
+    await engine.execute(await s.attempt(id));
+    expect((await s.task(id)).state).toBe('waiting_external');
+    const conversationUrl=path.slice(0,-'/messages'.length);
+    expect((await s.api.inject({method:'DELETE',url:conversationUrl,headers})).statusCode).toBe(202);
+    const [jobId,job]=[...remoteJobs.entries()][0]!;
+    await deliverCallback!(job.callbackUrl,jobId,job.response);
+    expect((await root.query('SELECT result,terminal_state FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0])
+      .toEqual({result:null,terminal_state:'completed'});
+    await s.run(await s.attempt(id),engine);
+    expect((await s.task(id)).state).toBe('cancelled');
+    await cleanDeletedChats(s.workerPool,baseUrl);
+    expect((await s.api.inject({method:'DELETE',url:conversationUrl,headers})).statusCode).toBe(204);
+    expect(chatInputs).toEqual([]);
+    return;
+   }
    await s.run(await s.attempt(id),engine);
    expect(errors).toEqual([]);
    const task=await s.task(id);
@@ -248,6 +265,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(chatInputs).toEqual([]);
     expect((await root.query('SELECT material_text FROM chat_turns WHERE run_id=$1',[id])).rows[0].material_text).toBeNull();
    }
+   if(state==='revoked') return;
+   const deletion=await s.api.inject({method:'DELETE',url:path.slice(0,-'/messages'.length),headers});
+   expect(deletion.statusCode).toBe(202);
+   await cleanDeletedChats(s.workerPool,baseUrl);
+   expect((await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1',[id])).rowCount).toBe(0);
+   const [jobId,job]=[...remoteJobs.entries()][0]!;
+   const late=await s.api.inject({method:'POST',url:new URL(job.callbackUrl).pathname,payload:{
+    event:'extraction.completed',event_id:randomUUID(),job_id:jobId,state:'completed',result:job.response}});
+   expect(late.statusCode).toBe(404);
   } finally { chatInputs=undefined;await chat.close();await s.close(); }
  });
  it.skipIf(!photoFixture)('reads an uploaded image through the real local Docling service and returns its OCR in asset detail',async()=>{

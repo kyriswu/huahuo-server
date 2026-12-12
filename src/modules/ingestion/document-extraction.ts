@@ -27,6 +27,7 @@ export interface SavedExtraction {
 }
 interface NativeOriginal {
   validate(): Promise<void>;
+  canSubmit?(tx: pg.PoolClient): Promise<boolean>;
   open(): Promise<Readable>;
   save(tx: pg.PoolClient, content: string): Promise<void>;
 }
@@ -198,6 +199,7 @@ export class ManagedDocumentExtractor {
               const current=decode(row?.external_reference);
               if(current?.phase!=='bound'||current.requestId!==state.requestId||current.fingerprint!==state.fingerprint)
                 throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown');
+              if(original?.canSubmit && !await original.canSubmit(tx))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               if(await this.cancellationRequested(tx,a))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               // Startup/queueing can outlast a signed URL. Recheck before recording
               // intent so an expired source never becomes an ambiguous submission.

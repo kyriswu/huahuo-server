@@ -9,6 +9,8 @@
 | 请求 | 成功结果 |
 | --- | --- |
 | `POST /conversations`，请求体 `{}` | 201，返回 `conversationId` |
+| `PATCH /conversations/{id}` | 传 `{"title":"复盘"}`，200 返回最终标题和 conversationId。去除首尾空白后限 1–48 个 Unicode 码点，手动命名保留历史排序及首发后的标题 |
+| `DELETE /conversations/{id}` | 首次受理和处理中重试返回 202。清理完成后七天内重试返回 204 空响应。未知会话或跨账号请求返回 404 |
 | `POST /conversations/{id}/messages` | 202，返回 `conversationId`、`messageId`、`runId`。此时消息已入库，回答在后台生成 |
 | `GET /runs/{runId}/events` | SSE，`step` 携带执行步骤快照，`delta` 携带新增文字，`result` 携带完整回答，`error` 携带运行状态和错误码。事件有递增的数字 ID，重连带 `Last-Event-ID`，收到终态后关闭订阅 |
 | `GET /runs/{runId}` | 返回本轮入库时间 `startedAt`、`state`、`phase`、`answer`、`errorCode` 和消息标识。完成后以完整 `answer` 为准 |
@@ -84,3 +86,11 @@ data: {"stepId":"tool:call_search_01","kind":"tool","agentId":"huox","agentName"
 | 回答实际引用的资产 | 如需显示“本回答引用”，请在输出阶段给出已采用的 `contentAssetId` 及所属步骤。Server 可按当前可见性补标题 |
 
 本轮聊天与文档解析集成测试共 56 项通过、2 项依赖特定环境的用例跳过。覆盖活动 SSE 断开后单次派发、同游标续读、工具并行与重复帧、上游中断、历史快照、跨账号与已删除资产过滤。测试使用真实隔离 PostgreSQL / Redis 和回环 Agent 替身，public schema 外键数为 0。本分支在 0037 后追加 0038，合入已有独立迁移序列的分支时按目标最新编号顺延。
+
+## 历史会话管理验收
+
+App 从 Server 的 `data.items[].conversationId` 取得改名和删除的 ID。仅经 Agent 直连创建的 thread 仍需按账号接管，单凭客户端传入的 thread ID 无法取得操作权。只读核对的本地 App main（535fcb2）聊天 data、domain 目录为占位，真机联调单独验收。
+
+删除事务同时隐藏会话并写入持久回执。后续历史、运行、分片和步骤均按会话可见性查询。Scheduler 唤醒 maintenance Worker，Worker 释放聊天对 Resource 的引用，并核实目标 thread 的用户归属。已发出的生成须等到终态后清理 thread；上游终态未知时保留回执待对账。独立 ContentAsset 及其 Resource 引用、其他 thread 和用户级工作记忆继续保留。
+
+本分支在 0038 后追加 0039。隔离 PostgreSQL 实测升级和幂等重跑，核实聊天查询索引、public 业务外键数为零。使用真实 PostgreSQL、Redis、BullMQ 配合回环 Agent 与对象存储替身，覆盖改名后首发、跨账号请求、生成中删除、迟到的文字与步骤、PDF 回调、重复清理、已存资产保留和独占 Resource 回收。另用 Mastra 原生 handler 和 PG 适配器核实仅清除目标 thread 及消息，其他 thread 和用户记忆逐项一致。[聊天用例](../../tests/integration/chat.test.ts) · [记忆保留用例](../../tests/support/mastra-chat-history.mjs)

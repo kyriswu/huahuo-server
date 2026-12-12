@@ -7,6 +7,8 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
 import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
+import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
+import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -28,16 +30,30 @@ const contentByThread = new Map<string, unknown>();
 let imageCalls = 0;
 const ragAssets = [randomUUID(),randomUUID()];
 let continueAgent: (() => void) | undefined;
+let resumeReply: (()=>void)|undefined;
+let refuseLookup = false;
+let loseDeleteResponse = false;
+let agentOrigin = '';
+let apiOrigin = '';
 const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
+  const user = String(req.headers['x-huahuo-user-id']);
+  const threadPath = /^\/api\/memory\/threads\/([a-f0-9-]+)\?agentId=huox$/u.exec(req.url ?? '');
+  if (threadPath) {
+    const id = threadPath[1]!, key = user+'/'+id;
+    if (!req.headers['x-huahuo-session-id'] || !req.headers['x-huahuo-auth-method']) { res.writeHead(401).end(); return; }
+    if (refuseLookup) { res.writeHead(404).end('Route not found'); return; }
+    if (!threads.has(key)) { res.writeHead(404).end(JSON.stringify({error:'Thread not found'})); return; }
+    if (req.method === 'DELETE') { threads.delete(key); if (loseDeleteResponse) {res.destroy();return;} res.end('{"result":"Thread deleted"}'); return; }
+    res.end(JSON.stringify({id,resourceId:user})); return;
+  }
   const body = JSON.parse(Buffer.concat(chunks).toString());
   if (req.url === '/internal/v1/image-interpretations' && body.mimeType === 'image/png' && body.imageUrl) {
     imageCalls++;
     res.writeHead(200, {'content-type':'application/json'}).end(JSON.stringify({text:'图中有三颗蓝莓'}));
     return;
   }
-  const user = String(req.headers['x-huahuo-user-id']);
   if (req.url !== '/api/agents/huox/stream' || req.method !== 'POST' || body.memory?.resource !== user ||
     body.messages?.length !== 1 || body.messages[0].role !== 'user') { res.writeHead(400).end(); return; }
   const thread = String(body.memory.thread), text = String(body.messages[0].content);
@@ -79,12 +95,21 @@ const agent = createServer(async (req, res) => {
   }
   res.write(frame('reasoning-delta', {text:'fixture-private-reasoning'}));
   res.write(frame('text-delta', {text: previous ?? '首次对话'}));
+  if (text === '暂停生成') {
+    await new Promise<void>(resolve => { resumeReply = resolve; });
+    threads.set(key,'最后一段');
+    res.write(frame('tool-call',{toolCallId:'late-tool',toolName:'onlineSearch'}));
+    res.write(frame('text-delta',{text:'最后一段'}));
+  }
   res.end(text === '断流' ? '' : frame('finish', {stepResult:{reason:'stop'}}) + 'data: [DONE]\n\n');
 });
 let api: Awaited<ReturnType<typeof buildApiServer>>;
 let workers: ReturnType<typeof createTaskWorkers>;
+let startWorkers: ()=>typeof workers;
 let pool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
+let scheduler: TaskScheduler;
+let schedulerPool: ReturnType<typeof poolFor>;
 let uploads: RedisTemporaryUploads;
 beforeAll(async () => {
   await migrate(migrateConfig);
@@ -93,25 +118,35 @@ beforeAll(async () => {
     if (!bytes || version !== 'oss-version:' + key) throw Error('UNEXPECTED_FIXTURE_READ');
     return Readable.from([range ? bytes.subarray(range.start,range.end+1) : bytes]);
   });
+  vi.spyOn(AliyunOssStorageAdapter.prototype,'remove').mockImplementation(async (key,version)=>{
+    expect(version).toBe('oss-version:'+key);
+    objects.delete(key);
+  });
   await new Promise<void>(done => agent.listen(0, '127.0.0.1', done));
   const address = agent.address();
   if (!address || typeof address === 'string') throw Error('FIXTURE_ADDRESS_REQUIRED');
-  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'ai', REDIS_QUEUE_URL:redis,
+  agentOrigin = 'http://127.0.0.1:' + address.port;
+  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'ai,maintenance', REDIS_QUEUE_URL:redis,
     REDIS_CACHE_URL:process.env.REDIS_CACHE_URL, REDIS_KEY_PREFIX:'chat-' + randomUUID(),
     APP_TOKEN_SECRET:'chat-fixture'.repeat(4), APP_PUBLIC_BASE_URL:'http://api.test', HUAHUO_AGENT_BASE_URL:'http://127.0.0.1:' + address.port };
   api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});
+  apiOrigin=await api.listen({host:'127.0.0.1',port:0});
   const config = mockOssUploadConfig(loadTestConfig('worker', {...env, DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL}));
   pool = poolFor(config);
-  workers = createTaskWorkers(pool, config);
+  startWorkers=()=>createTaskWorkers(pool,config);
+  workers=startWorkers();
   uploads = new RedisTemporaryUploads(config);
-  publisher = new QueuePublisher(loadTestConfig('scheduler', {...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL}));
+  const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
+  publisher = new QueuePublisher(schedulerConfig);
+  schedulerPool=poolFor(schedulerConfig);
+  scheduler=new TaskScheduler(schedulerPool,publisher);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20000);
 afterAll(async () => {
   await workers?.close();
   agent.closeAllConnections();
   agent.close();
-  await Promise.all([api?.close(),pool?.end(),publisher?.close(),uploads?.close(),root.end()]);
+  await Promise.all([api?.close(),pool?.end(),schedulerPool?.end(),publisher?.close(),uploads?.close(),root.end()]);
   vi.restoreAllMocks();
 });
 
@@ -126,7 +161,9 @@ async function account() {
     expect(res.statusCode,res.body).toBe(201);
     return String(res.json().data.conversationId);
   };
-  return {user,headers,post,create,get:(url:string,extra={}) => api.inject({url,headers:{...headers,...extra}})};
+  const rename = (id:string,title:unknown) => api.inject({method:'PATCH',url:base+'/'+id,headers,payload:{title}});
+  const remove = (id:string) => api.inject({method:'DELETE',url:base+'/'+id,headers});
+  return {user,headers,post,create,rename,remove,get:(url:string,extra={}) => api.inject({url,headers:{...headers,...extra}})};
 }
 async function deliver(id:string,state:string) {
   const {rows:[delivery]} = await root.query('SELECT o.id,o.task_id,o.attempts,t.queue FROM task_outbox o JOIN tasks t ON t.id=o.task_id WHERE t.id=$1', [id]);
@@ -141,9 +178,117 @@ async function resource(user:string,mime:string,bytes:Buffer) {
   objects.set(id,bytes);
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,user,'附件',mime,bytes.length,id,'oss-version:' + id,testOssConfig.bucket]);
+  await root.query(`INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,confirmed_bytes,status,expires_at)
+    VALUES($1,$2,$3,$4,$4,'confirmed',now())`,[randomUUID(),user,'resource:'+id,bytes.length]);
+  await root.query('UPDATE users SET storage_used_bytes=storage_used_bytes+$2 WHERE id=$1',[user,bytes.length]);
   return id;
 }
+async function sweep(id:string) {
+  await root.query('UPDATE chat_conversation_deletions SET cleanup_after=now() WHERE id=$1 AND cleaned_at IS NULL',[id]);
+  await cleanDeletedChats(pool,agentOrigin);
+}
 describe('chat', () => {
+  it('renames without changing history order or losing a manual title on first send', async () => {
+    const a=await account(), b=await account(), first=await a.create(), second=await a.create();
+    const before=(await a.get(base)).json().data.items;
+    for (const title of [null,23,'  ','😀'.repeat(49)]) expect((await a.rename(first,title)).statusCode).toBe(400);
+    expect((await b.rename(first,'越权')).statusCode).toBe(404);
+    const title='😀'.repeat(48);
+    expect((await a.rename(first,' '+title+' ')).json().data.title).toBe(title);
+    expect((await a.get(base)).json().data.items).toEqual([before[0],{...before[1],title}]);
+    const run=(await a.post(base+'/'+first+'/messages',{input:{type:'text',text:'第一条'}})).json().data.runId;
+    expect((await a.get(base)).json().data.items[0].title).toBe(title);
+    expect((await a.remove(first)).statusCode).toBe(202);
+    await scheduler.dispatchChatCleanup();
+    await vi.waitFor(async()=>expect((await a.remove(first)).statusCode).toBe(204));
+    expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[run])).rows[0].status).toBe('superseded');
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[run])).rows[0].state).toBe('cancelled');
+    expect((await a.get(base)).json().data.items[0].conversationId).toBe(second);
+  });
+  it('deletes during generation, drains the upstream reply and preserves saved asset and its shared Resource', async () => {
+    const a=await account(), b=await account(), createKey=randomUUID();
+    const id=(await a.post(base,{},createKey)).json().data.conversationId, url=base+'/'+id+'/messages';
+    const png=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const saved=await a.post('/api/v1/content-assets',{title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
+    expect(saved.statusCode,saved.body).toBe(200);
+    const assetId=saved.json().data.contentAssetId;
+    const send=async(input:object) => (await a.post(url,{input})).json().data.runId;
+    await deliver(await send({type:'image',resourceId:png}),'succeeded');
+    const txt=await resource(a.user,'text/plain',Buffer.from('仅聊天引用'));
+    await deliver(await send({type:'file',resourceId:txt}),'succeeded');
+    const other=await a.create();
+    const otherRun=(await a.post(base+'/'+other+'/messages',{input:{type:'text',text:'另一会话'}})).json().data.runId;
+    await deliver(otherRun,'succeeded');
+    const key=randomUUID(), body={input:{type:'text',text:'暂停生成'}};
+    const run=(await a.post(url,body,key)).json().data.runId, path='/api/v1/chat/runs/'+run;
+    const active=deliver(run,'cancelled');
+    try {
+      await vi.waitFor(()=>expect(resumeReply).toBeTypeOf('function'));
+      await vi.waitFor(async()=>expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(1));
+      const response=await fetch(apiOrigin+path+'/events',{headers:a.headers,signal:AbortSignal.timeout(5000)});
+      const reader=response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      expect((await reader.read()).value).toContain('event: delta');
+      expect((await b.remove(id)).statusCode).toBe(404);
+      expect((await a.remove(id)).statusCode).toBe(202);
+      expect((await a.get(base)).json().data.items.map((i:{conversationId:string})=>i.conversationId)).toEqual([other]);
+      for(const response of await Promise.all([a.get(url),a.get(path),a.get(path+'/events'),a.get('/api/v1/tasks/'+run),a.post('/api/v1/tasks/'+run+'/retry',{}),a.rename(id,'改名'),a.post(url,body,key),a.post(base,{},createKey)]))
+        expect(response.statusCode).toBe(404);
+      await sweep(id);
+      expect((await a.remove(id)).statusCode).toBe(202);
+      expect(threads.has(a.user+'/'+id)).toBe(true);
+      expect((await reader.read()).done).toBe(true);
+    } finally { resumeReply?.(); resumeReply=undefined; await active; }
+    expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(0);
+    refuseLookup=true;
+    try { await sweep(id); expect((await a.remove(id)).statusCode).toBe(202); }
+    finally { refuseLookup=false; }
+    loseDeleteResponse=true;
+    try { await sweep(id); expect((await a.remove(id)).statusCode).toBe(202); }
+    finally { loseDeleteResponse=false; }
+    expect(threads.has(a.user+'/'+id)).toBe(false);
+    await workers.close();
+    workers=startWorkers();
+    await root.query('UPDATE chat_conversation_deletions SET cleanup_after=now() WHERE id=$1',[id]);
+    await scheduler.dispatchChatCleanup();
+    await vi.waitFor(async()=>expect((await a.remove(id)).statusCode).toBe(204));
+    expect((await a.remove(id)).statusCode).toBe(204);
+    expect(threads.has(a.user+'/'+id)).toBe(false);
+    expect(threads.get(a.user+'/'+other)).toBe('另一会话');
+    expect((await a.get('/api/v1/content-assets/'+assetId)).json().data).toMatchObject({title:'已保存的资产',resourceRefs:[{resourceId:png}]});
+    expect((await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[png])).rows[0]).toEqual({reference_count:'1',status:'ready'});
+    expect((await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[txt])).rows[0]).toEqual({reference_count:'0',status:'deleting'});
+    const storage=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[txt]);
+    expect(storage.rowCount).toBe(1);
+    await deliver(storage.rows[0].task_id,'succeeded');
+    expect(objects.has(txt)).toBe(false);
+    expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[txt])).rowCount).toBe(0);
+    expect(objects.get(png)).toEqual(Buffer.from('89504e470d0a1a0a','hex'));
+    expect((await a.get('/api/v1/media/resources/'+png+'/playback')).statusCode).toBe(200);
+    expect((await root.query('SELECT 1 FROM chat_conversations WHERE id=$1',[id])).rowCount).toBe(0);
+    expect((await root.query('SELECT 1 FROM chat_turns WHERE conversation_id=$1',[id])).rowCount).toBe(0);
+    expect((await root.query('SELECT 1 FROM chat_reply_chunks WHERE run_id=$1',[run])).rowCount).toBe(0);
+  });
+  it('serializes a concurrent asset save and release of the last chat Resource reference', async () => {
+    const a=await account(), id=await a.create();
+    const image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const sent=await a.post(base+'/'+id+'/messages',{input:{type:'image',resourceId:image}});
+    expect(sent.statusCode).toBe(202);
+    const payload={title:'并发保存',parts:{raw:'![图](asset://'+image+')'}};
+    const [saved]=await Promise.all([a.post('/api/v1/content-assets',payload), (async()=>{
+      expect((await a.remove(id)).statusCode).toBe(202);
+      await sweep(id);
+    })()]);
+    const remaining=(await root.query('SELECT reference_count,status FROM resources WHERE resource_id=$1',[image])).rows[0];
+    if(saved.statusCode===200){
+      expect(remaining).toEqual({reference_count:'1',status:'ready'});
+      const asset=await a.get('/api/v1/content-assets/'+saved.json().data.contentAssetId);
+      expect(asset.json().data.resourceRefs[0].resourceId).toBe(image);
+    }else{
+      expect(saved.statusCode,saved.body).toBe(404);
+      expect(remaining).toEqual({reference_count:'0',status:'deleting'});
+      expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
+    }
+  });
   it('persists two turns, isolates threads and accounts, and replays idempotent sends and public events', async () => {
     const a = await account(), b = await account(), thread = await a.create();
     const url = base + '/' + thread + '/messages';
@@ -231,13 +376,12 @@ describe('chat', () => {
   });
   it('continues the same dispatch after disconnecting an active SSE subscription', async () => {
     const a = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
-    const address = await api.listen({host:'127.0.0.1',port:0});
     const sent = await a.post(url, {input:{type:'text',text:'实时重连'}});
     const runId = sent.json().data.runId, path = '/api/v1/chat/runs/'+runId;
     const delivered = deliver(runId,'succeeded');
     const disconnect = new AbortController();
     try {
-      const response = await fetch(address+path+'/events', {headers:a.headers,signal:disconnect.signal});
+      const response = await fetch(apiOrigin+path+'/events', {headers:a.headers,signal:disconnect.signal});
       const first = await response.body!.pipeThrough(new TextDecoderStream()).getReader().read();
       expect(first.value).toContain('id: 1\nevent: step');
       const {items} = (await a.get(url)).json().data;
@@ -257,6 +401,7 @@ describe('chat', () => {
   it('sends one interpreted image or one UTF-8 file and rejects mixed or foreign input', async () => {
     const a = await account(), b = await account(), thread = await a.create(), url = base+'/'+thread+'/messages';
     const png = await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
+    const initialImageCalls=imageCalls;
     const bytes = Buffer.from('测试文件正文');
     const receipt = await uploads.admit({userId:a.user,fileName:'材料.txt',mimeType:'text/plain',sizeBytes:bytes.length,
       storageBucket:testOssConfig.bucket,storageDriver:'aliyun-oss'},randomUUID());
@@ -280,7 +425,7 @@ describe('chat', () => {
       await deliver(question.json().data.runId,'succeeded');
       expect((await a.get('/api/v1/chat/runs/'+question.json().data.runId)).json().data.answer).toContain(expected);
     }
-    expect(imageCalls).toBe(1);
+    expect(imageCalls).toBe(initialImageCalls+1);
     expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[txt])).rows[0].reference_count).toBe('1');
     expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
     const invalid = await resource(a.user,'text/plain',Buffer.from([0xff,0xff]));
@@ -334,5 +479,9 @@ describe('chat', () => {
     expect((await a.get('/api/v1/chat/runs/'+run)).json().data.answer).toBeNull();
     expect((await a.post(url,{input:{type:'text',text:'继续'}})).statusCode).toBe(409);
     expect(calls.filter(c=>c.thread===thread)).toHaveLength(1);
+    await a.remove(thread);
+    await sweep(thread);
+    expect((await a.remove(thread)).statusCode).toBe(202);
+    expect(threads.has(a.user+'/'+thread)).toBe(true);
   });
 });

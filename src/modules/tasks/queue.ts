@@ -1,3 +1,4 @@
+import { cleanDeletedChats } from '../chat/cleanup.js';
 import { ChatJobs } from '../chat/jobs.js';
 import { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { LinkExtractionJobs } from '../content-assets/link-import.js';
@@ -93,6 +94,7 @@ export class TaskWorkers {
     }
     this.active++;
     try{
+    if(name==='maintenance'&&job.name==='chat.cleanup')return cleanDeletedChats(pool,config.agentBaseUrl);
     if(name==='content'&&job.name===audioPreparationJob){
      if(!audioStorage)throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');
      try{

@@ -7,7 +7,7 @@ import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName;attempts:number;}
-export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
+export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog {queue:QueueName;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;age:number;queues:QueueBacklog[];}
@@ -129,5 +129,11 @@ export class TaskScheduler {
   try{for(const item of value.queues)this.metrics?.observeTaskBacklog?.(item.queue,item);}catch{/* A diagnostic observer cannot invalidate this completed scheduler scan. */}
   return value;
  }
- async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
+ async dispatchChatCleanup() {
+  if (!this.publisher.wakeChatCleanup) return;
+  const due = await this.pool.query(`SELECT 1 FROM chat_conversation_deletions
+    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
+  if (due.rowCount) await this.publisher.wakeChatCleanup();
+ }
+ async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();await this.dispatchChatCleanup();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
 }

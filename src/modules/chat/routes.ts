@@ -33,7 +33,11 @@ type Params = Static<typeof ids>;
 async function* events(service: ChatService, scope: Scope, id: string, after: number, signal: AbortSignal) {
   let cursor = after, heartbeat = Date.now();
   while (!signal.aborted) {
-    const run = await service.run(scope, id);
+    const run = await service.run(scope, id).catch(error => {
+      if (error instanceof DomainError && error.code === 'CHAT_RUN_NOT_FOUND') return null;
+      throw error;
+    });
+    if (!run) return;
     const chunks = await service.chunks(scope, id, cursor);
     for (const chunk of chunks) {
       cursor = chunk.sequence;
@@ -60,6 +64,17 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
   app.get<{Querystring:Static<typeof listQuery>}>(conversations, {schema:{querystring:listQuery,response:{200:envelope({
     items:Type.Array(Type.Object({conversationId:Id,title:Type.String(),lastMessageAt:Type.String()})),nextCursor:nullableText}),...errors}}},
   async req => success(await service.conversations(scopeOf(req),req.query.cursor,req.query.limit ?? 30),req.id));
+  app.patch<{Params:Params;Body:{title:string}}>(conversations+'/:id', {
+    preValidation: async req => {
+      if (typeof req.body?.title !== 'string') throw new DomainError(400, 'CHAT_TITLE_INVALID');
+    },
+    schema:{params:ids,body:Type.Object({title:Type.String()},Strict),response:{200:envelope({conversationId:Id,title:Type.String()}),...errors}},
+  }, async req => success(await service.rename(scopeOf(req), req.params.id, req.body.title), req.id));
+  app.delete<{Params:Params}>(conversations+'/:id',{schema:{params:ids,response:{202:envelope({conversationId:Id}),204:Type.Null(),...errors}}},
+    async (req,reply) => {
+      if (await service.remove(scopeOf(req),req.params.id)) return reply.code(204).send();
+      return reply.code(202).send(success({conversationId:req.params.id},req.id));
+    });
   const messages = conversations + '/:id/messages';
   app.post<{Params:Params;Body:Static<typeof sendBody>}>(messages, {
     // The server enables scalar coercion for URL parameters. Preserve JSON types for message content.
