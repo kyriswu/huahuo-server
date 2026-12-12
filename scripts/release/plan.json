@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261212-chat-history",
-  "baseRevision": "207d4a14cd3e4fee09acec0f52b705ba33aabeab",
+  "baseRevision": "75e848ee2dddb7198c702f9eb5f587d6db16b185",
   "services": [
     "api-server",
     "admin",
@@ -10,7 +10,6 @@
   ],
   "database": {
     "migrations": [
-      "0036_funasr_gpu_recovery.sql",
       "0037_chat_conversations.sql",
       "0038_chat_history_management.sql"
     ],
@@ -20,7 +19,7 @@
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "0036 增加可空的语音恢复时间。0037 创建聊天业务表。0038 在随本次发布新建的聊天表内登记已发送请求的状态，限定在已有轮次，不修改资产、原件及用户记忆。"
+      "reason": "0037 创建聊天业务表。0038 在本期新建的聊天表内登记已有轮次的 HuoX 请求状态，资产、原件和用户工作记忆沿用各自账本。"
     }
   },
   "configuration": {
@@ -41,8 +40,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "从 207d4a1 起累计发布语音 GPU 接单恢复和账号级聊天，会话改名、删除及幂等回执。只新增可空字段或有默认值的字段、表和索引；沿用既有 HuoX 私网地址。",
-    "steps": "对账 0036 的账本和校验和，执行待应用迁移并核验聊天索引和授权。按 Worker、Scheduler、API、Admin 顺序滚动，检查就绪及公网入口，H5 沿用上次成功镜像。",
+    "impact": "基于测试 ACK 成功回执 75e848e 发布账号级聊天、历史会话改名和异步删除。复用既有 Agent 地址、任务队列和存储服务。",
+    "steps": "核对现有 0036 账本，执行 0037、0038 并验证聊天索引和角色权限。按 Worker、Scheduler、API、Admin 顺序滚动，检查就绪与公网入口。H5 沿用成功镜像。",
     "recovery": "核对 ACK 成功记录、实际镜像和已提交迁移。数据库结构与回执保留，修复后继续向前发布；未知 Agent 请求保留待对账，避免重复发送或误清理。"
   },
   "smoke": "health"
