@@ -1,3 +1,5 @@
+import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
+import {ChatJobs} from '../../src/modules/chat/jobs.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {Readable} from 'node:stream';
 import {createServer} from 'node:http';
@@ -71,9 +73,19 @@ let replyJobId:string|undefined;
 const requests:Array<{inputs:Array<{kind:string;uri:string;mime_type:string}>;contexts:Array<FileContext|null>;config:unknown;traceId?:string}> = [];
 const remoteJobs=new Map<string,{response:ExtractionResponse;cancelled:boolean;consumed?:boolean;callbackUrl:string}>();
 const errors:unknown[]=[];
+let chatInputs: string[] | undefined;
 let interpretImage: ((request:{imageUrl:string;prompt:string},session:unknown)=>Promise<string>)|undefined;
 const server=createServer((req,res)=>{void(async()=>{
  req.url=req.url?.replace(/^\/node-[^/]+/,'');
+ if(req.url==='/api/agents/huox/stream' && chatInputs){
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+  const text=JSON.parse(Buffer.concat(chunks).toString()).messages[0].content;
+  const previous=chatInputs.at(-1);chatInputs.push(text);
+  const answer=previous?.includes('3000000.00')?'3000000.00':'文档包含一张金额表';
+  res.writeHead(200,{'content-type':'text/event-stream'}).end(
+   'data: '+JSON.stringify({type:'text-delta',payload:{text:answer}})+'\n\n'+
+   'data: '+JSON.stringify({type:'finish',payload:{stepResult:{reason:'stop'}}})+'\n\n');return;
+ }
  if(req.url==='/internal/v1/image-interpretations'&&req.method==='POST'&&interpretImage){
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
   const text=await interpretImage(JSON.parse(Buffer.concat(chunks).toString()),req.headers['x-huahuo-session-id']);
@@ -193,6 +205,69 @@ async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:str
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
+ it.each(['success','blank-file','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
+  const s=await setup('async',state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
+  autoCallback=state!=='pending';
+  const workerConfig=mockOssUploadConfig(s.workerConfig);
+  const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+   undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,chat);
+  chatInputs=[];
+  try {
+   const resourceId=randomUUID();
+   const object=await s.storage.put(resourceId,Readable.from([pdf]),'application/pdf',pdf.length);
+   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'source.pdf','application/pdf',$3,$4,$5,'aliyun-oss',$6,'ready')`,
+    [resourceId,s.scope.userId,pdf.length,resourceId,object.version,testOssConfig.bucket]);
+   const headers=fixtureScopeHeaders(s.bearer);
+   const post=(url:string,payload:object)=>s.api.inject({method:'POST',url,headers:{...headers,'x-idempotency-key':randomUUID()},payload});
+   const conversation=await post('/api/v1/chat/conversations',{});
+   expect(conversation.statusCode,conversation.body).toBe(201);
+   const path='/api/v1/chat/conversations/'+conversation.json().data.conversationId+'/messages';
+   const sent=await post(path,{input:{type:'file',resourceId}});
+   expect(sent.statusCode,sent.body).toBe(202);
+   const id=sent.json().data.runId;
+   if(state==='pending'){
+    await engine.execute(await s.attempt(id));
+    expect((await s.task(id)).state).toBe('waiting_external');
+    const conversationUrl=path.slice(0,-'/messages'.length);
+    expect((await s.api.inject({method:'DELETE',url:conversationUrl,headers})).statusCode).toBe(202);
+    const [jobId,job]=[...remoteJobs.entries()][0]!;
+    await deliverCallback!(job.callbackUrl,jobId,job.response);
+    expect((await root.query('SELECT result,terminal_state FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0])
+      .toEqual({result:null,terminal_state:'completed'});
+    await s.run(await s.attempt(id),engine);
+    expect((await s.task(id)).state).toBe('cancelled');
+    await cleanDeletedChats(s.workerPool,baseUrl);
+    expect((await s.api.inject({method:'DELETE',url:conversationUrl,headers})).statusCode).toBe(204);
+    expect(chatInputs).toEqual([]);
+    return;
+   }
+   await s.run(await s.attempt(id),engine);
+   expect(errors).toEqual([]);
+   const task=await s.task(id);
+   expect(task,JSON.stringify({state:task.state,code:task.error_code})).toMatchObject(
+    state==='success'?{state:'succeeded'}:{state:'failed',error_code:'CHAT_FILE_UNREADABLE'});
+   expect((await root.query('SELECT consumed FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0]?.consumed).toBe(true);
+   expect((await root.query('SELECT count(*) FROM resource_refs WHERE resource_id=$1',[resourceId])).rows[0].count).toBe('1');
+   expect(postCount).toBe(1);
+   if(state==='success'){
+    expect(chatInputs[0]).toContain('Native body');
+    expect(chatInputs[0]).not.toContain('KBIMAGE');
+    const follow=await post(path,{input:{type:'text',text:'表里的金额是多少？'}});
+    await s.run(await s.attempt(follow.json().data.runId),engine);
+    expect((await s.api.inject({url:path,headers})).json().data.items.at(-1).text).toBe('3000000.00');
+   }else expect(chatInputs).toEqual([]);
+   const deletion=await s.api.inject({method:'DELETE',url:path.slice(0,-'/messages'.length),headers});
+   expect(deletion.statusCode).toBe(202);
+   await cleanDeletedChats(s.workerPool,baseUrl);
+   expect((await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1',[id])).rowCount).toBe(0);
+   const [jobId,job]=[...remoteJobs.entries()][0]!;
+   const late=await s.api.inject({method:'POST',url:new URL(job.callbackUrl).pathname,payload:{
+    event:'extraction.completed',event_id:randomUUID(),job_id:jobId,state:'completed',result:job.response}});
+   expect(late.statusCode).toBe(404);
+  } finally { chatInputs=undefined;await chat.close();await s.close(); }
+ });
  it.skipIf(!photoFixture)('reads an uploaded image through the real local Docling service and returns its OCR in asset detail',async()=>{
   const folder=photoFixture!;
   const origin=new URL((await readFile(join(folder,'parser-origin.txt'),'utf8')).trim());

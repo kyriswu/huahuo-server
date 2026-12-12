@@ -1,3 +1,5 @@
+import type { ChatJobs } from '../chat/jobs.js';
+import { chatKind } from '../chat/model.js';
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
 import type { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
@@ -42,6 +44,7 @@ export class TaskEngine {
   readonly fileExtraction?: Pick<AssetFileExtractionJobs,'execute'>,
   readonly voiceprints?: Pick<VoiceprintJobs,'execute'>,
   readonly positioning?: Pick<PositioningJobs,'execute'>,
+  readonly chat?: Pick<ChatJobs,'execute'>,
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
@@ -50,7 +53,7 @@ export class TaskEngine {
    AND (kind<>$2 OR ($3::boolean AND external_reference='funasr:'||id::text)) AND (
    (state IN ('queued','retry_scheduled') AND external_state='none') OR
    (state IN ('waiting_external','reconciling','cancel_requested') AND (lease_until IS NULL OR lease_until<now()) AND (
-    (kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original') AND (external_reference LIKE 'xberg-bound:%' OR external_reference LIKE 'xberg-job:%' OR external_reference LIKE 'xberg-cancelling:%')) OR
+    (kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply') AND (external_reference LIKE 'xberg-bound:%' OR external_reference LIKE 'xberg-job:%' OR external_reference LIKE 'xberg-cancelling:%')) OR
     (kind='processing.node-start' AND external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     kind=$2))
@@ -120,7 +123,7 @@ export class TaskEngine {
   // Cancellation fences business writes by advancing version. The same live
   // attempt may still hand off its durable parser receipt after its local step
   // ends; it may neither clear cancellation nor hand off an unknown POST intent.
-  const cancelling=row.state==='cancel_requested'&&row.version>a.version&&Boolean(row.cancel_requested_at)&&Boolean(requestId)&&['rag.document-ingest','text.ingest','content-asset.extract-original'].includes(row.kind);
+  const cancelling=row.state==='cancel_requested'&&row.version>a.version&&Boolean(row.cancel_requested_at)&&Boolean(requestId)&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(row.kind);
   if(!cancelling&&(row.state!=='running'||row.version!==a.version))return false;
   const ready=requestId&&(await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[requestId])).rowCount;
   const delay=cancelling||ready?0:delayMs;
@@ -136,6 +139,10 @@ export class TaskEngine {
   if(a.task.kind===insightKind){
    // Legacy queued work has no live request scope. The owner can retry via API.
    return this.fail(a,'AUTH_SESSION_EXPIRED',true);
+  }
+  if(a.task.kind===chatKind){
+   if(!this.chat)return this.fail(a,'CHAT_WORKER_UNAVAILABLE',false);
+   return this.chat.execute(a,this);
   }
   if(a.task.kind===positioningKind){
    if(!this.positioning)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',false);

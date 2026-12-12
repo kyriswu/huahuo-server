@@ -39,6 +39,13 @@ export class QueuePublisher implements TaskPublisher {
     });
   }
 
+  async wakeChatCleanup() {
+    // One wake-up drains a bounded batch; PostgreSQL retains all due receipts.
+    await this.queues.get('maintenance')!.add('chat.cleanup', {}, {
+      jobId:'chat-cleanup',removeOnComplete:true,removeOnFail:true,
+    });
+  }
+
   async close() {
     await Promise.all([...this.queues.values()].map(queue => queue.close()));
     this.connection.disconnect();

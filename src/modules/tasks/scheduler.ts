@@ -7,7 +7,7 @@ import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName;attempts:number;}
-export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
+export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog {queue:QueueName;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;age:number;queues:QueueBacklog[];}
@@ -66,7 +66,7 @@ export class TaskScheduler {
   const pending=await tx.query<{id:string}>(`SELECT t.id FROM tasks t WHERE t.available_at<=now() AND (
    (t.state IN ('queued','retry_scheduled') AND t.external_state='none') OR
    (t.state IN ('waiting_external','reconciling') AND (
-    (t.kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
+    (t.kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
     (t.kind='processing.node-start' AND t.external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     (t.kind=$2 AND t.external_reference='funasr:'||t.id::text))) OR
@@ -129,5 +129,11 @@ export class TaskScheduler {
   try{for(const item of value.queues)this.metrics?.observeTaskBacklog?.(item.queue,item);}catch{/* A diagnostic observer cannot invalidate this completed scheduler scan. */}
   return value;
  }
- async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
+ async dispatchChatCleanup() {
+  if (!this.publisher.wakeChatCleanup) return;
+  const due = await this.pool.query(`SELECT 1 FROM chat_conversation_deletions
+    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
+  if (due.rowCount) await this.publisher.wakeChatCleanup();
+ }
+ async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();await this.dispatchChatCleanup();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
 }

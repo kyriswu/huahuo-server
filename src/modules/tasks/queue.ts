@@ -1,3 +1,5 @@
+import { cleanDeletedChats } from '../chat/cleanup.js';
+import { ChatJobs } from '../chat/jobs.js';
 import { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { LinkExtractionJobs } from '../content-assets/link-import.js';
 import { LinkMediaJobs } from '../content-assets/link-media.js';
@@ -46,6 +48,7 @@ export class TaskWorkers {
  private computeCollectionActive = false;
  private readonly uploads?:RedisTemporaryUploads;private readonly uploadCleaner?:TemporaryUploadCleaner;
  private draining?:Promise<void>;private closing?:Promise<void>;private active=0;
+ private readonly chat:ChatJobs;
  private readonly fileExtraction:AssetFileExtractionJobs;
  private readonly nodeJobs:ProcessingNodeJobs;
  readonly connection:Redis;readonly workers:Worker[];private stopping=false;private readonly contentAssetIndex:ContentAssetIndexJobs;private readonly textIngestion:TextIngestionJobs;
@@ -73,6 +76,7 @@ export class TaskWorkers {
       huahuoHost:config.huahuoShareHost, xiaoyuzhou:new XiaoyuzhouAdapter(),
     }),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
+  this.chat = new ChatJobs(pool,new StorageService(pool,config));
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
   const positioning = new PositioningJobs(pool,agent);
   const provider = agent.available ? new AgentOutlineProvider(agent) : undefined;
@@ -90,6 +94,7 @@ export class TaskWorkers {
     }
     this.active++;
     try{
+    if(name==='maintenance'&&job.name==='chat.cleanup')return cleanDeletedChats(pool,config.agentBaseUrl);
     if(name==='content'&&job.name===audioPreparationJob){
      if(!audioStorage)throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');
      try{
@@ -105,7 +110,7 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning);
+    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
@@ -191,7 +196,7 @@ export class TaskWorkers {
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.voiceprints?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.voiceprints?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.chat.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }
