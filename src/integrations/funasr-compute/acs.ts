@@ -395,11 +395,27 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     return job;
   }
 
+  private listOwned(collection: string, name: string, signal?: AbortSignal) {
+    const selector = new URLSearchParams({ labelSelector: ownerLabel + '=' + owner + ',' + allocationLabel + '=' + name });
+    return this.request({ method: 'GET', path: collection + '?' + selector, signal });
+  }
+
+  async selectedPodGone(id: string, signal?: AbortSignal): Promise<boolean> {
+    const name = allocationName(id);
+    const list = await this.listOwned(this.pods, name, signal);
+    if (object(object(list).metadata).continue) return false;
+    // Selection has already drained the losing Pods. If any process is still present,
+    // even while its Pod is terminating, it can still deliver the original result.
+    return items(list).every(pod => {
+      const phase = object(pod.status).phase;
+      return belongs(object(pod.metadata), name) && (phase === 'Failed' || phase === 'Succeeded');
+    });
+  }
+
   private async snapshot(record: Allocation, signal?: AbortSignal): Promise<Snapshot> {
-    const labelSelector = '?' + new URLSearchParams({ labelSelector: ownerLabel + '=' + owner + ',' + allocationLabel + '=' + record.name });
     const [jobs, pods] = await Promise.all([
-      this.request({ method: 'GET', path: this.jobs + labelSelector, signal }),
-      this.request({ method: 'GET', path: this.pods + labelSelector, signal }),
+      this.listOwned(this.jobs, record.name, signal),
+      this.listOwned(this.pods, record.name, signal),
     ]);
     const names = new Set(Array.from({ length: record.candidateCount }, (_, index) => record.name + '-' + index));
     const ownedJobs = items(jobs).flatMap(job => {

@@ -469,6 +469,29 @@ describe('ACS FunASR compute', () => {
 });
 
 describe('Nano GPU-first allocation', () => {
+  it('requires the selected Pod to exit or disappear before reporting a lost process', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute(options, cluster.request, async () => true);
+    await compute.start('lost-gpu');
+    const pod = cluster.pod(cluster.jobs()[0]!, '172.31.140.1');
+    cluster.pods.push(pod);
+    await compute.status('lost-gpu');
+    const writes = cluster.writes.length;
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods[0] = { ...pod, metadata: { ...pod.metadata, deletionTimestamp: new Date().toISOString() },
+      status: { phase: 'Running', conditions: [] } };
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods[0] = { ...pod, status: { phase: 'Failed' } };
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(true);
+    cluster.pods.push({ ...pod, status: { phase: 'Pending' } });
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods.length = 0;
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(true);
+    const partial = new AcsFunAsrCompute(options, async () => ({ items:[], metadata:{ continue:'next' } }));
+    expect(await partial.selectedPodGone('lost-gpu')).toBe(false);
+    expect(cluster.writes).toHaveLength(writes);
+  });
+
   it('expires an unscheduled GPU batch and reports failure without creating CPU Jobs', async () => {
     const cluster = new FakeCluster();
     const compute = new AcsFunAsrCompute(options, cluster.request);

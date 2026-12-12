@@ -8,6 +8,8 @@ export interface FunAsrCompute {
   start(allocationId: string, signal?: AbortSignal): Promise<void>;
   /** Check readiness and advance to the next eligible batch. Poll while starting or releasing. */
   status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
+  /** Read-only confirmation that no live Pod remains in a previously admitted allocation. */
+  selectedPodGone?(allocationId: string, signal?: AbortSignal): Promise<boolean>;
   /** Request release. Repeat with the same ID while cleanup is in progress. */
   release(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeRelease>;
 }
