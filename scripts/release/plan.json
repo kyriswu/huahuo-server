@@ -92,8 +92,7 @@
       "deploy/k8s/config/api.env.example",
       "deploy/k8s/config/worker.env.example",
       "deploy/k8s/manifests/api.yaml",
-      "deploy/k8s/manifests/worker.yaml",
-      "deploy/k8s/manifests/voiceprint-client-config.yaml"
+      "deploy/k8s/manifests/worker.yaml"
     ],
     "verifyFile": "scripts/release/changes/20261212-voiceprint-client/verify-config.mjs"
   },
@@ -111,7 +110,7 @@
   "rollout": {
     "mode": "staged",
     "impact": "仅 API 和 Worker 启用声纹录入及自动关联。",
-    "steps": "先在测试 ACK 准备声纹客户端 ConfigMap，给 Worker 和 API 注入配置与现有 Secret 引用，依次等待就绪。标准镜像发布使用实际 Pod 配置执行验收并复核回执。",
+    "steps": "在测试 ACK 给 Worker 和 API 注入 Deployment 中的非敏感配置与现有 Secret 引用，依次等待就绪。标准镜像发布使用实际 Pod 配置执行验收并复核回执。",
     "recovery": "配置验收失败时保留最近成功镜像。按本次实际变更恢复原 Pod 配置，先 Worker 后 API，核对就绪和回执。"
   },
   "smoke": "health"
