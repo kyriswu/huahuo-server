@@ -50,6 +50,10 @@ Worker 直接读取公开分享页的单集数据。单集 ID 用于校验页面
 
 ## 图片、事务与重试
 
+抖音图集逐张从 `images[].url_list` 选择 HTTPS 展示地址，优先 JPEG，其次是 PNG、WebP 或 GIF。同一优先级按供应商顺序选择，保留签名参数和原帖图片顺序。无明确格式的地址仍可作为备选。若某张图只有已知的 VVIC 版本或无有效展示地址，整次导入沿用 `LINK_ACCESS_UNKNOWN` 失败处理。历史链接资产读取已保存的正文，需在 Worker 更新后重新导入才能重新选图。
+
+2026-12-12 核对作品 `7718011236579297979` 的六张图，真实 CDN 对首选 VVIC 和备选 JPEG 均返回 HTTP 200。本机 Apple ImageIO 对第一张图的 VVIC 解码失败，同图 JPEG 解码成功。用用户提供的 JustOneAPI 响应在本地模拟短链跳转和供应商请求，解析生成的六个 Markdown 图片地址与原响应中的六个 JPEG 签名地址逐一相同。App 源码的 `CDImportAnalysisMarkdown` 使用 HTTPS 网络图片，解码失败会显示“图片无法显示”。[链接解析回归](../../tests/unit/link-extraction.test.ts)
+
 链接资产允许标准 Markdown 外部 HTTP(S) 图片 URL。外部图片和封面保留原位置与 URL。链接资产的创建、详情与后续编辑共用该规则；自有 OSS 和 Resource 引用继续校验归属。
 
 24 小时内，同用户、同键、同 URL、去除首尾空白后相同的 thoughts 重放原 taskId。URL 或提取要求不同返回 409 IDEMPOTENCY_CONFLICT。遇到有效的旧同步回执返回 409 LINK_LEGACY_RECEIPT，避免重复创建资产。提交事务记录任务输入、幂等回执、首个事件和投递记录。Worker 完成事务核对租约，在同一事务内创建资产、写入 content_jobs 的 import 关联并标记任务成功。输入放在 task_inputs；关联记录来源平台、内容类型、资产标识和纲要任务 ID。再次查询返回资产当前标题及 raw 正文，保留原提取的平台和内容类型。删除资产后查询返回 404。

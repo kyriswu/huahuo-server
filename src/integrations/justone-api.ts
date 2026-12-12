@@ -94,13 +94,27 @@ function mapBilibili(data: unknown, id: string) {
   });
   return { title: string(video.title), nodes };
 }
+function douyinGalleryImage(image: unknown): string {
+  let standard: string | undefined;
+  let fallback: string | undefined;
+  for (const candidate of list(object(image).url_list)) {
+    const url = URL.parse(string(candidate));
+    if (!url || url.protocol !== 'https:' || url.username || url.password) continue;
+    if (/\.jpe?g$/iu.test(url.pathname)) return url.href;
+    if (/\.(?:png|webp|gif)$/iu.test(url.pathname)) standard ??= url.href;
+    // Preserve opaque display URLs unless the path identifies a VVIC rendition.
+    if (!/(?:_vvic~|\.vvic$)/iu.test(url.pathname)) fallback ??= url.href;
+  }
+  return standard ?? fallback ?? '';
+}
+
 function mapDouyin(data: unknown, id: string) {
   const item = object(object(data).aweme_detail);
   access(item);
   access(object(item.status));
   if (item.aweme_id !== id) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const desc = string(item.desc), title = string(item.item_title) || desc || '抖音作品';
-  if (item.aweme_type === 68) return {title, nodes:gallery(desc,list(item.images).map(i => string(list(object(i).url_list)[0])))};
+  if (item.aweme_type === 68) return {title, nodes:gallery(desc,list(item.images).map(douyinGalleryImage))};
   if (item.aweme_type !== 0) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const allowDownload = object(item.video_control).allow_download;
   const video = object(item.video);

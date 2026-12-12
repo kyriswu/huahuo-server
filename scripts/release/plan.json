@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261212-profile-recorder-redemption-prompt",
-  "baseRevision": "9256581d50d1262b1bcdd5979ef4f43e08bffea9",
+  "id": "20261212-douyin-gallery-jpeg",
+  "baseRevision": "7b85745a8dc16a8c5fedafae8548e7eb35054fe9",
   "services": [
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "资料查询按账号读取录音卡有效绑定和赠送会员发放记录，无需回填。"
+      "reason": "仅在新导入的抖音图集正文中选择可展示的图片地址。已有资产继续读取已保存的正文。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "用户资料 GET 响应增加必返布尔字段。查询使用已有表与权限，对旧客户端兼容。",
-    "steps": "仅滚动 API，核对 API 就绪、各角色镜像和公网入口。",
-    "recovery": "按实际 API 镜像状态向前修复。旧版本可继续读取现有数据，回退后 GET 响应缺少新增字段。"
+    "impact": "抖音图集的链接提取任务按原帖顺序优先选择 HTTPS JPEG。新旧 Worker 均能处理现有队列载荷，资产正文沿用现有 Markdown 格式。",
+    "steps": "滚动更新 Worker，核对新实例就绪、旧实例退出、各角色镜像和公网入口健康。",
+    "recovery": "按实际 Worker 镜像状态向前修复。回退 Worker 后已保存的 JPEG 正文仍可读取，后续新任务会恢复旧选图逻辑。"
   },
   "smoke": "health"
 }
