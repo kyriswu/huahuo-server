@@ -1,6 +1,7 @@
 import { maxCandidates } from '../../integrations/voiceprint/store.js';
 import { lockRoster, revokePerson } from './roster.js';
 import type { VoiceprintMatching } from './matching.js';
+import { lockMembershipTx } from '../membership/account.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { idempotent } from '../../lib/idempotency.js';
@@ -10,7 +11,7 @@ import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, newTaskMaxAttempts, taskDto, type TaskRow } from '../tasks/model.js';
 import {
-  enrollmentKind, enrollmentReference, membership, people, requireVoiceprintMembership,
+  enrollmentKind, enrollmentReference, people, voiceprintEnabled,
   verifyTarget, type Enrollment, type EnrollmentTarget, type Person,
 } from './model.js';
 
@@ -28,11 +29,11 @@ export function voiceprintName(value: string) {
 
 export class Voiceprints {
   constructor(private readonly pool: pg.Pool, private readonly claims: ResourceClaims,
-    private readonly secret: string, private readonly consentVersion?: string,
+    private readonly secret: string, private readonly billingPolicyVersion: string, private readonly consentVersion?: string,
     private readonly matching?: VoiceprintMatching) {}
 
-  private async effective(userId: string, eligible: boolean, enabled: boolean) {
-    if (!eligible || !enabled || !this.matching) return false;
+  private async effective(userId: string, enabled: boolean) {
+    if (!enabled || !this.matching) return false;
     try {
       return Boolean((await this.matching.authorizedRoster(userId)).candidates.length);
     } catch {
@@ -43,23 +44,21 @@ export class Voiceprints {
   async list(scope: Scope) {
     const list = await transaction(this.pool, async tx => {
       await assertScope(tx, scope);
-      const state = await membership(tx, scope.userId);
+      const enabled = await voiceprintEnabled(tx, scope.userId);
       const items = (await people(tx, scope.userId)).map(personDto);
-      return { ...state, count: items.length, limit: maxCandidates, items };
+      return { eligible: true, enabled, count: items.length, limit: maxCandidates, items };
     });
-    return { ...list, effective: list.count > 0 && await this.effective(scope.userId, list.eligible, list.enabled) };
+    return { ...list, effective: list.count > 0 && await this.effective(scope.userId, list.enabled) };
   }
 
   async settings(scope: Scope, enabled: boolean, key: string) {
     const result = await this.mutate(scope, 'settings', key, { enabled }, async tx => {
-      const state = await membership(tx, scope.userId, true);
-      if (enabled) requireVoiceprintMembership(state.eligible);
-      if (enabled !== state.enabled) {
-        await tx.query('UPDATE account_memberships SET voiceprint_enabled=$2 WHERE user_id=$1', [scope.userId, enabled]);
-      }
-      return { enabled, eligible: state.eligible };
+      if (enabled) await lockMembershipTx(tx, scope.userId, this.billingPolicyVersion);
+      await tx.query('UPDATE account_memberships SET voiceprint_enabled=$2 WHERE user_id=$1 AND voiceprint_enabled<>$2',
+        [scope.userId, enabled]);
+      return { enabled };
     });
-    return { enabled: result.enabled, effective: await this.effective(scope.userId, result.eligible, result.enabled) };
+    return { enabled: result.enabled, effective: await this.effective(scope.userId, result.enabled) };
   }
 
   enroll(scope: Scope, input: Enrollment, target: EnrollmentTarget, key: string) {
@@ -67,7 +66,6 @@ export class Voiceprints {
     return this.mutate(scope, 'enroll', key, { ...input, resourceId, target }, async tx => {
       if (!this.consentVersion) throw new DomainError(503, 'VOICEPRINT_SERVICE_UNAVAILABLE');
       if (input.consentVersion !== this.consentVersion) throw new DomainError(400, 'VOICEPRINT_CONSENT_INVALID');
-      requireVoiceprintMembership((await membership(tx, scope.userId, true)).eligible);
       verifyTarget(await people(tx, scope.userId), target);
       await this.claims.ensure(tx, scope, undefined, [resourceId], undefined, 'voiceprint');
       const taskId = randomUUID(), inputId = randomUUID();
@@ -87,7 +85,6 @@ export class Voiceprints {
 
   rename(scope: Scope, personId: string, version: string, displayName: string, key: string) {
     return this.mutate(scope, 'rename', key, { personId, version, displayName }, async tx => {
-      requireVoiceprintMembership((await membership(tx, scope.userId, true)).eligible);
       const list = await people(tx, scope.userId);
       verifyTarget(list, { personId, version });
       const previous = list.find(person => person.person_id === personId)!;

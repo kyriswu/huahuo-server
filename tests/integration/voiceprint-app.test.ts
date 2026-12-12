@@ -191,7 +191,7 @@ async function result(user: Account, taskId: string, state: 'succeeded' | 'faile
 }
 
 it('voiceprint claims a private sample, publishes a Milvus template, and replaces only after successful re-recording', async () => {
-  const user = await account(), other = await account();
+  const user = await account(false), other = await account(false);
   const source = await upload(user, 'lower-fixture-sample');
   const payload = { resourceId: source, isSelf: true, consentVersion: 'v1' };
   expect((await write(other, 'POST', base + '/enrollments', payload)).statusCode).toBe(404);
@@ -235,7 +235,9 @@ it('voiceprint claims a private sample, publishes a Milvus template, and replace
 
 it('voiceprint keeps the membership switch through expiry and fences a cancelled enrollment', async () => {
   const free = await account(false), user = await account();
-  expect((await write(free, 'PATCH', base + '/settings', { enabled: true })).statusCode).toBe(403);
+  expect(await list(free)).toMatchObject({ eligible: true, enabled: false });
+  expect((await write(free, 'PATCH', base + '/settings', { enabled: true })).statusCode).toBe(200);
+  expect(await list(free)).toMatchObject({ eligible: true, enabled: true });
   expect((await write(user, 'PATCH', base + '/settings', { enabled: true })).json().data).toEqual({ enabled: true, effective: false });
   const task = await submit(user, await upload(user));
   expect((await write(user, 'POST', `/api/v1/tasks/${task}/cancel`, {})).statusCode).toBe(200);
@@ -244,7 +246,7 @@ it('voiceprint keeps the membership switch through expiry and fences a cancelled
   await result(user, again, 'succeeded');
   expect(await list(user)).toMatchObject({ enabled: true, effective: true, count: 1 });
   await root.query("UPDATE account_memberships SET expires_at=now()-interval '1 second' WHERE user_id=$1", [user.userId]);
-  expect(await list(user)).toMatchObject({ eligible: false, enabled: true, effective: false, count: 1 });
+  expect(await list(user)).toMatchObject({ eligible: true, enabled: true, effective: true, count: 1 });
   await root.query("UPDATE account_memberships SET expires_at=now()+interval '1 day' WHERE user_id=$1", [user.userId]);
   expect(await list(user)).toMatchObject({ eligible: true, enabled: true, effective: true, count: 1 });
 }, 12_000);
@@ -268,7 +270,7 @@ it('voiceprint commits at most five people even if two enrollments both enter th
     WHERE c.contype='f' AND n.nspname='public'`)).rows[0].count).toBe(0);
 }, 12_000);
 
-it.each(['cancel', 'expire', 'delete'] as const)('voiceprint discards a late vector after %s', async action => {
+it.each(['cancel', 'expire', 'delete'] as const)('voiceprint handles a late enrollment after %s', async action => {
   const user = await account();
   const first = await submit(user, await upload(user));
   await result(user, first, 'succeeded');
@@ -288,9 +290,11 @@ it.each(['cancel', 'expire', 'delete'] as const)('voiceprint discards a late vec
     }
   };
   try {
-    await result(user, taskId, action === 'cancel' ? 'cancelled' : 'failed');
+    const expected = { cancel: 'cancelled', expire: 'succeeded', delete: 'failed' } as const;
+    await result(user, taskId, expected[action]);
     expect(acted).toBe(true);
-    expect((await list(user)).items).toEqual(action === 'delete' ? [] : [person]);
+    const expectedPerson = action === 'expire' ? { ...person, version: '2' } : person;
+    expect((await list(user)).items).toEqual(action === 'delete' ? [] : [expectedPerson]);
     const live = await root.query("SELECT state FROM voiceprint_templates WHERE user_id=$1 AND state<>'retired'", [user.userId]);
     expect(live.rows).toEqual(action === 'delete' ? [] : [{ state: 'active' }]);
   } finally { afterWrite = undefined; }
@@ -310,12 +314,12 @@ it('voiceprint validates ownership, consent, duplicate self and expired membersh
   expect(duplicate.statusCode).toBe(409);
   const [person] = (await list(user)).items;
   await root.query("UPDATE account_memberships SET status='expired' WHERE user_id=$1", [user.userId]);
-  expect((await write(user, 'PATCH', base + '/' + person.personId, { displayName: '新姓名' }, { version: '1' })).statusCode).toBe(403);
+  expect((await write(user, 'PATCH', base + '/' + person.personId, { displayName: '新姓名' }, { version: '1' })).statusCode).toBe(200);
   expect((await write(user, 'PATCH', base + '/settings', { enabled: false })).statusCode).toBe(200);
-  expect((await write(user, 'DELETE', base + '/' + person.personId, undefined, { version: '1' })).statusCode).toBe(200);
+  expect((await write(user, 'DELETE', base + '/' + person.personId, undefined, { version: '2' })).statusCode).toBe(200);
 }, 15_000);
 
-it('voiceprint rechecks the roster version, consent, switch and membership before ASR writes', async () => {
+it('voiceprint rechecks the roster version, consent and switch before ASR writes regardless of membership', async () => {
   const user = await account();
   await result(user, await submit(user, await upload(user)), 'succeeded');
   const { userId } = user;
@@ -335,7 +339,7 @@ it('voiceprint rechecks the roster version, consent, switch and membership befor
   expect(await confirm()).toEqual([]);
   await enabled(true);
   await root.query("UPDATE account_memberships SET expires_at=now() WHERE user_id=$1", [userId]);
-  expect(await confirm()).toEqual([]);
+  expect(await confirm()).toEqual([{ speakerId: 'speaker_0', personId: person.personId, displayName: '我' }]);
   await root.query("UPDATE account_memberships SET expires_at=now()+interval '1 day' WHERE user_id=$1", [userId]);
   await root.query("UPDATE voiceprint_people SET consent_version='outdated' WHERE user_id=$1", [userId]);
   expect(await confirm()).toEqual([]);

@@ -20,16 +20,10 @@ export interface Person {
   version: string;
 }
 
-export async function membership(tx: pg.PoolClient | pg.Pool, userId: string, write = false) {
-  const { rows: [row] } = await tx.query<{ eligible: boolean; enabled: boolean }>(`
-    SELECT (level_code IN ('pro','max') AND status IN ('active','grace_period')
-      AND coalesce(expires_at > clock_timestamp(), false)) AS eligible, voiceprint_enabled AS enabled
-    FROM account_memberships WHERE user_id=$1 ${write ? 'FOR UPDATE' : ''}`, [userId]);
-  return row ?? { eligible: false, enabled: false };
-}
-
-export function requireVoiceprintMembership(eligible: boolean) {
-  if (!eligible) throw new DomainError(403, 'VOICEPRINT_MEMBERSHIP_REQUIRED');
+export async function voiceprintEnabled(tx: pg.PoolClient | pg.Pool, userId: string) {
+  const { rows: [row] } = await tx.query<{ voiceprint_enabled: boolean }>(
+    'SELECT voiceprint_enabled FROM account_memberships WHERE user_id=$1', [userId]);
+  return row?.voiceprint_enabled ?? false;
 }
 
 export async function people(tx: pg.PoolClient, userId: string) {
