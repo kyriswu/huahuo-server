@@ -159,6 +159,45 @@ describe('link extraction', () => {
       .resolves.toMatchObject({nodes:[{id:'11',url}]});
   });
 
+  it('selects signed JPEGs for Douyin gallery images in post order', async () => {
+    const origin = 'https://img.example/cover_vvic~origin.image?hint=.jpg';
+    const first = 'https://img.example/first:q80.jpeg?x-expires=123&x-signature=a%2Bb%2Fc%3D';
+    const second = 'https://img.example/second.JPG?sig=c%2Bd';
+    const {extractor, fetchImpl} = adapter({aweme_detail: {
+      aweme_type:68, aweme_id:'123', desc:'图集',
+      images:[
+        {url_list:[origin, 'https://img.example/first.webp', first, 'https://img.example/alternate.jpg']},
+        {url_list:['http://img.example/second.jpg', 'https://user@img.example/second.jpg', second]},
+      ],
+    }});
+    const result = await extractor.extract('https://www.douyin.com/note/123', signal());
+    expect(result).toMatchObject({contentType:'article', markdown:`图集\n\n![](<${first}>)\n\n![](<${second}>)`});
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses other display formats and retains opaque HTTPS gallery URLs', async () => {
+    const png = 'https://img.example/preview.png';
+    const opaque = 'https://img.example/original?sig=abc';
+    const {extractor} = adapter({aweme_detail:{
+      aweme_type:68, aweme_id:'123', desc:'图集',
+      images:[{url_list:['https://img.example/photo_vvic~origin.image', png]}, {url_list:[opaque]}],
+    }});
+    const result = await extractor.extract('https://www.douyin.com/note/123', signal());
+    expect(result.markdown).toBe(`图集\n\n![](<${png}>)\n\n![](<${opaque}>)`);
+  });
+
+  it('rejects an incomplete Douyin gallery when a photo has no usable display URL', async () => {
+    const {extractor} = adapter({aweme_detail:{
+      aweme_type:68, aweme_id:'123', desc:'图集',
+      images:[
+        {url_list:['https://img.example/valid.jpg']},
+        {url_list:['https://img.example/photo_vvic~origin.image', 'invalid', 'http://img.example/photo.jpg']},
+      ],
+    }});
+    await expect(extractor.extract('https://www.douyin.com/note/123', signal()))
+      .rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
+  });
+
   it('takes a valid Douyin playback variant, without substituting its soundtrack or poster', async()=>{
     const url='https://cdn.example/123.mp4?expire=fixture';
     const {extractor}=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',desc:'片段',video:{
