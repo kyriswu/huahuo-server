@@ -1,25 +1,14 @@
 {
   "version": 1,
-  "id": "20261212-chat-history",
-  "baseRevision": "75e848ee2dddb7198c702f9eb5f587d6db16b185",
-  "services": [
-    "api-server",
-    "admin",
-    "worker",
-    "scheduler"
-  ],
+  "id": "20261212-asr-voiceprint-gate",
+  "baseRevision": "2c35b2dff10a1c706a73dde029387c2596034fe1",
+  "services": ["worker"],
   "database": {
-    "migrations": [
-      "0037_chat_conversations.sql",
-      "0038_chat_history_management.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261212-chat-history/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/chat.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261212-asr-voiceprint-gate/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "0037 创建聊天业务表。0038 在本期新建的聊天表内登记已有轮次的 HuoX 请求状态，资产、原件和用户工作记忆沿用各自账本。"
+      "mode": "none",
+      "reason": "声纹分段查询使用现有账号开关。"
     }
   },
   "configuration": {
@@ -40,9 +29,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "基于测试 ACK 成功回执 75e848e 发布账号级聊天、历史会话改名和异步删除。复用既有 Agent 地址、任务队列和存储服务。",
-    "steps": "核对现有 0036 账本，执行 0037、0038 并验证聊天索引和角色权限。按 Worker、Scheduler、API、Admin 顺序滚动，检查就绪与公网入口。H5 沿用成功镜像。",
-    "recovery": "核对 ACK 成功记录、实际镜像和已提交迁移。数据库结构与回执保留，修复后继续向前发布；未知 Agent 请求保留待对账，避免重复发送或误清理。"
+    "impact": "在 Worker 读取声纹分段时过滤关闭声纹的账号，已授权的姓名关联在写入前再次核验授权。",
+    "steps": "核验迁移账本及 Worker 对账号声纹开关的读取权限，滚动更新 Worker，检查全部角色及测试入口就绪。",
+    "recovery": "核对 Worker 实际镜像和已保存的回调结果。需要回退时使用最近一次成功的 Worker 镜像，继续处理队列中的任务。"
   },
   "smoke": "health"
 }
