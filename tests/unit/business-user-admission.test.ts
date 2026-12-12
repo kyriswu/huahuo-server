@@ -14,7 +14,7 @@ function database(activeUser: boolean) {
     // A session can have been checked before an account changes status. The
     // direct business admission lock must still reject a missing active user.
     if (sql.includes('FROM user_sessions')) return { rows: [{ id: scope.sessionId }], rowCount: 1 };
-    if (sql.includes('FROM users')) { const found=activeUser&&params[0]===scope.userId;return { rows: found ? [sql.includes('storage_used_bytes') ? { storage_used_bytes: '0', storage_reserved_bytes: '0' } : { displayName: 'User', updatedAt: new Date('2026-11-05T00:00:00Z'), avatarResourceId: null }] : [], rowCount: found ? 1 : 0 }; }
+    if (sql.includes('FROM users')) { const found=activeUser&&params[0]===scope.userId;return { rows: found ? [sql.includes('storage_used_bytes') ? { storage_used_bytes: '0', storage_reserved_bytes: '0' } : { displayName: 'User', updatedAt: new Date('2026-11-05T00:00:00Z'), avatarResourceId: null, shouldShowRecorderRedemptionPrompt: false }] : [], rowCount: found ? 1 : 0 }; }
     if (sql.includes('FROM workspaces')) return { rows: [{ id: workspaceId }], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   });
@@ -40,7 +40,7 @@ describe('business admission uses the active canonical user', () => {
   });
   it('reads display and avatar data from the canonical user, and handles an unavailable user explicitly', async () => {
     const db = database(true), service = new WorkspaceService(db.pool, 'test-secret');
-    await expect(service.getProfile(scope)).resolves.toEqual({ profile: { displayName: 'User', updatedAt: '2026-11-05T00:00:00.000Z', avatarResourceId: null } });
+    await expect(service.getProfile(scope)).resolves.toEqual({ profile: { displayName: 'User', updatedAt: '2026-11-05T00:00:00.000Z', avatarResourceId: null, shouldShowRecorderRedemptionPrompt: false } });
     const unavailable = database(false);
     await expect(new WorkspaceService(unavailable.pool, 'test-secret').getProfile(scope)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });

@@ -24,6 +24,8 @@ Markdown 适配时再次核对本地 App `main@535fcb2`，工作区干净。`lib
 
 ## 录音卡购机会员兑换（2026-12-10）
 
+2026-12-12 只读复核 App `535fcb2`。录音卡列表仍由 `CDRecorderBindingsRepository` 所在模块读取，当前 Dart 源码尚未消费新增的弹窗字段。客户端可从 [GET 用户资料](https://app.apifox.com/project/8965877/apis/api-532920384) 读取 `data.profile.shouldShowRecorderRedemptionPrompt`。
+
 只读基线为 App `main@535fcb2`。绑卡接口沿用 `deviceId`、蓝牙 `bindingCode`、`transferMode` 和幂等键。当前 Dart 绑定响应解析不读取 `membershipRedemptionEligible`。当前 App 源码尚未调用兑换接口，接入时使用独立的手动输入入口，登录用户提交 `redemptionCode` 即可。 [后端契约与验收](acceptance/recorder-membership-redemption.md)
 
 | 已核对的 App 文件 | SHA-256 |

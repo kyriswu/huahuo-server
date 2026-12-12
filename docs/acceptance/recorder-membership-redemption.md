@@ -8,6 +8,7 @@
 
 | 接口 | 请求和响应 |
 | --- | --- |
+| [GET `/api/v1/me/profile`](https://app.apifox.com/project/8965877/apis/api-532920384) | App 读取必返布尔字段 `data.profile.shouldShowRecorderRedemptionPrompt`。当前账号至少有一张仍绑定的录音卡，且从未成功领取过录音卡赠送会员时为 `true`，可弹出兑换码领取页。 |
 | `POST /api/v1/membership/redemptions` | 只接收 `{"redemptionCode":"7K4MR9X3P6QT"}`，使用 App Bearer 登录鉴权。成功返回 `grantId`、`levelCode`、`startsAt` 和 `expiresAt`。原领取账号重复提交同一码时返回原回执。 |
 | `GET /api/v1/membership` | 仅返回当前账号的 `data.membership`。到期的 `active` 或 `grace_period` 状态读取为 `expired`。 |
 | `GET /api/v1/recorder-bindings`、`POST /api/v1/recorder-bindings` | 移除可选字段 `membershipRedemptionEligible`。App 从独立于设备绑定的入口提交兑换请求。 |
@@ -23,6 +24,10 @@
 | 503 | `MEMBERSHIP_GRANT_UNAVAILABLE` 表示赠送天数无法计算出有效的到期时间，事务回滚，兑换码保持未核销。 |
 
 首次发放从核销成功时开始，每天按 24 小时计算。服务端按码锁行，在一个事务内新增 `membership_grants`、更新 `account_memberships` 和回填 `redemption_codes.grant_id`。赠送档位沿用当前开发实现的 `pro`。已有权益的叠加方式待确认，当前保留冲突时不发放、不核销的处理。兑换未额外发积分。
+
+弹窗按账号判断。任意天数的成功领取都会使字段返回 `false`，会员到期或重新绑卡后也一样。若账号仍绑卡且从未领取，兑换失败后字段仍为 `true`。已有付费会员的账号也按这两个条件判断，提交兑换时仍可能收到 `RECORDER_MEMBERSHIP_CONFLICT`。
+
+2026-12-12 在隔离 PostgreSQL 和 Redis 中通过 HTTP 接口验证了绑定、解绑、跨账号换绑、1 天码成功领取及权益冲突后的弹窗状态。集成测试共通过 664 项，跳过 10 项。另通过 1,589 项单元及契约测试。已回读 Apifox 的 GET 用户资料响应定义和成功示例。
 
 ## 会员状态和计费边界（2026-12-11）
 

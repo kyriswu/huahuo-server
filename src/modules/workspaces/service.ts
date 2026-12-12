@@ -5,6 +5,7 @@ import type { ResourceClaims } from '../storage/resource-claims.js';
 import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { status, validateTimeZone } from '../identity/service.js';
+import { recorderMembershipSource } from '../membership-redemption/service.js';
 export interface WorkspaceRow { id:string;user_id:string;display_name:string;state:string;is_default:boolean;revision:number;bootstrap_receipt_id:string; }
 interface ProfileRow { id:string;name:string;industry:string;account_goal:string;target_audience:string|null;common_expressions:string[];version:number; }
 export interface PositioningInput { name:string;industry:string;accountGoal:string;targetAudience?:string;commonExpressions:string[]; }
@@ -30,7 +31,12 @@ export class WorkspaceService {
  }
  getStatus(scope:Scope){return this.read(scope,tx=>status(tx,scope));}
  getProfile(scope:Scope){return this.read(scope,async tx=>{
-  const r=await tx.query<{displayName:string;updatedAt:Date;avatarResourceId:string|null}>("SELECT display_name AS \"displayName\",updated_at AS \"updatedAt\",avatar_resource_id AS \"avatarResourceId\" FROM users WHERE id=$1 AND status='active'",[scope.userId]);
+  const r=await tx.query<{displayName:string;updatedAt:Date;avatarResourceId:string|null;shouldShowRecorderRedemptionPrompt:boolean}>(`
+   SELECT display_name AS "displayName", updated_at AS "updatedAt", avatar_resource_id AS "avatarResourceId",
+     EXISTS (SELECT 1 FROM recorder_bindings WHERE user_id=u.id AND unbound_at IS NULL)
+     AND NOT EXISTS (SELECT 1 FROM membership_grants WHERE user_id=u.id AND source_kind=$2)
+       AS "shouldShowRecorderRedemptionPrompt"
+   FROM users u WHERE u.id=$1 AND u.status='active'`,[scope.userId,recorderMembershipSource]);
   if(!r.rows[0])throw new DomainError(401,'UNAUTHORIZED');
   return {profile:{...r.rows[0]!,updatedAt:r.rows[0]!.updatedAt.toISOString()}};
  });}
