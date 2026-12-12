@@ -1,36 +1,106 @@
 {
   "version": 1,
-  "id": "20261212-funasr-adaptive-gpu",
-  "baseRevision": "6dcf1dca076a19d10014425d65dbaf958c2f473a",
-  "services": ["worker"],
+  "id": "20261212-voiceprint-client",
+  "baseRevision": "32f3491a52a142b4c0a1ac49cec680523ef3e808",
+  "services": [
+    "worker",
+    "api-server"
+  ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "转写任务、分配记录和回调结果沿用现有结构。"
+      "reason": "声纹使用已发布的应用代码、已建表和现有测试集合。"
     }
   },
   "configuration": {
-    "mode": "reuse",
+    "mode": "candidate",
     "changes": [
       {
-        "key": "FUNASR_COMPUTE_GPU_WORKERS",
+        "key": "VOICEPRINT_BASE_URL",
         "operation": "add",
-        "roles": ["worker"],
-        "required": false,
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "ZILLIZ_ENDPOINT",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "VOICEPRINT_THRESHOLD",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "VOICEPRINT_MARGIN",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "VOICEPRINT_ASR_ENABLED",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
         "hasDefault": true
+      },
+      {
+        "key": "VOICEPRINT_API_TOKEN",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "ZILLIZ_TOKEN",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
       }
     ],
     "reviewedFiles": [
-      ".env.example",
+      "deploy/k8s/config/api.env.example",
       "deploy/k8s/config/worker.env.example",
-      "src/integrations/funasr-compute/config.ts"
+      "deploy/k8s/manifests/api.yaml",
+      "deploy/k8s/manifests/worker.yaml"
     ],
-    "verifyFile": "scripts/release/changes/20261212-funasr-adaptive-gpu/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261212-voiceprint-client/verify-config.mjs"
   },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
   "compatibility": {
     "database": true,
     "api": true,
@@ -38,10 +108,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 支持给新建 ACS GPU Pod 传入可选并发上限。默认由 FunASR 根据实际可用显存、CPU 和内存计算。",
-    "steps": "按现有发布流程滚动 Worker。核对 FunASR 新镜像摘要后更新 test 的 ACS GPU 镜像及 ACK CPU 备用镜像。用同一条长录音验证回调、入库及接口读取，并确认实际 GPU 推理路数。",
-    "recovery": "如新镜像出现异常，恢复 test 的上一个成功 FunASR 镜像摘要，等待正在执行的转写结束。根据部署回执核对 Worker 后再按现有流程恢复。"
+    "mode": "staged",
+    "impact": "仅 API 和 Worker 启用声纹录入及自动关联。",
+    "steps": "在测试 ACK 给 Worker 和 API 注入 Deployment 中的非敏感配置与现有 Secret 引用，依次等待就绪。标准镜像发布使用实际 Pod 配置执行验收并复核回执。",
+    "recovery": "配置验收失败时保留最近成功镜像。按本次实际变更恢复原 Pod 配置，先 Worker 后 API，核对就绪和回执。"
   },
   "smoke": "health"
 }

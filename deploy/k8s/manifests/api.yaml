@@ -50,6 +50,26 @@ spec:
             - secretRef:
                 name: huahuo-api-env
           env:
+            - name: VOICEPRINT_BASE_URL
+              value: "http://huahuo-voiceprint.ns-applications.svc.cluster.local:8000"
+            - name: ZILLIZ_ENDPOINT
+              value: "https://in01-563c09ae1c6e719.ali-cn-beijing.vectordb.zilliz.com.cn:19530"
+            - name: VOICEPRINT_THRESHOLD
+              value: "0.50"
+            - name: VOICEPRINT_MARGIN
+              value: "0.05"
+            - name: VOICEPRINT_ASR_ENABLED
+              value: "true"
+            - name: VOICEPRINT_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-voiceprint
+                  key: VOICEPRINT_API_TOKEN
+            - name: ZILLIZ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-api-env
+                  key: MILVUS_TOKEN
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

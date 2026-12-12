@@ -64,6 +64,30 @@ done
 
 启用 NodePort 后，后续的业务发布只更新工作负载。已有集群资源、命名空间或 ServiceAccount 时，先核对现有配置再应用一次性准备命令。
 
+## 测试环境声纹配置
+
+API 和 Worker 在各自测试 Deployment 中配置相同的两个地址、匹配阈值、分差和自动识别开关。测试联调初值为 0.50 和 0.05。两个 Deployment 都从 `huahuo-voiceprint/VOICEPRINT_API_TOKEN` 读取模型凭据，从 `huahuo-api-env/MILVUS_TOKEN` 读取现有资产搜索凭据，并以 `ZILLIZ_TOKEN` 注入声纹客户端。启用前核对该 Zilliz 身份在目标实例的 `default.speaker_voiceprint` 集合具有声纹所需的查询、写入和删除权限。
+
+已有测试环境首次接入时，在上文的测试 context 下执行以下 Bash 命令。普通发布保留现有 Pod 配置，只替换镜像。这里从仓库清单提取声纹配置和 Secret 引用，按容器名和变量名合并到现有 Deployment，依次等待 Worker 和 API 就绪。
+
+```bash
+set -euo pipefail
+K=(kubectl --context "${TEST_CONTEXT:?请指定测试集群 context}" --namespace ns-applications)
+ROOT=deploy/k8s/manifests
+for role in worker api; do
+  patch=$("${K[@]}" create --dry-run=client -f "$ROOT/$role.yaml" -o json |
+    jq -ce --arg role "$role" '
+      .spec.template.spec.containers[] | select(.name == $role)
+      | [.env[] | select(.name | test("^(VOICEPRINT_|ZILLIZ_)")) | if .valueFrom then . + {value: null} else . + {valueFrom: null} end] as $env
+      | select(($env | length) == 7)
+      | {spec:{template:{spec:{containers:[{name:$role,env:$env}]}}}}')
+  "${K[@]}" patch deployment "huahuo-$role" --type=strategic -p "$patch"
+  "${K[@]}" rollout status "deployment/huahuo-$role" --timeout=70m
+done
+```
+
+后续调整阈值或开关时，更新两个 Deployment 清单并再次执行上面的命令。用测试账号完成一次声纹录入，并用同一人的另一段录音验收匹配。
+
 ## 测试 CPU 服务共用单节点
 
 测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。音频或文档任务持久化后即可触发扩容。常驻 Worker 每次协调结束后约 2 秒发起下一轮，首次转写投递也会主动触发协调。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
