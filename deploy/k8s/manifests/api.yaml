@@ -50,6 +50,41 @@ spec:
             - secretRef:
                 name: huahuo-api-env
           env:
+            - name: VOICEPRINT_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: huahuo-voiceprint-client
+                  key: VOICEPRINT_BASE_URL
+            - name: ZILLIZ_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: huahuo-voiceprint-client
+                  key: ZILLIZ_ENDPOINT
+            - name: VOICEPRINT_THRESHOLD
+              valueFrom:
+                configMapKeyRef:
+                  name: huahuo-voiceprint-client
+                  key: VOICEPRINT_THRESHOLD
+            - name: VOICEPRINT_MARGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: huahuo-voiceprint-client
+                  key: VOICEPRINT_MARGIN
+            - name: VOICEPRINT_ASR_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: huahuo-voiceprint-client
+                  key: VOICEPRINT_ASR_ENABLED
+            - name: VOICEPRINT_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-voiceprint
+                  key: VOICEPRINT_API_TOKEN
+            - name: ZILLIZ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-api-env
+                  key: MILVUS_TOKEN
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

@@ -41,6 +41,7 @@ ROOT=deploy/k8s
 "${K[@]}" apply -f "$ROOT/manifests/network-policy.yaml" -f "$ROOT/manifests/api-service.yaml" -f "$ROOT/manifests/admin-service.yaml"
 "${K[@]}" create configmap huahuo-config --from-env-file="$CONFIG_DIR/common.env" \
   --dry-run=client -o yaml | "${K[@]}" apply --server-side -f -
+"${K[@]}" apply -f "$ROOT/manifests/voiceprint-client-config.yaml"
 "${K[@]}" create secret generic huahuo-redis --from-env-file="$CONFIG_DIR/redis.env" \
   --dry-run=client -o yaml | "${K[@]}" apply --server-side -f -
 "${K[@]}" create secret generic huahuo-db-runtime --from-env-file="$CONFIG_DIR/db-runtime.env" \
@@ -63,6 +64,31 @@ done
 ```
 
 启用 NodePort 后，后续的业务发布只更新工作负载。已有集群资源、命名空间或 ServiceAccount 时，先核对现有配置再应用一次性准备命令。
+
+## 测试环境声纹配置
+
+API 和 Worker 共用 `huahuo-voiceprint-client` ConfigMap 中的两个地址、匹配阈值、分差和自动识别开关。测试联调初值为 0.50 和 0.05。两个 Deployment 都从 `huahuo-voiceprint/VOICEPRINT_API_TOKEN` 读取模型凭据，从 `huahuo-api-env/MILVUS_TOKEN` 读取现有资产搜索凭据，并以 `ZILLIZ_TOKEN` 注入声纹客户端。启用前核对该 Zilliz 身份在目标实例的 `default.speaker_voiceprint` 集合具有声纹所需的查询、写入和删除权限。
+
+已有测试环境首次接入时，在上文的测试 context 下执行以下 Bash 命令。普通发布保留现有 Pod 配置，只替换镜像。这里从仓库清单提取声纹键引用，按容器名和变量名合并到现有 Deployment，依次等待 Worker 和 API 就绪。
+
+```bash
+set -euo pipefail
+K=(kubectl --context "${TEST_CONTEXT:?请指定测试集群 context}" --namespace ns-applications)
+ROOT=deploy/k8s/manifests
+"${K[@]}" apply -f "$ROOT/voiceprint-client-config.yaml"
+for role in worker api; do
+  patch=$("${K[@]}" create --dry-run=client -f "$ROOT/$role.yaml" -o json |
+    jq -ce --arg role "$role" '
+      .spec.template.spec.containers[] | select(.name == $role)
+      | [.env[] | select(.name | test("^(VOICEPRINT_|ZILLIZ_)")) | . + {value: null}] as $env
+      | select(($env | length) == 7)
+      | {spec:{template:{spec:{containers:[{name:$role,env:$env}]}}}}')
+  "${K[@]}" patch deployment "huahuo-$role" --type=strategic -p "$patch"
+  "${K[@]}" rollout status "deployment/huahuo-$role" --timeout=70m
+done
+```
+
+后续调整阈值或开关时，应用更新的 ConfigMap，再依次滚动重启 Worker 和 API。用测试账号完成一次声纹录入，并用同一人的另一段录音验收匹配。
 
 ## 测试 CPU 服务共用单节点
 
