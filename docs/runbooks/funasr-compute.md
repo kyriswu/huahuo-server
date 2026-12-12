@@ -156,8 +156,8 @@ ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退�
 
 | 默认批次 | 按顺序配置的候选 |
 | --- | --- |
-| 第一批 | I 区 A10 `default`、H 区 G28Ti `best-effort`、L 区 G49E `default` |
-| 第二批 | I 区 A10 `best-effort`、I 区 G28Ti `default`、L 区 G59 `default` |
+| 第一批 | I 区 A10 `best-effort`、H 区 G28Ti `best-effort`、L 区 G49E `default` |
+| 第二批 | I 区 A10 `default`、I 区 G28Ti `default`、L 区 G59 `default` |
 | 第三批 | L 区 L20 `default`、I 区 L20N `default` |
 
 首批覆盖三个可用区并包含已有启动记录的 A10。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
@@ -206,7 +206,7 @@ ACS ImageCache 可选用于缩短镜像拉取。阿里云当前只为 `G59`、`G
 
 此前单 A10 试跑验证了当时镜像的拉取与模型就绪。最新 `gpu-standard` 的独立云端验证见下文。
 
-下文 Node01 实测使用 2026-11-25 当时的批次和算力质量。当前三批默认候选的云端库存仍待验证，尤其是 H 区 G28Ti 和 I 区 A10 的 `best-effort` 库存。
+下文 Node01 实测使用 2026-11-25 当时的批次和算力质量。2026-12-12 共享 test 首批取得了 I 区 A10 `best-effort`，该实例完成三小时录音转写。实际库存随申请时间变化。
 
 `pnpm typecheck`、`pnpm lint`、`pnpm build` 通过。构建后 `pnpm test` 通过 1,180 项，其中 29 项覆盖本适配器。真实隔离 PostgreSQL 和 Redis 的 `pnpm test:integration` 通过 459 项，跳过 7 项，覆盖现有任务投递、Worker 及 Scheduler 回归。
 

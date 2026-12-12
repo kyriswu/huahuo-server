@@ -1,23 +1,25 @@
 {
   "version": 1,
-  "id": "20261212-voiceprint-account-access",
-  "baseRevision": "e046119dda7a1ef4f1c685d9c12e8bd812e1be8f",
+  "id": "20261212-acs-a10-best-effort-first",
+  "baseRevision": "69801139c4bb32a13d4bfc120cb832c676d10c8d",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有声纹名单、模板及账号开关。无批量数据变更或回填。"
+      "reason": "仅调整 ACS 候选顺序，沿用现有任务、分配记录和回调结果。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/integrations/funasr-compute/config.ts",
+      "deploy/k8s/config/worker.env.example"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 对所有已登录的有效账号开放声纹管理。Worker 录入和识别写回继续校验账号、授权和人物版本。任务载荷和响应结构兼容现有客户端。",
-    "steps": "先滚动 Worker，再滚动 API，按测试 ACK 现有流程验收就绪、镜像和回执。",
-    "recovery": "发生异常时核对两个角色的实际镜像并向前修复。恢复旧版本会重新启用会员限制，已登记的模板保留。"
+    "impact": "Worker 首批申请北京 I 区 A10 BestEffort，普通 A10 进入第二批。API、Admin、Scheduler 和 H5 不调度 ACS GPU。",
+    "steps": "滚动 Worker 前确认没有在途 ACS 转写，发布后核对两批 A10 的生效顺序和 Worker 就绪。共享 test 已用该顺序完成三小时录音转写、回调和结果查询。",
+    "recovery": "如 BestEffort 调度需要恢复原先顺序，通过已有的 Worker 候选配置恢复普通 A10 优先。"
   },
   "smoke": "health"
 }

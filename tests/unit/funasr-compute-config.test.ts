@@ -128,10 +128,10 @@ describe('FunASR compute configuration', () => {
         image: acsEnvironment.FUNASR_COMPUTE_IMAGE,
         podCidrs: ['172.16.0.0/16', '10.2.0.0/24'],
         candidates: [
-          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
+          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', qos: 'best-effort' },
           { model: 'G28Ti', zone: 'cn-beijing-h', driver: '580.95.05-open', qos: 'best-effort' },
           { model: 'G49E', zone: 'cn-beijing-l', driver: '580.95.05-open' },
-          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', qos: 'best-effort' },
+          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
           { model: 'G28Ti', zone: 'cn-beijing-i', driver: '580.95.05-open' },
           { model: 'G59', zone: 'cn-beijing-l', driver: '580.95.05-open' },
           { model: 'L20', zone: 'cn-beijing-l', driver: '580.95.05-open' },
