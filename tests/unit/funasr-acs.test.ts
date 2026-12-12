@@ -181,7 +181,7 @@ describe('ACS FunASR compute', () => {
     }
     expect(cluster.jobs()).toHaveLength(3);
     expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'])).toEqual([
-      'default', 'best-effort', 'default',
+      'best-effort', 'best-effort', 'default',
     ]);
     for (const job of cluster.jobs()) {
       expect(job).toMatchObject({
@@ -229,7 +229,7 @@ describe('ACS FunASR compute', () => {
       });
       expect(cluster.jobs()).toHaveLength(3);
       expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'])).toEqual([
-        'best-effort', 'default', 'default',
+        'default', 'default', 'default',
       ]);
       expect(await restarted.status(allocationId)).toEqual({ state: 'starting' });
 
