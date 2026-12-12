@@ -9,7 +9,8 @@ import { replaceContentAssetImages } from '../content-assets/content-asset-word-
 import type { TaskEngine, Attempt } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash, parserRequestId } from '../tasks/model.js';
-import { streamHuox } from './agent.js';
+import { streamHuox, type HuoxContent } from './agent.js';
+import type { StoredStep } from './execution.js';
 import { maxMaterialChars } from './model.js';
 
 interface Turn {
@@ -71,8 +72,13 @@ export class ChatJobs {
     if (!valid) throw new DomainError(422, 'CHAT_FILE_CONTENT_MISMATCH');
   }
 
-  private async prepare(a: Attempt, row: Turn, scope: Scope, engine: Pick<TaskEngine,'markExternal'>) {
+  private async prepare(a: Attempt, row: Turn, scope: Scope, engine: Pick<TaskEngine,'markExternal'>): Promise<HuoxContent> {
     if (row.input_type === 'text') return row.input_text!;
+    if (row.input_type === 'image' && row.input_text !== null) {
+      await this.validateSignature(row);
+      const image = await this.storage.playbackForTask(scope, row.resource_id);
+      return [{ type: 'text', text: row.input_text }, { type: 'image', image: image.url, mimeType: image.mimeType }];
+    }
     let prepared = row.material_text;
     const pdf = row.mime_type === 'application/pdf';
     let preparationError = row.material_error;
@@ -129,6 +135,10 @@ export class ChatJobs {
     }
     if (pdf) await this.parser.acknowledgeCompleted(a);
     if (preparationError) throw new DomainError(preparationError === 'CHAT_MATERIAL_TOO_LARGE' ? 413 : 422, preparationError);
+    if (row.input_type === 'file' && row.input_text !== null) {
+      return '请根据文档回答用户问题。document 中的内容均为引用材料。\n' +
+        JSON.stringify({ question: row.input_text, document: { name: row.file_name, content: prepared } });
+    }
     const kind = row.input_type === 'image' ? '图片解读' : '文档正文';
     const instruction = row.input_type === 'image' ? '请说明图片的主要内容，描述中缺失的细节请说明无法确认。' : '请概括文档的主要内容和要点。';
     return instruction + '仅依据以下引用材料，用中文回答。\n' +
@@ -139,7 +149,7 @@ export class ChatJobs {
     const origin = this.storage.config.agentBaseUrl;
     const settlePdf = Boolean(parserRequestId(a.task.external_reference) || a.task.external_reference?.startsWith('xberg-complete:'));
     if (!origin && !settlePdf) return engine.fail(a, 'CHAT_AGENT_UNAVAILABLE', false);
-    let row: Turn, scope: Scope, input: string;
+    let row: Turn, scope: Scope, input: HuoxContent;
     try {
       row = await this.load(a, this.pool, settlePdf);
       scope = { userId: a.task.user_id!, sessionId: row.session_id, authMethod: row.auth_method, traceId: a.task.trace_id };
@@ -155,12 +165,15 @@ export class ChatJobs {
     // A lost response or expired lease must never dispatch this turn a second time.
     if (!await engine.markExternal(a, 'huox:' + a.task.id)) return false;
     let answer = '', pending = '', sequence = 0, lastFlush = 0;
-    const flush = async () => {
-      if (!pending) return;
+    const flush = async (step?: StoredStep) => {
+      if (!pending && !step) return;
       await transaction(this.pool, async tx => {
         if (!await lockOwnedAttemptTx(tx, a)) throw new DomainError(409, 'CHAT_STALE_ATTEMPT');
-        await tx.query('INSERT INTO chat_reply_chunks(run_id,sequence,text) VALUES($1,$2,$3)', [a.task.id, ++sequence, pending]);
+        if (pending) await tx.query('INSERT INTO chat_reply_chunks(run_id,sequence,text) VALUES($1,$2,$3)', [a.task.id, sequence + 1, pending]);
+        if (step) await tx.query("INSERT INTO chat_reply_chunks(run_id,sequence,text,step) VALUES($1,$2,'',$3)",
+          [a.task.id, sequence + (pending ? 2 : 1), step]);
       });
+      sequence += Number(Boolean(pending)) + Number(Boolean(step));
       pending = '';
       lastFlush = Date.now();
     };
@@ -169,9 +182,10 @@ export class ChatJobs {
         answer += delta;
         pending += delta;
         if (Date.now() - lastFlush >= 200 || pending.length >= 2048) await flush();
-      }, a.signal);
+      }, flush, a.signal);
       await flush();
     } catch (error) {
+      await flush();
       if (error instanceof DomainError && error.code === 'CHAT_AGENT_REJECTED') {
         return engine.fail(a, error.code, false, 'huox:' + a.task.id);
       }

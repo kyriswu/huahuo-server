@@ -7,6 +7,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { DomainError, type Scope } from '../identity/store.js';
+import { executionStep } from './execution.js';
 import { chatInput } from './model.js';
 import type { ChatService } from './service.js';
 
@@ -19,11 +20,12 @@ const historyQuery = Type.Object({cursor: Type.Optional(Type.Integer({minimum:1,
 const sendBody = Type.Object({input:chatInput}, Strict);
 const envelope = (fields: Parameters<typeof Type.Object>[0]) => Envelope(Type.Object(fields));
 const nullableText = Type.Union([Type.String(),Type.Null()]);
-const runView = {runId:Id,conversationId:Id,messageId:Id,assistantMessageId:Id,state:Type.String(),phase:Type.String(),errorCode:nullableText,answer:nullableText};
+const runView = {startedAt:Type.String({format:'date-time'}),runId:Id,conversationId:Id,messageId:Id,assistantMessageId:Id,state:Type.String(),phase:Type.String(),errorCode:nullableText,answer:nullableText};
 const historyInput = Type.Union([Type.Object({type:Type.Literal('text'),text:Type.String()}),
-  Type.Object({type:Type.Union([Type.Literal('image'),Type.Literal('file')]),resourceId:Id,fileName:Type.String()})]);
-const historyItem = Type.Object({runId:Id,messageId:Id,role:Type.Union([Type.Literal('user'),Type.Literal('assistant')]),
-  state:Type.String(),phase:Type.String(),errorCode:nullableText,input:Type.Optional(historyInput),text:Type.Optional(Type.String())});
+  Type.Object({type:Type.Union([Type.Literal('image'),Type.Literal('file')]),resourceId:Id,fileName:Type.String(),text:Type.Optional(Type.String())})]);
+const historyItem = Type.Object({startedAt:Type.String({format:'date-time'}),runId:Id,messageId:Id,role:Type.Union([Type.Literal('user'),Type.Literal('assistant')]),
+  state:Type.String(),phase:Type.String(),errorCode:nullableText,input:Type.Optional(historyInput),text:Type.Optional(Type.String()),
+  steps:Type.Optional(Type.Array(executionStep))});
 const errors = {400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,413:ErrorSchema,503:ErrorSchema};
 const scopeOf = (req: FastifyRequest) => readTrustedScope(req.headers,req.id);
 type Params = Static<typeof ids>;
@@ -35,7 +37,8 @@ async function* events(service: ChatService, scope: Scope, id: string, after: nu
     const chunks = await service.chunks(scope, id, cursor);
     for (const chunk of chunks) {
       cursor = chunk.sequence;
-      yield 'id: ' + cursor + '\nevent: delta\ndata: ' + JSON.stringify({text:chunk.text}) + '\n\n';
+      const kind = chunk.step ? 'step' : 'delta';
+      yield 'id: ' + cursor + '\nevent: ' + kind + '\ndata: ' + JSON.stringify(chunk.step ?? {text:chunk.text}) + '\n\n';
     }
     if (chunks.length === 128) continue;
     if (['succeeded','failed','cancelled','reconciling'].includes(run.state)) {
@@ -62,7 +65,8 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
     // The server enables scalar coercion for URL parameters. Preserve JSON types for message content.
     preValidation: async req => {
       const input = req.body?.input;
-      if (input && (typeof input.type !== 'string' || typeof (input.type === 'text' ? input.text : input.resourceId) !== 'string'))
+      if (input && (typeof input.type !== 'string' || (input.text !== undefined && typeof input.text !== 'string') ||
+          (input.type !== 'text' && typeof input.resourceId !== 'string')))
         throw new DomainError(400, 'CHAT_INPUT_INVALID');
     },
     schema:{params:ids,body:sendBody,response:{

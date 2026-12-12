@@ -226,7 +226,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const conversation=await post('/api/v1/chat/conversations',{});
    expect(conversation.statusCode,conversation.body).toBe(201);
    const path='/api/v1/chat/conversations/'+conversation.json().data.conversationId+'/messages';
-   const sent=await post(path,{input:{type:'file',resourceId}});
+   const sent=await post(path,{input:{type:'file',resourceId,text:'请查找表格中的金额'}});
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
    await s.run(await s.attempt(id),engine);
@@ -238,6 +238,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await root.query('SELECT count(*) FROM resource_refs WHERE resource_id=$1',[resourceId])).rows[0].count).toBe('1');
    expect(postCount).toBe(1);
    if(state==='success'){
+    expect(chatInputs[0]).toContain('请查找表格中的金额');
     expect(chatInputs[0]).toContain('Native body');
     expect(chatInputs[0]).not.toContain('KBIMAGE');
     const follow=await post(path,{input:{type:'text',text:'表里的金额是多少？'}});
