@@ -1,6 +1,7 @@
 import './help.css';
 import helpHtml from './help.html?raw';
 import helpLogoUrl from './brand-logo.png';
+import supportQrUrl from './support-qr.png';
 
 const { document, window, location, requestAnimationFrame, setTimeout, clearTimeout, navigator } = globalThis;
 
@@ -14,6 +15,8 @@ export function renderHelpPage() {
   document.body.innerHTML = helpHtml;
   const logoImg = document.querySelector('img[data-help-logo]');
   if (logoImg) logoImg.src = helpLogoUrl;
+  const supportQrImg = document.querySelector('img[data-support-qr]');
+  if (supportQrImg) supportQrImg.src = supportQrUrl;
 
   // 1. Clone desktop TOC into mobile drawer
   const desktopToc = document.getElementById('desktopTocBody');
