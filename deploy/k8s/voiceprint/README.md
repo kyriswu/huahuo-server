@@ -24,7 +24,7 @@ bash deploy/k8s/voiceprint/bootstrap-from-node01.sh PERMANENT_POOL_ID
 
 固定发布身份先核对源码 SHA、API 和 Worker 当前使用的 Server 仓库及宿主配置的目标平台，再在 Node01 独立构建并推送镜像，向 ACR 复核标签与 digest。随后核对声纹具名对象和 RBAC、首次准备预置的常驻池及架构与已构建平台。缺少首次授权时，已验证 digest 会保留在宿主状态目录，并出现在失败回执中；补齐授权后重试会复用同一 digest。部署三种资源前先做服务端 dry-run，按 NetworkPolicy、Service、Deployment 顺序应用；HPA 由 bootstrap 管理。这样不会触发 Server 角色的滚动更新，也不执行数据库迁移。日常发布全程不读写 Secret，不使用 Pod exec、port-forward 或临时 Job。
 
-声纹 Deployment 由 HPA 管理副本，CPU 目标利用率为申请量的 60%，副本范围 1–3。下降前稳定观察 5 分钟。每个 Pod 申请 2 核 CPU、512 MiB 内存，上限 3 核 CPU、1 GiB 内存。镜像运行两个各有独立模型的推理进程，每个进程接收一个请求。HPA 继续沿用已核验的常驻节点池和架构。发布验收核对当前期望副本全部就绪，发布期间保留 HPA 当前副本数。
+声纹 Deployment 由 HPA 管理副本，CPU 目标利用率为申请量的 60%，副本范围 1–3。下降前稳定观察 5 分钟。每个 Pod 申请 2 核 CPU、512 MiB 内存，上限 3 核 CPU、1 GiB 内存。镜像运行两个各有独立模型的推理进程，每个进程接收一个请求。HPA 继续沿用已核验的常驻节点池和架构。发布验收核对当前期望副本全部就绪，发布期间保留 HPA 当前副本数。 测试集群滚动更新时最多暂时减少 1 个可用副本，避免额外申请一整份 Pod 的 CPU 和内存。只有 1 个副本时，旧 Pod 先退出，新 Pod 通过就绪检查后服务恢复。
 
 首次启用或修改 HPA 时，维护者在受保护的控制版本生效后，以现有授权上下文重新执行上述 bootstrap。脚本只读核对 CPU resource metrics API，然后创建或更新同名 HPA，并为日常发布身份增加对该 HPA 的具名读取权限。已有 Deployment、Service 和 Secret 保留现状。日常发布先交还旧 Deployment 清单对 `spec.replicas` 的管理，再应用镜像和资源配额。仅首次启动时，先安装已验证的镜像，再将休眠的零副本恢复至 HPA 下限。实际启用后复核 HPA 的 `ScalingActive` 和 CPU 指标。
 
