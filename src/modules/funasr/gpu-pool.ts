@@ -18,6 +18,9 @@ interface GpuAllocation {
   gpu_expires_at: Date | null;
   gpu_ready_at: Date | null;
   gpu_best_effort: boolean | null;
+  compute_device: FunAsrDevice | null;
+  pod_ready_at: Date | null;
+  pod_ended_at: Date | null;
   gpu_idle_since: Date | null;
 }
 interface AssignedJob {
@@ -97,7 +100,7 @@ export class AcsFunAsrPool {
       if (!acquired) return 'follower';
       if (signal?.aborted) return;
       const { rows } = await leader.query<GpuAllocation>(`SELECT id,state,gpu_url,gpu_slots,gpu_expires_at,
-        gpu_ready_at,gpu_best_effort,gpu_idle_since FROM funasr_allocations
+        gpu_ready_at,gpu_best_effort,compute_device,pod_ready_at,pod_ended_at,gpu_idle_since FROM funasr_allocations
         WHERE provider='acs' AND state<>'released'`);
       const needed = (await this.waiting(leader, true)).length > 0;
       if (!rows.length && !needed) {
@@ -158,12 +161,12 @@ export class AcsFunAsrPool {
       return null;
     }
     if (status.state === 'failed' || status.state === 'missing' || status.state === 'releasing') {
-      await this.retire(client, row.id, !row.gpu_url);
+      await this.retire(client, row.id, !row.gpu_url, Boolean(row.gpu_url));
       return null;
     }
     if (status.state !== 'ready') {
       if (row.gpu_ready_at && Date.now() - row.gpu_ready_at.getTime() >= failureBackoffMs) {
-        await this.retire(client, row.id, true);
+        await this.retire(client, row.id, true, true);
         return null;
       }
       await client.query('UPDATE funasr_allocations SET gpu_slots=NULL WHERE id=$1 AND gpu_slots IS NOT NULL', [row.id]);
@@ -181,27 +184,40 @@ export class AcsFunAsrPool {
     // Heartbeat health at a lower rate than the dispatch loop. Write actual
     // capacity or endpoint changes immediately.
     if (row.gpu_url === status.baseUrl && row.gpu_slots === slots &&
-        row.gpu_expires_at?.getTime() === expires?.getTime() && row.gpu_best_effort === bestEffort &&
-        row.gpu_ready_at && Date.now() - row.gpu_ready_at.getTime() < 15_000) return { row, device };
+        row.gpu_expires_at?.getTime() === expires?.getTime() && row.gpu_best_effort === bestEffort && row.compute_device === device &&
+        (row.pod_ready_at || !status.startup) && row.gpu_ready_at && Date.now() - row.gpu_ready_at.getTime() < 15_000)
+      return { row, device };
     const { rows: [ready] } = await client.query<GpuAllocation>(`UPDATE funasr_allocations
-      SET gpu_url=$2,gpu_slots=$3,gpu_expires_at=$4,gpu_best_effort=$5,gpu_ready_at=now()
+      SET gpu_url=$2,gpu_slots=$3,gpu_expires_at=$4,gpu_best_effort=$5,compute_device=$6,gpu_ready_at=now(),
+        pod_started_at=coalesce(pod_started_at,$7),container_started_at=coalesce(container_started_at,$8),
+        pod_ready_at=coalesce(pod_ready_at,$9),pod_name=coalesce(pod_name,$10)
       WHERE id=$1 AND state='active' RETURNING *`,
-    [row.id, status.baseUrl, slots, expires, bestEffort]);
+    [row.id, status.baseUrl, slots, expires, bestEffort, device,
+      status.startup?.startedAt ?? null,status.startup?.containerStartedAt ?? null,
+      status.startup?.readyAt ?? null,status.startup?.podName ?? null]);
     return ready ? { row: ready, device } : null;
   }
 
-  private async retire(client: Pick<pg.Pool, 'query'>, id: string, retry = false) {
+  private async retire(client: Pick<pg.Pool, 'query'>, id: string, retry = false, abnormal = false) {
     await client.query(`UPDATE funasr_allocations SET state='releasing',gpu_slots=NULL,
-      gpu_retry_at=CASE WHEN $2 THEN now()+$3*interval '1 millisecond' ELSE gpu_retry_at END
-      WHERE id=$1 AND state='active'`, [id, retry, failureBackoffMs]);
+      gpu_retry_at=CASE WHEN $2 THEN now()+$3*interval '1 millisecond' ELSE gpu_retry_at END,
+      pod_end_reason=CASE WHEN $4 THEN 'abnormal' ELSE pod_end_reason END
+      WHERE id=$1 AND state='active'`, [id, retry, failureBackoffMs, abnormal]);
   }
 
   private async drain(row: GpuAllocation, client: pg.PoolClient, signal?: AbortSignal) {
     if ((await this.assigned(client, [row.id])).length !== 0) {
-      return this.compute.selectedPodGone?.(row.id, signal);
+      const gone = await this.compute.selectedPodGone?.(row.id, signal);
+      if (gone && row.pod_ready_at && !row.pod_ended_at) {
+        await client.query(`UPDATE funasr_allocations SET pod_ended_at=clock_timestamp(),pod_end_reason='abnormal'
+          WHERE id=$1 AND pod_ended_at IS NULL`,[row.id]);
+      }
+      return gone;
     }
     if (await this.compute.release(row.id, signal) === 'released') {
-      await client.query("UPDATE funasr_allocations SET state='released' WHERE id=$1 AND state='releasing'", [row.id]);
+      await client.query(`UPDATE funasr_allocations SET state='released',
+        pod_ended_at=coalesce(pod_ended_at,clock_timestamp()),pod_end_reason=coalesce(pod_end_reason,'released')
+        WHERE id=$1 AND state='releasing'`, [row.id]);
     }
   }
 

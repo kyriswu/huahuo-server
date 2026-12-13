@@ -1,17 +1,26 @@
 {
   "version": 1,
-  "id": "20261213-voiceprint-dispatch",
+  "id": "20261213-asr-usage-logs",
   "baseRevision": "5306459d0eb41304f475b3ec8d1c9604799898b8",
-  "services": ["scheduler", "worker", "api-server", "admin"],
+  "services": [
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
+  ],
   "database": {
-    "migrations": ["0040_voiceprint_dispatch.sql", "0041_voiceprint_recovery.sql"],
-    "verifySql": "scripts/release/changes/20261213-voiceprint-dispatch/verify-db.sql",
+    "migrations": [
+      "0040_voiceprint_dispatch.sql",
+      "0041_voiceprint_recovery.sql",
+      "0042_asr_transcription_logs.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261213-asr-usage-logs/verify-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/voiceprint-app.test.ts"
     },
     "dataChange": {
       "mode": "none",
-      "reason": "新增派工计数、待办索引和匹配进度。已有录入由新版 Worker 继续领取。"
+      "reason": "新增派工计数、待办索引和匹配进度。已有录入由新版 Worker 继续领取。 增加 ASR 调用日志和可空的 Pod 观测字段，启用后记录新结案任务。"
     }
   },
   "configuration": {
@@ -20,20 +29,28 @@
       {
         "key": "VOICEPRINT_ENROLLMENT_WEIGHT",
         "operation": "add",
-        "roles": ["worker"],
+        "roles": [
+          "worker"
+        ],
         "required": false,
         "hasDefault": true
       },
       {
         "key": "VOICEPRINT_DISPATCH_CONCURRENCY",
         "operation": "add",
-        "roles": ["worker"],
+        "roles": [
+          "worker"
+        ],
         "required": false,
         "hasDefault": true
       }
     ],
-    "verifyFile": "scripts/release/changes/20261213-voiceprint-dispatch/verify-config.mjs",
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/voiceprint.ts"]
+    "verifyFile": "scripts/release/changes/20261213-asr-usage-logs/verify-config.mjs",
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/voiceprint.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -48,8 +65,8 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "更新四个数据库运行角色，启用共享声纹派工。旧 Worker 缺少新匹配任务的执行逻辑。",
-    "steps": "测试 ACK 短暂停止接收新任务，排空或停止旧 Worker 与 Scheduler，应用并核对增量迁移，更新四个服务后恢复接流。用已受理录入和两人匹配验证原任务 ID、断点和样本清理。",
+    "impact": "更新四个数据库运行角色，启用共享声纹派工。旧 Worker 缺少新匹配任务的执行逻辑。 增加 Admin 转写日志和 Pod 启动记录。",
+    "steps": "测试 ACK 短暂停止接收新任务，排空或停止旧 Worker 与 Scheduler，应用并核对增量迁移，更新四个服务后恢复接流。用已受理录入和两人匹配验证原任务 ID、断点和样本清理。 核对 0042 权限、索引和 Admin 查询。",
     "recovery": "保留迁移和原任务状态，使用兼容新任务的 Worker 恢复或向前修复。旧 Worker 接管前先排空新版声纹待办。"
   },
   "smoke": "health"

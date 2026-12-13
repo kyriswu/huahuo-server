@@ -2,6 +2,7 @@ import { Alert } from 'antd';
 import { version } from '../../package.json';
 import { useEffect, useRef, useState } from 'react';
 import { AiTemplatesPage } from './ai-templates';
+import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
 import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
 import { ConfigurationPage } from './configuration';
@@ -19,6 +20,8 @@ const pages = {
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'home-banners': { label: '首页轮播图', icon: 'image' },
   'app-configs': { label: 'App 展示配置', icon: 'phone' },
+  'asr-transcriptions': { label: '语音转写', icon: 'logs' },
+  'asr-pods': { label: 'Pod 启动', icon: 'logs' },
 } as const;
 
 type AdminPage = keyof typeof pages;
@@ -26,6 +29,7 @@ type AdminPage = keyof typeof pages;
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
+  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'asr-pods'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
 ] as const;
 
@@ -210,7 +214,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         })}
       </nav>
       <main id="admin-main" ref={content} tabIndex={-1} className="console-content" data-page={page}>
-        {category.id === 'operations' && groupItems.length > 1 &&
+        {(category.id === 'operations' || category.id === 'usage') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
 
@@ -221,6 +225,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'asr-transcriptions' && <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />}
+        {page === 'asr-pods' && <AsrPodStartups onSessionExpired={onSessionExpired} />}
       </main>
     </div>
   );

@@ -28,6 +28,7 @@ import type {AdminDocumentTrials} from './document-trials.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
+import { registerAsrLogAdminRoutes } from './asr-logs.js';
 declare module 'fastify' { interface FastifyRequest { adminScope?:AdminScope; } }
 export interface AdminRouteGuard {
  auth: (req: FastifyRequest) => Promise<void>;
@@ -59,6 +60,7 @@ export function registerAdminRoutes(
  registerHomeBannerAdminRoutes(app,configuration.homeBanners,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
+ registerAsrLogAdminRoutes(app,tasks.pool,auth);
  const adminSchema=Type.Object({adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
  const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';

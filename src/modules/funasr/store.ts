@@ -275,9 +275,14 @@ export class FunAsrStore {
     // Send the large JSON once. The original receipt and the editable asset must remain independent.
     const speakerIds = saved?.speakers.map(speaker => speaker.speakerId) ?? [];
     const hideIdentities = this.associateVoiceprints && saved?.speakers.some(speaker => speaker.personId || speaker.displayName);
+    const milliseconds = (seconds: number | undefined) => {
+      const rounded = Math.round((seconds ?? NaN) * 1000);
+      return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
+    };
     await tx.query(`WITH receipt AS (
       UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
-        transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10 WHERE task_id=$1
+        transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10,
+        receipt_audio_ms=$12,receipt_processing_ms=$13 WHERE task_id=$1
       RETURNING task_id,asset_id,resource_id,segment_count,transcript
     )
     INSERT INTO content_asset_audio_transcripts(content_asset_id,resource_id,transcription_id,segment_count,content_revision,transcript)
@@ -287,7 +292,8 @@ export class FunAsrStore {
     ${replaceAudioTranscriptSql}`,
     [job.task_id, receipt.taskId, receipt.eventId, digest, delivery,
       saved ? JSON.stringify(saved) : null, receiptError, job.link_task_id === null && applied, saved?.segments.length ?? null,
-      speakerIds, hideIdentities ? JSON.stringify(speakerIds.map(speakerId => ({ speakerId }))) : null]);
+      speakerIds, hideIdentities ? JSON.stringify(speakerIds.map(speakerId => ({ speakerId }))) : null,
+      milliseconds(receipt.result?.durationSeconds), milliseconds(receipt.result?.processingSeconds)]);
     if (saved && job.link_task_id === null) {
       const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
         FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'

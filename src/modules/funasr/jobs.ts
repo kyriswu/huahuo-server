@@ -415,9 +415,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     // Detach the lost process and fence its callbacks in the same transaction.
     return this.defer(a, 0, false, async (tx, current) => {
       if (current.event_id || current.submission_id !== job.submission_id || current.remote_task_id !== job.remote_task_id) return;
-      if (current.allocation_id) await this.allocations!.retire(current.allocation_id, tx);
+      if (current.allocation_id) await this.allocations!.retire(current.allocation_id, tx, true);
       await tx.query(`UPDATE funasr_jobs SET submission_id=$2,callback_url=NULL,remote_task_id=NULL,poll_at=NULL,
-        poll_attempts=0,upload_attempts=0,deadline_at=NULL,gpu_accepted_at=NULL,gpu_waiting_at=NULL,
+        poll_attempts=0,prior_upload_attempts=prior_upload_attempts+upload_attempts,upload_attempts=0,
+        deadline_at=NULL,gpu_accepted_at=NULL,gpu_waiting_at=NULL,
         gpu_recovered_at=now(),allocation_id=NULL,
         ack_pool_key=CASE WHEN $3 AND gpu_enqueued_at IS NULL THEN ack_pool_key ELSE NULL END,base_url=NULL WHERE task_id=$1`,
       [a.task.id, randomUUID(), Boolean(this.allocations && this.ack)]);

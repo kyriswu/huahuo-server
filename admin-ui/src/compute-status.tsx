@@ -178,7 +178,7 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
         }
         setUnavailable(true);
       }
-      timer = setTimeout(refresh, 5000);
+      if (workload === 'asr') timer = setTimeout(refresh, 5000);
     }
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
@@ -189,7 +189,9 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
   const ackUnavailable = unavailable || report?.ackUnavailable;
   const status = ackUnavailable ? null : snapshot;
   const [label, detail] = status ? statusCopy[status.state]
-    : ackUnavailable ? ['状态暂不可用', `暂时无法读取${action} Worker 的状态，页面会自动重试。`]
+    : ackUnavailable ? ['状态暂不可用', isDocument
+      ? '暂时无法读取解析 Worker 的状态，请点击「刷新配置」重试。'
+      : '暂时无法读取转写 Worker 的状态，页面会自动重试。']
       : snapshot === undefined ? ['正在读取状态', `正在查询${action} Worker 的最新上报。`]
         : ['暂无运行信息', `${action} Worker 尚无近期状态上报。`];
   const workloadDetail = isDocument && status ? documentStatusDetail[status.state] ?? detail
