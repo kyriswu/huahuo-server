@@ -78,6 +78,8 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 历史清单遇到待执行 SQL 由维护人按 [测试发布步骤](README.md#从镜像到-pod) 处理。不兼容候选和工作负载漂移会在进入自动滚动前停止。已确认的空库按下文完成首次部署。
 
+现有环境没有待执行迁移时，配置、数据库验收和运行时 Job 只覆盖发布清单中的业务角色，迁移角色继续核对数据库目标和迁移账本。API 外部依赖 Job 随 API 发布执行，测试入口健康仍由发布脚本检查。首发和有迁移的发布继续覆盖全部数据库角色。
+
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
 滚动更新以候选 `scripts/release/plan.json` 的 `services` 为准。服务名为 `worker`、`scheduler`、`api-server`、`admin`、`h5`，不从共享镜像 digest 变化推定所有角色都需重启。只对选中的角色做更新 dry-run 和实际 image patch；多个角色仍按 Worker、Scheduler、API、Admin、H5 的顺序处理，选中 Worker 时保留新 Pod 就绪与旧 Pod 退出的交接检查。未选中的角色继续保留原 Deployment、配置和镜像；原有只读配置、数据库、依赖、就绪及并发变更检查继续执行。新增 SQL 仍要求选择全部四个数据库运行角色，停用的非必需 ENV 残留不会强制重启角色。

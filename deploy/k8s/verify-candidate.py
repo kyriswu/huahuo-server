@@ -742,6 +742,8 @@ def main():
         target = (args.expected_db_host, port, args.expected_database)
     elif any(value is not None for value in (args.expected_db_host, args.expected_db_port, args.expected_database)):
         parser.error("database target options require --bootstrap-empty-db or --rollout-existing")
+    runtime_checks = tuple(role for role in RUNTIME_ROLES if not args.rollout_existing or role in roles)
+    verification_roles = (*runtime_checks, "migrate")
     progress = {"database": "not-started", "deployments": "not-started"}
     rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
     try:
@@ -752,13 +754,14 @@ def main():
         if args.rollout_existing:
             deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles)
             pods.update(live_pods)
-        for role in ROLES:
+        for role in verification_roles:
             check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
         if not args.bootstrap_empty_db:
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
                             allowed_migrations=[28, 29, 30] if maintenance else args.automatic_migrations or (),
                             maintenance=maintenance)
-        check(args.context, "api", "external", pods["api"], maintenance=maintenance)
+        if "api" in runtime_checks:
+            check(args.context, "api", "external", pods["api"], maintenance=maintenance)
         if maintenance:
             release_membership_maintenance(args.context, deployments, workloads, pods, target, history,
                                            args.image, args.rollout_deadline, progress)
@@ -776,9 +779,9 @@ def main():
             recheck_deployments(args.context, deployments, time.monotonic() + 60)
             migrate_existing_database(args.context, workloads["migrate"], target, history, progress)
             check(args.context, "migrate", "db-preflight", pods["migrate"])
-        for role in ROLES:
+        for role in verification_roles:
             check(args.context, role, "db-verify", pods[role])
-        for role in RUNTIME_ROLES:
+        for role in runtime_checks:
             check(args.context, role, "runtime", pods[role])
         if args.bootstrap_empty_db:
             deploy_first(args.context, workloads)
