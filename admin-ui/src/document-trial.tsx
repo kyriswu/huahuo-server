@@ -1,4 +1,6 @@
-import {Alert,Button,Input,Skeleton,Tabs} from 'antd';
+import {Alert,Button,Input,Skeleton} from 'antd';
+import { TabStrip } from './navigation';
+import { CopyValue } from './ui';
 import {useEffect,useRef,useState} from 'react';
 import {AdminApiError,adminRequest,type AdminIdentity} from './session';
 interface TrialStatus {id:string;state:'running'|'completed'|'failed'|'cancelled';phase:string;fileName?:string;configRevision:number;configHash?:string;nodeId?:string;metrics:Record<string,number>;error?:string;}
@@ -99,7 +101,7 @@ export function DocumentTrial({open,admin,csrfToken,onSessionExpired,onOpenConfi
             {jobPhase !== stateNames[job.state] && <span>{jobPhase}</span>}
           </div>
         </header>
-        <p className="configuration-help">{job.fileName ?? '正在准备请求'} · <code>{job.id}</code></p>
+        <p className="configuration-help">{job.fileName ?? '正在准备请求'} · <CopyValue value={job.id} /></p>
         <dl className="trial-metrics">
           {([{ key: 'totalMs', label: '总耗时' }, { key: 'parseMs', label: '外部解析' }] as const).map(metric => {
             const milliseconds = job.metrics[metric.key];
@@ -118,18 +120,12 @@ export function DocumentTrial({open,admin,csrfToken,onSessionExpired,onOpenConfi
             <Button onClick={() => download('json')}>下载 JSON</Button>
           </div>
         </header>
-        <Tabs activeKey={resultTab} onChange={setResultTab} items={[
-          {
-            key: 'markdown',
-            label: '完整 Markdown',
-            children: <Input.TextArea aria-label="完整 Markdown 结果" readOnly rows={16} value={markdown} className="font-mono text-xs" />,
-          },
-          {
-            key: 'json',
-            label: '完整 JSON',
-            children: <Input.TextArea aria-label="完整 JSON 结果" readOnly rows={16} value={JSON.stringify(raw, null, 2)} className="font-mono text-xs" />,
-          },
-        ]} destroyOnHidden />
+        <TabStrip sticky={false} label="解析结果" value={resultTab} onChange={setResultTab}
+          items={[{ key: 'markdown', label: '完整 Markdown' }, { key: 'json', label: '完整 JSON' }]} />
+        {resultTab === 'markdown'
+          ? <Input.TextArea aria-label="完整 Markdown 结果" readOnly rows={16} value={markdown} className="font-mono text-xs" />
+          : <Input.TextArea aria-label="完整 JSON 结果" readOnly rows={16} value={JSON.stringify(raw, null, 2)} className="font-mono text-xs" />}
+
       </section>}
     </div>
   );

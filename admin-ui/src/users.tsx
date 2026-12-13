@@ -30,7 +30,10 @@ function Status({ status }: { status: UserStatus }) {
   return <span className="user-status" data-status={status}>{statuses[status]}</span>;
 }
 
-export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => void }) {
+export function UserManagement({ onSessionExpired, onUserCount }: {
+  onSessionExpired?: () => void;
+  onUserCount?: (count: number) => void;
+}) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<Filters['status']>('');
   const [filters, setFilters] = useState(initialFilters);
@@ -54,6 +57,7 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
         setFilters(current => ({ ...current, page: Math.ceil(result.total / current.pageSize) }));
         return;
       }
+      if (!filters.search && !filters.status) onUserCount?.(result.total);
       setData(result);
       setLoading(false);
     }, cause => {
@@ -69,7 +73,7 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
       }
     });
     return () => controller.abort();
-  }, [filters, attempt, onSessionExpired]);
+  }, [filters, attempt, onSessionExpired, onUserCount]);
 
   function query(event: FormEvent) {
     event.preventDefault();
@@ -98,9 +102,9 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
       <div className="user-identity">
         <span className="user-initial" aria-hidden="true">{initial || <Icon name="users" />}</span>
         <div className="user-identity-details">
-          <div className="user-name">{user.displayName}</div>
+          <div className="user-name" title={user.displayName}>{user.displayName}</div>
           <div className="user-reference">
-            <code className="select-all">{user.userId}</code>
+            <code className="select-all" title={user.userId}>{user.userId}</code>
             <button type="button" aria-label={`复制 ${user.displayName} 的用户 ID`} title="复制用户 ID"
               onClick={() => void copyId(user.userId)} className="user-copy">
               <Icon name="copy" size={16} />
@@ -120,30 +124,30 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
           <h1 id="users-title" className="page-title">用户管理</h1>
           <p className="page-description">查询用户的账号状态、绑定手机号和注册时间</p>
         </div>
-        <Button icon={<Icon name="refresh" />} onClick={() => setAttempt(current => current + 1)} disabled={loading}>刷新</Button>
+        <Button className="icon-action" aria-label="刷新" icon={<Icon name="refresh" />} onClick={() => setAttempt(current => current + 1)} disabled={loading}><span className="visually-hidden-mobile">刷新</span></Button>
       </div>
 
-      <div className="surface user-list">
-        <form role="search" aria-label="查询用户" onSubmit={query} className="user-filters">
-          <div className="user-filter">
-            <label htmlFor="user-search">昵称或用户 ID</label>
-            <Input id="user-search" value={search} onChange={event => setSearch(event.target.value)}
-              prefix={<span className="user-search-icon"><Icon name="search" size={16} /></span>}
-              placeholder="输入昵称或完整用户 ID" maxLength={120} autoComplete="off" allowClear />
-          </div>
-          <div className="user-filter">
-            <label htmlFor="user-status">账号状态</label>
-            <Select id="user-status" value={status} onChange={setStatus} options={[
-              { value: '', label: '全部状态' },
-              ...Object.entries(statuses).map(([value, label]) => ({ value, label })),
-            ]} />
-          </div>
-          <div className="user-filter-actions">
-            <Button type="primary" htmlType="submit" loading={loading}>查询</Button>
-            <Button htmlType="button" onClick={reset}>重置</Button>
-          </div>
-        </form>
+      <form role="search" aria-label="查询用户" onSubmit={query} className="surface user-filters">
+        <div className="user-filter">
+          <label htmlFor="user-search">昵称或用户 ID</label>
+          <Input id="user-search" value={search} onChange={event => setSearch(event.target.value)}
+            prefix={<span className="user-search-icon"><Icon name="search" size={16} /></span>}
+            placeholder="输入昵称或完整用户 ID" maxLength={120} autoComplete="off" allowClear />
+        </div>
+        <div className="user-filter">
+          <label htmlFor="user-status">账号状态</label>
+          <Select id="user-status" value={status} onChange={setStatus} options={[
+            { value: '', label: '全部状态' },
+            ...Object.entries(statuses).map(([value, label]) => ({ value, label })),
+          ]} />
+        </div>
+        <div className="user-filter-actions">
+          <Button type="primary" htmlType="submit" loading={loading}>查询</Button>
+          <Button htmlType="button" onClick={reset}>重置</Button>
+        </div>
+      </form>
 
+      <div className="surface user-list">
         <div className="user-results-heading">
           <h2 id="user-list-title">用户列表</h2>
           <p aria-live="polite">
@@ -170,8 +174,14 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
               {filtered && <Button onClick={reset}>清除筛选</Button>}
             </div>
           )}
-          {data && data.items.length > 0 && <>
+          {data && data.items.length > 0 && <div className="user-table-scroll" tabIndex={0} role="region" aria-labelledby="user-list-title">
             <table className="user-table" aria-labelledby="user-list-title">
+              <colgroup>
+                <col className="user-col-identity" />
+                <col className="user-col-phone" />
+                <col className="user-col-status" />
+                <col />
+              </colgroup>
               <thead>
                 <tr>
                   <th scope="col">用户 / 用户 ID</th>
@@ -191,28 +201,12 @@ export function UserManagement({ onSessionExpired }: { onSessionExpired?: () => 
                 ))}
               </tbody>
             </table>
-            <ul aria-labelledby="user-list-title" className="user-mobile-list">
-              {data.items.map(user => (
-                <li key={user.userId}>
-                  <div className="user-mobile-header">
-                    {userIdentity(user)}
-                    <Status status={user.status} />
-                  </div>
-                  <dl className="user-mobile-data">
-                    <div><dt>手机号</dt><dd>{user.phoneMasked ?? '未绑定'}</dd></div>
-                    <div><dt>注册时间（北京）</dt><dd><time dateTime={user.createdAt}>{dateFormat.format(new Date(user.createdAt))}</time></dd></div>
-                  </dl>
-                </li>
-              ))}
-            </ul>
-          </>}
+          </div>}
         </div>
 
         {data && data.total > 0 && (
           <div className="user-list-footer">
-            {data.total > data.pageSize && (
-              <span>第 {(data.page - 1) * data.pageSize + 1}–{Math.min(data.page * data.pageSize, data.total)} 位</span>
-            )}
+            <span>共 {data.total} 位用户 · 每页 {data.pageSize} 条</span>
             <Pagination size="small" current={data.page} pageSize={data.pageSize} total={data.total}
               showSizeChanger={false} disabled={loading} onChange={page => setFilters(current => ({ ...current, page }))} />
           </div>
