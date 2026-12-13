@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: ${{ github.event.action == 'in_progress' && 90 || 4 }}
     steps:
       # Pin shared trusted code; never execute the triggering branch or artifacts.
-      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@b1d1ef8d6e1d23fa3d25f8eae8abff2f8c2bb793
+      - uses: kyriswu/huahuo-monitor/.github/actions/notify-auth@96ececac0d35a25e3e6f04ccc47b54315a95759d
         with:
           github-token: ${{ github.token }}
           live-progress: ${{ vars.FEISHU_LIVE_PROGRESS }}

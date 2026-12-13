@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+from release_progress import emit
+
 NAMESPACE = "ns-applications"
 RUNTIME_ROLES = ("api", "worker", "scheduler", "admin")
 ROLES = (*RUNTIME_ROLES, "migrate")
@@ -513,6 +515,7 @@ def remaining_rollout_time(deadline):
 
 def wait_for_rollout(context, role, updated, image, old_uids, deadline):
     expected = updated["metadata"]
+    last_counts = None
     while True:
         deployment = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
         metadata = deployment["metadata"]
@@ -543,6 +546,10 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline):
                 for condition in status.get("conditions", [])
             ):
                 ready_count += 1
+        counts = (ready_count, deployment["spec"]["replicas"], old_count)
+        if counts != last_counts:
+            emit("pods", role, *counts)
+            last_counts = counts
         if not old_count and ready_count == deployment["spec"]["replicas"] and deployment_ready(deployment):
             print(f"{role} digest ready; no old {role} Pods remain", flush=True)
             return
@@ -563,6 +570,7 @@ def deploy_existing(context, deployments, image, timeout, *, roles=RELEASE_ORDER
     recheck_deployments(context, deployments, deadline)
     updated_deployments = dict(deployments)
     for role in roles:
+        emit("changing", role)
         deployment = deployments[role]
         old_pods = deployment_pods(context, role, deployment, timeout=remaining_rollout_time(deadline))
         old_uids = {pod["metadata"]["uid"] for pod in old_pods if not pod_uses_image(pod, role, image)}
@@ -570,6 +578,7 @@ def deploy_existing(context, deployments, image, timeout, *, roles=RELEASE_ORDER
         if not pod_uses_image(deployment["spec"]["template"], role, image):
             updated = patch_image(context, role, deployment, image, timeout=remaining_rollout_time(deadline))
         wait_for_rollout(context, role, updated, image, old_uids, deadline)
+        emit("checked", role)
         updated_deployments[role] = updated
     for role in RELEASE_ORDER:
         deployment = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
@@ -779,8 +788,11 @@ def main():
                 error.diagnostic = {"check": "migrate/migrate", "reason": "RELEASE_BUDGET_EXHAUSTED"}
                 raise error
             recheck_deployments(args.context, deployments, time.monotonic() + 60)
+            if history.get("pending"):
+                emit("migration")
             migrate_existing_database(args.context, workloads["migrate"], target, history, progress)
             check(args.context, "migrate", "db-preflight", pods["migrate"])
+        emit("verification")
         for role in verification_roles:
             check(args.context, role, "db-verify", pods[role])
         for role in runtime_checks:
