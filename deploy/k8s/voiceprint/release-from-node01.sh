@@ -134,6 +134,14 @@ for resource in "deployment.apps/$name" "service/$name" "networkpolicy.networkin
     exit 1
   fi
 done
+need_access get "horizontalpodautoscaler.autoscaling/$name"
+k get horizontalpodautoscaler "$name" -o json | jq -er --arg target "$name" '
+  .spec | select(.scaleTargetRef.apiVersion=="apps/v1" and .scaleTargetRef.kind=="Deployment"
+    and .scaleTargetRef.name==$target and .minReplicas>=1 and .maxReplicas>=.minReplicas)
+  | [.minReplicas,.maxReplicas] | @tsv' >"$scratch/replica-range" ||
+  fail 'the reviewed voiceprint HPA must be bootstrapped before rollout'
+IFS=$'\t' read -r min_replicas max_replicas <"$scratch/replica-range"
+[[ "$min_replicas" =~ ^[1-9][0-9]*$ && "$max_replicas" =~ ^[1-9][0-9]*$ ]] || fail 'invalid HPA replica range'
 stage=preflight
 # Bootstrap verified this pool against actual ready API/Worker nodes, the
 # permanent-pool inventory and the on-demand taint. Daily releases preserve it.
@@ -149,16 +157,33 @@ rollout_started_at=$(date +%s)
 
 # Render only the protected main control template. Apply ingress restrictions before the workload.
 python3 "$control_dir/render.py" "$manifest" "$scratch" "$image" "$pool" "$arch"
+k get deployment "$name" -o json >"$scratch/live-deployment.json"
+# Remove only the old client-side apply ownership of replicas. Otherwise the
+# first apply with no replicas in the manifest can reset the HPA's live scale.
+jq -c '
+  (.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"] // "{}") | fromjson
+  | select(.spec.replicas != null) | del(.spec.replicas)
+' "$scratch/live-deployment.json" >"$scratch/last-applied.json"
+if [[ -s "$scratch/last-applied.json" ]]; then
+  k apply set-last-applied -f "$scratch/last-applied.json" -o name
+fi
 for kind in NetworkPolicy Service Deployment; do
   k apply --dry-run=server -f "$scratch/$kind.yaml" -o name
 done
 for kind in NetworkPolicy Service Deployment; do k apply -f "$scratch/$kind.yaml" -o name; done
+# The one-time bootstrap creates a dormant Deployment. Activate it only
+# after the verified image is installed; regular releases never set scale.
+if jq -e '.spec.replicas == 0' "$scratch/live-deployment.json" >/dev/null; then
+  k patch deployment "$name" --type=merge --patch "{\"spec\":{\"replicas\":$min_replicas}}" -o name
+fi
 # Watch is not needed. Poll this named Deployment until its new ReplicaSet is
 # fully available; its startup probe performs /readyz and anonymous 401 checks.
 for ((attempt=0; attempt<144; attempt++)); do
-  if k get deployment "$name" -o json | jq -e --arg image "$image" --arg pool "$pool" --arg key "$pool_key" --arg arch "$arch" '
-    .status.observedGeneration==.metadata.generation and .spec.replicas==1 and .status.replicas==1
-    and .status.availableReplicas==1 and .status.readyReplicas==1 and .status.updatedReplicas==1
+  if k get deployment "$name" -o json | jq -e --arg image "$image" --arg pool "$pool" --arg key "$pool_key" --arg arch "$arch" --argjson min "$min_replicas" --argjson max "$max_replicas" '
+    (.spec.replicas) as $desired
+    | .status.observedGeneration==.metadata.generation and $desired>=$min and $desired<=$max
+    and .status.replicas==$desired and .status.availableReplicas==$desired
+    and .status.readyReplicas==$desired and .status.updatedReplicas==$desired
     and .spec.template.spec.nodeSelector[$key]==$pool and .spec.template.spec.nodeSelector["kubernetes.io/arch"]==$arch
     and [.spec.template.spec.containers[] | select(.name=="voiceprint" and .image==$image)
       | .startupProbe.exec.command | last | (contains("/v1/embeddings") and contains("401"))]==[true]' >/dev/null; then

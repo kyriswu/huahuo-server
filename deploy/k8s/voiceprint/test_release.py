@@ -67,6 +67,18 @@ elif tool=="kubectl":
         sys.exit(int(scenario=="denied" and args[2]=="patch"))
     elif args[0]=="config": print("https://fixed-test.invalid")
     elif args[:2]==["get","serviceaccount"]: pass
+    elif args[:2]==["get","--raw"]:
+        assert args[2]=="/apis/metrics.k8s.io/v1beta1"
+        if scenario=="missing_metrics": sys.exit(1)
+        print("{}")
+    elif args[:2]==["get","horizontalpodautoscaler"]:
+        if scenario=="missing_hpa": sys.exit(1)
+        print(json.dumps({"spec":{"minReplicas":1,"maxReplicas":3,"scaleTargetRef":{
+            "apiVersion":"apps/v1","kind":"Deployment","name":"huahuo-voiceprint"}}}))
+    elif args[:3]==["patch","deployment","huahuo-voiceprint"]:
+        assert scenario=="dormant" and json.loads(args[args.index("--patch")+1])=={"spec":{"replicas":1}}
+        (base/"activated").touch()
+        record("activate-dormant")
     elif args[:2]==["get","pods"]:
         print(json.dumps({"items":[{"metadata":{},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]},"spec":{"nodeName":"business-01"}}]}))
     elif args[:2]==["get","node"]:
@@ -78,7 +90,18 @@ elif tool=="kubectl":
         elif args[2]=="huahuo-voiceprint":
             spec={"containers":[{"name":"voiceprint","image":repo+"@"+digest,"startupProbe":{"exec":{"command":["/v1/embeddings 401"]}}}],"nodeSelector":{"alibabacloud.com/nodepool-id":pool,"kubernetes.io/arch":"amd64" if scenario=="wrong_arch" else "arm64"}}
         else: sys.exit(1)
-        print(json.dumps({"metadata":{"generation":5},"status":{"observedGeneration":5,"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1},"spec":{"replicas":1,"template":{"spec":spec}}}))
+        replicas = 1
+        if args[2]=="huahuo-voiceprint":
+            if scenario=="dormant" and not (base/"activated").exists(): replicas = 0
+            elif scenario=="autoscaled": replicas = 3
+        metadata={"generation":5}
+        if args[2]=="huahuo-voiceprint" and scenario in ("autoscaled","dormant") and not (base/"unowned").exists():
+            metadata["annotations"]={"kubectl.kubernetes.io/last-applied-configuration":json.dumps({
+                "apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"huahuo-voiceprint","namespace":"ns-applications"},
+                "spec":{"replicas":replicas,"template":{"spec":spec}}
+            })}
+        print(json.dumps({"metadata":metadata,"status":{"observedGeneration":5,"replicas":replicas,"readyReplicas":replicas,
+            "updatedReplicas":replicas,"availableReplicas":replicas},"spec":{"replicas":replicas,"template":{"spec":spec}}}))
     elif args[0]=="get" and "/huahuo-voiceprint" in args[1] and args[-2:]==["-o","name"]:
         if "--ignore-not-found" in args and not (base/args[1].split("/")[0]).exists(): sys.exit()
         if scenario=="missing": sys.exit(1)
@@ -95,14 +118,27 @@ elif tool=="kubectl":
             f=pathlib.Path(source)
             if f.stem=="Deployment": assert "  replicas: 0\n" in f.read_text()
             (base/f.stem).touch(); record("create-"+f.stem)
+    elif args[:2]==["apply","set-last-applied"]:
+        config=json.loads(pathlib.Path(args[args.index("-f")+1]).read_text())
+        assert config["metadata"]["name"]=="huahuo-voiceprint" and "replicas" not in config["spec"]
+        (base/"unowned").touch()
+        record("handover-replicas")
     elif args[0]=="apply":
         f=pathlib.Path(args[args.index("-f")+1]);content=f.read_text()
         if f.stem=="rbac":
             assert "ClusterRole" not in content and "secrets" not in content and '"*"' not in content
-            assert content.count("resourceNames: [huahuo-voiceprint]")==3
+            assert content.count("resourceNames: [huahuo-voiceprint]")==4
+            assert "resources: [horizontalpodautoscalers]" in content
             assert content.count("verbs: [get, patch]")==3
         elif f.stem=="Deployment":
             assert repo+"@"+digest in content and "kubernetes.io/arch: arm64" in content and pool in content
+            assert "  replicas:" not in content or "  replicas: 0\n" in content
+            assert "maxSurge: 1" in content and "maxUnavailable: 0" in content
+            assert 'cpu: "2"\n              memory: 512Mi' in content
+            assert 'cpu: "3"\n              memory: 1Gi' in content
+        elif f.stem=="HorizontalPodAutoscaler":
+            assert "minReplicas: 1" in content and "maxReplicas: 3" in content
+            assert "averageUtilization: 60" in content and "stabilizationWindowSeconds: 300" in content
         if "--dry-run=server" not in args: record("apply-"+f.stem)
     else: sys.exit(1)
 else: sys.exit(1)
@@ -145,6 +181,25 @@ class ReleaseTest(unittest.TestCase):
             self.assert_deployed(result)
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["build"] + ["apply-NetworkPolicy","apply-Service","apply-Deployment"] * 2)
+
+    def test_rollout_preserves_autoscaler_scale(self):
+        self.assert_deployed(self.invoke("release-from-node01.sh", SHA, "autoscaled"))
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertLess(calls.index("handover-replicas"), calls.index("apply-Deployment"))
+        self.assertNotIn("activate-dormant", calls)
+
+    def test_rollout_seeds_dormant_workload(self):
+        self.assert_deployed(self.invoke("release-from-node01.sh", SHA, "dormant"))
+        calls = (self.root / "calls").read_text().splitlines()
+        self.assertEqual(calls[-2:], ["apply-Deployment", "activate-dormant"])
+
+    def test_rollout_requires_the_bootstrapped_hpa_and_resource_metrics(self):
+        result = self.invoke("release-from-node01.sh", SHA, "missing_hpa")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("apply-Deployment", (self.root / "calls").read_text())
+        result = self.invoke("bootstrap-from-node01.sh", "np-stable", "missing_metrics")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("resource metrics API", result.stderr)
 
     def test_refuses_wrong_sha_before_build(self):
         result = self.invoke("release-from-node01.sh", SHA, "moved")
@@ -222,7 +277,8 @@ class ReleaseTest(unittest.TestCase):
             result = self.invoke("bootstrap-from-node01.sh", "np-stable")
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "calls").read_text().splitlines(),
-                         ["create-token","create-NetworkPolicy","create-Service","create-Deployment","apply-rbac","apply-rbac"])
+                         ["create-token","create-NetworkPolicy","create-Service","create-Deployment","apply-rbac",
+                          "apply-HorizontalPodAutoscaler","apply-rbac","apply-HorizontalPodAutoscaler"])
 
     def test_startup_probe_requires_a_ready_model_and_401(self):
         template = (SCRIPTS / "k8s.yaml").read_text()
