@@ -1,6 +1,7 @@
-import { Alert, Button, Form, InputNumber, Pagination, Table, Tag } from 'antd';
+import { Alert, Button, Form, InputNumber, Pagination, Table } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons';
+import { CopyValue, Pill } from './ui';
 import { AdminApiError, adminRequest } from './session';
 
 interface CodeItem {
@@ -86,22 +87,22 @@ export function RedemptionCodesPage({ csrfToken, onSessionExpired }: { csrfToken
   }
 
   return (
-    <section aria-labelledby="redemption-codes-title" className="grid min-w-0 gap-4">
+    <section aria-labelledby="redemption-codes-title" className="operations-page">
       <header className="page-heading">
         <h1 id="redemption-codes-title" className="page-title">兑换码管理</h1>
       </header>
       <div className="surface">
         <header className="surface-heading"><h2 id="generate-codes-title">生成兑换码</h2></header>
-        <div className="px-5 pt-5">
+        <div className="p-4">
           <Form<GenerateFields> aria-labelledby="generate-codes-title" layout="vertical"
-            className="flex flex-wrap items-start gap-x-4" disabled={submitting} onFinish={generate}>
+            className="redemption-form" disabled={submitting} onFinish={generate}>
             <Form.Item name="count" label="生成数量"
               rules={[{ required: true, type: 'integer', min: 1, max: 10000, message: '请输入 1 到 10,000 之间的整数。' }]}>
-              <InputNumber min={1} max={10000} placeholder="例如 10" className="w-40" />
+              <InputNumber min={1} max={10000} placeholder="例如 10" className="w-full" />
             </Form.Item>
             <Form.Item name="grantDays" label="会员赠送天数"
               rules={[{ required: true, type: 'integer', min: 1, message: '请输入正整数天数。' }]}>
-              <InputNumber min={1} placeholder="例如 7" className="w-40" />
+              <InputNumber min={1} placeholder="例如 7" className="w-full" />
             </Form.Item>
             <Form.Item label=" " colon={false}>
               <Button type="primary" htmlType="submit" aria-label="生成" aria-busy={submitting}
@@ -119,15 +120,15 @@ export function RedemptionCodesPage({ csrfToken, onSessionExpired }: { csrfToken
         </header>
         {loadFailed ? <Alert className="m-4" type="error" showIcon title="暂时无法加载兑换码列表。"
           action={<Button onClick={() => load(page)}>重试</Button>} /> :
-          <Table<CodeItem> rowKey="redemptionCode" pagination={false} dataSource={data?.items} loading={!data}
+          <Table<CodeItem> className="admin-table" tableLayout="fixed" rowKey="redemptionCode" pagination={false} dataSource={data?.items} loading={!data}
             scroll={{ x: 480 }} locale={{ emptyText: data ? '暂无兑换码' : '正在加载兑换码…' }}
             columns={[
-              { title: '兑换码', dataIndex: 'redemptionCode', render: (code: string) => <code className="select-all">{code}</code> },
+              { title: '兑换码', dataIndex: 'redemptionCode', width: '38%', render: (code: string) => <CopyValue value={code} /> },
               { title: '赠送天数', dataIndex: 'grantDays', render: (days: number) => `${days} 天` },
-              { title: '状态', dataIndex: 'redeemed', render: (redeemed: boolean) => <Tag color={redeemed ? 'success' : undefined}>{redeemed ? '已核销' : '未核销'}</Tag> },
-              { title: '生成时间（北京时间）', dataIndex: 'createdAt', render: (createdAt: string) => <time dateTime={createdAt}>{dateFormat.format(new Date(createdAt))}</time> },
+              { title: '状态', dataIndex: 'redeemed', render: (redeemed: boolean) => <Pill tone={redeemed ? 'success' : 'neutral'}>{redeemed ? '已核销' : '未核销'}</Pill> },
+              { title: '生成时间（北京时间）', dataIndex: 'createdAt', render: (createdAt: string) => <time className="token-text" title={dateFormat.format(new Date(createdAt))} dateTime={createdAt}>{dateFormat.format(new Date(createdAt))}</time> },
             ]} />}
-        {data && <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+        {data && <div className="user-list-footer">
           <span aria-live="polite">共 {data.total} 个兑换码</span>
           {data.total > pageSize && <Pagination current={page} total={data.total} pageSize={pageSize} showSizeChanger={false} onChange={load} />}
         </div>}

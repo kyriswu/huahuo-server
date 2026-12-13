@@ -1,8 +1,11 @@
-import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Tabs} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
 import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
 import {DocumentTrial} from './document-trial';
+import {Icon} from './icons';
+import {TabStrip} from './navigation';
+import {CopyValue, SaveBar} from './ui';
 import {ComputeStatusPanel} from './compute-status';
 import './configuration.css';
 
@@ -18,6 +21,11 @@ interface NodeStatus {state:'online'|'offline'|'starting'|'stopping'|'unknown';s
 const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '开机中', stopping: '停机中', unknown: '状态未知' };
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
 const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检索',tasks:'任务策略',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
+const configurationTabs = [
+  { key: 'nodes', label: '处理节点' },
+  ...Object.entries(labels).map(([key, label]) => ({ key, label })),
+  { key: 'ai-templates', label: 'AI 模板配置' },
+];
 const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析',deterministic:'测试提供器（仅开发/测试）',llm:'LLM（尚未接入）',dify:'Dify（尚未接入）'};
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
   const state = status?.reason === 'STATUS_CHECKING' ? undefined : status?.state;
@@ -41,6 +49,13 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
  const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
+ function reset() {
+  form.resetFields();
+  form.setFieldsValue(Object.fromEntries(fields.map(field => [field.key, data.values[field.key]])));
+  setDirty(false);
+  setSaved(false);
+  setError(undefined);
+ }
  async function submit(values:Values){
   setSaving(true);setError(undefined);setSaved(false);
   try{const patch:Values={};for(const d of fields){const value=values[d.key];patch[d.key]=value;}await save(patch);setSaved(true);setDirty(false);}
@@ -79,10 +94,14 @@ function SettingsEditor({data,category,editable,save}:{data:Configuration;catego
             ))}
           </div>
         )}
-        {editable && fields.length > 0 && <div className="configuration-footer">
+        {editable && fields.length > 0 && <SaveBar
+          meta={<>上次保存 <time dateTime={data.updatedAt}>{new Date(data.updatedAt).toLocaleTimeString('zh-CN', {
+            timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+          })}</time> · 配置版本 v{data.revision}</>}
+          detail={dirty ? '有未保存的修改' : undefined}>
+          <Button disabled={!dirty || saving} onClick={reset}>重置</Button>
           <Button type="primary" htmlType="submit" loading={saving} disabled={!dirty}>保存{labels[category]}</Button>
-          {dirty && <span className="configuration-meta" role="status">有未保存的修改</span>}
-        </div>}
+        </SaveBar>}
       </Form>
     </section>
   );
@@ -208,7 +227,7 @@ function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStat
                 extra="留空关闭。仅在 ECS 明确缺货时按此配置新建 ECI，需提供镜像及网络信息。">
                 <Input.TextArea rows={6} spellCheck={false} className="font-mono text-xs" />
               </Form.Item>}
-            <p className="configuration-help">节点 <code>{node.id}</code></p>
+            <p className="configuration-help">节点 <CopyValue value={node.id} /></p>
             <p className="configuration-help">已分配任务保留原节点和调用参数。修改机器地址、唤醒方式或并发前需先排空任务。</p>
           </details>
           <div className="configuration-footer node-footer">
@@ -237,10 +256,10 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
       key: 'nodes',
       label: '处理节点',
       children: (
-        <div className="grid gap-5">
+        <div className="nodes-overview">
           <ComputeStatusPanel workload="asr" onSessionExpired={onSessionExpired}
             policy={{ current: data.values['asr.computePolicy'] === 'ack-cpu' ? 'ack-cpu' : 'gpu-first',
-              editable, save: value => saveSettings('asr', { 'asr.computePolicy': value }) }} />
+              editable, revision: data.revision, updatedAt: data.updatedAt, save: value => saveSettings('asr', { 'asr.computePolicy': value }) }} />
           {data.bootstrap.documentAckEnabled ? <ComputeStatusPanel workload="document-parser" onSessionExpired={onSessionExpired} /> : <div className="node-layout">
             <aside className="surface min-w-0" aria-label="文档解析节点列表">
               <div className="surface-heading configuration-heading">
@@ -315,13 +334,19 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
   ];
 
   return (
-    <>
+    <section className="configuration-page">
+      <TabStrip items={configurationTabs} value={tab} label="运行配置" controls="configuration-panel"
+        onChange={key => {
+          if (key === 'ai-templates') { window.location.hash = 'ai-templates'; return; }
+          setTab(key);
+          window.scrollTo(0, 0);
+        }} />
       <header className="page-heading">
         <div>
           <h1 className="page-title">运行配置</h1>
           <p className="page-description">管理处理节点与业务策略，保存时记录配置版本和修改审计。</p>
         </div>
-        <Button loading={loading} onClick={() => setAttempt(current => current + 1)}>刷新配置</Button>
+        <Button className="icon-action" aria-label="刷新配置" icon={<Icon name="refresh" />} loading={loading} onClick={() => setAttempt(current => current + 1)}><span className="visually-hidden-mobile">刷新配置</span></Button>
       </header>
       {error && <Alert type="error" showIcon title={error}
         action={<Button size="small" onClick={() => setAttempt(current => current + 1)}>重试</Button>} />}
@@ -332,7 +357,9 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
       ) : tabs && (
         <>
           {!editable && <Alert type="info" showIcon title="当前账号只能查看配置。修改配置需要超级管理员权限。" />}
-          <Tabs className="configuration-tabs" activeKey={tab} onChange={setTab} items={tabs} destroyOnHidden />
+          <div id="configuration-panel" role="tabpanel" aria-label={configurationTabs.find(item => item.key === tab)?.label} key={tab}>
+            {tabs.find(item => item.key === tab)?.children}
+          </div>
         </>
       )}
       <Modal className="document-modal" title="文档解析试用" open={trialOpen}
@@ -340,6 +367,6 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
         <DocumentTrial open={trialOpen} admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
           onOpenConfiguration={() => { setTrialOpen(false); setTab('nodes'); }} />
       </Modal>
-    </>
+    </section>
   );
 }

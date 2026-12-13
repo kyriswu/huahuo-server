@@ -23,12 +23,12 @@ export function PromptEditor({ value, maxLength, onChange, labelAside, variables
   const content: ReactNode[] = [];
   let offset = 0;
   for (const { name, start, end } of matchPromptVariables(value)) {
-    // Space successive variables around the hue wheel while keeping repeats the same color.
-    const hue = colors.get(name) ?? (215 + colors.size * 137.508) % 360;
-    colors.set(name, hue);
+    // Keep repeated variables on the same neutral highlight.
+    const tone = colors.get(name) ?? colors.size % 4 + 1;
+    colors.set(name, tone);
     counts.set(name, (counts.get(name) ?? 0) + 1);
     content.push(value.slice(offset, start));
-    content.push(<mark key={start} style={{ backgroundColor: `hsl(${hue} 80% 88%)` }}>{value.slice(start, end)}</mark>);
+    content.push(<mark key={start} data-tone={tone}>{value.slice(start, end)}</mark>);
     offset = end;
   }
   content.push(value.slice(offset));
