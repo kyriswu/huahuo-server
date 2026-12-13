@@ -51,11 +51,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
+    "mode": "automatic",
     "impact": "ACS 按就绪槽位派发转写任务，并按队列分批扩缩容。",
-    "steps": "先完成隔离 GPU 与权限验收。迁移后滚动更新 Worker、Scheduler、API 和 Admin。旧 Worker 退出后设置 test 上限为 1 并实测转写。",
-    "recovery": "先把上限调到 1，排空其他分配和待派任务，再退回兼容配置。保留增量迁移。",
-    "pendingPrerequisites": ["隔离 ACS 双 Pod 实测以及 test 与生产命名空间边界验收"]
+    "steps": "共享 test 更新 Worker、Scheduler、API 和 Admin，滚动期间保持旧版接单方式。等旧 Worker 退出后切换已验收的 FunASR 镜像，并把共享 test 上限设为 1。",
+    "recovery": "先把上限调到 1，排空其他分配和待派任务，再退回兼容配置。保留增量迁移。"
   },
   "smoke": "health"
 }
