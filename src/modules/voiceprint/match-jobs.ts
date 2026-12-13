@@ -47,7 +47,7 @@ export class VoiceprintMatchJobs {
     try {
       const work = await transaction(this.pool, async tx => {
         if (!await lockOwnedAttemptTx(tx, attempt)) return;
-        const job = await this.store.forTask(tx, asrId, false);
+        const job = await this.store.forTask(tx, asrId);
         const source = await tx.query(`SELECT 1 FROM tasks WHERE id=$1 AND user_id=$2 AND state='succeeded'`, [asrId,userId]);
         if (!source.rowCount || !job.finished_at) throw new DomainError(404, 'VOICEPRINT_INPUT_UNAVAILABLE');
         const transcript = await this.store.voiceprintInput(tx, userId, job);

@@ -93,7 +93,8 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
         (j.upload_attempts>0 AND j.event_id IS NULL AND NOT (
           j.finished_at IS NOT NULL AND j.remote_task_id IS NULL AND
-          coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
+          (coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
+            OR (j.base_url IS NULL AND coalesce(j.error_code,'')='FUNASR_COMPUTE_TIMEOUT'))
         )) AS unknown FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
       WHERE j.asset_id=a.content_asset_id AND j.raw_revision_id=coalesce(v.raw_revision_id,p.part_revision_id) AND t.user_id=a.user_id
       AND (v.id IS NULL OR j.resource_id=v.audio_resource_id)

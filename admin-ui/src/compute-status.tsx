@@ -88,7 +88,7 @@ function PolicyEditor({ policy, available }: { policy: PolicyControl; available:
     </div>
     <p className="configuration-help">
       {(draft ?? policy.current) === 'gpu-first'
-        ? '先申请 ACS GPU，未能就绪时由 ACK CPU 接管。'
+        ? '扩容优先申请 ACS GPU，GPU 缺货时可由已配置的 CPU 算力接管。'
         : '直接使用现有 ACK CPU 节点池，跳过 GPU 申请。'}
       已排队和执行中的转写沿用原策略。
     </p>
@@ -107,23 +107,23 @@ function PolicyEditor({ policy, available }: { policy: PolicyControl; available:
 }
 
 const gpuCopy = {
-  standby: ['待命', '当前没有分配给转写任务的 GPU。'],
-  provisioning: ['申请中', '正在申请 GPU 或等待转写服务就绪。'],
-  working: ['处理中', 'GPU 服务已通过就绪检查，在途任务包括提交、转写和结果确认。'],
+  standby: ['待命', '当前没有分配给转写任务的 ACS 实例。'],
+  provisioning: ['申请中', '正在申请算力或等待转写服务就绪。'],
+  working: ['处理中', '在途任务包括提交、转写和结果确认。'],
   idle: ['空闲待回收', '本轮任务已结束，等待回收算力。'],
-  releasing: ['回收中', '正在释放本轮 GPU 资源。'],
+  releasing: ['回收中', '正在释放本轮 ACS 实例。'],
 } satisfies Record<AcsComputeStatus['state'], [string, string]>;
 
 function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyControl }) {
-  const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 GPU 状态上报，页面会自动重试。'];
+  const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 ACS 状态上报，页面会自动重试。'];
   return <div className="asr-overview">
     <section className="surface compute-panel" aria-labelledby="asr-gpu-title">
       <header className="surface-heading configuration-heading">
-        <h2 id="asr-gpu-title">ASR 语音转写 · ACS GPU</h2>
+        <h2 id="asr-gpu-title">ASR 语音转写 · ACS</h2>
         <span className="configuration-status" data-state={gpu ? activityTone[gpu.state] : 'failed'} role="status">{label}</span>
       </header>
       {gpu && <dl className="asr-compute-details compute-metrics">
-        <div><dt>等待 GPU 就绪</dt><dd>{gpu.queued}</dd></div>
+        <div><dt>等候空闲实例</dt><dd>{gpu.queued}</dd></div>
         <div><dt>在途任务</dt><dd>{gpu.active}</dd></div>
         <div><dt>回收中的实例组</dt><dd>{gpu.releasing}</dd></div>
         <div><dt>观测时间</dt><dd className="compute-time"><StatusTime value={gpu.observedAt} /></dd></div>
@@ -133,7 +133,7 @@ function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyCont
     </section>
     {gpu && <section className="surface compute-panel" aria-labelledby="gpu-details-title">
       <header className="surface-heading configuration-heading">
-        <h2 id="gpu-details-title">ACS GPU</h2>
+        <h2 id="gpu-details-title">ACS 算力</h2>
       </header>
       <dl className="compute-facts">
         <div><dt>候选 GPU 型号</dt><dd>{gpu.models.join('、')}</dd></div>
@@ -142,6 +142,7 @@ function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyCont
         <div><dt>命名空间</dt><dd><CopyValue value={gpu.namespace} /></dd></div>
         <div><dt>每批调度等待</dt><dd>{gpu.scheduleTimeoutSeconds} 秒</dd></div>
         <div><dt>启动上限</dt><dd>{gpu.startupTimeoutSeconds} 秒</dd></div>
+         <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
         <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
       </dl>
     </section>}

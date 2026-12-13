@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261213-voiceprint-dispatch",
-  "baseRevision": "0030561d44875db108ce2960b162c34cb8048bbc",
+  "baseRevision": "5306459d0eb41304f475b3ec8d1c9604799898b8",
   "services": ["scheduler", "worker", "api-server", "admin"],
   "database": {
     "migrations": ["0040_voiceprint_dispatch.sql", "0041_voiceprint_recovery.sql"],

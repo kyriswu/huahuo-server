@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 优先申请 ACS GPU，默认在北京三个可用区先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。GPU 未能就绪时，尚未提交的任务转给现有 ACK 集群的 `funasr-cpu`，继续与 Docling 共用 CPU 节点池。两路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 和 Docling 共用节点池。各路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -8,16 +8,16 @@
 
 | 新任务调度 | 行为 |
 | --- | --- |
-| GPU 优先 | 默认策略。先申请 ACS GPU，未能就绪时使用现有 ACK CPU 池。 |
+| GPU 优先 | 默认策略。扩容先申请 ACS GPU，无法取得时按配置回退到 CPU。已有空闲 CPU 也能接单。 |
 | 仅用 ACK CPU | 新转写任务跳过 GPU 申请，直接排入原 ACK CPU 池。 |
 
 `PUT /admin/api/v1/configuration/asr` 通过现有配置版本、CSRF、超级管理员校验和审计保存 `asr.computePolicy`。仅当 Worker 近期上报了 ACS 和 ACK 两种算力配置时才允许切换。默认值 `gpu-first` 不写入旧配置记录。选择 `ack-cpu` 后，转写任务在创建时把策略保存在原有任务输入中。已有排队任务、已选定的算力、重试和回调沿用原路径。链接和视频按各自的转写子任务创建时点确定策略。切换不触发扩容或抢占，空闲资源继续按原时限回收。
 
 Admin 每 5 秒读取 `GET /admin/api/v1/asr/compute-status`。Worker 在原有回收循环中上报两份独立的 Redis 快照，有效期 60 秒。原 `snapshot` 保留 ACK 节点池、区域、实际和期望节点数、排队及在途数、服务就绪后的并发上限。可选的 `gpu` 显示 ACS 命名空间、候选型号、每批等待和启动时限、空闲回收时间，以及已分配任务的状态。候选型号只表示调度范围。
 
-GPU 状态取自 Worker 持久化的分配和任务记录。GPU 已分配且尚未绑定就绪服务时计入等待数，通过 CUDA 就绪检查并绑定服务后计入在途数，包括提交、推理及结果确认。ACK 接管的任务单独统计。没有任务时区分待命、空闲待回收和回收中。打开页面只读快照，不请求集群资源。状态过期或校验异常时禁止保存策略。监控上报失败不改变任务执行。
+ACS 状态取自 Worker 持久化的分配和任务记录。待派发的任务计入等待数，绑定服务后计入在途数，包括提交、推理和等待结果确认。已落库的签名回调不再占用 ACS 名额。ACK 接管的任务单独统计。没有任务时区分待命、空闲待回收和回收中。打开页面只读快照，不请求集群资源。状态过期或校验异常时禁止保存策略。监控上报失败不改变任务执行。
 
-发布按 Worker、Scheduler、API、Admin 的顺序更新所有运行配置读取方。若需恢复不认识此键的旧版 Server，先切回 GPU 优先，确认已移除非默认键，等待所有指定仅用 CPU 的任务结束。保留现有 Nano 双镜像与 ACK 节点池。
+首次引入 `asr.computePolicy` 时，按 Worker、Scheduler、API、Admin 的顺序更新所有运行配置读取方。已支持此键的环境按本次发布清单选择角色。若需恢复不认识此键的旧版 Server，先切回 GPU 优先，确认已移除非默认键，等待所有指定仅用 CPU 的任务结束。保留现有 Nano 双镜像与 ACK 节点池。
 
 ## 测试环境 ACK CPU 按任务启停
 
@@ -92,13 +92,19 @@ FunASR 对成功和失败事件各尝试一次签名回调。Server 等远端任
 
 ## 固定 GPU 和 ACS 的调用与重试
 
-### ACS 按槽位派发
+### ACS CPU 与 GPU 按槽位派发
 
-ACS Worker 可通过 `FUNASR_COMPUTE_MAX_PODS=1` 启用按槽派发，通过设置为 `2` 允许按积压增加一台。首次启用时先按未设置该键的配置更新全体 Worker，等旧 Worker 退出后再设置为 `1`。滚回旧模式前先排空新式待派任务及多余分配。Worker 根据 PostgreSQL 保留任务与分配，在一个事务里占用槽位并登记原有 Outbox。Redis 只提示有新需求。活动期间沿用原巡检周期，待命时每分钟查询一次数据库，收到提示后提前检查。断开 Redis 后，原始任务仍可由下一次数据库巡检找到。
+ACS Worker 通过 `FUNASR_COMPUTE_MAX_PODS` 启用按槽派发，可设为 1–5。它限制每个环境内由 ASR 申请的 ACS 分配总数，包含 CPU、GPU、申请中和回收中的分配。同一时间推进一轮申请。已配置的共享 ACK CPU 节点由原协调器管理。
 
-同一 ACS 集群的 test 与生产各用独立命名空间、数据库、队列前缀、Kubernetes 身份及推理和回调密钥。只有本环境的 Worker 能申请或释放该空间的 GPU。发布前核对两边的路由、安全组以及候选 Job 的瞬时配额。7 个候选并行申请对应一台最终 GPU 实例，真实同时启动的资源须按配额单独计算。
+每轮先并行申请 BestEffort GPU，再用同一名单申请 Default GPU。两批均失败且清理完成后，若配置了 `FUNASR_COMPUTE_CPU_IMAGE`，提交一台 4 vCPU、16 GiB 的通用型 ACS CPU Pod。同一个配置的下一轮从 BestEffort GPU 重新开始。各实例使用独立的 Job、Pod UID 与私网地址，确认 Nano 模型、运行设备和并发容量后参与派发。[ACS 算力类型与实例规格](https://help.aliyun.com/en/cs/user-guide/acs-pod-instance-overview)
 
-等待任务在取得空槽后绑定实例。明确拒单回原队列，回执未知时继续核对原实例。确认原进程丢失且本地没有回执时，允许一次重投。已入库的回执继续交付。Pool 当前以音频长度和已有槽位的剩余时间估算交付，健康容量可承接短积压时复用热实例。首轮申请优先用 BestEffort，整个批次清理后才切 Default。
+自动任务共用原业务队列。按音频长度、实例类型和正在执行的任务估算完成时间，优先用已有空位。CPU 暂以音频秒数除以 8、GPU 除以 15 估算，另加 5 秒固定开销，实际并发以服务报告为准。配置了 ACK CPU 时也可以使用它的就绪槽位。CPU 镜像留空且已配置 ACK 回退的环境，ACS 容量申请失败后仍可按积压启动原 ACK 池。等待 ACK 就绪的自动任务仍可使用之后恢复的 ACS 容量。显式选择「仅用 ACK CPU」的任务按创建时保存的策略运行。
+
+PostgreSQL 在同一事务内占用槽位并登记原 Outbox。空闲待命的 ACS 调度每分钟查一次原待派索引，收到 Redis 提示则提前检查。明确拒单退回原队列并遵守退避。接单回执未知时固定原实例和提交键。确认原实例消失后，只恢复原来绑定到它的任务，最多重投一次。已取消任务直接收尾，已入库的结果继续交付。各 ACS 实例独立计算空闲时间并回收。超过算力等待期限仍未派发的任务退出队列并释放积分预留。
+
+Worker 同一轮竞争 ACS 调度锁时，由取得锁的副本先派发，再协调 ACK CPU 池，其他竞争失败的副本跳过本轮 ACK 巡检。每轮合并读取所有就绪 ACS 实例的在途任务。开始巡检时队列为空则跳过三个优先级查询，准备回收空闲实例时重新检查。遇到 429 且之后等到算力超时，只有本地已收尾、没有绑定地址和远端任务 ID 的录音或视频才恢复手动重试。接单结果未知仍禁止重试。
+
+同一个 ACS 集群的 test 与生产各自配置命名空间、数据库、队列前缀、Kubernetes 身份及推理和回调密钥。发布前核对 Worker 到 Pod、Pod 到回调的路由以及候选 Job 的瞬时配额。首次开启 CPU 批次前先更新所有 Worker。切换 ACS API 地址或命名空间、回退旧 Worker 前，在原配置下排空在途任务和分配。
 
 ### 未启用按槽位派发时
 
@@ -117,9 +123,24 @@ P07 接入时验收录音资产的 [`contentStatus`](../content-assets.md#资产
 
 按 `huahuo-funasr` 提交 `13ea25c` 的契约，Worker 将已认领的音频 Resource 流式提交到 `POST /v1/tasks`，每次都带由 Server 私网入口生成的 `callback_url`。Server 在提交前持久化关联标识，以便处理比 `202` 更早到达的回调。Worker 保存返回的 `task_id` 和所属实例，任务尚无终态时才进入 `waiting_external`，随后继续处理其他任务。旧同步接口保留兼容并已弃用。
 
-FunASR 完成后发送带 HMAC 签名的完整成功或失败事件。Server 验签、核对提交与任务关联，按 `event_id` 幂等保存，事务成功后返回 `2xx` 确认消费。正常回调路径不查询 FunASR。
+Worker 提交时带 `include_token_timestamps=false`。支持该参数的 FunASR 保留 CTC 对齐和分段，只在输出时省去全文和每段的逐 token 时间数组。旧镜像仍可返回完整时间数组。任务的首次接单决定输出格式，重放沿用原事件。
 
-等待期限已过且本地没有终态时，Scheduler 才投递兜底任务。Worker 直接从原实例的 `/v1/tasks/{task_id}/result` 获取事件。`409` 表示尚未完成，按有上限的退避重试。`410` 时先核对本地是否已通过回调查收。兜底结果复用回调的写入事务，持久化后再用 `event_id` 调用 `/v1/tasks/{task_id}/ack`。任务、结果和提交幂等键保存在接收提交的进程内，保留原始 Resource 供实例重启后按业务策略恢复。
+FunASR 完成后尝试一次 HMAC 签名回调。Server 验签并核对提交、远端任务、事件 ID 和摘要。回执和可编辑转写在同一事务中由同一份 JSON 写入，原始回执独立保留。重复事件不会再次触发资产更新或纲要生成。提交事务后返回 `204`，按槽位派发的 ACS 实例即可接下一单，无需等待本地声纹匹配或积分结算。主动补取结果仍保留原确认流程。旧 ACK CPU 的显式确认覆盖回调成功响应丢失的情况。
+
+回调等待期结束且本地没有终态时，Worker 从原实例的 `/v1/tasks/{task_id}/result` 获取事件。派发和补查都按数据库时钟判断是否到期。`409` 表示尚未完成，在执行期限内退避重试。`410` 时先核对本地是否已通过回调查收。兜底结果复用回调的写入事务，持久化后再用 `event_id` 调用 `/v1/tasks/{task_id}/ack`。任务、结果和提交幂等键保存在接收提交的进程内，保留原始 Resource 供实例重启后按业务策略恢复。
+
+### Worker 中断与任务接力
+
+滚动更新沿用服务原有排空机制。停止领单后，在途步骤仍续租。Worker 被强制终止后，Scheduler 在租约到期时把未完成的 ASR 尝试标为 `abandoned`，通过原 Outbox 投递给可用 Worker。默认租约 15 秒，Scheduler 默认每秒扫描，恢复耗时还取决于队列和可用副本。已放下租约等待远端的任务由回调或到期投递唤醒。原 Worker 即使稍后恢复，也须通过租约、版本和尝试编号校验才能写回。
+
+| 接手时的记录 | 应用处理 |
+| --- | --- |
+| 原提交是否成功仍未知 | 核对原去向，用原提交键和回调地址向原实例重放。网络失败或普通代理 404 不足以认定丢失。 |
+| 已有远端任务 ID | 继续等回调或拉取原任务。已过执行期限且未取消时，向可核实的原实例做最后一次有超时限制的查询。仍未完成时结束等待，保留原音，禁止盲目重传。 |
+| 已有本地回执 | 接续确认和业务收尾。到期后即使远端 ACK 失败，也按已保存的回执完成任务。 |
+| 已确认实例或任务丢失 | 只恢复所绑定的未完成任务，换提交标识隔离迟到回调。ACS 与 ACK CPU 共用一次恢复机会，第二次确认丢失后结束。 |
+
+直接使用 ACK CPU 也按 `FUNASR_TASK_TIMEOUT_MS` 执行，首次收到 202 时起算。原来无限等待的在途任务在升级时沿用已保存的期限。上线前检查存量超期任务、长录音的 CPU 实际耗时和该配置。默认 30 分钟未必覆盖最长录音。最后一次补查、确认和本地收尾可能超过执行期限。远端 ACK 不可达时，已落库的文本仍可交付，远端缓存清理需等实例恢复或回收。
 
 FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPLOAD_MB` 单文件默认 1024 MiB。Server 通用上传的业务默认上限为 100 MiB，可通过 `storage.maxUploadBytes` 配置，仍受部署硬上限约束。长音频端到端验收需核对实际上传限制、暂存空间，以及 ACS Job 的运行期限能否覆盖启动、上传、推理和结果确认。启用回调配置时，默认使用下文已在 A10 验证异步转写的 `gpu-standard` 发布摘要。
 
@@ -147,9 +168,11 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_CALLBACK_ORIGIN` | ACS Pod 能访问的 Server 私网 HTTP(S) origin，仅含协议、主机和端口。设置后，每个候选 Pod 通过 `CALLBACK_ALLOWED_ORIGINS` 限定回调目的地，并从现有 API Secret 的 `CALLBACK_SECRET` 键读取独立签名密钥 |
 | `FUNASR_COMPUTE_POD_CIDRS` | 允许访问的 ACS Pod 私网 CIDR，多个值用逗号分隔 |
 | `FUNASR_COMPUTE_IMAGE` | ACS 必填，Linux AMD64 Nano GPU 镜像的完整 `仓库@sha256:摘要` |
-| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 ACK CPU 池；留空时只申请 GPU |
+| `FUNASR_COMPUTE_CPU_IMAGE` | 可选的 Linux AMD64 Nano CPU 镜像摘要。设置后须配置 `FUNASR_COMPUTE_MAX_PODS`。两批 GPU 均失败后启用 CPU 候选。 |
+| `FUNASR_COMPUTE_MAX_PODS` | ACS 池的分配总数上限，1–5。留空可继续沿用旧派发方式。 |
+| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 test ACK CPU 池。 |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
-| `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批 GPU 等待调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限 |
+| `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批等待 Pod 调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限。 |
 | `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 旧申请的每批并行候选数，默认 3，支持 1–8。新申请每批并行尝试名单中的所有候选。 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |

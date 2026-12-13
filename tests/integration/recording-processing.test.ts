@@ -111,7 +111,7 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
   expect(reopened.outlineSelection).toBeNull();
 });
 
-it('retains the original audio when automatic ASR admission fails and permits a later retry',async () => {
+it.each(['unavailable','rejected'] as const)('retains the original audio and permits a retry after ASR admission fails (%s)', async mode => {
   const {scope,asset,service,status}=await fixture('');
   const audio=randomUUID(), assetId=asset.contentAssetId;
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
@@ -122,8 +122,16 @@ it('retains the original audio when automatic ASR admission fails and permits a 
   expect(state).toBe('failed');
   expect(await status()).toMatchObject({stage:'failed',failedStage:'transcription',errorCode:'RECORDING_TRANSCRIPTION_UNAVAILABLE'});
   const recorded = await status();
-  // Simulate a task recovered before its local ASR job was closed.
-  await root.query('UPDATE funasr_jobs SET finished_at=NULL WHERE task_id=$1',[recorded!.taskId]);
+  if (mode === 'rejected') {
+    // All uploads were explicitly refused with 429. The job expired back in the admission queue.
+    await root.query(`UPDATE funasr_jobs SET upload_attempts=2,error_code='FUNASR_COMPUTE_TIMEOUT',
+      gpu_enqueued_at=now(),gpu_waiting_at=now() WHERE task_id=$1`, [recorded!.taskId]);
+    await root.query("UPDATE tasks SET error_code='FUNASR_COMPUTE_TIMEOUT' WHERE id=$1", [recorded!.taskId]);
+    expect((await status())?.allowedActions).toEqual(['retry']);
+  } else {
+    // Simulate a task recovered before its local ASR job was closed.
+    await root.query('UPDATE funasr_jobs SET finished_at=NULL WHERE task_id=$1',[recorded!.taskId]);
+  }
   const retry=await service.submit(scope,assetId,'retry',randomUUID());
   expect(retry).toMatchObject({stage:'transcribing',allowedActions:[]});
   expect((await root.query('SELECT 1 FROM funasr_jobs WHERE asset_id=$1',[assetId])).rowCount).toBe(2);
@@ -197,6 +205,9 @@ it('refuses ASR replay for a locally terminal job with an unresolved provider su
   await transaction(api,tx=>enqueueRecordingTranscription(tx,scope,input,undefined));
   const failed=await status();
   await root.query('UPDATE funasr_jobs SET finished_at=NULL,upload_attempts=1 WHERE task_id=$1',[failed!.taskId]);
+  expect((await status())?.allowedActions).toEqual([]);
+  await root.query(`UPDATE funasr_jobs SET finished_at=now(),base_url='http://original.test',
+    error_code='FUNASR_TASK_TIMEOUT' WHERE task_id=$1`, [failed!.taskId]);
   expect((await status())?.allowedActions).toEqual([]);
   await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });

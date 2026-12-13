@@ -19,7 +19,7 @@ export function gpuReporter(pool: pg.Pool, mode: Extract<FunAsrComputeConfig, { 
   const { options } = mode;
   const target = {
     namespace: options.namespace, models: [...new Set(options.candidates.map(item => item.model))],
-    candidateCount: options.candidates.length, batchSize: options.batchSize,
+    candidateCount: options.candidates.length + Number(Boolean(options.cpuImage)), batchSize: options.batchSize,
     scheduleTimeoutSeconds: options.gpuScheduleTimeoutSeconds, startupTimeoutSeconds: options.startupTimeoutSeconds,
     idleMs, ackFallback: Boolean(mode.ackFallback),
   };
@@ -35,7 +35,8 @@ export function gpuReporter(pool: pg.Pool, mode: Extract<FunAsrComputeConfig, { 
       count(*) FILTER (WHERE j.base_url IS NOT NULL)::int AS active
       FROM (
         SELECT j.base_url FROM funasr_jobs j JOIN funasr_allocations a ON a.id=j.allocation_id
-        WHERE j.finished_at IS NULL AND j.ack_pool_key IS NULL AND a.provider='acs' AND a.state<>'released'
+        WHERE j.finished_at IS NULL AND j.delivery IS DISTINCT FROM 'callback'
+          AND j.ack_pool_key IS NULL AND a.provider='acs' AND a.state<>'released'
         UNION ALL
         SELECT j.base_url FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
         WHERE j.gpu_waiting_at IS NOT NULL AND j.finished_at IS NULL AND j.allocation_id IS NULL
