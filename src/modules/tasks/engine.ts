@@ -177,7 +177,7 @@ export class TaskEngine {
  async waitingExternal(a:Attempt,reference:string){return this.transaction(async tx=>{
   if(!await lockOwnedAttemptTx(tx,a))return false;
   await tx.query("UPDATE tasks SET state='waiting_external',external_state='submitted',external_reference=$2,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE id=$1",[a.task.id,reference]);
-  await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);await event(tx,a.task.id);return true;
+  await tx.query("UPDATE task_attempts SET state='waiting_external',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);await event(tx,a.task.id);return true;
  });}
  async defer(a:Attempt,delayMs:number){const deferred=await this.transaction(async tx=>{
   const row=(await tx.query<TaskRow&{external_reference:string;cancel_requested_at:Date|null}>(`WITH locked AS MATERIALIZED (
@@ -193,7 +193,7 @@ export class TaskEngine {
   const ready=requestId&&(await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[requestId])).rowCount;
   const delay=cancelling||ready?0:delayMs;
   await tx.query("UPDATE tasks SET state=$3,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$2*interval '1 millisecond',error_code=NULL WHERE id=$1",[a.task.id,delay,cancelling?'cancel_requested':'waiting_external']);
-  await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);
+  await tx.query("UPDATE task_attempts SET state='waiting_external',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);
   await enqueueIntent(tx,a.task.id,delay);await event(tx,a.task.id);return true;
  });a.stepOutcome=deferred?'deferred':'stale';return false;}
  async execute(a:Attempt){
