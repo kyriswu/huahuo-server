@@ -164,7 +164,7 @@ jobs:
           role-session-expiration: 5400
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
       - name: 启用 Node01 实时部署进度
-        if: vars.FEISHU_LIVE_PROGRESS == 'true' && needs.candidate.outputs.lane == 'server' && inputs.operation != 'maintenance'
+        if: vars.FEISHU_LIVE_PROGRESS == 'true' && inputs.operation != 'maintenance'
         run: echo '由 Node01 更新本次 K8S 部署进度。'
       - name: 执行部署并核对测试 K8S 集群回执
         id: deploy_ack
