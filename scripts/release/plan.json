@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261213-acs-mixed-pool",
-  "baseRevision": "f69d11afb55ced54a9fb2ef0d1930b475452074e",
+  "baseRevision": "0030561d44875db108ce2960b162c34cb8048bbc",
   "services": [
     "worker",
     "api-server",
@@ -21,7 +21,9 @@
       {
         "key": "FUNASR_COMPUTE_CPU_IMAGE",
         "operation": "add",
-        "roles": ["worker"],
+        "roles": [
+          "worker"
+        ],
         "required": false,
         "hasDefault": true
       }

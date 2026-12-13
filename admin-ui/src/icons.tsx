@@ -2,13 +2,16 @@ import type { ReactNode } from 'react';
 
 const shapes = {
   users: <><circle cx="9.4" cy="7.2" r="3.1" /><path d="M3.5 20v-1.4a5.9 5.9 0 0 1 11.8 0V20M16.2 4.5a3 3 0 0 1 0 5.8m1.6 3.2a4.9 4.9 0 0 1 2.7 4.4V20" /></>,
-  operations: <path d="M5.8 9h3.7l7.1-4a1 1 0 0 1 1.5.9v12.2a1 1 0 0 1-1.5.9l-7.1-4H5.8a3 3 0 0 1 0-6ZM7.1 15l1.5 4.5a1.2 1.2 0 0 0 1.2.8h1.3M21 9.7a3.3 3.3 0 0 1 0 4.6" />,
   settings: <><path d="M4 6.5h7.5m4 0H20M4 12h3m4 0h9M4 17.5h11m4 0h1" /><circle cx="13.5" cy="6.5" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="17.5" r="2" /></>,
   template: <path d="M12 3.5H6.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M8 13h3.5M8 16.5h6m4.2-13a4.2 4.2 0 0 0 3.3 3.3 4.2 4.2 0 0 0-3.3 3.3 4.2 4.2 0 0 0-3.3-3.3 4.2 4.2 0 0 0 3.3-3.3Z" />,
   ticket: <path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v2a3 3 0 0 0 0 6v2a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17v-2a3 3 0 0 0 0-6V7A1.5 1.5 0 0 1 5 5.5Zm8.5 3v.4m0 2.9v.4m0 2.9v.4" />,
   image: <><rect x="3.5" y="4.5" width="17" height="13" rx="2.4" /><circle cx="8.3" cy="8.8" r="1.1" /><path d="m4.2 16.8 4.2-4 2.8 2.5 3.8-4 4.2 3.7M9 20.6h.2m2.7 0h.2m2.7 0h.2" /></>,
   phone: <><rect x="6.2" y="3" width="11.6" height="18" rx="2.6" /><path d="M10 6h4m-3.2 12h2.4" /><rect x="9.2" y="9.3" width="5.6" height="5.7" rx="1.2" /></>,
-  sidebar: <><rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M9 4.5v15m7-11-3 3.5 3 3.5" /></>,
+  operations: <path d="M4 11v2a2 2 0 0 0 2 2h3l2 4m-2-4 8 4V5L9 9H6a2 2 0 0 0-2 2Zm16-2v6" />,
+  chevron: <path d="m6 9 6 6 6-6" />,
+  left: <path d="m15 6-6 6 6 6" />,
+  right: <path d="m9 6 6 6-6 6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
   logout: <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m4-12 4 4-4 4m-5-4h9" />,
   search: <><circle cx="10.5" cy="10.5" r="5.5" /><path d="m15 15 4.5 4.5" /></>,
   refresh: <><path d="M20 8v-4m0 4h-4a7.75 7.75 0 1 0 2.7 8.2" /><path d="m20 8-2-2" /></>,

@@ -1,4 +1,5 @@
-import { Alert, Button } from 'antd';
+import { Alert } from 'antd';
+import { version } from '../../package.json';
 import { useEffect, useRef, useState } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AppConfigsPage } from './app-configs';
@@ -6,11 +7,10 @@ import brandMark from './brand/brand-mark.svg';
 import { ConfigurationPage } from './configuration';
 import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
+import { TabStrip } from './navigation';
 import { RedemptionCodesPage } from './redemption-codes';
 import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
-
-const sidebarPreferenceKey = 'huahuo.admin.sidebar.collapsed';
 
 const pages = {
   users: { label: '用户列表', icon: 'users' },
@@ -24,9 +24,9 @@ const pages = {
 type AdminPage = keyof typeof pages;
 
 const categories = [
-  { id: 'users', label: '用户', heading: '用户管理', icon: 'users', pages: ['users'] },
-  { id: 'operations', label: '运营', heading: '运营管理', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
-  { id: 'configuration', label: '配置', heading: '后台配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
+  { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
+  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
 ] as const;
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean) {
@@ -38,66 +38,117 @@ function currentPage(): AdminPage {
   return Object.hasOwn(pages, hash) ? hash as AdminPage : 'users';
 }
 
-function readSidebarPreference() {
-  try {
-    return localStorage.getItem(sidebarPreferenceKey) === 'true';
-  } catch {
-    return false;
-  }
-}
-
 export function Brand() {
   return (
     <div className="console-brand">
-      <img className="brand-mark" src={brandMark} alt="" width={34} height={34} />
-      <span className="brand-name">花火</span>
-      <span className="brand-qualifier">管理后台</span>
+      <img className="brand-mark" src={brandMark} alt="" width={28} height={28} />
+      <div>
+        <span className="brand-name">花火</span>
+        <span className="brand-qualifier">管理后台</span>
+      </div>
     </div>
   );
 }
 
-type Category = typeof categories[number];
-
-function CategoryNavigation({ category, page, canManageCodes }: {
-  category: Category;
+function Sidebar({ page, canManageCodes, userCount }: {
   page: AdminPage;
   canManageCodes: boolean;
+  userCount?: number;
 }) {
-  return (
-    <nav aria-label="后台分类" className="console-category-nav">
-      {categories.map(item => {
-        const active = item.id === category.id;
-        const target = active ? page : item.pages.find(key => canOpenPage(key, canManageCodes));
-        if (!target) return null;
-        return (
-          <a key={item.id} href={`#${target}`} aria-current={active ? 'true' : undefined}>
-            <Icon name={item.icon} size={21} />
-            <span>{item.label}</span>
-          </a>
-        );
-      })}
+  return <>
+    <div className="sidebar-brand"><Brand /></div>
+    <nav aria-label="后台分类" className="console-nav">
+      {categories.map(category => (
+        <section key={category.id} aria-label={category.label}>
+          <h2>{category.label}</h2>
+          {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => (
+            <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined}>
+              <Icon name={pages[key].icon} />
+              <span>{pages[key].label}</span>
+              {key === 'users' && userCount !== undefined && <span className="nav-count">{userCount}</span>}
+            </a>
+          ))}
+        </section>
+      ))}
     </nav>
-  );
+    <footer className="sidebar-footer">v{version}</footer>
+  </>;
 }
 
-function ModuleNavigation({ category, page, canManageCodes }: {
-  category: Category;
-  page: AdminPage;
-  canManageCodes: boolean;
-}) {
+function AccountMenu({ admin, onLogout, loggingOut }: Pick<AdminConsoleProps, 'admin' | 'onLogout' | 'loggingOut'>) {
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const logout = useRef<HTMLButtonElement>(null);
+  const sheet = useRef<HTMLDialogElement>(null);
+  const role = admin.role === 'superadmin' ? '超级管理员' : '运营管理员';
+  const initial = Array.from(admin.username.trim())[0]?.toUpperCase() || '管';
+
+  useEffect(() => {
+    if (!open) return;
+    const mobile = window.matchMedia('(width < 1024px)');
+    if (mobile.matches) sheet.current?.showModal();
+
+    function closeOutside(event: PointerEvent) {
+      if (!mobile.matches && event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
+    }
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !mobile.matches) {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }
+    const closeOnResize = () => setOpen(false);
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    mobile.addEventListener('change', closeOnResize);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+      mobile.removeEventListener('change', closeOnResize);
+    };
+  }, [open]);
+
   return (
-    <nav id="workspace-sidebar" aria-label={category.heading} className="console-module-nav">
-      <p className="module-heading">{category.heading}</p>
-      {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => {
-        const { label, icon } = pages[key];
-        return (
-          <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined} title={label}>
-            <Icon name={icon} size={17} />
-            <span className="module-label">{label}</span>
-          </a>
-        );
-      })}
-    </nav>
+    <div ref={container} className="topbar-account">
+      <button ref={trigger} type="button" className="account-trigger" aria-haspopup="true"
+        aria-label={admin.username} aria-expanded={open} onClick={() => setOpen(current => !current)}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          setOpen(true);
+          requestAnimationFrame(() => logout.current?.focus());
+        }}>
+        <span className="account-mark" aria-hidden="true">{initial}</span>
+        <span className="account-name">{admin.username}</span>
+        <span className="account-trigger-role">{role}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && <>
+        <div className="account-menu">
+          <p className="account-menu-role">{role}</p>
+          <div role="menu" aria-label={admin.username} className="account-menu-actions">
+            <button ref={logout} role="menuitem" type="button" className="account-logout" disabled={loggingOut} onClick={onLogout}>
+              <Icon name="logout" size={16} /><span>退出登录</span>
+            </button>
+          </div>
+        </div>
+        <dialog ref={sheet} className="account-sheet" aria-label={admin.username}
+          onClose={() => { setOpen(false); trigger.current?.focus(); }}
+          onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+          <div className="account-sheet-body">
+            <header className="account-sheet-identity">
+              <span className="account-mark" aria-hidden="true">{initial}</span>
+              <div><p className="account-name">{admin.username}</p><p className="account-menu-role">{role}</p></div>
+            </header>
+            <button type="button" className="account-logout" disabled={loggingOut} onClick={onLogout}>
+              <Icon name="logout" size={16} /><span>退出登录</span>
+            </button>
+            <button type="button" className="account-cancel" onClick={() => sheet.current?.close()}>取消</button>
+          </div>
+        </dialog>
+      </>}
+    </div>
   );
 }
 
@@ -111,7 +162,7 @@ interface AdminConsoleProps {
 }
 
 export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, onSessionExpired }: AdminConsoleProps) {
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarPreference);
+  const [userCount, setUserCount] = useState<number>();
   const [requestedPage, setRequestedPage] = useState(currentPage);
   const canManageCodes = admin.role === 'superadmin';
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
@@ -127,59 +178,50 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  function toggleSidebar() {
-    const next = !sidebarCollapsed;
-    setSidebarCollapsed(next);
-    try {
-      localStorage.setItem(sidebarPreferenceKey, String(next));
-    } catch {
-      // The control remains usable when browser storage is unavailable.
-    }
-  }
-
-  const toggleLabel = sidebarCollapsed ? '展开模块导航' : '收起模块导航';
-
+  const groupItems = category.pages.filter(key => canOpenPage(key, canManageCodes))
+    .map(key => ({ key, label: pages[key].label }));
+  const sidebarProps = { page, canManageCodes, userCount };
   return (
-    <div className="console-shell" data-collapsed={sidebarCollapsed}>
+    <div className="console-shell">
       <a className="skip-link" href="#admin-main" onClick={event => {
         event.preventDefault();
         content.current?.focus();
       }}>跳到主要内容</a>
+      <aside className="console-sidebar"><Sidebar {...sidebarProps} /></aside>
       <header className="console-topbar">
         <div className="topbar-start">
-          <Brand />
-          <Button type="text" className="sidebar-toggle" aria-controls="workspace-sidebar" aria-expanded={!sidebarCollapsed}
-            aria-label={toggleLabel} title={toggleLabel} onClick={toggleSidebar} icon={<Icon name="sidebar" />} />
+          <div className="mobile-brand"><Brand /></div>
+          <nav className="console-breadcrumb" aria-label="当前位置">
+            <span>{category.label}</span>
+            <span aria-hidden="true">/</span>
+            <strong aria-current="page">{pages[page].label}</strong>
+          </nav>
         </div>
-        <div className="topbar-account">
-          <div className="account-identity">
-            <span className="account-mark" aria-hidden="true">{Array.from(admin.username.trim())[0]?.toUpperCase() || '管'}</span>
-            <div className="account-details">
-              <span className="account-name" title={admin.username}>{admin.username}</span>
-              <span className="account-role">{admin.role === 'superadmin' ? '超级管理员' : '运营管理员'}</span>
-            </div>
-          </div>
-          <Button type="text" className="logout-button" loading={loggingOut} onClick={onLogout} icon={<Icon name="logout" />}>退出登录</Button>
-        </div>
+        <AccountMenu admin={admin} loggingOut={loggingOut} onLogout={onLogout} />
       </header>
+      <nav className="mobile-tabbar" aria-label="后台分类">
+        {categories.map(group => {
+          const target = group.pages.find(key => canOpenPage(key, canManageCodes));
+          if (!target) return null;
+          return <a key={group.id} href={`#${group.id === category.id ? page : target}`}
+            aria-current={group.id === category.id ? 'page' : undefined}>
+            <Icon name={group.icon} size={20} /><span>{group.label}</span>
+          </a>;
+        })}
+      </nav>
+      <main id="admin-main" ref={content} tabIndex={-1} className="console-content" data-page={page}>
+        {category.id === 'operations' && groupItems.length > 1 &&
+          <TabStrip label={category.label} items={groupItems} value={page}
+            onChange={key => { window.location.hash = key; }} />}
 
-      <CategoryNavigation category={category} page={page} canManageCodes={canManageCodes} />
-
-      <div className="console-workspace">
-        <aside className="console-sidebar">
-          <ModuleNavigation category={category} page={page} canManageCodes={canManageCodes} />
-        </aside>
-
-        <main id="admin-main" ref={content} tabIndex={-1} className="console-content">
-          {error && <Alert type="error" showIcon title={error} />}
-          {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} />}
-          {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-          {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-          {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-          {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-          {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        </main>
-      </div>
+        {error && <Alert type="error" showIcon title={error} />}
+        {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
+        {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+      </main>
     </div>
   );
 }

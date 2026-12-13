@@ -1,0 +1,33 @@
+import { useState, type ReactNode } from 'react';
+import { Icon } from './icons';
+
+export function Pill({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'success' | 'warning' | 'danger' }) {
+  return <span className="status-pill" data-tone={tone}>{children}</span>;
+}
+
+export function CopyValue({ value }: { value: string }) {
+  const [feedback, setFeedback] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback('已复制');
+    } catch {
+      setFeedback('复制失败');
+    }
+  }
+  return <span className="inline-data">
+    <code title={value} className="select-all">{value}</code>
+    <button type="button" aria-label="复制" title="复制" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
+    <span role="status" className={feedback ? 'inline-data-feedback' : 'sr-only'}>{feedback}</span>
+  </span>;
+}
+
+export function SaveBar({ meta, detail, children }: { meta?: ReactNode; detail?: ReactNode; children: ReactNode }) {
+  return <div className="configuration-savebar">
+    <div className="configuration-save-meta">
+      {meta && <span className="configuration-meta">{meta}</span>}
+      {detail && <span className="configuration-meta" role="status">{detail}</span>}
+    </div>
+    <div className="configuration-save-actions">{children}</div>
+  </div>;
+}

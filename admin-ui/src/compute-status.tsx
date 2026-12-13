@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Radio } from 'antd';
 import type { AcsComputeStatus, ComputeStatus } from '../../src/contracts/compute-status';
 import { AdminApiError, adminRequest } from './session';
+import { CopyValue, SaveBar } from './ui';
 
 const statusCopy = {
   standby: ['待命', '当前没有等待或在途转写。任务到达后会自动申请节点。'],
@@ -39,7 +40,13 @@ function StatusTime({ value }: { value: number }) {
 type Workload = 'asr' | 'document-parser';
 
 type Policy = 'gpu-first' | 'ack-cpu';
-type PolicyControl = { current: Policy; editable: boolean; save: (value: Policy) => Promise<void> };
+type PolicyControl = {
+  current: Policy;
+  editable: boolean;
+  revision: number;
+  updatedAt: string;
+  save: (value: Policy) => Promise<void>;
+};
 type ComputeReport = { snapshot: ComputeStatus | null; gpu?: AcsComputeStatus; gpuUnavailable?: boolean; ackUnavailable?: boolean };
 
 function PolicyEditor({ policy, available }: { policy: PolicyControl; available: boolean }) {
@@ -74,7 +81,6 @@ function PolicyEditor({ policy, available }: { policy: PolicyControl; available:
           <Radio value="gpu-first">GPU 优先</Radio>
           <Radio value="ack-cpu">仅用 ACK CPU</Radio>
         </Radio.Group>
-        <Button type="primary" disabled={!dirty || !available} loading={saving} onClick={save}>保存策略</Button>
       </> : <strong>{current}</strong>}
       <span className="configuration-meta" role="status">
         {dirty ? '尚未保存，当前策略为「' + current + '」' : saved ? '已保存「' + current + '」' : ''}
@@ -87,6 +93,16 @@ function PolicyEditor({ policy, available }: { policy: PolicyControl; available:
       已排队和执行中的转写沿用原策略。
     </p>
     {error && <Alert type="error" showIcon title={error} />}
+    {policy.editable && <SaveBar meta={<>上次保存 <time dateTime={policy.updatedAt}>{new Date(policy.updatedAt).toLocaleTimeString('zh-CN', {
+      timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
+    })}</time> · 配置版本 v{policy.revision}</>}>
+      <Button disabled={!dirty || saving} onClick={() => {
+        setDraft(undefined);
+        setSaved(false);
+        setError(undefined);
+      }}>重置</Button>
+      <Button type="primary" disabled={!dirty || !available} loading={saving} onClick={save}>保存策略</Button>
+    </SaveBar>}
   </div>;
 }
 
@@ -100,33 +116,37 @@ const gpuCopy = {
 
 function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyControl }) {
   const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 ACS 状态上报，页面会自动重试。'];
-  return <section className="surface min-w-0" aria-labelledby="asr-gpu-title">
-    <header className="surface-heading configuration-heading">
-      <h2 id="asr-gpu-title">ASR 语音转写 · ACS</h2>
-      <span className="configuration-status configuration-meta" data-state={gpu ? activityTone[gpu.state] : 'failed'} role="status">{label}</span>
-    </header>
-    {policy && gpu?.ackFallback !== false && <PolicyEditor policy={policy} available={Boolean(gpu?.ackFallback)} />}
-    <div className="configuration-body">
-      <p className="configuration-help">{detail}</p>
-      {gpu && <>
-        <dl className="asr-compute-details">
-          <div><dt>等候空闲实例</dt><dd>{gpu.queued}</dd></div>
-          <div><dt>在途任务</dt><dd>{gpu.active}</dd></div>
-          <div><dt>回收中的实例组</dt><dd>{gpu.releasing}</dd></div>
-          <div><dt>各批候选数量</dt><dd>{Array.from({ length: Math.ceil(gpu.candidateCount / gpu.batchSize) },
-            (_, index) => Math.min(gpu.batchSize, gpu.candidateCount - index * gpu.batchSize)).join(' / ')}</dd></div>
-          <div><dt>每批调度等待</dt><dd>{gpu.scheduleTimeoutSeconds} 秒</dd></div>
-          <div><dt>启动上限</dt><dd>{gpu.startupTimeoutSeconds} 秒</dd></div>
-          <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
-        </dl>
-        <dl className="asr-compute-target">
-          <div><dt>候选 GPU 型号</dt><dd>{gpu.models.join('、')}</dd></div>
-          <div><dt>命名空间</dt><dd><code>{gpu.namespace}</code></dd></div>
-          <div><dt>观测时间</dt><dd><StatusTime value={gpu.observedAt} /></dd></div>
-        </dl>
-      </>}
-    </div>
-  </section>;
+  return <div className="asr-overview">
+    <section className="surface compute-panel" aria-labelledby="asr-gpu-title">
+      <header className="surface-heading configuration-heading">
+        <h2 id="asr-gpu-title">ASR 语音转写 · ACS</h2>
+        <span className="configuration-status" data-state={gpu ? activityTone[gpu.state] : 'failed'} role="status">{label}</span>
+      </header>
+      {gpu && <dl className="asr-compute-details compute-metrics">
+        <div><dt>等候空闲实例</dt><dd>{gpu.queued}</dd></div>
+        <div><dt>在途任务</dt><dd>{gpu.active}</dd></div>
+        <div><dt>回收中的实例组</dt><dd>{gpu.releasing}</dd></div>
+        <div><dt>观测时间</dt><dd className="compute-time"><StatusTime value={gpu.observedAt} /></dd></div>
+      </dl>}
+      {policy && gpu?.ackFallback !== false && <PolicyEditor policy={policy} available={Boolean(gpu?.ackFallback)} />}
+      <p className="configuration-help compute-note">{detail}</p>
+    </section>
+    {gpu && <section className="surface compute-panel" aria-labelledby="gpu-details-title">
+      <header className="surface-heading configuration-heading">
+        <h2 id="gpu-details-title">ACS 算力</h2>
+      </header>
+      <dl className="compute-facts">
+        <div><dt>候选 GPU 型号</dt><dd>{gpu.models.join('、')}</dd></div>
+        <div><dt>各批候选数量</dt><dd>{Array.from({ length: Math.ceil(gpu.candidateCount / gpu.batchSize) },
+          (_, index) => Math.min(gpu.batchSize, gpu.candidateCount - index * gpu.batchSize)).join(' / ')}</dd></div>
+        <div><dt>命名空间</dt><dd><CopyValue value={gpu.namespace} /></dd></div>
+        <div><dt>每批调度等待</dt><dd>{gpu.scheduleTimeoutSeconds} 秒</dd></div>
+        <div><dt>启动上限</dt><dd>{gpu.startupTimeoutSeconds} 秒</dd></div>
+         <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
+        <div><dt>空闲回收</dt><dd>{gpu.idleMs / 1000} 秒</dd></div>
+      </dl>
+    </section>}
+  </div>;
 }
 
 export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
@@ -180,30 +200,28 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
   if (gpu && !gpu.ackFallback) return gpuPanel;
   return <>
     {gpuPanel}
-    <section className="surface" aria-labelledby={titleId}>
+    <section className="surface compute-panel" aria-labelledby={titleId}>
       <header className="surface-heading configuration-heading">
         <h2 id={titleId}>{isDocument ? '文档解析' : showGpu ? 'ASR 语音转写 · ACK CPU' : 'ASR 语音转写'}</h2>
         <span className="configuration-status configuration-meta" data-state={tone} role="status">{label}</span>
       </header>
-      <div className="configuration-body">
-        <p className="configuration-help">{workloadDetail}</p>
-        {status && <>
-          <dl className="asr-compute-details">
-            <div><dt>算力来源</dt><dd>ACK 按需节点池 · {status.target.device.toUpperCase()}</dd></div>
-            <div><dt>排队任务</dt><dd>{status.queued}</dd></div>
-            <div><dt>在途任务</dt><dd>{status.active}</dd></div>
-            <div><dt>实际 / 期望节点</dt><dd>{status.nodes ? `${status.nodes.actual} / ${status.nodes.desired}` : '待确认'}</dd></div>
-            {status.submissionSlots !== null && <div><dt>{action}并发上限</dt><dd>{status.submissionSlots}</dd></div>}
-            {status.releaseEligibleAt !== null && <div><dt>最早可回收</dt><dd><StatusTime value={status.releaseEligibleAt} /></dd></div>}
-          </dl>
-          <dl className="asr-compute-target">
-            <div><dt>区域</dt><dd>{status.target.regionId}</dd></div>
-            <div><dt>集群</dt><dd><code>{status.target.clusterId}</code></dd></div>
-            <div><dt>节点池</dt><dd>{status.target.name && <span className="block">{status.target.name}</span>}<code>{status.target.nodePoolId}</code></dd></div>
-            <div><dt>观测时间</dt><dd><StatusTime value={status.observedAt} /></dd></div>
-          </dl>
-        </>}
-      </div>
+      {status && <>
+        <dl className="asr-compute-details compute-metrics">
+          <div><dt>实际 / 期望节点</dt><dd>{status.nodes ? `${status.nodes.actual} / ${status.nodes.desired}` : '待确认'}</dd></div>
+          <div><dt>排队任务</dt><dd>{status.queued}</dd></div>
+          <div><dt>在途任务</dt><dd>{status.active}</dd></div>
+          <div><dt>观测时间</dt><dd className="compute-time"><StatusTime value={status.observedAt} /></dd></div>
+        </dl>
+        <dl className="asr-compute-target compute-target">
+          <div><dt>算力来源</dt><dd>ACK 按需节点池 · {status.target.device.toUpperCase()}</dd></div>
+          <div><dt>区域</dt><dd>{status.target.regionId}</dd></div>
+          <div><dt>集群</dt><dd><CopyValue value={status.target.clusterId} /></dd></div>
+          <div><dt>节点池</dt><dd>{status.target.name && <span className="block">{status.target.name}</span>}<CopyValue value={status.target.nodePoolId} /></dd></div>
+          {status.submissionSlots !== null && <div><dt>{action}并发上限</dt><dd>{status.submissionSlots}</dd></div>}
+          {status.releaseEligibleAt !== null && <div><dt>最早可回收</dt><dd><StatusTime value={status.releaseEligibleAt} /></dd></div>}
+        </dl>
+      </>}
+      <p className="configuration-help compute-note">{workloadDetail}</p>
     </section>
   </>;
 }

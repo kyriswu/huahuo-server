@@ -1,9 +1,11 @@
-import { Alert, Button, Drawer, Empty, Form, Input, Popconfirm, Radio, Skeleton, Tag } from 'antd';
+import { Alert, Button, Drawer, Empty, Form, Input, Popconfirm, Radio, Skeleton } from 'antd';
 import { useEffect, useState } from 'react';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
 import { maxConfigFileBytes } from '../../src/modules/app-configs/file-limits';
 import type { AppConfigItem } from '../../src/modules/app-configs/model';
 import { AdminApiError, adminRequest } from './session';
+import { Icon } from './icons';
+import { CopyValue, Pill } from './ui';
 
 const path = 'app-configs';
 type SessionProps = { csrfToken: string; onSessionExpired: () => void };
@@ -87,7 +89,7 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
     }
   }
 
-  return <Drawer title={item ? '编辑配置' : '新增配置'} open onClose={() => { if (!saving) onClose(); }}>
+  return <Drawer className="admin-editor" title={item ? '编辑配置' : '新增配置'} open onClose={() => { if (!saving) onClose(); }}>
     <Form<Fields> form={form} layout="vertical" initialValues={initial} disabled={saving} onFinish={save}
       onValuesChange={changed => {
         setError(undefined);
@@ -129,7 +131,7 @@ function ConfigEditor({ item, items, csrfToken, onClose, onSaved, onReload, onSe
       {conflict && <Alert className="mb-4" type="warning" showIcon
         title={item ? '此项已被修改或删除。请加载最新列表。' : '此配置键已被其他管理员新增。请更换配置键，或加载最新列表后编辑。'}
         action={<Button onClick={onReload}>加载最新列表</Button>} />}
-      <div className="flex gap-2">
+      <div className="editor-actions">
         <Button type="primary" htmlType="submit" loading={saving} disabled={conflict}>{item?.published === false ? '保存并公开' : '保存'}</Button>
         <Button disabled={saving} onClick={onClose}>取消</Button>
       </div>
@@ -199,30 +201,33 @@ export function AppConfigsPage({ csrfToken, onSessionExpired }: SessionProps) {
     }
   }
 
-  return <section className="grid min-w-0 gap-4">
+  return <section className="operations-page">
     <header className="page-heading">
       <h1 className="page-title">App 展示配置</h1>
-      <div className="flex gap-2">
-        <Button disabled={!!deleting} onClick={reload}>重新加载</Button>
-        <Button type="primary" disabled={!items || !!deleting} onClick={() => edit(null)}>新增配置</Button>
-      </div>
+      <Button type="primary" className="icon-action desktop-text-action" icon={<Icon name="plus" />}
+        aria-label="新增配置" disabled={!items || !!deleting} onClick={() => edit(null)}>
+        <span className="visually-hidden-mobile">新增配置</span>
+      </Button>
     </header>
     {notice && <Alert type="success" title={notice} showIcon />}
     {deleteError && <Alert type="error" title={deleteError} showIcon />}
     <div className="surface">
-      {loadFailed ? <div className="p-5"><Alert type="error" showIcon title="暂时无法读取配置，请重新加载。" /></div>
-        : !items ? <div className="p-5"><Skeleton active /></div>
-        : items.length === 0 ? <div className="p-8"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无配置" /></div>
-        : <ul className="divide-y divide-console-line">{items.map(item => <li key={item.key} className="flex items-center justify-between gap-4 p-4">
-            <div className="grid min-w-0 gap-1">
-              <div className="flex flex-wrap items-baseline gap-x-3">
-                <strong className="wrap-anywhere">{item.label || item.key}</strong>
-                {item.label && <code className="text-xs text-console-muted wrap-anywhere">{item.key}</code>}
-                {!item.published && <Tag>未公开</Tag>}
-              </div>
-              <span className="line-clamp-2 whitespace-pre-wrap text-sm text-console-muted wrap-anywhere">{formatValue(item.value) || '""'}</span>
+      <div className="surface-toolbar"><Button icon={<Icon name="refresh" size={16} />} disabled={!!deleting} onClick={reload}>重新加载</Button></div>
+      {loadFailed ? <div className="p-4"><Alert type="error" showIcon title="暂时无法读取配置，请重新加载。" /></div>
+        : !items ? <div className="p-4"><Skeleton active /></div>
+        : items.length === 0 ? <div className="p-6"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无配置" /></div>
+        : <ul className="stacked-list">{items.map(item => <li key={item.key} className="stacked-row">
+            <div className="stacked-copy">
+              {(item.label || !item.published) && <div className="inline-actions">
+                {item.label && <strong className="wrap-anywhere">{item.label}</strong>}
+                {!item.published && <Pill>未公开</Pill>}
+              </div>}
+              <CopyValue value={item.key} />
+              {typeof item.value === 'string' && /^[a-z][a-z0-9+.-]*:\/\//i.test(item.value)
+                ? <CopyValue value={item.value} />
+                : <span className="line-clamp-2 whitespace-pre-wrap stacked-meta wrap-anywhere">{formatValue(item.value) || '""'}</span>}
             </div>
-            <div className="flex gap-2">
+            <div className="inline-actions">
               <Button disabled={!!deleting} aria-label={`编辑 ${item.label || item.key}`} onClick={() => edit(item)}>编辑</Button>
               <Popconfirm title={`删除「${item.label || item.key}」？`} description="删除后，App 将不再读取此配置。"
                 okText="删除" cancelText="取消" onConfirm={() => remove(item)}>
