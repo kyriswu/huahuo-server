@@ -1,20 +1,25 @@
 {
   "version": 1,
-  "id": "20261212-asr-voiceprint-gate",
-  "baseRevision": "2c35b2dff10a1c706a73dde029387c2596034fe1",
-  "services": ["worker"],
+  "id": "20261213-acs-best-effort-first",
+  "baseRevision": "57df628be340bd862cb07e98c1e4a8059351bb04",
+  "services": [
+    "worker",
+    "admin"
+  ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261212-asr-voiceprint-gate/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "声纹分段查询使用现有账号开关。"
+      "reason": "仅变更 ACS GPU 调度和 Admin 状态校验"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/funasr.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -29,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "在 Worker 读取声纹分段时过滤关闭声纹的账号，已授权的姓名关联在写入前再次核验授权。",
-    "steps": "核验迁移账本及 Worker 对账号声纹开关的读取权限，滚动更新 Worker，检查全部角色及测试入口就绪。",
-    "recovery": "核对 Worker 实际镜像和已保存的回调结果。需要回退时使用最近一次成功的 Worker 镜像，继续处理队列中的任务。"
+    "impact": "先并行申请全名单 BestEffort，整批失败回收后申请同名单默认型。",
+    "steps": "滚动更新 Worker 和 Admin，核对候选配置、批次顺序与测试入口就绪。",
+    "recovery": "核对实际镜像、在途申请和回调，按受控发布流程恢复。"
   },
   "smoke": "health"
 }
