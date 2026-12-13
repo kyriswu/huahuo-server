@@ -1,4 +1,4 @@
-"""Render the three installed, reviewed objects without loading candidate manifests."""
+"""Render the installed, reviewed objects without loading candidate manifests."""
 
 import re
 import sys
@@ -13,15 +13,15 @@ def render(template, destination, image, pool, arch):
 
     docs = {}
     for part in re.split(r"(?m)^---\s*$", template.read_text()):
-        kind = re.search(r"(?m)^kind: (NetworkPolicy|Deployment|Service)$", part)
+        kind = re.search(r"(?m)^kind: (NetworkPolicy|Deployment|Service|HorizontalPodAutoscaler)$", part)
         if not kind or kind[1] in docs:
             raise ValueError("unexpected or duplicate object")
         if not re.search(r"(?m)^metadata:\n  name: huahuo-voiceprint\n  namespace: ns-applications$", part):
             raise ValueError("unexpected resource identity")
         docs[kind[1]] = part.strip() + "\n"
 
-    if docs.keys() != {"Deployment", "NetworkPolicy", "Service"}:
-        raise ValueError("expected exactly three voiceprint objects")
+    if docs.keys() != {"Deployment", "NetworkPolicy", "Service", "HorizontalPodAutoscaler"}:
+        raise ValueError("unexpected voiceprint object set")
     deployment = docs["Deployment"]
     pool_line = "        alibabacloud.com/nodepool-id: REPLACE_WITH_ALWAYS_ON_NODE_POOL_ID"
     image_line = "          image: huahuo-voiceprint:replace-me"
