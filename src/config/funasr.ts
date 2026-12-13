@@ -46,10 +46,12 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   }
   const uploadTimeoutMs = integer('FUNASR_UPLOAD_TIMEOUT_MS', 120_000, 1000, 900_000);
   const callbackWaitMs = integer('FUNASR_CALLBACK_WAIT_MS', 120_000, 1000, 3_600_000);
+  const legacyBatch = compute.provider === 'acs' ? compute.options.legacyBatch : undefined;
+  const legacyBatches = legacyBatch ? Math.ceil(legacyBatch.candidates.length / legacyBatch.batchSize) : 0;
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'
-      ? Math.ceil(compute.options.candidates.length / compute.options.batchSize)
+      ? Math.max(Math.ceil(compute.options.candidates.length / compute.options.batchSize), legacyBatches)
         * (compute.options.startupTimeoutSeconds + 60) * 1000
       : 120_000,
     ...(compute.provider === 'acs' && compute.ackFallback && { ackFallbackIdleMs: 300_000 }),
