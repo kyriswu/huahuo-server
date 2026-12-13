@@ -293,6 +293,10 @@ class ExistingRolloutTest(unittest.TestCase):
         for role in ("worker", "scheduler", "api"):
             with self.subTest(unselected_role=role):
                 self.assertEqual(cluster.live[role], before[role])
+        self.assertEqual([event for event in cluster.events if event.startswith("gate:")], [
+            "gate:admin/config", "gate:migrate/config", "gate:migrate/db-preflight",
+            "gate:admin/db-verify", "gate:migrate/db-verify", "gate:admin/runtime",
+        ])
         self.assertEqual([event for event in cluster.events if event.startswith("patch:")], ["patch:admin"])
 
     def test_selected_services_follow_release_order_and_wait_for_worker_handoff(self):
