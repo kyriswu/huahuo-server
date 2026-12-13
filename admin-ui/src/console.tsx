@@ -26,11 +26,21 @@ const pages = {
 
 type AdminPage = keyof typeof pages;
 
+const pageParents: Partial<Record<AdminPage, AdminPage>> = {
+  'asr-pods': 'asr-transcriptions',
+  'ai-templates': 'configuration',
+};
+
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
-  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'asr-pods'] },
-  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
+  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration'] },
+] as const;
+
+const asrTabs = [
+  { key: 'asr-transcriptions', label: '转写记录' },
+  { key: 'asr-pods', label: pages['asr-pods'].label },
 ] as const;
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean) {
@@ -54,8 +64,9 @@ export function Brand() {
   );
 }
 
-function Sidebar({ page, canManageCodes, userCount }: {
+function Sidebar({ page, modulePage, canManageCodes, userCount }: {
   page: AdminPage;
+  modulePage: AdminPage;
   canManageCodes: boolean;
   userCount?: number;
 }) {
@@ -66,7 +77,8 @@ function Sidebar({ page, canManageCodes, userCount }: {
         <section key={category.id} aria-label={category.label}>
           <h2>{category.label}</h2>
           {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => (
-            <a key={key} href={`#${key}`} aria-current={page === key ? 'page' : undefined}>
+            <a key={key} href={`#${key}`}
+              aria-current={modulePage === key ? (page === key ? 'page' : 'location') : undefined}>
               <Icon name={pages[key].icon} />
               <span>{pages[key].label}</span>
               {key === 'users' && userCount !== undefined && <span className="nav-count">{userCount}</span>}
@@ -170,7 +182,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const [requestedPage, setRequestedPage] = useState(currentPage);
   const canManageCodes = admin.role === 'superadmin';
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
-  const category = categories.find(item => item.pages.some(key => key === page)) ?? categories[0];
+  const modulePage = pageParents[page] ?? page;
+  const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -184,7 +197,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
 
   const groupItems = category.pages.filter(key => canOpenPage(key, canManageCodes))
     .map(key => ({ key, label: pages[key].label }));
-  const sidebarProps = { page, canManageCodes, userCount };
+  const sidebarProps = { page, modulePage, canManageCodes, userCount };
   return (
     <div className="console-shell">
       <a className="skip-link" href="#admin-main" onClick={event => {
@@ -198,6 +211,10 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           <nav className="console-breadcrumb" aria-label="当前位置">
             <span>{category.label}</span>
             <span aria-hidden="true">/</span>
+            {modulePage !== page && <>
+              <a href={`#${modulePage}`}>{pages[modulePage].label}</a>
+              <span aria-hidden="true">/</span>
+            </>}
             <strong aria-current="page">{pages[page].label}</strong>
           </nav>
         </div>
@@ -213,9 +230,13 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           </a>;
         })}
       </nav>
-      <main id="admin-main" ref={content} tabIndex={-1} className="console-content" data-page={page}>
-        {(category.id === 'operations' || category.id === 'usage') && groupItems.length > 1 &&
+      <main id="admin-main" ref={content} tabIndex={-1} className="console-content"
+        data-page={page} data-category={category.id}>
+        {category.id === 'operations' && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
+            onChange={key => { window.location.hash = key; }} />}
+        {(page === 'asr-transcriptions' || page === 'asr-pods') &&
+          <TabStrip label="语音转写" items={asrTabs} value={page} controls="asr-log-panel"
             onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
@@ -225,8 +246,14 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'asr-transcriptions' && <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />}
-        {page === 'asr-pods' && <AsrPodStartups onSessionExpired={onSessionExpired} />}
+        {(page === 'asr-transcriptions' || page === 'asr-pods') && (
+          <div id="asr-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
+            aria-label={asrTabs.find(tab => tab.key === page)?.label}>
+            {page === 'asr-transcriptions'
+              ? <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />
+              : <AsrPodStartups onSessionExpired={onSessionExpired} />}
+          </div>
+        )}
       </main>
     </div>
   );
