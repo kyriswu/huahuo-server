@@ -133,7 +133,7 @@ elif tool=="kubectl":
         elif f.stem=="Deployment":
             assert repo+"@"+digest in content and "kubernetes.io/arch: arm64" in content and pool in content
             assert "  replicas:" not in content or "  replicas: 0\n" in content
-            assert "maxSurge: 1" in content and "maxUnavailable: 0" in content
+            assert "maxSurge: 0" in content and "maxUnavailable: 1" in content
             assert 'cpu: "2"\n              memory: 512Mi' in content
             assert 'cpu: "3"\n              memory: 1Gi' in content
         elif f.stem=="HorizontalPodAutoscaler":
