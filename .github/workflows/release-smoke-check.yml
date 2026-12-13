@@ -64,18 +64,8 @@ jobs:
           fi
           printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
           printf 'Server CI scope: %s\n' "$MODE" >> "$GITHUB_STEP_SUMMARY"
-
-  release-controls:
-    name: Isolated release control tests
-    needs: scope
-    if: needs.scope.outputs.mode == 'release'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Check release shell syntax and run local release tests
+        if: steps.mode.outputs.mode == 'release'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
@@ -181,7 +171,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
-    needs: [scope, code-checks, integration, release-controls]
+    needs: [scope, code-checks, integration]
     if: ${{ always() }}
     steps:
       - name: Require the selected checks to pass
@@ -190,14 +180,13 @@ jobs:
           MODE: ${{ needs.scope.outputs.mode }}
           CODE_CHECKS_RESULT: ${{ needs.code-checks.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
-          RELEASE_CONTROLS_RESULT: ${{ needs.release-controls.result }}
         run: |
-          case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT:$RELEASE_CONTROLS_RESULT" in
-            success:full:success:success:skipped|success:release:skipped:skipped:success|success:docs:skipped:skipped:skipped)
+          case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT" in
+            success:full:success:success|success:release:skipped:skipped|success:docs:skipped:skipped)
               exit 0 ;;
           esac
-          printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s. Release controls: %s.\n' \
-            "$MODE" "$SCOPE_RESULT" "$CODE_CHECKS_RESULT" "$INTEGRATION_RESULT" "$RELEASE_CONTROLS_RESULT"
+          printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s.\n' \
+            "$MODE" "$SCOPE_RESULT" "$CODE_CHECKS_RESULT" "$INTEGRATION_RESULT"
           exit 1
 
   release-impact:
