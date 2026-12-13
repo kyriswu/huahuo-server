@@ -264,6 +264,48 @@ describe('ACS FunASR compute', () => {
     expect(cluster.jobSubmissions()).toHaveLength(6);
   });
 
+  it('tries CPU only after both GPU batches are gone and begins the next allocation on GPU', async () => {
+    const cpuImage = 'registry.example/funasr-cpu@sha256:' + 'b'.repeat(64);
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_CPU_IMAGE: cpuImage });
+    const cluster = new FakeCluster();
+    const probe = vi.fn(async () => 2);
+    const compute = new AcsFunAsrCompute(config, cluster.request, probe);
+    const id = 'on-demand-cpu';
+    await compute.start(id);
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
+    cluster.failJobs();
+    await compute.status(id);
+    await compute.status(id);
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'default')).toBe(true);
+    cluster.pods.push(cluster.pod(cluster.jobs()[0]!, '172.31.140.1', false));
+    cluster.failJobs();
+    await compute.status(id);
+    await compute.status(id);
+    expect(cluster.jobSubmissions()).toHaveLength(14);
+    cluster.pods.length = 0;
+
+    const restarted = new AcsFunAsrCompute(config, cluster.request, probe);
+    await Promise.all([compute.status(id), restarted.status(id)]);
+    expect(cluster.jobSubmissions()).toHaveLength(15);
+    expect(cluster.jobs()).toHaveLength(1);
+    const cpuJob = cluster.jobSubmissions().at(-1)!.body;
+    expect(cpuJob).toMatchObject({ spec: { template: {
+      metadata: { labels: { 'alibabacloud.com/compute-class': 'general-purpose', 'alibabacloud.com/compute-qos': 'default' } },
+      spec: { containers: [{ image: cpuImage, resources: { requests: { cpu: '4', memory: '16Gi' } },
+        env: expect.arrayContaining([{ name: 'DEVICE', value: 'cpu' }]) }] },
+    } } });
+    expect(cpuJob).not.toHaveProperty(['spec', 'template', 'spec', 'containers', '0', 'resources', 'requests', 'nvidia.com/gpu']);
+    cluster.pods.push(cluster.pod(cluster.jobs()[0]!, '172.31.140.2'));
+    await expect(restarted.status(id)).resolves.toMatchObject({ state: 'ready', device: 'cpu', slots: 2 });
+    expect(probe).toHaveBeenLastCalledWith('http://172.31.140.2:8000', expect.any(AbortSignal), 'cpu');
+
+    await compute.start('next-expansion');
+    expect(cluster.jobSubmissions()).toHaveLength(22);
+    expect(cluster.jobs().slice(-7).every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
+  });
+
   it('supports ten hardware combinations and two-digit job slots in the fallback batch', async () => {
     const candidates = Array.from({ length: 10 }, (_, i) => ({ ...options.candidates[0]!, model: `GPU-${i}` }));
     const config = defaultAcsOptions({ FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(candidates) });
