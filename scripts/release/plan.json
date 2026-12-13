@@ -40,7 +40,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "API 增加内部数字孪生读写接口。其余数据库角色验证新表权限。",
-    "steps": "应用 0043 空表迁移并校验各角色权限，依次更新 Worker、Scheduler、API、Admin，最后接入 Agent。",
+    "steps": "确认 0043 迁移已完成并校验独立角色与测试环境共用账号的实际权限，依次更新 Worker、Scheduler、API、Admin，最后接入 Agent。",
     "recovery": "保留新增表和已保存资料，先回退 Agent 再按各角色成功镜像恢复。"
   },
   "smoke": "health"
