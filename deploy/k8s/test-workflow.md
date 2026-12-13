@@ -4,6 +4,8 @@
 
 测试 ACK 的实际发布控制来自受保护 `main`，以 [main 的 ACK 发布说明](https://github.com/kyriswu/huahuo-server/blob/main/deploy/k8s/test-workflow.md) 与对应控制脚本为准；`test` 提供业务代码和候选清单。
 
+现有环境没有待执行迁移时，配置、数据库验收和运行时 Job 只覆盖发布清单中的业务角色，迁移角色继续核对数据库目标和迁移账本。API 外部依赖 Job 随 API 发布执行，测试入口健康仍由发布脚本检查。首发和有迁移的发布继续覆盖全部数据库角色。
+
 ## GitHub Actions
 
 既有 **Server CI** 跑类型检查、Lint、应用编译、单元和契约测试，以及独立的 PostgreSQL、Redis 集成测试。集成任务会从发布清单的基准演练迁移。[Server CI](../../.github/workflows/release-smoke-check.yml) · [集成测试入口](../../scripts/integration.mjs)
