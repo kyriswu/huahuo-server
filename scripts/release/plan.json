@@ -1,41 +1,39 @@
 {
   "version": 1,
-  "id": "20261213-acs-mixed-pool",
-  "baseRevision": "0030561d44875db108ce2960b162c34cb8048bbc",
-  "services": [
-    "worker",
-    "api-server",
-    "admin"
-  ],
+  "id": "20261213-voiceprint-dispatch",
+  "baseRevision": "5306459d0eb41304f475b3ec8d1c9604799898b8",
+  "services": ["scheduler", "worker", "api-server", "admin"],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261213-acs-mixed-pool/verify-db.sql",
+    "migrations": ["0040_voiceprint_dispatch.sql", "0041_voiceprint_recovery.sql"],
+    "verifySql": "scripts/release/changes/20261213-voiceprint-dispatch/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/voiceprint-app.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "使用现有任务、分配、投递和待派索引。"
+      "reason": "新增派工计数、待办索引和匹配进度。已有录入由新版 Worker 继续领取。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [
       {
-        "key": "FUNASR_COMPUTE_CPU_IMAGE",
+        "key": "VOICEPRINT_ENROLLMENT_WEIGHT",
         "operation": "add",
-        "roles": [
-          "worker"
-        ],
+        "roles": ["worker"],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "VOICEPRINT_DISPATCH_CONCURRENCY",
+        "operation": "add",
+        "roles": ["worker"],
         "required": false,
         "hasDefault": true
       }
     ],
-    "verifyFile": "scripts/release/changes/20261213-acs-mixed-pool/verify-config.mjs",
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/funasr.ts",
-      "src/integrations/funasr-compute/config.ts",
-      "deploy/k8s/config/worker.env.example"
-    ]
+    "verifyFile": "scripts/release/changes/20261213-voiceprint-dispatch/verify-config.mjs",
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/voiceprint.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -45,14 +43,14 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 按槽位派发 ACS GPU 和 CPU，ACK CPU 沿用单笔任务期限，确认丢失后最多重投一次。API 和 Worker 共用回执入库逻辑，兼容旧版事件。Admin 展示 ACS 算力。",
-    "steps": "先核对 ACK CPU 在途任务的已存期限及长录音耗时，再按现有配置更新 Worker、API 和 Admin。支持精简事件的 FunASR 镜像独立更新。所有 Worker 更新后，用已验收的 AMD64 Nano CPU 镜像摘要启用第三批候选。共享 test 初次启用保持单实例上限。",
-    "recovery": "排空已启用的混合实例和旧绑定，移除 CPU 镜像值并恢复原实例上限，再回滚 Worker、API 和 Admin。"
+    "mode": "maintenance",
+    "impact": "更新四个数据库运行角色，启用共享声纹派工。旧 Worker 缺少新匹配任务的执行逻辑。",
+    "steps": "测试 ACK 短暂停止接收新任务，排空或停止旧 Worker 与 Scheduler，应用并核对增量迁移，更新四个服务后恢复接流。用已受理录入和两人匹配验证原任务 ID、断点和样本清理。",
+    "recovery": "保留迁移和原任务状态，使用兼容新任务的 Worker 恢复或向前修复。旧 Worker 接管前先排空新版声纹待办。"
   },
   "smoke": "health"
 }

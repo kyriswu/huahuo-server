@@ -12,6 +12,8 @@ export interface VoiceprintConfig {
   policy: MatchPolicy;
   consentVersion: string;
   asrEnabled: boolean;
+  enrollmentWeight: number;
+  dispatchConcurrency: number;
 }
 
 export function voiceprintAsrEnabled(env: Env) {
@@ -38,7 +40,14 @@ export function loadVoiceprintConfig(env: Env): VoiceprintConfig | undefined {
   };
   const consentVersion = env.VOICEPRINT_CONSENT_VERSION?.trim() || 'v1';
   if (!/^[A-Za-z0-9._-]{1,64}$/u.test(consentVersion)) throw new Error('INVALID_CONFIG:VOICEPRINT_CONSENT_VERSION');
+  const integer = (name: string, fallback: number) => {
+    const value = Number(env[name]?.trim() || fallback);
+    if (!Number.isInteger(value) || value < 1 || value > 32) throw new Error(`INVALID_CONFIG:${name}`);
+    return value;
+  };
   return {
+    enrollmentWeight: integer('VOICEPRINT_ENROLLMENT_WEIGHT', 4),
+    dispatchConcurrency: integer('VOICEPRINT_DISPATCH_CONCURRENCY', 6),
     url: url.origin, token, consentVersion, asrEnabled,
     target: voiceprintTarget(env), connection: voiceprintConnection(env),
     policy: { threshold: score('VOICEPRINT_THRESHOLD'), margin: score('VOICEPRINT_MARGIN') },

@@ -22,6 +22,8 @@ import type { TaskMetrics } from '../plugins/metrics.js';
 import type { Dependencies } from '../plugins/dependencies.js';
 import { VoiceprintJobs } from '../modules/voiceprint/jobs.js';
 import { VoiceprintAssociation } from '../modules/voiceprint/association.js';
+import { VoiceprintMatchJobs } from '../modules/voiceprint/match-jobs.js';
+import { voiceprintMatchKind } from '../modules/voiceprint/model.js';
 import { createVoiceprints } from '../modules/voiceprint/matching.js';
 
 interface WorkerDependencies {
@@ -80,19 +82,26 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
   const capacity = compute ? { compute, ackFallback: pools.audio, reportGpu, gpuCache } : pools.audio;
   const voice = config.voiceprint && createVoiceprints(config.voiceprint, pool);
   const association = voice && config.voiceprint?.asrEnabled ? new VoiceprintAssociation(voice.matching) : undefined;
+  const store = new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config), config.voiceprint?.asrEnabled);
+  const storageBucket = config.storageAliyunOss?.bucket ?? config.storageS3?.bucket;
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,
     new FunAsrClient({ apiToken: settings.apiToken, uploadTimeoutMs: settings.uploadTimeoutMs, strictTaskNotFound: Boolean(pools.audio) }),
-    storage, config.storageDriver, config.storageAliyunOss?.bucket ?? config.storageS3?.bucket,
-    new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config), config.voiceprint?.asrEnabled),
-    new BillingService(pool, config),
-    association, logger) : undefined;
+    storage, config.storageDriver, storageBucket, store, new BillingService(pool, config),
+    Boolean(association), logger) : undefined;
+  const enroll = voice && config.storageAliyunOss &&
+    new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion);
+  const match = new VoiceprintMatchJobs(pool, store, storage, config.storageDriver, storageBucket, association);
   const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
   return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck, undefined, voice && {
-    jobs: config.storageAliyunOss && new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion),
+    jobs: {
+      execute: (attempt, engine) => attempt.task.kind === voiceprintMatchKind
+        ? match.execute(attempt, engine)
+        : enroll ? enroll.execute(attempt, engine) : engine.fail(attempt, 'VOICEPRINT_SERVICE_UNAVAILABLE', false),
+    },
     async cleanup() {
       await voice.roster.revokeDeletedAccounts();
       await voice.roster.cleanup();
     },
-    close: () => voice.store.close(),
+    async close() { await Promise.all([association?.close(), voice.store.close()]); },
   });
 }

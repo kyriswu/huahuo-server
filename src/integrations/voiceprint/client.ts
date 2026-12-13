@@ -9,6 +9,23 @@ export const unknownSpeaker: Decision = Object.freeze({ status: 'unknown', perso
 // Leave room in the provider's 8 MiB multipart limit for templates and framing.
 export const maxClipBytes = 7 * 1024 * 1024;
 
+export class VoiceprintBusy extends DomainError {
+  constructor(readonly retryAfterMs = 1000) { super(429, 'VOICEPRINT_SERVICE_BUSY'); }
+}
+
+export function voiceprintBusyDelay(error: unknown) {
+  if (!(error instanceof DomainError) || error.code !== 'VOICEPRINT_SERVICE_BUSY') return undefined;
+  // Stagger requests when several Worker slots hit the same busy inference process.
+  const requested = error instanceof VoiceprintBusy ? error.retryAfterMs : 1000;
+  return Math.max(250, requested) + Math.floor(Math.random() * 250);
+}
+
+function retryAfter(header: string | null) {
+  if (!header) return;
+  const delay = /^\d+$/u.test(header) ? Number(header) * 1000 : Math.max(0, Date.parse(header) - Date.now());
+  if (Number.isSafeInteger(delay)) return Math.min(300_000, delay);
+}
+
 export class VoiceprintClient {
   private readonly http: ServiceHttpClient;
   constructor(private readonly url: string, private readonly token: string, fetchImpl?: typeof fetch) {
@@ -23,7 +40,7 @@ export class VoiceprintClient {
         if (response.status === 422) throw new DomainError(422, 'VOICEPRINT_AUDIO_REJECTED');
         if (response.status === 413) throw new DomainError(413, 'VOICEPRINT_AUDIO_TOO_LARGE');
         if (response.status === 409) throw new DomainError(409, 'VOICEPRINT_MODEL_MISMATCH');
-        if (response.status === 429) throw new DomainError(429, 'VOICEPRINT_SERVICE_BUSY');
+        if (response.status === 429) throw new VoiceprintBusy(retryAfter(response.headers.get('retry-after')));
         if (!response.ok) throw new DomainError(503, 'VOICEPRINT_SERVICE_UNAVAILABLE');
         const data = await readJsonResponse(response, 16_384)
           .catch(() => { throw new DomainError(502, 'VOICEPRINT_RESPONSE_INVALID'); });

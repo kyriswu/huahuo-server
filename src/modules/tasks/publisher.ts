@@ -22,6 +22,7 @@ export class QueuePublisher implements TaskPublisher {
   }
 
   async publish(delivery: Delivery) {
+    if (delivery.queue === 'voiceprint') return;
     const queue = this.queues.get(delivery.queue)!;
     const existing = await queue.getJob(delivery.id);
     if (existing) {

@@ -6,6 +6,16 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 
 启用关联时，在 API 和 Worker 同时设置 `VOICEPRINT_ASR_ENABLED=true`，两端填写相同的 `VOICEPRINT_BASE_URL`、`VOICEPRINT_API_TOKEN` 以及经目标设备录音标定的 `VOICEPRINT_THRESHOLD` 和 `VOICEPRINT_MARGIN`。App 录入要求 API 和 Worker 同时配置阿里云 OSS、模型、阈值、分差和 Milvus，授权版本保持一致。设置 `VOICEPRINT_ASR_ENABLED=false` 时仍可录入、重录和清理样本。录入调用方确认授权后传入当前 `VOICEPRINT_CONSENT_VERSION`，默认 `v1`。
 
+## Worker 派工
+
+录入和转写后的匹配共享声纹推理服务。Worker 在 PostgreSQL 中领取任务。两类都在排队时，每派出 4 次录入就派出 1 次匹配。同类先到先取，只有一类有待办时可用满空闲名额。每次匹配处理一个说话人并保存进度。ASR 先提交正文，匹配任务随后补充说话人。
+
+迁移 `0040`、`0041` 后，`VOICEPRINT_ENROLLMENT_WEIGHT` 默认 4，`VOICEPRINT_DISPATCH_CONCURRENCY` 默认 6，两项范围均为 1～32。Worker 共享数据库中的在途限额，初始 2，实际取共享限额和本进程配置上限的较小值。繁忙时限额减半，最低 1。用满名额并成功完成任务后，每 15 秒最多增加 1 个名额。调度顺序独立于 Pod 数量。
+
+容量不足按服务的 `Retry-After` 退避。依赖故障保留任务 ID、样本引用和匹配进度，按指数退避重试，延迟上限两分钟，首次故障超过一天后上限十五分钟。用户撤权、无效录入按业务规则收尾。匹配首次计算说话人片段后保存计划，同一转写中失败的说话人排到其余说话人之后补试。重试原因记录于 `task_attempts.error_code`。用 `task_oldest_waiting_seconds` 和 `task_pending` 观察积压，持续增加时检查最近的尝试与依赖状态。
+
+测试 ACK 可用一次短维护窗口。暂停新任务，排空或停下旧 Worker 和 Scheduler，核对增量迁移与派工行，更新 Worker、Scheduler、API 和 Admin 后恢复接流。新版 Worker 可领取旧 content 队列中的录入。创建匹配任务与固定链接临时音频在同一事务提交。旧清理器跳过固定音频，新清理器在匹配终态释放。全面回退前排空匹配待办并让新版清理器完成释放，保留新增表列。
+
 ## App 声纹管理（2026-12-11）
 
 客户端使用 Bearer 登录态。所有写请求需要 `Idempotency-Key`，同一操作重试时复用原键。重录、改名和删除还要通过 `If-Match` 传入名单中的 `version`，版本冲突时返回 412，重新读取名单后再操作。
@@ -22,7 +32,7 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 1. 每个账号最多 5 人，其中本人最多 1 人。已登录的有效账号均可管理声纹，列表中的 `eligible` 固定返回 `true`。无会员记录的账号首次打开开关时，沿用已有的免费账号记录初始化逻辑保存偏好。
 2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 15 秒，有效语音至少 5 秒。
 3. 新增和重录返回 HTTP 202 及 `data.task`。通过 `GET /api/v1/tasks/:taskId` 查询，或用 `POST /api/v1/tasks/:taskId/cancel` 取消。成功后刷新名单。临时故障由 Worker 自动重试，任务最终失败或取消后重新上传样本发起新任务。
-4. `content` 队列的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
+4. 声纹任务的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
 5. `effective` 要求用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
 
 ### 表结构
@@ -61,7 +71,7 @@ Compose 的 Worker 将录音暂存在挂载于 `/tmp` 的本机磁盘卷。每�
 
 ## 测试环境分阶段发布
 
-首阶段只部署代码及 `0032`。在 API 与 Worker 的实际环境中确认模型地址为空、自动关联关闭，迁移前检查旧结构和历史任务。模型未配置时录入请求返回 `503 VOICEPRINT_SERVICE_UNAVAILABLE`，样本未被认领，也不投递新任务。测试 ACK 依次更新 Worker、Scheduler、API 和 Admin，保留 H5。部署后启用录入需要另行核对模型、集合、授权和阈值。隔离真实 Milvus 专项补测上述关停行为后通过 16 项，配置脚本的 8 组用例通过。
+首阶段只部署代码及 `0032`。在 API 与 Worker 的实际环境中确认模型地址为空、自动关联关闭，迁移前检查旧结构和历史任务。模型未配置时录入请求返回 `503 VOICEPRINT_SERVICE_UNAVAILABLE`，样本未被认领，也不投递新任务。测试 ACK 先更新 Scheduler 并等旧调度实例退出，再更新 Worker、API 和 Admin，保留 H5。部署后启用录入需要另行核对模型、集合、授权和阈值。隔离真实 Milvus 专项补测上述关停行为后通过 16 项，配置脚本的 8 组用例通过。
 
 ## 初版测试记录
 

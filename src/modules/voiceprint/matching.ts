@@ -1,3 +1,4 @@
+import { DomainError } from '../../lib/domain-error.js';
 import type pg from 'pg';
 import type { VoiceprintConfig } from '../../config/voiceprint.js';
 import { VoiceprintClient, unknownSpeaker, type Decision } from '../../integrations/voiceprint/client.js';
@@ -19,24 +20,34 @@ export class VoiceprintMatching {
   async roster(userId: string, people?: readonly string[], signal?: AbortSignal): Promise<Roster> {
     const modelId = await this.inference.model(signal);
     const refs = await this.state.read(this.pool, userId, modelId, people);
-    return { modelId, refs, candidates: await this.store.candidates(userId, modelId, refs) };
+    return { modelId, refs, candidates: await this.candidates(userId, modelId, refs) };
   }
 
   private async authorizedRefs(db: pg.Pool | pg.PoolClient, userId: string, modelId: string) {
-    return (await db.query<AuthorizedTemplate>(`SELECT t.template_id AS id,t.person_id AS "personId",
-        p.version,p.display_name AS "displayName"
+    const { rows } = await db.query<AuthorizedTemplate & { compatible: boolean }>(`SELECT t.template_id AS id,
+        t.person_id AS "personId",p.version,p.display_name AS "displayName",t.model_id=$2 AS compatible
       FROM voiceprint_templates t JOIN voiceprint_people p USING (user_id,person_id)
       JOIN users u ON u.id=t.user_id
-      WHERE t.user_id=$1 AND t.model_id=$2 AND t.state='active' AND p.consent_version=$3
+      WHERE t.user_id=$1 AND t.state='active' AND p.consent_version=$3
         AND u.status='active' AND u.deleted_at IS NULL ORDER BY t.template_id`,
-    [userId, modelId, this.consentVersion])).rows;
+    [userId, modelId, this.consentVersion]);
+    const refs = rows.filter(row => row.compatible);
+    const covered = new Set(refs.map(ref => ref.personId));
+    if (rows.some(row => !covered.has(row.personId))) throw new DomainError(409, 'VOICEPRINT_MODEL_MISMATCH');
+    return refs;
+  }
+
+  private async candidates(userId: string, modelId: string, refs: TemplateRef[]) {
+    const candidates = await this.store.candidates(userId, modelId, refs);
+    if (candidates.length !== refs.length) throw new DomainError(503, 'VOICEPRINT_TEMPLATES_INCOMPLETE');
+    return candidates;
   }
 
   async authorizedRoster(userId: string, signal?: AbortSignal): Promise<AuthorizedRoster> {
     if (!await voiceprintEnabled(this.pool, userId)) return { modelId: '', refs: [], candidates: [] };
     const modelId = await this.inference.model(signal);
     const refs = await this.authorizedRefs(this.pool, userId, modelId);
-    return { modelId, refs, candidates: await this.store.candidates(userId, modelId, refs) };
+    return { modelId, refs, candidates: await this.candidates(userId, modelId, refs) };
   }
 
   async stillAuthorized(tx: pg.PoolClient, userId: string, roster: AuthorizedRoster) {

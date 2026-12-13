@@ -1,3 +1,4 @@
+import type { VoiceprintCapabilities } from '../voiceprint/dispatch.js';
 import type { ChatJobs } from '../chat/jobs.js';
 import { chatKind } from '../chat/model.js';
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
@@ -22,7 +23,7 @@ import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
 import { allowPositioningRetry, type PositioningJobs } from '../basic-positioning/jobs.js';
 import type { VoiceprintJobs } from '../voiceprint/jobs.js';
-import { enrollmentKind } from '../voiceprint/model.js';
+import { enrollmentKind, voiceprintMatchKind } from '../voiceprint/model.js';
 import type { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export type { Attempt, TaskStepOutcome } from './execution.js';
 export class TaskEngine {
@@ -48,8 +49,9 @@ export class TaskEngine {
  ){}
  private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
- async claim(id:string,owner:string):Promise<Attempt|null>{return this.transaction(async tx=>{
+ async claim(id:string,owner:string,skipVoiceprint=false):Promise<Attempt|null>{return this.transaction(async tx=>{
   const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t WHERE id=$1 AND available_at<=now()
+   AND queue<>'voiceprint' AND (NOT $4::boolean OR kind<>$5)
    AND (kind<>$2 OR ($3::boolean AND external_reference='funasr:'||id::text)) AND (
    (state IN ('queued','retry_scheduled') AND external_state='none') OR
    (state IN ('waiting_external','reconciling','cancel_requested') AND (lease_until IS NULL OR lease_until<now()) AND (
@@ -57,7 +59,43 @@ export class TaskEngine {
     (kind='processing.node-start' AND external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     kind=$2))
-  ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.asr)]);const t=r.rows[0];if(!t)return null;
+  ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.asr),skipVoiceprint,enrollmentKind]);
+  return r.rows[0] ? this.claimLocked(tx,r.rows[0],owner) : null;
+ });}
+ async claimVoiceprint(owner: string, weight: number, ceiling: number, capabilities: VoiceprintCapabilities): Promise<Attempt | null> {
+  return this.transaction(async tx => {
+   const { rows: [cursor] } = await tx.query<{ enrollments_since_match: number; capacity: number; paused: boolean }>(
+    `SELECT enrollments_since_match,least(inflight_limit,$1) AS capacity,resume_after>now() AS paused
+     FROM voiceprint_dispatch WHERE id=true FOR UPDATE`, [ceiling]);
+   if (!cursor) throw new Error('VOICEPRINT_DISPATCH_CURSOR_MISSING');
+   if (cursor.paused) return null;
+   const running = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM tasks
+     WHERE state='running' AND kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND lease_until>now()`);
+   if (running.rows[0]!.count >= cursor.capacity) return null;
+   const streak = cursor.enrollments_since_match;
+   const kinds = streak >= weight ? [voiceprintMatchKind,enrollmentKind] : [enrollmentKind,voiceprintMatchKind];
+   for (const kind of kinds) {
+    if (kind === voiceprintMatchKind ? !capabilities.match : !capabilities.enroll) continue;
+    const { rows: [task] } = await tx.query<TaskRow>(`
+     SELECT * FROM tasks WHERE kind=$1 AND kind IN ('voiceprint.enroll','voiceprint.match-transcript')
+       AND (state IN ('queued','retry_scheduled') OR (kind='voiceprint.match-transcript' AND state='waiting_external'))
+       AND external_state='none' AND available_at<=now()
+     ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,[kind]);
+    if (!task) continue;
+    const attempt = await this.claimLocked(tx,task,owner);
+    if (attempt) {
+     await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1 WHERE id=true',
+      [kind===enrollmentKind ? Math.min(streak+1,weight) : 0]);
+     attempt.voiceprintAtCapacity = running.rows[0]!.count + 1 === cursor.capacity;
+     attempt.voiceprintCeiling = ceiling;
+    }
+    return attempt;
+   }
+   return null;
+  });
+ }
+ private async claimLocked(tx:pg.PoolClient,t:TaskRow,owner:string):Promise<Attempt|null>{
+  const id=t.id;
   const continuation=Boolean(parserRequestId(t.external_reference))||
    t.kind===linkExtractionKind&&t.state==='waiting_external'||
    t.kind==='processing.node-start'&&t.attempt_no>0||
@@ -66,7 +104,31 @@ export class TaskEngine {
   const updated=await tx.query<TaskRow>("UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,version=version+1,lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond' WHERE id=$1 RETURNING *",[id,owner,this.leaseMs,continuation?1:0]);
   const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no};
- });}
+ }
+ async yieldVoiceprint(a: Attempt, delayMs: number, apply?: (tx: pg.PoolClient) => Promise<void>, fault?: string) {
+  const deferred = await this.transaction(async tx => {
+   const task = await lockOwnedAttemptTx(tx,a);
+   if (!task) return false;
+   if (apply) await apply(tx);
+   if (fault === 'VOICEPRINT_SERVICE_BUSY' || fault === 'VOICEPRINT_SERVICE_UNAVAILABLE') {
+    await tx.query(`UPDATE voiceprint_dispatch SET inflight_limit=greatest(1,inflight_limit/2),
+      resume_after=greatest(resume_after,now()+$1*interval '1 millisecond'),
+      probe_after=now()+interval '15 seconds' WHERE id=true`, [Math.min(delayMs, 30_000)]);
+   }
+   await tx.query(`UPDATE tasks SET state=$3,resume_count=resume_count+1,
+     lease_owner=NULL,lease_until=NULL,version=version+1,available_at=now()+$2*interval '1 millisecond',
+     error_code=NULL,retryable=false,
+     voiceprint_failure_since=CASE WHEN nullif($4::text,'VOICEPRINT_SERVICE_BUSY') IS NULL THEN voiceprint_failure_since ELSE coalesce(voiceprint_failure_since,now()) END,
+     voiceprint_failures=voiceprint_failures+CASE WHEN nullif($4::text,'VOICEPRINT_SERVICE_BUSY') IS NULL THEN 0 ELSE 1 END
+     WHERE id=$1`,[task.id,delayMs,task.kind===voiceprintMatchKind?'waiting_external':'queued',fault??null]);
+   await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",
+    [task.id,a.attempt,fault??null]);
+   await event(tx,task.id);
+   return true;
+  });
+  a.stepOutcome=deferred?'deferred':'stale';
+  return false;
+ }
  async heartbeat(a:Attempt){const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
   SELECT id,lease_owner,version,attempt_no,state,lease_until FROM tasks WHERE id=$1 FOR UPDATE
  ) UPDATE tasks t SET lease_until=clock_timestamp()+$5*interval '1 millisecond' FROM locked l
@@ -75,6 +137,9 @@ export class TaskEngine {
  async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.transaction(async tx=>{
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return false;
   if(apply)await apply(tx);
+  if(a.voiceprintAtCapacity) await tx.query(`UPDATE voiceprint_dispatch
+    SET inflight_limit=least(inflight_limit+1,$1),probe_after=now()+interval '15 seconds'
+    WHERE id=true AND probe_after<=now() AND resume_after<=now() AND inflight_limit<$1`,[a.voiceprintCeiling]);
   const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
   await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
   await finalizeTaskTx(tx,t,{state:'succeeded',resultId},async()=>{
@@ -99,7 +164,7 @@ export class TaskEngine {
    await finalizeUnsuccessfulTaskTx(tx,t,{state,errorCode:code,retryable:retryable || manualRetry || (outline && code==='AUTH_SESSION_EXPIRED')});
   }
   else{
-   await tx.query("UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$5*interval '1 millisecond' WHERE id=$1",[t.id,state,code,retryable,delay]);
+   await tx.query("UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$5*interval '1 millisecond' WHERE id=$1",[t.id,retry&&t.kind===voiceprintMatchKind?'waiting_external':state,code,retryable,delay]);
    if(retry)await enqueueIntent(tx,t.id,delay);await event(tx,t.id);
   }
   return {applied:true,result:state==='reconciling'?null:'failure' as TaskResult,stepOutcome:(state==='failed'?'recorded':state) as TaskStepOutcome};
@@ -148,7 +213,7 @@ export class TaskEngine {
    if(!this.positioning)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',false);
    return this.positioning.execute(a,this);
   }
-  if(a.task.kind===enrollmentKind){
+  if(a.task.kind===enrollmentKind || a.task.kind===voiceprintMatchKind){
    if(!this.voiceprints)return this.fail(a,'VOICEPRINT_SERVICE_UNAVAILABLE',false);
    return this.voiceprints.execute(a,this);
   }
