@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error Release tooling uses dependency-free JavaScript.
-import { testReleaseIntent, readTestReleaseReadiness, formatTestReleaseSummary, maintenanceRequest, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
+import { testReleaseIntent, readTestReleaseReadiness, formatTestReleaseSummary, maintenanceRequest, requestedReleaseContext, resolveTestReleaseTrigger, verifyVoiceprintCi } from '../../scripts/release/test-release-trigger.mjs';
 const repo = 'kyriswu/huahuo-server', control = 'a'.repeat(40), target = 'b'.repeat(40);
 const voiceprintRun = { id: 31, head_sha: target, head_branch: 'test', event: 'push', path: '.github/workflows/voiceprint-ci.yml',
   status: 'completed', conclusion: 'success', head_repository: { full_name: repo } };
@@ -19,6 +19,21 @@ function fixture(files: { filename: string; previous_filename?: string; status?:
   return { pr, read };
 }
 describe('native test deployment intent (read-only API fixtures)', () => {
+  it('pins recovery to the supplied test SHA and stops when test moves', async () => {
+    const env = { GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_REF: 'refs/heads/main', GITHUB_SHA: control, REQUESTED_OPERATION: 'recover' };
+    expect((await requestedReleaseContext(env)).expectedTargetSha).toBeUndefined();
+    await expect(requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: 'test' }))
+      .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+    const pinned = await requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target });
+    expect(pinned.expectedTargetSha).toBe(target);
+    const request = async (url: string) => ({ ok: true, json: async () => url.endsWith('/main')
+      ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
+      : { ref: 'refs/heads/test', object: { type: 'commit', sha: 'c'.repeat(40) } } });
+    await expect(resolveTestReleaseTrigger(pinned, 'synthetic-token', request))
+      .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+  });
+
   it('rejects the retired confirmation operation even from the owner', () => {
     const dispatch = { ...context(), eventName: 'workflow_dispatch' };
     const confirmation = { REQUESTED_OPERATION: 'confirm-maintenance', GITHUB_ACTOR_ID: '5120703', GITHUB_ACTOR: 'kyriswu',

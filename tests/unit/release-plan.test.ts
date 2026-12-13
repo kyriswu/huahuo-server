@@ -35,6 +35,17 @@ describe('reviewed release plan', () => {
   });
   afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
+  it.each(['admin', 'h5'] as const)('requires %s for an unshipped page change from an earlier commit', async role => {
+    await put(role + '-ui/src/main.ts', 'export const title = "new";');
+    commit();
+    plan.services = ['worker'];
+    await save();
+    commit();
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_' + role.toUpperCase() + '_REQUIRED');
+    plan.services.push(role);
+    await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ serviceCount: 2 });
+  });
+
   it('accepts a code-only release and reports only bounded metadata', async () => {
     await put('src/app.ts', 'export const version = 2;\n'); const revision = commit(); await save();
     expect(await validateReleasePlan(await readReleasePlan(root), root)).toEqual({ id: plan.id, baseRevision: base, revision,

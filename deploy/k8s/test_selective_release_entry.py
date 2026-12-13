@@ -156,6 +156,7 @@ is_verifier = Path(__file__).name == "verify-candidate.py"
 if is_verifier:
     parser.add_argument("--services", nargs="+", choices=("worker", "scheduler", "api-server", "admin", "h5"))
     parser.add_argument("--rollout-existing", action="store_true", required=True)
+    parser.add_argument("--check-external", action="store_true")
     parser.add_argument("--rollout-deadline", type=int, required=True)
     parser.add_argument("--expected-db-host", required=True)
     parser.add_argument("--expected-db-port", required=True)
@@ -169,6 +170,7 @@ args = parser.parse_args()
 expected_image = os.environ["HUAHUO_TEST_ACR_REPOSITORY"] + "@" + os.environ["FAKE_RELEASE_DIGEST"]
 assert args.context == "offline-test" and args.image == expected_image
 if is_verifier:
+    assert args.check_external == (os.environ.get("FAKE_EXPECT_EXTERNAL") == "true")
     assert (args.expected_db_host, args.expected_db_port, args.expected_database) == ("offline.db.invalid", "5432", "offline_test")
     # Preserve the existing verifier CLI contract: absence of --services means
     # the four database roles. H5 belongs to the separate child entry.
@@ -292,6 +294,17 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(actual, receipt)
         self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
         self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
+
+    def test_forwards_declared_external_checks_without_changing_service_selection(self):
+        self.initial_record(legacy=False)
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        data[H5_SHA]["plan"]["services"] = ["worker"]
+        data[H5_SHA]["plan"]["dependencies"] = [{"name": "offline-dependency"}]
+        fixture.write_text(json.dumps(data))
+        self.env["FAKE_EXPECT_EXTERNAL"] = "true"
+        self.release(H5_SHA, H5_DIGEST)
+        self.assertEqual(json.loads((self.state / "last-release.json").read_text())["updatedRoles"], ["worker"])
 
     def test_wrong_registry_stops_before_credentials_or_build(self):
         for repository in ("fixture/server", "docker.io/fixture/server"):

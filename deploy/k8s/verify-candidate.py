@@ -701,6 +701,8 @@ def main():
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--bootstrap-empty-db", action="store_true", help="Initialize and deploy to an explicitly bound fresh test database")
     release_mode.add_argument("--rollout-existing", action="store_true", help="Verify and update existing test Deployments by digest")
+    parser.add_argument("--check-external", action="store_true",
+                        help="Run the reviewed plan's external checks even when API is not updated")
     parser.add_argument("--automatic-migrations", type=migration_versions,
                         help="Versions declared by a reviewed compatible rollout plan")
     parser.add_argument("--membership-maintenance", action="store_true", help="Perform the approved membership maintenance cutover")
@@ -760,7 +762,7 @@ def main():
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
                             allowed_migrations=[28, 29, 30] if maintenance else args.automatic_migrations or (),
                             maintenance=maintenance)
-        if "api" in runtime_checks:
+        if args.check_external or "api" in runtime_checks:
             check(args.context, "api", "external", pods["api"], maintenance=maintenance)
         if maintenance:
             release_membership_maintenance(args.context, deployments, workloads, pods, target, history,

@@ -171,11 +171,13 @@ class ExistingRolloutTest(unittest.TestCase):
                     self.assertEqual(progress["deployments"], expected)
 
     def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
-                    automatic=False, migration_fails=False, remaining=450):
+                    automatic=False, migration_fails=False, remaining=450, check_external=False, external_fails=False):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
         if services is not None:
             arguments += ["--services", *services]
+        if check_external:
+            arguments += ["--check-external"]
         if automatic:
             arguments += ["--automatic-migrations", "[28,29,30]", "--rollout-deadline",
                           str(int(release.time.time()) + remaining)]
@@ -183,6 +185,8 @@ class ExistingRolloutTest(unittest.TestCase):
         def check(context, role, stage, pod, *args, **kwargs):
             cluster.events.append(f"gate:{role}/{stage}")
             self.assertEqual(pod["containers"][0]["image"], NEW)
+            if external_fails and stage == "external":
+                raise release.VerificationError("external dependency unavailable")
             if block_gate and stage == "db-preflight":
                 raise release.VerificationError("database has pending migrations")
             if concurrent_change and (role, stage) == ("admin", "runtime"):
@@ -281,6 +285,22 @@ class ExistingRolloutTest(unittest.TestCase):
 
         self.assertEqual(cluster.live, before)
         self.assertFalse(any(event.startswith(("dry:", "patch:")) for event in cluster.events))
+
+    def test_external_checks_run_before_worker_only_rollout(self):
+        for external_fails in (False, True):
+            with self.subTest(external_fails=external_fails):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+                result = self.run_rollout(cluster, services=("worker",), check_external=True,
+                                          external_fails=external_fails)
+                self.assertIn("gate:api/external", cluster.events)
+                self.assertEqual(cluster.live["api"], before["api"])
+                if external_fails:
+                    self.assertEqual(result, 1)
+                    self.assertEqual(cluster.live, before)
+                else:
+                    self.assertEqual(result, 0)
+                    self.assertLess(cluster.events.index("gate:api/external"), cluster.events.index("patch:worker"))
 
     def test_admin_only_release_preserves_every_unselected_deployment(self):
         cluster = FakeCluster()

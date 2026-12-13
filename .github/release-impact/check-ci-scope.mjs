@@ -1,0 +1,68 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const planPath = 'scripts/release/plan.json';
+const releaseTests = new Map([
+  ['build-and-push.sh', 'test_build_and_push.py'],
+  ['release-h5.py', 'test_h5_release.py'],
+  ['release-state.py', 'test_release_state.py'],
+  ['verify-candidate.py', 'test_verify_candidate.py'],
+]);
+
+function docsOnly(path) {
+  return path.startsWith('docs/') && path.endsWith('.md');
+}
+
+function hasReleaseTest(path, exists) {
+  if (!path.startsWith('deploy/k8s/')) return false;
+  const file = path.slice('deploy/k8s/'.length);
+  const test = releaseTests.get(file) ?? (Array.from(releaseTests.values()).includes(file) ? file : undefined);
+  return test !== undefined && exists(`deploy/k8s/${test}`);
+}
+
+export function ciScope(paths, exists = existsSync, backfillReference = null) {
+  if (!paths?.length || paths.includes(backfillReference)) return 'full';
+  if (paths.every(docsOnly)) return 'docs';
+  if (paths.every(path => docsOnly(path) || hasReleaseTest(path, exists))) return 'release';
+  return 'full';
+}
+
+export function reviewTestChanges(paths) {
+  const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
+    || (path.startsWith('src/') && path !== 'src/release/plan.ts')
+    || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))
+    || /^\.env(?:\.[^/]+)?\.example$/.test(path)
+    || ['.dockerignore', 'compose.yaml', 'Dockerfile', 'package.json', 'pnpm-lock.yaml',
+      'scripts/healthcheck.mjs', 'scripts/clean-build.mjs', 'scripts/rag-consistency.mjs'].includes(path)
+    || path.startsWith('scripts/release/changes/'));
+  if (application && !paths.includes(planPath)) {
+    throw new Error('业务改动须更新 scripts/release/plan.json。');
+  }
+}
+
+function changedPaths(base) {
+  if (!/^[a-f0-9]{40}$/.test(base ?? '')) return;
+  try {
+    const options = { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] };
+    execFileSync('git', ['merge-base', '--is-ancestor', base, 'HEAD'], options);
+    return execFileSync('git', ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', base, 'HEAD', '--'], options)
+      .split('\0').filter(Boolean);
+  } catch {
+    // An unavailable comparison base always requires the full suite.
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const paths = changedPaths(process.env.CI_DIFF_BASE);
+    if (process.env.CI_TARGET_BRANCH === 'test' && paths) {
+      reviewTestChanges(paths);
+    }
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths, existsSync, plan.backfill?.reference)}\n`);
+  } catch (error) {
+    console.error(`::error::${error.message}`);
+    process.exitCode = 1;
+  }
+}

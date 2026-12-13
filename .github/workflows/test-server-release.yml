@@ -13,7 +13,7 @@ on:
         default: recover
         options: [recover, maintenance]
       candidate_sha:
-        description: '维护填写完整 test SHA；发起维护时须确认独立写入已暂停'
+        description: '填写完整 test SHA。恢复留空时使用当前 test HEAD。维护必填，并须确认独立写入已暂停'
         type: string
   workflow_run:
     workflows: [检查并测试服务端代码]

@@ -42,6 +42,8 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     digests = state.get("roleDigests", {item: state["digest"] for item in expected})
     require(isinstance(digests, dict) and set(digests) == set(expected)
             and all(valid(DIGEST, value) for value in digests.values()))
+    dependencies = plan.get("dependencies", [])
+    require(isinstance(dependencies, list))
     migrations = plan["database"]["migrations"]
     require(isinstance(migrations, list) and all(valid(MIGRATION, item) for item in migrations))
     require(not migrations or set(SERVICES[:-1]).issubset(services))
@@ -78,6 +80,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
         if change["operation"] != "remove" or change["required"]:
             require(all(item == "migrate" or item in services for item in targets))
     return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "automaticMigrations": automatic_migrations,
+            "checkExternal": bool(dependencies),
             "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
 
 
