@@ -1,4 +1,6 @@
-export interface GpuWaitingJob {
+import type { FunAsrDevice } from '../../integrations/funasr-compute/types.js';
+
+export interface WaitingAsrJob {
   task_id: string;
   created_at: Date;
   gpu_enqueued_at: Date;
@@ -8,26 +10,38 @@ export interface GpuWaitingJob {
 export const gpuShortAudioSeconds = 600;
 export const gpuShortTargetSeconds = 120;
 
-export function gpuWorkSeconds(audioSeconds: number | null) {
-  return audioSeconds === null ? 60 : 5 + audioSeconds / 15;
+export function asrWorkSeconds(audioSeconds: number | null, device: FunAsrDevice) {
+  if (audioSeconds === null) return device === 'cpu' ? 120 : 60;
+  return 5 + audioSeconds / (device === 'cpu' ? 8 : 15);
 }
 
-function project(work: GpuWaitingJob[], availability: number[]) {
-  const slots = [...availability];
+export interface AsrSlot {
+  device: FunAsrDevice;
+  availableIn: number;
+}
+
+function project(work: WaitingAsrJob[], availability: AsrSlot[]) {
+  const slots = availability.map(slot => ({ ...slot }));
   return work.map(job => {
-    const start = Math.min(...slots);
-    const finish = start + gpuWorkSeconds(job.gpu_audio_seconds);
-    slots[slots.indexOf(start)] = finish;
+    let selected = slots[0]!;
+    let finish = selected.availableIn + asrWorkSeconds(job.gpu_audio_seconds, selected.device);
+    for (const slot of slots) {
+      const candidate = slot.availableIn + asrWorkSeconds(job.gpu_audio_seconds, slot.device);
+      if (candidate < finish) { selected = slot; finish = candidate; }
+    }
+    const start = selected.availableIn;
+    selected.availableIn = finish;
     return { start, finish };
   });
 }
 
 /** Jobs arrive in dispatch order. Availability is in seconds from this observation. */
-export function needsExtraGpu(work: GpuWaitingJob[], availability: number[], allOverEstimate: boolean, now: number) {
+export function needsExtraCompute(work: WaitingAsrJob[], availability: AsrSlot[], allOverEstimate: boolean, now: number) {
   if (!work.length || !availability.length) return false;
   if (allOverEstimate && work[0]!.gpu_enqueued_at.getTime() <= now - 120_000) return true;
   const expected = project(work, availability);
-  const expanded = project(work, [...availability, 90]);
+  // The next round always tries GPU first. The CPU fallback is considered only if both GPU batches fail.
+  const expanded = project(work, [...availability, { device: 'cuda:0', availableIn: 90 }]);
   return work.some((job, i) => {
     const age = (now - job.created_at.getTime()) / 1000;
     const audio = job.gpu_audio_seconds;

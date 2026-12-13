@@ -33,7 +33,7 @@ export type ComputeStatus = Static<typeof ComputeStatusSchema>;
 export const AcsComputeStatusSchema = Type.Object({
   namespace: Type.String({pattern:'^[a-z0-9][a-z0-9-]{0,62}$'}),
   models: Type.Array(Type.String({pattern:'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$'}), { minItems: 1, maxItems: maxAcsGpuHardwareCandidates }),
-  candidateCount: Type.Integer({ minimum: 1, maximum: 2 * maxAcsGpuHardwareCandidates }),
+  candidateCount: Type.Integer({ minimum: 1, maximum: 2 * maxAcsGpuHardwareCandidates + 1 }),
   batchSize: Type.Integer({ minimum: 1, maximum: maxAcsGpuHardwareCandidates }),
   scheduleTimeoutSeconds: Count,
   startupTimeoutSeconds: Count,

@@ -152,6 +152,17 @@ describe('FunASR compute configuration', () => {
     expect(() => configure([{ ...ordinary, qos: 'spot' }])).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CANDIDATES_JSON');
   });
 
+  it('requires a pinned CPU image and an explicit ACS pool limit for mixed capacity', () => {
+    const cpuImage = 'registry.example/nano-cpu@sha256:' + '2'.repeat(64);
+    const mixed = { ...acsEnvironment, FUNASR_API_TOKEN: 'fixture-token',
+      FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://api.example.test', FUNASR_COMPUTE_CPU_IMAGE: cpuImage };
+    const read = (overrides: Record<string, string>) => loadFunAsrWorkflowConfig('worker', { ...mixed, ...overrides }, 'disabled');
+    expect(read({ FUNASR_COMPUTE_MAX_PODS: '5' })).toMatchObject({ maxComputePods: 5, compute: { options: { cpuImage } } });
+    expect(() => read({})).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_MAX_PODS');
+    expect(() => read({ FUNASR_COMPUTE_MAX_PODS: '6' })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_MAX_PODS');
+    expect(() => read({ FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/nano-cpu:latest' })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CPU_IMAGE');
+  });
+
   it('accepts certificate paths and validates configured candidate identities', () => {
     expect(loadFunAsrComputeConfig({
       ...acsEnvironment,

@@ -25,7 +25,7 @@ import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrat
 import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
-import { gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
+import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
@@ -324,7 +324,7 @@ async function workflow(early: boolean, longRecording = false) {
 interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
-  maxGpuPods?: number;
+  maxComputePods?: number; acsCpu?: boolean;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -357,13 +357,14 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS: '60',
     }),
     ...(options.gpuCompute && {
-      FUNASR_COMPUTE_PROVIDER: 'acs', FUNASR_COMPUTE_FALLBACK: 'ack-cpu',
+      FUNASR_COMPUTE_PROVIDER: 'acs', ...(ackNodePool && { FUNASR_COMPUTE_FALLBACK: 'ack-cpu' }),
       FUNASR_COMPUTE_IMAGE: 'registry.test/nano@sha256:' + 'a'.repeat(64),
       FUNASR_COMPUTE_KUBE_API_URL: 'https://kube.test:6443', FUNASR_COMPUTE_KUBE_CA_FILE: '/run/test/ca.crt',
       FUNASR_COMPUTE_KUBE_TOKEN_FILE: '/run/test/token', FUNASR_COMPUTE_NAMESPACE: 'funasr-gpu',
       FUNASR_COMPUTE_API_SECRET_NAME: 'funasr', FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME: 'regcred',
       FUNASR_COMPUTE_POD_CIDRS: '172.16.0.0/16',
-      ...(options.maxGpuPods !== undefined && { FUNASR_COMPUTE_MAX_PODS: String(options.maxGpuPods) }),
+      ...(options.maxComputePods !== undefined && { FUNASR_COMPUTE_MAX_PODS: String(options.maxComputePods) }),
+      ...(options.acsCpu && { FUNASR_COMPUTE_CPU_IMAGE: 'registry.test/nano-cpu@sha256:' + 'b'.repeat(64) }),
     }),
   };
   const apiConfig = loadTestConfig('api-server', {
@@ -1358,7 +1359,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       async status(id) {
         if (lost.has(id)) return { state: 'failed' };
         const provider = providers[allocations.indexOf(id) % 2];
-        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1 } : { state: 'missing' };
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: provider === providers[0] ? 'cuda:0' : 'cpu' }
+          : { state: 'missing' };
       },
       async selectedPodGone(id) { return lost.has(id); },
       async selectedEndpointMatches(id, baseUrl) {
@@ -1366,7 +1368,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       },
       async release(id) { released.add(id); return 'released'; },
     };
-    const scenario = await setupWorkflow(providers[0]!, ack, { gpuCompute: compute, gpuCallbacks: true, maxGpuPods: 2, replicas: 2 });
+    const scenario = await setupWorkflow(providers[0]!, ack,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 2, replicas: 2, acsCpu: true });
     const first = await scenario.enqueue();
     await root.query("UPDATE resources SET meta=jsonb_build_object('durationMs',7200000) WHERE resource_id=$1", [first.resourceId]);
     const second = await scenario.enqueue();
@@ -1408,6 +1411,203 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     await scenario.finish(first);
     await vi.waitFor(() => expect(released.size).toBe(allocations.length), { timeout: 10_000 });
   }, 65_000);
+
+  it('uses an idle ACK CPU slot while a GPU is busy and promptly reuses a freed GPU slot', async () => {
+    const ack = fakeAckNodePool(0);
+    const cpu = await fakeCpuFunAsr(ack);
+    const gpu = await fakeCpuFunAsr(fakeAckNodePool(1));
+    const start = vi.fn<FunAsrCompute['start']>(async () => {});
+    const compute: FunAsrCompute = {
+      start, async status(id) {
+        return start.mock.calls.some(([active]) => active === id) ? { state: 'ready', baseUrl: gpu.base, slots: 1 } : { state: 'missing' };
+      },
+      async release() { return 'released'; },
+    };
+    const scenario = await setupWorkflow(cpu, ack, { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, replicas: 2 });
+    const pending: Awaited<ReturnType<typeof scenario.enqueue>>[] = [];
+    const enqueue = async () => { const task = await scenario.enqueue(); pending.push(task); return task; };
+    async function accepted(provider: typeof cpu, count: number) {
+      await vi.waitFor(async () => {
+        for (const [index, task] of pending.entries()) await scenario.dispatchIfDue(task.taskId, index % 2);
+        expect(provider.accepted).toHaveLength(count);
+      }, { timeout: 10_000, interval: 80 });
+    }
+    const first = await enqueue();
+    await accepted(gpu, 1);
+    // The existing shared CPU node is available, for example after a document request.
+    await ack.setDesiredSize(1);
+    await vi.waitFor(async () => expect(await scenario.computeStatus.read()).toMatchObject({ submissionSlots: 1 }), { timeout: 6000 });
+    const second = await enqueue();
+    await accepted(cpu, 1);
+    const third = await enqueue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(third.taskId, 1);
+      expect((await root.query('SELECT gpu_waiting_at FROM funasr_jobs WHERE task_id=$1', [third.taskId])).rows[0].gpu_waiting_at)
+        .toBeInstanceOf(Date);
+    });
+    expect(cpu.calls.submissions).toHaveLength(1);
+    expect(gpu.calls.submissions).toHaveLength(1);
+    expect(await gpu.deliver(gpu.accepted[0]!)).toBe(204);
+    await scenario.finish(first);
+    await accepted(gpu, 2);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(await gpu.deliver(gpu.accepted[1]!)).toBe(204);
+    await scenario.finish(third);
+    expect(await cpu.deliver(cpu.accepted[0]!)).toBe(204);
+    await scenario.finish(second);
+    await vi.waitFor(async () => {
+      expect((await root.query("SELECT id FROM funasr_allocations WHERE state<>'released' AND id=$1", [start.mock.calls[0]![0]])).rowCount).toBe(0);
+    }, { timeout: 10_000 });
+  }, 45_000);
+
+  it('starts the ACK fallback after ACS shortage and keeps unbound work available to either', async () => {
+    const ack = fakeAckNodePool(0);
+    const cpu = await fakeCpuFunAsr(ack);
+    const gpu = await fakeCpuFunAsr(fakeAckNodePool(1));
+    cpu.controls.model = 'not-ready-for-Nano';
+    let gpuAvailable = false;
+    const started = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) { started.add(id); },
+      async status(id) {
+        if (!started.has(id)) return { state: 'missing' };
+        return gpuAvailable ? { state: 'ready', baseUrl: gpu.base, slots: 1 } : { state: 'failed' };
+      },
+      async release() { return 'released'; },
+    };
+    const scenario = await startWorkflow(cpu, ack, { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1 });
+    const expired = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      await scenario.dispatchIfDue(expired.taskId);
+      expect(ack.changes).toEqual([1]);
+      expect((await root.query('SELECT gpu_waiting_at FROM funasr_jobs WHERE task_id=$1', [expired.taskId])).rows[0].gpu_waiting_at)
+        .toBeInstanceOf(Date);
+    }, { timeout: 12_000, interval: 100 });
+    const queued = (await root.query(`SELECT t.attempt_no,t.state,j.allocation_id,j.ack_pool_key,j.base_url
+      FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id WHERE t.id=$1`, [scenario.taskId])).rows[0];
+    expect(queued).toMatchObject({ attempt_no: 1, state: 'queued', allocation_id: null, ack_pool_key: null, base_url: null });
+    await root.query("UPDATE tasks SET created_at=now()-interval '2 days' WHERE id=$1", [expired.taskId]);
+    await scenario.makeDue(expired.taskId);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(expired.taskId);
+      expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [expired.taskId])).rows[0])
+        .toEqual({ state: 'failed', error_code: 'FUNASR_COMPUTE_TIMEOUT' });
+    });
+    gpuAvailable = true;
+    await root.query("UPDATE funasr_allocations SET gpu_retry_at=NULL WHERE id=ANY($1::uuid[])", [[...started]]);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(gpu.accepted).toHaveLength(1);
+    }, { timeout: 12_000, interval: 100 });
+    expect(cpu.accepted).toHaveLength(0);
+    expect(await gpu.deliver(gpu.accepted[0]!)).toBe(204);
+    await scenario.finish();
+    await vi.waitFor(async () => {
+      expect((await root.query("SELECT id FROM funasr_allocations WHERE state<>'released' AND id=ANY($1::uuid[])", [[...started]])).rowCount).toBe(0);
+    }, { timeout: 10_000 });
+  }, 40_000);
+
+  it('releases a lost instance promptly when an uncertain upload has been cancelled', async () => {
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1));
+    const started = new Set<string>();
+    const lost = new Set<string>();
+    const released = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) { started.add(id); },
+      async status(id) {
+        if (!started.has(id)) return { state: 'missing' };
+        return lost.has(id) ? { state: 'failed' } : { state: 'ready', baseUrl: provider.base, slots: 1, device: 'cpu' };
+      },
+      async selectedPodGone(id) { return lost.has(id); },
+      async selectedEndpointMatches(id) { return !lost.has(id); },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await startWorkflow(provider, undefined,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+    provider.controls.loseReceiptOnce = true;
+    const read = () => root.query(`SELECT t.state,t.external_state,j.allocation_id,j.deadline_at,j.finished_at
+      FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id WHERE t.id=$1`, [scenario.taskId]).then(result => result.rows[0]);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(await read()).toMatchObject({ state: 'waiting_external', external_state: 'unknown' });
+    }, { timeout: 12_000, interval: 80 });
+    const { allocation_id: originalId, deadline_at: deadline } = await read();
+    const stop = await scenario.api.inject({ method: 'POST', url: '/api/v1/tasks/' + scenario.taskId + '/cancel',
+      headers: { ...scenario.headers, 'idempotency-key': randomUUID() }, payload: {} });
+    expect(stop.statusCode, stop.body).toBe(200);
+    lost.add(originalId);
+    provider.restart();
+    const next = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      await scenario.dispatchIfDue(next.taskId);
+      expect(await scenario.state()).toBe('cancelled');
+      expect(released.has(originalId)).toBe(true);
+      expect(provider.accepted).toHaveLength(2);
+    }, { timeout: 18_000, interval: 80 });
+    expect((await read()).finished_at.getTime()).toBeLessThan(deadline.getTime());
+    expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
+    await scenario.finish(next);
+    await vi.waitFor(() => expect(released.size).toBe(started.size), { timeout: 10_000 });
+  }, 45_000);
+
+  it('allocates and releases up to five mixed instances with one database connection', async () => {
+    const worker = poolFor({ ...migrateConfig, databaseUrl: process.env.TEST_DATABASE_WORKER_URL!, poolMax: 1 });
+    const endpoints = new Map<string, { baseUrl: string; slots: number; device: 'cuda:0' | 'cpu' }>();
+    const released = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) {
+        const index = endpoints.size;
+        expect(endpoints.has(id)).toBe(false);
+        endpoints.set(id, { baseUrl: 'http://127.0.0.1:' + (9800 + index), slots: index % 2 === 0 ? 2 : 1,
+          device: index % 2 === 0 ? 'cpu' : 'cuda:0' });
+      },
+      async status(id) {
+        const endpoint = endpoints.get(id);
+        return endpoint ? { state: 'ready', ...endpoint } : { state: 'missing' };
+      },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const pool = new AcsFunAsrPool(worker, compute, { maxPods: 5, idleMs: 1000, waitMs: 600_000, taskTimeoutMs: 1_800_000 });
+    const ids = Array.from({ length: 20 }, () => randomUUID());
+    const occupied = async () => (await root.query<{ allocation_id: string; tasks: number }>(`SELECT allocation_id,count(*)::int AS tasks
+      FROM funasr_jobs WHERE task_id=ANY($1::uuid[]) AND allocation_id IS NOT NULL AND finished_at IS NULL GROUP BY allocation_id`, [ids])).rows;
+    try {
+      await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at)
+        SELECT id,gen_random_uuid(),'content-asset.transcribe','content','queued','asr-five-instance-test',now()-interval '130 seconds'
+        FROM unnest($1::uuid[]) id`, [ids]);
+      await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
+        SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now()-interval '130 seconds',now(),10800
+        FROM unnest($1::uuid[]) id`, [ids]);
+      for (let pass = 0; pass < 12; pass++) await pool.collect();
+      expect(endpoints.size).toBe(5);
+      const before = [...endpoints].map(([allocation_id, { slots }]) => ({ allocation_id, tasks: slots }));
+      expect(await occupied()).toEqual(expect.arrayContaining(before));
+      const [id, endpoint] = [...endpoints][0]!;
+      endpoint.slots = 1;
+      await pool.collect();
+      expect(await occupied()).toEqual(expect.arrayContaining(before));
+
+      await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE task_id=ANY($1::uuid[]) AND allocation_id=$2', [ids, id]);
+      await pool.collect();
+      expect((await occupied()).find(row => row.allocation_id === id)?.tasks).toBe(1);
+
+      await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE task_id=ANY($1::uuid[])', [ids]);
+      await pool.collect();
+      await root.query("UPDATE funasr_allocations SET gpu_idle_since=now()-interval '11 seconds' WHERE id=$1", [id]);
+      await pool.collect();
+      await pool.collect();
+      expect(released).toEqual(new Set([id]));
+      await root.query("UPDATE funasr_allocations SET gpu_idle_since=now()-interval '11 seconds' WHERE id=ANY($1::uuid[])", [[...endpoints.keys()]]);
+      await pool.collect();
+      await pool.collect();
+      expect(released).toEqual(new Set(endpoints.keys()));
+    } finally {
+      await worker.end();
+      await root.query("UPDATE tasks SET state='cancelled' WHERE id=ANY($1::uuid[])", [ids]);
+    }
+  }, 15_000);
 
   async function gpuWorkflow() {
     const pool = fakeAckNodePool(0);

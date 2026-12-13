@@ -199,7 +199,11 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   const callbackOrigin = optional(callbackOriginKey);
   const imageKey = 'FUNASR_COMPUTE_IMAGE';
   const image = required(imageKey);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(image)) invalid(imageKey);
+  const pinnedImage = /^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u;
+  if (!pinnedImage.test(image)) invalid(imageKey);
+  const cpuImageKey = 'FUNASR_COMPUTE_CPU_IMAGE';
+  const cpuImage = optional(cpuImageKey);
+  if (cpuImage && !pinnedImage.test(cpuImage)) invalid(cpuImageKey);
   const apiSecretKey = 'FUNASR_COMPUTE_API_SECRET_NAME';
   const imagePullSecretKey = 'FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME';
   const cidrKey = 'FUNASR_COMPUTE_POD_CIDRS';
@@ -226,6 +230,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
       namespace,
       ...(env.APP_ENV && { environment: env.APP_ENV }),
       image,
+      ...(cpuImage && { cpuImage }),
       gpuScheduleTimeoutSeconds: integer('FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS',
         Math.min(45, startupTimeoutSeconds), 1, startupTimeoutSeconds),
       apiSecretName: secretName(required(apiSecretKey), apiSecretKey),
