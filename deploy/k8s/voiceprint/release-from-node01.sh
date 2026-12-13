@@ -13,10 +13,12 @@ scratch=
 log_path=
 previous_field=
 reason=
+progress_pid=
 finish() {
   local rc=$? receipt
   trap - EXIT
   set +e
+  if [[ -n "$progress_pid" ]]; then finish_release_progress "$rc"; fi
   if ((rc != 0)); then
     local reason_field=
     if [[ $stage == build && -n $log_path ]]; then
@@ -41,6 +43,7 @@ source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
 context=${HUAHUO_TEST_ACK_CONTEXT:?Set the verified test context}
 repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the existing Server ACR repository}
 control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$control_dir/../release-progress.sh"
 state_dir=${HUAHUO_TEST_ACK_STATE_DIR:-/var/lib/huahuo-test-ack}/voiceprint
 manifest=$control_dir/k8s.yaml
 [[ -f "$manifest" ]] || fail 'protected control archive is missing k8s.yaml'
@@ -63,6 +66,8 @@ remember_previous_build "$sha"
 scratch=$(mktemp -d "$state_dir/run.XXXXXX")
 log_path=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >"$log_path" 2>&1
+start_release_progress "$state_dir" "$control_dir/.." "$sha"
+release_progress services voiceprint
 
 k() { kubectl --context="$context" --namespace="$namespace" "$@"; }
 git_source() { git -C "$source_dir" "$@"; }
@@ -98,6 +103,7 @@ for role in api worker; do
     .status.availableReplicas>0 and (.spec.template.spec.nodeSelector["kubernetes.io/arch"] // $arch)==$arch and [.spec.template.spec.containers[] | select(.name==$role) | .image | startswith($prefix)] == [true]' >/dev/null
 done
 stage=build
+release_progress building
 tag=$repository:voiceprint-$sha
 digest_path=$state_dir/$sha-$build_arch.digest
 if [[ -s "$digest_path" ]]; then
@@ -153,6 +159,7 @@ IFS=$'\t' read -r pool arch <"$scratch/target"
   fail 'the preconfigured permanent pool selector does not match the verified platform'
 
 stage=rollout
+release_progress changing voiceprint
 rollout_started_at=$(date +%s)
 
 # Render only the protected main control template. Apply ingress restrictions before the workload.
@@ -193,6 +200,8 @@ for ((attempt=0; attempt<144; attempt++)); do
 done
 ((attempt < 144)) || fail 'rollout or startup authentication probe failed to become ready'
 rollout_finished_at=$(date +%s)
+release_progress checked voiceprint
+release_progress verified
 deployment_field=
 if ((rollout_finished_at >= rollout_started_at)); then
   printf -v deployment_field ',"deployment":{"startedAt":%s,"finishedAt":%s,"services":["voiceprint"]}' \

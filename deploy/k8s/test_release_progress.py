@@ -30,9 +30,10 @@ class ReleaseProgressTest(unittest.TestCase):
         batches = iter([
             ["configuration\n", "services worker api\n"],
             ["migration\n"],
-            ["verification\n", "changing worker\n", "pods worker 0 1 1\n"],
-            ["pods worker 1 1 1\n"],
-            ["checked worker\n", "changing api\n"],
+            ["verification\n", "changing worker\n"],
+            ["changing worker\n"],
+            ["checked worker\n"],
+            ["changing api\n"],
             ["checked api\n", "receipt\n"],
             ["verified\n", "end\n"],
         ])
@@ -44,8 +45,28 @@ class ReleaseProgressTest(unittest.TestCase):
         messages = []
         consume(BatchStream(), RUN, SHA, messages.append, clock=lambda: 100, pause=lambda _: None)
         self.assertEqual({(m["runId"], m["attempt"]) for m in messages}, {(1234, 2)})
-        self.assertEqual([m["progress"]["sequence"] for m in messages], list(range(100000, 100007)))
+        self.assertEqual([m["progress"]["sequence"] for m in messages], list(range(100000, 100006)))
         self.assertTrue(all(m["progress"]["final"] is False and m["progress"]["percent"] < 100 for m in messages))
-        self.assertIn("旧 Pod 待退出 1", str(messages[3]["card"]))
+        self.assertIn("正在更新 Worker", str(messages[2]["card"]))
+        self.assertIn("正在更新 API", str(messages[3]["card"]))
+        self.assertNotIn("Worker", str(messages[3]["card"]))
+        meter = messages[3]["card"]["body"]["elements"][0]["columns"][1]["elements"]
+        self.assertEqual(len(meter), 1)
+        self.assertEqual(meter[0]["chart_spec"]["indicator"]["title"]["style"]["text"], "66%")
         self.assertIn("等待公网验收", str(messages[-1]["card"]))
-        self.assertIn("✅ 部署到测试 K8S", str(messages[-1]["card"]))
+        self.assertIn("✅ K8S", str(messages[-1]["card"]))
+
+    def test_voiceprint_uses_the_same_card_without_details_about_other_services(self):
+        history = iter([["services voiceprint\n", "building\n"], ["changing voiceprint\n"],
+                        ["checked voiceprint\n", "verified\n", "end\n"]])
+
+        class BatchStream:
+            def __iter__(self):
+                return iter(next(history))
+
+        messages = []
+        consume(BatchStream(), RUN, SHA, messages.append, clock=lambda: 100, pause=lambda _: None)
+        activity = str(messages[1]["card"])
+        self.assertIn("正在更新 Voiceprint", activity)
+        self.assertNotIn("Worker", activity)
+        self.assertTrue(all(message["runId"] == 1234 and message["attempt"] == 2 for message in messages))

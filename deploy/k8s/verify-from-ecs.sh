@@ -22,27 +22,11 @@ deployment_details=null
 rollout=${2:-}
 progress_pid=
 exec 3>&1
-release_progress() {
-  if [[ -n "$progress_pid" ]]; then
-    printf '%s\n' "$*" >>"$HUAHUO_RELEASE_PROGRESS_FILE" || true
-  fi
-}
 report() {
   local status=$?
   local detail
   trap - EXIT
-  if [[ -n "$progress_pid" ]]; then
-    if ((status != 0)); then release_progress failed; fi
-    release_progress end
-    local tick
-    for ((tick=0; tick<12; tick++)); do
-      kill -0 "$progress_pid" 2>/dev/null || break
-      sleep 0.4
-    done
-    kill "$progress_pid" 2>/dev/null || true
-    wait "$progress_pid" || true
-    rm -f -- "$HUAHUO_RELEASE_PROGRESS_FILE" || true
-  fi
+  if [[ -n "$progress_pid" ]]; then finish_release_progress "$status"; fi
   if ((status == 0)); then
     if [[ -z "$failure_report" ]] || ! detail=$(jq -ce \
         --arg sha "$sha" --arg status "$result" --arg digest "$digest" \
@@ -71,6 +55,7 @@ log_file=$(mktemp "$state_dir/verify.$sha.XXXXXX")
 exec >>"$log_file" 2>&1
 
 control_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$control_dir/release-progress.sh"
 source_dir=${HUAHUO_TEST_SOURCE_CHECKOUT:?Set the dedicated Server Git checkout}
 repository=${HUAHUO_TEST_ACR_REPOSITORY:?Set the authorized ACR VPC repository}
 context=${HUAHUO_TEST_ACK_CONTEXT:?Set the test ACK kubeconfig context}
@@ -172,12 +157,7 @@ if [[ "$rollout" == --rollout ]]; then
       exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
       ;;
     server)
-      if [[ -z "$approval" ]] && HUAHUO_RELEASE_PROGRESS_FILE=$(mktemp "$state_dir/progress.$sha.XXXXXX"); then
-        export HUAHUO_RELEASE_PROGRESS_FILE
-        python3 -I "$control_dir/release_progress.py" "$sha" "$HUAHUO_RELEASE_PROGRESS_FILE" 3>&- 8>&- 9>&- &
-        progress_pid=$!
-        release_progress baseline
-      fi
+      if [[ -z "$approval" ]]; then start_release_progress "$state_dir" "$control_dir" "$sha"; fi
       ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac

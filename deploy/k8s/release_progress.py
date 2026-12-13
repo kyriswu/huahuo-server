@@ -14,17 +14,17 @@ WORKFLOW = ".github/workflows/test-server-release.yml"
 READY = "启用 Node01 实时部署进度"
 SENDER = "/etc/huahuo-auth-notify/sender.py"
 LABELS = {
-    "worker": "Worker", "scheduler": "Scheduler", "api": "API", "admin": "Admin", "h5": "H5",
+    "worker": "Worker", "scheduler": "Scheduler", "api": "API", "admin": "Admin", "h5": "H5", "voiceprint": "Voiceprint",
 }
 ACTIVITY = {
-    "baseline": ("核对实际部署基准和入口", 50),
-    "building": ("正在构建并推送候选镜像", 50),
-    "configuration": ("正在核对应用配置、数据库目标和外部依赖", 53),
-    "migration": ("正在执行已审核的数据库迁移", 56),
-    "verification": ("正在验收数据库结构和运行依赖", 59),
-    "gateway": ("正在检查 Node01 网关和运行健康", 71),
-    "receipt": ("正在核对实际镜像并保存部署回执", 73),
-    "verified": ("K8S 部署回执已核对，等待公网验收", 75),
+    "baseline": ("正在核对部署基准", 50),
+    "building": ("正在构建镜像", 50),
+    "configuration": ("正在核对应用和数据库配置", 53),
+    "migration": ("正在执行数据库迁移", 56),
+    "verification": ("正在验收数据库和运行依赖", 59),
+    "gateway": ("正在检查服务健康", 71),
+    "receipt": ("正在核对 K8S 回执", 73),
+    "verified": ("等待公网验收", 75),
 }
 
 
@@ -77,20 +77,15 @@ def resolve_run(sha, read=github):
     return matches[0] if len(matches) == 1 else None
 
 
-def card(run, sha, action, percent, selection, statuses, ready_for_public, failed):
-    rows = ["✅ 发布条件核对 · 已通过", "✅ 集群和权限核对 · 已通过",
-            ("✅ 部署到测试 K8S · 已通过" if ready_for_public else
-             "❌ 部署到测试 K8S · 失败" if failed else "🔵 部署到测试 K8S · 进行中"),
-            "⚪ 公开入口验收 · 待开始"]
-    colors = {"success": "✅", "active": "🔵", "pending": "⚪"}
-    elements = [{"tag": "markdown", "content": "\n".join(rows)},
-                {"tag": "markdown", "content": f"**{'❌' if failed else '⏳'} {action}**"}]
-    if selection:
-        elements.append({"tag": "markdown", "content": "\n".join(
-            f"{colors[statuses.get(role, ('pending', '待更新'))[0]]} **{LABELS[role]}** · "
-            f"{statuses.get(role, ('pending', '待更新'))[1]}" for role in selection)})
-    elements.extend([{"tag": "hr"}, {"tag": "markdown", "content":
-                     f"[部署记录](https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']})"}])
+def card(run, sha, action, percent, ready_for_public, failed):
+    stage = "✅" if ready_for_public else "❌" if failed else "🔵"
+    timeline = f"✅ 准入　✅ 预检　{stage} K8S　⚪ 公网"
+    elements = [
+        {"tag": "markdown", "content": timeline},
+        {"tag": "markdown", "element_id": "release_activity", "content": f"**{'❌' if failed else '⏳'} {action}**"},
+        {"tag": "markdown", "content":
+         f"[部署记录](https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']})"},
+    ]
     count = {"name": "进度", "value": percent / 100}
     ring = {"tag": "chart", "height": "48px", "preview": False, "chart_spec": {
         "type": "circularProgress", "background": "transparent", "padding": 0, "data": {"values": [count]},
@@ -98,7 +93,9 @@ def card(run, sha, action, percent, selection, statuses, ready_for_public, faile
         "radius": 0.94, "outerRadius": 0.94, "innerRadius": 0.76, "cornerRadius": 3,
         "axes": [{"orient": "angle", "visible": False}, {"orient": "radius", "visible": False}],
         "progress": {"style": {"fill": "#3370ff"}}, "track": {"style": {"fill": "rgba(100,106,115,0.24)"}},
-        "tooltip": {"visible": False}, "legends": {"visible": False}}}
+        "tooltip": {"visible": False}, "legends": {"visible": False},
+        "indicator": {"trigger": "none", "title": {"style": {
+            "text": f"{percent}%", "fontSize": 11, "fill": "#3370ff"}}}}}
     column = {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
               "padding": "12px 0px 12px 12px", "vertical_spacing": "4px", "elements": [
                   {"tag": "markdown", "text_size": "heading", "content":
@@ -106,9 +103,7 @@ def card(run, sha, action, percent, selection, statuses, ready_for_public, faile
                    "<text_tag color='neutral'>huahuo-server</text_tag> <text_tag color='blue'>test</text_tag>"},
                   {"tag": "div", "text": {"tag": "plain_text", "content": f"分支 test · 提交 {sha[:7]}", "text_color": "blue"}}]}
     meter = {"tag": "column", "width": "68px", "vertical_align": "center", "padding": "12px 16px 12px 0px",
-             "elements": [ring, {"tag": "div", "margin": "-33px 0px 15px 0px", "text": {
-                 "tag": "plain_text", "content": f"{percent}%", "text_size": "notation",
-                 "text_align": "center", "text_color": "blue"}}]}
+             "elements": [ring]}
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "花火服务端 · 测试部署"}},
             "header": {}, "body": {"padding": "0px", "vertical_spacing": "0px", "elements": [
                 {"tag": "column_set", "flex_mode": "none", "background_style": "blue-50", "columns": [column, meter]},
@@ -141,7 +136,7 @@ def send(payload):
 def consume(stream, run, sha, deliver=send, *, clock=time.time, pause=time.sleep):
     deadline = clock() + 5100
     action, percent = ACTIVITY["baseline"]
-    selection, statuses = (), {}
+    selection, completed = (), set()
     ready_for_public = failed = False
     previous = None
     sequence = 0
@@ -162,28 +157,21 @@ def consume(stream, run, sha, deliver=send, *, clock=time.time, pause=time.sleep
                 ready_for_public = event == "verified"
             elif event == "services" and set(args) <= LABELS.keys():
                 selection = tuple(dict.fromkeys(args))
-            elif args and args[0] in selection:
+            elif len(args) == 1 and args[0] in selection:
                 role = args[0]
                 if event == "changing":
-                    statuses[role] = ("active", "正在提交候选镜像")
-                elif event == "pods" and len(args) == 4 and all(re.fullmatch(r"[0-9]{1,5}", n) for n in args[1:]):
-                    ready, target, old = map(int, args[1:])
-                    statuses[role] = ("active", f"新 Pod 就绪 {ready}/{target} · 旧 Pod 待退出 {old}")
+                    action = f"正在更新 {LABELS[role]}"
+                    percent = max(percent, 62 + (8 * len(completed) // len(selection)))
                 elif event == "checked":
-                    statuses[role] = ("success", "新 Pod 已就绪，旧 Pod 已退出")
-                else:
-                    continue
-                action = f"{LABELS[role]} · {statuses[role][1]}"
-                done = sum(value[0] == "success" for value in statuses.values())
-                percent = max(percent, 62 + (8 * done // len(selection)))
-        snapshot = (action, percent, selection, tuple(statuses.items()), ready_for_public, failed)
+                    completed.add(role)
+        snapshot = (action, percent, ready_for_public, failed)
         if snapshot != previous:
             previous = snapshot
             sequence = max(sequence + 1, int(clock() * 1000))
             payload = {"repository": REPO, "repositoryId": REPO_ID, "runId": run["id"], "attempt": run["run_attempt"],
                        "sha": run["head_sha"], "conclusion": "in_progress",
                        "progress": {"sequence": sequence, "percent": percent, "final": False},
-                       "card": card(run, sha, action, percent, selection, statuses, ready_for_public, failed)}
+                       "card": card(run, sha, action, percent, ready_for_public, failed)}
             try:
                 deliver(payload)
             except (OSError, subprocess.SubprocessError):

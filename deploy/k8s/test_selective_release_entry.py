@@ -212,6 +212,8 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.control.mkdir()
         shutil.copy2(CONTROL / "verify-from-ecs.sh", self.control)
         shutil.copy2(CONTROL / "check-test-public.sh", self.control)
+        shutil.copy2(CONTROL / "release-progress.sh", self.control)
+        shutil.copy2(CONTROL / "release_progress.py", self.control)
         (self.control / "refresh-test-credentials.sh").write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
             'if [[ ${FAKE_RELEASE_CREDENTIAL_FAILURE:-false} == true ]]; then\n'

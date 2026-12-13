@@ -515,7 +515,6 @@ def remaining_rollout_time(deadline):
 
 def wait_for_rollout(context, role, updated, image, old_uids, deadline):
     expected = updated["metadata"]
-    last_counts = None
     while True:
         deployment = get_deployment(context, role, timeout=remaining_rollout_time(deadline))
         metadata = deployment["metadata"]
@@ -546,10 +545,6 @@ def wait_for_rollout(context, role, updated, image, old_uids, deadline):
                 for condition in status.get("conditions", [])
             ):
                 ready_count += 1
-        counts = (ready_count, deployment["spec"]["replicas"], old_count)
-        if counts != last_counts:
-            emit("pods", role, *counts)
-            last_counts = counts
         if not old_count and ready_count == deployment["spec"]["replicas"] and deployment_ready(deployment):
             print(f"{role} digest ready; no old {role} Pods remain", flush=True)
             return

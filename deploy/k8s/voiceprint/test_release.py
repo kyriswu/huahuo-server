@@ -155,7 +155,7 @@ class ReleaseTest(unittest.TestCase):
         stub = bin_dir / "stub"
         stub.write_text(STUB)
         stub.chmod(0o755)
-        for tool in ("git", "kubectl", "docker", "flock"):
+        for tool in ("git", "kubectl", "docker", "flock", "curl"):
             (bin_dir / tool).symlink_to(stub)
         self.env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
                         FAKE_ROOT=str(self.root), HUAHUO_TEST_SOURCE_CHECKOUT=str(self.root),
