@@ -12,14 +12,19 @@ import type { FunAsrStore } from '../modules/funasr/store.js';
 import { registerVoiceprintRoutes } from '../modules/voiceprint/routes.js';
 import type { VoiceprintService } from '../modules/voiceprint/service.js';
 
+import { registerDigitalTwinRoutes } from '../modules/digital-twin/routes.js';
+import type { DigitalTwin } from '../modules/digital-twin/service.js';
+
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
+  digitalTwin: Pick<DigitalTwin, 'read' | 'save'>;
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
   funAsr?: { store: FunAsrStore; secret: string };
   voiceprints?: VoiceprintService;
 }) {
   registerInternalApi(app, internal => {
     registerGatewayAuthRoute(internal, services.identity);
+    registerDigitalTwinRoutes(internal, services.digitalTwin);
     registerInternalRagRoutes(internal, services.ragQuery);
     registerDocumentCallbacks(internal, services.callbacks);
     if (services.funAsr) registerFunAsrCallbacks(internal, services.funAsr.store, services.funAsr.secret, services.settings);

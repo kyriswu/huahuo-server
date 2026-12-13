@@ -20,6 +20,7 @@ async function fixture() {
   const service = { query } as unknown as RagQueryService;
   const callback = { authorize: vi.fn(), receive: vi.fn(async () => ({ accepted: true, duplicate: false })) };
   registerInternalRoutes(app, {
+    digitalTwin: { read: vi.fn(), save: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
   });
@@ -32,6 +33,10 @@ describe('Server internal service contract with explicit business substitutes', 
   it('registers the business modules under one prefix and keeps their routes out of public OpenAPI', async () => {
     const { app } = await fixture();
     await app.ready();
+    for (const action of ['save', 'read']) {
+      expect(app.hasRoute({ method: 'POST', url: '/internal/v1/digital-twin/' + action })).toBe(true);
+      expect(app.hasRoute({ method: 'POST', url: '/api/v1/digital-twin/' + action })).toBe(false);
+    }
     expect(app.hasRoute({ method: 'GET', url: '/internal/v1/gateway/auth' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/gateway/logout' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/rag/query' })).toBe(true);
