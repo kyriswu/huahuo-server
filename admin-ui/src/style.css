@@ -668,6 +668,11 @@
 }
 
 .operations-page { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
+.asr-log-page { display: grid; gap: var(--space-3); min-width: 0; }
+.asr-log-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
+.asr-log-filters .ant-form-item { min-width: 116px; margin: 0; }
+.asr-log-actions { flex-wrap: wrap; }
+.asr-log-pager { justify-self: end; }
 .surface-toolbar {
   display: flex;
   justify-content: end;

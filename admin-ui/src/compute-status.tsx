@@ -115,7 +115,7 @@ const gpuCopy = {
 } satisfies Record<AcsComputeStatus['state'], [string, string]>;
 
 function GpuPanel({ gpu, policy }: { gpu?: AcsComputeStatus; policy?: PolicyControl }) {
-  const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 ACS 状态上报，页面会自动重试。'];
+  const [label, detail] = gpu ? gpuCopy[gpu.state] : ['状态暂不可用', '未收到有效的 ACS 状态上报，请点击「刷新配置」重试。'];
   return <div className="asr-overview">
     <section className="surface compute-panel" aria-labelledby="asr-gpu-title">
       <header className="surface-heading configuration-heading">
@@ -162,7 +162,6 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
     async function refresh() {
       try {
         const result = await adminRequest<ComputeReport>(`${workload}/compute-status`, { signal: controller.signal });
@@ -178,10 +177,9 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
         }
         setUnavailable(true);
       }
-      timer = setTimeout(refresh, 5000);
     }
     void refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
+    return () => controller.abort();
   }, [workload, onSessionExpired]);
 
   const gpu = unavailable ? undefined : report?.gpu;
@@ -189,7 +187,7 @@ export function ComputeStatusPanel({ workload, onSessionExpired, policy }: {
   const ackUnavailable = unavailable || report?.ackUnavailable;
   const status = ackUnavailable ? null : snapshot;
   const [label, detail] = status ? statusCopy[status.state]
-    : ackUnavailable ? ['状态暂不可用', `暂时无法读取${action} Worker 的状态，页面会自动重试。`]
+    : ackUnavailable ? ['状态暂不可用', `暂时无法读取${action} Worker 的状态，请点击「刷新配置」重试。`]
       : snapshot === undefined ? ['正在读取状态', `正在查询${action} Worker 的最新上报。`]
         : ['暂无运行信息', `${action} Worker 尚无近期状态上报。`];
   const workloadDetail = isDocument && status ? documentStatusDetail[status.state] ?? detail

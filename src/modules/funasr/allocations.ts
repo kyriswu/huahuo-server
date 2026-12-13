@@ -16,8 +16,12 @@ export class FunAsrAllocations {
     return id;
   }
 
-  async retire(id: string, client: Pick<pg.Pool, 'query'> = this.pool) {
-    await client.query("UPDATE funasr_allocations SET state='releasing' WHERE id=$1 AND provider=$2 AND state='active'", [id, this.provider]);
+  async retire(id: string, client: Pick<pg.Pool, 'query'> = this.pool, lost = false) {
+    await client.query(`UPDATE funasr_allocations SET state='releasing',
+      pod_end_reason=CASE WHEN $3 AND pod_ready_at IS NOT NULL THEN 'abnormal' ELSE pod_end_reason END,
+      pod_ended_at=CASE WHEN $3 AND pod_ready_at IS NOT NULL THEN coalesce(pod_ended_at,clock_timestamp()) ELSE pod_ended_at END
+      WHERE id=$1 AND provider=$2 AND (state='active' OR ($3 AND state='releasing' AND pod_ended_at IS NULL))`,
+    [id, this.provider, lost]);
   }
 
   async collect(signal?: AbortSignal) {

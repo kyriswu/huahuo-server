@@ -33,6 +33,7 @@ const scheduling = poolFor(loadTestConfig('scheduler',{...env,DATABASE_URL:proce
 const scheduler = new TaskScheduler(scheduling,{ publish: async () => {} });
 const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
 const tasks = new TaskService(api,env.APP_TOKEN_SECRET);
+const createdAssetIds: string[] = [];
 let directory: string, storage: MockOssStorageAdapter;
 beforeAll(async () => {
   await migrate(migrateConfig);
@@ -40,8 +41,16 @@ beforeAll(async () => {
   storage = new MockOssStorageAdapter(directory);
 });
 afterAll(async () => {
-  await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
-  if (directory) await rm(directory,{recursive:true,force:true});
+  try {
+    // These fixtures stop after creating their ASR child. Keep the shared test queue clean.
+    if (createdAssetIds.length) await root.query(`WITH cancelled AS (
+      UPDATE tasks t SET state='cancelled',cancel_requested_at=now() FROM funasr_jobs j
+      WHERE t.id=j.task_id AND t.state='queued' AND j.asset_id=ANY($1::uuid[]) RETURNING t.id
+    ) UPDATE funasr_jobs j SET finished_at=now() FROM cancelled WHERE j.task_id=cancelled.id`,[createdAssetIds]);
+  } finally {
+    await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
+    if (directory) await rm(directory,{recursive:true,force:true});
+  }
 });
 
 async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config.storageQuotaBytes, leaseMs = 60000) {
@@ -53,6 +62,7 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,'sample.mp4','video/mp4',5,$1,$3,'aliyun-oss',$4,'ready')`,[id,userId,source.version,testOssConfig.bucket]);
   const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{videoResourceId:id},randomUUID());
+  createdAssetIds.push(contentAssetId);
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
   const engine = new TaskEngine(worker,leaseMs,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,video);

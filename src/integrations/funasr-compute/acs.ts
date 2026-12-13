@@ -4,7 +4,7 @@ import { readNanoCapacity } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandidates, validateAllocationId,
   type AcsFunAsrOptions, type AcsGpuCandidate,
-  type FunAsrCompute, type FunAsrComputeRelease, type FunAsrDevice, type FunComputeStatus } from './types.js';
+  type FunAsrCompute, type FunAsrComputeRelease, type FunAsrDevice, type FunAsrPodStartup, type FunComputeStatus } from './types.js';
 
 const ownerLabel = 'app.kubernetes.io/managed-by';
 const owner = 'huahuo-funasr-compute';
@@ -32,7 +32,8 @@ type Allocation = Reference & {
 type Candidate = AcsGpuCandidate | { cpuImage: string };
 type BatchPlan = { candidates: readonly Candidate[]; batchSize: number };
 type Job = Reference & { terminal: boolean; deleting: boolean; expiresAt?: Date; bestEffort?: boolean; device: FunAsrDevice };
-type Pod = Reference & { jobUid: string; scheduled: boolean; ready: boolean; terminal: boolean; ip?: string };
+type Pod = Reference & { jobUid: string; scheduled: boolean; ready: boolean; terminal: boolean;
+  ip?: string; startup?: FunAsrPodStartup };
 type Snapshot = { jobs: Job[]; pods: Pod[] };
 type Probe = (...args: Parameters<typeof readNanoCapacity>) => Promise<number | boolean | null>;
 
@@ -59,6 +60,21 @@ function condition(status: JsonObject, ...types: string[]): boolean {
     const item = object(entry);
     return typeof item.type === 'string' && types.includes(item.type) && item.status === 'True';
   });
+}
+
+function podStartup(status: JsonObject, podName: string): FunAsrPodStartup | undefined {
+  const timestamp = (value: unknown) => {
+    const time = typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(time) ? new Date(time) : undefined;
+  };
+  const ready = Array.isArray(status.conditions) && status.conditions.map(object)
+    .find(entry => entry.type === 'Ready' && entry.status === 'True');
+  const readyAt = ready ? timestamp(ready.lastTransitionTime) : undefined;
+  if (!readyAt) return;
+  const container = Array.isArray(status.containerStatuses) && status.containerStatuses.map(object)
+    .find(entry => entry.name === 'funasr');
+  return {podName,readyAt,startedAt:timestamp(status.startTime),
+    containerStartedAt:container ? timestamp(object(object(container.state).running).startedAt) : undefined};
 }
 
 function owners(metadata: JsonObject): JsonObject[] {
@@ -504,8 +520,10 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       const status = object(pod.status);
       const terminal = Boolean(metadata.deletionTimestamp) || status.phase === 'Failed' || status.phase === 'Succeeded';
       const scheduled = status.phase === 'Running' || condition(status, 'PodScheduled') || Boolean(object(pod.spec).nodeName);
-      return [{ ...reference(metadata), jobUid, terminal, scheduled, ready: !terminal && status.phase === 'Running' && condition(status, 'Ready'),
-        ip: typeof status.podIP === 'string' ? status.podIP : undefined }];
+      const ready = !terminal && status.phase === 'Running' && condition(status, 'Ready');
+      const ref = reference(metadata);
+      return [{ ...ref, jobUid, terminal, scheduled, ready,
+        ip: typeof status.podIP === 'string' ? status.podIP : undefined, startup: ready ? podStartup(status, ref.name) : undefined }];
     });
     return { jobs: ownedJobs, pods: ownedPods };
   }
@@ -559,7 +577,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };
     return { state: 'ready', baseUrl: url, ...(typeof capacity === 'number' && {
       slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
-    }), ...(job.device === 'cpu' && { device: job.device }) };
+    }), ...(job.device === 'cpu' && { device: job.device }), ...(winner.startup && { startup: winner.startup }) };
   }
 
   private async clearJobs(current: Snapshot, keep?: string): Promise<void> {

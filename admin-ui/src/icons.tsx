@@ -8,6 +8,7 @@ const shapes = {
   image: <><rect x="3.5" y="4.5" width="17" height="13" rx="2.4" /><circle cx="8.3" cy="8.8" r="1.1" /><path d="m4.2 16.8 4.2-4 2.8 2.5 3.8-4 4.2 3.7M9 20.6h.2m2.7 0h.2m2.7 0h.2" /></>,
   phone: <><rect x="6.2" y="3" width="11.6" height="18" rx="2.6" /><path d="M10 6h4m-3.2 12h2.4" /><rect x="9.2" y="9.3" width="5.6" height="5.7" rx="1.2" /></>,
   operations: <path d="M4 11v2a2 2 0 0 0 2 2h3l2 4m-2-4 8 4V5L9 9H6a2 2 0 0 0-2 2Zm16-2v6" />,
+  logs: <><rect x="5" y="4" width="14" height="16" rx="2" /><path d="M8.5 8.5h7m-7 3.5h7m-7 3.5h4" /></>,
   chevron: <path d="m6 9 6 6 6-6" />,
   left: <path d="m15 6-6 6 6 6" />,
   right: <path d="m9 6 6 6-6 6" />,

@@ -3,6 +3,7 @@ import { DomainError } from '../../lib/domain-error.js';
 import { enqueueIntent, event, isFunAsrTask, terminal, type TaskRow } from './model.js';
 import { afterCommit } from '../identity/store.js';
 import { currentApplicationMetrics } from '../../plugins/metrics.js';
+import { recordTranscriptionLog } from '../funasr/transcription-log.js';
 
 export type TerminalOutcome =
   | { state: 'succeeded'; resultId: string }
@@ -38,6 +39,7 @@ export async function finalizeTaskTx(tx: pg.PoolClient, task: TaskRow, outcome: 
   if (effect) await effect(tx);
   await event(tx, task.id);
   if (isFunAsrTask(task)) {
+    await recordTranscriptionLog(tx, task.id);
     const waiting = await tx.query<{link_task_id:string}>(`SELECT p.link_task_id FROM link_media_parts p
       JOIN tasks parent ON parent.id=p.link_task_id AND parent.user_id=$2 AND parent.state='waiting_external'
       WHERE p.asr_task_id=$1`,[task.id,task.user_id]);

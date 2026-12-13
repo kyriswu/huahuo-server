@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
+import { buildAdminServer } from '../../src/apps/admin.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
@@ -27,6 +28,7 @@ import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
 import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
+import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
@@ -429,7 +431,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     expect(processing.json().data).toMatchObject({ assetKind: 'audio', contentStatus: 'processing', content: null });
     const tasks = await root.query<{ id: string }>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2', [userId, funAsrTaskKind]);
     expect(tasks.rows).toHaveLength(1);
-    return { headers, assetPath, contentAssetId, resourceId, taskId: tasks.rows[0]!.id };
+    return { headers, assetPath, contentAssetId, resourceId, userId, taskId: tasks.rows[0]!.id };
   }
   async function submitVideo(source: Buffer, storage: MockOssStorageAdapter) {
     const userId = await insertFixtureUser(root);
@@ -463,7 +465,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     const jobs = await root.query('SELECT task_id,resource_id FROM funasr_jobs WHERE asset_id=$1', [contentAssetId]);
     expect(jobs.rows).toHaveLength(1);
     expect(jobs.rows[0].resource_id).not.toBe(payload.videoResourceId);
-    return { headers, assetPath, contentAssetId, resourceId: String(jobs.rows[0].resource_id), taskId: String(jobs.rows[0].task_id) };
+    return { headers, assetPath, contentAssetId, userId, resourceId: String(jobs.rows[0].resource_id), taskId: String(jobs.rows[0].task_id) };
   }
 
   async function dispatchIfDue(taskId: string, replica = 0) {
@@ -916,8 +918,102 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(duplicate).toBeGreaterThanOrEqual(200);
     expect(duplicate).toBeLessThan(300);
     expect(await scenario.finish()).toBe(revision);
+    const logged = await root.query(`SELECT user_id,resource_id,state,processing_ms,delivery,upload_attempts
+      FROM asr_transcription_logs WHERE task_id=$1`,[scenario.taskId]);
+    expect(logged.rows).toEqual([{user_id:scenario.userId,resource_id:scenario.resourceId,state:'succeeded',
+      processing_ms:'830',delivery:'callback',upload_attempts:1}]);
     await scenario.waitForIdleRelease();
   }, 20_000);
+
+  it('filters the read-only ASR logs and counts deliveries on a reused Pod', async () => {
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1),'cuda:0');
+    provider.controls.failTranscription = true;
+    const now = Date.now();
+    const startup = {podName:'fixture-asr-'+randomUUID(),startedAt:new Date(now-30_000),
+      containerStartedAt:new Date(now-10_000),readyAt:new Date(now)};
+    const gpu: FunAsrCompute = {
+      async start() {},
+      async status() { return {state:'ready',baseUrl:provider.base,slots:1,bestEffort:true,startup}; },
+      async release() { return 'released'; },
+    };
+    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000});
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(provider.accepted).toHaveLength(1);
+      expect((await root.query('SELECT gpu_accepted_at FROM funasr_jobs WHERE task_id=$1',[scenario.taskId])).rows[0]
+        .gpu_accepted_at).toBeInstanceOf(Date);
+    },{timeout:12_000});
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(await scenario.state()).toBe('failed');
+    });
+
+    provider.controls.failTranscription = false;
+    const second = await scenario.enqueue();
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(second.taskId);
+      expect(provider.accepted).toHaveLength(2);
+    },{timeout:12_000});
+    expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
+    await scenario.finish(second);
+
+    const config = loadTestConfig('admin',{
+      ...testJwtEnv,DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL,ADMIN_SESSION_SECRET:'a'.repeat(40),
+      ADMIN_PUBLIC_BASE_URL:'http://127.0.0.1:3001',
+      REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redis,
+    });
+    const admin = await buildAdminServer({config});
+    const adminId = randomUUID();
+    cleanup.push(async () => {
+      await admin.close();
+      await root.query(`WITH sessions AS (DELETE FROM admin_sessions WHERE admin_id=$1),
+        audit AS (DELETE FROM admin_audit_events WHERE admin_id=$1)
+        DELETE FROM admin_users WHERE id=$1`,[adminId]);
+    });
+    const username = 'asr-' + randomUUID(), password = 'isolated-asr-log-fixture-password';
+    await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,$2,$3,'operator')",
+      [adminId,username,await hashPassword(password)]);
+    const login = await admin.inject({method:'POST',url:'/admin/api/v1/login',
+      headers:{origin:config.adminOrigin},payload:{username,password},remoteAddress:'127.7.0.1'});
+    expect(login.statusCode,login.body).toBe(200);
+    const headers = {cookie:String(login.headers['set-cookie']).split(';')[0]!};
+    const listPath = '/admin/api/v1/asr/transcription-logs';
+    const resourceFilter = listPath+'?resourceId='+scenario.resourceId;
+    expect((await admin.inject({url:resourceFilter})).statusCode).toBe(401);
+    const failed = await admin.inject({url:resourceFilter+'&state=failed',headers});
+    expect(failed.statusCode,failed.body).toBe(200);
+    expect(failed.json().data.items).toMatchObject([{taskId:scenario.taskId,userId:scenario.userId,
+      resourceId:scenario.resourceId,state:'failed',computeDevice:'cuda:0',computeQos:'best-effort',processingMs:null,
+      acceptedAt:expect.any(String),errorCode:'FUNASR_TRANSCRIPTION_FAILED'}]);
+    expect((await admin.inject({url:resourceFilter+'&state=succeeded',headers})).json().data.items).toEqual([]);
+
+    const range = new URLSearchParams({from:startup.readyAt.toISOString(),limit:'1'});
+    const page = (await admin.inject({url:listPath+'?'+range,headers})).json().data;
+    expect(page.items).toMatchObject([{taskId:second.taskId,state:'succeeded',audioDurationMs:4523,processingMs:500}]);
+    range.set('before',page.nextCursor.finishedAt);
+    range.set('beforeTaskId',page.nextCursor.taskId);
+    expect((await admin.inject({url:listPath+'?'+range,headers})).json().data.items)
+      .toMatchObject([{taskId:scenario.taskId,state:'failed'}]);
+
+    const summary = await admin.inject({url:'/admin/api/v1/asr/transcription-log-summary?userId='+second.userId,headers});
+    expect(summary.statusCode,summary.body).toBe(200);
+    expect(summary.json().data).toMatchObject({completedTasks:1,successfulTasks:1,knownProcessingTasks:1,
+      processingMs:500,audioDurationMs:4523});
+    const pods = await admin.inject({url:'/admin/api/v1/asr/pod-startups?days=30',headers});
+    expect(pods.statusCode,pods.body).toBe(200);
+    expect(pods.json().data.items).toEqual(expect.arrayContaining([expect.objectContaining({
+      podName:startup.podName,startupMs:30_000,containerStartupMs:10_000,deliveredTasks:2,lifetimeMs:expect.any(Number),
+    })]));
+    expect((await admin.inject({url:'/admin/api/v1/asr/pod-startups?days=31',headers})).statusCode).toBe(400);
+
+    await root.query("UPDATE funasr_allocations SET gpu_idle_since=now()-interval '10 minutes' WHERE pod_name=$1",
+      [startup.podName]);
+    await vi.waitFor(async () => {
+      expect((await root.query('SELECT state,pod_end_reason FROM funasr_allocations WHERE pod_name=$1',
+        [startup.podName])).rows[0]).toEqual({state:'released',pod_end_reason:'released'});
+    },{timeout:6000});
+  },30_000);
 
   it('collects a finished remote result once when the Worker returns after the deadline', async () => {
     const scenario = await workflow(false);
@@ -1493,7 +1589,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
         if (lost.has(id)) return { state: 'failed' };
         const provider = providers[allocations.indexOf(id) % 2];
         const otherDevice = firstDevice === 'cpu' ? 'cuda:0' : 'cpu';
-        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: provider === providers[0] ? firstDevice : otherDevice }
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: provider === providers[0] ? firstDevice : otherDevice,
+          startup:{podName:'fixture-'+id,startedAt:new Date(Date.now()-1000),readyAt:new Date()} }
           : { state: 'missing' };
       },
       async selectedPodGone(id) { return lost.has(id); },
@@ -1544,6 +1641,10 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect(await replacement.provider.deliver(replacement.result)).toBe(204);
     await scenario.finish(first);
     await vi.waitFor(() => expect(released.size).toBe(allocations.length), { timeout: 10_000 });
+    expect((await root.query('SELECT pod_ended_at,pod_end_reason FROM funasr_allocations WHERE id=$1',
+      [allocations[0]])).rows[0]).toMatchObject({pod_ended_at:expect.any(Date),pod_end_reason:'abnormal'});
+    expect((await root.query('SELECT recovered,upload_attempts FROM asr_transcription_logs WHERE task_id=$1',
+      [first.taskId])).rows).toEqual([{recovered:true,upload_attempts:2}]);
   }, 65_000);
 
   it('uses an idle ACK CPU slot while a GPU is busy and promptly reuses a freed GPU slot', async () => {

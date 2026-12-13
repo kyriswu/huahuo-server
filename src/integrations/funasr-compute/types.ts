@@ -1,8 +1,15 @@
 export type FunAsrDevice = 'cuda:0' | 'cpu';
+export interface FunAsrPodStartup {
+  podName: string;
+  startedAt?: Date;
+  containerStartedAt?: Date;
+  readyAt: Date;
+}
 
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
-  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean; device?: FunAsrDevice };
+  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean;
+      device?: FunAsrDevice; startup?: FunAsrPodStartup };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
