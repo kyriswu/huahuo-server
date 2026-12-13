@@ -242,6 +242,9 @@ if [[ -n "$rollout" ]]; then
   if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
   verification_args+=(--rollout-existing --rollout-deadline "$((started_at + 5100 - h5_reserve))" \
     --services "${selected_services[@]}")
+  if jq -e '.checkExternal == true' <<<"$prepared_state" >/dev/null; then
+    verification_args+=(--check-external)
+  fi
   automatic_migrations=$(jq -c '.automaticMigrations' <<<"$prepared_state")
   if [[ "$automatic_migrations" != '[]' ]]; then
     verification_args+=(--automatic-migrations "$automatic_migrations")

@@ -15,6 +15,18 @@ export function maintenanceRequest(env, context) {
     || !isSha(env.REQUESTED_TEST_SHA)) fail('TEST_RELEASE_MAINTENANCE_NOT_AUTHORIZED');
   return { run: env.GITHUB_RUN_ID, sha: env.REQUESTED_TEST_SHA };
 }
+export async function requestedReleaseContext(env) {
+  const context = await readReleaseEventContext(env);
+  const maintenance = maintenanceRequest(env, context);
+  if (maintenance) {
+    return { ...context, expectedTargetSha: maintenance.sha, maintenanceRun: maintenance.run };
+  }
+  if (context.eventName === 'workflow_dispatch' && env.REQUESTED_TEST_SHA) {
+    if (!isSha(env.REQUESTED_TEST_SHA)) fail('TEST_RELEASE_SOURCE_NOT_VERIFIED');
+    return { ...context, expectedTargetSha: env.REQUESTED_TEST_SHA };
+  }
+  return context;
+}
 const controlFiles = new Set([
   '.github/workflows/test-server-release.yml', '.github/workflows/main-release-readiness.yml',
   '.github/workflows/release-smoke-check.yml', '.github/pull_request_template.md',
@@ -209,9 +221,7 @@ export function formatTestReleaseSummary(result) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const context = await readReleaseEventContext();
-    const maintenance = maintenanceRequest(process.env, context);
-    if (maintenance) Object.assign(context, { expectedTargetSha: maintenance.sha, maintenanceRun: maintenance.run });
+    const context = await requestedReleaseContext(process.env);
     const result = await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
