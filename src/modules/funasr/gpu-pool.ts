@@ -76,7 +76,7 @@ export class AcsFunAsrPool {
     void this.cache?.publishGpuDemand(randomUUID());
   }
 
-  async collect(signal?: AbortSignal) {
+  async collect(signal?: AbortSignal): Promise<'follower' | void> {
     if (signal?.aborted) return;
     if (Date.now() < this.standbyUntil) {
       const token = await this.cache?.readGpuDemand();
@@ -94,7 +94,8 @@ export class AcsFunAsrPool {
         'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired', [tickLock]);
       discard = false;
       acquired = lock!.acquired;
-      if (!acquired || signal?.aborted) return;
+      if (!acquired) return 'follower';
+      if (signal?.aborted) return;
       const { rows } = await leader.query<GpuAllocation>(`SELECT id,state,gpu_url,gpu_slots,gpu_expires_at,
         gpu_ready_at,gpu_best_effort,gpu_idle_since FROM funasr_allocations
         WHERE provider='acs' AND state<>'released'`);
@@ -123,7 +124,7 @@ export class AcsFunAsrPool {
         discard = true;
         await leader.query('BEGIN');
         if (lost.length) await this.wakeLostJobs(leader, lost);
-        await this.dispatch(leader, observed.flatMap(row => row ? [row] : []));
+        await this.dispatch(leader, observed.flatMap(row => row ? [row] : []), needed);
         await leader.query('COMMIT');
         discard = false;
       }
@@ -142,7 +143,7 @@ export class AcsFunAsrPool {
 
   private async observe(row: GpuAllocation, client: pg.PoolClient, needed: boolean, signal?: AbortSignal) {
     // Keep a started allocation alive while callers wait without a binding.
-    if (!needed && !row.gpu_url && (await this.assigned(client, row.id)).length === 0) {
+    if (!needed && !row.gpu_url && (await this.assigned(client, [row.id])).length === 0) {
       await this.retire(client, row.id);
       return null;
     }
@@ -196,7 +197,7 @@ export class AcsFunAsrPool {
   }
 
   private async drain(row: GpuAllocation, client: pg.PoolClient, signal?: AbortSignal) {
-    if ((await this.assigned(client, row.id)).length !== 0) {
+    if ((await this.assigned(client, [row.id])).length !== 0) {
       return this.compute.selectedPodGone?.(row.id, signal);
     }
     if (await this.compute.release(row.id, signal) === 'released') {
@@ -215,9 +216,12 @@ export class AcsFunAsrPool {
     }
   }
 
-  private async assigned(client: Pick<pg.Pool, 'query'>, id: string) {
-    const { rows } = await client.query<AssignedJob>(`SELECT gpu_audio_seconds,gpu_accepted_at
-      FROM funasr_jobs WHERE allocation_id=$1 AND finished_at IS NULL`, [id]);
+  private async assigned(client: pg.PoolClient, ids: string[]) {
+    if (!ids.length) return [];
+    // A committed callback leaves only local work. A pulled result still needs its remote ACK.
+    const { rows } = await client.query<AssignedJob & { allocation_id: string }>(`
+      SELECT allocation_id,gpu_audio_seconds,gpu_accepted_at FROM funasr_jobs
+      WHERE allocation_id=ANY($1::uuid[]) AND finished_at IS NULL AND delivery IS DISTINCT FROM 'callback'`, [ids]);
     return rows;
   }
 
@@ -246,13 +250,16 @@ export class AcsFunAsrPool {
       busy, bestEffort: false, ackKey: ack.store.key };
   }
 
-  private async dispatch(tx: pg.PoolClient, observed: ReadyAllocation[]) {
-    const waiting = await this.waiting(tx);
+  private async dispatch(tx: pg.PoolClient, observed: ReadyAllocation[], needed: boolean) {
     const now = Date.now();
-    const endpoints: Endpoint[] = await Promise.all(observed.map(async ({ row, device }) => ({
+    // A job may have arrived during the health probes. Recheck before retiring a warm slot.
+    const idleExpired = (row: GpuAllocation) => row.gpu_idle_since && now - row.gpu_idle_since.getTime() >= this.options.idleMs;
+    const waiting = needed || observed.some(({ row }) => idleExpired(row)) ? await this.waiting(tx) : [];
+    const assigned = await this.assigned(tx, observed.map(({ row }) => row.id));
+    const endpoints: Endpoint[] = observed.map(({ row, device }) => ({
       allocation: row, device, baseUrl: row.gpu_url!, slots: row.gpu_slots!,
-      busy: await this.assigned(tx, row.id), bestEffort: row.gpu_best_effort ?? false,
-    })));
+      busy: assigned.filter(job => job.allocation_id === row.id), bestEffort: row.gpu_best_effort ?? false,
+    }));
     const ack = waiting.length > 0 ? await this.ackEndpoint(tx) : null;
     if (ack) endpoints.push(ack);
 
@@ -289,7 +296,7 @@ export class AcsFunAsrPool {
       if (!row) continue;
       if (endpoint.busy.length) {
         if (row.gpu_idle_since) await tx.query('UPDATE funasr_allocations SET gpu_idle_since=NULL WHERE id=$1', [row.id]);
-      } else if ((row.gpu_idle_since && now - row.gpu_idle_since.getTime() >= this.options.idleMs)
+      } else if (idleExpired(row)
         || (remaining.length > 0 && remaining.every(job => !fits(endpoint, job)))) {
         await this.retire(tx, row.id);
       } else if (!row.gpu_idle_since) {

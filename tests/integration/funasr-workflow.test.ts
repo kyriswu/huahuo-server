@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import { migrate } from '../../src/db/migrate.js';
 import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import { ComputeStatusCache } from '../../src/modules/processing-nodes/compute-status.js';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js';
@@ -122,7 +122,7 @@ async function listenFunAsr(handle: (request: IncomingMessage, response: ServerR
 
 async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio: Buffer = audio,
   sampleSegments?: { start_ms: number; end_ms: number; speaker_id: string | null; text: string; timestamps_ms?: number[][] }[],
-  voiceprintOptions?: { callbackDuringPoll: boolean }) {
+  voiceprintOptions?: { callbackDuringPoll: boolean; pendingAtDeadline: boolean }) {
   const taskId = 'task_' + randomUUID().replaceAll('-', '');
   const eventId = 'evt_' + randomUUID().replaceAll('-', '');
   const segments = sampleSegments ?? (longRecording ? Array.from({ length: 6000 }, (_, index) => ({
@@ -177,6 +177,7 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     }
     if (request.method === 'GET' && request.url === `/v1/tasks/${taskId}/result`) {
       calls.resultRequests.push(Date.now());
+      if (voiceprintOptions?.pendingAtDeadline) return json(response, 409, { detail: 'Task has not finished' });
       if (voiceprintOptions?.callbackDuringPoll) {
         expect(await deliver()).toBeGreaterThanOrEqual(200);
         return json(response, 410, { detail: 'Result has been consumed and deleted' });
@@ -206,8 +207,8 @@ function fakeAckNodePool(initial: AckNodePoolSize) {
   } satisfies AckNodePool & { changes: AckNodePoolSize[] };
 }
 
-async function fakeCpuFunAsr(pool: AckNodePool) {
-  const controls = { device: 'cpu', model: 'Fun-ASR-Nano-2512', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
+async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: Promise<void>) {
+  const controls = { device, model: 'Fun-ASR-Nano-2512', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
     proxyMissing: false, resultAvailable: false, resultConsumed: false, ackAvailable: true, failTranscription: false };
   const calls = {
     ready: 0, submissions: [] as { key: string; callbackUrl: string; at: number }[],
@@ -241,7 +242,7 @@ async function fakeCpuFunAsr(pool: AckNodePool) {
         : json(response, 200, { status: 'ready', device: controls.device, asr_model: controls.model, max_concurrency: controls.capacity });
     }
     expect(poolSnapshot.desiredSize).toBe(1);
-    expect(controls.device).toBe('cpu');
+    expect(controls.device).toBe(device);
     expect(request.headers.authorization).toBe('Bearer ' + apiToken);
     if (request.method === 'POST' && request.url === '/v1/tasks') {
       const multipart = await new Response(new Uint8Array(await raw(request)), {
@@ -264,6 +265,7 @@ async function fakeCpuFunAsr(pool: AckNodePool) {
         processStore.set(task.taskId, task);
         accepted.push(task);
       }
+      if (calls.submissions.length === 1) await firstReceipt;
       if (controls.callbackBeforeReceipt) {
         controls.callbackBeforeReceipt = false;
         calls.earlyCallbacks.push(await deliverCallback(task.callbackUrl, task.eventId, task.result));
@@ -373,12 +375,13 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   const api = await buildApiServer({ config: apiConfig });
   cleanup.push(() => api.close());
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
-  const workerConfig = (replica: number, origin = callbackOrigin) => loadTestConfig('worker', {
+  const workerEnv = (replica: number, origin = callbackOrigin) => ({
     ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
     FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute && !options.gpuCallbacks ? 'http://127.0.0.1:1' : origin,
     ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
     ...(options.linkMedia && { JUSTONE_API_TOKEN: 'fixture-link-provider' }),
   });
+  const workerConfig = (replica: number, origin?: string) => loadTestConfig('worker', workerEnv(replica, origin));
   const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
   const configs = Array.from({ length: options.replicas ?? 1 }, (_, index) => workerConfig(index));
   const workerPools = configs.map(config => poolFor(config)), schedulerPool = poolFor(schedulerConfig);
@@ -389,7 +392,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     cleanup.push(async () => cache.disconnect());
     await cache.connect();
   }
-  const computeStatus = new ComputeStatusCache(configs[0]!.queuePrefix, cache);
+  const statusCaches = configs.map(config => new ComputeStatusCache(config.queuePrefix, cache));
+  const computeStatus = statusCaches[0]!;
   // Different Redis prefixes target each replica deterministically. Their task rows and node-pool lock stay shared.
   const publishers = configs.map(config => new QueuePublisher(config));
   cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
@@ -509,6 +513,33 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     workers[0] = createWorkers(0, origin);
     await vi.waitFor(() => expect(workers[0]!.healthy()).toBe(true), { timeout: 5000 });
   }
+  async function runWorkerProcess(uploadMs: number) {
+    await workers[0]!.close();
+    const listener = createServer();
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (!address || typeof address === 'string') throw new Error('LOOPBACK_REQUIRED');
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    const child = spawn(process.execPath, ['--import', 'tsx', 'src/entrypoints/worker.ts'], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...workerEnv(0), METRICS_ENABLED: 'false',
+        HOST: '127.0.0.1', PORT: String(address.port), TASK_LEASE_MS: '1500', FUNASR_UPLOAD_TIMEOUT_MS: String(uploadMs) },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let failure = '';
+    child.stderr.on('data', (chunk: Buffer) => { failure += chunk.toString(); });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code, signal) => resolve({ code, signal }));
+    });
+    cleanup.push(async () => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); await exited; });
+    await vi.waitFor(async () => {
+      expect(child.exitCode, failure.match(/(?:Error|INVALID_CONFIG): ?[\w.: -]+/u)?.[0]).toBeNull();
+      const ready = await fetch(`http://127.0.0.1:${address.port}/health/ready`, { signal: AbortSignal.timeout(1000) });
+      await ready.arrayBuffer();
+      expect(ready.ok).toBe(true);
+    }, { timeout: 10_000, interval: 100 });
+    return { child, exited };
+  }
   async function waitForIdleRelease(taskId: string) {
     await vi.waitFor(async () => {
       const allocation = await root.query<{ provider: string; state: string }>(`SELECT a.provider,a.state
@@ -516,7 +547,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, callbackOrigin, oss, funasr, enqueue, audioResource, submitVideo, state, finish, dispatchIfDue, makeDue, restartWorker, waitForIdleRelease, computeStatus };
+  return { api, callbackOrigin, oss, funasr, enqueue, audioResource, submitVideo, state, finish, dispatchIfDue, makeDue,
+    restartWorker, runWorkerProcess, scheduler, waitForIdleRelease, computeStatus, statusCaches };
 }
 
 async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
@@ -528,6 +560,68 @@ async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     finish: (task = initial) => env.finish(task), waitForIdleRelease: () => env.waitForIdleRelease(initial.taskId),
   };
 }
+
+describe('ASR Worker handover on the same Redis queue', () => {
+  it.each(['drain', 'stuck-upload', 'lost-202', 'saved-callback'])('completes once after %s and keeps processing the queue', async mode => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0', held);
+    const scenario = await startWorkflow(provider);
+    const { child, exited } = await scenario.runWorkerProcess(mode === 'stuck-upload' ? 3000 : 15_000);
+    cleanup.push(async () => release());
+    expect(await scenario.dispatchIfDue()).toBe(true);
+    await vi.waitFor(() => expect(provider.accepted).toHaveLength(1), { timeout: 5000 });
+    const original = provider.accepted[0]!;
+    if (mode === 'saved-callback') expect(await provider.deliver(original)).toBe(204);
+    // The replacement uses the same prefix while the first Worker still owns the attempt.
+    await scenario.restartWorker();
+    const draining = mode === 'drain' || mode === 'stuck-upload';
+    if (draining) {
+      child.kill('SIGTERM');
+      // Outlive the short test lease. Graceful shutdown must keep renewing it.
+      await new Promise(resolve => setTimeout(resolve, 1800));
+      await scenario.scheduler.recover();
+      expect(await scenario.state()).toBe('running');
+      if (mode === 'drain') release();
+      expect(await exited).toEqual({ code: 0, signal: null });
+      if (mode === 'stuck-upload') {
+        release();
+        await scenario.makeDue();
+        expect(await scenario.dispatchIfDue()).toBe(true);
+      }
+    } else {
+      child.kill('SIGKILL');
+      expect((await exited).signal).toBe('SIGKILL');
+      release();
+      await vi.waitFor(async () => {
+        await scenario.scheduler.recover();
+        expect(await scenario.state()).toBe('reconciling');
+      }, { timeout: 5000, interval: 100 });
+      expect(await scenario.dispatchIfDue()).toBe(true);
+    }
+    if (mode !== 'saved-callback') {
+      await vi.waitFor(async () => {
+        expect(provider.calls.receipts).toContain(original.taskId);
+        expect((await root.query('SELECT remote_task_id FROM funasr_jobs WHERE task_id=$1', [scenario.taskId])).rows[0].remote_task_id)
+          .toBe(original.taskId);
+      }, { timeout: 5000 });
+      expect(await provider.deliver(original)).toBe(204);
+    }
+    await scenario.finish();
+    expect(provider.calls.submissions.map(call => call.key)).toEqual(
+      mode === 'lost-202' || mode === 'stuck-upload' ? [original.key, original.key] : [original.key]);
+    expect(provider.accepted).toHaveLength(1);
+    expect(provider.calls.results).toHaveLength(0);
+    const attempts = await root.query('SELECT owner,state FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no', [scenario.taskId]);
+    expect(attempts.rows[0].state).toBe(draining ? 'waiting_external' : 'abandoned');
+    expect(attempts.rows.at(-1).owner).not.toBe(attempts.rows[0].owner);
+    const next = await scenario.enqueue();
+    expect(await scenario.dispatchIfDue(next.taskId)).toBe(true);
+    await vi.waitFor(() => expect(provider.accepted).toHaveLength(2), { timeout: 5000 });
+    expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
+    await scenario.finish(next);
+  }, 30_000);
+});
 
 describe('video upload to transcript', () => {
   it('claims the uploaded video, registers the generated WAV once, and saves the provider result', async () => {
@@ -825,6 +919,19 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.waitForIdleRelease();
   }, 20_000);
 
+  it('collects a finished remote result once when the Worker returns after the deadline', async () => {
+    const scenario = await workflow(false);
+    expect(await scenario.dispatchIfDue()).toBe(true);
+    await vi.waitFor(async () => expect(await scenario.state()).toBe('waiting_external'), { timeout: 5000 });
+    await scenario.restartWorker();
+    await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
+    await scenario.makeDue();
+    await scenario.finish();
+    expect(scenario.funasr.calls.submitted).toBe(1);
+    expect(scenario.funasr.calls.resultRequests).toHaveLength(1);
+    expect(scenario.funasr.calls.acked).toHaveLength(1);
+  }, 15_000);
+
   it('waits without a result query and falls back to one GET and ACK after a worker restart', async () => {
     const scenario = await workflow(false);
     expect(await scenario.dispatchIfDue()).toBe(true);
@@ -923,7 +1030,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const provider = await fakeFunAsr(early, false, recording, [
       { start_ms: 0, end_ms: 4800, speaker_id: 'speaker_0', text: firstSegment },
       { start_ms: 5000, end_ms: 10_200, speaker_id: 'speaker_1', text: secondSegment },
-    ], { callbackDuringPoll: delivery === 'callback-during-poll' });
+    ], { callbackDuringPoll: delivery === 'callback-during-poll', pendingAtDeadline: delivery === 'callback-during-finish' });
     const scenario = await startWorkflow(provider, undefined, { voiceprintEnv, sample: recording });
     const { api, headers } = scenario;
     const userId = headers['x-huahuo-user-id']!;
@@ -991,7 +1098,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       await scenario.finish();
       if (delivery === 'callback-during-finish') {
         expect(await lateCallback).toBe(204);
-        expect(provider.calls.resultRequests).toEqual([]);
+        expect(provider.calls.resultRequests).toHaveLength(1);
       }
       expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
         [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
@@ -1203,6 +1310,10 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       FROM funasr_jobs WHERE task_id=$1`, [taskId])).rows[0];
     const before = await original();
     expect(before.segment_count).toBe(6000);
+    const resultInfo = await root.query('SELECT digest,byte_count::int AS bytes FROM task_results WHERE task_id=$1', [taskId]);
+    expect(resultInfo.rows).toEqual([{
+      digest: createHash('sha256').update(funasr.originalText).digest('hex'), bytes: Buffer.byteLength(funasr.originalText),
+    }]);
     const path = `${assetPath}/transcription`;
     const read = () => api.inject({ method: 'GET', url: path, headers });
     const result = await read();
@@ -1348,7 +1459,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     }
   }, 20_000);
 
-  it('keeps an additive ACS schema and admits one upload per available slot across workers', async () => {
+  it.each(['cuda:0', 'cpu'] as const)('recovers only the lost %s slot across Workers with mixed ACS devices', async firstDevice => {
     const ack = fakeAckNodePool(0);
     const providers = await Promise.all([fakeCpuFunAsr(fakeAckNodePool(1)), fakeCpuFunAsr(fakeAckNodePool(1))]);
     const allocations: string[] = [];
@@ -1359,7 +1470,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       async status(id) {
         if (lost.has(id)) return { state: 'failed' };
         const provider = providers[allocations.indexOf(id) % 2];
-        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: provider === providers[0] ? 'cuda:0' : 'cpu' }
+        const otherDevice = firstDevice === 'cpu' ? 'cuda:0' : 'cpu';
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: provider === providers[0] ? firstDevice : otherDevice }
           : { state: 'missing' };
       },
       async selectedPodGone(id) { return lost.has(id); },
@@ -1436,7 +1548,11 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     await accepted(gpu, 1);
     // The existing shared CPU node is available, for example after a document request.
     await ack.setDesiredSize(1);
-    await vi.waitFor(async () => expect(await scenario.computeStatus.read()).toMatchObject({ submissionSlots: 1 }), { timeout: 6000 });
+    // Only the lock owner publishes a snapshot. These test replicas have separate Redis prefixes.
+    await vi.waitFor(async () => {
+      expect(await Promise.all(scenario.statusCaches.map(cache => cache.read())))
+        .toContainEqual(expect.objectContaining({ submissionSlots: 1 }));
+    }, { timeout: 6000 });
     const second = await enqueue();
     await accepted(cpu, 1);
     const third = await enqueue();
@@ -1448,8 +1564,16 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect(cpu.calls.submissions).toHaveLength(1);
     expect(gpu.calls.submissions).toHaveLength(1);
     expect(await gpu.deliver(gpu.accepted[0]!)).toBe(204);
+    // Park the first task's post-processing. Its durable callback frees the remote engine.
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(third.taskId, 1);
+      expect(gpu.accepted).toHaveLength(2);
+    }, { timeout: 8000, interval: 80 });
+    expect((await root.query('SELECT delivery,finished_at FROM funasr_jobs WHERE task_id=$1', [first.taskId])).rows[0])
+      .toMatchObject({ delivery: 'callback', finished_at: null });
+    expect(await gpu.deliver(gpu.accepted[0]!)).toBe(204);
     await scenario.finish(first);
-    await accepted(gpu, 2);
+    expect(gpu.calls.submissions).toHaveLength(2);
     expect(start).toHaveBeenCalledTimes(1);
     expect(await gpu.deliver(gpu.accepted[1]!)).toBe(204);
     await scenario.finish(third);
@@ -1495,11 +1619,16 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
         .toEqual({ state: 'failed', error_code: 'FUNASR_COMPUTE_TIMEOUT' });
     });
     gpuAvailable = true;
+    gpu.controls.retryAfterSeconds = 1;
     await root.query("UPDATE funasr_allocations SET gpu_retry_at=NULL WHERE id=ANY($1::uuid[])", [[...started]]);
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue();
       expect(gpu.accepted).toHaveLength(1);
-    }, { timeout: 12_000, interval: 100 });
+    }, { timeout: 15_000, interval: 100 });
+    const [refused, accepted] = gpu.calls.submissions;
+    expect(gpu.calls.submissions).toHaveLength(2);
+    expect(accepted!.at - refused!.at).toBeGreaterThanOrEqual(1000);
+    expect(accepted!.key).toBe(refused!.key);
     expect(cpu.accepted).toHaveLength(0);
     expect(await gpu.deliver(gpu.accepted[0]!)).toBe(204);
     await scenario.finish();
@@ -1841,6 +1970,71 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
 });
 
 describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider calls', () => {
+  it('bounds CPU waits, preserves a receipt despite an ACK outage and admits the next task', async () => {
+    const pool = fakeAckNodePool(1);
+    const provider = await fakeCpuFunAsr(pool);
+    const scenario = await setupWorkflow(provider, pool, { cap: 1 });
+    const accept = async () => {
+      const task = await scenario.enqueue();
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue(task.taskId);
+        expect(await scenario.state(task.taskId)).toBe('waiting_external');
+      }, { timeout: 8000 });
+      return task;
+    };
+    const expire = async (id: string) => {
+      await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [id]);
+      await scenario.makeDue(id);
+    };
+    const stuck = await accept();
+    await expire(stuck.taskId);
+    expect(await scenario.dispatchIfDue(stuck.taskId)).toBe(true);
+    await vi.waitFor(async () => expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [stuck.taskId])).rows[0])
+      .toEqual({ state: 'failed', error_code: 'FUNASR_TASK_TIMEOUT' }), { timeout: 3000 });
+    expect(provider.calls.results).toEqual([{ taskId: provider.accepted[0]!.taskId, status: 409 }]);
+    const ready = await accept();
+    provider.controls.ackAvailable = false;
+    expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
+    await expire(ready.taskId);
+    await scenario.finish(ready);
+    expect(provider.calls.acknowledgments).toEqual([provider.accepted[1]!.eventId]);
+    provider.controls.ackAvailable = true;
+    provider.controls.failTranscription = true;
+    const bad = await accept();
+    expect(await provider.deliver(provider.accepted[2]!)).toBe(204);
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue(bad.taskId);
+      expect(await scenario.state(bad.taskId)).toBe('failed');
+    }, { timeout: 5000 });
+    expect((await root.query('SELECT error_code FROM tasks WHERE id=$1', [bad.taskId])).rows[0].error_code)
+      .toBe('FUNASR_TRANSCRIPTION_FAILED');
+    provider.controls.failTranscription = false;
+    const next = await accept();
+    expect(await provider.deliver(provider.accepted[3]!)).toBe(204);
+    await scenario.finish(next);
+    expect(provider.calls.submissions).toHaveLength(4);
+  }, 40_000);
+
+  it('stops after a second confirmed loss of a CPU task', async () => {
+    const pool = fakeAckNodePool(1);
+    const provider = await fakeCpuFunAsr(pool);
+    const scenario = await startWorkflow(provider, pool);
+    for (const state of ['queued', 'failed']) {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue();
+        expect(await scenario.state()).toBe('waiting_external');
+      }, { timeout: 8000 });
+      provider.restart();
+      await scenario.makeDue();
+      expect(await scenario.dispatchIfDue()).toBe(true);
+      await vi.waitFor(async () => expect(await scenario.state()).toBe(state), { timeout: 3000 });
+    }
+    expect(provider.accepted).toHaveLength(2);
+    expect(provider.calls.results.map(call => call.status)).toEqual([404, 404]);
+    expect((await root.query('SELECT error_code FROM tasks WHERE id=$1', [scenario.taskId])).rows[0].error_code)
+      .toBe('FUNASR_REMOTE_TASK_LOST');
+  }, 30_000);
+
   it('honors Retry-After, replays a lost 202, and recovers a lost Pod before powering off after ACK', async () => {
     const pool = fakeAckNodePool(0);
     const funasr = await fakeCpuFunAsr(pool);

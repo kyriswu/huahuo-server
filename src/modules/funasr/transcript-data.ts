@@ -117,15 +117,17 @@ export async function readAudioTranscriptText(tx: pg.PoolClient, ref: AudioTrans
   return row;
 }
 
+export const replaceAudioTranscriptSql = `ON CONFLICT (content_asset_id) DO UPDATE SET resource_id=excluded.resource_id,
+      transcription_id=excluded.transcription_id,segment_count=excluded.segment_count,
+      content_revision=excluded.content_revision,transcript=excluded.transcript`;
+
 export async function persistAudioTranscript(tx: pg.PoolClient, input: {
   assetId: string; resourceId: string; transcriptionId: string; transcript: StoredTranscript; contentRevision?: string;
 }) {
   await tx.query(`
     INSERT INTO content_asset_audio_transcripts(content_asset_id,resource_id,transcription_id,segment_count,content_revision,transcript)
     VALUES ($1,$2,$3,$4,$5,$6::jsonb)
-    ON CONFLICT (content_asset_id) DO UPDATE SET resource_id=excluded.resource_id,
-      transcription_id=excluded.transcription_id,segment_count=excluded.segment_count,
-      content_revision=excluded.content_revision,transcript=excluded.transcript`,
+    ${replaceAudioTranscriptSql}`,
   [input.assetId, input.resourceId, input.transcriptionId, input.transcript.segments.length,
     input.contentRevision ?? '0', JSON.stringify(input.transcript)]);
 }

@@ -75,6 +75,7 @@ describe('FunASR async HTTP client', () => {
     expect(Number(received.headers['content-length'])).toBe(received.bytes.length);
     const multipart = await new Response(new Uint8Array(received.bytes), { headers: { 'content-type': received.headers['content-type']! } }).formData();
     expect(multipart.get('callback_url')).toBe(callbackUrl);
+    expect(multipart.get('include_token_timestamps')).toBe('false');
     const file = multipart.get('file') as File;
     expect(file.type).toBe('audio/wav');
     expect(file.name).not.toMatch(/[\r\n]/u);
