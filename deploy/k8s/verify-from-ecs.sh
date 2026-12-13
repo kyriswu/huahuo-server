@@ -20,11 +20,29 @@ stage=setup
 failure_report=
 deployment_details=null
 rollout=${2:-}
+progress_pid=
 exec 3>&1
+release_progress() {
+  if [[ -n "$progress_pid" ]]; then
+    printf '%s\n' "$*" >>"$HUAHUO_RELEASE_PROGRESS_FILE" || true
+  fi
+}
 report() {
   local status=$?
   local detail
   trap - EXIT
+  if [[ -n "$progress_pid" ]]; then
+    if ((status != 0)); then release_progress failed; fi
+    release_progress end
+    local tick
+    for ((tick=0; tick<12; tick++)); do
+      kill -0 "$progress_pid" 2>/dev/null || break
+      sleep 0.4
+    done
+    kill "$progress_pid" 2>/dev/null || true
+    wait "$progress_pid" || true
+    rm -f -- "$HUAHUO_RELEASE_PROGRESS_FILE" || true
+  fi
   if ((status == 0)); then
     if [[ -z "$failure_report" ]] || ! detail=$(jq -ce \
         --arg sha "$sha" --arg status "$result" --arg digest "$digest" \
@@ -153,7 +171,14 @@ if [[ "$rollout" == --rollout ]]; then
            | max_by(.id) | .status=="completed" and .conclusion=="success")' >/dev/null
       exec bash "$control_dir/voiceprint/release-from-node01.sh" "$sha" >&3
       ;;
-    server) ;;
+    server)
+      if [[ -z "$approval" ]] && HUAHUO_RELEASE_PROGRESS_FILE=$(mktemp "$state_dir/progress.$sha.XXXXXX"); then
+        export HUAHUO_RELEASE_PROGRESS_FILE
+        python3 -I "$control_dir/release_progress.py" "$sha" "$HUAHUO_RELEASE_PROGRESS_FILE" 3>&- 8>&- 9>&- &
+        progress_pid=$!
+        release_progress baseline
+      fi
+      ;;
     *) printf '%s\n' 'Mixed voiceprint and Server changes require a reviewed Server plan.'; exit 1 ;;
   esac
 fi
@@ -225,6 +250,7 @@ if [[ -n "$rollout" ]]; then
       --has-h5 "$with_h5" --had-h5 "$had_h5" "${selection_args[@]}")
   baseline_digests=$(jq -c '.roleDigests' <<<"$prepared_state")
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
+  release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   deployment_matches "$baseline_digests" || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
   stage=setup
@@ -256,6 +282,7 @@ fi
 
 cd -- "$source_dir"
 stage=build
+release_progress building
 image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
 digest=${image##*@}
 if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
@@ -282,6 +309,7 @@ if [[ "$update_h5" == true ]]; then
   python3 "$control_dir/release-h5.py" --context "$context" --image "$image" --check-only
 fi
 stage=verify
+release_progress configuration
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
@@ -291,6 +319,7 @@ if [[ -n "$approval" ]]; then
 fi
 if [[ -n "$rollout" ]]; then
   stage=gateway-smoke
+  release_progress gateway
   gateway_smoke
   if [[ -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
     docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
@@ -301,6 +330,7 @@ if [[ -n "$rollout" ]]; then
 fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-rollout
+    release_progress changing h5
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
 fi
 if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
@@ -308,6 +338,7 @@ if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
       https://h5-test.hzkeyouxiang.cn/health/ready |
       jq -e '.success==true and .data.service=="h5" and .data.status=="ready"' >/dev/null
+    if [[ "$update_h5" == true ]]; then release_progress checked h5; fi
 fi
 
 if [[ "$bootstrap" == true || -n "$rollout" ]]; then
@@ -316,6 +347,7 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     check_maintenance_public "$with_h5"
   fi
   stage=record
+  release_progress receipt
   record_name=first-release.json
   if [[ -n "$rollout" ]]; then record_name=last-release.json; fi
   if [[ -n "$rollout" ]]; then
@@ -335,5 +367,8 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     | if $run=="" then . else . + {maintenanceRun:$run} end' \
     <<<"$release_record_json" >"$release_record"
   mv -- "$release_record" "$state_dir/$record_name"
-  if [[ -n "$rollout" ]]; then result=deployed; fi
+  if [[ -n "$rollout" ]]; then
+    result=deployed
+    release_progress verified
+  fi
 fi

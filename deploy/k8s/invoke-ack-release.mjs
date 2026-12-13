@@ -17,11 +17,11 @@ const SERVER_STAGES = {
   setup: 'Node01 发布初始化失败',
   registry: '请核对 Node01 的北京 ACR 内网镜像仓库地址',
   source: 'Node01 未能确认待发布提交',
-  credentials: 'Node01 更新测试 K8s 集群 发布凭据失败',
-  baseline: '测试 K8s 集群 当前版本与发布基准核对失败',
+  credentials: 'Node01 更新测试 K8S 集群 发布凭据失败',
+  baseline: '测试 K8S 集群 当前版本与发布基准核对失败',
   'gateway-preflight': '测试入口部署前健康检查失败',
   build: 'Server 镜像构建或推送失败',
-  verify: '测试 K8s 集群 验收失败',
+  verify: '测试 K8S 集群 验收失败',
   'h5-preflight': 'H5 配置或部署预检失败',
   'h5-rollout': 'H5 容器更新失败',
   'h5-smoke': 'H5 域名健康检查失败',
@@ -35,8 +35,8 @@ const SERVER_REASONS = {
   CREDENTIAL_BUSY: '其他操作正在刷新发布凭据',
   CREDENTIAL_WRITE_FAILED: '发布凭据文件更新失败',
   CREDENTIAL_METADATA_FAILED: '无法获取 Node01 实例角色的短期身份',
-  CREDENTIAL_CLOUD_ACCESS_FAILED: '无法获取测试 K8s 集群 临时 kubeconfig',
-  CREDENTIAL_CONFIG_INVALID: '测试 K8s 集群 临时 kubeconfig 校验失败',
+  CREDENTIAL_CLOUD_ACCESS_FAILED: '无法获取测试 K8S 集群 临时 kubeconfig',
+  CREDENTIAL_CONFIG_INVALID: '测试 K8S 集群 临时 kubeconfig 校验失败',
   CREDENTIAL_TARGET_MISMATCH: '凭据所属账号、实例或集群端点不匹配',
   CREDENTIAL_TOKEN_ISSUE_FAILED: 'Server 发布令牌签发请求失败',
   CREDENTIAL_TOKEN_INVALID: '发布令牌无效或剩余时间不足',
@@ -60,7 +60,7 @@ const SERVER_REASONS = {
   DEPENDENCY_NOT_READY: '运行依赖未就绪',
   EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
   VERIFIER_FAILED: '验收任务失败，未返回更具体的原因',
-  ROLLOUT_FAILED: '测试 K8s 集群 滚动更新失败',
+  ROLLOUT_FAILED: '测试 K8S 集群 滚动更新失败',
 };
 const CALL_FAILURES = {
   TEST_ACK_SUBMISSION_UNKNOWN: '未能确认 Node01 是否收到发布命令',
@@ -242,7 +242,7 @@ export function releaseFailureTitle(error) {
     return reason ? `${label}（${SERVER_REASONS[reason]}）` : label;
   }
   const label = error instanceof VerificationError && Object.hasOwn(CALL_FAILURES, error.message)
-    ? CALL_FAILURES[error.message] : '测试 K8s 集群 发布失败';
+    ? CALL_FAILURES[error.message] : '测试 K8S 集群 发布失败';
   return error instanceof VerificationError && error.buildReason ? `${label}（${error.buildReason}）` : label;
 }
 
@@ -304,7 +304,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-      `## 测试 K8s 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
+      `## 测试 K8S 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
       + (process.env.TEST_RELEASE_OPERATION === 'maintenance' ? '- 维护部署已记录。业务可按需抽测，后续修复以该 SHA 为发布基准。\n' : '')
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
