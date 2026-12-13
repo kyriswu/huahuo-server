@@ -36,6 +36,7 @@ export interface ReleasePlanSummary {
   automaticReleaseReady: boolean;
 }
 type ErrorCode = 'RELEASE_PLAN_INVALID' | 'RELEASE_PLAN_FILE_INVALID' | 'RELEASE_PLAN_GIT_FAILED'
+  | 'RELEASE_PLAN_ADMIN_REQUIRED' | 'RELEASE_PLAN_H5_REQUIRED'
   | 'RELEASE_PLAN_BASE_INVALID' | 'RELEASE_PLAN_MIGRATION_HISTORY_CHANGED'
   | 'RELEASE_PLAN_MIGRATIONS_MISMATCH' | 'RELEASE_PLAN_DB_VERIFICATION_REQUIRED'
   | 'RELEASE_PLAN_CONFIG_REVIEW_REQUIRED' | 'RELEASE_PLAN_INCOMPATIBLE' | 'RELEASE_PLAN_WORKTREE_DIRTY';
@@ -156,6 +157,11 @@ export async function reviewReleasePlan(input: ReleasePlan, root = process.cwd()
   try { await git(root, ['merge-base', '--is-ancestor', plan.baseRevision, revision]); }
   catch { fail('RELEASE_PLAN_BASE_INVALID'); }
   const changed = (await git(root, ['diff', '--no-renames', '--name-only', '-z', plan.baseRevision, revision, '--'])).split('\0').filter(Boolean);
+  for (const path of changed) {
+    const role = /^(admin|h5)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/.exec(path)?.[1];
+    if (role === 'admin' && !plan.services.includes('admin')) fail('RELEASE_PLAN_ADMIN_REQUIRED');
+    if (role === 'h5' && !plan.services.includes('h5')) fail('RELEASE_PLAN_H5_REQUIRED');
+  }
   const [before, after] = await Promise.all([migrationsAt(root, plan.baseRevision), migrationsAt(root, revision)]);
   for (const [name, checksum] of before) if (after.get(name) !== checksum) fail('RELEASE_PLAN_MIGRATION_HISTORY_CHANGED');
   const added = [...after.keys()].filter(name => !before.has(name)).sort();

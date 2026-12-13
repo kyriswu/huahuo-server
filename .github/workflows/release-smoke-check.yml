@@ -27,13 +27,6 @@ jobs:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
-      - name: >-
-          ${{ format('PR 检查记录 · {0} · {1} · {2} · {3} · {4}',
-            github.event.pull_request.number, github.event.pull_request.base.ref,
-            github.event.pull_request.head.ref, github.event.pull_request.head.sha,
-            github.event.pull_request.head.repo.id) }}
-        if: github.event_name == 'pull_request'
-        run: echo '已记录本次 PR 的分支和提交。'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -65,33 +58,47 @@ jobs:
           fi
           printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
           printf 'Server CI scope: %s\n' "$MODE" >> "$GITHUB_STEP_SUMMARY"
-      - name: Check release shell syntax and run local release tests
-        if: steps.mode.outputs.mode == 'release'
-        run: |
-          bash -n deploy/k8s/build-and-push.sh
-          bash -n deploy/k8s/verify-from-ecs.sh
-          python3 -B -m unittest discover -s deploy/k8s -p 'test_*.py'
 
   code-checks:
     name: Server code checks
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: >-
+          ${{ format('PR 检查记录 · {0} · {1} · {2} · {3} · {4}',
+            github.event.pull_request.number, github.event.pull_request.base.ref,
+            github.event.pull_request.head.ref, github.event.pull_request.head.sha,
+            github.event.pull_request.head.repo.id) }}
+        if: github.event_name == 'pull_request'
+        run: echo '已记录本次 PR 的分支和提交。'
+      - name: Require successful scope selection
+        if: needs.scope.result != 'success'
+        run: exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Check release shell syntax and run local release tests
+        if: needs.scope.outputs.mode == 'release'
+        run: |
+          bash -n deploy/k8s/build-and-push.sh
+          bash -n deploy/k8s/verify-from-ecs.sh
+          python3 -B -m unittest discover -s deploy/k8s -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.scope.outputs.mode == 'full'
         with:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Install locked dependencies
+        if: needs.scope.outputs.mode == 'full'
         run: |
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile
       - name: Test impact rules when their implementation or workflow changes
+        if: needs.scope.outputs.mode == 'full'
         env:
           IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -101,16 +108,21 @@ jobs:
           pnpm --dir .github/release-impact install --frozen-lockfile --ignore-scripts
           node --test .github/release-impact/report.test.mjs
       - name: Typecheck
+        if: needs.scope.outputs.mode == 'full'
         run: pnpm typecheck
       - name: Lint
+        if: needs.scope.outputs.mode == 'full'
         run: pnpm lint
       - name: Build
+        if: needs.scope.outputs.mode == 'full'
         run: pnpm build
       - name: Validate local and cloud database Compose templates
+        if: needs.scope.outputs.mode == 'full'
         run: |
           docker compose --env-file .env.compose.local.example config --quiet
           docker compose --env-file .env.compose.cloud.example config --quiet
       - name: Validate rendered ACK images, roles and entrypoints
+        if: needs.scope.outputs.mode == 'full'
         shell: bash
         run: |
           image="example.invalid/huahuo-server@sha256:$(printf '%064d' 0)"
@@ -119,17 +131,22 @@ jobs:
               ruby .github/release-impact/check-workload.rb "$role" "$image"
           done
       - name: Review release plan against its deployed base revision
+        if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
       - name: Verify H5 release controls
+        if: needs.scope.outputs.mode == 'full'
         run: |
           python3 -m unittest discover -s deploy/k8s -p 'test_h5_release.py'
           bash -n deploy/k8s/verify-from-ecs.sh
       - name: Unit and contract tests
+        if: needs.scope.outputs.mode == 'full'
         run: pnpm test
       - name: Test the Node01 voiceprint release locally
+        if: needs.scope.outputs.mode == 'full'
         run: python3 -B deploy/k8s/voiceprint/test_release.py
       - name: Test the shared Node01 build and rollout locally
+        if: needs.scope.outputs.mode == 'full'
         run: |
           python3 -B deploy/k8s/test_build_and_push.py
           python3 -B deploy/k8s/test_verify_candidate.py
@@ -183,7 +200,7 @@ jobs:
           INTEGRATION_RESULT: ${{ needs.integration.result }}
         run: |
           case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT" in
-            success:full:success:success|success:release:skipped:skipped|success:docs:skipped:skipped)
+            success:full:success:success|success:release:success:skipped|success:docs:success:skipped)
               exit 0 ;;
           esac
           printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s.\n' \

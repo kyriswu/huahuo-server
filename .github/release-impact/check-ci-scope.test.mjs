@@ -15,13 +15,18 @@ test('only uses the short suite for documentation and release files with a match
   assert.equal(ciScope(undefined), 'full');
 });
 
-test('requires a fresh plan for business changes and the exact service for UI changes', () => {
-  const admin = 'admin-ui/src/console.tsx';
-  const h5 = 'h5-ui/index.html';
-  assert.throws(() => reviewTestChanges([admin]), /须更新/);
-  assert.throws(() => reviewTestChanges(['migrations/0042_new.sql']), /须更新/);
-  assert.throws(() => reviewTestChanges([admin, plan], () => ({ services: ['worker'] })), /缺少 admin/);
-  assert.throws(() => reviewTestChanges([admin, h5, plan], () => ({ services: ['admin'] })), /缺少 h5/);
-  assert.doesNotThrow(() => reviewTestChanges([admin, h5, plan], () => ({ services: ['admin', 'h5'] })));
+test('keeps shared release routing and the active backfill document in full CI', () => {
+  assert.equal(ciScope(['deploy/k8s/verify-from-ecs.sh'], () => true), 'full');
+  assert.equal(ciScope([docs], () => true, docs), 'full');
+  assert.equal(ciScope([docs, releaseScript], () => true, docs), 'full');
+  assert.equal(ciScope([docs], () => true, 'docs/other.md'), 'docs');
+});
+
+test('requires a fresh plan for runtime files and configuration templates', () => {
+  for (const file of ['admin-ui/src/console.tsx', 'migrations/0042_new.sql', 'scripts/healthcheck.mjs',
+    '.env.compose.cloud.example', '.env.example', 'scripts/release/changes/example/verify-db.sql']) {
+    assert.throws(() => reviewTestChanges([file]), /须更新/);
+    assert.doesNotThrow(() => reviewTestChanges([file, plan]));
+  }
   assert.doesNotThrow(() => reviewTestChanges([docs, releaseScript, 'services/voiceprint/app.py']));
 });

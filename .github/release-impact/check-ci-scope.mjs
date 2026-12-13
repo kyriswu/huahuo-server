@@ -3,13 +3,11 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const planPath = 'scripts/release/plan.json';
-const pagePaths = /^(admin|h5)-ui\/(?:src\/|public\/|index\.html$|vite\.config\.ts$)/;
 const releaseTests = new Map([
   ['build-and-push.sh', 'test_build_and_push.py'],
   ['release-h5.py', 'test_h5_release.py'],
   ['release-state.py', 'test_release_state.py'],
   ['verify-candidate.py', 'test_verify_candidate.py'],
-  ['verify-from-ecs.sh', 'test_selective_release_entry.py'],
 ]);
 
 function docsOnly(path) {
@@ -23,29 +21,23 @@ function hasReleaseTest(path, exists) {
   return test !== undefined && exists(`deploy/k8s/${test}`);
 }
 
-export function ciScope(paths, exists = existsSync) {
-  if (!paths?.length) return 'full';
+export function ciScope(paths, exists = existsSync, backfillReference = null) {
+  if (!paths?.length || paths.includes(backfillReference)) return 'full';
   if (paths.every(docsOnly)) return 'docs';
   if (paths.every(path => docsOnly(path) || hasReleaseTest(path, exists))) return 'release';
   return 'full';
 }
 
-export function reviewTestChanges(paths, readPlan) {
+export function reviewTestChanges(paths) {
   const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
     || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))
-    || /^(?:\.env\.example|\.dockerignore|compose\.yaml|Dockerfile|package\.json|pnpm-lock\.yaml)$/.test(path));
+    || /^\.env(?:\.[^/]+)?\.example$/.test(path)
+    || ['.dockerignore', 'compose.yaml', 'Dockerfile', 'package.json', 'pnpm-lock.yaml',
+      'scripts/healthcheck.mjs', 'scripts/clean-build.mjs', 'scripts/rag-consistency.mjs'].includes(path)
+    || path.startsWith('scripts/release/changes/'));
   if (application && !paths.includes(planPath)) {
     throw new Error('业务改动须更新 scripts/release/plan.json。');
-  }
-  const pageRoles = new Set(paths.flatMap(path => pagePaths.exec(path)?.[1] ?? []));
-  if (pageRoles.size) {
-    const plan = readPlan();
-    for (const role of pageRoles) {
-      if (!Array.isArray(plan.services) || !plan.services.includes(role)) {
-        throw new Error(`发布清单 services 缺少 ${role}，本次改动涉及该服务的页面。`);
-      }
-    }
   }
 }
 
@@ -65,9 +57,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const paths = changedPaths(process.env.CI_DIFF_BASE);
     if (process.env.CI_TARGET_BRANCH === 'test' && paths) {
-      reviewTestChanges(paths, () => JSON.parse(readFileSync(planPath, 'utf8')));
+      reviewTestChanges(paths);
     }
-    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths)}\n`);
+    const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths, existsSync, plan.backfill?.reference)}\n`);
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exitCode = 1;
