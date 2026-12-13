@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { maxClipBytes, voiceprintBusyDelay } from '../../integrations/voiceprint/client.js';
+import { maxClipBytes } from '../../integrations/voiceprint/client.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { lockRoster } from './roster.js';
 import { readAudio, registerTemplate, type RegistrationServices } from './service.js';
@@ -14,6 +14,8 @@ import {
   enrollmentKind, enrollmentReference, people, verifyTarget,
   type Enrollment, type EnrollmentTarget,
 } from './model.js';
+
+import { voiceprintRetry } from './recovery.js';
 
 interface Source {
   mime_type: string;
@@ -93,8 +95,8 @@ export class VoiceprintJobs {
         }), true, attempt.signal);
     } catch (error) {
       if (attempt.signal?.aborted) return false;
-      const delay = voiceprintBusyDelay(error);
-      if (delay !== undefined) return engine.yieldVoiceprint(attempt, delay);
+      const retry = voiceprintRetry(error, attempt.task);
+      if (retry) return engine.yieldVoiceprint(attempt, retry.delay, undefined, retry.code);
       if (error instanceof DomainError) {
         if ([422, 413].includes(error.statusCode)) return engine.fail(attempt, 'VOICEPRINT_AUDIO_INVALID', false);
         if (error.statusCode < 500 && error.statusCode !== 429) return engine.fail(attempt, error.code, false);

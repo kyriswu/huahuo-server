@@ -46,6 +46,7 @@ export class VoiceprintAssociation {
       return { roster, links: result.personId === null ? [] : [{ speakerId: clip.speakerId, personId: result.personId }] };
     } catch (error) {
       if (error instanceof DomainError && error.statusCode === 422) return { roster, links: [] };
+      if (timeout.aborted && !abort?.aborted) throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
       throw error;
     } finally {
       await this.retainAudio(source, audio);

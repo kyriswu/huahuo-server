@@ -881,6 +881,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     };
     let holdPut: (() => Promise<void>) | undefined;
     let busyMatches = 0;
+    const matchOrder: string[] = [];
     const templates = new Map<string, Map<string, Template>>();
     const removeTemplates = async (ids: readonly string[]) => {
       for (const roster of templates.values()) for (const id of ids) roster.delete(id);
@@ -894,6 +895,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           modelId: 'fixture-192', vector: [1, ...Array<number>(191).fill(0)],
         });
         vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) => {
+          if (clip.type === '' && delivery === 'poll') {
+            const speaker = await clip.text();
+            matchOrder.push(speaker);
+            if (speaker === '0' && matchOrder.length === 1) throw new DomainError(503, 'VOICEPRINT_SERVICE_UNAVAILABLE');
+          }
           if (await clip.text() === '5000') {
             if (delivery === 'callback-during-poll' && clip.type === '' && busyMatches++ === 0) {
               throw new DomainError(429, 'VOICEPRINT_SERVICE_BUSY');
@@ -1007,6 +1013,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         expect(rows).toEqual([{ state: 'succeeded', attempts: 1 }]);
       }, { timeout: 8000 });
       if (!fixtureDir && delivery === 'callback-during-poll') expect(busyMatches).toBe(2);
+      if (!fixtureDir && delivery === 'poll') expect(matchOrder).toEqual(['0', '5000', '0']);
       expect((await root.query(`SELECT transcript->'speakers' AS speakers FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
         [scenario.taskId])).rows[0]?.speakers).toEqual([{ speakerId: 'speaker_0', personId }, { speakerId: 'speaker_1' }]);
       const named = await root.query(`SELECT transcript->'segments'->0->>'speakerName' AS name,

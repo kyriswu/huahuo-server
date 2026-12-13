@@ -153,7 +153,9 @@ export class LinkMediaJobs {
     const jobs = await this.pool.query<{resource_id:string}>(`WITH due AS (
         SELECT p.resource_id FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
         LEFT JOIN tasks child ON child.id=p.asr_task_id
-        WHERE p.cleanup_after<=now() AND p.output_bucket=$1 AND (
+        WHERE (p.cleanup_after<=now() OR (p.cleanup_after='infinity' AND EXISTS (
+          SELECT 1 FROM tasks work WHERE work.kind='voiceprint.match-transcript' AND work.external_reference=p.asr_task_id::text
+            AND work.state IN ('succeeded','failed','cancelled')))) AND p.output_bucket=$1 AND (
           child.state IN ('succeeded','failed','cancelled') OR
           (p.asr_task_id IS NULL AND parent.state IN ('failed','cancelled')))
           AND NOT EXISTS (SELECT 1 FROM tasks work WHERE work.kind='voiceprint.match-transcript'

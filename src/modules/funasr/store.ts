@@ -29,6 +29,9 @@ export const assetInput = (job: FunAsrJob & {link_task_id:null}): AudioTranscrip
   assetId: job.asset_id, resourceId: job.resource_id, rawRevisionId: job.raw_revision_id,
 });
 
+type MatchInput = VoiceprintTranscript & { clips: import('../voiceprint/audio-clips.js').SpeakerClip[] | null;
+  offset: number; retries: number[] };
+
 interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
 
 
@@ -106,12 +109,12 @@ export class FunAsrStore {
     return (JSON.parse(input.body) as { asrComputePolicy?: string }).asrComputePolicy === 'ack-cpu';
   }
 
-  async forTask(tx: pg.PoolClient, id: string): Promise<FunAsrJob> {
+  async forTask(tx: pg.PoolClient, id: string, includeText = true): Promise<FunAsrJob> {
     const job = (await tx.query<FunAsrJob>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
       allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,gpu_recovered_at,gpu_waiting_at,deadline_at,poll_at,upload_attempts,poll_attempts,event_id,event_hash,
-      CASE WHEN transcript IS NOT NULL THEN jsonb_build_object('text',transcript->>'text') END AS transcript,
+      CASE WHEN $2::boolean AND transcript IS NOT NULL THEN jsonb_build_object('text',transcript->>'text') END AS transcript,
       error_code,delivery,asset_applied,finished_at
-      FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id])).rows[0];
+      FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id,includeText])).rows[0];
     if (!job) throw new Error('FUNASR_JOB_MISSING');
     return job;
   }
@@ -157,9 +160,10 @@ export class FunAsrStore {
           )))`, [job.link_task_id,userId,linkExtractionKind,job.resource_id,job.task_id]);
       if (!parent.rowCount) return;
     }
-    const { rows: [result] } = await tx.query<VoiceprintTranscript>(`
+    const { rows: [result] } = await tx.query<MatchInput>(`
       SELECT (j.transcript->>'durationSeconds')::double precision AS "durationSeconds",
-        j.transcript->'segments' AS segments
+        CASE WHEN j.voiceprint_clips IS NULL THEN j.transcript->'segments' END AS segments,
+        j.voiceprint_clips AS clips,j.voiceprint_match_offset AS offset,j.voiceprint_retry_offsets AS retries
       FROM funasr_jobs j JOIN users u ON u.id=$3 AND u.status='active' AND u.deleted_at IS NULL
       JOIN account_memberships membership ON membership.user_id=u.id AND membership.voiceprint_enabled
       WHERE j.task_id=$1 AND j.event_id=$2 AND j.transcript IS NOT NULL

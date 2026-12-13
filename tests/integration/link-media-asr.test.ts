@@ -7,6 +7,8 @@ import { BillingService } from '../../src/modules/billing/service.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { FunAsrJobs } from '../../src/modules/funasr/jobs.js';
 import { enqueueLinkTranscription, FunAsrStore } from '../../src/modules/funasr/store.js';
+import { enqueueVoiceprintMatch } from '../../src/modules/voiceprint/match-jobs.js';
+import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { LocalStorageAdapter } from '../../src/modules/storage/port.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
@@ -124,4 +126,33 @@ it.each([
     FROM tasks t JOIN credit_reservations r ON r.task_id=t.id JOIN funasr_jobs j ON j.task_id=t.id
     WHERE t.id=$1`,[child])).rows[0];
   expect(row).toEqual({...expected,text:expected.text.trim() || null,delivery:'poll'});
+});
+
+it('holds the versioned source past ASR completion until the matching task settles', async () => {
+  const f = await fixture(), child = await f.enqueue();
+  await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+    VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
+    ON CONFLICT (user_id) DO UPDATE SET voiceprint_enabled=true`, [randomUUID(), f.scope.userId]);
+  await root.query('UPDATE link_media_parts SET cleanup_after=now() WHERE asr_task_id=$1', [child]);
+  await transaction(worker, async tx => {
+    const task = (await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE', [child])).rows[0]!;
+    await enqueueVoiceprintMatch(tx, task);
+    await tx.query("UPDATE tasks SET state='succeeded',result_id=$2 WHERE id=$1", [child,randomUUID()]);
+  });
+  const oldDue = await root.query('SELECT 1 FROM link_media_parts WHERE asr_task_id=$1 AND cleanup_after<=now()', [child]);
+  expect(oldDue.rowCount).toBe(0);
+  const removed: string[] = [];
+  const storage = Object.assign(new LocalStorageAdapter(workerConfig.storageLocalRoot), {
+    head: async () => ({ uploadSessionId: 'test-identity', version: 'v1', bytes: 100, contentType: 'audio/wav' }),
+    remove: async (id: string) => { removed.push(id); },
+  });
+  const config = loadTestConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL,
+    STORAGE_DRIVER: 'aliyun-oss', STORAGE_ALIYUN_OSS_BUCKET: 'test-bucket', STORAGE_ALIYUN_OSS_REGION: 'cn-beijing',
+    STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' });
+  const cleaner = new LinkMediaJobs(worker, config, storage);
+  await cleaner.cleanTemporaryAudio(10);
+  expect(removed).toEqual([]);
+  await root.query("UPDATE tasks SET state='cancelled' WHERE kind='voiceprint.match-transcript' AND external_reference=$1", [child]);
+  await cleaner.cleanTemporaryAudio(10);
+  expect(removed).toEqual([f.input.resourceId]);
 });

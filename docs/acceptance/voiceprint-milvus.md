@@ -10,9 +10,11 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 
 录入和转写后的匹配共享声纹推理服务。Worker 在 PostgreSQL 中领取任务。两类都在排队时，每派出 4 次录入就派出 1 次匹配。同类先到先取，只有一类有待办时可用满空闲名额。每次匹配处理一个说话人并保存进度。ASR 先提交正文，匹配任务随后补充说话人。
 
-`VOICEPRINT_ENROLLMENT_WEIGHT` 默认是 4，`VOICEPRINT_DISPATCH_CONCURRENCY` 默认是每个后台 Worker 进程最多 6 个在途任务。两项均为 1～32。推理返回繁忙时按 `Retry-After` 加少量随机延迟后继续执行原任务。延迟期间释放名额，容量重试不消耗任务失败次数。App 沿用原录入任务 ID 查询状态。
+迁移 `0040`、`0041` 后，`VOICEPRINT_ENROLLMENT_WEIGHT` 默认 4，`VOICEPRINT_DISPATCH_CONCURRENCY` 默认 6，两项范围均为 1～32。Worker 共享数据库中的在途限额，初始 2，实际取共享限额和本进程配置上限的较小值。繁忙时限额减半，最低 1。用满名额并成功完成任务后，每 15 秒最多增加 1 个名额。调度顺序独立于 Pod 数量。
 
-迁移 `0040` 添加派工计数、待办索引和匹配进度。Worker 可领取升级前仍在 `content` 队列的录入。发布时先应用迁移，然后依次更新 Worker、Scheduler 和 API。用 `task_oldest_waiting_seconds` 和 `task_pending` 观察 `voiceprint.enroll`、`voiceprint.match-transcript`。
+容量不足按服务的 `Retry-After` 退避。依赖故障保留任务 ID、样本引用和匹配进度，按指数退避重试，延迟上限两分钟，首次故障超过一天后上限十五分钟。用户撤权、无效录入按业务规则收尾。匹配首次计算说话人片段后保存计划，同一转写中失败的说话人排到其余说话人之后补试。重试原因记录于 `task_attempts.error_code`。用 `task_oldest_waiting_seconds` 和 `task_pending` 观察积压，持续增加时检查最近的尝试与依赖状态。
+
+测试 ACK 可用一次短维护窗口。暂停新任务，排空或停下旧 Worker 和 Scheduler，核对增量迁移与派工行，更新 Worker、Scheduler、API 和 Admin 后恢复接流。新版 Worker 可领取旧 content 队列中的录入。创建匹配任务与固定链接临时音频在同一事务提交。旧清理器跳过固定音频，新清理器在匹配终态释放。全面回退前排空匹配待办并让新版清理器完成释放，保留新增表列。
 
 ## App 声纹管理（2026-12-11）
 
@@ -69,7 +71,7 @@ Compose 的 Worker 将录音暂存在挂载于 `/tmp` 的本机磁盘卷。每�
 
 ## 测试环境分阶段发布
 
-首阶段只部署代码及 `0032`。在 API 与 Worker 的实际环境中确认模型地址为空、自动关联关闭，迁移前检查旧结构和历史任务。模型未配置时录入请求返回 `503 VOICEPRINT_SERVICE_UNAVAILABLE`，样本未被认领，也不投递新任务。测试 ACK 依次更新 Worker、Scheduler、API 和 Admin，保留 H5。部署后启用录入需要另行核对模型、集合、授权和阈值。隔离真实 Milvus 专项补测上述关停行为后通过 16 项，配置脚本的 8 组用例通过。
+首阶段只部署代码及 `0032`。在 API 与 Worker 的实际环境中确认模型地址为空、自动关联关闭，迁移前检查旧结构和历史任务。模型未配置时录入请求返回 `503 VOICEPRINT_SERVICE_UNAVAILABLE`，样本未被认领，也不投递新任务。测试 ACK 先更新 Scheduler 并等旧调度实例退出，再更新 Worker、API 和 Admin，保留 H5。部署后启用录入需要另行核对模型、集合、授权和阈值。隔离真实 Milvus 专项补测上述关停行为后通过 16 项，配置脚本的 8 组用例通过。
 
 ## 初版测试记录
 

@@ -51,12 +51,13 @@ export class TaskScheduler {
    return true;
   }
   const managed=row.external_reference?.match(/^(xberg-(bound|job|cancelling):|node-start:)/)||isFunAsrTask(row);
-  const state=managed?'reconciling':row.external_state!=='none'?'reconciling':row.state==='cancel_requested'?'cancelled':row.attempt_no-row.resume_count>=row.max_attempts?'failed':'queued';
+  const voiceprint = row.kind==='voiceprint.enroll' || row.kind==='voiceprint.match-transcript';
+  const state=managed?'reconciling':row.external_state!=='none'?'reconciling':row.state==='cancel_requested'?'cancelled':!voiceprint&&row.attempt_no-row.resume_count>=row.max_attempts?'failed':'queued';
   await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[row.id,row.attempt_no]);
   if(state==='failed')await finalizeUnsuccessfulTaskTx(tx,row,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
   else if(state==='cancelled')await finalizeUnsuccessfulTaskTx(tx,row,{state});
   else{
-   await tx.query("UPDATE tasks SET state=$2,version=version+1,lease_owner=NULL,lease_until=NULL,available_at=now(),error_code=NULL,retryable=false WHERE id=$1",[row.id,state]);
+   await tx.query("UPDATE tasks SET state=$2,version=version+1,lease_owner=NULL,lease_until=NULL,available_at=now(),error_code=NULL,retryable=false,resume_count=resume_count+$3 WHERE id=$1",[row.id,state==='queued'&&row.kind==='voiceprint.match-transcript'?'waiting_external':state,Number(voiceprint&&state==='queued')]);
    if(state==='queued'||managed)await enqueueIntent(tx,row.id);await event(tx,row.id);
   }
   return true;

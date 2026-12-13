@@ -1,3 +1,4 @@
+import type { VoiceprintCapabilities } from '../voiceprint/dispatch.js';
 import type { ChatJobs } from '../chat/jobs.js';
 import { chatKind } from '../chat/model.js';
 import type { LinkExtractionJobs } from '../content-assets/link-import.js';
@@ -61,13 +62,20 @@ export class TaskEngine {
   ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.asr),skipVoiceprint,enrollmentKind]);
   return r.rows[0] ? this.claimLocked(tx,r.rows[0],owner) : null;
  });}
- async claimVoiceprint(owner: string, weight: number): Promise<Attempt | null> {
+ async claimVoiceprint(owner: string, weight: number, ceiling: number, capabilities: VoiceprintCapabilities): Promise<Attempt | null> {
   return this.transaction(async tx => {
-   const { rows: [cursor] } = await tx.query<{ enrollments_since_match: number }>(
-    'SELECT enrollments_since_match FROM voiceprint_dispatch WHERE id=true FOR UPDATE');
-   const streak = cursor!.enrollments_since_match;
-   const order = streak >= weight ? [voiceprintMatchKind,enrollmentKind] : [enrollmentKind,voiceprintMatchKind];
-   for (const kind of order) {
+   const { rows: [cursor] } = await tx.query<{ enrollments_since_match: number; capacity: number; paused: boolean }>(
+    `SELECT enrollments_since_match,least(inflight_limit,$1) AS capacity,resume_after>now() AS paused
+     FROM voiceprint_dispatch WHERE id=true FOR UPDATE`, [ceiling]);
+   if (!cursor) throw new Error('VOICEPRINT_DISPATCH_CURSOR_MISSING');
+   if (cursor.paused) return null;
+   const running = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM tasks
+     WHERE state='running' AND kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND lease_until>now()`);
+   if (running.rows[0]!.count >= cursor.capacity) return null;
+   const streak = cursor.enrollments_since_match;
+   const kinds = streak >= weight ? [voiceprintMatchKind,enrollmentKind] : [enrollmentKind,voiceprintMatchKind];
+   for (const kind of kinds) {
+    if (kind === voiceprintMatchKind ? !capabilities.match : !capabilities.enroll) continue;
     const { rows: [task] } = await tx.query<TaskRow>(`
      SELECT * FROM tasks WHERE kind=$1 AND kind IN ('voiceprint.enroll','voiceprint.match-transcript')
        AND (state IN ('queued','retry_scheduled') OR (kind='voiceprint.match-transcript' AND state='waiting_external'))
@@ -75,8 +83,12 @@ export class TaskEngine {
      ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`,[kind]);
     if (!task) continue;
     const attempt = await this.claimLocked(tx,task,owner);
-    if (attempt) await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1 WHERE id=true',
-     [kind===enrollmentKind ? Math.min(streak+1,weight) : 0]);
+    if (attempt) {
+     await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1 WHERE id=true',
+      [kind===enrollmentKind ? Math.min(streak+1,weight) : 0]);
+     attempt.voiceprintAtCapacity = running.rows[0]!.count + 1 === cursor.capacity;
+     attempt.voiceprintCeiling = ceiling;
+    }
     return attempt;
    }
    return null;
@@ -93,16 +105,24 @@ export class TaskEngine {
   const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no};
  }
- async yieldVoiceprint(a: Attempt, delayMs: number, apply?: (tx: pg.PoolClient) => Promise<void>) {
+ async yieldVoiceprint(a: Attempt, delayMs: number, apply?: (tx: pg.PoolClient) => Promise<void>, fault?: string) {
   const deferred = await this.transaction(async tx => {
    const task = await lockOwnedAttemptTx(tx,a);
    if (!task) return false;
    if (apply) await apply(tx);
+   if (fault === 'VOICEPRINT_SERVICE_BUSY' || fault === 'VOICEPRINT_SERVICE_UNAVAILABLE') {
+    await tx.query(`UPDATE voiceprint_dispatch SET inflight_limit=greatest(1,inflight_limit/2),
+      resume_after=greatest(resume_after,now()+$1*interval '1 millisecond'),
+      probe_after=now()+interval '15 seconds' WHERE id=true`, [Math.min(delayMs, 30_000)]);
+   }
    await tx.query(`UPDATE tasks SET state=$3,resume_count=resume_count+1,
      lease_owner=NULL,lease_until=NULL,version=version+1,available_at=now()+$2*interval '1 millisecond',
-     error_code=NULL,retryable=false WHERE id=$1`,[task.id,delayMs,task.kind===voiceprintMatchKind?'waiting_external':'queued']);
-   await tx.query("UPDATE task_attempts SET state='waiting_external',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",
-    [task.id,a.attempt]);
+     error_code=NULL,retryable=false,
+     voiceprint_failure_since=CASE WHEN nullif($4::text,'VOICEPRINT_SERVICE_BUSY') IS NULL THEN voiceprint_failure_since ELSE coalesce(voiceprint_failure_since,now()) END,
+     voiceprint_failures=voiceprint_failures+CASE WHEN nullif($4::text,'VOICEPRINT_SERVICE_BUSY') IS NULL THEN 0 ELSE 1 END
+     WHERE id=$1`,[task.id,delayMs,task.kind===voiceprintMatchKind?'waiting_external':'queued',fault??null]);
+   await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",
+    [task.id,a.attempt,fault??null]);
    await event(tx,task.id);
    return true;
   });
@@ -117,6 +137,9 @@ export class TaskEngine {
  async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.transaction(async tx=>{
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return false;
   if(apply)await apply(tx);
+  if(a.voiceprintAtCapacity) await tx.query(`UPDATE voiceprint_dispatch
+    SET inflight_limit=least(inflight_limit+1,$1),probe_after=now()+interval '15 seconds'
+    WHERE id=true AND probe_after<=now() AND resume_after<=now() AND inflight_limit<$1`,[a.voiceprintCeiling]);
   const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
   await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
   await finalizeTaskTx(tx,t,{state:'succeeded',resultId},async()=>{
@@ -154,7 +177,7 @@ export class TaskEngine {
  async waitingExternal(a:Attempt,reference:string){return this.transaction(async tx=>{
   if(!await lockOwnedAttemptTx(tx,a))return false;
   await tx.query("UPDATE tasks SET state='waiting_external',external_state='submitted',external_reference=$2,lease_owner=NULL,lease_until=NULL,version=version+1 WHERE id=$1",[a.task.id,reference]);
-  await tx.query("UPDATE task_attempts SET state='waiting_external',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);await event(tx,a.task.id);return true;
+  await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);await event(tx,a.task.id);return true;
  });}
  async defer(a:Attempt,delayMs:number){const deferred=await this.transaction(async tx=>{
   const row=(await tx.query<TaskRow&{external_reference:string;cancel_requested_at:Date|null}>(`WITH locked AS MATERIALIZED (
@@ -170,7 +193,7 @@ export class TaskEngine {
   const ready=requestId&&(await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[requestId])).rowCount;
   const delay=cancelling||ready?0:delayMs;
   await tx.query("UPDATE tasks SET state=$3,lease_until=NULL,lease_owner=NULL,version=version+1,available_at=now()+$2*interval '1 millisecond',error_code=NULL WHERE id=$1",[a.task.id,delay,cancelling?'cancel_requested':'waiting_external']);
-  await tx.query("UPDATE task_attempts SET state='waiting_external',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);
+  await tx.query("UPDATE task_attempts SET state='waiting_external',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[a.task.id,a.attempt]);
   await enqueueIntent(tx,a.task.id,delay);await event(tx,a.task.id);return true;
  });a.stepOutcome=deferred?'deferred':'stale';return false;}
  async execute(a:Attempt){

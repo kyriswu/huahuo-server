@@ -116,7 +116,8 @@ export class TaskWorkers {
      this.active++;
      try { await withApplicationMetrics(metrics, () => settings.run(() => runAttempt(makeEngine(),attempt))); }
      finally { this.active--; }
-    }, () => this.logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'));
+    }, () => this.logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'),
+     { match: voiceprintConfig.asrEnabled, enroll: Boolean(config.storageAliyunOss) });
   }
   this.workers=config.workerQueues.map(name=>{
    const w=new Worker(name,async (job,token)=>{
@@ -146,7 +147,7 @@ export class TaskWorkers {
     const engine=makeEngine();
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const attempt=await engine.claim(job.data.taskId,config.instanceId,Boolean(this.voiceprintDispatch));
+    const attempt=await engine.claim(job.data.taskId,config.instanceId,true);
     if(attempt) return runAttempt(engine,attempt);
    }));}finally{this.active--;}
    },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
@@ -169,7 +170,7 @@ export class TaskWorkers {
      if(this.uploadCleaner&&videoJobs&&linkMedia){
       for(const taskId of await videoJobs.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
       for(const resourceId of await linkMedia.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
-      await releaseFinishedVoiceprintSamples(pool, 10);
+      await releaseFinishedVoiceprintSamples(pool, 100);
       const result=await this.uploadCleaner.sweep(10);
       for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
      }
@@ -199,7 +200,7 @@ export class TaskWorkers {
   };
   schedule();
  }
- healthy(){return !this.stopping&&this.workers.every(w=>w.isRunning());}
+ healthy(){return !this.stopping&&(this.voiceprintDispatch?.healthy()??true)&&this.workers.every(w=>w.isRunning());}
  activeJobs(){return this.active+Number(this.cleanupActive)+Number(this.computeCollectionActive);}
  drain(){
   if(this.draining)return this.draining;

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { voiceprintBusyDelay } from '../../integrations/voiceprint/client.js';
+import { DomainError } from '../../lib/domain-error.js';
+import { voiceprintRetry } from './recovery.js';
 import type { FunAsrStore } from '../funasr/store.js';
 import { transaction } from '../identity/store.js';
 import type { StoragePort } from '../storage/port.js';
@@ -21,6 +22,8 @@ export async function enqueueVoiceprintMatch(tx: pg.PoolClient, asr: TaskRow) {
   [randomUUID(), asr.user_id, voiceprintMatchKind, asr.trace_id, newTaskMaxAttempts(), asr.id]);
   const task = match.rows[0];
   if (task) {
+    // Legacy cleanup workers only remove due objects. Pin before the ASR success becomes visible.
+    await tx.query("UPDATE link_media_parts SET cleanup_after='infinity' WHERE asr_task_id=$1 AND cleanup_after IS NOT NULL", [asr.id]);
     await enqueueIntent(tx, task.id);
     await event(tx, task.id);
   }
@@ -31,32 +34,47 @@ export class VoiceprintMatchJobs {
     private readonly storage: StoragePort, private readonly driver: string, private readonly bucket: string | undefined,
     private readonly association?: VoiceprintAssociation) {}
 
-  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'finish' | 'yieldVoiceprint'>) {
+  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish' | 'yieldVoiceprint'>) {
     const { user_id: userId, external_reference: asrId } = attempt.task;
     const association = this.association;
     const finish = (apply?: (tx: pg.PoolClient) => Promise<void>) =>
       engine.finish(attempt, hash(attempt.task.id), 0, apply);
-    if (!userId || !asrId || !association) return finish();
+    if (!userId || !asrId) return engine.fail(attempt, 'VOICEPRINT_INPUT_UNAVAILABLE', false);
+    if (!association) return engine.yieldVoiceprint(attempt, 30_000, undefined, 'VOICEPRINT_WORKER_UNAVAILABLE');
 
-    const work = await transaction(this.pool, async tx => {
-      if (!await lockOwnedAttemptTx(tx, attempt)) return;
-      const { rows: [source] } = await tx.query<{ voiceprint_match_offset: number }>(`
-        SELECT j.voiceprint_match_offset FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
-        WHERE j.task_id=$1 AND t.user_id=$2 AND t.state='succeeded' AND j.finished_at IS NOT NULL`, [asrId, userId]);
-      if (!source) return;
-      const job = await this.store.forTask(tx, asrId);
-      const transcript = await this.store.voiceprintInput(tx, userId, job);
-      if (!transcript) return;
-      const resource = await this.store.audioSource(tx, userId, job, this.driver, this.bucket);
-      if (resource) return { job, transcript, resource, offset: source.voiceprint_match_offset };
-    });
-    if (attempt.signal?.aborted) return false;
-    if (!work) return finish();
-    const { job, transcript, resource, offset } = work;
-    const clips = speakerClips(transcript.segments, transcript.durationSeconds);
-    const clip = clips[offset];
-    if (!clip) return finish();
+    let deferSpeaker: ((tx: pg.PoolClient) => Promise<void>) | undefined;
+    let hasFreshSpeakers = false;
     try {
+      const work = await transaction(this.pool, async tx => {
+        if (!await lockOwnedAttemptTx(tx, attempt)) return;
+        const job = await this.store.forTask(tx, asrId, false);
+        const source = await tx.query(`SELECT 1 FROM tasks WHERE id=$1 AND user_id=$2 AND state='succeeded'`, [asrId,userId]);
+        if (!source.rowCount || !job.finished_at) throw new DomainError(404, 'VOICEPRINT_INPUT_UNAVAILABLE');
+        const transcript = await this.store.voiceprintInput(tx, userId, job);
+        if (!transcript) return;
+        const resource = await this.store.audioSource(tx, userId, job, this.driver, this.bucket);
+        if (!resource) throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
+        const clips = transcript.clips ?? speakerClips(transcript.segments, transcript.durationSeconds);
+        if (!transcript.clips) await tx.query('UPDATE funasr_jobs SET voiceprint_clips=$2 WHERE task_id=$1',
+          [asrId, JSON.stringify(clips)]);
+        return { job, resource, clips, offset: transcript.offset, retries: transcript.retries };
+      });
+      if (attempt.signal?.aborted) return false;
+      if (!work) return finish();
+      const { job, resource, clips, offset, retries } = work;
+      const fresh = offset < clips.length;
+      const index = fresh ? offset : retries[0];
+      if (index === undefined) return finish();
+      const clip = clips[index];
+      if (!clip) return engine.fail(attempt, 'VOICEPRINT_PROGRESS_INVALID', false);
+      const next = fresh ? offset + 1 : offset;
+      const remaining = fresh ? retries : retries.slice(1);
+      const progress = async (tx: pg.PoolClient, pending: number[]) => {
+        await tx.query('UPDATE funasr_jobs SET voiceprint_match_offset=$2,voiceprint_retry_offsets=$3 WHERE task_id=$1',
+          [asrId, next, pending]);
+      };
+      hasFreshSpeakers = next < clips.length;
+      deferSpeaker = tx => progress(tx, [...remaining, index]);
       const match = await association.recognize(userId, clip, `${asrId}:${resource.object_version}`,
         () => this.storage.read(resource.object_key, undefined, resource.object_version), Number(resource.size_bytes), attempt.signal);
       if (attempt.signal?.aborted) return false;
@@ -64,16 +82,19 @@ export class VoiceprintMatchJobs {
       const apply = async (tx: pg.PoolClient) => {
         if (match.links.length) {
           const authorized = await association.confirm(tx, userId, match);
+          if (!authorized.length) throw new DomainError(503, 'VOICEPRINT_ROSTER_CHANGED');
           await this.store.associateSpeakers(tx, userId, job, authorized);
         }
-        await tx.query('UPDATE funasr_jobs SET voiceprint_match_offset=$2 WHERE task_id=$1', [asrId, offset + 1]);
+        await progress(tx, remaining);
       };
-      return offset + 1 === clips.length ? await finish(apply) : await engine.yieldVoiceprint(attempt, 0, apply);
+      return !hasFreshSpeakers && !remaining.length ? await finish(apply) : await engine.yieldVoiceprint(attempt, 0, apply);
     } catch (error) {
       if (attempt.signal?.aborted) return false;
-      const delay = voiceprintBusyDelay(error);
-      if (delay !== undefined) return engine.yieldVoiceprint(attempt, delay);
-      throw error;
+      const retry = voiceprintRetry(error, attempt.task);
+      if (!retry) return error instanceof DomainError ? engine.fail(attempt, error.code, false)
+        : engine.fail(attempt, 'VOICEPRINT_MATCH_FAILED', true);
+      if (retry.code === 'VOICEPRINT_SERVICE_BUSY') return engine.yieldVoiceprint(attempt, retry.delay, undefined, retry.code);
+      return engine.yieldVoiceprint(attempt, hasFreshSpeakers ? 0 : retry.delay, deferSpeaker, retry.code);
     }
   }
 }

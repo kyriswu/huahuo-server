@@ -7,6 +7,7 @@ export const queues = ['content','ai','commercial','maintenance'] as const;
 export type QueueName = typeof queues[number];
 export type TaskState = 'queued'|'running'|'retry_scheduled'|'waiting_external'|'reconciling'|'cancel_requested'|'succeeded'|'failed'|'cancelled';
 export interface TaskRow {
+ voiceprint_failure_since?:Date|null; voiceprint_failures?:number;
  id:string; user_id:string|null; workspace_id:string|null; kind:string; queue:QueueName|'voiceprint'; input_id:string|null;
  state:TaskState; version:number; attempt_no:number; resume_count:number;max_attempts:number; lease_owner:string|null;
  reservation_id:string|null;trace_id:string;trace_context:TraceCarrier|null;

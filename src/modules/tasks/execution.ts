@@ -8,6 +8,8 @@ export interface Attempt {
   owner: string;
   version: number;
   attempt: number;
+  voiceprintAtCapacity?: boolean;
+  voiceprintCeiling?: number;
   signal?: AbortSignal;
   /** An attempt holding a session during storage I/O can renew its lease on that connection. */
   heartbeatClient?: pg.PoolClient;

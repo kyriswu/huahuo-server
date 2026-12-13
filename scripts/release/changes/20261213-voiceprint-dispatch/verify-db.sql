@@ -1,6 +1,7 @@
-SELECT 'voiceprint_dispatch_indexes' AS check_name, count(*) = 2 AS ok
+SELECT 'voiceprint_dispatch_indexes' AS check_name, count(*) = 3 AS ok
 FROM pg_index
 WHERE indisvalid AND indisready AND indexrelid IN (
+  'public.tasks_voiceprint_active'::regclass,
   'public.tasks_voiceprint_ready'::regclass,
   'public.tasks_voiceprint_match_source'::regclass
 )
@@ -17,8 +18,7 @@ SELECT 'voiceprint_dispatch_worker_permissions', CASE WHEN current_user = 'huahu
   ELSE true END
 UNION ALL
 SELECT 'voiceprint_dispatch_cursor', EXISTS (
-  SELECT 1 FROM pg_constraint
-  WHERE conrelid = 'public.voiceprint_dispatch'::regclass AND contype = 'p' AND convalidated
+  SELECT 1 FROM public.voiceprint_dispatch WHERE id
 )
 UNION ALL
 SELECT 'no_business_foreign_keys', NOT EXISTS (

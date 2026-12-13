@@ -7,6 +7,8 @@ import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
+import { DomainError } from '../../lib/domain-error.js';
+
 const run = promisify(execFile);
 const sampleRate = 16_000;
 const bytesPerMs = 32;
@@ -62,7 +64,7 @@ export function speakerClips(segments: readonly TimedSpeaker[], durationSeconds:
 
 /** Stage the versioned audio once so the decoder can seek in containers such as M4A. */
 export async function stageVoiceprintAudio(open: () => Promise<Readable>, size: number, signal: AbortSignal) {
-  if (!Number.isSafeInteger(size) || size < 1 || size > maxSourceBytes) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
+  if (!Number.isSafeInteger(size) || size < 1 || size > maxSourceBytes) throw new DomainError(413, 'VOICEPRINT_AUDIO_SIZE_INVALID');
   if (stagedBytes + size > maxSourceBytes) throw new Error('VOICEPRINT_TEMP_STORAGE_BUSY');
   stagedBytes += size;
   let directory: string | undefined;
@@ -82,11 +84,12 @@ export async function stageVoiceprintAudio(open: () => Promise<Readable>, size: 
         yield chunk;
       }
     }, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
-    if (received !== size) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
+    if (received !== size) throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
     return { file, close };
   } catch (error) {
     await close();
-    throw error;
+    if (error instanceof DomainError || signal.aborted) throw error;
+    throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
   }
 }
 
@@ -102,7 +105,11 @@ export async function decodeVoiceprintClip(file: string, windows: readonly TimeW
       '-threads', '1', '-filter_threads', '1', '-ss', String(startMs / 1000), '-i', file,
       '-map', '0:a:0', '-vn', '-sn', '-dn', '-t', String(length / 1000), '-ac', '1', '-ar', String(sampleRate),
       '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1',
-    ], { encoding: 'buffer', signal, timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: length * bytesPerMs + 4096 });
+    ], { encoding: 'buffer', signal, timeout: 8_000, killSignal: 'SIGKILL', maxBuffer: length * bytesPerMs + 4096 }).catch((error: unknown) => {
+      // ffmpeg exited with a decoding error. Signals, timeouts and host failures remain retryable.
+      if (error instanceof Error && 'code' in error && error.code === 1) throw new DomainError(422, 'VOICEPRINT_AUDIO_REJECTED');
+      throw new DomainError(503, 'VOICEPRINT_DECODER_UNAVAILABLE');
+    });
     if (stdout.length % 2 || stdout.length > length * bytesPerMs) throw new Error('VOICEPRINT_PCM_INVALID');
     frames.push(stdout);
   }
