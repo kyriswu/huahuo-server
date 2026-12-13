@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 优先申请 ACS GPU，默认在北京三个可用区按 3、3、2 分批尝试八个单卡候选。GPU 未能就绪时，尚未提交的任务转给现有 ACK 集群的 `funasr-cpu`，继续与 Docling 共用 CPU 节点池。两路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 优先申请 ACS GPU，默认在北京三个可用区先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。GPU 未能就绪时，尚未提交的任务转给现有 ACK 集群的 `funasr-cpu`，继续与 Docling 共用 CPU 节点池。两路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -140,8 +140,8 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 ACK CPU 池；留空时只申请 GPU |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批 GPU 等待调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限 |
-| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。整个数组按给定顺序替换默认八项。每项指定 `model`、`zone`、`driver`，可加 `qos`（`default` 或 `best-effort`，省略为 `default`）和 `resources`（`cpu`、`memoryGiB`），每轮最多 8 项 |
-| `FUNASR_COMPUTE_BATCH_SIZE` | 每批并行候选数，默认 3，支持 1–8 |
+| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
+| `FUNASR_COMPUTE_BATCH_SIZE` | 旧申请的每批并行候选数，默认 3，支持 1–8。新申请每批并行尝试名单中的所有候选。 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
@@ -150,24 +150,22 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 
 GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
 
-每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。三批全部未调度时，GPU 申请合计约 135 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
+每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。两批全部未调度时，GPU 申请合计约 90 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
 
 ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退任务在取得 Nano 的 CPU 槽位前只计入等待队列。CPU 与 Docling 继续共用原节点池和一个伸缩控制器。已有入队和回调格式沿用，数据库无需迁移。
 
-| 默认批次 | 按顺序配置的候选 |
+| 默认批次 | 并行申请 |
 | --- | --- |
-| 第一批 | I 区 A10 `best-effort`、H 区 G28Ti `best-effort`、L 区 G49E `default` |
-| 第二批 | I 区 A10 `default`、I 区 G28Ti `default`、L 区 G59 `default` |
-| 第三批 | L 区 L20 `default`、I 区 L20N `default` |
+| 第一批 | BestEffort，I 区 A10、G28Ti、L20N，H 区 G28Ti，L 区 G49E、G59、L20 |
+| 第二批 | 对第一批的同一份名单申请默认型 |
 
-首批覆盖三个可用区并包含已有启动记录的 A10。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
+新申请先尝试 BestEffort 批次，批内没有可用实例且回收完成后才申请默认型。升级前已创建的申请按原批次继续。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
 
-L 区 L20NE 可通过自定义配置使用，驱动为 `580.126.09-open`。以下示例将默认列表替换为 I 区 A10 的两档算力质量与 L 区 L20NE。
+L 区 L20NE 可通过自定义配置使用，驱动为 `580.126.09-open`。以下示例用 I 区 A10 和 L 区 L20NE 替换默认名单。
 
 ```json
 [
   { "model": "A10", "zone": "cn-beijing-i", "driver": "580.95.05-open" },
-  { "model": "A10", "zone": "cn-beijing-i", "driver": "580.95.05-open", "qos": "best-effort" },
   { "model": "L20NE", "zone": "cn-beijing-l", "driver": "580.126.09-open", "resources": { "cpu": 8, "memoryGiB": 32 } }
 ]
 ```

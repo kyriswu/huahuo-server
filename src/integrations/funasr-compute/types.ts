@@ -23,8 +23,14 @@ export interface AcsGpuCandidate {
 }
 
 export const defaultAcsGpuHostResources = { cpu: 4, memoryGiB: 15 } as const;
+export const maxAcsGpuHardwareCandidates = 10;
 
-export interface AcsFunAsrOptions {
+export interface AcsGpuBatchPlan {
+  candidates: readonly AcsGpuCandidate[];
+  batchSize: number;
+}
+
+export interface AcsFunAsrOptions extends AcsGpuBatchPlan {
   namespace: string;
   image: string;
   gpuScheduleTimeoutSeconds: number;
@@ -32,8 +38,7 @@ export interface AcsFunAsrOptions {
   imagePullSecretName: string;
   callbackOrigin?: string;
   podCidrs: readonly string[];
-  candidates: readonly AcsGpuCandidate[];
-  batchSize: number;
+  legacyBatch?: AcsGpuBatchPlan;
   gpuWorkerLimit?: number;
   startupTimeoutSeconds: number;
   lifetimeSeconds: number;

@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { checkNanoReady } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
-import { defaultAcsGpuHostResources, FunAsrComputeError, validateAllocationId, type AcsFunAsrOptions, type AcsGpuCandidate,
+import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandidates, validateAllocationId,
+  type AcsFunAsrOptions, type AcsGpuBatchPlan, type AcsGpuCandidate,
   type FunAsrCompute, type FunAsrComputeRelease, type FunComputeStatus } from './types.js';
 
 const ownerLabel = 'app.kubernetes.io/managed-by';
@@ -96,8 +97,8 @@ function allocation(value: unknown, name: string): Allocation {
       || typeof fingerprint !== 'string' || typeof attempt !== 'string' || typeof jobUids !== 'string'
       || (submissionComplete !== 'true' && submissionComplete !== 'false')
       || (phase === 'batch_releasing' && submissionComplete !== 'true')
-      || typeof candidateCount !== 'string' || !/^[1-9]$/u.test(candidateCount)
-      || typeof batchOffset !== 'string' || !/^[0-8]$/u.test(batchOffset) || Number(batchOffset) >= Number(candidateCount)
+      || typeof candidateCount !== 'string' || !/^[1-9]\d?$/u.test(candidateCount) || Number(candidateCount) > 2 * maxAcsGpuHardwareCandidates
+      || typeof batchOffset !== 'string' || !/^(?:0|[1-9]\d?)$/u.test(batchOffset) || Number(batchOffset) >= Number(candidateCount)
       || typeof startupDeadline !== 'string' || !Number.isSafeInteger(Number(startupDeadline))) {
     throw new FunAsrComputeError('FUNASR_COMPUTE_ALLOCATION_CONFLICT');
   }
@@ -114,12 +115,31 @@ function allocation(value: unknown, name: string): Allocation {
     podUid: typeof podUid === 'string' ? podUid : undefined };
 }
 
+function planFingerprint(options: AcsFunAsrOptions, plan: AcsGpuBatchPlan): string {
+  const candidates = plan.candidates.map(candidate => {
+    const identity: (string | number)[] = [candidate.model, candidate.zone, candidate.driver];
+    const { cpu, memoryGiB } = candidate.resources ?? defaultAcsGpuHostResources;
+    // Keep the fingerprint of allocations created with the original host size and QoS.
+    if (cpu !== defaultAcsGpuHostResources.cpu || memoryGiB !== defaultAcsGpuHostResources.memoryGiB) identity.push(cpu, memoryGiB);
+    if (candidate.qos === 'best-effort') identity.push('qos', candidate.qos);
+    return identity;
+  });
+  const configuration = [options.namespace, options.image, options.apiSecretName,
+    options.imagePullSecretName, options.podCidrs, candidates,
+    options.startupTimeoutSeconds, options.lifetimeSeconds, options.gpuScheduleTimeoutSeconds];
+  if (plan.batchSize < candidates.length) configuration.push(plan.batchSize);
+  if (options.callbackOrigin) configuration.push(['callbackOrigin', options.callbackOrigin]);
+  if (options.gpuWorkerLimit !== undefined) configuration.push(['gpuWorkers', String(options.gpuWorkerLimit)]);
+  return hash(JSON.stringify(configuration));
+}
+
 export class AcsFunAsrCompute implements FunAsrCompute {
   private readonly options: AcsFunAsrOptions;
   private readonly configMaps: string;
   private readonly jobs: string;
   private readonly pods: string;
   private readonly fingerprint: string;
+  private readonly legacyFingerprint?: string;
   private readonly allowed = new BlockList();
   private readonly privateNetwork = new BlockList();
 
@@ -130,21 +150,8 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     this.configMaps = '/api/v1/namespaces/' + namespace + '/configmaps';
     this.pods = '/api/v1/namespaces/' + namespace + '/pods';
     this.jobs = '/apis/batch/v1/namespaces/' + namespace + '/jobs';
-    const candidates = options.candidates.map(candidate => {
-      const identity: (string | number)[] = [candidate.model, candidate.zone, candidate.driver];
-      const { cpu, memoryGiB } = candidate.resources ?? defaultAcsGpuHostResources;
-      // Keep the fingerprint of allocations created with the original host size and QoS.
-      if (cpu !== defaultAcsGpuHostResources.cpu || memoryGiB !== defaultAcsGpuHostResources.memoryGiB) identity.push(cpu, memoryGiB);
-      if (candidate.qos === 'best-effort') identity.push('qos', candidate.qos);
-      return identity;
-    });
-    const configuration = [options.namespace, options.image, options.apiSecretName,
-      options.imagePullSecretName, options.podCidrs, candidates,
-      options.startupTimeoutSeconds, options.lifetimeSeconds, options.gpuScheduleTimeoutSeconds];
-    if (options.batchSize < candidates.length) configuration.push(options.batchSize);
-    if (options.callbackOrigin) configuration.push(['callbackOrigin', options.callbackOrigin]);
-    if (options.gpuWorkerLimit !== undefined) configuration.push(['gpuWorkers', String(options.gpuWorkerLimit)]);
-    this.fingerprint = hash(JSON.stringify(configuration));
+    this.fingerprint = planFingerprint(options, options);
+    if (options.legacyBatch) this.legacyFingerprint = planFingerprint(options, options.legacyBatch);
     this.privateNetwork.addSubnet('10.0.0.0', 8);
     this.privateNetwork.addSubnet('172.16.0.0', 12);
     this.privateNetwork.addSubnet('192.168.0.0', 16);
@@ -159,7 +166,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const name = allocationName(id);
     signal?.throwIfAborted();
     const previous = await this.getAllocation(name, signal);
-    if (previous) { this.assertConfiguration(previous); return; }
+    if (previous) { this.batchPlan(previous); return; }
     const attempt = randomUUID();
     const startupDeadline = Date.now() + this.options.startupTimeoutSeconds * 1000;
     const data = { fingerprint: this.fingerprint, attempt, startupDeadline: String(startupDeadline),
@@ -175,13 +182,13 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       if (!recovered) throw error;
       claimed = recovered;
     }
-    this.assertConfiguration(claimed);
+    this.batchPlan(claimed);
     if (claimed.attempt !== attempt || claimed.phase !== 'submitting') return;
     await this.submitBatch(id, claimed, signal);
   }
 
   private nextOffset(record: Allocation): number {
-    return Math.min(record.batchOffset + this.options.batchSize, this.options.candidates.length);
+    return Math.min(record.batchOffset + this.batchPlan(record).batchSize, record.candidateCount);
   }
 
   private async submitBatch(id: string, record: Allocation, signal?: AbortSignal): Promise<void> {
@@ -192,7 +199,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
 
     // Mutation requests have their own timeout. Allow every POST to settle before deciding what can be cleaned.
-    const candidates = this.options.candidates.slice(record.batchOffset, this.nextOffset(record));
+    const candidates = this.batchPlan(record).candidates.slice(record.batchOffset, this.nextOffset(record));
     const jobs = await Promise.allSettled(candidates.map((candidate, index) =>
       this.submitJob(record, candidate, record.batchOffset + index)));
     const jobUids = jobs.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value.uid] : []);
@@ -210,7 +217,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const record = await this.getAllocation(allocationName(id), signal);
     if (!record) return { state: 'missing' };
     if (record.phase === 'releasing') return this.finishRelease(record, signal);
-    this.assertConfiguration(record);
+    this.batchPlan(record);
     if (record.phase === 'submitting' && Date.now() < record.startupDeadline) return { state: 'starting' };
     const current = await this.snapshot(record, signal);
     if (record.phase === 'failed') {
@@ -281,10 +288,13 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     throw new FunAsrComputeError('FUNASR_COMPUTE_STATE_CHANGED');
   }
 
-  private assertConfiguration(record: Allocation): void {
-    if (record.fingerprint !== this.fingerprint || record.candidateCount !== this.options.candidates.length) {
+  private batchPlan(record: Allocation): AcsGpuBatchPlan {
+    const plan = record.fingerprint === this.fingerprint ? this.options
+      : record.fingerprint === this.legacyFingerprint ? this.options.legacyBatch : undefined;
+    if (!plan || record.candidateCount !== plan.candidates.length) {
       throw new FunAsrComputeError('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
     }
+    return plan;
   }
 
   private async get(path: string, signal?: AbortSignal): Promise<unknown | null> {
