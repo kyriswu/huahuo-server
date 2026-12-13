@@ -224,6 +224,7 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     },
     options: {
       namespace,
+      ...(env.APP_ENV && { environment: env.APP_ENV }),
       image,
       gpuScheduleTimeoutSeconds: integer('FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS',
         Math.min(45, startupTimeoutSeconds), 1, startupTimeoutSeconds),

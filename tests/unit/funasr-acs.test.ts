@@ -322,6 +322,23 @@ describe('ACS FunASR compute', () => {
     await expect(moved.release(allocationId)).resolves.toBe('released');
   });
 
+  it('publishes usable slot capacity and prevents another environment from operating on the record', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute({ ...options, environment: 'test' }, cluster.request, async () => 2);
+    const id = 'test-environment';
+    await compute.start(id);
+    const winner = cluster.jobs()[0]!;
+    expect(winner.spec!.template.metadata.labels['huahuo.app/environment']).toBe('test');
+    cluster.pods.push(cluster.pod(winner, '172.31.140.1'));
+    await compute.status(id);
+    await expect(compute.status(id)).resolves.toMatchObject({ state: 'ready', slots: 2, baseUrl: 'http://172.31.140.1:8000' });
+    await expect(compute.selectedEndpointMatches(id, 'http://172.31.140.1:8000')).resolves.toBe(true);
+    await expect(compute.selectedEndpointMatches(id, 'http://172.31.140.2:8000')).resolves.toBe(false);
+    const foreign = new AcsFunAsrCompute({ ...options, environment: 'production' }, cluster.request);
+    await expect(foreign.release(id)).rejects.toThrow('FUNASR_COMPUTE_ENVIRONMENT_CONFLICT');
+    expect(cluster.jobs()).toHaveLength(1);
+  });
+
   it('keeps a healthy first-batch winner even after its startup timeout and does not launch later candidates', async () => {
     const config = defaultAcsOptions();
     const cluster = new FakeCluster();

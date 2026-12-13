@@ -72,9 +72,11 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
   const mode = settings?.compute;
   const pools = createWorkerAckPools(pool, config, logger, dependencies);
   const compute = mode && (dependencies?.funAsrCompute ?? createFunAsrCompute(mode));
-  const reportGpu = mode?.provider === 'acs' && settings && dependencies?.cache
-    ? gpuReporter(pool, mode, settings.idleMs, new ComputeStatusCache(config.queuePrefix, dependencies.cache)) : undefined;
-  const capacity = compute ? { compute, ackFallback: pools.audio, reportGpu } : pools.audio;
+  const gpuCache = mode?.provider === 'acs' && dependencies?.cache
+    ? new ComputeStatusCache(config.queuePrefix, dependencies.cache) : undefined;
+  const reportGpu = mode?.provider === 'acs' && settings && gpuCache
+    ? gpuReporter(pool, mode, settings.idleMs, gpuCache) : undefined;
+  const capacity = compute ? { compute, ackFallback: pools.audio, reportGpu, gpuCache } : pools.audio;
   const voice = config.voiceprint && createVoiceprints(config.voiceprint, pool);
   const association = voice && config.voiceprint?.asrEnabled ? new VoiceprintAssociation(voice.matching) : undefined;
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,

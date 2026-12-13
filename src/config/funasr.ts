@@ -5,7 +5,7 @@ export type FunAsrWorkflowConfig =
   | { role: 'api-server'; callbackSecret: string; taskCredits: number }
   | { role: 'worker'; compute: Exclude<FunAsrComputeConfig, { provider: 'disabled' }>; callbackOrigin: string;
       apiToken: string; callbackWaitMs: number; taskTimeoutMs: number; computeWaitMs: number;
-      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number };
+      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxGpuPods?: number };
 
 export const funAsrCallbackBodyLimit = 16 * 1024 * 1024;
 
@@ -49,6 +49,10 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   const legacyBatch = compute.provider === 'acs' ? compute.options.legacyBatch : undefined;
   const legacyBatches = legacyBatch ? Math.ceil(legacyBatch.candidates.length / legacyBatch.batchSize) : 0;
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
+    // Leaving it unset keeps older Workers compatible during the rollout.
+    ...(compute.provider === 'acs' && env.FUNASR_COMPUTE_MAX_PODS?.trim() && {
+      maxGpuPods: integer('FUNASR_COMPUTE_MAX_PODS', 1, 1, 2),
+    }),
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'
       ? Math.max(Math.ceil(compute.options.candidates.length / compute.options.batchSize), legacyBatches)

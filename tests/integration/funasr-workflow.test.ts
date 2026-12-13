@@ -25,6 +25,7 @@ import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrat
 import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voiceprint/schema.js';
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
+import { gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
@@ -323,6 +324,7 @@ async function workflow(early: boolean, longRecording = false) {
 interface WorkflowOptions {
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
+  maxGpuPods?: number;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
@@ -361,6 +363,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       FUNASR_COMPUTE_KUBE_TOKEN_FILE: '/run/test/token', FUNASR_COMPUTE_NAMESPACE: 'funasr-gpu',
       FUNASR_COMPUTE_API_SECRET_NAME: 'funasr', FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME: 'regcred',
       FUNASR_COMPUTE_POD_CIDRS: '172.16.0.0/16',
+      ...(options.maxGpuPods !== undefined && { FUNASR_COMPUTE_MAX_PODS: String(options.maxGpuPods) }),
     }),
   };
   const apiConfig = loadTestConfig('api-server', {
@@ -1307,6 +1310,105 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 });
 
 describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  it('reads only indexed waiting jobs even with a large transcription history', async () => {
+    const client = await root.connect();
+    try {
+      await client.query('BEGIN');
+      // Synthetic task owner. The transactional fixture never exercises user lookup.
+      const userId = randomUUID();
+      await client.query(`WITH generated AS (
+        SELECT gen_random_uuid() AS id,i FROM generate_series(1,53000) AS i
+      ), inserted AS (
+        INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
+        SELECT id,$1,'content-asset.transcribe','content',CASE WHEN i<=50000 THEN 'failed' ELSE 'queued' END,
+          'gpu-history-fixture' FROM generated RETURNING id
+      )
+      INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,finished_at,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
+      SELECT g.id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+        CASE WHEN g.i<=50000 THEN now() END,
+        CASE WHEN g.i<=50000 THEN NULL WHEN g.i<=51000 THEN now()-interval '3 minutes' ELSE now() END,
+        CASE WHEN g.i>50000 THEN now() END,CASE WHEN g.i%2=0 THEN 36 ELSE 1800 END
+      FROM generated g JOIN inserted t ON t.id=g.id`, [userId]);
+      await client.query('ANALYZE funasr_jobs, tasks');
+      for (const [range, index] of [['aged', 'funasr_jobs_gpu_waiting'], ['short', 'funasr_jobs_gpu_short_waiting']] as const) {
+        const query = gpuWaitingQuery(range, 600_000, 128);
+        const explained = await client.query({ ...query, text: 'EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + query.text });
+        const report = explained.rows[0]['QUERY PLAN'][0];
+        const plan = JSON.stringify(report.Plan);
+        expect(plan).toContain(index);
+        expect(plan).not.toMatch(/"Node Type":"(?:Sort|Seq Scan)"/u);
+        expect(report.Plan['Actual Rows']).toBe(128);
+        console.log(JSON.stringify({ case: 'ASR dispatch query', range, history: 50_000, queued: 3000, rows: 128, index,
+          executionMs: report['Execution Time'], sharedBlocks: report.Plan['Shared Hit Blocks'] + report.Plan['Shared Read Blocks'] }));
+      }
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  }, 20_000);
+
+  it('keeps an additive ACS schema and admits one upload per available slot across workers', async () => {
+    const ack = fakeAckNodePool(0);
+    const providers = await Promise.all([fakeCpuFunAsr(fakeAckNodePool(1)), fakeCpuFunAsr(fakeAckNodePool(1))]);
+    const allocations: string[] = [];
+    const lost = new Set<string>();
+    const released = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) { if (!allocations.includes(id)) allocations.push(id); },
+      async status(id) {
+        if (lost.has(id)) return { state: 'failed' };
+        const provider = providers[allocations.indexOf(id) % 2];
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1 } : { state: 'missing' };
+      },
+      async selectedPodGone(id) { return lost.has(id); },
+      async selectedEndpointMatches(id, baseUrl) {
+        return !lost.has(id) && providers[allocations.indexOf(id) % 2]?.base === baseUrl;
+      },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await setupWorkflow(providers[0]!, ack, { gpuCompute: compute, gpuCallbacks: true, maxGpuPods: 2, replicas: 2 });
+    const first = await scenario.enqueue();
+    await root.query("UPDATE resources SET meta=jsonb_build_object('durationMs',7200000) WHERE resource_id=$1", [first.resourceId]);
+    const second = await scenario.enqueue();
+    await root.query("UPDATE resources SET meta=jsonb_build_object('durationMs',36000) WHERE resource_id=$1", [second.resourceId]);
+    async function pump(id: string, until: () => Promise<void>, replica = 0) {
+      await vi.waitFor(async () => {
+        await scenario.dispatchIfDue(id, replica);
+        await until();
+      }, { timeout: 18_000, interval: 80 });
+    }
+    await pump(first.taskId, async () => { expect(providers[0]!.accepted).toHaveLength(1); });
+    expect(allocations).toHaveLength(1);
+    expect(await scenario.dispatchIfDue(second.taskId, 1)).toBe(true);
+    await vi.waitFor(async () => {
+      expect((await root.query('SELECT gpu_enqueued_at FROM funasr_jobs WHERE task_id=$1', [second.taskId])).rows[0].gpu_enqueued_at).toBeInstanceOf(Date);
+    });
+    await root.query("UPDATE funasr_jobs SET gpu_enqueued_at=now()-interval '20 seconds' WHERE task_id=$1", [second.taskId]);
+    await pump(second.taskId, async () => { expect(providers[1]!.accepted).toHaveLength(1); }, 1);
+    expect(allocations).toHaveLength(2);
+    expect(providers[0]!.calls.submissions).toHaveLength(1);
+    expect(providers[1]!.calls.submissions).toHaveLength(1);
+
+    lost.add(allocations[0]!);
+    const original = providers[0]!.accepted[0]!;
+    await pump(first.taskId, async () => {
+      const { rows } = await root.query('SELECT gpu_recovered_at,remote_task_id FROM funasr_jobs WHERE task_id=$1', [first.taskId]);
+      expect(rows[0]).toMatchObject({ gpu_recovered_at: expect.any(Date), remote_task_id: null });
+    });
+    expect(await providers[0]!.deliver(original)).toBe(404);
+    expect(await providers[1]!.deliver(providers[1]!.accepted[0]!)).toBe(204);
+    await scenario.finish(second);
+    await pump(first.taskId, async () => {
+      const [job] = (await root.query('SELECT remote_task_id FROM funasr_jobs WHERE task_id=$1', [first.taskId])).rows;
+      expect(job.remote_task_id).toBeTruthy();
+    });
+    const replacement = providers.flatMap(provider => provider.accepted.map(result => ({ provider, result })))
+      .find(({ result }) => ![original.taskId, providers[1]!.accepted[0]!.taskId].includes(result.taskId))!;
+    expect(await replacement.provider.deliver(replacement.result)).toBe(204);
+    await scenario.finish(first);
+    await vi.waitFor(() => expect(released.size).toBe(allocations.length), { timeout: 10_000 });
+  }, 65_000);
+
   async function gpuWorkflow() {
     const pool = fakeAckNodePool(0);
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1));

@@ -1,6 +1,6 @@
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
-  | { state: 'ready'; baseUrl: string };
+  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
@@ -10,6 +10,8 @@ export interface FunAsrCompute {
   status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
   /** Read-only confirmation that no live Pod remains in a previously admitted allocation. */
   selectedPodGone?(allocationId: string, signal?: AbortSignal): Promise<boolean>;
+  /** Confirm the original selected process still owns the endpoint before a retry or result read. */
+  selectedEndpointMatches?(allocationId: string, baseUrl: string, signal?: AbortSignal): Promise<boolean>;
   /** Request release. Repeat with the same ID while cleanup is in progress. */
   release(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeRelease>;
 }
@@ -32,6 +34,7 @@ export interface AcsGpuBatchPlan {
 
 export interface AcsFunAsrOptions extends AcsGpuBatchPlan {
   namespace: string;
+  environment?: string;
   image: string;
   gpuScheduleTimeoutSeconds: number;
   apiSecretName: string;

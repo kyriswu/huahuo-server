@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
-import { checkNanoReady } from './health.js';
+import { readNanoCapacity } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandidates, validateAllocationId,
   type AcsFunAsrOptions, type AcsGpuBatchPlan, type AcsGpuCandidate,
@@ -9,6 +9,7 @@ import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandid
 const ownerLabel = 'app.kubernetes.io/managed-by';
 const owner = 'huahuo-funasr-compute';
 const allocationLabel = 'huahuo.app/funasr-allocation';
+const environmentLabel = 'huahuo.app/environment';
 const port = 8000;
 
 type JsonObject = Record<string, unknown>;
@@ -27,10 +28,10 @@ type Allocation = Reference & {
   jobUid?: string;
   podUid?: string;
 };
-type Job = Reference & { terminal: boolean; deleting: boolean };
+type Job = Reference & { terminal: boolean; deleting: boolean; expiresAt?: Date; bestEffort?: boolean };
 type Pod = Reference & { jobUid: string; scheduled: boolean; ready: boolean; terminal: boolean; ip?: string };
 type Snapshot = { jobs: Job[]; pods: Pod[] };
-type Probe = typeof checkNanoReady;
+type Probe = (...args: Parameters<typeof readNanoCapacity>) => Promise<number | boolean | null>;
 
 function object(value: unknown): JsonObject {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : {};
@@ -144,7 +145,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
   private readonly privateNetwork = new BlockList();
 
   constructor(options: AcsFunAsrOptions, private readonly request: KubernetesTransport,
-    private readonly probe: Probe = checkNanoReady) {
+    private readonly probe: Probe = readNanoCapacity) {
     this.options = structuredClone(options);
     const namespace = encodeURIComponent(options.namespace);
     this.configMaps = '/api/v1/namespaces/' + namespace + '/configmaps';
@@ -162,6 +163,17 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
   }
 
+  private resourceLabels(name: string) {
+    return { ...labels(name), ...(this.options.environment && { [environmentLabel]: this.options.environment }) };
+  }
+
+  private checkEnvironment(metadata: JsonObject) {
+    const environment = object(metadata.labels)[environmentLabel];
+    if (environment !== undefined && environment !== this.options.environment) {
+      throw new FunAsrComputeError('FUNASR_COMPUTE_ENVIRONMENT_CONFLICT');
+    }
+  }
+
   async start(id: string, signal?: AbortSignal): Promise<void> {
     const name = allocationName(id);
     signal?.throwIfAborted();
@@ -175,7 +187,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     let claimed: Allocation;
     try {
       claimed = allocation(await this.request({ method: 'POST', path: this.configMaps,
-        body: this.configMap({ name, labels: labels(name) }, data) }), name);
+        body: this.configMap({ name, labels: this.resourceLabels(name) }, data) }), name);
     } catch (error) {
       if (!uncertainWrite(error)) throw error;
       const recovered = await this.getAllocation(name, signal);
@@ -241,10 +253,10 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const winner = await this.firstReady(record, current, signal);
     if (!winner) return { state: 'starting' };
     signal?.throwIfAborted();
-    const chosen = await this.update(record, { phase: 'selected', jobUid: winner.jobUid, podUid: winner.uid });
+    const chosen = await this.update(record, { phase: 'selected', jobUid: winner.pod.jobUid, podUid: winner.pod.uid });
     // An independent observer may have won the resourceVersion race. Its selection is authoritative.
     if (!chosen) return { state: 'starting' };
-    return this.selected(chosen, current, signal, true);
+    return this.selected(chosen, current, signal, winner.capacity);
   }
 
   private async advanceBatch(id: string, record: Allocation, current: Snapshot, signal?: AbortSignal): Promise<FunComputeStatus> {
@@ -307,6 +319,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
 
   private async getAllocation(name: string, signal?: AbortSignal): Promise<Allocation | null> {
     const value = await this.get(this.configMaps + '/' + name, signal);
+    if (value !== null) this.checkEnvironment(object(object(value).metadata));
     return value === null ? null : allocation(value, name);
   }
 
@@ -321,7 +334,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       startupDeadline: String(next.startupDeadline), submissionComplete: String(next.submissionComplete),
       candidateCount: String(next.candidateCount), batchOffset: String(next.batchOffset), jobUids: JSON.stringify(next.jobUids),
       ...(next.jobUid && next.podUid ? { jobUid: next.jobUid, podUid: next.podUid } : {}) };
-    const metadata = { name: record.name, uid: record.uid, resourceVersion: record.resourceVersion, labels: labels(record.name) };
+    const metadata = { name: record.name, uid: record.uid, resourceVersion: record.resourceVersion, labels: this.resourceLabels(record.name) };
     try {
       return allocation(await this.request({ method: 'PUT', path: this.configMaps + '/' + record.name,
         body: this.configMap(metadata, data) }), record.name);
@@ -362,12 +375,12 @@ export class AcsFunAsrCompute implements FunAsrCompute {
         { name: 'CALLBACK_SECRET', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'CALLBACK_SECRET' } } },
       );
     }
-    const podLabels = { ...labels(record.name), 'alibabacloud.com/compute-class': 'gpu',
+    const podLabels = { ...this.resourceLabels(record.name), 'alibabacloud.com/compute-class': 'gpu',
       'alibabacloud.com/compute-qos': candidate.qos ?? 'default', 'alibabacloud.com/gpu-model-series': candidate.model,
       'alibabacloud.com/gpu-driver-version': candidate.driver };
     const body = {
       apiVersion: 'batch/v1', kind: 'Job',
-      metadata: { name, namespace: this.options.namespace, labels: labels(record.name),
+      metadata: { name, namespace: this.options.namespace, labels: this.resourceLabels(record.name),
         ownerReferences: [{ apiVersion: 'v1', kind: 'ConfigMap', name: record.name, uid: record.uid, controller: true }] },
       spec: { parallelism: 1, completions: 1, backoffLimit: 0, podReplacementPolicy: 'Failed',
         activeDeadlineSeconds: this.options.lifetimeSeconds,
@@ -398,6 +411,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       if (!value) throw error;
     }
     const metadata = object(object(value).metadata);
+    this.checkEnvironment(metadata);
     const job = reference(metadata);
     if (job.name !== name || !belongs(metadata, record.name) || !owners(metadata).some(o => o.kind === 'ConfigMap' && o.uid === record.uid)) {
       throw new FunAsrComputeError('FUNASR_COMPUTE_JOB_OWNERSHIP_INVALID');
@@ -412,13 +426,31 @@ export class AcsFunAsrCompute implements FunAsrCompute {
 
   async selectedPodGone(id: string, signal?: AbortSignal): Promise<boolean> {
     const name = allocationName(id);
+    if (this.options.environment) await this.getAllocation(name, signal);
     const list = await this.listOwned(this.pods, name, signal);
     if (object(object(list).metadata).continue) return false;
     // Selection has already drained the losing Pods. If any process is still present,
     // even while its Pod is terminating, it can still deliver the original result.
     return items(list).every(pod => {
+      this.checkEnvironment(object(pod.metadata));
       const phase = object(pod.status).phase;
       return belongs(object(pod.metadata), name) && (phase === 'Failed' || phase === 'Succeeded');
+    });
+  }
+
+  async selectedEndpointMatches(id: string, baseUrl: string, signal?: AbortSignal): Promise<boolean> {
+    const record = await this.getAllocation(allocationName(id), signal);
+    if (!record?.podUid || !record.jobUid) return false;
+    const list = await this.listOwned(this.pods, record.name, signal);
+    if (object(object(list).metadata).continue) return false;
+    return items(list).some(pod => {
+      const metadata = object(pod.metadata);
+      const status = object(pod.status);
+      if (metadata.uid !== record.podUid || !belongs(metadata, record.name) ||
+        !owners(metadata).some(o => o.kind === 'Job' && o.uid === record.jobUid) ||
+        status.phase !== 'Running' || typeof status.podIP !== 'string') return false;
+      this.checkEnvironment(metadata);
+      return this.endpoint({ ready: true, ip: status.podIP }) === baseUrl;
     });
   }
 
@@ -427,19 +459,30 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       this.listOwned(this.jobs, record.name, signal),
       this.listOwned(this.pods, record.name, signal),
     ]);
+    if ([jobs, pods].some(list => object(object(list).metadata).continue)) {
+      throw new FunAsrComputeError('FUNASR_COMPUTE_KUBERNETES_INCOMPLETE');
+    }
     const names = new Set(Array.from({ length: record.candidateCount }, (_, index) => record.name + '-' + index));
     const ownedJobs = items(jobs).flatMap(job => {
       const metadata = object(job.metadata);
       if (!belongs(metadata, record.name) || !owners(metadata).some(o => o.kind === 'ConfigMap' && o.uid === record.uid)) return [];
       if (typeof metadata.name !== 'string' || !names.has(metadata.name)) return [];
+      this.checkEnvironment(metadata);
       const deleting = Boolean(metadata.deletionTimestamp);
-      return [{ ...reference(metadata), deleting, terminal: deleting || condition(object(job.status), 'Complete', 'Failed') }];
+      const status = object(job.status), spec = object(job.spec);
+      const started = typeof status.startTime === 'string' ? Date.parse(status.startTime) : NaN;
+      const lifetime = spec.activeDeadlineSeconds;
+      const qos = object(object(object(spec.template).metadata).labels)['alibabacloud.com/compute-qos'];
+      return [{ ...reference(metadata), deleting, terminal: deleting || condition(status, 'Complete', 'Failed'),
+        ...(Number.isFinite(started) && typeof lifetime === 'number' && { expiresAt: new Date(started + lifetime * 1000) }),
+        ...(typeof qos === 'string' && { bestEffort: qos === 'best-effort' }) }];
     });
     const ownedUids = new Set([...record.jobUids, ...ownedJobs.map(job => job.uid)]);
     const ownedPods = items(pods).flatMap(pod => {
       const metadata = object(pod.metadata);
       const jobUid = owners(metadata).find(o => o.kind === 'Job' && o.controller === true)?.uid;
       if (!belongs(metadata, record.name) || typeof jobUid !== 'string' || !ownedUids.has(jobUid)) return [];
+      this.checkEnvironment(metadata);
       const status = object(pod.status);
       const terminal = Boolean(metadata.deletionTimestamp) || status.phase === 'Failed' || status.phase === 'Succeeded';
       const scheduled = status.phase === 'Running' || condition(status, 'PodScheduled') || Boolean(object(pod.spec).nodeName);
@@ -449,7 +492,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     return { jobs: ownedJobs, pods: ownedPods };
   }
 
-  private endpoint(pod: Pod): string | undefined {
+  private endpoint(pod: Pick<Pod, 'ready' | 'ip'>): string | undefined {
     if (!pod.ready || !pod.ip) return;
     const ip = isIP(pod.ip);
     const family = ip === 6 ? 'ipv6' : 'ipv4';
@@ -457,16 +500,16 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     return 'http://' + (ip === 6 ? '[' + pod.ip + ']' : pod.ip) + ':' + port;
   }
 
-  private async firstReady(record: Allocation, current: Snapshot, signal?: AbortSignal): Promise<Pod | null> {
+  private async firstReady(record: Allocation, current: Snapshot, signal?: AbortSignal) {
     const live = new Set(current.jobs.filter(job => !job.terminal && record.jobUids.includes(job.uid)).map(job => job.uid));
     const stop = new AbortController();
     const probeSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
     const probes = current.pods.filter(pod => live.has(pod.jobUid)).flatMap(pod => {
       const url = this.endpoint(pod);
       if (!url) return [];
-      return [this.probe(url, probeSignal, 'cuda:0').then(ready => {
-        if (!ready) throw new FunAsrComputeError('FUNASR_COMPUTE_NOT_READY');
-        return pod;
+      return [this.probe(url, probeSignal, 'cuda:0').then(capacity => {
+        if (!capacity) throw new FunAsrComputeError('FUNASR_COMPUTE_NOT_READY');
+        return { pod, capacity };
       })];
     });
     try { return await Promise.any(probes); }
@@ -474,7 +517,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     finally { stop.abort(); }
   }
 
-  private async selected(record: Allocation, current: Snapshot, signal?: AbortSignal, probed = false): Promise<FunComputeStatus> {
+  private async selected(record: Allocation, current: Snapshot, signal?: AbortSignal, probed?: boolean | number): Promise<FunComputeStatus> {
     signal?.throwIfAborted();
     const winner = current.pods.find(pod => pod.uid === record.podUid && pod.jobUid === record.jobUid);
     if (!winner || winner.terminal || !current.jobs.some(job => job.uid === winner.jobUid && !job.terminal)) {
@@ -488,11 +531,16 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       return { state: 'starting' };
     }
     const url = this.endpoint(winner);
-    if (!url || (!probed && !await this.probe(url, signal, 'cuda:0'))) return { state: 'starting' };
+    if (!url) return { state: 'starting' };
+    const capacity = probed ?? await this.probe(url, signal, 'cuda:0');
+    if (!capacity) return { state: 'starting' };
     const latest = await this.getAllocation(record.name, signal);
     if (!latest) return { state: 'missing' };
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };
-    return { state: 'ready', baseUrl: url };
+    const job = current.jobs.find(entry => entry.uid === winner.jobUid)!;
+    return { state: 'ready', baseUrl: url, ...(typeof capacity === 'number' && {
+      slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
+    }) };
   }
 
   private async clearJobs(current: Snapshot, keep?: string): Promise<void> {
