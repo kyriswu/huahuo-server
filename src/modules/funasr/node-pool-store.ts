@@ -13,7 +13,8 @@ export class FunAsrNodePoolStore extends AckNodePoolStore {
       (count(*) FILTER (WHERE ack_pool_key=$1 AND (NOT $2 OR base_url IS NOT NULL)))::int AS active,
       (count(*) FILTER (WHERE base_url IS NULL AND (ack_pool_key IS NULL OR $2)))::int AS queued
       FROM public.funasr_jobs WHERE finished_at IS NULL
-        AND (ack_pool_key=$1 OR (NOT $2 AND ack_pool_key IS NULL AND base_url IS NULL AND allocation_id IS NULL))`,
+        AND (ack_pool_key=$1 OR (NOT $2 AND ack_pool_key IS NULL AND base_url IS NULL
+          AND allocation_id IS NULL AND gpu_waiting_at IS NULL))`,
     [this.key, this.fallbackOnly]);
     return counts!;
   }

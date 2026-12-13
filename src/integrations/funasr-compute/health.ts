@@ -42,6 +42,10 @@ export async function checkFunAsrReady(baseUrl: string, signal?: AbortSignal, de
 
 /** ACS must never accept a previous-model image or a CPU process in a GPU slot. */
 export async function checkNanoReady(baseUrl: string, signal: AbortSignal | undefined, device: FunAsrDevice): Promise<boolean> {
+  return (await readNanoCapacity(baseUrl, signal, device)) !== null;
+}
+
+export async function readNanoCapacity(baseUrl: string, signal: AbortSignal | undefined, device: FunAsrDevice): Promise<number | null> {
   const body = await readReadyResponse(baseUrl, device, signal);
-  return body?.asr_model === 'Fun-ASR-Nano-2512' && readyCapacity(body) !== null;
+  return body?.asr_model === 'Fun-ASR-Nano-2512' ? readyCapacity(body) : null;
 }
