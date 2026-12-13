@@ -4,7 +4,6 @@ metadata:
   name: huahuo-voiceprint
   namespace: ns-applications
 spec:
-  replicas: 1
   minReadySeconds: 5
   strategy:
     type: RollingUpdate
@@ -52,11 +51,11 @@ spec:
               drop: [ALL]
           resources:
             requests:
-              cpu: "1"
-              memory: 256Mi
-            limits:
               cpu: "2"
               memory: 512Mi
+            limits:
+              cpu: "3"
+              memory: 1Gi
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -115,3 +114,36 @@ spec:
         - protocol: TCP
           port: 8000
   egress: []
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: huahuo-voiceprint
+  namespace: ns-applications
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: huahuo-voiceprint
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
