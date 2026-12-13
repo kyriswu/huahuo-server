@@ -90,6 +90,11 @@ export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskSco
   return enqueueTranscription(tx,scope,input,credits,billing);
 }
 
+interface AudioResource {
+  object_key: string; object_version: string; mime_type: string; size_bytes: string; file_name: string;
+  duration_ms?: unknown; generated_pcm?: boolean;
+}
+
 export class FunAsrStore {
   constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService, private readonly associateVoiceprints = false) {}
 
@@ -121,7 +126,37 @@ export class FunAsrStore {
     return Boolean(part.rowCount);
   }
 
+  async audioSource(tx: pg.PoolClient, user: string, job: FunAsrJob, driver: string, bucket: string | undefined, estimate = false) {
+    if (job.link_task_id === null) {
+      return (await tx.query<AudioResource>(`SELECT object_key,object_version,mime_type,size_bytes,file_name
+        ${estimate ? `,meta->'durationMs' AS duration_ms,EXISTS (SELECT 1 FROM video_transcription_jobs v
+          WHERE v.audio_resource_id=resources.resource_id AND v.output_version=resources.object_version) AS generated_pcm` : ''}
+        FROM resources
+        WHERE resource_id=$1 AND user_id=$2 AND status='ready' AND storage_driver=$3
+          AND storage_bucket IS NOT DISTINCT FROM $4`, [job.resource_id,user,driver,bucket ?? null])).rows[0];
+    }
+    if (driver !== 'aliyun-oss' || !bucket) return;
+    return (await tx.query<AudioResource>(`SELECT p.resource_id::text AS object_key,p.output_version AS object_version,
+      p.output_bytes AS size_bytes,'audio/wav' AS mime_type,'audio.wav' AS file_name,true AS generated_pcm
+      FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
+      WHERE p.link_task_id=$1 AND p.resource_id=$2 AND p.asr_task_id=$3 AND parent.user_id=$4 AND parent.kind=$5
+        AND p.output_bucket=$6 AND p.output_version IS NOT NULL AND p.output_bytes>0`,
+    [job.link_task_id,job.resource_id,job.task_id,user,linkExtractionKind,bucket])).rows[0];
+  }
+
   async voiceprintInput(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
+    if (job.link_task_id !== null) {
+      // Link audio can outlive ASR. A succeeded import must still belong to an active asset.
+      const parent = await tx.query(`
+        SELECT 1 FROM tasks t JOIN link_media_parts p ON p.link_task_id=t.id
+        WHERE t.id=$1 AND t.user_id=$2 AND t.kind=$3 AND t.cancel_requested_at IS NULL
+          AND p.resource_id=$4 AND p.asr_task_id=$5
+          AND (t.state NOT IN ('failed','cancelled','succeeded') OR (t.state='succeeded' AND EXISTS (
+            SELECT 1 FROM content_jobs c JOIN content_assets a ON a.content_asset_id=c.content_asset_id
+            WHERE c.task_id=t.id AND c.operation='import' AND a.user_id=t.user_id AND a.state='active'
+          )))`, [job.link_task_id,userId,linkExtractionKind,job.resource_id,job.task_id]);
+      if (!parent.rowCount) return;
+    }
     const { rows: [result] } = await tx.query<VoiceprintTranscript>(`
       SELECT (j.transcript->>'durationSeconds')::double precision AS "durationSeconds",
         j.transcript->'segments' AS segments
@@ -139,8 +174,16 @@ export class FunAsrStore {
   async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly (SpeakerLink & { displayName: string })[]) {
     if (!matches.length) return;
     if (job.link_task_id !== null) {
-      await tx.query(`UPDATE funasr_jobs SET speaker_links=$3::jsonb WHERE task_id=$1 AND event_id=$2`,
-        [job.task_id, job.event_id, JSON.stringify(matches.map(({ speakerId, personId }) => ({ speakerId, personId })))]);
+      await tx.query(`UPDATE funasr_jobs SET speaker_links=coalesce(speaker_links,'[]'::jsonb)||$3::jsonb
+        WHERE task_id=$1 AND event_id=$2 AND EXISTS (
+          SELECT 1 FROM tasks t WHERE t.id=funasr_jobs.link_task_id AND t.user_id=$4 AND t.cancel_requested_at IS NULL
+            AND t.state NOT IN ('cancelled','failed')
+            AND (t.state<>'succeeded' OR EXISTS (
+              SELECT 1 FROM content_jobs c JOIN content_assets a ON a.content_asset_id=c.content_asset_id
+              WHERE c.task_id=t.id AND c.operation='import' AND a.user_id=t.user_id AND a.state='active'
+            ))
+        )`,
+        [job.task_id, job.event_id, JSON.stringify(matches.map(({ speakerId, personId }) => ({ speakerId, personId }))), userId]);
       return;
     }
     const { rows: [result] } = await tx.query<{

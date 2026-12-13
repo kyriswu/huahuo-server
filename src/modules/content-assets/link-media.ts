@@ -156,6 +156,8 @@ export class LinkMediaJobs {
         WHERE p.cleanup_after<=now() AND p.output_bucket=$1 AND (
           child.state IN ('succeeded','failed','cancelled') OR
           (p.asr_task_id IS NULL AND parent.state IN ('failed','cancelled')))
+          AND NOT EXISTS (SELECT 1 FROM tasks work WHERE work.kind='voiceprint.match-transcript'
+            AND work.external_reference=p.asr_task_id::text AND work.state NOT IN ('succeeded','failed','cancelled'))
         ORDER BY p.cleanup_after,p.resource_id LIMIT $2 FOR UPDATE OF p SKIP LOCKED
       ) UPDATE link_media_parts p SET cleanup_after=now()+interval '5 minutes' FROM due
       WHERE p.resource_id=due.resource_id RETURNING p.resource_id`,[bucket,limit]);

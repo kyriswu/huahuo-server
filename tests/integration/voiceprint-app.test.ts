@@ -16,6 +16,7 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
+import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -37,6 +38,7 @@ const connection = {
   MILVUS_TLS: 'false', VOICEPRINT_MILVUS_INDEX_TYPE: 'FLAT', VOICEPRINT_MILVUS_COLLECTION: 'app_voiceprint_test',
 };
 const templates = new Map<string, Template>();
+let busyResponses = 0;
 let afterWrite: (() => Promise<void>) | undefined;
 const put = MilvusVoiceprints.prototype.put;
 const base = '/api/v1/voiceprints';
@@ -65,6 +67,8 @@ const provider = createServer((request, response) => {
     if (request.url !== '/v1/embeddings' || request.headers.authorization !== 'Bearer fixture-voiceprint-token'
       || !body.includes('name="audio"') || !audio) {
       response.writeHead(400).end();
+    } else if (body.includes('busy-fixture-sample') && busyResponses++ < 4) {
+      response.writeHead(429, { 'Retry-After': '0' }).end();
     } else if (body.includes('bad-fixture-sample')) {
       response.writeHead(422).end();
     } else {
@@ -444,3 +448,47 @@ it('voiceprint staged rollout leaves samples unclaimed and queues no new work fo
     expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='voiceprint.enroll'", [user.userId])).rowCount).toBe(0);
   } finally { await staged.close(); }
 });
+
+
+it('keeps one enrollment receipt through more busy responses than its error retry budget', async () => {
+  const user = await account();
+  const task = await submit(user, await upload(user, 'busy-fixture-sample'));
+  await result(user, task, 'succeeded');
+  const { rows } = await root.query("SELECT attempt_no,resume_count,error_code FROM tasks WHERE id=$1", [task]);
+  expect(rows).toEqual([{ attempt_no: 5, resume_count: 4, error_code: null }]);
+  expect(busyResponses).toBe(5);
+  expect(await list(user)).toMatchObject({ count: 1 });
+}, 12_000);
+
+it('shares the 4:1 dispatch order across Worker leases and drains a lone class continuously', async () => {
+  await workers.close();
+  const userId = await insertFixtureUser(root);
+  await root.query('UPDATE voiceprint_dispatch SET enrollments_since_match=0 WHERE id=true');
+  const enroll = await insert('voiceprint.enroll', 6, 'content');
+  const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
+  const owners = [randomUUID(), randomUUID()];
+  const engines = owners.map(() => new TaskEngine(workerPool));
+  const claimed: string[] = [];
+  for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
+    const worker = index % engines.length;
+    const engine = engines[worker]!;
+    const attempt = await engine.claimVoiceprint(owners[worker]!, 4);
+    expect(attempt?.task.id).toBe(expected);
+    expect(attempt?.task.queue).toBe(enroll.includes(attempt!.task.id) ? 'content' : 'voiceprint');
+    claimed.push(attempt!.task.id);
+  }
+  expect(new Set(claimed).size).toBe(8);
+  const lone = await insert('voiceprint.match-transcript', 4, 'voiceprint');
+  const parallel = await Promise.all(owners.flatMap((owner, index) =>
+    [engines[index]!.claimVoiceprint(owner, 4), engines[index]!.claimVoiceprint(owner, 4)]));
+  expect(new Set(parallel.map(attempt => attempt?.task.id))).toEqual(new Set(lone));
+
+  async function insert(kind: string, count: number, queue: string) {
+    const ids = Array.from({ length: count }, () => randomUUID());
+    for (const [index, id] of ids.entries()) await root.query(`
+      INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
+      VALUES($1,$2,$3,$4,CASE WHEN $4='voiceprint' THEN 'waiting_external' ELSE 'queued' END,'dispatch-fixture',$1::uuid::text,now()-interval '10 minutes'+$5*interval '1 second')`,
+    [id, userId, kind, queue, index]);
+    return ids;
+  }
+}, 12_000);

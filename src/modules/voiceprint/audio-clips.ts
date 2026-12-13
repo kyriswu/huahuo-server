@@ -18,7 +18,7 @@ const maxWindows = 4;
 
 export interface TimeWindow { startMs: number; endMs: number }
 export interface TimedSpeaker extends TimeWindow { speakerId: string | null }
-interface SpeakerClip { speakerId: string; windows: TimeWindow[] }
+export interface SpeakerClip { speakerId: string; windows: TimeWindow[] }
 
 export function speakerClips(segments: readonly TimedSpeaker[], durationSeconds: number): SpeakerClip[] {
   const end = Math.round(durationSeconds * 1000);
@@ -61,12 +61,15 @@ export function speakerClips(segments: readonly TimedSpeaker[], durationSeconds:
 }
 
 /** Stage the versioned audio once so the decoder can seek in containers such as M4A. */
-export async function withStagedVoiceprintAudio<T>(open: () => Promise<Readable>, size: number, signal: AbortSignal,
-  read: (file: string) => Promise<T>): Promise<T> {
+export async function stageVoiceprintAudio(open: () => Promise<Readable>, size: number, signal: AbortSignal) {
   if (!Number.isSafeInteger(size) || size < 1 || size > maxSourceBytes) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
   if (stagedBytes + size > maxSourceBytes) throw new Error('VOICEPRINT_TEMP_STORAGE_BUSY');
   stagedBytes += size;
   let directory: string | undefined;
+  const close = async () => {
+    try { if (directory) await rm(directory, { recursive: true, force: true }); }
+    finally { stagedBytes -= size; }
+  };
   try {
     directory = await mkdtemp(join(tmpdir(), 'huahuo-speaker-'));
     const file = join(directory, 'source');
@@ -80,10 +83,10 @@ export async function withStagedVoiceprintAudio<T>(open: () => Promise<Readable>
       }
     }, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
     if (received !== size) throw new Error('VOICEPRINT_AUDIO_SIZE_INVALID');
-    return await read(file);
-  } finally {
-    try { if (directory) await rm(directory, { recursive: true, force: true }); }
-    finally { stagedBytes -= size; }
+    return { file, close };
+  } catch (error) {
+    await close();
+    throw error;
   }
 }
 

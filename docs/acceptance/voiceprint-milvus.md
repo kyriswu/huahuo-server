@@ -6,6 +6,14 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 
 启用关联时，在 API 和 Worker 同时设置 `VOICEPRINT_ASR_ENABLED=true`，两端填写相同的 `VOICEPRINT_BASE_URL`、`VOICEPRINT_API_TOKEN` 以及经目标设备录音标定的 `VOICEPRINT_THRESHOLD` 和 `VOICEPRINT_MARGIN`。App 录入要求 API 和 Worker 同时配置阿里云 OSS、模型、阈值、分差和 Milvus，授权版本保持一致。设置 `VOICEPRINT_ASR_ENABLED=false` 时仍可录入、重录和清理样本。录入调用方确认授权后传入当前 `VOICEPRINT_CONSENT_VERSION`，默认 `v1`。
 
+## Worker 派工
+
+录入和转写后的匹配共享声纹推理服务。Worker 在 PostgreSQL 中领取任务。两类都在排队时，每派出 4 次录入就派出 1 次匹配。同类先到先取，只有一类有待办时可用满空闲名额。每次匹配处理一个说话人并保存进度。ASR 先提交正文，匹配任务随后补充说话人。
+
+`VOICEPRINT_ENROLLMENT_WEIGHT` 默认是 4，`VOICEPRINT_DISPATCH_CONCURRENCY` 默认是每个后台 Worker 进程最多 6 个在途任务。两项均为 1～32。推理返回繁忙时按 `Retry-After` 加少量随机延迟后继续执行原任务。延迟期间释放名额，容量重试不消耗任务失败次数。App 沿用原录入任务 ID 查询状态。
+
+迁移 `0040` 添加派工计数、待办索引和匹配进度。Worker 可领取升级前仍在 `content` 队列的录入。发布时先应用迁移，然后依次更新 Worker、Scheduler 和 API。用 `task_oldest_waiting_seconds` 和 `task_pending` 观察 `voiceprint.enroll`、`voiceprint.match-transcript`。
+
 ## App 声纹管理（2026-12-11）
 
 客户端使用 Bearer 登录态。所有写请求需要 `Idempotency-Key`，同一操作重试时复用原键。重录、改名和删除还要通过 `If-Match` 传入名单中的 `version`，版本冲突时返回 412，重新读取名单后再操作。
@@ -22,7 +30,7 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 1. 每个账号最多 5 人，其中本人最多 1 人。已登录的有效账号均可管理声纹，列表中的 `eligible` 固定返回 `true`。无会员记录的账号首次打开开关时，沿用已有的免费账号记录初始化逻辑保存偏好。
 2. 先通过 `POST /api/v1/media/upload-token` 上传独立音频，再调用 `POST /api/v1/media/uploads/:uploadId/complete`。使用当前账号新完成上传的 `resourceId` 提交录入。音频上限 7 MiB，模型返回的总时长需为 10 至 15 秒，有效语音至少 5 秒。
 3. 新增和重录返回 HTTP 202 及 `data.task`。通过 `GET /api/v1/tasks/:taskId` 查询，或用 `POST /api/v1/tasks/:taskId/cancel` 取消。成功后刷新名单。临时故障由 Worker 自动重试，任务最终失败或取消后重新上传样本发起新任务。
-4. `content` 队列的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
+4. 声纹任务的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
 5. `effective` 要求用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
 
 ### 表结构

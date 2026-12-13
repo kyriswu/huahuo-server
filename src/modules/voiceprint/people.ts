@@ -74,7 +74,7 @@ export class Voiceprints {
         [inputId, scope.userId, JSON.stringify({ ...input, resourceId, target: { ...target, personId } })]);
       const { rows: [task] } = await tx.query<TaskRow>(`
         INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,input_id,max_attempts)
-        VALUES($1,$2,$3,'content','queued',$4,$5,$6) RETURNING *`,
+        VALUES($1,$2,$3,'voiceprint','queued',$4,$5,$6) RETURNING *`,
       [taskId, scope.userId, enrollmentKind, resolveTraceId(scope.traceId), inputId, newTaskMaxAttempts()]);
       await attachResource(tx, scope.userId, resourceId, enrollmentReference, taskId);
       await enqueueIntent(tx, taskId);

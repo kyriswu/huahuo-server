@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { maxClipBytes } from '../../integrations/voiceprint/client.js';
+import { maxClipBytes, voiceprintBusyDelay } from '../../integrations/voiceprint/client.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { lockRoster } from './roster.js';
 import { readAudio, registerTemplate, type RegistrationServices } from './service.js';
@@ -43,7 +43,7 @@ export class VoiceprintJobs {
   constructor(private readonly pool: pg.Pool, private readonly storage: StoragePort,
     private readonly bucket: string, private readonly services: RegistrationServices, private readonly consentVersion: string) {}
 
-  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish'>) {
+  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish' | 'yieldVoiceprint'>) {
     const userId = attempt.task.user_id;
     if (!userId) return engine.fail(attempt, 'VOICEPRINT_INPUT_UNAVAILABLE', false);
     try {
@@ -93,6 +93,8 @@ export class VoiceprintJobs {
         }), true, attempt.signal);
     } catch (error) {
       if (attempt.signal?.aborted) return false;
+      const delay = voiceprintBusyDelay(error);
+      if (delay !== undefined) return engine.yieldVoiceprint(attempt, delay);
       if (error instanceof DomainError) {
         if ([422, 413].includes(error.statusCode)) return engine.fail(attempt, 'VOICEPRINT_AUDIO_INVALID', false);
         if (error.statusCode < 500 && error.statusCode !== 429) return engine.fail(attempt, error.code, false);
