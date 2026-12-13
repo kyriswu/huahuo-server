@@ -33,6 +33,10 @@ class Embedding:
     speech_ms: int
 
 
+class DecodeTimeout(Exception):
+    """The decoder exceeded its wall-clock budget."""
+
+
 def decode(audio: bytes) -> np.ndarray:
     # The cache makes M4A files with trailing metadata seekable. No input protocol
     # can open a network URL or a caller-supplied filesystem path.
@@ -49,7 +53,7 @@ def decode(audio: bytes) -> np.ndarray:
         result = subprocess.run(command, input=audio, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=8, check=False)
     except subprocess.TimeoutExpired as exc:
-        raise AudioError("invalid_audio") from exc
+        raise DecodeTimeout() from exc
     if result.returncode or not result.stdout:
         raise AudioError("invalid_audio")
     pcm = np.frombuffer(result.stdout, dtype="<i2")

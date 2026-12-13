@@ -40,3 +40,5 @@ docker run --rm --read-only --tmpfs /tmp:rw,nosuid,nodev,size=32m \
 发布单位为本服务目录。Node01 从通过 CI 的测试提交构建镜像，向已有测试 ACR 仓库推送独立标签，ACK 按镜像 digest 更新 `ns-applications/huahuo-voiceprint`。部署清单使用常驻 CPU 节点池、只读根文件系统、内存临时卷和 ClusterIP。网络策略仅允许同命名空间的 Server API、Worker 访问，禁止 Pod 出站。`huahuo-voiceprint` Secret 中的 `VOICEPRINT_API_TOKEN` 由测试环境管理。
 
 上线后先核对 Deployment 的镜像 digest、Ready 副本及无令牌时的 401，再用公开样本验证内部登记和同人、异人比对。该服务可由业务侧独立接入；FunASR 转写结果的人名关联需要独立的名单传递与模型兼容性验证。
+
+模型执行期间，每个进程独立计时。单次推理持续 25 秒时该进程的就绪和健康探针返回 503，45 秒时进程退出，由 Uvicorn 的多进程管理器或容器重启。正常繁忙与上传等待各自处理。FFmpeg 解码超时返回 503，后台 Worker 可以在原任务上重试。
