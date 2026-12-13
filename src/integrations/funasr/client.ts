@@ -249,6 +249,7 @@ export class FunAsrClient {
       const mimeType = /^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/u.test(upload.mimeType) ? upload.mimeType : 'application/octet-stream';
       const header = Buffer.from([
         '--' + boundary, 'Content-Disposition: form-data; name="callback_url"', '', callbackUrl,
+        '--' + boundary, 'Content-Disposition: form-data; name="include_token_timestamps"', '', 'false',
         '--' + boundary, `Content-Disposition: form-data; name="file"; filename="${filename}"`,
         'Content-Type: ' + mimeType, '', '',
       ].join('\r\n'));

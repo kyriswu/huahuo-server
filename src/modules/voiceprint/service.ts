@@ -90,11 +90,14 @@ export async function readAudio(storage: StoragePort, { object_key, object_versi
       }
       chunks.push(chunk);
     }
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
   } finally {
     signal.removeEventListener('abort', abort);
     body.destroy();
   }
-  if (bytes !== size) throw new DomainError(422, 'VOICEPRINT_AUDIO_REJECTED');
+  if (bytes !== size) throw new DomainError(503, 'VOICEPRINT_AUDIO_UNAVAILABLE');
   return new Blob([new Uint8Array(Buffer.concat(chunks, bytes))], { type: mime_type });
 }
 

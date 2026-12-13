@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { DomainError } from '../../lib/domain-error.js';
 
 export const enrollmentKind = 'voiceprint.enroll';
+export const voiceprintMatchKind = 'voiceprint.match-transcript';
 export const enrollmentReference = 'voiceprint_enrollment';
 
 export interface Enrollment {

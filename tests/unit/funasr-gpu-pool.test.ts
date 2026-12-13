@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { AcsFunAsrPool } from '../../src/modules/funasr/gpu-pool.js';
-import { needsExtraGpu } from '../../src/modules/funasr/gpu-schedule.js';
+import { needsExtraCompute } from '../../src/modules/funasr/gpu-schedule.js';
 
 const now = Date.parse('2026-12-13T00:00:00Z');
 
@@ -11,14 +11,17 @@ describe('ACS pool decisions', () => {
   }));
 
   it('uses hot slots first and adds capacity only when it substantially helps queued work', () => {
-    expect(needsExtraGpu(jobs(6, 150), [0, 0], false, now)).toBe(false);
-    expect(needsExtraGpu(jobs(1, 36), [400, 0], false, now)).toBe(false);
-    expect(needsExtraGpu(jobs(1, 36, 14), [400, 400], false, now)).toBe(false);
-    expect(needsExtraGpu(jobs(1, 36), [400, 400], false, now)).toBe(true);
-    expect(needsExtraGpu(jobs(1, null), [400, 400], false, now)).toBe(true);
-    expect(needsExtraGpu(jobs(12, 1800), [0, 0], false, now)).toBe(true);
-    expect(needsExtraGpu([], [400, 400], false, now)).toBe(false);
-    expect(needsExtraGpu(jobs(1, 1800, 120), [30, 30], true, now)).toBe(true);
+    const gpu = (...seconds: number[]) => seconds.map(availableIn => ({ device: 'cuda:0' as const, availableIn }));
+    expect(needsExtraCompute(jobs(6, 150), gpu(0, 0), false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 36), gpu(400, 0), false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 36, 14), gpu(400, 400), false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 36), gpu(400, 400), false, now)).toBe(true);
+    expect(needsExtraCompute(jobs(1, null), gpu(400, 400), false, now)).toBe(true);
+    expect(needsExtraCompute(jobs(12, 1800), gpu(0, 0), false, now)).toBe(true);
+    expect(needsExtraCompute([], gpu(400, 400), false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 1800, 120), gpu(30, 30), true, now)).toBe(true);
+    expect(needsExtraCompute(jobs(1, 36), [...gpu(400), { device: 'cpu', availableIn: 0 }], false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 7200), [...gpu(450), { device: 'cpu', availableIn: 0 }], false, now)).toBe(true);
   });
 
   it('uses a Redis hint for early wake and still scans PostgreSQL if the hint is lost', async () => {
@@ -37,7 +40,7 @@ describe('ACS pool decisions', () => {
     const cache = { readGpuDemand: vi.fn(async () => token), publishGpuDemand: vi.fn(async () => undefined) };
     const pool = new AcsFunAsrPool({ connect } as unknown as pg.Pool, {
       start: vi.fn(), status: vi.fn(), release: vi.fn(),
-    }, { maxPods: 1, idleMs: 10_000, waitMs: 600_000, taskTimeoutMs: 1_800_000, ackFallback: false }, undefined, cache);
+    }, { maxPods: 1, idleMs: 10_000, waitMs: 600_000, taskTimeoutMs: 1_800_000 }, undefined, cache);
     try {
       await pool.collect();
       await pool.collect();

@@ -15,6 +15,8 @@ import {
   type Enrollment, type EnrollmentTarget,
 } from './model.js';
 
+import { voiceprintRetry } from './recovery.js';
+
 interface Source {
   mime_type: string;
   object_key: string;
@@ -43,7 +45,7 @@ export class VoiceprintJobs {
   constructor(private readonly pool: pg.Pool, private readonly storage: StoragePort,
     private readonly bucket: string, private readonly services: RegistrationServices, private readonly consentVersion: string) {}
 
-  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish'>) {
+  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish' | 'yieldVoiceprint'>) {
     const userId = attempt.task.user_id;
     if (!userId) return engine.fail(attempt, 'VOICEPRINT_INPUT_UNAVAILABLE', false);
     try {
@@ -93,6 +95,8 @@ export class VoiceprintJobs {
         }), true, attempt.signal);
     } catch (error) {
       if (attempt.signal?.aborted) return false;
+      const retry = voiceprintRetry(error, attempt.task);
+      if (retry) return engine.yieldVoiceprint(attempt, retry.delay, undefined, retry.code);
       if (error instanceof DomainError) {
         if ([422, 413].includes(error.statusCode)) return engine.fail(attempt, 'VOICEPRINT_AUDIO_INVALID', false);
         if (error.statusCode < 500 && error.statusCode !== 429) return engine.fail(attempt, error.code, false);

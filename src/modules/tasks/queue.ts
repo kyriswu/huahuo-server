@@ -1,3 +1,5 @@
+import type { Attempt } from './execution.js';
+import { VoiceprintDispatch } from '../voiceprint/dispatch.js';
 import { cleanDeletedChats } from '../chat/cleanup.js';
 import { ChatJobs } from '../chat/jobs.js';
 import { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
@@ -40,6 +42,7 @@ import { prepareAudioObject, type AudioPreparationInput } from './audio-object.j
 import { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export const concurrency:Record<QueueName,number>={...defaultTaskConcurrency};
 export class TaskWorkers {
+ private readonly voiceprintDispatch?: VoiceprintDispatch;
  private refreshTimer?:NodeJS.Timeout;private refresh?:Promise<void>;
  private cleanupTimer?:NodeJS.Timeout;private cleanup?:Promise<void>;private cleanupActive=false;
  private computeCollectionTimer?: NodeJS.Timeout;
@@ -61,7 +64,7 @@ export class TaskWorkers {
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
-  private readonly voiceprints?: { jobs?: VoiceprintJobs; cleanup(): Promise<void>; close(): Promise<void> },
+  private readonly voiceprints?: { jobs?: Pick<VoiceprintJobs,'execute'>; cleanup(): Promise<void>; close(): Promise<void> },
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   if (audioStorage && (config.workerQueues.includes('ai') || config.workerQueues.includes('maintenance'))) {
@@ -85,6 +88,37 @@ export class TaskWorkers {
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
+  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
+  const runAttempt = (engine: TaskEngine, a: Attempt) => {
+    return withTaskTrace(a,async()=>{
+    const log=this.logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');
+    let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
+    const timer=setInterval(()=>{if(heartbeatRunning)return;heartbeatRunning=true;void engine.heartbeat(a).then(ok=>{if(!ok){lost=true;controller.abort();}}).catch(()=>{lost=true;controller.abort();}).finally(()=>{heartbeatRunning=false;});},Math.max(250,config.taskLeaseMs/3));
+    try{
+     // Explicit test-only processing barrier for kill/SIGTERM acceptance; never enabled in production.
+     if(config.testTaskDelayMs&&a.task.kind==='demo.digest')await new Promise(r=>setTimeout(r,config.testTaskDelayMs));
+     if(!lost){await engine.execute(a);log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':a.stepOutcome??'stale'},'Task step returned');}
+     else log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':'stale'},'Task step lease lost');
+    }catch(error){
+     const failure=error as {code?:unknown;retryable?:boolean}|null|undefined;
+     const errorCode=typeof failure?.code==='string'?failure.code:'TASK_EXECUTION_FAILED';
+     let outcome='unrecorded';
+     try{await engine.fail(a,errorCode,failure?.retryable!==false);outcome=a.stepOutcome??'stale';}
+     finally{log?.error({event:'task.step.error',...taskLogFields(a),err:error,errorCode,'step.outcome':outcome},'Task step error');}
+    }
+    finally{clearInterval(timer);}
+    });
+  };
+  const voiceprintConfig = config.voiceprint;
+  if (voiceprintConfig && voiceprints?.jobs && config.workerQueues.includes('content')) {
+   this.voiceprintDispatch = new VoiceprintDispatch(makeEngine(), config.instanceId,
+    voiceprintConfig.dispatchConcurrency, voiceprintConfig.enrollmentWeight, async attempt => {
+     this.active++;
+     try { await withApplicationMetrics(metrics, () => settings.run(() => runAttempt(makeEngine(),attempt))); }
+     finally { this.active--; }
+    }, () => this.logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'),
+     { match: voiceprintConfig.asrEnabled, enroll: Boolean(config.storageAliyunOss) });
+  }
   this.workers=config.workerQueues.map(name=>{
    const w=new Worker(name,async (job,token)=>{
     // A delivery already fetched during pause remains recoverable from the PG outbox.
@@ -110,28 +144,11 @@ export class TaskWorkers {
      }
     }
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
-    const engine=new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
+    const engine=makeEngine();
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const a=await engine.claim(job.data.taskId,config.instanceId);if(!a)return;
-    return withTaskTrace(a,async()=>{
-    const log=this.logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');
-    let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
-    const timer=setInterval(()=>{if(heartbeatRunning)return;heartbeatRunning=true;void engine.heartbeat(a).then(ok=>{if(!ok){lost=true;controller.abort();}}).catch(()=>{lost=true;controller.abort();}).finally(()=>{heartbeatRunning=false;});},Math.max(250,config.taskLeaseMs/3));
-    try{
-     // Explicit test-only processing barrier for kill/SIGTERM acceptance; never enabled in production.
-     if(config.testTaskDelayMs&&a.task.kind==='demo.digest')await new Promise(r=>setTimeout(r,config.testTaskDelayMs));
-     if(!lost){await engine.execute(a);log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':a.stepOutcome??'stale'},'Task step returned');}
-     else log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':'stale'},'Task step lease lost');
-    }catch(error){
-     const failure=error as {code?:unknown;retryable?:boolean}|null|undefined;
-     const errorCode=typeof failure?.code==='string'?failure.code:'TASK_EXECUTION_FAILED';
-     let outcome='unrecorded';
-     try{await engine.fail(a,errorCode,failure?.retryable!==false);outcome=a.stepOutcome??'stale';}
-     finally{log?.error({event:'task.step.error',...taskLogFields(a),err:error,errorCode,'step.outcome':outcome},'Task step error');}
-    }
-    finally{clearInterval(timer);}
-    });
+    const attempt=await engine.claim(job.data.taskId,config.instanceId,true);
+    if(attempt) return runAttempt(engine,attempt);
    }));}finally{this.active--;}
    },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
@@ -153,7 +170,7 @@ export class TaskWorkers {
      if(this.uploadCleaner&&videoJobs&&linkMedia){
       for(const taskId of await videoJobs.cleanUnregisteredAudio(10))this.logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
       for(const resourceId of await linkMedia.cleanTemporaryAudio(10))this.logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
-      await releaseFinishedVoiceprintSamples(pool, 10);
+      await releaseFinishedVoiceprintSamples(pool, 100);
       const result=await this.uploadCleaner.sweep(10);
       for(const failure of result.failures)this.logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');
      }
@@ -183,7 +200,7 @@ export class TaskWorkers {
   };
   schedule();
  }
- healthy(){return !this.stopping&&this.workers.every(w=>w.isRunning());}
+ healthy(){return !this.stopping&&(this.voiceprintDispatch?.healthy()??true)&&this.workers.every(w=>w.isRunning());}
  activeJobs(){return this.active+Number(this.cleanupActive)+Number(this.computeCollectionActive);}
  drain(){
   if(this.draining)return this.draining;
@@ -191,12 +208,13 @@ export class TaskWorkers {
   if(this.cleanupTimer)clearTimeout(this.cleanupTimer);this.uploadCleaner?.stop();
   if (this.computeCollectionTimer) clearTimeout(this.computeCollectionTimer);
   this.computeCollectionAbort?.abort();
+  this.voiceprintDispatch?.stop();
   // Local pause stops fetching immediately, while preserving active job lock/lease renewal.
   this.draining=Promise.all(this.workers.map(w=>w.pause(true))).then(()=>undefined);
   return this.draining;
  }
  close(){
-  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all(this.workers.map(w=>w.close()));await this.uploads?.close();await this.voiceprints?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.chat.close();await this.nodeJobs.close();this.connection.disconnect();})();
+  this.closing??=(async()=>{await this.drain();await Promise.all([this.refresh,this.cleanup,this.computeCollection]);await Promise.all([...this.workers.map(w=>w.close()),this.voiceprintDispatch?.close()]);await this.uploads?.close();await this.voiceprints?.close();await this.rag.close();await this.textIngestion.close();await this.fileExtraction.close();await this.chat.close();await this.nodeJobs.close();this.connection.disconnect();})();
   return this.closing;
  }
 }

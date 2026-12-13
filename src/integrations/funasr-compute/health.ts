@@ -1,8 +1,7 @@
 import { ServiceHttpClient, readJsonResponse } from '../http-client.js';
+import type { FunAsrDevice } from './types.js';
 
 const http = new ServiceHttpClient({ dependency: 'processing_node', operation: 'health' });
-
-type FunAsrDevice = 'cuda:0' | 'cpu';
 
 async function readReadyResponse(baseUrl: string, device: FunAsrDevice, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   try {

@@ -1,6 +1,8 @@
+export type FunAsrDevice = 'cuda:0' | 'cpu';
+
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
-  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean };
+  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean; device?: FunAsrDevice };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
@@ -36,6 +38,7 @@ export interface AcsFunAsrOptions extends AcsGpuBatchPlan {
   namespace: string;
   environment?: string;
   image: string;
+  cpuImage?: string;
   gpuScheduleTimeoutSeconds: number;
   apiSecretName: string;
   imagePullSecretName: string;

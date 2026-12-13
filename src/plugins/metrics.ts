@@ -8,7 +8,7 @@ import { telemetryIdentity } from '../observability/identity.js';
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
 const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'maintenance.check', 'storage.delete', 'content-asset.tag-extract',
   'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
-  'text.ingest', 'processing.node-start', 'content-asset.transcribe']);
+  'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
 export type TaskResult = 'success' | 'failure';
@@ -108,7 +108,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.terminalTasks.inc(labels); this.terminalDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   observeTaskBacklog(queue: string, values: { pendingCount: number; oldestWaitingSeconds: number }) {
-    const labels = { queue: known(queue, ['content', 'ai', 'commercial', 'maintenance']) };
+    const labels = { queue: known(queue, ['content', 'ai', 'commercial', 'maintenance', 'voiceprint.enroll', 'voiceprint.match-transcript']) };
     this.pendingTasks.set(labels, Math.max(0, values.pendingCount)); this.oldestTask.set(labels, Math.max(0, values.oldestWaitingSeconds));
     this.backlogObserved.set(labels, Date.now() / 1000);
   }
