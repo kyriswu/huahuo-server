@@ -484,7 +484,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
   expect(new Set(parallel.map(attempt => attempt?.task.id))).toEqual(new Set(lone));
 
   async function insert(kind: string, count: number, queue: string) {
-    const ids = Array.from({ length: count }, () => randomUUID());
+    const ids: string[] = Array.from({ length: count }, () => randomUUID());
     for (const [index, id] of ids.entries()) await root.query(`
       INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
       VALUES($1,$2,$3,$4,CASE WHEN $4='voiceprint' THEN 'waiting_external' ELSE 'queued' END,'dispatch-fixture',$1::uuid::text,now()-interval '10 minutes'+$5*interval '1 second')`,

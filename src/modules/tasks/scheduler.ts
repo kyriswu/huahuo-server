@@ -6,8 +6,7 @@ import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,ne
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
-export interface Delivery {id:string;task_id:string;queue:QueueName;attempts:number;}
-type OutboxDelivery = Omit<Delivery, 'queue'> & { queue: QueueName | 'voiceprint' };
+export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
@@ -101,16 +100,16 @@ export class TaskScheduler {
    await enqueueIntent(tx,id);await event(tx,id);await tx.query('UPDATE task_schedules SET last_window=$2 WHERE id=$1',[s.id,s.window]);
   }return r.rowCount;
  });}
- async claim():Promise<OutboxDelivery|null>{return this.transaction(async tx=>{
-  const r=await tx.query<OutboxDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts FROM task_outbox o JOIN tasks t ON t.id=o.task_id
+ async claim():Promise<Delivery|null>{return this.transaction(async tx=>{
+  const r=await tx.query<Delivery>(`SELECT o.id,o.task_id,t.queue,o.attempts FROM task_outbox o JOIN tasks t ON t.id=o.task_id
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
    ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
- async acknowledge(d:OutboxDelivery){await this.pool.query("UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL WHERE id=$1 AND lease_owner=$2 AND status='delivering'",[d.id,this.owner]);}
+ async acknowledge(d:Delivery){await this.pool.query("UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL WHERE id=$1 AND lease_owner=$2 AND status='delivering'",[d.id,this.owner]);}
  async dispatch(){for(let n=0;n<20;n++){
   const d=await this.claim();if(!d)break;
-  try{if(d.queue!=='voiceprint')await this.publisher.publish({...d,queue:d.queue});await this.acknowledge(d);}
+  try{if(d.queue!=='voiceprint')await this.publisher.publish(d);await this.acknowledge(d);}
   catch{await this.pool.query("UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE' WHERE id=$1 AND lease_owner=$2",[d.id,this.owner,retryDelay(d.attempts)]);break;}
  }}
  async backlog():Promise<Backlog>{
