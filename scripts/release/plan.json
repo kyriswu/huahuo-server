@@ -1,25 +1,17 @@
 {
   "version": 1,
-  "id": "20261213-asr-usage-logs",
-  "baseRevision": "7939d531948ef7a107d7ba559c6bac599c98f554",
+  "id": "20261213-admin-module-navigation",
+  "baseRevision": "2faa8c4340b5dbb8af9f68d1e25c9df2ebc31ebe",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0042_asr_transcription_logs.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261213-asr-usage-logs/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/funasr-workflow.test.ts"
-    },
+    "migrations": [],
     "dataChange": {
       "mode": "none",
-      "reason": "增加 ASR 调用日志和可空的 Pod 观测字段，启用后记录新结案任务。"
-    }
+      "reason": "仅调整管理后台前端导航。"
+    },
+    "verifySql": null
   },
   "configuration": {
     "mode": "reuse",
@@ -39,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 记录转写结案，Scheduler 记录 Pod 状态，API 保存回执计时，Admin 提供只读查询及手动刷新。",
-    "steps": "应用并核对 0042 后，按 Worker、Scheduler、API、Admin 顺序滚动更新。",
-    "recovery": "保留 0042 和已写入的日志，按实际角色镜像执行应用恢复。"
+    "impact": "Admin 侧栏与页内标签按模块组织。",
+    "steps": "更新 Admin 镜像并验证测试后台导航与旧链接。",
+    "recovery": "按测试环境成功镜像恢复 Admin。"
   },
   "smoke": "health"
 }
