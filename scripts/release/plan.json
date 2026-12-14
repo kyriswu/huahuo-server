@@ -1,17 +1,35 @@
 {
   "version": 1,
   "id": "20261214-rag-index-retry-readback",
-  "baseRevision": "9f17b50675f1af55a1ac1b4fe1ced423f02a420e",
-  "services": ["worker", "api-server"],
+  "baseRevision": "962eabfff9b8468ab5cd4ff05e0cd583f2846ec1",
+  "services": [
+    "worker",
+    "api-server"
+  ],
   "database": {
     "migrations": [],
     "verifySql": null,
-    "dataChange": { "mode": "none", "reason": "" }
+    "dataChange": {
+      "mode": "none",
+      "reason": ""
+    }
   },
-  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
+  },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
     "mode": "automatic",
     "impact": "Worker 在索引读回复核暂时失败时重放未确认的相同点 ID。API 依据任务终态展示文本导入失败。",
