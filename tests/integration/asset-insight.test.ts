@@ -172,25 +172,6 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   expect(await taskCount()).toBe(count);
 });
 
-it.each(['queued', 'running'])('preserves an existing %s tag task when only insight changes', async state => {
-  const f = await fixture();
-  const tagged = new ContentAssetService(api, config.appTokenSecret!, { ...config, tagExtractorProvider: 'deterministic' });
-  const tag = await tagged.requestTagExtraction(f.scope, f.id, randomUUID());
-  const completeInsight = async () => settled(f.headers, await f.start());
-  if (state === 'queued') await completeInsight();
-  const tags = new TaskEngine(worker, 15_000, undefined, undefined, {
-    provider: 'fixture',
-    async extract() {
-      if (state === 'running') await completeInsight();
-      return { provider: 'fixture', labels: ['材料'] };
-    },
-  });
-  expect(await tags.execute((await tags.claim(tag.taskId, randomUUID()))!)).toBe(true);
-  expect(await assets.contentAssetTags(f.scope, f.id)).toMatchObject({
-    extraction: { taskId: tag.taskId, outcome: 'applied' }, tags: [{ displayName: '材料' }],
-  });
-});
-
 it('checks account ownership, idempotency and source readiness without exposing a generic template entry point', async () => {
   const f = await fixture(), other = await fixture('', '手写洞察');
   expect((await other.post()).json().data.insightStatus).toBe('succeeded');

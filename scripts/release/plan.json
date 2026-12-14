@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261213-digital-twin",
-  "baseRevision": "c9d6ce30396ff3785671cd519a58437870b3261f",
+  "id": "20261214-remove-automatic-asset-tags",
+  "baseRevision": "83250e7e9d2f557e2ba13ae98ac170fd635c19fc",
   "services": [
     "worker",
     "scheduler",
@@ -9,22 +9,17 @@
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0043_user_digital_twins.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261213-digital-twin/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/digital-twin.test.ts"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增空表。用户主动保存时写入，不回填既有聊天和基础定位问卷。"
+      "reason": "移除自动标签运行逻辑。已生效标签、历史任务及已有数据库结构保留。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -39,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 增加内部数字孪生读写接口。其余数据库角色验证新表权限。",
-    "steps": "确认 0043 迁移已完成并校验独立角色与测试环境共用账号的实际权限，依次更新 Worker、Scheduler、API、Admin，最后接入 Agent。",
-    "recovery": "保留新增表和已保存资料，先回退 Agent 再按各角色成功镜像恢复。"
+    "impact": "API 移除当前 App 未调用的自动标签入口，保留手动标签响应字段。Admin 移除提供器配置，Worker 停止执行旧自动标签任务，Scheduler 使用统一配置校验。",
+    "steps": "复用已核验配置和数据库。依次更新 Worker、Scheduler、API 和 Admin，核对测试入口就绪及手动标签接口契约。",
+    "recovery": "按最近成功记录恢复受影响服务的镜像。旧版本仍可读取缺少已退役配置键的快照。"
   },
   "smoke": "health"
 }

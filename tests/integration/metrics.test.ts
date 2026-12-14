@@ -36,7 +36,7 @@ afterAll(async () => { await Promise.all([root.end(), workerPool.end()]); });
 
 it('counts committed attempt results once, excluding rollback, expired leases, duplicates and unknown external outcomes', async () => {
   const metrics = new ApplicationMetrics(cfg);
-  const engine = new TaskEngine(workerPool, 60000, undefined, undefined, undefined, undefined, undefined, undefined, undefined, metrics);
+  const engine = new TaskEngine(workerPool, 60000, undefined, undefined, undefined, undefined, undefined, undefined, metrics);
   const listener = await listenMetrics(metrics, '127.0.0.1', 0);
   const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`;
   try {

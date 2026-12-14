@@ -26,7 +26,6 @@ import { StorageJobs } from '../storage/jobs.js';
 import { StorageService } from '../storage/service.js';
 import { storageFor } from '../storage/port.js';
 import { BillingService } from '../billing/service.js';
-import { tagExtractorFor } from '../content-assets/tag-extractor.js';
 import type { ExternalTaskExecutor, TaskExecutor } from './execution.js';
 import { ContentAssetIndexJobs } from '../ingestion/jobs.js';
 import {RuntimeSettings} from '../runtime-settings/service.js';
@@ -88,7 +87,7 @@ export class TaskWorkers {
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
-  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
+  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
   const runAttempt = (engine: TaskEngine, a: Attempt) => {
     return withTaskTrace(a,async()=>{
     const log=this.logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');

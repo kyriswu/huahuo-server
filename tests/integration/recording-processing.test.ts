@@ -22,7 +22,7 @@ const apiConfig = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_
   APP_TOKEN_SECRET:'recording-processing-integration-secret', APP_PUBLIC_BASE_URL:'https://recording.test'});
 const workerConfig = loadTestConfig('worker',{...process.env,APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig);
-const workerAssets = new ContentAssetService(worker,'',{...apiConfig,tagExtractorProvider:'disabled'});
+const workerAssets = new ContentAssetService(worker,'',apiConfig);
 const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
 const recorderFixtures:string[]=[];
 beforeAll(async () => { await migrate(migrator); });

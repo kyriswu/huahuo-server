@@ -55,7 +55,7 @@ async function executeChild(child: string, fetchImpl: typeof fetch = async () =>
     new FunAsrClient({ apiToken:env.FUNASR_API_TOKEN,fetchImpl }),
     new LocalStorageAdapter(workerConfig.storageLocalRoot),'local',undefined,
     new FunAsrStore(worker,new ContentAssetService(worker,env.APP_TOKEN_SECRET,workerConfig)),billing);
-  const engine = new TaskEngine(worker,15000,billing,undefined,undefined,undefined,undefined,undefined,undefined,undefined,asr);
+  const engine = new TaskEngine(worker,15000,billing,undefined,undefined,undefined,undefined,undefined,undefined,asr);
   const attempt = await engine.claim(child,randomUUID());
   expect(await engine.execute(attempt!)).toBe(true);
 }

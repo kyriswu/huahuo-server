@@ -26,7 +26,7 @@ const configurationTabs = [
   ...Object.entries(labels).map(([key, label]) => ({ key, label })),
   { key: 'ai-templates', label: 'AI 模板配置' },
 ];
-const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析',deterministic:'测试提供器（仅开发/测试）',llm:'LLM（尚未接入）',dify:'Dify（尚未接入）'};
+const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析'};
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
   const state = status?.reason === 'STATUS_CHECKING' ? undefined : status?.state;
   const label = state ? nodeStatusLabels[state] : checking || status ? '检测中' : '待检测';
