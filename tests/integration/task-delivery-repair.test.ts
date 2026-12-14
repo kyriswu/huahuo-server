@@ -92,6 +92,9 @@ async function sent(delivery: Delivery) {
 async function repair(id: string) {
   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE task_id=$1 AND status='sent'", [id]);
   await Promise.all([scheduler.recover(), second.recover()]);
+  // Repair assigns the current time, which can put this fixture behind work from
+  // other files in the shared integration database. Make this intent due first.
+  await root.query("UPDATE task_outbox SET available_at='-infinity' WHERE task_id=$1 AND status='pending'", [id]);
 }
 async function dispatch(id: string) {
   const delivery = await scheduler.claim(); expect(delivery?.task_id).toBe(id);
