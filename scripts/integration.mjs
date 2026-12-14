@@ -19,6 +19,7 @@ const withMilvus = process.argv.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
 const searchBenchmark = process.argv.includes('--search-benchmark');
+const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const runId = randomBytes(16).toString('hex');
@@ -72,6 +73,7 @@ process.once('SIGTERM', signalHandler);
 
 try {
   if (searchBenchmark && !withMilvus) throw new IntegrationError('TEST_SEARCH_BENCHMARK_REQUIRES_LOCAL_MILVUS');
+  if (ragAcceptance && !withMilvus) throw new IntegrationError('TEST_RAG_ACCEPTANCE_REQUIRES_LOCAL_MILVUS');
   if (voiceprintFixture && !withMilvus) throw new IntegrationError('TEST_VOICEPRINT_REQUIRES_LOCAL_MILVUS');
   if (withMilvus && withCloudMilvus) throw new IntegrationError('TEST_MILVUS_MODES_CONFLICT');
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
@@ -86,7 +88,11 @@ try {
 
   const postgres = create('postgres', ['--tmpfs', '/var/lib/postgresql/data:rw', '--env-file', credentialsPath, '-p', '127.0.0.1::5432', PG_IMAGE]);
   const redis = create('redis', ['--tmpfs', '/data:rw', '-p', '127.0.0.1::6379', REDIS_IMAGE, 'redis-server', '--save', '', '--appendonly', 'no']);
-  const milvus = withMilvus ? create('milvus', ['--tmpfs', '/var/lib/milvus:rw', '-e', 'ETCD_USE_EMBED=true',
+  const milvus = withMilvus ? create('milvus', [
+    // The scale fixture uses the disposable container layer so sealed segment files can leave the page cache.
+    ...(ragAcceptance ? ['--memory', '1500m', '-e', 'GOMEMLIMIT=380MiB', '-e', 'GOGC=30', '-e', 'GOMAXPROCS=2']
+      : ['--tmpfs', '/var/lib/milvus:rw']),
+    '-e', 'ETCD_USE_EMBED=true',
     '-e', 'ETCD_DATA_DIR=/var/lib/milvus/etcd', '-e', 'COMMON_STORAGETYPE=local', '-e', 'DEPLOY_MODE=STANDALONE',
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
@@ -121,6 +127,7 @@ try {
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
   if (searchBenchmark) testEnv.TEST_SEARCH_BENCHMARK = 'true';
+  if (ragAcceptance) testEnv.TEST_RAG_ACCEPTANCE = 'true';
   if (ragDiff) testEnv.TEST_RAG_DIFF = 'true';
   const milvusHealthUrl = milvus ? `http://127.0.0.1:${boundPort(milvus, 9091)}/healthz` : undefined;
 
@@ -177,12 +184,12 @@ try {
   } finally { await fixtureOwner.end(); }
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
-  const evidenceFile = !photoFixture && !ragDiff && plan.database.compatibilityEvidence?.test;
+  const evidenceFile = !photoFixture && !ragDiff && !ragAcceptance && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile && (!group || group.ownsEvidence(evidenceFile))
     ? join(tempDirectory, 'compatibility-test.json') : undefined;
   if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = group ? group.suite : ragDiff
+    const suite = ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
       ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
