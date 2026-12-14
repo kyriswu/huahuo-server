@@ -1,22 +1,25 @@
 {
   "version": 1,
-  "id": "20261214-admin-ai-template-menu",
-  "baseRevision": "933c09e6b98970630cd9e4a9b6b5f7d9cfde4585",
+  "id": "20261214-task-scheduler-p1",
+  "baseRevision": "1584a8fe6873fc1353088e8e1691213414812846",
   "services": [
-    "admin"
+    "worker",
+    "scheduler"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 Admin 导航和未保存提示，无数据库结构或业务数据变更。"
+      "reason": "复用现有任务表、投递状态和运行角色授权，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/config/config.ts"]
+    "reviewedFiles": [
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 将 AI 模板配置移为独立菜单。API、Worker、Scheduler 和 H5 保留现有镜像。",
-    "steps": "复用已核验配置和数据库。更新 Admin，核对工作负载就绪、发布回执及 API 和 H5 入口健康。",
-    "recovery": "保留前一成功版本的 Admin 镜像，按逐角色成功记录核对实际状态，再通过发布流程恢复 Admin。"
+    "impact": "Worker 拿到锁后校验租约，领取时结束待确认投递。Scheduler 按到期时间投递并核对确认归属。",
+    "steps": "依次更新 Worker 和 Scheduler，核对数据库与 Redis、Worker 交接、入口就绪及逐角色镜像记录。",
+    "recovery": "保留上一成功版本镜像。按逐角色成功记录和在途任务状态复核后，通过测试发布入口恢复两个角色。"
   },
   "smoke": "health"
 }
