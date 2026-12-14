@@ -29,7 +29,11 @@ async function tick(){
   // One validated snapshot for this entire durable task scheduling round.
   const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(()=>scheduler.tick(()=>stopping));}));lastScan=Date.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);
-  for(const failure of backlog.recoveryFailures)app.log.error({...failure,...scanFields},'Task recovery invariant failed; task retained for investigation');
+  for(const failure of backlog.recoveryFailures){
+   if(failure.code==='TASK_RECOVERY_LOCK_TIMEOUT')
+    app.log.warn({event:'task.recovery.deferred',...failure,...scanFields},'Task recovery deferred after waiting for a database lock');
+   else app.log.error({event:'task.recovery.failed',...failure,...scanFields},'Task recovery invariant failed; task retained for investigation');
+  }
   if(backlog.age>60&&Date.now()-lastWarning>60000){app.log.warn({backlog:backlog.count,oldestSeconds:backlog.age,...scanFields},'Task delivery backlog');lastWarning=Date.now();}}
  catch{app.log.warn({code:'SCHEDULER_SCAN_FAILED',...scanFields},'Task scan failed');}
  finally{active=false;if(!stopping)timer=setTimeout(()=>{inflight=tick();},config.schedulerIntervalMs);}

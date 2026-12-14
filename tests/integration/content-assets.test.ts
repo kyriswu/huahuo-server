@@ -340,7 +340,12 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
     expect(download).toHaveBeenCalledTimes(images.length);
    }
   }
-  expect(await storage.uploads.due()).toEqual(expect.arrayContaining(modelCalls));
+  const receipts = await Promise.all(modelCalls.map(id => storage.uploads.get(id)));
+  expect(receipts.map(receipt => receipt?.status)).toEqual(modelCalls.map(() => 'cancelled'));
+  // A cancelled receipt can briefly be ahead of Redis TIME after a clock adjustment.
+  await vi.waitFor(async () => {
+   expect(await storage.uploads.due()).toEqual(expect.arrayContaining(modelCalls));
+  }, { timeout: 2000 });
   const cleaner=new TemporaryUploadCleaner(worker,blobs,storage.uploads,workerConfig);
   expect(await cleaner.sweep()).toMatchObject({removed:modelCalls.length,failures:[]});
  }finally{
