@@ -1,23 +1,24 @@
 {
   "version": 1,
-  "id": "20261214-task-observability",
+  "id": "20261214-recording-transcription-retry",
   "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
   "services": [
     "worker",
-    "scheduler"
+    "scheduler",
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261214-task-observability/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261214-recording-transcription-retry/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "恢复继续沿用现有任务事务。新增监控只读取现有 Outbox 字段，无历史数据处理。"
+      "reason": "录音重试读取已有任务和原音资源，任务监控读取现有 Outbox 字段，无需处理历史数据。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -32,10 +33,10 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Scheduler 隔离单任务恢复锁等待。Scheduler 和 Worker 暴露调度与执行指标，沿用现有任务载荷。",
-    "steps": "获得测试环境发布授权后，复核基准和 Outbox 读取权限，更新 Worker 和 Scheduler，检查健康与指标抓取。",
-    "recovery": "保留同一任务数据库和 Redis 队列，按上一次成功记录恢复 Worker 和 Scheduler 镜像。",
-    "pendingPrerequisites": ["本次仅合入 test。测试环境发布等待单独授权。"]
+    "impact": "API 按转写结案及原音可用性开放重试。Worker 与 API 复用原音查询和回执处理。Scheduler 隔离恢复锁等待，Scheduler 和 Worker 暴露任务指标。",
+    "steps": "获得发布授权后复核基准，校验任务、原音和 Outbox 读取权限。依次更新 Worker、Scheduler、API，检查健康状态、失败录音可用操作和指标抓取。",
+    "recovery": "保留任务数据库和 Redis 队列，按上一次成功记录恢复 Worker、Scheduler 和 API 镜像。",
+    "pendingPrerequisites": ["等待负责人明确确认部署到测试环境。"]
   },
   "smoke": "health"
 }
