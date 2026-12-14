@@ -1,0 +1,31 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+// @ts-expect-error Host tooling runs as plain JavaScript.
+import { integrationGroup } from '../../scripts/integration-groups.mjs';
+
+it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', () => {
+  expect(integrationGroup([])).toBeUndefined();
+  expect(integrationGroup(['--milvus', '--voiceprint'])).toBeUndefined();
+  expect(() => integrationGroup(['--ci-group=unknown'])).toThrow('TEST_INVALID_CI_GROUP');
+  expect(() => integrationGroup(['--ci-group=rest', '--milvus'])).toThrow('TEST_INVALID_CI_GROUP');
+});
+
+it('covers the complete Vitest inventory exactly once and verifies evidence in the owning group', () => {
+  const workflow = readFileSync('.github/workflows/release-smoke-check.yml', 'utf8');
+  const groups = [...workflow.matchAll(/^\s*pnpm test:integration (--ci-group=[\w-]+)/gm)]
+    .map(match => integrationGroup([match[1]]));
+  const list = (filters: string[]) => execFileSync(process.execPath,
+    ['node_modules/vitest/vitest.mjs', 'list', '--filesOnly', ...filters], { encoding: 'utf8' })
+    .trim().split(/\r?\n/).filter(Boolean);
+  const all = ['tests/integration', '--exclude', '**/.local/**'];
+  const parallel = groups.flatMap(group => {
+    const filters = group.suite[0] === 'test:integration:inner'
+      ? [...all, ...group.suite.slice(1)] : group.suite.slice(3);
+    const files = list(filters);
+    expect(files.length).toBeGreaterThan(0);
+    for (const path of files) expect(groups.filter(g => g.ownsEvidence(path))).toEqual([group]);
+    return files;
+  });
+  expect(parallel.sort()).toEqual(list(all).sort());
+}, 15_000);
