@@ -1,0 +1,42 @@
+# Worker 与 Scheduler 重构验收
+
+以 `test` 的 `c8d327ad1160be45d8d6e44c41f6760d141a15ad` 为代码基线。执行标准见 [Worker 与 Scheduler 重构方案](../worker-scheduler-refactoring-plan.md)。原始方案 SHA-256 为 `8c846b128162c6b95279f7e3cfefc19d21732c2428d428ea0d3b0f16eb546652`。
+
+## Phase 0 · 基线
+
+test 实际为 1 个 Worker 和 1 个 Scheduler，分别使用 RollingUpdate 与 Recreate。Worker 内容/AI/商业/维护并发为 6/1/1/1。Worker digest 为 `sha256:6a596486932c1f22ef52538f5683830764a54e491ece980ffab9fe0eeeca41e9`，Scheduler digest 为 `sha256:96490eed5f0e0472b8a6251a21663dd316fdc9727ccd47db3c866f6e75264abe`。实际依赖为 Node 26.12.1、PostgreSQL 18.6、Redis 7.4.12、BullMQ 6.3.12。共享 test 只读核对运行配置、实际镜像与已有记录。 [test 发布回执](https://github.com/kyriswu/huahuo-server/actions/runs/49322145245)
+
+| 入口 | 普通任务通用职责 | 当前耦合与要保留的业务语义 |
+|---|---|---|
+| `createTaskWorkers` / `TaskWorkers` | BullMQ 消费、每队列并发、执行配置快照、心跳、暂停与退出 | 队列回调每次创建 TaskEngine、BillingService 和 StorageJobs。语音声纹另有 PG 领取与限流。音频中转、链接健康检查、聊天与临时文件回收有各自入口 |
+| `TaskEngine.claim/execute/finish` | 领取时锁定可执行任务，校验 owner/version/attempt/lease，记录尝试、结果和事件 | 领取内包含 ASR、解析、节点、链接子任务及声纹判断。执行分派与具体任务类型耦合。部分执行器返回摘要和事务内更新，另一些已经负责完成、等待或失败。过期写入必须继续被拒绝 |
+| `TaskScheduler.tick` / `recoverOne` / `repairDeliveries` | 到期投递、Outbox 代次确认、过期租约接手、有界补投 | 解析提供者前缀、节点启动、FunASR 和链接子任务决定哪些任务能续跑。业务异常处理还涉及洞察、声纹与计费。补投重用已确认的 Outbox 记录，回执未知的任务需要按原请求标识追踪 |
+| 公开调用方 | 提交原有任务，按原 ID 读取任务和结果 | 检查 App 本地提交 `f8827d47d9421d5a73ef76a10690e9fbce4c07bf` 中资产仓库的洞察状态解析与详情页的完成/失败消费。P03 Task API 的当前契约另用实际 HTTP 集成验证 |
+
+读取 CodeGraph 的 `createTaskWorkers`、`TaskScheduler` 和 `TaskEngine` 调用图后对照本工作树的 SQL 和执行器。Phase 0 生产代码增删均为 0。
+
+### 普通任务性能样本
+
+隔离 Colima VM，2 vCPU、约 2 GiB RAM。Node 26.11.0、PostgreSQL 17.9、Redis 7.4.8。固定 1 Worker、1 Scheduler、内容并发 2，按真实受理路径提交 48 条等长 `demo.digest`，同一批进入 Outbox，全部由实际 BullMQ Worker 完成。逐条核对摘要和唯一初次尝试，并以用户侧结果读回首条。查询计数覆盖 Worker 的 claim/execute 与事务语句。写入次数是含 DML 的驱动调用，单条 CTE 中多个写入计一次往返。等待阶段取应用指标均值。RSS 与 CPU 是测试 Node 进程观测。
+
+| 两轮连续独立运行 | 首轮 | 次轮 |
+|---|---:|---:|
+| Worker 查询 / 写入调用 / 事务每任务 | 18 / 9 / 2 | 18 / 9 / 2 |
+| 执行引擎实例 | 48 | 48 |
+| 完成 48 项的时间 | 201 ms | 202 ms |
+| 完成速率 | 239 项/秒 | 238 项/秒 |
+| Scheduler 等待均值 | 201.581 ms | 164.897 ms |
+| Redis 等待均值 | 30.125 ms | 28.354 ms |
+| Worker 执行均值 | 3.487 ms | 3.343 ms |
+| Worker PG 连接峰值 | 2 | 2 |
+| 进程 CPU / RSS 增量 | 82 ms / 1,056 KiB | 83 ms / 1,248 KiB |
+
+候选版锁定同一任务样本和资源。同样要求 48/48 正确、每任务最多 18 次查询、9 次含 DML 的调用、2 个事务。单进程复用后每 Worker 只创建一个执行引擎。两轮低噪声对照完成速率以基线均值的 85% 为门槛。RAG 实验沿用方案中 4 槽已通过的负载及 1% 错误率、HTTP P95 500 ms、发布 P95 5 秒的门槛。6 槽共享 test 的旧混合异常仅用于观察，后续用独立环境测代码差异。
+
+### 真实依赖基线与后续缺口
+
+最新代码在隔离 PG/Redis 的 rest 组为 717 项通过、17 项按夹具跳过。加入测量用例后为 718 项通过。覆盖普通任务、重复投递、失租, 回执未知和原结果读回。与另一轮并行运行的 FunASR 组为 41 项通过、2 项失败，失败集中在 ACS 转 ACK 的时间敏感场景，串行复核单列。
+
+test 中维护窗口表共 0 条，未结束的 `maintenance.check` 共 0 个，唯一默认计划为禁用。仍需在 Phase 3 确认无消费方并验证最小删表迁移，才能决定移除。链接健康、临时资源与聊天回收独立运行。
+
+T01/T02 需两版的真实进程交接；T03 需三 Worker 实际领取与缩容记录；T04 需隔离进程 SIGKILL。阶段基线已有的 T07/T08/T09 对应 [任务集成](../../tests/integration/tasks.test.ts)、[Outbox 修复](../../tests/integration/task-delivery-repair.test.ts)、[ASR 工作流](../../tests/integration/funasr-workflow.test.ts) 和 [索引回执](../../tests/integration/knowledge-base.test.ts)。这些用例在候选阶段复跑。T05/T06 由环境范围决定，T10 可选。
