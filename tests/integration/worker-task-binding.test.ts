@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import { workerTaskBindings, type BindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
+import { bindWorkerTasks, type BindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { assertScope, transaction } from '../../src/modules/identity/store.js';
+import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { enqueueIntent, event, hash } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskWorkers } from '../../src/modules/tasks/queue.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { insertFixtureSession, insertFixtureUser } from './jwt-fixture.js';
@@ -18,7 +19,7 @@ if (!migrationUrl || new URL(migrationUrl).hostname !== '127.0.0.1' ||
 
 const kind = 'fixture.normalize-note';
 
-it('binds a new workspace task once and uses the standard delivery, retry and result paths', async () => {
+it('binds a new workspace task once and uses standard delivery, retry, repair and recovery', async () => {
   const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     APP_TOKEN_SECRET: 'worker-binding-fixture-'.repeat(3),
     REDIS_KEY_PREFIX: 'task-binding-' + randomUUID(), WORKER_QUEUES: 'content' };
@@ -48,8 +49,8 @@ it('binds a new workspace task once and uses the standard delivery, retry and re
   });
   const entered = new Map<string, number>();
   const bind = vi.fn<BindWorkerTasks>((workerPool, jobs) => {
-    const registered = workerTaskBindings(workerPool, jobs);
-    return taskKind => taskKind === kind ? async ({ task, attempt }) => {
+    const registered = bindWorkerTasks(workerPool, jobs);
+    return { ...registered, resolveTask: taskKind => taskKind === kind ? { run: async ({ task, attempt }) => {
       entered.set(task.id, (entered.get(task.id) ?? 0) + 1);
       const { rows: [input] } = await workerPool.query<{ body: string }>(
         'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id=$3',
@@ -60,19 +61,33 @@ it('binds a new workspace task once and uses the standard delivery, retry and re
       }
       const result = input.body.trim().toLowerCase();
       return { digest: hash(result), bytes: Buffer.byteLength(result) };
-    } : registered(taskKind);
+    } } : registered.resolveTask(taskKind) };
   });
   const publisher = new QueuePublisher(config('scheduler'));
-  const scheduler = new TaskScheduler(schedulerPool, publisher);
-  const worker = new TaskWorkers(pool, config('worker'), {
+  const scheduler = createTaskScheduler(schedulerPool, publisher);
+  const workerConfig = config('worker');
+  const worker = new TaskWorkers(pool, workerConfig, {
     async execute() { throw new Error('UNEXPECTED_RAG_TASK'); },
     async close() {},
   }, bind);
   try {
+    const lost = await accept('repair THREE '), expired = await accept('resume FOUR ');
+    // One queued job has aged past a successful delivery, but Redis has no job.
+    const previous = (await root.query<{ id: string }>(`UPDATE task_outbox SET
+      status='sent',sent_at=now()-interval '1 minute' WHERE task_id=$1 RETURNING id`, [lost])).rows[0]!;
+    const staleEngine = new TaskEngine(pool), staleOwner = randomUUID();
+    expect(await staleEngine.claim(expired, staleOwner)).toMatchObject({ attempt: 1 });
+    await root.query("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=$1", [expired]);
+    expect((await scheduler.recover()).recovered).toBeGreaterThanOrEqual(1);
+    const repaired = await root.query('SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status=\'pending\'', [[lost, expired]]);
+    expect(repaired.rows).toHaveLength(2);
+    expect(repaired.rows.find(row => row.task_id === lost)?.id).toBe(previous.id);
     const immediate = await accept('ONE'), retry = await accept('retry TWO ');
     await scheduler.dispatch();
     await vi.waitFor(async () => {
       expect((await service.detail(scope, immediate)).task.state).toBe('succeeded');
+      expect((await service.detail(scope, lost)).task).toMatchObject({ state: 'succeeded', attempt: 1 });
+      expect((await service.detail(scope, expired)).task).toMatchObject({ state: 'succeeded', attempt: 2 });
       expect((await service.detail(scope, retry)).task).toMatchObject({ state: 'retry_scheduled', attempt: 1 });
     }, { timeout: 5000 });
     await vi.waitFor(async () => {
@@ -82,7 +97,14 @@ it('binds a new workspace task once and uses the standard delivery, retry and re
     const duplicate = await publisher.queues.get('content')!.add('execute', { taskId: retry }, { jobId: randomUUID() });
     await vi.waitFor(async () => expect(await duplicate.getState()).toBe('completed'), { timeout: 5000 });
     expect(bind).toHaveBeenCalledTimes(1);
-    expect(entered).toEqual(new Map([[immediate, 1], [retry, 2]]));
+    expect(entered).toEqual(new Map([[immediate, 1], [retry, 2], [lost, 1], [expired, 1]]));
+    await expect(service.result(scope, lost)).resolves.toMatchObject({ digest: hash('repair three') });
+    await expect(service.result(scope, expired)).resolves.toMatchObject({ digest: hash('resume four') });
+    const attempts = await root.query('SELECT owner,state,attempt_no FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no', [expired]);
+    expect(attempts.rows).toEqual([
+      { owner: staleOwner, state: 'abandoned', attempt_no: 1 },
+      { owner: workerConfig.instanceId, state: 'succeeded', attempt_no: 2 },
+    ]);
     await expect(service.result(scope, immediate)).resolves.toMatchObject({ digest: hash('one'), byteCount: 3 });
     await expect(service.result(scope, retry)).resolves.toMatchObject({ digest: hash('retry two'), byteCount: 9 });
     const result = await root.query('SELECT task_id,attempt_no FROM task_results WHERE task_id=ANY($1::uuid[])', [[immediate, retry]]);

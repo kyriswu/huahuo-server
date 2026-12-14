@@ -36,7 +36,7 @@ import {listPublishedBuilds} from '../../src/modules/kb/read.js';
 import {SearchQueryTiming} from '../../src/modules/rag/query-timing.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
 import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
-import {TaskScheduler} from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import {QueuePublisher} from '../../src/modules/tasks/publisher.js';
 import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
@@ -267,7 +267,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const schedulerConfig=loadConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,REDIS_KEY_PREFIX:queuePrefix});
   const schedulerPool=poolFor(schedulerConfig);
   const publisher=new QueuePublisher(schedulerConfig);
-  const scheduler=new TaskScheduler(schedulerPool,publisher);
+  const scheduler=createTaskScheduler(schedulerPool,publisher);
   const workerSettings={...workerConfig,queuePrefix,workerQueues:['content' as const]};
   let workers:ReturnType<typeof createTaskWorkers>|undefined;
   // The PG/Redis-only mode still consumes real queue jobs, using the suite's in-memory vector adapter.
@@ -1476,7 +1476,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const { current_task_id: taskId } = (await root.query<{ current_task_id: string }>(
    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
   const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-  const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
+  const scheduler = createTaskScheduler(schedulerPool, { publish: async () => {} });
   const index = mockKnowledgeIndex().keyword;
   const text = new TextIngestionJobs(wp, workerConfig, { index: () => index });
   const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
@@ -1537,7 +1537,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     .toEqual([{ published: true }]);
 
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await new TaskScheduler(schedulerPool, { publish: async () => {} }).recover();
+   await createTaskScheduler(schedulerPool, { publish: async () => {} }).recover();
    const next = await claimTask(taskId);
    expect(next.attempt).toBe(first.attempt + 1);
    expect(await resumedWorker.execute(next)).toBe(true);

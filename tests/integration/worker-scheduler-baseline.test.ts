@@ -9,7 +9,7 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { hash } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { insertFixtureSession, insertFixtureUser } from './jwt-fixture.js';
 
@@ -44,7 +44,7 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
   const workerConfig = config('worker'), dispatchConfig = config('scheduler');
   const workerMetrics = new ApplicationMetrics(workerConfig), dispatchMetrics = new ApplicationMetrics(dispatchConfig);
   const publisher = new QueuePublisher(dispatchConfig);
-  const scheduler = new TaskScheduler(schedulerPool, publisher, randomUUID(), 30000, dispatchMetrics);
+  const scheduler = createTaskScheduler(schedulerPool, publisher, randomUUID(), 30000, dispatchMetrics);
   const active = new AsyncLocalStorage<ReturnType<typeof observation>>();
   const engines = new Set<TaskEngine>();
   const perTask = new Map<string, ReturnType<typeof observation>>();

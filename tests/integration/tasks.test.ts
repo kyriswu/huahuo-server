@@ -10,7 +10,7 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash } from '../../src/modules/tasks/model.js';
@@ -26,7 +26,7 @@ const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TO
 const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:process.env[`TEST_DATABASE_${role==='api-server'?'API':role.toUpperCase()}_URL`]});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl})),apiPool=poolFor(cfg('api-server')),workerPool=poolFor(cfg('worker')),schedulerPool=poolFor(cfg('scheduler'));
 const service=new TaskService(apiPool,cfg('api-server').appTokenSecret!),engine=createTestTaskEngine(workerPool, 2000);
-const publisher=new QueuePublisher(cfg('scheduler'));const scheduler=new TaskScheduler(schedulerPool,publisher,randomUUID(),1);
+const publisher=new QueuePublisher(cfg('scheduler'));const scheduler=createTaskScheduler(schedulerPool,publisher,randomUUID(),1);
 let a:Scope,b:Scope,wa:string,wb:string;
 async function user(){const userId=randomUUID(),sessionId=randomUUID(),wid=randomUUID();
  await insertFixtureUser(root,userId);
@@ -128,10 +128,10 @@ it('two scheduler instances create one persistent window; delivery outage retain
  const scheduleId='task-concurrency-'+randomUUID();
  await root.query('INSERT INTO task_schedules(id,interval_seconds) VALUES($1,3600)',[scheduleId]);
  try{
-  const s2=new TaskScheduler(schedulerPool,publisher);await Promise.all([scheduler.schedules(),s2.schedules()]);
+  const s2=createTaskScheduler(schedulerPool,publisher);await Promise.all([scheduler.schedules(),s2.schedules()]);
   expect((await root.query('SELECT count(*)::int n FROM task_schedule_windows WHERE schedule_id=$1',[scheduleId])).rows[0].n).toBe(1);
  }finally{await root.query('UPDATE task_schedules SET enabled=false WHERE id=$1',[scheduleId]);}
- const failed=new TaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
+ const failed=createTaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
  expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE last_error='QUEUE_UNAVAILABLE' AND status='pending'")).rows[0].n).toBeGreaterThan(0);
 });
 it('enqueue before ack crash and lost Redis job recover from PG; only ID enters BullMQ',async()=>{

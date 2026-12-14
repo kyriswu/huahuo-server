@@ -7,7 +7,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ApplicationMetrics, listenMetrics, closeMetrics } from '../../src/plugins/metrics.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash, queues, type QueueName } from '../../src/modules/tasks/model.js';
 import { insertFixtureUser } from './jwt-fixture.js';
@@ -85,7 +85,7 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
   const listener = await listenMetrics(metrics, '127.0.0.1', 0);
   const read = async () => (await fetch(`http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`)).text();
   const taskIds: string[] = [];
-  const scheduler = new TaskScheduler(pool, publisher, undefined, undefined, metrics);
+  const scheduler = createTaskScheduler(pool, publisher, undefined, undefined, metrics);
   try {
     const backlogBefore = await scheduler.backlog();
     const dueBefore = sample(await read(), 'task_outbox_due');
@@ -100,13 +100,13 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
         ($3::uuid,'pending',now()+interval '1 hour',NULL),
         ($4::uuid,'delivering',now()-interval '15 seconds',now()+interval '1 hour')
       ) AS t(task_id,status,available_at,lease_until)`, taskIds);
-    const backlog = await new TaskScheduler(pool, publisher, undefined, undefined, metrics).backlog();
+    const backlog = await createTaskScheduler(pool, publisher, undefined, undefined, metrics).backlog();
     const waiting = await read();
     expect(backlog.count).toBe(backlogBefore.count + 4);
     expect(sample(waiting, 'task_outbox_due')).toBe((dueBefore ?? 0) + 2);
     expect(sample(waiting, 'task_outbox_oldest_due_seconds')).toBeGreaterThanOrEqual(5);
 
-    const failedPublisher = new TaskScheduler(pool, { async publish() { throw new Error('fixture publisher unavailable'); } },
+    const failedPublisher = createTaskScheduler(pool, { async publish() { throw new Error('fixture publisher unavailable'); } },
       undefined, undefined, metrics);
     await failedPublisher.dispatch(1);
     expect((await root.query('SELECT status,last_error FROM task_outbox WHERE task_id=$1', [due])).rows[0])
@@ -117,7 +117,7 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
       .toMatchObject({ status: 'pending', last_error: 'QUEUE_UNAVAILABLE' });
     await root.query("UPDATE task_outbox SET available_at='1800-01-01' WHERE task_id=$1", [due]);
     const newOwner = randomUUID();
-    const stalePublisher = new TaskScheduler(pool, { async publish(delivery) {
+    const stalePublisher = createTaskScheduler(pool, { async publish(delivery) {
       await publisher.publish(delivery);
       await root.query('UPDATE task_outbox SET lease_owner=$2 WHERE id=$1', [delivery.id, newOwner]);
     } }, undefined, undefined, metrics);

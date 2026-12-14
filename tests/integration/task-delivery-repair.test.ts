@@ -11,7 +11,8 @@ import { transaction } from '../../src/modules/identity/store.js';
 import { ProcessingNodeJobs } from '../../src/modules/processing-nodes/jobs.js';
 import { enqueueIntent, funAsrTaskKind, funAsrTaskReference, type TaskRow } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskScheduler, type Delivery } from '../../src/modules/tasks/scheduler.js';
+import { type Delivery, TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { deferTaskAttemptTx, wakeExternalTaskTx } from '../../src/modules/tasks/external-continuation.js';
 import { lockOwnedAttemptTx } from '../../src/modules/tasks/lifecycle.js';
 
@@ -34,8 +35,8 @@ beforeAll(() => migrate(migrationConfig));
 beforeEach(() => {
   prefix = 'delivery-repair-' + randomUUID();
   publisher = new QueuePublisher(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, REDIS_KEY_PREFIX: prefix }));
-  scheduler = new TaskScheduler(schedulerPool, publisher);
-  second = new TaskScheduler(schedulerPool, publisher);
+  scheduler = createTaskScheduler(schedulerPool, publisher);
+  second = createTaskScheduler(schedulerPool, publisher);
 });
 afterEach(async () => {
   await Promise.all(workers.splice(0).map(worker => worker.close(true)));
@@ -178,7 +179,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     let allowReply!: () => void;
     const published = new Promise<void>(resolve => { markPublished = resolve; });
     const reply = new Promise<void>(resolve => { allowReply = resolve; });
-    const slowPublisher = new TaskScheduler(schedulerPool, {
+    const slowPublisher = createTaskScheduler(schedulerPool, {
       publish: async delivery => {
         await publisher.publish(delivery);
         if (delivery.id !== original!.id) return;
@@ -363,7 +364,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const ids = await pendingMaintenanceTasks(30);
     let stopping = false;
     let publishes = 0;
-    const interrupted = new TaskScheduler(schedulerPool, {
+    const interrupted = createTaskScheduler(schedulerPool, {
       async publish(delivery) {
         publishes++;
         if (publishes === 21 && reason === 'publish failure') throw new Error('Fixture Redis write failed');

@@ -10,6 +10,7 @@ import { createPositioningInput } from '../basic-positioning/service.js';
 import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
+import { usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
@@ -92,7 +93,7 @@ export class TaskService {
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
      AND scene_key='content_asset_insight' AND (state='running' OR error_code='INSIGHT_OUTCOME_UNKNOWN')`,[t.id])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
-   const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(t.kind);
+   const managedWaiting=t.state==='waiting_external'&&usesParserCallbacks(t.kind);
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';

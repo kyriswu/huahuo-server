@@ -33,7 +33,7 @@ import { MockOssStorageAdapter } from '../support/oss-upload.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { funAsrTaskKind } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -399,7 +399,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   // Different Redis prefixes target each replica deterministically. Their task rows and node-pool lock stay shared.
   const publishers = configs.map(config => new QueuePublisher(config));
   cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
-  const scheduler = new TaskScheduler(schedulerPool, publishers[0]!);
+  const scheduler = createTaskScheduler(schedulerPool, publishers[0]!);
   const createWorkers = (replica: number, origin?: string) => createTaskWorkers(workerPools[replica]!,
     origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool, cache, funAsrCompute: options.gpuCompute });
   const workers = configs.map((_, replica) => createWorkers(replica));

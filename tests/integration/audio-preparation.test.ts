@@ -4,7 +4,7 @@ import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { TaskWorkers } from '../../src/modules/tasks/queue.js';
-import { workerTaskBindings } from '../../src/apps/worker-task-bindings.js';
+import { bindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { testJwtEnv } from './jwt-fixture.js';
 
@@ -29,7 +29,7 @@ it('awaits file results from API internals on existing Worker concurrency withou
     active++;maxActive=Math.max(maxActive,active);await gate;active--;
     return {objectKey:`audio-extractions/${input.requestId}.wav`,version:'etag:fixture',mimeType:'audio/wav' as const,sizeBytes:84};
   });
-  const workers=new TaskWorkers(pool,config,{execute:async()=>{throw Error('BUSINESS_EXECUTOR_MUST_NOT_RUN');},close:async()=>undefined}, workerTaskBindings,
+  const workers=new TaskWorkers(pool,config,{execute:async()=>{throw Error('BUSINESS_EXECUTOR_MUST_NOT_RUN');},close:async()=>undefined}, bindWorkerTasks,
     undefined,undefined,undefined,undefined,convert);
   try{
     await vi.waitFor(()=>expect(workers.healthy()).toBe(true),{timeout:5000});

@@ -1,3 +1,4 @@
+import { claimVoiceprint, yieldVoiceprint } from '../../src/modules/voiceprint/task-dispatch.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { createVoiceprints } from '../../src/modules/voiceprint/matching.js';
 import { transaction } from '../../src/modules/identity/store.js';
@@ -18,6 +19,7 @@ import { migrate } from '../../src/db/migrate.js';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
@@ -136,7 +138,7 @@ beforeAll(async () => {
   const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
   schedulerPool = poolFor(schedulerConfig);
   publisher = new QueuePublisher(schedulerConfig);
-  scheduler = new TaskScheduler(schedulerPool, publisher);
+  scheduler = createTaskScheduler(schedulerPool, publisher);
   workers = createTaskWorkers(workerPool, workerConfig);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20_000);
@@ -490,7 +492,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
   for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
     const worker = index % engines.length;
     const engine = engines[worker]!;
-    const attempt = await engine.claimVoiceprint(owners[worker]!, 4, 2, { enroll: true, match: true });
+    const attempt = await claimVoiceprint(engine, owners[worker]!, 4, 2, { enroll: true, match: true });
     expect(attempt?.task.id).toBe(expected);
     expect(attempt?.task.queue).toBe(enroll.includes(attempt!.task.id) ? 'content' : 'voiceprint');
     claimed.push(attempt!.task.id);
@@ -498,12 +500,12 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
   }
   expect(new Set(claimed).size).toBe(8);
   const lone = await insert('voiceprint.match-transcript', 4, 'voiceprint');
-  expect(await engines[0]!.claimVoiceprint(owners[0]!, 4, 2, { enroll: true, match: false })).toBeNull();
+  expect(await claimVoiceprint(engines[0]!, owners[0]!, 4, 2, { enroll: true, match: false })).toBeNull();
   const parallel = await Promise.all(owners.flatMap((owner, index) =>
-    [engines[index]!.claimVoiceprint(owner, 4, 2, { enroll: true, match: true }), engines[index]!.claimVoiceprint(owner, 4, 2, { enroll: true, match: true })]));
+    [claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true }), claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true })]));
   const active = parallel.filter(attempt => attempt !== null);
   expect(active.map(attempt => attempt.task.id).sort()).toEqual(lone.slice(0, 2).sort());
-  await engines[0]!.yieldVoiceprint(active[0]!, 1000, undefined, 'VOICEPRINT_SERVICE_BUSY');
+  await yieldVoiceprint(engines[0]!, active[0]!, 1000, undefined, 'VOICEPRINT_SERVICE_BUSY');
   expect((await root.query('SELECT inflight_limit FROM voiceprint_dispatch')).rows[0]?.inflight_limit).toBe(1);
 
   async function insert(kind: string, count: number, queue: string) {

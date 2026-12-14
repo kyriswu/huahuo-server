@@ -9,6 +9,7 @@ import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/a
 import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
 import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -105,7 +106,7 @@ beforeAll(async () => {
   const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
   publisher = new QueuePublisher(schedulerConfig);
   schedulerPool=poolFor(schedulerConfig);
-  scheduler=new TaskScheduler(schedulerPool,publisher);
+  scheduler=createTaskScheduler(schedulerPool,publisher);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20000);
 afterAll(async () => {

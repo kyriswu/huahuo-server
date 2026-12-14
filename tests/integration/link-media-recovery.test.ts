@@ -11,7 +11,7 @@ import { LinkExtractionJobs, submitLink } from '../../src/modules/content-assets
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { prepareLinkMediaObject } from '../../src/modules/tasks/audio-object.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -31,7 +31,7 @@ const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.T
 const workerConfig = loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const scheduleConfig = loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
 const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(workerConfig), scheduling = poolFor(scheduleConfig);
-const scheduler = new TaskScheduler(scheduling,{publish:async () => {}});
+const scheduler = createTaskScheduler(scheduling,{publish:async () => {}});
 const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
 const importTasks: string[] = [];
 let tmp: string;
@@ -164,7 +164,15 @@ it('preserves completed parts and stops before admitting the third part when the
   const f = await scenario({parts:3});
   await f.run();
   let parts = await f.parts();
-  const first = (await f.claim(parts[0]!.asr_task_id!))!;
+  const firstChild = parts[0]!.asr_task_id;
+  expect(firstChild).toBeTruthy();
+  const first = await f.claim(firstChild!);
+  if (!first) {
+    const eligibility = await root.query(`SELECT state,attempt_no,max_attempts,available_at<=now() AS due,
+      external_state,external_reference='funasr:'||id::text AS valid_reference,queue
+      FROM tasks WHERE id=$1`, [firstChild]);
+    throw new Error('FIRST_LINK_CHILD_MUST_BE_CLAIMABLE ' + JSON.stringify(eligibility.rows));
+  }
   await f.engine.finish(first,'0'.repeat(64),5,async tx => {
     await tx.query("UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1",[first.task.id,JSON.stringify({text:'first'})]);
   });

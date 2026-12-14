@@ -1,3 +1,4 @@
+import { yieldVoiceprint } from './task-dispatch.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError } from '../../lib/domain-error.js';
@@ -34,13 +35,13 @@ export class VoiceprintMatchJobs {
     private readonly storage: StoragePort, private readonly driver: string, private readonly bucket: string | undefined,
     private readonly association?: VoiceprintAssociation) {}
 
-  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish' | 'yieldVoiceprint'>) {
+  async execute(attempt: Attempt, engine: Pick<TaskEngine, 'fail' | 'finish' | 'runTransaction'>) {
     const { user_id: userId, external_reference: asrId } = attempt.task;
     const association = this.association;
     const finish = (apply?: (tx: pg.PoolClient) => Promise<void>) =>
       engine.finish(attempt, hash(attempt.task.id), 0, apply);
     if (!userId || !asrId) return engine.fail(attempt, 'VOICEPRINT_INPUT_UNAVAILABLE', false);
-    if (!association) return engine.yieldVoiceprint(attempt, 30_000, undefined, 'VOICEPRINT_WORKER_UNAVAILABLE');
+    if (!association) return yieldVoiceprint(engine, attempt, 30_000, undefined, 'VOICEPRINT_WORKER_UNAVAILABLE');
 
     let deferSpeaker: ((tx: pg.PoolClient) => Promise<void>) | undefined;
     let hasFreshSpeakers = false;
@@ -87,14 +88,14 @@ export class VoiceprintMatchJobs {
         }
         await progress(tx, remaining);
       };
-      return !hasFreshSpeakers && !remaining.length ? await finish(apply) : await engine.yieldVoiceprint(attempt, 0, apply);
+      return !hasFreshSpeakers && !remaining.length ? await finish(apply) : await yieldVoiceprint(engine, attempt, 0, apply);
     } catch (error) {
       if (attempt.signal?.aborted) return false;
       const retry = voiceprintRetry(error, attempt.task);
       if (!retry) return error instanceof DomainError ? engine.fail(attempt, error.code, false)
         : engine.fail(attempt, 'VOICEPRINT_MATCH_FAILED', true);
-      if (retry.code === 'VOICEPRINT_SERVICE_BUSY') return engine.yieldVoiceprint(attempt, retry.delay, undefined, retry.code);
-      return engine.yieldVoiceprint(attempt, hasFreshSpeakers ? 0 : retry.delay, deferSpeaker, retry.code);
+      if (retry.code === 'VOICEPRINT_SERVICE_BUSY') return yieldVoiceprint(engine, attempt, retry.delay, undefined, retry.code);
+      return yieldVoiceprint(engine, attempt, hasFreshSpeakers ? 0 : retry.delay, deferSpeaker, retry.code);
     }
   }
 }

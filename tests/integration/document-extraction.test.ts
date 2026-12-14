@@ -1,3 +1,4 @@
+import { deferParserAttempt } from '../../src/modules/ingestion/parser-task-continuation.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
 import {ChatJobs} from '../../src/modules/chat/jobs.js';
@@ -23,7 +24,7 @@ import {enqueueInitialOutline,RecordingOutlineJobs} from '../../src/modules/funa
 import {AssetFileExtractionJobs} from '../../src/modules/content-assets/file-extraction.js';
 import {ContentAssetService} from '../../src/modules/content-assets/service.js';
 import {TaskService} from '../../src/modules/tasks/service.js';
-import {TaskScheduler} from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import {BillingService} from '../../src/modules/billing/service.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
 import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
@@ -718,7 +719,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const [jobId,job]=[...remoteJobs.entries()][0]!;
    await deliverCallback!(job.callbackUrl,jobId,job.response);expect((await s.task(created.jobId)).state).toBe('running');
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
-   await new TaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();
+   await createTaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();
    expect(await s.task(created.jobId)).toMatchObject({state:'reconciling',lease_owner:null,external_state:'submitted'});
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect((await s.task(created.jobId)).state).toBe('succeeded');
    expect(postCount).toBe(1);expect(getCount).toBe(0);expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
@@ -933,12 +934,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,created.jobId,'cancel',randomUUID(),{});
    const cancelled=await s.task(created.jobId),outbox=async()=>Number((await root.query('SELECT count(*) AS n FROM task_outbox WHERE task_id=$1',[created.jobId])).rows[0].n),before=await outbox();
    for(const invalid of [{...first,owner:randomUUID()},{...first,attempt:first.attempt+1}]){
-    expect(await s.engine.defer(invalid,60000)).toBe(false);expect(await s.task(created.jobId)).toMatchObject({version:cancelled.version,lease_owner:first.owner,lease_until:cancelled.lease_until});expect(await outbox()).toBe(before);
+    expect(await deferParserAttempt(s.engine,invalid,60000)).toBe(false);expect(await s.task(created.jobId)).toMatchObject({version:cancelled.version,lease_owner:first.owner,lease_until:cancelled.lease_until});expect(await outbox()).toBe(before);
    }
    await root.query("UPDATE tasks SET external_state='unknown',external_reference=$2 WHERE id=$1",[created.jobId,encodeDocumentReference({...receipt,phase:'intent',jobId:undefined})]);
-   expect(await s.engine.defer(first,60000)).toBe(false);expect((await s.task(created.jobId)).lease_owner).toBe(first.owner);expect(await outbox()).toBe(before);
+   expect(await deferParserAttempt(s.engine,first,60000)).toBe(false);expect((await s.task(created.jobId)).lease_owner).toBe(first.owner);expect(await outbox()).toBe(before);
    await root.query("UPDATE tasks SET external_state='submitted',external_reference=$2,lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId,encodeDocumentReference(receipt)]);
-   expect(await s.engine.defer(first,60000)).toBe(false);expect((await s.task(created.jobId)).lease_owner).toBe(first.owner);expect(await outbox()).toBe(before);
+   expect(await deferParserAttempt(s.engine,first,60000)).toBe(false);expect((await s.task(created.jobId)).lease_owner).toBe(first.owner);expect(await outbox()).toBe(before);
    expect(await s.engine.finish(first,'stale',0)).toBe(false);expect(postCount).toBe(0);
   }finally{await s.close();}
  });

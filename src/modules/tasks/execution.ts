@@ -9,8 +9,7 @@ export interface Attempt {
   owner: string;
   version: number;
   attempt: number;
-  voiceprintAtCapacity?: boolean;
-  voiceprintCeiling?: number;
+  beforeCommit?: (tx: pg.PoolClient) => Promise<void>;
   signal?: AbortSignal;
   /** An attempt holding a session during storage I/O can renew its lease on that connection. */
   heartbeatClient?: pg.PoolClient;
@@ -25,7 +24,18 @@ export interface TaskCompletion {
 
 /** Returning a completion commits it in the engine. A boolean is the outcome of an executor-owned step. */
 export type TaskHandler = (attempt: Attempt, engine: TaskEngine) => Promise<TaskCompletion | boolean>;
-export type TaskResolver = (kind: string) => TaskHandler | undefined;
+export interface TaskFailure {
+  state: 'failed' | 'retry_scheduled' | 'reconciling' | 'waiting_external';
+  code: string;
+  retryable: boolean;
+}
+
+export interface TaskBinding {
+  run?: TaskHandler;
+  fail?: (attempt: Attempt, code: string, retryable: boolean, engine: TaskEngine) => Promise<boolean>;
+  afterFailedAttempt?: (tx: pg.PoolClient, task: TaskRow, failure: TaskFailure) => void | Promise<void>;
+}
+export type TaskResolver = (kind: string) => TaskBinding | undefined;
 
 export interface TaskExecutor {
   execute(attempt: Attempt): Promise<TaskCompletion>;

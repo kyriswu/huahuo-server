@@ -7,7 +7,8 @@ import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { RuntimeSettings, currentRuntimeConfig } from '../../src/modules/runtime-settings/service.js';
-import { TaskScheduler, type TaskPublisher } from '../../src/modules/tasks/scheduler.js';
+import { type TaskPublisher } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { enqueueIntent } from '../../src/modules/tasks/model.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
@@ -113,7 +114,7 @@ afterAll(async () => {
 it('uses the current round policy for scheduled maintenance tasks', async () => {
   await policy({ 'tasks.maxAttempts': 6 });
   const scheduleId = await schedule();
-  const scheduler = new TaskScheduler(pool, accepted);
+  const scheduler = createTaskScheduler(pool, accepted);
   await settings.run(() => scheduler.schedules());
   expect((await scheduledTask(scheduleId)).max_attempts).toBe(6);
 });
@@ -129,7 +130,7 @@ it('applies the API creation policy and keeps an unclaimed task budget during de
     await root.query("UPDATE tasks SET created_at=now()-interval '30 days' WHERE id=$1", [id]);
     await root.query('DELETE FROM task_outbox WHERE task_id=$1', [id]);
     await policy({ 'tasks.maxAttempts': 7 });
-    await settings.run(() => new TaskScheduler(pool, accepted).recover());
+    await settings.run(() => createTaskScheduler(pool, accepted).recover());
     expect((await root.query('SELECT max_attempts,version,attempt_no FROM tasks WHERE id=$1', [id])).rows[0]).toMatchObject({ max_attempts: 4, version: 1, attempt_no: 0 });
     expect((await root.query('SELECT count(*)::int n FROM task_outbox WHERE task_id=$1', [id])).rows[0].n).toBe(1);
   } finally { await api.close(); }
@@ -139,10 +140,10 @@ it('uses configured retry base and cap for failed Redis delivery, including jitt
   await policy({ 'tasks.retryBaseMs': 12000, 'tasks.retryMaxMs': 15000 });
   const failed: TaskPublisher = { publish: async () => { throw new Error('fixture queue unavailable'); } };
   const first = await pendingTask();
-  await settings.run(() => new TaskScheduler(pool, failed).dispatch());
+  await settings.run(() => createTaskScheduler(pool, failed).dispatch());
   expect(await nextDelay(first)).toBeGreaterThan(8500); expect(await nextDelay(first)).toBeLessThanOrEqual(15000);
   const capped = await pendingTask(4, 10);
-  await settings.run(() => new TaskScheduler(pool, failed).dispatch());
+  await settings.run(() => createTaskScheduler(pool, failed).dispatch());
   expect(await nextDelay(capped)).toBeGreaterThan(10750); expect(await nextDelay(capped)).toBeLessThanOrEqual(18750);
 });
 
@@ -155,7 +156,7 @@ it('keeps one snapshot across a configuration edit in a round and refreshes the 
     if (calls === 1) await policy({ 'tasks.maxAttempts': 7, 'tasks.retryBaseMs': 30000, 'tasks.retryMaxMs': 30000 });
     throw new Error('fixture queue unavailable');
   } };
-  const scheduler = new TaskScheduler(pool, publisher);
+  const scheduler = createTaskScheduler(pool, publisher);
   await settings.run(() => scheduler.tick());
   expect((await scheduledTask(firstSchedule)).max_attempts).toBe(4);
   expect(await nextDelay(firstId)).toBeGreaterThan(8500); expect(await nextDelay(firstId)).toBeLessThanOrEqual(15000);
@@ -171,7 +172,7 @@ it('does not create or deliver work when the round configuration is invalid', as
   const scheduleId = await schedule(), id = await pendingTask();
   await policy({ 'tasks.maxAttempts': 99 });
   let deliveries = 0;
-  const scheduler = new TaskScheduler(pool, { publish: async () => { deliveries++; } });
+  const scheduler = createTaskScheduler(pool, { publish: async () => { deliveries++; } });
   await expect(settings.run(() => scheduler.tick())).rejects.toMatchObject({ code: 'CONFIGURATION_INVALID' });
   expect(deliveries).toBe(0); expect(await scheduledTask(scheduleId)).toBeUndefined();
   expect((await root.query('SELECT status,attempts FROM task_outbox WHERE task_id=$1', [id])).rows[0]).toMatchObject({ status: 'pending', attempts: 0 });

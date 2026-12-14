@@ -24,7 +24,7 @@ import { RagIngestionRepository } from '../../src/modules/rag/repository.js';
 import { storageFor } from '../../src/modules/storage/port.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TextIngestionJobs } from '../../src/modules/text-ingestion/jobs.js';
 import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -214,7 +214,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
   expect(moved.contentAssetId).toBe(anchor.contentAssetId);
   const replicas:Replica[]=[];
   const schedulerPool=poolFor(schedulerSettings),publisher=new QueuePublisher(schedulerSettings);
-  const schedulers=[new TaskScheduler(schedulerPool,publisher),new TaskScheduler(schedulerPool,publisher)];
+  const schedulers=[createTaskScheduler(schedulerPool,publisher),createTaskScheduler(schedulerPool,publisher)];
   let workers:ReturnType<typeof createTaskWorkers>|undefined,dispatch:Promise<void>|undefined,recovered:Promise<void>|undefined;
   let finished=false,backgroundError:unknown;
   const publishLags:number[]=[];

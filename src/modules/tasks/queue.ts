@@ -88,12 +88,12 @@ export class TaskWorkers {
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
-  const resolveTask=bindTasks(pool,{
+  const bindings=bindTasks(pool,{
    storage:new StorageJobs(pool,storageFor(config),config),rag:this.rag,contentAssetIndex:this.contentAssetIndex,
    textIngestion:this.textIngestion,node:this.nodeJobs,asr,outline,links:linkJobs,video:videoJobs,
    fileExtraction:this.fileExtraction,voiceprints:voiceprints?.jobs,positioning,chat:this.chat,
   });
-  const makeEngine=()=>new TaskEngine(pool,config.taskLeaseMs,{billing:new BillingService(pool,config),metrics,asr,resolveTask});
+  const makeEngine=()=>new TaskEngine(pool,config.taskLeaseMs,{billing:new BillingService(pool,config),metrics,...bindings});
   const runAttempt = (engine: TaskEngine, a: Attempt) => {
     return withTaskTrace(a,async()=>{
     const startedAt = performance.now();
@@ -158,7 +158,7 @@ export class TaskWorkers {
     const engine=makeEngine();
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const attempt=await engine.claim(job.data.taskId,config.instanceId,true);
+    const attempt=await engine.claim(job.data.taskId,config.instanceId);
     if(attempt){
      // Re-armed Redis jobs retain their original timestamp.
      const processedOn = job.processedOn;

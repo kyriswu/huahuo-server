@@ -7,7 +7,7 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { BillingService } from '../../src/modules/billing/service.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
 import { lockOwnedAttemptTx } from '../../src/modules/tasks/lifecycle.js';
 import { transaction } from '../../src/modules/identity/store.js';
@@ -27,7 +27,7 @@ const root = poolFor(migrationConfig), api = poolFor(config('api-server')),
   worker = poolFor(config('worker')), schedulerPool = poolFor(config('scheduler')), admin = poolFor(config('admin'));
 const billing = new BillingService(api, config('api-server'));
 const tasks = new TaskService(api, env.APP_TOKEN_SECRET, billing);
-const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
+const scheduler = createTaskScheduler(schedulerPool, { publish: async () => {} });
 const engine = createTestTaskEngine(worker, 60000, { billing: new BillingService(worker, config('worker')) });
 
 async function fixture(options: {
@@ -190,7 +190,7 @@ it('does not bypass funding through the read-only Admin account', async () => {
 
 it('concurrent schedulers recover and release each task only once', async () => {
   const fixtures = await Promise.all(Array.from({ length: 4 }, () => fixture({ state: 'running', attempt: 3 })));
-  const second = new TaskScheduler(schedulerPool, { publish: async () => {} });
+  const second = createTaskScheduler(schedulerPool, { publish: async () => {} });
   await Promise.all([scheduler.recover(), second.recover()]);
   for (const f of fixtures) expect(await snapshot(f)).toMatchObject({ task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1 });
 });
@@ -225,7 +225,7 @@ it('a ledger write failure rolls back the task, attempt and balance together', a
   } });
   const pool = { connect: async () => fault, query: schedulerPool.query.bind(schedulerPool) } as unknown as pg.Pool;
   try {
-    await expect(new TaskScheduler(pool, { publish: async () => {} }).recover()).rejects.toThrow('FIXTURE_LEDGER_UNAVAILABLE');
+    await expect(createTaskScheduler(pool, { publish: async () => {} }).recover()).rejects.toThrow('FIXTURE_LEDGER_UNAVAILABLE');
     expect(await snapshot(f)).toEqual(before);
     expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1', [f.id])).rows[0]!.state).toBe('running');
   } finally { client.release(); }
@@ -238,7 +238,7 @@ it('a broken reservation cannot roll back a healthy task or stop dispatch', asyn
   await fixture();
   await root.query('UPDATE credit_reservations SET task_id=$2 WHERE reservation_id=$1',[broken.reservationId,randomUUID()]);
   const before = await snapshot(broken), delivered:string[]=[];
-  const isolated = new TaskScheduler(schedulerPool,{publish:async d=>{delivered.push(d.task_id);}});
+  const isolated = createTaskScheduler(schedulerPool,{publish:async d=>{delivered.push(d.task_id);}});
   try {
     const result = await isolated.tick();
     expect(result.recoveryFailures).toContainEqual({taskId:broken.id,code:'TASK_RESERVATION_MISMATCH'});
@@ -263,7 +263,7 @@ it('walks past a full page of bad tasks without starving a later recoverable tas
     [id,bad.id,n===0?missing:randomUUID(),new Date(Date.now()-100000+n)]);
   }
   const good=await fixture({state:'running',attempt:3});
-  const scanner=new TaskScheduler(schedulerPool,{publish:async()=>{}});
+  const scanner=createTaskScheduler(schedulerPool,{publish:async()=>{}});
   try{
     expect((await scanner.recover()).failures).toHaveLength(50);
     expect((await snapshot(good)).task.state).toBe('running');
@@ -302,7 +302,7 @@ it('defers a task blocked during recovery, recovers the next task and dispatches
   const attemptBefore = (await root.query('SELECT * FROM task_attempts WHERE task_id=$1', [blocked.id])).rows;
   const delivered: string[] = [];
   const recoveryPool = poolFor({ ...config('scheduler'), statementTimeout: 1000 });
-  const isolated = new TaskScheduler(recoveryPool, { publish: async delivery => { delivered.push(delivery.task_id); } });
+  const isolated = createTaskScheduler(recoveryPool, { publish: async delivery => { delivered.push(delivery.task_id); } });
   try {
     const blocker = await api.connect();
     try {
