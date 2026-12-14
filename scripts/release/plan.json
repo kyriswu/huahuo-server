@@ -1,11 +1,8 @@
 {
   "version": 1,
-  "id": "20261214-remove-automatic-asset-tags",
-  "baseRevision": "83250e7e9d2f557e2ba13ae98ac170fd635c19fc",
+  "id": "20261214-admin-ai-template-menu",
+  "baseRevision": "933c09e6b98970630cd9e4a9b6b5f7d9cfde4585",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
@@ -13,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "移除自动标签运行逻辑。已生效标签、历史任务及已有数据库结构保留。"
+      "reason": "仅调整 Admin 导航和未保存提示，无数据库结构或业务数据变更。"
     }
   },
   "configuration": {
@@ -34,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 移除当前 App 未调用的自动标签入口，保留手动标签响应字段。Admin 移除提供器配置，Worker 停止执行旧自动标签任务，Scheduler 使用统一配置校验。",
-    "steps": "复用已核验配置和数据库。依次更新 Worker、Scheduler、API 和 Admin，核对测试入口就绪及手动标签接口契约。",
-    "recovery": "按最近成功记录恢复受影响服务的镜像。旧版本仍可读取缺少已退役配置键的快照。"
+    "impact": "Admin 将 AI 模板配置移为独立菜单。API、Worker、Scheduler 和 H5 保留现有镜像。",
+    "steps": "复用已核验配置和数据库。更新 Admin，核对工作负载就绪、发布回执及 API 和 H5 入口健康。",
+    "recovery": "保留前一成功版本的 Admin 镜像，按逐角色成功记录核对实际状态，再通过发布流程恢复 Admin。"
   },
   "smoke": "health"
 }
