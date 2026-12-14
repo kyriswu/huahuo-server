@@ -1,3 +1,9 @@
+## 录音卡转写超时后的手动重试（2026-12-14）
+
+资产列表、详情、录音入库回执和重试提交共用[录音状态判断](../src/modules/funasr/recording-status.ts)。测试环境只读核对的 6 条历史录音均符合[重试条件](runbooks/funasr-compute.md)，其中 1 条有远端任务号。只验证状态，未发起真实重试。0045 只授予 API 读取算力分配状态列的权限，无需修改历史任务或重新上传原音。
+
+使用 Node 26.11.0、pnpm 10.15.1 完成类型检查、Lint、构建和 1,601 项单元与契约测试。隔离 PostgreSQL / Redis 两组集成测试（`--ci-group=rest` 和 `--ci-group=funasr`）分别通过 661 项和 43 项，另有 10 项条件跳过。升级演练从 0044 升至 0045，重放无新增执行，校验了 API 列权限、实例主键索引及 public 业务表物理外键数为 0。[录音处理测试](../tests/integration/recording-processing.test.ts)验证实例释放前后、固定服务保护、未结束任务、历史记录保留、原音复用与并发去重。外部转写使用替身，未部署或进行真机验收。[App 核对记录](app-reference.md)。
+
 ## ASR 调用记录与 Pod 启动（2026-12-13，隔离验收）
 
 Server 在转写任务结案时填一条调用记录，保留用户、资产、原始资源和音频资源 ID。Admin 的「用量与日志」提供只读筛选和用量汇总。单独的「Pod 启动」页沿用 ACS 分配记录，展示近 30 天的冷启动、运行时长、已交付任务数和退出状态。隔离 PostgreSQL、Redis 和回环 FunASR 覆盖了早到重复回调的一次性入库、筛选分页、同 Pod 多任务和 CPU/GPU 丢失后的日志。详见 [记录口径](acceptance/asr-usage-logs.md)。
