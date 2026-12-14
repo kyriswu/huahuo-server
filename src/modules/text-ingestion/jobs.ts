@@ -1,10 +1,11 @@
 import type pg from 'pg';
 import type {AppConfig} from '../../config/config.js';
-import type {Attempt} from '../tasks/engine.js';
+import type {Attempt} from '../tasks/execution.js';
 import {transaction} from '../identity/store.js';
 import {DocumentPreparationError,sourceMetadataFromUrl} from '../rag/document-preparation.js';
 import type {FileProcessingSnapshot} from '../rag/processing-profile.js';
-import {KnowledgeIndexJobs,type KbDependencies} from '../kb/jobs.js';
+import {KbJobError,KnowledgeIndexJobs,type KbDependencies} from '../kb/jobs.js';
+import {KbSourceLockError} from '../kb/source-lock.js';
 import {TextIngestionSourceType} from './types.js';
 import {assertTextEncoding} from './policy.js';
 import {ManagedDocumentExtractor,ManagedExtractionError} from '../ingestion/document-extraction.js';
@@ -18,9 +19,12 @@ export class TextIngestionJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){this.extractor=new ManagedDocumentExtractor(pool,config,storageFor(config));}
  async close():Promise<void>{await this.extractor.close();}
  private async lockCurrent(tx:pg.PoolClient,id:string,a:Attempt){
+  const task=await lockOwnedAttemptTx(tx,a);
+  if(!task?.user_id||task.user_id!==a.task.user_id||task.workspace_id!==a.task.workspace_id)return;
   const row=(await tx.query<TextIngestionJobRow>(`SELECT j.* FROM text_ingestion_jobs j JOIN workspaces w ON w.id=j.workspace_id AND w.user_id=j.created_by AND w.state='ready'
-   WHERE j.id=$1 AND j.created_by=$2 AND j.workspace_id=$3 AND j.current_task_id=$4 FOR UPDATE OF j`,
+   WHERE j.id=$1 AND j.created_by=$2 AND j.workspace_id=$3 AND j.current_task_id=$4 AND j.ingest_status<>'success' FOR UPDATE OF j`,
   [id,a.task.user_id,a.task.workspace_id,a.task.id])).rows[0];
+  // The lease can expire while the attempt is waiting for the source lock.
   return row&&await lockOwnedAttemptTx(tx,a)?row:undefined;
  }
  private async current(tx:pg.PoolClient,id:string,a:Attempt){
@@ -47,10 +51,16 @@ export class TextIngestionJobs {
    await this.extractor.acknowledgeCompleted(a);
    await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='chunking' WHERE id=$1",[jobId]);});
    const result=await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies).indexSource({type:'text',id:job.id,revision:job.content_hash!,userId:job.created_by,workspaceId:job.workspace_id,content:job.raw_content!,format:snapshot.format},a,snapshot.keyword);
-   await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='success',error_msg=NULL,updated_at=now() WHERE id=$1",[jobId]);});return result;
+   return {...result, apply: async (tx:pg.PoolClient)=>{
+    // Search visibility and the task result commit together in TaskEngine.finish.
+    const current=await this.current(tx,jobId,a);
+    if(current.content_hash!==result.digest)throw new TextIngestionError('TEXT_INGESTION_STALE_ATTEMPT');
+    await tx.query("UPDATE text_ingestion_jobs SET ingest_status='success',error_msg=NULL,updated_at=now() WHERE id=$1",[jobId]);
+   }};
   }catch(error){
    if(error instanceof ParserExecutionDeferred)throw error;
-   const code=error instanceof TextIngestionError||error instanceof ManagedExtractionError||error instanceof DocumentPreparationError?error.code:'TEXT_INGESTION_FAILED';
+   const code=error instanceof TextIngestionError||error instanceof ManagedExtractionError||error instanceof DocumentPreparationError
+    ||error instanceof KbSourceLockError||error instanceof KbJobError?error.code:'TEXT_INGESTION_FAILED';
    await transaction(this.pool,async tx=>{
     if(await this.lockCurrent(tx,jobId,a))await tx.query(
      "UPDATE text_ingestion_jobs SET ingest_status='failed',error_msg=$2 WHERE id=$1",[jobId,code]);

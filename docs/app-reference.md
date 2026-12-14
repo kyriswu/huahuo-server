@@ -2,6 +2,15 @@
 
 只读核对本地 App `535fcb2`，工作区干净。`cd_content_asset_repository.dart` 的详情解析从分栏读取正文和原文修订，`cd_remote_asset_page.dart` 通过 `contentStatus` 控制结果展示。切换后应从详情 `content` 展示正文，取 `rawPartRevisionId` 作为纲要输入版本。Tab 只读 `part` 和 `title`。分别请求 `/parts/outline` 和 `/parts/germination`，局部处理各自的生成状态。App 需同步适配，尚未真机联调。[分栏契约](content-assets.md#详情页按分栏加载)
 
+## 直接上传纯图片（2026-12-14）
+
+只读核对本地 App `535fcb2`。图片入口按选择顺序上传并创建 `assetKind=image` 资产，`parts.raw` 仅含已上传图片。仓库按 `parts` 读取详情，图片写回完成后无需等待自动纲要。没有修改或运行 App。文件均位于 `lib/features/home/data/`。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| cd_photo_asset_import.dart | `e812d653cae7afbb2f441b18ae5a983e72a8e4175bd52efdeabc0c413f5452bf` |
+| cd_content_asset_repository.dart | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+
 ## 录音卡历史超时重试（2026-12-14）
 
 只读核对本地 App `main@535fcb2`，工作区干净。录音处理仓库已按 `allowedActions` 解析 `canRetry`，重试调用 [processing-runs](https://app.apifox.com/project/8965877/apis/api-542192147) 并传 `action=retry`。该版本的详情失败页只显示提示，未发现直接调用此方法的入口。未修改 App，未确认 TestFlight 版本的按钮行为。Apifox 项目 8965877 的 main 分支已更新原接口说明并回读，参数、响应及鉴权不变。

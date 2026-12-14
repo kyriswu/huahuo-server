@@ -44,17 +44,17 @@ export async function readGerminationStatus(tx: pg.PoolClient, userId: string, i
 async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
   if (asset.processing_status === 'processing') return status('pending');
   if (asset.processing_status === 'failed') return status('skipped');
-  if (!asset.initial_outline_pending || !['file','image'].includes(asset.asset_kind)) return status('idle');
+  if (!asset.initial_outline_pending || asset.asset_kind !== 'file') return status('idle');
   const { rows: [job] } = await tx.query<{state:TaskState}>(`
     SELECT t.state FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
     CROSS JOIN LATERAL (SELECT CASE WHEN i.body IS JSON OBJECT THEN i.body::json END AS payload) input
     WHERE t.user_id=$1 AND t.workspace_id IS NULL AND t.kind=$2
       AND input.payload->>'assetId'=$3::uuid::text AND input.payload->>'rawRevision'=$4
-      AND ($5='image' OR EXISTS (
+      AND EXISTS (
         SELECT 1 FROM content_asset_resource_refs ref WHERE ref.content_asset_id=$3
-          AND ref.usage='original' AND ref.resource_id::text=input.payload->>'resourceId'))
+          AND ref.usage='original' AND ref.resource_id::text=input.payload->>'resourceId')
     ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,
-    [userId,extractOriginalKind,asset.content_asset_id,revision,asset.asset_kind]);
+    [userId,extractOriginalKind,asset.content_asset_id,revision]);
   if (!job) return status('idle');
   return status(terminal(job.state) ? 'skipped' : 'pending');
 }

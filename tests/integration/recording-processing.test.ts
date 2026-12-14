@@ -7,6 +7,8 @@ import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixtu
 import { transaction } from '../../src/modules/identity/store.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import type { FunAsrEvent } from '../../src/integrations/funasr/client.js';
+import { FixedFunAsrCompute } from '../../src/integrations/funasr-compute/fixed.js';
+import { FunAsrAllocations } from '../../src/modules/funasr/allocations.js';
 import { RecordingProcessing, readRecordingProcessing } from '../../src/modules/funasr/recording-processing.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import type { Catalog } from '../../src/modules/ai-templates/model.js';
@@ -28,11 +30,14 @@ const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig)
 const workerAssets = new ContentAssetService(worker,'',apiConfig);
 const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
 const recorderFixtures:string[]=[];
+const recorderAcsAllocations:string[]=[];
+const fixedAllocations = new FunAsrAllocations(worker, new FixedFunAsrCompute('http://127.0.0.1:1'), 'fixed', 0);
 beforeAll(async () => { await migrate(migrator); });
 afterAll(async () => {
   try {
     // Simulated unfinished ASR receipts must not register demand against a later suite's shared CPU pool.
     await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE asset_id=ANY($1::uuid[]) AND finished_at IS NULL',[recorderFixtures]);
+    await root.query("UPDATE funasr_allocations SET state='released' WHERE id=ANY($1::uuid[]) AND state='active'", [recorderAcsAllocations]);
   } finally { await Promise.all([root.end(),api.end(),worker.end()]); }
 });
 
@@ -218,17 +223,25 @@ it.each([
   await billing.grantPermanentCredits(scope.userId,1n,'admin_grant',randomUUID());
   const paidService = new RecordingProcessing(api,apiConfig.appTokenSecret!,transcriptionQueue(1,billing));
   const old=await paidService.submit(scope,assetId,'start',randomUUID());
-  const allocation=randomUUID(),remote=accepted ? randomUUID() : null;
+  const taskId = old.taskId;
+  if (!taskId) throw new Error('Recording fixture must submit a transcription task');
+  const remote=accepted ? randomUUID() : null;
   const retry=(key=randomUUID())=>paidService.submit(scope,assetId,'retry',key);
-  if (provider !== 'ack') {
-    await root.query("INSERT INTO funasr_allocations(id,provider,state) VALUES($1,$2,'active')",[allocation,provider]);
+  let allocation: string | null = null;
+  if (provider === 'fixed') {
+    allocation = await transaction(worker, tx => fixedAllocations.assign(tx, taskId));
+  } else if (provider === 'acs') {
+    const acsAllocation = randomUUID();
+    await root.query("INSERT INTO funasr_allocations(id,provider,state) VALUES($1,'acs','active')", [acsAllocation]);
+    recorderAcsAllocations.push(acsAllocation);
+    allocation = acsAllocation;
   }
   await root.query(`UPDATE tasks SET state='reconciling',external_state=$2,
     created_at=now()-interval '3 days' WHERE id=$1`,[old.taskId,accepted ? 'submitted' : 'unknown']);
   const { rows: [job] } = await root.query<{ submission_id:string }>(`UPDATE funasr_jobs
     SET allocation_id=$2,ack_pool_key=$3,base_url='http://original.test',upload_attempts=1,remote_task_id=$4,
         deadline_at=clock_timestamp()-interval '1 hour'
-    WHERE task_id=$1 RETURNING submission_id`, [old.taskId,provider === 'ack' ? null : allocation,provider === 'ack' ? 'ack-fixture' : null,remote]);
+    WHERE task_id=$1 RETURNING submission_id`, [old.taskId,allocation,provider === 'ack' ? 'ack-fixture' : null,remote]);
   expect(await status()).toMatchObject({stage:'transcribing',allowedActions:[],taskId:old.taskId});
   expect(await retry()).toMatchObject({taskId:old.taskId});
 

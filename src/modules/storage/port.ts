@@ -16,7 +16,7 @@ export interface StoragePort {
  put(key:string,input:Readable,contentType:string,maxBytes:number):Promise<StoredObject>;
  stat(key:string,contentType:string):Promise<StoredObject>;
  head?(key:string):Promise<ObjectMetadata>;
- read(key:string,range?:{start:number;end:number},version?:string):Promise<Readable>;
+ read(key:string,range?:{start:number;end:number},version?:string,signal?:AbortSignal):Promise<Readable>;
  remove(key:string,version?:string):Promise<void>;
  removeMany?(keys:string[]):Promise<void>;
  signUrl?(key:string, expiresSeconds?:number, options?:SignedObjectOptions):Promise<string> | string;
@@ -62,7 +62,12 @@ export class S3StorageAdapter implements StoragePort {
  async put(key:string,input:Readable,mime:string,maxBytes:number){const directory=await fs.mkdtemp(`${tmpdir()}/huahuo-s3-`);const local=new LocalStorageAdapter(directory);
  try{const meta=await local.put(key,input,mime,maxBytes);const result=await this.client.send(new PutObjectCommand({Bucket:this.config.bucket,Key:this.key(key),Body:await local.read(key),ContentLength:meta.bytes,ContentType:meta.contentType,IfNoneMatch:'*',Metadata:{sha256:meta.sha256}}),{abortSignal:AbortSignal.timeout(120000)});return {...meta,version:result.VersionId??result.ETag??key};}finally{await fs.rm(directory,{recursive:true,force:true});}}
  async stat(key:string,mime:string){const directory=await fs.mkdtemp(`${tmpdir()}/huahuo-s3-`);try{const object=await this.client.send(new GetObjectCommand({Bucket:this.config.bucket,Key:this.key(key)}),{abortSignal:AbortSignal.timeout(120000)});const local=new LocalStorageAdapter(directory);const meta=await local.put(key,object.Body as Readable,mime,this.config.maxBytes);return {...meta,version:object.VersionId??object.ETag??key};}finally{await fs.rm(directory,{recursive:true,force:true});}}
- async read(key:string,range?:{start:number;end:number},version?:string){const result=await this.client.send(new GetObjectCommand({Bucket:this.config.bucket,Key:this.key(key),...(version&&!version.startsWith('"')&&version!==key?{VersionId:version}:{}),...(range?{Range:`bytes=${range.start}-${range.end}`}:{})}),{abortSignal:AbortSignal.timeout(120000)});return result.Body as Readable;}
+ async read(key:string,range?:{start:number;end:number},version?:string,signal?:AbortSignal){
+  const timeout=AbortSignal.timeout(120000);
+  const result=await this.client.send(new GetObjectCommand({Bucket:this.config.bucket,Key:this.key(key),...(version&&!version.startsWith('"')&&version!==key?{VersionId:version}:{}),...(range?{Range:`bytes=${range.start}-${range.end}`}:{})}),
+   {abortSignal:signal?AbortSignal.any([timeout,signal]):timeout});
+  return result.Body as Readable;
+ }
  async remove(key:string,version?:string){await this.client.send(new DeleteObjectCommand({Bucket:this.config.bucket,Key:this.key(key),...(version&&!version.startsWith('"')&&version!==key?{VersionId:version}:{})}),{abortSignal:AbortSignal.timeout(3000)});}
  async removeMany(keys:string[]){for(let i=0;i<keys.length;i+=1000)await this.client.send(new DeleteObjectsCommand({Bucket:this.config.bucket,Delete:{Objects:keys.slice(i,i+1000).map(Key=>({Key:this.key(Key)})),Quiet:true}}),{abortSignal:AbortSignal.timeout(3000)});}
 }

@@ -1,5 +1,4 @@
 import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
-import { kbImages } from '../../lib/kb-images.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError, transaction, type Scope, type TaskScope } from '../identity/store.js';
@@ -26,7 +25,7 @@ export async function enqueueRecordingOutline(tx: pg.PoolClient, scope: TaskScop
 
 // The caller holds the asset lock. Consuming the opt-in and enqueuing share its transaction.
 export async function enqueueInitialOutline(tx: pg.PoolClient, scope: TaskScope,
-  assetId: string, rawRevision: string, raw: string, imageInterpretation = false) {
+  assetId: string, rawRevision: string, raw: string) {
   if (!replaceContentAssetImages(raw,'').trim()) return;
   const { rows: [asset] } = await tx.query<{ title: string; outlineRevision: string; empty: boolean }>(
     `UPDATE content_assets a SET initial_outline_pending=false FROM content_asset_parts p
@@ -34,16 +33,9 @@ export async function enqueueInitialOutline(tx: pg.PoolClient, scope: TaskScope,
        AND p.content_asset_id=a.content_asset_id AND p.part='outline'
      RETURNING a.title,p.part_revision_id AS "outlineRevision",
        (a.selected_outline_run_id IS NULL AND p.content_markdown='' AND p.revision=1) AS empty`, [assetId,scope.userId]);
-  if (!asset || (!imageInterpretation && raw.length > MaxSourceChars)) return;
+  if (!asset || raw.length > MaxSourceChars) return;
   await enqueueOutline(tx,scope,initialOutlineKind,initialOutlineReference(assetId,rawRevision),
-    {title:asset.title,outlineRevision:asset.empty ? asset.outlineRevision : null,...(imageInterpretation && {imageInterpretation})});
-}
-
-function imageOutlineText(raw: string) {
-  const text=replaceContentAssetImages(raw,'').trim();
-  if (text.length<=MaxSourceChars) return text;
-  const images=kbImages(raw);
-  return boundedImageTexts(images.map((image,index)=>raw.slice(image.nodeEnd,images[index+1]?.nodeStart).trim()));
+    {title:asset.title,outlineRevision:asset.empty ? asset.outlineRevision : null});
 }
 
 function boundedImageTexts(texts: string[]) {
@@ -55,7 +47,7 @@ function boundedImageTexts(texts: string[]) {
 
 interface OutlineTaskInput extends LinkImageOutlineInput {
   sessionId?: string; authMethod?: Scope['authMethod']; title: string; outlineRevision: string | null;
-  thoughts?: string; imageInterpretation?: boolean;
+  thoughts?: string;
 }
 // Structured snapshots have a task-owned input row keyed by task ID. Legacy recorder
 // inputs with a different ID contain a user-supplied plain-text title.
@@ -185,15 +177,16 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const current = await lockOwnedAttemptTx(tx,attempt);
       if (!current) throw new OutlineError('TASK_LEASE_LOST');
       const snapshot = await readOutlineSnapshot(tx,current);
-      const source = (await tx.query<{ text: string }>(`SELECT p.content_markdown AS text
+      const source = (await tx.query<{ text: string; asset_kind: string }>(`SELECT p.content_markdown AS text,a.asset_kind
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (
           CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file','image') ELSE a.source_kind=$5 END)
         FOR SHARE OF a`, [assetId,task.user_id,revision,task.kind===initialOutlineKind,isLink?'link':'recorder_card'])).rows[0];
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
-      if (task.kind === initialOutlineKind) source.text = snapshot?.imageInterpretation
-        ? imageOutlineText(source.text) : replaceContentAssetImages(source.text,'');
+      // Drain image outlines queued by older writers without making another AI call.
+      if (task.kind === initialOutlineKind && source.asset_kind === 'image') return { skipped: true };
+      if (task.kind === initialOutlineKind) source.text = replaceContentAssetImages(source.text,'');
       if (isLink && snapshot?.linkImageOutline) source.text = await readLinkOutlineText(tx,task.user_id!,snapshot);
       const previous = (await tx.query<{state:string; error_code:string|null; result_text:string|null; request_hash:string; template_version:number; compiled_prompt:string|null}>(
         'SELECT state,error_code,result_text,request_hash,template_version,compiled_prompt FROM ai_template_runs WHERE id=$1 AND user_id=$2',
@@ -241,6 +234,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       [task.id,task.user_id,template.itemKey,templateVersion,assetId,revision,runKeyPrefix+task.id,hash(JSON.stringify(input)),task.trace_id,prompt]);
       return { input, snapshot, scope };
     });
+    if (prepared.skipped) return {digest:hash(''),bytes:0};
     let text = prepared.result;
     if (!text) {
       const timeout = AbortSignal.timeout(RunTimeoutMs);

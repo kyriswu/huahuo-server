@@ -8,7 +8,8 @@ export function integrationGroup(args) {
   const option = args.find(arg => arg.startsWith('--ci-group'));
   if (!option) return;
   const name = option.slice('--ci-group='.length);
-  if (args.length !== 1 || !option.startsWith('--ci-group=') || (name !== 'rest' && !dedicated.has(name))) {
+  const milvusRest = name === 'rest' && args.length === 2 && args.includes('--milvus');
+  if ((args.length !== 1 && !milvusRest) || !option.startsWith('--ci-group=') || (name !== 'rest' && !dedicated.has(name))) {
     throw new Error('TEST_INVALID_CI_GROUP');
   }
   const file = dedicated.get(name);

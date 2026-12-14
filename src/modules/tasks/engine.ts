@@ -252,7 +252,7 @@ export class TaskEngine {
    return this.finish(a,result.digest,result.bytes,result.apply);
   }
   if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
-  if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes);}
+  if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes,result.apply);}
   if(a.task.kind.startsWith('storage.')&&this.storage){const result=await this.storage.execute(a);return this.finish(a,result.digest,result.bytes);}
   if(a.task.kind==='kb.content-asset-cleanup'&&this.contentAssetIndex){const result=await this.contentAssetIndex.executeCleanup(a);return this.finish(a,result.digest,result.bytes);}
   if(['rag.document-ingest','rag.toc-refresh','rag.document-cleanup'].includes(a.task.kind)&&this.rag){const result=await this.rag.execute(a);return this.finish(a,result.digest,result.bytes);}

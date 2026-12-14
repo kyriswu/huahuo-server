@@ -2,7 +2,7 @@ import {beforeEach,describe,it,expect,vi} from 'vitest';
 import {DataType,MilvusClient,f16BytesToF32Array} from '@zilliz/milvus2-sdk-node';
 import {createMilvusKeywordIndex,createMilvusHybridIndex,createMilvusVectorIndex,createMilvusClient,milvusScopeFilter} from '../../src/integrations/search-index/milvus.js';
 import {buildMilvusSchema,BM25_FUNCTION} from '../../src/integrations/search-index/milvus-schema.js';
-import type {KeywordIndex,VectorIndex,HybridIndex,SearchIndex} from '../../src/lib/search-index/types.js';
+import type {KeywordIndex,VectorIndex,HybridIndex,RecallScope,SearchIndex} from '../../src/lib/search-index/types.js';
 import {config} from '../helpers.js';
 vi.mock('@zilliz/milvus2-sdk-node',async original=>({...await original<object>(),MilvusClient:vi.fn()}));
 const scope={userId:'u',workspaceId:'w',pointIds:['a']};
@@ -56,6 +56,28 @@ describe('two mode Milvus collections',()=>{
  });
  it('deduplicates ready physical hits and rejects building',async()=>{const {repository,client}=setup();client.search.mockResolvedValueOnce({results:[{id:'a',score:2,index_status:'ready',text:'a'},{id:'a',score:3,index_status:'ready',text:'a'},{id:'b',score:5,index_status:'building',text:'b'}]} as never);expect(await repository.search(vector(),{scope,limit:5})).toEqual([{chunkKey:'a',content:'a',score:3}]);});
  it('never searches unscoped user data',()=>{expect(milvusScopeFilter(scope)).toContain('index_status == "ready"');expect(()=>milvusScopeFilter({...scope,pointIds:[]})).toThrow();});
+ it('recalls keyword candidates within the authorized workspaces and source types',async()=>{
+  const {repository,client}=setup('keyword');
+  await repository.searchKeyword('数据库',{
+   scope:{userId:'u',workspaceIds:['first','second']},filter:{sourceTypes:['file','text'],sourceIds:['document']},limit:20,
+  });
+  expect(client.search).toHaveBeenCalledTimes(1);
+  expect(client.search.mock.calls[0]?.[0]).toMatchObject({
+   filter:'user_id == "u" && index_status == "ready" && workspace_id in ["first","second"] && source_id in ["document"] && source_type in ["file","text"]',
+  });
+ });
+ it.each([
+  {userId:'u'},
+  {userId:'u',workspaceIds:[]},
+  {userId:'u',workspaceIds:['']},
+  {userId:'u',workspaceIds:['w'],pointIds:['p']},
+  {userId:'u',workspaceIds:['w'],accountWide:true},
+ ])('rejects absent, empty, or conflicting workspace restrictions (%j)',async rawScope=>{
+  const {repository,client}=setup('keyword');
+  await expect(repository.searchKeyword('数据库',{scope:rawScope as unknown as RecallScope,limit:20}))
+   .rejects.toMatchObject({code:'SEARCH_INDEX_SCOPE_REQUIRED'});
+  expect(client.search).not.toHaveBeenCalled();
+ });
  it('creates a standalone vector collection without BM25 and accepts arbitrary business source labels',async()=>{
   const {repository,client}=setup('vector',false);
   await repository.upsert([{id:'a',sourceId:'s',sourceType:'future-business',userId:'u',workspaceId:'w',content:'数据库',embedding:vector()}]);

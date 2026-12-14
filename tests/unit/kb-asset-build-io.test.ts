@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
 import { KnowledgeIndexJobs } from '../../src/modules/kb/jobs.js';
+import { identifyChunks } from '../../src/modules/kb/plan.js';
 import { kbTokenizer, snapshotForSource } from '../../src/modules/kb/profile.js';
 import { sourceState } from '../../src/modules/kb/repository.js';
 import { splitKnowledgeContent } from '../../src/modules/kb/split.js';
@@ -13,9 +14,11 @@ import { config } from '../helpers.js';
 vi.mock('pg', async importOriginal => {
  const actual = await importOriginal<typeof import('pg')>();
  return {...actual, default: {...actual.default, Client: class extends EventEmitter {
+  constructor(private readonly options:{sessionQuery:(sql:string,values:unknown[])=>Promise<unknown>}){super();}
   async connect(){}
-  async query(sql: string){
-   expect(sql).toContain('SELECT pg_advisory_lock');
+  async query(sql:string,values:unknown[]=[]){
+   if(sql.startsWith('SELECT pg_advisory_lock')||sql==='SELECT 1')return {rows:[]};
+   return this.options.sessionQuery(sql,values);
   }
   async end(){}
  }}};
@@ -70,23 +73,32 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
   chunk_count:chunks.length, planned:true, toc_status:'ready', toc:[],
  };
  const attempt={task:{id:build.task_id,user_id:asset.user_id,workspace_id:null},owner:'worker',version:1,attempt:1} as Attempt;
- const pending=last ? [{ordinal:last.ordinal, point_id:'changed', content_hash:last.contentHash, index_status:'pending'}] : [];
+ const stored=identifyChunks(build,chunks).map(({draft,pointId})=>({ordinal:draft.ordinal,point_id:pointId,
+  source_start:draft.start,source_end:draft.end,content_hash:draft.contentHash,input_hash:draft.inputHash,
+  index_status:draft===last?'pending':'ready'}));
  const query=vi.fn(async (sql:string, values:unknown[]=[])=>{
   let rows:unknown[]=[];
   if (sql.includes('FROM content_assets asset')) {
    const row=projectSource(sql,values,body);
    rows=[options.revisionChanged&&sql.includes('AS has_content') ? {...row,revision:'newer-raw'} : row];
-  } else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_builds WHERE id=$1')) rows=[build];
+  } else if (sql.includes('FROM kb_content_asset_hybrid_builds WHERE id=$1') && sql.includes('AND task_id=$4')) rows=[build];
   else if (sql.startsWith('WITH locked AS MATERIALIZED')) rows=options.leaseLost ? [] : [attempt.task];
   else if (sql.startsWith('SELECT task_id FROM')) rows=[{task_id:build.task_id}];
-  else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_chunks')) rows=pending;
+  else if (sql.startsWith('SELECT ordinal,point_id,source_start,source_end,content_hash,index_status')) rows=stored;
+  else if (sql.includes('SELECT b.planned,b.chunk_count')) rows=[{planned:true,chunk_count:build.chunk_count,total:stored.length,
+   ready:stored.filter(row=>row.index_status==='ready').length,first:stored[0]?.ordinal??null,last:stored.at(-1)?.ordinal??null}];
+  else if (sql.startsWith('UPDATE kb_')&&sql.includes("SET index_status='ready'")){
+   const updated=stored.filter(row=>(values[1] as string[]).includes(row.point_id));
+   for(const row of updated)row.index_status='ready';
+   return {rows:[],rowCount:updated.length};
+  }
   else if (sql.startsWith('UPDATE kb_') || sql.startsWith('SELECT 1 FROM kb_') ||
-    sql.includes("NOT published AND cleanup_status") || ['BEGIN','COMMIT','ROLLBACK'].includes(sql)) {
+    sql.includes('ORDER BY id LIMIT 32') || ['BEGIN','COMMIT','ROLLBACK'].includes(sql)) {
    // Only the changed chunk was pending. No old point needs physical cleanup.
   } else throw new Error('UNEXPECTED_SQL: '+sql);
   return {rows,rowCount:rows.length};
  });
- const pool={options:{},query,connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
+ const pool={options:{sessionQuery:query},query,connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
  const embed=vi.fn(async (inputs:string[])=>inputs.map(()=>[1,0]));
  const jobs=new KnowledgeIndexJobs(pool,cfg,{
   index:()=>({kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},
@@ -105,7 +117,9 @@ it('fetches one full body during a resumed build and skips no-op updates of hist
  expect(sql.filter(s=>s.includes('AS has_content'))).toHaveLength(5);
  expect(embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual([chunks[3]?.embeddingText]);
  expect(sql.some(s=>s.includes("SET published=true,status='ready'"))).toBe(true);
- expect(sql.find(s=>s.includes('SET published=false,status=$4'))).toContain('AND (published OR status IS DISTINCT FROM $4)');
+ const retirement=sql.find(s=>s.includes('SET published=false,status=$4'));
+ expect(retirement).toContain('AND (published OR status IS DISTINCT FROM $4)');
+ expect(retirement).toContain('AND $7::uuid IS NULL');
 });
 
 it.each([

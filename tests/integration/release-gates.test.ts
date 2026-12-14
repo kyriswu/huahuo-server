@@ -206,6 +206,56 @@ describe('release database gates on real isolated PostgreSQL', () => {
       await rm(candidate, { recursive: true, force: true });
     }
   }, 25000);
+  it.skipIf(!ownedRun)('applies the exact RAG maintenance only after the baseline test database drains', async () => {
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(await realpath(process.cwd()));
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const database = `huahuo_test_${ownedRun}_rag_maintenance`;
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', `POSTGRES_DB=${database}`, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = `/${database}`;
+    const config = { ...migrator, databaseUrl: url.href };
+    // Replay this historical maintenance independently of the active release plan.
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-rag-maintenance-'));
+    const baseline = join(candidate, 'baseline');
+    const migrations = join(candidate, 'migrations');
+    const id = '20261214-rag-file-version-order';
+    const changes = `scripts/release/changes/${id}`;
+    const preflightSql = `${changes}/preflight-db.sql`, verifySql = `${changes}/verify-db.sql`;
+    try {
+      await mkdir(baseline);
+      await mkdir(migrations);
+      await mkdir(join(candidate, changes), { recursive: true });
+      for (const file of files.filter(file => file.version <= 47)) {
+        await writeFile(join(migrations, file.name), file.sql);
+        if (file.version <= 45) await writeFile(join(baseline, file.name), file.sql);
+      }
+      for (const path of [preflightSql, verifySql]) await writeFile(join(candidate, path), await readFile(path));
+      const fixturePlan = { ...plan, id,
+        database: { migrations: ['0046_kb_empty_plan_reason.sql', '0047_rag_file_source_versions.sql'], preflightSql, verifySql,
+          dataChange: { mode: 'inline', reason: 'Assign source identities and versions to existing files.' } },
+        compatibility: { ...plan.compatibility, database: false, api: true, configuration: true, tasks: true },
+        rollout: { mode: 'maintenance', impact: 'File source versions change.', steps: 'Drain writers.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await migrate(config, baseline);
+      await expect(preflightMigrations(config, migrations)).resolves.toMatchObject({ current: 45, pending: [46, 47] });
+      await expect(migrate(config, undefined, { root: candidate, maintenance: true, expectedPending: [46] }))
+        .rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
+      const clientPool = poolFor(config);
+      const maintenance = { root: candidate, expectedPending: [46, 47], maintenance: true };
+      try {
+        await clientPool.query('SELECT 1');
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 46, applied: [],
+        });
+        await expect(preflightMigrations(config, migrations)).resolves.toMatchObject({ current: 45, pending: [46, 47] });
+      } finally { await clientPool.end(); }
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [46, 47], current: 47 });
+      await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 47 });
+    } finally { await rm(candidate, { recursive: true, force: true }); }
+  }, 25000);
   it('drops only an empty, unreferenced table and can retry safely', async () => {
     if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
     const container = `huahuo-test-postgres-${ownedRun}`;

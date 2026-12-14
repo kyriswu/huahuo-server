@@ -118,7 +118,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const imageLinks=new RagImageLinks(pool,options.config,storageService);
  const ragQuery = new RagQueryService(pool,options.config,{
   ...options.ragQueryDependencies,
-  resolveImages: (scope,images)=>imageLinks.resolve(scope,images),
+  resolveImages: (scope,images,budget)=>imageLinks.resolve(scope,images,budget),
  });
  app.addHook('onClose',async()=>{await ragQuery.close();});
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;

@@ -20,9 +20,19 @@ import {TaskService} from '../tasks/service.js';
 import type {TaskRow} from '../tasks/model.js';
 
 import { DocumentPreparationError, validateSourceUri } from './document-preparation.js';
+import { fileSourceKey, lockFileSource, type FileSourceScope } from './file-source.js';
 
 export interface CreateRagInput { ossUrl:string; fileName:string; mimeType:string; idempotencyKey?:string; sourceResourceId?:string;parseRunId?:string; }
-export interface RagVersionRow { id:string; user_id:string; workspace_id:string; idempotency_key:string; source_url:string; source_file_name:string; source_mime_type:string; source_size:string|null; source_sha256:string|null; source_object_key:string|null; mode:RagMode; document_key:string; source_type:string;    active:boolean;  canonical_content_uri:string|null; raw_markdown_uri:string|null; asset_manifest_uri:string|null; parser_provider:string|null; parser_version:string|null; parser_config_hash:string|null;  status:RagStage; current_stage:RagStage; failed_stage:string|null; error_code:string|null; error_message:string|null; retryable:boolean; attempt_count:number; last_attempt_at:Date|string|null; parser_metadata?:unknown; parse_artifact_uri:string|null;       content_hash:string|null; task_id:string|null; created_at:Date|string; updated_at:Date|string; task_state?:string|null; processing_snapshot?:unknown; toc_status:TocStatus; toc:CanonicalTocItem[]|null; toc_error:string|null; deleted_at:Date|string|null; cleanup_status:string; }
+export interface RagVersionRow extends FileSourceScope {
+  id:string; source_version:string; idempotency_key:string; source_url:string; source_file_name:string; source_mime_type:string;
+  source_size:string|null; source_sha256:string|null; source_object_key:string|null; mode:RagMode; document_key:string;
+  source_type:string; active:boolean; canonical_content_uri:string|null; raw_markdown_uri:string|null; asset_manifest_uri:string|null;
+  parser_provider:string|null; parser_version:string|null; parser_config_hash:string|null; status:RagStage; current_stage:RagStage;
+  failed_stage:string|null; error_code:string|null; error_message:string|null; retryable:boolean; attempt_count:number;
+  last_attempt_at:Date|string|null; parser_metadata?:unknown; parse_artifact_uri:string|null; content_hash:string|null;
+  task_id:string|null; created_at:Date|string; updated_at:Date|string; task_state?:string|null; processing_snapshot?:unknown;
+  toc_status:TocStatus; toc:CanonicalTocItem[]|null; toc_error:string|null; deleted_at:Date|string|null; cleanup_status:string;
+}
 const hostAllowed=(url:string,hosts:string[],production:boolean)=>{
   try { return validateSourceUri(url,{appEnv:production?'production':'development',rag:{sourceAllowedHosts:hosts}}).toString(); }
   catch(error){if(error instanceof DocumentPreparationError)throw new DomainError(400,error.code);throw error;}
@@ -80,6 +90,11 @@ export class RagIngestionRepository {
       await assertScope(tx, scope);
       const workspace = (await tx.query<{ id: string }>("SELECT id FROM workspaces WHERE user_id=$1 AND is_default AND state='ready'", [scope.userId])).rows[0];
       if (!workspace) throw new DomainError(409, 'WORKSPACE_NOT_READY');
+      const source={user_id:scope.userId,workspace_id:workspace.id,source_key:fileSourceKey(normalized.ossUrl,input.sourceResourceId)};
+      // Account operations can remove Resource references from a version. Keep the
+      // account lock ahead of the source lock, and the Resource row after it.
+      if(input.sourceResourceId)await this.resourceClaims?.lockAccount(tx,scope);
+      await lockFileSource(tx,source);
       let sourceResource:{object_key:string;object_version:string|null;sha256:string|null;size_bytes:string;mime_type:string;storage_driver:string;storage_bucket:string}|undefined;
       if(input.sourceResourceId){
         await this.resourceClaims?.ensure(tx,scope,workspace.id,[input.sourceResourceId]);
@@ -87,33 +102,40 @@ export class RagIngestionRepository {
         if(!sourceResource)throw new DomainError(404,'RESOURCE_NOT_FOUND');
         if(sourceResource.mime_type!==normalized.mimeType)throw new DomainError(400,'RAG_FILE_TYPE_MISMATCH');
         assertResourceUrl(normalized.ossUrl,sourceResource.object_key,sourceResource.object_version,sourceResource.storage_driver,sourceResource.storage_bucket,this.appConfig);
-        if(input.parseRunId){
-          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['document.parse:'+scope.userId+':'+input.sourceResourceId+':'+input.parseRunId]);
-          const same=(await tx.query<RagVersionRow>(`SELECT * FROM rag_ingestion_versions WHERE user_id=$1 AND workspace_id=$2
-            AND processing_snapshot#>>'{parser,sourceResourceId}'=$3 AND processing_snapshot#>>'{parser,parseRunId}'=$4 FOR UPDATE`,[scope.userId,workspace.id,input.sourceResourceId,input.parseRunId])).rows[0];
-          if(same){
-            if(same.source_file_name!==normalized.fileName||same.source_mime_type!==normalized.mimeType)throw new DomainError(409,'DOCUMENT_EXTRACTION_BATCH_CONFLICT');
-            return {jobId:same.task_id!,documentVersionId:same.id,status:same.status,reused:true};
-          }
-        }
       }
-      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['rag.create:' + scope.userId + ':' + idem]);
-      const existing = (await tx.query<RagVersionRow>('SELECT * FROM rag_ingestion_versions WHERE user_id=$1 AND idempotency_key=$2 FOR UPDATE', [scope.userId, idem])).rows[0];
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['rag.create',scope.userId,workspace.id,idem])]);
+      const existing = (await tx.query<RagVersionRow>(`SELECT * FROM rag_ingestion_versions
+        WHERE user_id=$1 AND workspace_id=$2 AND idempotency_key=$3`, [scope.userId,workspace.id,idem])).rows[0];
       if (existing) {
-        if (existing.source_url !== normalized.ossUrl || existing.source_file_name !== normalized.fileName || existing.source_mime_type !== normalized.mimeType) throw new DomainError(409, 'IDEMPOTENCY_CONFLICT');
+        if (existing.source_key!==source.source_key || existing.source_file_name!==normalized.fileName || existing.source_mime_type!==normalized.mimeType)
+          throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
         const parser=(existing.processing_snapshot as FileProcessingSnapshot|null)?.parser;
-        if((input.sourceResourceId&&parser?.sourceResourceId!==input.sourceResourceId)||(input.parseRunId&&parser?.parseRunId!==input.parseRunId))throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
+        if(input.parseRunId&&parser?.parseRunId!==input.parseRunId)throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
         return { jobId: existing.task_id!, documentVersionId: existing.id, status: existing.status, reused: true };
+      }
+      if(input.sourceResourceId&&input.parseRunId){
+        // The parser's Resource and batch identify one artifact namespace across workspaces.
+        // The owned Resource row is already locked for this admission.
+        const {rows:[same,conflict]}=await tx.query<RagVersionRow>(`SELECT * FROM rag_ingestion_versions
+          WHERE user_id=$1 AND source_key=$2 AND source_key LIKE 'resource:%'
+            AND processing_snapshot #>> '{parser,parseRunId}'=$3 LIMIT 2`,[scope.userId,source.source_key,input.parseRunId]);
+        if(same){
+          if(conflict||same.workspace_id!==workspace.id||same.source_file_name!==normalized.fileName||same.source_mime_type!==normalized.mimeType)
+            throw new DomainError(409,'DOCUMENT_EXTRACTION_BATCH_CONFLICT');
+          return {jobId:same.task_id!,documentVersionId:same.id,status:same.status,reused:true};
+        }
       }
       const versionId = randomUUID(), taskId = randomUUID(), inputId = randomUUID();
       const snapshot = fileProcessingSnapshot(this.appConfig, format,{
         sourceResourceId:input.sourceResourceId??versionId,parseRunId:input.parseRunId??randomUUID(),
       });
       await tx.query(`INSERT INTO rag_ingestion_versions
-        (id,user_id,workspace_id,idempotency_key,source_url,source_file_name,source_mime_type,mode,status,current_stage,document_key,source_type,processing_snapshot,task_id)
-        VALUES($1::uuid,$2,$3,$4,$5,$6,$7,$8,'RECEIVED','RECEIVED',$1::text,'file',$9::jsonb,$10)`,
-        [versionId,scope.userId,workspace.id,idem,normalized.ossUrl,normalized.fileName,normalized.mimeType,mode,JSON.stringify(snapshot),taskId]);
-      if(sourceResource)await tx.query('UPDATE rag_ingestion_versions SET source_object_key=$2,source_sha256=$3,source_size=$4 WHERE id=$1',[versionId,sourceResource.object_key,sourceResource.sha256,sourceResource.size_bytes]);
+        (id,user_id,workspace_id,idempotency_key,source_url,source_file_name,source_mime_type,mode,status,current_stage,document_key,
+         source_type,processing_snapshot,task_id,source_key,source_version,source_object_key,source_sha256,source_size)
+        VALUES($1::uuid,$2,$3,$4,$5,$6,$7,$8,'RECEIVED','RECEIVED',$1::text,'file',$9::jsonb,$10,$11,
+          (SELECT coalesce(max(source_version),0)+1 FROM rag_ingestion_versions WHERE user_id=$2 AND workspace_id=$3 AND source_key=$11),
+          $12,$13,$14)`,[versionId,scope.userId,workspace.id,idem,normalized.ossUrl,normalized.fileName,normalized.mimeType,mode,
+          JSON.stringify(snapshot),taskId,source.source_key,sourceResource?.object_key??null,sourceResource?.sha256??null,sourceResource?.size_bytes??null]);
       if(sourceResource)await attachResource(tx,scope.userId,input.sourceResourceId!,'document-source',versionId,workspace.id);
       await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [inputId, scope.userId, workspace.id, JSON.stringify({ versionId })]);
       await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
@@ -197,6 +219,9 @@ export class RagIngestionRepository {
       await enqueueIntent(tx,taskId);await event(tx,taskId);return {jobId:taskId,documentVersionId:version.id,status:'RECEIVED'};
     });
   }
-  async byId(pool:pg.Pool,id:string){return (await pool.query<RagVersionRow>('SELECT * FROM rag_ingestion_versions WHERE id=$1 FOR UPDATE',[id])).rows[0];}
+  async byId(id:string,userId:string|null,workspaceId:string|null){
+    return (await this.pool.query<RagVersionRow>('SELECT * FROM rag_ingestion_versions WHERE id=$1 AND user_id=$2 AND workspace_id=$3',
+    [id,userId,workspaceId])).rows[0];
+  }
   dto(row:RagVersionRow){return {jobId:row.task_id,documentVersionId:row.id,status:row.status,currentStage:row.current_stage,taskState:row.task_state??null,mode:row.mode,fileName:row.source_file_name,mimeType:row.source_mime_type,sourceSha256:row.source_sha256,sourceSizeBytes:row.source_size?Number(row.source_size):null,parserProvider:row.parser_provider,parserVersion:row.parser_version,canonicalMarkdownUri:row.canonical_content_uri,rawMarkdownUri:row.raw_markdown_uri,parentId:row.id,sourceType:row.source_type,toc:row.deleted_at||!row.toc?null:publicToc(row.toc),tocStatus:row.toc_status,tocError:row.toc_error,offsetUnit:'utf16' as const,deletedAt:row.deleted_at?new Date(row.deleted_at).toISOString():null,cleanupStatus:row.cleanup_status,processingComplete:!row.deleted_at&&row.status==='SUCCEEDED'&&row.toc_status==='ready',error:row.error_code?{code:row.error_code,message:row.error_message,retryable:row.retryable}:null,createdAt:new Date(row.created_at).toISOString(),updatedAt:new Date(row.updated_at).toISOString()};}
 }

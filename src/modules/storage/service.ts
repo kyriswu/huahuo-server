@@ -3,7 +3,8 @@ import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../
 import { idempotent } from '../../lib/idempotency.js';
 import type pg from 'pg';
 import { storageJob } from './jobs.js';
-import { transaction, assertScope, DomainError, type Scope } from '../identity/store.js';
+import { transaction, assertScope, DomainError, type Scope, type TransactionBudget } from '../identity/store.js';
+import { drainWork } from '../../lib/work-gate.js';
 import type { AppConfig } from '../../config/config.js';
 import { storageFor, type ObjectMetadata, type StoragePort } from './port.js';
 import { RedisTemporaryUploads, type TemporaryUpload, type TemporaryUploadStore } from './temporary-uploads.js';
@@ -171,10 +172,10 @@ export class StorageService {
    return {uploadId:id,status:'cancel_pending' as const};
   });
  }
- async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail'){
-  return this.readPlaybacks(scope,ids,workspaceId,view,false);
+ async playbacks(scope:Scope,ids:string[],workspaceId?:string,view?:'thumbnail',budget?:TransactionBudget){
+  return this.readPlaybacks(scope,ids,workspaceId,view,false,budget);
  }
- private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,claimedOnly:boolean){
+ private async readPlaybacks(scope:Scope,ids:string[],workspaceId:string|undefined,view:'thumbnail'|undefined,claimedOnly:boolean,budget?:TransactionBudget){
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
@@ -193,9 +194,13 @@ export class StorageService {
    // A deleting/deleted resource must never become readable through an old Redis receipt.
    const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
    return {rows,permanent};
-  });
+  },budget);
+  budget?.signal.throwIfAborted();
   const registered=new Set(permanent);
-  const pending=(await Promise.all(unique.filter(id=>!registered.has(id)).map(id=>this.uploads.get(id))))
+  const reads=unique.filter(id=>!registered.has(id)).map(id=>this.uploads.get(id));
+  const uploads=await (budget?drainWork(reads):Promise.all(reads));
+  budget?.signal.throwIfAborted();
+  const pending=uploads
    .filter((upload):upload is TemporaryUpload=>Boolean(upload&&upload.userId===scope.userId&&upload.status==='completed'&&upload.object&&upload.expiresAt>Date.now()
     &&upload.storageDriver==='aliyun-oss'&&upload.storageBucket===bucket));
   // A scoped receipt can preview its temporary object only during the issuing binding.
@@ -207,19 +212,21 @@ export class StorageService {
     await this.authorize(tx,scope,workspaceId);
     return tx.query<{binding_id:string}>(`SELECT binding_id FROM recorder_bindings
      WHERE user_id=$1 AND binding_id=ANY($2::uuid[]) AND unbound_at IS NULL`,[scope.userId,bindingIds]);
-   });
+   },budget);
    for(const row of bindings.rows)activeBindings.add(row.binding_id);
   }
   for(const upload of pending.filter(item=>!item.bindingId || activeBindings.has(item.bindingId)))rows.push({resource_id:upload.id,mime_type:upload.mimeType,file_name:upload.fileName,size_bytes:upload.object!.bytes,object_key:upload.id,object_version:upload.object!.version});
   const exp=Date.now()+15*60_000;
-  return Promise.all(rows.map(async row=>{
+  budget?.signal.throwIfAborted();
+  const signed=rows.map(async row=>{
    const sizeBytes=Number(row.size_bytes);
    // Outside OSS IMG's format and size limits, the client can still scale the signed original.
    const thumbnail=view==='thumbnail' && sizeBytes<=20*1024*1024 && /^image\/(?:jpeg|png|bmp|gif|webp|tiff|heic|avif)$/iu.test(row.mime_type);
    const url=await signUrl(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
     contentEncoding:'identity',version:row.object_version,...(thumbnail && {thumbnail:true})});
    return {resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
-  }));
+  });
+  return budget?drainWork(signed):Promise.all(signed);
  }
  async playback(scope:Scope,id:string){
   if(!uuid(id))throw new DomainError(404,'RESOURCE_NOT_FOUND');

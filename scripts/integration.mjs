@@ -14,11 +14,12 @@ import { cloudMilvusConfig, IsolatedCloudMilvus, TestMilvusError } from './integ
 const PG_IMAGE = 'postgres:17.9-bookworm';
 const REDIS_IMAGE = 'redis:7.4.8-bookworm';
 const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
-const group = integrationGroup(process.argv.slice(2));
-const withMilvus = process.argv.includes('--milvus');
+const args = process.argv.slice(2);
+const group = integrationGroup(args);
+const withMilvus = args.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
-const searchBenchmark = process.argv.includes('--search-benchmark');
+const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const runId = randomBytes(16).toString('hex');
@@ -70,8 +71,28 @@ function signalHandler() { interrupted = true; child?.kill('SIGTERM'); }
 process.once('SIGINT', signalHandler);
 process.once('SIGTERM', signalHandler);
 
+if (withMilvus && args.length === 1) {
+  // The standalone voiceprint fixture has its own mode. In the full suite, the
+  // long FunASR group can finish and release its database before Milvus starts.
+  for (const groupArgs of [['--ci-group=funasr'], ['--ci-group=rest', '--milvus']]) {
+    if (interrupted) break;
+    const exit = await new Promise(resolve => {
+      child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...groupArgs], { cwd: root, stdio: 'inherit' });
+      child.once('error', error => {
+        console.error(JSON.stringify({ code: 'TEST_PROCESS_START_FAILED', error: error.code }));
+        resolve(1);
+      });
+      child.once('exit', code => resolve(code ?? 1));
+    });
+    child = undefined;
+    if (exit !== 0) process.exitCode ||= 1;
+  }
+  if (interrupted) process.exitCode = 130;
+  process.exit();
+}
+
 try {
-  if (searchBenchmark && !withMilvus) throw new IntegrationError('TEST_SEARCH_BENCHMARK_REQUIRES_LOCAL_MILVUS');
+  if (ragAcceptance && !withMilvus) throw new IntegrationError('TEST_RAG_ACCEPTANCE_REQUIRES_LOCAL_MILVUS');
   if (voiceprintFixture && !withMilvus) throw new IntegrationError('TEST_VOICEPRINT_REQUIRES_LOCAL_MILVUS');
   if (withMilvus && withCloudMilvus) throw new IntegrationError('TEST_MILVUS_MODES_CONFLICT');
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
@@ -86,7 +107,10 @@ try {
 
   const postgres = create('postgres', ['--tmpfs', '/var/lib/postgresql/data:rw', '--env-file', credentialsPath, '-p', '127.0.0.1::5432', PG_IMAGE]);
   const redis = create('redis', ['--tmpfs', '/data:rw', '-p', '127.0.0.1::6379', REDIS_IMAGE, 'redis-server', '--save', '', '--appendonly', 'no']);
-  const milvus = withMilvus ? create('milvus', ['--tmpfs', '/var/lib/milvus:rw', '-e', 'ETCD_USE_EMBED=true',
+  const milvus = withMilvus ? create('milvus', [
+    // Use the disposable container layer for reclaimable disk cache, including on long serial runs.
+    '--memory', '1500m', '-e', 'GOMEMLIMIT=380MiB', '-e', 'GOGC=30', '-e', 'GOMAXPROCS=2',
+    '-e', 'ETCD_USE_EMBED=true',
     '-e', 'ETCD_DATA_DIR=/var/lib/milvus/etcd', '-e', 'COMMON_STORAGETYPE=local', '-e', 'DEPLOY_MODE=STANDALONE',
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
@@ -120,7 +144,7 @@ try {
     TEST_MILVUS_MODE: 'local', TEST_MILVUS_ADDRESS: `127.0.0.1:${boundPort(milvus, 19530)}`,
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
-  if (searchBenchmark) testEnv.TEST_SEARCH_BENCHMARK = 'true';
+  if (ragAcceptance) testEnv.TEST_RAG_ACCEPTANCE = 'true';
   if (ragDiff) testEnv.TEST_RAG_DIFF = 'true';
   const milvusHealthUrl = milvus ? `http://127.0.0.1:${boundPort(milvus, 9091)}/healthz` : undefined;
 
@@ -177,12 +201,12 @@ try {
   } finally { await fixtureOwner.end(); }
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
-  const evidenceFile = !photoFixture && !ragDiff && plan.database.compatibilityEvidence?.test;
+  const evidenceFile = !photoFixture && !ragDiff && !ragAcceptance && plan.database.compatibilityEvidence?.test;
   const evidenceReport = evidenceFile && (!group || group.ownsEvidence(evidenceFile))
     ? join(tempDirectory, 'compatibility-test.json') : undefined;
   if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = group ? group.suite : ragDiff
+    const suite = ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
       ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
@@ -224,7 +248,12 @@ try {
   }
   for (const resource of resources.reverse()) {
     try {
-      inspectOwned(resource);
+      const { State: state } = inspectOwned(resource);
+      if (state.Status === 'exited' || state.Dead) {
+        console.error(JSON.stringify({ code: 'TEST_DEPENDENCY_EXITED', dependency: resource.kind,
+          exitCode: state.ExitCode, oomKilled: state.OOMKilled }));
+        process.exitCode ||= 1;
+      }
       docker(['rm', '--force', resource.id], 'TEST_CONTAINER_CLEANUP_FAILED');
     } catch { cleanupFailed = true; }
   }

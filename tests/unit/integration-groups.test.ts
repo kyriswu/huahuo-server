@@ -8,7 +8,8 @@ it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', (
   expect(integrationGroup([])).toBeUndefined();
   expect(integrationGroup(['--milvus', '--voiceprint'])).toBeUndefined();
   expect(() => integrationGroup(['--ci-group=unknown'])).toThrow('TEST_INVALID_CI_GROUP');
-  expect(() => integrationGroup(['--ci-group=rest', '--milvus'])).toThrow('TEST_INVALID_CI_GROUP');
+  expect(integrationGroup(['--ci-group=rest', '--milvus'])?.suite).toEqual(integrationGroup(['--ci-group=rest'])?.suite);
+  expect(() => integrationGroup(['--ci-group=funasr', '--milvus'])).toThrow('TEST_INVALID_CI_GROUP');
 });
 
 it('covers the complete Vitest inventory exactly once and verifies evidence in the owning group', () => {

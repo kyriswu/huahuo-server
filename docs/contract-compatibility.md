@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 直接上传纯图片（2026-12-14）
+
+直接上传的纯图片资产在 `ocrStatus=succeeded` 时已写回正文，不自动生成纲要。链接导入和手动纲要接口保持原行为。已核对 Apifox 项目 8965877 的 main 分支，更新[创建资产](https://app.apifox.com/project/8965877/apis/api-539018651)和[读取详情](https://app.apifox.com/project/8965877/apis/api-539018659)原有条目说明并回读。请求、响应结构、状态码与鉴权均未变。
+
 ## 会员状态与积分分离（2026-12-11）
 
 [会员接口](acceptance/recorder-membership-redemption.md)在关闭计费时也可用。兑换回执不变，发放不再返回两个计费配置错误。状态查询保留 `data.membership`，没有会员记录时 `membershipId` 为 `null`。历史 P04 客户端若在该接口读取积分或消费准入，需改用 `/api/v1/account/credits`。积分接口的注册条件、响应和结算规则不变。

@@ -677,6 +677,13 @@
 .asr-log-filters .ant-form-item { min-width: 116px; margin: 0; }
 .asr-log-actions { flex-wrap: wrap; }
 .asr-log-pager { justify-self: end; }
+.asr-log-id .inline-data {
+  display: inline-grid;
+  grid-template-columns: minmax(0, auto) auto;
+  gap: 0;
+}
+.asr-log-id code { font-size: var(--font-caption); }
+.asr-log-id .inline-data-feedback { grid-column: 1 / -1; }
 .surface-toolbar {
   display: flex;
   justify-content: end;

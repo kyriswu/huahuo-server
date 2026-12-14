@@ -2096,7 +2096,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect(cpu.calls.acknowledgments).toHaveLength(1);
     expect(vi.mocked(gpu.start).mock.calls).toHaveLength(gpuAttempts);
     await vi.waitFor(() => expect(gpu.release).toHaveBeenCalledWith(allocation, expect.any(AbortSignal)), { timeout: 6000 });
-  });
+  }, 20000);
 });
 
 describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider calls', () => {

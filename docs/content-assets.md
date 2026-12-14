@@ -29,15 +29,15 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
-通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。全部解读成功后，按上传顺序在每张原图后保存对应文字，再为该正文版本异步生成一次智能纲要。纲要只使用解读文字，超出 50,000 个 UTF-16 代码单元时会从每张图的解读中截取一部分，正文仍保存完整结果。
+通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。全部解读成功后，按上传顺序在每张原图后保存对应文字。直接上传纯图片不自动生成纲要，用户仍可手动生成。[链接导入](acceptance/link-extraction.md)沿用原有流程。
 
 新写入的图片解读保留 Markdown 标题、强调、列表、引用、表格、代码和普通链接。模型生成的额外图片、原始 HTML 和不安全链接按文本处理。若合并后原图被隐藏或替换（例如前一张图的解读没有闭合代码块），Worker 保留原正文并将解读标为失败。历史正文和旧单图 OCR 的写入逻辑保持不变。
 
-2026-12-14 本地回归中，单图和九图用例均先复现了多余转义。修复后核对 `content.text` 及首次纲要输入，Markdown 格式均得到保留。相关单元与契约测试 95 项、隔离集成测试 15 项通过。集成测试使用真实 PostgreSQL、Redis、Server API 和 Worker，Agent 使用本地替身，OSS 离线签名。只读核对 App `535fcb2` 的图片分离与 Markdown 渲染路径，未运行 Flutter。[正文组装测试](../tests/unit/image-note-markdown.test.ts) · [图片任务测试](../tests/integration/document-extraction.test.ts)
+2026-12-14 本地回归中，单图和九图用例均先复现了多余转义。修复后核对 `content.text`，Markdown 格式得到保留。相关单元与契约测试 95 项、隔离集成测试 15 项通过。集成测试使用真实 PostgreSQL、Redis、Server API 和 Worker，Agent 使用本地替身，OSS 离线签名。只读核对 App `535fcb2` 的图片分离与 Markdown 渲染路径，未运行 Flutter。[正文组装测试](../tests/unit/image-note-markdown.test.ts) · [图片任务测试](../tests/integration/document-extraction.test.ts)
 
-原图在处理期间仍可查看。读取详情的可选字段 `data.ocrStatus` 可判断进度。 `processing` 表示解读中，`succeeded` 表示已写回正文且纲要随后异步生成，`failed` 表示处理失败，`no_text` 用于旧的单图 OCR 任务。某张图片解读失败时保留原图，用户处理期间修改的正文也会保留。历史资产不会补跑。
+原图在处理期间仍可查看。读取详情的可选字段 `data.ocrStatus` 可判断进度。 `processing` 表示解读中，`succeeded` 表示已写回正文，`failed` 表示处理失败，`no_text` 用于旧的单图 OCR 任务。某张图片解读失败时保留原图，用户处理期间修改的正文也会保留。历史资产不会补跑。
 
-隔离集成测试覆盖一张和九张图、正文顺序、超长解读、模型失败、会话失效和处理中编辑。测试运行真实 Server API、Worker、PostgreSQL 和 Redis，使用本地 Agent 替身及离线 OSS 签名验证业务链路。验收结果为单元测试 1,406 项、集成测试 602 项、API 契约 16 项通过。[集成测试](../tests/integration/document-extraction.test.ts)
+[图片导入测试](../tests/integration/document-extraction.test.ts)覆盖单图、九图、超长解读、模型失败、会话失效、处理中编辑及旧单图 OCR 回执。新任务不再创建首次纲要任务，旧版已排队的图片首次纲要任务由 Worker 跳过，不请求纲要模型。已生成的纲要不变。[链接导入测试](../tests/integration/content-assets.test.ts)另行验证小红书纯图笔记的解读和自动纲要。
 
 存量单图 OCR 任务的本地回归继续使用项目的 `huahuo-doc-parse`。运行 `pnpm test:integration --photo-ocr-fixture=<目录>` 时，目录中放 `source.jpg` 或 `source.png`、回环服务地址 `parser-origin.txt` 和期望文字 `expected.txt`。Docling 容器通过 `host.docker.internal` 回调本机 API。测试保存 `docling-result.json` 与 `asset-result.json`。
 

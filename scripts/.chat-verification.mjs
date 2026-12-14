@@ -164,14 +164,14 @@ try {
     const dir=await mkdtemp(join(tmpdir(),'chat-test-baseline-'));
     const db=poolFor(config);
     try {
-      for(const name of await readdir('migrations')) if(name.endsWith('.sql') && Number(name.slice(0,4))<=45)
+      for(const name of await readdir('migrations')) if(name.endsWith('.sql') && Number(name.slice(0,4))<=47)
         await copyFile(join('migrations',name),join(dir,name));
-      assert.equal((await migrate(config,dir)).current,45);
-      assert.deepEqual((await migrate(config,'migrations')).applied,[46,47]);
+      assert.equal((await migrate(config,dir)).current,47);
+      assert.deepEqual((await migrate(config,'migrations')).applied,[48,49]);
       assert.deepEqual((await migrate(config,'migrations')).applied,[]);
       assert.equal((await db.query("SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'")).rows[0].count,'0');
       assert.equal((await db.query("SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('chat_turns','chat_reply_chunks','chat_conversations','chat_conversation_deletions')")).rows[0].count,'11');
-      console.log('0045 through 0047 verified; idempotent rerun, chat indexes and zero physical foreign keys.');
+      console.log('0047 through 0049 verified; idempotent rerun, chat indexes and zero physical foreign keys.');
     }finally {await db.end();await rm(dir,{recursive:true,force:true});}
   `;
   const result = await new Promise((resolve,reject)=>{

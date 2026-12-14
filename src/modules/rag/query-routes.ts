@@ -8,6 +8,7 @@ import { Envelope, Strict, Text } from '../identity/schemas.js';
 import type { RagQueryService } from './query-service.js';
 import { SearchQueryTiming } from './query-timing.js';
 import { currentTelemetryFields, tracedOperation } from '../../observability/telemetry.js';
+import { withRequestCancellation } from '../../http/request-cancellation.js';
 const queryBody=Type.Object({query:Text(2000),sourceType:Type.Optional(Type.Union([Type.Literal('file'),Type.Literal('content_asset')])),assetMode:Type.Optional(Type.Union([Type.Literal('ids'),Type.Literal('links')])),mode:Type.Optional(Type.Union([Type.Literal('dense'),Type.Literal('keyword'),Type.Literal('hybrid')])),topK:Type.Optional(Type.Integer({minimum:1,maximum:50})),documentKey:Type.Optional(Text(128)),filters:Type.Optional(Type.Object({assetKinds:Type.Optional(AssetKindsSchema),from:Type.Optional(Type.String({format:'date-time'})),to:Type.Optional(Type.String({format:'date-time'})),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')]))},Strict)),},Strict);
 const queryResult=Type.Object({mode:Type.Union([Type.Literal('dense'),Type.Literal('keyword'),Type.Literal('hybrid')]),query:Type.String(),results:Type.Array(Type.Any())},Strict);
 
@@ -18,12 +19,18 @@ export function createRagQueryRoute(queryService: RagQueryService, authorize: (r
     const value=(request.body as {sourceType?:unknown}|undefined)?.sourceType??'content_asset';
     return value==='content_asset'||value==='file'?value:'other';
   };
-  const handler = async (request: FastifyRequest) => {
+  const handler = async (request: FastifyRequest,reply:FastifyReply) => {
     if (!request.authScope) throw new DomainError(401,'UNAUTHORIZED');
     const scope=request.authScope;
     const body=request.body as Parameters<RagQueryService['query']>[1];
     return tracedOperation('rag.query',{'rag.source_type':sourceType(request),'rag.mode':body.mode??(sourceType(request)==='content_asset'?'hybrid':'keyword')},async()=>
-      success(await queryService.query(scope,body,timings.get(request)),request.id));
+      withRequestCancellation(reply,async signal=>{
+        try{return success(await queryService.query(scope,body,timings.get(request),signal),request.id);}
+        catch(error){
+          if(signal.aborted)timings.get(request)?.record(request.server.metrics,sourceType(request),503);
+          throw error;
+        }
+      }));
   };
   const route = {
     onRequest: async (request: FastifyRequest) => { timings.set(request, new SearchQueryTiming()); },

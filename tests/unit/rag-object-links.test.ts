@@ -64,7 +64,8 @@ describe('RAG uploaded source version binding', () => {
       if (sql.includes('FROM user_sessions')) return { rowCount: 1, rows: [{ id: scope.sessionId }] };
       if (sql.includes('FROM workspaces')) return { rowCount: 1, rows: [{ id: 'workspace' }] };
       if (sql.includes('FROM resources')) return { rowCount: 1, rows: [{ object_key: sourceId, object_version: objectVersion, sha256: null, size_bytes: '42', mime_type: 'application/pdf', storage_driver: 'aliyun-oss', storage_bucket: testOssConfig.bucket }] };
-      if (sql.includes('FROM rag_ingestion_versions')) return { rowCount: 1, rows: [{ id: 'version', task_id: 'job', source_file_name: 'source.pdf', source_mime_type: 'application/pdf', status: 'RECEIVED' }] };
+      if (sql.includes("processing_snapshot #>> '{parser,parseRunId}'")) return { rowCount: 1,
+        rows: [{ id: 'version', task_id: 'job', workspace_id: 'workspace', source_file_name: 'source.pdf', source_mime_type: 'application/pdf', status: 'RECEIVED' }] };
       return { rowCount: 0, rows: [] };
     });
     const pool = { query, connect: async () => Object.assign(new EventEmitter(), { query, release: vi.fn() }) } as unknown as pg.Pool;
