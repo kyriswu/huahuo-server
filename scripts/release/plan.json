@@ -1,43 +1,22 @@
 {
   "version": 1,
-  "id": "20261214-rag-file-version-order",
-  "baseRevision": "28b96f220a0af2c485c138b97551b0fbd90c2e9d",
-  "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
-  ],
+  "id": "20261214-rag-index-retry-readback",
+  "baseRevision": "9f17b50675f1af55a1ac1b4fe1ced423f02a420e",
+  "services": ["worker", "api-server"],
   "database": {
-    "migrations": ["0046_kb_empty_plan_reason.sql", "0047_rag_file_source_versions.sql"],
-    "preflightSql": "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261214-rag-file-version-order/verify-db.sql",
-    "dataChange": {
-      "mode": "inline",
-      "reason": "为现有文件记录填入来源身份和单调版本号，并在每个工作区内收敛历史发布指针。文件版本和索引记录继续用于查证与清理。"
-    }
+    "migrations": [],
+    "verifySql": null,
+    "dataChange": { "mode": "none", "reason": "" }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": ["src/config/config.ts"]
-  },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": false,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "文件发布按来源身份和顺序收敛。旧 API 的文件写入缺少迁移后必填的来源字段，旧 Worker 使用 URL 比较发布顺序。四个数据库角色在测试维护窗口停机。",
-    "steps": "在测试环境核对 0045 账本与现有角色镜像，排空 Worker、Scheduler、API 和 Admin。确认没有其他数据库客户端后按顺序执行 0046 与 0047，验收权限和约束，更新四个角色并核对公网健康。",
-    "recovery": "未写库且旧账本和结构匹配时恢复原角色。任一迁移已提交时保持旧写入端暂停，核对实际账本并通过同一测试维护权限处理后续恢复。"
+    "mode": "automatic",
+    "impact": "Worker 在索引读回复核暂时失败时重放未确认的相同点 ID。API 依据任务终态展示文本导入失败。",
+    "steps": "沿用测试自动发布更新 Worker 和 API，通过数据库和服务健康验收后用同一测试资料复核检索。",
+    "recovery": "已有任务继续沿用原账本和稳定点 ID，根据测试发布回执确认两角色镜像和资料任务状态。"
   },
   "smoke": "health"
 }
