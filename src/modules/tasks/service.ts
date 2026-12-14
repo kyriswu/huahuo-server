@@ -5,7 +5,7 @@ import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
 import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, positioningKind, insightKind, initialOutlineKind, linkOutlineKind, isFunAsrTask } from './model.js';
 import type { InsightExecutor } from '../content-assets/insight-executor.js';
-import { assertInsightRetry } from '../content-assets/insight.js';
+import { assertInsightRetry, canRetryUnknownInsight, insightOutcomeUnknown } from '../content-assets/insight.js';
 import { createPositioningInput } from '../basic-positioning/service.js';
 import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
@@ -14,7 +14,18 @@ import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
  if(t.kind===positioningKind)return t.error_code!=='POSITIONING_OUTCOME_UNKNOWN';
- return t.kind === 'demo.digest' || ((t.kind === linkOutlineKind || t.kind === initialOutlineKind) && !t.error_code?.endsWith('_OUTCOME_UNKNOWN')) || (t.kind === insightKind && t.error_code !== 'INSIGHT_OUTCOME_UNKNOWN');
+ return t.kind === 'demo.digest' || t.kind === insightKind ||
+   ((t.kind === linkOutlineKind || t.kind === initialOutlineKind) && !t.error_code?.endsWith('_OUTCOME_UNKNOWN'));
+}
+
+function hasUnknownInsightOutcome(task: TaskRow) {
+ return task.kind === insightKind && task.error_code === insightOutcomeUnknown;
+}
+
+async function canRetryRuntime(tx: pg.PoolClient, task: TaskRow) {
+ if (task.state !== 'failed' || task.external_state !== 'none' || !supportsRuntimeRetry(task)) return false;
+ // Historical unknown insights were stored with retryable=false.
+ return hasUnknownInsightOutcome(task) ? canRetryUnknownInsight(tx, task) : task.retryable;
 }
 export class TaskService {
  constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
@@ -36,7 +47,16 @@ export class TaskService {
    });
   });
  }
- async detail(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);return {task:taskDto(t),retryActions:[{action:'runtime',title:'重试',allowed:supportsRuntimeRetry(t)&&t.state==='failed'&&t.retryable&&t.external_state==='none'&&t.attempt_no<9}]};});}
+ async detail(scope: Scope, id: string) {
+  return transaction(this.pool, async tx => {
+   const task = await this.authorized(tx, scope, id);
+   const allowed = task.attempt_no < 9 && await canRetryRuntime(tx, task);
+   return {
+    task: taskDto(hasUnknownInsightOutcome(task) ? { ...task, retryable: allowed } : task),
+    retryActions: [{ action: 'runtime', title: '重试', allowed }],
+   };
+  });
+ }
  async running(scope:Scope){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const r=await tx.query<TaskRow>("SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.user_id=$1 AND ((t.workspace_id IS NULL AND t.kind=ANY($2::text[])) OR w.state='ready') AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY t.created_at LIMIT 100",[scope.userId,accountAssetTaskKinds]);return {items:r.rows.map(taskDto)};});}
  async events(scope:Scope,id:string,after:number,limit:number){return transaction(this.pool,async tx=>{await this.authorized(tx,scope,id);const r=await tx.query('SELECT sequence,state,created_at FROM task_events WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,after,limit+1]);const items=r.rows.slice(0,limit).map(e=>({sequence:e.sequence,state:e.state,createdAt:e.created_at.toISOString()}));return {taskId:id,items,nextSequence:items.at(-1)?.sequence??after,hasMore:r.rows.length>limit};});}
  async result(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);if(t.state!=='succeeded')throw new DomainError(409,'TASK_RESULT_NOT_READY');
@@ -57,7 +77,8 @@ export class TaskService {
  });}
  async change(tx:pg.PoolClient,t:TaskRow,action:'cancel'|'retry',scope?:Scope) {
   if(action==='retry'){
-   if(t.state!=='failed'||!t.retryable||t.external_state!=='none'||!supportsRuntimeRetry(t))throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
+   if (t.kind === insightKind && t.state === 'succeeded') return;
+   if (!await canRetryRuntime(tx, t)) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
    if(t.attempt_no>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
    if((t.kind===linkOutlineKind || t.kind===initialOutlineKind) && scope)await renewOutlineSession(tx,t.id,scope);
    if(t.kind===positioningKind){
@@ -90,7 +111,7 @@ export class TaskService {
    if(terminal(t.state))return;
    // An accepted request cannot be recalled. Preserve its ID even while an explicit retry is queued.
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
-     AND scene_key='content_asset_insight' AND (state='running' OR error_code='INSIGHT_OUTCOME_UNKNOWN')`,[t.id])).rowCount)
+     AND scene_key='content_asset_insight' AND (state='running' OR error_code=$2)`,[t.id,insightOutcomeUnknown])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
    const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(t.kind);
    const managedAsr=isFunAsrTask(t);
