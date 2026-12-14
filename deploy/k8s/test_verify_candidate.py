@@ -141,7 +141,8 @@ class FakeCluster:
 class ExistingRolloutTest(unittest.TestCase):
     def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
         cluster = FakeCluster()
-        history = {"current": 27, "target": 30, "pending": [28, 29, 30], "drainTimeoutMs": 600000}
+        versions = [46, 47]
+        history = {"current": 45, "target": 47, "pending": versions, "drainTimeoutMs": 600000}
         for database, expected in (("not-written", "restored"), ("partial", "paused"), ("started", "paused")):
             with self.subTest(database=database):
                 progress = {"database": "not-started", "deployments": "not-started"}
@@ -149,7 +150,7 @@ class ExistingRolloutTest(unittest.TestCase):
                     self.assertEqual(progress["deployments"], "paused")
                     progress["database"] = database
                     if database == "partial":
-                        progress["lastApplied"] = 28
+                        progress["lastApplied"] = versions[0]
                     raise release.VerificationError("simulated migration stop")
                 with (patch.object(release, "patch_maintenance") as patch_deployment,
                       patch.object(release, "recheck_deployments"),
@@ -158,8 +159,8 @@ class ExistingRolloutTest(unittest.TestCase):
                       patch.object(release, "check", return_value=history) as check,
                       patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
                     with self.assertRaises(release.VerificationError):
-                        release.release_membership_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
-                            history, NEW, release.time.time() + 4000, progress)
+                        release.release_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                            history, NEW, release.time.time() + 4000, progress, versions)
                     self.assertEqual(patch_deployment.call_count, 8)
                     pause.assert_called_once()
                     if database == "not-written":

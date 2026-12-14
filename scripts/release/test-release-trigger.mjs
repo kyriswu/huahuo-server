@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import maintenancePlans from '../../deploy/k8s/test-maintenance-plans.json' with { type: 'json' };
 import { resolveTestReleaseRevision } from './test-release-source.mjs';
 import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigger } from './release-events.mjs';
 const fail = code => { throw Error(code); };
@@ -156,8 +157,7 @@ export async function resolveTestReleaseTrigger(context, token, fetchImpl = fetc
   }
   const readiness = await readTestReleaseReadiness(revision.targetSha, read);
   if (context.maintenanceRun) {
-    if (readiness.mode !== 'maintenance' || readiness.pendingPrerequisites || readiness.id !== '20261210-independent-membership-redemption'
-      || readiness.incompatible.join(',') !== 'database,api') fail('TEST_RELEASE_MAINTENANCE_PLAN_REQUIRED');
+    if (!readiness.maintenanceTarget) fail('TEST_RELEASE_MAINTENANCE_PLAN_REQUIRED');
     return { ...revision, ...intent, ...readiness, deploy: true, maintenanceRun: context.maintenanceRun };
   }
   return { ...revision, ...intent, ...readiness,
@@ -197,7 +197,17 @@ export async function readTestReleaseReadiness(target, read) {
   const incompatible = keys.filter(key => plan.compatibility[key] === false);
   const mode = rollout?.mode ?? 'legacy';
   const pendingPrerequisites = rollout?.pendingPrerequisites?.length ?? 0;
+  const approved = Object.hasOwn(maintenancePlans, plan.id) ? maintenancePlans[plan.id] : undefined;
+  const databaseRoles = ['worker', 'scheduler', 'api-server', 'admin'];
+  const exactMaintenance = approved && mode === 'maintenance' && !pendingPrerequisites
+    && incompatible.join(',') === (approved.apiCompatible ? 'database' : 'database,api')
+    && Array.isArray(plan.services) && plan.services.length === databaseRoles.length
+    && databaseRoles.every(role => plan.services.includes(role))
+    && Array.isArray(plan.database?.migrations) && plan.database.migrations.length === approved.migrations.length
+    && approved.migrations.every((name, index) => plan.database.migrations[index] === name)
+    && plan.database.preflightSql === `scripts/release/changes/${plan.id}/preflight-db.sql`;
   return { id: plan.id, mode, incompatible, pendingPrerequisites,
+    ...(exactMaintenance && { maintenanceTarget: Number(approved.migrations.at(-1).slice(0, 4)) }),
     automaticReleaseReady: mode !== 'maintenance' && !incompatible.length && !pendingPrerequisites };
 }
 
@@ -226,7 +236,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = await resolveTestReleaseTrigger(context, process.env.GH_TOKEN);
     if (!process.env.GITHUB_ENV || !process.env.GITHUB_OUTPUT) fail('TEST_RELEASE_OUTPUT_REQUIRED');
     await appendFile(process.env.GITHUB_ENV, `TEST_RELEASE_SHA=${result.targetSha}\n`);
-    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\nreason=${result.reason ?? ''}\n`);
+    await appendFile(process.env.GITHUB_OUTPUT, `deploy=${result.deploy}\ntarget_sha=${result.targetSha}\nlane=${result.lane ?? 'server'}\nmaintenance_run=${result.maintenanceRun ?? ''}\nmaintenance_target=${result.maintenanceRun ? result.maintenanceTarget : ''}\nreason=${result.reason ?? ''}\n`);
     console.log(JSON.stringify({ status: result.deploy ? 'candidate-verified' : 'skipped', ...result }));
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatTestReleaseSummary(result));
     if (context.eventName === 'workflow_dispatch' && !result.deploy && result.automaticReleaseReady === false) fail('TEST_RELEASE_PREREQUISITES_REQUIRED');

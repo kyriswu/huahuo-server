@@ -84,12 +84,15 @@ describe('ACK deployment result', () => {
       cloudResponse('deployed', { deployment: isolated }))).resolves.toMatchObject({ deployment: isolated });
     await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: isolated }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
   });
-  it('requires a deployed receipt with the complete approved migration and rollout', async () => {
-    const maintenance = { ...env, TEST_RELEASE_LANE: 'server', TEST_MAINTENANCE_RUN: '41', TEST_RELEASE_OPERATION: 'maintenance' };
-    const progress = { database: 'complete', deployments: 'complete', lastApplied: 30 };
+  it.each([30, 47])('requires a deployed receipt with the exact approved migration %i and rollout', async lastApplied => {
+    const maintenance = { ...env, TEST_RELEASE_LANE: 'server', TEST_MAINTENANCE_RUN: '41',
+      TEST_RELEASE_OPERATION: 'maintenance', TEST_MAINTENANCE_TARGET: String(lastApplied) };
+    const progress = { database: 'complete', deployments: 'complete', lastApplied };
     await expect(releaseAckImage(maintenance, cloudResponse('deployed', progress))).resolves.toEqual({ sha, digest, progress });
     await expect(releaseAckImage(maintenance, cloudResponse('deployed'))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
-    await expect(releaseAckImage(maintenance, cloudResponse('deployed', { ...progress, lastApplied: 29 }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage(maintenance, cloudResponse('deployed', { ...progress, lastApplied: lastApplied - 1 }))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    await expect(releaseAckImage({ ...maintenance, TEST_MAINTENANCE_TARGET: '' }, cloudResponse('deployed', progress)))
+      .rejects.toThrow('TEST_ACK_MAINTENANCE_INVALID');
     await expect(releaseAckImage(maintenance, cloudResponse('awaiting-acceptance', progress))).rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
     await expect(releaseAckImage({ ...maintenance, TEST_RELEASE_OPERATION: 'confirm-maintenance' }, cloudResponse('deployed')))
       .rejects.toThrow('TEST_ACK_MAINTENANCE_INVALID');

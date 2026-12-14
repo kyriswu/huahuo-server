@@ -1,0 +1,17 @@
+{
+  "20261210-independent-membership-redemption": {
+    "apiCompatible": false,
+    "migrations": [
+      "0028_rename_membership_grants.sql",
+      "0029_independent_redemption_codes.sql",
+      "0030_admin_redemption_codes.sql"
+    ]
+  },
+  "20261214-rag-file-version-order": {
+    "apiCompatible": true,
+    "migrations": [
+      "0046_kb_empty_plan_reason.sql",
+      "0047_rag_file_source_versions.sql"
+    ]
+  }
+}

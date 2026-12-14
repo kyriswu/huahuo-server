@@ -91,7 +91,9 @@ function readConfig(env) {
   const approval = env.TEST_MAINTENANCE_RUN;
   if (approval && (env.TEST_RELEASE_LANE !== 'server' || !/^[1-9][0-9]{0,15}$/.test(approval))) fail('TEST_ACK_MAINTENANCE_INVALID');
   const operation = env.TEST_RELEASE_OPERATION;
-  if ((operation && !['recover', 'maintenance'].includes(operation)) || Boolean(approval) !== (operation === 'maintenance')) {
+  const maintenanceTarget = env.TEST_MAINTENANCE_TARGET;
+  if ((operation && !['recover', 'maintenance'].includes(operation)) || Boolean(approval) !== (operation === 'maintenance')
+    || (approval ? !/^[1-9][0-9]{0,3}$/.test(maintenanceTarget ?? '') : Boolean(maintenanceTarget))) {
     fail('TEST_ACK_MAINTENANCE_INVALID');
   }
 
@@ -100,7 +102,8 @@ function readConfig(env) {
   const securityToken = env.ALIBABA_CLOUD_SECURITY_TOKEN;
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
-  return { instanceId, commandId, sha, approval, accessKeyId, accessKeySecret, securityToken };
+  return { instanceId, commandId, sha, approval, maintenanceTarget: maintenanceTarget ? Number(maintenanceTarget) : undefined,
+    accessKeyId, accessKeySecret, securityToken };
 }
 
 function createEcsClient({ accessKeyId, accessKeySecret, securityToken }) {
@@ -176,7 +179,7 @@ function readDeployment(deployment, lane, failureCode) {
   return { startedAt, finishedAt, services };
 }
 
-function readSuccess(item, sha, lane, maintenance) {
+function readSuccess(item, sha, lane, maintenanceTarget) {
   const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
   const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
   if (!succeeded && !(item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
@@ -211,7 +214,7 @@ function readSuccess(item, sha, lane, maintenance) {
     typeof marker.digest !== 'string' || !DIGEST.test(marker.digest)) fail(failureCode);
   const progress = readReleaseProgress({ database, deployments, lastApplied }, failureCode);
   if (progress && (lane === 'voiceprint' || deployments !== 'complete' || !['complete', 'not-started'].includes(database))) fail(failureCode);
-  if (maintenance && !(database === 'complete' && deployments === 'complete' && lastApplied === 30)) fail(failureCode);
+  if (maintenanceTarget !== undefined && !(database === 'complete' && deployments === 'complete' && lastApplied === maintenanceTarget)) fail(failureCode);
   const verifiedDeployment = readDeployment(deployment, lane, failureCode);
   return { sha, digest: marker.digest, ...(progress && { progress }),
     ...(verifiedDeployment && { deployment: verifiedDeployment }),
@@ -288,7 +291,7 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
       }
       if (remaining() <= 0) break;
       if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
-        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, Boolean(config.approval));
+        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, config.maintenanceTarget);
       }
       await wait(Math.min(POLL_INTERVAL_MS, remaining()));
     }

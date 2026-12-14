@@ -104,10 +104,10 @@ elif command == "curl":
             print(json.dumps({"workflow_runs": [{"head_sha": os.environ["FAKE_RELEASE_TIP"], "head_branch": "test",
                   "event": "push", "status": "completed", "conclusion": "success", "head_repository": {"id": 1415659399},
                   "path": ".github/workflows/release-smoke-check.yml"}]}))
-        elif url.rsplit("/", 1)[1] in ("101", "102"):
+        elif url.rsplit("/", 1)[1] in ("101", "102", "103"):
             run = int(url.rsplit("/", 1)[1])
             candidate = "2" * 40
-            title = "Test ACK maintenance " + candidate if run == 101 else "Test ACK acceptance " + candidate + " 101"
+            title = "Test ACK maintenance " + candidate if run != 102 else "Test ACK acceptance " + candidate + " 101"
             print(json.dumps({"id": run, "status": "in_progress", "event": "workflow_dispatch",
                 "run_attempt": 1, "path": ".github/workflows/test-server-release.yml", "head_branch": "main",
                 "head_sha": "4" * 40, "repository": {"id": 1415659399}, "head_repository": {"id": 1415659399},
@@ -162,7 +162,7 @@ if is_verifier:
     parser.add_argument("--expected-db-port", required=True)
     parser.add_argument("--expected-database", required=True)
     parser.add_argument("--failure-report", required=True)
-    parser.add_argument("--membership-maintenance", action="store_true")
+    parser.add_argument("--maintenance-migrations")
     parser.add_argument("--rollout-timeout", type=int)
 else:
     parser.add_argument("--check-only", action="store_true")
@@ -176,9 +176,10 @@ if is_verifier:
     # the four database roles. H5 belongs to the separate child entry.
     services = args.services if args.services is not None else ("worker", "scheduler", "api-server", "admin")
     selected = ["api" if service == "api-server" else service for service in services if service != "h5"]
-    if args.membership_maintenance:
+    if args.maintenance_migrations:
         assert args.rollout_timeout == 300 and set(selected) == {"worker", "scheduler", "api", "admin"}
-        Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": int(os.environ.get("FAKE_LAST_APPLIED", "30")),
+        last_applied = int(os.environ.get("FAKE_LAST_APPLIED", json.loads(args.maintenance_migrations)[-1]))
+        Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": last_applied,
                                                         "deployments": "complete"}))
 else:
     selected = [] if args.check_only else ["h5"]
@@ -221,6 +222,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
             'printf fresh > "$3"\necho TEST_ACK_CREDENTIAL_REFRESHED\n')
         if (CONTROL / "release-state.py").exists():
             shutil.copy2(CONTROL / "release-state.py", self.control)
+            shutil.copy2(CONTROL / "test-maintenance-plans.json", self.control)
         (self.control / "test-release-scope.py").write_text('print("server")\n')
         (self.control / "build-and-push.sh").write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -364,6 +366,30 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertNotEqual(self.run_release(H5_SHA, H5_DIGEST, run=101).returncode, 0)
         self.release(ADMIN_SHA, ADMIN_DIGEST)
         self.assert_state_digests(ADMIN_SHA, ADMIN_DIGEST, {**dict.fromkeys(ROLES, H5_DIGEST), "h5": BASE_DIGEST, "admin": ADMIN_DIGEST})
+
+    def test_rag_maintenance_accepts_only_the_reviewed_0046_and_0047(self):
+        self.prepare_membership_maintenance()
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        maintenance = data[H5_SHA]["plan"]
+        maintenance.update(id="20261214-rag-file-version-order")
+        maintenance["compatibility"]["api"] = True
+        maintenance["database"]["preflightSql"] = "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql"
+        maintenance["database"]["migrations"] = ["0046_kb_empty_plan_reason.sql", "0048_unapproved.sql"]
+        fixture.write_text(json.dumps(data))
+        result = self.run_release(H5_SHA, H5_DIGEST, run=101)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["stage"], "baseline")
+        self.assertFalse(self.updates.exists())
+
+        maintenance["database"]["migrations"][1] = "0047_rag_file_source_versions.sql"
+        fixture.write_text(json.dumps(data))
+        result = self.run_release(H5_SHA, H5_DIGEST, run=103)
+        self.assertEqual(result.returncode, 0, "\n".join(path.read_text() for path in self.state.glob("verify.*")))
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["status"], receipt["lastApplied"]), ("deployed", 47))
+        self.assertEqual(receipt["deployment"]["services"], ["worker", "scheduler", "api-server", "admin"])
+        self.assert_state_digests(H5_SHA, H5_DIGEST, {**dict.fromkeys(ROLES, H5_DIGEST), "h5": BASE_DIGEST})
 
     def assert_maintenance_stops_before_record(self, stage):
         self.prepare_membership_maintenance()

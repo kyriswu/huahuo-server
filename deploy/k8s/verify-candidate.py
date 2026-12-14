@@ -648,10 +648,10 @@ def start_roles(context, active, original, deadline, image=None):
         wait_for_rollout(context, role, active[role], target, set(), deadline)
 
 
-def release_membership_maintenance(context, original, workloads, pods, target, history, image, deadline, progress):
-    versions = [28, 29, 30]
-    if history["current"] != 27 or history["pending"] != versions:
-        raise VerificationError("maintenance requires the unapplied membership baseline", reason="MIGRATION_SCOPE_CHANGED")
+def release_maintenance(context, original, workloads, pods, target, history, image, deadline, progress, versions):
+    baseline = versions[0] - 1
+    if history["current"] != baseline or history["pending"] != versions:
+        raise VerificationError("maintenance requires the approved database baseline", reason="MIGRATION_SCOPE_CHANGED")
     drain_ms = history.get("drainTimeoutMs")
     if type(drain_ms) is not int or not 600000 <= drain_ms <= 3600000:
         raise VerificationError("maintenance drain budget is invalid", reason="RELEASE_BUDGET_EXHAUSTED")
@@ -670,7 +670,7 @@ def release_membership_maintenance(context, original, workloads, pods, target, h
         progress["deployments"] = "paused"
         history = check(context, "migrate", "db-preflight", pods["migrate"],
                         allowed_migrations=versions, maintenance=True)
-        if history["current"] != 27 or history["pending"] != versions:
+        if history["current"] != baseline or history["pending"] != versions:
             raise VerificationError("maintenance history changed during drain", reason="MIGRATION_SCOPE_CHANGED")
         migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
         for role in ROLES:
@@ -685,7 +685,7 @@ def release_membership_maintenance(context, original, workloads, pods, target, h
             if progress["database"] in ("not-started", "not-written"):
                 before = check(context, "migrate", "maintenance-baseline", pods["migrate"],
                                allowed_migrations=versions, maintenance=True)
-                if before["current"] == 27 and before["pending"] == versions:
+                if before["current"] == baseline and before["pending"] == versions:
                     start_roles(context, active, original, time.monotonic() + 300)
                     progress["deployments"] = "restored"
             elif progress["deployments"] == "started":
@@ -709,7 +709,7 @@ def main():
                         help="Run the reviewed plan's external checks even when API is not updated")
     parser.add_argument("--automatic-migrations", type=migration_versions,
                         help="Versions declared by a reviewed compatible rollout plan")
-    parser.add_argument("--membership-maintenance", action="store_true", help="Perform the approved membership maintenance cutover")
+    parser.add_argument("--maintenance-migrations", type=migration_versions, help="Versions for an approved test maintenance cutover")
     parser.add_argument("--rollout-timeout", type=int, metavar="SECONDS", help="Total wait for an existing rollout (default and max 3900)")
     parser.add_argument("--rollout-deadline", type=int, metavar="UNIX_TIME", help="Deadline of the caller's release command")
     parser.add_argument("--expected-db-host")
@@ -733,10 +733,13 @@ def main():
         roles = tuple(role for role in RELEASE_ORDER if role in selected)
     if args.automatic_migrations and roles != RELEASE_ORDER:
         parser.error("--automatic-migrations requires all database runtime roles")
-    maintenance = args.membership_maintenance
-    if maintenance and (not args.rollout_existing or args.rollout_deadline is None or args.automatic_migrations
-                        or roles != RELEASE_ORDER):
-        parser.error("maintenance requires the bounded existing rollout and all database roles")
+    maintenance = args.maintenance_migrations is not None
+    if maintenance:
+        approved_plans = json.loads(Path(__file__).with_name("test-maintenance-plans.json").read_text())
+        approved_versions = [[int(name[:4]) for name in plan["migrations"]] for plan in approved_plans.values()]
+        if (args.maintenance_migrations not in approved_versions or not args.rollout_existing
+                or args.rollout_deadline is None or args.automatic_migrations or roles != RELEASE_ORDER):
+            parser.error("maintenance requires approved versions, a bounded existing rollout and all database roles")
     target = None
     if args.bootstrap_empty_db or args.rollout_existing:
         if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", args.expected_db_host or "")
@@ -764,13 +767,13 @@ def main():
             check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
         if not args.bootstrap_empty_db:
             history = check(args.context, "migrate", "db-preflight", pods["migrate"],
-                            allowed_migrations=[28, 29, 30] if maintenance else args.automatic_migrations or (),
+                            allowed_migrations=args.maintenance_migrations or args.automatic_migrations or (),
                             maintenance=maintenance)
         if args.check_external or "api" in runtime_checks:
             check(args.context, "api", "external", pods["api"], maintenance=maintenance)
         if maintenance:
-            release_membership_maintenance(args.context, deployments, workloads, pods, target, history,
-                                           args.image, args.rollout_deadline, progress)
+            release_maintenance(args.context, deployments, workloads, pods, target, history, args.image,
+                                args.rollout_deadline, progress, args.maintenance_migrations)
             return 0
         if args.bootstrap_empty_db:
             progress["database"] = "started"

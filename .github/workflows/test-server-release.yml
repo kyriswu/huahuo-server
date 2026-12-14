@@ -53,6 +53,7 @@ jobs:
       target_sha: ${{ steps.candidate.outputs.target_sha }}
       lane: ${{ steps.candidate.outputs.lane }}
       maintenance_run: ${{ steps.candidate.outputs.maintenance_run }}
+      maintenance_target: ${{ steps.candidate.outputs.maintenance_target }}
       has_h5: ${{ steps.h5.outputs.enabled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,6 +111,7 @@ jobs:
       TEST_RELEASE_SHA: ${{ needs.candidate.outputs.target_sha }}
       TEST_RELEASE_LANE: ${{ needs.candidate.outputs.lane }}
       TEST_MAINTENANCE_RUN: ${{ needs.candidate.outputs.maintenance_run }}
+      TEST_MAINTENANCE_TARGET: ${{ needs.candidate.outputs.maintenance_target }}
       TEST_RELEASE_OPERATION: ${{ inputs.operation }}
     steps:
       - name: ${{ format('发布候选 · {0}', needs.candidate.outputs.target_sha) }}
