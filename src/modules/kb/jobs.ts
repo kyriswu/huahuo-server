@@ -22,10 +22,12 @@ export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
  async close():Promise<void>{}
  private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
- private async lease(tx:pg.PoolClient,attempt:Attempt){
+ private async ownsLease(tx:pg.PoolClient,attempt:Attempt){
   const task=await lockOwnedAttemptTx(tx,attempt);
-  if(!task?.user_id||task.user_id!==attempt.task.user_id||task.workspace_id!==attempt.task.workspace_id)
-   throw new KbJobError('KB_LEASE_LOST');
+  return !!task?.user_id && task.user_id===attempt.task.user_id && task.workspace_id===attempt.task.workspace_id;
+ }
+ private async lease(tx:pg.PoolClient,attempt:Attempt){
+  if(!await this.ownsLease(tx,attempt))throw new KbJobError('KB_LEASE_LOST');
  }
  private async lock<T>(type:KbSourceType,id:string,operation:()=>Promise<T>):Promise<T>{
   const client=new pg.Client(this.pool.options);client.on('error',()=>{});
@@ -33,15 +35,22 @@ export class KnowledgeIndexJobs {
   finally{await client.end().catch(()=>{});}
  }
  async indexSource(source:KbSource,attempt:Attempt,snapshot:KbSnapshot):Promise<{digest:string;bytes:number}>{
-  const build=await transaction(this.pool,async tx=>{const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true);await this.lease(tx,attempt);
+  const build=await transaction(this.pool,async tx=>{
+   await this.lease(tx,attempt);
+   const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true);
    if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
-   return createBuild(tx,source,attempt.task.id,snapshot);});
+   const built=await createBuild(tx,source,attempt.task.id,snapshot);
+   // Roll back the build if any source or build lock outlasted the lease.
+   await this.lease(tx,attempt);
+   return built;
+  });
   return this.executeBuild(build.id,attempt,source.type);
  }
  async refreshContentAssetMetadata(id:string,attempt:Attempt){
   const type='content_asset',userId=attempt.task.user_id!,{builds}=tablesForSource(type);
   return this.lock(type,id,async()=>{
    const current=await transaction(this.pool,async tx=>{
+    await this.lease(tx,attempt);
     const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true,'status');
     await this.lease(tx,attempt);
     if(state.deleted||!state.assetMetadata)return;
@@ -79,18 +88,20 @@ export class KnowledgeIndexJobs {
   return this.lock(build.source_type,build.source_id,async()=>{
    let source:KbSource;
    try{source=await sourceContent(this.pool,this.config,build);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
-   const index=this.index(build.snapshot);
-   const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
+   // After publication, a retry can finish the task without reopening its writer.
+   const index=build.published?undefined:this.index(build.snapshot);
    const check=async(tx:pg.PoolClient)=>{
-    const state=await sourceState(tx,build,true,'status');
     await this.lease(tx,attempt);
+    const state=await sourceState(tx,build,true,'status');
     const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
     if(owner?.task_id!==attempt.task.id)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     const newer=await tx.query(`SELECT 1 FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND source_revision=$4 AND (created_at,id)>(SELECT created_at,id FROM ${builds} WHERE id=$3) LIMIT 1`,[build.source_type,build.source_id,id,build.source_revision]);
     if(state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    await this.lease(tx,attempt);
    };
    try{
-    if(!build.published){
+    if(index){
+     const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
      let drafts:KbDraft[]|undefined;
      if(!build.planned){
@@ -169,19 +180,23 @@ export class KnowledgeIndexJobs {
       const incomplete=await tx.query(`SELECT 1 FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' LIMIT 1`,[id]);if(incomplete.rowCount)throw new KbJobError('KB_INDEX_INCOMPLETE');
       await tx.query(`UPDATE ${builds} SET published=false,status='superseded',updated_at=now() WHERE source_type=$1 AND source_id=$2 AND published AND id<>$3`,[source.type,source.id,id]);
       await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now() WHERE id=$1`,[id]);
+      await this.lease(tx,attempt);
      });
-    }
+    }else await transaction(this.pool,check);
     await this.cleanupLocked(build.source_type,build.source_id,attempt);
     return {digest:build.content_hash,bytes:Buffer.byteLength(source.content)};
    }catch(error){
-    await transaction(this.pool,async tx=>{
-     if(await lockOwnedAttemptTx(tx,attempt))await tx.query(
-      `UPDATE ${builds} SET status='failed',error_code=$2,updated_at=now() WHERE id=$1 AND NOT published AND task_id=$3`,
+    if(!(error instanceof KbJobError&&error.code==='KB_LEASE_LOST'))await transaction(this.pool,async tx=>{
+     if(!await this.ownsLease(tx,attempt))return;
+     await tx.query(
+      `UPDATE ${builds} SET status='failed',error_code=$2,updated_at=now()
+       WHERE id=$1 AND NOT published AND task_id=$3 AND status IN ('pending','indexing','failed')`,
       [id,error instanceof KbJobError?error.code:'KB_INDEX_FAILED',attempt.task.id]);
+     await this.lease(tx,attempt);
     });
     throw error;
    }
-   finally{await index.close();}
+   finally{await index?.close();}
   });
  }
  async cleanup(type:KbSourceType,id:string,attempt:Attempt){return this.lock(type,id,async()=>{await this.cleanupLocked(type,id,attempt);return {digest:digest(type+id),bytes:0};});}
@@ -189,11 +204,12 @@ export class KnowledgeIndexJobs {
   const {builds,chunks}=tablesForSource(type);
   const scope={source_type:type,source_id:id,user_id:attempt.task.user_id!,workspace_id:attempt.task.workspace_id!};
   const state=await transaction(this.pool,async tx=>{
-   const s=await sourceState(tx,scope,true,'status');
    await this.lease(tx,attempt);
+   const s=await sourceState(tx,scope,true,'status');
    const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
    await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND (source_revision<>$5 OR $6)${changed}`,
     [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted]);
+   await this.lease(tx,attempt);
    return s;
   });
   const retired=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted])).rows;
@@ -205,7 +221,17 @@ export class KnowledgeIndexJobs {
     AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id
      WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.config_hash=$2 AND lb.source_revision=$3
       AND (lb.status IN ('pending','indexing','ready')${retryProtection}))`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);
-   const index=this.index(b.snapshot);try{await index.deletePoints(ids);await this.pool.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2`,[b.id,b.task_id]);}finally{await index.close();}
+   await transaction(this.pool,tx=>this.lease(tx,attempt));
+   const index=this.index(b.snapshot);
+   try{
+    await index.deletePoints(ids);
+    await transaction(this.pool,async tx=>{
+     await this.lease(tx,attempt);
+     await tx.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2
+      AND NOT published AND status=$3`,[b.id,b.task_id,b.status]);
+     await this.lease(tx,attempt);
+    });
+   }finally{await index.close();}
   }
  }
 }

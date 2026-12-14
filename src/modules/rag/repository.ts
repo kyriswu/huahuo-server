@@ -197,6 +197,9 @@ export class RagIngestionRepository {
       await enqueueIntent(tx,taskId);await event(tx,taskId);return {jobId:taskId,documentVersionId:version.id,status:'RECEIVED'};
     });
   }
-  async byId(pool:pg.Pool,id:string){return (await pool.query<RagVersionRow>('SELECT * FROM rag_ingestion_versions WHERE id=$1 FOR UPDATE',[id])).rows[0];}
+  async byId(id:string,userId:string|null,workspaceId:string|null){
+    return (await this.pool.query<RagVersionRow>('SELECT * FROM rag_ingestion_versions WHERE id=$1 AND user_id=$2 AND workspace_id=$3',
+    [id,userId,workspaceId])).rows[0];
+  }
   dto(row:RagVersionRow){return {jobId:row.task_id,documentVersionId:row.id,status:row.status,currentStage:row.current_stage,taskState:row.task_state??null,mode:row.mode,fileName:row.source_file_name,mimeType:row.source_mime_type,sourceSha256:row.source_sha256,sourceSizeBytes:row.source_size?Number(row.source_size):null,parserProvider:row.parser_provider,parserVersion:row.parser_version,canonicalMarkdownUri:row.canonical_content_uri,rawMarkdownUri:row.raw_markdown_uri,parentId:row.id,sourceType:row.source_type,toc:row.deleted_at||!row.toc?null:publicToc(row.toc),tocStatus:row.toc_status,tocError:row.toc_error,offsetUnit:'utf16' as const,deletedAt:row.deleted_at?new Date(row.deleted_at).toISOString():null,cleanupStatus:row.cleanup_status,processingComplete:!row.deleted_at&&row.status==='SUCCEEDED'&&row.toc_status==='ready',error:row.error_code?{code:row.error_code,message:row.error_message,retryable:row.retryable}:null,createdAt:new Date(row.created_at).toISOString(),updatedAt:new Date(row.updated_at).toISOString()};}
 }
