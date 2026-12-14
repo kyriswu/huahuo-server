@@ -598,6 +598,25 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     .toEqual(sources.slice(0,chunkCount===20?2:1).map(source=>source.asset.contentAssetId));
   }finally{await query.close();}
  });
+ it('keeps already-selected excerpts after a folder move and omits a source deleted before body lookup',async()=>{
+  const {scope}=await fixture();
+  const folder=await assets.createFolder(scope,{displayName:'Filter snapshot'},randomUUID());
+  const asset=await assets.createContentAsset(scope,{title:'Moving article',folderId:folder.folderId,parts:{raw:'moving evidence'}},randomUUID());
+  const build=await runContentAsset(asset.contentAssetId);
+  const {rows:[point]}=await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id]);
+  const lookup={sourceType:'content_asset' as const,input:{filters:{folderIds:[folder.folderId]}},snapshot:build.snapshot};
+  const candidates=()=>listPublishedBuilds(pool,scope,{...lookup,pointIds:[point!.point_id]});
+  const selected=await candidates();
+  expect(selected.map(row=>row.id)).toEqual([build.id]);
+  const body=()=>listPublishedBuilds(pool,scope,{...lookup,ids:selected.map(row=>row.id),bodyByteLimit:100});
+  const moved=await assets.updateContentAsset(scope,asset.contentAssetId,{folderId:null},asset.etag,randomUUID());
+  expect(await candidates()).toEqual([]);
+  expect((await body()).map(row=>row.source_body)).toEqual(['moving evidence']);
+  const {scope:other}=await fixture();
+  expect(await listPublishedBuilds(pool,other,{...lookup,ids:[build.id],bodyByteLimit:100})).toEqual([]);
+  await assets.deleteContentAsset(scope,asset.contentAssetId,moved.etag,randomUUID());
+  expect(await body()).toEqual([]);
+ });
  it('RAG selection: returns the current article title for an older indexed hit in one candidate lookup',async()=>{
   const f=await create('revisionneedle old raw evidence');await runContentAsset(f.contentAsset.contentAssetId);
   let changed=false;
@@ -1215,15 +1234,15 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect((await root.query('SELECT published,status FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0]).toEqual({published:true,status:'ready'});
   }finally{await writer.close();}
  });
- it('RAG audit: confirms an acknowledged delete before replaying cleanup after a lost response',async()=>{
+ it('RAG audit: replays the same protected IDs after a lost delete acknowledgement without a Milvus read',async()=>{
   const {scope,contentAsset}=await create('cleanupneedle retired evidence'),id=contentAsset.contentAssetId;
   const memory=mockKnowledgeIndex();
-  const deletePoints=vi.fn(async (ids:readonly string[])=>{
+  const deletePoints=vi.fn((ids:readonly string[])=>memory.deletePoints(ids)).mockImplementationOnce(async ids=>{
    await memory.deletePoints(ids);throw new Error('TEST_DELETE_ACK_LOST');
   });
   const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,
    index:()=>({...memory,deletePoints}),
-   inspect:()=>({close:async()=>{},lookup:async ids=>ids.filter(point=>memory.points.has(point)).map(chunk_id=>({chunk_id}))}),
+   inspect:()=>{throw new Error('UNEXPECTED_CLEANUP_READ');},
   });
   try{
    const build=await runContentAsset(id,worker);
@@ -1237,7 +1256,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[taskId]);
    const retry=await claimTask(taskId),result=await worker.executeCleanup(retry);
    expect(await engine.finish(retry,result.digest,result.bytes)).toBe(true);
-   expect(deletePoints).toHaveBeenCalledTimes(1);
+   expect(deletePoints).toHaveBeenCalledTimes(2);
+   expect(deletePoints.mock.calls[1]![0]).toEqual(deletePoints.mock.calls[0]![0]);
    expect((await root.query('SELECT cleanup_status FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0]?.cleanup_status).toBe('ready');
   }finally{await worker.close();}
  });

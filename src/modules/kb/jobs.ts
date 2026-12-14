@@ -284,7 +284,7 @@ export class KnowledgeIndexJobs {
  private async cleanRetiredBuild(build:KbBuild,attempt:Attempt,lock:KbSourceLock){
   const {builds,chunks}=tablesForSource(build.source_type),{signal}=lock;
   const target=build.snapshot.target;
-  let index:HybridIndex|KeywordIndex|undefined,inspection:PointReader|undefined,after=-1;
+  let index:HybridIndex|KeywordIndex|undefined,after=-1;
   try{
    for(;;){
     const page=await lock.transaction(async tx=>{
@@ -299,19 +299,12 @@ export class KnowledgeIndexJobs {
       FROM ${chunks} c WHERE c.build_id=$1 AND c.ordinal>$2 ORDER BY c.ordinal LIMIT 128`,
      [build.id,after,target.connectionId,target.database,target.collection])).rows;
     });
-    let ids=page.filter(point=>point.removable).map(point=>point.point_id);
+    const ids=page.filter(point=>point.removable).map(point=>point.point_id);
     if(ids.length){
      signal.throwIfAborted();
      index??=this.index(build.snapshot);
-     if(attempt.attempt>1){
-      inspection??=this.inspect(build.snapshot);
-      if(inspection){
-       await index.ensureReady();
-       const key=auditPrimary(build.snapshot),found=new Set((await inspection.lookup(ids)).map(row=>String(row[key])));
-       ids=ids.filter(id=>found.has(id));
-      }
-     }
-     if(ids.length)await index.deletePoints(ids,{signal});
+     // Deleting a missing ID succeeds. Replaying the protected batch also covers a lost acknowledgement.
+     await index.deletePoints(ids,{signal});
     }
     if(page.length<128)break;
     after=page.at(-1)!.ordinal;
@@ -322,6 +315,6 @@ export class KnowledgeIndexJobs {
      AND NOT published AND status=$3`,[build.id,build.task_id,build.status]);
     await this.lease(tx,attempt);
    });
-  }finally{await Promise.all([index?.close(),inspection?.close()]);}
+  }finally{await index?.close();}
  }
 }

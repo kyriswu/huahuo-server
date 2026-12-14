@@ -133,7 +133,7 @@ export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documen
     const result = await tx.query(`
       SELECT 1 FROM ${builds} b ${documentJoins}
       WHERE b.user_id=$1 AND b.source_type=ANY($2::text[]) AND ($3::text IS NULL OR b.source_id::text=$3)
-        AND b.published AND b.status='ready' AND ${visibleDocument}
+        AND b.published AND ${visibleDocument}
       LIMIT 1`, [scope.userId, documentSourceTypes, documentKey ?? null]);
     return result.rows.length > 0;
   }, budget);
@@ -152,14 +152,17 @@ export async function listPublishedBuilds(
     await assertScope(tx, scope);
     const values: unknown[] = [
       scope.userId, isAsset ? ['content_asset'] : documentSourceTypes, input.documentKey ?? null, keys,
-      target.collection, target.database, target.connectionId, indexLayout ?? null, keys.length,
     ];
+    // Build IDs in a body lookup were selected earlier in this request. Source visibility and
+    // the body's revision still apply, while publication and search filters may have moved.
+    if (pointIds) values.push(target.collection, target.database, target.connectionId, indexLayout ?? null);
+    const limit = `$${values.push(keys.length)}`;
     // Candidate IDs only need a visible source. Read a matching body revision when offsets must be used.
     let sourceJoin = isAsset ? activeAssetJoin : documentJoins;
     if (isAsset && assetView) sourceJoin += ` LEFT JOIN ${rawPartTable}`;
     if (isAsset && ids) sourceJoin += rawRevisionJoin;
     const documentCondition = pointIds ? '(v.id IS NOT NULL OR j.id IS NOT NULL)' : '(v.content_hash=b.source_revision OR j.content_hash=b.source_revision)';
-    if (isAsset) sourceJoin += assetFilterSql(input.filters, values);
+    if (isAsset && pointIds) sourceJoin += assetFilterSql(input.filters, values);
     if (pointIds) {
       sourceJoin += ` JOIN ${chunks} c ON c.build_id=b.id AND c.index_status='ready' AND c.point_id=ANY($4::text[])`;
     }
@@ -195,11 +198,11 @@ export async function listPublishedBuilds(
       WHERE b.user_id=$1 AND b.source_type=ANY($2::text[]) AND ($3::text IS NULL OR b.source_id::text=$3)
         ${pointIds ? '' : 'AND b.id=ANY($4::uuid[])'}
         ${isAsset ? '' : `AND ${documentCondition}`}
-        AND b.published AND b.status='ready'
+        ${pointIds ? `AND b.published
         AND b.snapshot #>> '{target,collection}'=$5
         AND b.snapshot #>> '{target,database}'=$6
         AND b.snapshot #>> '{target,connectionId}'=$7
-        AND (b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $8::text
-      LIMIT $9`, values)).rows;
+        AND (b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $8::text` : ''}
+      LIMIT ${limit}`, values)).rows;
   }, budget);
 }
