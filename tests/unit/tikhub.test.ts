@@ -49,21 +49,42 @@ describe('TikHub protocol using synthetic responses',()=>{
     await expect(extractor.resolve(douyin,signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
-  it('retains image-only note semantics and uses a single App V2 request',async()=>{
-    const {extractor,url,fetchImpl}=fixture({data:[{note_list:[{id,type:'normal',title:'笔记',images_list:[{url:media}]}]}]});
-    expect(await extractor.extract(note,signal())).toMatchObject({imageOnly:true,platform:'xiaohongshu'});
-    expect(url().pathname).toBe('/api/v1/xiaohongshu/app_v2/get_note_detail');
-    expect(url().searchParams.get('note_id')).toBe(id);
+  const card = {note_id:id,type:'video',title:'笔记',video:{media:{stream:{h264:[
+    {master_url:'https://cdn.example/silent.mp4',audio_duration:0},
+    {master_url:media,audio_codec:'aac',format:'mp4'},
+  ]}}}};
+  const item = {id,note_card:card};
+  const detail = {ok:true,success:true,code:0,data:{items:[item]}};
+  it('retains ordered images and passes only the note ID and share token for long links',async()=>{
+    const {extractor,url,fetchImpl}=fixture({data:{items:[{id,note_card:{note_id:id,type:'normal',title:'笔记',
+      image_list:[{url_default:'https://img.example/a.jpg',url:''},{url:'https://img.example/b.jpg'}]}}]}});
+    const result=await extractor.extract(note+'?xsec_token=test%2Bvalue%3D&source=other',signal());
+    expect(result).toMatchObject({imageOnly:true,platform:'xiaohongshu'});
+    expect(result.markdown).toMatch(/a\.jpg[\s\S]*b\.jpg/u);
+    expect(url().pathname).toBe('/api/v1/xiaohongshu/web_v3/fetch_note_detail');
+    expect(Object.fromEntries(url().searchParams)).toEqual({note_id:id,xsec_token:'test+value='});
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
-  it('reads note video streams from the same lookup and accepts share_text',async()=>{
-    const {extractor,url,fetchImpl}=fixture(new Response(null,{status:200}),{data:[{id,type:'video',title:'笔记',
-      video_info_v2:{media:{stream:{h264:[{master_url:media}]}}}}]});
-    const short='https://xhslink.cn/o/share';
+  it.each([Response.redirect(note),new Response(null,{status:403})])(
+    'retains the short link for Web V3 whether or not the first hop supplies the ID',async first=>{
+    const {extractor,url,fetchImpl}=fixture(first,detail);
+    const short='https://xhslink.com/o/share';
     expect((await extractor.resolve(short,signal())).nodes[0]).toMatchObject({id,url:media});
-    expect(url(1).searchParams.get('share_text')).toBe(short);
+    expect(fetchImpl.mock.calls[0]![1]).not.toHaveProperty('headers');
+    expect(Object.fromEntries(url(1).searchParams)).toEqual({share_text:short});
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
+  it('rejects a different work after a short-link redirect',async()=>{
+    const {extractor}=fixture(Response.redirect(note.replace(id,'a'.repeat(24))),detail);
+    await expect(extractor.resolve('https://xhslink.cn/o/share',signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
+  });
+  it.each([{...detail,success:false},{data:{items:[]}},{data:{items:[{id,note_card:{...card,note_id:'a'.repeat(24)}}]}}])(
+    'rejects unavailable or inconsistent Web V3 notes without a second lookup',async data=>{
+      const {extractor,fetchImpl,url}=fixture(data);
+      await expect(extractor.resolve(note,signal())).rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
+      expect(Object.fromEntries(url().searchParams)).toEqual({note_id:id});
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
   it('validates the public BVID before requesting stream URLs in page order',async()=>{
     const {extractor,url}=fixture({data:{View:view}},{data:{dash:{audio:[{baseUrl:media}]}}},{durl:[{url:media}]});
     expect((await extractor.resolve(bili,signal())).nodes.map(n=>n.kind==='media'&&n.id)).toEqual(['11','22']);

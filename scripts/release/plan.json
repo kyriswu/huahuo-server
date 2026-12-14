@@ -1,43 +1,25 @@
 {
   "version": 1,
-  "id": "20261214-rag-file-version-order",
-  "baseRevision": "28b96f220a0af2c485c138b97551b0fbd90c2e9d",
-  "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
-  ],
+  "id": "20261214-xhs-tikhub-web-v3",
+  "baseRevision": "9f17b50675f1af55a1ac1b4fe1ced423f02a420e",
+  "services": ["worker", "admin"],
   "database": {
-    "migrations": ["0046_kb_empty_plan_reason.sql", "0047_rag_file_source_versions.sql"],
-    "preflightSql": "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261214-rag-file-version-order/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "为现有文件记录填入来源身份和单调版本号，并在每个工作区内收敛历史发布指针。文件版本和索引记录继续用于查证与清理。"
+      "mode": "none",
+      "reason": "仅调整 TikHub 小红书详情请求与返回映射，沿用原有媒体计划、任务及资产结构，无需回填。"
     }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": ["src/config/config.ts"]
-  },
+  "configuration": {"mode": "reuse", "changes": [], "reviewedFiles": []},
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": false,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": {"required": false, "reference": null},
+  "compatibility": {"database": true, "api": true, "tasks": true, "configuration": true},
   "rollout": {
-    "mode": "maintenance",
-    "impact": "文件发布按来源身份和顺序收敛。旧 API 的文件写入缺少迁移后必填的来源字段，旧 Worker 使用 URL 比较发布顺序。四个数据库角色在测试维护窗口停机。",
-    "steps": "在测试环境核对 0045 账本与现有角色镜像，排空 Worker、Scheduler、API 和 Admin。确认没有其他数据库客户端后按顺序执行 0046 与 0047，验收权限和约束，更新四个角色并核对公网健康。",
-    "recovery": "未写库且旧账本和结构匹配时恢复原角色。任一迁移已提交时保持旧写入端暂停，核对实际账本并通过同一测试维护权限处理后续恢复。"
+    "mode": "automatic",
+    "impact": "Worker 改用 TikHub Web V3 获取小红书笔记并保留分享凭据，Admin 根据接口目录展示新路径的最近调用结果。API 的任务契约、Scheduler 调度及 H5 保持不变。",
+    "steps": "复核基准和原有配置，依次更新 Worker 和 Admin，核对镜像和就绪状态、公开入口及后台接口路径。保留现有手动选择，等待新请求产生调用记录。",
+    "recovery": "保留配置、任务和资产，核对在途请求与各角色镜像。必要时由管理员手动将小红书切回 JustOneAPI，按受控流程恢复兼容的 Worker 与 Admin。"
   },
   "smoke": "health"
 }
