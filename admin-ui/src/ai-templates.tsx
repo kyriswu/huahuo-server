@@ -71,8 +71,11 @@ function CatalogPreview({ catalog }: { catalog: Catalog }) {
   );
 }
 
-export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: {
-  canEditPrompt: boolean; csrfToken: string; onSessionExpired: () => void;
+export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired, onDirtyChange }: {
+  canEditPrompt: boolean;
+  csrfToken: string;
+  onSessionExpired: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [scene, setScene] = useState<TemplateScene>('content_asset_outline');
   const [promptSettings, setPromptSettings] = useState<PromptSettings>();
@@ -88,8 +91,14 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
   const image = scene === 'image_interpretation';
   const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
   const constantsDirty = !!view && constants !== view.constants;
+  const hasUnsavedChanges = dirty || constantsDirty;
   const path = `ai-template-scenes/${scene}`;
   const singleTemplate = scene === 'content_asset_insight' || scene === 'basic_positioning';
+
+  useEffect(() => {
+    onDirtyChange(hasUnsavedChanges);
+    return () => onDirtyChange(false);
+  }, [hasUnsavedChanges, onDirtyChange]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -127,10 +136,9 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
     else setScene(next);
   }
 
-  function changeScene(next: TemplateScene | 'configuration') {
+  function changeScene(next: TemplateScene) {
     if (next === scene) return;
-    if ((dirty || constantsDirty) && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
-    if (next === 'configuration') { window.location.hash = next; return; }
+    if (hasUnsavedChanges && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
     load(next);
     window.scrollTo(0, 0);
   }
@@ -263,7 +271,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
 
   return (
     <section className="templates-page" aria-labelledby="ai-templates-title">
-      <TabStrip items={[{ key: 'configuration', label: '运行配置' }, ...scenes]} value={scene}
+      <TabStrip items={scenes} value={scene}
         disabled={!!pending} label="应用场景" controls="template-workspace" onChange={changeScene} />
       <header className="page-heading">
         <div>

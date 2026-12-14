@@ -24,7 +24,6 @@ const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
   ...Object.entries(labels).map(([key, label]) => ({ key, label })),
-  { key: 'ai-templates', label: 'AI 模板配置' },
 ];
 const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析'};
 function NodeState({ status, checking = false }: { status?: NodeStatus; checking?: boolean }) {
@@ -337,7 +336,6 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
     <section className="configuration-page">
       <TabStrip items={configurationTabs} value={tab} label="运行配置" controls="configuration-panel"
         onChange={key => {
-          if (key === 'ai-templates') { window.location.hash = 'ai-templates'; return; }
           setTab(key);
           window.scrollTo(0, 0);
         }} />

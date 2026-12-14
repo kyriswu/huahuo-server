@@ -1,6 +1,6 @@
 import { Alert } from 'antd';
 import { version } from '../../package.json';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
 import { AppConfigsPage } from './app-configs';
@@ -28,14 +28,18 @@ type AdminPage = keyof typeof pages;
 
 const pageParents: Partial<Record<AdminPage, AdminPage>> = {
   'asr-pods': 'asr-transcriptions',
-  'ai-templates': 'configuration',
 };
 
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions'] },
-  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
+] as const;
+
+const mobileCategories = [
+  ...categories,
+  { id: 'ai-templates', ...pages['ai-templates'], pages: ['ai-templates'] },
 ] as const;
 
 const asrTabs = [
@@ -64,11 +68,12 @@ export function Brand() {
   );
 }
 
-function Sidebar({ page, modulePage, canManageCodes, userCount }: {
+function Sidebar({ page, modulePage, canManageCodes, userCount, onPageLinkClick }: {
   page: AdminPage;
   modulePage: AdminPage;
   canManageCodes: boolean;
   userCount?: number;
+  onPageLinkClick: MouseEventHandler<HTMLAnchorElement>;
 }) {
   return <>
     <div className="sidebar-brand"><Brand /></div>
@@ -77,7 +82,7 @@ function Sidebar({ page, modulePage, canManageCodes, userCount }: {
         <section key={category.id} aria-label={category.label}>
           <h2>{category.label}</h2>
           {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => (
-            <a key={key} href={`#${key}`}
+            <a key={key} href={`#${key}`} onClick={onPageLinkClick}
               aria-current={modulePage === key ? (page === key ? 'page' : 'location') : undefined}>
               <Icon name={pages[key].icon} />
               <span>{pages[key].label}</span>
@@ -180,10 +185,12 @@ interface AdminConsoleProps {
 export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, onSessionExpired }: AdminConsoleProps) {
   const [userCount, setUserCount] = useState<number>();
   const [requestedPage, setRequestedPage] = useState(currentPage);
+  const [hasUnsavedTemplateChanges, setHasUnsavedTemplateChanges] = useState(false);
   const canManageCodes = admin.role === 'superadmin';
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
   const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
+  const mobileCategory = page === 'ai-templates' ? page : category.id;
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -197,7 +204,12 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
 
   const groupItems = category.pages.filter(key => canOpenPage(key, canManageCodes))
     .map(key => ({ key, label: pages[key].label }));
-  const sidebarProps = { page, modulePage, canManageCodes, userCount };
+  const onPageLinkClick: MouseEventHandler<HTMLAnchorElement> = event => {
+    if (page !== 'ai-templates' || !hasUnsavedTemplateChanges || event.currentTarget.hash === '#ai-templates') return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (!window.confirm('有未保存的修改。离开页面并放弃这些修改？')) event.preventDefault();
+  };
+  const sidebarProps = { page, modulePage, canManageCodes, userCount, onPageLinkClick };
   return (
     <div className="console-shell">
       <a className="skip-link" href="#admin-main" onClick={event => {
@@ -221,11 +233,11 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         <AccountMenu admin={admin} loggingOut={loggingOut} onLogout={onLogout} />
       </header>
       <nav className="mobile-tabbar" aria-label="后台分类">
-        {categories.map(group => {
+        {mobileCategories.map(group => {
           const target = group.pages.find(key => canOpenPage(key, canManageCodes));
           if (!target) return null;
-          return <a key={group.id} href={`#${group.id === category.id ? page : target}`}
-            aria-current={group.id === category.id ? 'page' : undefined}>
+          return <a key={group.id} href={`#${group.id === mobileCategory ? page : target}`}
+            aria-current={group.id === mobileCategory ? 'page' : undefined} onClick={onPageLinkClick}>
             <Icon name={group.icon} size={20} /><span>{group.label}</span>
           </a>;
         })}
@@ -243,7 +255,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
+          csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {(page === 'asr-transcriptions' || page === 'asr-pods') && (
