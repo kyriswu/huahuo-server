@@ -16,6 +16,7 @@ import { indexTocBytes, type CanonicalTocItem } from './canonical-toc.js';
 import { EmbeddingError } from '../../integrations/embedding.js';
 import { SearchIndexError } from '../../lib/search-index/types.js';
 import { RagIngestionRepository, type RagVersionRow } from './repository.js';
+import { fileSourceValues, lockFileSource, type FileSourceScope } from './file-source.js';
 import { DocumentPreparationError } from './document-preparation.js';
 import {ManagedDocumentExtractor,ManagedExtractionError,type SavedExtraction} from '../ingestion/document-extraction.js';
 import type {ExtractionDocument} from '../../integrations/document-extraction.js';
@@ -25,11 +26,12 @@ import type {RagStage} from './types.js';
 export class RagJobError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false, options?: { cause?: unknown }) { super(message, options); this.name = 'RagJobError'; }
 }
-type LockedVersion = Pick<RagVersionRow,'task_id'|'status'|'current_stage'|'active'|'deleted_at'|'content_hash'|'toc_status'>;
+type LockedVersion = Pick<RagVersionRow,'task_id'|'status'|'current_stage'|'active'|'deleted_at'|'content_hash'|'toc_status'|'source_key'|'source_version'>;
 type StageFields = Partial<Pick<RagVersionRow,
   'attempt_count'|'last_attempt_at'|'status'|'current_stage'|'failed_stage'|'error_code'|'error_message'|'retryable'>>;
 const canIngest = (version: LockedVersion, attempt: Attempt) =>
   version.task_id===attempt.task.id && version.active && !version.deleted_at && version.status!=='SUCCEEDED';
+const supersededVersion = () => new RagJobError('RAG_VERSION_SUPERSEDED','A newer file version is already indexed',false);
 function utf8(bytes: Uint8Array): string { try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch (error) { throw new RagJobError('RAG_TEXT_NOT_UTF8', 'Saved canonical body is not valid UTF-8', false, { cause: error }); } }
 async function readCanonicalBytes(stream: Readable): Promise<Uint8Array> {
   const parts: Buffer[] = [];let bytes=0;
@@ -60,10 +62,12 @@ export class RagIngestionJobs {
       return {digest:version.content_hash??version.id,bytes:0};
     }
     if(version.task_id!==attempt.task.id)throw new RagJobError('RAG_STALE_ATTEMPT','Source task changed');
-    if(version.deleted_at){
+    if(version.deleted_at||(!version.active&&version.status!=='SUCCEEDED')){
       const parser=(version.processing_snapshot as FileProcessingSnapshot|null)?.parser;
       if(parser&&await this.extractor.pending(attempt))await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},parser,async()=>{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');});
-      await this.cleanupVersion(attempt,version.id);return {digest:version.content_hash??version.id,bytes:0};
+      await this.cleanupVersion(attempt,version.id);
+      if(!version.deleted_at)throw supersededVersion();
+      return {digest:version.content_hash??version.id,bytes:0};
     }
     if(version.status==='SUCCEEDED'){
       if(version.toc_status==='failed'&&version.active)await this.retryToc(version,attempt);
@@ -102,13 +106,19 @@ export class RagIngestionJobs {
         }
       }
       await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies.kb).indexSource({type:'file',id:version.id,revision:canonicalHash,userId:version.user_id,workspaceId:version.workspace_id,content:canonical,format:snapshot.format},attempt,snapshot.keyword);
-      // Publication is short and fenced by the existing task lease and source record.
+      // Serialize only the visibility change for versions of this logical file.
       await transaction(this.pool,async tx=>{
-        const current=await this.lockVersion(tx,attempt,version.id);
-        if(!canIngest(current,attempt)||current.content_hash!==canonicalHash)throw new RagJobError('RAG_STALE_ATTEMPT','Source changed');
-        await tx.query("UPDATE rag_ingestion_versions SET active=false,updated_at=now() WHERE user_id=$1 AND workspace_id=$2 AND source_url=$3 AND id<>$4 AND created_at<(SELECT created_at FROM rag_ingestion_versions WHERE id=$4)",[version.user_id,version.workspace_id,version.source_url,version.id]);
-        const newer=await tx.query("SELECT id FROM rag_ingestion_versions WHERE user_id=$1 AND source_url=$2 AND created_at>(SELECT created_at FROM rag_ingestion_versions WHERE id=$3) AND active=true AND status='SUCCEEDED'",[version.user_id,version.source_url,version.id]);
-        if(newer.rowCount)throw new RagJobError('RAG_STALE_ATTEMPT','A newer source revision is already indexed');
+        const current=await this.lockVersion(tx,attempt,version.id,version);
+        if(!current.active&&!current.deleted_at)throw supersededVersion();
+        if(!canIngest(current,attempt)||current.content_hash!==canonicalHash||current.source_key!==version.source_key
+          ||current.source_version!==version.source_version)throw new RagJobError('RAG_STALE_ATTEMPT','Source changed');
+        const values=[...fileSourceValues(version),current.source_version];
+        // A later successful version still fences older attempts after it is deleted.
+        const newer=await tx.query(`SELECT 1 FROM rag_ingestion_versions WHERE user_id=$1 AND workspace_id=$2 AND source_key=$3
+          AND source_version>$4 AND status='SUCCEEDED' LIMIT 1`,values);
+        if(newer.rowCount)throw supersededVersion();
+        await tx.query(`UPDATE rag_ingestion_versions SET active=false,updated_at=now()
+          WHERE user_id=$1 AND workspace_id=$2 AND source_key=$3 AND source_version<$4 AND active`,values);
         await tx.query("UPDATE rag_ingestion_versions SET status='SUCCEEDED',current_stage='SUCCEEDED',active=true,error_code=NULL,error_message=NULL WHERE id=$1",[version.id]);
         await this.assertLease(tx,attempt);
       });
@@ -123,14 +133,17 @@ export class RagIngestionJobs {
           : new RagJobError('RAG_INGEST_FAILED',error instanceof Error?error.message:'RAG ingestion failed',true,{cause:error});
       const retired=await transaction(this.pool,async tx=>{
         const current=await this.lockVersion(tx,attempt,version.id);
-        if(current.deleted_at||!current.active)return true;
+        if(current.deleted_at||!current.active)return current;
         if(canIngest(current,attempt))await this.writeStage(tx,version.id,{
           status:'FAILED',current_stage:'FAILED',failed_stage:current.current_stage,
           error_code:mapped.code,error_message:mapped.message.slice(0,500),retryable:mapped.retryable,
         });
-        return false;
       });
-      if(retired&&mapped.code==='RAG_STALE_ATTEMPT')await this.cleanupVersion(attempt,version.id);
+      if(retired&&!retired.deleted_at&&retired.status!=='SUCCEEDED'){
+        await this.cleanupVersion(attempt,version.id);
+        throw supersededVersion();
+      }
+      if(retired?.deleted_at&&mapped.code==='RAG_STALE_ATTEMPT')await this.cleanupVersion(attempt,version.id);
       throw mapped;
     }
   }
@@ -165,8 +178,8 @@ export class RagIngestionJobs {
   }
   private async cleanupRetired(version:RagVersionRow,attempt:Attempt):Promise<void>{
     const {rows}=await this.pool.query<{id:string}>(`SELECT id FROM rag_ingestion_versions
-      WHERE user_id=$1 AND workspace_id=$2 AND source_url=$3 AND id<>$4 AND NOT active AND cleanup_status<>'ready'`,
-    [version.user_id,version.workspace_id,version.source_url,version.id]);
+      WHERE user_id=$1 AND workspace_id=$2 AND source_key=$3 AND source_version<$4 AND NOT active AND cleanup_status<>'ready'
+      ORDER BY source_version`,[...fileSourceValues(version),version.source_version]);
     for(const old of rows)await this.cleanupVersion(attempt,old.id);
   }
 
@@ -213,9 +226,10 @@ export class RagIngestionJobs {
       throw new RagJobError('RAG_STALE_ATTEMPT','Task lease lost');
   }
 
-  private async lockVersion(tx:pg.PoolClient,attempt:Attempt,id:string){
+  private async lockVersion(tx:pg.PoolClient,attempt:Attempt,id:string,source?:FileSourceScope){
     await this.assertLease(tx,attempt);
-    const version=(await tx.query<LockedVersion>(`SELECT task_id,status,current_stage,active,deleted_at,content_hash,toc_status
+    if(source)await lockFileSource(tx,source);
+    const version=(await tx.query<LockedVersion>(`SELECT task_id,status,current_stage,active,deleted_at,content_hash,toc_status,source_key,source_version
       FROM rag_ingestion_versions WHERE id=$1 AND user_id=$2 AND workspace_id=$3 FOR UPDATE`,
     [id,attempt.task.user_id,attempt.task.workspace_id])).rows[0];
     if(!version)throw new RagJobError('RAG_STALE_ATTEMPT','Source changed');

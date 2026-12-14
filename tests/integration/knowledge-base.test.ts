@@ -4,7 +4,7 @@ import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {createHash,randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
 import pg from 'pg';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {loadTestConfig as loadConfig} from '../sms-fixture.js';
@@ -91,6 +91,25 @@ async function runAssetCleanup(userId:string){
  expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
 }
 async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。'){const f=await fixture(false);const contentAsset=await assets.createContentAsset(f.scope,{title:'KB fixture',parts:{raw:body}},randomUUID());return {...f,contentAsset};}
+async function saveParsedFile(versionId:string,body:string){
+ const bytes=Buffer.from(body),uri=`phase4-${versionId}.md`;
+ await storageFor(config).put(uri,Readable.from([bytes]),'text/markdown',bytes.length);
+ await root.query(`UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,
+  status='PARSED',current_stage='PARSED' WHERE id=$1`,[versionId,uri,createHash('sha256').update(bytes).digest('hex')]);
+}
+async function finishFile(worker:RagIngestionJobs,jobId:string){
+ const attempt=await claimTask(jobId),result=await worker.execute(attempt);
+ expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
+}
+async function visibleFiles(userId:string){
+ return (await root.query<{id:string}>(`SELECT id FROM rag_ingestion_versions WHERE user_id=$1
+  AND active AND status='SUCCEEDED' AND deleted_at IS NULL ORDER BY id`,[userId])).rows.map(row=>row.id);
+}
+async function switchFileWorkspace(userId:string){
+ await root.query('UPDATE workspaces SET is_default=false WHERE user_id=$1 AND is_default',[userId]);
+ await root.query(`INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Second KB',true,$3)`,
+  [randomUUID(),userId,randomUUID()]);
+}
 async function readAssetPoints(assetId:string,userId:string):Promise<DiffPoint[]>{
  if(!process.env.TEST_MILVUS_ADDRESS)return [...memory.points.values()]
   .filter(point=>point.sourceId===assetId&&point.userId===userId)
@@ -1074,6 +1093,187 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const manual=await api.inject({method:'POST',url:'/api/v1/text-ingestions',headers:{...fixtureScopeHeaders(f.bearer),'x-idempotency-key':randomUUID()},payload:{source_type:'MANUAL_INPUT',raw_content:'手动正文保持可用'}});
    expect(manual.statusCode,manual.body).toBe(200);expect(manual.json().data.raw_content).toBe('手动正文保持可用');
   }finally{await nodes.close();await api.close();for(const row of originalNodes)await root.query('INSERT INTO processing_nodes(id,config,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5)',[row.id,JSON.stringify(row.config),row.revision,row.created_at,row.updated_at]);}
+ });
+ it.each(['same URL','renewed Resource URL'] as const)('RAG versions: only the newer %s can publish when the older write finishes late',async kind=>{
+  const {scope}=await fixture(),fileName='versions.md',mimeType='text/markdown';
+  const cfg=kind==='same URL'?config:mockOssUploadConfig(config);
+  let firstUrl='https://fixture.test/versions.md',secondUrl=firstUrl;
+  let sourceResourceId:string|undefined;
+  if(kind==='renewed Resource URL'){
+   const oss=cfg.storageAliyunOss!,host=`${oss.bucket}.${new URL(oss.endpoint).hostname}`;
+   cfg.rag={...cfg.rag,sourceAllowedHosts:[host]};
+   sourceResourceId=randomUUID();
+   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1::uuid,$2,$3,$4,3,$1::uuid,'etag:version-fixture','aliyun-oss',$5,'ready')`,[sourceResourceId,scope.userId,fileName,mimeType,oss.bucket]);
+   firstUrl=`https://${host}/${oss.keyPrefix}/${sourceResourceId}?signature=one`;
+   secondUrl=`https://${host}/${oss.keyPrefix}/${sourceResourceId}?signature=two`;
+  }
+  const repo=new RagIngestionRepository(pool,cfg),parseRunId=randomUUID();
+  const first=await repo.create(scope,{ossUrl:firstUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()});
+  if(sourceResourceId){
+   const replay=await repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()});
+   expect(replay).toMatchObject({jobId:first.jobId,documentVersionId:first.documentVersionId,reused:true});
+  }
+  const second=await repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId:randomUUID(),idempotencyKey:randomUUID()});
+  await root.query(`UPDATE rag_ingestion_versions SET created_at='2026-12-14 00:00:00+00' WHERE id=ANY($1::uuid[])`,[[first.documentVersionId,second.documentVersionId]]);
+  await saveParsedFile(first.documentVersionId,'versionrace first body');
+  await saveParsedFile(second.documentVersionId,'versionrace second body');
+  let started!:()=>void,release!:()=>void;
+  const olderEntered=new Promise<void>(resolve=>{started=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  const pipeline=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:snapshot=>{
+   const index=requireIndexKind(factory(snapshot),'keyword');
+   const upsert:KeywordIndex['upsert']=async(points,options)=>{
+    if(points[0]?.sourceId===first.documentVersionId){started();await gate;}
+    await index.upsert(points,options);
+   };
+   return {...index,upsert};
+  }}});
+  const olderAttempt=await claimTask(first.jobId);
+  const older=pipeline.execute(olderAttempt).then(()=>null,(error:unknown)=>error);
+  let newer:Promise<unknown>|undefined;
+  try{
+   await Promise.race([olderEntered,older.then(error=>{throw error??new Error('TEST_OLDER_BATCH_DID_NOT_START');})]);
+   newer=finishFile(pipeline,second.jobId).catch((error:unknown)=>error);
+   await vi.waitFor(async()=>expect(await visibleFiles(scope.userId)).toEqual([second.documentVersionId]),{interval:15,timeout:4000});
+   release();
+   const oldResult=await older;
+   expect(await newer).toBeUndefined();
+   expect(await visibleFiles(scope.userId)).toEqual([second.documentVersionId]);
+   expect(oldResult).toMatchObject({code:'RAG_VERSION_SUPERSEDED',retryable:false});
+   expect(await engine.fail(olderAttempt,'RAG_VERSION_SUPERSEDED',false)).toBe(true);
+   expect((await root.query('SELECT state,retryable FROM tasks WHERE id=$1',[first.jobId])).rows).toEqual([{state:'failed',retryable:false}]);
+   const hits=await queries.query(scope,{query:'versionrace',sourceType:'file'});
+   expect(hits.results.map(hit=>hit.documentKey)).toEqual([second.documentVersionId]);
+   if(sourceResourceId){
+    await switchFileWorkspace(scope.userId);
+    await expect(repo.create(scope,{ossUrl:secondUrl,fileName,mimeType,sourceResourceId,parseRunId,idempotencyKey:randomUUID()}))
+     .rejects.toMatchObject({code:'DOCUMENT_EXTRACTION_BATCH_CONFLICT'});
+   }
+   const deleted=await repo.action(scope,second.jobId,'delete');
+   await finishFile(pipeline,deleted.jobId);
+   expect(await visibleFiles(scope.userId)).toEqual([]);
+  }finally{release();await Promise.allSettled([older,newer]);await pipeline.close();}
+ },20_000);
+ it('RAG versions: concurrent admissions assign distinct ordered versions to one source',async()=>{
+  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
+  const input={ossUrl:'https://fixture.test/parallel.md',fileName:'parallel.md',mimeType:'text/markdown'};
+  const created=await Promise.all(Array.from({length:8},()=>repo.create(scope,{...input,idempotencyKey:randomUUID()})));
+  expect(new Set(created.map(result=>result.jobId)).size).toBe(8);
+  const {rows}=await root.query(`SELECT source_version::int AS version FROM rag_ingestion_versions
+   WHERE user_id=$1 ORDER BY source_version`,[scope.userId]);
+  expect(rows.map(row=>row.version)).toEqual([1,2,3,4,5,6,7,8]);
+  const distinct=await repo.create(scope,{...input,ossUrl:input.ossUrl+'?edition=2',idempotencyKey:randomUUID()});
+  expect((await root.query('SELECT source_version::int AS version FROM rag_ingestion_versions WHERE id=$1',[distinct.documentVersionId])).rows)
+   .toEqual([{version:1}]);
+ });
+ it.each([false,true])('RAG versions: identical URLs publish independently across a user’s workspaces (same request=%s)',async sameRequest=>{
+  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
+  const input={ossUrl:'https://fixture.test/workspace.md',fileName:'workspace.md',mimeType:'text/markdown'};
+  const first=await repo.create(scope,input);
+  await switchFileWorkspace(scope.userId);
+  const second=await repo.create(scope,sameRequest?input:{...input,idempotencyKey:randomUUID()});
+  expect(second.documentVersionId).not.toBe(first.documentVersionId);
+  await root.query(`UPDATE rag_ingestion_versions SET created_at='2026-12-13 00:00:00+00' WHERE id=$1`,[first.documentVersionId]);
+  await saveParsedFile(first.documentVersionId,'workspaceevidence first');
+  await saveParsedFile(second.documentVersionId,'workspaceevidence second');
+  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:deps});
+  try{
+   await finishFile(worker,second.jobId);
+   await finishFile(worker,first.jobId);
+   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId,second.documentVersionId].sort());
+  }finally{await worker.close();}
+ });
+ it('RAG versions: a failed replacement or deleting that candidate retains the last published version',async()=>{
+  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
+  const input={ossUrl:'https://fixture.test/replacement.md',fileName:'replacement.md',mimeType:'text/markdown'};
+  const first=await repo.create(scope,input),second=await repo.create(scope,{...input,idempotencyKey:randomUUID()});
+  await saveParsedFile(first.documentVersionId,'versionstable first');
+  await saveParsedFile(second.documentVersionId,'versionstable failed candidate');
+  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:deps});
+  const index=mockKnowledgeIndex().keyword;
+  const failing=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:()=>({...index,upsert:async()=>{throw new Error('TEST_INDEX_FAILURE');}})}});
+  try{
+   await finishFile(worker,first.jobId);
+   await expect(failing.execute(await claimTask(second.jobId))).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE'});
+   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId]);
+   const deleted=await repo.action(scope,second.jobId,'delete');
+   await finishFile(worker,deleted.jobId);
+   expect(await visibleFiles(scope.userId)).toEqual([first.documentVersionId]);
+  }finally{await Promise.all([worker.close(),failing.close()]);}
+ });
+ it('RAG versions: deletion during a replacement write fences publication of the deleted candidate',async()=>{
+  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config);
+  const input={ossUrl:'https://fixture.test/delete-candidate.md',fileName:'delete-candidate.md',mimeType:'text/markdown'};
+  const original=await repo.create(scope,input),candidate=await repo.create(scope,{...input,idempotencyKey:randomUUID()});
+  await saveParsedFile(original.documentVersionId,'deletefence published body');
+  await saveParsedFile(candidate.documentVersionId,'deletefence candidate body');
+  let enter!:()=>void,release!:()=>void;
+  const entered=new Promise<void>(resolve=>{enter=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+  const worker=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:snapshot=>{
+   const index=requireIndexKind(factory(snapshot),'keyword');
+   const upsert:KeywordIndex['upsert']=async(points,options)=>{
+    if(points[0]?.sourceId===candidate.documentVersionId){enter();await gate;}
+    await index.upsert(points,options);
+   };
+   return {...index,upsert};
+  }}});
+  let running:Promise<unknown>|undefined;
+  try{
+   await finishFile(worker,original.jobId);
+   running=worker.execute(await claimTask(candidate.jobId)).then(()=>null,(error:unknown)=>error);
+   await Promise.race([entered,running.then(error=>{throw error??new Error('TEST_CANDIDATE_DID_NOT_START');})]);
+   const deleted=await repo.action(scope,candidate.jobId,'delete');
+   release();
+   expect(await running).toBeInstanceOf(Error);
+   await finishFile(worker,deleted.jobId);
+   expect(await visibleFiles(scope.userId)).toEqual([original.documentVersionId]);
+   const hits=await queries.query(scope,{query:'deletefence',sourceType:'file'});
+   expect(hits.results.map(hit=>hit.documentKey)).toEqual([original.documentVersionId]);
+  }finally{release();if(running)await running;await worker.close();}
+ },20_000);
+ it('RAG versions: migration classifies legacy identities and retires older publications deterministically',async()=>{
+  const client=await root.connect();
+  const fixtureName='rag_probe_'+randomUUID().slice(0,8),table='public.'+fixtureName;
+  const fixtureSql=(sql:string)=>sql.replaceAll('public.rag_ingestion_versions',table)
+   .replace(/\brag_ingestion_([a-z_]+)\b/gu,(_name,suffix:string)=>`${fixtureName}_${suffix}`);
+  try{
+   await client.query('BEGIN');
+   // This schema clone and every fixture row disappear together at rollback.
+   await client.query(`CREATE TABLE ${table} (LIKE public.rag_ingestion_versions INCLUDING DEFAULTS)`);
+   await client.query(fixtureSql(`ALTER TABLE public.rag_ingestion_versions DROP COLUMN source_key, DROP COLUMN source_version,
+    ADD CONSTRAINT rag_ingestion_versions_user_id_idempotency_key_key UNIQUE (user_id,idempotency_key)`));
+   const user=randomUUID(),workspace=randomUUID(),other=randomUUID(),resource=randomUUID(),sharedBatch=randomUUID();
+   const signed='https://fixture.test/resource.md?signature=',plain='https://fixture.test/legacy.md';
+   const examples=[
+    {url:signed+'first',workspace,parserId:resource,objectKey:resource,version:1,active:false,key:`resource:${resource}`},
+    {url:signed+'second',workspace,parserId:resource,objectKey:resource,batch:sharedBatch,version:2,active:true,key:`resource:${resource}`},
+    {url:plain,workspace,version:1,active:false},
+    {url:plain,workspace,version:2,active:false,deleted:true},
+    {url:plain+'?page=2',workspace,version:1,active:true},
+    {url:plain,workspace:other,version:1,active:true},
+    {url:plain+'?legacy=ambiguous',workspace,parserId:'unknown',objectKey:resource,version:1,active:true},
+    {url:plain+'?legacy=downloaded',workspace,objectKey:resource,version:1,active:true},
+    {url:signed+'historic',workspace:other,parserId:resource,objectKey:resource,batch:sharedBatch,version:1,active:true,key:`resource:${resource}`},
+   ];
+   const expected=[];
+   for(const [i,row] of examples.entries()){
+    const id=`10000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`;
+    const snapshot={parser:{sourceResourceId:row.parserId??id,parseRunId:row.batch??randomUUID()}};
+    await client.query(`INSERT INTO ${table}
+      (id,user_id,workspace_id,idempotency_key,source_url,source_file_name,source_mime_type,source_object_key,mode,status,current_stage,
+       document_key,processing_snapshot,created_at,active,deleted_at)
+      VALUES($1::uuid,$2,$3,$1::text,$4,'legacy.md','text/markdown',$5,'plain_text','SUCCEEDED','SUCCEEDED',$1::text,$6::jsonb,
+       '2026-12-12 00:00:00+00',true,CASE WHEN $7::boolean THEN now() END)`,
+      [id,user,row.workspace,row.url,row.objectKey??null,JSON.stringify(snapshot),row.deleted??false]);
+    expected.push({id,source_key:row.key??'url:'+createHash('sha256').update(row.url).digest('hex'),version:row.version,active:row.active});
+   }
+   const migration=await readFile(new URL('../../migrations/0047_rag_file_source_versions.sql',import.meta.url),'utf8');
+   await client.query(fixtureSql(migration));
+   expect((await client.query(`SELECT id,source_key,source_version::int AS version,active FROM ${table} ORDER BY id`)).rows)
+    .toEqual(expected);
+   await expect(client.query(`UPDATE ${table} SET active=true WHERE id=$1`,[expected[0]!.id]))
+    .rejects.toMatchObject({code:'23505',constraint:`${fixtureName}_one_published_source`});
+  }finally{try{await client.query('ROLLBACK');}finally{client.release();}}
  });
  it('resumes keyword indexing and TOC from persisted external canonical Markdown',async()=>{
   const f=await fixture();const settings=config;
