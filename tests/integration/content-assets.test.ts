@@ -10,14 +10,11 @@ import {randomUUID} from 'node:crypto';
 import {buildApiServer} from '../../src/apps/api-server.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
-import type {TagExtractor} from '../../src/modules/content-assets/tag-extractor.js';
 import {loadTestConfig as loadConfig} from '../sms-fixture.js';
 import {createDependencies,poolFor} from '../../src/plugins/dependencies.js';
 import {migrate} from '../../src/db/migrate.js';
 import {ContentAssetService} from '../../src/modules/content-assets/service.js';
-import {DeterministicTagExtractor} from '../../src/modules/content-assets/tag-extractor.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
-import {TaskService} from '../../src/modules/tasks/service.js';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
@@ -28,7 +25,7 @@ import {TemporaryUploadCleaner} from '../../src/modules/storage/temporary-upload
 import {mockOssUploadConfig,MockOssStorageAdapter} from '../support/oss-upload.js';
 type GraphEdge={source:string;target:string;relationType:string;evidence?:{sharedTags?:Array<{tagName:string}>}};const edgeList=(graph:{edges:readonly unknown[]})=>graph.edges as GraphEdge[];
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;if(!migrationUrl)throw new Error('TEST_DB_REQUIRED');
-const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=new TaskEngine(worker,15000,undefined,undefined,new DeterministicTagExtractor());
+const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=new TaskEngine(worker);
 async function fixture(){
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();
  const bearer=await insertFixtureSession(root,userId,sessionId,'fixture-fixture');
@@ -36,7 +33,6 @@ async function fixture(){
  return {userId,workspaceId,bearer,scope:{userId,sessionId,traceId:randomUUID()}};
 }
 async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
-async function jobFor(contentAssetId:string){return String((await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND operation='tag_extract'",[contentAssetId])).rows[0].task_id);}
 describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>migrate(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl})));afterAll(async()=>{await Promise.all([pool.end(),root.end(),worker.end()]);});
 it('accepts once, returns the current asset and fences duplicate delivery and cross-user reads',async()=>{
  const f=await fixture(), other=await fixture();
@@ -46,7 +42,7 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   if(url.endsWith('/video')) return {title:'video',nodes:[{kind:'media' as const,id:'p1',format:'video' as const,url:'https://media.example/public.mp4'}]};
   return {title:'article',nodes:[{kind:'markdown' as const,value:raw}]};
  });
- const jobs=new LinkExtractionJobs(new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'}),new LinkExtractor({resolve}));
+ const jobs=new LinkExtractionJobs(new ContentAssetService(worker,'',cfg),new LinkExtractor({resolve}));
  const api=await buildApiServer({config:cfg});
  const path='/api/v1/link-extractions', origin='https://mp.weixin.qq.com/s';
  const headers=fixtureScopeHeaders(f.bearer);
@@ -144,7 +140,7 @@ it('uses the original URL to recover a channel icon for links saved without impo
 });
 it.each(['default','custom','retry','edit','legacy'])('generates the link outline independently: %s',async mode=>{
  const f=await fixture();
- const assets=new ContentAssetService(worker,'',{...cfg,tagExtractorProvider:'disabled'});
+ const assets=new ContentAssetService(worker,'',cfg);
  const url='https://mp.weixin.qq.com/s/abc', raw='第一句。第二句。第三句。';
  const resolve=vi.fn(async()=>({title:'文章',nodes:[{kind:'markdown' as const,value:raw}]}));
  const extract=new LinkExtractionJobs(assets,new LinkExtractor({resolve}));
@@ -155,7 +151,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
  const get=async(id:string)=>(await api.inject({url:path+'/'+id,headers})).json().data;
  const generate=vi.fn(async()=> '第一句。第二句。');
  const executor=new RecordingOutlineJobs(worker,{generate},assets);
- const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,executor,extract);
+ const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,executor,extract);
  const claim=async(id:string)=>(await runner.claim(id,randomUUID()))!;
  try {
   const custom=mode==='custom'||mode==='retry';
@@ -251,7 +247,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
  await once(upstream,'listening');
  const address=upstream.address();
  if(!address||typeof address==='string')throw new Error('LINK_IMAGE_TEST_LISTENER_MISSING');
- const workerConfig=mockOssUploadConfig({...cfg,role:'worker',tagExtractorProvider:'disabled',queuePrefix:'link-image-'+randomUUID(),
+ const workerConfig=mockOssUploadConfig({...cfg,role:'worker',queuePrefix:'link-image-'+randomUUID(),
   agentBaseUrl:'http://127.0.0.1:'+address.port});
  const storage=new StorageService(worker,workerConfig,blobs);
  const assetService=new ContentAssetService(worker,'',workerConfig);
@@ -271,7 +267,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
  const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
  const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl));
  const outline=new RecordingOutlineJobs(worker,provider,assetService,upstreamImages);
- const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,linkJobs);
+ const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,linkJobs);
  const claim=async(id:string)=>{
   const attempt=await runner.claim(id,randomUUID());
   expect(attempt).toBeTruthy();
@@ -353,8 +349,8 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
   await rm(directory,{recursive:true,force:true});
  }
 },15000);
-it('skips disabled automatic tags while preserving ContentAsset saves, content events, indexing and explicit request outcomes',async()=>{
- const u=await fixture(),settings:typeof cfg={...cfg,tagExtractorProvider:'disabled',kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};
+it('saves assets and schedules indexes without creating tag jobs',async()=>{
+ const u=await fixture(),settings:typeof cfg={...cfg,kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};
  const service=new ContentAssetService(pool,cfg.appTokenSecret!,settings);
  const created=await service.createContentAsset(u.scope,{title:'original',parts:{raw:'first body'}},randomUUID());
  const edited=await service.updateContentAsset(u.scope,created.contentAssetId,{parts:{raw:'second body'}},created.etag,randomUUID());
@@ -363,34 +359,25 @@ it('skips disabled automatic tags while preserving ContentAsset saves, content e
  expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[created.contentAssetId])).rows[0].n).toBe(0);
  expect((await root.query('SELECT count(*)::int n FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[created.contentAssetId])).rows[0].n).toBe(2);
  expect((await root.query('SELECT kind FROM tasks WHERE user_id=$1 ORDER BY kind',[u.userId])).rows.map(t=>t.kind)).toEqual(['content-asset.initial-outline','kb.content-asset-index','kb.content-asset-index']);
- const key=randomUUID();
- await expect(service.requestTagExtraction(u.scope,created.contentAssetId,key)).rejects.toMatchObject({statusCode:503,code:'TAG_PROVIDER_UNAVAILABLE'});
- expect((await root.query('SELECT count(*)::int n FROM api_idempotency WHERE key=$1',[key])).rows[0].n).toBe(0);
- settings.tagExtractorProvider='deterministic';
- const explicit=await service.requestTagExtraction(u.scope,created.contentAssetId,key);
- current=await service.updateContentAsset(u.scope,created.contentAssetId,{title:'enabled rename'},current.etag,randomUUID());
- expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[created.contentAssetId])).rows[0].n).toBe(2);
- settings.tagExtractorProvider='disabled';
- expect(await service.requestTagExtraction(u.scope,created.contentAssetId,key)).toEqual(explicit);
- await expect(service.requestTagExtraction(u.scope,created.contentAssetId,randomUUID())).rejects.toMatchObject({code:'TAG_PROVIDER_UNAVAILABLE'});
  current=await service.updateContentAsset(u.scope,created.contentAssetId,{parts:{raw:'third body'}},current.etag,randomUUID());
  expect(current.parts.raw!.contentMarkdown).toBe('third body');
- expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[created.contentAssetId])).rows[0].n).toBe(2);
+ expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[created.contentAssetId])).rows[0].n).toBe(0);
  expect((await root.query('SELECT count(*)::int n FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[created.contentAssetId])).rows[0].n).toBe(3);
- expect((await root.query('SELECT change_type FROM content_events WHERE user_id=$1 AND object_id=$2 ORDER BY cursor',[u.userId,created.contentAssetId])).rows.map(e=>e.change_type)).toEqual(['created','updated','updated','updated','updated']);
+ expect((await root.query('SELECT change_type FROM content_events WHERE user_id=$1 AND object_id=$2 ORDER BY cursor',[u.userId,created.contentAssetId])).rows.map(e=>e.change_type)).toEqual(['created','updated','updated','updated']);
 });
-it('creates ContentAsset tag jobs alongside plain-text task inputs under hash-join query plans',async()=>{
- const f=await fixture(),isolated=poolFor({...cfg,poolMax:1});
- try{
-  // One connection keeps these planner settings local to this test's service.
-  await isolated.query("SELECT set_config('enable_nestloop','off',false),set_config('enable_mergejoin','off',false)");
-  const text='plain task input is not JSON';
-  const plain=await new TaskService(isolated,cfg.appTokenSecret!).create(f.scope,{workspaceId:f.workspaceId,text},randomUUID());
-  const contentAsset=await new ContentAssetService(isolated,cfg.appTokenSecret!).createContentAsset(f.scope,{title:'mixed task inputs',parts:{raw:'readable ContentAsset body'}},randomUUID());
-  expect(contentAsset.parts.raw!.contentMarkdown).toBe('readable ContentAsset body');
-  expect((await root.query('SELECT count(*)::int n FROM content_jobs WHERE content_asset_id=$1',[contentAsset.contentAssetId])).rows[0].n).toBe(1);
-  expect((await root.query('SELECT i.body FROM task_inputs i JOIN tasks t ON t.input_id=i.id WHERE t.id=$1',[plain.task.taskId])).rows[0].body).toBe(text);
- }finally{await isolated.end();}
+it('settles a legacy tag job without changing existing labels',async()=>{
+ const u=await fixture(),asset=await makeContentAsset(u),taskId=randomUUID();
+ const manual=await contentAssets.addContentAssetTag(u.scope,asset.contentAssetId,'自定义',`"tags-${asset.contentAssetId}-0"`,randomUUID());
+ await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
+  VALUES($1,$2,'content-asset.tag-extract','content','queued','legacy-tag-fixture')`,[taskId,u.userId]);
+ const attempt=await engine.claim(taskId,randomUUID());
+ expect(attempt).not.toBeNull();
+ expect(await engine.execute(attempt!)).toBe(true);
+ expect((await root.query('SELECT state,error_code,retryable FROM tasks WHERE id=$1',[taskId])).rows[0])
+  .toEqual({state:'failed',error_code:'TASK_KIND_UNSUPPORTED',retryable:false});
+ expect(await contentAssets.contentAssetTags(u.scope,asset.contentAssetId)).toMatchObject({
+  tags:manual.tags,tagEtag:manual.tagEtag,suggestions:[],extraction:null,
+ });
 });
 it('validates folder, ContentAsset and tag relationship targets within the owning account',async()=>{
  const a=await fixture(),b=await fixture(),contentAssetA=await makeContentAsset(a),contentAssetB=await makeContentAsset(b);
@@ -551,7 +538,6 @@ it('overwrites the current part with ETag protection without storing previous bo
   {part:'germination',revision:1,content_markdown:''},{part:'outline',revision:1,content_markdown:''},{part:'raw',revision:2,content_markdown:'next'},
  ]);
 });
-it('keeps original text on tag task failure/stale revision and returns extracted tags for current revision',async()=>{const u=await fixture();const n=await contentAssets.createContentAsset(u.scope,{title:'中文项目 Alpha',parts:{raw:'这是一个中文项目资产 with mixed English',outline:'',germination:''}},randomUUID());const changed=await contentAssets.updateContentAsset(u.scope,n.contentAssetId,{parts:{raw:'最新内容 beta'}},n.etag,randomUUID());const task=(await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND content_asset_revision_id=$2",[n.contentAssetId,n.contentAssetRevisionId])).rows[0];const stale=await vi.waitFor(async()=>{const attempt=await engine.claim(task.task_id,randomUUID());expect(attempt).not.toBeNull();return attempt!;},{timeout:3000,interval:20});await engine.execute(stale!);const tags=(await root.query('SELECT count(*)::int n FROM content_asset_tags WHERE content_asset_id=$1',[n.contentAssetId])).rows[0].n;expect(tags).toBe(0);const task2=(await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND content_asset_revision_id=$2",[n.contentAssetId,changed.contentAssetRevisionId])).rows[0];const current=await vi.waitFor(async()=>{const attempt=await engine.claim(task2.task_id,randomUUID());expect(attempt).not.toBeNull();return attempt!;},{timeout:3000,interval:20});await engine.execute(current);expect((await root.query('SELECT count(*)::int n FROM content_asset_tags WHERE content_asset_id=$1',[n.contentAssetId])).rows[0].n).toBeGreaterThan(0);expect((await contentAssets.getContentAsset(u.scope,n.contentAssetId)).parts.raw!.contentMarkdown).toBe('最新内容 beta');});
 it('imports only extracted text and rejects binary formats without creating placeholder contentAssets',async()=>{
  const u=await fixture(),content='  已提取正文 😀\n\n第二段\n';
  for(const mimeType of ['text/plain','text/markdown']){
@@ -589,7 +575,6 @@ it('HTTP text imports reject file payloads, preserve replay and enforce account 
 });
 it('content navigation and explicit relations expose evidence-based graph edges',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const rel=await contentAssets.createContentAssetRelation(u.scope,a.contentAssetId,{targetContentAssetId:b.contentAssetId,relationType:'references',rationale:'explicit source'},randomUUID());expect(rel.origin).toBe('explicit');expect((await contentAssets.contentAssetRelations(u.scope,a.contentAssetId)).items).toHaveLength(1);expect((await contentAssets.navigation(u.scope,'graph')).nodes.length).toBeGreaterThanOrEqual(2);});
 it('uses only effective tags for graph edges and keeps other contentAssets unchanged after removal',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const c=await contentAssets.createContentAsset(u.scope,{title:'C',parts:{raw:'gamma',outline:'',germination:''}},randomUUID());const at=await contentAssets.replaceContentAssetTags(u.scope,a.contentAssetId,['AI','内容创作'],`"tags-${a.contentAssetId}-0"`,randomUUID());const bt=await contentAssets.replaceContentAssetTags(u.scope,b.contentAssetId,['内容创作','短视频'],`"tags-${b.contentAssetId}-0"`,randomUUID());await contentAssets.replaceContentAssetTags(u.scope,c.contentAssetId,['旅行'],`"tags-${c.contentAssetId}-0"`,randomUUID());let graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});const shared=edgeList(graph).find(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'));expect(shared).toBeTruthy();expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&(edge.source===a.contentAssetId&&edge.target===c.contentAssetId||edge.source===c.contentAssetId&&edge.target===a.contentAssetId))).toBe(false);const sharedTag=at.tags.find(x=>x.displayName==='内容创作')!;const after=await contentAssets.removeContentAssetTag(u.scope,a.contentAssetId,sharedTag.tagId,at.tagEtag,randomUUID());expect(after.tags.map(x=>x.displayName)).toEqual(['AI']);graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'))).toBe(false);expect((await contentAssets.contentAssetTags(u.scope,b.contentAssetId)).tags.map(x=>x.displayName)).toEqual(['内容创作','短视频']);expect(bt.tagSetVersion).toBe(1);});
-it('manual tag changes fence old extraction and keep suggestions separate',async()=>{const u=await fixture();const n=await contentAssets.createContentAsset(u.scope,{title:'标签素材',parts:{raw:'原始内容 alpha',outline:'',germination:''}},randomUUID());const manual=await contentAssets.replaceContentAssetTags(u.scope,n.contentAssetId,['用户标签'],`"tags-${n.contentAssetId}-0"`,randomUUID());const task=(await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND content_asset_revision_id=$2",[n.contentAssetId,n.contentAssetRevisionId])).rows[0];const attempt=await engine.claim(task.task_id,randomUUID());expect(attempt).not.toBeNull();await engine.execute(attempt!);const tags=await contentAssets.contentAssetTags(u.scope,n.contentAssetId);expect(tags.tags.map(x=>x.displayName)).toEqual(['用户标签']);expect(tags.suggestions.length).toBe(0);expect(tags.tagSetVersion).toBe(manual.tagSetVersion);const changed=await contentAssets.updateContentAsset(u.scope,n.contentAssetId,{parts:{raw:'新正文 beta'}},n.etag,randomUUID());const task2=(await root.query("SELECT task_id FROM content_jobs WHERE content_asset_id=$1 AND content_asset_revision_id=$2",[n.contentAssetId,changed.contentAssetRevisionId])).rows[0];const attempt2=await engine.claim(task2.task_id,randomUUID());await engine.execute(attempt2!);expect((await contentAssets.contentAssetTags(u.scope,n.contentAssetId)).tags.map(x=>x.displayName)).toEqual(['用户标签']);expect((await contentAssets.getContentAsset(u.scope,n.contentAssetId)).parts.raw!.contentMarkdown).toBe('新正文 beta');});
 it('HTTP tag CRUD uses tag ETags, scoped rename, replay and App navigation/search shapes',async()=>{
  const u=await fixture(),other=await fixture();const app=await buildApiServer({config:cfg});
  try{
@@ -620,47 +605,6 @@ it('serializes concurrent edits; rename affects only one contentAsset and remain
  const g=await contentAssets.navigation(u.scope,'graph');const edge=edgeList(g).find(e=>e.relationType==='co_tagged')!;expect(edge.evidence!.sharedTags!.map(t=>t.tagName)).toEqual(['第二']);
  await contentAssets.deleteContentAsset(u.scope,a.contentAssetId,a.etag,randomUUID());const after=await contentAssets.navigation(u.scope,'graph');expect(after.totalContentAssets).toBe(1);expect(edgeList(after).some(e=>e.relationType==='co_tagged')).toBe(false);
  for(const node of after.nodes)if('count' in node)expect(node.count).toBe(1);
-});
-it('re-extraction after manual edits only suggests, explicit application and duplicate completion are idempotent',async()=>{
- const u=await fixture(),n=await makeContentAsset(u);await contentAssets.replaceContentAssetTags(u.scope,n.contentAssetId,['人工'],`"tags-${n.contentAssetId}-0"`,randomUUID());
- const job=await contentAssets.requestTagExtraction(u.scope,n.contentAssetId,randomUUID());expect((await contentAssets.requestTagExtraction(u.scope,n.contentAssetId,randomUUID())).taskId).toBe(job.taskId);
- const attempt=await engine.claim(job.taskId,randomUUID());expect(await engine.execute(attempt!)).toBe(true);expect(await engine.execute(attempt!)).toBe(false);
- const view=await contentAssets.contentAssetTags(u.scope,n.contentAssetId);expect(view.tags.map(t=>t.displayName)).toEqual(['人工']);expect(view.suggestions).toHaveLength(1);
- const key=randomUUID(),suggestion=view.suggestions[0]!;const applied=await contentAssets.applyTagSuggestion(u.scope,n.contentAssetId,suggestion.suggestionId,view.tagEtag,key);
- expect(applied.tags.map(t=>t.displayName)).toEqual([...suggestion.labels].sort());expect(applied.suggestions).toHaveLength(0);
- expect(await contentAssets.applyTagSuggestion(u.scope,n.contentAssetId,suggestion.suggestionId,view.tagEtag,key)).toEqual(applied);
- expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[job.taskId])).rows[0].n).toBe(1);
-});
-it.each(['manual','revision','delete','folder'] as const)('fences tag results correctly when %s changes during extraction',async(mode)=>{
- const u=await fixture();const folder=mode==='folder'?await contentAssets.createFolder(u.scope,{displayName:'folder'},randomUUID()):null;
- const n=await contentAssets.createContentAsset(u.scope,{title:'素材',folderId:folder?.folderId,parts:{raw:'正文 alpha'}},randomUUID());
- const provider:TagExtractor={provider:'race-fixture',async extract(){
-  if(mode==='manual')await contentAssets.replaceContentAssetTags(u.scope,n.contentAssetId,[],`"tags-${n.contentAssetId}-0"`,randomUUID());
-  if(mode==='revision')await contentAssets.updateContentAsset(u.scope,n.contentAssetId,{parts:{raw:'新正文'}},n.etag,randomUUID());
-  if(mode==='delete')await contentAssets.deleteContentAsset(u.scope,n.contentAssetId,n.etag,randomUUID());
-  if(mode==='folder')await contentAssets.deleteFolder(u.scope,folder!.folderId,folder!.etag,randomUUID());
-  return {provider:this.provider,labels:['不能复活']};
- }};
- const e=new TaskEngine(worker,15000,undefined,undefined,provider),job=await jobFor(n.contentAssetId);const a=await e.claim(job,randomUUID());await e.execute(a!);
- expect((await contentAssets.contentAssetTags(u.scope,n.contentAssetId)).tags.map(t=>t.displayName)).toEqual(mode==='folder'?['不能复活']:[]);
- expect((await root.query('SELECT outcome FROM content_jobs WHERE task_id=$1',[job])).rows[0].outcome).toBe(mode==='folder'?'applied':'stale');
- expect((await root.query('SELECT count(*)::int n FROM content_asset_parts WHERE content_asset_id=$1',[n.contentAssetId])).rows[0].n).toBeGreaterThanOrEqual(3);
-});
-it('rejects tag task inputs without the current captured version',async()=>{
- const u=await fixture(),n=await makeContentAsset(u),id=await jobFor(n.contentAssetId);
- await root.query("UPDATE task_inputs SET body=(body::jsonb-'tagSetVersion')::text WHERE id=(SELECT input_id FROM tasks WHERE id=$1)",[id]);
- const attempt=await engine.claim(id,randomUUID());await engine.execute(attempt!);
- expect((await root.query('SELECT state,error_code,retryable FROM tasks WHERE id=$1',[id])).rows[0]).toMatchObject({state:'failed',error_code:'TAG_INPUT_INVALID',retryable:false});
- expect((await contentAssets.contentAssetTags(u.scope,n.contentAssetId)).tags).toEqual([]);
-});
-it('expired attempt cannot write tags/results; disabled, malformed and failed providers preserve original text',async()=>{
- const u=await fixture();
- for(const provider of [undefined,{provider:'bad-fixture',async extract(){return {provider:this.provider,labels:['ok',12]};}},{provider:'error-fixture',async extract(){throw new Error('offline');}}] as Array<TagExtractor|undefined>){
-  const n=await makeContentAsset(u),e=new TaskEngine(worker,15000,undefined,undefined,provider),id=await jobFor(n.contentAssetId),a=await e.claim(id,randomUUID());await e.execute(a!);
-  expect((await contentAssets.getContentAsset(u.scope,n.contentAssetId)).parts.raw!.contentMarkdown).toBe('正文 alpha');expect((await contentAssets.contentAssetTags(u.scope,n.contentAssetId)).tags).toEqual([]);
-  expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[id])).rows[0]).toMatchObject({state:provider?.provider==='error-fixture'?'retry_scheduled':'failed',error_code:provider?.provider==='bad-fixture'?'TAG_OUTPUT_INVALID':'TAG_PROVIDER_UNAVAILABLE'});
- }
- const n=await makeContentAsset(u),id=await jobFor(n.contentAssetId),attempt=await engine.claim(id,randomUUID());await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[id]);expect(await engine.execute(attempt!)).toBe(false);expect((await contentAssets.contentAssetTags(u.scope,n.contentAssetId)).tagSetVersion).toBe(0);
 });
 it('lists account assets with no workspace and excludes removed and foreign assets',async()=>{
  const u=await fixture(),other=await fixture();

@@ -23,7 +23,7 @@ const root = poolFor(migrationConfig);
 const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
 const workerPool = poolFor(loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL }));
 const engine = new TaskEngine(workerPool, 15000);
-const asrEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined, undefined,
+const asrEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined,
   undefined, undefined, undefined, undefined, { execute: async attempt => attempt.task.kind === funAsrTaskKind });
 let publisher: QueuePublisher, scheduler: TaskScheduler, second: TaskScheduler, prefix: string;
 const taskIds: string[] = [], workers: Worker[] = [], connections: Redis[] = [];

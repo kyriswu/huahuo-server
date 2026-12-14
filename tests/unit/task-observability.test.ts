@@ -83,7 +83,7 @@ describe('terminal observations follow the actual committed transition',()=>{
   const f=fixture();
   f.attempt.task.kind=funAsrTaskKind;
   const fail=vi.fn(async()=>true);
-  const engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics,
+  const engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics,
    {execute:async()=>false,fail});
   expect(await engine.fail(f.attempt,'TEMPORARY_PROVIDER_FAILURE',true)).toBe(true);
   expect(fail).toHaveBeenCalledExactlyOnceWith(f.attempt,'TEMPORARY_PROVIDER_FAILURE',true);
@@ -122,19 +122,19 @@ describe('terminal observations follow the actual committed transition',()=>{
  it('keeps a recorded attempt successful if either metric observer throws',async()=>{
   const f=fixture();f.recordTaskTerminal.mockImplementation(()=>{throw Error('TERMINAL_METRIC_FAILED');});
   f.recordTaskAttempt.mockImplementation(()=>{throw Error('ATTEMPT_METRIC_FAILED');});
-  const engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics);
+  const engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics);
   await expect(engine.finish(f.attempt,'committed',0)).resolves.toBe(true);expect(f.attempt.stepOutcome).toBe('recorded');
  });
  it('keeps attempt counters distinct from a deferred step and stale lease',async()=>{
   const f=fixture(),rag={execute:async()=>{throw new ParserExecutionDeferred('external',1000);}} as unknown as RagIngestionJobs;
-  const engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,rag,undefined,undefined,undefined,f.metrics);
+  const engine=new TaskEngine(f.pool,60000,undefined,undefined,rag,undefined,undefined,undefined,f.metrics);
   expect(await engine.execute(f.attempt)).toBe(false);expect(f.attempt.stepOutcome).toBe('deferred');
   expect(f.recordTaskAttempt).not.toHaveBeenCalled();expect(f.recordTaskTerminal).not.toHaveBeenCalled();
   f.setLive(false);expect(await engine.finish(f.attempt,'late',0)).toBe(false);expect(f.attempt.stepOutcome).toBe('stale');
   expect(f.recordTaskAttempt).not.toHaveBeenCalled();expect(f.recordTaskTerminal).not.toHaveBeenCalled();
  });
  it('records a retry attempt without calling it a terminal failure',async()=>{
-  const f=fixture(),engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics);
+  const f=fixture(),engine=new TaskEngine(f.pool,60000,undefined,undefined,undefined,undefined,undefined,undefined,f.metrics);
   expect(await engine.fail(f.attempt,'TEMPORARY',true)).toBe(true);expect(f.attempt.stepOutcome).toBe('retry_scheduled');
   expect(f.recordTaskAttempt).toHaveBeenCalledExactlyOnceWith(f.row.kind,'failure');expect(f.recordTaskTerminal).not.toHaveBeenCalled();
  });

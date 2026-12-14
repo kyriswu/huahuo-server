@@ -1,6 +1,6 @@
 # P06 标签化补充修订
 
-当前候选（2026-11-18）：`features.tagProvider=disabled` 时保存或编辑资产时跳过自动标签任务；显式提取在权限/归属校验后返回 `503 TAG_PROVIDER_UNAVAILABLE`，已有成功幂等 key 仍可重放。启用后对新操作恢复调度，不批量补提旧素材；手动标签、内容保存和索引照常。见[写入优化验收](../acceptance/pg-row-growth-optimization-20261118.md)。下文的 HTTP 契约使用当前资产命名。
+后台提供器配置、自动提取任务及提取与应用建议接口均已移除。用户仍可维护资产标签，标签筛选和图谱继续使用已有标签。
 
 有效标签来自 `content_asset_tags`。「我的标签」由 App 在本机记录最近用过的标签。资产图谱按当前标签关系计算。`content_asset_relations` 维护资产间的显式关系。
 
@@ -16,15 +16,13 @@
 
 | 方法/相对路径 | 输入 | 语义 |
 |---|---|---|
-| GET `/tags` | 无 | 当前集合、tagEtag/version、人工状态、待应用建议、处理/提取状态 |
+| GET `/tags` | 无 | 当前集合、tagEtag/version、人工状态、内容处理状态 |
 | POST `/tags` | `{name}` | 此篇增加一个标签，字面去重 |
 | PUT `/tags` | `{tags:[{name}]}` | 此篇替换集合，空数组表示全部移除 |
 | PATCH `/tags/:tagId` | `{name}` | 只改此篇；其他文章和旧全局标签不变 |
 | DELETE `/tags/:tagId` | `{}` | 只解除映射 |
-| POST `/tag-extractions` | `{}` | 显式重提取，活跃同版本任务复用，返回 taskId |
-| POST `/tag-suggestions/:suggestionId/apply` | `{}` | 只有正文和标签版本仍匹配的建议才能显式应用 |
 
-标签 1–24 Unicode 字符；NFKC/trim/小写去重，不做语义合并。人工最多 20 个（与 App 源码一致）；自动结果最多 5 个，允许 0 个。412 表示标签版本冲突，重读后由用户选择；幂等键重放返回原结果，同键不同请求 409。
+标签 1–24 Unicode 字符；NFKC/trim/小写去重，不做语义合并。人工最多 20 个（与 App 源码一致）。412 表示标签版本冲突，重读后由用户选择；幂等键重放返回原结果，同键不同请求 409。
 
 图谱：`GET /api/v1/content-navigation/:map`，map=`overview|graph|tags` 是同一投影。可选 `tagId|contentAssetId|cursor|maxNodes|maxEdges`，默认/最大 100 节点、200 边，每页最多 50 篇资产。无标签资产也返回，共享标签边提供 `evidence`。`totalContentAssets` 为当前授权查询的全量活跃资产数，主题 `count` 为当前账号的活跃资产数（非 revision 数）；`hasMore/nextCursor/truncated/edgesTruncated` 明确局部截断。只计算当前页资产之间的边，不生成全库两两关系。
 
@@ -32,15 +30,11 @@
 
 当前工作区搜索可用 `keyword`、`hybrid`，支持标签、来源、时间和文件夹筛选。最多返回 30 条结果，结果携带资产身份和原文所在部分。 [知识库手册](milvus.md)
 
-## 提取与原文件
+## 原文件
 
-创建/修改先提交正文与 Outbox，Worker 才提取。只有标签版本为 0 且未人工修改的首次提取可自动应用。已有有效集合或人工修改后的新提取为建议；旧集合版本、旧正文、删除/恢复生命周期及旧 attempt/lease 均不能覆盖。标签写入、任务结果和既有账本结算在同一事务，幂等完成不重复计数。
+标签接口保留空的 `suggestions` 和 `extraction` 响应字段供旧版客户端解析。历史配置中的 `features.tagProvider` 会被忽略。已有标签和历史任务记录保留。
 
-默认Admin「功能开关」中的 `features.tagProvider=disabled`，不再读取旧TAG_EXTRACTOR_PROVIDER环境项；可读材料任务失败为TAG_PROVIDER_UNAVAILABLE，无正文任务完成outcome=needs-readable-text，不调用provider。获取文章/图谱/聊天不会触发提取。开发fixture显式开启，真实LLM/Dify transport在P08才接入；P08必须结合现有调用意图/用量/未知消耗恢复机制，不能仅打开配置就付费调用。
-
-分段协调输入身份/版本/标题/正文，最多 32 段、每段 16,000 UTF-16 单元，逐段输出严格校验后按频次稳定合并最多 5 标签。超预算/不合法结果拒绝整个结果，不写部分标签；分段临时内存处理，无向量切片表。
-
-原文件先完成通用上传。在需要整理为资产的业务里，可调用 `POST /content-assets` 传入空 `parts.raw` 并引用 `resourceId`。此时资产的 `contentStatus` 为 `draft`，可手动编辑标签。`POST /content-asset-imports` 用于可编辑的纯文本和 Markdown。标签接口继续通过 `processingStatus` 返回 `ready` 或 `needs-processing`，后者表示内容尚未就绪。标签提取进度由 `extraction` 返回。 [资源上传](user-storage-layout.md) · [资产内容状态](../content-assets.md#资产内容状态)
+原文件先完成通用上传。在需要整理为资产的业务里，可调用 `POST /content-assets` 传入空 `parts.raw` 并引用 `resourceId`。此时资产的 `contentStatus` 为 `draft`，可手动编辑标签。`POST /content-asset-imports` 用于可编辑的纯文本和 Markdown。标签接口继续通过 `processingStatus` 返回 `ready` 或 `needs-processing`，后者表示内容尚未就绪。[资源上传](user-storage-layout.md) · [资产内容状态](../content-assets.md#资产内容状态)
 
 ## 历史验收 · P06 初次验收
 

@@ -52,7 +52,6 @@ export interface AppConfig {
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
-  tagExtractorProvider: 'deterministic' | 'disabled' | 'llm' | 'dify';
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };
   storageAliyunOss?: { endpoint:string; publicEndpoint?:string; region:string; bucket:string; accessKeyId:string; accessKeySecret:string; secure:boolean; timeoutMs:number; keyPrefix?:string; maxBytes:number };
   milvus: MilvusConfig;
@@ -165,7 +164,6 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const billingPolicyVersion = 'credit-policy-v1';
   const storageDriver=(env.STORAGE_DRIVER??'local') as AppConfig['storageDriver'];
   if(!['local','s3','aliyun-oss'].includes(storageDriver))fail('STORAGE_DRIVER');
-  const tagExtractorProvider:AppConfig['tagExtractorProvider']='disabled';
   const bool = (key:string, fallback:boolean): boolean => {
     const value=env[key]; if(value===undefined||value==='')return fallback;
     if(value==='true')return true; if(value==='false')return false; return fail(key);
@@ -300,7 +298,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     privacyVersion: env.PRIVACY_POLICY_VERSION ?? (appEnv === 'production' ? '' : '2026-08-20'),
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
-    storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000', tagExtractorProvider,
+    storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

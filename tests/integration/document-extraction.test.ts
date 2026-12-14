@@ -176,7 +176,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  const deps={index:(snapshot:KbSnapshot)=>realKeyword?knowledgeIndex(apiConfig,snapshot):memory.keyword,
   embedding:()=>{throw new Error('DOCUMENT_PATH_MUST_NOT_USE_EMBEDDING');},tokenizer:()=>{throw new Error('DOCUMENT_PATH_MUST_NOT_USE_MODEL_TOKENIZER');}};
  const pipeline=new RagIngestionJobs(workerPool,workerConfig,storage,{kb:deps});
- const engine=new TaskEngine(workerPool,120000,undefined,undefined,undefined,pipeline);
+ const engine=new TaskEngine(workerPool,120000,undefined,undefined,pipeline);
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();const bearer=await insertFixtureSession(root,userId,sessionId);
  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Extraction test',true,$3)",[workspaceId,userId,randomUUID()]);
  const uploads=new RedisTemporaryUploads(apiConfig),claims=new ResourceClaims(apiConfig,uploads);
@@ -210,7 +210,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   autoCallback=state!=='pending';
   const workerConfig=mockOssUploadConfig(s.workerConfig);
   const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,
    undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,chat);
   chatInputs=[];
   try {
@@ -280,7 +280,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const api=await buildApiServer({config:apiConfig});
   const assets=new ContentAssetService(s.workerPool,workerConfig.appTokenSecret!,workerConfig);
   const files=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,assets);
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
   try{
    const address=new URL(await api.listen({host:'127.0.0.1',port:0}));
    workerConfig.apiServiceBaseUrl='http://host.docker.internal:'+address.port;
@@ -335,7 +335,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const assets=new ContentAssetService(s.workerPool,config.appTokenSecret!,config);
   const api=new ContentAssetService(s.apiPool,config.appTokenSecret!,mockOssUploadConfig(s.apiConfig));
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,assets);
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
   try {
    const resourceId=randomUUID(),key=randomUUID();
    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
@@ -398,7 +398,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    return '整篇笔记的智能纲要';
   });
   const outline=new RecordingOutlineJobs(s.workerPool,{generate},assets);
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,undefined,undefined,fileJobs);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,undefined,undefined,fileJobs);
   try{
    for(const resourceId of resourceIds)await root.query(`INSERT INTO resources
     (resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
@@ -474,7 +474,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const apiAssets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const workerAssets=new ContentAssetService(s.workerPool,'',config);
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,workerAssets);
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,files);
   try{
    const resourceId=randomUUID(),objectKey=randomUUID(),ref={resourceId,usage:'original'};
    await s.storage.put(objectKey,Readable.from([pdf]),'application/pdf',pdf.length);
@@ -866,7 +866,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    s.apiConfig.rag.providerMode='disabled';s.workerConfig.rag.providerMode='disabled';
    const service=new TextIngestionService(s.apiPool,s.apiConfig),job=await service.create(s.scope,{source_type:'FILE_UPLOAD',origin_resource_uri:baseUrl+'/source.'+ext},randomUUID());
    const row=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0];
-   const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,text);
+   const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,text);
    const attempt=await s.attempt(row.current_task_id);
    expect(await s.run(attempt,engine)).toBeUndefined();const saved=(await root.query('SELECT * FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0];
    expect(sourceReads).toBe(0);expect(postCount).toBe(1);expect(requests[0]!.inputs).toEqual([{kind:'uri',uri:baseUrl+'/source.'+ext,mime_type:mime}]);
@@ -875,7 +875,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
  });
  it.each([false,true])('resumes accepted text jobs after URL expiry and allowlist removal (cancelled=%s)',async cancelled=>{
   const s=await setup('async','pending'),text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps),expiry=Math.floor(Date.now()/1000)+60;
-  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,undefined,text);
+  const engine=new TaskEngine(s.workerPool,120000,undefined,undefined,undefined,undefined,text);
   try{
    const job=await new TextIngestionService(s.apiPool,s.apiConfig).create(s.scope,{source_type:'FILE_UPLOAD',origin_resource_uri:baseUrl+`/source.md?Expires=${expiry}`},randomUUID());
    const taskId=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0].current_task_id;
