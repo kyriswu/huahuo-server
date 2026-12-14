@@ -1,0 +1,72 @@
+import { Value } from '@sinclair/typebox/value';
+import type { Redis } from 'ioredis';
+import { ComputeStatusSchema, type ComputeStatus } from '../../contracts/compute-status.js';
+import type { AckNodePoolSnapshot } from '../../integrations/funasr-compute/ack-node-pool.js';
+import type { AckNodePoolState } from './ack-pool-store.js';
+
+const statusTtlSeconds = 60;
+
+export class ComputeStatusCache {
+  private readonly key: string;
+
+  constructor(queuePrefix: string, private readonly redis?: Pick<Redis, 'get' | 'set'>, workload: 'asr' | 'document-parser' = 'asr') {
+    this.key = `${queuePrefix}:${workload}:compute-status:v1`;
+  }
+
+  async read(): Promise<ComputeStatus | null> {
+    const raw = await this.redis?.get(this.key);
+    if (!raw) return null;
+    const status: unknown = JSON.parse(raw);
+    if (!Value.Check(ComputeStatusSchema, status)) throw new Error('ASR_COMPUTE_STATUS_INVALID');
+    return status;
+  }
+
+  async publish(status: ComputeStatus): Promise<void> {
+    // This snapshot is only for the admin view. Cache failures must not affect reconciliation.
+    await this.redis?.set(this.key, JSON.stringify(status), 'EX', statusTtlSeconds).catch(() => undefined);
+  }
+}
+
+export interface AckComputeObservation {
+  pool: AckNodePoolSnapshot | null;
+  coordination: AckNodePoolState;
+  counts: { queued: number; active: number };
+  observedAt: number;
+}
+
+type AckTarget = Omit<Extract<ComputeStatus['target'], { kind: 'ack-node-pool' }>, 'name'>;
+
+function ackState({ pool, coordination, counts, observedAt }: AckComputeObservation, startupTimeoutMs: number): ComputeStatus['state'] {
+  if (!pool) return 'observation_unavailable';
+  if (coordination.desiredOperation === 0) {
+    const elapsed = observedAt - coordination.operationAt!.getTime();
+    return elapsed >= startupTimeoutMs ? 'release_timeout' : 'releasing';
+  }
+  const settled = pool.state === 'active' && pool.totalNodes === pool.desiredSize;
+  if (coordination.desiredOperation === null && pool.desiredSize === 0) {
+    if (pool.totalNodes > 0 || pool.state === 'removing') return 'releasing';
+    return !settled || counts.queued || counts.active ? 'waiting_for_capacity' : 'standby';
+  }
+  if (settled && pool.totalNodes === 1 && coordination.readyAt) {
+    if (counts.active) return 'working';
+    return counts.queued ? 'ready' : 'idle';
+  }
+  if (coordination.startupTimedOut) return 'startup_timeout';
+  if (coordination.desiredOperation === 1 && !coordination.operationAccepted && pool.desiredSize === 0) return 'request_unconfirmed';
+  return settled && pool.totalNodes === 1 ? 'warming_up' : 'provisioning';
+}
+
+export function ackComputeStatus(target: AckTarget, observation: AckComputeObservation,
+  options: { idleMs: number; startupTimeoutMs: number; submissionConcurrency?: number }): ComputeStatus {
+  const { pool, coordination, counts, observedAt } = observation;
+  const state = ackState(observation, options.startupTimeoutMs);
+  const ready = state === 'ready' || state === 'working' || state === 'idle';
+  return {
+    target: { ...target, name: pool?.name ?? null }, state, ...counts, observedAt,
+    nodes: pool ? { actual: pool.totalNodes, desired: pool.desiredSize } : null,
+    submissionSlots: ready && coordination.maxConcurrency !== null
+      ? Math.min(coordination.maxConcurrency, options.submissionConcurrency ?? Infinity) : null,
+    releaseEligibleAt: state === 'idle' && coordination.idleSince
+      ? coordination.idleSince.getTime() + options.idleMs : null,
+  };
+}
