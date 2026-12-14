@@ -8,16 +8,16 @@
 
 | 操作 | 请求与结果 |
 |---|---|
-| 进入或恢复详情 | `GET /api/v1/content-assets/{contentAssetId}` 返回 `data.insightStatus` 和可选的 `data.insightTaskId`。状态为 `idle`、`processing`、`succeeded` 或 `failed`。始终展示 `data.parts` 中 `part == "germination"` 的当前正文。 |
+| 进入深度洞察分栏 | `GET /api/v1/content-assets/{contentAssetId}/parts/germination` 返回 `data.status`、`data.taskId`、`data.error` 和 `data.contentMarkdown`。`idle` 展示生成入口，`processing` 局部轮询，`ready` 展示已保存的正文，`failed` 展示错误。 |
 | 点击洞察一下 | `POST /api/v1/content-assets/{contentAssetId}/insight` 无请求体或传 `{}`。不接受模板、用户正文或版本。新任务和进行中的任务返回 202，已有结果或需要处理的失败任务返回 200。响应为 `data.insightStatus` 和可选的 `data.taskId`。 |
-| 等待和重试 | `GET /api/v1/tasks/{taskId}` 读取 `data.task.state`、`data.task.error` 和 `data.retryActions`。允许重试时通过 `POST /api/v1/tasks/{taskId}/retry` 提交 `{}`。任务完成后刷新资产详情及 ETag。已提交 AI 的任务不能取消。 |
+| 等待和重试 | `GET /api/v1/tasks/{taskId}` 读取 `data.task.state`、`data.task.error` 和 `data.retryActions`。允许重试时通过 `POST /api/v1/tasks/{taskId}/retry` 提交 `{}`。任务完成后刷新洞察分栏及 ETag。已提交 AI 的任务不能取消。 |
 
 - `401` 表示鉴权失败。资产不存在、已删除或跨用户提交返回 `404 CONTENT_ASSET_NOT_FOUND`。
 - 正文未就绪、无可用文字或超出上限返回 `422 INSIGHT_SOURCE_INVALID`。不自动提取文件、识图、访问网址或截断正文。录音读取当前校对全文。来源上限为 50,000 个 UTF-16 码元。
-- `AI_TEMPLATE_SOURCE_CHANGED` 或 `INSIGHT_TARGET_CHANGED` 表示来源、目标或重试时的模板版本发生变化。刷新详情，有正文直接展示，仍为空可用新键再次发起。版本冲突也可能在重试请求时返回 409。
+- `AI_TEMPLATE_SOURCE_CHANGED` 或 `INSIGHT_TARGET_CHANGED` 表示来源、目标或重试时的模板版本发生变化。刷新洞察分栏，有正文直接展示，仍为空可用新键再次发起。版本冲突也可能在重试请求时返回 409。
 - 下游拒绝、缺少配置等可重试失败使用原任务，最多执行 9 次。AI 输出为空、超限或包含图片标记等无效内容时不写入，用户可用新键重新发起。
 - 超时、断连或调用中失去租约可能产生 `INSIGHT_OUTCOME_UNKNOWN`。失败满 90 秒后，资产就绪、洞察正文为空、无成功记录且未达到次数上限时，重新查询原任务可获得 `runtime.allowed=true`。用户在 App 重新进入资产详情后可点击「重试生成」。旧任务的 `retryable=false` 不需要批量更新。等待期间重试返回 `409 TASK_RETRY_NOT_ALLOWED`。生成接口始终复用原任务，由用户主动重试。
-- 提交重试时如果原任务已经成功，接口返回 `200`、原任务 ID 和结果 ID。刷新资产详情即可读取洞察。
+- 提交重试时如果原任务已经成功，接口返回 `200`、原任务 ID 和结果 ID。刷新洞察分栏即可读取结果。
 
 ## 服务端边界
 

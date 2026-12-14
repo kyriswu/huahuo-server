@@ -488,7 +488,7 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `GET/POST /content-assets/{contentAssetId}/relations` | 读取或创建资产间的显式关系，创建使用 `targetContentAssetId`。 |
 | `DELETE /content-asset-relations/{relationId}` | 按关系 ETag 删除显式关系。 |
 
-仅详情 GET 的 `data.parts` 返回数组。每项含 `part`、`title`、`partRevisionId`、`contentMarkdown`、`contentSha256`，客户端按 `part` 查找原文。隔离 PostgreSQL/Redis 的 HTTP 回归覆盖了历史缺行占位、签名图片正文的哈希、音频原文与校对后全文。Apifox 已回读核对成功响应结构及创作、音频两份完整示例。[详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
+详情 GET 的 `data.parts` 仅含 `part` 和 `title`。App 直接显示 `data.content`，用 `rawPartRevisionId` 生成纲要，按需查询 `GET /parts/outline`、`GET /parts/germination` 的 `status` 和 `contentMarkdown`。本次切换要求 App 同步更新。 [详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
 创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，缺省时从 `sourceKind` 推断。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
 

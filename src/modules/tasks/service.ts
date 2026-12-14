@@ -22,7 +22,7 @@ function hasUnknownInsightOutcome(task: TaskRow) {
  return task.kind === insightKind && task.error_code === insightOutcomeUnknown;
 }
 
-async function canRetryRuntime(tx: pg.PoolClient, task: TaskRow) {
+export async function canRetryRuntime(tx: pg.PoolClient, task: TaskRow) {
  if (task.state !== 'failed' || task.external_state !== 'none' || !supportsRuntimeRetry(task)) return false;
  // Historical unknown insights were stored with retryable=false.
  return hasUnknownInsightOutcome(task) ? canRetryUnknownInsight(tx, task) : task.retryable;

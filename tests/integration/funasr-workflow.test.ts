@@ -509,7 +509,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       },
     });
     expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [taskId])).rows).toHaveLength(1);
-    const raw = detail.json().data.parts.find((item: { part: string }) => item.part === 'raw');
+    const raw = (await api.inject({url: assetPath + '/parts/raw', headers})).json().data;
+    expect(detail.json().data.rawPartRevisionId).toBe(raw.partRevisionId);
     expect(raw.contentMarkdown).toBe(funasr.originalText);
     return raw.partRevisionId as string;
   }
@@ -828,14 +829,17 @@ describe('Xiaoyuzhou share link to transcript', () => {
       return result.result;
     }, { timeout: 10_000 });
     const detail = await env.api.inject({ url: `/api/v1/content-assets/${contentAssetId}`, headers });
-    expect(detail.json().data).toMatchObject({ assetKind: 'link', parts: expect.arrayContaining([
-      expect.objectContaining({ part: 'raw', contentMarkdown: asr.originalText }),
-    ]) });
+    expect(detail.json().data).toMatchObject({ assetKind: 'link', content: {text: asr.originalText} });
+    const readOutline = async () => (await env.api.inject({
+      url: `/api/v1/content-assets/${contentAssetId}/parts/outline`, headers,
+    })).json().data;
+    expect(await readOutline()).toMatchObject({ status: 'processing', taskId: outline.taskId });
     await vi.waitFor(async () => {
       await env.dispatchIfDue(outline.taskId);
       agent.verify();
       expect(await status()).toMatchObject({ result: { outline: { state: 'succeeded', markdown: '播客纲要' } } });
     }, { timeout: 6000 });
+    expect(await readOutline()).toMatchObject({ status: 'ready', contentMarkdown:'播客纲要', taskId: outline.taskId });
     expect(outlineInputs).toEqual([expect.objectContaining({ text: asr.originalText, stream: false })]);
     expect(download).toHaveBeenCalledTimes(1);
     expect(asr.calls.submitted).toBe(1);
@@ -1333,7 +1337,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const assetDetail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(assetDetail.statusCode, assetDetail.body).toBe(200);
     expect(assetDetail.json().data).toMatchObject({
-      contentStatus: 'ready', durationMs: '5000', parts: expect.arrayContaining([expect.objectContaining({ part: 'raw', contentMarkdown: scenario.funasr.originalText })]),
+      contentStatus: 'ready', durationMs: '5000', rawPartRevisionId: expect.any(String),
       content: { text: editedText, format: 'text', transcription: { transcriptionId: taskId, contentRevision: '1', durationMs: 4523, language: 'zh' } },
     });
     expect(assetDetail.json().data.content.transcription.segments).toEqual([

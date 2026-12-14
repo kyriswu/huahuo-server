@@ -3,7 +3,7 @@ import { kbImages } from '../../lib/kb-images.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError, transaction, type Scope, type TaskScope } from '../identity/store.js';
-import { enqueueIntent, event, hash, initialOutlineKind, linkOutlineKind, linkOutlineReference, newTaskMaxAttempts, type TaskRow } from '../tasks/model.js';
+import { enqueueIntent, event, hash, initialOutlineKind, initialOutlineReference, linkOutlineKind, linkOutlineReference, newTaskMaxAttempts, type TaskRow } from '../tasks/model.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskExecutor } from '../tasks/execution.js';
 import { readPublished } from '../ai-templates/catalog.js';
@@ -35,7 +35,7 @@ export async function enqueueInitialOutline(tx: pg.PoolClient, scope: TaskScope,
      RETURNING a.title,p.part_revision_id AS "outlineRevision",
        (a.selected_outline_run_id IS NULL AND p.content_markdown='' AND p.revision=1) AS empty`, [assetId,scope.userId]);
   if (!asset || (!imageInterpretation && raw.length > MaxSourceChars)) return;
-  await enqueueOutline(tx,scope,initialOutlineKind,'initial-outline:'+assetId+':'+rawRevision,
+  await enqueueOutline(tx,scope,initialOutlineKind,initialOutlineReference(assetId,rawRevision),
     {title:asset.title,outlineRevision:asset.empty ? asset.outlineRevision : null,...(imageInterpretation && {imageInterpretation})});
 }
 

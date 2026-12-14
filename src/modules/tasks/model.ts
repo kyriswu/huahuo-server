@@ -52,6 +52,7 @@ export const linkChildSettledSql = `t.kind='content-asset.link-extract' AND t.st
  WHERE part.link_task_id=t.id AND part.asr_task_id IS NOT NULL ORDER BY part.node_index DESC LIMIT 1
 ) IN ('succeeded','failed','cancelled')`;
 export const initialOutlineKind = 'content-asset.initial-outline';
+export const initialOutlineReference = (assetId: string, rawRevision: string) => `initial-outline:${assetId}:${rawRevision}`;
 export const extractOriginalKind = 'content-asset.extract-original';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;

@@ -6,7 +6,7 @@ import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAsset
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
 import type { InsightExecutor } from './insight-executor.js';
-import { checkInsightInput, enqueueInsight, readInsightStatus, type InsightInput } from './insight.js';
+import { checkInsightInput, enqueueInsight, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
@@ -32,6 +32,7 @@ import { listContentAssetPage } from './content-asset-list.js';
 import { linkChannelIconUrl, readLinkCards } from './link-card.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
+import { readGerminationStatus, readOutlineStatus } from './part-status.js';
 export const ASSET_TAG_PAGE_SIZE = 20;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
@@ -138,7 +139,23 @@ export class ContentAssetService {
   );
   if (!result.rowCount) throw new DomainError(404, 'FOLDER_NOT_FOUND');
  }
- private async contentAssetDto(tx: pg.PoolClient, scope: Scope, contentAssetId: string, lockedAsset?: ContentAssetRow) {
+ private async outlineSelection(tx: pg.PoolClient, userId: string, asset: ContentAssetRow) {
+  if (!asset.selected_outline_run_id) return null;
+  const {rows:[selection]} = await tx.query<OutlineSelection>(
+   `SELECT id AS "runId",item_key AS "itemKey",template_version AS "templateVersion",source_revision AS "sourceRevision"
+    FROM ai_template_runs WHERE id=$1 AND user_id=$2 AND content_asset_id=$3
+    AND scene_key='content_asset_outline' AND state='succeeded'`,
+   [asset.selected_outline_run_id,userId,asset.content_asset_id]);
+  return selection ?? null;
+ }
+ private async outlineTitle(tx: pg.PoolClient, selection: OutlineSelection | null) {
+  if (!selection) return;
+  const {rows:[template]} = await tx.query<{title:string}>(
+   'SELECT title FROM ai_outline_template_titles WHERE template_version=$1 AND item_key=$2',
+   [selection.templateVersion,selection.itemKey]);
+  return template?.title;
+ }
+ private async contentAssetDto(tx: pg.PoolClient, scope: Scope, contentAssetId: string, lockedAsset?: ContentAssetRow, requestedParts = parts) {
   const contentAsset = lockedAsset ?? await this.findContentAsset(tx, scope, contentAssetId);
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
   const folder = contentAsset.folder_id === null ? undefined : (await tx.query<{ folder_id: string }>(
@@ -146,7 +163,7 @@ export class ContentAssetService {
    [contentAsset.folder_id, scope.userId],
   )).rows[0];
   const savedParts = await tx.query(
-   'SELECT part,part_revision_id,content_markdown,content_sha256 FROM content_asset_parts WHERE content_asset_id=$1', [contentAssetId],
+   'SELECT part,part_revision_id,content_markdown,content_sha256 FROM content_asset_parts WHERE content_asset_id=$1 AND part=ANY($2::text[])', [contentAssetId,requestedParts],
   );
   const outlineSelection = contentAsset.selected_outline_run_id ? (await tx.query<OutlineSelection>(
    `SELECT id AS "runId",item_key AS "itemKey",template_version AS "templateVersion",source_revision AS "sourceRevision"
@@ -167,7 +184,7 @@ export class ContentAssetService {
    contentAssetId: contentAsset.content_asset_id, folderId: folder?.folder_id ?? null, title: contentAsset.title, state: contentAsset.state,
    contentAssetRevisionId: contentAsset.content_asset_revision_id,
    outlineSelection: outlineSelection ?? null,
-   parts: Object.fromEntries(parts.map(part => {
+   parts: Object.fromEntries(requestedParts.map(part => {
     const saved = currentParts.get(part);
     return [part, saved
      ? { partRevisionId: saved.part_revision_id, contentMarkdown: saved.content_markdown, contentSha256: saved.content_sha256 }
@@ -312,7 +329,7 @@ export class ContentAssetService {
    return {...current,processing};
   });
  }
- async getContentAsset(scope: Scope, id: string, revisionId?: string) {
+ async getContentAsset(scope: Scope, id: string, revisionId?: string, projection: 'all' | 'raw' = 'all') {
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
 
@@ -325,12 +342,8 @@ export class ContentAssetService {
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
    const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
-   const dto = await this.contentAssetDto(tx, scope, id, contentAsset);
-   const selection = dto.outlineSelection;
-   const outlineTemplateTitle = selection ? (await tx.query<{ title: string }>(
-    'SELECT title FROM ai_outline_template_titles WHERE template_version=$1 AND item_key=$2',
-    [selection.templateVersion, selection.itemKey],
-   )).rows[0]?.title : undefined;
+   const dto = await this.contentAssetDto(tx, scope, id, contentAsset, projection === 'raw' ? ['raw'] : parts);
+   const outlineTemplateTitle = await this.outlineTitle(tx,dto.outlineSelection);
    const linkCard = contentAsset.state === 'active' && contentAsset.asset_kind === 'link'
     ? (await readLinkCards(tx, scope.userId, [contentAsset.content_asset_id])).get(contentAsset.content_asset_id) : undefined;
    const ocrStatus = contentAsset.asset_kind==='image' && contentAsset.state==='active'
@@ -340,7 +353,6 @@ export class ContentAssetService {
     ...(ocrStatus && {ocrStatus}),
     outlineTemplateTitle,
     ...linkCard,
-    ...await readInsightStatus(tx, scope.userId, id, Boolean(dto.parts.germination?.contentMarkdown.trim())),
     assetKind: contentAsset.asset_kind,
     ...(contentAsset.asset_kind === 'audio' ? { durationMs: await readAudioDuration(tx, scope.userId, id) } : {}),
     contentStatus: contentAsset.processing_status,
@@ -740,12 +752,33 @@ export class ContentAssetService {
    });
   });
  }
- async contentAssetPart(scope:Scope,id:string,part:string){checkPart(part);return transaction(this.pool,async tx=>{await assertScope(tx,scope);
-  const contentAsset=await this.findContentAsset(tx,scope,id,'FOR SHARE OF asset');
-  if(!contentAsset||contentAsset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-  const row=(await tx.query('SELECT * FROM content_asset_parts WHERE content_asset_id=$1 AND part=$2',[id,part])).rows[0];if(!row)throw new DomainError(404,'CONTENT_ASSET_PART_NOT_FOUND');
-  return {contentAssetId:id,part,partRevisionId:row.part_revision_id,contentMarkdown:row.content_markdown,contentSha256:row.content_sha256,etag:contentAsset.etag};
- });}
+ async contentAssetPart(scope: Scope, id: string, part: string) {
+  checkPart(part);
+  return transaction(this.pool, async tx => {
+   await assertScope(tx,scope);
+   const asset = await this.findContentAsset(tx,scope,id,'FOR SHARE OF asset');
+   if (!asset || asset.state !== 'active') throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
+   const {rows:[row]} = await tx.query<{part_revision_id:string; content_markdown:string; content_sha256:string}>(
+    'SELECT part_revision_id, content_markdown, content_sha256 FROM content_asset_parts WHERE content_asset_id=$1 AND part=$2',
+    [id,part]);
+   if (!row && part === 'raw') throw new DomainError(404,'CONTENT_ASSET_PART_NOT_FOUND');
+   const value = {
+    contentAssetId:asset.content_asset_id, part, etag:asset.etag,
+    partRevisionId:row?.part_revision_id ?? `absent-${asset.content_asset_id}-${part}`,
+    contentMarkdown:row?.content_markdown ?? '', contentSha256:row?.content_sha256 ?? sha(''),
+   };
+   if (part === 'raw') return value;
+   const hasText = Boolean(value.contentMarkdown.trim());
+   if (part === 'germination') {
+    const state = await readGerminationStatus(tx,scope.userId,asset.content_asset_id,hasText);
+    return {...value,title:contentAssetPartTitles.germination,...state};
+   }
+   const state = await readOutlineStatus(tx,scope.userId,asset,hasText);
+   const selection = await this.outlineSelection(tx,scope.userId,asset);
+   const title = await this.outlineTitle(tx,selection) ?? contentAssetPartTitles.outline;
+   return {...value,title,...state};
+  });
+ }
  private async transitionContentAsset(tx:pg.PoolClient,scope:Scope,asset:ContentAssetStateRow,restore:boolean){
   const id=asset.content_asset_id,version=Number(asset.content_asset_revision)+1,revisionId=randomUUID();
   await tx.query(`UPDATE content_assets SET state=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,updated_at=now(),

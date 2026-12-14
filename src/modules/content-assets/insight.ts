@@ -99,15 +99,13 @@ export async function checkInsightInput(tx: pg.PoolClient, userId: string, input
 }
 
 // The successful run is the durable once-only receipt, even if the user clears the text.
-async function state(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
-  const { rows: [row] } = await tx.query<Pick<TaskRow, 'state' | 'retryable' | 'error_code' | 'attempt_no'> & {
-    id: string | null; success: string | null;
-  }>(`SELECT t.id,t.state,t.retryable,t.error_code,t.attempt_no,
+export async function readInsightStatus(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
+  const { rows: [row] } = await tx.query<TaskRow & {success: string | null}>(`SELECT t.*,
      (SELECT id FROM ai_template_runs WHERE user_id=$1 AND content_asset_id=$2
       AND scene_key='content_asset_insight' AND state='succeeded') AS success
     FROM (SELECT 1) anchor LEFT JOIN LATERAL (
-      SELECT id,state,retryable,error_code,attempt_no FROM tasks
-      WHERE user_id=$1 AND kind='content-asset.insight' AND external_reference=$3
+      SELECT * FROM tasks
+      WHERE user_id=$1 AND workspace_id IS NULL AND kind='content-asset.insight' AND external_reference=$3
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) t ON true`, [userId, id, reference(id)]);
   let result: InsightStatus;
@@ -116,11 +114,6 @@ async function state(tx: pg.PoolClient, userId: string, id: string, hasText: boo
   else if (!row?.id || row.state === 'cancelled') result = { insightStatus: 'idle' };
   else result = { insightStatus: terminal(row.state) ? 'failed' : 'processing', taskId: row.id };
   return { result, row };
-}
-
-export async function readInsightStatus(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
-  const { result } = await state(tx, userId, id, hasText);
-  return { insightStatus: result.insightStatus, ...(result.taskId ? { insightTaskId: result.taskId } : {}) };
 }
 
 export async function readInsightInput(tx: pg.PoolClient, userId: string, taskId: string): Promise<InsightInput> {
@@ -133,7 +126,7 @@ export async function readInsightInput(tx: pg.PoolClient, userId: string, taskId
 export async function assertInsightRetry(tx: pg.PoolClient, task: TaskRow) {
   const input = await readInsightInput(tx, task.user_id!, task.id);
   await checkInsightInput(tx, task.user_id!, input);
-  const { result } = await state(tx, task.user_id!, input.assetId, false);
+  const { result } = await readInsightStatus(tx, task.user_id!, input.assetId, false);
   if (result.insightStatus !== 'failed' || result.taskId !== task.id) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
 }
 
@@ -162,7 +155,7 @@ export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string
   const asset = await lockedAsset(tx, scope.userId, id);
   const target = (await tx.query<{ content_markdown: string }>(
     "SELECT content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
-  const { result, row } = await state(tx, scope.userId, id, Boolean(target?.content_markdown.trim()));
+  const { result, row } = await readInsightStatus(tx, scope.userId, id, Boolean(target?.content_markdown.trim()));
   if (result.insightStatus === 'succeeded' || result.insightStatus === 'processing') return result;
   // Recover a potentially dispatched request only via an explicit retry of its task.
   if (row?.error_code === insightOutcomeUnknown) return result;

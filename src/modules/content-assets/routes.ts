@@ -87,7 +87,7 @@ const assetKindFilters = Type.Array(Type.Object({
 });
 const linkSubtitle = Type.String({ minLength: 1, maxLength: 240, description: '识别链接时保存的原文卡片标题。' });
 const contentAssetDetail=Type.Object({
- insightStatus, insightTaskId: Type.Optional(Id),
+ rawPartRevisionId: Type.String({description:'当前原文版本，生成纲要时用作 sourceRevision。'}),
  iconUrl: Type.Optional(imageUrl),
  subtitle: Type.Optional(linkSubtitle),
  durationMs: Type.Optional(Type.String({ pattern: '^(?:0|[1-9][0-9]*)?$', description: '音频资产返回毫秒整数字符串，时长未知时返回空字符串。' })),
@@ -95,10 +95,7 @@ const contentAssetDetail=Type.Object({
  parts: Type.Array(Type.Object({
   part: Type.String({ description: '部分的稳定标识，在同一资产内唯一。' }),
   title: Type.String({ description: '分栏展示名称。outline 返回当前已保存纲要在生成时的模板名称，未关联模板时返回「纲要」。' }),
-  partRevisionId: Type.String({ description: '部分修订标识，缺少存储记录时以 absent- 开头。' }),
-  contentMarkdown: Type.String(),
-  contentSha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
- }, { additionalProperties: true }), { description: '按展示顺序返回。按 part 查找，各项可扩展。' }),
+ }, Strict), { description: '按展示顺序返回分栏标识和名称。' }),
  ocrStatus:Type.Optional(Type.Union([Type.Literal('processing'),Type.Literal('succeeded'),Type.Literal('no_text'),Type.Literal('failed')],
   {description:'图片解读进度。succeeded 表示正文已写回，no_text 适用于历史单图 OCR 结果。'})),
  processing:Type.Optional(AssetProcessingSchema),assetKind:AssetKindSchema,contentStatus:ContentStatusSchema,content:Type.Union([ContentAssetDisplayContentSchema,Type.Null()]),
@@ -116,6 +113,19 @@ const contentAssetListItem=Type.Object({
  createdAt:Type.String({format:'date-time'}),updatedAt:Type.String({format:'date-time'}),preview:Type.String({maxLength:CONTENT_ASSET_PREVIEW_LENGTH}),
 },Strict);
 const tag=Type.Object({tagId:Id,displayName:Type.String(),normalizedName:Type.String(),source:Type.Union([Type.Literal('manual'),Type.Literal('extracted')])},Strict);
+const partFields = {
+ contentAssetId: Id, part: Type.String(), etag: Type.String(), partRevisionId: Type.String(),
+ contentMarkdown: Type.String(), contentSha256: Type.String({pattern:'^[a-f0-9]{64}$'}),
+};
+const partView = Type.Union([
+ Type.Object({...partFields,part:Type.Literal('raw')},Strict),
+ Type.Object({
+  ...partFields,part:Type.Union([Type.Literal('outline'),Type.Literal('germination')]),title:Type.String(),
+  status:Type.Union(['idle','pending','processing','ready','failed','skipped'].map(status=>Type.Literal(status))),
+  taskId:Type.Union([Id,Type.Null()]),
+  error:Type.Union([Type.Null(),Type.Object({code:Type.String(),message:Type.String(),retryable:Type.Boolean()},Strict)]),
+ },Strict),
+]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
  registerRecorderSyncRoutes(app,contentAssets);
@@ -201,19 +211,19 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   preHandler:guard,schema:{params:contentAssetParams,querystring:Type.Object({revisionId:Type.Optional(Type.String())},Strict),response:{200:Envelope(contentAssetDetail),...errors}},
  },async req=>{
   const owner=scope(req);
-  const {audioTranscript,linkPlatform,outlineTemplateTitle,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId);
+  const {audioTranscript,linkPlatform,outlineTemplateTitle,...asset}=await contentAssets.getContentAsset(owner,req.params.contentAssetId,req.query.revisionId,'raw');
   const view=await contentAssetView(req,asset);
   const titles = { ...contentAssetPartTitles, outline: outlineTemplateTitle ?? contentAssetPartTitles.outline };
-  const parts = Object.entries(titles).map(([part, title]) => ({ part, title, ...view.parts[part]! }));
+  const parts = Object.entries(titles).map(([part, title]) => ({ part, title }));
   const display = await contentAssetDetailView(storage,owner,view,audioTranscript,linkPlatform);
-  return success({...view,parts,...display},req.id);
+  return success({...view,rawPartRevisionId:asset.parts.raw!.partRevisionId,parts,...display},req.id);
  });
  app.patch('/api/v1/content-assets/:contentAssetId',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()])),parts:Type.Optional(Type.Record(Type.String(),Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS}))),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64),anchor:Type.Optional(Type.String()),alt:Type.Optional(Type.String())},{additionalProperties:false})) )},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssetView(req,await contentAssets.updateContentAsset(scope(req),p.contentAssetId,req.body as Record<string, unknown>,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.delete('/api/v1/content-assets/:contentAssetId',{preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssets.deleteContentAsset(scope(req),p.contentAssetId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!),req.id);});
  app.post('/api/v1/content-assets/:contentAssetId/restore',{preHandler:guard,schema:{params:contentAssetParams,body:Type.Object({},Strict),querystring:empty,response:{200:Envelope(Type.Any()),...errors}}},async req=>{const p=req.params as {contentAssetId:string};return success(await contentAssets.deleteContentAsset(scope(req),p.contentAssetId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,true),req.id);});
  app.put('/api/v1/content-assets/:contentAssetId/parts/:part',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),body:Type.Object({contentMarkdown:Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS})},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};const b=req.body as {contentMarkdown:string};return success(await contentAssetView(req,await contentAssets.putContentAssetPart(scope(req),p.contentAssetId,p.part,b.contentMarkdown,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.post('/api/v1/content-assets/batch-move',{preHandler:guard,schema:{body:Type.Object({folderId:Type.Union([Id,Type.Null()]),contentAssets:Type.Array(Type.Object({contentAssetId:Id,etag:Text(200)},Strict),{minItems:1,maxItems:100})},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const b=req.body as {folderId:string|null;contentAssets:Array<{contentAssetId:string;etag:string}>};return success(await contentAssets.moveContentAssets(scope(req),b.folderId,b.contentAssets,idempotencyKey(req,'required')!),req.id);});
- app.get('/api/v1/content-assets/:contentAssetId/parts/:part',{preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};return success(await contentAssetPartImageView(storage,scope(req),await contentAssets.contentAssetPart(scope(req),p.contentAssetId,p.part)),req.id);});
+ app.get('/api/v1/content-assets/:contentAssetId/parts/:part',{preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),querystring:empty,response:{200:Envelope(partView),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};return success(await contentAssetPartImageView(storage,scope(req),await contentAssets.contentAssetPart(scope(req),p.contentAssetId,p.part)),req.id);});
  app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(Text(32),{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>success(await contentAssets.search(scope(req),req.body as Parameters<ContentAssetService['search']>[1]),req.id));
  app.get<{Querystring: {cursor?: string}}>('/api/v1/asset-tags', {
   preHandler: guard,

@@ -418,9 +418,12 @@ describe('AI template configuration against isolated PostgreSQL', () => {
       const updated = response.json().data;
       expect(updated.outlineSelection).toEqual(saved.selection);
       expect(updated.parts.outline.contentMarkdown).toBe(saved.markdown);
+      expect(await read('/parts/outline')).toMatchObject({
+        part: 'outline', title: saved.title, contentMarkdown: saved.markdown, status: 'ready', etag: updated.etag,
+      });
       expect(await read()).toMatchObject({
         outlineSelection: saved.selection, etag: updated.etag,
-        parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: saved.title, contentMarkdown: saved.markdown })]),
+        parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: saved.title })]),
       });
       return updated;
     };
@@ -428,7 +431,9 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const defaultParts = [
       { part: 'raw', title: '内容' }, { part: 'outline', title: '纲要' }, { part: 'germination', title: '深度洞察' },
     ];
-    expect((await read()).parts).toMatchObject(defaultParts);
+    expect((await read()).parts).toEqual(defaultParts);
+    expect(await read()).toMatchObject({rawPartRevisionId: input.sourceRevision, contentStatus:'ready'});
+    expect(await read('/parts/outline')).toMatchObject({status:'processing',taskId:expect.any(String),error:null});
     const meeting = await run('work_meeting', '工作会议');
     expect(await read()).toMatchObject({ etag: asset.etag, outlineSelection: null, parts: defaultParts });
     const key = randomUUID();
@@ -436,7 +441,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const review = await run('personal_review', '个人复盘');
     expect(review.markdown).not.toBe(meeting.markdown);
     expect((await read()).parts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ part: 'outline', title: meeting.title, contentMarkdown: meeting.markdown }),
+      expect.objectContaining({ part: 'outline', title: meeting.title }),
     ]));
     expect((await select(meeting.selection.runId, asset.etag, key)).json().data.etag).toBe(first.etag);
     const conflict = await select(review.selection.runId, asset.etag, key);
@@ -477,7 +482,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
     expect(await read()).toMatchObject({
       etag: changed.etag, outlineSelection: review.selection,
-      parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: review.title, contentMarkdown: review.markdown })]),
+      parts: expect.arrayContaining([expect.objectContaining({ part: 'outline', title: review.title })]),
     });
     expect(fakeCalls).toHaveLength(calls);
 

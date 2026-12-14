@@ -1,3 +1,9 @@
+## 资产详情分栏查询（2026-12-14）
+
+先更新并回读花火AI main 的[资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)响应、三份完整示例和关联说明。已新增并回读[读取资产纲要](https://app.apifox.com/project/8965877/apis/api-548131308)与[读取资产深度洞察](https://app.apifox.com/project/8965877/apis/api-548131309)的独立 GET 条目，核对了 12 份响应示例。同步更新了 11 个原接口的相关说明或字段定义。正文请求只加载 raw，App 用 rawPartRevisionId 标识原文版本，纲要与深度洞察分别查询和轮询。[分栏契约](content-assets.md#详情页按分栏加载) · [App 核对](app-reference.md)
+
+Node 26.11.0 类型检查、相关 ESLint 和 1,626 项单元与契约测试通过。隔离 PostgreSQL、Redis 全量运行通过 718 项，跳过 10 项，录音重试的活动分配唯一约束和调度队列数量断言各失败一次。FunASR 工作流 43 项通过。按 CI 的 rest 分组另起隔离环境复跑通过 677 项，跳过 10 项，包含上面两项。生成服务使用本地替身，未运行 Flutter。
+
 ## 录音卡转写超时后的手动重试（2026-12-14）
 
 资产列表、详情、录音入库回执和重试提交共用[录音状态判断](../src/modules/funasr/recording-status.ts)。测试环境只读核对的 6 条历史录音均符合[重试条件](runbooks/funasr-compute.md)，其中 1 条有远端任务号。只验证状态，未发起真实重试。0045 只授予 API 读取算力分配状态列的权限，无需修改历史任务或重新上传原音。
