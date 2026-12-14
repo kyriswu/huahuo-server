@@ -1,4 +1,5 @@
 import type { Attempt } from './execution.js';
+import type { BindWorkerTasks } from '../../apps/worker-task-bindings.js';
 import { VoiceprintDispatch } from '../voiceprint/dispatch.js';
 import { cleanDeletedChats } from '../chat/cleanup.js';
 import { ChatJobs } from '../chat/jobs.js';
@@ -58,6 +59,7 @@ export class TaskWorkers {
   pool: pg.Pool,
   config: AppConfig,
   private readonly rag: TaskExecutor & { close(): Promise<void> },
+  bindTasks: BindWorkerTasks,
   metrics?: TaskMetrics,
   private readonly logger?: FastifyBaseLogger,
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> },
@@ -86,7 +88,12 @@ export class TaskWorkers {
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
-  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
+  const resolveTask=bindTasks(pool,{
+   storage:new StorageJobs(pool,storageFor(config),config),rag:this.rag,contentAssetIndex:this.contentAssetIndex,
+   textIngestion:this.textIngestion,node:this.nodeJobs,asr,outline,links:linkJobs,video:videoJobs,
+   fileExtraction:this.fileExtraction,voiceprints:voiceprints?.jobs,positioning,chat:this.chat,
+  });
+  const makeEngine=()=>new TaskEngine(pool,config.taskLeaseMs,{billing:new BillingService(pool,config),metrics,asr,resolveTask});
   const runAttempt = (engine: TaskEngine, a: Attempt) => {
     return withTaskTrace(a,async()=>{
     const startedAt = performance.now();

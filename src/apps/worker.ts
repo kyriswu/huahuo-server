@@ -18,6 +18,7 @@ import { FunAsrStore } from '../modules/funasr/store.js';
 import { RagIngestionJobs } from '../modules/rag/jobs.js';
 import { storageFor } from '../modules/storage/port.js';
 import { TaskWorkers } from '../modules/tasks/queue.js';
+import { workerTaskBindings } from './worker-task-bindings.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
 import type { Dependencies } from '../plugins/dependencies.js';
 import { VoiceprintJobs } from '../modules/voiceprint/jobs.js';
@@ -92,7 +93,7 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion);
   const match = new VoiceprintMatchJobs(pool, store, storage, config.storageDriver, storageBucket, association);
   const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
-  return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck, undefined, voice && {
+  return new TaskWorkers(pool, config, rag, workerTaskBindings, metrics, logger, asr, documentAck, undefined, voice && {
     jobs: {
       execute: (attempt, engine) => attempt.task.kind === voiceprintMatchKind
         ? match.execute(attempt, engine)

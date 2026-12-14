@@ -7,6 +7,7 @@ import { TaskService } from '../../src/modules/tasks/service.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { workerTaskBindings } from '../../src/apps/worker-task-bindings.js';
 import { insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
@@ -158,7 +159,7 @@ it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on c
   const finished = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0, closed = false;
   const workers = new TaskWorkers(workerPool, workerConfig, { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); },
-    close: async () => undefined }, undefined, undefined, {
+    close: async () => undefined }, workerTaskBindings, undefined, undefined, {
     execute: async () => false,
     collect: async signal => {
       calls++;

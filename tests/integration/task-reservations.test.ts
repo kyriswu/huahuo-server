@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -6,7 +7,6 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { BillingService } from '../../src/modules/billing/service.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
 import { lockOwnedAttemptTx } from '../../src/modules/tasks/lifecycle.js';
@@ -28,7 +28,7 @@ const root = poolFor(migrationConfig), api = poolFor(config('api-server')),
 const billing = new BillingService(api, config('api-server'));
 const tasks = new TaskService(api, env.APP_TOKEN_SECRET, billing);
 const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
-const engine = new TaskEngine(worker, 60000, new BillingService(worker, config('worker')));
+const engine = createTestTaskEngine(worker, 60000, { billing: new BillingService(worker, config('worker')) });
 
 async function fixture(options: {
   state?: TaskState; attempt?: number; maxAttempts?: number; external?: TaskRow['external_state'];
@@ -134,7 +134,7 @@ it.each([
 });
 
 it('Worker exhaustion and final failure use the same release even without a BillingService instance', async () => {
-  const noBilling = new TaskEngine(worker, 60000);
+  const noBilling = createTestTaskEngine(worker, 60000);
   const exhausted = await fixture({ attempt: 3 });
   expect(await noBilling.claim(exhausted.id, randomUUID())).toBeNull();
   expect(await snapshot(exhausted)).toMatchObject({ task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1 });
@@ -341,7 +341,7 @@ it('does not resurrect an expired lease after a heartbeat waits for a row lock',
   const blocker=await api.connect(),sender=await worker.connect();
   const pid=(await sender.query('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
   await blocker.query('BEGIN');await blocker.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[f.id]);
-  const heartbeat=new TaskEngine({query:sender.query.bind(sender)} as unknown as pg.Pool,60000).heartbeat(a);
+  const heartbeat=createTestTaskEngine({query:sender.query.bind(sender)} as unknown as pg.Pool, 60000).heartbeat(a);
   try{
     await vi.waitFor(async()=>{expect((await root.query('SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND NOT granted) waiting',[pid])).rows[0]!.waiting).toBe(true);},{timeout:1000,interval:10});
     expect((await root.query('SELECT lease_until>clock_timestamp() AS live FROM tasks WHERE id=$1',[f.id])).rows[0]!.live).toBe(true);

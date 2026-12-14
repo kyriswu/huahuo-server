@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'bullmq';
@@ -9,7 +10,6 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { ProcessingNodeJobs } from '../../src/modules/processing-nodes/jobs.js';
 import { enqueueIntent, funAsrTaskKind, funAsrTaskReference, type TaskRow } from '../../src/modules/tasks/model.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskScheduler, type Delivery } from '../../src/modules/tasks/scheduler.js';
 import { deferTaskAttemptTx, wakeExternalTaskTx } from '../../src/modules/tasks/external-continuation.js';
@@ -25,9 +25,8 @@ const root = poolFor(migrationConfig);
 const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
 const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
 const workerPool = poolFor(workerConfig);
-const engine = new TaskEngine(workerPool, 15000);
-const asrEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined,
-  undefined, undefined, undefined, undefined, { execute: async attempt => attempt.task.kind === funAsrTaskKind });
+const engine = createTestTaskEngine(workerPool, 15000);
+const asrEngine = createTestTaskEngine(workerPool, 15000, { asr: { execute: async attempt => attempt.task.kind === funAsrTaskKind } });
 let publisher: QueuePublisher, scheduler: TaskScheduler, second: TaskScheduler, prefix: string;
 const taskIds: string[] = [], workers: Worker[] = [], connections: Redis[] = [];
 
@@ -288,7 +287,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const id = await task(true, 'processing.node-start'), nodeId = randomUUID();
     const requestId = 'manual:' + id;
     const nodeJobs = new ProcessingNodeJobs(workerPool, workerConfig);
-    const nodeEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined, undefined, undefined, nodeJobs);
+    const nodeEngine = createTestTaskEngine(workerPool, 15000, { node: nodeJobs });
     const worker = manualWorker();
     try {
       await root.query('UPDATE tasks SET external_reference=$2,created_at=now() WHERE id=$1', [id, 'node-start:' + nodeId]);

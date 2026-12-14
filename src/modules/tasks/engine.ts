@@ -1,52 +1,31 @@
 import type { VoiceprintCapabilities } from '../voiceprint/dispatch.js';
-import type { ChatJobs } from '../chat/jobs.js';
-import { chatKind } from '../chat/model.js';
-import type { LinkExtractionJobs } from '../content-assets/link-import.js';
-import type { AssetFileExtractionJobs } from '../content-assets/file-extraction.js';
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
-import { RecordingOutlineJobs, failRecordingOutlineRun } from '../funasr/recording-outline.js';
+import { failRecordingOutlineRun } from '../funasr/recording-outline.js';
 import { recordingOutlineKind } from '../funasr/recording-status.js';
-import type { TextIngestionJobs } from '../text-ingestion/jobs.js';
 import type pg from 'pg';
-import type { StorageJobs } from '../storage/jobs.js';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type TaskRow, hash, event, enqueueIntent, retryDelay,positioningKind,extractOriginalKind,initialOutlineKind,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask,videoPreparationKind } from './model.js';
+import { type TaskRow, event, enqueueIntent, retryDelay,positioningKind,initialOutlineKind,insightKind,linkExtractionKind,linkChildSettledSql,linkOutlineKind,parserRequestId,funAsrTaskKind,isFunAsrTask } from './model.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
-import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
-import type { Attempt, ExternalTaskExecutor, TaskExecutor, TaskStepOutcome } from './execution.js';
-import type { ContentAssetIndexJobs } from '../ingestion/jobs.js';
+import type { Attempt, ExternalTaskExecutor, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
 import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
-import { allowPositioningRetry, type PositioningJobs } from '../basic-positioning/jobs.js';
-import type { VoiceprintJobs } from '../voiceprint/jobs.js';
+import { allowPositioningRetry } from '../basic-positioning/jobs.js';
 import { enrollmentKind, voiceprintMatchKind } from '../voiceprint/model.js';
-import type { VideoTranscriptionJobs } from './video-transcription-jobs.js';
 export type { Attempt, TaskStepOutcome } from './execution.js';
+export interface TaskEngineOptions {
+ billing?: Pick<BillingService,'commitReservationTx'>;
+ metrics?: TaskMetrics;
+ asr?: Pick<ExternalTaskExecutor,'fail'>;
+ resolveTask?: TaskResolver;
+}
+
 export class TaskEngine {
- constructor(
-  readonly pool: pg.Pool,
-  readonly leaseMs = 15000,
-  readonly billing?: BillingService,
-  readonly storage?: StorageJobs,
-  readonly rag?: TaskExecutor,
-  readonly contentAssetIndex?: ContentAssetIndexJobs,
-  readonly textIngestion?: TextIngestionJobs,
-  readonly nodeJobs?: ProcessingNodeJobs,
-  readonly metrics?: TaskMetrics,
-  readonly asr?: ExternalTaskExecutor,
-  readonly recordingOutline: Pick<RecordingOutlineJobs,'execute'> = new RecordingOutlineJobs(pool),
-  readonly linkJobs?: LinkExtractionJobs,
-  readonly video?: Pick<VideoTranscriptionJobs,'execute'>,
-  readonly fileExtraction?: Pick<AssetFileExtractionJobs,'execute'>,
-  readonly voiceprints?: Pick<VoiceprintJobs,'execute'>,
-  readonly positioning?: Pick<PositioningJobs,'execute'>,
-  readonly chat?: Pick<ChatJobs,'execute'>,
- ){}
- private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.metrics,()=>transaction(this.pool,operation));}
- private recordAttempt(kind:string,result:TaskResult){try{this.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
+ constructor(readonly pool:pg.Pool,readonly leaseMs=15000,private readonly options:TaskEngineOptions={}){}
+ private transaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.options.metrics,()=>transaction(this.pool,operation));}
+ private recordAttempt(kind:string,result:TaskResult){try{this.options.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
  async claim(id:string,owner:string,skipVoiceprint=false):Promise<Attempt|null>{return this.transaction(async tx=>{
   const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t WHERE id=$1 AND available_at<=now()
    AND queue<>'voiceprint' AND (NOT $4::boolean OR kind<>$5)
@@ -57,7 +36,7 @@ export class TaskEngine {
     (kind='processing.node-start' AND external_reference LIKE 'node-start:%') OR
     (${linkChildSettledSql}) OR
     kind=$2))
-  ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.asr),skipVoiceprint,enrollmentKind]);
+  ) FOR UPDATE`,[id,funAsrTaskKind,Boolean(this.options.asr),skipVoiceprint,enrollmentKind]);
   return r.rows[0] ? this.claimLocked(tx,r.rows[0],owner) : null;
  });}
  async claimVoiceprint(owner: string, weight: number, ceiling: number, capabilities: VoiceprintCapabilities): Promise<Attempt | null> {
@@ -151,11 +130,11 @@ export class TaskEngine {
   const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
   await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
   await finalizeTaskTx(tx,t,{state:'succeeded',resultId},async()=>{
-   if(this.billing&&t.reservation_id)await this.billing.commitReservationTx(tx,t.reservation_id);
+   if(this.options.billing&&t.reservation_id)await this.options.billing.commitReservationTx(tx,t.reservation_id);
   });return true;
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
  async fail(a:Attempt,code:string,retryable:boolean){
-  if(a.task.kind===funAsrTaskKind&&this.asr?.fail)return this.asr.fail(a,code,retryable);
+  if(a.task.kind===funAsrTaskKind&&this.options.asr?.fail)return this.options.asr.fail(a,code,retryable);
   const outcome=await this.transaction(async tx=>{
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return {applied:false,result:null,stepOutcome:'stale' as TaskStepOutcome};
   if(t.kind===insightKind){
@@ -209,58 +188,9 @@ export class TaskEngine {
   try{const result=await this.executeOwned(a);a.stepOutcome??='stale';return result;}catch(error){if(error instanceof ParserExecutionDeferred)return this.defer(a,error.delayMs);throw error;}
  }
  private async executeOwned(a:Attempt){
-  if(a.task.kind===insightKind){
-   // Legacy queued work has no live request scope. The owner can retry via API.
-   return this.fail(a,'AUTH_SESSION_EXPIRED',true);
-  }
-  if(a.task.kind===chatKind){
-   if(!this.chat)return this.fail(a,'CHAT_WORKER_UNAVAILABLE',false);
-   return this.chat.execute(a,this);
-  }
-  if(a.task.kind===positioningKind){
-   if(!this.positioning)return this.fail(a,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',false);
-   return this.positioning.execute(a,this);
-  }
-  if(a.task.kind===enrollmentKind || a.task.kind===voiceprintMatchKind){
-   if(!this.voiceprints)return this.fail(a,'VOICEPRINT_SERVICE_UNAVAILABLE',false);
-   return this.voiceprints.execute(a,this);
-  }
-  if(a.task.kind===videoPreparationKind){
-   if(!this.video)return this.fail(a,'VIDEO_WORKER_NOT_CONFIGURED',false);
-   return this.video.execute(a,this);
-  }
-  if(a.task.kind===linkExtractionKind){
-   if (!this.linkJobs) throw new Error('LINK_WORKER_NOT_CONFIGURED');
-   return this.linkJobs.execute(a,this);
-  }
-  if(a.task.kind===funAsrTaskKind){
-   if(!this.asr)throw new Error('FUNASR_WORKER_NOT_CONFIGURED');
-   return this.asr.execute(a);
-  }
-  if(a.task.kind===initialOutlineKind||a.task.kind===recordingOutlineKind||a.task.kind===linkOutlineKind){
-   const result=await this.recordingOutline.execute(a);
-   return this.finish(a,result.digest,result.bytes,result.apply);
-  }
-  if(a.task.kind===extractOriginalKind){
-   if (!this.fileExtraction) return this.fail(a,'FILE_EXTRACTION_NOT_CONFIGURED',false);
-   const result=await this.fileExtraction.execute(a);
-   return this.finish(a,result.digest,result.bytes,result.apply);
-  }
-  if(a.task.kind==='processing.node-start'&&this.nodeJobs){const result=await this.nodeJobs.execute(a);return this.finish(a,result.digest,result.bytes);}
-  if(a.task.kind==='text.ingest'&&this.textIngestion){const result=await this.textIngestion.execute(a);return this.finish(a,result.digest,result.bytes,result.apply);}
-  if(a.task.kind.startsWith('storage.')&&this.storage){const result=await this.storage.execute(a);return this.finish(a,result.digest,result.bytes);}
-  if(a.task.kind==='kb.content-asset-cleanup'&&this.contentAssetIndex){const result=await this.contentAssetIndex.executeCleanup(a);return this.finish(a,result.digest,result.bytes);}
-  if(['rag.document-ingest','rag.toc-refresh','rag.document-cleanup'].includes(a.task.kind)&&this.rag){const result=await this.rag.execute(a);return this.finish(a,result.digest,result.bytes);}
-  if(a.task.kind==='kb.content-asset-index'&&this.contentAssetIndex){const result=await this.contentAssetIndex.execute(a);return this.finish(a,result.digest,result.bytes);}
-  if(a.task.kind==='demo.digest'){
-   const r=await this.pool.query('SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id=$3',[a.task.input_id,a.task.user_id,a.task.workspace_id]);
-   if(!r.rows[0])return this.fail(a,'INPUT_UNAVAILABLE',false);
-   const body=String(r.rows[0].body);return this.finish(a,hash(body),Buffer.byteLength(body));
-  }
-  if(a.task.kind==='maintenance.check'){
-   const r=await this.pool.query("SELECT count(*)::int AS n FROM tasks WHERE state='failed'");
-   return this.finish(a,hash(JSON.stringify({failedTasks:r.rows[0].n})),0);
-  }
-  return this.fail(a,'TASK_KIND_UNSUPPORTED',false);
+  const handler=this.options.resolveTask?.(a.task.kind);
+  if(!handler)return this.fail(a,'TASK_KIND_UNSUPPORTED',false);
+  const result=await handler(a,this);
+  return typeof result==='boolean'?result:this.finish(a,result.digest,result.bytes,result.apply);
  }
 }

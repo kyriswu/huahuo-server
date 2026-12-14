@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -9,7 +10,6 @@ import { ContentAssetService } from '../../src/modules/content-assets/service.js
 import { persistAudioTranscript } from '../../src/modules/funasr/transcript-data.js';
 import { FunAsrTranscripts } from '../../src/modules/funasr/transcript.js';
 import { transaction } from '../../src/modules/identity/store.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -64,7 +64,7 @@ const agent = createServer(async (request, reply) => {
 });
 
 let server: Awaited<ReturnType<typeof buildApiServer>>;
-const engine = new TaskEngine(worker);
+const engine = createTestTaskEngine(worker);
 beforeAll(async () => {
   await migrate(migrator);
   agent.listen(0, '127.0.0.1');

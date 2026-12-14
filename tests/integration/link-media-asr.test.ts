@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
@@ -11,7 +12,6 @@ import { enqueueVoiceprintMatch } from '../../src/modules/voiceprint/match-jobs.
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { LocalStorageAdapter } from '../../src/modules/storage/port.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { linkExtractionKind, type TaskRow } from '../../src/modules/tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../../src/modules/tasks/reservations.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -55,7 +55,7 @@ async function executeChild(child: string, fetchImpl: typeof fetch = async () =>
     new FunAsrClient({ apiToken:env.FUNASR_API_TOKEN,fetchImpl }),
     new LocalStorageAdapter(workerConfig.storageLocalRoot),'local',undefined,
     new FunAsrStore(worker,new ContentAssetService(worker,env.APP_TOKEN_SECRET,workerConfig)),billing);
-  const engine = new TaskEngine(worker,15000,billing,undefined,undefined,undefined,undefined,undefined,undefined,asr);
+  const engine = createTestTaskEngine(worker, 15000, { billing: billing, asr: asr });
   const attempt = await engine.claim(child,randomUUID());
   expect(await engine.execute(attempt!)).toBe(true);
 }

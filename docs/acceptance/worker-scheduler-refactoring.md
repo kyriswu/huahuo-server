@@ -40,3 +40,11 @@ test 实际为 1 个 Worker 和 1 个 Scheduler，分别使用 RollingUpdate 与
 test 中维护窗口表共 0 条，未结束的 `maintenance.check` 共 0 个，唯一默认计划为禁用。仍需在 Phase 3 确认无消费方并验证最小删表迁移，才能决定移除。链接健康、临时资源与聊天回收独立运行。
 
 T01/T02 需两版的真实进程交接；T03 需三 Worker 实际领取与缩容记录；T04 需隔离进程 SIGKILL。阶段基线已有的 T07/T08/T09 对应 [任务集成](../../tests/integration/tasks.test.ts)、[Outbox 修复](../../tests/integration/task-delivery-repair.test.ts)、[ASR 工作流](../../tests/integration/funasr-workflow.test.ts) 和 [索引回执](../../tests/integration/knowledge-base.test.ts)。这些用例在候选阶段复跑。T05/T06 由环境范围决定，T10 可选。
+
+## Phase 1 · 启动时绑定执行器
+
+`TaskEngine.execute` 现在按装配提供的绑定查到执行器。执行器返回摘要时，由通用引擎提交并应用事务内更新。执行器直接返回布尔值时，沿用该执行器已经负责的提交、续跑或失败。已知执行器缺失的业务错误码和未知类型的 `TASK_KIND_UNSUPPORTED` 均已保留。生产业务受理、API、队列载荷、公开状态及结果结构均沿用原契约。
+
+新测试类型 `fixture.normalize-note` 的受理在同一事务写入输入、任务、事件和 Outbox。在测试 Worker 装配中仅绑定一次。普通 Scheduler 和 BullMQ 完成首试成功与暂时失败后重试成功。另发一条不同 Redis job ID 的重复通知，结果表依旧每任务一条，重试事件依序为 queued、running、retry_scheduled、running、succeeded。该类型仅出现在 [接入验证](../../tests/integration/worker-task-binding.test.ts)。
+
+类型、Lint 和任务观测单元测试 16 项通过。隔离真实 PG/Redis 的任务、计费、投递、监控与接入专项共 59 项通过。Phase 0 的 FunASR 组按本机串行重跑后 43/43 通过。本阶段生产代码增 122 行、删 94 行，执行分派的业务判断从 TaskEngine 移到启动时的绑定表。领取、回执和结果锁仍沿用原路径，下一阶段处理其中的特殊业务判断。

@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -5,7 +6,6 @@ import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ApplicationMetrics, listenMetrics, closeMetrics } from '../../src/plugins/metrics.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
@@ -42,7 +42,7 @@ afterAll(async () => { await Promise.all([root.end(), workerPool.end()]); });
 
 it('counts committed attempt results once, excluding rollback, expired leases, duplicates and unknown external outcomes', async () => {
   const metrics = new ApplicationMetrics(cfg);
-  const engine = new TaskEngine(workerPool, 60000, undefined, undefined, undefined, undefined, undefined, undefined, metrics);
+  const engine = createTestTaskEngine(workerPool, 60000, { metrics: metrics });
   const listener = await listenMetrics(metrics, '127.0.0.1', 0);
   const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`;
   try {

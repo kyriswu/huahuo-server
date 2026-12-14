@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { beforeAll,afterAll,it,expect,vi } from 'vitest';
 import type {FastifyBaseLogger} from 'fastify';
 import {withTraceId,currentTraceId} from '../../src/lib/trace.js';
@@ -24,7 +25,7 @@ if(!migrationUrl||!/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1))
 const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'test-'.repeat(12),ADMIN_SESSION_SECRET:'admin-'.repeat(12),APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001',REDIS_KEY_PREFIX:'p03-'+randomUUID(),ENABLE_DEMO_TASKS:'true'};
 const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:process.env[`TEST_DATABASE_${role==='api-server'?'API':role.toUpperCase()}_URL`]});
 const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl})),apiPool=poolFor(cfg('api-server')),workerPool=poolFor(cfg('worker')),schedulerPool=poolFor(cfg('scheduler'));
-const service=new TaskService(apiPool,cfg('api-server').appTokenSecret!),engine=new TaskEngine(workerPool,2000);
+const service=new TaskService(apiPool,cfg('api-server').appTokenSecret!),engine=createTestTaskEngine(workerPool, 2000);
 const publisher=new QueuePublisher(cfg('scheduler'));const scheduler=new TaskScheduler(schedulerPool,publisher,randomUUID(),1);
 let a:Scope,b:Scope,wa:string,wb:string;
 async function user(){const userId=randomUUID(),sessionId=randomUUID(),wid=randomUUID();

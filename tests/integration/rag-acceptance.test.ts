@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -50,7 +51,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
   worker=acceptanceConfig('worker',storage,prefix);
   schedulerSettings=acceptanceConfig('scheduler',storage,prefix);
   root=poolFor(acceptanceConfig('migrate',storage,prefix));api=poolFor(settings);work=poolFor(worker);
-  engine=new TaskEngine(work,120_000);
+  engine=createTestTaskEngine(work, 120_000);
   await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true}'::jsonb,revision=revision+1`);
  });
  afterAll(async()=>{

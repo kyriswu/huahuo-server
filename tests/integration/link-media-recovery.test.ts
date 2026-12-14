@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,6 @@ import { LinkExtractionJobs, submitLink } from '../../src/modules/content-assets
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { prepareLinkMediaObject } from '../../src/modules/tasks/audio-object.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -65,8 +65,7 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean; extracto
       return object;
     }),convert));
   const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),options.extractor ?? new LinkExtractor({resolve}),media);
-  const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
-    {execute:async () => false},undefined,links);
+  const engine = createTestTaskEngine(worker, 60_000, { asr: {execute:async () => false}, links: links });
   const {taskId} = await submitLink(assets,scope,randomUUID(),options.url ?? 'https://www.douyin.com/video/12345');
   importTasks.push(taskId);
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());

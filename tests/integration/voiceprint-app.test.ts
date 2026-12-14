@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { createVoiceprints } from '../../src/modules/voiceprint/matching.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { VoiceprintRoster } from '../../src/modules/voiceprint/roster.js';
@@ -16,7 +17,6 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -485,7 +485,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
   const enroll = await insert('voiceprint.enroll', 6, 'content');
   const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
   const owners = [randomUUID(), randomUUID()];
-  const engines = owners.map(() => new TaskEngine(workerPool));
+  const engines = owners.map(() => createTestTaskEngine(workerPool));
   const claimed: string[] = [];
   for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
     const worker = index % engines.length;
