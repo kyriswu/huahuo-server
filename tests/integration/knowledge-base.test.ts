@@ -893,6 +893,43 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect((await queries.query(scope,{query:'keyword integrity',sourceType:'file',documentKey:source.id})).results).toEqual([]);
   }finally{await text.close();}
  });
+ it.each(['automatic','manual'] as const)('RAG text retry: resumes with stable points when readback is unavailable (%s)',async retry=>{
+  const {scope}=await fixture(), service=new TextIngestionService(pool,config);
+  const body='recoverable keyword evidence',source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:body},randomUUID());
+  const currentTask=async()=> (await root.query<{current_task_id:string}>(
+   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!.current_task_id;
+  const index=mockKnowledgeIndex().keyword;
+  const upsert=vi.fn<KeywordIndex['upsert']>()
+   .mockImplementationOnce(async(points,options)=>{
+    await index.upsert(points,options);
+    throw Object.assign(new Error('TEST_WRITE_ACK_LOST'),{retryable:false});
+   }).mockImplementation((points,options)=>index.upsert(points,options));
+  const lookup=vi.fn(async()=>{throw new Error('TEST_READBACK_OFFLINE');});
+  const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert}),inspect:()=>({close:async()=>{},lookup})});
+  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,text);
+  const reader=new RagQueryService(pool,config,{index:()=>index});
+  try{
+   const taskId=await currentTask(),initial=await claimTask(taskId);
+   await expect(worker.execute(initial)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
+   expect(await worker.fail(initial,'KB_INDEX_PARTIAL_FAILURE',retry==='automatic')).toBe(true);
+   const expected=retry==='automatic'?{ingest_status:'pending',error_msg:null}:{ingest_status:'failed',error_msg:'KB_INDEX_PARTIAL_FAILURE'};
+   expect((await service.get(scope,source.id)).data).toMatchObject(expected);
+   expect((await service.list(scope)).items).toContainEqual(expect.objectContaining({id:source.id,...expected}));
+   const query=()=>reader.query(scope,{query:'recoverable',sourceType:'file',documentKey:source.id});
+   expect((await query()).results).toEqual([]);
+   if(retry==='manual')await service.retry(scope,source.id,randomUUID());
+   const resumed=await currentTask();
+   if(retry==='automatic')await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[resumed]);
+   else expect(resumed).not.toBe(taskId);
+   await expect(worker.execute(await claimTask(resumed))).resolves.toBe(true);
+   expect(lookup).toHaveBeenCalledOnce();
+   expect(upsert).toHaveBeenCalledTimes(2);
+   const [original,replay]=upsert.mock.calls;
+   expect(replay![0].map(point=>point.id)).toEqual(original![0].map(point=>point.id));
+   expect((await service.get(scope,source.id)).data).toMatchObject({ingest_status:'success',error_msg:null});
+   expect((await query()).results[0]).toMatchObject({documentKey:source.id,content:body});
+  }finally{await Promise.all([reader.close(),text.close()]);}
+ });
  it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
   const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
   const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;

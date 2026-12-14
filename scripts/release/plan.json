@@ -1,25 +1,40 @@
 {
   "version": 1,
-  "id": "20261214-xhs-tikhub-web-v3",
-  "baseRevision": "9f17b50675f1af55a1ac1b4fe1ced423f02a420e",
-  "services": ["worker", "admin"],
+  "id": "20261214-rag-index-retry-readback",
+  "baseRevision": "962eabfff9b8468ab5cd4ff05e0cd583f2846ec1",
+  "services": [
+    "worker",
+    "api-server"
+  ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 TikHub 小红书详情请求与返回映射，沿用原有媒体计划、任务及资产结构，无需回填。"
+      "reason": ""
     }
   },
-  "configuration": {"mode": "reuse", "changes": [], "reviewedFiles": []},
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
+  },
   "dependencies": [],
-  "backfill": {"required": false, "reference": null},
-  "compatibility": {"database": true, "api": true, "tasks": true, "configuration": true},
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 改用 TikHub Web V3 获取小红书笔记并保留分享凭据，Admin 根据接口目录展示新路径的最近调用结果。API 的任务契约、Scheduler 调度及 H5 保持不变。",
-    "steps": "复核基准和原有配置，依次更新 Worker 和 Admin，核对镜像和就绪状态、公开入口及后台接口路径。保留现有手动选择，等待新请求产生调用记录。",
-    "recovery": "保留配置、任务和资产，核对在途请求与各角色镜像。必要时由管理员手动将小红书切回 JustOneAPI，按受控流程恢复兼容的 Worker 与 Admin。"
+    "impact": "Worker 在索引读回复核暂时失败时重放未确认的相同点 ID。API 依据任务终态展示文本导入失败。",
+    "steps": "沿用测试自动发布更新 Worker 和 API，通过数据库和服务健康验收后用同一测试资料复核检索。",
+    "recovery": "已有任务继续沿用原账本和稳定点 ID，根据测试发布回执确认两角色镜像和资料任务状态。"
   },
   "smoke": "health"
 }
