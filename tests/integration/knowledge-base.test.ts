@@ -67,7 +67,8 @@ const factory:IndexFactory=(snapshot:KbSnapshot)=>{
 };
 const embeddings=vi.fn(async(s:KbSnapshot)=>kbEmbedding(config,s));
 const deps={index:factory,embedding:(s:KbSnapshot)=>{const e=kbEmbedding(config,s);return {...e,model:s.embedding!.model,dimensions:1024,embed:vi.fn(async(texts:string[])=>{await embeddings(s);return e.embed(texts);})};}};
-const queries=new RagQueryService(pool,config,{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:async texts=>kbEmbedding(config,snapshotForSource(config,'content_asset','markdown')).embed(texts)}});
+const queryEmbedding=kbEmbedding(config,snapshotForSource(config,'content_asset','markdown'));
+const queries=new RagQueryService(pool,config,{index:factory,embedding:queryEmbedding});
 const assets=new ContentAssetService(pool,config.appTokenSecret!,config,queries);
 const imageConfig=mockOssUploadConfig(config),imageAssets=new ContentAssetService(pool,imageConfig.appTokenSecret!,imageConfig,queries);
 const indexing=new ContentAssetIndexService(pool,config),jobs=new ContentAssetIndexJobs(wp,workerConfig,deps),engine=new TaskEngine(wp,120000);
@@ -437,9 +438,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   for(const name of ['document_ingestion_chunks','rag_child_chunks','text_ingestion_chunks','rag_chunks','note_index_state','note_index_jobs'])expect((await root.query('SELECT to_regclass($1) name',[name])).rows[0].name).toBeNull();
  });
  it('automatically indexes real content asset raw content and serves all recall modes through only the content asset collection',async()=>{
-  const f=await create();await runContentAsset(f.contentAsset.contentAssetId);const before=targets.length;
-  for(const mode of ['keyword','dense','hybrid'] as const){const r=await queries.query(f.scope,{query:'MVCC',mode,documentKey:f.contentAsset.contentAssetId});expect(r.results.length).toBeGreaterThan(0);expect(r.results[0]).toMatchObject({documentKey:f.contentAsset.contentAssetId,part:'raw',partRevisionId:f.contentAsset.parts.raw!.partRevisionId,revisionId:f.contentAsset.contentAssetRevisionId});}
-  expect(new Set(targets.slice(before))).toEqual(new Set([snapshotForSource(config,'content_asset','markdown').target.collection]));
+  const f=await create();await runContentAsset(f.contentAsset.contentAssetId);
+  const index=vi.fn(factory);
+  const query=new RagQueryService(pool,config,{index,embedding:queryEmbedding});
+  try{
+   for(const mode of ['keyword','dense','hybrid'] as const){
+    const result=await query.query(f.scope,{query:'MVCC',mode,documentKey:f.contentAsset.contentAssetId});
+    expect(result.results[0]).toMatchObject({documentKey:f.contentAsset.contentAssetId,part:'raw',
+     partRevisionId:f.contentAsset.parts.raw!.partRevisionId,revisionId:f.contentAsset.contentAssetRevisionId});
+   }
+   const target=snapshotForSource(config,'content_asset','markdown').target;
+   expect(new Set(index.mock.calls.map(([snapshot])=>snapshot.target.collection))).toEqual(new Set([target.collection]));
+  }finally{await query.close();}
   expect((await root.query('SELECT * FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[(await latest(f.contentAsset.contentAssetId)).id])).rows.every(r=>r.index_status==='ready')).toBe(true);
  });
  it.each(['数据库','MVCC','B-tree 索引'])('recalls Chinese/English/mixed BM25 %s without any model calls',async query=>{
@@ -523,7 +533,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(searchKeyword).toHaveBeenCalledTimes(3);
   }finally{await Promise.all([query.close(),short.close(),milvus?.close()]);}
  });
- it('RAG selection: refills distinct assets behind the first twenty chunks of one source',async()=>{
+ it.each([20,120])('RAG selection: refills distinct assets behind %i chunks of one source',async chunkCount=>{
   const {scope}=await fixture();
   const body='distinctneedle in the canonical body';
   const sources=await Promise.all(['Long','Other','Third'].map(async title=>{
@@ -536,9 +546,9 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await root.query(`INSERT INTO kb_content_asset_hybrid_chunks(build_id,ordinal,point_id,source_start,source_end,core_start,core_end,
     input_hash,token_count,content_hash,char_count,index_status)
     SELECT build_id,n,'long-extra-'||n,source_start,source_end,core_start,core_end,input_hash,token_count,content_hash,char_count,'ready'
-    FROM kb_content_asset_hybrid_chunks CROSS JOIN generate_series(1,19) n WHERE build_id=$1 AND ordinal=0`,[long.build.id]);
-  await root.query('UPDATE kb_content_asset_hybrid_builds SET chunk_count=20 WHERE id=$1',[long.build.id]);
-  const ids=[long.point_id,...Array.from({length:19},(_,i)=>'long-extra-'+(i+1)),...sources.slice(1).map(source=>source.point_id)];
+    FROM kb_content_asset_hybrid_chunks CROSS JOIN generate_series(1,$2::int-1) n WHERE build_id=$1 AND ordinal=0`,[long.build.id,chunkCount]);
+  await root.query('UPDATE kb_content_asset_hybrid_builds SET chunk_count=$2 WHERE id=$1',[long.build.id,chunkCount]);
+  const ids=[long.point_id,...Array.from({length:chunkCount-1},(_,i)=>'long-extra-'+(i+1)),...sources.slice(1).map(source=>source.point_id)];
   let deleteDuringRefill=false;
   const searchKeyword=vi.fn(async (_query:string,options:SearchOptions)=>{
    if(deleteDuringRefill&&options.limit===40)
@@ -549,7 +559,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const app=new ContentAssetService(pool,config.appTokenSecret!,config,query);
   try{
    expect((await app.search(scope,{query:'distinctneedle',limit:3})).results.map(hit=>hit.ownerRef.id)).toEqual(sources.map(source=>source.asset.contentAssetId));
-   expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([20,40]);
+   expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual(chunkCount===20?[20,40]:[20,40,160]);
    expect((await query.query(scope,{query:'distinctneedle',mode:'keyword',topK:3})).results.map(hit=>hit.documentKey)).toEqual(Array(3).fill(long.asset.contentAssetId));
    deleteDuringRefill=true;
    expect((await app.search(scope,{query:'distinctneedle',limit:2})).results.map(hit=>hit.ownerRef.id))
@@ -560,6 +570,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const f=await create('revisionneedle old raw evidence');await runContentAsset(f.contentAsset.contentAssetId);
   let changed=false;
   const searchPool=new Proxy(pool,{get(target,property){
+   if(property==='query')return target.query.bind(target);
    if(property==='connect')return async()=>{
     const connection=await pool.connect();
     return new Proxy(connection,{get(client,key){
@@ -1194,7 +1205,9 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const [restored]=await inspect.lookup([pointId]);
    await index.updateAssetMetadata!([pointId],{assetKind:'image',createdAt:Number(restored?.created_at),updatedAt:Number(restored?.updated_at),buildId:build.id});
    expect((await auditKbPage(pool,'content_asset',build.snapshot,inspect)).findings).toEqual([{reason:'metadata',pointId,buildId:build.id,fields:['asset_kind']}]);
+   const repairLookup=vi.spyOn(inspect,'lookup');
    expect(await repairKbSource(pool,settings,source,selection,{inspect,index:factory,embedding,apply:true})).toMatchObject({detected:1,rewritten:0,metadataOnly:1,remaining:0});
+   expect(repairLookup.mock.calls).toEqual([[[pointId]],[[pointId]]]);
    expect(embed).toHaveBeenCalledTimes(1);
    expect((await auditKbPage(pool,'content_asset',build.snapshot,inspect)).findings).toEqual([]);
    expect((await query.query(scope,{query:'repairneedle',mode:'keyword',documentKey:content.contentAssetId})).results[0]).toMatchObject({documentKey:source.id,content:'repairneedle canonical evidence'});
@@ -1222,6 +1235,15 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
      expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([]);
      await index.deletePoints([id]);
      expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([{reason:'missing',pointId:id,buildId:build.id}]);
+     const newWriter=vi.fn(factory);
+     const whenPublicationChanges={...inspect,lookup:async(ids:readonly string[])=>{
+      await root.query("UPDATE text_ingestion_jobs SET ingest_status='failed' WHERE id=$1",[document.id]);
+      return inspect.lookup(ids);
+     }};
+     await expect(repairKbSource(pool,settings,selector,selection,{inspect:whenPublicationChanges,index:newWriter,apply:true}))
+      .rejects.toMatchObject({code:'KB_REPAIR_PUBLICATION_CHANGED'});
+     expect(newWriter).not.toHaveBeenCalled();
+     await root.query("UPDATE text_ingestion_jobs SET ingest_status='success' WHERE id=$1",[document.id]);
      expect(await repairKbSource(pool,settings,selector,selection,{inspect,index:factory,embedding,apply:true}))
       .toMatchObject({rewritten:1,remaining:0});
      expect(embedding).not.toHaveBeenCalled();
@@ -1310,7 +1332,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const q=new RagQueryService(pool,settings,{index:()=>({...index,searchKeyword})});
    try{
     const result=await q.query(owner.scope,{query:'sharedneedle',sourceType:'file',topK:1});
-    expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([2,4,8]);
+    expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([2,4,16]);
     expect(result.results).toEqual([expect.objectContaining({chunkKey:hits.at(-1)!.chunkKey,content:'sharedneedle valid',sourceType:'text'})]);
    }finally{await q.close();}
   }finally{await worker.close();}
@@ -2034,9 +2056,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const f=await fixture(),sourceAssets=new ContentAssetService(pool,settings.appTokenSecret!,settings);
    const buildJobs=new ContentAssetIndexJobs(wp,workerSettings,{embedding:()=>embedding});
    const ids=[];
-   const extra=process.env.TEST_SEARCH_BENCHMARK==='true'?Array.from({length:5},(_,i)=>Array.from({length:42},(_,j)=>
-    `# Part ${i} ${j}\n\n${distractors[(i+j)%distractors.length]!.repeat(7)}`).join('\n\n')):[];
-   for(const body of [...samples.map(sample=>sample.body),...distractors,...extra]){
+   for(const body of [...samples.map(sample=>sample.body),...distractors]){
     const asset=await sourceAssets.createContentAsset(f.scope,{title:'Search comparison',parts:{raw:body}},randomUUID());
     await runContentAsset(asset.contentAssetId,buildJobs);
     ids.push(asset.contentAssetId);
@@ -2046,8 +2066,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const a=await engine.claim(task,randomUUID());
    const r=await new TextIngestionJobs(wp,workerSettings).execute(a!);
    expect(await engine.finish(a!,r.digest,r.bytes,r.apply)).toBe(true);
-   const chunks=(await root.query<{n:number}>('SELECT sum(chunk_count)::int n FROM kb_content_asset_hybrid_builds WHERE user_id=$1 AND published',[f.scope.userId])).rows[0]!.n;
-   return {indexLayout,settings,f,ids,text,chunks,q:new RagQueryService(pool,settings,{embedding})};
+   return {indexLayout,settings,f,ids,text,q:new RagQueryService(pool,settings,{embedding})};
   }));
   const sparse=fixtures[1]!,client=createMilvusClient(sparse.settings.milvus);
   try{
@@ -2085,40 +2104,6 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     expect(metrics[1]!.recall).toBe(1);
     expect(metrics[1]!.recall).toBeGreaterThanOrEqual(metrics[0]!.recall);
     expect(metrics[1]!.ndcg).toBeGreaterThanOrEqual(metrics[0]!.ndcg);
-   }
-   if(process.env.TEST_SEARCH_BENCHMARK==='true'){
-    const querySet=samples.map(({query})=>query),requestsPerWorker=100,concurrency=4;
-    for(const mode of ['keyword','hybrid'] as const){
-     const metrics=[];
-     // Alternate runner order and report individual rounds to expose warm-up and contention.
-     for(const {f,q} of fixtures){
-      await Promise.all(querySet.map(query=>q.query(f.scope,{query,mode,topK:3})));
-     }
-     for(let round=0;round<4;round++){
-      const run=round<2?'warm':'uncached';
-      const order=round%2?[...fixtures].reverse():fixtures;
-      for(const {indexLayout,f,q,chunks} of order){
-       const latencies:number[]=[];
-       const started=performance.now();
-       await Promise.all(Array.from({length:concurrency},(_,worker)=>(async()=>{
-        for(let i=0;i<requestsPerWorker;i++){
-         const base=querySet[(worker+i)%querySet.length]!;
-         // Distinct punctuation exercises uncached analysis with the same tokens.
-         const suffix=((round*concurrency+worker)*requestsPerWorker+i).toString(2).replaceAll('0','!').replaceAll('1','?');
-         const query=run==='warm'?base:base+' '+suffix+(mode==='hybrid'?'?':'!');
-         const start=performance.now();
-         await q.query(f.scope,{query,mode,topK:3});
-         latencies.push(performance.now()-start);
-        }
-       })()));
-       const qps=latencies.length*1000/(performance.now()-started);
-       latencies.sort((a,b)=>a-b);
-       const percentile=(p:number)=>latencies[Math.ceil(latencies.length*p)-1]!;
-       metrics.push({indexLayout,run,round,chunks,qps,p95:percentile(0.95),p99:percentile(0.99)});
-      }
-     }
-     console.log(JSON.stringify({benchmark:'search-throughput',mode,concurrency,requestsPerRound:concurrency*requestsPerWorker,metrics}));
-    }
    }
   }finally{await Promise.all([client.closeConnection(),...fixtures.map(({q})=>q.close())]);}
  },180_000);

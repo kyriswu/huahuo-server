@@ -65,7 +65,7 @@ export async function expectedBuildPoints(pool: pg.Pool, type: KbSourceType, sna
     [...auditTargetValues(snapshot),buildId,after,limit])).rows;
 }
 
-export async function expectedPointsById(pool: pg.Pool,type:KbSourceType,snapshot:KbSnapshot,ids:string[],buildId?:string) {
+export async function expectedPointsById(pool: Pick<pg.Client,'query'>,type:KbSourceType,snapshot:KbSnapshot,ids:string[],buildId?:string) {
   return (await pool.query<ExpectedPoint>(`${expectedQuery(type)} AND c.point_id=ANY($5::text[])
     AND ($6::uuid IS NULL OR b.id=$6)`,[...auditTargetValues(snapshot),ids,buildId??null])).rows;
 }

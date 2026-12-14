@@ -18,7 +18,6 @@ const group = integrationGroup(process.argv.slice(2));
 const withMilvus = process.argv.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
-const searchBenchmark = process.argv.includes('--search-benchmark');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
@@ -72,7 +71,6 @@ process.once('SIGINT', signalHandler);
 process.once('SIGTERM', signalHandler);
 
 try {
-  if (searchBenchmark && !withMilvus) throw new IntegrationError('TEST_SEARCH_BENCHMARK_REQUIRES_LOCAL_MILVUS');
   if (ragAcceptance && !withMilvus) throw new IntegrationError('TEST_RAG_ACCEPTANCE_REQUIRES_LOCAL_MILVUS');
   if (voiceprintFixture && !withMilvus) throw new IntegrationError('TEST_VOICEPRINT_REQUIRES_LOCAL_MILVUS');
   if (withMilvus && withCloudMilvus) throw new IntegrationError('TEST_MILVUS_MODES_CONFLICT');
@@ -126,7 +124,6 @@ try {
     TEST_MILVUS_MODE: 'local', TEST_MILVUS_ADDRESS: `127.0.0.1:${boundPort(milvus, 19530)}`,
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
-  if (searchBenchmark) testEnv.TEST_SEARCH_BENCHMARK = 'true';
   if (ragAcceptance) testEnv.TEST_RAG_ACCEPTANCE = 'true';
   if (ragDiff) testEnv.TEST_RAG_DIFF = 'true';
   const milvusHealthUrl = milvus ? `http://127.0.0.1:${boundPort(milvus, 9091)}/healthz` : undefined;

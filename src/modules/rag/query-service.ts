@@ -151,7 +151,7 @@ export class RagQueryService {
    if(budget.originLimited)timing.limited('origin_bytes');
    if(budget.imageLimited)timing.limited('images');
    if(timing.recallStop==='window')timing.limited('recall_window');
-   if(timing.recallStop==='candidate_budget'||timing.recallStop==='source_budget'||timing.recallStop==='time_reserve')timing.limited('recall_budget');
+   if(timing.recallStop==='source_budget'||timing.recallStop==='time_reserve')timing.limited('recall_budget');
    timing.originBytes=budget.originBytes;
    budget.dispose();
   }
@@ -311,19 +311,28 @@ export class RagQueryService {
    });
   };
   await advance();
+  let recallEnded:RecallStop|undefined;
+  const recallLimit=():RecallStop|undefined=>{
+   if(budget.remainingMs()<=finalAuthorizationReserveMs)return 'time_reserve';
+   if(!budget.remainingOriginBytes())return 'origin_bytes';
+   if(evidence.sourceLimited)return 'source_budget';
+   return recallEnded;
+  };
   const fill=async(wanted:number):Promise<SearchMatch[]>=>{
+   const target=Math.min(wanted,availableAssets??wanted);
    for(;;){
     const ranked=orderedCandidates();
-    const prepared=await timing.measure('pg_hydrate',()=>evidence.prepare(ranked,Math.min(wanted,availableAssets??wanted)));
+    const prepared=await timing.measure('pg_hydrate',()=>evidence.prepare(ranked,target));
+    if(prepared.length<required&&!recallLimit()){
+     recallEnded=await advance();
+     if(!recallEnded)continue;
+    }
+    // Finalize only when this batch can be used or recall has reached a limit.
     const checked=await recheck(prepared.map(asMatch));
     if(checked.length>=required){timing.recallStop='satisfied';return checked;}
-    const spareTime=budget.remainingMs()>finalAuthorizationReserveMs;
-    if(checked.length<prepared.length&&spareTime)continue;
-    const limit:RecallStop|undefined=!spareTime?'time_reserve'
-     :!budget.remainingOriginBytes()?'origin_bytes'
-      :evidence.sourceLimited?'source_budget':undefined;
-    const stop=limit??await advance();
-    if(stop){timing.recallStop=stop;return checked;}
+    if(checked.length<prepared.length&&budget.remainingMs()>finalAuthorizationReserveMs)continue;
+    timing.recallStop=recallLimit();
+    return checked;
    }
   };
   let matches=await fill(rerank?Math.max(required,mode==='hybrid'?tuning.hybridCandidates:denseSize):required);

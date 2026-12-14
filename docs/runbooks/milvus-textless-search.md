@@ -29,4 +29,4 @@ Server 批量取入选构建的正文或对象 URI，按范围和哈希校验片
 
 ## 验收方法
 
-`pnpm test:integration --milvus --search-benchmark` 使用隔离的 PostgreSQL、Redis、Milvus 2.6.26 和合成 embedding。按相同标注语料、候选预算、Top K 3 和并发 4 对照旧版 BM25 布局与无正文布局。语料包含中文、英文和混输，负载扩展到 304 个资产分块。分别报告预热重复查询与未命中查询缓存的 QPS、P95 和 P99。干扰文档覆盖多个分块，稀疏索引和正文回查均走实际数据库。结果适用于相同规模的隔离对照，真实云对象读取、付费模型延时及共享环境容量需单独测量。
+`pnpm test:integration --milvus --rag-acceptance` 使用隔离的 PostgreSQL、Redis、Milvus 2.6.26 和合成 Embedding。用同一套标注语料比较 BM25 与无正文文档布局，并测量双实例混合负载的有效吞吐、P95、P99 和拒绝率。真实云对象读取、付费模型延时及共享环境容量需单独测量。复跑条件见 [RAG 上线前隔离验收](../acceptance/rag-release-baseline.md)。

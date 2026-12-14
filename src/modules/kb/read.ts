@@ -76,11 +76,21 @@ function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
 /** undefined means the index must use the authorized account scope. An empty array proves no asset matches. */
 export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, input: KbBuildFilters,
   expressionBytes: number, budget: TransactionBudget): Promise<string[] | undefined> {
+  const filters = input.filters;
+  const needsPrefilter = filters?.folderIds?.length || filters?.tagIds?.length || filters?.sourceKinds?.length
+    || (filters?.timeField !== 'created_at' && (filters?.from || filters?.to));
+  const { statement_timeout, connectionTimeoutMillis } = pool.options ?? {};
+  // A standalone scope check releases its row lock at the end of the statement.
+  if (!needsPrefilter && statement_timeout && connectionTimeoutMillis
+    && statement_timeout + connectionTimeoutMillis <= budget.remainingMs()) {
+    budget.signal.throwIfAborted();
+    await assertScope(pool, scope);
+    budget.signal.throwIfAborted();
+    return undefined;
+  }
   return transaction(pool, async tx => {
     await assertScope(tx, scope);
-    const filters = input.filters;
-    if (!filters?.folderIds?.length && !filters?.tagIds?.length && !filters?.sourceKinds?.length
-      && !(filters?.timeField !== 'created_at' && (filters?.from || filters?.to))) return undefined;
+    if (!needsPrefilter) return undefined;
     const values: unknown[] = [scope.userId, input.documentKey ?? null, maxAssetRecallIds + 1];
     const filter = assetFilterSql(filters, values);
     budget.signal.throwIfAborted();
