@@ -496,7 +496,7 @@ export class ContentAssetService {
    const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
    const raw=canonicalParts.raw??'';
    const photos=assetKind==='image' ? uploadedNoteImages(raw) : [];
-   const initialOutline = photos.length>0 || !processingMode && ['creative','audio','file'].includes(assetKind);
+   const initialOutline = !processingMode && ['creative','audio','file'].includes(assetKind);
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()?'ready':'draft');
    await tx.query(
     'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status,initial_outline_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
@@ -537,7 +537,7 @@ export class ContentAssetService {
   input:{assetId:string;rawRevision:string;resourceIds:string[]}, texts:string[]) {
   await this.lockTree(tx,scope.userId,true);
   const asset=await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
-  if (!asset?.initial_outline_pending || asset.state!=='active' || asset.asset_kind!=='image') return 'superseded';
+  if (!asset || asset.state!=='active' || asset.asset_kind!=='image') return 'superseded';
   const {rows:[part]}=await tx.query<{content_markdown:string}>(`SELECT content_markdown FROM content_asset_parts
     WHERE content_asset_id=$1 AND part='raw' AND part_revision_id=$2`,[input.assetId,input.rawRevision]);
   if (!part) return 'superseded';
@@ -549,8 +549,7 @@ export class ContentAssetService {
    if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
    throw error;
   }
-  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined);
-  await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,content,true);
+  await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined);
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
@@ -570,7 +569,7 @@ export class ContentAssetService {
    throw error;
   }
   const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
-  await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
+  if (!photo) await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
   return 'succeeded';
  }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
@@ -701,7 +700,10 @@ export class ContentAssetService {
     }
     if(rawChanged||supersedesAudio){
      const contentStatus:ContentStatus=complete.raw?.trim()?'ready':'draft';
-     await tx.query('UPDATE content_assets SET processing_status=$2 WHERE content_asset_id=$1',[id,contentStatus]);
+     // Older image jobs were created with the first-outline flag set.
+     await tx.query(`UPDATE content_assets SET processing_status=$2,
+       initial_outline_pending=CASE WHEN asset_kind='image' THEN false ELSE initial_outline_pending END
+       WHERE content_asset_id=$1`,[id,contentStatus]);
     }
     await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     if(rawChanged)await this.indexContentAsset(tx,scope,id);

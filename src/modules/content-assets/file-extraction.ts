@@ -125,7 +125,7 @@ export class AssetFileExtractionJobs {
     const current = async () => (await this.pool.query(`SELECT 1 FROM content_assets a
       JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
       WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.asset_kind='image'
-        AND a.initial_outline_pending AND p.part_revision_id=$3`,[input.assetId,userId,input.rawRevision])).rowCount===1;
+        AND p.part_revision_id=$3`,[input.assetId,userId,input.rawRevision])).rowCount===1;
     const texts: string[] = [];
     // Keep each batch bounded while preserving the image order in the saved note.
     for (let offset=0;offset<input.resourceIds.length;offset+=3) {

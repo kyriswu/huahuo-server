@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261214-rag-index-retry-readback",
-  "baseRevision": "962eabfff9b8468ab5cd4ff05e0cd583f2846ec1",
+  "id": "20261214-image-body-only",
+  "baseRevision": "de509c0e7c4f3f552c87f005004cf63b82ee4ab3",
   "services": [
     "worker",
     "api-server"
@@ -11,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": ""
+      "reason": "沿用原有资产和任务字段，图片解读完成后只写正文，不清理已有纲要，无需回填。"
     }
   },
   "configuration": {
@@ -32,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 在索引读回复核暂时失败时重放未确认的相同点 ID。API 依据任务终态展示文本导入失败。",
-    "steps": "沿用测试自动发布更新 Worker 和 API，通过数据库和服务健康验收后用同一测试资料复核检索。",
-    "recovery": "已有任务继续沿用原账本和稳定点 ID，根据测试发布回执确认两角色镜像和资料任务状态。"
+    "impact": "仅针对直接上传的图片资产。Worker 在解读写回后停止，跳过旧版已排队的图片首次纲要。API 建立图片资产时不再设置首次纲要标志。链接导入、手动生成和其他类型资产保持原流程。",
+    "steps": "核对测试基准、镜像和迁移账本。先更新 Worker 并完成旧进程交接，再更新 API。检查两角色就绪状态与公开入口，沿用原有配置。",
+    "recovery": "保留图片、正文、任务和已有纲要。出现异常先核对两角色实际镜像及在途解读。需要恢复时先恢复兼容的 API，保留新 Worker 处理未完成的图片解读，再恢复旧 Worker。"
   },
   "smoke": "health"
 }
