@@ -40,8 +40,9 @@ export function embeddingText(content: string, headings: string[]): string {
 }
 /** Both modes preserve original UTF-16 positions. Keyword never receives a tokenizer. */
 export async function splitKnowledgeContent(content: string, mode: IndexMode, options: {
-  format?:'text'|'markdown'; structure?:DocumentStructure; tokenizer?:TokenCounter;
+  format?:'text'|'markdown'; structure?:DocumentStructure; tokenizer?:TokenCounter; signal?:AbortSignal;
 } = {}): Promise<{chunks:KbDraft[];structure?:DocumentStructure}> {
+  options.signal?.throwIfAborted();
   const max=mode==='hybrid'?500:2000;
   const structure=mode==='hybrid' ? options.structure ?? await analyzeDocumentStructure(content,{format:options.format??'markdown'}) : undefined;
   const ranges=structure?.toc.length ? structure.ranges : paragraphs(content,0,content.length);
@@ -55,6 +56,7 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
       &&!embeddingText(content.slice(range.sourceStart,range.sourceEnd),range.headingPath).trim())continue;
     let cursor=range.sourceStart;
     while(cursor<range.sourceEnd){
+      options.signal?.throwIfAborted();
       const previous=chunks.at(-1);
       let start=cursor;
       if(mode==='hybrid'&&previous&&previous.coreEnd===cursor&&previous.coreStart>=range.sourceStart){
@@ -70,6 +72,7 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
       // Shrink generated context first; if necessary split the source without dropping a codepoint.
       if(mode==='hybrid'&&tokens>inputBudget){input=embeddingText(raw,[]);tokens=await options.tokenizer!.count(input);}
       while(mode==='hybrid'&&tokens>inputBudget){
+        options.signal?.throwIfAborted();
         const core=boundaries(content,cursor,end);
         if(core.length<=2)throw new Error('KB_MODEL_INPUT_TOO_LONG');
         end=core[Math.max(1,Math.floor((core.length-1)/2))]!;
@@ -82,6 +85,7 @@ export async function splitKnowledgeContent(content: string, mode: IndexMode, op
     }
   }
   const searchable=mode==='hybrid'?chunks.filter(chunk=>chunk.embeddingText.trim()):chunks;
+  options.signal?.throwIfAborted();
   searchable.forEach((chunk,ordinal)=>{chunk.ordinal=ordinal;});
   return {chunks:searchable,...(structure?{structure}:{})};
 }

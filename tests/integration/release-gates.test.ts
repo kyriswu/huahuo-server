@@ -206,6 +206,39 @@ describe('release database gates on real isolated PostgreSQL', () => {
       await rm(candidate, { recursive: true, force: true });
     }
   }, 25000);
+  it.skipIf(!ownedRun)('applies the exact RAG maintenance only after the baseline test database drains', async () => {
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(await realpath(process.cwd()));
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const database = `huahuo_test_${ownedRun}_rag_maintenance`;
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', `POSTGRES_DB=${database}`, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = `/${database}`;
+    const config = { ...migrator, databaseUrl: url.href };
+    const baseline = await mkdtemp(join(tmpdir(), 'huahuo-rag-maintenance-baseline-'));
+    try {
+      for (const file of files.filter(file => file.version <= 45)) {
+        await writeFile(join(baseline, file.name), file.sql);
+      }
+      await migrate(config, baseline);
+      await expect(preflightMigrations(config)).resolves.toMatchObject({ current: 45, pending: [46, 47] });
+      await expect(migrate(config, undefined, { maintenance: true, expectedPending: [46] }))
+        .rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
+      const clientPool = poolFor(config);
+      const maintenance = { expectedPending: [46, 47], maintenance: true };
+      try {
+        await clientPool.query('SELECT 1');
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 46, applied: [],
+        });
+        await expect(preflightMigrations(config)).resolves.toMatchObject({ current: 45, pending: [46, 47] });
+      } finally { await clientPool.end(); }
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [46, 47], current: 47 });
+      await expect(verifyReleaseDatabase(config, await readReleasePlan())).resolves.toBeDefined();
+    } finally { await rm(baseline, { recursive: true, force: true }); }
+  }, 25000);
   it('drops only an empty, unreferenced table and can retry safely', async () => {
     if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
     const container = `huahuo-test-postgres-${ownedRun}`;

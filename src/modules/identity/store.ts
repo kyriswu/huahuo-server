@@ -11,8 +11,11 @@ export function afterCommit(tx: pg.PoolClient, callback: () => Promise<void>): v
   if (!callbacks) throw new Error('TRANSACTION_REQUIRED');
   callbacks.push(callback);
 }
-export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
+export interface TransactionBudget { signal: AbortSignal; remainingMs(): number; }
+export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>, budget?: TransactionBudget): Promise<T> {
+  budget?.signal.throwIfAborted();
   const tx = await pool.connect();
+  if (budget?.signal.aborted) { tx.release(); budget.signal.throwIfAborted(); }
   const callbacks: Array<() => Promise<void>> = [];
   commitCallbacks.set(tx, callbacks);
   let connectionError: Error | undefined, discard = false, committed = false;
@@ -24,7 +27,16 @@ export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => P
   try {
     await tx.query('BEGIN');
     try {
+      if (budget) {
+        budget.signal.throwIfAborted();
+        const remaining = budget.remainingMs(), configured = pool.options?.statement_timeout;
+        if (!configured || remaining < configured) {
+          await tx.query("SELECT set_config('statement_timeout',$1,true)", [String(Math.max(1, remaining))]);
+        }
+        budget.signal.throwIfAborted();
+      }
       result = await fn(tx);
+      budget?.signal.throwIfAborted();
       if (connectionError) throw connectionError;
       await tx.query('COMMIT');
       committed = true;
@@ -50,7 +62,7 @@ export async function lock(tx: pg.PoolClient, value: string) { await tx.query('S
 export async function audit(tx: pg.PoolClient, scope: Scope, action: string, targetId?: string) {
   await tx.query('INSERT INTO user_audit_events(id,user_id,session_id,action,target_id,trace_id) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(),scope.userId,scope.sessionId,action,targetId ?? null,scope.traceId]);
 }
-export async function assertScope(tx: pg.PoolClient, scope: Scope) {
+export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope) {
   const r = await tx.query("SELECT s.id FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now() FOR SHARE OF s", [scope.sessionId,scope.userId]);
   if (!r.rowCount) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
 }

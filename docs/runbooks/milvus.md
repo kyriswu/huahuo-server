@@ -80,4 +80,36 @@ pnpm test:integration --milvus 创建本项目独立临时 PostgreSQL/Redis/Milv
 
 在入口恢复前，用同一套候选配置运行能消费 `content` 队列的 Worker 和 Scheduler。用部署的迁移环境变量执行 `node dist/entrypoints/refresh-link-asset-index.js` 查看当前页。核对目标后追加 `--apply`，每次最多为 100 个已发布链接构建登记现有的元数据刷新任务。若输出包含 `nextCursor`，用 `--apply --after <nextCursor>` 继续。从首页重查可核对 `pending`、`failed`、`unscheduled` 和 `succeeded`，任务按构建去重，失败按现有任务恢复流程处理。
 
-所有页的任务完成后，在同一目标的 API 环境执行 `node scripts/rag-consistency.mjs --asset-only`。检查资产集合的 `missing_in_milvus_count` 和 `asset_kind_mismatch_count` 都为零，再验收 `assetKinds: ["link"]` 的搜索。元数据通过现有 `chunk_id` 就地更新，沿用当前集合、索引和向量。新建索引直接读取 PostgreSQL 保存的分类。 [标准发布](standard-release.md)
+所有页的任务完成后，在同一目标的 API 环境执行 `node scripts/rag-consistency.mjs --asset-only`。逐页确认 `counts.missing` 和 `counts.metadata` 均为零，其中 `metadata` 的 `fields` 指出不一致的字段。随后验收 `assetKinds: ["link"]` 的搜索。元数据通过现有 `chunk_id` 就地更新，沿用当前集合、索引和向量。新建索引直接读取 PostgreSQL 保存的分类。 [标准发布](standard-release.md)
+
+## RAG 索引对账与单来源恢复
+
+查询服务使用现有的 PG 最终授权。运维命令单独核对两个存储，可在当前目标的 API 环境运行以下只读命令。
+
+```bash
+pnpm rag:consistency --asset-only --pages 5
+pnpm rag:consistency --documents-only --pages 5
+pnpm rag:consistency --asset-only --resume "$RESUME"
+pnpm rag:consistency --backlog
+```
+
+每行 `rag.audit.page` 带有 `runId`、目标连接标识、数据库、集合、布局、该页计数和 `resume`。每页上限 128 个点，默认每目标 5 页，可用 `--page-size` 降低单页工作量。拿到非空 `resume` 后在相同目标继续，直到返回 `null`。退出码 0 表示本次页面读取成功，逐页检查 `counts` 才能判断是否存在异常。扫描期间两个存储仍可能变化，运行完可重新从首页核对。
+
+| 报告 | 排查方向 |
+|---|---|
+| `missing` | PostgreSQL 仍有当前发布点，Milvus 两次读取均未找到 |
+| `metadata` | 同一物理点的所有者、来源或布局支持的字段不同。BM25 也比对正文摘要 |
+| `protected`、`recent` | 构建与重试保护，或退役记录仍在一小时宽限期内 |
+| `retired`、`untracked` | 再次读取后仍在索引，PG 仅有已过宽限期的引用，或没有对应引用。用于人工排查，巡检期间不删除 |
+| `changed` | 两次观察间状态变化，以后续巡检结果为准 |
+
+显式来源可以检查 PG 进度和保存的正文。资产使用 `content_asset`，文件使用 `file`，独立文本使用 `text`。文件和文本需提供 `--workspace-id`。
+
+```bash
+pnpm rag:consistency --source-type content_asset --source-id "$SOURCE_ID" --user-id "$USER_ID" --verify-body
+pnpm rag:consistency --source-type content_asset --source-id "$SOURCE_ID" --user-id "$USER_ID" --build-id "$BUILD_ID" --revision "$RAW_REVISION"
+```
+
+第二条是单来源修复预演，会读回实际点并给出 `indexState` 和缺口。确认来源、所属范围、构建和原文后，在目标 Worker 的运行环境为同一条命令加 `--apply`。应用每次最多处理 128 个点。修复使用原 canonical 正文和稳定点 ID，含向量的缺点沿用已配置的索引模型。单纯资产标量元数据偏差走部分更新。成功以独立读回为准；再次运行会跳过已恢复的点。旧修订、活动任务、缺失计划及损坏原文应先查明原因。
+
+`--backlog` 按入库任务类型和活动状态报告最老任务年龄与已到期等待年龄。资产索引类型包含元数据刷新，文件和文本类型包含解析。单来源状态中的 `published` 表示 PG 发布，`indexState=verified` 表示本次读回通过。收到 SIGINT 或 SIGTERM 后停止发起后续批次，等待已发出的写入收尾。

@@ -8,6 +8,7 @@ import { ContentAssetIndexService } from '../../src/modules/ingestion/service.js
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
 import { uuidFor } from '../../src/modules/kb/repository.js';
 import type { KbBuild, KbSnapshot } from '../../src/modules/kb/types.js';
+import type { TaskState } from '../../src/modules/tasks/model.js';
 import { config } from '../helpers.js';
 
 const max=50_000;
@@ -22,6 +23,7 @@ function fixture(content:string, options:{hasHistory?:boolean; cleanupError?:Err
  settings.rag.plainTextMaxChars=max;
  const addedBuilds:KbBuild[]=[];
  const oldBuilds:KbBuild[]=[];
+ const tasks=new Map<string,{state:TaskState;retryable:boolean}>();
  const seed=(snapshot:KbSnapshot, override:Partial<KbBuild>={})=>{
   const rawRevision=override.source_revision??'old-revision';
   const build:KbBuild={
@@ -32,6 +34,7 @@ function fixture(content:string, options:{hasHistory?:boolean; cleanupError?:Err
    ...override,
   };
   oldBuilds.push(build);
+  tasks.set(build.task_id,build.status==='failed'?{state:'failed',retryable:true}:{state:build.published?'succeeded':'queued',retryable:false});
   return build;
  };
  const query=vi.fn(async (sql:string, values:unknown[]=[])=>{
@@ -66,7 +69,12 @@ function fixture(content:string, options:{hasHistory?:boolean; cleanupError?:Err
     planned:false,chunk_count:0,toc_status:'pending',toc:null} as KbBuild;
    addedBuilds.push(build);
    rows=[build];
-  }else if(!(/^(?:INSERT INTO task_|INSERT INTO tasks|WITH producer_context|UPDATE tasks)/.test(sql)
+  }else if(sql.startsWith('SELECT state,retryable,error_code FROM tasks')){
+   const owner=tasks.get(String(values[0]));
+   rows=owner?[owner]:[];
+  }else if(sql.startsWith('INSERT INTO tasks')){
+   tasks.set(String(values[0]),{state:'queued',retryable:false});
+  }else if(!(/^(?:INSERT INTO task_|WITH producer_context|UPDATE tasks|UPDATE kb_content_asset_hybrid_builds)/.test(sql)
      ||['BEGIN','COMMIT','ROLLBACK'].includes(sql))){
    throw new Error('UNEXPECTED_SQL: '+sql);
   }

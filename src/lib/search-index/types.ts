@@ -24,11 +24,12 @@ export interface KeywordPoint extends TextPoint { readonly embedding?: never; }
 export interface VectorPoint extends TextPoint { readonly embedding: readonly number[]; }
 export type IndexPoint = KeywordPoint | VectorPoint;
 
-/** Supplied by the owning service after authorization/version checks. An empty
- * point set is invalid, never shorthand for searching all tenant data. */
+/** Workspace or point restrictions come from the owning service. Empty
+ * restrictions are invalid. The service still authorizes returned candidates. */
 export type RecallScope = {readonly userId: string} & (
-  | {readonly workspaceId?: string; readonly pointIds: readonly string[]; readonly accountWide?: never}
-  | {readonly workspaceId?: never; readonly pointIds?: never; readonly accountWide: true}
+  | {readonly workspaceId?: string; readonly workspaceIds?: never; readonly pointIds: readonly string[]; readonly accountWide?: never}
+  | {readonly workspaceId?: never; readonly workspaceIds: readonly string[]; readonly pointIds?: never; readonly accountWide?: never}
+  | {readonly workspaceId?: never; readonly workspaceIds?: never; readonly pointIds?: never; readonly accountWide: true}
 );
 export interface AssetIndexMetadata {
   readonly assetKind: AssetKind;
@@ -64,7 +65,7 @@ export interface LexicalDictionary {
 }
 export interface KeywordReader {
   searchKeyword(query: string, options: SearchOptions): Promise<RecallHit[]>;
-  prepareKeywordSearch?(query: string): Promise<(options: SearchOptions) => Promise<RecallHit[]>>;
+  prepareKeywordSearch?(query: string, options?: OperationOptions): Promise<(options: SearchOptions) => Promise<RecallHit[]>>;
 }
 export interface VectorReader {
   search(vector: readonly number[], options: SearchOptions): Promise<RecallHit[]>;
@@ -86,7 +87,7 @@ export interface VectorIndex extends IndexLifecycle, VectorReader {
 export interface HybridIndex extends IndexLifecycle, KeywordReader, VectorReader {
   readonly kind: 'hybrid';
   upsert(points: readonly VectorPoint[], options?: OperationOptions): Promise<void>;
-  updateAssetMetadata?(ids: readonly string[], metadata: AssetIndexMetadata): Promise<void>;
+  updateAssetMetadata?(ids: readonly string[], metadata: AssetIndexMetadata, options?: OperationOptions): Promise<void>;
   hybridSearch(vector: readonly number[], query: string, options: SearchOptions): Promise<RecallHit[]>;
 }
 export type SearchIndex = KeywordIndex | VectorIndex | HybridIndex;
@@ -98,12 +99,23 @@ export class SearchIndexError extends Error {
   }
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonEmptyStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.length > 0 && Array.from(value).every(isNonEmptyString);
+}
+
 export function validateScope(scope: RecallScope): void {
-  if (!scope || typeof scope.userId !== 'string' || !scope.userId.trim()
-    || (scope.workspaceId !== undefined && (typeof scope.workspaceId !== 'string' || !scope.workspaceId.trim()))
-    || (scope.accountWide === true
-      ? scope.workspaceId !== undefined || scope.pointIds !== undefined
-      : !Array.isArray(scope.pointIds) || !scope.pointIds.length || scope.pointIds.some(id => typeof id !== 'string' || !id.trim()))) {
+  if (!isNonEmptyString(scope?.userId)) throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
+  const { accountWide, workspaceId, workspaceIds, pointIds } = scope;
+  const valid = accountWide === true
+    ? workspaceId === undefined && workspaceIds === undefined && pointIds === undefined
+    : accountWide === undefined && (workspaceIds === undefined
+      ? (workspaceId === undefined || isNonEmptyString(workspaceId)) && isNonEmptyStringList(pointIds)
+      : workspaceId === undefined && pointIds === undefined && isNonEmptyStringList(workspaceIds));
+  if (!valid) {
     throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
   }
 }

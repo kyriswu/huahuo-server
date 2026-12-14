@@ -7,7 +7,9 @@ import {extractionConfig} from '../support/extraction-config.js';
 import {documentAckNode,nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {loadProcessingNodesConfig} from '../../src/config/processing-nodes.js';
-import {snapshotForSource,kbEmbedding} from '../../src/modules/kb/profile.js';
+import {snapshotForSource,kbEmbedding,kbTokenizer} from '../../src/modules/kb/profile.js';
+import {indexChunks} from '../../src/lib/rag-indexing/index.js';
+import {indexKeywordChunks} from '../../src/lib/search-index/keyword-indexing.js';
 
 const node:ProcessingNode={id:'11111111-1111-4111-8111-111111111111',name:'GPU node',capabilities:['document'],resourceClass:'gpu',mode:'ecs',regionId:'cn-beijing',instanceId:'i-unit12345678',privateIp:'172.18.102.103',baseUrl:'http://172.18.102.103:8000',healthPath:'/health',tokenEnv:null,concurrency:1,idleSeconds:60,startupSeconds:600,queueSeconds:3600,revision:1};
 describe('typed runtime registry (no database/cloud)',()=>{
@@ -108,6 +110,30 @@ describe('typed runtime registry (no database/cloud)',()=>{
    await vi.advanceTimersByTimeAsync(1999);expect(signal?.aborted).toBe(false);
    await vi.advanceTimersByTimeAsync(1);await request;expect(fetchDouble).toHaveBeenCalledTimes(1);
   }finally{fetchDouble.mockRestore();vi.useRealTimers();}
+ });
+ it.each([300_001,600_000])('accepts the configured %i ms timeout in both indexers',async timeout=>{
+  const base=config();
+  const current=applyValues(base,{'rag.embeddingTimeoutMs':timeout},1);
+  const snapshot=snapshotForSource(current,'content_asset','markdown');
+  const model=snapshot.embedding!.model;
+  const upsert=vi.fn(async()=>{});
+  const result=await indexChunks([{id:'fixture',embeddingText:'fixture evidence',metadata:{}}],{
+   options:snapshot.indexing,tokenizer:await kbTokenizer(snapshot),
+   embeddingAdapter:{model,dimensions:2,embed:async()=>[[1,0]]},
+   vectorStoreAdapter:{target:snapshot.target,upsert,delete:async()=>{}},
+  });
+  expect(result.successCount).toBe(1);
+  const keyword=snapshotForSource(current,'text','text');
+  const resultKeyword=await indexKeywordChunks([{id:'fixture',sourceId:'source',sourceType:'text',userId:'user',content:'fixture evidence'}],
+   {upsert},keyword.indexing);
+  expect(resultKeyword[0]?.status).toBe('indexed');
+ });
+ it('rejects an indexing timeout over the admin bound before sending a write',async()=>{
+  expect(()=>validateValues({'rag.embeddingTimeoutMs':600_001},config())).toThrow('CONFIGURATION_INVALID');
+  const upsert=vi.fn(async()=>{});
+  await expect(indexKeywordChunks([{id:'fixture',sourceId:'source',sourceType:'text',userId:'user',content:'fixture evidence'}],
+   {upsert},{timeoutMs:600_001})).rejects.toThrow('KB_KEYWORD_OPTIONS_INVALID');
+  expect(upsert).not.toHaveBeenCalled();
  });
  it('retains explicit A10 ECI fallback without credentials in DB data',()=>{
   const fallback={vpcId:'vpc-unit12345678',securityGroupId:'sg-unit12345678',vSwitchIds:['vsw-unit12345678'],instanceTypes:['ecs.gn7i-c8g1.2xlarge'],image:'huahuo-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/ai_service/xberg:gpu-test',acrInstanceId:'cri-unit12345678',extraStorageGiB:40,bucket:'unit-bucket',keyPrefix:'huahuo'};

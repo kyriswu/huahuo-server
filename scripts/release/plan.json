@@ -1,31 +1,43 @@
 {
   "version": 1,
-  "id": "20261214-link-providers",
-  "baseRevision": "f4ed368f8434f4ec10870accfaa913444be14424",
-  "services": ["worker", "scheduler", "api-server", "admin"],
+  "id": "20261214-rag-file-version-order",
+  "baseRevision": "28b96f220a0af2c485c138b97551b0fbd90c2e9d",
+  "services": [
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
+  ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261214-link-providers/verify-db.sql",
+    "migrations": ["0046_kb_empty_plan_reason.sql", "0047_rag_file_source_versions.sql"],
+    "preflightSql": "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261214-rag-file-version-order/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "复用既有运行配置和管理审计表。默认 JustOneAPI 不写入新键，仅手动切换后保存选择，无需回填。"
+      "mode": "inline",
+      "reason": "为现有文件记录填入来源身份和单调版本号，并在每个工作区内收敛历史发布指针。文件版本和索引记录继续用于查证与清理。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {"key":"TIKHUB_API_TOKEN","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
-    ],
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts"]
+    "changes": [],
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
-  "backfill": {"required": false, "reference": null},
-  "compatibility": {"database": true, "api": true, "tasks": true, "configuration": true},
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": false,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 解析及采集健康报告，Scheduler 投递维护任务，API 读取共享运行配置，Admin 展示状态并按来源手动切换。H5 和客户端契约保持原样。TikHub 凭据默认空，不影响现有导入，公开报告获取失败不改变选择。",
-    "steps": "复用配置并只读检查运行配置行。按 Worker、Scheduler、API、Admin 更新，核对镜像及入口健康。所有角色完成更新后才能手动选择新供应商，未配置凭据时保持原选择。保留在途请求及旧凭据。",
-    "recovery": "如已切换，先在当前管理端手动切回 JustOneAPI 并确认非默认键已清除。停止新增健康任务并核对队列后通过受控流程恢复兼容镜像，保留在途任务和审计记录。"
+    "mode": "maintenance",
+    "impact": "文件发布按来源身份和顺序收敛。旧 API 的文件写入缺少迁移后必填的来源字段，旧 Worker 使用 URL 比较发布顺序。四个数据库角色在测试维护窗口停机。",
+    "steps": "在测试环境核对 0045 账本与现有角色镜像，排空 Worker、Scheduler、API 和 Admin。确认没有其他数据库客户端后按顺序执行 0046 与 0047，验收权限和约束，更新四个角色并核对公网健康。",
+    "recovery": "未写库且旧账本和结构匹配时恢复原角色。任一迁移已提交时保持旧写入端暂停，核对实际账本并通过同一测试维护权限处理后续恢复。"
   },
   "smoke": "health"
 }

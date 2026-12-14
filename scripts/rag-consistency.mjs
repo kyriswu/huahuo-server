@@ -1,39 +1,95 @@
+import {randomUUID} from 'node:crypto';
+import {setTimeout as wait} from 'node:timers/promises';
+import {parseArgs} from 'node:util';
 import {loadConfig} from '../dist/config/config.js';
-import {poolFor} from '../dist/plugins/dependencies.js';
-import {sourceState} from '../dist/modules/kb/repository.js';
-import {tablesForSource} from '../dist/modules/kb/types.js';
+import {createMilvusInspection} from '../dist/integrations/search-index/milvus-inspection.js';
+import {auditKbPage,auditMaxPageSize} from '../dist/modules/kb/consistency.js';
+import {repairKbSource} from '../dist/modules/kb/consistency-repair.js';
 import {snapshotForSource} from '../dist/modules/kb/profile.js';
-import {createMilvusClient} from '../dist/integrations/search-index/milvus.js';
-const c=loadConfig('api-server'),pool=poolFor(c),client=createMilvusClient(c.milvus);
+import {kbSourceProgress,kbTaskBacklog} from '../dist/modules/kb/source-status.js';
+import {poolFor} from '../dist/plugins/dependencies.js';
+
+const runId=randomUUID(),controller=new globalThis.AbortController();
+const stop=()=>controller.abort(new Error('KB_AUDIT_CANCELLED'));
+const report=(event,data)=>console.log(JSON.stringify({event,entryPoint:'cli',runId,...data}));
+const invalid=()=>{throw new Error('KB_AUDIT_OPTIONS_INVALID');};
+const uuid=value=>typeof value==='string'&&/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/iu.test(value);
+const bounded=(value,fallback,max)=>{
+  if(value===undefined)return fallback;
+  if(!/^[1-9]\d*$/.test(value)||Number(value)>max)invalid();
+  return Number(value);
+};
+function resume(token,target){
+  if(!token)return undefined;
+  let state;
+  try{state=JSON.parse(Buffer.from(token,'base64url').toString('utf8'));}catch{invalid();}
+  const cursor=state?.cursor;
+  if(state?.target!==JSON.stringify(target)||!cursor||(!cursor.postgres&&!cursor.milvus))invalid();
+  if(cursor.postgres!==null&&(!uuid(cursor.postgres?.buildId)||!Number.isSafeInteger(cursor.postgres?.ordinal)||cursor.postgres.ordinal<0))invalid();
+  if(cursor.milvus!==null&&(typeof cursor.milvus!=='string'||!cursor.milvus||Buffer.byteLength(cursor.milvus)>256))invalid();
+  return cursor;
+}
+const makeToken=(cursor,target)=>cursor?Buffer.from(JSON.stringify({target:JSON.stringify(target),cursor})).toString('base64url'):null;
+
+let pool;
+process.once('SIGINT',stop);process.once('SIGTERM',stop);
 try{
- await client.connectPromise;
- for(const sourceType of process.argv.includes('--asset-only')?['content_asset']:['content_asset','file']){
-  const {builds,chunks}=tablesForSource(sourceType);
-  const {mode,assetMetadata,target:{collection,database,connectionId}}=snapshotForSource(c,sourceType,'markdown');
-  const versions=(await pool.query(`SELECT * FROM ${builds} WHERE published AND status='ready'
-   AND snapshot #>> '{target,collection}'=$1 AND snapshot #>> '{target,database}'=$2
-   AND snapshot #>> '{target,connectionId}'=$3`,[collection,database,connectionId])).rows;
-  const expected=new Map();
-  for(const build of versions){
-   const state=await sourceState(pool,build);
-   if(state.deleted||state.revision!==build.source_revision)continue;
-   const points=(await pool.query(`SELECT point_id FROM ${chunks} WHERE build_id=$1 AND index_status='ready'`,[build.id])).rows;
-   for(const point of points)expected.set(point.point_id,state.assetMetadata?.assetKind);
+  const {values:v}=parseArgs({options:{
+    'asset-only':{type:'boolean'},'documents-only':{type:'boolean'},'page-size':{type:'string'},pages:{type:'string'},resume:{type:'string'},
+    'source-type':{type:'string'},'source-id':{type:'string'},'user-id':{type:'string'},'workspace-id':{type:'string'},
+    'verify-body':{type:'boolean'},'build-id':{type:'string'},revision:{type:'string'},apply:{type:'boolean'},backlog:{type:'boolean'},
+  }});
+  const sourceType=v['source-type'],id=v['source-id'],userId=v['user-id'],workspaceId=v['workspace-id'],buildId=v['build-id'];
+  const scoped=sourceType!==undefined||id!==undefined||userId!==undefined||workspaceId!==undefined;
+  if(v['asset-only']&&v['documents-only']||v.resume&&!v['asset-only']&&!v['documents-only'])invalid();
+  if(v.backlog&&Object.keys(v).length!==1)invalid();
+  if(scoped){
+    if(!['content_asset','file','text'].includes(sourceType)||!uuid(id)||!uuid(userId)
+      ||(sourceType==='content_asset'?workspaceId!==undefined:!uuid(workspaceId))
+      ||v['asset-only']||v['documents-only']||v.resume||v.pages||v['page-size'])invalid();
+  }else if(buildId||v.revision||v.apply||v['verify-body'])invalid();
+  if((buildId!==undefined)!==(v.revision!==undefined)||((buildId||v.apply)&&(!uuid(buildId)||!v.revision||v.revision.length>128||v['verify-body'])))invalid();
+  const pageSize=bounded(v['page-size'],auditMaxPageSize,auditMaxPageSize),pages=bounded(v.pages,5,40);
+  const config=loadConfig(v.apply?'worker':'api-server');
+  const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(90_000)]);
+  pool=poolFor(config);
+  if(v.backlog){
+    report('rag.audit.backlog',{workflows:await kbTaskBacklog(pool)});
+  }else if(scoped&&!buildId){
+    report('rag.audit.source',await kbSourceProgress(pool,config,{type:sourceType,id,userId,workspaceId},{verifyBody:v['verify-body'],signal}));
+  }else{
+    const kinds=scoped?[sourceType]:v['asset-only']?['content_asset']:v['documents-only']?['file']:['content_asset','file'];
+    for(const kind of kinds){
+      signal.throwIfAborted();
+      const snapshot=snapshotForSource(config,kind,'markdown');
+      const target={sourceType:kind,binding:snapshot.target,layout:snapshot.indexLayout??'bm25'};
+      const inspect=createMilvusInspection(config.milvus,snapshot);
+      try{
+        if(scoped){
+          const result=await repairKbSource(pool,config,{type:sourceType,id,userId,workspaceId},{buildId,revision:v.revision},{inspect,apply:v.apply,signal});
+          report(v.apply?'rag.repair.finished':'rag.repair.review',{...target,...result});
+        }else{
+          let cursor=resume(v.resume,target);
+          for(let i=0;i<pages;i++){
+            const {next,...page}=await auditKbPage(pool,kind,snapshot,inspect,cursor,pageSize,signal);
+            const counts={};
+            for(const item of page.findings)counts[item.reason]=(counts[item.reason]??0)+1;
+            report('rag.audit.page',{...target,...page,counts,resume:makeToken(next,target)});
+            if(!next)break;
+            cursor=next;
+            if(i+1<pages)await wait(100,undefined,{signal});
+          }
+        }
+      }finally{await inspect.close();}
+    }
   }
-  const ids=[...expected.keys()],found=new Set(),wrongKind=new Set();
-  const key=assetMetadata?'chunk_id':'id',ready='index_status == "ready"';
-  for(let offset=0;offset<ids.length;offset+=256){
-   const r=await client.query({collection_name:collection,filter:`${assetMetadata?'':ready+' && '}${key} in [${ids.slice(offset,offset+256).map(JSON.stringify).join(',')}]`,output_fields:assetMetadata?[key,'asset_kind']:[key],consistency_level:'Strong'});
-   if(String(r.status?.error_code)!=='Success')throw new Error('MILVUS_QUERY_FAILED');
-   for(const row of r.data){
-    const id=String(row[key]);found.add(id);
-    if(assetMetadata&&row.asset_kind!==expected.get(id))wrongKind.add(id);
-   }
-  }
-  const logical=await client.query({collection_name:collection,...(assetMetadata?{}:{filter:ready}),output_fields:['count(*)'],consistency_level:'Strong'});
-  if(String(logical.status?.error_code)!=='Success')throw new Error('MILVUS_QUERY_FAILED');
-  const count=Number(logical.data[0]?.['count(*)']);
-  const stats=await client.getCollectionStatistics({collection_name:collection});
-  console.log(JSON.stringify({sourceType,mode,collection,postgres_ready_unique_count:ids.length,milvus_ready_unique_count:count,missing_in_milvus_count:ids.filter(id=>!found.has(id)).length,unpublished_or_stale_in_milvus_count:count-found.size,...(assetMetadata?{asset_kind_mismatch_count:wrongKind.size}:{}),milvus_physical_count:stats.data?.row_count??stats.stats?.find(p=>p.key==='row_count')?.value??null}));
- }
-}finally{await client.closeConnection();await pool.end();}
+}catch(error){
+  const signature=error?.code??error?.message;
+  const code=/^(?:KB|MILVUS)_[A-Z0-9_]+$/.test(signature??'')?signature
+    :controller.signal.aborted?'KB_AUDIT_CANCELLED':'KB_AUDIT_FAILED';
+  report('rag.audit.failed',{code});
+  process.exitCode=1;
+}finally{
+  process.off('SIGINT',stop);process.off('SIGTERM',stop);
+  await pool?.end();
+}

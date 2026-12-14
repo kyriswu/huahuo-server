@@ -3,11 +3,34 @@ import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
-import type { HybridIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
+import type { HybridIndex, KeywordIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
 import { RagQueryService } from '../../src/modules/rag/query-service.js';
+import { RecallWindows } from '../../src/modules/rag/recall-window.js';
+import { SearchQueryTiming } from '../../src/modules/rag/query-timing.js';
 import { fuseRankedRecall, type RerankAdapter } from '../../src/modules/rag/search.js';
 import { config } from '../helpers.js';
+
+it.each([8000,1000])('rejects expired sessions before recall with a %i ms deadline',async deadlineMs=>{
+ const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
+ const query=vi.fn<(statement:string)=>Promise<{rows:never[];rowCount:number}>>(async()=>({rows:[],rowCount:0}));
+ const connect=vi.fn(async()=>Object.assign(new EventEmitter(),{query,release(){}}));
+ const pool={options:{statement_timeout:5000,connectionTimeoutMillis:2000},query,connect} as unknown as pg.Pool;
+ const index=vi.fn();
+ const service=new RagQueryService(pool,config(),{index,limits:{deadlineMs}});
+ try{
+  await expect(service.query(scope,{query:'expired session'})).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+  expect(index).not.toHaveBeenCalled();
+  expect(query.mock.calls.filter(([sql])=>sql.includes('FOR SHARE OF s'))).toHaveLength(1);
+  if(deadlineMs===8000){
+   expect(connect).not.toHaveBeenCalled();
+   expect(query).toHaveBeenCalledTimes(1);
+  }else{
+   expect(connect).toHaveBeenCalledOnce();
+   expect(query.mock.calls.some(([sql])=>sql.includes("set_config('statement_timeout'"))).toBe(true);
+  }
+ }finally{await service.close();}
+});
 
 it('fuses global branch ranks without enumerating PostgreSQL points before recall', async () => {
  const settings=config();
@@ -23,17 +46,17 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
   return {build_id:buildId,point_id:point,ordinal,source_start:start,source_end:content.length,content_hash:digest(body),chunk_count:300};
  });
  const build={id:buildId,source_type:'content_asset',source_id:sourceId,source_revision:revision,user_id:scope.userId,
-  content_hash:digest(content),snapshot,published:true,status:'ready',chunk_count:300,content_asset_revision_id:randomUUID(),cursor_created_at:'2026-01-01 00:00:00.000000+00'};
+  content_hash:digest(content),snapshot,published:true,status:'ready',chunk_count:300,content_asset_revision_id:randomUUID()};
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
   if(query.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
-  if(query.includes('AS chunk'))return {rows:rows.filter(row=>(values[7] as string[]).includes(row.point_id)).map(chunk=>({...build,chunk}))};
-  if(query.includes('SELECT b.*'))return {rows:[query.includes('AS source_body')?{...build,source_body:content}:build],rowCount:1};
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
+  if(query.includes('AS chunk'))return {rows:rows.filter(row=>(values[3] as string[]).includes(row.point_id)).map(chunk=>({...build,chunk}))};
+  if(query.includes('SELECT b.id,b.source_type'))return {rows:[query.includes('AS source_body')?{...build,source_body:content}:build],rowCount:1};
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(query)||query.includes("set_config('statement_timeout'"))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
  const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
  const denseScores:Record<string,number>={A:100,B:90,C:10},keywordScores:Record<string,number>={B:100,C:90,A:80};
- const recall=(scores:Record<string,number>,options:SearchOptions):RecallHit[]=>rows.filter(row=>options.scope.accountWide||options.scope.pointIds.includes(row.point_id))
+ const recall=(scores:Record<string,number>,options:SearchOptions):RecallHit[]=>rows.filter(row=>options.scope.accountWide||options.scope.pointIds?.includes(row.point_id))
   .map(row=>({chunkKey:row.point_id,content:content.slice(row.source_start,row.source_end),score:scores[row.point_id]??0}))
   .sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey)).slice(0,options.limit);
  const search=vi.fn(async(_vector:readonly number[],options:SearchOptions)=>recall(denseScores,options));
@@ -54,8 +77,8 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
   expect(result.results).toHaveLength(1);expect(result.results[0]!.chunkKey).toBe('B');
   expect(result.results[0]!.rrfScore).toBeCloseTo(1/62+1/61);
   const expectedScope={userId:scope.userId,accountWide:true};
-  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:3}]);
-  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:4}]);
+  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:3,signal:expect.any(AbortSignal)}]);
+  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:4,signal:expect.any(AbortSignal)}]);
   expect(sql.mock.calls.some(([statement])=>statement.includes('SELECT c.*'))).toBe(false);
   expect(sql.mock.invocationCallOrder[sql.mock.calls.findIndex(([statement])=>statement.includes('AS chunk'))]).toBeGreaterThan(search.mock.invocationCallOrder[0]!);
   expect(hybridSearch).not.toHaveBeenCalled();
@@ -78,8 +101,8 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
   if(query.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
   if(query.includes('AS chunk'))return {rows:fixtures.map(f=>({...f.build,chunk:f.row}))};
-  if(query.includes('SELECT b.*')){
-   const ids=values[5] as string[]|null;
+  if(query.includes('SELECT b.id,b.source_type')){
+   const ids=values[3] as string[]|null;
    const selected=ids?fixtures.filter(f=>ids.includes(f.build.id)):fixtures;
    if(query.includes('AS source_body')){
     // The database may return a different order, and a revision can disappear after recall.
@@ -87,11 +110,11 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
    }
    return {rows:selected.filter(f=>!(ids&&strategy==='refill'&&f.row.point_id==='first')).map(f=>f.build)};
   }
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(query)||query.includes("set_config('statement_timeout'"))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
  const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
- const recall=(options:SearchOptions)=>fixtures.filter(f=>options.scope.accountWide||options.scope.pointIds.includes(f.row.point_id)).map(f=>f.hit);
+ const recall=(options:SearchOptions)=>fixtures.filter(f=>options.scope.accountWide||options.scope.pointIds?.includes(f.row.point_id)).map(f=>f.hit);
  const index:HybridIndex={kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},
   search:async(_vector,options)=>recall(options),searchKeyword:async(_query,options)=>recall(options),hybridSearch:async()=>[]};
  const rerank=vi.fn<RerankAdapter['rerank']>(async(_query,candidates)=>candidates.map((candidate,i)=>({...candidate,rerankScore:i})));
@@ -102,10 +125,10 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
   const bodyQueries=sql.mock.calls.filter(([query])=>query.includes('AS source_body'));
   if(strategy==='rerank'){
    expect(rerank.mock.calls[0]?.[1].map(c=>c.chunkKey)).toEqual(['first','second']);
-   expect(bodyQueries.map(call=>call[1]?.[5])).toEqual([fixtures.map(f=>f.build.id)]);
+   expect(bodyQueries.map(call=>call[1]?.[3])).toEqual([fixtures.map(f=>f.build.id)]);
   }else{
    expect(rerank).not.toHaveBeenCalled();
-   expect(bodyQueries.map(call=>call[1]?.[5])).toEqual(
+   expect(bodyQueries.map(call=>call[1]?.[3])).toEqual(
     (strategy==='refill'?fixtures.slice(0,2):fixtures.slice(0,1)).map(f=>[f.build.id]),
    );
   }
@@ -113,4 +136,83 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
   expect(result.results).toHaveLength(1);
   expect(result.results[0]).toMatchObject({chunkKey:expected,content:expected+' candidate',sourceStart:'🚀'.length});
  }finally{await service.close();}
+});
+
+it.each([{workspaceIds:[]},{workspaceIds:[randomUUID()]}])(
+ 'bounds document recall by authorization and the candidate limit (%j)', async ({workspaceIds}) => {
+ const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
+ const candidateBatches:number[]=[];
+ const sql=vi.fn(async (statement:string,values:unknown[]=[])=>{
+  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
+  if(statement.includes('FROM workspaces WHERE'))return {rows:workspaceIds.map(id=>({id}))};
+  if(statement.includes('AS chunk')){
+   candidateBatches.push((values[3] as string[]).length);
+   return {rows:[]};
+  }
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(statement)||statement.includes("set_config('statement_timeout'"))return {rows:[]};
+  throw new Error('Unexpected document lookup');
+ });
+ const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
+ const searchKeyword=vi.fn(async (_query:string,options:SearchOptions):Promise<RecallHit[]>=>{
+  expect(options.scope).toEqual({userId:scope.userId,workspaceIds});
+  return Array.from({length:options.limit},(_,i)=>({chunkKey:String(i),score:options.limit-i}));
+ });
+ const index:KeywordIndex={kind:'keyword',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},searchKeyword};
+ const factory=vi.fn(()=>index);
+ const service=new RagQueryService(pool,config(),{index:factory});
+ try{
+  const timing=new SearchQueryTiming();
+  const result=await service.query(scope,{query:'needle',sourceType:'file'},timing);
+  expect(result.results).toEqual([]);
+  if(!workspaceIds.length)expect(factory).not.toHaveBeenCalled();
+  const limits=workspaceIds.length?[20,40,160,640,1000]:[];
+  expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual(limits);
+  expect(candidateBatches).toEqual(limits.map((limit,i)=>limit-(limits[i-1]??0)));
+  expect(timing.snapshot().recall).toMatchObject(workspaceIds.length
+   ?{scope:'workspace',rounds:5,requestedCandidates:1860,stop:'window'}
+   :{scope:'empty',rounds:0,requestedCandidates:0});
+ }finally{await service.close();}
+});
+
+it('expands only full branches and bounds the largest cumulative window',async()=>{
+ const windows=new RecallWindows([{kind:'dense',size:31},{kind:'keyword',size:31}]);
+ const recall=vi.fn(async (kind:'dense'|'keyword',size:number)=>Array.from({length:kind==='dense'?1:size},
+  (_,i)=>({chunkKey:kind+'-'+i,score:size-i})));
+ expect(await windows.advance(recall)).toBeUndefined();
+ expect(await windows.advance(recall)).toBeUndefined();
+ expect(recall.mock.calls).toEqual([['dense',31],['keyword',31],['keyword',62]]);
+ expect(windows.hits().map(branch=>branch.length)).toEqual([1,62]);
+ const both=new RecallWindows([{kind:'dense',size:499},{kind:'keyword',size:499}]);
+ const full=async (_kind:'dense'|'keyword',size:number)=>Array.from({length:size},(_,i)=>({chunkKey:String(i),score:size-i}));
+ let stop=await both.advance(full);
+ while(!stop)stop=await both.advance(full);
+ expect(stop).toBe('window');
+ expect(both.requestedCandidates).toBe(4994);
+});
+
+it('hydrates each new point only once when both hybrid branches fill their windows but PG rejects all hits',async()=>{
+ const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
+ const batches:string[][]=[];
+ const query=async (statement:string,values:unknown[]=[])=>{
+  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
+  if(statement.includes('AS chunk'))batches.push(values[3] as string[]);
+  return {rows:[],rowCount:0};
+ };
+ const pool={connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
+ const recall=(branch:string,size:number)=>Array.from({length:size},(_,i)=>({chunkKey:branch+'-'+i,score:1000-i}));
+ const search=vi.fn(async (_vector:readonly number[],options:SearchOptions)=>recall('dense',options.limit));
+ const searchKeyword=vi.fn(async (_term:string,options:SearchOptions)=>recall('keyword',options.limit));
+ const index:HybridIndex={kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},
+  search,searchKeyword,hybridSearch:async()=>[]};
+ const queryService=new RagQueryService(pool,config(),{index:()=>index,embedding:{model:'fixture',dimensions:1024,embed:async()=>[Array<number>(1024).fill(1)]}});
+ const timing=new SearchQueryTiming();
+ try{
+  expect((await queryService.query(scope,{query:'no authorized hit',mode:'hybrid',topK:1},timing)).results).toEqual([]);
+  expect(search).toHaveBeenCalledTimes(5);expect(searchKeyword).toHaveBeenCalledTimes(5);
+  expect(batches).toHaveLength(5);
+  const candidates=batches.flat();
+  expect(candidates).toHaveLength(2000);
+  expect(new Set(candidates).size).toBe(candidates.length);
+  expect(timing.snapshot()).toMatchObject({recall:{requestedCandidates:3720,stop:'window'},limits:['recall_window']});
+ }finally{await queryService.close();}
 });

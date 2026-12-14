@@ -142,16 +142,18 @@ export class TextIngestionService {
       const prepared = await normalizeOwnedImageParts(tx, scope, { raw: input.raw_content }, this.config, this.resourceClaims, current.workspace_id);
       const stableInput = { raw_content: prepared.parts.raw, imageOrigins: prepared.imageOrigins };
       return idempotent(tx, this.config.appTokenSecret!, scope.userId, `text-ingestion.update:${id}`, key, { input: stableInput, ifMatch }, async () => {
+        // Workers take the task lock before the source lock. Recheck the binding after both.
+        const previous = (await tx.query<TaskRow>(
+          'SELECT * FROM tasks WHERE id=$1 AND user_id=$2 AND workspace_id=$3 FOR UPDATE',
+          [current.current_task_id, scope.userId, current.workspace_id])).rows[0];
         const row = await this.owned(tx, scope, id, true);
         assertManualTextEditable(row.source_type); this.available(row.source_type);
-        if (etag(row) !== ifMatch) throw new DomainError(412, 'TEXT_INGESTION_CHANGED');
+        if (etag(row) !== ifMatch || row.current_task_id !== previous?.id) throw new DomainError(412, 'TEXT_INGESTION_CHANGED');
         const raw = restoreOwnedImageParts({ raw: row.raw_content! }, prepared).raw!;
         assertTextIngestionContent(raw, Math.min(50_000, this.config.rag.plainTextMaxChars));
         if (row.raw_content === raw) return textIngestionDto(row);
         const taskId = randomUUID();
-        // Fence the old execution before publishing another delivery. Its vectors
-        // remain readable only through the previous active_task_id until replacement.
-        const previous = (await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE', [row.current_task_id])).rows[0]!;
+        // Retire the old attempt before the new revision and its delivery commit.
         if (!terminal(previous.state)) {
           if (previous.external_state==='none'&&!['running','cancel_requested'].includes(previous.state)) await finalizeUnsuccessfulTaskTx(tx,previous,{state:'cancelled'});
           else {
@@ -170,13 +172,15 @@ export class TextIngestionService {
   }
   async retry(scope: Scope, id: string, key: string): Promise<TextIngestionJob> {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope); await this.owned(tx, scope, id);
+      await assertScope(tx, scope);
+      const observed = await this.owned(tx, scope, id);
       return idempotent(tx, this.config.appTokenSecret!, scope.userId, `text-ingestion.retry:${id}`, key, {}, async () => {
-        const row = await this.owned(tx, scope, id, true); this.available(row.source_type);
         const current = (await tx.query<{ state: string; body: string }>(`SELECT t.state,i.body FROM tasks t
           JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id AND i.workspace_id=t.workspace_id
-          WHERE t.id=$1 AND t.user_id=$2 AND t.workspace_id=$3 FOR UPDATE OF t`, [row.current_task_id, scope.userId, row.workspace_id])).rows[0];
-        if (!current || !['failed', 'cancelled'].includes(current.state)) throw new DomainError(409, 'TEXT_INGESTION_RETRY_NOT_ALLOWED');
+          WHERE t.id=$1 AND t.user_id=$2 AND t.workspace_id=$3 FOR UPDATE OF t`, [observed.current_task_id, scope.userId, observed.workspace_id])).rows[0];
+        const row = await this.owned(tx, scope, id, true); this.available(row.source_type);
+        if (!current || row.current_task_id !== observed.current_task_id || !['failed', 'cancelled'].includes(current.state))
+          throw new DomainError(409, 'TEXT_INGESTION_RETRY_NOT_ALLOWED');
         let frozen: { jobId?: string; snapshot?: FileProcessingSnapshot };
         try { frozen = JSON.parse(current.body) as typeof frozen; } catch { throw new DomainError(409, 'TEXT_INGESTION_SNAPSHOT_INVALID'); }
         if (frozen.jobId !== id || frozen.snapshot?.version !== 'file-processing' || !frozen.snapshot.keyword?.target.collection) throw new DomainError(409, 'TEXT_INGESTION_SNAPSHOT_INVALID');

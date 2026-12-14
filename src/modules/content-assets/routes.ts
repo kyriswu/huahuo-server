@@ -18,6 +18,8 @@ import { contentAssetImageViews, contentAssetListImageViews, contentAssetPartIma
 import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
+import { withRequestCancellation } from '../../http/request-cancellation.js';
+import { SearchQueryTiming } from '../rag/query-timing.js';
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -214,7 +216,18 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.put('/api/v1/content-assets/:contentAssetId/parts/:part',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),body:Type.Object({contentMarkdown:Type.String({maxLength:EDITABLE_MARKDOWN_MAX_CHARS})},Strict),querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};const b=req.body as {contentMarkdown:string};return success(await contentAssetView(req,await contentAssets.putContentAssetPart(scope(req),p.contentAssetId,p.part,b.contentMarkdown,String(req.headers['if-match']??''),idempotencyKey(req,'required')!)),req.id);});
  app.post('/api/v1/content-assets/batch-move',{preHandler:guard,schema:{body:Type.Object({folderId:Type.Union([Id,Type.Null()]),contentAssets:Type.Array(Type.Object({contentAssetId:Id,etag:Text(200)},Strict),{minItems:1,maxItems:100})},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const b=req.body as {folderId:string|null;contentAssets:Array<{contentAssetId:string;etag:string}>};return success(await contentAssets.moveContentAssets(scope(req),b.folderId,b.contentAssets,idempotencyKey(req,'required')!),req.id);});
  app.get('/api/v1/content-assets/:contentAssetId/parts/:part',{preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};return success(await contentAssetPartImageView(storage,scope(req),await contentAssets.contentAssetPart(scope(req),p.contentAssetId,p.part)),req.id);});
- app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(Text(32),{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>success(await contentAssets.search(scope(req),req.body as Parameters<ContentAssetService['search']>[1]),req.id));
+ app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(Text(32),{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async(req,reply)=>{
+  const timing=new SearchQueryTiming();
+  let statusCode=200;
+  try{
+   const result=await withRequestCancellation(reply,signal=>contentAssets.search(scope(req),req.body as Parameters<ContentAssetService['search']>[1],signal,timing));
+   return success(result,req.id);
+  }catch(error){statusCode=error instanceof DomainError?error.statusCode:500;throw error;}
+  finally{
+   timing.record(req.server.metrics,'content_asset',statusCode);
+   req.log.info({event:'rag.query.finished',entry:'content_asset_search',sourceType:'content_asset',statusCode,...timing.snapshot()},'RAG query finished');
+  }
+ });
  app.get<{Querystring: {cursor?: string}}>('/api/v1/asset-tags', {
   preHandler: guard,
   schema: {

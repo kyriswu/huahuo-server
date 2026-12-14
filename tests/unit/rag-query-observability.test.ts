@@ -37,7 +37,7 @@ describe('RAG duration and count semantics',()=>{
   expect(timing.serverTiming()).toBe('embedding_attempts;desc="0", rerank_fallback;desc="0"');
   await expect(timing.measure('index_search',async()=>{throw failure;})).rejects.toBe(failure);
   expect(timing.snapshot().stages.index_search).toBeGreaterThanOrEqual(0);
-  expect(()=>timing.record({recordRagOperation:()=>{throw Error('METRICS_UNAVAILABLE');},recordRagStage:vi.fn(),recordRagFallback:vi.fn()},'content_asset',503)).not.toThrow();
+  expect(()=>timing.record({recordRagOperation:()=>{throw Error('METRICS_UNAVAILABLE');},recordRagStage:vi.fn(),recordRagFallback:vi.fn(),recordRagLimit:vi.fn()},'content_asset',503)).not.toThrow();
  });
 });
 
@@ -46,7 +46,7 @@ it('defaults sourceType to content_asset and emits safe metrics/logs for success
  const app=await buildBase({config:{...config(),logLevel:'info'},dependencies:dependencies(),loggerStream:stream});
  const query=vi.fn(async(_scope:Scope,input:RagQueryInput,timing?:SearchQueryTiming)=>{
   await timing!.measure('pg_scope',async()=>undefined);
-  if(input.query==='failing-private-query')throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');
+  if(input.query==='failing-private-query'){timing!.limited('overload');throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');}
   timing!.embeddingAttempts.push({attempt:0,durationMs:3,succeeded:true,status:200});
   timing!.fallback='error';
   return {mode:input.mode??'hybrid',query:input.query,results:[]};
@@ -68,6 +68,7 @@ it('defaults sourceType to content_asset and emits safe metrics/logs for success
   expect(total(body,'rag_operations_total',['operation="content_asset_query"','outcome="success"'])).toBe(2);
   expect(total(body,'rag_operations_total',['operation="content_asset_query"','outcome="failure"'])).toBe(1);
   expect(total(body,'rag_fallbacks_total',['reason="error"'])).toBe(2);
+  expect(total(body,'rag_query_limits_total',['reason="overload"'])).toBe(1);
   const logs=lines.flatMap(line=>line.trim().split('\n').filter(Boolean).map(value=>JSON.parse(value) as Record<string,unknown>));
   const rag=logs.filter(log=>log.event==='rag.query.finished');expect(rag).toHaveLength(3);
   expect(rag.every(log=>log.sourceType==='content_asset'&&typeof log.trace_id==='string'&&typeof log.span_id==='string')).toBe(true);
@@ -75,4 +76,30 @@ it('defaults sourceType to content_asset and emits safe metrics/logs for success
   expect(JSON.stringify(rag)).not.toMatch(/private-default-query|private-explicit-query|failing-private-query|private-user-id|private-session-id|rerankFallbackTotal/);
   expect(body).not.toMatch(/private-|query="|taskId|trace_id=|span_id=/);
  }finally{await app.close();}
+});
+
+it('cancels the query when the HTTP client disconnects while waiting for an answer',async()=>{
+ const app=await buildBase({config:config(),dependencies:dependencies()});
+ let entered!:(signal:AbortSignal)=>void;
+ const started=new Promise<AbortSignal>(resolve=>{entered=resolve;});
+ const query=vi.fn<RagQueryService['query']>(async(_scope,_input,_timing,signal)=>{
+  if(!signal)throw new Error('TEST_EXPECTED_REQUEST_SIGNAL');
+  entered(signal);
+  await new Promise<void>(resolve=>signal.addEventListener('abort',()=>resolve(),{once:true}));
+  throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');
+ });
+ const {route,handler}=createRagQueryRoute({query} as unknown as RagQueryService,async request=>{
+  request.authScope={userId:'fixture-user',sessionId:'fixture-session',traceId:request.id};
+ });
+ app.post('/query',route,handler);
+ const base=await app.listen({host:'127.0.0.1',port:0}),controller=new AbortController();
+ const sent=fetch(base+'/query',{method:'POST',headers:{'content-type':'application/json'},body:'{"query":"fixture"}',signal:controller.signal})
+  .catch((error:unknown)=>error);
+ try{
+  const signal=await started;
+  expect(signal.aborted).toBe(false);
+  controller.abort();
+  await vi.waitFor(()=>expect(signal.aborted).toBe(true));
+  expect(await sent).toMatchObject({name:'AbortError'});
+ }finally{controller.abort();await app.close();}
 });
