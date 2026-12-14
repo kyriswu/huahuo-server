@@ -59,7 +59,7 @@ class ReleaseProgressTest(unittest.TestCase):
         self.assertEqual(chart["height"], "48px")
         self.assertEqual(caption["text"]["content"], "66%")
         self.assertEqual(caption["text"]["text_align"], "center")
-        self.assertEqual(caption["margin"], "-32px 0px 16px 0px")
+        self.assertEqual(caption["margin"], "-34px 0px 18px 0px")
         self.assertIn("等待公网验收", str(messages[-1]["card"]))
         self.assertIn("✅ 部署到测试 K8S", str(messages[-1]["card"]))
 

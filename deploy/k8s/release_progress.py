@@ -104,10 +104,10 @@ def card(run, sha, action, percent, selection, ready_for_public, failed):
                    "**<font color='blue'>花火服务端 · 测试部署</font>** "
                    "<text_tag color='neutral'>huahuo-server</text_tag> <text_tag color='blue'>test</text_tag>"},
                   {"tag": "div", "text": {"tag": "plain_text", "content": f"分支 test · 提交 {sha[:7]}", "text_color": "blue"}}]}
-    # Center the 16px notation line inside the 48px chart with zero spacing between them.
+    # Raise the notation line 2px for visual centering within the 48px chart.
     meter = {"tag": "column", "width": "68px", "vertical_align": "center", "padding": "12px 16px 12px 0px",
              "vertical_spacing": "0px",
-             "elements": [ring, {"tag": "div", "margin": "-32px 0px 16px 0px", "text": {
+             "elements": [ring, {"tag": "div", "margin": "-34px 0px 18px 0px", "text": {
                  "tag": "plain_text", "content": f"{percent}%", "text_size": "notation",
                  "text_align": "center", "text_color": "blue"}}]}
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "花火服务端 · 测试部署"}},
