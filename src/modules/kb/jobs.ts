@@ -13,6 +13,7 @@ import { createBuild,sourceContent,sourceState } from './repository.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { logAssetIndexPlan } from '../../observability/telemetry.js';
+import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 export class KbJobError extends Error{constructor(readonly code:string,readonly retryable=true){super(code);}}
 export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>;}
 interface StoredChunk{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string;}
@@ -21,9 +22,10 @@ export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
  async close():Promise<void>{}
  private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
- private async lease(tx:pg.PoolClient|pg.Client,attempt:Attempt){
-  const r=await tx.query("SELECT id FROM tasks WHERE id=$1 AND workspace_id IS NOT DISTINCT FROM $2::uuid AND user_id=$3 AND state='running' AND lease_owner=$4 AND version=$5 AND attempt_no=$6 AND lease_until>clock_timestamp() FOR UPDATE",[attempt.task.id,attempt.task.workspace_id,attempt.task.user_id,attempt.owner,attempt.version,attempt.attempt]);
-  if(!r.rowCount)throw new KbJobError('KB_LEASE_LOST');
+ private async lease(tx:pg.PoolClient,attempt:Attempt){
+  const task=await lockOwnedAttemptTx(tx,attempt);
+  if(!task?.user_id||task.user_id!==attempt.task.user_id||task.workspace_id!==attempt.task.workspace_id)
+   throw new KbJobError('KB_LEASE_LOST');
  }
  private async lock<T>(type:KbSourceType,id:string,operation:()=>Promise<T>):Promise<T>{
   const client=new pg.Client(this.pool.options);client.on('error',()=>{});
@@ -171,7 +173,14 @@ export class KnowledgeIndexJobs {
     }
     await this.cleanupLocked(build.source_type,build.source_id,attempt);
     return {digest:build.content_hash,bytes:Buffer.byteLength(source.content)};
-   }catch(e){await this.pool.query(`UPDATE ${builds} SET status='failed',error_code=$2,updated_at=now() WHERE id=$1 AND NOT published AND task_id=$3`,[id,e instanceof KbJobError?e.code:'KB_INDEX_FAILED',attempt.task.id]);throw e;}
+   }catch(error){
+    await transaction(this.pool,async tx=>{
+     if(await lockOwnedAttemptTx(tx,attempt))await tx.query(
+      `UPDATE ${builds} SET status='failed',error_code=$2,updated_at=now() WHERE id=$1 AND NOT published AND task_id=$3`,
+      [id,error instanceof KbJobError?error.code:'KB_INDEX_FAILED',attempt.task.id]);
+    });
+    throw error;
+   }
    finally{await index.close();}
   });
  }

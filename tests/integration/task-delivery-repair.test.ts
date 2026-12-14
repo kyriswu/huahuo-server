@@ -50,11 +50,11 @@ afterAll(() => Promise.all([root.end(), schedulerPool.end(), workerPool.end()]))
 async function task(withIntent = true, kind = 'maintenance.check') {
   const id = randomUUID(); taskIds.push(id);
   // Give this fixture priority over unrelated tasks in the shared isolated DB.
-  await root.query(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at)
-    VALUES($1,$2,'maintenance','queued',$3,'1900-01-01')`, [id, kind, randomUUID()]);
+  await root.query(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at,available_at)
+    VALUES($1,$2,'maintenance','queued',$3,'1900-01-01','1900-01-01')`, [id, kind, randomUUID()]);
   if (withIntent) {
     await transaction(schedulerPool, tx => enqueueIntent(tx, id));
-    await root.query("UPDATE task_outbox SET created_at='1900-01-01' WHERE task_id=$1", [id]);
+    await root.query("UPDATE task_outbox SET created_at='1900-01-01', available_at='1900-01-01' WHERE task_id=$1", [id]);
   }
   return id;
 }
@@ -150,6 +150,92 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     await job.remove(); await repair(id); await dispatch(id);
     expect((await publisher.queues.get('maintenance')!.getJob(delivery.id))?.data).toEqual({ taskId: id });
     expect(await deliveries(id)).toHaveLength(1);
+  });
+
+  it.each(['retry', 'continuation'] as const)('keeps a %s when the previous delivery settles late', async step => {
+    const id = await task(true, step === 'retry' ? 'maintenance.check' : 'processing.node-start');
+    const [original] = await deliveries(id);
+    const worker = manualWorker(), token = randomUUID();
+    let markPublished!: () => void;
+    let allowReply!: () => void;
+    const published = new Promise<void>(resolve => { markPublished = resolve; });
+    const reply = new Promise<void>(resolve => { allowReply = resolve; });
+    const slowPublisher = new TaskScheduler(schedulerPool, {
+      publish: async delivery => {
+        await publisher.publish(delivery);
+        if (delivery.id !== original!.id) return;
+        markPublished();
+        await reply;
+        if (step === 'continuation') throw new Error('Lost Redis response after publishing');
+      },
+    });
+    const sending = slowPublisher.dispatch();
+    let previous;
+    try {
+      await Promise.race([published, sending.then(() => { throw new Error('Initial dispatch ended early'); })]);
+      previous = await worker.getNextJob(token, { block: false });
+      expect(previous?.id).toBe(original!.id);
+      expect(previous!.data.taskId).toBe(id);
+      const attempt = (await engine.claim(previous!.data.taskId, randomUUID()))!;
+      expect(attempt).toBeTruthy();
+      if (step === 'retry') {
+        expect(await engine.fail(attempt, 'TEMPORARY_FAILURE', true)).toBe(true);
+      } else {
+        await engine.markExternal(attempt, 'node-start:' + randomUUID());
+        await engine.defer(attempt, 0);
+      }
+    } finally {
+      allowReply();
+      await sending;
+    }
+
+    const intents = await deliveries(id);
+    expect(intents).toHaveLength(2);
+    expect(intents.find(delivery => delivery.id === original!.id)?.status).toBe('superseded');
+    const next = intents.find(delivery => delivery.id !== original!.id)!;
+    // Advance only the retry deadline. No delivery repair or Redis completion of the old job.
+    if (step === 'retry') {
+      expect(next.status).toBe('pending');
+      await root.query("UPDATE task_outbox SET available_at=now() WHERE id=$1", [next.id]);
+      await root.query("UPDATE tasks SET available_at=now() WHERE id=$1", [id]);
+    }
+    await Promise.all([scheduler.dispatch(), second.dispatch()]);
+    expect(await previous!.getState()).toBe('active');
+    const nextToken = randomUUID(), job = await worker.getNextJob(nextToken, { block: false });
+    expect(job?.id).toBe(next.id);
+    const claims = await Promise.all([engine.claim(id, randomUUID()), engine.claim(id, randomUUID())]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await engine.finish(claims.find(attempt => attempt !== null)!, 'fixture', 0)).toBe(true);
+    await job!.moveToCompleted(null, nextToken, false);
+    await previous!.moveToCompleted(null, token, false);
+    expect((await root.query('SELECT count(*)::int AS n FROM task_results WHERE task_id=$1', [id])).rows[0].n).toBe(1);
+  });
+
+  it('dispatches new work before older deliveries just rearmed by concurrent repair', async () => {
+    const oldTasks = (await root.query<{ id: string }>(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at)
+      SELECT gen_random_uuid(),'maintenance.check','content','queued',gen_random_uuid()::text,'1900-01-01'
+      FROM generate_series(1, 25) RETURNING id`)).rows.map(row => row.id);
+    taskIds.push(...oldTasks);
+    const old = (await root.query<{ id: string; task_id: string }>(`INSERT INTO task_outbox(id,task_id,status,created_at,sent_at)
+      SELECT gen_random_uuid(),id,'sent','1900-01-01',now()-interval '1 minute'
+      FROM unnest($1::uuid[]) AS t(id) RETURNING id,task_id`, [oldTasks])).rows;
+    await publisher.queues.get('content')!.addBulk(old.map(delivery => ({
+      name: 'execute', data: { taskId: delivery.task_id }, opts: { jobId: delivery.id },
+    })));
+    const fresh = await task(false);
+    await transaction(schedulerPool, tx => enqueueIntent(tx, fresh));
+    const [firstDelivery] = await deliveries(fresh);
+    await Promise.all([scheduler.recover(), second.recover()]);
+
+    await scheduler.dispatch();
+
+    expect((await deliveries(fresh))[0]).toMatchObject({ id: firstDelivery!.id, status: 'sent', attempts: 1 });
+    expect((await publisher.queues.get('maintenance')!.getJob(firstDelivery!.id))?.data).toEqual({ taskId: fresh });
+    await second.dispatch();
+    expect(await publisher.queues.get('content')!.getWaitingCount()).toBe(old.length);
+    const repaired = await root.query(`SELECT count(*)::int AS n FROM task_outbox
+      WHERE task_id=ANY($1) AND status='sent' AND attempts=1`, [oldTasks]);
+    expect(repaired.rows[0].n).toBe(old.length);
   });
 
   it('keeps automatic retries and external continuations as new explicit intents', async () => {

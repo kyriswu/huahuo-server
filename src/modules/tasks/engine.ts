@@ -99,7 +99,15 @@ export class TaskEngine {
    t.kind==='processing.node-start'&&t.attempt_no>0||
    isFunAsrTask(t)&&t.attempt_no>0&&['waiting_external','reconciling','cancel_requested'].includes(t.state);
   if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await finalizeUnsuccessfulTaskTx(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}
-  const updated=await tx.query<TaskRow>("UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,version=version+1,lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond' WHERE id=$1 RETURNING *",[id,owner,this.leaseMs,continuation?1:0]);
+  // Claiming the task consumes its outstanding wake-up, even if the Scheduler
+  // has not acknowledged it. A later retry or continuation needs its own job ID.
+  const updated=await tx.query<TaskRow>(`WITH claimed AS (
+   UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,version=version+1,
+    lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond' WHERE id=$1 RETURNING *
+  ), consumed AS (
+   UPDATE task_outbox o SET status='superseded' FROM claimed t
+   WHERE o.task_id=t.id AND t.queue<>'voiceprint' AND o.status IN ('pending','delivering')
+  ) SELECT * FROM claimed`,[id,owner,this.leaseMs,continuation?1:0]);
   const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no};
  }

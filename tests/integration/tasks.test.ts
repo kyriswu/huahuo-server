@@ -139,10 +139,14 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
  expect((await root.query('SELECT trace_id FROM tasks WHERE id=$1',[id])).rows[0].trace_id).toBe(traceId);
  // Isolate this test delivery from earlier fixtures without deleting their durable records.
  await root.query("UPDATE task_outbox SET available_at=now()+interval '1 hour' WHERE task_id<>$1 AND status='pending'",[id]);
+ await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1",[id]);
  const d=(await scheduler.claim())!;expect(d.task_id).toBe(id);await publisher.publish(d);
  const queue=publisher.queues.get('content')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
  await root.query("UPDATE task_outbox SET lease_until=now()-interval '1 second' WHERE id=$1",[d.id]);
- const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);await publisher.publish(again);await scheduler.acknowledge(again);
+ const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);
+ await scheduler.acknowledge(d);
+ expect((await root.query('SELECT status FROM task_outbox WHERE id=$1',[d.id])).rows[0].status).toBe('delivering');
+ await publisher.publish(again);await scheduler.acknowledge(again);
  await job!.remove();await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[d.id]);await scheduler.recover();await scheduler.dispatch();
  expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{id:d.id,status:'sent'}]);
  expect((await queue.getJob(d.id))?.data).toEqual({taskId:id});
