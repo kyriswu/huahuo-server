@@ -94,10 +94,12 @@ export class TaskEngine {
  }
  private async claimLocked(tx:pg.PoolClient,t:TaskRow,owner:string):Promise<Attempt|null>{
   const id=t.id;
-  const continuation=Boolean(parserRequestId(t.external_reference))||
+  // An explicit failure retry spends budget even if it retains an external reference.
+  const continuation=t.state!=='retry_scheduled'&&(
+   Boolean(parserRequestId(t.external_reference))||
    t.kind===linkExtractionKind&&t.state==='waiting_external'||
    t.kind==='processing.node-start'&&t.attempt_no>0||
-   isFunAsrTask(t)&&t.attempt_no>0&&['waiting_external','reconciling','cancel_requested'].includes(t.state);
+   isFunAsrTask(t)&&t.attempt_no>0&&['waiting_external','reconciling','cancel_requested'].includes(t.state));
   if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await finalizeUnsuccessfulTaskTx(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}
   // Claiming the task consumes its outstanding wake-up, even if the Scheduler
   // has not acknowledged it. A later retry or continuation needs its own job ID.

@@ -11,6 +11,10 @@ export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeCha
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;age:number;queues:QueueBacklog[];}
+const DISPATCH_BATCH_SIZE = 20;
+const MAX_EXTRA_DELIVERIES = 3 * DISPATCH_BATCH_SIZE;
+const EXTRA_DISPATCH_BUDGET_MS = 1000;
+
 export class TaskScheduler {
  private recoveryAfter?:{id:string;updated_at:string};
  private backlogSnapshot?:{at:number;value:Backlog};
@@ -109,12 +113,24 @@ export class TaskScheduler {
  });}
  async acknowledge(d:Delivery){await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
   WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);}
- async dispatch(){for(let n=0;n<20;n++){
-  const d=await this.claim();if(!d)break;
-  try{if(d.queue!=='voiceprint')await this.publisher.publish(d);await this.acknowledge(d);}
-  catch{await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
-   WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,[d.id,this.owner,retryDelay(d.attempts),d.attempts]);break;}
- }}
+ async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true): Promise<number> {
+  let dispatched = 0;
+  while (dispatched < limit && canClaim()) {
+   const delivery = await this.claim();
+   if (!delivery) break;
+   try {
+    if (delivery.queue !== 'voiceprint') await this.publisher.publish(delivery);
+    await this.acknowledge(delivery);
+    dispatched++;
+   } catch {
+    await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
+     WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,
+    [delivery.id, this.owner, retryDelay(delivery.attempts), delivery.attempts]);
+    break;
+   }
+  }
+  return dispatched;
+ }
  async backlog():Promise<Backlog>{
   const cached=this.backlogSnapshot;if(cached&&Date.now()-cached.at<10000)return cached.value;
   // Reuse the existing scheduler observation query. Only due queued/retry work
@@ -153,5 +169,18 @@ export class TaskScheduler {
     WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
   if (due.rowCount) await this.publisher.wakeChatCleanup();
  }
- async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();await this.dispatchChatCleanup();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
+ async tick(isStopping = () => false) {
+  return withApplicationMetrics(this.metrics, async () => {
+   const recovery = await this.recover();
+   await this.schedules();
+   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping());
+   if (dispatched === DISPATCH_BATCH_SIZE) {
+    // Budget the next claim so an in-flight delivery can still be acknowledged.
+    const deadline = performance.now() + EXTRA_DISPATCH_BUDGET_MS;
+    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline);
+   }
+   await this.dispatchChatCleanup();
+   return { ...await this.backlog(), recoveryFailures: recovery.failures };
+  });
+ }
 }

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261214-home-banner-deletion",
-  "baseRevision": "b5e1f78e8772be37f9a3738272365138ae9d7990",
+  "baseRevision": "6b837058be4734bc37fd19ad951e009cf43c530d",
   "services": [
     "worker",
     "scheduler",

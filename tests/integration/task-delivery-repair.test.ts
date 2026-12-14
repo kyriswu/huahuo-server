@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +7,7 @@ import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { transaction } from '../../src/modules/identity/store.js';
+import { ProcessingNodeJobs } from '../../src/modules/processing-nodes/jobs.js';
 import { enqueueIntent, funAsrTaskKind, funAsrTaskReference, type TaskRow } from '../../src/modules/tasks/model.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
@@ -21,7 +23,8 @@ const env = { APP_ENV: 'test', LOG_LEVEL: 'silent', REDIS_CACHE_URL: process.env
 const migrationConfig = loadConfig('migrate', { DATABASE_URL: database });
 const root = poolFor(migrationConfig);
 const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-const workerPool = poolFor(loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL }));
+const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
+const workerPool = poolFor(workerConfig);
 const engine = new TaskEngine(workerPool, 15000);
 const asrEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined,
   undefined, undefined, undefined, undefined, { execute: async attempt => attempt.task.kind === funAsrTaskKind });
@@ -58,6 +61,19 @@ async function task(withIntent = true, kind = 'maintenance.check') {
   }
   return id;
 }
+
+async function pendingMaintenanceTasks(count: number) {
+  const ids = Array.from({ length: count }, () => randomUUID());
+  taskIds.push(...ids);
+  await root.query(`WITH created AS (
+    INSERT INTO tasks(id,kind,queue,state,trace_id,available_at)
+    SELECT id,'maintenance.check','maintenance','queued',id::text,'1899-01-01'
+    FROM unnest($1::uuid[]) AS fixture(id) RETURNING id
+  ) INSERT INTO task_outbox(id,task_id,available_at)
+    SELECT gen_random_uuid(),id,'1899-01-01' FROM created`, [ids]);
+  return ids;
+}
+
 async function asrTask() {
   const id = randomUUID(); taskIds.push(id);
   await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at,max_attempts,external_reference)
@@ -257,6 +273,113 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
       const claimed = (await engine.claim(id, randomUUID()))!;
       expect(claimed.attempt).toBe(2); expect(claimed.task.resume_count).toBe(kind === 'maintenance.check' ? 0 : 1);
     }
+  });
+
+  it('counts failed retries after concurrent recovery of a settled node startup', async () => {
+    const id = await task(true, 'processing.node-start'), nodeId = randomUUID();
+    const requestId = 'manual:' + id;
+    const nodeJobs = new ProcessingNodeJobs(workerPool, workerConfig);
+    const nodeEngine = new TaskEngine(workerPool, 15000, undefined, undefined, undefined, undefined, undefined, nodeJobs);
+    const worker = manualWorker();
+    try {
+      await root.query('UPDATE tasks SET external_reference=$2,created_at=now() WHERE id=$1', [id, 'node-start:' + nodeId]);
+      await dispatch(id);
+      const initial = await worker.getNextJob(randomUUID(), { block: false });
+      expect(initial?.data.taskId).toBe(id);
+      const original = await nodeEngine.claim(initial!.data.taskId, randomUUID());
+      expect(original?.attempt).toBe(1);
+      // The provider assignment settles before the original Worker can finish the PG task.
+      await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started,settled,settled_at)
+        VALUES($1,$2,'document',$3,true,true,now())`, [requestId, nodeId, JSON.stringify({ id: nodeId })]);
+      await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+      await Promise.all([scheduler.recover(), second.recover()]);
+      expect((await deliveries(id)).filter(delivery => delivery.status === 'pending')).toHaveLength(1);
+
+      const history: Array<{ state: string; attempt_no: number; resume_count: number }> = [];
+      for (let round = 0; round < 6; round++) {
+        // Advance the existing retry deadlines in this fixture without sleeping.
+        await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1", [id]);
+        await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1 AND status='pending'", [id]);
+        await dispatch(id);
+        const token = randomUUID(), job = await worker.getNextJob(token, { block: false });
+        expect(job?.data.taskId).toBe(id);
+        expect(job?.id).not.toBe(initial!.id);
+        const claims = await Promise.all([nodeEngine.claim(job!.data.taskId, randomUUID()), nodeEngine.claim(job!.data.taskId, randomUUID())]);
+        const attempts = claims.filter(attempt => attempt !== null);
+        expect(attempts).toHaveLength(1);
+        await expect(nodeEngine.execute(attempts[0]!)).rejects.toMatchObject({ code: 'PROCESSING_ASSIGNMENT_SETTLED' });
+        await nodeEngine.fail(attempts[0]!, 'PROCESSING_ASSIGNMENT_SETTLED', true);
+        await job!.moveToCompleted(null, token, false);
+        const current = (await root.query('SELECT state,attempt_no,resume_count FROM tasks WHERE id=$1', [id])).rows[0];
+        history.push(current);
+        if (current.state === 'failed') break;
+      }
+      expect(history).toEqual([
+        { state: 'retry_scheduled', attempt_no: 2, resume_count: 1 },
+        { state: 'retry_scheduled', attempt_no: 3, resume_count: 1 },
+        { state: 'failed', attempt_no: 4, resume_count: 1 },
+      ]);
+      expect((await deliveries(id)).filter(delivery => delivery.status === 'pending')).toHaveLength(0);
+    } finally {
+      await nodeJobs.close();
+      await root.query('DELETE FROM processing_node_assignments WHERE request_id=$1', [requestId]);
+    }
+  });
+
+  it('continues a full delivery batch within the round limit and shares remaining work across two schedulers', async () => {
+    const ids = await pendingMaintenanceTasks(120);
+    const [future] = await pendingMaintenanceTasks(1);
+    await root.query(`WITH scheduled AS (
+      UPDATE tasks SET available_at=now()+interval '1 minute' WHERE id=$1 RETURNING id,available_at
+    ) UPDATE task_outbox o SET available_at=s.available_at FROM scheduled s WHERE o.task_id=s.id`, [future]);
+    const outbox = async () => (await root.query<{ id: string; status: string; attempts: number }>(
+      'SELECT id,status,attempts FROM task_outbox WHERE task_id=ANY($1::uuid[])', [ids],
+    )).rows;
+    const queue = publisher.queues.get('maintenance')!;
+
+    await scheduler.tick();
+    const sent = (await outbox()).filter(row => row.status === 'sent');
+    expect(sent.length).toBeGreaterThan(20);
+    expect(sent.length).toBeLessThanOrEqual(80);
+    expect(await queue.getWaitingCount()).toBe(sent.length);
+
+    await Promise.all([scheduler.tick(), second.tick()]);
+    const delivered = await outbox();
+    expect(delivered).toHaveLength(ids.length);
+    expect(delivered.every(row => row.status === 'sent' && row.attempts === 1)).toBe(true);
+    expect((await queue.getJobs(['wait'])).map(job => job.id).sort()).toEqual(delivered.map(row => row.id).sort());
+    expect(await deliveries(future!)).toEqual([expect.objectContaining({ status: 'pending', attempts: 0 })]);
+  });
+
+  it.each(['publish failure', 'drain', 'time budget'] as const)('stops additional dispatch on %s and releases the current delivery lease', async reason => {
+    const ids = await pendingMaintenanceTasks(30);
+    let stopping = false;
+    let publishes = 0;
+    const interrupted = new TaskScheduler(schedulerPool, {
+      async publish(delivery) {
+        publishes++;
+        if (publishes === 21 && reason === 'publish failure') throw new Error('Fixture Redis write failed');
+        await publisher.publish(delivery);
+        if (publishes === 21 && reason === 'drain') stopping = true;
+        if (publishes === 21 && reason === 'time budget') await delay(1050);
+      },
+    });
+
+    await interrupted.tick(() => stopping);
+
+    const { rows: [counts] } = await root.query(`SELECT
+      count(*) FILTER (WHERE status='sent')::int AS sent,
+      count(*) FILTER (WHERE status='pending' AND attempts=0)::int AS untouched,
+      count(*) FILTER (WHERE status='pending' AND attempts=1 AND last_error='QUEUE_UNAVAILABLE')::int AS backed_off,
+      count(*) FILTER (WHERE lease_owner IS NOT NULL OR lease_until IS NOT NULL)::int AS leased
+      FROM task_outbox WHERE task_id=ANY($1::uuid[])`, [ids]);
+    expect(counts).toEqual({
+      sent: reason === 'publish failure' ? 20 : 21,
+      untouched: 9,
+      backed_off: reason === 'publish failure' ? 1 : 0,
+      leased: 0,
+    });
+    expect(await publisher.queues.get('maintenance')!.getWaitingCount()).toBe(counts.sent);
   });
 
   it('keeps a deferred ASR attempt idle until its outbox is brought forward by a callback', async () => {
