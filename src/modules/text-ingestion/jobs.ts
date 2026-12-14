@@ -52,7 +52,7 @@ export class TextIngestionJobs {
    await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='chunking' WHERE id=$1",[jobId]);});
    const result=await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies).indexSource({type:'text',id:job.id,revision:job.content_hash!,userId:job.created_by,workspaceId:job.workspace_id,content:job.raw_content!,format:snapshot.format},a,snapshot.keyword);
    return {...result, apply: async (tx:pg.PoolClient)=>{
-    // Search visibility and the task result commit together in TaskEngine.finish.
+    // The ingestion status and task result commit together in TaskEngine.finish.
     const current=await this.current(tx,jobId,a);
     if(current.content_hash!==result.digest)throw new TextIngestionError('TEXT_INGESTION_STALE_ATTEMPT');
     await tx.query("UPDATE text_ingestion_jobs SET ingest_status='success',error_msg=NULL,updated_at=now() WHERE id=$1",[jobId]);

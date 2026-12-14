@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "id": "20261214-image-body-only",
-  "baseRevision": "de509c0e7c4f3f552c87f005004cf63b82ee4ab3",
+  "id": "20261214-rag-eventual-reads",
+  "baseRevision": "b586bf6c038b82b26bb51a40eb7715fac1a9d485",
   "services": [
     "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261214-rag-eventual-reads/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用原有资产和任务字段，图片解读完成后只写正文，不清理已有纲要，无需回填。"
+      "reason": "沿用已发布构建、切片、图片引用和任务表。现有点通过原记录检索，后台按现有逻辑更新和清理。"
     }
   },
   "configuration": {
@@ -32,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅针对直接上传的图片资产。Worker 在解读写回后停止，跳过旧版已排队的图片首次纲要。API 建立图片资产时不再设置首次纲要标志。链接导入、手动生成和其他类型资产保持原流程。",
-    "steps": "核对测试基准、镜像和迁移账本。先更新 Worker 并完成旧进程交接，再更新 API。检查两角色就绪状态与公开入口，沿用原有配置。",
-    "recovery": "保留图片、正文、任务和已有纲要。出现异常先核对两角色实际镜像及在途解读。需要恢复时先恢复兼容的 API，保留新 Worker 处理未完成的图片解读，再恢复旧 Worker。"
+    "impact": "API 按命中 ID 读取可见资料，允许短暂读取旧摘录。Worker 复用索引并按稳定 ID 重放删除。",
+    "steps": "核对 0047 账本、已有查询索引与发布约束。依次滚动 Worker 和 API，验证私网检索和异步发布。",
+    "recovery": "核对实际镜像、在途任务与队列。通过既有恢复流程恢复上次成功的 API 和 Worker 镜像。任务载荷和数据库结构共用。"
   },
   "smoke": "health"
 }

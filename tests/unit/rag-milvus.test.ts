@@ -1,5 +1,5 @@
 import {beforeEach,describe,it,expect,vi} from 'vitest';
-import {DataType,MilvusClient,f16BytesToF32Array} from '@zilliz/milvus2-sdk-node';
+import {ConsistencyLevelEnum,DataType,MilvusClient,f16BytesToF32Array} from '@zilliz/milvus2-sdk-node';
 import {createMilvusKeywordIndex,createMilvusHybridIndex,createMilvusVectorIndex,createMilvusClient,milvusScopeFilter} from '../../src/integrations/search-index/milvus.js';
 import {buildMilvusSchema,BM25_FUNCTION} from '../../src/integrations/search-index/milvus-schema.js';
 import type {KeywordIndex,VectorIndex,HybridIndex,RecallScope,SearchIndex} from '../../src/lib/search-index/types.js';
@@ -91,6 +91,7 @@ describe('two mode Milvus collections',()=>{
   const {repository,client}=setup('keyword');
   await repository.searchKeyword('数据库',{scope,limit:5,filter:{sourceIds:['source" or true'],sourceTypes:['future-business']}});
   const request=client.search.mock.calls[0]![0] as {filter:string};
+  expect(request).toMatchObject({consistency_level:ConsistencyLevelEnum.Eventually});
   expect(request.filter).toContain(milvusScopeFilter(scope));
   expect(request.filter).toContain('source_id in ["source\\" or true"]');
   expect(request.filter).toContain('source_type in ["future-business"]');

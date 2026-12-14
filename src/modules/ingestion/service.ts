@@ -4,17 +4,12 @@ import {isDeepStrictEqual} from 'node:util';
 import type {AppConfig} from '../../config/config.js';
 import {transaction,assertScope,DomainError,type Scope} from '../identity/store.js';
 import {enqueueIntent,event,newTaskMaxAttempts,terminal,type TaskState} from '../tasks/model.js';
-import {snapshotForSource} from '../kb/profile.js';
+import {indexProfile,snapshotForSource} from '../kb/profile.js';
 import {createBuild,sourceState} from '../kb/repository.js';
 import {digest} from '../../lib/crypto.js';
-import type {KbBuild,KbSnapshot} from '../kb/types.js';
+import type {KbBuild} from '../kb/types.js';
 import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
-
-function indexProfile(snapshot:KbSnapshot){
- return {...snapshot,configHash:undefined,pointIdentityHash:undefined,
-  indexing:{...snapshot.indexing,batchSize:undefined,concurrency:undefined,timeoutMs:undefined,maxRetries:undefined}};
-}
 
 const assetBuildsWithOwner=`FROM kb_content_asset_hybrid_builds b LEFT JOIN tasks t
  ON t.id=b.task_id AND t.user_id=b.user_id AND t.workspace_id IS NULL AND t.kind='kb.content-asset-index'`;

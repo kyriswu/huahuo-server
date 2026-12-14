@@ -145,13 +145,14 @@ it.each(tuningCases)('preserves vector identities when only %s changes',async (s
  const prior=snapshotForSource(f.settings,'content_asset','markdown');
  // JSONB may return keys in a different order.
  const {collection,database,connectionId}=prior.target;
- f.seed({...prior,target:{collection,database,connectionId}});
+ const saved={...prior,target:{collection,database,connectionId},configHash:digest('previous build'),pointIdentityHash:digest('previous points')};
+ f.seed(saved);
  f.settings.rag[setting]=value;
  const requested=snapshotForSource(f.settings,'content_asset','markdown');
- expect(requested.configHash).not.toBe(prior.configHash);
+ expect(requested.configHash).toBe(prior.configHash);
  const scheduled=await f.auto();
- expect(scheduled).toMatchObject({source_revision:f.revision,config_hash:prior.configHash,snapshot:{
-  configHash:prior.configHash,pointIdentityHash:prior.pointIdentityHash,indexing:requested.indexing,
+ expect(scheduled).toMatchObject({source_revision:f.revision,config_hash:saved.configHash,snapshot:{
+  configHash:saved.configHash,pointIdentityHash:saved.pointIdentityHash,indexing:requested.indexing,
  }});
  expect(f.taskInserts()).toHaveLength(1);
  expect(await f.auto()).toEqual(scheduled);

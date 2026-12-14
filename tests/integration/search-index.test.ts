@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../../src/config/config.js';
 import { createMilvusClient, createMilvusKeywordIndex, createMilvusVectorIndex, createMilvusHybridIndex } from '../../src/integrations/search-index/milvus.js';
@@ -57,17 +57,17 @@ describe.skipIf(!enabled)('portable search adapters on real ephemeral Milvus', (
     const texts = [a, foreign].map(p => ({ id: p.id, userId: p.userId, workspaceId: p.workspaceId, sourceId: p.sourceId, sourceType: p.sourceType, content: p.content }));
     await keyword.upsert(texts); await keyword.upsert(texts);
     const options = { ...scopeFor(texts.map(p => p.id)), filter: { sourceTypes: ['future-business'], sourceIds: ['source'] } };
-    expect((await keyword.searchKeyword('spectroscope', options)).map(h => h.chunkKey)).toEqual(['keyword-a']);
+    await vi.waitFor(async () => expect((await keyword.searchKeyword('spectroscope', options)).map(h => h.chunkKey)).toEqual(['keyword-a']), { timeout: 5000 });
     expect(await keyword.searchKeyword('spectroscope', { ...options, filter: { sourceTypes: ['different-business'] } })).toEqual([]);
     await keyword.deletePoints(['keyword-a']); await keyword.deletePoints(['keyword-a']);
-    expect(await keyword.searchKeyword('spectroscope', options)).toEqual([]);
+    await vi.waitFor(async () => expect(await keyword.searchKeyword('spectroscope', options)).toEqual([]), { timeout: 5000 });
   });
 
   it('supports native hybrid with tenant isolation', async () => {
     const points = [point('hybrid-a'), { ...point('hybrid-b'), userId: 'other-user' }];
     await native.upsert(points);
     const options = scopeFor(points.map(p => p.id));
-    expect((await native.hybridSearch([1, 0, 0, 0], 'spectroscope', options)).map(h => h.chunkKey)).toEqual(['hybrid-a']);
+    await vi.waitFor(async () => expect((await native.hybridSearch([1, 0, 0, 0], 'spectroscope', options)).map(h => h.chunkKey)).toEqual(['hybrid-a']), { timeout: 5000 });
 
   });
 
@@ -89,8 +89,10 @@ describe.skipIf(!enabled)('portable search adapters on real ephemeral Milvus', (
       const renamed = createMilvusHybridIndex({ ...options, collection: names.renamed, createIfMissing: false });
       try {
         await renamed.ensureReady();
-        const results = await renamed.hybridSearch([1, 0, 0, 0], 'spectroscope', scopeFor([savedPoint.id]));
-        expect(results.map(row => row.chunkKey)).toEqual([savedPoint.id]);
+        await vi.waitFor(async () => {
+          const results = await renamed.hybridSearch([1, 0, 0, 0], 'spectroscope', scopeFor([savedPoint.id]));
+          expect(results.map(row => row.chunkKey)).toEqual([savedPoint.id]);
+        }, { timeout: 5000 });
       } finally { await renamed.close(); }
     } finally { await original.close(); }
   });
