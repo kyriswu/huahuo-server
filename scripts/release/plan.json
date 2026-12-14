@@ -34,7 +34,8 @@
     "mode": "automatic",
     "impact": "API 按转写结案及原音可用性开放重试。Worker 与 API 复用原音查询和回执处理代码。",
     "steps": "校验 API 的任务及原音读取权限，依次更新 Worker 和 API，检查健康状态和失败录音可用操作。",
-    "recovery": "核对镜像后使用上一次成功版本恢复 Worker 和 API，已入队的任务可按原格式继续处理。"
+    "recovery": "核对镜像后使用上一次成功版本恢复 Worker 和 API，已入队的任务可按原格式继续处理。",
+    "pendingPrerequisites": ["等待负责人明确确认部署到测试环境。"]
   },
   "smoke": "health"
 }
