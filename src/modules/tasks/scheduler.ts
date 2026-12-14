@@ -5,8 +5,9 @@ import { DomainError, transaction } from '../identity/store.js';
 import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts,funAsrTaskKind,isFunAsrTask,insightKind,linkChildSettledSql } from './model.js';
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
-import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
+import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
+type ClaimedDelivery = Delivery & { wait_seconds: number };
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
@@ -35,10 +36,11 @@ export class TaskScheduler {
   for(const candidate of page.rows){
    try{if(await this.recoverOne(candidate.id))recovered++;}
    catch(error){
-    // Infrastructure errors still fail the scan. A bad task's invariant failure
-    // is reported and rolled back independently, without stopping other work.
+    const code = (error as { code?: string })?.code;
+    // Each candidate has its own transaction. Keep unexpected database errors visible.
     if(error instanceof DomainError)failures.push({taskId:candidate.id,code:error.code});
-    else if((error as {code?:string})?.code==='23505')failures.push({taskId:candidate.id,code:'TASK_RECOVERY_CONFLICT'});
+    else if(code==='23505')failures.push({taskId:candidate.id,code:'TASK_RECOVERY_CONFLICT'});
+    else if(code==='55P03')failures.push({taskId:candidate.id,code:'TASK_RECOVERY_LOCK_TIMEOUT'});
     else throw error;
    }
   }
@@ -50,6 +52,8 @@ export class TaskScheduler {
    AND (lease_until<clock_timestamp() OR lease_until IS NULL)
    AND (state='running' OR kind<>$2 OR lease_owner IS NOT NULL) FOR UPDATE SKIP LOCKED`,[id,funAsrTaskKind])).rows[0];
   if(!row)return false;
+  // The task row was acquired with SKIP LOCKED. Recovery can also lock its attempt and billing rows.
+  await tx.query("SET LOCAL lock_timeout = '50ms'");
   if(row.kind===insightKind&&row.state==='running'){
    await failInsightAttempt(tx,row,'TASK_LEASE_LOST',true,true);
    return true;
@@ -105,29 +109,42 @@ export class TaskScheduler {
    await enqueueIntent(tx,id);await event(tx,id);await tx.query('UPDATE task_schedules SET last_window=$2 WHERE id=$1',[s.id,s.window]);
   }return r.rowCount;
  });}
- async claim():Promise<Delivery|null>{return this.transaction(async tx=>{
-  const r=await tx.query<Delivery>(`SELECT o.id,o.task_id,t.queue,o.attempts FROM task_outbox o JOIN tasks t ON t.id=o.task_id
+ async claim():Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
+  const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
+   (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
+     CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
+   FROM task_outbox o JOIN tasks t ON t.id=o.task_id
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
    ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
- async acknowledge(d:Delivery){await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
-  WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);}
+ async acknowledge(d:Delivery){
+  const updated=await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
+   WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);
+  return updated.rowCount===1;
+ }
  async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true): Promise<number> {
   let dispatched = 0;
   while (dispatched < limit && canClaim()) {
    const delivery = await this.claim();
    if (!delivery) break;
+   let result: TaskDispatchResult = 'publish_failed';
    try {
     if (delivery.queue !== 'voiceprint') await this.publisher.publish(delivery);
-    await this.acknowledge(delivery);
-    dispatched++;
+    result = 'confirm_failed';
+    if (await this.acknowledge(delivery)) result = 'success';
    } catch {
     await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
      WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,
     [delivery.id, this.owner, retryDelay(delivery.attempts), delivery.attempts]);
     break;
+   } finally {
+    observeTaskMetrics(this.metrics, metrics => {
+     metrics.recordTaskDispatch?.(delivery.queue, result);
+     metrics.recordTaskStage?.(delivery.queue, 'outbox', delivery.wait_seconds);
+    });
    }
+   dispatched++;
   }
   return dispatched;
  }
@@ -135,9 +152,17 @@ export class TaskScheduler {
   const cached=this.backlogSnapshot;if(cached&&Date.now()-cached.at<10000)return cached.value;
   // Reuse the existing scheduler observation query. Only due queued/retry work
   // is execution backlog; active work and external waits are not queue latency.
-  const r=await this.pool.query<Backlog & { voiceprint: QueueBacklog<string>[] }>(`WITH deliveries AS (
-   SELECT count(*)::int count,coalesce(extract(epoch from now()-min(created_at)),0)::int age
-   FROM task_outbox WHERE status IN ('pending','delivering')
+  const r=await this.pool.query<Backlog & { dueCount: number; oldestDueSeconds: number; voiceprint: QueueBacklog<string>[] }>(`WITH deliveries AS (
+   SELECT count(*)::int count,coalesce(extract(epoch FROM now()-min(created_at)),0)::int age,
+    count(due_at)::int AS "dueCount",
+    coalesce(extract(epoch FROM now()) - extract(epoch FROM min(due_at)),0)::double precision AS "oldestDueSeconds"
+   FROM (
+    SELECT created_at,CASE
+     WHEN status='pending' AND available_at<=now() THEN available_at
+     WHEN status='delivering' AND lease_until<now() THEN lease_until
+    END AS due_at
+    FROM task_outbox WHERE status IN ('pending','delivering')
+   ) AS open_deliveries
   ), waiting AS (
    SELECT queue,count(*)::int AS "pendingCount",
     greatest(0,extract(epoch FROM now()-min(available_at)))::double precision AS "oldestWaitingSeconds"
@@ -151,11 +176,12 @@ export class TaskScheduler {
   ) SELECT deliveries.*,
     coalesce((SELECT json_agg(waiting) FROM waiting),'[]'::json) AS queues,
     coalesce((SELECT json_agg(voiceprint) FROM voiceprint),'[]'::json) AS voiceprint FROM deliveries`);
-  const {count,age,queues: observed,voiceprint}=r.rows[0]!;
+  const {count,age,dueCount,oldestDueSeconds,queues: observed,voiceprint}=r.rows[0]!;
   const empty = <Queue extends string>(queue:Queue) => ({queue,pendingCount:0,oldestWaitingSeconds:0});
   const value={count,age,queues:queues.map(queue=>observed.find(item=>item.queue===queue)??empty(queue))};
   this.backlogSnapshot={at:Date.now(),value};
   try {
+   this.metrics?.observeTaskOutbox?.(dueCount, oldestDueSeconds);
    for (const kind of ['voiceprint.enroll','voiceprint.match-transcript']) {
     this.metrics?.observeTaskBacklog?.(kind,voiceprint.find(item=>item.queue===kind)??empty(kind));
    }

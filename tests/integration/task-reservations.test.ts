@@ -288,19 +288,51 @@ it('uses database wall time after a transaction starts, fencing an expired Worke
   expect((await snapshot(f)).task.state).toBe('queued');
 });
 
-it('commits and unlocks earlier recovered tasks while a later task waits on a database lock', async () => {
-  const first=await fixture({state:'running',attempt:3}),second=await fixture({state:'running',attempt:3});
-  const lot=(await root.query('SELECT lot_id FROM credit_reservation_lots WHERE reservation_id=$1',[second.reservationId])).rows[0]!.lot_id;
-  const blocker=await api.connect();await blocker.query('BEGIN');
-  await blocker.query('SELECT lot_id FROM credit_lots WHERE lot_id=$1 FOR UPDATE',[lot]);
-  const recovering=new TaskScheduler(schedulerPool,{publish:async()=>{}}).recover();
-  try{
-    await vi.waitFor(async()=>{expect((await snapshot(first)).task.state).toBe('failed');},{timeout:2000,interval:10});
-    expect((await snapshot(first)).reservation.status).toBe('released');
-    expect((await root.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE NOWAIT',[first.id])).rowCount).toBe(1);
-    expect((await snapshot(second)).task.state).toBe('running');
-  }finally{await blocker.query('ROLLBACK');blocker.release();await recovering;}
-  expect((await snapshot(second)).task.state).toBe('failed');
+it('defers a task blocked during recovery, recovers the next task and dispatches in the same tick', async () => {
+  const blocked = await fixture({ state: 'running', attempt: 3 });
+  const healthy = await fixture({ state: 'running', attempt: 3 });
+  const due = randomUUID();
+  await root.query("UPDATE tasks SET updated_at='2000-01-01' WHERE id=$1", [blocked.id]);
+  await root.query("UPDATE tasks SET updated_at='2000-01-02' WHERE id=$1", [healthy.id]);
+  await root.query("INSERT INTO tasks(id,trace_id,kind,queue,state) VALUES($1,$2,'maintenance.check','maintenance','queued')",
+    [due, randomUUID()]);
+  await root.query("INSERT INTO task_outbox(id,task_id,available_at) VALUES($1,$2,'-infinity')", [randomUUID(), due]);
+  const lot = (await root.query('SELECT lot_id FROM credit_reservation_lots WHERE reservation_id=$1', [blocked.reservationId])).rows[0]!.lot_id;
+  const before = await snapshot(blocked);
+  const attemptBefore = (await root.query('SELECT * FROM task_attempts WHERE task_id=$1', [blocked.id])).rows;
+  const delivered: string[] = [];
+  const recoveryPool = poolFor({ ...config('scheduler'), statementTimeout: 1000 });
+  const isolated = new TaskScheduler(recoveryPool, { publish: async delivery => { delivered.push(delivery.task_id); } });
+  try {
+    const blocker = await api.connect();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT lot_id FROM credit_lots WHERE lot_id=$1 FOR UPDATE', [lot]);
+
+      const result = await isolated.tick(() => delivered.length > 0);
+      expect(result.recoveryFailures).toContainEqual({ taskId: blocked.id, code: 'TASK_RECOVERY_LOCK_TIMEOUT' });
+      expect(await snapshot(blocked)).toEqual(before);
+      expect((await root.query('SELECT * FROM task_attempts WHERE task_id=$1', [blocked.id])).rows).toEqual(attemptBefore);
+      expect(await snapshot(healthy)).toMatchObject({ task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1 });
+      expect(delivered).toEqual([due]);
+      expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1', [due])).rows).toEqual([{ status: 'sent' }]);
+    } finally {
+      await blocker.query('ROLLBACK').finally(() => blocker.release());
+    }
+
+    await isolated.recover();
+    await isolated.recover();
+    expect(await snapshot(blocked)).toMatchObject({
+      task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1,
+      balance: { available: String(BigInt(before.balance.available) + 5n), reserved: '0', settled: before.balance.settled },
+    });
+    expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1', [blocked.id])).rows).toEqual([{ state: 'abandoned' }]);
+    expect((await root.query('SELECT state FROM task_events WHERE task_id=$1', [blocked.id])).rows).toEqual([{ state: 'failed' }]);
+  } finally {
+    await recoveryPool.end();
+    await root.query('DELETE FROM task_outbox WHERE task_id=$1', [due]);
+    await root.query('DELETE FROM tasks WHERE id=$1', [due]);
+  }
 });
 
 it('does not resurrect an expired lease after a heartbeat waits for a row lock', async () => {

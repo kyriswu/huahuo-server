@@ -1262,7 +1262,7 @@
       "id": 26,
       "type": "timeseries",
       "title": "任务待处理数量",
-      "description": "同一环境/服务的共享PG队列快照，先剔除超过60秒未成功更新的实例，再取max，避免多Scheduler重复累计及陈旧高值。全部快照过期时无数据。",
+      "description": "Outbox 单独显示当前可领取的投递，包含到期的待投递和租约过期的投递。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -1278,6 +1278,14 @@
           "refId": "A",
           "expr": "max by (env, service, queue) (task_pending{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} and on (env, service, role, instance, queue) (time() - task_backlog_observed_timestamp_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} < 60))",
           "legendFormat": "{{env}} / {{service}} / {{queue}}",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (env, service) (task_outbox_due{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} and on (env, service, role, instance) (time() - task_backlog_observed_timestamp_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} < 60))",
+          "legendFormat": "{{env}} / {{service}} / Outbox",
           "range": true,
           "instant": false,
           "format": "time_series"
@@ -1315,7 +1323,7 @@
       "id": 27,
       "type": "timeseries",
       "title": "最老等待任务年龄",
-      "description": "同一环境/服务的共享PG队列快照，先剔除超过60秒未成功更新的实例，再取max，避免多Scheduler重复累计及陈旧高值。全部快照过期时无数据。",
+      "description": "Outbox 单独显示当前可领取的投递，包含到期的待投递和租约过期的投递。",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
@@ -1331,6 +1339,14 @@
           "refId": "A",
           "expr": "max by (env, service, queue) (task_oldest_waiting_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} and on (env, service, role, instance, queue) (time() - task_backlog_observed_timestamp_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} < 60))",
           "legendFormat": "{{env}} / {{service}} / {{queue}}",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (env, service) (task_outbox_oldest_due_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} and on (env, service, role, instance) (time() - task_backlog_observed_timestamp_seconds{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"} < 60))",
+          "legendFormat": "{{env}} / {{service}} / Outbox",
           "range": true,
           "instant": false,
           "format": "time_series"
@@ -1365,6 +1381,173 @@
       }
     },
     {
+      "id": 33,
+      "type": "timeseries",
+      "title": "任务分阶段耗时 P95",
+      "description": "分别观察 Outbox 领取前、Redis 首次排队和 Worker 执行。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 93,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (env, service, queue, stage, le) (rate(task_stage_duration_seconds_bucket{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{env}} / {{service}} / {{queue}} / {{stage}}",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "无数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "Worker 执行槽",
+      "description": "按队列比较在途 BullMQ 工作数和配置并发上限。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 93,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (env, service, queue, state) (task_worker_slots{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "{{env}} / {{service}} / {{queue}} / {{state}}",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "无数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "任务投递与恢复 / 秒",
+      "description": "分别显示投递结果和被隔离的单任务恢复失败。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 101,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (env, service, queue, result) (rate(task_outbox_dispatch_total{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{env}} / {{service}} / {{queue}} / {{result}}",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (env, service) (rate(task_recovery_failures_total{env=~\"$env\",service=~\"$service\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{env}} / {{service}} / 恢复失败",
+          "range": true,
+          "instant": false,
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "无数据",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "id": 28,
       "type": "row",
       "title": "检索与重排",
@@ -1373,7 +1556,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 93,
+        "y": 109,
         "w": 24,
         "h": 1
       }
@@ -1389,7 +1572,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 94,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -1442,7 +1625,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 94,
+        "y": 110,
         "w": 12,
         "h": 8
       },
@@ -1495,7 +1678,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 102,
+        "y": 118,
         "w": 12,
         "h": 8
       },
@@ -1548,7 +1731,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 102,
+        "y": 118,
         "w": 12,
         "h": 8
       },
