@@ -119,7 +119,7 @@ export class LinkExtractionJobs {
     };
     try {
       const body = this.media
-        ? await this.media.step(attempt,() => resolveMetadata(signal => this.extractor.resolve(url,signal)),asrCredits)
+        ? await this.media.step(attempt,part => resolveMetadata(signal => this.extractor.resolve(url,signal,part)),asrCredits)
         : await resolveMetadata(signal => this.extractor.extract(url,signal));
       if (!body || attempt.signal?.aborted) return false;
       const scope = {userId:task.user_id,sessionId,authMethod,traceId:task.trace_id};

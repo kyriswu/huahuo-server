@@ -1,41 +1,31 @@
 {
   "version": 1,
-  "id": "20261214-admin-asr-short-ids",
-  "baseRevision": "65ff92e9d70a96b3d15d653d048a3144d75a6620",
-  "services": [
-    "admin"
-  ],
+  "id": "20261214-link-providers",
+  "baseRevision": "f4ed368f8434f4ec10870accfaa913444be14424",
+  "services": ["worker", "scheduler", "api-server", "admin"],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261214-link-providers/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "语音转写日志页面缩短 ID 展示，不涉及数据库变更。"
+      "reason": "复用既有运行配置和管理审计表。默认 JustOneAPI 不写入新键，仅手动切换后保存选择，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "changes": [
+      {"key":"TIKHUB_API_TOKEN","operation":"add","roles":["worker"],"required":false,"hasDefault":true}
+    ],
+    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts"]
   },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": {"required": false, "reference": null},
+  "compatibility": {"database": true, "api": true, "tasks": true, "configuration": true},
   "rollout": {
     "mode": "automatic",
-    "impact": "后台列表以短标识展示资源和用户 ID，详情和剪贴板保留完整值。仅 Admin 需滚动更新。",
-    "steps": "复用现有配置，更新 Admin 并核对工作负载、部署回执和 API、H5 入口健康。",
-    "recovery": "如需恢复，按最近成功记录核对各角色镜像，并通过测试发布流程恢复 Admin。"
+    "impact": "Worker 解析及采集健康报告，Scheduler 投递维护任务，API 读取共享运行配置，Admin 展示状态并按来源手动切换。H5 和客户端契约保持原样。TikHub 凭据默认空，不影响现有导入，公开报告获取失败不改变选择。",
+    "steps": "复用配置并只读检查运行配置行。按 Worker、Scheduler、API、Admin 更新，核对镜像及入口健康。所有角色完成更新后才能手动选择新供应商，未配置凭据时保持原选择。保留在途请求及旧凭据。",
+    "recovery": "如已切换，先在当前管理端手动切回 JustOneAPI 并确认非默认键已清除。停止新增健康任务并核对队列后通过受控流程恢复兼容镜像，保留在途任务和审计记录。"
   },
   "smoke": "health"
 }

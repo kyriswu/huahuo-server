@@ -22,7 +22,7 @@ Worker 仅从小红书图片 CDN 下载图片，每张最多 20 MiB，支持 JPE
 
 ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。缺少原鉴权方式的纲要任务返回 AUTH_SESSION_EXPIRED，由用户登录后重试。Agent 的执行结果未知时，Worker 保留原文并停止重试。
 
-按完整 hostname 在本地识别平台。四个平台共用一个 JustOneApiAdapter；长链按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，Worker 请求一次完整短链，只读首个跳转响应的 Location。同平台长链含 ID 时直接请求详情；未返回可用跳转、首跳等待超过 4 秒或同平台中间页未含 ID 时，用原链接调用供应商分享解析。跨平台或未收录目标停止处理。仅 Worker 读取 JUSTONE_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。替换供应商时实现 LinkProvider，在应用组装时注入 LinkExtractor。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
+按完整 hostname 在本地识别平台。四个来源默认使用 JustOneAPI，可在后台逐个切换到 TikHub。[供应商选型、在途请求与分 P 恢复验收](../link-resolution.md)记录了切换边界及两家供应商的差异。Worker 按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，只读短链首个跳转响应的 Location。同平台长链含 ID 时直接请求详情。没有取得 ID 时仅使用已选供应商支持的分享解析，TikHub 的 B 站路径要求先取得 BV 号。跨平台或未收录目标停止处理。仅 Worker 读取所选供应商的 JUSTONE_API_TOKEN 或 TIKHUB_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。下表记录默认供应商的行为。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
 
 | 来源 | 当前行为 | 联调关注点 |
 | --- | --- | --- |
@@ -46,7 +46,7 @@ Worker 直接读取公开分享页的单集数据。单集 ID 用于校验页面
 3. Worker 按分段顺序创建 FunASR 子任务，导入任务转为 `waiting_external` 并释放执行槽。FunASR 使用已有的 multipart、签名回调及结果补查。子任务终态唤醒原任务，Scheduler 可以补发丢失的唤醒。单次详情解析的 60 秒预算仅用于解析。
 4. 全部转写成功后，Worker 按原顺序生成 Markdown，在同一事务内创建一份链接资产、提交原任务并创建独立纲要任务。调用方查原 `taskId` 即可看到结果。任一分段失败会终止后续处理并返回原因。按次收费的环境按成功的 FunASR 分段结算，后续分段失败时已成功分段仍计费。子任务终态后，维护队列按对象身份清理临时 WAV。
 
-运行依赖沿用 Worker 已有的 JustOneAPI 凭据、OSS 和 FunASR 配置及 C 二进制。未启用转写时，图文导入继续工作，需要转写的视频返回 `LINK_ASR_UNAVAILABLE`。无语音返回 `FUNASR_NO_SPEECH`。下载上限 2 GiB，C 程序接收时长不超过 6 小时，WAV 上限 1 GiB。
+运行依赖包括 Worker 的所选供应商凭据、OSS 和 FunASR 配置及 C 二进制。未启用转写时，图文导入继续工作，需要转写的视频返回 `LINK_ASR_UNAVAILABLE`。无语音返回 `FUNASR_NO_SPEECH`。下载上限 2 GiB，C 程序接收时长不超过 6 小时，WAV 上限 1 GiB。
 
 ## 图片、事务与重试
 
