@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261214-rag-file-version-order",
-  "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
+  "baseRevision": "28b96f220a0af2c485c138b97551b0fbd90c2e9d",
   "services": [
     "worker",
     "scheduler",
@@ -10,6 +10,7 @@
   ],
   "database": {
     "migrations": ["0046_kb_empty_plan_reason.sql", "0047_rag_file_source_versions.sql"],
+    "preflightSql": "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql",
     "verifySql": "scripts/release/changes/20261214-rag-file-version-order/verify-db.sql",
     "dataChange": {
       "mode": "inline",
@@ -34,9 +35,9 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "文件受理和发布共用新来源身份和版本号。旧 API 的文件写入缺少必填来源字段，旧 Worker 使用 URL 比较发布顺序。",
-    "steps": "获得目标授权后停止旧版文件写入，核对待迁移文件数据规模，应用 0046 和 0047，验证约束后更新 Worker、Scheduler、API、Admin，再恢复文件受理。",
-    "recovery": "应用 0047 后如有异常，继续暂停文件受理与旧 Worker，按已迁移的 Schema 修正候选代码并复验。"
+    "impact": "文件发布按来源身份和顺序收敛。旧 API 的文件写入缺少迁移后必填的来源字段，旧 Worker 使用 URL 比较发布顺序。四个数据库角色在测试维护窗口停机。",
+    "steps": "在测试环境核对 0045 账本与现有角色镜像，排空 Worker、Scheduler、API 和 Admin。确认没有其他数据库客户端后按顺序执行 0046 与 0047，验收权限和约束，更新四个角色并核对公网健康。",
+    "recovery": "未写库且旧账本和结构匹配时恢复原角色。任一迁移已提交时保持旧写入端暂停，核对实际账本并通过同一测试维护权限处理后续恢复。"
   },
   "smoke": "health"
 }

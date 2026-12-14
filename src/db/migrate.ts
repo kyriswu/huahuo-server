@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../config/config.js';
 import { poolFor } from '../plugins/dependencies.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
+import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
 import { assertDatabaseConditions } from './release-assertions.js';
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -74,10 +75,11 @@ export async function migrate(config: AppConfig, directory?: string, options: {
       }
       const history = await readHistory(client);
       const pending = pendingMigrations(files, history.rows);
-      const maintenanceAllowed = maintenance && config.appEnv === 'test'
-        && plan?.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance'
-        && !plan.rollout.pendingPrerequisites?.length && !!preflight && history.rows.length === 27
-        && expectedPending?.join(',') === '28,29,30';
+      const expected = expectedPending?.join(',');
+      const membership = plan?.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance'
+        && !plan.rollout.pendingPrerequisites?.length && history.rows.length === 27 && expected === '28,29,30';
+      const rag = isRagTestMaintenance(plan) && history.rows.length === 45 && expected === '46,47';
+      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag);
       if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {

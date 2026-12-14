@@ -1,4 +1,5 @@
-import { isAutomaticReleaseReady, readReleasePlan } from '../release/plan.js';
+import { isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
+import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
 import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
 import type { Role } from '../config/config.js';
 
@@ -17,12 +18,15 @@ try {
     if (role !== 'migrate') throw new Error('RELEASE_MIGRATOR_REQUIRED');
     result = await checkReleaseHistory(config, plan);
   } else if (mode === 'maintenance-baseline') {
-    if (role !== 'migrate' || config.appEnv !== 'test' || plan.id !== '20261210-independent-membership-redemption'
-      || plan.rollout?.mode !== 'maintenance') throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
+    const membership = plan.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance';
+    const rag = isRagTestMaintenance(plan);
+    if (role !== 'migrate' || config.appEnv !== 'test' || (!membership && !rag)) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
     result = await checkReleaseHistory(config, plan, undefined, false);
-    await runDatabaseAssertions(config, `SELECT 'membership_baseline' AS check_name, to_regclass('public.member') IS NOT NULL
+    const baseline = rag ? await readDatabasePreflight(plan) : `SELECT 'membership_baseline' AS check_name, to_regclass('public.member') IS NOT NULL
       AND to_regclass('public.recorder_redemption_codes') IS NOT NULL
-      AND to_regclass('public.membership_grants') IS NULL AND to_regclass('public.redemption_codes') IS NULL AS ok`);
+      AND to_regclass('public.membership_grants') IS NULL AND to_regclass('public.redemption_codes') IS NULL AS ok`;
+    if (!baseline) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
+    await runDatabaseAssertions(config, baseline);
   } else if (mode === 'db-verify') result = await verifyReleaseDatabase(config, plan);
   else if (mode === 'runtime') result = await checkReleaseRuntime(config);
   else if (mode === 'external') {

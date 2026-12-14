@@ -113,7 +113,8 @@ export function renderLink({ platform, title, nodes, imageOnly }: ResolvedLink, 
   return { platform, title: [...title.trim()].slice(0, 240).join(''), contentType, markdown, ...(imageOnly && {imageOnly}) };
 }
 export interface LinkProvider {
-  resolve(platform: Platform, url: string, signal: AbortSignal): Promise<Omit<ResolvedLink,'platform'>>;
+  resolve(platform: Platform, url: string, signal: AbortSignal, partIndex?: number):
+    Promise<Omit<ResolvedLink,'platform'> & { resolvedPart?: number }>;
 }
 export interface MediaServices {
   audioFromVideo(node: Extract<LinkNode, { kind: 'media' }>, signal: AbortSignal): Promise<string>;
@@ -125,15 +126,20 @@ export class LinkExtractor {
     huahuoHost?: string; huahuo?: LinkProvider; xiaoyuzhou?: LinkProvider; media?: MediaServices;
   } = {}) {}
 
-  async resolve(url: string, signal: AbortSignal): Promise<ResolvedLink> {
+  async resolve(url: string, signal: AbortSignal, partIndex?: number): Promise<ResolvedLink> {
     signal.throwIfAborted();
     const platform = identifyPlatform(url, this.options.huahuoHost);
     const adapter = platform === 'huahuo' || platform === 'xiaoyuzhou' ? this.options[platform] : this.provider;
     if (!adapter) throw new LinkError('LINK_SOURCE_UNAVAILABLE');
-    const { title, nodes, imageOnly } = await adapter.resolve(platform, url, signal);
+    const { title, nodes, imageOnly, resolvedPart } = await adapter.resolve(platform, url, signal, partIndex);
     signal.throwIfAborted();
     if (!title.trim() || !nodes.length) throw new LinkError('LINK_ACCESS_UNKNOWN');
-    for (const node of nodes) {
+    // A provider with per-CID playback can defer signed URLs for other parts.
+    if (resolvedPart !== undefined && (platform !== 'bilibili' || resolvedPart !== partIndex || !nodes[resolvedPart])) {
+      throw new LinkError('LINK_ACCESS_UNKNOWN');
+    }
+    for (const [index,node] of nodes.entries()) {
+      if (resolvedPart !== undefined && index !== resolvedPart) continue;
       if (node.kind === 'media' && !mediaUrl(node.url)) {
         throw new LinkError(platform === 'bilibili' && nodes.length > 1 ? 'LINK_PART_MEDIA_UNAVAILABLE' : 'LINK_MEDIA_URL_UNAVAILABLE');
       }

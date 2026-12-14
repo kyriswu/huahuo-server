@@ -103,5 +103,5 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
       await voice.roster.cleanup();
     },
     async close() { await Promise.all([association?.close(), voice.store.close()]); },
-  });
+  },dependencies?.cache);
 }

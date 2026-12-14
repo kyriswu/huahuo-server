@@ -5,6 +5,7 @@ import { AiTemplatesPage } from './ai-templates';
 import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
 import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
+import { LinkProvidersPage } from './link-providers';
 import { ConfigurationPage } from './configuration';
 import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
@@ -16,6 +17,7 @@ import { UserManagement } from './users';
 const pages = {
   users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
+  'link-providers': { label: '三方平台配置', icon: 'settings' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'home-banners': { label: '首页轮播图', icon: 'image' },
@@ -34,7 +36,7 @@ const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions'] },
-  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'ai-templates'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'link-providers', 'ai-templates'] },
 ] as const;
 
 const mobileCategories = [
@@ -202,7 +204,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const groupItems = category.pages.filter(key => canOpenPage(key, canManageCodes))
+  const groupItems = category.pages.filter(key => key !== 'ai-templates' && canOpenPage(key, canManageCodes))
     .map(key => ({ key, label: pages[key].label }));
   const onPageLinkClick: MouseEventHandler<HTMLAnchorElement> = event => {
     if (page !== 'ai-templates' || !hasUnsavedTemplateChanges || event.currentTarget.hash === '#ai-templates') return;
@@ -244,7 +246,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
       </nav>
       <main id="admin-main" ref={content} tabIndex={-1} className="console-content"
         data-page={page} data-category={category.id}>
-        {category.id === 'operations' && groupItems.length > 1 &&
+        {(category.id === 'operations' || page === 'configuration' || page === 'link-providers') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
         {(page === 'asr-transcriptions' || page === 'asr-pods') &&
@@ -254,6 +256,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'link-providers' && <LinkProvidersPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}

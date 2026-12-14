@@ -5,7 +5,7 @@ export function Pill({ children, tone = 'neutral' }: { children: ReactNode; tone
   return <span className="status-pill" data-tone={tone}>{children}</span>;
 }
 
-export function CopyValue({ value }: { value: string }) {
+export function CopyValue({ value, displayValue = value }: { value: string; displayValue?: string }) {
   const [feedback, setFeedback] = useState('');
   async function copy() {
     try {
@@ -16,7 +16,7 @@ export function CopyValue({ value }: { value: string }) {
     }
   }
   return <span className="inline-data">
-    <code title={value} className="select-all">{value}</code>
+    <code title={value} className="select-all">{displayValue}</code>
     <button type="button" aria-label="复制" title="复制" onClick={() => void copy()}><Icon name="copy" size={14} /></button>
     <span role="status" className={feedback ? 'inline-data-feedback' : 'sr-only'}>{feedback}</span>
   </span>;
