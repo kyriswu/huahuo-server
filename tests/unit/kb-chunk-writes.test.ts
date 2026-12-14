@@ -17,8 +17,12 @@ import { generateDiffEdits } from '../support/kb-diff.js';
 vi.mock('pg',async importOriginal=>{
  const actual=await importOriginal<typeof import('pg')>();
  return {...actual,default:{...actual.default,Client:class extends EventEmitter {
+  constructor(private readonly options:{sessionQuery:(sql:string,values:unknown[])=>Promise<unknown>}){super();}
   async connect(){}
-  async query(sql:string){if(!sql.startsWith('SELECT pg_advisory_lock'))throw new Error('UNEXPECTED_LOCK_QUERY');return {rows:[]};}
+  async query(sql:string,values:unknown[]=[]){
+   if(sql.startsWith('SELECT pg_advisory_lock')||sql==='SELECT 1')return {rows:[]};
+   return this.options.sessionQuery(sql,values);
+  }
   async end(){}
  }}};
 });
@@ -67,7 +71,7 @@ function fixture(mode:IndexMode,options:{
   ? [drafts.at(-1)!].map(draft=>({ordinal:options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[draft.ordinal]!,source_start:draft.start,source_end:draft.end,content_hash:options.changedHash?'changed':draft.contentHash,index_status:'pending'})):[];
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
-  if(query.startsWith('SELECT * FROM kb_')&&query.includes('AND task_id=$4'))return {rows:[build],rowCount:1};
+  if(query.includes('FROM kb_')&&query.includes('AND task_id=$4'))return {rows:[build],rowCount:1};
   if(query.startsWith('WITH locked AS MATERIALIZED'))return {
    rows:options.leaseLost?[]:[{id:build.task_id,user_id:source.userId,workspace_id:source.workspaceId??null}],
    rowCount:options.leaseLost?0:1,
@@ -107,7 +111,7 @@ function fixture(mode:IndexMode,options:{
   if(query.startsWith('SELECT 1 FROM kb_')||query.startsWith('SELECT * FROM kb_')||query.startsWith('UPDATE kb_')||['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
- const pool={options:{},query:sql,connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
+ const pool={options:{sessionQuery:sql},query:sql,connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
  const upsert=vi.fn<(points:readonly IndexPoint[])=>Promise<void>>(async()=>{}),close=vi.fn(async()=>{});
  const deletePoints=vi.fn<(ids:readonly string[])=>Promise<void>>(async()=>{});
  const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
@@ -232,7 +236,7 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  await f.run();
  expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toHaveLength(changeSection?1:0);
  expect(f.stored.map(row=>row.point_id).filter(id=>first.pointIds.includes(id))).toHaveLength(changeSection?3:4);
- expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith(changeSection?[first.pointIds[2]]:[]);
+ expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith(changeSection?[first.pointIds[2]]:[],{signal:expect.any(AbortSignal)});
  if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:requested.indexing}));
 });
 

@@ -87,7 +87,7 @@ export interface VectorIndex extends IndexLifecycle, VectorReader {
 export interface HybridIndex extends IndexLifecycle, KeywordReader, VectorReader {
   readonly kind: 'hybrid';
   upsert(points: readonly VectorPoint[], options?: OperationOptions): Promise<void>;
-  updateAssetMetadata?(ids: readonly string[], metadata: AssetIndexMetadata): Promise<void>;
+  updateAssetMetadata?(ids: readonly string[], metadata: AssetIndexMetadata, options?: OperationOptions): Promise<void>;
   hybridSearch(vector: readonly number[], query: string, options: SearchOptions): Promise<RecallHit[]>;
 }
 export type SearchIndex = KeywordIndex | VectorIndex | HybridIndex;

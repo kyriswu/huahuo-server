@@ -1,5 +1,5 @@
 import {digest} from '../../lib/crypto.js';
-import pg from 'pg';
+import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Attempt } from '../tasks/execution.js';
 import { DomainError,transaction } from '../identity/store.js';
@@ -14,6 +14,7 @@ import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourc
 import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { logAssetIndexPlan } from '../../observability/telemetry.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
+import {withKbSourceLock,type KbSourceLock} from './source-lock.js';
 export class KbJobError extends Error{constructor(readonly code:string,readonly retryable=true){super(code);}}
 export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>;}
 interface StoredChunk{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string;}
@@ -22,34 +23,30 @@ export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
  async close():Promise<void>{}
  private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
- private async ownsLease(tx:pg.PoolClient,attempt:Attempt){
+ private async ownsLease(tx:pg.Client,attempt:Attempt){
   const task=await lockOwnedAttemptTx(tx,attempt);
   return !!task?.user_id && task.user_id===attempt.task.user_id && task.workspace_id===attempt.task.workspace_id;
  }
- private async lease(tx:pg.PoolClient,attempt:Attempt){
+ private async lease(tx:pg.Client,attempt:Attempt){
   if(!await this.ownsLease(tx,attempt))throw new KbJobError('KB_LEASE_LOST');
  }
- private async lock<T>(type:KbSourceType,id:string,operation:()=>Promise<T>):Promise<T>{
-  const client=new pg.Client(this.pool.options);client.on('error',()=>{});
-  try{await client.connect();await client.query('SELECT pg_advisory_lock(hashtextextended($1,0))',['kb:'+type+':'+id]);return await operation();}
-  finally{await client.end().catch(()=>{});}
- }
  async indexSource(source:KbSource,attempt:Attempt,snapshot:KbSnapshot):Promise<{digest:string;bytes:number}>{
-  const build=await transaction(this.pool,async tx=>{
-   await this.lease(tx,attempt);
-   const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true);
-   if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
-   const built=await createBuild(tx,source,attempt.task.id,snapshot);
-   // Roll back the build if any source or build lock outlasted the lease.
-   await this.lease(tx,attempt);
-   return built;
+  return withKbSourceLock(this.pool,source.type,source.id,attempt.signal,async lock=>{
+   const build=await lock.transaction(async tx=>{
+    await this.lease(tx,attempt);
+    const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true);
+    if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    const built=await createBuild(tx,source,attempt.task.id,snapshot);
+    await this.lease(tx,attempt);
+    return built;
+   });
+   return this.executeLockedBuild(build,attempt,lock);
   });
-  return this.executeBuild(build.id,attempt,source.type);
  }
  async refreshContentAssetMetadata(id:string,attempt:Attempt){
   const type='content_asset',userId=attempt.task.user_id!,{builds}=tablesForSource(type);
-  return this.lock(type,id,async()=>{
-   const current=await transaction(this.pool,async tx=>{
+  return withKbSourceLock(this.pool,type,id,attempt.signal,async lock=>{
+   const current=await lock.transaction(async tx=>{
     await this.lease(tx,attempt);
     const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true,'status');
     await this.lease(tx,attempt);
@@ -60,37 +57,50 @@ export class KnowledgeIndexJobs {
    });
    if(current){
     const index=this.index(current.build.snapshot);
-    try{await this.updateMetadata(requireIndexKind(index,'hybrid'),current.build.id,current.metadata);}
+    try{await this.updateMetadata(requireIndexKind(index,'hybrid'),current.build.id,current.metadata,lock.signal);}
     finally{await index.close();}
    }
    return {digest:digest(id),bytes:0};
   });
  }
- private async updateMetadata(index:HybridIndex,buildId:string,metadata:NonNullable<KbSource['assetMetadata']>&{buildId:string}){
+ private async updateMetadata(index:HybridIndex,buildId:string,metadata:NonNullable<KbSource['assetMetadata']>&{buildId:string},signal:AbortSignal){
   if(!index.updateAssetMetadata)return;
   const {chunks}=tablesForSource('content_asset');
   let ordinal=-1;
   while(true){
+   signal.throwIfAborted();
    const points=(await this.pool.query<Pick<StoredChunk,'point_id'|'ordinal'>>(`SELECT point_id,ordinal FROM ${chunks}
     WHERE build_id=$1 AND ordinal>$2 AND index_status='ready' ORDER BY ordinal LIMIT $3`,[buildId,ordinal,chunkWriteBatchSize])).rows;
    if(!points.length)return;
-   await index.updateAssetMetadata(points.map(point=>point.point_id),metadata);
+   signal.throwIfAborted();
+   await index.updateAssetMetadata(points.map(point=>point.point_id),metadata,{signal});
    if(points.length<chunkWriteBatchSize)return;
    ordinal=points.at(-1)!.ordinal;
   }
  }
  async executeBuild(id:string,attempt:Attempt,sourceType:KbSourceType){
-  const {builds,chunks}=tablesForSource(sourceType);
+  const {builds}=tablesForSource(sourceType);
   const document=sourceType!=='content_asset';
-  const build=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE id=$1 AND user_id=$2 AND task_id=$4 AND source_type=$5 AND ${document?'workspace_id=$3':'$3::uuid IS NULL'}`,[id,attempt.task.user_id,attempt.task.workspace_id,attempt.task.id,sourceType])).rows[0];
-  if(!build)throw new KbJobError('KB_BUILD_NOT_FOUND',false);
+  const owned=`FROM ${builds} WHERE id=$1 AND user_id=$2 AND task_id=$4 AND source_type=$5 AND ${document?'workspace_id=$3':'$3::uuid IS NULL'}`;
+  const values=[id,attempt.task.user_id,attempt.task.workspace_id,attempt.task.id,sourceType];
+  const target=(await this.pool.query<{source_id:string}>(`SELECT source_id ${owned}`,values)).rows[0];
+  if(!target)throw new KbJobError('KB_BUILD_NOT_FOUND',false);
+  return withKbSourceLock(this.pool,sourceType,target.source_id,attempt.signal,async lock=>{
+   // Cleanup may have invalidated the plan while this attempt waited for the lock.
+   const build=(await this.pool.query<KbBuild>(`SELECT * ${owned}`,values)).rows[0];
+   if(!build)throw new KbJobError('KB_BUILD_NOT_FOUND',false);
+   return this.executeLockedBuild(build,attempt,lock);
+  });
+ }
+ private async executeLockedBuild(build:KbBuild,attempt:Attempt,lock:KbSourceLock){
+  const {id,source_type:sourceType}=build,{signal}=lock;
+  const {builds,chunks}=tablesForSource(sourceType);
   const {mode}=build.snapshot;
-  return this.lock(build.source_type,build.source_id,async()=>{
    let source:KbSource;
-   try{source=await sourceContent(this.pool,this.config,build);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
+   try{source=await sourceContent(this.pool,this.config,build,signal);}catch(e){if(e instanceof DomainError)throw new KbJobError(e.code,false);throw e;}
    // After publication, a retry can finish the task without reopening its writer.
    const index=build.published?undefined:this.index(build.snapshot);
-   const check=async(tx:pg.PoolClient)=>{
+   const check=async(tx:pg.Client)=>{
     await this.lease(tx,attempt);
     const state=await sourceState(tx,build,true,'status');
     const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
@@ -104,13 +114,16 @@ export class KnowledgeIndexJobs {
      const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
      let drafts:KbDraft[]|undefined;
-     if(!build.planned){
-      const plan=await splitKnowledgeContent(source.content,mode,{format:source.format,...(tokenizer?{tokenizer}:{})});
+     const retired=build.status==='deleted'||build.cleanup_status==='ready';
+     if(!build.planned||retired){
+      const plan=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,...(tokenizer?{tokenizer}:{})});
       drafts=plan.chunks;
       const occurrences=new Map<string,number>();
       let reusedChunkCount=0;
-      await transaction(this.pool,async tx=>{await check(tx);
+      await lock.transaction(async tx=>{await check(tx);
+       if(retired)await tx.query(`DELETE FROM ${chunks} WHERE build_id=$1`,[id]);
        for(let offset=0;offset<plan.chunks.length;offset+=chunkWriteBatchSize){
+        signal.throwIfAborted();
         const batch=plan.chunks.slice(offset,offset+chunkWriteBatchSize).map(draft=>{
          const k=draft.contentHash+draft.inputHash;const occurrence=occurrences.get(k)??0;occurrences.set(k,occurrence+1);
          return {draft,pointId:digest(JSON.stringify([source.type,source.id,build.snapshot.pointIdentityHash??build.config_hash,k,occurrence]))};
@@ -131,16 +144,18 @@ export class KnowledgeIndexJobs {
         });
         await tx.query(`INSERT INTO ${chunks}(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status${sourceType==='content_asset'?',core_start,core_end,section_id,input_hash,token_count':''}) VALUES ${records.join(',')} ON CONFLICT(build_id,ordinal) DO NOTHING`,values);
        }
-       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',toc=$3::jsonb,toc_status='ready',updated_at=now() WHERE id=$1`,[id,plan.chunks.length,JSON.stringify(plan.structure?.toc??[])]);
+       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',cleanup_status='pending',toc=$3::jsonb,toc_status='ready',updated_at=now() WHERE id=$1`,[id,plan.chunks.length,JSON.stringify(plan.structure?.toc??[])]);
       });
       if(sourceType==='content_asset')logAssetIndexPlan(plan.chunks.length,reusedChunkCount,attempt.task.trace_id);
      }
      const rows=(await this.pool.query<StoredChunk>(`SELECT * FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' ORDER BY ordinal`,[id])).rows;
      if(mode==='hybrid'&&rows.length&&!drafts){
-      drafts=(await splitKnowledgeContent(source.content,mode,{format:source.format,tokenizer:tokenizer!})).chunks;
+      drafts=(await splitKnowledgeContent(source.content,mode,{format:source.format,tokenizer:tokenizer!,signal})).chunks;
       if(drafts.length!==build.chunk_count)throw new KbJobError('KB_PLAN_CHANGED',false);
      }
-     await transaction(this.pool,check);
+     await lock.transaction(check);
+     // Keep waiting for acknowledged vector writes even if the batch loop is
+     // cancelled. A sent RPC may commit after its caller stops waiting.
      const writes=new Set<Promise<void>>();
      const write=(p:Promise<void>)=>{writes.add(p);void p.finally(()=>writes.delete(p)).catch(()=>{});return p;};
      let items:IndexItemResult[]=[];
@@ -153,16 +168,16 @@ export class KnowledgeIndexJobs {
         return {id:row.point_id,embeddingText:draft.embeddingText,metadata:{content:draft.content}};
        });
        const embedder=this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot);
-       const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:async(vs,o)=>write(hybrid.upsert(vs.map(v=>({id:v.id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:String(v.metadata.content),embedding:v.embedding,...(assetMetadata?{assetMetadata}:{})})),o)),delete:async selector=>{if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');await index.deletePoints(selector.ids);}};
-       items=(await indexChunks(records,{embeddingAdapter:embedder,tokenizer:tokenizer!,vectorStoreAdapter:store,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
+       const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:async(vs,o)=>write(hybrid.upsert(vs.map(v=>({id:v.id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:String(v.metadata.content),embedding:v.embedding,...(assetMetadata?{assetMetadata}:{})})),o)),delete:async(selector,options)=>{if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');await index.deletePoints(selector.ids,options);}};
+       items=(await indexChunks(records,{embeddingAdapter:embedder,tokenizer:tokenizer!,vectorStoreAdapter:store,signal,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
       }else if(mode==='keyword'){
        const keyword=requireIndexKind(index,'keyword');
        const points=rows.map(row=>({id:row.point_id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:source.content.slice(row.source_start,row.source_end)}));
-       items=await indexKeywordChunks(points,{kind:'keyword',ensureReady:()=>keyword.ensureReady(),upsert:(rows,o)=>write(keyword.upsert(rows,o)),deletePoints:(ids,o)=>keyword.deletePoints(ids,o),searchKeyword:(q,o)=>keyword.searchKeyword(q,o),close:()=>keyword.close()},{...build.snapshot.indexing,maxContentChars:build.snapshot.rules.maxChars});
+       items=await indexKeywordChunks(points,{upsert:(rows,o)=>write(keyword.upsert(rows,o))},{...build.snapshot.indexing,maxContentChars:build.snapshot.rules.maxChars,signal});
       }
      }finally{await Promise.allSettled([...writes]);}
      const indexedIds=items.filter(item=>item.status==='indexed').map(item=>item.id);
-     await transaction(this.pool,async tx=>{
+     await lock.transaction(async tx=>{
       await check(tx);
       if(indexedIds.length)await tx.query(`UPDATE ${chunks} SET index_status='ready' WHERE build_id=$1 AND point_id=ANY($2::text[])`,[id,indexedIds]);
      });
@@ -173,20 +188,20 @@ export class KnowledgeIndexJobs {
       if(state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
       if(state.assetMetadata&&(rows.length!==(drafts?.length??build.chunk_count)||build.planned
        ||state.assetMetadata.updatedAt!==assetMetadata.updatedAt||state.assetMetadata.assetKind!==assetMetadata.assetKind)){
-       await this.updateMetadata(requireIndexKind(index,'hybrid'),id,{...state.assetMetadata,buildId:id});
+       await this.updateMetadata(requireIndexKind(index,'hybrid'),id,{...state.assetMetadata,buildId:id},signal);
       }
      }
-     await transaction(this.pool,async tx=>{await check(tx);
+     await lock.transaction(async tx=>{await check(tx);
       const incomplete=await tx.query(`SELECT 1 FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' LIMIT 1`,[id]);if(incomplete.rowCount)throw new KbJobError('KB_INDEX_INCOMPLETE');
       await tx.query(`UPDATE ${builds} SET published=false,status='superseded',updated_at=now() WHERE source_type=$1 AND source_id=$2 AND published AND id<>$3`,[source.type,source.id,id]);
       await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now() WHERE id=$1`,[id]);
       await this.lease(tx,attempt);
      });
-    }else await transaction(this.pool,check);
-    await this.cleanupLocked(build.source_type,build.source_id,attempt);
+    }else await lock.transaction(check);
+    await this.cleanupLocked(sourceType,build.source_id,attempt,lock);
     return {digest:build.content_hash,bytes:Buffer.byteLength(source.content)};
    }catch(error){
-    if(!(error instanceof KbJobError&&error.code==='KB_LEASE_LOST'))await transaction(this.pool,async tx=>{
+    if(!signal.aborted&&!(error instanceof KbJobError&&error.code==='KB_LEASE_LOST'))await lock.transaction(async tx=>{
      if(!await this.ownsLease(tx,attempt))return;
      await tx.query(
       `UPDATE ${builds} SET status='failed',error_code=$2,updated_at=now()
@@ -197,13 +212,17 @@ export class KnowledgeIndexJobs {
     throw error;
    }
    finally{await index?.close();}
+ }
+ async cleanup(type:KbSourceType,id:string,attempt:Attempt){
+  return withKbSourceLock(this.pool,type,id,attempt.signal,async lock=>{
+   await this.cleanupLocked(type,id,attempt,lock);
+   return {digest:digest(type+id),bytes:0};
   });
  }
- async cleanup(type:KbSourceType,id:string,attempt:Attempt){return this.lock(type,id,async()=>{await this.cleanupLocked(type,id,attempt);return {digest:digest(type+id),bytes:0};});}
- private async cleanupLocked(type:KbSourceType,id:string,attempt:Attempt){
+ private async cleanupLocked(type:KbSourceType,id:string,attempt:Attempt,lock:KbSourceLock){
   const {builds,chunks}=tablesForSource(type);
   const scope={source_type:type,source_id:id,user_id:attempt.task.user_id!,workspace_id:attempt.task.workspace_id!};
-  const state=await transaction(this.pool,async tx=>{
+  const state=await lock.transaction(async tx=>{
    await this.lease(tx,attempt);
    const s=await sourceState(tx,scope,true,'status');
    const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
@@ -217,15 +236,16 @@ export class KnowledgeIndexJobs {
   const retryProtection=type==='content_asset'
    ?" OR (lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready')":'';
   for(const b of retired){
+   lock.signal.throwIfAborted();
    const ids=(await this.pool.query<{point_id:string}>(`SELECT c.point_id FROM ${chunks} c WHERE c.build_id=$1
     AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id
      WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.config_hash=$2 AND lb.source_revision=$3
       AND (lb.status IN ('pending','indexing','ready')${retryProtection}))`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);
-   await transaction(this.pool,tx=>this.lease(tx,attempt));
+   await lock.transaction(tx=>this.lease(tx,attempt));
    const index=this.index(b.snapshot);
    try{
-    await index.deletePoints(ids);
-    await transaction(this.pool,async tx=>{
+    await index.deletePoints(ids,{signal:lock.signal});
+    await lock.transaction(async tx=>{
      await this.lease(tx,attempt);
      await tx.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2
       AND NOT published AND status=$3`,[b.id,b.task_id,b.status]);

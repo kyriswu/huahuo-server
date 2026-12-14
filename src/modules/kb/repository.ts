@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import {addAbortSignal} from 'node:stream';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import type { AppConfig } from '../../config/config.js';
@@ -23,7 +24,7 @@ type SourceRead = 'full' | 'status';
 // Match String.trim() for assets whose saved body consists only of whitespace.
 const trimCharacters = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
 export const uuidFor=(value:string)=>{const h=digest(value);return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;};
-export async function createBuild(tx:pg.PoolClient,source:KbSource,taskId:string,snapshot:KbSnapshot):Promise<KbBuild>{
+export async function createBuild(tx:Pick<pg.Client,'query'>,source:KbSource,taskId:string,snapshot:KbSnapshot):Promise<KbBuild>{
  const {builds,chunks}=tablesForSource(source.type);
  const id=uuidFor(JSON.stringify([source.type,source.id,source.revision,snapshot.configHash]));
  const fields = [id,source.type,source.id,source.revision,source.userId,taskId,digest(source.content),snapshot.configHash,JSON.stringify(snapshot)];
@@ -39,7 +40,7 @@ export async function createBuild(tx:pg.PoolClient,source:KbSource,taskId:string
  }
  return row;
 }
-export async function sourceState(tx:pg.PoolClient,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
+export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];
  if(build.source_type==='content_asset'){
   const statusOnly=read==='status';
@@ -71,19 +72,25 @@ export async function sourceState(tx:pg.PoolClient,build:Pick<KbBuild,'source_ty
  if(!row)throw new DomainError(404,'TEXT_INGESTION_NOT_FOUND');
  return {revision:row.revision??'',content:row.content??'',deleted:false,format:'markdown'};
 }
-export async function sourceContent(pool:pg.Pool,config:AppConfig,build:KbBuild):Promise<KbSource>{
+export async function sourceContent(pool:pg.Pool,config:AppConfig,build:KbBuild,signal?:AbortSignal):Promise<KbSource>{
+ signal?.throwIfAborted();
  const state=await transaction(pool,tx=>sourceState(tx,build));
  if(state.deleted||state.revision!==build.source_revision)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
- const content=await readSourceBody(config,build.content_hash,state);
+ const content=await readSourceBody(config,build.content_hash,state,signal);
  return {type:build.source_type,id:build.source_id,revision:build.source_revision,userId:build.user_id,...(build.workspace_id?{workspaceId:build.workspace_id}:{}),content,format:build.snapshot.format,assetMetadata:state.assetMetadata};
 }
-export async function readSourceBody(config:AppConfig,expectedHash:string,state:{content?:string|null;uri?:string|null}):Promise<string>{
+export async function readSourceBody(config:AppConfig,expectedHash:string,state:{content?:string|null;uri?:string|null},signal?:AbortSignal):Promise<string>{
+ signal?.throwIfAborted();
  let content=state.content??undefined;
  if(content===undefined&&state.uri){
   const parts:Buffer[]=[];const stream=await storageFor(config).read(state.uri);
-  let bytes=0;try{for await(const p of stream){const b=Buffer.isBuffer(p)?p:Buffer.from(p);bytes+=b.length;if(bytes>DOCUMENT_CANONICAL_MAX_BYTES)throw new Error('KB_BODY_TOO_LARGE');parts.push(b);}}finally{stream.destroy();}
+  let bytes=0;try{
+   if(signal)addAbortSignal(signal,stream);
+   for await(const p of stream){const b=Buffer.isBuffer(p)?p:Buffer.from(p);bytes+=b.length;if(bytes>DOCUMENT_CANONICAL_MAX_BYTES)throw new Error('KB_BODY_TOO_LARGE');parts.push(b);}
+  }finally{stream.destroy();}
   content=Buffer.concat(parts).toString('utf8');
  }
+ signal?.throwIfAborted();
  if(content===undefined||digest(content)!==expectedHash)throw new Error('KB_BODY_CHANGED');
  return content;
 }

@@ -3,6 +3,7 @@ import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
 import {createHash,randomUUID} from 'node:crypto';
 import {Readable} from 'node:stream';
+import pg from 'pg';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -71,6 +72,14 @@ async function claimTask(taskId:string){
   expect(attempt).toBeTruthy();
   return attempt!;
  },{interval:25,timeout:6000});
+}
+async function disconnectFixtureSession(client:pg.Client|undefined){
+ const database=new URL(url!);
+ if(!client||client.host!=='127.0.0.1'||client.port!==Number(database.port)||client.database!==database.pathname.slice(1))
+  throw new Error('TEST_LOCK_NOT_ISOLATED');
+ const ended=new Promise<void>(resolve=>client.once('end',resolve));
+ client.connection.stream.destroy();
+ await ended;
 }
 async function runContentAsset(id:string,indexer=jobs){return runBuild(await latest(id),indexer);}
 async function runBuild(b:KbBuild,indexer:ContentAssetIndexJobs){const a=await claimTask(b.task_id);const r=await indexer.execute(a);expect(await engine.finish(a,r.digest,r.bytes)).toBe(true);return b;}
@@ -438,6 +447,95 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await expect(jobs.execute(a!)).rejects.toThrow('KB_SOURCE_SUPERSEDED');await runContentAsset(f.contentAsset.contentAssetId);
   expect((await queries.query(f.scope,{query:'second',mode:'keyword',documentKey:f.contentAsset.contentAssetId})).results.length).toBeGreaterThan(0);
  });
+ it('RAG ownership: concurrent schedules replace an exhausted build owner once', async () => {
+  const f=await create('orphaned build evidence');
+  const id=f.contentAsset.contentAssetId, first=await latest(id);
+  await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[first.task_id]);
+  expect(await engine.fail(await claimTask(first.task_id),'KB_TEMPORARY_FAILURE',true)).toBe(true);
+  const before=await indexing.listContentAssetJobs(f.scope,id);
+  await Promise.all(Array.from({length:8},()=>transactionForSchedule(f)));
+  const replacement=await latest(id);
+  expect(replacement).toMatchObject({id:first.id,source_revision:first.source_revision});
+  expect(replacement.task_id).not.toBe(first.task_id);
+  expect(before.items).toEqual([expect.objectContaining({jobId:first.task_id,status:'failed'})]);
+  const {rows:active}=await root.query(`SELECT t.id,t.state,o.status AS delivery FROM tasks t
+   JOIN task_outbox o ON o.task_id=t.id AND o.status IN ('pending','delivering')
+   WHERE t.user_id=$1 AND t.kind='kb.content-asset-index'`,[f.scope.userId]);
+  expect(active).toEqual([{id:replacement.task_id,state:'queued',delivery:'pending'}]);
+  await runBuild(replacement,jobs);
+  expect((await queries.query(f.scope,{query:'orphaned build',documentKey:id,mode:'keyword'})).results)
+   .toEqual([expect.objectContaining({content:'orphaned build evidence'})]);
+ });
+ it('RAG ownership: scheduling retains the owner of a failed build with a live retry', async () => {
+  const f=await create('retrying build evidence');
+  const id=f.contentAsset.contentAssetId, first=await latest(id), attempt=await claimTask(first.task_id);
+  const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>mockKnowledgeIndex(),embedding:()=>{
+   throw new Error('temporary embedding failure');
+  }});
+  await expect(failing.execute(attempt)).rejects.toThrow('temporary embedding failure');
+  expect(await engine.fail(attempt,'KB_INDEX_FAILED',true)).toBe(true);
+  const retry=(await root.query('SELECT id,state,attempt_no,max_attempts,available_at FROM tasks WHERE id=$1',[first.task_id])).rows[0];
+  expect(retry.state).toBe('retry_scheduled');
+  await Promise.all(Array.from({length:8},()=>transactionForSchedule(f)));
+  expect((await latest(id)).task_id).toBe(first.task_id);
+  expect((await root.query(`SELECT id,state,attempt_no,max_attempts,available_at FROM tasks
+   WHERE user_id=$1 AND kind='kb.content-asset-index'`,[f.scope.userId])).rows).toEqual([retry]);
+  await runBuild(first,jobs);
+  expect(await latest(id)).toMatchObject({task_id:first.task_id,published:true});
+ });
+ it('RAG ownership: a missing owner is repaired and a permanent failure stays terminal', async () => {
+  const f=await create('repaired source evidence');
+  const id=f.contentAsset.contentAssetId, first=await latest(id);
+  expect(await engine.fail(await claimTask(first.task_id),'KB_SOURCE_INVALID',false)).toBe(true);
+  await transactionForSchedule(f);
+  expect((await latest(id)).task_id).toBe(first.task_id);
+  const missing=randomUUID();
+  await root.query('UPDATE kb_content_asset_hybrid_builds SET task_id=$2 WHERE id=$1',[first.id,missing]);
+  const before=await indexing.listContentAssetJobs(f.scope,id);
+  await transactionForSchedule(f);
+  const next=await latest(id);
+  expect(next.task_id).not.toBe(missing);
+  expect(before.items).toEqual([expect.objectContaining({jobId:missing,status:'failed'})]);
+  await runBuild(next,jobs);
+  expect(await latest(id)).toMatchObject({task_id:next.task_id,published:true});
+ });
+ it('RAG ownership: restoration replaces an attempt that stopped while the source was deleted',async()=>{
+  const body='restoreevidence first build';
+  const {scope,contentAsset}=await create(body),id=contentAsset.contentAssetId,prior=await latest(id);
+  await assets.deleteContentAsset(scope,id,contentAsset.etag,randomUUID());
+  const attempt=await claimTask(prior.task_id);
+  await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'KB_SOURCE_SUPERSEDED',retryable:false});
+  expect(await engine.fail(attempt,'KB_SOURCE_SUPERSEDED',false)).toBe(true);
+  const deleted=await assets.getContentAsset(scope,id);
+  await assets.deleteContentAsset(scope,id,deleted.etag,randomUUID(),true);
+  const replacement=await latest(id);
+  expect(replacement).toMatchObject({id:prior.id,source_revision:prior.source_revision});
+  expect(replacement.task_id).not.toBe(prior.task_id);
+  await runBuild(replacement,jobs);
+  await assertAssetConsistency(id,scope.userId,body,prior.source_revision);
+ });
+ it('RAG ownership: restoration keeps a live retry and rebuilds points removed by cleanup',async()=>{
+  const body='retainalpha\n\nrestorebeta\n\nrestoregamma';
+  const {scope,contentAsset}=await create(body),id=contentAsset.contentAssetId;
+  const retry=await latest(id),attempt=await claimTask(retry.task_id);
+  const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>{
+   const adapter=kbEmbedding(config,snapshot);
+   const embed=vi.fn((texts:string[])=>adapter.embed(texts))
+    .mockRejectedValueOnce(Object.assign(new Error('TEST_EMBED_RETRY'),{retryable:true}));
+   return {...adapter,embed};
+  }});
+  await expect(failing.execute(attempt)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
+  expect(await engine.fail(attempt,'KB_INDEX_PARTIAL_FAILURE',true)).toBe(true);
+  expect((await readAssetPoints(id,scope.userId)).length).toBeGreaterThan(0);
+  await assets.deleteContentAsset(scope,id,contentAsset.etag,randomUUID());
+  await runAssetCleanup(scope.userId);
+  expect(await readAssetPoints(id,scope.userId)).toEqual([]);
+  const deleted=await assets.getContentAsset(scope,id);
+  await assets.deleteContentAsset(scope,id,deleted.etag,randomUUID(),true);
+  expect((await latest(id)).task_id).toBe(retry.task_id);
+  await runBuild(retry,jobs);
+  await assertAssetConsistency(id,scope.userId,body,retry.source_revision);
+ },20_000);
  it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
   const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
   const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;
@@ -971,6 +1069,146 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const f=await create();await runContentAsset(f.contentAsset.contentAssetId);
   const q=new RagQueryService(pool,config,{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:async t=>kbEmbedding(config,snapshotForSource(config,'content_asset','markdown')).embed(t)},rerank:{rerank:async(_q,candidates)=>{await assets.updateContentAsset(f.scope,f.contentAsset.contentAssetId,{parts:{raw:'entirely replaced'}},f.contentAsset.etag,randomUUID());return candidates.map(c=>({...c,rerankScore:1}));}}});
   try{expect((await q.query(f.scope,{query:'MVCC',documentKey:f.contentAsset.contentAssetId})).results).toEqual([]);}finally{await q.close();}
+ });
+ it('Worker lease: stops new index batches after losing the real source lock and reacquires it on retry', async () => {
+  const { scope } = await fixture(false);
+  const settings = { ...config, rag: { ...config.rag, embeddingBatchSize: 1, indexingConcurrency: 1, embeddingMaxRetries: 0 } };
+  const service = new ContentAssetService(pool, settings.appTokenSecret!, settings);
+  const { contentAssetId: id } = await service.createContentAsset(scope, {
+   title: 'Lock fixture', parts: { raw: 'first batch\n\nsecond batch' },
+  }, randomUUID());
+  const build = await latest(id), attempt = await claimTask(build.task_id);
+  const index = mockKnowledgeIndex(), model = kbEmbedding(settings, build.snapshot);
+  const lockKey = 'kb:content_asset:' + id;
+  // Observe real pg calls without replacing them. Only disconnect this fixture's lock socket.
+  const calls = vi.spyOn(pg.Client.prototype, 'query');
+  const lockCalls = () => calls.mock.calls.flatMap(([sql, values], i) =>
+   typeof sql === 'string' && /pg_(?:try_)?advisory_lock\(/u.test(sql) && Array.isArray(values) && values[0] === lockKey
+    ? [calls.mock.contexts[i] as pg.Client] : []);
+  let disconnected = false;
+  const embed = vi.fn(async (texts: string[]) => {
+   if (!disconnected) {
+    await disconnectFixtureSession(lockCalls()[0]);
+    disconnected = true;
+   }
+   // The in-flight model still returns a valid vector after the disconnect.
+   return model.embed(texts);
+  });
+  const indexer = new ContentAssetIndexJobs(wp, workerConfig, {
+   index: () => index, embedding: () => ({ model: model.model, dimensions: model.dimensions, embed }),
+  });
+  try {
+   const outcome = await indexer.execute(attempt).catch((error: unknown) => error);
+   expect(disconnected).toBe(true);
+   const interrupted = await latest(id);
+   expect({ outcome, batches: embed.mock.calls.length, points: index.points.size, published: interrupted.published })
+    .toMatchObject({ outcome: { retryable: true }, batches: 1, points: 0, published: false });
+   expect(interrupted.chunk_count).toBe(2);
+   expect(await engine.fail(attempt, 'KB_LOCK_LOST', true)).toBe(true);
+   await runBuild(build, indexer);
+   expect(new Set(lockCalls()).size).toBe(2);
+   expect(await latest(id)).toMatchObject({ id: build.id, published: true, status: 'ready' });
+   expect(index.points.size).toBe(2);
+  } finally { calls.mockRestore(); }
+ }, 30_000);
+ it('RAG ownership: an acknowledged keyword write is retried by the same point ID after disconnect',async()=>{
+  const {scope}=await fixture();
+  const settings={...config,rag:{...config.rag,embeddingBatchSize:1,indexingConcurrency:1,embeddingMaxRetries:0}};
+  const service=new TextIngestionService(pool,settings);
+  const source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'keywordreceipt first.\n\nkeywordreceipt second.'},randomUUID());
+  const {current_task_id:taskId}=(await root.query<{current_task_id:string}>(
+   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!;
+  const key='kb:text:'+source.id;
+  const observed=vi.spyOn(pg.Client.prototype,'query');
+  const sent:string[]=[];
+  const jobs=new TextIngestionJobs(wp,workerConfig,{index:snapshot=>{
+   const keyword=requireIndexKind(factory(snapshot),'keyword');
+   const upsert:KeywordIndex['upsert']=async(points,options)=>{
+    sent.push(...points.map(point=>point.id));
+    await keyword.upsert(points,options);
+    if(sent.length===1){
+     const call=observed.mock.calls.findIndex(([sql,values])=>
+      typeof sql==='string'&&sql.startsWith('SELECT pg_advisory_lock')&&Array.isArray(values)&&values[0]===key);
+     await disconnectFixtureSession(observed.mock.contexts[call] as pg.Client|undefined);
+    }
+   };
+   return {...keyword,upsert};
+  }});
+  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,jobs);
+  const query=()=>queries.query(scope,{query:'keywordreceipt',sourceType:'file',documentKey:source.id});
+  try{
+   const attempt=await claimTask(taskId);
+   await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_LOCK_LOST'});
+   expect(sent).toHaveLength(1);
+   expect((await root.query(`SELECT b.published,c.index_status FROM kb_document_keyword_builds b
+    JOIN kb_document_keyword_chunks c ON c.build_id=b.id WHERE b.source_id=$1 ORDER BY c.ordinal`,[source.id])).rows)
+    .toEqual([{published:false,index_status:'pending'},{published:false,index_status:'pending'}]);
+   expect((await query()).results).toEqual([]);
+   expect(await worker.fail(attempt,'KB_LOCK_LOST',true)).toBe(true);
+   expect(await worker.execute(await claimTask(taskId))).toBe(true);
+   expect(sent).toHaveLength(3);
+   expect(sent[1]).toBe(sent[0]);
+   expect(new Set(sent).size).toBe(2);
+   expect((await query()).results).toHaveLength(2);
+  }finally{observed.mockRestore();await jobs.close();}
+ },20_000);
+ it('RAG ownership: lock session loss rolls back an uncommitted publication',async()=>{
+  const f=await create('publication fence evidence');
+  const id=f.contentAsset.contentAssetId,build=await latest(id);
+  const index=mockKnowledgeIndex();
+  const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index});
+  const originalQuery=pg.Client.prototype.query;
+  const lockSessions=new WeakSet<pg.Client>();
+  let interrupted=false;
+  const spy=vi.spyOn(pg.Client.prototype,'query').mockImplementation(function(this:pg.Client,...args:unknown[]){
+   const [sql,values]=args;
+   if(typeof sql==='string'&&sql.startsWith('SELECT pg_advisory_lock')&&Array.isArray(values)&&values[0]==='kb:content_asset:'+id)lockSessions.add(this);
+   const result=Reflect.apply(originalQuery,this,args);
+   if(!lockSessions.has(this)||typeof sql!=='string'||!sql.startsWith('UPDATE kb_content_asset_hybrid_builds SET published=true')
+    ||!Array.isArray(values)||values[0]!==build.id)return result;
+   return Promise.resolve(result).then(async value=>{
+    await disconnectFixtureSession(this);
+    interrupted=true;
+    return value;
+   });
+  } as typeof originalQuery);
+  try{
+   const attempt=await claimTask(build.task_id);
+   await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_LOCK_LOST'});
+   expect(interrupted).toBe(true);
+   expect(await latest(id)).toMatchObject({published:false,status:'indexing'});
+   expect(index.points.size).toBe(1);
+  }finally{spy.mockRestore();}
+ });
+ it('RAG ownership: lease cancellation interrupts a wait for the source lock',async()=>{
+  const f=await create('blocked source evidence');
+  const id=f.contentAsset.contentAssetId,build=await latest(id),attempt=await claimTask(build.task_id);
+  const controller=new AbortController();
+  attempt.signal=controller.signal;
+  const lockKey='kb:content_asset:'+id;
+  const held=await wp.connect();
+  const unused=vi.fn(()=>mockKnowledgeIndex());
+  const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:unused});
+  let running:Promise<unknown>|undefined;
+  try{
+   const pid=(await held.query<{pid:number}>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
+   await held.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[lockKey]);
+   running=worker.execute(attempt).catch((error:unknown)=>error);
+   await vi.waitFor(async()=>{
+    const {rows:[state]}=await root.query<{waiting:boolean}>(`SELECT EXISTS(
+     SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))
+    ) AS waiting`,[pid]);
+    expect(state?.waiting).toBe(true);
+   },{interval:10,timeout:2000});
+   controller.abort();
+   expect(await running).toMatchObject({code:'KB_LEASE_LOST'});
+   expect(unused).not.toHaveBeenCalled();
+   expect(await latest(id)).toMatchObject({published:false,planned:false});
+  }finally{
+   await held.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[lockKey]);
+   held.release();
+   await running;
+  }
  });
  it('recovers a remote success before PG acknowledgement with the same IDs and fenced lease',async()=>{
   const f=await create();const b=await latest(f.contentAsset.contentAssetId);const a=await engine.claim(b.task_id,randomUUID());let sabotaged=false;

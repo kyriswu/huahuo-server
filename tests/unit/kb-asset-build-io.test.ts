@@ -13,9 +13,11 @@ import { config } from '../helpers.js';
 vi.mock('pg', async importOriginal => {
  const actual = await importOriginal<typeof import('pg')>();
  return {...actual, default: {...actual.default, Client: class extends EventEmitter {
+  constructor(private readonly options:{sessionQuery:(sql:string,values:unknown[])=>Promise<unknown>}){super();}
   async connect(){}
-  async query(sql: string){
-   expect(sql).toContain('SELECT pg_advisory_lock');
+  async query(sql:string,values:unknown[]=[]){
+   if(sql.startsWith('SELECT pg_advisory_lock')||sql==='SELECT 1')return {rows:[]};
+   return this.options.sessionQuery(sql,values);
   }
   async end(){}
  }}};
@@ -76,7 +78,7 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
   if (sql.includes('FROM content_assets asset')) {
    const row=projectSource(sql,values,body);
    rows=[options.revisionChanged&&sql.includes('AS has_content') ? {...row,revision:'newer-raw'} : row];
-  } else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_builds WHERE id=$1')) rows=[build];
+  } else if (sql.includes('FROM kb_content_asset_hybrid_builds WHERE id=$1') && sql.includes('AND task_id=$4')) rows=[build];
   else if (sql.startsWith('WITH locked AS MATERIALIZED')) rows=options.leaseLost ? [] : [attempt.task];
   else if (sql.startsWith('SELECT task_id FROM')) rows=[{task_id:build.task_id}];
   else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_chunks')) rows=pending;
@@ -86,7 +88,7 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
   } else throw new Error('UNEXPECTED_SQL: '+sql);
   return {rows,rowCount:rows.length};
  });
- const pool={options:{},query,connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
+ const pool={options:{sessionQuery:query},query,connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
  const embed=vi.fn(async (inputs:string[])=>inputs.map(()=>[1,0]));
  const jobs=new KnowledgeIndexJobs(pool,cfg,{
   index:()=>({kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},

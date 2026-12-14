@@ -11,7 +11,7 @@ export type TerminalOutcome =
   | { state: 'cancelled'; errorCode?: string };
 
 /** Recheck the live lease after obtaining the row lock, using database wall time. */
-export async function lockOwnedAttemptTx(tx: pg.PoolClient, attempt: {
+export async function lockOwnedAttemptTx(tx: Pick<pg.Client,'query'>, attempt: {
   task: { id: string }; version: number; attempt: number; owner: string;
 }) {
   const result = await tx.query<TaskRow>(`WITH locked AS MATERIALIZED (

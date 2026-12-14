@@ -1,4 +1,6 @@
 import type { TokenCounter } from '../document-processing/types.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { runIndexOperation } from '../search-index/operation.js';
 
 /** The adapter returns vectors in input order. Provider-specific index fields
  * must be checked and normalized by the embedding adapter before returning. */
@@ -47,6 +49,7 @@ export interface IndexDependencies {
   vectorStoreAdapter: BoundVectorStoreAdapter;
   tokenizer: TokenCounter;
   options?: IndexOptions;
+  signal?: AbortSignal;
 }
 
 export interface IndexItemResult {
@@ -139,29 +142,16 @@ function failure(error: unknown, fallback: string): IndexingError {
   return new IndexingError(fallback, true);
 }
 
-/** The timeout stops scheduling further work, including retries. This also
- * bounds in-flight calls if a faulty adapter does not honor cancellation. */
-async function timed<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve().then(() => operation(controller.signal)),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => { controller.abort(); reject(new IndexingError('INDEX_OPERATION_TIMEOUT', true)); }, timeoutMs);
-      }),
-    ]);
-  } finally { if (timer) clearTimeout(timer); }
-}
-
-async function retry<T>(operation: (signal: AbortSignal) => Promise<T>, config: Settings, attempts: { count: number }, fallback: string): Promise<T> {
+async function retry<T>(operation: (signal: AbortSignal) => Promise<T>, config: Settings, attempts: { count: number }, fallback: string, parent?:AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
+    parent?.throwIfAborted();
     attempts.count += 1;
-    try { return await timed(operation, config.timeoutMs); }
+    try { return await runIndexOperation(operation, config.timeoutMs, new IndexingError('INDEX_OPERATION_TIMEOUT', true), parent); }
     catch (error) {
+      parent?.throwIfAborted();
       const mapped = failure(error, fallback);
       if (!mapped.retryable || mapped.code === 'INDEX_OPERATION_TIMEOUT' || attempt >= config.maxRetries) throw mapped;
-      await new Promise<void>(resolve => setTimeout(resolve, Math.min(100 * 2 ** attempt, 1000)));
+      await sleep(Math.min(100 * 2 ** attempt, 1000), undefined, { signal:parent });
     }
   }
 }
@@ -176,7 +166,8 @@ function validateVectors(vectors: number[][], count: number, dimensions: number)
 /** No parser, repository, source selection or business status mutation occurs
  * here. Successful batches remain successful when another batch fails. */
 export async function indexChunks(records: readonly IndexRecord[], dependencies: IndexDependencies): Promise<IndexResult> {
-  const { embeddingAdapter, vectorStoreAdapter, tokenizer } = dependencies;
+  const { embeddingAdapter, vectorStoreAdapter, tokenizer, signal } = dependencies;
+  signal?.throwIfAborted();
   const config = settings(dependencies.options, tokenizer);
   const target = snapshotTarget(vectorStoreAdapter.target);
   if (!embeddingAdapter.model || embeddingAdapter.model !== tokenizer.model || !Number.isSafeInteger(embeddingAdapter.dimensions) || embeddingAdapter.dimensions < 1) throw new IndexingError('INDEX_MODEL_TOKENIZER_MISMATCH');
@@ -193,6 +184,7 @@ export async function indexChunks(records: readonly IndexRecord[], dependencies:
   // Tokenization is local and sequential: avoid retaining an unbounded set of
   // tokenizer promises or whole-document vectors.
   for (const [ordinal, record] of records.entries()) {
+    signal?.throwIfAborted();
     try {
       if (!record || !validId(record.id) || typeof record.embeddingText !== 'string' || !record.embeddingText.trim()) throw new IndexingError('INDEX_RECORD_INVALID');
       const metadata = cloneMetadata(record.metadata);
@@ -208,19 +200,19 @@ export async function indexChunks(records: readonly IndexRecord[], dependencies:
   let cursor = 0;
   let stopScheduling = false;
   const worker = async (): Promise<void> => {
-    while (!stopScheduling && cursor < ready.length) {
+    while (!stopScheduling && !signal?.aborted && cursor < ready.length) {
       const offset = cursor; cursor += config.batchSize;
       const batch = ready.slice(offset, offset + config.batchSize);
       const attempts = { count: 0 };
       let stage: 'embedding' | 'upsert' = 'embedding';
       try {
         assertTarget(vectorStoreAdapter, target);
-        const vectors = await retry(signal => embeddingAdapter.embed(batch.map(row => row.record.embeddingText), { signal }), config, attempts, 'INDEX_EMBEDDING_FAILED');
+        const vectors = await retry(cancel => embeddingAdapter.embed(batch.map(row => row.record.embeddingText), { signal:cancel }), config, attempts, 'INDEX_EMBEDDING_FAILED', signal);
         validateVectors(vectors, batch.length, embeddingAdapter.dimensions);
         stage = 'upsert';
         const rows = batch.map((row, index) => ({ ...row.record, embedding: vectors[index]! }));
         // A failed vector write reuses this batch's valid embeddings.
-        await retry(signal => { assertTarget(vectorStoreAdapter, target); return vectorStoreAdapter.upsert(rows, { signal }); }, config, attempts, 'INDEX_VECTOR_WRITE_FAILED');
+        await retry(cancel => { assertTarget(vectorStoreAdapter, target); return vectorStoreAdapter.upsert(rows, { signal:cancel }); }, config, attempts, 'INDEX_VECTOR_WRITE_FAILED', signal);
         for (const row of batch) items[row.ordinal] = { id: row.record.id, ordinal: row.ordinal, status: 'indexed', stage, attempts: attempts.count, retryable: false };
       } catch (error) {
         const mapped = failure(error, 'INDEX_BATCH_FAILED');
@@ -230,6 +222,7 @@ export async function indexChunks(records: readonly IndexRecord[], dependencies:
     }
   };
   await Promise.all(Array.from({ length: Math.min(config.concurrency, Math.ceil(ready.length / config.batchSize)) }, worker));
+  signal?.throwIfAborted();
   for (const { record, ordinal } of ready) if (!items[ordinal]) items[ordinal] = { id: record.id, ordinal, status: 'failed', stage: 'embedding', attempts: 0, retryable: true, errorCode: 'INDEX_SCHEDULING_STOPPED' };
   const successCount = items.filter(item => item.status === 'indexed').length;
   return { target, model: embeddingAdapter.model, dimensions: embeddingAdapter.dimensions, tokenizer: tokenizer.id, items, successCount, failedCount: items.length - successCount };

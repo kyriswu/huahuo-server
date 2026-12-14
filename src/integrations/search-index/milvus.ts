@@ -207,7 +207,7 @@ class MilvusIndexDriver {
     if(response.results?.length!==text.length||response.results.some(row=>!Array.isArray(row.tokens)||row.tokens.some(token=>typeof token.token!=='string')))throw new MilvusError('MILVUS_ANALYZER_RESPONSE_INVALID','Analyzer result does not match the input',false);
     return response.results.map(row=>row.tokens.map(token=>token.token).filter(Boolean));
   }
-  private async encodePoints(client:MilvusClient,points:readonly IndexPoint[],languages:ChunkLanguage[]){
+  private async encodePoints(client:MilvusClient,points:readonly IndexPoint[],languages:ChunkLanguage[],signal?:AbortSignal){
     const groups=new Map<ChunkLanguage,number[]>();
     for(const [i,language] of languages.entries()){
       const group=groups.get(language)??[];group.push(i);groups.set(language,group);
@@ -217,6 +217,7 @@ class MilvusIndexDriver {
       const analyzed=await this.analyze(client,language,ids.map(i=>points[i]!.content));
       for(const [j,i] of ids.entries())terms[i]=analyzed[j]!;
     }));
+    signal?.throwIfAborted();
     const groupedTerms=terms.map((tokens,i)=>tokens.map(token=>termInGroup(keywordGroup(languages[i]!),token)));
     const coordinates=await this.config.dictionary!.coordinates(groupedTerms.flat(),true);
     return groupedTerms.map(tokens=>{
@@ -248,7 +249,7 @@ class MilvusIndexDriver {
     await this.gate.run(()=>this.operation('upsert',async client=>{
       options?.signal?.throwIfAborted();
       const languages=points.map(p=>detectChunkLanguage(p.content));
-      const sparse=this.config.dictionary?await this.encodePoints(client,points,languages):undefined;
+      const sparse=this.config.dictionary?await this.encodePoints(client,points,languages,options?.signal):undefined;
       options?.signal?.throwIfAborted();
       const response=await client.upsert({collection_name:this.collection,data:points.map((p,i)=>({
         source_id:p.sourceId,user_id:p.userId,
@@ -260,14 +261,18 @@ class MilvusIndexDriver {
       if(response.err_index?.length||Number(response.upsert_cnt)!==points.length)throw new MilvusError('MILVUS_UPSERT_INCOMPLETE','Incomplete index write');
     }));
   }
-  async updateAssetMetadata(ids:readonly string[],metadata:AssetIndexMetadata):Promise<void>{
+  async updateAssetMetadata(ids:readonly string[],metadata:AssetIndexMetadata,options?:OperationOptions):Promise<void>{
+    const signal=options?.signal;
+    signal?.throwIfAborted();
     if(!this.config.assetMetadata)incompatible('Asset metadata schema is required');
     if(!ids.length)return;
     const fields=assetFields(metadata);
     await this.ensureReady();
     for(let offset=0;offset<ids.length;offset+=128){
+      signal?.throwIfAborted();
       const batch=ids.slice(offset,offset+128);
       await this.gate.run(()=>this.operation('updateAssetMetadata',async client=>{
+        signal?.throwIfAborted();
         const response=await client.upsert({collection_name:this.collection,partial_update:true,data:batch.map(chunk_id=>({chunk_id,...fields}))});
         ok(response,'updateAssetMetadata');
         if(response.err_index?.length||Number(response.upsert_cnt)!==batch.length)throw new MilvusError('MILVUS_UPSERT_INCOMPLETE','Incomplete metadata update');
@@ -352,7 +357,7 @@ class MilvusIndexDriver {
   }
   async deletePoints(ids:readonly string[],options?:OperationOptions):Promise<void>{
     options?.signal?.throwIfAborted();
-    for(let offset=0;offset<ids.length;offset+=128){const batch=ids.slice(offset,offset+128);if(batch.some(id=>!id))incompatible('Empty deletion ID');
+    for(let offset=0;offset<ids.length;offset+=128){options?.signal?.throwIfAborted();const batch=ids.slice(offset,offset+128);if(batch.some(id=>!id))incompatible('Empty deletion ID');
       await this.gate.run(()=>this.operation('delete',async c=>{options?.signal?.throwIfAborted();ok(await c.deleteEntities({collection_name:this.collection,expr:`${this.config.assetMetadata?'chunk_id':'id'} in [${batch.map(quote).join(',')}]`}), 'delete');}));
     }
   }
@@ -387,7 +392,7 @@ export function createMilvusHybridIndex(config:MilvusIndexConfig,clientFactory?:
   searchKeyword:(query,options)=>driver.searchKeyword(query,options),
   prepareKeywordSearch:query=>driver.prepareKeywordSearch(query),
   search:(vector,options)=>driver.search(vector,options),
-  ...(config.assetMetadata?{updateAssetMetadata:(ids,metadata)=>driver.updateAssetMetadata(ids,metadata)}:{}),
+  ...(config.assetMetadata?{updateAssetMetadata:(ids,metadata,options)=>driver.updateAssetMetadata(ids,metadata,options)}:{}),
   hybridSearch:(vector,query,options)=>driver.hybridSearch(vector,query,options),
   deletePoints:(ids,options)=>driver.deletePoints(ids,options),close:()=>driver.close(),
  };

@@ -9,6 +9,7 @@ import { transaction } from '../identity/store.js';
 import { digest as sha256 } from '../../lib/crypto.js';
 import type { KbDependencies } from '../kb/jobs.js';
 import { KnowledgeIndexJobs } from '../kb/jobs.js';
+import { KbSourceLockError } from '../kb/source-lock.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
 import { readingToc } from '../../lib/document-processing/toc.js';
 import { type FileProcessingSnapshot } from './processing-profile.js';
@@ -116,7 +117,11 @@ export class RagIngestionJobs {
       return {digest:canonicalHash,bytes:storedBytes};
     } catch (error) {
       if(error instanceof ParserExecutionDeferred)throw error;
-      const mapped = error instanceof RagJobError ? error : error instanceof DocumentPreparationError||error instanceof ManagedExtractionError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : error instanceof EmbeddingError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : error instanceof SearchIndexError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : new RagJobError('RAG_INGEST_FAILED', error instanceof Error ? error.message : 'RAG ingestion failed', true, { cause: error });
+      const mapped = error instanceof RagJobError ? error
+        : error instanceof DocumentPreparationError || error instanceof ManagedExtractionError || error instanceof EmbeddingError
+          || error instanceof SearchIndexError || error instanceof KbSourceLockError
+          ? new RagJobError(error.code,error.message,error.retryable,{cause:error})
+          : new RagJobError('RAG_INGEST_FAILED',error instanceof Error?error.message:'RAG ingestion failed',true,{cause:error});
       const retired=await transaction(this.pool,async tx=>{
         const current=await this.lockVersion(tx,attempt,version.id);
         if(current.deleted_at||!current.active)return true;
@@ -238,7 +243,7 @@ export class RagIngestionJobs {
     await transaction(this.pool,async tx=>{
       const version=await this.lockVersion(tx,attempt,id);
       if(!version.active||version.deleted_at)await tx.query(
-        'UPDATE rag_ingestion_versions SET cleanup_status=$2,updated_at=now() WHERE id=$1',[id,status]);
+        "UPDATE rag_ingestion_versions SET cleanup_status=$2,updated_at=now() WHERE id=$1 AND cleanup_status<>'ready'",[id,status]);
     });
   }
 }

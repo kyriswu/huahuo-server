@@ -5,6 +5,7 @@ import {transaction} from '../identity/store.js';
 import {DocumentPreparationError,sourceMetadataFromUrl} from '../rag/document-preparation.js';
 import type {FileProcessingSnapshot} from '../rag/processing-profile.js';
 import {KnowledgeIndexJobs,type KbDependencies} from '../kb/jobs.js';
+import {KbSourceLockError} from '../kb/source-lock.js';
 import {TextIngestionSourceType} from './types.js';
 import {assertTextEncoding} from './policy.js';
 import {ManagedDocumentExtractor,ManagedExtractionError} from '../ingestion/document-extraction.js';
@@ -58,7 +59,7 @@ export class TextIngestionJobs {
    }};
   }catch(error){
    if(error instanceof ParserExecutionDeferred)throw error;
-   const code=error instanceof TextIngestionError||error instanceof ManagedExtractionError||error instanceof DocumentPreparationError?error.code:'TEXT_INGESTION_FAILED';
+   const code=error instanceof TextIngestionError||error instanceof ManagedExtractionError||error instanceof DocumentPreparationError||error instanceof KbSourceLockError?error.code:'TEXT_INGESTION_FAILED';
    await transaction(this.pool,async tx=>{
     if(await this.lockCurrent(tx,jobId,a))await tx.query(
      "UPDATE text_ingestion_jobs SET ingest_status='failed',error_msg=$2 WHERE id=$1",[jobId,code]);
