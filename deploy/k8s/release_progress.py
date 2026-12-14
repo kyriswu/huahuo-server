@@ -90,29 +90,19 @@ def card(run, sha, action, percent, selection, ready_for_public, failed):
         elements.append({"tag": "markdown", "content": "**发布范围** " + " · ".join(LABELS[role] for role in selection)})
     elements.append({"tag": "markdown", "content":
                      f"[部署记录](https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']})"})
-    count = {"name": "进度", "value": percent / 100}
-    ring = {"tag": "chart", "height": "48px", "preview": False, "chart_spec": {
-        "type": "circularProgress", "background": "transparent", "padding": 0, "data": {"values": [count]},
-        "valueField": "value", "categoryField": "name", "seriesField": "name",
-        "radius": 0.94, "outerRadius": 0.94, "innerRadius": 0.76, "cornerRadius": 3,
-        "axes": [{"orient": "angle", "visible": False}, {"orient": "radius", "visible": False}],
-        "progress": {"style": {"fill": "#3370ff"}}, "track": {"style": {"fill": "rgba(100,106,115,0.24)"}},
-        "tooltip": {"visible": False}, "legends": {"visible": False}}}
     column = {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
               "padding": "12px 0px 12px 12px", "vertical_spacing": "4px", "elements": [
                   {"tag": "markdown", "text_size": "heading", "content":
                    "**<font color='blue'>花火服务端 · 测试部署</font>** "
                    "<text_tag color='neutral'>huahuo-server</text_tag> <text_tag color='blue'>test</text_tag>"},
                   {"tag": "div", "text": {"tag": "plain_text", "content": f"分支 test · 提交 {sha[:7]}", "text_color": "blue"}}]}
-    # Raise the notation line 2px for visual centering within the 48px chart.
-    meter = {"tag": "column", "width": "68px", "vertical_align": "center", "padding": "12px 16px 12px 0px",
-             "vertical_spacing": "0px",
-             "elements": [ring, {"tag": "div", "margin": "-34px 0px 18px 0px", "text": {
-                 "tag": "plain_text", "content": f"{percent}%", "text_size": "notation",
-                 "text_align": "center", "text_color": "blue"}}]}
+    percentage = {"tag": "column", "width": "auto", "vertical_align": "center", "padding": "12px 16px",
+                  "elements": [{"tag": "div", "width": "auto", "text": {
+                      "tag": "plain_text", "content": f"{percent}%", "text_size": "heading-2",
+                      "text_align": "right", "text_color": "blue"}}]}
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "花火服务端 · 测试部署"}},
             "header": {}, "body": {"padding": "0px", "vertical_spacing": "0px", "elements": [
-                {"tag": "column_set", "flex_mode": "none", "background_style": "blue-50", "columns": [column, meter]},
+                {"tag": "column_set", "flex_mode": "none", "background_style": "blue-50", "columns": [column, percentage]},
                 {"tag": "column_set", "flex_mode": "none", "columns": [
                     {"tag": "column", "width": "weighted", "weight": 1, "padding": "12px 16px",
                      "vertical_spacing": "8px", "elements": elements}]}]}}

@@ -53,13 +53,15 @@ class ReleaseProgressTest(unittest.TestCase):
         self.assertEqual(details[1]["content"], "**⏳ 正在更新 API**")
         self.assertEqual(details[2]["content"], "**发布范围** Worker · API")
         self.assertIn("公开入口验收", details[0]["content"])
-        meter = messages[3]["card"]["body"]["elements"][0]["columns"][1]
-        self.assertEqual(meter["vertical_spacing"], "0px")
-        chart, caption = meter["elements"]
-        self.assertEqual(chart["height"], "48px")
-        self.assertEqual(caption["text"]["content"], "66%")
-        self.assertEqual(caption["text"]["text_align"], "center")
-        self.assertEqual(caption["margin"], "-34px 0px 18px 0px")
+        percentage = messages[3]["card"]["body"]["elements"][0]["columns"][1]
+        self.assertEqual(percentage["width"], "auto")
+        self.assertEqual(percentage["vertical_align"], "center")
+        self.assertEqual(percentage["elements"], [{
+            "tag": "div", "width": "auto", "text": {
+                "tag": "plain_text", "content": "66%", "text_size": "heading-2",
+                "text_align": "right", "text_color": "blue",
+            },
+        }])
         self.assertIn("等待公网验收", str(messages[-1]["card"]))
         self.assertIn("✅ 部署到测试 K8S", str(messages[-1]["card"]))
 
