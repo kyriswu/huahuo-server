@@ -40,6 +40,12 @@ export class QueuePublisher implements TaskPublisher {
     });
   }
 
+  async scheduleLinkHealth() {
+    await this.queues.get('maintenance')!.upsertJobScheduler('link-provider-health', {every:60_000}, {
+      name:'links.health',data:{},opts:{removeOnComplete:true,removeOnFail:true},
+    });
+  }
+
   async wakeChatCleanup() {
     // One wake-up drains a bounded batch; PostgreSQL retains all due receipts.
     await this.queues.get('maintenance')!.add('chat.cleanup', {}, {

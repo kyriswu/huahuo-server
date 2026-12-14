@@ -27,6 +27,9 @@ import type {FileContext} from '../../src/integrations/document-extraction.js';
 import {DocumentCallbacks} from '../../src/modules/ingestion/document-callbacks.js';
 import {defaultDocumentApi} from '../../src/config/document-extraction.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
+import {LinkProviderStatus} from '../../src/integrations/link-resolution/status.js';
+import {createLinkExtractor} from '../../src/integrations/link-resolution/index.js';
+import {sourceIds,providerKey} from '../../src/integrations/link-resolution/catalog.js';
 import {ComputeStatusCache} from '../../src/modules/processing-nodes/compute-status.js';
 
 const database=process.env.TEST_DATABASE_MIGRATION_URL,redisUrl=process.env.REDIS_QUEUE_URL;
@@ -74,6 +77,63 @@ afterAll(async()=>{
 });
 
 describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no paid provider',()=>{
+ it('keeps the manual link provider per source across executions, audits switches, and never fails over',async()=>{
+  const route='/admin/api/v1/link-providers';
+  const status=new LinkProviderStatus(workerConfig.queuePrefix,cache);
+  const revision=(await get()).revision;
+  const change=(version:number,provider:string,custom=headers())=>app.inject({
+   url:route+'/douyin',method:'PUT',headers:custom,payload:{provider,revision:version},
+  });
+  const op={...headers(),cookie:operatorCookie,'x-csrf-token':operatorCsrf};
+  expect((await app.inject({url:route})).statusCode).toBe(401);
+  expect((await change(revision,'tikhub',op)).statusCode).toBe(403);
+  expect((await change(revision,'tikhub',{...headers(),'x-csrf-token':'invalid'})).statusCode).toBe(403);
+  expect((await change(revision,'tikhub')).statusCode).toBe(503);
+  await status.publishConfigured(['justone','tikhub']);
+  expect((await change(revision,'arbitrary')).statusCode).toBe(400);
+  const cfg=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
+   JUSTONE_API_TOKEN:'fixture-justone',TIKHUB_API_TOKEN:'fixture-tikhub'});
+  let release!:()=>void,entered!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const started=new Promise<void>(resolve=>{entered=resolve;});
+  const fetchImpl=vi.fn<typeof fetch>(async ()=>new Response(null,{status:503})).mockImplementationOnce(async()=>{
+   entered();
+   await gate;
+   return Response.json({code:0,data:{aweme_detail:{aweme_id:'123',aweme_type:68,desc:'原请求',images:[{url_list:['https://img.example/a.jpg']}]}}});
+  });
+  const extractor=createLinkExtractor(cfg,status.record,fetchImpl);
+  const settings=new RuntimeSettings(workerPool,cfg);
+  const execute=()=>extractor.resolve('https://www.douyin.com/video/123',AbortSignal.timeout(5000));
+  const inflight=settings.run(execute);
+  await Promise.race([started,inflight.then(()=>{throw Error('EXPECTED_ACTIVE_REQUEST');})]);
+  const switched=await change(revision,'tikhub');
+  try{
+   expect(switched.statusCode,switched.body).toBe(200);
+   expect((await change(revision,'justone')).statusCode).toBe(409);
+   await settings.run(async()=>{
+    expect(cfg.linkProviders).toMatchObject({douyin:'tikhub',wechat:'justone',bilibili:'justone',xiaohongshu:'justone'});
+    await expect(execute()).rejects.toMatchObject({code:'LINK_PROVIDER_UNAVAILABLE'});
+   });
+  }finally{release();}
+  expect(await inflight).toMatchObject({title:'原请求'});
+  const probe=vi.fn<typeof fetch>(async input=>new URL(String(input)).host==='api.tikhub.io'
+    ? Response.json({status:'degraded',checks:{process:'fixture-private'}})
+    : new Response(null,{status:503}));
+  await status.checkOfficial(probe);
+  const info=await app.inject({url:route,headers:op});
+  expect(info.statusCode,info.body).toBe(200);
+  expect(info.body).not.toContain('fixture-');
+  expect(info.json().data.platformHealth.tikhub).toEqual({level:'DEGRADED',checked:expect.any(Number)});
+  expect(probe).toHaveBeenCalledTimes(9);
+  expect(info.json().data.endpoints.filter((e:{provider:string;level:string|null})=>e.provider==='tikhub'&&e.level===null)).toHaveLength(6);
+  expect(info.json().data.sources).toContainEqual(expect.objectContaining({id:'douyin',selected:'tikhub'}));
+  expect(info.json().data.endpoints).toContainEqual(expect.objectContaining({provider:'tikhub',outcome:'failed'}));
+  const audit=await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[switched.json().traceId]);
+  expect(JSON.parse(audit.rows[0].reason)).toMatchObject({before:{'linkProvider.douyin':'justone'},after:{'linkProvider.douyin':'tikhub'}});
+  expect((await change(switched.json().data.revision,'justone')).statusCode).toBe(200);
+  await expect(settings.run(execute)).rejects.toMatchObject({code:'LINK_PROVIDER_UNAVAILABLE'});
+  expect(fetchImpl.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual(['api.justoneapi.com','api.tikhub.io','api.justoneapi.com']);
+ });
  it('applies Admin recall updates to public and internal RAG with one stable snapshot per request',async()=>{
   const cfg=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});
   const userId=await insertFixtureUser(root),bearer=await insertFixtureSession(root,userId);
@@ -190,6 +250,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(JSON.stringify(view)).not.toContain('password_hash');
   // New readers provide the default without storing an unknown key for older readers.
   const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
+  for(const source of sourceIds)delete persisted[providerKey(source)];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
  });
  it('saves one image prompt immediately through existing Admin configuration',async()=>{
@@ -222,6 +283,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(await app.readDrainTimeoutMs()).toBe(900000);
    const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
    delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
+   for(const source of sourceIds)delete expected[providerKey(source)];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);
    expect((await save('deployment',{'deployment.drainTimeoutMs':600000},undefined,{cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);

@@ -27,7 +27,7 @@ interface MediaPart {
   error_code: string | null;
 }
 
-type Resolve = () => Promise<ResolvedLink>;
+type Resolve = (partIndex?: number) => Promise<ResolvedLink>;
 
 export class LinkMediaJobs {
   private readonly billing: BillingService;
@@ -41,7 +41,7 @@ export class LinkMediaJobs {
     let snapshot = (await this.pool.query<ResolvedLink>('SELECT platform,title,nodes FROM link_media_imports WHERE link_task_id=$1',[id])).rows[0];
     let fresh: ResolvedLink | undefined;
     if (!snapshot) {
-      fresh = await resolve();
+      fresh = await resolve(0);
       if (!fresh.nodes.some(node => node.kind === 'media')) return renderLink(fresh,new Map());
       const bucket = this.config.storageAliyunOss?.bucket;
       if (!bucket || credits === undefined) throw new LinkError('LINK_ASR_UNAVAILABLE');
@@ -70,7 +70,7 @@ export class LinkMediaJobs {
         texts.set(part.node_index,part.transcript);
         continue;
       }
-      const output = await this.audioFor(attempt,part,snapshot,() => fresh ? Promise.resolve(fresh) : resolve());
+      const output = await this.audioFor(attempt,part,snapshot,resolve,fresh);
       await this.park(attempt,async tx => {
         await tx.query(`UPDATE link_media_parts SET output_version=$2,output_bytes=$3,cleanup_after=now() WHERE resource_id=$1`,
           [part.resource_id,output.version,output.sizeBytes]);
@@ -102,7 +102,7 @@ export class LinkMediaJobs {
     });
   }
 
-  private async audioFor(attempt: Attempt, part: MediaPart, snapshot: ResolvedLink, resolve: Resolve): Promise<AudioObject> {
+  private async audioFor(attempt: Attempt, part: MediaPart, snapshot: ResolvedLink, resolve: Resolve, initial?: ResolvedLink): Promise<AudioObject> {
     if (part.output_bucket !== this.config.storageAliyunOss?.bucket) throw new DomainError(409,'AUDIO_STORAGE_MISMATCH');
     if (part.output_version && part.output_bytes) {
       return { objectKey:part.resource_id,version:part.output_version,sizeBytes:Number(part.output_bytes),mimeType:'audio/wav' };
@@ -112,11 +112,18 @@ export class LinkMediaJobs {
       const existing = await findUploadedObject(this.storage,part.resource_id);
       if (existing) return audioObjectFromMetadata(part.resource_id,part.output_identity,existing);
     }
-    const fresh = await resolve();
+    const fresh = initial ?? await resolve(part.node_index);
     const expected = snapshot.nodes[part.node_index];
     if (expected?.kind !== 'media' || fresh.platform !== snapshot.platform) throw new LinkError('LINK_ACCESS_UNKNOWN');
+    // A resumed task can use a different adapter. Require the same ordered plan
+    // before combining a completed transcript with any newly fetched audio.
+    if (fresh.nodes.length !== snapshot.nodes.length || snapshot.nodes.some((node,index) => {
+      const next = fresh.nodes[index];
+      if (node.kind === 'markdown') return next?.kind !== 'markdown';
+      return next?.kind !== 'media' || node.id !== next.id || node.format !== next.format;
+    })) throw new LinkError('LINK_ACCESS_UNKNOWN');
     const current = fresh.nodes[part.node_index];
-    if (current?.kind !== 'media' || current.id !== expected.id || current.format !== expected.format) {
+    if (current?.kind !== 'media') {
       throw new LinkError('LINK_ACCESS_UNKNOWN');
     }
     if (!current.url) throw new LinkError('LINK_MEDIA_URL_UNAVAILABLE');

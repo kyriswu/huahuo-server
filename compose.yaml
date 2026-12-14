@@ -257,6 +257,7 @@ services:
     environment:
       <<: [*app-env, *processing-nodes-env, *voiceprint-env]
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
+      TIKHUB_API_TOKEN: ${TIKHUB_API_TOKEN:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}
       WORKER_QUEUES: ${WORKER_QUEUES:-content,ai,commercial,maintenance}
       FUNASR_COMPUTE_PROVIDER: ${FUNASR_COMPUTE_PROVIDER:-disabled}

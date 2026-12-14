@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
+import { createLinkExtractor } from '../../src/integrations/link-resolution/index.js';
 import { LinkExtractor, type LinkNode } from '../../src/lib/link-extraction/index.js';
 import { LinkExtractionJobs, submitLink } from '../../src/modules/content-assets/link-import.js';
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
@@ -46,7 +47,7 @@ afterAll(async () => {
   }
 });
 
-async function scenario(options: {parts?:number; loseFirstAck?:boolean} = {}) {
+async function scenario(options: {parts?:number; loseFirstAck?:boolean; extractor?:LinkExtractor; url?:string} = {}) {
   const userId = await insertFixtureUser(root), scope = {userId,sessionId:randomUUID(),traceId:randomUUID()};
   await insertFixtureSession(root,userId,scope.sessionId);
   // A bucket per scenario also isolates cleanup scans from other outstanding integration fixtures.
@@ -63,10 +64,10 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean} = {}) {
       if (lose) { lose = false; throw new Error('SIMULATED_PUBLICATION_CRASH'); }
       return object;
     }),convert));
-  const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),new LinkExtractor({resolve}),media);
+  const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),options.extractor ?? new LinkExtractor({resolve}),media);
   const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
     {execute:async () => false},undefined,links);
-  const {taskId} = await submitLink(assets,scope,randomUUID(),'https://www.douyin.com/video/12345');
+  const {taskId} = await submitLink(assets,scope,randomUUID(),options.url ?? 'https://www.douyin.com/video/12345');
   importTasks.push(taskId);
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());
   const run = async () => engine.execute((await claim())!);
@@ -184,4 +185,39 @@ it('preserves completed parts and stops before admitting the third part when the
   expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[f.scope.userId])).rowCount).toBe(0);
   expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
   for (const part of parts.slice(0,2)) await expect(f.storage.head(part.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
+});
+
+it.each([false,true])('resumes a Bilibili import after a manual switch without repeating the first ASR (changed directory %s)',async changed=>{
+  const linkProviders: NonNullable<typeof workerConfig.linkProviders> = {
+    douyin:'justone',xiaohongshu:'justone',bilibili:'justone',wechat:'justone',
+  };
+  const videoData={bvid:'BV123',title:'分段',rights:{pay:0},state:0,videos:2,pages:[
+    {page:1,cid:11,weblink:'https://media.example/a.mp4'},{page:2,cid:22,weblink:'https://media.example/b.mp4'},
+  ]};
+  const fetchImpl=vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({code:0,data:{videoData}}))
+    .mockResolvedValueOnce(Response.json({code:200,data:{...videoData,pages:[
+      {page:1,cid:changed?33:11},{page:2,cid:22},
+    ]}}))
+    .mockResolvedValueOnce(Response.json({code:200,data:{cid:22,durl:[{url:'https://cdn.example/fresh.mp4'}]}}));
+  const extractor=createLinkExtractor({linkProviders,justOneApiToken:'fixture',tikHubApiToken:'fixture'},undefined,fetchImpl);
+  const f=await scenario({extractor,url:'https://www.bilibili.com/video/BV123'});
+  await f.run();
+  const first=(await f.claim((await f.parts())[0]!.asr_task_id!))!;
+  linkProviders.bilibili='tikhub';
+  await f.engine.finish(first,'0'.repeat(64),5,async tx=>{
+    await tx.query('UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1',[first.task.id,JSON.stringify({text:'first'})]);
+  });
+  await f.run();
+  const parts=await f.parts();
+  expect(parts[0]!.asr_task_id).toBe(first.task.id);
+  expect(new URL(String(fetchImpl.mock.calls[2]![0])).searchParams.get('cid')).toBe('22');
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
+  if(changed){
+    expect(parts[1]!.asr_task_id).toBeNull();
+    expect((await root.query('SELECT error_code FROM tasks WHERE id=$1',[f.taskId])).rows[0].error_code).toBe('LINK_ACCESS_UNKNOWN');
+  }else{
+    expect(parts[1]!.asr_task_id).toBeTruthy();
+  }
+  expect(f.convert).toHaveBeenCalledTimes(changed?1:2);
 });

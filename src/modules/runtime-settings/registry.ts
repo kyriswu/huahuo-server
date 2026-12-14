@@ -2,12 +2,17 @@ import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
 import {defaultTaskConcurrency} from '../tasks/task-policy.js';
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
-export type Category='asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
+import { sourceIds, sources, providerKey, candidates } from '../../integrations/link-resolution/catalog.js';
+export type Category='link-providers'|'asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 export const DRAIN_TIMEOUT_KEY='deployment.drainTimeoutMs';
 export const DEFAULT_DRAIN_TIMEOUT_MS=600000;
 export const MAX_DRAIN_TIMEOUT_MS=3600000;
 export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';default:unknown;min?:number;max?:number;options?:string[];effect:string;}
 export const settings:SettingDefinition[]=[
+ ...sourceIds.map((source): SettingDefinition=>({
+  key:providerKey(source),category:'link-providers',type:'select',default:'justone',options:candidates(source),
+  label:sources[source],description:'链接解析供应商',effect:'下一次任务执行',
+ })),
  {key:'asr.computePolicy',category:'asr',label:'新任务调度策略',description:'优先申请 ACS GPU，缺货时可使用已配置的 CPU 算力。也可让新任务直接使用已有 ACK CPU 节点池。',type:'select',options:['gpu-first','ack-cpu'],default:'gpu-first',effect:'只影响新建转写任务，已排队和在途任务沿用原策略'},
  {key:imageInterpretationPromptKey,category:'features',label:'图片解读提示词',description:'单张图片解读时发送给模型的提示词。',type:'text',min:1,max:10000,default:defaultImageInterpretationPrompt,effect:'保存后对后续请求生效'},
  {key:DRAIN_TIMEOUT_KEY,category:'deployment',label:'服务排空上限（毫秒）',description:'旧服务最多等待10–60分钟；工作完成后立即退出，达到上限强制结束。首次排空信号固定本次预算，重复停止信号不延长。',type:'number',min:DEFAULT_DRAIN_TIMEOUT_MS,max:MAX_DRAIN_TIMEOUT_MS,default:DEFAULT_DRAIN_TIMEOUT_MS,effect:'用于后续排空；发布期间请勿调整，不改变已开始的排空预算'},
@@ -65,7 +70,8 @@ export function validateValues(values:Values,base:AppConfig):Values{
 }
 export function applyValues(base:AppConfig,values:Values,revision:number):AppConfig{
  const v=validateValues(values,base);
- return {...base,runtimeRevision:revision,maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
+ return {...base,runtimeRevision:revision,
+  linkProviders:Object.fromEntries(sourceIds.map(source=>[source,v[providerKey(source)]])) as AppConfig['linkProviders'],maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
   asrComputePolicy:v['asr.computePolicy'] as AppConfig['asrComputePolicy'],
   imageInterpretationPrompt:v[imageInterpretationPromptKey] as string,
   billingPolicyVersion:v['billing.policyVersion'] as string,

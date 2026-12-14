@@ -13,7 +13,7 @@ const rememberDrainSnapshot=(base:AppConfig,values:Values,revision:number)=>{
  if(revision>=(drainSnapshots.get(base)?.revision??-1))drainSnapshots.set(base,{revision,timeoutMs:Number(values[DRAIN_TIMEOUT_KEY])});
 };
 export const currentRuntimeConfig=()=>context.getStore();
-const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
+const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','linkProviders','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
 const ragKeys=['enabled','plainTextMaxChars','embeddingBatchSize','indexingConcurrency','embeddingTimeoutMs','embeddingMaxRetries','rerankTimeoutMs','contentAssetRerankBudgetMs'] as const;
 const milvusKeys=['searchConcurrency','denseCandidates','bm25Candidates','hybridCandidates','rrfK'] as const;
 export const scopedConfig=(base:AppConfig):AppConfig=>{const proxy=new Proxy(base,{get(target,key){
@@ -63,6 +63,7 @@ export class RuntimeSettings {
    if(!policy||this.base.billingMode!=='disabled'&&policy.mode!==this.base.billingMode)throw new DomainError(400,'CONFIGURATION_BILLING_POLICY_INVALID');
    // Keep older instances compatible with ordinary configuration saves during rollout.
    const storedValues={...values};
+   for(const field of settings)if(field.category==='link-providers'&&storedValues[field.key]===field.default)delete storedValues[field.key];
    if(storedValues['asr.computePolicy']==='gpu-first')delete storedValues['asr.computePolicy'];
    if(storedValues[imageInterpretationPromptKey]===defaultImageInterpretationPrompt)delete storedValues[imageInterpretationPromptKey];
    const result=await tx.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1,updated_by=$2,updated_at=now() WHERE singleton=true RETURNING revision,updated_at',[JSON.stringify(storedValues),scope.adminId]);

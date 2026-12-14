@@ -22,6 +22,7 @@ let monitorsClosed:Promise<void>|undefined;
 const closeMonitors=()=>{if(!monitorsClosed){closingMonitors=true;monitorsClosed=parserMachine.close().finally(()=>{closingMonitors=false;});}return monitorsClosed;};
 app.lifecycle.onDrain(()=>{stopping=true;if(timer)clearTimeout(timer);return closeMonitors();});
 await parserMachine.startMonitors(error=>{app.log.warn({code:error instanceof ParserMachineError||error instanceof EcsPowerError?error.code:'PROCESSING_NODE_SCAN_FAILED'},'Processing node scan failed');});
+let healthScheduled=false;
 async function tick(){
  active=true;
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
@@ -34,6 +35,8 @@ async function tick(){
     app.log.warn({event:'task.recovery.deferred',...failure,...scanFields},'Task recovery deferred after waiting for a database lock');
    else app.log.error({event:'task.recovery.failed',...failure,...scanFields},'Task recovery invariant failed; task retained for investigation');
   }
+  if(!healthScheduled)await publisher.scheduleLinkHealth().then(()=>{healthScheduled=true;},
+    ()=>app.log.warn({code:'LINK_HEALTH_SCHEDULE_FAILED'},'Link health schedule unavailable'));
   if(backlog.age>60&&Date.now()-lastWarning>60000){app.log.warn({backlog:backlog.count,oldestSeconds:backlog.age,...scanFields},'Task delivery backlog');lastWarning=Date.now();}}
  catch{app.log.warn({code:'SCHEDULER_SCAN_FAILED',...scanFields},'Task scan failed');}
  finally{active=false;if(!stopping)timer=setTimeout(()=>{inflight=tick();},config.schedulerIntervalMs);}
