@@ -23,7 +23,9 @@ import type {KbBuild,KbSnapshot} from '../../src/modules/kb/types.js';
 import {RagQueryService,ragImageKey,type RagImageRequest} from '../../src/modules/rag/query-service.js';
 import {RagIngestionRepository} from '../../src/modules/rag/repository.js';
 import {RagIngestionJobs} from '../../src/modules/rag/jobs.js';
-import {storageFor} from '../../src/modules/storage/port.js';
+import {LocalStorageAdapter,storageFor} from '../../src/modules/storage/port.js';
+import {listPublishedBuilds} from '../../src/modules/kb/read.js';
+import {SearchQueryTiming} from '../../src/modules/rag/query-timing.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
 import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
 import {TaskEngine} from '../../src/modules/tasks/engine.js';
@@ -154,6 +156,87 @@ async function assertAssetConsistency(assetId:string,userId:string,content:strin
 beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:url}));await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true,"rag.embeddingBatchSize":2,"rag.embeddingMaxRetries":0}'::jsonb,revision=revision+1`);});
 afterAll(async()=>{await queries.close();await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing'-'rag.embeddingBatchSize'-'rag.embeddingMaxRetries',revision=revision+1`);await Promise.all([pool.end(),wp.end(),root.end()]);await rm(temp,{recursive:true,force:true});});
 describe('two-mode knowledge indexing with real dependencies and deterministic model',()=>{
+ it('RAG budget: PostgreSQL withholds oversized bodies and query can return a valid partial result',async()=>{
+  const {scope}=await fixture(false),index=mockKnowledgeIndex();
+  const writer=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index});
+  const texts=['budgetneedle '+('大'.repeat(65)),'budgetneedle small'];
+  const owned:KbBuild[]=[];
+  for(const body of texts){
+   const asset=await assets.createContentAsset(scope,{title:'budget fixture',parts:{raw:body}},randomUUID());
+   owned.push(await runContentAsset(asset.contentAssetId,writer));
+  }
+  const snapshot=snapshotForSource(config,'content_asset','markdown');
+  const bodies=await listPublishedBuilds(pool,scope,{sourceType:'content_asset',input:{},snapshot,ids:owned.map(build=>build.id),bodyByteLimit:40});
+  expect(bodies.find(body=>body.id===owned[0]?.id)).toMatchObject({source_body:null,source_bytes:Buffer.byteLength(texts[0]!)});
+  expect(bodies.find(body=>body.id===owned[1]?.id)).toMatchObject({source_body:texts[1],source_bytes:Buffer.byteLength(texts[1]!)});
+  const service=new RagQueryService(pool,config,{index:()=>index,limits:{originBytes:40}}),timing=new SearchQueryTiming();
+  try{
+   const hit=await service.query(scope,{mode:'keyword',query:'budgetneedle',topK:2},timing);
+   expect(hit.results.map(result=>result.content)).toEqual([texts[1]]);
+   expect(timing.snapshot()).toMatchObject({originBytes:Buffer.byteLength(texts[1]!),limits:['origin_bytes']});
+   await expect(service.query(scope,{mode:'keyword',query:'budgetneedle',documentKey:owned[0]!.source_id})).rejects.toMatchObject({code:'RAG_SEARCH_UNAVAILABLE'});
+  }finally{await service.close();}
+ });
+ it('RAG budget: stops an oversized object stream and avoids opening the next source',async()=>{
+  const {scope}=await fixture(),repo=new RagIngestionRepository(pool,config),index=mockKnowledgeIndex().keyword;
+  const writer=new RagIngestionJobs(wp,workerConfig,storageFor(config),{kb:{index:()=>index}});
+  const bodies=['budgetdoc first','budgetdoc '+ 'x'.repeat(80),'budgetdoc last'];
+  const docs=[];
+  for(const [ordinal,body] of bodies.entries()){
+   const fileName=`budget${ordinal}.md`,created=await repo.create(scope,{ossUrl:`https://fixture.test/${fileName}`,fileName,mimeType:'text/markdown'});
+   await saveParsedFile(created.documentVersionId,body);
+   await finishFile(writer,created.jobId);
+   docs.push(created);
+  }
+  const hits=docs.map(({documentVersionId},i)=>({chunkKey:[...index.points.values()].find(point=>point.sourceId===documentVersionId)!.id,
+   content:bodies[i]!,score:docs.length-i}));
+  const originalRead=LocalStorageAdapter.prototype.read,streams:Readable[]=[];
+  const read=vi.spyOn(LocalStorageAdapter.prototype,'read').mockImplementation(async function(this:LocalStorageAdapter,...args:Parameters<typeof originalRead>){
+   const stream=await originalRead.apply(this,args);streams.push(stream);return stream;
+  });
+  const service=new RagQueryService(pool,config,{index:()=>({...index,searchKeyword:async()=>hits}),limits:{originBytes:40}});
+  try{
+   const timing=new SearchQueryTiming();
+   const result=await service.query(scope,{sourceType:'file',query:'budgetdoc',topK:3},timing);
+   expect(result.results.map(hit=>hit.content)).toEqual([bodies[0]]);
+   expect(read.mock.calls.map(([key])=>key)).toEqual(docs.slice(0,2).map(doc=>`phase4-${doc.documentVersionId}.md`));
+   expect(streams.every(stream=>stream.destroyed)).toBe(true);
+   expect(timing.snapshot().limits).toContain('origin_bytes');
+  }finally{read.mockRestore();await Promise.all([service.close(),writer.close()]);}
+ });
+ it.skipIf(!process.env.TEST_MILVUS_ADDRESS)('RAG budget: a hot query burst leaves room for another account and concurrent indexing',async()=>{
+  const hot=await create('budgethot known evidence'),quiet=await create('budgetquiet known evidence');
+  await runContentAsset(hot.contentAsset.contentAssetId);
+  await runContentAsset(quiet.contentAsset.contentAssetId);
+  let release!:()=>void,started!:()=>void;
+  const blocked=new Promise<void>(resolve=>{release=resolve;}),entered=new Promise<void>(resolve=>{started=resolve;});
+  const model=kbEmbedding(config,snapshotForSource(config,'content_asset','markdown'));
+  let hotEmbeddings=0;
+  const service=new RagQueryService(pool,config,{index:factory,limits:{active:4,perUserActive:2,queued:2,perUserQueued:1},
+   embedding:{...model,embed:async texts=>{
+    hotEmbeddings++;started();await blocked;return model.embed(texts);
+   }}});
+  const requests=Array.from({length:12},()=>service.query(hot.scope,{query:'budgethot',mode:'hybrid'}).catch((error:unknown)=>error));
+  try{
+   await entered;
+   const began=performance.now();
+   const quietQuery=service.query(quiet.scope,{query:'budgetquiet',mode:'keyword'}).then(result=>({result,ms:performance.now()-began}));
+   const saved=await assets.updateContentAsset(quiet.scope,quiet.contentAsset.contentAssetId,{parts:{raw:'budgetquiet revised evidence'}},quiet.contentAsset.etag,randomUUID());
+   await runContentAsset(saved.contentAssetId);
+   const {result,ms}=await quietQuery;
+   // The revision can change during recall; a second query must retrieve the current evidence.
+   expect(result.results.every(hit=>hit.documentKey===saved.contentAssetId)).toBe(true);
+   expect((await service.query(quiet.scope,{query:'budgetquiet',mode:'keyword'})).results[0]?.content).toContain('revised');
+   expect(hotEmbeddings).toBe(1);
+   release();
+   const replies=await Promise.all(requests);
+   const rejected=replies.filter(reply=>reply instanceof Error);
+   expect(rejected).toHaveLength(9);
+   for(const reply of rejected)expect(reply).toMatchObject({code:'RAG_SEARCH_UNAVAILABLE',statusCode:503});
+   for(const reply of replies.filter(reply=>!(reply instanceof Error)))expect(reply).toMatchObject({results:[expect.objectContaining({documentKey:hot.contentAsset.contentAssetId})]});
+   console.log(JSON.stringify({benchmark:'rag-query-admission-burst',offered:12,rejected:rejected.length,quietQueryMs:Math.round(ms)}));
+  }finally{release();await Promise.allSettled(requests);await service.close();}
+ },25_000);
  it.skipIf(process.env.TEST_RAG_DIFF!=='true')('RAG diff delivers the latest revision through Redis after losing a job',async()=>{
   const queuePrefix='rag-diff-'+randomUUID();
   const schedulerConfig=loadConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,REDIS_KEY_PREFIX:queuePrefix});
@@ -832,7 +915,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(result.results).toHaveLength(3);expect(result.results.every(r=>r.documentKey===entries[0]!.id&&r.sourceType==='text')).toBe(true);
    expect(recall).toHaveBeenCalledExactlyOnceWith('oldestneedle',{
     scope:{userId:f.scope.userId,workspaceIds:[f.workspaceId]},filter:{sourceTypes:['file','text']},
-    limit:Math.max(3,config.milvus.bm25Candidates),
+    limit:Math.max(3,config.milvus.bm25Candidates),signal:expect.any(AbortSignal),
    });
    const other=await fixture();expect((await q.query(other.scope,{query:'oldestneedle',sourceType:'file'})).results).toEqual([]);
    await root.query("UPDATE kb_document_keyword_builds SET published=false,status='superseded' WHERE id=$1",[entries[0]!.build]);

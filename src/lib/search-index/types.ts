@@ -65,7 +65,7 @@ export interface LexicalDictionary {
 }
 export interface KeywordReader {
   searchKeyword(query: string, options: SearchOptions): Promise<RecallHit[]>;
-  prepareKeywordSearch?(query: string): Promise<(options: SearchOptions) => Promise<RecallHit[]>>;
+  prepareKeywordSearch?(query: string, options?: OperationOptions): Promise<(options: SearchOptions) => Promise<RecallHit[]>>;
 }
 export interface VectorReader {
   search(vector: readonly number[], options: SearchOptions): Promise<RecallHit[]>;

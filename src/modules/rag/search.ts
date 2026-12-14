@@ -7,6 +7,7 @@
 
 import { SearchIndexError,type RecallHit } from '../../lib/search-index/types.js';
 import { ServiceHttpClient, readJsonResponse } from '../../integrations/http-client.js';
+import { waitForAbort } from '../../lib/work-gate.js';
 /** Inputs contain each branch's global best hits, never per-window RRF scores. */
 export function fuseRankedRecall(branches:readonly (readonly RecallHit[])[],limit:number,k:number):RecallHit[]{
  const fused=new Map<string,RecallHit>();
@@ -48,15 +49,21 @@ export type RerankFallback = 'timeout' | 'error' | 'invalid_response';
 
 /** Retain only authorized candidates in their Milvus order on failure. The
  * deadline includes body decoding and also bounds adapters ignoring abort. */
-export async function rerankWithinBudget(adapter: RerankAdapter, query: string, candidates: RagSearchCandidate[], budgetMs: number): Promise<{ candidates: RagSearchCandidate[]; fallback?: RerankFallback }> {
+export async function rerankWithinBudget(adapter: RerankAdapter, query: string, candidates: RagSearchCandidate[], budgetMs: number,
+  request?: {signal:AbortSignal;track<T>(work:Promise<T>):Promise<T>},
+): Promise<{ candidates: RagSearchCandidate[]; fallback?: RerankFallback }> {
   const controller = new AbortController();
+  const signal=request?AbortSignal.any([request.signal,controller.signal]):controller.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const original = candidates.map(candidate => ({ ...candidate }));
   try {
-    const ranked = await Promise.race([
-      Promise.resolve().then(() => adapter.rerank(query, original.map(candidate => ({ ...candidate })), { signal: controller.signal })),
-      new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { controller.abort(); reject(new RerankError('RERANK_BUDGET_EXCEEDED', 'Rerank deadline reached')); }, budgetMs); }),
-    ]);
+    signal.throwIfAborted();
+    timer=setTimeout(()=>controller.abort(new RerankError('RERANK_BUDGET_EXCEEDED','Rerank deadline reached')),budgetMs);
+    const work=Promise.resolve().then(()=>{
+      signal.throwIfAborted();
+      return adapter.rerank(query,original.map(candidate=>({...candidate})),{signal});
+    });
+    const ranked=await waitForAbort(request?.track(work)??work,signal);
     const byKey = new Map(original.map(candidate => [candidate.chunkKey, candidate]));
     const seen = new Set<string>();
     if (ranked.length !== original.length) return { candidates: original, fallback: 'invalid_response' };
@@ -69,6 +76,7 @@ export async function rerankWithinBudget(adapter: RerankAdapter, query: string, 
     }
     return { candidates: trusted.sort((a, b) => b.rerankScore! - a.rerankScore!) };
   } catch (error) {
+    request?.signal.throwIfAborted();
     return { candidates: original, fallback: error instanceof RerankError && error.code === 'RERANK_BUDGET_EXCEEDED' ? 'timeout' : 'error' };
   } finally { if (timer) clearTimeout(timer); }
 }

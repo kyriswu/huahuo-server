@@ -1,5 +1,6 @@
 import { ConsistencyLevelEnum, DataType, FunctionType, IndexType, MetricType, MilvusClient, RRFRanker, f32ArrayToF16Bytes, f16BytesToF32Array, type FieldSchema, type IndexDescription, type SparseVectorDic } from '@zilliz/milvus2-sdk-node';
 import { digest } from '../../lib/crypto.js';
+import { drainWork, WorkGate, WorkQueueFullError } from '../../lib/work-gate.js';
 import type { MilvusConfig } from '../../config/config.js';
 import { SearchIndexError, validateSearch, type KeywordIndex, type VectorIndex, type HybridIndex, type IndexKind, type IndexPoint, type RecallHit, type RecallScope, type RecallFilter, type SearchOptions, type OperationOptions, type LexicalDictionary, type AssetIndexMetadata } from '../../lib/search-index/types.js';
 import { BM25_FUNCTION, buildMilvusAssetSchema, buildMilvusSchema, DENSE_INDEX_NAME, detectChunkLanguage, MILVUS_OUTPUT_FIELDS, MILVUS_POINT_FIELDS, MULTI_ANALYZER_PARAMS, SPARSE_INDEX_NAME, SPARSE_IP_INDEX_NAME, type ChunkLanguage } from './milvus-schema.js';
@@ -65,16 +66,14 @@ function keywordRoutes(query:string,filter:string):Array<{analyzer:ChunkLanguage
  return analyzer==='en'?[{analyzer:'en',filter:filter+' && language in ["en","unknown"]'},{analyzer:'mixed',filter:filter+' && language in ["zh","mixed"]'}]:[{analyzer,filter}];
 }
 class AsyncGate {
-  private available: number;
-  private readonly queue: Array<() => void> = [];
-  constructor(limit: number, private readonly queueLimit = 32) { this.available = limit; }
-  async run<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.available === 0) {
-      if (this.queue.length >= this.queueLimit) throw new MilvusError('MILVUS_BUSY', 'Milvus operation queue is full');
-      await new Promise<void>(resolve => this.queue.push(resolve));
-    } else this.available -= 1;
-    try { return await operation(); }
-    finally { const next = this.queue.shift(); if (next) next(); else this.available += 1; }
+  private readonly work:WorkGate;
+  constructor(limit:number){this.work=new WorkGate(limit,32);}
+  async run<T>(operation:()=>Promise<T>,signal?:AbortSignal):Promise<T> {
+    try{return await this.work.run(operation,signal);}
+    catch(error){
+      if(error instanceof WorkQueueFullError)throw new MilvusError('MILVUS_BUSY','Milvus operation queue is full');
+      throw error;
+    }
   }
 }
 export function createMilvusClient(config: MilvusConfig): MilvusClient {
@@ -280,26 +279,29 @@ class MilvusIndexDriver {
     }
   }
   async search(vector:readonly number[],options:SearchOptions):Promise<RecallHit[]>{
+    options.signal?.throwIfAborted();
     validateSearch(options);if(this.config.kind==='keyword')incompatible('Dense search is not enabled');this.validateVector(vector,this.config.dimensions??1024);await this.ensureReady();
-    const response=await this.gate.run(()=>this.operation('search',c=>c.search({collection_name:this.collection,data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',filter:this.scopeFilter(options),limit:options.limit,metric_type:MetricType.COSINE,params:{ef:Math.max(64,options.limit)},output_fields:this.outputFields,consistency_level:STRONG})));
+    const response=await this.gate.run(()=>this.operation('search',c=>c.search({collection_name:this.collection,data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',filter:this.scopeFilter(options),limit:options.limit,metric_type:MetricType.COSINE,params:{ef:Math.max(64,options.limit)},output_fields:this.outputFields,consistency_level:STRONG})),options.signal);
     return this.parseHits(response);
   }
-  async prepareKeywordSearch(query:string){
+  async prepareKeywordSearch(query:string,options?:OperationOptions){
+    options?.signal?.throwIfAborted();
     if(this.config.kind==='vector')incompatible('Keyword search is not enabled');
     if(!query.trim())throw new SearchIndexError('SEARCH_INDEX_QUERY_INVALID');
     await this.ensureReady();
-    const routes=await this.prepareKeywordRoutes(query);
+    const routes=await this.prepareKeywordRoutes(query,options?.signal);
     return async (options:SearchOptions):Promise<RecallHit[]>=>{
       validateSearch(options);
       const filter=this.scopeFilter(options);
-      const responses=await Promise.all(routes.map(route=>this.gate.run(()=>this.operation('keyword',c=>c.search({
+      const responses=await drainWork(routes.map(route=>this.gate.run(()=>this.operation('keyword',c=>c.search({
         collection_name:this.collection,data:route.data,anns_field:'sparse_vector',filter:filter+route.filter,
         limit:options.limit,metric_type:route.metric,params:route.params,output_fields:this.outputFields,consistency_level:STRONG,
-      })))));
+      })),options.signal)));
       return this.parseHits(...responses).slice(0,options.limit);
     };
   }
-  private async prepareKeywordRoutes(query:string):Promise<KeywordRoute[]>{
+  private async prepareKeywordRoutes(query:string,signal?:AbortSignal):Promise<KeywordRoute[]>{
+    signal?.throwIfAborted();
     const routes=keywordRoutes(query,'');
     if(!this.config.dictionary)return routes.map(route=>({
       filter:route.filter,data:query,metric:MetricType.BM25,params:{analyzer_name:route.analyzer,drop_ratio_search:0},
@@ -311,7 +313,8 @@ class MilvusIndexDriver {
       this.preparedQueries.set(key,cached);
       if(!cached.terms)return cached.routes;
     }
-    const terms=cached?.terms??await this.analyzeKeywordQuery(query,routes);
+    const terms=cached?.terms??await this.analyzeKeywordQuery(query,routes,signal);
+    signal?.throwIfAborted();
     const coordinates=new Map(cached?.coordinates);
     const missing=terms.filter(term=>!coordinates.has(term));
     if(missing.length)for(const [term,id] of await this.config.dictionary.coordinates(missing,false))coordinates.set(term,id);
@@ -322,8 +325,8 @@ class MilvusIndexDriver {
     if(this.preparedQueries.size>MAX_PREPARED_QUERIES)this.preparedQueries.delete(this.preparedQueries.keys().next().value!);
     return prepared;
   }
-  private async analyzeKeywordQuery(query:string,routes:ReturnType<typeof keywordRoutes>):Promise<string[]>{
-    const analyzed=await Promise.all(routes.map(route=>this.gate.run(()=>this.operation('analyze',async c=>(await this.analyze(c,route.analyzer,[query]))[0]!))));
+  private async analyzeKeywordQuery(query:string,routes:ReturnType<typeof keywordRoutes>,signal?:AbortSignal):Promise<string[]>{
+    const analyzed=await drainWork(routes.map(route=>this.gate.run(()=>this.operation('analyze',async c=>(await this.analyze(c,route.analyzer,[query]))[0]!),signal)));
     // Encode routing in the coordinates so both language groups share one IP search.
     const terms=analyzed.length===2
       ? analyzed.flatMap((tokens,i)=>tokens.map(token=>termInGroup(keywordGroup(routes[i]!.analyzer),token)))
@@ -332,16 +335,17 @@ class MilvusIndexDriver {
   }
   async searchKeyword(query:string,options:SearchOptions):Promise<RecallHit[]>{
     validateSearch(options);
-    return (await this.prepareKeywordSearch(query))(options);
+    return (await this.prepareKeywordSearch(query,options))(options);
   }
   async hybridSearch(vector:readonly number[],query:string,options:SearchOptions):Promise<RecallHit[]>{
+    options.signal?.throwIfAborted();
     validateSearch(options);if(this.config.kind!=='hybrid')incompatible('Hybrid search is not enabled');if(!query.trim())throw new SearchIndexError('SEARCH_INDEX_QUERY_INVALID');this.validateVector(vector,this.config.dimensions??1024);await this.ensureReady();
     const filter=this.scopeFilter(options);
-    const routes=await this.prepareKeywordRoutes(query);
+    const routes=await this.prepareKeywordRoutes(query,options.signal);
     const response=await this.gate.run(()=>this.operation('hybrid',c=>c.hybridSearch({collection_name:this.collection,data:[
       {data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',expr:filter,params:{topk:this.config.denseCandidates,metric_type:MetricType.COSINE,params:JSON.stringify({ef:Math.max(64,this.config.denseCandidates)})}},
       ...routes.map(route=>({data:route.data,anns_field:'sparse_vector',expr:filter+route.filter,params:{topk:this.config.bm25Candidates,metric_type:route.metric,...(route.params.analyzer_name?{analyzer_name:route.params.analyzer_name}:{}),params:JSON.stringify({drop_ratio_search:0})}})),
-    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,consistency_level:STRONG})));
+    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,consistency_level:STRONG})),options.signal);
     return this.parseHits(response);
   }
   private parseHits(...responses:unknown[]):RecallHit[]{
@@ -371,7 +375,7 @@ export function createMilvusKeywordIndex(config:MilvusIndexConfig,clientFactory?
   kind:'keyword',ensureReady:()=>driver.ensureReady(),
   upsert:(points,options)=>driver.upsert(points,options),
   searchKeyword:(query,options)=>driver.searchKeyword(query,options),
-  prepareKeywordSearch:query=>driver.prepareKeywordSearch(query),
+  prepareKeywordSearch:(query,options)=>driver.prepareKeywordSearch(query,options),
   deletePoints:(ids,options)=>driver.deletePoints(ids,options),close:()=>driver.close(),
  };
 }
@@ -390,7 +394,7 @@ export function createMilvusHybridIndex(config:MilvusIndexConfig,clientFactory?:
   kind:'hybrid',ensureReady:()=>driver.ensureReady(),
   upsert:(points,options)=>driver.upsert(points,options),
   searchKeyword:(query,options)=>driver.searchKeyword(query,options),
-  prepareKeywordSearch:query=>driver.prepareKeywordSearch(query),
+  prepareKeywordSearch:(query,options)=>driver.prepareKeywordSearch(query,options),
   search:(vector,options)=>driver.search(vector,options),
   ...(config.assetMetadata?{updateAssetMetadata:(ids,metadata,options)=>driver.updateAssetMetadata(ids,metadata,options)}:{}),
   hybridSearch:(vector,query,options)=>driver.hybridSearch(vector,query,options),

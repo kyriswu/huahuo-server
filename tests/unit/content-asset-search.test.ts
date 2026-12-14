@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
-import { RagQueryService } from '../../src/modules/rag/query-service.js';
+import { RagQueryService, type RagQueryInput } from '../../src/modules/rag/query-service.js';
+import { assertScope, transaction, type Scope } from '../../src/modules/identity/store.js';
 import { config } from '../helpers.js';
 
 const [a,b,c]=[randomUUID(),randomUUID(),randomUUID()] as const;
@@ -21,12 +22,17 @@ function fixture(hits:Record<string,unknown>[], assetIds:string[], sessionValid=
   }else if(statement.includes('SELECT next_cursor FROM account_content_state')){
    expect(values).toEqual([scope.userId]);
    rows=[{next_cursor:'42'}];
-  }else if(!['BEGIN','COMMIT','ROLLBACK'].includes(statement))throw new Error('UNEXPECTED_SQL: '+statement);
+  }else if(!['BEGIN','COMMIT','ROLLBACK'].includes(statement)&&!statement.includes("set_config('statement_timeout'"))throw new Error('UNEXPECTED_SQL: '+statement);
   return {rows,rowCount:rows.length};
  });
  const pool={query:sql,connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
  const settings=config(), rag=new RagQueryService(pool,settings);
- const recall=vi.spyOn(rag,'query').mockResolvedValue({query:'查找正文',mode:'hybrid',results:hits});
+ const recalled={query:'查找正文',mode:'hybrid' as const,results:hits};
+ const recall=vi.fn<(scope:Scope,input:RagQueryInput)=>Promise<typeof recalled>>(async()=>recalled);
+ const withRequest=rag.withRequest.bind(rag);
+ vi.spyOn(rag,'withRequest').mockImplementation((s,timing,signal,run)=>withRequest(s,timing,signal,request=>run({
+  ...request,query:async input=>{await transaction(pool,tx=>assertScope(tx,s),request.budget);return recall(s,input);},
+ })));
  const service=new ContentAssetService(pool,'test',settings,rag);
  const search=(input:Partial<Parameters<ContentAssetService['search']>[1]>={})=>
   service.search(scope,{query:'查找正文',...input});
@@ -63,7 +69,7 @@ it.each([{}, {contentAssetParts:['outline']}])('skips title lookup with no eligi
  const result=await f.search(input);
  expect(result).toMatchObject({contentCursor:'42',results:[]});
  expect(f.titleQueries()).toHaveLength(0);
- expect(f.sql.mock.calls.filter(([sql])=>sql==='BEGIN')).toHaveLength(1);
+ expect(f.sql.mock.calls.filter(([sql])=>sql==='BEGIN')).toHaveLength('contentAssetParts' in input?1:2);
 });
 
 it('rejects an expired session before recall or the title lookup',async()=>{

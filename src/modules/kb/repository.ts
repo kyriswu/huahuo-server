@@ -85,17 +85,22 @@ export async function sourceContent(pool:pg.Pool,config:AppConfig,build:KbBuild,
  signal?.throwIfAborted();
  const state=await transaction(pool,tx=>sourceState(tx,build));
  if(state.deleted||state.revision!==build.source_revision)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
- const content=await readSourceBody(config,build.content_hash,state,signal);
+ const content=await readSourceBody(config,build.content_hash,state,{signal});
  return {type:build.source_type,id:build.source_id,revision:build.source_revision,userId:build.user_id,...(build.workspace_id?{workspaceId:build.workspace_id}:{}),content,format:build.snapshot.format,assetMetadata:state.assetMetadata};
 }
-export async function readSourceBody(config:AppConfig,expectedHash:string,state:{content?:string|null;uri?:string|null},signal?:AbortSignal):Promise<string>{
+export async function readSourceBody(config:AppConfig,expectedHash:string,state:{content?:string|null;uri?:string|null},
+ {signal,onBytes}:{signal?:AbortSignal;onBytes?:(bytes:number)=>void}={}):Promise<string>{
  signal?.throwIfAborted();
  let content=state.content??undefined;
  if(content===undefined&&state.uri){
-  const parts:Buffer[]=[];const stream=await storageFor(config).read(state.uri);
+  const parts:Buffer[]=[];const stream=await storageFor(config).read(state.uri,undefined,undefined,signal);
   let bytes=0;try{
    if(signal)addAbortSignal(signal,stream);
-   for await(const p of stream){const b=Buffer.isBuffer(p)?p:Buffer.from(p);bytes+=b.length;if(bytes>DOCUMENT_CANONICAL_MAX_BYTES)throw new Error('KB_BODY_TOO_LARGE');parts.push(b);}
+   for await(const p of stream){
+    signal?.throwIfAborted();
+    const b=Buffer.isBuffer(p)?p:Buffer.from(p);onBytes?.(b.length);bytes+=b.length;
+    if(bytes>DOCUMENT_CANONICAL_MAX_BYTES)throw new Error('KB_BODY_TOO_LARGE');parts.push(b);
+   }
   }finally{stream.destroy();}
   content=Buffer.concat(parts).toString('utf8');
  }

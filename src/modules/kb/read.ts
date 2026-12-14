@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { AssetKind } from '../../contracts/asset-kind.js';
-import { assertScope, transaction, type Scope } from '../identity/store.js';
+import { assertScope, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { tablesForSource, type KbBuild, type KbSnapshot } from './types.js';
 
 export { readSourceBody } from './repository.js';
@@ -22,6 +22,7 @@ export interface KbPublishedBuild extends Pick<KbBuild,
   'id' | 'source_type' | 'source_id' | 'source_revision' | 'workspace_id' |
   'content_hash' | 'chunk_count' | 'content_asset_revision_id'> {
   source_body?: string | null;
+  source_bytes?: number | null;
   source_uri?: string | null;
   chunk?: KbPublishedChunk;
 }
@@ -39,8 +40,8 @@ type BuildLookup = {
   input: KbBuildFilters;
   snapshot: Pick<KbSnapshot, 'target' | 'indexLayout'>;
 } & (
-  | { pointIds: readonly string[]; ids?: never; includeBody?: never }
-  | { ids: readonly string[]; pointIds?: never; includeBody?: boolean }
+  | { pointIds: readonly string[]; ids?: never; bodyByteLimit?: never }
+  | { ids: readonly string[]; pointIds?: never; bodyByteLimit?: number }
 );
 
 export const documentSourceTypes = ['file', 'text'] as const;
@@ -49,16 +50,16 @@ const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.user_id=b.
   LEFT JOIN text_ingestion_jobs j ON b.source_type='text' AND j.id=b.source_id AND j.created_by=b.user_id AND j.workspace_id=b.workspace_id AND j.content_hash=b.source_revision AND j.ingest_status='success'`;
 const visibleDocument = '(v.id IS NOT NULL OR j.id IS NOT NULL)';
 
-export async function listDocumentWorkspaceIds(pool: pg.Pool, scope: Scope): Promise<string[]> {
+export async function listDocumentWorkspaceIds(pool: pg.Pool, scope: Scope, budget?: TransactionBudget): Promise<string[]> {
   return transaction(pool, async tx => {
     await assertScope(tx, scope);
     const { rows } = await tx.query<{ id: string }>("SELECT id FROM workspaces WHERE user_id=$1 AND state='ready' ORDER BY id", [scope.userId]);
     return rows.map(row => row.id);
-  });
+  }, budget);
 }
 
 /** Preserve empty search results for installations without a document index. */
-export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documentKey?: string): Promise<boolean> {
+export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documentKey?: string, budget?: TransactionBudget): Promise<boolean> {
   return transaction(pool, async tx => {
     await assertScope(tx, scope);
     const { builds } = tablesForSource('file');
@@ -68,12 +69,13 @@ export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documen
         AND b.published AND b.status='ready' AND ${visibleDocument}
       LIMIT 1`, [scope.userId, documentSourceTypes, documentKey ?? null]);
     return result.rows.length > 0;
-  });
+  }, budget);
 }
 
 export async function listPublishedBuilds(
   pool: pg.Pool, scope: Scope,
-  { sourceType, input, snapshot: { target, indexLayout }, ids, pointIds, includeBody = false }: BuildLookup,
+  { sourceType, input, snapshot: { target, indexLayout }, ids, pointIds, bodyByteLimit }: BuildLookup,
+  budget?: TransactionBudget,
 ): Promise<KbPublishedBuild[]> {
   const keys = pointIds ?? ids;
   if (!keys?.length) return [];
@@ -107,10 +109,20 @@ export async function listPublishedBuilds(
       'point_id',c.point_id,'ordinal',c.ordinal,'source_start',c.source_start,
       'source_end',c.source_end,'content_hash',c.content_hash) AS chunk` : '';
     const sourceProjection = isAsset ? 'asset.content_asset_revision_id::text AS content_asset_revision_id' : 'b.workspace_id';
-    const bodyProjection = isAsset ? ',p.content_markdown AS source_body' : ',j.raw_content AS source_body,v.canonical_content_uri AS source_uri';
+    let bodyProjection = '';
+    if (bodyByteLimit !== undefined) {
+      const body = isAsset ? 'p.content_markdown' : 'j.raw_content';
+      const bytes = `octet_length(${body})`, cap = `$${values.push(bodyByteLimit)}::integer`;
+      // Only transmit the ranked prefix that fits. Individually oversized bodies do not consume the prefix budget.
+      bodyProjection = `,${bytes} AS source_bytes,CASE WHEN ${bytes} <= ${cap}
+        AND sum(CASE WHEN ${bytes} <= ${cap} THEN ${bytes} ELSE 0 END)
+          OVER (ORDER BY array_position($4::uuid[],b.id)) <= ${cap} THEN ${body} END AS source_body
+        ${isAsset ? '' : ',v.canonical_content_uri AS source_uri'}`;
+    }
+    budget?.signal.throwIfAborted();
     return (await tx.query<KbPublishedBuild>(`
       SELECT b.id,b.source_type,b.source_id,b.source_revision,b.content_hash,b.chunk_count,
-        ${sourceProjection}${includeBody ? bodyProjection : ''}${chunkProjection}
+        ${sourceProjection}${bodyProjection}${chunkProjection}
       FROM ${builds} b ${sourceJoin}
       WHERE b.user_id=$1 AND b.source_type=ANY($2::text[]) AND ($3::text IS NULL OR b.source_id::text=$3)
         ${pointIds ? '' : 'AND b.id=ANY($4::uuid[])'}
@@ -121,5 +133,5 @@ export async function listPublishedBuilds(
         AND b.snapshot #>> '{target,connectionId}'=$7
         AND (b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $8::text
       LIMIT $9`, values)).rows;
-  });
+  }, budget);
 }

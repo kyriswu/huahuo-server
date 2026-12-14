@@ -66,6 +66,7 @@ export class ApplicationMetrics implements TaskMetrics {
   private readonly ragOperations: Counter<'operation' | 'outcome'>;
   private readonly ragDuration: Histogram<'operation' | 'outcome'>;
   private readonly ragFallback: Counter<'reason'>;
+  private readonly ragQueryLimited: Counter<'reason'>;
   private readonly streams: Counter<'kind' | 'outcome'>;
   private readonly streamDuration: Histogram<'kind' | 'outcome'>;
   private readonly streamFirstEvent: Histogram<'kind'>;
@@ -105,6 +106,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.ragOperations = new Counter({ name: 'rag_operations_total', help: 'RAG business operations and embedding attempts.', labelNames: ['operation', 'outcome'], registers: [this.registry] });
     this.ragDuration = new Histogram({ name: 'rag_operation_duration_seconds', help: 'RAG business operation and embedding attempt duration.', labelNames: ['operation', 'outcome'], buckets: durationBuckets, registers: [this.registry] });
     this.ragFallback = new Counter({ name: 'rag_fallbacks_total', help: 'Rerank fallback decisions.', labelNames: ['reason'], registers: [this.registry] });
+    this.ragQueryLimited = new Counter({ name: 'rag_query_limits_total', help: 'RAG requests affected by admission, deadlines or origin limits.', labelNames: ['reason'], registers: [this.registry] });
     this.streams = new Counter({ name: 'stream_sessions_total', help: 'Ended state-stream sessions by semantic terminal outcome.', labelNames: ['kind', 'outcome'], registers: [this.registry] });
     this.streamDuration = new Histogram({ name: 'stream_duration_seconds', help: 'State-stream connection lifetime.', labelNames: ['kind', 'outcome'], buckets: [...durationBuckets, 14400, 86400], registers: [this.registry] });
     this.streamFirstEvent = new Histogram({ name: 'stream_first_event_seconds', help: 'Time until the first state update is accepted by transport.', labelNames: ['kind'], buckets: durationBuckets, registers: [this.registry] });
@@ -159,12 +161,13 @@ export class ApplicationMetrics implements TaskMetrics {
   changeTaskWorkerActive(queue: string, delta: 1 | -1) {
     this.workerSlots.inc({ queue: known(queue, taskQueues), state: 'active' }, delta);
   }
-  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'pg_recheck']) }, Math.max(0, elapsedSeconds)); }
+  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'admission', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'pg_recheck', 'images']) }, Math.max(0, elapsedSeconds)); }
   recordRagOperation(operation: string, outcome: string, elapsedSeconds: number) {
     const labels = { operation: known(operation, ['content_asset_query', 'file_query', 'text_query', 'embedding_attempt']), outcome: known(outcome, ['success', 'failure']) };
     this.ragOperations.inc(labels); this.ragDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   recordRagFallback(reason: string) { this.ragFallback.inc({ reason: known(reason, ['timeout', 'error', 'invalid_response']) }); }
+  recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images']) }); }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
     const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));

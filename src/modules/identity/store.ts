@@ -11,8 +11,11 @@ export function afterCommit(tx: pg.PoolClient, callback: () => Promise<void>): v
   if (!callbacks) throw new Error('TRANSACTION_REQUIRED');
   callbacks.push(callback);
 }
-export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
+export interface TransactionBudget { signal: AbortSignal; remainingMs(): number; }
+export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>, budget?: TransactionBudget): Promise<T> {
+  budget?.signal.throwIfAborted();
   const tx = await pool.connect();
+  if (budget?.signal.aborted) { tx.release(); budget.signal.throwIfAborted(); }
   const callbacks: Array<() => Promise<void>> = [];
   commitCallbacks.set(tx, callbacks);
   let connectionError: Error | undefined, discard = false, committed = false;
@@ -24,7 +27,16 @@ export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => P
   try {
     await tx.query('BEGIN');
     try {
+      if (budget) {
+        budget.signal.throwIfAborted();
+        const remaining = budget.remainingMs(), configured = pool.options?.statement_timeout;
+        if (!configured || remaining < configured) {
+          await tx.query("SELECT set_config('statement_timeout',$1,true)", [String(Math.max(1, remaining))]);
+        }
+        budget.signal.throwIfAborted();
+      }
       result = await fn(tx);
+      budget?.signal.throwIfAborted();
       if (connectionError) throw connectionError;
       await tx.query('COMMIT');
       committed = true;

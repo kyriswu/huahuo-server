@@ -28,7 +28,7 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
   if(query.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
   if(query.includes('AS chunk'))return {rows:rows.filter(row=>(values[3] as string[]).includes(row.point_id)).map(chunk=>({...build,chunk}))};
   if(query.includes('SELECT b.id,b.source_type'))return {rows:[query.includes('AS source_body')?{...build,source_body:content}:build],rowCount:1};
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(query)||query.includes("set_config('statement_timeout'"))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
  const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
@@ -54,8 +54,8 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
   expect(result.results).toHaveLength(1);expect(result.results[0]!.chunkKey).toBe('B');
   expect(result.results[0]!.rrfScore).toBeCloseTo(1/62+1/61);
   const expectedScope={userId:scope.userId,accountWide:true};
-  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:3}]);
-  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:4}]);
+  expect(search.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:3,signal:expect.any(AbortSignal)}]);
+  expect(searchKeyword.mock.calls.map(call=>call[1])).toEqual([{scope:expectedScope,filter:{},limit:4,signal:expect.any(AbortSignal)}]);
   expect(sql.mock.calls.some(([statement])=>statement.includes('SELECT c.*'))).toBe(false);
   expect(sql.mock.invocationCallOrder[sql.mock.calls.findIndex(([statement])=>statement.includes('AS chunk'))]).toBeGreaterThan(search.mock.invocationCallOrder[0]!);
   expect(hybridSearch).not.toHaveBeenCalled();
@@ -87,7 +87,7 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
    }
    return {rows:selected.filter(f=>!(ids&&strategy==='refill'&&f.row.point_id==='first')).map(f=>f.build)};
   }
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(query)||query.includes("set_config('statement_timeout'"))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
  });
  const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release:vi.fn()})} as unknown as pg.Pool;
@@ -126,7 +126,7 @@ it.each([{workspaceIds:[]},{workspaceIds:[randomUUID()]}])(
    candidateBatches.push((values[3] as string[]).length);
    return {rows:[]};
   }
-  if(['BEGIN','COMMIT','ROLLBACK'].includes(statement))return {rows:[]};
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(statement)||statement.includes("set_config('statement_timeout'"))return {rows:[]};
   throw new Error('Unexpected document lookup');
  });
  const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
