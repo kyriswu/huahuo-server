@@ -115,7 +115,8 @@ export class TaskScheduler {
    try {
     if (queues.some(queue=>queue===delivery.queue)) await this.publisher.publish(delivery);
     result = 'confirm_failed';
-    if (await this.acknowledge(delivery)) result = 'success';
+    // A Worker may already have consumed the wake-up, or a newer delivery may own it.
+    result = await this.acknowledge(delivery) ? 'success' : 'confirm_stale';
    } catch {
     await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
      WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,

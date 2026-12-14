@@ -117,21 +117,25 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
     expect((await root.query('SELECT status,last_error FROM task_outbox WHERE task_id=$1', [expired])).rows[0])
       .toMatchObject({ status: 'pending', last_error: 'QUEUE_UNAVAILABLE' });
     await root.query("UPDATE task_outbox SET available_at='1800-01-01' WHERE task_id=$1", [due]);
-    const newOwner = randomUUID();
+    const owner = randomUUID();
+    const engine = createTestTaskEngine(workerPool);
     const stalePublisher = createTaskScheduler(pool, { async publish(delivery) {
       await publisher.publish(delivery);
-      await root.query('UPDATE task_outbox SET lease_owner=$2 WHERE id=$1', [delivery.id, newOwner]);
+      const attempt = await engine.claim(delivery.task_id,owner);
+      expect(attempt?.task.id).toBe(delivery.task_id);
+      expect(await engine.finish(attempt!,hash('observed finish'),0)).toBe(true);
     } }, undefined, undefined, metrics);
     await stalePublisher.dispatch(1);
-    expect((await root.query('SELECT status,lease_owner FROM task_outbox WHERE task_id=$1', [due])).rows[0])
-      .toMatchObject({ status: 'delivering', lease_owner: newOwner });
+    expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1', [due])).rows[0])
+      .toMatchObject({ status: 'superseded' });
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1', [due])).rows[0]?.state).toBe('succeeded');
 
     await root.query("UPDATE task_outbox SET available_at='1800-01-02' WHERE task_id=$1", [expired]);
     await scheduler.dispatch(1);
     expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1', [expired])).rows[0]?.status).toBe('sent');
     const body = await read();
-    for (const result of ['publish_failed', 'confirm_failed', 'success']) {
-      expect(sample(body, 'task_outbox_dispatch_total', { queue: 'maintenance', result })).toBe(result === 'confirm_failed' ? 2 : 1);
+    for (const result of ['publish_failed', 'confirm_failed', 'confirm_stale', 'success']) {
+      expect(sample(body, 'task_outbox_dispatch_total', { queue: 'maintenance', result })).toBe(1);
     }
     expect(sample(body, 'task_stage_duration_seconds_count', { queue: 'maintenance', stage: 'outbox' })).toBe(4);
     expect(sample(body, 'task_stage_duration_seconds_sum', { queue: 'maintenance', stage: 'outbox' })).toBeGreaterThan(5);
@@ -141,6 +145,9 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
     await closeMetrics(listener);
     await pool.end();
     await root.query('DELETE FROM task_outbox WHERE task_id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM task_events WHERE task_id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM task_attempts WHERE task_id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM task_results WHERE task_id=ANY($1::uuid[])', [taskIds]);
     await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
   }
 });
