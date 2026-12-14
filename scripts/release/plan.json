@@ -35,8 +35,7 @@
     "mode": "automatic",
     "impact": "API 按转写结案及原音可用性开放重试。Worker 与 API 复用原音查询和回执处理。Scheduler 隔离恢复锁等待，Scheduler 和 Worker 暴露任务指标。",
     "steps": "获得发布授权后复核基准，校验任务、原音和 Outbox 读取权限。依次更新 Worker、Scheduler、API，检查健康状态、失败录音可用操作和指标抓取。",
-    "recovery": "保留任务数据库和 Redis 队列，按上一次成功记录恢复 Worker、Scheduler 和 API 镜像。",
-    "pendingPrerequisites": ["等待负责人明确确认部署到测试环境。"]
+    "recovery": "保留任务数据库和 Redis 队列，按上一次成功记录恢复 Worker、Scheduler 和 API 镜像。"
   },
   "smoke": "health"
 }
