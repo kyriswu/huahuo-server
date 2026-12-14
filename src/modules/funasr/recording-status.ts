@@ -92,9 +92,19 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) v ON true
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
         (j.upload_attempts>0 AND j.event_id IS NULL AND NOT (
-          j.finished_at IS NOT NULL AND j.remote_task_id IS NULL AND
-          (coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
-            OR (j.base_url IS NULL AND coalesce(j.error_code,'')='FUNASR_COMPUTE_TIMEOUT'))
+          j.finished_at IS NOT NULL AND (
+            (j.remote_task_id IS NULL AND (
+              coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
+              OR (j.base_url IS NULL AND coalesce(j.error_code,'')='FUNASR_COMPUTE_TIMEOUT')
+            ))
+            -- ACS release confirms the old instance is gone, even if it accepted the request.
+            OR (a.source_kind='recorder_card' AND t.state='failed'
+              AND coalesce(t.error_code,'')='FUNASR_TASK_TIMEOUT'
+              AND coalesce(j.error_code,'')='FUNASR_TASK_TIMEOUT'
+              AND j.ack_pool_key IS NULL AND j.transcript IS NULL AND NOT j.asset_applied
+              AND EXISTS (SELECT 1 FROM funasr_allocations alloc
+                WHERE alloc.id=j.allocation_id AND alloc.provider='acs' AND alloc.state='released'))
+          )
         )) AS unknown FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
       WHERE j.asset_id=a.content_asset_id AND j.raw_revision_id=coalesce(v.raw_revision_id,p.part_revision_id) AND t.user_id=a.user_id
       AND (v.id IS NULL OR j.resource_id=v.audio_resource_id)
