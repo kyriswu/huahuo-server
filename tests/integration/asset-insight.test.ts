@@ -227,8 +227,15 @@ it('creates a genuinely absent germination part and retries a rejected call only
   expect((await f.get()).json().data.parts[2].contentMarkdown).toBe(markdown);
 });
 
-it('blocks replay of an unknown outcome, including a legacy retryable flag or a changed source', async () => {
-  const f = await fixture();
+async function elapseUnknownInsightWait(taskId: string) {
+  await transaction(root, async tx => {
+    await tx.query("UPDATE ai_template_runs SET finished_at=now()-interval '3 minutes' WHERE id=$1", [taskId]);
+    await tx.query("UPDATE tasks SET available_at=now()-interval '3 minutes' WHERE id=$1", [taskId]);
+  });
+}
+
+it('lets only the owner explicitly retry an unknown outcome after the wait, including historical failures', async () => {
+  const f = await fixture(), other = await fixture();
   failOnce.set(f.scope.userId, 504);
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
   await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
@@ -236,14 +243,46 @@ it('blocks replay of an unknown outcome, including a legacy retryable flag or a 
     state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: false },
   });
   expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
-  await root.query('UPDATE tasks SET retryable=true WHERE id=$1', [taskId]);
   expect((await f.get(taskPath)).json().data.retryActions).toMatchObject([{ allowed: false }]);
-  expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
-  await assets.putContentAssetPart(f.scope, f.id, 'raw', '修改后的原文', f.asset.etag, randomUUID());
+  await elapseUnknownInsightWait(taskId);
+  expect((await f.get(taskPath)).json().data).toMatchObject({
+    task: { error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: true } },
+    retryActions: [{ action: 'runtime', allowed: true }],
+  });
   expect((await f.post()).json().data).toMatchObject({ insightStatus: 'failed', taskId });
+  expect((await other.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(404);
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
   expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
+  const resumed = holdAgent();
+  const retries = await Promise.all([f.post(taskPath + '/retry', randomUUID(), {}), f.post(taskPath + '/retry', randomUUID(), {})]);
+  expect(retries.map(r => r.statusCode).sort()).toEqual([200, 409]);
+  expect((await f.get(taskPath)).json().data.retryActions).toMatchObject([{ allowed: false }]);
+  resumed();
+  await settled(f.headers, taskId);
+  const dispatched = calls.filter(c => c.key === taskId);
+  expect(dispatched).toHaveLength(2);
+  expect(dispatched[1]).toEqual(dispatched[0]);
+  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe(markdown);
+  expect((await f.post()).json().data).toMatchObject({ insightStatus: 'succeeded', taskId });
+  const alreadyDone = await f.post(taskPath + '/retry', randomUUID(), {});
+  expect(alreadyDone.statusCode).toBe(200);
+  expect(alreadyDone.json().data.task).toMatchObject({ taskId, state: 'succeeded', resultId: taskId });
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(2);
+});
+
+it.each(['raw', 'germination'] as const)('does not retry an unknown outcome after the user changed %s', async part => {
+  const f = await fixture();
+  failOnce.set(f.scope.userId, 504);
+  const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
+  await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
+  await elapseUnknownInsightWait(taskId);
+  await assets.putContentAssetPart(f.scope, f.id, part, '用户的新内容', f.asset.etag, randomUUID());
+  const retry = await f.post(taskPath + '/retry', randomUUID(), {});
+  expect(retry.statusCode).toBe(409);
+  expect(retry.json().error.code).toBe(part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'TASK_RETRY_NOT_ALLOWED');
+  expect((await f.post()).json().data.insightStatus).toBe(part === 'raw' ? 'failed' : 'succeeded');
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
 });
 
 it('lets only the owner retry a legacy task using the current trusted session without storing it', async () => {
