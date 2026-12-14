@@ -784,35 +784,15 @@ export class ContentAssetService {
   const mode=input.mode==='hybrid'?'hybrid':'keyword';
   if(!input.query.trim())throw new DomainError(400,'SEARCH_QUERY_EMPTY');
   if(!this.ragQuery)throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');
-  return this.ragQuery.withRequest(scope,timing,signal,async({query,budget})=>{
-  const result=(input.ownerKinds?.length&&!input.ownerKinds.includes('content_asset'))||(input.contentAssetParts?.length&&!input.contentAssetParts.includes('raw'))?{results:[]}:await query({query:input.query,mode,sourceType:'content_asset',topK:Math.min(30,input.limit??20),filters:input});
-  const firstHits=new Map<string,Record<string,unknown>>();
-  for(const hit of result.results){
-   if(typeof hit.documentKey==='string'&&!firstHits.has(hit.documentKey))firstHits.set(hit.documentKey,hit);
-  }
-  const ids=[...firstHits.keys()];
-  const {contentAssets,contentCursor}=await timing.measure('pg_recheck',()=>transaction(this.pool,async tx=>{
-   await assertScope(tx,scope);
-   budget.check();
-   const contentAssets=ids.length?(await tx.query<{content_asset_id:string;title:string;updated_at:Date}>(
-    "SELECT asset.content_asset_id,asset.title,asset.updated_at FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",
-    [ids,scope.userId],
-   )).rows:[];
-   budget.check();
-   const cursor=await tx.query('SELECT next_cursor FROM account_content_state WHERE user_id=$1',[scope.userId]);
-   return {contentAssets,contentCursor:String(cursor.rows[0]?.next_cursor??0)};
-  },budget));
-  const assetsById=new Map(contentAssets.map(asset=>[asset.content_asset_id,asset]));
-  const results=[...firstHits].flatMap(([id,hit])=>{
-   const asset=assetsById.get(id);
-   return asset?[{
-    ownerRef:{kind:'content_asset',id},revisionId:hit.revisionId,part:'raw',path:`content-assets/${id}.md`,
-    title:asset.title,updatedAt:asset.updated_at.toISOString(),matchMode:mode,
-    score:Number(hit.rerankScore??(mode==='hybrid'?hit.rrfScore:hit.keywordScore)),staleSource:false,
-   }]:[];
-  });
+  const excluded=(input.ownerKinds?.length&&!input.ownerKinds.includes('content_asset'))
+   ||(input.contentAssetParts?.length&&!input.contentAssetParts.includes('raw'));
+  const {results:matches,contentCursor}=await this.ragQuery.searchAssets(scope,
+   excluded?undefined:{query:input.query,mode,topK:Math.min(30,input.limit??20),filters:input},timing,signal);
+  const results=matches.map(({id,revisionId,title,updatedAt,score})=>({
+   ownerRef:{kind:'content_asset',id},revisionId,part:'raw',path:`content-assets/${id}.md`,
+   title,updatedAt:updatedAt.toISOString(),matchMode:mode,score,staleSource:false,
+  }));
   return {mode,queryFingerprint:sha(`${scope.userId}:${normalize(input.query)}`),keywordReadiness:'current',vectorReadiness:mode==='hybrid'?'current':'unavailable',vectorStatus:mode==='hybrid'?'ready':'unavailable',contentCursor,results};
-  });
  }
  async createContentAssetRelation(scope:Scope,id:string,input:{targetContentAssetId:string;relationType:string;rationale:string},key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.create',key,{id,...input},async()=>{if(!['references','supports','contradicts','related'].includes(input.relationType)||input.targetContentAssetId===id)throw new DomainError(400,'RELATION_INVALID');const ok=await tx.query("SELECT asset.content_asset_id FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",[[id,input.targetContentAssetId],scope.userId]);if(ok.rowCount!==2)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');const rid=randomUUID();await tx.query('INSERT INTO content_asset_relations(relation_id,user_id,source_content_asset_id,target_content_asset_id,relation_type,rationale,etag) VALUES($1,$2,$3,$4,$5,$6,$7)',[rid,scope.userId,id,input.targetContentAssetId,input.relationType,input.rationale,`"relation-${rid}-1"`]);return {relationId:rid,relationType:input.relationType,origin:'explicit',source:{contentAssetId:id,part:'raw'},target:{contentAssetId:input.targetContentAssetId,part:'raw'},rationale:input.rationale,version:1,etag:`"relation-${rid}-1"`};});});}
  async deleteContentAssetRelation(scope:Scope,rid:string,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.delete',key,{rid,ifMatch},async()=>{const r=await tx.query('DELETE FROM content_asset_relations WHERE relation_id=$1 AND user_id=$2 AND etag=$3 RETURNING relation_id,source_content_asset_id,target_content_asset_id',[rid,scope.userId,ifMatch]);if(!r.rowCount)throw new DomainError(412,'RELATION_REVISION_MISMATCH');return {eventId:randomUUID(),cursor:String((await tx.query('SELECT coalesce(next_cursor,0) c FROM account_content_state WHERE user_id=$1',[scope.userId])).rows[0]?.c??0),operationId:randomUUID(),occurredAt:new Date().toISOString(),objectKind:'content_asset_relation',objectId:rid,changeType:'deleted',tombstone:true,resourcePinDelta:{added:[],released:[]}};});});}

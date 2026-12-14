@@ -59,7 +59,7 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | rag_operations_total | operation, outcome | 查询入口使用 `content_asset_query` 或 `file_query`，模型尝试使用 `embedding_attempt`，结果为 `success` 或 `failure`。文档查询覆盖文件及独立文本。 |
 | rag_operation_duration_seconds | operation, outcome | 对应查询/嵌入尝试耗时；不能把查询和内部嵌入次数相加当作用户检索次数 |
 | rag_fallbacks_total | reason | 每次查询发生 rerank 降级记一次；timeout/error/invalid_response |
-| rag_query_limits_total | reason | 每个请求的同一类限制记一次，可同时记录不同限制。overload 为准入溢出，deadline 为检索截止，disconnect 为连接断开，origin_bytes 为正文或清单字节受限，images 为可选图片预览受限 |
+| rag_query_limits_total | reason | 每个请求的同一类限制记一次，可同时记录不同限制。overload 为准入溢出，deadline 为检索截止，disconnect 为连接断开，origin_bytes 为正文或清单字节受限，images 为可选图片预览受限，recall_window 为满窗且不足所需结果，recall_budget 为补位候选、来源读取或剩余时间受限 |
 | stream_sessions_total | kind, outcome | 状态流关闭一次；completed/client_abort/error/timeout/shutdown/backpressure/cancelled |
 | stream_duration_seconds | kind, outcome | 状态流连接生命周期 |
 | stream_first_event_seconds | kind | 第一条状态数据被传输层接收的等待；非客户端 ACK，不含心跳 |
@@ -69,7 +69,7 @@ Task 延后继续、回滚、未知外部结果不伪造处理完成；重试尝
 
 Outbox 的两项 Gauge 与任务积压共用同一快照，按环境和服务取 max。Worker 执行槽按实例求和。Redis 排队只统计首次消费且成功领取的任务，跨节点时钟倒序的样本跳过。声纹的 PostgreSQL 直领路径记录执行耗时。
 
-资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。RAG 查询日志使用 `event="rag.query.finished"`，按 `sourceType` 区分资产和资料，同时记录状态码、分阶段耗时、重排降级、已读回源字节和限制原因。资产列表搜索也计入 `content_asset_query`。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
+资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。RAG 查询日志使用 `event="rag.query.finished"`，按 `sourceType` 区分资产和资料。资产列表入口加 `entry="content_asset_search"`，同样记录状态码、分阶段耗时、重排降级、已读回源字节和限制原因。日志中的 `recall` 记录索引范围、轮次、累计请求的候选位和停止原因。累计候选位包含扩窗请求的重复前缀。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
 
 资产分块计划提交后记录 `event="rag.index.planned"`，其中 `chunkCount` 是总分块数，`reusedChunkCount` 是从已发布索引复用的分块数。恢复已有分块计划时沿用原先这条记录。用同一 `traceId` 查找 Worker 的 `event="http.client.completed"` 和 `dependency="embedding"`。其中 `inputChunkCount` 是该次百炼文档请求送出的分块数，重试各记一次。这些计数与正文分离，便于查阅。
 

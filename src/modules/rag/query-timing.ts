@@ -1,11 +1,12 @@
 import { performance } from 'node:perf_hooks';
 import type { EmbeddingAttempt } from '../../integrations/embedding.js';
 import type { RerankFallback } from './search.js';
+import type { RecallStop } from './recall-window.js';
 import type { ApplicationMetrics } from '../../plugins/metrics.js';
 import { tracedOperation } from '../../observability/telemetry.js';
 
 export type QueryStage = 'auth' | 'admission' | 'pg_scope' | 'index_ready' | 'embedding' | 'index_search' | 'pg_hydrate' | 'rerank' | 'pg_recheck' | 'images';
-type QueryLimit = 'overload' | 'deadline' | 'disconnect' | 'origin_bytes' | 'images';
+type QueryLimit = 'overload' | 'deadline' | 'disconnect' | 'origin_bytes' | 'images' | 'recall_window' | 'recall_budget';
 type QueryMetrics=Pick<ApplicationMetrics,'recordRagStage'|'recordRagOperation'|'recordRagFallback'|'recordRagLimit'>;
 
 /** One per request; no query, content, user identifiers or credentials. */
@@ -14,6 +15,10 @@ export class SearchQueryTiming {
   private readonly durations: Partial<Record<QueryStage, number>> = {};
   private readonly limits = new Set<QueryLimit>();
   originBytes = 0;
+  recallScope?: 'account' | 'source_ids' | 'workspace' | 'empty';
+  recallRounds = 0;
+  recallCandidates = 0;
+  recallStop?: RecallStop;
   limited(reason: QueryLimit) { this.limits.add(reason); }
   readonly embeddingAttempts: EmbeddingAttempt[] = [];
   fallback?: RerankFallback;
@@ -24,7 +29,8 @@ export class SearchQueryTiming {
   }
   snapshot() {
     return { totalMs: performance.now() - this.startedAt, stages: { ...this.durations }, embeddingAttempts: this.embeddingAttempts.map(attempt => ({ ...attempt })), embeddingAttemptCount:this.embeddingAttempts.length,rerankFallback: this.fallback ?? null,rerankFallbackCount:this.fallback?1:0,
-      limits: [...this.limits], originBytes: this.originBytes };
+      limits: [...this.limits], originBytes: this.originBytes,
+      recall: {scope:this.recallScope??null,rounds:this.recallRounds,requestedCandidates:this.recallCandidates,stop:this.recallStop??null} };
   }
   serverTiming(): string {
     return [...Object.entries(this.durations).map(([stage, duration]) => `${stage};dur=${duration.toFixed(2)}`),

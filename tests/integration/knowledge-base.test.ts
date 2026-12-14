@@ -459,6 +459,148 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assets.deleteFolder(f.scope,folder.folderId,deletedFolder.etag,randomUUID(),true);
   expect((await filtered()).results.map(hit=>hit.ownerRef.id)).toEqual([f.contentAsset.contentAssetId]);
  });
+ it('RAG selection: pushes the complete authorized folder and tag set past the 1000-point window',async()=>{
+  const {scope}=await fixture(), foreign=await fixture();
+  const folder=await assets.createFolder(scope,{displayName:'Narrow'},randomUUID());
+  const raw='selectiveneedle authorized evidence';
+  const asset=await assets.createContentAsset(scope,{title:'Eligible',folderId:folder.folderId,parts:{raw}},randomUUID());
+  const tags=await assets.contentAssetTags(scope,asset.contentAssetId);
+  const tagged=await assets.replaceContentAssetTags(scope,asset.contentAssetId,['Narrow'],tags.tagEtag,randomUUID());
+  const build=await runContentAsset(asset.contentAssetId);
+  const {point_id}=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
+  const crowded=Array.from({length:1000},(_,i)=>({chunkKey:'unmatched-'+i,score:1001-i}));
+  const recall=(options:SearchOptions)=>options.filter?.sourceIds?.includes(asset.contentAssetId)
+   ?[{chunkKey:point_id,score:1002},...crowded].slice(0,options.limit):crowded.slice(0,options.limit);
+  const search=vi.fn(async (_vector:readonly number[],options:SearchOptions)=>recall(options));
+  const searchKeyword=vi.fn(async (_query:string,options:SearchOptions)=>recall(options));
+  const index=vi.fn(()=>({...mockKnowledgeIndex(),search,searchKeyword}));
+  const embed=vi.fn(async()=>[Array<number>(1024).fill(1)]);
+  const query=new RagQueryService(pool,config,{index,embedding:{model:'fixture',dimensions:1024,embed}});
+  const app=new ContentAssetService(pool,config.appTokenSecret!,config,query);
+  const input={query:'selectiveneedle',mode:'hybrid',limit:2,folderIds:[folder.folderId],tagIds:[tagged.tags[0]!.tagId]};
+  try{
+   expect((await app.search(foreign.scope,input)).results).toEqual([]);
+   expect(embed).not.toHaveBeenCalled();expect(index).not.toHaveBeenCalled();
+   expect((await app.search(scope,input)).results.map(hit=>hit.ownerRef.id)).toEqual([asset.contentAssetId]);
+   expect(search).toHaveBeenCalledTimes(1);
+   expect(search).toHaveBeenCalledWith(expect.any(Array),expect.objectContaining({filter:{sourceIds:[asset.contentAssetId]}}));
+   expect(searchKeyword).toHaveBeenCalledExactlyOnceWith('selectiveneedle',expect.objectContaining({filter:{sourceIds:[asset.contentAssetId]}}));
+  }finally{await query.close();}
+ });
+ it('RAG selection: uses all 256 authorized IDs and falls back on count or filter bytes without truncating',async()=>{
+  const {scope}=await fixture();
+  const folder=await assets.createFolder(scope,{displayName:'Bounded selection'},randomUUID());
+  const asset=await assets.createContentAsset(scope,{title:'Indexed',folderId:folder.folderId,parts:{raw:'boundneedle'}},randomUUID());
+  const build=await runContentAsset(asset.contentAssetId);
+  const hit=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
+  const milvus=process.env.TEST_MILVUS_ADDRESS?requireIndexKind(factory(build.snapshot),'hybrid'):undefined;
+  const searchKeyword=vi.fn(async (term:string,options:SearchOptions)=>{
+   expect(options.scope).toEqual({userId:scope.userId,accountWide:true});
+   if(milvus)return milvus.searchKeyword(term,options);
+   return options.filter?.sourceIds&&!options.filter.sourceIds.includes(asset.contentAssetId)?[]:[{chunkKey:hit.point_id,score:1}];
+  });
+  const index=()=>({...mockKnowledgeIndex(),searchKeyword});
+  const query=new RagQueryService(pool,config,{index}),short=new RagQueryService(pool,config,{index,limits:{assetFilterBytes:40}});
+  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['manual']}} as const;
+  const run=(service:RagQueryService)=>service.query(scope,{...input,filters:{...input.filters,folderIds:[...input.filters.folderIds],sourceKinds:[...input.filters.sourceKinds]}});
+  const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id)
+   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2 FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
+  try{
+   expect((await run(short)).results[0]?.documentKey).toBe(asset.contentAssetId);
+   expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toBeUndefined();
+   await insert(255);
+   expect((await run(query)).results[0]?.documentKey).toBe(asset.contentAssetId);
+   expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toHaveLength(256);
+   expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toContain(asset.contentAssetId);
+   await insert(1);
+   expect((await run(query)).results[0]?.documentKey).toBe(asset.contentAssetId);
+   expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toBeUndefined();
+   expect(searchKeyword).toHaveBeenCalledTimes(3);
+  }finally{await Promise.all([query.close(),short.close(),milvus?.close()]);}
+ });
+ it('RAG selection: refills distinct assets behind the first twenty chunks of one source',async()=>{
+  const {scope}=await fixture();
+  const body='distinctneedle in the canonical body';
+  const sources=await Promise.all(['Long','Other','Third'].map(async title=>{
+   const asset=await assets.createContentAsset(scope,{title,parts:{raw:body}},randomUUID());
+   const build=await runContentAsset(asset.contentAssetId);
+   const {point_id}=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
+   return {asset,build,point_id};
+  }));
+  const long=sources[0]!;
+  await root.query(`INSERT INTO kb_content_asset_hybrid_chunks(build_id,ordinal,point_id,source_start,source_end,core_start,core_end,
+    input_hash,token_count,content_hash,char_count,index_status)
+    SELECT build_id,n,'long-extra-'||n,source_start,source_end,core_start,core_end,input_hash,token_count,content_hash,char_count,'ready'
+    FROM kb_content_asset_hybrid_chunks CROSS JOIN generate_series(1,19) n WHERE build_id=$1 AND ordinal=0`,[long.build.id]);
+  await root.query('UPDATE kb_content_asset_hybrid_builds SET chunk_count=20 WHERE id=$1',[long.build.id]);
+  const ids=[long.point_id,...Array.from({length:19},(_,i)=>'long-extra-'+(i+1)),...sources.slice(1).map(source=>source.point_id)];
+  let deleteDuringRefill=false;
+  const searchKeyword=vi.fn(async (_query:string,options:SearchOptions)=>{
+   if(deleteDuringRefill&&options.limit===40)
+    await assets.deleteContentAsset(scope,long.asset.contentAssetId,long.asset.etag,randomUUID());
+   return ids.slice(0,options.limit).map((chunkKey,i)=>({chunkKey,score:ids.length-i}));
+  });
+  const query=new RagQueryService(pool,config,{index:()=>({...mockKnowledgeIndex(),searchKeyword})});
+  const app=new ContentAssetService(pool,config.appTokenSecret!,config,query);
+  try{
+   expect((await app.search(scope,{query:'distinctneedle',limit:3})).results.map(hit=>hit.ownerRef.id)).toEqual(sources.map(source=>source.asset.contentAssetId));
+   expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([20,40]);
+   expect((await query.query(scope,{query:'distinctneedle',mode:'keyword',topK:3})).results.map(hit=>hit.documentKey)).toEqual(Array(3).fill(long.asset.contentAssetId));
+   deleteDuringRefill=true;
+   expect((await app.search(scope,{query:'distinctneedle',limit:2})).results.map(hit=>hit.ownerRef.id))
+    .toEqual(sources.slice(1).map(source=>source.asset.contentAssetId));
+  }finally{await query.close();}
+ });
+ it('RAG selection: an edit at the final display read cannot pair new metadata with an old raw hit',async()=>{
+  const f=await create('revisionneedle old raw evidence');await runContentAsset(f.contentAsset.contentAssetId);
+  let changed=false;
+  const searchPool=new Proxy(pool,{get(target,property){
+   if(property==='connect')return async()=>{
+    const connection=await pool.connect();
+    return new Proxy(connection,{get(client,key){
+     if(key==='query')return async (statement:string,...args:unknown[])=>{
+      if(!changed&&statement.includes('asset.title')){
+       changed=true;
+       await assets.updateContentAsset(f.scope,f.contentAsset.contentAssetId,
+        {title:'New title',parts:{raw:'replacement raw evidence'}},f.contentAsset.etag,randomUUID());
+      }
+      return Reflect.apply(client.query,client,[statement,...args]);
+     };
+     const value=Reflect.get(client,key);
+     return typeof value==='function'?value.bind(client):value;
+    }});
+   };
+   return Reflect.get(target,property);
+  }});
+  const query=new RagQueryService(searchPool,config,{index:factory});
+  const app=new ContentAssetService(searchPool,config.appTokenSecret!,config,query);
+  try{
+   const result=await app.search(f.scope,{query:'revisionneedle'});
+   expect(changed).toBe(true);expect(result.results).toEqual([]);
+  }finally{await query.close();}
+ });
+ it('RAG selection: deletion during preview fills the vacated hit with checked evidence',async()=>{
+  const {scope}=await fixture(),imageId=randomUUID();
+  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[imageId,scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
+  const first=await imageAssets.createContentAsset(scope,{title:'Removed',parts:{raw:`previewrefill ![图](asset://${imageId})`}},randomUUID());
+  const fallback=await assets.createContentAsset(scope,{title:'Replacement',parts:{raw:'previewrefill valid second asset'}},randomUUID());
+  const builds=await Promise.all([runContentAsset(first.contentAssetId),runContentAsset(fallback.contentAssetId)]);
+  const hits=await Promise.all(builds.map(async (build,i)=>{
+   const {point_id}=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
+   return {chunkKey:point_id,score:2-i};
+  }));
+  const resolveImages=vi.fn(async()=>{
+   await imageAssets.deleteContentAsset(scope,first.contentAssetId,first.etag,randomUUID());
+   return new Map();
+  });
+  const service=new RagQueryService(pool,config,{index:()=>({...mockKnowledgeIndex(),searchKeyword:async()=>hits}),resolveImages});
+  try{
+   expect((await service.query(scope,{query:'previewrefill',mode:'keyword',assetMode:'links',topK:1})).results)
+    .toEqual([expect.objectContaining({documentKey:fallback.contentAssetId,content:'previewrefill valid second asset'})]);
+   expect(resolveImages).toHaveBeenCalledTimes(1);
+  }finally{await service.close();}
+ });
  it('requires trusted user/session scope and rejects retired credentials for the Agent contract',async()=>{
   const f=await create();await runContentAsset(f.contentAsset.contentAssetId);
   const api=await buildApiServer({config,ragQueryDependencies:{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:async t=>kbEmbedding(config,snapshotForSource(config,'content_asset','markdown')).embed(t)}}});
@@ -847,12 +989,13 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await query({assetKinds:['audio'],from:day2,to:day2})).results).toHaveLength(1);
   const calls=embeddings.mock.calls.length;
   await assets.updateContentAsset(f.scope,audio.contentAssetId,{title:'new title'},audio.etag,randomUUID());
+  const updated=(await root.query('SELECT updated_at FROM content_assets WHERE content_asset_id=$1',[audio.contentAssetId])).rows[0]!.updated_at.toISOString();
+  expect((await query({assetKinds:['audio'],from:updated,to:updated})).results).toHaveLength(1);
   const refresh=(await root.query(`SELECT t.id FROM tasks t JOIN task_inputs i ON i.id=t.input_id
    WHERE t.user_id=$1 AND i.body=$2`,[f.scope.userId,JSON.stringify({refreshAssetId:audio.contentAssetId})])).rows[0]!;
   const attempt=await engine.claim(refresh.id,randomUUID());const result=await jobs.execute(attempt!);
   expect(await engine.finish(attempt!,result.digest,result.bytes)).toBe(true);
   expect(embeddings.mock.calls).toHaveLength(calls);
-  const updated=(await root.query('SELECT updated_at FROM content_assets WHERE content_asset_id=$1',[audio.contentAssetId])).rows[0]!.updated_at.toISOString();
   expect((await query({assetKinds:['audio'],from:updated,to:updated})).results).toHaveLength(1);
   expect((await query({assetKinds:['audio'],from:day2,to:day2})).results).toEqual([]);
  });

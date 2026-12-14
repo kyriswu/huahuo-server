@@ -6,6 +6,8 @@ import { digest } from '../../src/lib/crypto.js';
 import type { HybridIndex, KeywordIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
 import { RagQueryService } from '../../src/modules/rag/query-service.js';
+import { RecallWindows } from '../../src/modules/rag/recall-window.js';
+import { SearchQueryTiming } from '../../src/modules/rag/query-timing.js';
 import { fuseRankedRecall, type RerankAdapter } from '../../src/modules/rag/search.js';
 import { config } from '../helpers.js';
 
@@ -138,11 +140,58 @@ it.each([{workspaceIds:[]},{workspaceIds:[randomUUID()]}])(
  const factory=vi.fn(()=>index);
  const service=new RagQueryService(pool,config(),{index:factory});
  try{
-  const result=await service.query(scope,{query:'needle',sourceType:'file'});
+  const timing=new SearchQueryTiming();
+  const result=await service.query(scope,{query:'needle',sourceType:'file'},timing);
   expect(result.results).toEqual([]);
   if(!workspaceIds.length)expect(factory).not.toHaveBeenCalled();
   const limits=workspaceIds.length?[20,40,80,160,320,640,1000]:[];
   expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual(limits);
-  expect(candidateBatches).toEqual(limits);
+  expect(candidateBatches).toEqual(limits.map((limit,i)=>limit-(limits[i-1]??0)));
+  expect(timing.snapshot().recall).toMatchObject(workspaceIds.length
+   ?{scope:'workspace',rounds:7,requestedCandidates:2260,stop:'window'}
+   :{scope:'empty',rounds:0,requestedCandidates:0});
  }finally{await service.close();}
+});
+
+it('expands only the full branch and enforces one cumulative candidate budget',async()=>{
+ const windows=new RecallWindows([{kind:'dense',size:31},{kind:'keyword',size:31}]);
+ const recall=vi.fn(async (kind:'dense'|'keyword',size:number)=>Array.from({length:kind==='dense'?1:size},
+  (_,i)=>({chunkKey:kind+'-'+i,score:size-i})));
+ expect(await windows.advance(recall)).toBeUndefined();
+ expect(await windows.advance(recall)).toBeUndefined();
+ expect(recall.mock.calls).toEqual([['dense',31],['keyword',31],['keyword',62]]);
+ expect(windows.hits().map(branch=>branch.length)).toEqual([1,62]);
+ const both=new RecallWindows([{kind:'dense',size:31},{kind:'keyword',size:31}]);
+ const full=async (_kind:'dense'|'keyword',size:number)=>Array.from({length:size},(_,i)=>({chunkKey:String(i),score:size-i}));
+ let stop=await both.advance(full);
+ while(!stop)stop=await both.advance(full);
+ expect(stop).toBe('candidate_budget');
+ expect(both.requestedCandidates).toBe(3906);
+});
+
+it('hydrates each new point only once when both hybrid branches fill their windows but PG rejects all hits',async()=>{
+ const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
+ const batches:string[][]=[];
+ const query=async (statement:string,values:unknown[]=[])=>{
+  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
+  if(statement.includes('AS chunk'))batches.push(values[3] as string[]);
+  return {rows:[],rowCount:0};
+ };
+ const pool={connect:async()=>Object.assign(new EventEmitter(),{query,release(){}})} as unknown as pg.Pool;
+ const recall=(branch:string,size:number)=>Array.from({length:size},(_,i)=>({chunkKey:branch+'-'+i,score:1000-i}));
+ const search=vi.fn(async (_vector:readonly number[],options:SearchOptions)=>recall('dense',options.limit));
+ const searchKeyword=vi.fn(async (_term:string,options:SearchOptions)=>recall('keyword',options.limit));
+ const index:HybridIndex={kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},
+  search,searchKeyword,hybridSearch:async()=>[]};
+ const queryService=new RagQueryService(pool,config(),{index:()=>index,embedding:{model:'fixture',dimensions:1024,embed:async()=>[Array<number>(1024).fill(1)]}});
+ const timing=new SearchQueryTiming();
+ try{
+  expect((await queryService.query(scope,{query:'no authorized hit',mode:'hybrid',topK:1},timing)).results).toEqual([]);
+  expect(search).toHaveBeenCalledTimes(7);expect(searchKeyword).toHaveBeenCalledTimes(7);
+  expect(batches).toHaveLength(7);
+  const candidates=batches.flat();
+  expect(candidates).toHaveLength(2000);
+  expect(new Set(candidates).size).toBe(candidates.length);
+  expect(timing.snapshot()).toMatchObject({recall:{requestedCandidates:4520,stop:'window'},limits:['recall_window']});
+ }finally{await queryService.close();}
 });

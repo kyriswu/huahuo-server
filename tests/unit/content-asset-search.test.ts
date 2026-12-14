@@ -3,78 +3,63 @@ import { EventEmitter } from 'node:events';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
-import { RagQueryService, type RagQueryInput } from '../../src/modules/rag/query-service.js';
-import { assertScope, transaction, type Scope } from '../../src/modules/identity/store.js';
+import { RagQueryService, type AssetSearchMatch } from '../../src/modules/rag/query-service.js';
+import { SearchQueryTiming } from '../../src/modules/rag/query-timing.js';
 import { config } from '../helpers.js';
 
-const [a,b,c]=[randomUUID(),randomUUID(),randomUUID()] as const;
 const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
-function fixture(hits:Record<string,unknown>[], assetIds:string[], sessionValid=true){
+const updatedAt=new Date('2026-01-01');
+function fixture(matches?:AssetSearchMatch[],sessionValid=true){
  const sql=vi.fn(async (statement:string, values:unknown[]=[])=>{
-  let rows:unknown[]=[];
-  if(statement.includes('FROM user_sessions'))rows=sessionValid?[{id:scope.sessionId}]:[];
-  else if(statement.includes('SELECT asset.content_asset_id,asset.title')){
-   expect(statement).toContain("asset.user_id=$2 AND asset.state='active'");
-   expect(values[1]).toBe(scope.userId);
-   rows=assetIds.filter(id=>(values[0] as string[]).includes(id)).map(id=>({
-    content_asset_id:id,title:id,updated_at:new Date('2026-01-01'),
-   }));
-  }else if(statement.includes('SELECT next_cursor FROM account_content_state')){
-   expect(values).toEqual([scope.userId]);
-   rows=[{next_cursor:'42'}];
-  }else if(!['BEGIN','COMMIT','ROLLBACK'].includes(statement)&&!statement.includes("set_config('statement_timeout'"))throw new Error('UNEXPECTED_SQL: '+statement);
-  return {rows,rowCount:rows.length};
+  const result=(rows:unknown[])=>({rows,rowCount:rows.length});
+  if(statement.includes('FROM user_sessions'))return result(sessionValid?[{id:scope.sessionId}]:[]);
+  if(statement.includes('SELECT next_cursor FROM account_content_state')){
+   expect(values).toEqual([scope.userId]);return result([{next_cursor:'42'}]);
+  }
+  if(['BEGIN','COMMIT','ROLLBACK'].includes(statement)||statement.includes("set_config('statement_timeout'"))return result([]);
+  throw new Error('UNEXPECTED_SQL: '+statement);
  });
- const pool={query:sql,connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
- const settings=config(), rag=new RagQueryService(pool,settings);
- const recalled={query:'查找正文',mode:'hybrid' as const,results:hits};
- const recall=vi.fn<(scope:Scope,input:RagQueryInput)=>Promise<typeof recalled>>(async()=>recalled);
- const withRequest=rag.withRequest.bind(rag);
- vi.spyOn(rag,'withRequest').mockImplementation((s,timing,signal,run)=>withRequest(s,timing,signal,request=>run({
-  ...request,query:async input=>{await transaction(pool,tx=>assertScope(tx,s),request.budget);return recall(s,input);},
- })));
+ const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
+ const settings=config();
+ const index=vi.fn(()=>{throw new Error('UNEXPECTED_INDEX');});
+ const rag=new RagQueryService(pool,settings,{index});
+ const searchAssets=vi.spyOn(rag,'searchAssets');
+ if(matches)searchAssets.mockResolvedValue({results:matches,contentCursor:'42'});
  const service=new ContentAssetService(pool,'test',settings,rag);
  const search=(input:Partial<Parameters<ContentAssetService['search']>[1]>={})=>
   service.search(scope,{query:'查找正文',...input});
- const titleQueries=()=>sql.mock.calls.filter(([statement])=>statement.includes('SELECT asset.content_asset_id,asset.title'));
- return {search,recall,sql,titleQueries};
+ return {search,searchAssets,index,sql};
 }
 
-it('returns the first hit for each asset in RAG order, using one title lookup',async()=>{
- const f=fixture([
-  {documentKey:a,revisionId:'first',rerankScore:0,rrfScore:0.6},
-  {documentKey:a,revisionId:'duplicate',rerankScore:0.1},
-  {documentKey:b,revisionId:'second',rrfScore:0.4},
- ],[b,a]);
+it('maps verified asset matches in recall order with their display revision and score',async()=>{
+ const a=randomUUID(),b=randomUUID();
+ const f=fixture([{id:a,revisionId:'first',title:'甲',updatedAt,score:0},{id:b,revisionId:'second',title:'乙',updatedAt,score:0.4}]);
  const result=await f.search({mode:'hybrid'});
- expect(result.results.map(hit=>[hit.ownerRef.id,hit.revisionId,hit.score])).toEqual([[a,'first',0],[b,'second',0.4]]);
- expect(f.titleQueries()).toHaveLength(1);
- expect(f.titleQueries()[0]?.[1]).toEqual([[a,b],scope.userId]);
-});
-
-it('leaves missing assets out and keeps keyword mode and the account cursor',async()=>{
- const f=fixture([
-  {documentKey:a,revisionId:'a',keywordScore:3},
-  {documentKey:b,revisionId:'missing',keywordScore:2},
-  {documentKey:c,revisionId:'c',keywordScore:0},
- ],[c,a]);
- const result=await f.search();
- expect(f.recall).toHaveBeenCalledWith(scope,expect.objectContaining({mode:'keyword',sourceType:'content_asset'}));
- expect(result.results.map(hit=>[hit.ownerRef.id,hit.score])).toEqual([[a,3],[c,0]]);
+ expect(result.results).toEqual([
+  {ownerRef:{kind:'content_asset',id:a},revisionId:'first',title:'甲',updatedAt:updatedAt.toISOString(),part:'raw',path:'content-assets/'+a+'.md',matchMode:'hybrid',score:0,staleSource:false},
+  {ownerRef:{kind:'content_asset',id:b},revisionId:'second',title:'乙',updatedAt:updatedAt.toISOString(),part:'raw',path:'content-assets/'+b+'.md',matchMode:'hybrid',score:0.4,staleSource:false},
+ ]);
  expect(result.contentCursor).toBe('42');
+ expect(f.sql).not.toHaveBeenCalled();
 });
 
-it.each([{}, {contentAssetParts:['outline']}])('skips title lookup with no eligible hit (%j)',async input=>{
- const f=fixture([],[]);
+it('passes the parsed selection to the shared budget and defaults to keyword asset search',async()=>{
+ const f=fixture([]),folderIds=[randomUUID()];
+ await f.search({folderIds,limit:2});
+ expect(f.searchAssets).toHaveBeenCalledExactlyOnceWith(scope,
+  {query:'查找正文',mode:'keyword',topK:2,filters:{query:'查找正文',folderIds,limit:2}},expect.any(SearchQueryTiming),undefined);
+});
+
+it.each([{contentAssetParts:['outline']},{ownerKinds:['unsupported']}])('only authorizes and reads the cursor for an incompatible selection (%j)',async input=>{
+ const f=fixture();
  const result=await f.search(input);
  expect(result).toMatchObject({contentCursor:'42',results:[]});
- expect(f.titleQueries()).toHaveLength(0);
- expect(f.sql.mock.calls.filter(([sql])=>sql==='BEGIN')).toHaveLength('contentAssetParts' in input?1:2);
+ expect(f.index).not.toHaveBeenCalled();
+ expect(f.sql.mock.calls.filter(([sql])=>sql==='BEGIN')).toHaveLength(1);
 });
 
-it('rejects an expired session before recall or the title lookup',async()=>{
- const f=fixture([{documentKey:a}],[a],false);
+it('rejects an expired session before consulting the index',async()=>{
+ const f=fixture(undefined,false);
  await expect(f.search()).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
- expect(f.recall).not.toHaveBeenCalled();
- expect(f.titleQueries()).toHaveLength(0);
+ expect(f.index).not.toHaveBeenCalled();
 });

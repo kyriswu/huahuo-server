@@ -25,6 +25,9 @@ export interface KbPublishedBuild extends Pick<KbBuild,
   source_bytes?: number | null;
   source_uri?: string | null;
   chunk?: KbPublishedChunk;
+  asset_title?: string;
+  asset_updated_at?: Date;
+  asset_cursor?: string;
 }
 
 export interface KbPublishedChunk {
@@ -40,8 +43,8 @@ type BuildLookup = {
   input: KbBuildFilters;
   snapshot: Pick<KbSnapshot, 'target' | 'indexLayout'>;
 } & (
-  | { pointIds: readonly string[]; ids?: never; bodyByteLimit?: never }
-  | { ids: readonly string[]; pointIds?: never; bodyByteLimit?: number }
+  | { pointIds: readonly string[]; ids?: never; bodyByteLimit?: never; assetView?: never }
+  | { ids: readonly string[]; pointIds?: never; bodyByteLimit?: number; assetView?: true }
 );
 
 export const documentSourceTypes = ['file', 'text'] as const;
@@ -49,6 +52,54 @@ const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.user_id=b.
   LEFT JOIN rag_ingestion_versions v ON b.source_type='file' AND v.id=b.source_id AND v.user_id=b.user_id AND v.workspace_id=b.workspace_id AND v.content_hash=b.source_revision AND v.active AND v.deleted_at IS NULL AND v.status='SUCCEEDED'
   LEFT JOIN text_ingestion_jobs j ON b.source_type='text' AND j.id=b.source_id AND j.created_by=b.user_id AND j.workspace_id=b.workspace_id AND j.content_hash=b.source_revision AND j.ingest_status='success'`;
 const visibleDocument = '(v.id IS NOT NULL OR j.id IS NOT NULL)';
+const maxAssetRecallIds = 256;
+const currentAsset = "asset.state='active' AND asset.processing_status='ready'";
+
+function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
+  const { folderIds, sourceKinds, tagIds, assetKinds, from, to, timeField } = filters ?? {};
+  const timestamp = timeField === 'created_at' ? 'asset.created_at' : 'asset.updated_at';
+  let sql = '';
+  if (folderIds?.length) sql += ` AND asset.folder_id=ANY($${values.push(folderIds)}::uuid[])
+    AND EXISTS(SELECT 1 FROM asset_folders f WHERE f.folder_id=asset.folder_id AND f.user_id=asset.user_id AND f.state='active')`;
+  if (sourceKinds?.length) sql += ` AND asset.source_kind=ANY($${values.push(sourceKinds)}::text[])`;
+  if (tagIds?.length) sql += ` AND EXISTS(SELECT 1 FROM content_asset_tags membership
+    JOIN asset_tags tag ON tag.tag_id=membership.tag_id AND tag.user_id=asset.user_id
+    WHERE membership.content_asset_id=asset.content_asset_id AND membership.tag_id=ANY($${values.push(tagIds)}::uuid[]))`;
+  if (assetKinds?.length) sql += ` AND asset.asset_kind=ANY($${values.push(assetKinds)}::text[])`;
+  if (from) sql += ` AND date_trunc('milliseconds',${timestamp}) >= $${values.push(new Date(from).toISOString())}::timestamptz`;
+  if (to) sql += ` AND date_trunc('milliseconds',${timestamp}) <= $${values.push(new Date(to).toISOString())}::timestamptz`;
+  return sql;
+}
+
+/** undefined means the index must use the authorized account scope. An empty array proves no asset matches. */
+export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, input: KbBuildFilters,
+  expressionBytes: number, budget: TransactionBudget): Promise<string[] | undefined> {
+  return transaction(pool, async tx => {
+    await assertScope(tx, scope);
+    const filters = input.filters;
+    if (!filters?.folderIds?.length && !filters?.tagIds?.length && !filters?.sourceKinds?.length
+      && !(filters?.timeField !== 'created_at' && (filters?.from || filters?.to))) return undefined;
+    const values: unknown[] = [scope.userId, input.documentKey ?? null, maxAssetRecallIds + 1];
+    const filter = assetFilterSql(filters, values);
+    budget.signal.throwIfAborted();
+    const { rows } = await tx.query<{ id: string }>(`SELECT asset.content_asset_id AS id FROM content_assets asset
+      WHERE asset.user_id=$1 AND ${currentAsset} AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
+      ${filter} LIMIT $3`, values);
+    if (rows.length > maxAssetRecallIds) return undefined;
+    const ids = rows.map(row => row.id).sort();
+    if (ids.length && Buffer.byteLength(`source_id in ${JSON.stringify(ids)}`) > expressionBytes) return undefined;
+    return ids;
+  }, budget);
+}
+
+export async function contentAssetSearchCursor(pool: pg.Pool, scope: Scope, budget: TransactionBudget): Promise<string> {
+  return transaction(pool, async tx => {
+    await assertScope(tx, scope);
+    budget.signal.throwIfAborted();
+    const cursor = await tx.query<{ next_cursor: string }>('SELECT next_cursor FROM account_content_state WHERE user_id=$1', [scope.userId]);
+    return String(cursor.rows[0]?.next_cursor ?? 0);
+  }, budget);
+}
 
 export async function listDocumentWorkspaceIds(pool: pg.Pool, scope: Scope, budget?: TransactionBudget): Promise<string[]> {
   return transaction(pool, async tx => {
@@ -74,7 +125,7 @@ export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documen
 
 export async function listPublishedBuilds(
   pool: pg.Pool, scope: Scope,
-  { sourceType, input, snapshot: { target, indexLayout }, ids, pointIds, bodyByteLimit }: BuildLookup,
+  { sourceType, input, snapshot: { target, indexLayout }, ids, pointIds, bodyByteLimit, assetView }: BuildLookup,
   budget?: TransactionBudget,
 ): Promise<KbPublishedBuild[]> {
   const keys = pointIds ?? ids;
@@ -88,20 +139,10 @@ export async function listPublishedBuilds(
       target.collection, target.database, target.connectionId, indexLayout ?? null, keys.length,
     ];
     let sourceJoin = isAsset
-      ? `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id AND asset.state='active' AND asset.processing_status='ready'
+      ? `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id AND ${currentAsset}
          JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision`
       : documentJoins;
-    if (isAsset) {
-      const { folderIds, sourceKinds, tagIds, assetKinds, from, to, timeField } = input.filters ?? {};
-      const timestampColumn = timeField === 'created_at' ? 'asset.created_at' : 'asset.updated_at';
-      if (folderIds?.length) sourceJoin += ` AND asset.folder_id=ANY($${values.push(folderIds)}::uuid[])
-        AND EXISTS(SELECT 1 FROM asset_folders f WHERE f.folder_id=asset.folder_id AND f.user_id=asset.user_id AND f.state='active')`;
-      if (sourceKinds?.length) sourceJoin += ` AND asset.source_kind=ANY($${values.push(sourceKinds)}::text[])`;
-      if (tagIds?.length) sourceJoin += ` AND EXISTS(SELECT 1 FROM content_asset_tags membership JOIN asset_tags at ON at.tag_id=membership.tag_id AND at.user_id=b.user_id WHERE membership.content_asset_id=asset.content_asset_id AND membership.tag_id=ANY($${values.push(tagIds)}::uuid[]))`;
-      if (assetKinds?.length) sourceJoin += ` AND asset.asset_kind=ANY($${values.push(assetKinds)}::text[])`;
-      if (from) sourceJoin += ` AND date_trunc('milliseconds',${timestampColumn}) >= $${values.push(new Date(from).toISOString())}::timestamptz`;
-      if (to) sourceJoin += ` AND date_trunc('milliseconds',${timestampColumn}) <= $${values.push(new Date(to).toISOString())}::timestamptz`;
-    }
+    if (isAsset) sourceJoin += assetFilterSql(input.filters, values);
     if (pointIds) {
       sourceJoin += ` JOIN ${chunks} c ON c.build_id=b.id AND c.index_status='ready' AND c.point_id=ANY($4::text[])`;
     }
@@ -109,6 +150,9 @@ export async function listPublishedBuilds(
       'point_id',c.point_id,'ordinal',c.ordinal,'source_start',c.source_start,
       'source_end',c.source_end,'content_hash',c.content_hash) AS chunk` : '';
     const sourceProjection = isAsset ? 'asset.content_asset_revision_id::text AS content_asset_revision_id' : 'b.workspace_id';
+    // Display metadata, matched raw revision and cursor share one PostgreSQL statement snapshot.
+    const displayProjection = isAsset && assetView ? `,asset.title AS asset_title,asset.updated_at AS asset_updated_at,
+      coalesce((SELECT next_cursor FROM account_content_state WHERE user_id=$1),0)::text AS asset_cursor` : '';
     let bodyProjection = '';
     if (bodyByteLimit !== undefined) {
       const body = isAsset ? 'p.content_markdown' : 'j.raw_content';
@@ -122,7 +166,7 @@ export async function listPublishedBuilds(
     budget?.signal.throwIfAborted();
     return (await tx.query<KbPublishedBuild>(`
       SELECT b.id,b.source_type,b.source_id,b.source_revision,b.content_hash,b.chunk_count,
-        ${sourceProjection}${bodyProjection}${chunkProjection}
+        ${sourceProjection}${displayProjection}${bodyProjection}${chunkProjection}
       FROM ${builds} b ${sourceJoin}
       WHERE b.user_id=$1 AND b.source_type=ANY($2::text[]) AND ($3::text IS NULL OR b.source_id::text=$3)
         ${pointIds ? '' : 'AND b.id=ANY($4::uuid[])'}

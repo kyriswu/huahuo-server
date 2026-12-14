@@ -218,11 +218,15 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.get('/api/v1/content-assets/:contentAssetId/parts/:part',{preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};return success(await contentAssetPartImageView(storage,scope(req),await contentAssets.contentAssetPart(scope(req),p.contentAssetId,p.part)),req.id);});
  app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(Text(32),{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async(req,reply)=>{
   const timing=new SearchQueryTiming();
+  let statusCode=200;
   try{
    const result=await withRequestCancellation(reply,signal=>contentAssets.search(scope(req),req.body as Parameters<ContentAssetService['search']>[1],signal,timing));
-   timing.record(req.server.metrics,'content_asset',200);
    return success(result,req.id);
-  }catch(error){timing.record(req.server.metrics,'content_asset',error instanceof DomainError?error.statusCode:500);throw error;}
+  }catch(error){statusCode=error instanceof DomainError?error.statusCode:500;throw error;}
+  finally{
+   timing.record(req.server.metrics,'content_asset',statusCode);
+   req.log.info({event:'rag.query.finished',entry:'content_asset_search',sourceType:'content_asset',statusCode,...timing.snapshot()},'RAG query finished');
+  }
  });
  app.get<{Querystring: {cursor?: string}}>('/api/v1/asset-tags', {
   preHandler: guard,
