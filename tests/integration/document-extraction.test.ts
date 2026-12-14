@@ -389,7 +389,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
   }finally{await files.close();await s.close();}
  },10000);
- it.each(['one','nine','long','edited','failed','revoked'] as const)('interprets uploaded image notes before generating the outline (%s)',async mode=>{
+ it.each(['one','nine','long','edited','failed','unclosed','revoked'] as const)('interprets uploaded image notes before generating the outline (%s)',async mode=>{
   const s=await setup('async');
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
   config.agentBaseUrl=baseUrl;
@@ -398,6 +398,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const fileJobs=new AssetFileExtractionJobs(s.workerPool,config,s.storage,assets);
   const expectedTexts=Array.from({length:mode==='one'?1:9},(_,index)=>
    [`图片 ${index+1} `,index%2===0?'公告中的原文':'草地上的小猫',mode==='long'?'长'.repeat(9000):''].join(''));
+  if(mode==='one'||mode==='nine') expectedTexts[0]+=
+   '\n\n## **核心信息提取**\n\n- 第一项\n- `第二项`\n\n> 说明\n\n| 名称 | 数量 |\n| --- | --- |\n| A | 2 |';
+  if(mode==='unclosed') expectedTexts[0]+='\n\n```text\n未闭合';
   const resourceIds:string[]=expectedTexts.map(()=>randomUUID());
   const calls:string[]=[];
   let outlineSource='';
@@ -452,22 +455,25 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    const data=(await detail()).json().data;
    const raw=data.parts.find((part:{part:string})=>part.part==='raw').contentMarkdown as string;
-   if(mode==='edited'||mode==='failed'){
+   if(mode==='edited'||mode==='failed'||mode==='unclosed'){
     expect(outlines).toHaveLength(0);
     expect(data.ocrStatus).toBe(mode==='edited'?undefined:'failed');
     if(mode==='edited')expect(raw).toBe('用户已编辑');
-    else expect(raw).not.toContain('草地上的小猫');
+    else expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(refs.map(()=>'[原图]').join('\n\n'));
     return;
    }
    expect(result).toBeUndefined();
    expect(calls.sort()).toEqual([...resourceIds].sort());
    expect(data.ocrStatus).toBe('succeeded');
+   expect(data.content.format).toBe('markdown');
+   expect(data.content.text).toBe(raw);
    expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(expectedTexts.map(text=>'[原图]\n\n'+text).join('\n\n'));
    expect(outlines).toHaveLength(1);
    await engine.execute(await s.attempt(outlines[0]!.id));
    for(const [index,id] of resourceIds.entries()){
     expect(outlineSource).not.toContain(id);
     expect(outlineSource).toContain(`图片 ${index+1} `);
+    if(mode!=='long')expect(outlineSource).toContain(expectedTexts[index]!);
    }
    expect(outlineSource.length).toBeLessThanOrEqual(50_000);
    expect(generate).toHaveBeenCalledTimes(1);

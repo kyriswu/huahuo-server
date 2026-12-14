@@ -1,6 +1,7 @@
 import { plainText } from '../../lib/link-extraction/index.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
+import { imageNoteMarkdown } from './image-note-markdown.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
@@ -542,7 +543,8 @@ export class ContentAssetService {
   if (!part) return 'superseded';
   const raw=part.content_markdown, images=uploadedNoteImages(raw);
   if (images.length!==texts.length || images.some((photo,index)=>photo.resourceId!==input.resourceIds[index])) return 'superseded';
-  const content=images.map((photo,index)=>raw.slice(photo.nodeStart,photo.nodeEnd)+'\n\n'+plainText(texts[index]!)).join('\n\n');
+  const content=imageNoteMarkdown(images.map(photo=>raw.slice(photo.nodeStart,photo.nodeEnd)),texts);
+  if (content===undefined) return 'failed';
   try { checkContentAssetParts({raw:content}); }
   catch (error) {
    if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
