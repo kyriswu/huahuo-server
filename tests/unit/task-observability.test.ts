@@ -142,8 +142,8 @@ describe('terminal observations follow the actual committed transition',()=>{
 
 it('reuses one low-frequency backlog query and clears empty queue gauges',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-17'));
- const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,age:30,queues:[{queue:'content',pendingCount:3,oldestWaitingSeconds:12.5}],voiceprint:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
-  .mockResolvedValueOnce({rows:[{count:0,age:0,queues:[],voiceprint:[]}]});
+ const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,age:30,queues:[{queue:'content',pendingCount:3,oldestWaitingSeconds:12.5}],dedicated:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
+  .mockResolvedValueOnce({rows:[{count:0,age:0,queues:[],dedicated:[]}]});
  const observeTaskBacklog=vi.fn(),scheduler=createTaskScheduler({query} as unknown as pg.Pool,{publish:async()=>{}},'owner',30000,{recordTaskAttempt:vi.fn(),observeTaskBacklog});
  expect((await scheduler.backlog()).queues.find(row=>row.queue==='content')).toMatchObject({pendingCount:3,oldestWaitingSeconds:12.5});
  await scheduler.backlog();expect(query).toHaveBeenCalledOnce();expect(observeTaskBacklog).toHaveBeenCalledTimes(6);

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { finalizeBusinessFailureTx } from '../modules/tasks/business-finalization.js';
 import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
 import { linkChildSettledSql, resumesLinkImport } from '../modules/content-assets/link-task-continuation.js';
 import { funAsrContinuationSql, funAsrRecoverySql, resumesFunAsr } from '../modules/funasr/task-continuation.js';
@@ -39,6 +40,7 @@ const schedulerDeliveryPolicy: SchedulerDeliveryPolicy = {
       return { state: 'reconciling', redispatch: true };
     return expiredVoiceprint(task);
   },
+  finalizeFailure: finalizeBusinessFailureTx,
   dedicatedBacklog: voiceprintBacklog,
 };
 

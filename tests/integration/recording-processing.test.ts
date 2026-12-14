@@ -18,7 +18,7 @@ import { enqueueRecordingTranscription } from '../../src/modules/funasr/recordin
 import { FunAsrStore, transcriptionQueue } from '../../src/modules/funasr/store.js';
 import { BillingService } from '../../src/modules/billing/service.js';
 import type { TaskRow } from '../../src/modules/tasks/model.js';
-import { finalizeUnsuccessfulTaskTx } from '../../src/modules/tasks/reservations.js';
+import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
 if (!migrationUrl || !/^huahuo_test_/u.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('ISOLATED_TEST_DB_REQUIRED');
@@ -250,7 +250,7 @@ it.each([
     const { rows: [task] } = await tx.query<TaskRow>(`UPDATE tasks SET external_state='none' WHERE id=$1 RETURNING *`,[old.taskId]);
     await tx.query('UPDATE funasr_jobs SET finished_at=clock_timestamp(),error_code=$2 WHERE task_id=$1',[old.taskId,errorCode]);
     await workerAssets.finishAudioTranscription(tx,scope,{assetId,resourceId:audio,rawRevisionId:asset.parts.raw!.partRevisionId,text:null});
-    await finalizeUnsuccessfulTaskTx(tx,task!,{state:'failed',errorCode,retryable:false});
+    await finalizeBusinessFailureTx(tx,task!,{state:'failed',errorCode,retryable:false});
   });
   const eligible={stage:'failed',failedStage:'transcription',errorCode,allowedActions:['retry'],taskId:old.taskId};
   expect((await apiAssets.getContentAsset(scope,assetId)).processing).toMatchObject(eligible);

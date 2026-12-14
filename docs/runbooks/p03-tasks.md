@@ -1,6 +1,6 @@
 # P03 持久任务运行手册
 
-P03 使用 `tasks`、`task_attempts`、`task_outbox`、`task_results`、`task_events` 和 `task_schedule_windows` 作为 PostgreSQL 权威记录。Redis/BullMQ 只保存投递 job，payload 只有 `taskId`。Scheduler 是唯一 Outbox 投递入口；Worker 只消费队列并以 attempt/version/lease CAS 写结果。
+P03 使用 `tasks`、`task_attempts`、`task_outbox`、`task_results` 和 `task_events` 保存普通任务的权威记录。Redis/BullMQ 的普通任务通知只携带 `taskId`。Scheduler 固定一个实例并负责 Outbox 投递。Worker 支持多副本，以 attempt、version 和 lease 校验执行权。
 
 2026-11-18 本地候选：周期投递修复复用最近的 sent Outbox 行和 jobId；已有 waiting/active/delayed job 保留，completed/failed job 重新入队，丢失则重建。真实 retry/continuation 仍是新的业务投递意图。0016 仅禁用无业务动作的默认 maintenance-check-v1，不删除历史，也不影响 Worker 的临时上传清理或通用调度。见[写入优化验收](../acceptance/pg-row-growth-optimization-20261118.md)，未应用到实际环境。
 
@@ -14,7 +14,7 @@ BACKEND_IMAGE=huahuo-server:p03 docker compose --env-file .env up -d --no-build
 
 四个队列固定为 `content`、`ai`、`commercial`、`maintenance`。`WORKER_QUEUES` 可限制 Worker 消费范围；默认并发分别为 2、1、1、1。生产不启用 `ENABLE_DEMO_TASKS`。`POST /api/v1/tasks/demo` 只在开发/测试显式启用，用于验证真实 PG result，不代表 AI/ASR 成功。
 
-Scheduler 使用独立的 `tasks/publisher.ts` 发布队列任务，不导入 Worker 执行器及解析/检索依赖；Worker 消费、任务载荷与投递保留策略不变。Worker/Scheduler 的 Docker 健康检查在启动宽限期内每5秒运行，稳定后每30秒运行，仍检查完整的 `/health/ready`。连续4次失败才标记不健康，通常需约90—120秒再加探针耗时，恢复最多等待一个30秒探测间隔；这不改变1秒任务扫描、租约续期、补投或退出预算。API/Admin仍每5秒检查。`start_interval` 需要 Docker Engine ≥25、Compose ≥2.20.2；实际资源对比与验证边界见[空闲资源优化验收](../acceptance/background-idle-resources.md)。
+Scheduler 通过 `tasks/publisher.ts` 发布队列任务。外部回执与父子任务的续跑资格由业务模块提供。默认禁用的旧维护检查已从应用轮询和消费中退役，链接健康与聊天和临时文件清理各自运行。Worker/Scheduler 的 Docker 健康检查在启动宽限期内每5秒运行，稳定后每30秒运行，仍检查完整的 `/health/ready`。连续4次失败才标记不健康，通常需约90—120秒再加探针耗时，恢复最多等待一个30秒探测间隔；这不改变1秒任务扫描、租约续期、补投或退出预算。API/Admin仍每5秒检查。`start_interval` 需要 Docker Engine ≥25、Compose ≥2.20.2；实际资源对比与验证边界见[空闲资源优化验收](../acceptance/background-idle-resources.md)。
 
 每轮Scheduler清理/扫描/派单共用一份运行配置快照，配置变化从下一轮生效；读取失败时停止本轮并按原间隔重试，不退回默认策略继续派单。新任务在INSERT时保存执行次数上限，`enqueueIntent`仅写Outbox，补投不改写旧任务上限。配置语义与开销见[运行配置](runtime-configuration.md)，本轮验证见[Scheduler配置验收](../acceptance/scheduler-runtime-configuration.md)。
 
@@ -32,7 +32,7 @@ Scheduler 使用独立的 `tasks/publisher.ts` 发布队列任务，不导入 Wo
 
 恢复规则：Worker 租约过期后 Scheduler 将本地任务重新排队；有 `external_state=unknown/submitted` 的任务只进入 `reconciling`，不自动重新调用外部服务。Redis 重启或 job 丢失由 PG 中 pending/sent 时间窗对账补投。旧 attempt 的完成写入若 version/owner/lease 不匹配会被拒绝。
 
-任务终态统一由`tasks/lifecycle.ts`更新状态、版本、租约与事件；该模块不包含计价或扣费规则。Worker在获得行锁后以数据库实时时钟检查租约，过期续租、迟到结果与外部提交意图均被拒绝。Scheduler每轮最多恢复50条，逐任务短事务提交，使用`SKIP LOCKED`支持多实例；异常任务保留原状态，后续任务继续，Outbox修复/派单继续。扫描游标仅在内存中优化轮转，重启后从数据库重新扫描，不承担持久状态。
+任务终态统一由`tasks/lifecycle.ts`更新状态、版本、租约与事件；该模块不包含计价或扣费规则。Worker在获得行锁后以数据库实时时钟检查租约，过期续租、迟到结果与外部提交意图均被拒绝。Scheduler 每轮最多恢复 50 条，逐任务使用短事务提交。遇到已锁定的任务使用 `SKIP LOCKED` 跳过。发生可单独处理的恢复异常时，原任务状态保留，后续恢复和 Outbox 补投继续。扫描游标仅在内存中优化轮转，重启后从数据库重新扫描，不承担持久状态。
 
 恢复拿到任务行锁后，后续每次加锁的等待上限为 50 毫秒，只在该任务的事务内生效。超时会回滚本次恢复，记录 `TASK_RECOVERY_LOCK_TIMEOUT`，同一轮继续处理其他任务并派单。该任务在后续扫描中重试。领域一致性错误与锁等待超时都记录任务 ID 和错误码，并计入 `task_recovery_failures_total`。数据库连接故障和其他未识别的数据库异常仍会使本轮报错。
 

@@ -95,7 +95,16 @@ it('expired worker lease is recovered; stale attempt cannot overwrite new result
  expect(recovered).toMatchObject({state:'queued',attempt_no:1,max_attempts:3,external_state:'none',available:true,lease_until:null});
  const next=await engine.claim(id,randomUUID());expect(next).not.toBeNull();if(!next)throw new Error('RECOVERED_TASK_NOT_CLAIMABLE');
  expect(next.attempt).toBe(2);expect(await engine.finish(old,hash('stale'),5)).toBe(false);expect(await engine.execute(next)).toBe(true);
- expect((await service.detail(a,id)).task.attempt).toBe(2);
+ const settled=await service.detail(a,id),result=await service.result(a,id);
+ expect(settled.task).toMatchObject({attempt:2,state:'succeeded',version:next.version+1});
+ expect(await engine.finish(old,hash('too late'),8)).toBe(false);
+ expect(await service.detail(a,id)).toEqual(settled);
+ expect(await service.result(a,id)).toEqual(result);
+ const attempts=(await root.query('SELECT owner,version,state FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no',[id])).rows;
+ expect(attempts).toEqual([{owner:old.owner,version:old.version,state:'abandoned'},
+  {owner:next.owner,version:next.version,state:'succeeded'}]);
+ expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[id])).rows).toHaveLength(1);
+ console.log(JSON.stringify({test:'T07',task:id,attempts,rejected:true,resultId:settled.task.resultId}));
 });
 it('cancellation fences an active attempt and ends locally after lease; queued cancellation prevents execution',async()=>{
  const id=await create(),attempt=(await engine.claim(id,randomUUID()))!;
@@ -134,9 +143,9 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
  const traceId='queue-original-'+randomUUID(),id=await withTraceId(traceId,()=>create('private-not-in-redis'));
  await withTraceId('retry-different-trace',()=>transaction(workerPool,tx=>enqueueIntent(tx,id)));
  expect((await root.query('SELECT trace_id FROM tasks WHERE id=$1',[id])).rows[0].trace_id).toBe(traceId);
- // Isolate this test delivery from earlier fixtures without deleting their durable records.
- await root.query("UPDATE task_outbox SET available_at=now()+interval '1 hour' WHERE task_id<>$1 AND status='pending'",[id]);
- await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1",[id]);
+ // Give this delivery priority without changing any other fixture's Outbox.
+ await root.query("UPDATE tasks SET created_at='1700-01-01' WHERE id=$1",[id]);
+ await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE task_id=$1",[id]);
  const d=(await scheduler.claim())!;expect(d.task_id).toBe(id);await publisher.publish(d);
  const queue=publisher.queues.get('content')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
  await root.query("UPDATE task_outbox SET lease_until=now()-interval '1 second' WHERE id=$1",[d.id]);
@@ -144,7 +153,12 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
  await scheduler.acknowledge(d);
  expect((await root.query('SELECT status FROM task_outbox WHERE id=$1',[d.id])).rows[0].status).toBe('delivering');
  await publisher.publish(again);await scheduler.acknowledge(again);
- await job!.remove();await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[d.id]);await scheduler.recover();await scheduler.dispatch();
+ await job!.remove();
+ await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[d.id]);
+ await scheduler.recover();
+ const repaired=await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE id=$1 AND status='pending' RETURNING id",[d.id]);
+ expect(repaired.rows).toEqual([{id:d.id}]);
+ await scheduler.dispatch(1);
  expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{id:d.id,status:'sent'}]);
  expect((await queue.getJob(d.id))?.data).toEqual({taskId:id});
  const logs:Array<{fields:Record<string,unknown>;message:string}>=[],original=TaskEngine.prototype.execute;

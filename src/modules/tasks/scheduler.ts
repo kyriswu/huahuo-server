@@ -59,8 +59,8 @@ export class TaskScheduler {
    task.state==='cancel_requested'?'cancelled':task.attempt_no-task.resume_count>=task.max_attempts?'failed':'queued'};
   const {state,restoreBudget,redispatch}=recovery;
   await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[task.id,task.attempt_no]);
-  if(state==='failed')await finalizeUnsuccessfulTaskTx(tx,task,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
-  else if(state==='cancelled')await finalizeUnsuccessfulTaskTx(tx,task,{state});
+  if(state==='failed')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
+  else if(state==='cancelled')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state});
   else{
    await tx.query(`UPDATE tasks SET state=$2,version=version+1,lease_owner=NULL,lease_until=NULL,available_at=now(),
     error_code=NULL,retryable=false,resume_count=resume_count+$3 WHERE id=$1`,[task.id,state,Number(restoreBudget??false)]);

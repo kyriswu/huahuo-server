@@ -42,6 +42,7 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
   const outline = jobs.outline ?? new RecordingOutlineJobs(pool);
   const boundOutline = { run: outline.execute.bind(outline), afterFailedAttempt: applyOutlineFailure };
   const runRag = jobs.rag && withParserContinuation(jobs.rag.execute.bind(jobs.rag));
+  const failAsr = jobs.asr?.fail?.bind(jobs.asr);
   const runVoiceprint = jobs.voiceprints?.execute.bind(jobs.voiceprints) ?? unavailable('VOICEPRINT_SERVICE_UNAVAILABLE');
   const storage = { run: jobs.storage?.execute.bind(jobs.storage) };
   const handlers = new Map<string, TaskBinding>([
@@ -66,7 +67,8 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
     [voiceprintMatchKind, { run: runVoiceprint, afterFailedAttempt: parkVoiceprintRetry }],
     [videoPreparationKind, { run: jobs.video?.execute.bind(jobs.video) ?? unavailable('VIDEO_WORKER_NOT_CONFIGURED') }],
     [linkExtractionKind, { run: jobs.links?.execute.bind(jobs.links) ?? unconfigured('LINK_WORKER_NOT_CONFIGURED') }],
-    [funAsrTaskKind, { run: jobs.asr?.execute.bind(jobs.asr) ?? unconfigured('FUNASR_WORKER_NOT_CONFIGURED'), fail: jobs.asr?.fail?.bind(jobs.asr) }],
+    [funAsrTaskKind, { run: jobs.asr?.execute.bind(jobs.asr) ?? unconfigured('FUNASR_WORKER_NOT_CONFIGURED'),
+      fail: failAsr && ((attempt,code,retryable) => failAsr(attempt,code,retryable)) }],
     [initialOutlineKind, boundOutline],
     [recordingOutlineKind, boundOutline],
     [linkOutlineKind, boundOutline],

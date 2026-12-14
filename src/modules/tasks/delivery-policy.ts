@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import type { TaskRow } from './model.js';
+import type { FinalizeUnsuccessfulTask } from './reservations.js';
 
 // Both consumers use the same persisted eligibility for new work. A worker
 // additionally needs a released lease, whereas repair also inspects delivery age.
@@ -35,5 +36,6 @@ export interface SchedulerDeliveryPolicy {
   /** A parked cancellation can be owned by its external workflow instead of by lease recovery. */
   recoverable: string;
   recover?(tx: pg.PoolClient, task: TaskRow): Promise<ExpiredTask | 'handled' | undefined>;
+  finalizeFailure?: FinalizeUnsuccessfulTask;
   dedicatedBacklog?: { sql: string; kinds: readonly string[] };
 }

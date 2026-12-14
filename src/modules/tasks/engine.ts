@@ -6,7 +6,7 @@ import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type WorkerDeli
 import type { Attempt, TaskFailure, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
 import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
-import { finalizeUnsuccessfulTaskTx } from './reservations.js';
+import { finalizeUnsuccessfulTaskTx, type FinalizeUnsuccessfulTask } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
 
 export type { Attempt, TaskStepOutcome } from './execution.js';
@@ -15,6 +15,8 @@ export interface TaskEngineOptions {
  metrics?: TaskMetrics;
  delivery?: WorkerDeliveryPolicy;
  resolveTask?: TaskResolver;
+ finalizeFailure?: FinalizeUnsuccessfulTask;
+ finalizeSuccess?: typeof finalizeTaskTx;
 }
 
 interface TaskHandoff {
@@ -42,7 +44,7 @@ export class TaskEngine {
   const id=t.id;
   // An explicit failure retry spends budget even if it retains an external reference.
   const continuation=t.state!=='retry_scheduled'&&this.options.delivery?.resumesAttempt(t);
-  if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await finalizeUnsuccessfulTaskTx(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}
+  if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await (this.options.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}
   // Claiming the task consumes its outstanding wake-up, even if the Scheduler
   // has not acknowledged it. A later retry or continuation needs its own job ID.
   const updated=await tx.query<TaskRow>(`WITH claimed AS (
@@ -66,7 +68,7 @@ export class TaskEngine {
   if(a.beforeCommit)await a.beforeCommit(tx);
   const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
   await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
-  await finalizeTaskTx(tx,t,{state:'succeeded',resultId},async()=>{
+  await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,{state:'succeeded',resultId},async()=>{
    if(this.options.billing&&t.reservation_id)await this.options.billing.commitReservationTx(tx,t.reservation_id);
   });return true;
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
@@ -83,7 +85,7 @@ export class TaskEngine {
    await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[task.id,a.attempt,code]);
    if(binding?.afterFailedAttempt)await binding.afterFailedAttempt(tx,task,failure);
    if(failure.state==='failed'){
-    await finalizeUnsuccessfulTaskTx(tx,task,{state:failure.state,errorCode:failure.code,retryable:failure.retryable});
+    await (this.options.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state:failure.state,errorCode:failure.code,retryable:failure.retryable});
    }else{
     await tx.query(`UPDATE tasks SET state=$2,error_code=$3,retryable=$4,lease_until=NULL,lease_owner=NULL,version=version+1,
      available_at=now()+$5*interval '1 millisecond' WHERE id=$1`,[task.id,failure.state,failure.code,failure.retryable,delay]);

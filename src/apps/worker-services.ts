@@ -25,6 +25,7 @@ import { TemporaryUploadCleaner } from '../modules/storage/temporary-upload-clea
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { prepareAudioObject, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
 import { audioPreparationJob } from '../modules/tasks/audio-preparation.js';
+import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../modules/tasks/business-finalization.js';
 import { TaskEngine } from '../modules/tasks/engine.js';
 import type { ExternalTaskExecutor, TaskExecutor } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
@@ -76,7 +77,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
     positioning:new PositioningJobs(pool,agent),chat,
   });
-  const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding });
+  const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
+    finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
     'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
