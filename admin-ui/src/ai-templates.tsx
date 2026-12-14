@@ -1,4 +1,4 @@
-import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tag, Tooltip } from 'antd';
+import { Alert, Button, Drawer, Input, InputNumber, Popconfirm, Select, Skeleton, Switch, Tooltip } from 'antd';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 
 import type { AiTemplateCatalog } from '../../src/modules/ai-templates/catalog.js';
@@ -6,6 +6,8 @@ import type { Catalog, SceneKey } from '../../src/modules/ai-templates/model.js'
 import { imageInterpretationPromptKey } from '../../src/modules/image-interpretations/prompt.js';
 import { PromptEditor } from './prompt-editor';
 import { SceneVariables } from './scene-variables';
+import { TabStrip } from './navigation';
+import { Pill, SaveBar } from './ui';
 import { systemPromptVariables, type TemplateConstant } from '../../src/modules/ai-templates/prompt-variables.js';
 import { AdminApiError, adminRequest } from './session';
 import './ai-templates.css';
@@ -69,8 +71,11 @@ function CatalogPreview({ catalog }: { catalog: Catalog }) {
   );
 }
 
-export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: {
-  canEditPrompt: boolean; csrfToken: string; onSessionExpired: () => void;
+export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired, onDirtyChange }: {
+  canEditPrompt: boolean;
+  csrfToken: string;
+  onSessionExpired: () => void;
+  onDirtyChange: (dirty: boolean) => void;
 }) {
   const [scene, setScene] = useState<TemplateScene>('content_asset_outline');
   const [promptSettings, setPromptSettings] = useState<PromptSettings>();
@@ -86,8 +91,14 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
   const image = scene === 'image_interpretation';
   const dirty = image ? !!promptSettings && prompt !== promptSettings.values[promptKey] : !!catalog && catalog !== view?.draft;
   const constantsDirty = !!view && constants !== view.constants;
+  const hasUnsavedChanges = dirty || constantsDirty;
   const path = `ai-template-scenes/${scene}`;
   const singleTemplate = scene === 'content_asset_insight' || scene === 'basic_positioning';
+
+  useEffect(() => {
+    onDirtyChange(hasUnsavedChanges);
+    return () => onDirtyChange(false);
+  }, [hasUnsavedChanges, onDirtyChange]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -127,8 +138,9 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
 
   function changeScene(next: TemplateScene) {
     if (next === scene) return;
-    if ((dirty || constantsDirty) && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
+    if (hasUnsavedChanges && !window.confirm('有未保存的修改。切换场景并放弃这些修改？')) return;
     load(next);
+    window.scrollTo(0, 0);
   }
 
   async function save(action: 'draft' | 'publish' | 'restore', version?: number) {
@@ -252,52 +264,42 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
         aria-pressed={selectedKey === item.itemKey} onClick={() => setSelectedKey(item.itemKey)}>
         <span className="template-row-label">{item.title || '未命名'}</span>
         {item.kind === 'group' && <span className="template-row-meta">分组</span>}
-        {!item.enabled && <span className="template-row-meta">下架</span>}
+        {!item.enabled && <Pill>下架</Pill>}
       </button>
     );
   }
 
   return (
     <section className="templates-page" aria-labelledby="ai-templates-title">
+      <TabStrip items={scenes} value={scene}
+        disabled={!!pending} label="应用场景" controls="template-workspace" onChange={changeScene} />
       <header className="page-heading">
         <div>
           <h1 className="page-title" id="ai-templates-title">AI 模板配置</h1>
           <p className="page-description">管理不同 AI 场景的系统提示词。正文或图片作为用户消息单独传入。</p>
         </div>
-        {image ? (canEditPrompt && <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
-          loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>) : (
-        <div className="template-actions" role="group" aria-label="模板操作">
+        {!image && <div className="template-actions" role="group" aria-label="模板操作">
           {!singleTemplate && <Button disabled={!catalog || !!pending} onClick={() => setPanel('preview')}>预览</Button>}
           <Button disabled={!view || !!pending} onClick={() => setPanel('history')}>发布记录</Button>
-          <Button disabled={!dirty || !!pending} loading={pending === 'draft'} onClick={() => void save('draft')}>保存草稿</Button>
-          <Button type="primary" disabled={!catalog || !!pending || (!dirty && !view?.hasUnpublishedDraft)}
-            loading={pending === 'publish'} onClick={() => void save('publish')}>保存并发布</Button>
-        </div>)}
+        </div>}
       </header>
 
       {notice && <Alert type={notice.type} title={notice.text} showIcon action={notice.type === 'error'
         ? <Button size="small" onClick={() => { if ((!dirty && !constantsDirty) || window.confirm('重新加载并放弃未保存的修改？')) load(scene); }}>重新加载</Button>
         : undefined} />}
 
-      <div className="surface template-workspace">
-        <div className="template-toolbar">
-          <div className="template-scenes" role="group" aria-label="应用场景">
-            {scenes.map(option => <button key={option.key} type="button" className="template-scene inline-flex items-center gap-2"
-              disabled={!!pending} aria-pressed={scene === option.key} onClick={() => changeScene(option.key)}>
-              {option.label}
-              {option.key === 'image_interpretation' &&
-                <Tag color="blue" style={{ marginInlineEnd: 0 }}>内部</Tag>}
-            </button>)}
-          </div>
+      <div id="template-workspace" className="template-workspace" role="tabpanel" aria-label={scenes.find(option => option.key === scene)?.label}>
+        {(view || image) && <div className="surface template-toolbar">
+          {image && <Pill>内部</Pill>}
           {view && <div className="template-revision">
-            <span className="template-revision-published">已发布 <span className="tabular-nums">v{view.publishedRevision}</span></span>
-            {dirty && <span role="status" className="template-revision-dirty">有未保存的修改</span>}
-            {!dirty && view.hasUnpublishedDraft && <span role="status" className="template-revision-dirty">草稿待发布</span>}
+            <Pill tone="success">已发布 <span className="tabular-nums">v{view.publishedRevision}</span></Pill>
+            {dirty && <span role="status"><Pill tone="warning">有未保存的修改</Pill></span>}
+            {!dirty && view.hasUnpublishedDraft && <span role="status"><Pill tone="warning">草稿待发布</Pill></span>}
           </div>}
-        </div>
+        </div>}
 
         {!(image ? promptSettings : catalog) && !notice && <div className="template-loading" role="status" aria-label="正在加载模板配置"><Skeleton active paragraph={{ rows: 6 }} /></div>}
-        {image && promptSettings && <section className="template-form-panel" aria-label="图片解读提示词">
+        {image && promptSettings && <section className="surface template-form-panel" aria-label="图片解读提示词">
           <div className="template-editor-fields">
             <p className="template-scene-help">
               {canEditPrompt ? '保存后对后续调用生效。' : '修改需要超级管理员权限。'}
@@ -316,7 +318,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           </div>
         </section>}
         {catalog && <div className={singleTemplate ? undefined : 'template-layout'}>
-          {!singleTemplate && <section className="template-directory" aria-labelledby="template-directory-title">
+          {!singleTemplate && <section className="surface template-directory" aria-labelledby="template-directory-title">
             <div className="template-directory-heading">
               <h2 id="template-directory-title">模板目录</h2>
               <span className="template-count" title="最多可添加 50 个目录项">{catalog.items.length} / 50</span>
@@ -343,7 +345,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
             </div>
           </section>}
 
-          <section className="template-form-panel" aria-labelledby="template-editor-title">
+          <section className="surface template-form-panel" aria-labelledby="template-editor-title">
             <header className="template-form-heading">
               <h2 id="template-editor-title">{selected ? selected.title || '未命名' : '场景设置'}</h2>
               {selected && !singleTemplate && <div className="template-item-actions" role="group" aria-label="目录项操作">
@@ -404,7 +406,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
           </section>
         </div>}
 
-        {!image && !singleTemplate && <details className="template-instructions">
+        {!image && !singleTemplate && <details className="surface template-instructions">
           <summary>变量用法与 API 传参</summary>
           <div>
             <p>在提示词中写入 <code>{'{{语气}}'}</code> 或 <code>{'{{目标.读者}}'}</code>。同名变量会用相同颜色标记。</p>
@@ -416,13 +418,24 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired }: 
         </details>}
       </div>
 
+      {image ? (canEditPrompt && <SaveBar meta={promptSettings && <>配置版本 {promptSettings.revision}</>}>
+        <Button type="primary" disabled={!dirty || !prompt.trim() || !!pending}
+          loading={pending === 'prompt'} onClick={() => void savePrompt()}>保存提示词</Button>
+      </SaveBar>) : (
+        <SaveBar meta={view && <>已发布 v{view.publishedRevision}</>}>
+          <Button disabled={!dirty || !!pending} loading={pending === 'draft'} onClick={() => void save('draft')}>保存草稿</Button>
+          <Button type="primary" disabled={!catalog || !!pending || (!dirty && !view?.hasUnpublishedDraft)}
+            loading={pending === 'publish'} onClick={() => void save('publish')}>保存并发布</Button>
+        </SaveBar>
+      )}
+
       <Drawer title={panel === 'preview' ? 'App 目录预览' : '发布记录'} open={!!panel} size="min(480px, 100vw)" onClose={() => setPanel(undefined)}>
         {panel === 'preview' && catalog && <CatalogPreview catalog={catalog} />}
         {panel === 'history' && view && (view.history.length
           ? <ol className="template-history">
             {view.history.map(version => <li key={version.version}>
               <div className="template-history-details">
-                <p>版本 {version.version} {version.version === view.publishedRevision && <span className="template-version-current">当前发布</span>}</p>
+                <p>版本 {version.version} {version.version === view.publishedRevision && <Pill tone="success">当前发布</Pill>}</p>
                 <div><time dateTime={version.publishedAt}>{new Date(version.publishedAt).toLocaleString('zh-CN')}</time>
                   {version.restoredFrom && ' · 恢复自版本 ' + version.restoredFrom}</div>
               </div>

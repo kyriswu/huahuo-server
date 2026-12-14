@@ -119,11 +119,11 @@ class FakeCluster {
   }
 }
 
-function afterNextBatchClaim(cluster: FakeCluster, afterClaim: () => void): KubernetesTransport {
+function afterNextBatchClaim(cluster: FakeCluster, offset: number, afterClaim: () => void): KubernetesTransport {
   return async request => {
     const response = await cluster.request(request);
     const data = (request.body as { data?: Record<string, string> } | undefined)?.data;
-    if (request.method === 'PUT' && data?.phase === 'submitting' && data.batchOffset === '3') afterClaim();
+    if (request.method === 'PUT' && data?.phase === 'submitting' && data.batchOffset === String(offset)) afterClaim();
     return response;
   };
 }
@@ -162,16 +162,16 @@ describe('ACS FunASR compute', () => {
     }
   });
 
-  it('starts the first three of eight default candidates in parallel under one durable allocation', async () => {
+  it('starts all seven hardware combinations as BestEffort in parallel', async () => {
     const config = defaultAcsOptions();
-    expect(config.candidates).toHaveLength(8);
+    expect(config.candidates).toHaveLength(14);
     const cluster = new FakeCluster();
     let openGate!: () => void;
     cluster.deferJobs = new Promise<void>(resolve => { openGate = resolve; });
     const compute = new AcsFunAsrCompute(config, cluster.request);
     const starting = compute.start('asr:activation:1');
     try {
-      await vi.waitFor(() => expect(cluster.jobSubmissions()).toHaveLength(3));
+      await vi.waitFor(() => expect(cluster.jobSubmissions()).toHaveLength(7));
 
       await new AcsFunAsrCompute(config, cluster.request).start('asr:activation:1');
       expect(await compute.status('asr:activation:1')).toEqual({ state: 'starting' });
@@ -179,10 +179,9 @@ describe('ACS FunASR compute', () => {
       openGate();
       await starting;
     }
-    expect(cluster.jobs()).toHaveLength(3);
-    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'])).toEqual([
-      'best-effort', 'best-effort', 'default',
-    ]);
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+      .toEqual(Array(7).fill('best-effort'));
     for (const job of cluster.jobs()) {
       expect(job).toMatchObject({
         metadata: { ownerReferences: [{ kind: 'ConfigMap', uid: expect.any(String) }] },
@@ -199,7 +198,7 @@ describe('ACS FunASR compute', () => {
     }
   });
 
-  it('drains a timed-out batch before concurrent observers can launch the next three and final two candidates', async () => {
+  it('drains the BestEffort batch before concurrent observers launch the same hardware as default', async () => {
     const config = defaultAcsOptions();
     const cluster = new FakeCluster();
     const allocationId = 'staged-asr';
@@ -208,7 +207,8 @@ describe('ACS FunASR compute', () => {
     const unready = async () => false;
     try {
       await new AcsFunAsrCompute(config, cluster.request, unready).start(allocationId);
-      expect(cluster.jobSubmissions()).toHaveLength(3);
+      expect(cluster.jobSubmissions()).toHaveLength(7);
+      const firstModels = cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/gpu-model-series']);
       const first = cluster.jobs()[0]!;
       cluster.pods.push(cluster.pod(first, '172.31.140.1', false));
       clock.mockReturnValue(now + config.startupTimeoutSeconds * 1000 + 1);
@@ -219,34 +219,110 @@ describe('ACS FunASR compute', () => {
         expect(cluster.jobs()).toHaveLength(0);
       });
       expect(await restarted.status(allocationId)).toEqual({ state: 'starting' });
-      expect(cluster.jobSubmissions()).toHaveLength(3);
+      expect(cluster.jobSubmissions()).toHaveLength(7);
 
       cluster.pods.length = 0;
       const concurrent = new AcsFunAsrCompute(config, cluster.request, unready);
       await vi.waitFor(async () => {
         await Promise.all([restarted.status(allocationId), concurrent.status(allocationId)]);
-        expect(cluster.jobSubmissions()).toHaveLength(6);
+        expect(cluster.jobSubmissions()).toHaveLength(14);
       });
-      expect(cluster.jobs()).toHaveLength(3);
-      expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'])).toEqual([
-        'default', 'default', 'default',
-      ]);
+      expect(cluster.jobs()).toHaveLength(7);
+      expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+        .toEqual(Array(7).fill('default'));
+      expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/gpu-model-series']))
+        .toEqual(firstModels);
       expect(await restarted.status(allocationId)).toEqual({ state: 'starting' });
-
-      cluster.failJobs();
-      await vi.waitFor(async () => {
-        await Promise.all([restarted.status(allocationId), concurrent.status(allocationId)]);
-        expect(cluster.jobSubmissions()).toHaveLength(8);
-      });
-      expect(cluster.jobs()).toHaveLength(2);
 
       cluster.failJobs();
       await vi.waitFor(async () => {
         expect(await concurrent.status(allocationId)).toEqual({ state: 'failed' });
         expect(cluster.jobs()).toHaveLength(0);
       });
-      expect(cluster.jobSubmissions()).toHaveLength(8);
+      expect(cluster.jobSubmissions()).toHaveLength(14);
     } finally { clock.mockRestore(); }
+  });
+
+  it('continues an allocation created with the original mixed first batch without repeating candidates', async () => {
+    const config = defaultAcsOptions();
+    const original = { ...config, ...config.legacyBatch!, legacyBatch: undefined };
+    const cluster = new FakeCluster();
+    const id = 'existing-mixed-allocation';
+    await new AcsFunAsrCompute(original, cluster.request).start(id);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'])).toEqual([
+      'best-effort', 'best-effort', 'default',
+    ]);
+
+    const upgraded = new AcsFunAsrCompute(config, cluster.request);
+    await upgraded.start(id);
+    cluster.failJobs();
+    await upgraded.status(id);
+    await upgraded.status(id);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/gpu-model-series'])).toEqual([
+      'A10', 'G28Ti', 'G59',
+    ]);
+    expect(cluster.jobSubmissions()).toHaveLength(6);
+  });
+
+  it('tries CPU only after both GPU batches are gone and begins the next allocation on GPU', async () => {
+    const cpuImage = 'registry.example/funasr-cpu@sha256:' + 'b'.repeat(64);
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_CPU_IMAGE: cpuImage });
+    const cluster = new FakeCluster();
+    const probe = vi.fn(async () => 2);
+    const compute = new AcsFunAsrCompute(config, cluster.request, probe);
+    const id = 'on-demand-cpu';
+    await compute.start(id);
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
+    cluster.failJobs();
+    await compute.status(id);
+    await compute.status(id);
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'default')).toBe(true);
+    cluster.pods.push(cluster.pod(cluster.jobs()[0]!, '172.31.140.1', false));
+    cluster.failJobs();
+    await compute.status(id);
+    await compute.status(id);
+    expect(cluster.jobSubmissions()).toHaveLength(14);
+    cluster.pods.length = 0;
+
+    const restarted = new AcsFunAsrCompute(config, cluster.request, probe);
+    await Promise.all([compute.status(id), restarted.status(id)]);
+    expect(cluster.jobSubmissions()).toHaveLength(15);
+    expect(cluster.jobs()).toHaveLength(1);
+    const cpuJob = cluster.jobSubmissions().at(-1)!.body;
+    expect(cpuJob).toMatchObject({ spec: { template: {
+      metadata: { labels: { 'alibabacloud.com/compute-class': 'general-purpose', 'alibabacloud.com/compute-qos': 'default' } },
+      spec: { containers: [{ image: cpuImage, resources: { requests: { cpu: '4', memory: '16Gi' } },
+        env: expect.arrayContaining([{ name: 'DEVICE', value: 'cpu' }]) }] },
+    } } });
+    expect(cpuJob).not.toHaveProperty(['spec', 'template', 'spec', 'containers', '0', 'resources', 'requests', 'nvidia.com/gpu']);
+    cluster.pods.push(cluster.pod(cluster.jobs()[0]!, '172.31.140.2'));
+    await expect(restarted.status(id)).resolves.toMatchObject({ state: 'ready', device: 'cpu', slots: 2 });
+    expect(probe).toHaveBeenLastCalledWith('http://172.31.140.2:8000', expect.any(AbortSignal), 'cpu');
+
+    await compute.start('next-expansion');
+    expect(cluster.jobSubmissions()).toHaveLength(22);
+    expect(cluster.jobs().slice(-7).every(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
+  });
+
+  it('supports ten hardware combinations and two-digit job slots in the fallback batch', async () => {
+    const candidates = Array.from({ length: 10 }, (_, i) => ({ ...options.candidates[0]!, model: `GPU-${i}` }));
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(candidates) });
+    const cluster = new FakeCluster();
+    const id = 'ten-gpu-combinations';
+    const compute = new AcsFunAsrCompute(config, cluster.request);
+    await compute.start(id);
+    expect(cluster.jobs()).toHaveLength(10);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+      .toEqual(Array(10).fill('best-effort'));
+    cluster.failJobs();
+    await compute.status(id);
+    await compute.status(id);
+    expect(cluster.jobSubmissions()).toHaveLength(20);
+    expect(cluster.jobs().map(job => job.metadata.name.split('-').at(-1))).toEqual(candidates.map((_, i) => String(i + 10)));
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+      .toEqual(Array(10).fill('default'));
   });
 
   it('resumes implicit standard QoS allocations with explicit default and fences a changed QoS', async () => {
@@ -288,6 +364,23 @@ describe('ACS FunASR compute', () => {
     await expect(moved.release(allocationId)).resolves.toBe('released');
   });
 
+  it('publishes usable slot capacity and prevents another environment from operating on the record', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute({ ...options, environment: 'test' }, cluster.request, async () => 2);
+    const id = 'test-environment';
+    await compute.start(id);
+    const winner = cluster.jobs()[0]!;
+    expect(winner.spec!.template.metadata.labels['huahuo.app/environment']).toBe('test');
+    cluster.pods.push(cluster.pod(winner, '172.31.140.1'));
+    await compute.status(id);
+    await expect(compute.status(id)).resolves.toMatchObject({ state: 'ready', slots: 2, baseUrl: 'http://172.31.140.1:8000' });
+    await expect(compute.selectedEndpointMatches(id, 'http://172.31.140.1:8000')).resolves.toBe(true);
+    await expect(compute.selectedEndpointMatches(id, 'http://172.31.140.2:8000')).resolves.toBe(false);
+    const foreign = new AcsFunAsrCompute({ ...options, environment: 'production' }, cluster.request);
+    await expect(foreign.release(id)).rejects.toThrow('FUNASR_COMPUTE_ENVIRONMENT_CONFLICT');
+    expect(cluster.jobs()).toHaveLength(1);
+  });
+
   it('keeps a healthy first-batch winner even after its startup timeout and does not launch later candidates', async () => {
     const config = defaultAcsOptions();
     const cluster = new FakeCluster();
@@ -305,7 +398,7 @@ describe('ACS FunASR compute', () => {
       const restarted = new AcsFunAsrCompute(config, cluster.request, ready);
       expect(await restarted.status(allocationId)).toEqual(winner);
       expect(cluster.jobs()).toHaveLength(1);
-      expect(cluster.jobSubmissions()).toHaveLength(3);
+      expect(cluster.jobSubmissions()).toHaveLength(config.batchSize);
     } finally { clock.mockRestore(); }
   });
 
@@ -313,7 +406,7 @@ describe('ACS FunASR compute', () => {
     const config = defaultAcsOptions();
     const cluster = new FakeCluster();
     const lostResponse = vi.fn(() => { throw new KubernetesApiError(); });
-    const request = afterNextBatchClaim(cluster, lostResponse);
+    const request = afterNextBatchClaim(cluster, config.batchSize, lostResponse);
     const first = new AcsFunAsrCompute(config, request);
     const second = new AcsFunAsrCompute(config, request);
     const id = 'lost-next-batch-claim';
@@ -324,8 +417,8 @@ describe('ACS FunASR compute', () => {
     await Promise.all([first.status(id), second.status(id)]);
 
     expect(lostResponse).toHaveBeenCalledTimes(1);
-    expect(cluster.jobSubmissions()).toHaveLength(6);
-    expect(cluster.jobs()).toHaveLength(3);
+    expect(cluster.jobSubmissions()).toHaveLength(config.candidates.length);
+    expect(cluster.jobs()).toHaveLength(config.batchSize);
     expect(await second.status(id)).toEqual({ state: 'starting' });
   });
 
@@ -334,7 +427,7 @@ describe('ACS FunASR compute', () => {
     const cluster = new FakeCluster();
     const controller = new AbortController();
     const abort = new Error('observation expired');
-    const request = afterNextBatchClaim(cluster, () => controller.abort(abort));
+    const request = afterNextBatchClaim(cluster, config.batchSize, () => controller.abort(abort));
     const observer = new AcsFunAsrCompute(config, request);
     const id = 'abort-next-batch-observer';
     await observer.start(id);
@@ -345,8 +438,8 @@ describe('ACS FunASR compute', () => {
 
     const resumed = new AcsFunAsrCompute(config, cluster.request);
     expect(await resumed.status(id)).toEqual({ state: 'starting' });
-    expect(cluster.jobSubmissions()).toHaveLength(6);
-    expect(cluster.jobs()).toHaveLength(3);
+    expect(cluster.jobSubmissions()).toHaveLength(config.candidates.length);
+    expect(cluster.jobs()).toHaveLength(config.batchSize);
   });
 
   it('requests the configured larger host size for a candidate without increasing its GPU count', async () => {
@@ -469,6 +562,29 @@ describe('ACS FunASR compute', () => {
 });
 
 describe('Nano GPU-first allocation', () => {
+  it('requires the selected Pod to exit or disappear before reporting a lost process', async () => {
+    const cluster = new FakeCluster();
+    const compute = new AcsFunAsrCompute(options, cluster.request, async () => true);
+    await compute.start('lost-gpu');
+    const pod = cluster.pod(cluster.jobs()[0]!, '172.31.140.1');
+    cluster.pods.push(pod);
+    await compute.status('lost-gpu');
+    const writes = cluster.writes.length;
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods[0] = { ...pod, metadata: { ...pod.metadata, deletionTimestamp: new Date().toISOString() },
+      status: { phase: 'Running', conditions: [] } };
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods[0] = { ...pod, status: { phase: 'Failed' } };
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(true);
+    cluster.pods.push({ ...pod, status: { phase: 'Pending' } });
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(false);
+    cluster.pods.length = 0;
+    expect(await compute.selectedPodGone('lost-gpu')).toBe(true);
+    const partial = new AcsFunAsrCompute(options, async () => ({ items:[], metadata:{ continue:'next' } }));
+    expect(await partial.selectedPodGone('lost-gpu')).toBe(false);
+    expect(cluster.writes).toHaveLength(writes);
+  });
+
   it('expires an unscheduled GPU batch and reports failure without creating CPU Jobs', async () => {
     const cluster = new FakeCluster();
     const compute = new AcsFunAsrCompute(options, cluster.request);

@@ -1,8 +1,7 @@
 import { ServiceHttpClient, readJsonResponse } from '../http-client.js';
+import type { FunAsrDevice } from './types.js';
 
 const http = new ServiceHttpClient({ dependency: 'processing_node', operation: 'health' });
-
-type FunAsrDevice = 'cuda:0' | 'cpu';
 
 async function readReadyResponse(baseUrl: string, device: FunAsrDevice, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   try {
@@ -42,6 +41,10 @@ export async function checkFunAsrReady(baseUrl: string, signal?: AbortSignal, de
 
 /** ACS must never accept a previous-model image or a CPU process in a GPU slot. */
 export async function checkNanoReady(baseUrl: string, signal: AbortSignal | undefined, device: FunAsrDevice): Promise<boolean> {
+  return (await readNanoCapacity(baseUrl, signal, device)) !== null;
+}
+
+export async function readNanoCapacity(baseUrl: string, signal: AbortSignal | undefined, device: FunAsrDevice): Promise<number | null> {
   const body = await readReadyResponse(baseUrl, device, signal);
-  return body?.asr_model === 'Fun-ASR-Nano-2512' && readyCapacity(body) !== null;
+  return body?.asr_model === 'Fun-ASR-Nano-2512' ? readyCapacity(body) : null;
 }

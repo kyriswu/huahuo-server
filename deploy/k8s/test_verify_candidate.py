@@ -15,6 +15,30 @@ NEW = "registry.example/huahuo/server@sha256:" + "2" * 64
 ROLES = ("worker", "scheduler", "api", "admin")
 
 
+class VerifierJobDiagnosticsTest(unittest.TestCase):
+    def test_reports_cpu_shortage_even_after_the_deadline_removes_the_pod(self):
+        job = "job/huahuo-verify-worker-config-test"
+        conditions = [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                        "message": "0/2 nodes are available: 2 Insufficient cpu." }]
+        job_statuses = iter([{}, {"conditions": [{"type": "Failed", "status": "True", "reason": "DeadlineExceeded"}]}])
+
+        def kubectl(context, operation, *args, **kwargs):
+            if args[:2] == ("get", job):
+                return json.dumps({"status": next(job_statuses)})
+            if args[:2] == ("get", "pods"):
+                return json.dumps({"items": [{"status": {"conditions": conditions}}]})
+            raise AssertionError(args)
+
+        with (patch.object(release, "create_job", return_value=job),
+              patch.object(release, "kubectl", kubectl),
+              patch.object(release.time, "sleep")):
+            with self.assertRaises(release.VerificationError) as failure:
+                release.check("test-ack", "worker", "config", {})
+        self.assertEqual(failure.exception.diagnostic, {
+            "check": "worker/config", "reason": "INSUFFICIENT_CPU", "job": "huahuo-verify-worker-config-test",
+        })
+
+
 class FakeCluster:
     def __init__(self):
         self.events = []
@@ -26,7 +50,7 @@ class FakeCluster:
 
     def deployment(self, role):
         labels = {"app.kubernetes.io/name": "huahuo-server", "app.kubernetes.io/component": role}
-        pod = {"serviceAccountName": "sa-huahuo-server", "containers": [{
+        pod = {"serviceAccountName": "sa-huahuo-server", "nodeSelector": {"kubernetes.io/arch": "arm64"}, "containers": [{
             "name": role,
             "image": OLD,
             "env": [{"name": "APP_ENV", "value": "test"},
@@ -115,9 +139,46 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
-    def run_rollout(self, cluster, *, block_gate=False, concurrent_change=False):
+    def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
+        cluster = FakeCluster()
+        history = {"current": 27, "target": 30, "pending": [28, 29, 30], "drainTimeoutMs": 600000}
+        for database, expected in (("not-written", "restored"), ("partial", "paused"), ("started", "paused")):
+            with self.subTest(database=database):
+                progress = {"database": "not-started", "deployments": "not-started"}
+                def stop_at_migration(*_args, **_options):
+                    self.assertEqual(progress["deployments"], "paused")
+                    progress["database"] = database
+                    if database == "partial":
+                        progress["lastApplied"] = 28
+                    raise release.VerificationError("simulated migration stop")
+                with (patch.object(release, "patch_maintenance") as patch_deployment,
+                      patch.object(release, "recheck_deployments"),
+                      patch.object(release, "pause_roles") as pause,
+                      patch.object(release, "start_roles") as start,
+                      patch.object(release, "check", return_value=history) as check,
+                      patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
+                    with self.assertRaises(release.VerificationError):
+                        release.release_membership_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                            history, NEW, release.time.time() + 4000, progress)
+                    self.assertEqual(patch_deployment.call_count, 8)
+                    pause.assert_called_once()
+                    if database == "not-written":
+                        self.assertEqual(check.call_args.args[2], "maintenance-baseline")
+                        start.assert_called_once()
+                        self.assertEqual(len(start.call_args.args), 4)
+                    else:
+                        start.assert_not_called()
+                    self.assertEqual(progress["deployments"], expected)
+
+    def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
+                    automatic=False, migration_fails=False, remaining=450):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
+        if services is not None:
+            arguments += ["--services", *services]
+        if automatic:
+            arguments += ["--automatic-migrations", "[28,29,30]", "--rollout-deadline",
+                          str(int(release.time.time()) + remaining)]
 
         def check(context, role, stage, pod, *args, **kwargs):
             cluster.events.append(f"gate:{role}/{stage}")
@@ -126,13 +187,50 @@ class ExistingRolloutTest(unittest.TestCase):
                 raise release.VerificationError("database has pending migrations")
             if concurrent_change and (role, stage) == ("admin", "runtime"):
                 cluster.live["scheduler"]["metadata"]["generation"] += 1
+            if stage == "db-preflight" and kwargs.get("allowed_migrations"):
+                self.assertEqual(kwargs["allowed_migrations"], [28, 29, 30])
+                return {"current": 28, "target": 30, "pending": [29, 30]}
+
+        def migrate(context, workload, target, history, progress):
+            cluster.events.append("migration:29,30")
+            self.assertEqual(history["pending"], [29, 30])
+            if migration_fails:
+                raise release.VerificationError("migration failed")
 
         with (patch.object(release.sys, "argv", arguments),
               patch.object(release, "kubectl", cluster.kubectl),
               patch.object(release, "read_workload", lambda context, role, image: cluster.candidate(role)),
               patch.object(release, "check", check),
+              patch.object(release, "migrate_existing_database", migrate),
               patch.object(release.time, "sleep")):
             return release.main()
+
+    def test_compatible_increment_runs_after_preflight_and_before_rollout(self):
+        cluster = FakeCluster()
+        self.assertEqual(self.run_rollout(cluster, automatic=True), 0)
+        self.assertLess(cluster.events.index("gate:api/external"), cluster.events.index("migration:29,30"))
+        self.assertLess(cluster.events.index("migration:29,30"), cluster.events.index("gate:api/db-verify"))
+        self.assertLess(cluster.events.index("gate:admin/runtime"), cluster.events.index("patch:worker"))
+
+    def test_budget_and_migration_failure_stop_before_any_rollout(self):
+        for remaining, migration_fails in ((30, False), (450, True)):
+            with self.subTest(remaining=remaining, migration_fails=migration_fails):
+                cluster = FakeCluster()
+                self.assertEqual(self.run_rollout(cluster, automatic=True, remaining=remaining, migration_fails=migration_fails), 1)
+                self.assertEqual("migration:29,30" in cluster.events, migration_fails)
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_pending_migrations_must_be_the_exact_suffix_of_the_reviewed_list(self):
+        history = {"current": 28, "target": 30, "pending": [29, 30]}
+        source = {"status": "passed", "stage": "db-preflight", "role": "migrate",
+                  "automaticReleaseReady": True, "result": history}
+        with self.assertRaises(release.VerificationError):
+            release.verify_result(source, True, "migrate", "db-preflight")
+        self.assertEqual(release.verify_result(source, True, "migrate", "db-preflight",
+                                              allowed_migrations=[28, 29, 30]), "schema=28, pending=2")
+        history["pending"] = [30]
+        with self.assertRaises(release.VerificationError):
+            release.verify_result(source, True, "migrate", "db-preflight", allowed_migrations=[28, 29, 30])
 
     def test_waits_for_old_worker_even_when_deployment_status_already_looks_ready(self):
         cluster = FakeCluster()
@@ -168,6 +266,103 @@ class ExistingRolloutTest(unittest.TestCase):
             deployment["spec"]["template"]["spec"]["containers"][0]["image"] = NEW
         self.assertEqual(self.run_rollout(cluster), 0)
         self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_mismatched_live_architecture_stops_before_creating_jobs_or_patching(self):
+        cluster = FakeCluster()
+        cluster.live["api"]["spec"]["template"]["spec"]["nodeSelector"] = {"kubernetes.io/arch": "amd64"}
+        self.assertEqual(self.run_rollout(cluster), 1)
+        self.assertEqual(cluster.events, [])
+
+    def test_h5_only_release_leaves_all_runtime_deployments_unchanged(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("h5",)), 0)
+
+        self.assertEqual(cluster.live, before)
+        self.assertFalse(any(event.startswith(("dry:", "patch:")) for event in cluster.events))
+
+    def test_admin_only_release_preserves_every_unselected_deployment(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("admin",)), 0)
+
+        self.assertEqual(cluster.live["admin"]["spec"]["template"]["spec"]["containers"][0]["image"], NEW)
+        self.assertEqual(cluster.live["admin"]["metadata"]["generation"], 2)
+        for role in ("worker", "scheduler", "api"):
+            with self.subTest(unselected_role=role):
+                self.assertEqual(cluster.live[role], before[role])
+        self.assertEqual([event for event in cluster.events if event.startswith("gate:")], [
+            "gate:admin/config", "gate:migrate/config", "gate:migrate/db-preflight",
+            "gate:admin/db-verify", "gate:migrate/db-verify", "gate:admin/runtime",
+        ])
+        self.assertEqual([event for event in cluster.events if event.startswith("patch:")], ["patch:admin"])
+
+    def test_selected_services_follow_release_order_and_wait_for_worker_handoff(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+
+        self.assertEqual(self.run_rollout(cluster, services=("api-server", "scheduler", "worker")), 0)
+
+        self.assertEqual([event for event in cluster.events if event.startswith("patch:")],
+                         ["patch:worker", "patch:scheduler", "patch:api"])
+        self.assertLess(cluster.events.index("old-worker-visible"), cluster.events.index("old-worker-gone"))
+        self.assertLess(cluster.events.index("old-worker-gone"), cluster.events.index("patch:scheduler"))
+        for role in ("worker", "scheduler", "api"):
+            with self.subTest(selected_role=role):
+                self.assertEqual(cluster.live[role]["spec"]["template"]["spec"]["containers"][0]["image"], NEW)
+        self.assertEqual(cluster.live["admin"], before["admin"])
+
+    def test_selected_release_still_stops_for_database_gate_or_unselected_runtime_drift(self):
+        for blocked in ("db-preflight", "unselected-runtime-drift"):
+            with self.subTest(blocked=blocked):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+
+                self.assertEqual(self.run_rollout(cluster, services=("admin",),
+                                                 block_gate=blocked == "db-preflight",
+                                                 concurrent_change=blocked == "unselected-runtime-drift"), 1)
+
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+                self.assertEqual(cluster.live["admin"], before["admin"])
+                if blocked == "unselected-runtime-drift":
+                    self.assertEqual(cluster.live["scheduler"]["metadata"]["generation"], 2)
+                else:
+                    self.assertEqual(cluster.live, before)
+
+    def test_invalid_service_selections_reject_before_any_deployment_patch(self):
+        for services in (("admin", "admin"), ("unknown",), (), ("",)):
+            with self.subTest(services=services):
+                cluster = FakeCluster()
+                before = copy.deepcopy(cluster.live)
+                try:
+                    result = self.run_rollout(cluster, services=services)
+                except SystemExit as failure:
+                    result = failure.code
+
+                self.assertNotEqual(result, 0)
+                self.assertEqual(cluster.live, before)
+                self.assertFalse(any(event.startswith("patch:") for event in cluster.events))
+
+    def test_service_selection_cannot_enable_partial_bootstrap(self):
+        cluster = FakeCluster()
+        before = copy.deepcopy(cluster.live)
+        arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--bootstrap-empty-db",
+                     "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test",
+                     "--services", "admin"]
+
+        with (patch.object(release.sys, "argv", arguments),
+              patch.object(release, "kubectl", cluster.kubectl),
+              patch.object(release, "read_workload", side_effect=AssertionError("bootstrap reached Kubernetes"))):
+            try:
+                result = release.main()
+            except SystemExit as failure:
+                result = failure.code
+
+        self.assertNotEqual(result, 0)
+        self.assertEqual(cluster.live, before)
+        self.assertEqual(cluster.events, [])
 
 
 if __name__ == "__main__":

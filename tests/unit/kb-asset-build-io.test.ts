@@ -77,7 +77,7 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
    const row=projectSource(sql,values,body);
    rows=[options.revisionChanged&&sql.includes('AS has_content') ? {...row,revision:'newer-raw'} : row];
   } else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_builds WHERE id=$1')) rows=[build];
-  else if (sql.startsWith('SELECT id FROM tasks')) rows=options.leaseLost ? [] : [{id:build.task_id}];
+  else if (sql.startsWith('WITH locked AS MATERIALIZED')) rows=options.leaseLost ? [] : [attempt.task];
   else if (sql.startsWith('SELECT task_id FROM')) rows=[{task_id:build.task_id}];
   else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_chunks')) rows=pending;
   else if (sql.startsWith('UPDATE kb_') || sql.startsWith('SELECT 1 FROM kb_') ||

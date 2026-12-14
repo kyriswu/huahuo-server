@@ -1,4 +1,4 @@
-// Pass a fixture directory containing the Agent's pinned Mastra packages and an isolated TEST_DATABASE_MIGRATION_URL.
+// Run with scripts/.chat-verification.mjs --mastra-fixture=<directory containing the Agent's pinned packages>.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';

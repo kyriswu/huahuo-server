@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 import anyio
@@ -16,13 +17,15 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from engine import AudioError, Engine
+from engine import AudioError, DecodeTimeout, Engine
 from matching import match
 
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_OPTIONS_BYTES = 64 * 1024
 UPLOAD_TIMEOUT_SECONDS = 15
+INFERENCE_UNHEALTHY_SECONDS = 25
+INFERENCE_RESTART_SECONDS = 45
 logger = logging.getLogger("voiceprint")
 
 
@@ -113,10 +116,18 @@ async def process(request: Request, recognition: bool):
         return response({"code": "busy"}, 429, **{"Retry-After": "1"})
     try:
         audio, options = await read_input(request, recognition)
-        result = await anyio.to_thread.run_sync(infer, state.engine, audio, options, recognition)
+        state.inference_started = time.monotonic()
+        watchdog = asyncio.get_running_loop().call_later(INFERENCE_RESTART_SECONDS, restart_stalled_worker)
+        try:
+            result = await anyio.to_thread.run_sync(infer, state.engine, audio, options, recognition)
+        finally:
+            watchdog.cancel()
+            state.inference_started = None
         return response(result)
     except RequestError as exc:
         return response({"code": exc.code}, exc.status)
+    except DecodeTimeout:
+        return response({"code": "decoder_timeout"}, 503)
     except AudioError as exc:
         return response({"code": exc.code}, 422)
     except TimeoutError:
@@ -133,12 +144,27 @@ async def recognitions(request: Request):
     return await process(request, recognition=True)
 
 
+def restart_stalled_worker():
+    # A native inference cannot be safely cancelled. Uvicorn supervises its worker processes.
+    logger.error("Restarting stalled voiceprint worker")
+    os._exit(70)
+
+
+def stalled(request: Request):
+    started = request.app.state.inference_started
+    return started is not None and time.monotonic() - started >= INFERENCE_UNHEALTHY_SECONDS
+
+
 async def health(request: Request):
+    if stalled(request):
+        return response({"status": "stalled"}, 503)
     return response({"status": "ok"})
 
 
 async def ready(request: Request):
     engine = getattr(request.app.state, "engine", None)
+    if stalled(request):
+        return response({"status": "stalled"}, 503)
     if engine is None:
         return response({"status": "starting"}, 503)
     return response({"status": "ready", "modelId": engine.model_id, "dimension": engine.dimension})
@@ -157,6 +183,7 @@ def create_app(engine_factory=Engine):
         if not token.isascii() or not token.isprintable() or not token.strip() or any(c.isspace() for c in token):
             raise RuntimeError("Set VOICEPRINT_API_TOKEN to a non-empty ASCII bearer token")
         application.state.bearer = ("Bearer " + token).encode("ascii")
+        application.state.inference_started = None
         application.state.slot = anyio.Semaphore(1)
         path = os.environ.get("VOICEPRINT_MODEL_PATH", "/opt/voiceprint/model.onnx")
         application.state.engine = await anyio.to_thread.run_sync(engine_factory, path)

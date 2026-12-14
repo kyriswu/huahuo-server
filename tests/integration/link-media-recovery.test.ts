@@ -64,7 +64,7 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean} = {}) {
       return object;
     }),convert));
   const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),new LinkExtractor({resolve}),media);
-  const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+  const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
     {execute:async () => false},undefined,links);
   const {taskId} = await submitLink(assets,scope,randomUUID(),'https://www.douyin.com/video/12345');
   importTasks.push(taskId);

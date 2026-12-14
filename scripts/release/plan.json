@@ -1,22 +1,28 @@
 {
   "version": 1,
-  "id": "20261212-h5-help-support",
-  "baseRevision": "f28d3cad859262fa521373bbb68230347d744d55",
+  "id": "20261214-chat-attachment-steps",
+  "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0046_chat_attachment_questions.sql", "0047_chat_execution_steps.sql"],
+    "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/chat.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "仅在 H5 用户帮助中心（产品使用说明）页面增加企业微信客服入口与二维码，无数据库结构或数据变化。"
+      "reason": "附件提问沿用现有输入列，放宽输入约束。步骤快照使用可空列，旧文本继续有效，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +37,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 用户帮助中心页面新增企业微信在线客服按钮与扫码二维码，现有路由、首页与协议页面无破坏性变更。",
-    "steps": "滚动更新 H5 容器，核对新实例就绪、旧实例退出及公网入口健康。",
-    "recovery": "按实际 H5 镜像状态向前修复或回退至上一镜像版本，无数据迁移依赖。"
+    "impact": "API 支持附件携带问题和聊天步骤回看，Worker 保存步骤快照并处理 PDF 回调。数据库迁移覆盖四个运行角色，H5 不变。",
+    "steps": "复用现有配置，依次执行 0046、0047 并检查约束、列权限与索引。按 Worker、Scheduler、API、Admin 顺序更新，确认原有会话可读取后再使用新功能。",
+    "recovery": "保留已提交迁移和原始会话。若更新异常，暂停新附件提问，核对各角色镜像和未完成任务，恢复兼容步骤快照的 Worker 与 API 后再验证续读。"
   },
   "smoke": "health"
 }

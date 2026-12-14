@@ -27,7 +27,7 @@ async function tick(){
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
  try{
   // One validated snapshot for this entire durable task scheduling round.
-  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(()=>scheduler.tick());}));lastScan=Date.now();
+  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(()=>scheduler.tick(()=>stopping));}));lastScan=Date.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);
   for(const failure of backlog.recoveryFailures)app.log.error({...failure,...scanFields},'Task recovery invariant failed; task retained for investigation');
   if(backlog.age>60&&Date.now()-lastWarning>60000){app.log.warn({backlog:backlog.count,oldestSeconds:backlog.age,...scanFields},'Task delivery backlog');lastWarning=Date.now();}}

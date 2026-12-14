@@ -36,9 +36,7 @@ async function resource(userId: string, mimeType = 'audio/mp4') {
 function services() {
   const enqueue = vi.fn<AudioTranscriptionQueue['enqueue']>().mockResolvedValue(undefined);
   const apiService = new ContentAssetService(api, apiConfig.appTokenSecret!, apiConfig, undefined, undefined, { enqueue });
-  const workerService = new ContentAssetService(worker, apiConfig.appTokenSecret!, {
-    ...workerConfig, tagExtractorProvider: 'deterministic',
-  });
+  const workerService = new ContentAssetService(worker, apiConfig.appTokenSecret!, workerConfig);
   return { enqueue, apiService, workerService };
 }
 
@@ -69,9 +67,7 @@ describe('recording ContentAsset transcription with isolated PostgreSQL', () => 
     expect(ready.parts.raw!.partRevisionId).not.toBe(input.rawRevisionId);
     expect((await root.query("SELECT external_reference FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[scope.userId])).rows)
       .toEqual([{external_reference:'initial-outline:'+asset.contentAssetId+':'+ready.parts.raw!.partRevisionId}]);
-    expect((await root.query("SELECT content_asset_revision_id FROM content_jobs WHERE content_asset_id=$1 AND operation='tag_extract'", [asset.contentAssetId])).rows).toEqual([
-      { content_asset_revision_id: ready.contentAssetRevisionId },
-    ]);
+    expect((await root.query("SELECT content_asset_revision_id FROM content_jobs WHERE content_asset_id=$1 AND operation='tag_extract'", [asset.contentAssetId])).rows).toEqual([]);
   });
 
   it('leaves disabled, already authored, ambiguous and non-audio attachments alone', async () => {

@@ -1,4 +1,5 @@
 import { Type, type Static } from '@sinclair/typebox';
+import { maxAcsGpuHardwareCandidates } from '../integrations/funasr-compute/types.js';
 
 const Count = Type.Integer({ minimum: 0 });
 const Timestamp = Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 });
@@ -31,9 +32,9 @@ export type ComputeStatus = Static<typeof ComputeStatusSchema>;
 /** Only non-sensitive scheduling fields and aggregate task counts may reach Admin. */
 export const AcsComputeStatusSchema = Type.Object({
   namespace: Type.String({pattern:'^[a-z0-9][a-z0-9-]{0,62}$'}),
-  models: Type.Array(Type.String({pattern:'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$'}), { minItems: 1, maxItems: 8 }),
-  candidateCount: Type.Integer({ minimum: 1, maximum: 8 }),
-  batchSize: Type.Integer({ minimum: 1, maximum: 8 }),
+  models: Type.Array(Type.String({pattern:'^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$'}), { minItems: 1, maxItems: maxAcsGpuHardwareCandidates }),
+  candidateCount: Type.Integer({ minimum: 1, maximum: 2 * maxAcsGpuHardwareCandidates + 1 }),
+  batchSize: Type.Integer({ minimum: 1, maximum: maxAcsGpuHardwareCandidates }),
   scheduleTimeoutSeconds: Count,
   startupTimeoutSeconds: Count,
   idleMs: Count,

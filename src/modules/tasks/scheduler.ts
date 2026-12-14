@@ -6,11 +6,15 @@ import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,ne
 import { failInsightAttempt } from '../content-assets/insight-jobs.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
-export interface Delivery {id:string;task_id:string;queue:QueueName;attempts:number;}
+export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
-interface QueueBacklog {queue:QueueName;pendingCount:number;oldestWaitingSeconds:number;}
+interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;age:number;queues:QueueBacklog[];}
+const DISPATCH_BATCH_SIZE = 20;
+const MAX_EXTRA_DELIVERIES = 3 * DISPATCH_BATCH_SIZE;
+const EXTRA_DISPATCH_BUDGET_MS = 1000;
+
 export class TaskScheduler {
  private recoveryAfter?:{id:string;updated_at:string};
  private backlogSnapshot?:{at:number;value:Backlog};
@@ -51,19 +55,20 @@ export class TaskScheduler {
    return true;
   }
   const managed=row.external_reference?.match(/^(xberg-(bound|job|cancelling):|node-start:)/)||isFunAsrTask(row);
-  const state=managed?'reconciling':row.external_state!=='none'?'reconciling':row.state==='cancel_requested'?'cancelled':row.attempt_no-row.resume_count>=row.max_attempts?'failed':'queued';
+  const voiceprint = row.kind==='voiceprint.enroll' || row.kind==='voiceprint.match-transcript';
+  const state=managed?'reconciling':row.external_state!=='none'?'reconciling':row.state==='cancel_requested'?'cancelled':!voiceprint&&row.attempt_no-row.resume_count>=row.max_attempts?'failed':'queued';
   await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[row.id,row.attempt_no]);
   if(state==='failed')await finalizeUnsuccessfulTaskTx(tx,row,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
   else if(state==='cancelled')await finalizeUnsuccessfulTaskTx(tx,row,{state});
   else{
-   await tx.query("UPDATE tasks SET state=$2,version=version+1,lease_owner=NULL,lease_until=NULL,available_at=now(),error_code=NULL,retryable=false WHERE id=$1",[row.id,state]);
+   await tx.query("UPDATE tasks SET state=$2,version=version+1,lease_owner=NULL,lease_until=NULL,available_at=now(),error_code=NULL,retryable=false,resume_count=resume_count+$3 WHERE id=$1",[row.id,state==='queued'&&row.kind==='voiceprint.match-transcript'?'waiting_external':state,Number(voiceprint&&state==='queued')]);
    if(state==='queued'||managed)await enqueueIntent(tx,row.id);await event(tx,row.id);
   }
   return true;
  });}
  private async repairDeliveries(){return this.transaction(async tx=>{
   // Redis is a delivery mechanism; periodic PG repair also covers acknowledged-but-lost jobs.
-  const pending=await tx.query<{id:string}>(`SELECT t.id FROM tasks t WHERE t.available_at<=now() AND (
+  const pending=await tx.query<{id:string}>(`SELECT t.id FROM tasks t WHERE t.queue<>'voiceprint' AND t.available_at<=now() AND (
    (t.state IN ('queued','retry_scheduled') AND t.external_state='none') OR
    (t.state IN ('waiting_external','reconciling') AND (
     (t.kind IN ('rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply') AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%' OR t.external_reference LIKE 'xberg-cancelling:%')) OR
@@ -103,30 +108,59 @@ export class TaskScheduler {
  async claim():Promise<Delivery|null>{return this.transaction(async tx=>{
   const r=await tx.query<Delivery>(`SELECT o.id,o.task_id,t.queue,o.attempts FROM task_outbox o JOIN tasks t ON t.id=o.task_id
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
+   ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
- async acknowledge(d:Delivery){await this.pool.query("UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL WHERE id=$1 AND lease_owner=$2 AND status='delivering'",[d.id,this.owner]);}
- async dispatch(){for(let n=0;n<20;n++){
-  const d=await this.claim();if(!d)break;
-  try{await this.publisher.publish(d);await this.acknowledge(d);}
-  catch{await this.pool.query("UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE' WHERE id=$1 AND lease_owner=$2",[d.id,this.owner,retryDelay(d.attempts)]);break;}
- }}
+ async acknowledge(d:Delivery){await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
+  WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);}
+ async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true): Promise<number> {
+  let dispatched = 0;
+  while (dispatched < limit && canClaim()) {
+   const delivery = await this.claim();
+   if (!delivery) break;
+   try {
+    if (delivery.queue !== 'voiceprint') await this.publisher.publish(delivery);
+    await this.acknowledge(delivery);
+    dispatched++;
+   } catch {
+    await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
+     WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,
+    [delivery.id, this.owner, retryDelay(delivery.attempts), delivery.attempts]);
+    break;
+   }
+  }
+  return dispatched;
+ }
  async backlog():Promise<Backlog>{
   const cached=this.backlogSnapshot;if(cached&&Date.now()-cached.at<10000)return cached.value;
   // Reuse the existing scheduler observation query. Only due queued/retry work
   // is execution backlog; active work and external waits are not queue latency.
-  const r=await this.pool.query<Backlog>(`WITH deliveries AS (
+  const r=await this.pool.query<Backlog & { voiceprint: QueueBacklog<string>[] }>(`WITH deliveries AS (
    SELECT count(*)::int count,coalesce(extract(epoch from now()-min(created_at)),0)::int age
    FROM task_outbox WHERE status IN ('pending','delivering')
   ), waiting AS (
    SELECT queue,count(*)::int AS "pendingCount",
     greatest(0,extract(epoch FROM now()-min(available_at)))::double precision AS "oldestWaitingSeconds"
    FROM tasks WHERE state IN ('queued','retry_scheduled') AND available_at<=now() GROUP BY queue
-  ) SELECT deliveries.*,coalesce((SELECT json_agg(waiting) FROM waiting),'[]'::json) AS queues FROM deliveries`);
-  const row=r.rows[0]!,value={...row,queues:queues.map(queue=>row.queues.find(item=>item.queue===queue)??{queue,pendingCount:0,oldestWaitingSeconds:0})};
+  ), voiceprint AS (
+   SELECT kind AS queue,count(*)::int AS "pendingCount",
+    greatest(0,extract(epoch FROM now()-min(created_at)))::double precision AS "oldestWaitingSeconds"
+   FROM tasks WHERE kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND external_state='none'
+    AND (state IN ('queued','retry_scheduled') OR (state='waiting_external' AND kind='voiceprint.match-transcript'))
+   GROUP BY kind
+  ) SELECT deliveries.*,
+    coalesce((SELECT json_agg(waiting) FROM waiting),'[]'::json) AS queues,
+    coalesce((SELECT json_agg(voiceprint) FROM voiceprint),'[]'::json) AS voiceprint FROM deliveries`);
+  const {count,age,queues: observed,voiceprint}=r.rows[0]!;
+  const empty = <Queue extends string>(queue:Queue) => ({queue,pendingCount:0,oldestWaitingSeconds:0});
+  const value={count,age,queues:queues.map(queue=>observed.find(item=>item.queue===queue)??empty(queue))};
   this.backlogSnapshot={at:Date.now(),value};
-  try{for(const item of value.queues)this.metrics?.observeTaskBacklog?.(item.queue,item);}catch{/* A diagnostic observer cannot invalidate this completed scheduler scan. */}
+  try {
+   for (const kind of ['voiceprint.enroll','voiceprint.match-transcript']) {
+    this.metrics?.observeTaskBacklog?.(kind,voiceprint.find(item=>item.queue===kind)??empty(kind));
+   }
+   for(const item of value.queues)this.metrics?.observeTaskBacklog?.(item.queue,item);
+  } catch {/* A diagnostic observer cannot invalidate this completed scheduler scan. */}
   return value;
  }
  async dispatchChatCleanup() {
@@ -135,5 +169,18 @@ export class TaskScheduler {
     WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
   if (due.rowCount) await this.publisher.wakeChatCleanup();
  }
- async tick(){return withApplicationMetrics(this.metrics,async()=>{const recovery=await this.recover();await this.schedules();await this.dispatch();await this.dispatchChatCleanup();return {...await this.backlog(),recoveryFailures:recovery.failures};});}
+ async tick(isStopping = () => false) {
+  return withApplicationMetrics(this.metrics, async () => {
+   const recovery = await this.recover();
+   await this.schedules();
+   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping());
+   if (dispatched === DISPATCH_BATCH_SIZE) {
+    // Budget the next claim so an in-flight delivery can still be acknowledged.
+    const deadline = performance.now() + EXTRA_DISPATCH_BUDGET_MS;
+    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline);
+   }
+   await this.dispatchChatCleanup();
+   return { ...await this.backlog(), recoveryFailures: recovery.failures };
+  });
+ }
 }

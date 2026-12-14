@@ -393,7 +393,7 @@ describe('manual startup: durable tasks, event notifications and mock cloud only
     monitor=new ParserMachineIdleMonitor(machine,subscriber,state.eventsChannel,cfg.idleMs,events);await monitor.start();
    }};
   });
-  const jobs=new ProcessingNodeJobs(workerPool,externalWorker,controlled),engine=new TaskEngine(workerPool,15000,undefined,undefined,undefined,undefined,undefined,undefined,jobs);
+  const jobs=new ProcessingNodeJobs(workerPool,externalWorker,controlled),engine=new TaskEngine(workerPool,15000,undefined,undefined,undefined,undefined,undefined,jobs);
   const streamAbort=new AbortController();
   const describe=vi.spyOn(AliyunEcsPower.prototype,'describe').mockImplementation(async()=>({...instance})),originalFetch=globalThis.fetch;
   const privateRequest=vi.fn();const health=vi.spyOn(globalThis,'fetch').mockImplementation(async(url,options)=>{if(String(url).startsWith(node.baseUrl)){privateRequest();throw Error('PRIVATE_API_NOT_ALLOWED_OUTSIDE');}return originalFetch(url,options);});

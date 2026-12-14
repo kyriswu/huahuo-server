@@ -1,5 +1,11 @@
 # 花火 Server
 
+## 开发分支规则
+
+- 每次开始开发任务时，在实际要写入的 Git 工作树中运行 `git branch --show-current`。切换分支或工作树后、首次写入前重新检查。
+- 日常开发任务中，Codex 对 `main` 只读。需要在 `main` 执行发布或维护操作时，按用户明确指定的任务和当时的发布流程执行。
+- 已在 `test` 或其他具名的非 `main` 分支时，沿用当前分支。若当前为 `main` 或处于 detached HEAD，先检查 `git status --short`，再切到用户指定或已有的开发分支。没有可用分支时，从 `origin/test` 创建具名开发分支。原工作树有未提交改动时，保留原工作树和改动，在独立工作树中继续。
+
 只在本仓库开发后端；同级 `../huahuo-ai` 只读，不运行任何会写入 App 的命令。
 按 `specs/backend-plan/00_启动指令.md`、总规范及当前 Pxx 阶段执行；每阶段核对真实 App 源码，更新 docs 证据并停在验收点。
 Fastify + PostgreSQL + Redis，Node 26.11.0（Volta 管理）、严格 TypeScript/ESM；同一 compose.yaml 中四个独立运行角色及一次性 migrate。

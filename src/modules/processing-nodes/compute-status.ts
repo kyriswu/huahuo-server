@@ -9,10 +9,20 @@ const statusTtlSeconds = 60;
 export class ComputeStatusCache {
   private readonly key: string;
   private readonly gpuKey: string;
+  private readonly gpuDemandKey: string;
 
   constructor(queuePrefix: string, private readonly redis?: Pick<Redis, 'get' | 'set'>, workload: 'asr' | 'document-parser' = 'asr') {
     this.key = `${queuePrefix}:${workload}:compute-status:v1`;
     this.gpuKey = `${queuePrefix}:${workload}:acs-status:v1`;
+    this.gpuDemandKey = `${queuePrefix}:${workload}:acs-demand:v1`;
+  }
+
+  async readGpuDemand() {
+    return this.redis?.get(this.gpuDemandKey).catch(() => undefined);
+  }
+
+  async publishGpuDemand(token: string) {
+    await this.redis?.set(this.gpuDemandKey, token, 'EX', statusTtlSeconds).catch(() => undefined);
   }
 
   async readGpu(): Promise<AcsComputeStatus | null> {

@@ -3,6 +3,7 @@ import { lockRoster, revokePerson } from './roster.js';
 import type { VoiceprintMatching } from './matching.js';
 import { lockMembershipTx } from '../membership/account.js';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type pg from 'pg';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveTraceId } from '../../lib/trace.js';
@@ -61,9 +62,9 @@ export class Voiceprints {
     return { enabled: result.enabled, effective: await this.effective(scope.userId, result.enabled) };
   }
 
-  enroll(scope: Scope, input: Enrollment, target: EnrollmentTarget, key: string) {
+  async enroll(scope: Scope, input: Enrollment, target: EnrollmentTarget, key: string) {
     const resourceId = input.resourceId.toLowerCase();
-    return this.mutate(scope, 'enroll', key, { ...input, resourceId, target }, async tx => {
+    const admit = () => this.mutate(scope, 'enroll', key, { ...input, resourceId, target }, async tx => {
       if (!this.consentVersion) throw new DomainError(503, 'VOICEPRINT_SERVICE_UNAVAILABLE');
       if (input.consentVersion !== this.consentVersion) throw new DomainError(400, 'VOICEPRINT_CONSENT_INVALID');
       verifyTarget(await people(tx, scope.userId), target);
@@ -74,13 +75,22 @@ export class Voiceprints {
         [inputId, scope.userId, JSON.stringify({ ...input, resourceId, target: { ...target, personId } })]);
       const { rows: [task] } = await tx.query<TaskRow>(`
         INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,input_id,max_attempts)
-        VALUES($1,$2,$3,'content','queued',$4,$5,$6) RETURNING *`,
+        VALUES($1,$2,$3,'voiceprint','queued',$4,$5,$6) RETURNING *`,
       [taskId, scope.userId, enrollmentKind, resolveTraceId(scope.traceId), inputId, newTaskMaxAttempts()]);
       await attachResource(tx, scope.userId, resourceId, enrollmentReference, taskId);
       await enqueueIntent(tx, taskId);
       await event(tx, taskId);
       return { task: taskDto(task!) };
     });
+    // Retry receipt-store outages outside the transaction and its account/upload locks.
+    for (const wait of [500, 1500, 3000]) {
+      try { return await admit(); }
+      catch (error) {
+        if (!(error instanceof DomainError) || error.code !== 'UPLOAD_STORE_UNAVAILABLE') throw error;
+      }
+      await delay(wait);
+    }
+    return admit();
   }
 
   rename(scope: Scope, personId: string, version: string, displayName: string, key: string) {

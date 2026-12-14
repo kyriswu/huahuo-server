@@ -636,6 +636,82 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const q=new RagQueryService(pool,settings,{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:forbidden},rerank:{rerank:forbidden}});
   try{const before=targets.length;const r=await q.query(f.scope,{query:'MVCC',sourceType:'file',mode:'hybrid',documentKey:input.id});expect(r.mode).toBe('keyword');expect(r.results.length).toBeGreaterThan(0);expect(new Set(targets.slice(before))).toEqual(new Set([config.kb.documentCollection]));}finally{await q.close();}
  });
+ it('Worker lease: a delayed text attempt cannot overwrite the replacement result', async () => {
+  const { scope } = await fixture();
+  const service = new TextIngestionService(pool, config);
+  const input = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'lease recovery fixture' }, randomUUID());
+  const { current_task_id: taskId } = (await root.query<{ current_task_id: string }>(
+   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
+  const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
+  const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
+  const index = mockKnowledgeIndex().keyword;
+  const text = new TextIngestionJobs(wp, workerConfig, { index: () => index });
+  const worker = new TaskEngine(wp, 120_000, undefined, undefined, undefined, undefined, text);
+  const old = await claimTask(taskId);
+  let resumeOld!: () => void;
+  const paused = new Promise<void>(resolve => { resumeOld = resolve; });
+  const oldRun = paused.then(() => worker.execute(old)).catch((error: unknown) => error);
+  try {
+   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
+   await scheduler.recover();
+   const replacement = await claimTask(taskId);
+   expect(replacement.attempt).toBe(old.attempt + 1);
+   expect(await worker.execute(replacement)).toBe(true);
+   expect((await service.get(scope, input.id)).data.ingest_status).toBe('success');
+
+   resumeOld();
+   expect(await oldRun).toMatchObject({ code: 'TEXT_INGESTION_STALE_ATTEMPT' });
+   expect(await worker.fail(old, 'TEXT_INGESTION_STALE_ATTEMPT', false)).toBe(false);
+   expect((await service.get(scope, input.id)).data).toMatchObject({ ingest_status: 'success', error_msg: null });
+   expect((await root.query('SELECT state FROM tasks WHERE id=$1', [taskId])).rows[0]).toEqual({ state: 'succeeded' });
+   expect((await root.query('SELECT attempt_no FROM task_results WHERE task_id=$1', [taskId])).rows)
+    .toEqual([{ attempt_no: replacement.attempt }]);
+  } finally {
+   resumeOld();
+   await oldRun;
+   await Promise.all([text.close(), schedulerPool.end()]);
+  }
+ });
+ it('Worker lease: indexing creates no build when the task lease expires while waiting for a lock', async () => {
+  const { scope, workspaceId } = await fixture();
+  const content = 'lease lock fixture';
+  const input = await new TextIngestionService(pool, config)
+   .create(scope, { source_type: 'MANUAL_INPUT', raw_content: content }, randomUUID());
+  const { current_task_id: taskId, content_hash: revision } = (await root.query<{ current_task_id: string; content_hash: string }>(
+   'SELECT current_task_id,content_hash FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
+  const attempt = await claimTask(taskId);
+  const index = mockKnowledgeIndex().keyword;
+  const indexer = new KnowledgeIndexJobs(wp, workerConfig, { index: () => index });
+  const blocker = await pool.connect();
+  let indexing: Promise<unknown> | undefined;
+  try {
+   await root.query("UPDATE tasks SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=$1", [taskId]);
+   await blocker.query('BEGIN');
+   const { pid } = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
+   await blocker.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [taskId]);
+   indexing = indexer.indexSource({
+    type: 'text', id: input.id, revision, content, userId: scope.userId, workspaceId, format: 'markdown',
+   }, attempt, snapshotForSource(workerConfig, 'file', 'markdown')).catch((error: unknown) => error);
+
+   await vi.waitFor(async () => {
+    const { waiting } = (await root.query<{ waiting: boolean }>(`SELECT EXISTS(
+     SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))
+    ) AS waiting`, [pid])).rows[0]!;
+    expect(waiting).toBe(true);
+   }, { interval: 10, timeout: 1000 });
+   expect((await root.query('SELECT lease_until>clock_timestamp() AS live FROM tasks WHERE id=$1', [taskId])).rows[0]!.live).toBe(true);
+   await root.query('SELECT pg_sleep(greatest(0,extract(epoch FROM lease_until-clock_timestamp()))+0.03) FROM tasks WHERE id=$1', [taskId]);
+   await blocker.query('COMMIT');
+   expect(await indexing).toMatchObject({ code: 'KB_LEASE_LOST' });
+   expect((await root.query('SELECT id FROM kb_document_keyword_builds WHERE source_id=$1', [input.id])).rows).toEqual([]);
+  } finally {
+   await blocker.query('ROLLBACK');
+   blocker.release();
+   await indexing;
+   await root.query("UPDATE tasks SET state='cancelled',lease_owner=NULL,lease_until=NULL WHERE id=$1", [taskId]);
+   await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1", [taskId]);
+  }
+ });
  it('plugs a keyword-only class backend into durable jobs and queries without Milvus or model methods',async()=>{
   class AlternateKeywordBackend implements KeywordIndex {
    readonly kind='keyword';private readonly delegate=mockKnowledgeIndex().keyword;

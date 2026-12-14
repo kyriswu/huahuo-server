@@ -1,6 +1,15 @@
+export type FunAsrDevice = 'cuda:0' | 'cpu';
+export interface FunAsrPodStartup {
+  podName: string;
+  startedAt?: Date;
+  containerStartedAt?: Date;
+  readyAt: Date;
+}
+
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
-  | { state: 'ready'; baseUrl: string };
+  | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean;
+      device?: FunAsrDevice; startup?: FunAsrPodStartup };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
@@ -8,6 +17,10 @@ export interface FunAsrCompute {
   start(allocationId: string, signal?: AbortSignal): Promise<void>;
   /** Check readiness and advance to the next eligible batch. Poll while starting or releasing. */
   status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
+  /** Read-only confirmation that no live Pod remains in a previously admitted allocation. */
+  selectedPodGone?(allocationId: string, signal?: AbortSignal): Promise<boolean>;
+  /** Confirm the original selected process still owns the endpoint before a retry or result read. */
+  selectedEndpointMatches?(allocationId: string, baseUrl: string, signal?: AbortSignal): Promise<boolean>;
   /** Request release. Repeat with the same ID while cleanup is in progress. */
   release(allocationId: string, signal?: AbortSignal): Promise<FunAsrComputeRelease>;
 }
@@ -21,17 +34,24 @@ export interface AcsGpuCandidate {
 }
 
 export const defaultAcsGpuHostResources = { cpu: 4, memoryGiB: 15 } as const;
+export const maxAcsGpuHardwareCandidates = 10;
 
-export interface AcsFunAsrOptions {
+export interface AcsGpuBatchPlan {
+  candidates: readonly AcsGpuCandidate[];
+  batchSize: number;
+}
+
+export interface AcsFunAsrOptions extends AcsGpuBatchPlan {
   namespace: string;
+  environment?: string;
   image: string;
+  cpuImage?: string;
   gpuScheduleTimeoutSeconds: number;
   apiSecretName: string;
   imagePullSecretName: string;
   callbackOrigin?: string;
   podCidrs: readonly string[];
-  candidates: readonly AcsGpuCandidate[];
-  batchSize: number;
+  legacyBatch?: AcsGpuBatchPlan;
   gpuWorkerLimit?: number;
   startupTimeoutSeconds: number;
   lifetimeSeconds: number;

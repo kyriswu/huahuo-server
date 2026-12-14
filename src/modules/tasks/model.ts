@@ -7,7 +7,8 @@ export const queues = ['content','ai','commercial','maintenance'] as const;
 export type QueueName = typeof queues[number];
 export type TaskState = 'queued'|'running'|'retry_scheduled'|'waiting_external'|'reconciling'|'cancel_requested'|'succeeded'|'failed'|'cancelled';
 export interface TaskRow {
- id:string; user_id:string|null; workspace_id:string|null; kind:string; queue:QueueName; input_id:string|null;
+ voiceprint_failure_since?:Date|null; voiceprint_failures?:number;
+ id:string; user_id:string|null; workspace_id:string|null; kind:string; queue:QueueName|'voiceprint'; input_id:string|null;
  state:TaskState; version:number; attempt_no:number; resume_count:number;max_attempts:number; lease_owner:string|null;
  reservation_id:string|null;trace_id:string;trace_context:TraceCarrier|null;
  lease_until:Date|null; external_state:'none'|'submitted'|'unknown'; result_id:string|null;
@@ -40,7 +41,8 @@ export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
    UPDATE tasks SET trace_context=$4::jsonb
    WHERE id=$2 AND attempt_no=0 AND trace_context IS NULL AND $4::jsonb IS NOT NULL
    RETURNING id
-  ) INSERT INTO task_outbox(id,task_id,available_at) VALUES($1,$2,now()+$3*interval '1 millisecond')
+  ) INSERT INTO task_outbox(id,task_id,available_at)
+  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM tasks WHERE id=$2 AND queue<>'voiceprint'
   ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';
@@ -55,6 +57,7 @@ export const linkOutlineKind = 'content-asset.link-outline';
 export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;
 export const insightKind = 'content-asset.insight';
 export const positioningKind = 'basic-positioning.analyze';
+// Keep retired tag jobs visible in their owner’s task history.
 export const accountAssetTaskKinds = [positioningKind,enrollmentKind,initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,

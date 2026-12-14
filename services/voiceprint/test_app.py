@@ -1,6 +1,9 @@
 """HTTP contract checks with a deterministic extractor. Real audio is tested separately."""
 
+import asyncio
 import json
+import subprocess
+import threading
 import os
 import unittest
 from types import SimpleNamespace
@@ -78,6 +81,39 @@ class ServiceContract(unittest.IsolatedAsyncioTestCase):
         silence = await self.client.post("/v1/embeddings", files={"audio": ("silent.wav", b"silence")})
         self.assertEqual((silence.status_code, silence.json()["code"]), (422, "insufficient_audio"))
         self.assertEqual(self.app.state.engine.calls, [(b"silence", True)])
+
+    async def test_stalled_inference_degrades_probes_and_triggers_worker_replacement(self):
+        release = threading.Event()
+        started = asyncio.Event()
+        restart = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        extract = self.app.state.engine.extract
+
+        def slow(*args, **kwargs):
+            loop.call_soon_threadsafe(started.set)
+            release.wait(3)
+            return extract(*args, **kwargs)
+
+        with (patch.object(self.app.state.engine, "extract", slow),
+              patch("app.INFERENCE_UNHEALTHY_SECONDS", 0.02), patch("app.INFERENCE_RESTART_SECONDS", 0.08),
+              patch("app.restart_stalled_worker", restart.set)):
+            task = asyncio.create_task(self.client.post("/v1/embeddings", files=self.audio))
+            try:
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(restart.wait(), 1)
+                for route in ("/healthz", "/readyz"):
+                    self.assertEqual((await self.client.get(route)).status_code, 503)
+            finally:
+                release.set()
+                self.assertEqual((await task).status_code, 200)
+        self.assertEqual((await self.client.get("/readyz")).status_code, 200)
+
+    async def test_ffmpeg_timeout_is_retryable(self):
+        from engine import decode
+        with (patch.object(self.app.state.engine, "extract", side_effect=lambda audio, **_: decode(audio)),
+              patch("engine.subprocess.run", side_effect=subprocess.TimeoutExpired("ffmpeg", 8))):
+            result = await self.client.post("/v1/embeddings", files=self.audio)
+        self.assertEqual((result.status_code, result.json()["code"]), (503, "decoder_timeout"))
 
     async def test_token_is_required_at_startup(self):
         other = create_app(TestEngine)

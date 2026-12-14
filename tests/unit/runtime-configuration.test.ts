@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from 'vitest';
 import type pg from 'pg';
 import {config} from '../helpers.js';
 import {gpuState} from '../../src/modules/funasr/gpu-status.js';
-import {defaults,validateValues,applyValues,rejectSecrets} from '../../src/modules/runtime-settings/registry.js';
+import {defaults,settings,validateValues,applyValues,rejectSecrets} from '../../src/modules/runtime-settings/registry.js';
 import {extractionConfig} from '../support/extraction-config.js';
 import {documentAckNode,nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
@@ -51,10 +51,9 @@ describe('typed runtime registry (no database/cloud)',()=>{
   expect(()=>nodeDocumentConfig({...gpu,documentApi:{...gpu.documentApi,parameters:{api_key:'must-not-persist'}}})).toThrow('CONFIGURATION_SECRET_FORBIDDEN');
   expect(()=>validateValues({'document.mode':'async'},config())).toThrow('CONFIGURATION_KEY_UNKNOWN');
  });
- it('rejects secret field variants, signed URLs, unknown keys, production fixtures and inconsistent bounds',()=>{
+ it('rejects secret field variants, signed URLs, unknown keys and inconsistent bounds',()=>{
   for(const value of [{ocr:{ALIYUN_RAM_ACCESS_KEY_SECRET:'no'}},{ocr:{apiKey:'no'}},{url:'https://a:b@host.test/'},{url:'https://host.test/a?Signature=no'}])expect(()=>rejectSecrets(value)).toThrow('CONFIGURATION_SECRET_FORBIDDEN');
   for(const values of [{'tasks.retryBaseMs':5000,'tasks.retryMaxMs':1000},{'storage.maxUploadBytes':2147483649},{'unknown':true},{'tasks.maxAttempts':1.5}])expect(()=>validateValues(values,config())).toThrow('CONFIGURATION_');
-  expect(()=>validateValues({'features.tagProvider':'deterministic'},{...config(),appEnv:'production'})).toThrow('CONFIGURATION_TEST_PROVIDER_FORBIDDEN');
   expect(()=>validateValues({'storage.maxUploadBytes':2000},{...config(),uploadHardMaxBytes:1000})).toThrow('CONFIGURATION_INVALID');
  });
  it('separates ACS standby, provisioning, CUDA-ready assignments, idle retention and release',()=>{
@@ -70,6 +69,15 @@ describe('typed runtime registry (no database/cloud)',()=>{
   expect(applyValues(config(),{'asr.computePolicy':'ack-cpu'},2).asrComputePolicy).toBe('ack-cpu');
   for(const value of ['acs-cpu','gpu-only',true,null,{}]) {
    expect(()=>validateValues({'asr.computePolicy':value},config())).toThrow('CONFIGURATION_INVALID');
+  }
+ });
+ it('ignores the retired tag provider in persisted snapshots and omits it from Admin definitions',()=>{
+  const key='features.tagProvider',base=config('worker');
+  expect(settings.some(definition=>definition.key===key)).toBe(false);
+  for(const provider of ['disabled','llm','dify','deterministic']){
+   const legacy={[key]:provider,'tasks.maxAttempts':5};
+   expect(validateValues(legacy,base)).not.toHaveProperty(key);
+   expect(applyValues(base,legacy,2)).toMatchObject({taskPolicy:{maxAttempts:5}});
   }
  });
  it('creates independent default JSON snapshots',()=>{const a=defaults(),b=defaults();a['tasks.maxAttempts']=9;expect(b['tasks.maxAttempts']).toBe(3);});

@@ -16,6 +16,7 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import * as storagePorts from '../../src/modules/storage/port.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
+import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -37,6 +38,8 @@ const connection = {
   MILVUS_TLS: 'false', VOICEPRINT_MILVUS_INDEX_TYPE: 'FLAT', VOICEPRINT_MILVUS_COLLECTION: 'app_voiceprint_test',
 };
 const templates = new Map<string, Template>();
+let busyResponses = 0;
+let unavailableResponses = 0;
 let afterWrite: (() => Promise<void>) | undefined;
 const put = MilvusVoiceprints.prototype.put;
 const base = '/api/v1/voiceprints';
@@ -65,6 +68,10 @@ const provider = createServer((request, response) => {
     if (request.url !== '/v1/embeddings' || request.headers.authorization !== 'Bearer fixture-voiceprint-token'
       || !body.includes('name="audio"') || !audio) {
       response.writeHead(400).end();
+    } else if (body.includes('busy-fixture-sample') && busyResponses++ < 4) {
+      response.writeHead(429, { 'Retry-After': '0' }).end();
+    } else if (body.includes('outage-fixture-sample') && unavailableResponses++ < 4) {
+      response.writeHead(503).end();
     } else if (body.includes('bad-fixture-sample')) {
       response.writeHead(422).end();
     } else {
@@ -181,13 +188,13 @@ async function submit(user: Account, resourceId: string, target?: { id: string; 
   return result.json().data.task.taskId as string;
 }
 
-async function result(user: Account, taskId: string, state: 'succeeded' | 'failed' | 'cancelled') {
+async function result(user: Account, taskId: string, state: 'succeeded' | 'failed' | 'cancelled', timeout = 7000) {
   await vi.waitFor(async () => {
     await scheduler.tick();
     const detail = await api.inject({ method: 'GET', url: '/api/v1/tasks/' + taskId, headers: user.headers });
     expect(detail.statusCode, detail.body).toBe(200);
     expect(detail.json().data.task.state, detail.body).toBe(state);
-  }, { interval: 100, timeout: 7000 });
+  }, { interval: 100, timeout });
 }
 
 it('voiceprint claims a private sample, publishes a Milvus template, and replaces only after successful re-recording', async () => {
@@ -331,6 +338,12 @@ it('voiceprint rechecks the roster version, consent and switch before ASR writes
   const association = new VoiceprintAssociation(matching);
   const roster = await matching.authorizedRoster(userId);
   expect(roster.candidates).toHaveLength(1);
+  const missing = vi.spyOn(services.store, 'candidates').mockResolvedValueOnce([]);
+  try { await expect(matching.authorizedRoster(userId)).rejects.toMatchObject({ code: 'VOICEPRINT_TEMPLATES_INCOMPLETE' }); }
+  finally { missing.mockRestore(); }
+  await root.query("UPDATE voiceprint_templates SET model_id='retired-model' WHERE user_id=$1 AND state='active'", [userId]);
+  await expect(matching.authorizedRoster(userId)).rejects.toMatchObject({ code: 'VOICEPRINT_MODEL_MISMATCH' });
+  await root.query("UPDATE voiceprint_templates SET model_id=$2 WHERE user_id=$1 AND state='active'", [userId,modelId]);
   const confirm = () => transaction(workerPool, tx => association.confirm(tx, userId, {
     roster, links: [{ speakerId: 'speaker_0', personId: person.personId }],
   }));
@@ -444,3 +457,61 @@ it('voiceprint staged rollout leaves samples unclaimed and queues no new work fo
     expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='voiceprint.enroll'", [user.userId])).rowCount).toBe(0);
   } finally { await staged.close(); }
 });
+
+
+it('keeps one enrollment receipt through more busy responses than its error retry budget', async () => {
+  const user = await account();
+  const task = await submit(user, await upload(user, 'busy-fixture-sample'));
+  await result(user, task, 'succeeded');
+  const { rows } = await root.query("SELECT attempt_no,resume_count,error_code FROM tasks WHERE id=$1", [task]);
+  expect(rows).toEqual([{ attempt_no: 5, resume_count: 4, error_code: null }]);
+  expect(busyResponses).toBe(5);
+  expect(await list(user)).toMatchObject({ count: 1 });
+}, 12_000);
+
+it('keeps the accepted sample and original task across four consecutive provider outages', async () => {
+  const user = await account();
+  const taskId = await submit(user, await upload(user, 'outage-fixture-sample'));
+  await result(user, taskId, 'succeeded', 24_000);
+  const task = (await root.query('SELECT attempt_no,resume_count,voiceprint_failures FROM tasks WHERE id=$1', [taskId])).rows[0];
+  expect(task).toEqual({ attempt_no: 5, resume_count: 4, voiceprint_failures: 4 });
+  expect((await list(user)).count).toBe(1);
+}, 28_000);
+
+it('shares the 4:1 dispatch order across Worker leases and drains a lone class continuously', async () => {
+  await workers.close();
+  const userId = await insertFixtureUser(root);
+  await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now(),probe_after=now()+interval '15 seconds' WHERE id=true");
+  const enroll = await insert('voiceprint.enroll', 6, 'content');
+  const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
+  const owners = [randomUUID(), randomUUID()];
+  const engines = owners.map(() => new TaskEngine(workerPool));
+  const claimed: string[] = [];
+  for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
+    const worker = index % engines.length;
+    const engine = engines[worker]!;
+    const attempt = await engine.claimVoiceprint(owners[worker]!, 4, 2, { enroll: true, match: true });
+    expect(attempt?.task.id).toBe(expected);
+    expect(attempt?.task.queue).toBe(enroll.includes(attempt!.task.id) ? 'content' : 'voiceprint');
+    claimed.push(attempt!.task.id);
+    await engine.finish(attempt!, 'dispatch-fixture', 0);
+  }
+  expect(new Set(claimed).size).toBe(8);
+  const lone = await insert('voiceprint.match-transcript', 4, 'voiceprint');
+  expect(await engines[0]!.claimVoiceprint(owners[0]!, 4, 2, { enroll: true, match: false })).toBeNull();
+  const parallel = await Promise.all(owners.flatMap((owner, index) =>
+    [engines[index]!.claimVoiceprint(owner, 4, 2, { enroll: true, match: true }), engines[index]!.claimVoiceprint(owner, 4, 2, { enroll: true, match: true })]));
+  const active = parallel.filter(attempt => attempt !== null);
+  expect(active.map(attempt => attempt.task.id).sort()).toEqual(lone.slice(0, 2).sort());
+  await engines[0]!.yieldVoiceprint(active[0]!, 1000, undefined, 'VOICEPRINT_SERVICE_BUSY');
+  expect((await root.query('SELECT inflight_limit FROM voiceprint_dispatch')).rows[0]?.inflight_limit).toBe(1);
+
+  async function insert(kind: string, count: number, queue: string) {
+    const ids: string[] = Array.from({ length: count }, () => randomUUID());
+    for (const [index, id] of ids.entries()) await root.query(`
+      INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
+      VALUES($1,$2,$3,$4,CASE WHEN $4='voiceprint' THEN 'waiting_external' ELSE 'queued' END,'dispatch-fixture',$1::uuid::text,now()-interval '10 minutes'+$5*interval '1 second')`,
+    [id, userId, kind, queue, index]);
+    return ids;
+  }
+}, 12_000);

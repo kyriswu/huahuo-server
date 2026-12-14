@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import type { AckEndpointMode } from './ack-node-pool.js';
 import type { KubernetesConnection } from './kubernetes.js';
-import { defaultAcsGpuHostResources, type AcsFunAsrOptions } from './types.js';
+import { defaultAcsGpuHostResources, maxAcsGpuHardwareCandidates, type AcsFunAsrOptions, type AcsGpuCandidate } from './types.js';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -90,13 +90,20 @@ function readCandidateResources(raw: unknown, key: string) {
   return { cpu, memoryGiB };
 }
 
+const candidateConfigKey = 'FUNASR_COMPUTE_CANDIDATES_JSON';
+
+function candidateHardware({ model, zone, resources }: AcsGpuCandidate): string {
+  const { cpu, memoryGiB } = resources ?? defaultAcsGpuHostResources;
+  return `${model}:${zone}:${cpu}:${memoryGiB}`;
+}
+
 function readCandidates(raw: string | undefined): AcsFunAsrOptions['candidates'] {
   if (raw === undefined) return DEFAULT_CANDIDATES.map(candidate => ({ ...candidate }));
-  const key = 'FUNASR_COMPUTE_CANDIDATES_JSON';
+  const key = candidateConfigKey;
   let items: unknown;
   try { items = JSON.parse(raw) as unknown; }
   catch { return invalid(key); }
-  if (!Array.isArray(items) || items.length < 1 || items.length > 8) invalid(key);
+  if (!Array.isArray(items) || items.length < 1 || items.length > 2 * maxAcsGpuHardwareCandidates) invalid(key);
   const seen = new Set<string>();
   return (items as unknown[]).map(item => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) invalid(key);
@@ -107,12 +114,28 @@ function readCandidates(raw: string | undefined): AcsFunAsrOptions['candidates']
       typeof driver !== 'string' || !LABEL_VALUE.test(driver) ||
       (qos !== undefined && qos !== 'default' && qos !== 'best-effort')) invalid(key);
     const resources = hostResources === undefined ? undefined : readCandidateResources(hostResources, key);
-    const { cpu, memoryGiB } = resources ?? defaultAcsGpuHostResources;
-    const identity = `${model}:${zone}:${cpu}:${memoryGiB}:${qos ?? 'default'}`;
+    const identity = `${candidateHardware({ model, zone, driver, resources })}:${qos ?? 'default'}`;
     if (seen.has(identity)) invalid(key);
     seen.add(identity);
     return { model, zone, driver, ...(qos === undefined ? {} : { qos }), ...(resources ? { resources } : {}) };
   });
+}
+
+function prioritizeBestEffort(candidates: readonly AcsGpuCandidate[]) {
+  const hardware = new Map<string, AcsGpuCandidate[]>();
+  for (const candidate of candidates) {
+    const key = candidateHardware(candidate);
+    const variants = hardware.get(key);
+    if (variants) variants.push(candidate);
+    else hardware.set(key, [candidate]);
+  }
+  if (hardware.size > maxAcsGpuHardwareCandidates) invalid(candidateConfigKey);
+  return {
+    candidates: (['best-effort', 'default'] as const).flatMap(qos => [...hardware.values()].map(variants => ({
+      ...(variants.find(candidate => (candidate.qos ?? 'default') === qos) ?? variants[0]!), qos,
+    }))),
+    batchSize: hardware.size,
+  };
 }
 
 /** Loading configuration checks runtime inputs but does not access the network or credential files. */
@@ -176,7 +199,11 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   const callbackOrigin = optional(callbackOriginKey);
   const imageKey = 'FUNASR_COMPUTE_IMAGE';
   const image = required(imageKey);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u.test(image)) invalid(imageKey);
+  const pinnedImage = /^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[a-f0-9]{64}$/u;
+  if (!pinnedImage.test(image)) invalid(imageKey);
+  const cpuImageKey = 'FUNASR_COMPUTE_CPU_IMAGE';
+  const cpuImage = optional(cpuImageKey);
+  if (cpuImage && !pinnedImage.test(cpuImage)) invalid(cpuImageKey);
   const apiSecretKey = 'FUNASR_COMPUTE_API_SECRET_NAME';
   const imagePullSecretKey = 'FUNASR_COMPUTE_IMAGE_PULL_SECRET_NAME';
   const cidrKey = 'FUNASR_COMPUTE_POD_CIDRS';
@@ -188,6 +215,8 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
   const gpuWorkersKey = 'FUNASR_COMPUTE_GPU_WORKERS';
   const gpuWorkersMode = optional(gpuWorkersKey);
   const gpuWorkerLimit = gpuWorkersMode && gpuWorkersMode !== 'auto' ? integer(gpuWorkersKey, 1, 1, 64) : undefined;
+  const candidates = readCandidates(optional(candidateConfigKey));
+  const legacyBatchSize = integer('FUNASR_COMPUTE_BATCH_SIZE', 3, 1, 8);
   return {
     provider,
     ...(ackFallback && { ackFallback }),
@@ -199,15 +228,17 @@ export function loadFunAsrComputeConfig(env: Environment = process.env): FunAsrC
     },
     options: {
       namespace,
+      ...(env.APP_ENV && { environment: env.APP_ENV }),
       image,
+      ...(cpuImage && { cpuImage }),
       gpuScheduleTimeoutSeconds: integer('FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS',
         Math.min(45, startupTimeoutSeconds), 1, startupTimeoutSeconds),
       apiSecretName: secretName(required(apiSecretKey), apiSecretKey),
       imagePullSecretName: secretName(required(imagePullSecretKey), imagePullSecretKey),
       ...(callbackOrigin ? { callbackOrigin: readCallbackOrigin(callbackOrigin, callbackOriginKey) } : {}),
       podCidrs,
-      candidates: readCandidates(optional('FUNASR_COMPUTE_CANDIDATES_JSON')),
-      batchSize: integer('FUNASR_COMPUTE_BATCH_SIZE', 3, 1, 8),
+      ...prioritizeBestEffort(candidates),
+      ...(candidates.length <= 8 && { legacyBatch: { candidates, batchSize: legacyBatchSize } }),
       ...(gpuWorkerLimit !== undefined && { gpuWorkerLimit }),
       startupTimeoutSeconds,
       lifetimeSeconds,

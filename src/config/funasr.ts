@@ -5,7 +5,7 @@ export type FunAsrWorkflowConfig =
   | { role: 'api-server'; callbackSecret: string; taskCredits: number }
   | { role: 'worker'; compute: Exclude<FunAsrComputeConfig, { provider: 'disabled' }>; callbackOrigin: string;
       apiToken: string; callbackWaitMs: number; taskTimeoutMs: number; computeWaitMs: number;
-      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number };
+      uploadTimeoutMs: number; idleMs: number; ackFallbackIdleMs?: number; maxComputePods?: number };
 
 export const funAsrCallbackBodyLimit = 16 * 1024 * 1024;
 
@@ -46,10 +46,19 @@ export function loadFunAsrWorkflowConfig(role: Role, env: Env, billingMode: AppC
   }
   const uploadTimeoutMs = integer('FUNASR_UPLOAD_TIMEOUT_MS', 120_000, 1000, 900_000);
   const callbackWaitMs = integer('FUNASR_CALLBACK_WAIT_MS', 120_000, 1000, 3_600_000);
+  const legacyBatch = compute.provider === 'acs' ? compute.options.legacyBatch : undefined;
+  const legacyBatches = legacyBatch ? Math.ceil(legacyBatch.candidates.length / legacyBatch.batchSize) : 0;
+  const acsPoolLimit = env.FUNASR_COMPUTE_MAX_PODS?.trim();
+  if (compute.provider === 'acs' && compute.options.cpuImage && !acsPoolLimit) invalid('FUNASR_COMPUTE_MAX_PODS');
   return { role, compute, callbackOrigin, apiToken, uploadTimeoutMs, callbackWaitMs,
+    // Leaving it unset keeps older Workers compatible during the rollout.
+    ...(compute.provider === 'acs' && acsPoolLimit && {
+      maxComputePods: integer('FUNASR_COMPUTE_MAX_PODS', 1, 1, 5),
+    }),
     taskTimeoutMs: integer('FUNASR_TASK_TIMEOUT_MS', 1_800_000, uploadTimeoutMs + callbackWaitMs + 1000, 43_200_000),
     computeWaitMs: compute.provider === 'acs'
-      ? Math.ceil(compute.options.candidates.length / compute.options.batchSize)
+      ? Math.max(Math.ceil(compute.options.candidates.length / compute.options.batchSize)
+        + Number(Boolean(compute.options.cpuImage)), legacyBatches)
         * (compute.options.startupTimeoutSeconds + 60) * 1000
       : 120_000,
     ...(compute.provider === 'acs' && compute.ackFallback && { ackFallbackIdleMs: 300_000 }),

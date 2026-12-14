@@ -8,7 +8,7 @@ export const DEFAULT_DRAIN_TIMEOUT_MS=600000;
 export const MAX_DRAIN_TIMEOUT_MS=3600000;
 export interface SettingDefinition {key:string;category:Category;label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';default:unknown;min?:number;max?:number;options?:string[];effect:string;}
 export const settings:SettingDefinition[]=[
- {key:'asr.computePolicy',category:'asr',label:'新任务调度策略',description:'优先申请 ACS GPU，容量不足时使用 ACK CPU。也可让新任务直接使用已有 ACK CPU 节点池。',type:'select',options:['gpu-first','ack-cpu'],default:'gpu-first',effect:'只影响新建转写任务，已排队和在途任务沿用原策略'},
+ {key:'asr.computePolicy',category:'asr',label:'新任务调度策略',description:'优先申请 ACS GPU，缺货时可使用已配置的 CPU 算力。也可让新任务直接使用已有 ACK CPU 节点池。',type:'select',options:['gpu-first','ack-cpu'],default:'gpu-first',effect:'只影响新建转写任务，已排队和在途任务沿用原策略'},
  {key:imageInterpretationPromptKey,category:'features',label:'图片解读提示词',description:'单张图片解读时发送给模型的提示词。',type:'text',min:1,max:10000,default:defaultImageInterpretationPrompt,effect:'保存后对后续请求生效'},
  {key:DRAIN_TIMEOUT_KEY,category:'deployment',label:'服务排空上限（毫秒）',description:'旧服务最多等待10–60分钟；工作完成后立即退出，达到上限强制结束。首次排空信号固定本次预算，重复停止信号不延长。',type:'number',min:DEFAULT_DRAIN_TIMEOUT_MS,max:MAX_DRAIN_TIMEOUT_MS,default:DEFAULT_DRAIN_TIMEOUT_MS,effect:'用于后续排空；发布期间请勿调整，不改变已开始的排空预算'},
  {key:'rag.denseCandidates',category:'rag',label:'向量召回候选数',description:'资产混合检索中向量分支的候选数量。',type:'number',min:1,max:200,default:20,effect:'后续查询，执行中查询保持原参数'},
@@ -32,7 +32,6 @@ export const settings:SettingDefinition[]=[
  {key:'billing.policyVersion',category:'billing',label:'计费策略版本',description:'选择已有不可变策略；历史账户和账本不重写。',type:'string',default:'credit-policy-v1',effect:'后续新发放/预留，沿用现有计费规则'},
  {key:'features.documentIngestion',category:'features',label:'文档入库',description:'控制资料受理，继续使用现有关键词流水线。',type:'boolean',default:true,effect:'后续请求'},
  {key:'features.contentAssetIndexing',category:'features',label:'资产正文索引',description:'控制后续正文修改是否创建索引任务，不删除已有索引或取消执行中任务。',type:'boolean',default:false,effect:'后续正文变更请求'},
- {key:'features.tagProvider',category:'features',label:'标签提取提供器',description:'生产禁用 deterministic；LLM/Dify 适配器尚未接入，选择后仍会明确失败。',type:'select',options:['disabled','llm','dify','deterministic'],default:'disabled',effect:'新执行批次'},
 ];
 export type Values=Record<string,unknown>;
 export const defaults=():Values=>Object.fromEntries(settings.map(d=>[d.key,structuredClone(d.default)]));
@@ -52,6 +51,8 @@ export function validateValues(values:Values,base:AppConfig):Values{
  rejectSecrets(values);
  const all=defaults();
  for(const[key,value]of Object.entries(values)){
+  // Existing snapshots may retain this key. Admin writes are limited to registered fields.
+  if(key==='features.tagProvider')continue;
   const d=settings.find(d=>d.key===key);if(!d)throw new DomainError(400,'CONFIGURATION_KEY_UNKNOWN');
   if(d.type==='number'&&(!Number.isSafeInteger(value)||Number(value)<d.min!||Number(value)>d.max!)
    ||d.type==='boolean'&&typeof value!=='boolean'||d.type==='select'&&!d.options!.includes(value as string)
@@ -60,7 +61,6 @@ export function validateValues(values:Values,base:AppConfig):Values{
   all[key]=structuredClone(value);
  }
  if(Number(all['tasks.retryBaseMs'])>Number(all['tasks.retryMaxMs'])||Number(all['storage.maxUploadBytes'])>base.uploadHardMaxBytes)throw new DomainError(400,'CONFIGURATION_INVALID');
- if(base.appEnv==='production'&&all['features.tagProvider']==='deterministic')throw new DomainError(400,'CONFIGURATION_TEST_PROVIDER_FORBIDDEN');
  return all;
 }
 export function applyValues(base:AppConfig,values:Values,revision:number):AppConfig{
@@ -68,7 +68,7 @@ export function applyValues(base:AppConfig,values:Values,revision:number):AppCon
  return {...base,runtimeRevision:revision,maxUploadBytes:Number(v['storage.maxUploadBytes']),storageQuotaBytes:Number(v['storage.quotaBytes']),
   asrComputePolicy:v['asr.computePolicy'] as AppConfig['asrComputePolicy'],
   imageInterpretationPrompt:v[imageInterpretationPromptKey] as string,
-  billingPolicyVersion:v['billing.policyVersion'] as string,tagExtractorProvider:v['features.tagProvider'] as AppConfig['tagExtractorProvider'],
+  billingPolicyVersion:v['billing.policyVersion'] as string,
   rag:{...base.rag,enabled:v['features.documentIngestion'] as boolean,
    plainTextMaxChars:Number(v['rag.plainTextMaxChars']),embeddingBatchSize:Number(v['rag.embeddingBatchSize']),indexingConcurrency:Number(v['rag.indexConcurrency']),
    embeddingTimeoutMs:Number(v['rag.embeddingTimeoutMs']),embeddingMaxRetries:Number(v['rag.embeddingMaxRetries']),rerankTimeoutMs:Number(v['rag.rerankTimeoutMs']),contentAssetRerankBudgetMs:Number(v['rag.contentAssetRerankBudgetMs'])},

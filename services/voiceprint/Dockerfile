@@ -13,4 +13,4 @@ COPY --from=model /opt/voiceprint/model.onnx ./model.onnx
 COPY app.py engine.py matching.py model_lock.py MODEL-NOTICE ./
 USER 10001:10001
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-access-log", "--no-proxy-headers"]
+CMD ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2", "--no-access-log", "--no-proxy-headers"]

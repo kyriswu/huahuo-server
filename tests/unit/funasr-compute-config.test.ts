@@ -117,39 +117,50 @@ describe('FunASR compute configuration', () => {
     expect(loadFunAsrComputeConfig(acsEnvironment)).not.toHaveProperty('options.callbackOrigin');
   });
 
-  it('uses a pinned image and eight default GPU, zone and QoS combinations', () => {
+  it('uses a pinned image and tries the same seven hardware candidates in each QoS batch', () => {
     const config = loadFunAsrComputeConfig(acsEnvironment);
+    const hardware = [
+      ['A10', 'cn-beijing-i'], ['G28Ti', 'cn-beijing-h'], ['G49E', 'cn-beijing-l'],
+      ['G28Ti', 'cn-beijing-i'], ['G59', 'cn-beijing-l'], ['L20', 'cn-beijing-l'], ['L20N', 'cn-beijing-i'],
+    ];
     expect(config).toMatchObject({
       provider: 'acs',
       connection: { apiUrl: 'https://kube.example.test:6443', caFile: '/run/kube/ca.crt', tokenFile: '/run/kube/token' },
       options: {
         namespace: 'funasr',
-        batchSize: 3,
+        batchSize: 7,
         image: acsEnvironment.FUNASR_COMPUTE_IMAGE,
         podCidrs: ['172.16.0.0/16', '10.2.0.0/24'],
-        candidates: [
-          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', qos: 'best-effort' },
-          { model: 'G28Ti', zone: 'cn-beijing-h', driver: '580.95.05-open', qos: 'best-effort' },
-          { model: 'G49E', zone: 'cn-beijing-l', driver: '580.95.05-open' },
-          { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' },
-          { model: 'G28Ti', zone: 'cn-beijing-i', driver: '580.95.05-open' },
-          { model: 'G59', zone: 'cn-beijing-l', driver: '580.95.05-open' },
-          { model: 'L20', zone: 'cn-beijing-l', driver: '580.95.05-open' },
-          { model: 'L20N', zone: 'cn-beijing-i', driver: '580.95.05-open' },
-        ],
+        candidates: ['best-effort', 'default'].flatMap(qos => hardware.map(([model, zone]) => ({
+          model, zone, driver: '580.95.05-open', qos,
+        }))),
+        legacyBatch: { batchSize: 3 },
       },
     });
   });
 
   it('accepts both QoS classes for the same GPU and rejects equivalent or invalid tiers', () => {
     const ordinary = { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' };
-    const bestEffort = { ...ordinary, qos: 'best-effort' };
+    const bestEffort = { ...ordinary, qos: 'best-effort', driver: '581.0.0-open' };
     const configure = (candidates: unknown[]) => loadFunAsrComputeConfig({
       ...acsEnvironment, FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(candidates),
     });
-    expect(configure([ordinary, bestEffort])).toMatchObject({ options: { candidates: [ordinary, bestEffort] } });
+    const custom = configure([ordinary, bestEffort]);
+    expect(custom).toMatchObject({ options: { batchSize: 1, candidates: [bestEffort, { ...ordinary, qos: 'default' }],
+      legacyBatch: { candidates: [ordinary, bestEffort], batchSize: 3 } } });
     expect(() => configure([ordinary, { ...ordinary, qos: 'default' }])).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CANDIDATES_JSON');
     expect(() => configure([{ ...ordinary, qos: 'spot' }])).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CANDIDATES_JSON');
+  });
+
+  it('requires a pinned CPU image and an explicit ACS pool limit for mixed capacity', () => {
+    const cpuImage = 'registry.example/nano-cpu@sha256:' + '2'.repeat(64);
+    const mixed = { ...acsEnvironment, FUNASR_API_TOKEN: 'fixture-token',
+      FUNASR_COMPUTE_CALLBACK_ORIGIN: 'https://api.example.test', FUNASR_COMPUTE_CPU_IMAGE: cpuImage };
+    const read = (overrides: Record<string, string>) => loadFunAsrWorkflowConfig('worker', { ...mixed, ...overrides }, 'disabled');
+    expect(read({ FUNASR_COMPUTE_MAX_PODS: '5' })).toMatchObject({ maxComputePods: 5, compute: { options: { cpuImage } } });
+    expect(() => read({})).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_MAX_PODS');
+    expect(() => read({ FUNASR_COMPUTE_MAX_PODS: '6' })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_MAX_PODS');
+    expect(() => read({ FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/nano-cpu:latest' })).toThrow('INVALID_CONFIG:FUNASR_COMPUTE_CPU_IMAGE');
   });
 
   it('accepts certificate paths and validates configured candidate identities', () => {
@@ -162,7 +173,10 @@ describe('FunASR compute configuration', () => {
       FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify([{ model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' }]),
     })).toMatchObject({
       connection: { clientCertificateFile: '/run/kube/client.crt', clientKeyFile: '/run/kube/client.key' },
-      options: { batchSize: 1, candidates: [{ model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open' }] },
+      options: { batchSize: 1, legacyBatch: { batchSize: 1 }, candidates: [
+        { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', qos: 'best-effort' },
+        { model: 'A10', zone: 'cn-beijing-i', driver: '580.95.05-open', qos: 'default' },
+      ] },
     });
   });
 
@@ -176,7 +190,8 @@ describe('FunASR compute configuration', () => {
       FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(candidates),
     });
 
-    expect(config).toMatchObject({ provider: 'acs', options: { candidates } });
+    expect(config).toMatchObject({ provider: 'acs', options: { batchSize: 2,
+      candidates: ['best-effort', 'default'].flatMap(qos => candidates.map(candidate => ({ ...candidate, qos }))) } });
   });
 
   it('treats omitted and explicit default host sizes as the same placement', () => {

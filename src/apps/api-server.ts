@@ -12,6 +12,7 @@ import { registerBillingRoutes } from '../modules/billing/routes.js';
 import { registerMembershipRoutes } from '../modules/membership-redemption/routes.js';
 import { RecorderMembershipRedemption } from '../modules/membership-redemption/service.js';
 import { StorageService } from '../modules/storage/service.js';
+import { DigitalTwin } from '../modules/digital-twin/service.js';
 import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
@@ -132,7 +133,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
- registerInternalRoutes(app,{identity,callbacks,ragQuery,settings,
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
