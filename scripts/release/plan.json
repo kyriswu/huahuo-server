@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261214-task-scheduler-p1",
-  "baseRevision": "1584a8fe6873fc1353088e8e1691213414812846",
+  "id": "20261214-task-retry-dispatch",
+  "baseRevision": "b5e1f78e8772be37f9a3738272365138ae9d7990",
   "services": [
     "worker",
     "scheduler"
@@ -11,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有任务表、投递状态和运行角色授权，无迁移或回填。"
+      "reason": "沿用任务、尝试和 Outbox 的现有结构及权限。"
     }
   },
   "configuration": {
@@ -34,8 +34,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 拿到锁后校验租约，领取时结束待确认投递。Scheduler 按到期时间投递并核对确认归属。",
-    "steps": "依次更新 Worker 和 Scheduler，核对数据库与 Redis、Worker 交接、入口就绪及逐角色镜像记录。",
+    "impact": "Worker 按已持久化的重试状态计入失败重试次数。Scheduler 在正常投递满批后按条数和时间预算追加领取。现有任务和投递格式兼容。",
+    "steps": "依次更新 Worker 和 Scheduler，核对现有数据库与 Redis、运行时就绪和逐角色镜像记录。",
     "recovery": "保留上一成功版本镜像。按逐角色成功记录和在途任务状态复核后，通过测试发布入口恢复两个角色。"
   },
   "smoke": "health"
