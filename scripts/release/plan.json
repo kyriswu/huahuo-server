@@ -9,9 +9,6 @@
   "database": {
     "migrations": [],
     "verifySql": "scripts/release/changes/20261214-recording-transcription-retry/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/recording-processing.test.ts"
-    },
     "dataChange": {
       "mode": "none",
       "reason": "读取已有任务和原音资源判断重试资格，历史数据无需回填。"
