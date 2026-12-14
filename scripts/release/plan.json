@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261214-home-banner-deletion",
-  "baseRevision": "b5e1f78e8772be37f9a3738272365138ae9d7990",
+  "baseRevision": "c1d28e34c71dc0fd2860469bcf240f8e7f58fe1d",
   "services": [
     "worker",
     "scheduler",
@@ -37,7 +37,7 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 新增带版本核对的轮播图删除。App 首页接口回包结构无变化。本版同时发布已合入 test 的 Worker 重试计数与 Scheduler 满载投递修复。迁移需要四个数据库运行角色交接。",
+    "impact": "Admin 新增带版本核对的轮播图删除。App 首页接口沿用已上架筛选，回包结构无变化。迁移需要四个数据库运行角色交接。",
     "steps": "复用现有配置，执行 0044 并核对删除标记及约束，按顺序更新 Worker、Scheduler、API 和 Admin，再检查测试入口健康。",
     "recovery": "若更新中断，保留已提交迁移，核对实际迁移账本与各角色镜像后恢复发布。旧 API 使用原有上架条件，已删除的条目仍不展示。"
   },

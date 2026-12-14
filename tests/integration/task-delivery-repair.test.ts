@@ -92,11 +92,9 @@ async function sent(delivery: Delivery) {
 async function repair(id: string) {
   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE task_id=$1 AND status='sent'", [id]);
   await Promise.all([scheduler.recover(), second.recover()]);
-}
-async function repairForDispatch(id: string) {
-  await repair(id);
-  // Repair resets availability. Restore this fixture's priority over other suites' work.
-  await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1 AND status='pending'", [id]);
+  // Repair assigns the current time, which can put this fixture behind work from
+  // other files in the shared integration database. Make this intent due first.
+  await root.query("UPDATE task_outbox SET available_at='-infinity' WHERE task_id=$1 AND status='pending'", [id]);
 }
 async function dispatch(id: string) {
   const delivery = await scheduler.claim(); expect(delivery?.task_id).toBe(id);
@@ -117,7 +115,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const id = await task(), delivery = (await deliveries(id))[0]!;
     await sent(delivery);
     for (let round = 0; round < 5; round++) {
-      await repairForDispatch(id);
+      await repair(id);
       expect(await deliveries(id)).toEqual([expect.objectContaining({ id: delivery.id, status: 'pending' })]);
       await Promise.all([scheduler.dispatch(), second.dispatch()]);
       expect(await deliveries(id)).toEqual([expect.objectContaining({ id: delivery.id, status: 'sent', attempts: round + 1 })]);
@@ -148,7 +146,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     if (state === 'completed') await job.moveToCompleted(null, token, false);
     else await job.moveToFailed(new Error('before PG claim'), token, false);
     expect(await job.getState()).toBe(state);
-    await repairForDispatch(id); await dispatch(id);
+    await repair(id); await dispatch(id);
     expect(await job.getState()).toBe('waiting');
     expect((await redisJobs(id)).map(item => item.id)).toEqual([delivery.id]);
     const nextToken = randomUUID(), next = await worker.getNextJob(nextToken, { block: false });
@@ -164,11 +162,11 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const id = await task(), delivery = (await deliveries(id))[0]!;
     await sent(delivery);
     const worker = manualWorker(), token = randomUUID(), job = await worker.getNextJob(token, { block: false });
-    await repairForDispatch(id); await dispatch(id); expect(await job.getState()).toBe('active');
+    await repair(id); await dispatch(id); expect(await job.getState()).toBe('active');
     await job.moveToDelayed(Date.now() + 60_000, token);
-    await repairForDispatch(id); await dispatch(id); expect(await job.getState()).toBe('delayed');
+    await repair(id); await dispatch(id); expect(await job.getState()).toBe('delayed');
     expect(await redisJobs(id)).toHaveLength(1);
-    await job.remove(); await repairForDispatch(id); await dispatch(id);
+    await job.remove(); await repair(id); await dispatch(id);
     expect((await publisher.queues.get('maintenance')!.getJob(delivery.id))?.data).toEqual({ taskId: id });
     expect(await deliveries(id)).toHaveLength(1);
   });
