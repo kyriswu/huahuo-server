@@ -41,13 +41,13 @@ const result = await extractor.resolve(url, signal);
 
 Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.tikhub.io`。以下路径均以 `/api/v1/` 开头。[适配器](../src/integrations/tikhub.ts)与 JustOneAPI 共享本地首跳、来源 ID 校验和内容转换。首跳不传供应商凭据。请求超时、响应过大或业务码异常不会触发跨供应商调用。
 
-下表按业务用途对应。JustOneAPI 一栏省略 `/api/` 前缀。覆盖判断依据是文档、[项目转换逻辑](../src/integrations/link-resolution/normalize.ts)和模拟响应，尚未验证付费业务的实际返回。
+下表按业务用途对应。JustOneAPI 一栏省略 `/api/` 前缀。小红书视频已用真实分享短链验证，其他场景主要依据文档、[项目转换逻辑](../src/integrations/link-resolution/normalize.ts)和模拟响应。
 
 | TikHub 官方接口 | 对应 JustOneAPI 接口 | 选择依据与满足程度 |
 |---|---|---|
 | [GET douyin/web/fetch_one_video](https://docs.tikhub.io/186826141e0) | `douyin/get-video-detail/v2` | 能按 `aweme_id` 取作品，项目不需要商户等锚点。普通视频、图集已用替身验证。需实测图集格式、播放地址和受限返回，HTTP 200 仍须核对 `filter_detail` 和作品 ID |
 | [GET douyin/web/fetch_one_video_by_share_url](https://docs.tikhub.io/257556744e0) | `douyin/share-url-transfer/v1` + `douyin/get-video-detail/v2` | 可用分享链接一次取详情。仅在合法短链首跳没有 ID 时传 `share_url`，不在详情失败后重复请求 |
-| [GET xiaohongshu/app_v2/get_note_detail](https://docs.tikhub.io/547379623e0) | `xiaohongshu/share-url-transfer/v1`、`xiaohongshu/get-note-detail/v1` 和 `/v6` | 支持 `note_id` 或 `share_text`，同时覆盖图文和视频，无需补查。项目需要有序图片、纯图片标志和视频地址，不依赖 IP 属地。需实测无效笔记、图片及视频流字段 |
+| [GET xiaohongshu/web_v3/fetch_note_detail](https://docs.tikhub.io/438852168e0) | `xiaohongshu/share-url-transfer/v1`、`xiaohongshu/get-note-detail/v1` 和 `/v6` | 短链传 `share_text` 保留分享凭据，首跳取得的 ID 用于核验。长链传 `note_id` 和链接中已有的 `xsec_token`。从同一次响应的 `items[].note_card` 读取有序图片或视频流，校验笔记 ID，无需视频补查。缺少分享凭据的长链可能受限 |
 | [GET bilibili/web/fetch_one_video](https://docs.tikhub.io/219522636e0) | `bilibili/get-video-detail/v2` 的详情部分 | 按 `bv_id` 取作品，要求访问标志和分 P 目录齐全。**部分覆盖**。此接口不能替代 `bilibili/share-url-transfer/v1`，b23.tv 本地首跳未取得 BV 号时停止 |
 | [GET bilibili/web/fetch_video_playurl](https://docs.tikhub.io/219522637e0) | `bilibili/get-video-detail/v2` 的播放信息部分 | 按 `bv_id` 和当前分段 `cid` 取流，优先 AAC 音轨。每轮刷新一个分 P 需一次详情加一次取流。需实测分 P 的媒体可下载性、编码与调用成本 |
 | [POST wechat_mp/v2/fetch_article_detail_h5](https://docs.tikhub.io/511928397e0) | `weixin/get-article-detail/v6` | 发送 `url` 和 `raw=false`。H5 版提供正文 HTML，适合保留图文顺序，缺少完整正文时拒绝用摘要代替。纯视频、混排播放器和付费试读仍需实测 |
@@ -110,7 +110,9 @@ Worker 从 `TIKHUB_API_TOKEN` 读取 Bearer 凭据，仅发送至 `https://api.t
 - 类型检查、Lint 和管理端构建通过。单元与契约测试 1,621 项通过，包含 [TikHub 适配和健康展示](../tests/unit/tikhub.test.ts)。管理端使用本地模拟响应核对菜单、接口列表和单来源切换。
 - 使用隔离 PostgreSQL 和 Redis 按 CI 分组运行，`rest` 672 项通过、10 项跳过，`funasr` 43 项通过。早期合并运行时发现默认配置持久化兼容问题，已修复。另有录音测试与 FunASR 测试共用数据库时发生分配唯一约束冲突，分组使用独立库后通过。
 - [并发配置测试](../tests/integration/runtime-configuration.test.ts)挂起旧请求后切换，验证新请求失败时不会改投旧供应商，旧请求仍能完成。[媒体恢复测试](../tests/integration/link-media-recovery.test.ts)覆盖分 P 目录一致时继续、不一致时停止及已完成转写复用。
-- 核对了 JustOneAPI 的 8 个公开健康报告，匿名访问 TikHub 官方深度检查获得 HTTP 200 和 `status=ok`。业务请求使用测试替身，未调用付费接口。TikHub 真实嵌套字段、媒体地址可用性与费用仍需授权样本验收。
+- 核对了 JustOneAPI 的 8 个公开健康报告，匿名访问 TikHub 官方深度检查获得 HTTP 200 和 `status=ok`。首次验收的业务请求使用测试替身。
+- 小红书视频授权实测中，项目样例和故障短链使用 App V2 通用接口传笔记 ID 均返回 HTTP 400，错误正文未说明具体原因。改用 Web V3 传分享短链后均返回 HTTP 200，笔记 ID 与首跳一致。故障样本经项目下载器完整下载 45,498,536 字节，本地音频提取器生成约 207.4 秒的 16 kHz 单声道 WAV。未调用真实 OSS、语音转写或纲要服务。图文仅验证模拟响应。
+- 修复后 1,626 项单元及契约测试和 48 项相关集成测试通过。[小红书视频恢复用例](../tests/integration/link-media-recovery.test.ts)使用隔离 PostgreSQL 和 Redis，模拟供应商、音频转换、OSS 和转写结果，确认任务恢复后写入视频资产与转写正文，未重复请求详情或提取音频。
 
 ## 5. 范围限制
 
