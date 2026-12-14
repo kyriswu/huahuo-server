@@ -187,6 +187,32 @@ it('preserves completed parts and stops before admitting the third part when the
   for (const part of parts.slice(0,2)) await expect(f.storage.head(part.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
 });
 
+it('saves one Xiaohongshu video asset after transcription without repeating the TikHub lookup',async()=>{
+  const id='1234567890abcdef12345678', media='https://cdn.example/video.mp4';
+  const card={note_id:id,type:'video',title:'笔记',video:{media:{stream:{h264:[{master_url:media,audio_codec:'aac'}]}}}};
+  const fetchImpl=vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.redirect('https://www.xiaohongshu.com/discovery/item/'+id))
+    .mockResolvedValueOnce(Response.json({code:200,data:{success:true,code:0,data:{items:[{id,note_card:card}]}}}));
+  const extractor=createLinkExtractor({linkProviders:{
+    douyin:'justone',xiaohongshu:'tikhub',bilibili:'justone',wechat:'justone',
+  },tikHubApiToken:'fixture'},undefined,fetchImpl);
+  const f=await scenario({extractor,url:'https://xhslink.com/o/share'});
+  await f.run();
+  expect(f.convert.mock.calls[0]?.[0]).toBe(media);
+  const child=(await f.claim((await f.parts())[0]!.asr_task_id!))!;
+  await f.engine.finish(child,'0'.repeat(64),5,async tx=>{
+    await tx.query('UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1',[child.task.id,JSON.stringify({text:'hello'})]);
+  });
+  await f.run();
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(f.convert).toHaveBeenCalledTimes(1);
+  expect((await root.query(`SELECT t.state,j.source_platform,j.source_content_type,p.content_markdown FROM tasks t
+    JOIN content_jobs j ON j.task_id=t.id JOIN content_assets a ON a.content_asset_id=j.content_asset_id
+    JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
+    WHERE t.id=$1 AND a.user_id=$2 AND a.state='active'`,[f.taskId,f.scope.userId])).rows)
+    .toEqual([{state:'succeeded',source_platform:'xiaohongshu',source_content_type:'video',content_markdown:'hello'}]);
+});
+
 it.each([false,true])('resumes a Bilibili import after a manual switch without repeating the first ASR (changed directory %s)',async changed=>{
   const linkProviders: NonNullable<typeof workerConfig.linkProviders> = {
     douyin:'justone',xiaohongshu:'justone',bilibili:'justone',wechat:'justone',

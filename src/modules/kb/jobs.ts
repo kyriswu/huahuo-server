@@ -6,7 +6,7 @@ import { DomainError,transaction } from '../identity/store.js';
 import type { EmbeddingAdapter } from '../../lib/rag-indexing/index.js';
 import { writeKnowledgePoints } from './write-points.js';
 import { requireIndexKind } from '../../lib/search-index/factory.js';
-import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
+import { SearchIndexError, type HybridIndex, type KeywordIndex } from '../../lib/search-index/types.js';
 import { createMilvusInspection } from '../../integrations/search-index/milvus-inspection.js';
 import { embeddingText,splitKnowledgeContent } from './split.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
@@ -14,7 +14,7 @@ import { createBuild,persistedPlanState,sameIndexTarget,sourceContent,sourceStat
 import { identifyChunks,matchesStoredChunk,type StoredChunk } from './plan.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
-import { logAssetIndexPlan } from '../../observability/telemetry.js';
+import { logAssetIndexPlan, tracedOperation } from '../../observability/telemetry.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import {withKbSourceLock,type KbSourceLock} from './source-lock.js';
 import {assetPointMetadataFields,auditMaxPageSize,auditPrimary,mismatchedPointFields,type PointInspection} from './consistency.js';
@@ -35,27 +35,33 @@ export class KnowledgeIndexJobs {
   if(!inspection)return recovered;
   const primary=auditPrimary(build.snapshot);
   try{
-   await index.ensureReady();
-   for(let offset=0;offset<pending.length;offset+=auditMaxPageSize){
-    signal.throwIfAborted();
-    const batch=pending.slice(offset,offset+auditMaxPageSize);
-    const observed=new Map((await inspection.lookup(batch.map(point=>point.pointId))).map(row=>[String(row[primary]),row]));
-    for(const {pointId,draft} of batch){
-     const row=observed.get(pointId);
-     if(!row)continue;
-     const asset=source.assetMetadata;
-     const mismatches=mismatchedPointFields(build.snapshot,{
-      build_id:build.id,point_id:pointId,ordinal:draft.ordinal,user_id:source.userId,source_id:source.id,
-      source_type:source.type,workspace_id:source.workspaceId,content_hash:draft.contentHash,
-      source_start:draft.start,source_end:draft.end,index_status:'ready',
-      ...(asset?{asset_kind:asset.assetKind,created_at:new Date(asset.createdAt),updated_at:new Date(asset.updatedAt)}:{}),
-     },row);
-     // A resumed asset build refreshes these scalar fields before publication.
-     if(mismatches.every(field=>build.snapshot.assetMetadata&&assetPointMetadataFields.has(field)))recovered.add(pointId);
+   await tracedOperation('rag.index.resume_readback',{'rag.source_type':source.type},async()=>{
+    await index.ensureReady();
+    for(let offset=0;offset<pending.length;offset+=auditMaxPageSize){
+     signal.throwIfAborted();
+     const batch=pending.slice(offset,offset+auditMaxPageSize);
+     const observed=new Map((await inspection.lookup(batch.map(point=>point.pointId))).map(row=>[String(row[primary]),row]));
+     for(const {pointId,draft} of batch){
+      const row=observed.get(pointId);
+      if(!row)continue;
+      const asset=source.assetMetadata;
+      const mismatches=mismatchedPointFields(build.snapshot,{
+       build_id:build.id,point_id:pointId,ordinal:draft.ordinal,user_id:source.userId,source_id:source.id,
+       source_type:source.type,workspace_id:source.workspaceId,content_hash:draft.contentHash,
+       source_start:draft.start,source_end:draft.end,index_status:'ready',
+       ...(asset?{asset_kind:asset.assetKind,created_at:new Date(asset.createdAt),updated_at:new Date(asset.updatedAt)}:{}),
+      },row);
+      // A resumed asset build refreshes these scalar fields before publication.
+      if(mismatches.every(field=>build.snapshot.assetMetadata&&assetPointMetadataFields.has(field)))recovered.add(pointId);
+     }
     }
-   }
-   return recovered;
-  }finally{await inspection.close();}
+   });
+  }catch(error){
+   signal.throwIfAborted();
+   if(error instanceof SearchIndexError&&!error.retryable)throw error;
+   // Unverified points keep their stable IDs and go through the normal bounded writer.
+  }finally{await inspection.close().catch(()=>undefined);}
+  return recovered;
  }
  private async ownsLease(tx:pg.Client,attempt:Attempt){
   const task=await lockOwnedAttemptTx(tx,attempt);

@@ -1,26 +1,23 @@
 {
   "version": 1,
-  "id": "20261214-rag-file-version-order",
-  "baseRevision": "28b96f220a0af2c485c138b97551b0fbd90c2e9d",
+  "id": "20261214-image-body-only",
+  "baseRevision": "de509c0e7c4f3f552c87f005004cf63b82ee4ab3",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": ["0046_kb_empty_plan_reason.sql", "0047_rag_file_source_versions.sql"],
-    "preflightSql": "scripts/release/changes/20261214-rag-file-version-order/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261214-rag-file-version-order/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "为现有文件记录填入来源身份和单调版本号，并在每个工作区内收敛历史发布指针。文件版本和索引记录继续用于查证与清理。"
+      "mode": "none",
+      "reason": "沿用原有资产和任务字段，图片解读完成后只写正文，不清理已有纲要，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/config/config.ts"]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -28,16 +25,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": false,
+    "database": true,
     "api": true,
     "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "文件发布按来源身份和顺序收敛。旧 API 的文件写入缺少迁移后必填的来源字段，旧 Worker 使用 URL 比较发布顺序。四个数据库角色在测试维护窗口停机。",
-    "steps": "在测试环境核对 0045 账本与现有角色镜像，排空 Worker、Scheduler、API 和 Admin。确认没有其他数据库客户端后按顺序执行 0046 与 0047，验收权限和约束，更新四个角色并核对公网健康。",
-    "recovery": "未写库且旧账本和结构匹配时恢复原角色。任一迁移已提交时保持旧写入端暂停，核对实际账本并通过同一测试维护权限处理后续恢复。"
+    "mode": "automatic",
+    "impact": "仅针对直接上传的图片资产。Worker 在解读写回后停止，跳过旧版已排队的图片首次纲要。API 建立图片资产时不再设置首次纲要标志。链接导入、手动生成和其他类型资产保持原流程。",
+    "steps": "核对测试基准、镜像和迁移账本。先更新 Worker 并完成旧进程交接，再更新 API。检查两角色就绪状态与公开入口，沿用原有配置。",
+    "recovery": "保留图片、正文、任务和已有纲要。出现异常先核对两角色实际镜像及在途解读。需要恢复时先恢复兼容的 API，保留新 Worker 处理未完成的图片解读，再恢复旧 Worker。"
   },
   "smoke": "health"
 }

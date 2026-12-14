@@ -30,8 +30,16 @@ export function textIngestionDto(row: TextJobRow): TextIngestionJob {
     error_msg: row.error_msg, created_at: new Date(row.created_at).getTime(),
     updated_at: new Date(row.updated_at).getTime(), created_by: row.created_by };
 }
-const jobFields = `j.*,CASE WHEN t.state IN ('failed','cancelled') AND j.ingest_status<>'success' THEN 'failed' ELSE j.ingest_status END AS ingest_status,
-  CASE WHEN t.state IN ('failed','cancelled') AND j.ingest_status<>'success' THEN coalesce(j.error_msg,t.error_code,'TEXT_INGESTION_FAILED') ELSE j.error_msg END AS error_msg`;
+const jobFields = `j.*,
+  CASE
+    WHEN j.ingest_status='success' THEN 'success'
+    WHEN t.state IN ('failed','cancelled') THEN 'failed'
+    WHEN j.ingest_status='failed' THEN 'pending'
+    ELSE j.ingest_status
+  END AS ingest_status,
+  CASE WHEN t.state IN ('failed','cancelled') AND j.ingest_status<>'success'
+    THEN coalesce(j.error_msg,t.error_code,'TEXT_INGESTION_FAILED')
+  END AS error_msg`;
 const etag = (row: TextJobRow) => `"text-${row.id}-${row.current_task_id}"`;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 

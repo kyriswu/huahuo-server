@@ -16,7 +16,7 @@ export const justOnePaths = {
 export const tikHubPaths = {
   douyin: '/api/v1/douyin/web/fetch_one_video',
   douyinShare: '/api/v1/douyin/web/fetch_one_video_by_share_url',
-  xiaohongshu: '/api/v1/xiaohongshu/app_v2/get_note_detail',
+  xiaohongshu: '/api/v1/xiaohongshu/web_v3/fetch_note_detail',
   bilibili: '/api/v1/bilibili/web/fetch_one_video',
   bilibiliPlay: '/api/v1/bilibili/web/fetch_video_playurl',
   wechat: '/api/v1/wechat_mp/v2/fetch_article_detail_h5',
