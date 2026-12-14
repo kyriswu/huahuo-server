@@ -32,7 +32,7 @@ import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {knowledgeIndex,type IndexFactory} from '../../src/modules/kb/profile.js';
 import {requireIndexKind} from '../../src/lib/search-index/factory.js';
-import type {KeywordIndex,KeywordPoint,SearchOptions} from '../../src/lib/search-index/types.js';
+import type {KeywordIndex,KeywordPoint,RecallHit,SearchOptions} from '../../src/lib/search-index/types.js';
 import {buildApiServer} from '../../src/apps/api-server.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
@@ -597,7 +597,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const a=await engine.claim(task.id,randomUUID());await jobs.executeCleanup(a!);
   expect((await root.query('SELECT count(*)::int n FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND published',[f.contentAsset.contentAssetId])).rows[0].n).toBe(0);
  });
- it('searches every published source and bounded point page beyond the former 200-source cutoff',async()=>{
+ it('recalls an older document beyond 200 sources in one workspace-scoped search',async()=>{
   const f=await fixture(),snapshot=snapshotForSource(config,'file','markdown'),index=mockKnowledgeIndex().keyword;
   const entries=Array.from({length:205},(_,n)=>({id:randomUUID(),build:randomUUID(),task:randomUUID(),content:n===0?'oldestneedle':'filler '+n,point:randomUUID(),ordinal:n}));
   const body=JSON.stringify(entries);
@@ -618,23 +618,69 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   try{
    const result=await q.query(f.scope,{query:'oldestneedle',sourceType:'file',topK:3});
    expect(result.results).toHaveLength(3);expect(result.results.every(r=>r.documentKey===entries[0]!.id&&r.sourceType==='text')).toBe(true);
-   const scopes=recall.mock.calls.map(call=>call[1].scope.pointIds!);
-   expect(scopes.length).toBeGreaterThan(2);expect(scopes.every(ids=>ids.length<=256)).toBe(true);
-   expect(new Set(scopes.flat()).size).toBe(615);
+   expect(recall).toHaveBeenCalledExactlyOnceWith('oldestneedle',{
+    scope:{userId:f.scope.userId,workspaceIds:[f.workspaceId]},filter:{sourceTypes:['file','text']},
+    limit:Math.max(3,config.milvus.bm25Candidates),
+   });
    const other=await fixture();expect((await q.query(other.scope,{query:'oldestneedle',sourceType:'file'})).results).toEqual([]);
    await root.query("UPDATE kb_document_keyword_builds SET published=false,status='superseded' WHERE id=$1",[entries[0]!.build]);
    expect((await q.query(f.scope,{query:'oldestneedle',sourceType:'file'})).results).toEqual([]);
   }finally{await q.close();}
  });
- it('routes independent imported text to document keyword tables and remains usable with no embedding configuration',async()=>{
-  const f=await fixture();const settings={...config,rag:{...config.rag,embeddingBaseUrl:undefined,embeddingApiKey:undefined}};
+ it('refills document recall after rejecting retired, wrong-target, foreign and newly disabled candidates',async()=>{
+  const owner=await fixture(),other=await fixture(),secondWorkspace=randomUUID();
+  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Second',false,$3)",
+   [secondWorkspace,owner.scope.userId,randomUUID()]);
+  const settings={...config,kb:{...config.kb,indexLayout:'bm25' as const},milvus:{...config.milvus,bm25Candidates:2}};
+  const index=mockKnowledgeIndex().keyword;
+  const worker=new TextIngestionJobs(wp,settings,{index:()=>index});
+  const service=new TextIngestionService(pool,settings);
+  const hitKinds=['retired','wrong-target','foreign','disabled','stale','valid'] as const;
+  try{
+   const hits:RecallHit[]=[];
+   for(const [rank,kind] of hitKinds.entries()){
+    const content='sharedneedle '+kind, f=kind==='foreign'?other:owner;
+    const doc=await service.create(f.scope,{source_type:'MANUAL_INPUT',raw_content:content},randomUUID());
+    const {rows:[job]}=await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[doc.id]);
+    const attempt=await claimTask(job.current_task_id);
+    const result=await worker.execute(attempt);
+    expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
+    const {rows:[chunk]}=await root.query(`SELECT c.point_id FROM kb_document_keyword_chunks c
+     JOIN kb_document_keyword_builds b ON b.id=c.build_id WHERE b.source_id=$1`,[doc.id]);
+    if(kind==='retired')await root.query("UPDATE kb_document_keyword_builds SET published=false,status='superseded' WHERE source_id=$1",[doc.id]);
+    if(kind==='wrong-target')await root.query(`UPDATE kb_document_keyword_builds
+     SET snapshot=jsonb_set(snapshot,'{target,collection}',to_jsonb('old_document_index'::text)) WHERE source_id=$1`,[doc.id]);
+    if(kind==='disabled'){
+     await root.query('UPDATE text_ingestion_jobs SET workspace_id=$2 WHERE id=$1',[doc.id,secondWorkspace]);
+     await root.query('UPDATE kb_document_keyword_builds SET workspace_id=$2 WHERE source_id=$1',[doc.id,secondWorkspace]);
+    }
+    if(kind==='stale')await root.query("UPDATE text_ingestion_jobs SET ingest_status='failed' WHERE id=$1",[doc.id]);
+    hits.push({chunkKey:String(chunk.point_id),content,score:hitKinds.length-rank});
+   }
+   // Intentionally return every fixture ID to exercise the PG checks even if
+   // the index contains incorrect scope labels or points that outlive a build.
+   const searchKeyword=vi.fn(async (_query:string,options:SearchOptions)=>{
+    expect(options.scope).toEqual({userId:owner.scope.userId,workspaceIds:[owner.workspaceId,secondWorkspace].sort()});
+    if(options.limit===2)await root.query("UPDATE workspaces SET state='disabled' WHERE id=$1",[secondWorkspace]);
+    return hits.slice(0,options.limit);
+   });
+   const q=new RagQueryService(pool,settings,{index:()=>({...index,searchKeyword})});
+   try{
+    const result=await q.query(owner.scope,{query:'sharedneedle',sourceType:'file',topK:1});
+    expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual([2,4,8]);
+    expect(result.results).toEqual([expect.objectContaining({chunkKey:hits.at(-1)!.chunkKey,content:'sharedneedle valid',sourceType:'text'})]);
+   }finally{await q.close();}
+  }finally{await worker.close();}
+ });
+ it.each(['bm25','sparse-v1'] as const)('recalls independent imported text with %s and no embedding configuration',async indexLayout=>{
+  const f=await fixture();const settings={...config,kb:{...config.kb,indexLayout},rag:{...config.rag,embeddingBaseUrl:undefined,embeddingApiKey:undefined}};
   const service=new TextIngestionService(pool,settings);const input=await service.create(f.scope,{source_type:'MANUAL_INPUT',raw_content:'  文档 keyword PostgreSQL MVCC 😀\n'},randomUUID());
   const row=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0];const a=await engine.claim(row.current_task_id,randomUUID());
   const forbidden=()=>{throw new Error('MODEL_TOKENIZER_MUST_NOT_BE_USED');};
   await new TextIngestionJobs(wp,settings,{index:factory,embedding:forbidden,tokenizer:forbidden}).execute(a!);
   expect((await root.query('SELECT raw_content FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0].raw_content).toBe('  文档 keyword PostgreSQL MVCC 😀\n');
   const q=new RagQueryService(pool,settings,{index:factory,embedding:{model:'qwen3.7-text-embedding-flash',dimensions:1024,embed:forbidden},rerank:{rerank:forbidden}});
-  try{const before=targets.length;const r=await q.query(f.scope,{query:'MVCC',sourceType:'file',mode:'hybrid',documentKey:input.id});expect(r.mode).toBe('keyword');expect(r.results.length).toBeGreaterThan(0);expect(new Set(targets.slice(before))).toEqual(new Set([config.kb.documentCollection]));}finally{await q.close();}
+  try{const before=targets.length;const r=await q.query(f.scope,{query:'MVCC',sourceType:'file',mode:'hybrid',documentKey:input.id});expect(r.mode).toBe('keyword');expect(r.results.length).toBeGreaterThan(0);expect(new Set(targets.slice(before))).toEqual(new Set([snapshotForSource(settings,'file','markdown').target.collection]));}finally{await q.close();}
  });
  it('plugs a keyword-only class backend into durable jobs and queries without Milvus or model methods',async()=>{
   class AlternateKeywordBackend implements KeywordIndex {
@@ -697,6 +743,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const saved=(await root.query('SELECT canonical_content_uri,content_hash,status,toc_status,toc FROM rag_ingestion_versions WHERE id=$1',[created.documentVersionId])).rows[0];
    expect(saved).toMatchObject({canonical_content_uri:canonicalUri,content_hash:sha,status:'SUCCEEDED',toc_status:'ready'});
    expect(saved.toc).toEqual(expect.arrayContaining([expect.objectContaining({title:'Document'})]));
+   const {results}=await queries.query(f.scope,{query:'MVCC',sourceType:'file',documentKey:created.documentVersionId});
+   expect(results).toContainEqual(expect.objectContaining({
+    content:'PostgreSQL MVCC 资料关键词。\n',sourceType:'file',documentKey:created.documentVersionId,
+   }));
   }finally{await pipeline.close();}
  });
  it('restores a deleted content asset by recreating missing points rather than trusting retired metadata',async()=>{

@@ -1,6 +1,6 @@
 # Milvus 无正文检索
 
-`KB_INDEX_LAYOUT=sparse-v1` 使用两个独立集合。它们在已有集合配置值后加 `_sparse_v1`。资产集合存稠密和稀疏向量，文件和独立文本集合存稀疏向量。两个集合都保留稳定点 ID、用户、工作区、来源及索引状态，关闭动态字段。正文来源是 PostgreSQL，文件的规范正文由 PostgreSQL 记录对应的对象 URI。App API 和返回结构沿用现有契约。 [资产术语与正文来源](../content-assets.md)
+资产集合存稠密和稀疏向量。`KB_INDEX_LAYOUT=sparse-v1` 将文件和独立文本的关键词检索切到以 `_sparse_v1` 结尾的文档集合。文档集合存稀疏向量、稳定点 ID、用户、工作区、来源和索引状态。正文及文件规范正文的对象 URI 以 PostgreSQL 为准。 [资产术语与正文来源](../content-assets.md)
 
 ## 召回与回查
 
@@ -8,11 +8,13 @@
 | --- | --- |
 | `keyword` | 沿用 Milvus 的 Jieba、English 和 ICU 分词。语言路由进入稀疏向量坐标，一次内积召回。 |
 | `dense` | 沿用 1024 维 FP16 向量和余弦距离。 |
-| `hybrid` | 汇总各页的全局稠密和稀疏分支排名，用一次 RRF 融合。 |
+| `hybrid` | 对通过 PostgreSQL 复核的稠密和稀疏召回结果做全局 RRF 融合。 |
 
 0022 在 PostgreSQL 维护只追加的哈希词项字典，保证已有坐标在编辑、重试和换进程后稳定。词频权重使用固定参考长度，查询词使用等权。排序分数会和原生 BM25 不同。分词调用 Milvus 的分析器，正文只作为分析请求输入。索引写入只带向量和筛选字段。Server 进程内缓存有界的查询编码，未分配的坐标可在后续查询时重新读取。 [Milvus 稀疏向量](https://milvus.io/docs/v2.6.x/sparse_vector.md) · [旧版 BM25 输入要求](https://docs.zilliz.com/docs/full-text-search)
 
-默认关闭可选外部重排。Milvus 只返回候选点 ID 和分数，Server 先查 Top K 涉及的当前构建，用一次 PostgreSQL 集合查询拿正文或对象 URI。按分块范围和哈希验证片段，失效候选按原排名用剩余候选补齐，并再核对最终返回项的权限和当前修订。同一来源在请求内只回查一次。启用外部模型时批量取重排预算内的正文，随后再截取 Top K。文件对象仍按来源读取。 [查询实现](../../src/modules/rag/query-service.ts) · [批量回查用例](../../tests/unit/rag-global-recall.test.ts)
+文档查询先通过 PostgreSQL 验证会话并获取该账号启用的工作区。Milvus 按用户、工作区、来源类型 `file` / `text` 及可选文档 ID 检索。Server 只用召回的点 ID 批量核对来源可见性、当前修订、已发布构建以及配置的集合和布局。旧点占据排名时可以扩大召回，每路最多取 1,000 个候选。此流程适用于原生 BM25 和稀疏向量两种文档布局。 [候选校验](../../src/modules/kb/read.ts) · [文档回归用例](../../tests/integration/knowledge-base.test.ts)
+
+Server 批量取入选构建的正文或对象 URI，按范围和哈希校验片段，并在返回前再次核对权限与修订。同一来源的正文在请求内只读一次。资产可选外部重排默认关闭，开启后只发送已授权且在重排预算内的片段。 [查询实现](../../src/modules/rag/query-service.ts) · [批量回查用例](../../tests/unit/rag-global-recall.test.ts)
 
 ## 编辑与清理
 

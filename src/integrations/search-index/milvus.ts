@@ -27,10 +27,16 @@ function quote(value: string): string { return JSON.stringify(value); }
 export function milvusScopeFilter(scope:RecallScope,filter?:RecallFilter):string {
  validateSearch({scope,filter,limit:1});
  if(scope.accountWide||filter?.assetKinds||filter?.time)throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
- let expression=`user_id == ${quote(scope.userId)}${scope.workspaceId===undefined?'':` && workspace_id == ${quote(scope.workspaceId)}`} && index_status == "ready" && id in [${scope.pointIds.map(quote).join(',')}]`;
- if(filter?.sourceIds)expression+=` && source_id in [${filter.sourceIds.map(quote).join(',')}]`;
- if(filter?.sourceTypes)expression+=` && source_type in [${filter.sourceTypes.map(quote).join(',')}]`;
- return expression;
+ const conditions = [`user_id == ${quote(scope.userId)}`, 'index_status == "ready"'];
+ if (scope.workspaceIds !== undefined) {
+   conditions.push(`workspace_id in [${scope.workspaceIds.map(quote).join(',')}]`);
+ } else {
+   if (scope.workspaceId !== undefined) conditions.push(`workspace_id == ${quote(scope.workspaceId)}`);
+   conditions.push(`id in [${scope.pointIds.map(quote).join(',')}]`);
+ }
+ if (filter?.sourceIds) conditions.push(`source_id in [${filter.sourceIds.map(quote).join(',')}]`);
+ if (filter?.sourceTypes) conditions.push(`source_type in [${filter.sourceTypes.map(quote).join(',')}]`);
+ return conditions.join(' && ');
 }
 function assetScopeFilter(options: SearchOptions): string {
  const {scope,filter}=options;
@@ -223,7 +229,8 @@ class MilvusIndexDriver {
   }
   private scopeFilter(options:SearchOptions):string {
     if(this.config.assetMetadata)return assetScopeFilter(options);
-    if(this.config.accountScope ? options.scope.workspaceId!==undefined : !options.scope.workspaceId)
+    const hasWorkspace = options.scope.workspaceId !== undefined || options.scope.workspaceIds !== undefined;
+    if (this.config.accountScope ? hasWorkspace : !hasWorkspace)
       throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
     return milvusScopeFilter(options.scope,options.filter);
   }

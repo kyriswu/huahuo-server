@@ -2,9 +2,9 @@ import type pg from 'pg';
 import type {AppConfig} from '../../config/config.js';
 import {DomainError,assertScope,transaction,type Scope} from '../identity/store.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer,knowledgeIndex,type IndexFactory} from '../kb/profile.js';
-import {listPublishedBuilds,listPublishedChunks,readSourceBody,type KbBuildFilters,type KbChunkCursor,type KbPublishedBuild,type KbPublishedChunk} from '../kb/read.js';
+import {documentSourceTypes,hasPublishedDocuments,listDocumentWorkspaceIds,listPublishedBuilds,readSourceBody,type KbBuildFilters,type KbPublishedBuild,type KbPublishedChunk} from '../kb/read.js';
 import type {KbSourceType,KbSnapshot} from '../kb/types.js';
-import type {HybridIndex,KeywordIndex,RecallFilter,SearchOptions} from '../../lib/search-index/types.js';
+import type {HybridIndex,KeywordIndex,RecallFilter,RecallHit,RecallScope,SearchOptions} from '../../lib/search-index/types.js';
 import {requireIndexKind} from '../../lib/search-index/factory.js';
 import {digest} from '../../lib/crypto.js';
 import type {EmbeddingClient} from '../../integrations/embedding.js';
@@ -18,7 +18,7 @@ export interface RagImageRequest{sourceType:KbSourceType;sourceId:string;workspa
 export interface RagImageLink{url:string;expiresAt:string;}
 export const ragImageKey=(image:RagImageRequest)=>JSON.stringify([image.sourceType,image.sourceId,image.workspaceId,image.sourceRevision,image.resourceId]);
 export interface RagQueryDependencies{embedding?:EmbeddingClient;index?:IndexFactory;rerank?:RerankAdapter;resolveImages?:(scope:Scope,images:RagImageRequest[])=>Promise<ReadonlyMap<string,RagImageLink>>;}
-const sourcePageSize=128;
+const maxRecallCandidates = 1000;
 export class RagQueryService {
  private indexes=new Map<string,{target:string;index:HybridIndex|KeywordIndex;active:number;revision:number;retired:boolean}>();
  constructor(private readonly pool:pg.Pool,private readonly config:AppConfig,private readonly dependencies:RagQueryDependencies={}){}
@@ -55,34 +55,40 @@ export class RagQueryService {
   const from=filters?.from?Date.parse(filters.from):undefined,to=filters?.to?Date.parse(filters.to):undefined;
   if(isContentAsset&&(!['created_at','updated_at'].includes(timeField)||[from,to].some(n=>n!==undefined&&!Number.isFinite(n))||(from!==undefined&&to!==undefined&&from>to)))throw new DomainError(400,'SEARCH_DATE_INVALID');
   if(isContentAsset&&filters?.assetKinds?.some(kind=>!assetKinds.includes(kind)))throw new DomainError(400,'SEARCH_ASSET_KIND_INVALID');
-  const buildLookup={sourceType,input,limit:sourcePageSize};
-  let builds:KbPublishedBuild[]=[];
-  if(isContentAsset){
+  const indexConfigured = Boolean(this.config.milvus.address || this.dependencies.index);
+  let recallScope: RecallScope;
+  if (isContentAsset) {
    await transaction(this.pool,tx=>assertScope(tx,scope));
-   if(!this.config.milvus.address&&!this.dependencies.index){
+   if (!indexConfigured) {
     if(!this.config.kb.contentAssetEnabled)return {mode,query,results:[]};
     throw new DomainError(503,'RAG_SEARCH_UNAVAILABLE');
    }
-  }
-  else{
-   builds=await timing.measure('pg_scope',()=>listPublishedBuilds(this.pool,scope,buildLookup));
-   if(!builds.length)return {mode,query,results:[]};
+   recallScope = { userId: scope.userId, accountWide: true };
+  } else {
+   const workspaceIds = await timing.measure('pg_scope', () => listDocumentWorkspaceIds(this.pool, scope));
+   if (!workspaceIds.length || (input.documentKey !== undefined && !input.documentKey.trim())) return { mode, query, results: [] };
+   if (!indexConfigured) {
+    const hasDocuments = await timing.measure('pg_scope', () => hasPublishedDocuments(this.pool, scope, input.documentKey));
+    if (!hasDocuments) return { mode, query, results: [] };
+    throw new DomainError(503, 'RAG_SEARCH_UNAVAILABLE');
+   }
+   recallScope = { userId: scope.userId, workspaceIds };
   }
   const selected=snapshotForSource(this.config,sourceType,'markdown');
-  const validateBuilds=(page:KbPublishedBuild[])=>{
-   if(page.some(b=>b.snapshot.target.connectionId!==selected.target.connectionId||b.snapshot.target.database!==selected.target.database||b.snapshot.target.collection!==selected.target.collection||b.snapshot.indexLayout!==selected.indexLayout))throw new DomainError(503,'KB_TARGET_CHANGED');
+  const buildLookup = { sourceType, input, snapshot: selected };
+  const filter: RecallFilter = {
+   ...(input.documentKey ? { sourceIds: [input.documentKey] } : {}),
+   ...(isContentAsset ? {
+    ...(filters?.assetKinds?.length ? { assetKinds: filters.assetKinds } : {}),
+    ...(from !== undefined || to !== undefined ? { time: { field: timeField, from, to } } : {}),
+   } : { sourceTypes: documentSourceTypes }),
   };
-  validateBuilds(builds);
   const lease=this.acquireIndex(selected),index=lease.index;
   const rerank=isContentAsset&&mode!=='keyword'?this.reranker():undefined;
   const reserve=selected.indexLayout==='sparse-v1'&&!rerank?Math.min(topK,10):0;
   const limit=Math.max(topK+reserve,mode==='keyword'?this.config.milvus.bm25Candidates:mode==='dense'?this.config.milvus.denseCandidates:this.config.milvus.hybridCandidates);
   const denseLimit=Math.max(topK+reserve,this.config.milvus.denseCandidates),keywordLimit=Math.max(topK+reserve,this.config.milvus.bm25Candidates);
-  // ID-only responses let sparse collections amortize filter and RPC overhead.
-  const pointPageSize=Math.max(selected.indexLayout==='sparse-v1'?512:256,limit,denseLimit,keywordLimit);
-  type Hit=Awaited<ReturnType<KeywordIndex['searchKeyword']>>[number];
-  type Candidate={hit:Hit;row:KbPublishedChunk;build:KbPublishedBuild};
-  const best=new Map<string,Candidate>();
+  type Candidate = { hit: RecallHit; row: KbPublishedChunk; build: KbPublishedBuild };
   try{
    await timing.measure('index_ready',()=>index.ensureReady());
    const embedQuery=async()=>{
@@ -101,68 +107,46 @@ export class RagQueryService {
    if(embedding.status==='rejected')throw embedding.reason;
    if(keyword.status==='rejected')throw keyword.reason;
    const vector=embedding.value,searchKeyword=keyword.value;
-   if(isContentAsset){
-    const filter:RecallFilter={
-     ...(input.documentKey?{sourceIds:[input.documentKey]}:{}),
-     ...(filters?.assetKinds?.length?{assetKinds:filters.assetKinds}:{}),
-     ...(from!==undefined||to!==undefined?{time:{field:timeField,from,to}}:{}),
-    };
-    const options:SearchOptions={scope:{userId:scope.userId,accountWide:true},filter,limit};
-    const recall=(kind:'keyword'|'dense',budget:number)=>timing.measure('index_search',()=>kind==='keyword'
-     ?searchKeyword({...options,limit:budget}):requireIndexKind(index,'hybrid').search(vector!,{...options,limit:budget}));
-    let denseBudget=denseLimit,keywordBudget=keywordLimit,budget=limit;
-    while(true){
-     const recalls=mode==='hybrid'?await Promise.all([recall('dense',denseBudget),recall('keyword',keywordBudget)])
-      :[await recall(mode,budget)];
-     const ids=[...new Set(recalls.flatMap(hits=>hits.filter(hit=>Number.isFinite(hit.score)).map(hit=>hit.chunkKey)))];
-     if(!ids.length)break;
-     const matches=await timing.measure('pg_hydrate',()=>listPublishedBuilds(this.pool,scope,{...buildLookup,match:{pointIds:ids,target:selected.target}}));
-     const byId=new Map(matches.map(build=>[build.chunk!.point_id,build]));
-     const currentRecalls=recalls.map(items=>items.filter(hit=>byId.has(hit.chunkKey)));
-     const hits=mode==='hybrid'?fuseRankedRecall(currentRecalls,limit,this.config.milvus.rrfK):currentRecalls[0]!.slice(0,limit);
-     best.clear();
-     for(const hit of hits){
-      const build=byId.get(hit.chunkKey),row=build?.chunk;
-      if(build&&row&&Number.isFinite(hit.score)&&(hit.content===undefined||digest(hit.content)===row.content_hash))best.set(hit.chunkKey,{hit,row,build});
-     }
-     const hasMore=recalls.some((items,i)=>items.length>=(mode==='hybrid'?(i===0?denseBudget:keywordBudget):budget));
-     if(best.size>=topK||!hasMore||budget>=1000)break;
-     budget=Math.min(budget*2,1000);denseBudget=Math.min(denseBudget*2,1000);keywordBudget=Math.min(keywordBudget*2,1000);
+   const recall = (kind: 'keyword' | 'dense', budget: number) => timing.measure('index_search', () => {
+    const options: SearchOptions = { scope: recallScope, filter, limit: budget };
+    return kind === 'keyword' ? searchKeyword(options) : requireIndexKind(index,'hybrid').search(vector!,options);
+   });
+   const requiresIndexedText = !isContentAsset && selected.indexLayout !== 'sparse-v1';
+   let shortlist: Candidate[] = [];
+   let budget = limit, denseBudget = denseLimit, keywordBudget = keywordLimit;
+   while (true) {
+    const branches = mode === 'hybrid' ? [['dense', denseBudget], ['keyword', keywordBudget]] as const : [[mode, budget]] as const;
+    const recalls = await Promise.all(branches.map(([kind, size]) => recall(kind, size)));
+    const pointIds = [...new Set(recalls.flatMap(hits => hits.filter(hit => Number.isFinite(hit.score)).map(hit => hit.chunkKey)))];
+    if (!pointIds.length) break;
+    const matches = await timing.measure('pg_hydrate', () => listPublishedBuilds(this.pool, scope, { ...buildLookup, pointIds }));
+    const byPoint = new Map(matches.map(build => [build.chunk!.point_id, build]));
+    const eligible = recalls.map(hits => hits.filter(hit => {
+     const chunk = byPoint.get(hit.chunkKey)?.chunk;
+     return chunk && Number.isFinite(hit.score)
+      && (hit.content === undefined ? !requiresIndexedText : digest(hit.content) === chunk.content_hash);
+    }));
+    const rankedHits = mode === 'hybrid' ? fuseRankedRecall(eligible, limit, this.config.milvus.rrfK)
+     : eligible[0]!.sort((a,b) => b.score - a.score || a.chunkKey.localeCompare(b.chunkKey));
+    const candidates = new Map<string, Candidate>();
+    for (const hit of rankedHits) {
+     if (candidates.has(hit.chunkKey)) continue;
+     const build = byPoint.get(hit.chunkKey)!;
+     candidates.set(hit.chunkKey, { hit, build, row: build.chunk! });
+     if (candidates.size === limit) break;
     }
-   }
-   // Independent document collections retain workspace-scoped point pages.
-   while(builds.length){
-    validateBuilds(builds);
-    const byBuild=new Map(builds.map(b=>[b.id,b]));
-    const chunkLookup={sourceType,buildIds:builds.map(build=>build.id),limit:pointPageSize};
-    let cursor:KbChunkCursor|undefined;
-    while(true){
-     const rows=await timing.measure('pg_scope',()=>listPublishedChunks(this.pool,scope,{...chunkLookup,cursor}));
-     if(!rows.length)break;
-     const byPoint=new Map(rows.map(row=>[row.point_id,row])),byWorkspace=new Map<string|undefined,KbPublishedChunk[]>();
-     for(const row of rows){const workspaceId=byBuild.get(row.build_id)!.workspace_id;const group=byWorkspace.get(workspaceId)??[];group.push(row);byWorkspace.set(workspaceId,group);}
-     for(const [workspaceId,group]of byWorkspace){
-      // Published PostgreSQL chunks authorize these point IDs independently of stored index labels.
-      const recallScope={userId:scope.userId,...(workspaceId?{workspaceId}:{}),pointIds:group.map(row=>row.point_id)};
-      const hits=await timing.measure('index_search',()=>searchKeyword({scope:recallScope,limit}));
-      for(const hit of hits){
-       const row=byPoint.get(hit.chunkKey),build=row?byBuild.get(row.build_id):undefined;
-       if(!row||!build||build.workspace_id!==workspaceId||!Number.isFinite(hit.score)||
-        (hit.content===undefined?selected.indexLayout!=='sparse-v1':digest(hit.content)!==row.content_hash))continue;
-       const previous=best.get(hit.chunkKey);
-       if(!previous||previous.hit.score<hit.score)best.set(hit.chunkKey,{hit,row,build});
-      }
-      const ranked=[...best.values()].sort((a,b)=>b.hit.score-a.hit.score||a.hit.chunkKey.localeCompare(b.hit.chunkKey));
-      for(const discarded of ranked.slice(limit))best.delete(discarded.hit.chunkKey);
-     }
-     if(rows.length<pointPageSize)break;
-     const last=rows.at(-1)!;cursor={buildId:last.build_id,ordinal:last.ordinal};
-    }
-    if(builds.length<sourcePageSize)break;
-    const last=builds.at(-1)!;builds=await timing.measure('pg_scope',()=>listPublishedBuilds(this.pool,scope,{...buildLookup,cursor:{createdAt:last.cursor_created_at,id:last.id}}));
+    shortlist = [...candidates.values()];
+    // Retired or unpublished points can still occupy the head of the index.
+    const canExpand = recalls.some((hits, i) => {
+     const size = branches[i]![1];
+     return size < maxRecallCandidates && hits.length >= size;
+    });
+    if (shortlist.length >= topK || !canExpand) break;
+    budget = Math.min(budget * 2, maxRecallCandidates);
+    denseBudget = Math.min(denseBudget * 2, maxRecallCandidates);
+    keywordBudget = Math.min(keywordBudget * 2, maxRecallCandidates);
    }
    // Source lookup, not a duplicate chunk-text column, is the authority.
-   const shortlist=[...best.values()].sort((a,b)=>b.hit.score-a.hit.score||a.hit.chunkKey.localeCompare(b.hit.chunkKey));
    const loaded=new Map<string,string|null>();
    const hydrate=async(batch:Candidate[])=>timing.measure('pg_hydrate',async()=>{
     const missing=[...new Set(batch.map(({build})=>build.id).filter(id=>!loaded.has(id)))];
