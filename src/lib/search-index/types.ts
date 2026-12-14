@@ -56,7 +56,7 @@ export interface RecallHit { chunkKey: string; score: number; content?: string; 
 
 export interface IndexLifecycle {
   ensureReady(): Promise<void>;
-  /** Idempotent by stable IDs. Success makes removals visible to later search. */
+  /** Idempotent by stable IDs. Search visibility converges after the delete is acknowledged. */
   deletePoints(ids: readonly string[], options?: OperationOptions): Promise<void>;
   close(): Promise<void>;
 }
@@ -70,8 +70,8 @@ export interface KeywordReader {
 export interface VectorReader {
   search(vector: readonly number[], options: SearchOptions): Promise<RecallHit[]>;
 }
-/** Upsert is idempotent by ID. Resolve only when every item succeeded and is
- * visible to subsequent search. Partial bulk errors must reject. Rejection or
+/** Upsert is idempotent by ID. Resolve when the store acknowledges every item.
+ * Concurrent searches may still see its previous view. Partial bulk errors must reject. Rejection or
  * cancellation may follow a partial write; it is not evidence of rollback.
  * Callers publish durable builds only after success. */
 export interface KeywordIndex extends IndexLifecycle, KeywordReader {

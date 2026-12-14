@@ -5,8 +5,8 @@ import type { RecallStop } from './recall-window.js';
 import type { ApplicationMetrics } from '../../plugins/metrics.js';
 import { tracedOperation } from '../../observability/telemetry.js';
 
-export type QueryStage = 'auth' | 'admission' | 'pg_scope' | 'index_ready' | 'embedding' | 'index_search' | 'pg_hydrate' | 'rerank' | 'pg_recheck' | 'images';
-type QueryLimit = 'overload' | 'deadline' | 'disconnect' | 'origin_bytes' | 'images' | 'recall_window' | 'recall_budget';
+export type QueryStage = 'auth' | 'admission' | 'pg_scope' | 'index_ready' | 'embedding' | 'index_search' | 'pg_hydrate' | 'rerank' | 'images';
+type QueryLimit = 'overload' | 'deadline' | 'disconnect' | 'origin_bytes' | 'images' | 'recall_window';
 type QueryMetrics=Pick<ApplicationMetrics,'recordRagStage'|'recordRagOperation'|'recordRagFallback'|'recordRagLimit'>;
 
 /** One per request; no query, content, user identifiers or credentials. */

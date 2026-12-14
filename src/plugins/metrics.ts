@@ -161,13 +161,13 @@ export class ApplicationMetrics implements TaskMetrics {
   changeTaskWorkerActive(queue: string, delta: 1 | -1) {
     this.workerSlots.inc({ queue: known(queue, taskQueues), state: 'active' }, delta);
   }
-  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'admission', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'pg_recheck', 'images']) }, Math.max(0, elapsedSeconds)); }
+  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'admission', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'images']) }, Math.max(0, elapsedSeconds)); }
   recordRagOperation(operation: string, outcome: string, elapsedSeconds: number) {
     const labels = { operation: known(operation, ['content_asset_query', 'file_query', 'text_query', 'embedding_attempt']), outcome: known(outcome, ['success', 'failure']) };
     this.ragOperations.inc(labels); this.ragDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   recordRagFallback(reason: string) { this.ragFallback.inc({ reason: known(reason, ['timeout', 'error', 'invalid_response']) }); }
-  recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images', 'recall_window', 'recall_budget']) }); }
+  recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images', 'recall_window']) }); }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
     const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));

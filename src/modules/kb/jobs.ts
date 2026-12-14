@@ -74,7 +74,7 @@ export class KnowledgeIndexJobs {
   return withKbSourceLock(this.pool,source.type,source.id,attempt.signal,async lock=>{
    const build=await lock.transaction(async tx=>{
     await this.lease(tx,attempt);
-    const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true);
+    const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true,'status');
     if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     const built=await createBuild(tx,source,attempt.task.id,snapshot);
     await this.lease(tx,attempt);

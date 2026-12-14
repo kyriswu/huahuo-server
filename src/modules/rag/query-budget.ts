@@ -22,7 +22,6 @@ export const defaultRagQueryLimits: Readonly<RagQueryLimits> = {
   embeddingConcurrency: 12, indexConcurrency: 24, originConcurrency: 4, originBytes: DOCUMENT_CANONICAL_MAX_BYTES,
   rerankConcurrency: 8, previewConcurrency: 2, assetFilterBytes: 12 * 1024,
 };
-export const finalAuthorizationReserveMs = 150;
 export const maxQueryImages = 64;
 export const maxImageScanChars = 1024 * 1024;
 

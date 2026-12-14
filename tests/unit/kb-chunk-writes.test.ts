@@ -34,6 +34,21 @@ vi.mock('../../src/modules/kb/split.js',async importOriginal=>({
 }));
 beforeEach(()=>vi.clearAllMocks());
 
+it('keeps the text source row locked for status checks without selecting its body',async()=>{
+ const {sourceState:readSourceState}=await vi.importActual<typeof import('../../src/modules/kb/repository.js')>('../../src/modules/kb/repository.js');
+ const query=vi.fn<(sql:string,values:unknown[])=>Promise<{rows:{revision:string;content:string}[]}>>(
+  async()=>({rows:[{revision:'saved-revision',content:'saved text'}]}));
+ const tx={query} as unknown as Pick<pg.PoolClient,'query'>;
+ const source={source_type:'text' as const,source_id:'source',user_id:'user',workspace_id:'workspace'};
+
+ await expect(readSourceState(tx,source,true,'status')).resolves.toEqual({revision:'saved-revision',deleted:false,format:'markdown'});
+ const statusSql=query.mock.lastCall?.[0];
+ expect(statusSql).toContain('FOR UPDATE OF j');
+ expect(statusSql).not.toContain('raw_content');
+ await expect(readSourceState(tx,source)).resolves.toMatchObject({content:'saved text'});
+ expect(query).toHaveBeenLastCalledWith(expect.stringContaining('j.raw_content AS content'),['source','user','workspace']);
+});
+
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
 const vectorFor=(text:string)=>[1,Number.parseInt(digest(text).slice(0,12),16)];
 async function realDrafts(content:string,mode:IndexMode){
@@ -251,9 +266,7 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  expect(first.embed.mock.calls.flatMap(([inputs])=>inputs)).toHaveLength(4);
 
  settings.rag.indexingConcurrency=3;
- const requested=snapshotForSource(settings,'content_asset','markdown');
- // The scheduler records the requested execution settings under the compatible identity.
- const snapshot={...requested,configHash:prior.configHash,pointIdentityHash:prior.pointIdentityHash};
+ const snapshot=snapshotForSource(settings,'content_asset','markdown');
  const body=changeSection?original.replace('第三节','第三节更新'):original;
  const f=fixture('hybrid',{body,drafts:await realDrafts(body,'hybrid'),snapshot,previous:{
   build:{...first.build,id:'old-build',source_revision:'old-revision',status:'ready',published:true},
@@ -264,7 +277,7 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  expect(f.stored.map(row=>row.point_id).filter(id=>first.pointIds.includes(id))).toHaveLength(changeSection?3:4);
  if(changeSection)expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith([first.pointIds[2]],{signal:expect.any(AbortSignal)});
  else expect(f.deletePoints).not.toHaveBeenCalled();
- if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:requested.indexing}));
+ if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:snapshot.indexing}));
 });
 
 async function applyDiffEdit(body:string,revision:string,points:Map<string,IndexPoint>,previous?:{build:KbBuild;pointIds:string[]}){

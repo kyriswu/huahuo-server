@@ -790,9 +790,9 @@ export class ContentAssetService {
    ||(input.contentAssetParts?.length&&!input.contentAssetParts.includes('raw'));
   const {results:matches,contentCursor}=await this.ragQuery.searchAssets(scope,
    excluded?undefined:{query:input.query,mode,topK:Math.min(30,input.limit??20),filters:input},timing,signal);
-  const results=matches.map(({id,revisionId,title,updatedAt,score})=>({
+  const results=matches.map(({id,revisionId,title,updatedAt,score,staleSource})=>({
    ownerRef:{kind:'content_asset',id},revisionId,part:'raw',path:`content-assets/${id}.md`,
-   title,updatedAt:updatedAt.toISOString(),matchMode:mode,score,staleSource:false,
+   title,updatedAt:updatedAt.toISOString(),matchMode:mode,score,staleSource,
   }));
   return {mode,queryFingerprint:sha(`${scope.userId}:${normalize(input.query)}`),keywordReadiness:'current',vectorReadiness:mode==='hybrid'?'current':'unavailable',vectorStatus:mode==='hybrid'?'ready':'unavailable',contentCursor,results};
  }

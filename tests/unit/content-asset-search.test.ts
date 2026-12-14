@@ -33,10 +33,10 @@ function fixture(matches?:AssetSearchMatch[],sessionValid=true){
 
 it('maps verified asset matches in recall order with their display revision and score',async()=>{
  const a=randomUUID(),b=randomUUID();
- const f=fixture([{id:a,revisionId:'first',title:'甲',updatedAt,score:0},{id:b,revisionId:'second',title:'乙',updatedAt,score:0.4}]);
+ const f=fixture([{id:a,revisionId:'first',title:'甲',updatedAt,score:0,staleSource:true},{id:b,revisionId:'second',title:'乙',updatedAt,score:0.4,staleSource:false}]);
  const result=await f.search({mode:'hybrid'});
  expect(result.results).toEqual([
-  {ownerRef:{kind:'content_asset',id:a},revisionId:'first',title:'甲',updatedAt:updatedAt.toISOString(),part:'raw',path:'content-assets/'+a+'.md',matchMode:'hybrid',score:0,staleSource:false},
+  {ownerRef:{kind:'content_asset',id:a},revisionId:'first',title:'甲',updatedAt:updatedAt.toISOString(),part:'raw',path:'content-assets/'+a+'.md',matchMode:'hybrid',score:0,staleSource:true},
   {ownerRef:{kind:'content_asset',id:b},revisionId:'second',title:'乙',updatedAt:updatedAt.toISOString(),part:'raw',path:'content-assets/'+b+'.md',matchMode:'hybrid',score:0.4,staleSource:false},
  ]);
  expect(result.contentCursor).toBe('42');
