@@ -49,12 +49,17 @@ class ReleaseProgressTest(unittest.TestCase):
         self.assertTrue(all(m["progress"]["final"] is False and m["progress"]["percent"] < 100 for m in messages))
         self.assertIn("正在更新 Worker", str(messages[2]["card"]))
         self.assertIn("正在更新 API", str(messages[3]["card"]))
-        self.assertNotIn("Worker", str(messages[3]["card"]))
+        details = messages[3]["card"]["body"]["elements"][1]["columns"][0]["elements"]
+        self.assertEqual(details[1]["content"], "**⏳ 正在更新 API**")
+        self.assertEqual(details[2]["content"], "**发布范围** Worker · API")
+        self.assertIn("公开入口验收", details[0]["content"])
         meter = messages[3]["card"]["body"]["elements"][0]["columns"][1]["elements"]
-        self.assertEqual(len(meter), 1)
-        self.assertEqual(meter[0]["chart_spec"]["indicator"]["title"]["style"]["text"], "66%")
+        self.assertEqual(len(meter), 2)
+        self.assertEqual(meter[1]["text"]["content"], "66%")
+        self.assertEqual(meter[1]["text"]["text_align"], "center")
+        self.assertEqual(meter[1]["margin"], "-40px 0px 22px 0px")
         self.assertIn("等待公网验收", str(messages[-1]["card"]))
-        self.assertIn("✅ K8S", str(messages[-1]["card"]))
+        self.assertIn("✅ 部署到测试 K8S", str(messages[-1]["card"]))
 
     def test_voiceprint_uses_the_same_card_without_details_about_other_services(self):
         history = iter([["services voiceprint\n", "building\n"], ["changing voiceprint\n"],

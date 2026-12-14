@@ -77,15 +77,19 @@ def resolve_run(sha, read=github):
     return matches[0] if len(matches) == 1 else None
 
 
-def card(run, sha, action, percent, ready_for_public, failed):
-    stage = "✅" if ready_for_public else "❌" if failed else "🔵"
-    timeline = f"✅ 准入　✅ 预检　{stage} K8S　⚪ 公网"
+def card(run, sha, action, percent, selection, ready_for_public, failed):
+    rollout = ("✅ 部署到测试 K8S · 已通过" if ready_for_public else
+               "❌ 部署到测试 K8S · 失败" if failed else "🔵 部署到测试 K8S · 进行中")
+    timeline = "\n".join(("✅ 发布条件核对 · 已通过", "✅ 集群和权限核对 · 已通过",
+                          rollout, "⚪ 公开入口验收 · 待开始"))
     elements = [
         {"tag": "markdown", "content": timeline},
         {"tag": "markdown", "element_id": "release_activity", "content": f"**{'❌' if failed else '⏳'} {action}**"},
-        {"tag": "markdown", "content":
-         f"[部署记录](https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']})"},
     ]
+    if selection:
+        elements.append({"tag": "markdown", "content": "**发布范围** " + " · ".join(LABELS[role] for role in selection)})
+    elements.append({"tag": "markdown", "content":
+                     f"[部署记录](https://github.com/{REPO}/actions/runs/{run['id']}/attempts/{run['run_attempt']})"})
     count = {"name": "进度", "value": percent / 100}
     ring = {"tag": "chart", "height": "48px", "preview": False, "chart_spec": {
         "type": "circularProgress", "background": "transparent", "padding": 0, "data": {"values": [count]},
@@ -93,9 +97,7 @@ def card(run, sha, action, percent, ready_for_public, failed):
         "radius": 0.94, "outerRadius": 0.94, "innerRadius": 0.76, "cornerRadius": 3,
         "axes": [{"orient": "angle", "visible": False}, {"orient": "radius", "visible": False}],
         "progress": {"style": {"fill": "#3370ff"}}, "track": {"style": {"fill": "rgba(100,106,115,0.24)"}},
-        "tooltip": {"visible": False}, "legends": {"visible": False},
-        "indicator": {"trigger": "none", "title": {"style": {
-            "text": f"{percent}%", "fontSize": 11, "fill": "#3370ff"}}}}}
+        "tooltip": {"visible": False}, "legends": {"visible": False}}}
     column = {"tag": "column", "width": "weighted", "weight": 1, "vertical_align": "center",
               "padding": "12px 0px 12px 12px", "vertical_spacing": "4px", "elements": [
                   {"tag": "markdown", "text_size": "heading", "content":
@@ -103,7 +105,9 @@ def card(run, sha, action, percent, ready_for_public, failed):
                    "<text_tag color='neutral'>huahuo-server</text_tag> <text_tag color='blue'>test</text_tag>"},
                   {"tag": "div", "text": {"tag": "plain_text", "content": f"分支 test · 提交 {sha[:7]}", "text_color": "blue"}}]}
     meter = {"tag": "column", "width": "68px", "vertical_align": "center", "padding": "12px 16px 12px 0px",
-             "elements": [ring]}
+             "elements": [ring, {"tag": "div", "margin": "-40px 0px 22px 0px", "text": {
+                 "tag": "plain_text", "content": f"{percent}%", "text_size": "notation",
+                 "text_align": "center", "text_color": "blue"}}]}
     return {"schema": "2.0", "config": {"update_multi": True, "summary": {"content": "花火服务端 · 测试部署"}},
             "header": {}, "body": {"padding": "0px", "vertical_spacing": "0px", "elements": [
                 {"tag": "column_set", "flex_mode": "none", "background_style": "blue-50", "columns": [column, meter]},
@@ -164,14 +168,14 @@ def consume(stream, run, sha, deliver=send, *, clock=time.time, pause=time.sleep
                     percent = max(percent, 62 + (8 * len(completed) // len(selection)))
                 elif event == "checked":
                     completed.add(role)
-        snapshot = (action, percent, ready_for_public, failed)
+        snapshot = (action, percent, selection, ready_for_public, failed)
         if snapshot != previous:
             previous = snapshot
             sequence = max(sequence + 1, int(clock() * 1000))
             payload = {"repository": REPO, "repositoryId": REPO_ID, "runId": run["id"], "attempt": run["run_attempt"],
                        "sha": run["head_sha"], "conclusion": "in_progress",
                        "progress": {"sequence": sequence, "percent": percent, "final": False},
-                       "card": card(run, sha, action, percent, ready_for_public, failed)}
+                       "card": card(run, sha, action, percent, selection, ready_for_public, failed)}
             try:
                 deliver(payload)
             except (OSError, subprocess.SubprocessError):
