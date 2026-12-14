@@ -21,6 +21,7 @@ const root = poolFor(migrator);
 const adminId = randomUUID(), userId = randomUUID();
 const first = randomUUID(), second = randomUUID();
 const uploadedId = randomUUID();
+const deletedIds = [randomUUID(), randomUUID()] as const;
 const origin = 'http://admin.test';
 const listPath = '/api/v1/home/banners', adminPath = '/admin/api/v1/home-banners';
 const card = { title: '写一段独白', img_url: 'https://cdn.example.com/dubai.jpg',
@@ -47,7 +48,7 @@ beforeAll(async () => {
 afterAll(async () => {
   try {
     await Promise.all([api?.close(), admin?.close()]);
-    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second, uploadedId]]);
+    await root.query('DELETE FROM home_banners WHERE id = ANY($1::uuid[])', [[first, second, uploadedId, ...deletedIds]]);
     await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_audit_events WHERE admin_id=$1', [adminId]);
     await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
@@ -98,6 +99,45 @@ it('requires trusted App identity, a valid admin session and CSRF, and rejects i
     { url: 'huahuoai://dubai?x=1&x=2' }, { url: 'huahuoai://dubai?x=%' }, { type: 'h5' as const, url: 'https://' }]) {
     expect((await save(randomUUID(), { ...input, ...patch })).statusCode).toBe(400);
   }
+});
+
+it('removes published and withdrawn banners with revision, authorization and audit checks', async () => {
+  const [active, withdrawn] = deletedIds;
+  const activeBanner = { ...card, title: '待删除的已上架轮播图', enabled: true, sortOrder: 4, revision: 0 };
+  expect((await save(active, activeBanner)).statusCode).toBe(200);
+  expect((await save(withdrawn, { ...h5, enabled: false, sortOrder: 3, revision: 0 })).statusCode).toBe(200);
+  const remove = (id: string, expectedRevision: number, guard = auth) =>
+    admin.inject({ method: 'DELETE', url: adminPath + '/' + id, headers: guard, payload: { expectedRevision } });
+
+  expect((await remove(active, 1, { origin })).statusCode).toBe(401);
+  expect((await remove(active, 1, { ...auth, 'x-csrf-token': '' })).statusCode).toBe(403);
+  expect((await remove(active, 0)).statusCode).toBe(400);
+  const stale = await remove(active, 2);
+  expect(stale.statusCode).toBe(409);
+  expect(stale.json().error.code).toBe('HOME_BANNER_REVISION_CONFLICT');
+  expect(await published()).toContainEqual(expect.objectContaining({ title: activeBanner.title }));
+
+  const concurrent = await Promise.all([remove(active, 1), remove(active, 1)]);
+  expect(concurrent.map(result => result.statusCode).sort()).toEqual([200, 409]);
+  expect(concurrent.find(result => result.statusCode === 200)?.json().data).toEqual({ deleted: true });
+  expect((await remove(withdrawn, 1)).statusCode).toBe(200);
+  expect(await published()).not.toContainEqual(expect.objectContaining({ title: activeBanner.title }));
+  const list = await admin.inject({ url: adminPath, headers: auth });
+  expect(list.statusCode).toBe(200);
+  expect(list.json().data.items.map((row: { id: string }) => row.id)).not.toContain(active);
+  expect(list.json().data.items.map((row: { id: string }) => row.id)).not.toContain(withdrawn);
+
+  expect((await save(active, activeBanner)).statusCode).toBe(409);
+  expect((await save(active, { ...activeBanner, revision: 2 })).statusCode).toBe(409);
+  await expect(root.query('UPDATE home_banners SET enabled=true WHERE id=$1 AND revision=2', [active]))
+    .rejects.toMatchObject({ code: '23514', constraint: 'home_banners_deleted_state_check' });
+  const retained = await root.query('SELECT enabled, revision, deleted_at, img_url FROM home_banners WHERE id=$1', [active]);
+  expect(retained.rows[0]).toEqual({ enabled: false, revision: 2, deleted_at: expect.any(Date), img_url: card.img_url });
+  const events = await root.query(
+    "SELECT target_id FROM admin_audit_events WHERE action='home_banner.delete' AND target_id = ANY($1::text[])",
+    [deletedIds],
+  );
+  expect(events.rows.map(row => row.target_id).sort()).toEqual([...deletedIds].sort());
 });
 
 it('stores selected image bytes with OSS and signs published URLs; failed and stale edits preserve the previous image', async () => {

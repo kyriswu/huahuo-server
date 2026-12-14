@@ -80,6 +80,8 @@ WWW-Authenticate: Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"
 
 运营从本地上传的图片使用私有 OSS 对象。每次取列表时，`img_url` 提供有效期一小时的 HTTPS 签名链接。客户端使用完整 URL 加载图片，过期后重新获取列表。手工配置的 HTTPS 地址原样返回。
 
+运营确认删除轮播图后，管理端记录删除时间、停用展示并写入审计日志。下一次读取时，后台列表和 App 首页均排除该条目。删除请求核对当前版本，发生并发修改时返回 409，后台重新加载后可再操作。数据库保留原记录及版本，OSS 图片保留。
+
 ## v0.2.0 录音卡（2026-11-27，绑定契约更新于 2026-12-01）
 
 App 在“添加新设备”连接蓝牙前调用 `GET /api/v1/recorder-bindings/status?deviceId={SN}`，成功响应的 `data` 仅含布尔值 `isBound`。本人或他人持有该 SN 的有效绑定均为 true，解绑后为 false。
