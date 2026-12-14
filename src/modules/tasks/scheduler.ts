@@ -104,14 +104,16 @@ export class TaskScheduler {
  async claim():Promise<Delivery|null>{return this.transaction(async tx=>{
   const r=await tx.query<Delivery>(`SELECT o.id,o.task_id,t.queue,o.attempts FROM task_outbox o JOIN tasks t ON t.id=o.task_id
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
+   ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
- async acknowledge(d:Delivery){await this.pool.query("UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL WHERE id=$1 AND lease_owner=$2 AND status='delivering'",[d.id,this.owner]);}
+ async acknowledge(d:Delivery){await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
+  WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);}
  async dispatch(){for(let n=0;n<20;n++){
   const d=await this.claim();if(!d)break;
   try{if(d.queue!=='voiceprint')await this.publisher.publish(d);await this.acknowledge(d);}
-  catch{await this.pool.query("UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE' WHERE id=$1 AND lease_owner=$2",[d.id,this.owner,retryDelay(d.attempts)]);break;}
+  catch{await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
+   WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,[d.id,this.owner,retryDelay(d.attempts),d.attempts]);break;}
  }}
  async backlog():Promise<Backlog>{
   const cached=this.backlogSnapshot;if(cached&&Date.now()-cached.at<10000)return cached.value;
