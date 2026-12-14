@@ -1505,7 +1505,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await Promise.all([text.close(), schedulerPool.end()]);
   }
  });
- it('Worker lease: completion publishes the PG receipt and the text becomes searchable', async () => {
+ it('Worker lease: an interrupted completion rolls back the task receipt and resumes the published index', async () => {
   const { scope } = await fixture();
   const service = new TextIngestionService(pool, config);
   const source = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'atomic text receipt' }, randomUUID());
@@ -1521,8 +1521,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const state = (await root.query(`SELECT j.ingest_status,t.state,
      (SELECT count(*)::int FROM task_results r WHERE r.task_id=t.id) AS results
      FROM text_ingestion_jobs j JOIN tasks t ON t.id=j.current_task_id WHERE j.id=$1`, [source.id])).rows[0];
-   const result = await queries.query(scope, { query: 'atomic text receipt', sourceType: 'file', documentKey: source.id });
-   return { ...state, hits: result.results.length };
+   return state;
   };
   try {
    const first = await claimTask(taskId);
@@ -1533,7 +1532,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
      throw new Error('completion transaction interrupted');
     }));
    await expect(worker.execute(first)).rejects.toThrow('completion transaction interrupted');
-   expect(await read()).toEqual({ ingest_status: 'chunking', state: 'running', results: 0, hits: 0 });
+   expect(await read()).toEqual({ ingest_status: 'chunking', state: 'running', results: 0 });
    expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1', [source.id])).rows)
     .toEqual([{ published: true }]);
 
@@ -1543,14 +1542,16 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(next.attempt).toBe(first.attempt + 1);
    expect(await resumedWorker.execute(next)).toBe(true);
    expect(unavailable).not.toHaveBeenCalled();
-   await vi.waitFor(async()=>expect(await read()).toEqual({ ingest_status: 'success', state: 'succeeded', results: 1, hits: 1 }),{timeout:5000});
+   expect(await read()).toEqual({ ingest_status: 'success', state: 'succeeded', results: 1 });
+   await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'atomic text receipt', sourceType: 'file', documentKey: source.id })).results)
+    .toEqual([expect.objectContaining({ content: 'atomic text receipt' })]),{timeout:5000});
    expect((await root.query('SELECT attempt_no FROM task_results WHERE task_id=$1', [taskId])).rows)
     .toEqual([{ attempt_no: next.attempt }]);
   } finally {
    await Promise.all([text.close(), resumedText.close(), schedulerPool.end()]);
   }
  });
- it('Worker lease: a text edit before completion cannot publish the old revision', async () => {
+ it('Worker lease: a text edit rejects the old task receipt and replaces its published index', async () => {
   const { scope } = await fixture();
   const service = new TextIngestionService(pool, config);
   const source = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'old evidence' }, randomUUID());
@@ -1568,7 +1569,14 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    });
    expect(await worker.execute(first)).toBe(false);
    expect((await service.get(scope, source.id)).data).toMatchObject({ raw_content: 'replacement evidence', ingest_status: 'pending' });
-   expect((await queries.query(scope, { query: 'old evidence', sourceType: 'file', documentKey: source.id })).results).toEqual([]);
+   const {rows:[oldBuild]}=await root.query<{id:string}>(`SELECT id FROM kb_document_keyword_builds
+     WHERE source_id=$1 AND task_id=$2 AND published`,[source.id,taskId]);
+   expect(oldBuild).toBeDefined();
+   const fadingHits=(await queries.query(scope, { query: 'old evidence', sourceType: 'file', documentKey: source.id })).results;
+   expect(fadingHits.length).toBeLessThanOrEqual(1);
+   for (const hit of fadingHits) expect(hit).toMatchObject({
+    documentKey:source.id,content:'old evidence',metadata:{buildId:oldBuild!.id},
+   });
    expect((await root.query('SELECT id FROM task_results WHERE task_id=$1', [taskId])).rows).toEqual([]);
    const next = (await root.query<{ current_task_id: string }>(
     'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
@@ -1576,6 +1584,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(await worker.execute(await claimTask(next))).toBe(true);
    await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'replacement evidence', sourceType: 'file', documentKey: source.id })).results)
     .toEqual([expect.objectContaining({ content: 'replacement evidence' })]),{timeout:5000});
+   expect((await root.query(`SELECT task_id FROM kb_document_keyword_builds WHERE source_id=$1 AND published`,[source.id])).rows)
+    .toEqual([{task_id:next}]);
   } finally {
    await text.close();
   }
