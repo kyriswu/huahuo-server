@@ -36,7 +36,9 @@ Embedding仍用现有百炼同步接口，单HTTP批次最多20条；输入预�
 
 使用 Zilliz Cloud 作为索引目标时，API 和 Worker 沿用 Node.js SDK `2.6.17`，通过 gRPC 连接。在私有环境文件中设置集群的 `MILVUS_ADDRESS` 和 `MILVUS_TLS=true`。通过 `MILVUS_TOKEN` 设置 Zilliz API Key，或提供该集群的 `MILVUS_USERNAME` 与 `MILVUS_PASSWORD`。
 
-已发布的构建快照绑定原来的 Milvus 连接标识、数据库和集合。对于已有索引的环境，切换前需要在新目标重建并发布索引，使用已发布的快照验证 RAG 查询。
+本地开发在本地环境文件给 `MILVUS_ADDRESS` 填公网地址。`test` 和今后由 `main` 发布的生产环境给同一个键填各自 VPC 的 PrivateLink 地址。如果 API 或 Worker 配有 gRPC 出口代理，将当前私网域名加入该进程的直连清单 `no_grpc_proxy`。发布后从两个 Pod 验证私网 DNS、TLS 和集合读取，再用新测试样本走通入库与检索。 [Zilliz 阿里云 PrivateLink](https://docs.zilliz.com.cn/docs/aliyun-private-link)
+
+已发布的构建快照绑定原来的 Milvus 连接标识、数据库和集合。修改连接地址后，仍需检索的既有资料要按新配置重建并发布索引。
 
 测试 ACK 的 RAG 非敏感参数由已有的 `huahuo-config` 提供。`MILVUS_TOKEN` 和 `RAG_EMBEDDING_API_KEY` 保存在已有的 `huahuo-api-env` Secret。API 通过 `envFrom` 读取，Worker 分别引用两个键。轮换时更新该 Secret，逐个滚动 Worker 和 API。
 
