@@ -35,6 +35,7 @@ const controlFiles = new Set([
   'scripts/release/deployment-policy.py',
   'src/release/plan.ts',
   'scripts/release/test-publish.mjs',
+  'scripts/integration.mjs', 'scripts/integration-groups.mjs',
   '.codex/config.toml', 'scripts/codegraph-worktree.sh',
 ]);
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')

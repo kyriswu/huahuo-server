@@ -260,6 +260,14 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     await expect(testReleaseIntent(context(), fixture([{ filename: 'tests/integration/moved.test.ts', previous_filename: 'src/business.ts' }]).read))
       .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
+  it('accepts integration runner updates without an application rollout', async () => {
+    const files = ['.github/workflows/release-smoke-check.yml', 'scripts/integration.mjs',
+      'scripts/integration-groups.mjs'].map(filename => ({ filename }));
+    await expect(testReleaseIntent(context(), fixture(files).read))
+      .resolves.toEqual({ deploy: false, reason: 'no-application-change' });
+    await expect(testReleaseIntent(context(), fixture([...files, { filename: 'src/business.ts' }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  });
   it.each(['src/business.ts', 'compose.yaml', '.env.example', 'migrations/0003_new.sql', 'scripts/release/unknown.mjs'])('requires an updated plan for %s', async filename => {
     for (const eventName of ['workflow_run', 'workflow_dispatch']) {
       await expect(testReleaseIntent({ ...context(), eventName }, fixture([{ filename }]).read))
