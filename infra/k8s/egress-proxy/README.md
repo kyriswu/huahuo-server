@@ -22,6 +22,8 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
 
 用 EndpointSlice 的节点和就绪信息对照业务 Pod 所在节点。首次接入可保留默认拒绝配置，从业务 Pod 发起 `CONNECT 192.0.2.1:443`，预期返回 403。在同节点代理日志里将 `source` 和调用 Pod 的 IP 对照。多个来源被转换成同一个节点 IP 时，先核对网络路径和授权边界。
 
+测试 overlay 从代理容器内发起一次普通 HTTP 请求，收到预期的 403 后将副本标为就绪。节点 TCP 探针此前超时，导致 Service 丢失全部端点，而代理仍能建立经过验证的 HTTPS 隧道。容器内探针同时确认监听端口和 CONNECT 限制生效。
+
 确认并应用来源网段后，从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。TLS 验证不需要供应商令牌。
 
 ## Worker 怎么接
