@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import type { AppConfig } from '../../config/config.js';
 import { DOCUMENT_CANONICAL_MAX_BYTES } from '../../config/document-extraction.js';
 import type { Attempt } from '../tasks/execution.js';
+import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { StoragePort } from '../storage/port.js';
 import { transaction } from '../identity/store.js';
 import { digest as sha256 } from '../../lib/crypto.js';
@@ -62,7 +63,7 @@ export class RagIngestionJobs {
     if(version.status==='SUCCEEDED')await this.cleanupRetired(version,attempt);
     if (version.status === 'SUCCEEDED') return { digest: version.content_hash ?? version.id, bytes: Number(version.source_size ?? 0) };
 
-    if(attempt.task.attempt_no-attempt.task.resume_count>version.attempt_count)await this.update(version.id, { attempt_count: attempt.task.attempt_no-attempt.task.resume_count, last_attempt_at: new Date() });
+    if(attempt.task.attempt_no-attempt.task.resume_count>version.attempt_count)await this.update(attempt,version.id, { attempt_count: attempt.task.attempt_no-attempt.task.resume_count, last_attempt_at: new Date() });
 
     try {
       const snapshot = version.processing_snapshot as FileProcessingSnapshot | null;
@@ -76,12 +77,12 @@ export class RagIngestionJobs {
         canonicalHash=version.content_hash;
       }else{
         if(!snapshot.parser)throw new RagJobError('DOCUMENT_EXTRACTION_SNAPSHOT_INVALID','Document parser snapshot is unavailable');
-        await this.mark(version.id,'PARSING');
+        await this.mark(attempt,version.id,'PARSING');
         const saved=await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},snapshot.parser,
           async(tx,result)=>this.saveExtraction(tx,version,result));
-        canonical=saved.content;canonicalHash=saved.contentHash;await this.mark(version.id,'PARSED');
+        canonical=saved.content;canonicalHash=saved.contentHash;await this.mark(attempt,version.id,'PARSED');
       }
-      await this.mark(version.id,'SEGMENTING');
+      await this.mark(attempt,version.id,'SEGMENTING');
       const latest=await this.versions.byId(this.pool,version.id);
       let structure: DocumentStructure | undefined;
       if(latest?.toc_status!=='ready'){
@@ -91,9 +92,9 @@ export class RagIngestionJobs {
       await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies.kb).indexSource({type:'file',id:version.id,revision:canonicalHash,userId:version.user_id,workspaceId:version.workspace_id,content:canonical,format:snapshot.format},attempt,snapshot.keyword);
       // Publication is short and fenced by the existing task lease and source record.
       await transaction(this.pool,async tx=>{
-        const lease=await tx.query("SELECT id FROM tasks WHERE id=$1 AND state='running' AND lease_owner=$2 AND version=$3 AND attempt_no=$4 AND lease_until>clock_timestamp() FOR UPDATE",[attempt.task.id,attempt.owner,attempt.version,attempt.attempt]);
+        const lease=await lockOwnedAttemptTx(tx,attempt);
         const current=(await tx.query('SELECT deleted_at FROM rag_ingestion_versions WHERE id=$1 FOR UPDATE',[version.id])).rows[0];
-        if(!current||current.deleted_at||!lease.rowCount)throw new RagJobError('RAG_STALE_ATTEMPT','Source deleted or task lease lost');
+        if(!current||current.deleted_at||!lease)throw new RagJobError('RAG_STALE_ATTEMPT','Source deleted or task lease lost');
         await tx.query("UPDATE rag_ingestion_versions SET active=false,updated_at=now() WHERE user_id=$1 AND workspace_id=$2 AND source_url=$3 AND id<>$4 AND created_at<(SELECT created_at FROM rag_ingestion_versions WHERE id=$4)",[version.user_id,version.workspace_id,version.source_url,version.id]);
         const newer=await tx.query("SELECT id FROM rag_ingestion_versions WHERE user_id=$1 AND source_url=$2 AND created_at>(SELECT created_at FROM rag_ingestion_versions WHERE id=$3) AND active=true AND status='SUCCEEDED'",[version.user_id,version.source_url,version.id]);
         if(newer.rowCount)throw new RagJobError('RAG_STALE_ATTEMPT','A newer source revision is already indexed');
@@ -106,10 +107,10 @@ export class RagIngestionJobs {
       const mapped = error instanceof RagJobError ? error : error instanceof DocumentPreparationError||error instanceof ManagedExtractionError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : error instanceof EmbeddingError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : error instanceof SearchIndexError ? new RagJobError(error.code, error.message, error.retryable, { cause: error }) : new RagJobError('RAG_INGEST_FAILED', error instanceof Error ? error.message : 'RAG ingestion failed', true, { cause: error });
       const latest = await this.versions.byId(this.pool, version.id);
       if(mapped.code==='RAG_STALE_ATTEMPT'){
-        try{await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies.kb).cleanup('file',version.id,attempt);}catch{await this.update(version.id,{cleanup_status:'failed'});throw new RagJobError('RAG_CLEANUP_FAILED','Stale index cleanup needs retry',true);}
+        try{await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies.kb).cleanup('file',version.id,attempt);}catch{await this.update(attempt,version.id,{cleanup_status:'failed'});throw new RagJobError('RAG_CLEANUP_FAILED','Stale index cleanup needs retry',true);}
       }
-      if(latest?.status==='SUCCEEDED'){await this.update(version.id,{cleanup_status:'failed'});throw mapped;}
-      await this.update(version.id, { status: 'FAILED', current_stage: 'FAILED', failed_stage: latest?.current_stage ?? version.current_stage, error_code: mapped.code, error_message: mapped.message.slice(0, 500), retryable: mapped.retryable });
+      if(latest?.status==='SUCCEEDED'){await this.update(attempt,version.id,{cleanup_status:'failed'});throw mapped;}
+      await this.update(attempt,version.id, { status: 'FAILED', current_stage: 'FAILED', failed_stage: latest?.current_stage ?? version.current_stage, error_code: mapped.code, error_message: mapped.message.slice(0, 500), retryable: mapped.retryable });
       throw mapped;
     }
   }
@@ -135,7 +136,7 @@ export class RagIngestionJobs {
   }
   private async cleanupDeleted(version:RagVersionRow,attempt:Attempt):Promise<void>{
     await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies.kb).cleanup('file',version.id,attempt);
-    await this.update(version.id,{cleanup_status:'ready'});
+    await this.update(attempt,version.id,{cleanup_status:'ready'});
   }
   private async cleanupRetired(version:RagVersionRow,attempt:Attempt):Promise<void>{
     const rows=(await this.pool.query<RagVersionRow>("SELECT * FROM rag_ingestion_versions WHERE user_id=$1 AND workspace_id=$2 AND source_url=$3 AND id<>$4 AND NOT active AND cleanup_status<>'ready'",[version.user_id,version.workspace_id,version.source_url,version.id])).rows;
@@ -171,6 +172,17 @@ export class RagIngestionJobs {
       WHERE id=$1 AND content_hash=$2 AND deleted_at IS NULL AND toc_status<>'ready'`, [id, contentHash, errorCode]);
   }
 
-  private async mark(id: string, status: import('./types.js').RagStage, fields: Record<string, unknown> = {}): Promise<void> { await this.update(id, { status, current_stage: status, ...fields }); }
-  private async update(id: string, fields: Record<string, unknown>): Promise<void> { const entries = Object.entries(fields).filter(([, value]) => value !== undefined); if (!entries.length) return; const values: unknown[] = [id]; const sets = entries.map(([key, value], index) => { values.push(value); return `${key}=$${index + 2}`; }); await this.pool.query(`UPDATE rag_ingestion_versions SET ${sets.join(',')},updated_at=now() WHERE id=$1`, values); }
+  private async mark(attempt: Attempt, id: string, status: import('./types.js').RagStage): Promise<void> {
+    await this.update(attempt, id, { status, current_stage: status });
+  }
+
+  private async update(attempt: Attempt, id: string, fields: Record<string, unknown>): Promise<void> {
+    const entries = Object.entries(fields).filter(([, value]) => value !== undefined);
+    const values = [id, ...entries.map(([, value]) => value)];
+    const sets = entries.map(([key], index) => `${key}=$${index + 2}`);
+    await transaction(this.pool, async tx => {
+      if (!await lockOwnedAttemptTx(tx, attempt)) throw new RagJobError('RAG_STALE_ATTEMPT', 'Task lease lost');
+      await tx.query(`UPDATE rag_ingestion_versions SET ${sets.join(',')},updated_at=now() WHERE id=$1`, values);
+    });
+  }
 }

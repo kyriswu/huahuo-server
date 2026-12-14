@@ -238,7 +238,8 @@ export class FunAsrStore {
     });
   }
 
-  async record(tx: pg.PoolClient, task: TaskRow, job: FunAsrJob, receipt: FunAsrEvent, delivery: 'callback' | 'poll') {
+  async record(tx: pg.PoolClient, task: TaskRow, job: FunAsrJob & { has_transcript: boolean }, receipt: FunAsrEvent,
+    delivery: 'callback' | 'poll') {
     if (!job.base_url || !job.deadline_at || !job.upload_attempts || (job.remote_task_id && job.remote_task_id !== receipt.taskId)) {
       throw new DomainError(409, 'FUNASR_CALLBACK_TASK_CONFLICT');
     }
@@ -254,7 +255,17 @@ export class FunAsrStore {
       if (job.event_id !== receipt.eventId || job.event_hash !== digest) throw new DomainError(409, 'FUNASR_CALLBACK_EVENT_CONFLICT');
       return false;
     }
-    if (job.finished_at || terminal(task.state)) throw new DomainError(409, 'FUNASR_CALLBACK_TASK_CLOSED');
+    if (job.finished_at || terminal(task.state)) {
+      // Confirm delivery for an abandoned recording result so the provider can free its slot.
+      // Only the original remote task can use this path. No asset, receipt or billing writes follow.
+      if (delivery === 'callback' && job.finished_at && task.state === 'failed' && task.external_state === 'none'
+        && job.remote_task_id === receipt.taskId && job.link_task_id === null && !job.has_transcript && !job.asset_applied) {
+        const recorder = await tx.query(`SELECT 1 FROM content_assets
+          WHERE content_asset_id=$1 AND user_id=$2 AND source_kind='recorder_card'`, [job.asset_id,task.user_id]);
+        if (recorder.rowCount) return false;
+      }
+      throw new DomainError(409, 'FUNASR_CALLBACK_TASK_CLOSED');
+    }
     const transcript = receipt.status === 'succeeded' && receipt.result.text.trim() ? receipt.result : null;
     const error = receipt.status === 'failed' ? 'FUNASR_TRANSCRIPTION_FAILED' : transcript ? null : 'FUNASR_NO_SPEECH';
     const cancelled = Boolean(task.cancel_requested_at);

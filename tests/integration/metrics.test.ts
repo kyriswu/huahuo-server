@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { loadConfig } from '../../src/config/config.js';
@@ -7,6 +7,7 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { ApplicationMetrics, listenMetrics, closeMetrics } from '../../src/plugins/metrics.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
+import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash, queues, type QueueName } from '../../src/modules/tasks/model.js';
 import { insertFixtureUser } from './jwt-fixture.js';
@@ -22,6 +23,11 @@ const total = (body: string, kind: string, result: string) => body.split('\n')
   .filter(line => line.startsWith('task_processing_attempts_total{') && line.includes(`kind="${kind}"`) && line.includes(`result="${result}"`))
   .reduce((sum, line) => sum + Number(line.split(' ').at(-1)), 0);
 const terminalTotal=(body:string,state:string)=>body.split('\n').filter(line=>line.startsWith('task_terminal_total{')&&line.includes(`state="${state}"`)).reduce((sum,line)=>sum+Number(line.split(' ').at(-1)),0);
+function sample(body: string, name: string, labels: Record<string, string> = {}) {
+  const line = body.split('\n').find(line => line.startsWith(name + '{') &&
+    Object.entries(labels).every(([key, value]) => line.includes(`${key}="${value}"`)));
+  return line === undefined ? undefined : Number(line.split(' ').at(-1));
+}
 async function queued(kind = 'maintenance.check', queue: QueueName = 'maintenance') {
   const id = randomUUID();
   await root.query(`INSERT INTO tasks(trace_id,id,kind,queue,state,user_id,workspace_id,created_at)
@@ -36,7 +42,7 @@ afterAll(async () => { await Promise.all([root.end(), workerPool.end()]); });
 
 it('counts committed attempt results once, excluding rollback, expired leases, duplicates and unknown external outcomes', async () => {
   const metrics = new ApplicationMetrics(cfg);
-  const engine = new TaskEngine(workerPool, 60000, undefined, undefined, undefined, undefined, undefined, undefined, undefined, metrics);
+  const engine = new TaskEngine(workerPool, 60000, undefined, undefined, undefined, undefined, undefined, undefined, metrics);
   const listener = await listenMetrics(metrics, '127.0.0.1', 0);
   const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`;
   try {
@@ -70,7 +76,75 @@ it('counts committed attempt results once, excluding rollback, expired leases, d
   } finally { await closeMetrics(listener); }
 });
 
-it('scrapes every BullMQ consumer across two worker runtimes without merging away either worker', async () => {
+it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from the Scheduler', async () => {
+  const schedulerCfg = loadConfig('scheduler', { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent',
+    DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, REDIS_KEY_PREFIX: cfg.queuePrefix });
+  const pool = poolFor(schedulerCfg);
+  const publisher = new QueuePublisher(schedulerCfg);
+  const metrics = new ApplicationMetrics(schedulerCfg);
+  const listener = await listenMetrics(metrics, '127.0.0.1', 0);
+  const read = async () => (await fetch(`http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`)).text();
+  const taskIds: string[] = [];
+  const scheduler = new TaskScheduler(pool, publisher, undefined, undefined, metrics);
+  try {
+    const backlogBefore = await scheduler.backlog();
+    const dueBefore = sample(await read(), 'task_outbox_due');
+    const [due, expired, future, leased] = await Promise.all(Array.from({ length: 4 }, () => queued()));
+    taskIds.push(due!, expired!, future!, leased!);
+    await root.query(`INSERT INTO task_outbox(id,task_id,status,available_at,lease_until,lease_owner)
+      SELECT gen_random_uuid(),task_id,status,available_at,lease_until,
+        CASE WHEN lease_until IS NOT NULL THEN gen_random_uuid() END
+      FROM (VALUES
+        ($1::uuid,'pending','1800-01-01'::timestamptz,NULL::timestamptz),
+        ($2::uuid,'delivering','1800-01-02',now()-interval '5 seconds'),
+        ($3::uuid,'pending',now()+interval '1 hour',NULL),
+        ($4::uuid,'delivering',now()-interval '15 seconds',now()+interval '1 hour')
+      ) AS t(task_id,status,available_at,lease_until)`, taskIds);
+    const backlog = await new TaskScheduler(pool, publisher, undefined, undefined, metrics).backlog();
+    const waiting = await read();
+    expect(backlog.count).toBe(backlogBefore.count + 4);
+    expect(sample(waiting, 'task_outbox_due')).toBe((dueBefore ?? 0) + 2);
+    expect(sample(waiting, 'task_outbox_oldest_due_seconds')).toBeGreaterThanOrEqual(5);
+
+    const failedPublisher = new TaskScheduler(pool, { async publish() { throw new Error('fixture publisher unavailable'); } },
+      undefined, undefined, metrics);
+    await failedPublisher.dispatch(1);
+    expect((await root.query('SELECT status,last_error FROM task_outbox WHERE task_id=$1', [due])).rows[0])
+      .toMatchObject({ status: 'pending', last_error: 'QUEUE_UNAVAILABLE' });
+    vi.spyOn(scheduler, 'acknowledge').mockRejectedValueOnce(new Error('fixture confirmation unavailable'));
+    await scheduler.dispatch(1);
+    expect((await root.query('SELECT status,last_error FROM task_outbox WHERE task_id=$1', [expired])).rows[0])
+      .toMatchObject({ status: 'pending', last_error: 'QUEUE_UNAVAILABLE' });
+    await root.query("UPDATE task_outbox SET available_at='1800-01-01' WHERE task_id=$1", [due]);
+    const newOwner = randomUUID();
+    const stalePublisher = new TaskScheduler(pool, { async publish(delivery) {
+      await publisher.publish(delivery);
+      await root.query('UPDATE task_outbox SET lease_owner=$2 WHERE id=$1', [delivery.id, newOwner]);
+    } }, undefined, undefined, metrics);
+    await stalePublisher.dispatch(1);
+    expect((await root.query('SELECT status,lease_owner FROM task_outbox WHERE task_id=$1', [due])).rows[0])
+      .toMatchObject({ status: 'delivering', lease_owner: newOwner });
+
+    await root.query("UPDATE task_outbox SET available_at='1800-01-02' WHERE task_id=$1", [expired]);
+    await scheduler.dispatch(1);
+    expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1', [expired])).rows[0]?.status).toBe('sent');
+    const body = await read();
+    for (const result of ['publish_failed', 'confirm_failed', 'success']) {
+      expect(sample(body, 'task_outbox_dispatch_total', { queue: 'maintenance', result })).toBe(result === 'confirm_failed' ? 2 : 1);
+    }
+    expect(sample(body, 'task_stage_duration_seconds_count', { queue: 'maintenance', stage: 'outbox' })).toBe(4);
+    expect(sample(body, 'task_stage_duration_seconds_sum', { queue: 'maintenance', stage: 'outbox' })).toBeGreaterThan(5);
+    for (const id of taskIds) expect(body).not.toContain(id);
+  } finally {
+    await publisher.close();
+    await closeMetrics(listener);
+    await pool.end();
+    await root.query('DELETE FROM task_outbox WHERE task_id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
+  }
+});
+
+it('scrapes BullMQ queue delay, execution and capacity across two worker runtimes', async () => {
   const firstMetrics = new ApplicationMetrics(cfg), secondMetrics = new ApplicationMetrics(cfg);
   const first = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['content', 'ai'] }, firstMetrics);
   const second = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['commercial', 'maintenance'] }, secondMetrics);
@@ -81,7 +155,21 @@ it('scrapes every BullMQ consumer across two worker runtimes without merging awa
     const tasks = [];
     for (const queue of queues) {
       const id = await queued('maintenance.check', queue); tasks.push({ id, expected: 'succeeded' });
-      await publisher.queues.get(queue)!.add('execute', { taskId: id }, { jobId: randomUUID(), removeOnComplete: true });
+      const deliver = () => publisher.queues.get(queue)!.add('execute', { taskId: id },
+        { jobId: randomUUID(), removeOnComplete: true, timestamp: Date.now() - 500 });
+      if (queue !== 'content') {
+        await deliver();
+        continue;
+      }
+      const blocker = await root.connect();
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE', [id]);
+        await deliver();
+        await vi.waitFor(async () => {
+          expect(sample(await read(one), 'task_worker_slots', { queue, state: 'active' })).toBe(1);
+        }, { timeout: 2000 });
+      } finally { await blocker.query('ROLLBACK'); blocker.release(); }
     }
     const unsupported = await queued('private-kind-' + randomUUID(), 'content'); tasks.push({ id: unsupported, expected: 'failed' });
     await publisher.queues.get('content')!.add('execute', { taskId: unsupported }, { jobId: randomUUID(), removeOnComplete: true });
@@ -92,7 +180,20 @@ it('scrapes every BullMQ consumer across two worker runtimes without merging awa
       if (Date.now() > deadline) throw new Error('METRICS_WORKER_TIMEOUT');
       await new Promise(resolve => setTimeout(resolve, 50));
     }
-    const [a, b] = await Promise.all([read(one), read(two)]);
+    const [a, b] = await vi.waitFor(async () => {
+      const values = await Promise.all([read(one), read(two)]);
+      for (const [body, worker] of [[values[0], first], [values[1], second]] as const) {
+        for (const consumer of worker.workers) {
+          const queue = consumer.name;
+          expect(sample(body, 'task_worker_slots', { queue, state: 'active' })).toBe(0);
+          expect(sample(body, 'task_worker_slots', { queue, state: 'capacity' })).toBe(consumer.concurrency);
+          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'execution' })).toBe(queue === 'content' ? 2 : 1);
+          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'redis_wait' })).toBe(queue === 'content' ? 2 : 1);
+          expect(sample(body, 'task_stage_duration_seconds_sum', { queue, stage: 'redis_wait' })).toBeGreaterThanOrEqual(0.49);
+        }
+      }
+      return values;
+    });
     expect(total(a, 'maintenance.check', 'success')).toBe(2);
     expect(total(b, 'maintenance.check', 'success')).toBe(2);
     expect(total(a, 'other', 'failure')).toBe(1);

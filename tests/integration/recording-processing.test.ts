@@ -6,14 +6,17 @@ import { loadTestConfig } from '../sms-fixture.js';
 import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import type { FunAsrEvent } from '../../src/integrations/funasr/client.js';
 import { RecordingProcessing, readRecordingProcessing } from '../../src/modules/funasr/recording-processing.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import type { Catalog } from '../../src/modules/ai-templates/model.js';
 import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
 import { enqueueRecordingTranscription } from '../../src/modules/funasr/recording-transcription.js';
-import { transcriptionQueue } from '../../src/modules/funasr/store.js';
+import { FunAsrStore, transcriptionQueue } from '../../src/modules/funasr/store.js';
 import { BillingService } from '../../src/modules/billing/service.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
+import type { TaskRow } from '../../src/modules/tasks/model.js';
+import { finalizeUnsuccessfulTaskTx } from '../../src/modules/tasks/reservations.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
 if (!migrationUrl || !/^huahuo_test_/u.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('ISOLATED_TEST_DB_REQUIRED');
@@ -22,7 +25,7 @@ const apiConfig = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_
   APP_TOKEN_SECRET:'recording-processing-integration-secret', APP_PUBLIC_BASE_URL:'https://recording.test'});
 const workerConfig = loadTestConfig('worker',{...process.env,APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig);
-const workerAssets = new ContentAssetService(worker,'',{...apiConfig,tagExtractorProvider:'disabled'});
+const workerAssets = new ContentAssetService(worker,'',apiConfig);
 const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
 const recorderFixtures:string[]=[];
 beforeAll(async () => { await migrate(migrator); });
@@ -111,12 +114,18 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
   expect(reopened.outlineSelection).toBeNull();
 });
 
-it.each(['unavailable','rejected'] as const)('retains the original audio and permits a retry after ASR admission fails (%s)', async mode => {
-  const {scope,asset,service,status}=await fixture('');
+async function recordingWithAudio() {
+  const recording=await fixture('');
+  const {scope,asset}=recording;
   const audio=randomUUID(), assetId=asset.contentAssetId;
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
     VALUES($1,$2,'card.m4a','audio/mp4',10,$3,'1','local','ready')`,[audio,scope.userId,randomUUID()]);
   await root.query("INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,usage,ref_order) VALUES($1,$2,'original',0)",[assetId,audio]);
+  return {...recording,assetId,audio};
+}
+
+it.each(['unavailable','rejected'] as const)('retains the original audio and permits a retry after ASR admission fails (%s)', async mode => {
+  const {scope,asset,service,status,assetId,audio}=await recordingWithAudio();
   const input = {assetId,resourceId:audio,rawRevisionId:asset.parts.raw!.partRevisionId};
   const state=await transaction(api,tx=>enqueueRecordingTranscription(tx,scope,input,undefined));
   expect(state).toBe('failed');
@@ -199,15 +208,87 @@ it('reuses the compiled prompt after an explicit rejection and fences an edited 
   }
 });
 
-it('refuses ASR replay for a locally terminal job with an unresolved provider submission',async () => {
+it.each([
+  { provider: 'acs', errorCode: 'FUNASR_TASK_TIMEOUT', accepted: true },
+  { provider: 'fixed', errorCode: 'FUNASR_REMOTE_TASK_LOST', accepted: true },
+  { provider: 'ack', errorCode: 'FUNASR_DELIVERY_RECONCILIATION_REQUIRED', accepted: false },
+] as const)('retries a closed recording failure on $provider while its compute can still be present', async ({provider,errorCode,accepted})=>{
+  const {scope,asset,assetId,audio,status}=await recordingWithAudio();
+  const billing = new BillingService(api,{...apiConfig,billingMode:'development'});
+  await billing.grantPermanentCredits(scope.userId,1n,'admin_grant',randomUUID());
+  const paidService = new RecordingProcessing(api,apiConfig.appTokenSecret!,transcriptionQueue(1,billing));
+  const old=await paidService.submit(scope,assetId,'start',randomUUID());
+  const allocation=randomUUID(),remote=accepted ? randomUUID() : null;
+  const retry=(key=randomUUID())=>paidService.submit(scope,assetId,'retry',key);
+  if (provider !== 'ack') {
+    await root.query("INSERT INTO funasr_allocations(id,provider,state) VALUES($1,$2,'active')",[allocation,provider]);
+  }
+  await root.query(`UPDATE tasks SET state='reconciling',external_state=$2,
+    created_at=now()-interval '3 days' WHERE id=$1`,[old.taskId,accepted ? 'submitted' : 'unknown']);
+  const { rows: [job] } = await root.query<{ submission_id:string }>(`UPDATE funasr_jobs
+    SET allocation_id=$2,ack_pool_key=$3,base_url='http://original.test',upload_attempts=1,remote_task_id=$4,
+        deadline_at=clock_timestamp()-interval '1 hour'
+    WHERE task_id=$1 RETURNING submission_id`, [old.taskId,provider === 'ack' ? null : allocation,provider === 'ack' ? 'ack-fixture' : null,remote]);
+  expect(await status()).toMatchObject({stage:'transcribing',allowedActions:[],taskId:old.taskId});
+  expect(await retry()).toMatchObject({taskId:old.taskId});
+
+  // Simulate provider failure and use the real terminal transition and credit release.
+  await transaction(worker,async tx=>{
+    const { rows: [task] } = await tx.query<TaskRow>(`UPDATE tasks SET external_state='none' WHERE id=$1 RETURNING *`,[old.taskId]);
+    await tx.query('UPDATE funasr_jobs SET finished_at=clock_timestamp(),error_code=$2 WHERE task_id=$1',[old.taskId,errorCode]);
+    await workerAssets.finishAudioTranscription(tx,scope,{assetId,resourceId:audio,rawRevisionId:asset.parts.raw!.partRevisionId,text:null});
+    await finalizeUnsuccessfulTaskTx(tx,task!,{state:'failed',errorCode,retryable:false});
+  });
+  const eligible={stage:'failed',failedStage:'transcription',errorCode,allowedActions:['retry'],taskId:old.taskId};
+  expect((await apiAssets.getContentAsset(scope,assetId)).processing).toMatchObject(eligible);
+  expect((await apiAssets.listContentAssets(scope)).items[0]?.processing).toMatchObject(eligible);
+  const key=randomUUID();
+  const [first,second]=await Promise.all([retry(key),retry()]);
+  expect(first).toMatchObject({stage:'transcribing',allowedActions:[]});
+  expect(first.taskId).not.toBe(old.taskId);
+  expect(second.taskId).toBe(first.taskId);
+  expect((await retry(key)).taskId).toBe(first.taskId);
+  if (remote) {
+    const store = new FunAsrStore(api,apiAssets);
+    const receipt:FunAsrEvent = {taskId:remote,eventId:randomUUID(),status:'succeeded',error:null,
+      result:{text:'late transcript',durationSeconds:1,processingSeconds:1,segments:[],speakers:[]}};
+    await expect(store.receive(job!.submission_id,{...receipt,taskId:randomUUID()}))
+      .rejects.toMatchObject({code:'FUNASR_CALLBACK_TASK_CONFLICT'});
+    await expect(store.receive(job!.submission_id,receipt)).resolves.toBeUndefined();
+  }
+  expect((await apiAssets.getContentAsset(scope,assetId)).parts.raw!.contentMarkdown).toBe('');
+  expect((await status())?.taskId).toBe(first.taskId);
+  expect((await root.query('SELECT task_id,status FROM credit_reservations WHERE user_id=$1 ORDER BY status',[scope.userId])).rows).toEqual([
+    {task_id:old.taskId,status:'released'}, {task_id:first.taskId,status:'reserved'},
+  ]);
+  expect((await root.query(`SELECT task_id,resource_id,remote_task_id,event_id,finished_at IS NULL AS open
+    FROM funasr_jobs WHERE asset_id=$1 ORDER BY open`,[assetId])).rows).toEqual([
+    {task_id:old.taskId,resource_id:audio,remote_task_id:remote,event_id:null,open:false},
+    {task_id:first.taskId,resource_id:audio,remote_task_id:null,event_id:null,open:true},
+  ]);
+});
+
+it('keeps an unresolved or unfinished submitted recording blocked',async()=>{
+  const {scope,assetId,service,status}=await recordingWithAudio();
+  const old=await service.submit(scope,assetId,'start',randomUUID());
+  await root.query("UPDATE tasks SET state='failed',external_state='unknown',error_code='FUNASR_TASK_TIMEOUT' WHERE id=$1",[old.taskId]);
+  await root.query(`UPDATE funasr_jobs SET finished_at=now(),error_code='FUNASR_TASK_TIMEOUT',upload_attempts=1,
+    base_url='http://original.test' WHERE task_id=$1`,[old.taskId]);
+  expect((await status())?.allowedActions).toEqual([]);
+  // A historical HTTP error without a remote task ID cannot settle an unknown submission.
+  await root.query("UPDATE funasr_jobs SET error_code='FUNASR_PROVIDER_HTTP_ERROR' WHERE task_id=$1",[old.taskId]);
+  expect((await status())?.allowedActions).toEqual([]);
+  await expect(service.submit(scope,assetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
+  await root.query("UPDATE tasks SET external_state='none' WHERE id=$1",[old.taskId]);
+  await root.query('UPDATE funasr_jobs SET finished_at=NULL WHERE task_id=$1',[old.taskId]);
+  expect((await status())?.allowedActions).toEqual([]);
+  await expect(service.submit(scope,assetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
+});
+
+it('omits retry when no playable original resource is registered',async () => {
   const {scope,asset,service,status}=await fixture('');
   const input={assetId:asset.contentAssetId,resourceId:randomUUID(),rawRevisionId:asset.parts.raw!.partRevisionId};
   await transaction(api,tx=>enqueueRecordingTranscription(tx,scope,input,undefined));
-  const failed=await status();
-  await root.query('UPDATE funasr_jobs SET finished_at=NULL,upload_attempts=1 WHERE task_id=$1',[failed!.taskId]);
-  expect((await status())?.allowedActions).toEqual([]);
-  await root.query(`UPDATE funasr_jobs SET finished_at=now(),base_url='http://original.test',
-    error_code='FUNASR_TASK_TIMEOUT' WHERE task_id=$1`, [failed!.taskId]);
   expect((await status())?.allowedActions).toEqual([]);
   await expect(service.submit(scope,asset.contentAssetId,'retry',randomUUID())).rejects.toMatchObject({code:'RECORDING_ACTION_NOT_ALLOWED'});
 });

@@ -166,20 +166,25 @@ jobs:
         with:
           node-version: '26.11.0'
           package-manager-cache: false
-      - name: Install locked dependencies
-        run: |
-          npm install --global pnpm@10.15.1
-          pnpm install --frozen-lockfile
-      - name: Prepare isolated integration images
+      - name: Install locked dependencies and prepare isolated images
         # integration.mjs deliberately uses --pull=never. These match its pins.
         run: |
-          docker pull postgres:17.9-bookworm
-          docker pull redis:7.4.8-bookworm
+          docker pull postgres:17.9-bookworm & pg=$!
+          docker pull redis:7.4.8-bookworm & redis=$!
+          npm install --global pnpm@10.15.1
+          pnpm install --frozen-lockfile
+          wait "$pg"
+          wait "$redis"
       - name: PostgreSQL and Redis integration tests
-        # Each hosted job has its own VM; the runner also uses unique containers,
-        # loopback ports, tmpfs and credentials, and cleans only resources it owns.
-        # No --milvus or --milvus-cloud: remote providers stay disabled.
-        run: pnpm test:integration
+        # Each process owns its containers, ports, credentials and cleanup.
+        # Wait for both cleanups even when the first suite fails.
+        run: |
+          pnpm test:integration --ci-group=funasr & asr=$!
+          pnpm test:integration --ci-group=rest & rest=$!
+          result=0
+          wait "$asr" || result=1
+          wait "$rest" || result=1
+          exit "$result"
 
   server-ci:
     # This required check stays present for every scope.

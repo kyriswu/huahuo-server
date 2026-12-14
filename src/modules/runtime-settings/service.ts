@@ -13,7 +13,7 @@ const rememberDrainSnapshot=(base:AppConfig,values:Values,revision:number)=>{
  if(revision>=(drainSnapshots.get(base)?.revision??-1))drainSnapshots.set(base,{revision,timeoutMs:Number(values[DRAIN_TIMEOUT_KEY])});
 };
 export const currentRuntimeConfig=()=>context.getStore();
-const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','tagExtractorProvider','taskPolicy']);
+const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
 const ragKeys=['enabled','plainTextMaxChars','embeddingBatchSize','indexingConcurrency','embeddingTimeoutMs','embeddingMaxRetries','rerankTimeoutMs','contentAssetRerankBudgetMs'] as const;
 const milvusKeys=['searchConcurrency','denseCandidates','bm25Candidates','hybridCandidates','rrfK'] as const;
 export const scopedConfig=(base:AppConfig):AppConfig=>{const proxy=new Proxy(base,{get(target,key){

@@ -470,7 +470,10 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
 
   async function dispatchIfDue(taskId: string, replica = 0) {
     // Prioritize this fixture's intent so no other integration file's tasks are dispatched.
-    const due = await root.query(`UPDATE task_outbox SET created_at='1900-01-01'
+    const due = await root.query(`UPDATE task_outbox SET available_at=(
+      SELECT least(now(), min(available_at))-interval '1 second'
+      FROM task_outbox WHERE status IN ('pending','delivering')
+    )
       WHERE task_id=$1 AND status='pending' AND available_at<=now() RETURNING id`, [taskId]);
     if (!due.rowCount) return false;
     const delivery = await scheduler.claim();

@@ -68,7 +68,10 @@ function fixture(mode:IndexMode,options:{
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
   if(query.startsWith('SELECT * FROM kb_')&&query.includes('AND task_id=$4'))return {rows:[build],rowCount:1};
-  if(query.startsWith('SELECT id FROM tasks'))return {rows:options.leaseLost?[]:[{id:build.task_id}],rowCount:options.leaseLost?0:1};
+  if(query.startsWith('WITH locked AS MATERIALIZED'))return {
+   rows:options.leaseLost?[]:[{id:build.task_id,user_id:source.userId,workspace_id:source.workspaceId??null}],
+   rowCount:options.leaseLost?0:1,
+  };
   if(query.startsWith('SELECT task_id FROM'))return {rows:[{task_id:build.task_id}],rowCount:1};
   if(query.startsWith('SELECT requested.point_id')){
    reuses.push(values);

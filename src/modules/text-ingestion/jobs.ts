@@ -10,16 +10,21 @@ import {assertTextEncoding} from './policy.js';
 import {ManagedDocumentExtractor,ManagedExtractionError} from '../ingestion/document-extraction.js';
 import {storageFor} from '../storage/port.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
+import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 export class TextIngestionError extends Error{constructor(readonly code:string,readonly retryable=false){super(code);}}
 interface TextIngestionJobRow{id:string;workspace_id:string;created_by:string;source_type:TextIngestionSourceType;raw_content:string|null;origin_resource_uri:string|null;current_task_id:string;content_hash:string|null;artifact_uri:string|null;}
 export class TextIngestionJobs {
  private readonly extractor:ManagedDocumentExtractor;
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){this.extractor=new ManagedDocumentExtractor(pool,config,storageFor(config));}
  async close():Promise<void>{await this.extractor.close();}
- private async current(tx:pg.PoolClient,id:string,a:Attempt){
+ private async lockCurrent(tx:pg.PoolClient,id:string,a:Attempt){
   const row=(await tx.query<TextIngestionJobRow>(`SELECT j.* FROM text_ingestion_jobs j JOIN workspaces w ON w.id=j.workspace_id AND w.user_id=j.created_by AND w.state='ready'
-   JOIN tasks t ON t.id=j.current_task_id WHERE j.id=$1 AND j.created_by=$2 AND j.workspace_id=$3 AND t.id=$4
-   AND t.state='running' AND t.lease_owner=$5 AND t.version=$6 AND t.attempt_no=$7 AND t.lease_until>clock_timestamp() FOR UPDATE OF j,t`,[id,a.task.user_id,a.task.workspace_id,a.task.id,a.owner,a.version,a.attempt])).rows[0];
+   WHERE j.id=$1 AND j.created_by=$2 AND j.workspace_id=$3 AND j.current_task_id=$4 FOR UPDATE OF j`,
+  [id,a.task.user_id,a.task.workspace_id,a.task.id])).rows[0];
+  return row&&await lockOwnedAttemptTx(tx,a)?row:undefined;
+ }
+ private async current(tx:pg.PoolClient,id:string,a:Attempt){
+  const row=await this.lockCurrent(tx,id,a);
   if(!row)throw new TextIngestionError('TEXT_INGESTION_STALE_ATTEMPT');return row;
  }
  async execute(a:Attempt){
@@ -43,6 +48,14 @@ export class TextIngestionJobs {
    await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='chunking' WHERE id=$1",[jobId]);});
    const result=await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies).indexSource({type:'text',id:job.id,revision:job.content_hash!,userId:job.created_by,workspaceId:job.workspace_id,content:job.raw_content!,format:snapshot.format},a,snapshot.keyword);
    await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='success',error_msg=NULL,updated_at=now() WHERE id=$1",[jobId]);});return result;
-  }catch(e){if(e instanceof ParserExecutionDeferred)throw e;await this.pool.query("UPDATE text_ingestion_jobs SET ingest_status='failed',error_msg=$3 WHERE id=$1 AND current_task_id=$2",[jobId,a.task.id,e instanceof TextIngestionError||e instanceof ManagedExtractionError||e instanceof DocumentPreparationError?e.code:'TEXT_INGESTION_FAILED']);throw e;}
+  }catch(error){
+   if(error instanceof ParserExecutionDeferred)throw error;
+   const code=error instanceof TextIngestionError||error instanceof ManagedExtractionError||error instanceof DocumentPreparationError?error.code:'TEXT_INGESTION_FAILED';
+   await transaction(this.pool,async tx=>{
+    if(await this.lockCurrent(tx,jobId,a))await tx.query(
+     "UPDATE text_ingestion_jobs SET ingest_status='failed',error_msg=$2 WHERE id=$1",[jobId,code]);
+   });
+   throw error;
+  }
  }
 }

@@ -1,3 +1,12 @@
+## 录音卡历史超时重试（2026-12-14）
+
+只读核对本地 App `main@535fcb2`，工作区干净。录音处理仓库已按 `allowedActions` 解析 `canRetry`，重试调用 [processing-runs](https://app.apifox.com/project/8965877/apis/api-542192147) 并传 `action=retry`。该版本的详情失败页只显示提示，未发现直接调用此方法的入口。未修改 App，未确认 TestFlight 版本的按钮行为。Apifox 项目 8965877 的 main 分支已更新原接口说明并回读，参数、响应及鉴权不变。
+
+| 已核对的 App 文件 | SHA-256 |
+| --- | --- |
+| `lib/features/home/data/cd_content_asset_repository.dart` | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+| `lib/features/home/presentation/cd_remote_asset_page.dart` | `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c` |
+
 ## 会员赠送和状态（2026-12-11）
 
 本地 App `main@535fcb2` 未找到两个会员接口的调用。另只读核对远端 App 的 `lib/features/membership/data/cd_membership_repository.dart`（Git blob `368ed298a1a0b8a1e4c784506ece442e3c2c1e6f`），兑换仍只提交 `redemptionCode`，并解析 `grantId`、`levelCode`、`startsAt`、`expiresAt`。未找到当前 App 对独立状态查询的解析，尚未做真机验证。旧版依赖积分字段的查询契约变更见 [会员接口](acceptance/recorder-membership-redemption.md)。

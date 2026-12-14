@@ -65,7 +65,7 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   createdAssetIds.push(contentAssetId);
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
-  const engine = new TaskEngine(worker,leaseMs,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,video);
+  const engine = new TaskEngine(worker,leaseMs,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,video);
   const claim = async () => (await engine.claim(taskId,randomUUID()))!;
   const expire = () => root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[taskId]);
   const task = async () => (await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[taskId])).rows[0];

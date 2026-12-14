@@ -6,23 +6,35 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { telemetryIdentity } from '../observability/identity.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
-const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'maintenance.check', 'storage.delete', 'content-asset.tag-extract',
+const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'maintenance.check', 'storage.delete',
   'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
   'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
+const taskQueues = ['content', 'ai', 'commercial', 'maintenance', 'voiceprint'] as const;
 export type TaskResult = 'success' | 'failure';
+export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
+export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
 export interface TaskMetrics {
   recordTaskAttempt(kind: string, result: TaskResult): void;
   recordTaskTerminal?(kind: string, state: 'succeeded' | 'failed' | 'cancelled', elapsedSeconds: number): void;
   observeTaskBacklog?(queue: string, values: { pendingCount: number; oldestWaitingSeconds: number }): void;
+  observeTaskOutbox?(dueCount: number, oldestDueSeconds: number): void;
+  recordTaskDispatch?(queue: string, result: TaskDispatchResult): void;
+  recordTaskStage?(queue: string, stage: TaskStage, elapsedSeconds: number): void;
+  setTaskWorkerCapacity?(queue: string, capacity: number): void;
+  changeTaskWorkerActive?(queue: string, delta: 1 | -1): void;
   recordOutbound?(observation: ClientObservation): void;
 }
 const metricContext = new AsyncLocalStorage<TaskMetrics | undefined>();
 export const currentApplicationMetrics = () => metricContext.getStore();
 export function withApplicationMetrics<T>(metrics: TaskMetrics | undefined, operation: () => T): T { return metrics ? metricContext.run(metrics, operation) : operation(); }
+export function observeTaskMetrics(metrics: TaskMetrics | undefined, observe: (metrics: TaskMetrics) => void) {
+  if (!metrics) return;
+  try { observe(metrics); } catch { /* Diagnostics cannot interrupt task processing. */ }
+}
 const known = (value: string, values: readonly string[]) => values.includes(value) ? value : 'other';
 export const httpTraffic = (route: string) => route.startsWith('/internal/') ? 'internal' : route.startsWith('/admin') ? 'admin' : route.startsWith('/api/') ? 'public' : 'other';
 export const httpOutcome = (status: number) => status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : status >= 300 ? 'redirect' : 'success';
@@ -45,6 +57,11 @@ export class ApplicationMetrics implements TaskMetrics {
   private readonly terminalDuration: Histogram<'kind' | 'state'>;
   private readonly pendingTasks: Gauge<'queue'>;
   private readonly oldestTask: Gauge<'queue'>;
+  private readonly outboxDue: Gauge;
+  private readonly oldestOutbox: Gauge;
+  private readonly taskDispatches: Counter<'queue' | 'result'>;
+  private readonly taskStages: Histogram<'queue' | 'stage'>;
+  private readonly workerSlots: Gauge<'queue' | 'state'>;
   private readonly ragStage: Histogram<'stage'>;
   private readonly ragOperations: Counter<'operation' | 'outcome'>;
   private readonly ragDuration: Histogram<'operation' | 'outcome'>;
@@ -66,7 +83,7 @@ export class ApplicationMetrics implements TaskMetrics {
       help: 'Committed task processing attempt results; deferred and unknown external outcomes excluded.',
       labelNames: ['kind', 'result'], registers: [this.registry] });
     this.recoveryFailures = new Counter({ name: 'task_recovery_failures_total',
-      help: 'Task recovery invariant failures; the affected task remains unchanged for investigation.', registers: [this.registry] });
+      help: 'Task recovery failures isolated to one transaction, including lock timeouts.', registers: [this.registry] });
     this.outbound = new Counter({ name: 'http_client_requests_total', help: 'Outbound transport calls, including calls cancelled before send and response consumption.', labelNames: ['dependency', 'operation', 'method', 'status', 'outcome'], registers: [this.registry] });
     this.outboundDuration = new Histogram({ name: 'http_client_request_duration_seconds', help: 'Outbound attempt duration through response body consumption.', labelNames: ['dependency', 'operation', 'method', 'status', 'outcome'], buckets: durationBuckets, registers: [this.registry] });
     this.terminalTasks = new Counter({ name: 'task_terminal_total', help: 'Committed terminal task transitions, distinct from processing attempts.', labelNames: ['kind', 'state'], registers: [this.registry] });
@@ -74,6 +91,16 @@ export class ApplicationMetrics implements TaskMetrics {
     this.pendingTasks = new Gauge({ name: 'task_pending', help: 'Durable pending tasks observed per queue.', labelNames: ['queue'], registers: [this.registry] });
     this.oldestTask = new Gauge({ name: 'task_oldest_waiting_seconds', help: 'Oldest durable waiting task age, zero when empty.', labelNames: ['queue'], registers: [this.registry] });
     this.backlogObserved = new Gauge({ name: 'task_backlog_observed_timestamp_seconds', help: 'Wall-clock timestamp of the last successful durable queue snapshot.', labelNames: ['queue'], registers: [this.registry] });
+    this.outboxDue = new Gauge({ name: 'task_outbox_due', help: 'Outbox rows currently eligible for dispatch.', registers: [this.registry] });
+    this.oldestOutbox = new Gauge({ name: 'task_outbox_oldest_due_seconds', help: 'Time since the oldest eligible Outbox row became due.', registers: [this.registry] });
+    this.outboxDue.remove();
+    this.oldestOutbox.remove();
+    this.taskDispatches = new Counter({ name: 'task_outbox_dispatch_total', help: 'Outbox dispatch attempts by result.',
+      labelNames: ['queue', 'result'], registers: [this.registry] });
+    this.taskStages = new Histogram({ name: 'task_stage_duration_seconds', help: 'Outbox claim wait, initial Redis queue wait, and owned Worker attempt duration.',
+      labelNames: ['queue', 'stage'], buckets: durationBuckets, registers: [this.registry] });
+    this.workerSlots = new Gauge({ name: 'task_worker_slots', help: 'Active BullMQ jobs and configured capacity per Worker and queue.',
+      labelNames: ['queue', 'state'], registers: [this.registry] });
     this.ragStage = new Histogram({ name: 'rag_stage_duration_seconds', help: 'RAG operation stage duration.', labelNames: ['stage'], buckets: durationBuckets, registers: [this.registry] });
     this.ragOperations = new Counter({ name: 'rag_operations_total', help: 'RAG business operations and embedding attempts.', labelNames: ['operation', 'outcome'], registers: [this.registry] });
     this.ragDuration = new Histogram({ name: 'rag_operation_duration_seconds', help: 'RAG business operation and embedding attempt duration.', labelNames: ['operation', 'outcome'], buckets: durationBuckets, registers: [this.registry] });
@@ -111,6 +138,26 @@ export class ApplicationMetrics implements TaskMetrics {
     const labels = { queue: known(queue, ['content', 'ai', 'commercial', 'maintenance', 'voiceprint.enroll', 'voiceprint.match-transcript']) };
     this.pendingTasks.set(labels, Math.max(0, values.pendingCount)); this.oldestTask.set(labels, Math.max(0, values.oldestWaitingSeconds));
     this.backlogObserved.set(labels, Date.now() / 1000);
+  }
+  observeTaskOutbox(dueCount: number, oldestDueSeconds: number) {
+    this.outboxDue.set(dueCount);
+    this.oldestOutbox.set(oldestDueSeconds);
+  }
+  recordTaskDispatch(queue: string, result: TaskDispatchResult) {
+    this.taskDispatches.inc({ queue: known(queue, taskQueues), result });
+  }
+  recordTaskStage(queue: string, stage: TaskStage, elapsedSeconds: number) {
+    if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) {
+      this.taskStages.observe({ queue: known(queue, taskQueues), stage }, elapsedSeconds);
+    }
+  }
+  setTaskWorkerCapacity(queue: string, capacity: number) {
+    const label = known(queue, taskQueues);
+    this.workerSlots.set({ queue: label, state: 'capacity' }, capacity);
+    this.workerSlots.inc({ queue: label, state: 'active' }, 0);
+  }
+  changeTaskWorkerActive(queue: string, delta: 1 | -1) {
+    this.workerSlots.inc({ queue: known(queue, taskQueues), state: 'active' }, delta);
   }
   recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'pg_recheck']) }, Math.max(0, elapsedSeconds)); }
   recordRagOperation(operation: string, outcome: string, elapsedSeconds: number) {

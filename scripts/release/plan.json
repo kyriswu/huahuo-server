@@ -1,30 +1,24 @@
 {
   "version": 1,
-  "id": "20261213-digital-twin",
-  "baseRevision": "c9d6ce30396ff3785671cd519a58437870b3261f",
+  "id": "20261214-recording-transcription-retry",
+  "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
   "services": [
     "worker",
     "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0043_user_digital_twins.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261213-digital-twin/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/digital-twin.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261214-recording-transcription-retry/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新增空表。用户主动保存时写入，不回填既有聊天和基础定位问卷。"
+      "reason": "录音重试读取已有任务和原音资源，任务监控读取现有 Outbox 字段，无需处理历史数据。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -39,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 增加内部数字孪生读写接口。其余数据库角色验证新表权限。",
-    "steps": "应用 0043 空表迁移并校验各角色权限，依次更新 Worker、Scheduler、API、Admin，最后接入 Agent。",
-    "recovery": "保留新增表和已保存资料，先回退 Agent 再按各角色成功镜像恢复。"
+    "impact": "API 按转写结案及原音可用性开放重试。Worker 与 API 复用原音查询和回执处理。Scheduler 隔离恢复锁等待，Scheduler 和 Worker 暴露任务指标。",
+    "steps": "获得发布授权后复核基准，校验任务、原音和 Outbox 读取权限。依次更新 Worker、Scheduler、API，检查健康状态、失败录音可用操作和指标抓取。",
+    "recovery": "保留任务数据库和 Redis 队列，按上一次成功记录恢复 Worker、Scheduler 和 API 镜像。"
   },
   "smoke": "health"
 }

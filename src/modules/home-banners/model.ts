@@ -20,6 +20,10 @@ const ImageEdit = Type.Composite([
 ], Strict);
 export const BannerSaveBody = Type.Union([BannerEdit, ImageEdit]);
 export type BannerSaveInput = Static<typeof BannerSaveBody>;
+export const BannerDeleteBody = Type.Object({
+  expectedRevision: Type.Integer({ minimum: 1, maximum: 2147483647 }),
+}, Strict);
+export type BannerDeleteInput = Static<typeof BannerDeleteBody>;
 export const AdminBanner = Type.Object({ ...editable, id: Id, revision: Type.Integer({ minimum: 1 }),
   previewUrl: Type.Optional(Type.String()) }, Strict);
 export type BannerInput = Static<typeof BannerEdit>;

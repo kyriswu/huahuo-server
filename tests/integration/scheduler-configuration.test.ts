@@ -59,7 +59,7 @@ async function pendingTask(maxAttempts = 4, attempts = 0) {
   await root.query(`INSERT INTO tasks(id,kind,queue,state,max_attempts,trace_id,created_at)
     VALUES($1,'maintenance.check','maintenance','queued',$2,$3,now()-interval '30 days')`, [id, maxAttempts, randomUUID()]);
   await transaction(pool, tx => enqueueIntent(tx, id));
-  await root.query("UPDATE task_outbox SET attempts=$2,created_at=now()-interval '30 days' WHERE task_id=$1", [id, attempts]);
+  await root.query("UPDATE task_outbox SET attempts=$2,available_at=now()-interval '30 days' WHERE task_id=$1", [id, attempts]);
   return id;
 }
 async function nextDelay(id: string) {
@@ -160,7 +160,7 @@ it('keeps one snapshot across a configuration edit in a round and refreshes the 
   expect((await scheduledTask(firstSchedule)).max_attempts).toBe(4);
   expect(await nextDelay(firstId)).toBeGreaterThan(8500); expect(await nextDelay(firstId)).toBeLessThanOrEqual(15000);
   expect(currentRuntimeConfig()).toBeUndefined();
-  await root.query("UPDATE task_outbox SET available_at=now(),created_at=now()-interval '30 days' WHERE task_id=$1", [firstId]);
+  await root.query("UPDATE task_outbox SET available_at=now()-interval '30 days' WHERE task_id=$1", [firstId]);
   const secondSchedule = await schedule();
   await settings.run(() => scheduler.tick());
   expect((await scheduledTask(secondSchedule)).max_attempts).toBe(7);

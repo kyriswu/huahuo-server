@@ -348,22 +348,6 @@ export class ContentAssetService {
    };
   });
  }
- private async task(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,contentAssetRevisionId:string){
-  const tagSetVersion = Number((await this.findContentAsset(tx, scope, contentAssetId))?.tag_set_version ?? 0);
-  // task_inputs also contains plain text. Materialize the scoped tag jobs before
-  // parsing their JSON so the planner cannot cast an unrelated task's body.
-  const existing=(await tx.query(`WITH eligible AS MATERIALIZED (
-    SELECT c.task_id,i.body FROM content_jobs c JOIN tasks t ON t.id=c.task_id JOIN task_inputs i ON i.id=t.input_id
-    WHERE c.content_asset_id=$1 AND c.content_asset_revision_id=$2 AND c.operation='tag_extract' AND t.kind='content-asset.tag-extract'
-      AND t.state IN ('queued','running','retry_scheduled') AND t.user_id=$4 AND t.workspace_id IS NULL
-  ) SELECT task_id FROM eligible WHERE (body::jsonb->>'tagSetVersion')::bigint=$3 LIMIT 1`,[contentAssetId,contentAssetRevisionId,tagSetVersion,scope.userId])).rows[0];
-  if(existing)return existing.task_id as string;
-  const inputId=randomUUID(),taskId=randomUUID();
-  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({contentAssetId,contentAssetRevisionId,tagSetVersion})]);
-  await tx.query("INSERT INTO tasks(id,user_id,kind,queue,state,input_id,trace_id,max_attempts) VALUES($1,$2,'content-asset.tag-extract','content','queued',$3,$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
-  await tx.query("INSERT INTO content_jobs(task_id,content_asset_id,content_asset_revision_id,operation) VALUES($1,$2,$3,'tag_extract')",[taskId,contentAssetId,contentAssetRevisionId]);
-  await enqueueIntent(tx,taskId);await event(tx,taskId);return taskId;
- }
  private normalizeTagNames(names:string[]){
   const result:string[]=[];const seen=new Set<string>();
   for(const raw of names){
@@ -379,10 +363,8 @@ export class ContentAssetService {
   const asset=await this.findContentAsset(tx,scope,contentAssetId);
   if(!asset)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
   const tags=await tx.query(`SELECT t.tag_id,t.display_name,t.normalized_name,membership.source FROM content_asset_tags membership JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=$2 WHERE membership.content_asset_id=$1 ORDER BY t.normalized_name,t.tag_id`,[contentAssetId,scope.userId]);
-  const suggestions=await tx.query(`SELECT suggestion_id,content_asset_revision_id,labels,provider,status,created_at FROM content_asset_tag_suggestions WHERE content_asset_id=$1 AND user_id=$2 AND status='pending' AND content_asset_revision_id=$3 AND expected_tag_set_version=$4 ORDER BY created_at DESC LIMIT 10`,[contentAssetId,scope.userId,asset.content_asset_revision_id,asset.tag_set_version]);
-  const job=(await tx.query(`SELECT c.task_id,c.outcome,c.provider,t.state,t.error_code FROM content_jobs c JOIN tasks t ON t.id=c.task_id WHERE c.content_asset_id=$1 AND c.operation='tag_extract' AND t.user_id=$2 AND t.workspace_id IS NULL ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,[contentAssetId,scope.userId])).rows[0];
   const processingStatus=asset.processing_status==='ready'?'ready':'needs-processing';
-  return {contentAssetId,tags:tags.rows.map(x=>({tagId:x.tag_id,displayName:x.display_name,normalizedName:x.normalized_name,source:x.source})),tagSetVersion:Number(asset.tag_set_version),tagEtag:`"tags-${contentAssetId}-${asset.tag_set_version}"`,manualOverride:asset.tag_manual_override,suggestions:suggestions.rows.map(x=>({suggestionId:x.suggestion_id,contentAssetRevisionId:x.content_asset_revision_id,labels:x.labels as string[],provider:x.provider,status:x.status,createdAt:x.created_at.toISOString()})),contentAssetEtag:asset.etag,processingStatus,extraction:job?{taskId:job.task_id as string,status:job.state as string,outcome:job.outcome as string|null,provider:job.provider as string|null,errorCode:job.error_code as string|null}:null};
+  return {contentAssetId,tags:tags.rows.map(x=>({tagId:x.tag_id,displayName:x.display_name,normalizedName:x.normalized_name,source:x.source})),tagSetVersion:Number(asset.tag_set_version),tagEtag:`"tags-${contentAssetId}-${asset.tag_set_version}"`,manualOverride:asset.tag_manual_override,contentAssetEtag:asset.etag,processingStatus,suggestions:[],extraction:null};
  }
  private async applyTagSetTx(tx:pg.PoolClient,userId:string,contentAssetId:string,names:string[]){
   const normalized=this.normalizeTagNames(names);
@@ -395,16 +377,15 @@ export class ContentAssetService {
    WHERE membership.content_asset_id=$1 AND membership.tag_id=t.tag_id AND t.user_id=$2`,[contentAssetId,userId]);
   for(const tagId of ids)await tx.query("INSERT INTO content_asset_tags(content_asset_id,tag_id,source) VALUES($1,$2,'manual')",[contentAssetId,tagId]);
   const updated=(await tx.query('UPDATE content_assets SET tag_set_version=tag_set_version+1,tag_manual_override=true WHERE content_asset_id=$1 RETURNING tag_set_version',[contentAssetId])).rows[0];
-  await tx.query("UPDATE content_asset_tag_suggestions SET status='stale' WHERE content_asset_id=$1 AND status='pending'",[contentAssetId]);
   await advanceContentCursor(tx,userId,'content_asset',contentAssetId,'updated',false,null,Number(updated.tag_set_version),null,null);
  }
  async contentAssetTags(scope:Scope,contentAssetId:string){return transaction(this.pool,async tx=>{
   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await assertScope(tx,scope);return this.tagDto(tx,scope,contentAssetId);
  });}
- private async mutateTags(scope:Scope,contentAssetId:string,change:{replace?:string[];add?:string;remove?:string;rename?:{tagId:string;name:string};suggestionId?:string},ifMatch:string,key:string){
+ private async mutateTags(scope:Scope,contentAssetId:string,change:{replace?:string[];add?:string;remove?:string;rename?:{tagId:string;name:string}},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
-   return idempotent(tx,this.secret,scope.userId,'content-asset.tags.mutate',key,{contentAssetId,change,ifMatch},async()=>{
+   const result=await idempotent(tx,this.secret,scope.userId,'content-asset.tags.mutate',key,{contentAssetId,change,ifMatch},async()=>{
     const asset=await this.findContentAsset(tx,scope,contentAssetId,'FOR UPDATE OF asset');
     if(!asset||asset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
     if(ifMatch!==`"tags-${contentAssetId}-${asset.tag_set_version}"`)throw new DomainError(412,'TAG_REVISION_MISMATCH');
@@ -416,32 +397,17 @@ export class ContentAssetService {
      if(!view.tags.some(t=>t.tagId===id))throw new DomainError(404,'TAG_NOT_FOUND');
      names=view.tags.flatMap(t=>t.tagId!==id?[t.displayName as string]:change.rename?[change.rename.name]:[]);
     }
-    if(change.suggestionId){
-     const suggestion=(await tx.query("SELECT * FROM content_asset_tag_suggestions WHERE suggestion_id=$1 AND content_asset_id=$2 AND user_id=$3 FOR UPDATE",[change.suggestionId,contentAssetId,scope.userId])).rows[0];
-     if(!suggestion)throw new DomainError(404,'TAG_SUGGESTION_NOT_FOUND');
-     if(suggestion.status!=='pending'||suggestion.content_asset_revision_id!==asset.content_asset_revision_id||Number(suggestion.expected_tag_set_version)!==Number(asset.tag_set_version))throw new DomainError(409,'TAG_SUGGESTION_STALE');
-     names=suggestion.labels;
-    }
     await this.applyTagSetTx(tx,scope.userId,contentAssetId,names);
-    if(change.suggestionId)await tx.query("UPDATE content_asset_tag_suggestions SET status='applied',applied_at=now() WHERE suggestion_id=$1",[change.suggestionId]);
     return this.tagDto(tx,scope,contentAssetId);
    });
+   // A receipt from before the retirement may still contain old suggestions.
+   return {...result,suggestions:[],extraction:null};
   });
  }
  async replaceContentAssetTags(scope:Scope,contentAssetId:string,names:string[],ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{replace:names},ifMatch,key);}
  async addContentAssetTag(scope:Scope,contentAssetId:string,name:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{add:name},ifMatch,key);}
  async removeContentAssetTag(scope:Scope,contentAssetId:string,tagId:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{remove:tagId},ifMatch,key);}
  async renameContentAssetTag(scope:Scope,contentAssetId:string,tagId:string,name:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{rename:{tagId,name}},ifMatch,key);}
- async applyTagSuggestion(scope:Scope,contentAssetId:string,suggestionId:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{suggestionId},ifMatch,key);}
- async requestTagExtraction(scope:Scope,contentAssetId:string,key:string){return transaction(this.pool,async tx=>{
-  await assertScope(tx,scope);
-  return idempotent(tx,this.secret,scope.userId,'content-asset.tags.extract',key,{contentAssetId},async()=>{
-   const asset=await this.findContentAsset(tx,scope,contentAssetId,'FOR UPDATE OF asset');
-   if(!asset||asset.state!=='active')throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-   if(this.config?.tagExtractorProvider==='disabled')throw new DomainError(503,'TAG_PROVIDER_UNAVAILABLE');
-   return {taskId:await this.task(tx,scope,contentAssetId,asset.content_asset_revision_id)};
-  });
- });}
  async importContentAsset(scope:Scope,input:{title:string;mimeType:string;content:string;folderId?:string|null;sourceUrl?:string;resourceRefs?:Array<{resourceId:string;usage:string}>},key:string){
   if(!['text/plain','text/markdown'].includes(input.mimeType))throw new DomainError(400,'IMPORT_CONTENT_TYPE_UNSUPPORTED');
   if(typeof input.content!=='string'||!input.content.trim())throw new DomainError(400,'IMPORT_CONTENT_INVALID');
@@ -481,7 +447,6 @@ export class ContentAssetService {
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
-   if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,revisionId);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
   return true;
@@ -562,7 +527,6 @@ export class ContentAssetService {
     await tx.query("UPDATE content_assets SET processing_status='processing' WHERE content_asset_id=$1",[id]);
     await this.audioTranscription.enqueue(tx,scope,{assetId:id,resourceId:originalAudio,rawRevisionId});
    } else if (!processingMode) {
-    if(this.config?.tagExtractorProvider!=='disabled')await this.task(tx,scope,id,rid);
     await this.indexContentAsset(tx,scope,id);
    }
    return this.contentAssetDto(tx,scope,id);
@@ -739,7 +703,6 @@ export class ContentAssetService {
      await tx.query('UPDATE content_assets SET processing_status=$2 WHERE content_asset_id=$1',[id,contentStatus]);
     }
     await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
-    if(this.config?.tagExtractorProvider!=='disabled' && (!pendingAudio || complete.raw?.trim()))await this.task(tx,scope,id,rid);
     if(rawChanged)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
     return this.contentAssetDto(tx,scope,id);

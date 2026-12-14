@@ -26,12 +26,11 @@ import { StorageJobs } from '../storage/jobs.js';
 import { StorageService } from '../storage/service.js';
 import { storageFor } from '../storage/port.js';
 import { BillingService } from '../billing/service.js';
-import { tagExtractorFor } from '../content-assets/tag-extractor.js';
 import type { ExternalTaskExecutor, TaskExecutor } from './execution.js';
 import { ContentAssetIndexJobs } from '../ingestion/jobs.js';
 import {RuntimeSettings} from '../runtime-settings/service.js';
 import {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
-import { withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
+import { observeTaskMetrics, withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
 import type {FastifyBaseLogger} from 'fastify';
 import { taskLogFields, withTaskTrace } from './observability.js';
 import { RedisTemporaryUploads } from '../storage/temporary-uploads.js';
@@ -88,9 +87,10 @@ export class TaskWorkers {
   this.nodeJobs=new ProcessingNodeJobs(pool,config);
   this.connection=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:null,connectTimeout:1500,retryStrategy:n=>Math.min(n*200,2000)});
   this.connection.on('error',()=>undefined);this.contentAssetIndex=new ContentAssetIndexJobs(pool,config);this.textIngestion=new TextIngestionJobs(pool,config);const settings=new RuntimeSettings(pool,config);
-  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),tagExtractorFor(config.tagExtractorProvider),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
+  const makeEngine = () => new TaskEngine(pool,config.taskLeaseMs,new BillingService(pool,config),new StorageJobs(pool,storageFor(config),config),this.rag,this.contentAssetIndex,this.textIngestion,this.nodeJobs,metrics,asr,outline,linkJobs,videoJobs,this.fileExtraction,voiceprints?.jobs,positioning,this.chat);
   const runAttempt = (engine: TaskEngine, a: Attempt) => {
     return withTaskTrace(a,async()=>{
+    const startedAt = performance.now();
     const log=this.logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');
     let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
     const timer=setInterval(()=>{if(heartbeatRunning)return;heartbeatRunning=true;void engine.heartbeat(a).then(ok=>{if(!ok){lost=true;controller.abort();}}).catch(()=>{lost=true;controller.abort();}).finally(()=>{heartbeatRunning=false;});},Math.max(250,config.taskLeaseMs/3));
@@ -106,7 +106,10 @@ export class TaskWorkers {
      try{await engine.fail(a,errorCode,failure?.retryable!==false);outcome=a.stepOutcome??'stale';}
      finally{log?.error({event:'task.step.error',...taskLogFields(a),err:error,errorCode,'step.outcome':outcome},'Task step error');}
     }
-    finally{clearInterval(timer);}
+    finally{
+     clearInterval(timer);
+     observeTaskMetrics(metrics, m => m.recordTaskStage?.(a.task.queue, 'execution', (performance.now() - startedAt) / 1000));
+    }
     });
   };
   const voiceprintConfig = config.voiceprint;
@@ -127,6 +130,7 @@ export class TaskWorkers {
      return;
     }
     this.active++;
+    observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, 1));
     try{
     if(name==='maintenance'&&job.name==='chat.cleanup')return cleanDeletedChats(pool,config.agentBaseUrl);
     if(name==='content'&&job.name===audioPreparationJob){
@@ -148,12 +152,38 @@ export class TaskWorkers {
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
     const attempt=await engine.claim(job.data.taskId,config.instanceId,true);
-    if(attempt) return runAttempt(engine,attempt);
-   }));}finally{this.active--;}
+    if(attempt){
+     // Re-armed Redis jobs retain their original timestamp.
+     const processedOn = job.processedOn;
+     if (job.attemptsStarted === 1 && processedOn != null) {
+      observeTaskMetrics(metrics, m => m.recordTaskStage?.(name, 'redis_wait', (processedOn - job.timestamp) / 1000));
+     }
+     return runAttempt(engine,attempt);
+    }
+   }));}finally{
+    this.active--;
+    observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, -1));
+   }
    },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
   });
-  const refresh=async()=>{try{await settings.run(async()=>{for(const w of this.workers){w.concurrency=config.taskPolicy.concurrency[w.name as QueueName];if(!w.isRunning()&&!this.stopping)void w.run().catch(()=>undefined);}});}catch{/* Keep last validated limits; task execution still requires a current DB snapshot. */}finally{if(!this.stopping){this.refreshTimer=setTimeout(()=>{this.refresh=refresh();},5000);this.refreshTimer.unref();}}};
+  const refresh = async () => {
+   try {
+    await settings.run(async () => {
+     for (const w of this.workers) {
+      w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
+      observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));
+      if (!w.isRunning() && !this.stopping) void w.run().catch(() => undefined);
+     }
+    });
+   } catch { /* Keep last validated limits; task execution still requires a current DB snapshot. */ }
+   finally {
+    if (!this.stopping) {
+     this.refreshTimer = setTimeout(() => { this.refresh = refresh(); }, 5000);
+     this.refreshTimer.unref();
+    }
+   }
+  };
   this.refresh=refresh();
   if ((asr?.collect || documentAck) && config.workerQueues.includes('content')) this.startComputeCollection(async signal => {
    const [audio, document] = await Promise.allSettled([asr?.collect?.(signal), documentAck?.collect(signal)]);

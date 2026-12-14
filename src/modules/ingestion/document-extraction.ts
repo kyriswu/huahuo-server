@@ -20,6 +20,7 @@ import type { DocumentParserSnapshot } from '../rag/processing-profile.js';
 import {DocumentCallbacks} from './document-callbacks.js';
 import {decodeDocumentReference,encodeDocumentReference,type DocumentParseState as ParseState} from './document-reference.js';
 import {ownedObjectKey} from '../storage/object-locator.js';
+import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
   requestId:string; fingerprint:string;
@@ -43,9 +44,9 @@ export class ManagedDocumentExtractor {
     private readonly fetchImpl:typeof fetch=fetch){this.nodes=new ProcessingNodes(pool,config);this.callbacks=new DocumentCallbacks(pool,config);}
   async close(){await this.nodes.close();}
   private async fence(tx:pg.PoolClient,a:Attempt){
-    if(!(await tx.query(`SELECT id FROM tasks WHERE id=$1 AND user_id=$2 AND workspace_id IS NOT DISTINCT FROM $3 AND state='running'
-      AND lease_owner=$4 AND version=$5 AND attempt_no=$6 AND lease_until>clock_timestamp() FOR UPDATE`,
-      [a.task.id,a.task.user_id,a.task.workspace_id,a.owner,a.version,a.attempt])).rowCount)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
+    const task=await lockOwnedAttemptTx(tx,a);
+    if(!task?.user_id||task.user_id!==a.task.user_id||task.workspace_id!==a.task.workspace_id)
+      throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
   }
   private async state(a:Attempt){
     const row=(await this.pool.query<{external_reference:string|null}>('SELECT external_reference FROM tasks WHERE id=$1 AND user_id=$2 AND workspace_id IS NOT DISTINCT FROM $3',

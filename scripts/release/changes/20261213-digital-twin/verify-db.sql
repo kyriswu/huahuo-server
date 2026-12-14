@@ -1,7 +1,8 @@
 SELECT 'twin_user_key' AS check_name, count(*) = 1 AS ok
 FROM pg_index WHERE indrelid='public.user_digital_twins'::regclass AND indisvalid AND indisprimary
 UNION ALL
-SELECT 'twin_permissions', CASE WHEN current_user='huahuo_api' THEN
+-- Test ACK's ordinary runtime login receives the same column grants as the isolated API role.
+SELECT 'twin_permissions', CASE WHEN current_user IN ('huahuo_api','huahuo_normal') THEN
   has_table_privilege(current_user,'public.user_digital_twins','SELECT')
   AND has_table_privilege(current_user,'public.user_digital_twins','INSERT')
   AND has_column_privilege(current_user,'public.user_digital_twins','deep_positioning_markdown','UPDATE')

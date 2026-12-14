@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { integrationGroup } from './integration-groups.mjs';
 import { cloudMilvusConfig, IsolatedCloudMilvus, TestMilvusError } from './integration-milvus.mjs';
 
 // Separate ephemeral dependencies; never read .env or touch the business stack.
@@ -13,6 +14,7 @@ import { cloudMilvusConfig, IsolatedCloudMilvus, TestMilvusError } from './integ
 const PG_IMAGE = 'postgres:17.9-bookworm';
 const REDIS_IMAGE = 'redis:7.4.8-bookworm';
 const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
+const group = integrationGroup(process.argv.slice(2));
 const withMilvus = process.argv.includes('--milvus');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
@@ -155,7 +157,9 @@ try {
   // Rehearse the actual declared deployed SQL baseline before the fresh business
   // suite initializes any tables. Both phases use only this runner's resources.
   const rehearsalExit = await new Promise((resolve, reject) => {
-    const env = { ...testEnv, GITHUB_STEP_SUMMARY: process.env.GITHUB_STEP_SUMMARY };
+    // Rehearse each isolated database, but publish the shared schema diff once.
+    const env = { ...testEnv };
+    if (!group || group.name === 'rest') env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
     child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
@@ -174,9 +178,11 @@ try {
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
   const evidenceFile = !photoFixture && !ragDiff && plan.database.compatibilityEvidence?.test;
-  const evidenceReport = evidenceFile ? join(tempDirectory, 'compatibility-test.json') : undefined;
+  const evidenceReport = evidenceFile && (!group || group.ownsEvidence(evidenceFile))
+    ? join(tempDirectory, 'compatibility-test.json') : undefined;
+  if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = ragDiff
+    const suite = group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
       ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
@@ -201,7 +207,7 @@ try {
         && file.assertionResults.some(test => test.status === 'passed'))) throw new Error();
     } catch { throw new IntegrationError('TEST_SCHEMA_COMPATIBILITY_EVIDENCE_NOT_EXECUTED'); }
   }
-  console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''} integration suite passed.`);
+  console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''} integration ${group ? 'group ' + group.name : 'suite'} passed.`);
 } catch (error) {
   console.error(JSON.stringify({ code: error instanceof IntegrationError || error instanceof TestMilvusError ? error.message : 'INTEGRATION_RUNNER_FAILED' }));
   process.exitCode = interrupted ? 130 : 1;

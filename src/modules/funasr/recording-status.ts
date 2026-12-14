@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { Type } from '@sinclair/typebox';
+import { originalAudioCandidatesSql } from '../content-assets/original-audio.js';
 import { Id, Strict } from '../identity/schemas.js';
 import { terminal, type TaskState } from '../tasks/model.js';
 
@@ -33,7 +34,7 @@ export const AssetProcessingSchema = Type.Object({
 },Strict);
 
 interface Row {
-  id: string; has_text: boolean; outline_safe_to_retry: boolean; asr_unknown: boolean;
+  id: string; has_text: boolean; outline_safe_to_retry: boolean; asr_can_retry: boolean | null;
   prepare_task: string | null; prepare_state: TaskState | null; prepare_error: string | null; prepare_retryable: boolean;
   asr_applied: boolean; source_current: boolean;
   asr_state: TaskState | null; asr_task: string | null; asr_error: string | null;
@@ -65,8 +66,7 @@ function status(row: Row): RecordingProcessingStatus {
     result.stage = 'failed';
     result.failedStage = outline ? 'outline' : 'transcription';
     result.errorCode = (outline ? row.outline_error : row.asr_error) ?? 'RECORDING_PROCESSING_FAILED';
-    // Finishing a local task does not prove a submitted remote job failed.
-    if (outline ? row.outline_safe_to_retry : !row.asr_unknown) {
+    if (outline ? row.outline_safe_to_retry : row.asr_can_retry) {
       result.allowedActions = ['retry'];
     }
   } else result.stage = outline ? 'outlining' : 'transcribing';
@@ -76,7 +76,10 @@ function status(row: Row): RecordingProcessingStatus {
 export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: string, ids: readonly string[]) {
   const result = new Map<string, RecordingProcessingStatus>();
   if (!ids.length) return result;
-  const { rows } = await tx.query<Row>(`SELECT a.content_asset_id AS id, asr.unknown AS asr_unknown,
+  const { rows } = await tx.query<Row>(`SELECT a.content_asset_id AS id,
+       asr.can_retry AND CASE WHEN a.source_kind='recorder_card' AND asr.state IN ('failed','cancelled') AND trim(p.content_markdown)=''
+         THEN (SELECT count(*)=1 FROM (${originalAudioCandidatesSql('a.content_asset_id', 'a.user_id')}) original_audio)
+         ELSE true END AS asr_can_retry,
       v.id AS prepare_task,v.state AS prepare_state,v.error_code AS prepare_error,v.retryable AS prepare_retryable,asr.applied AS asr_applied,
       EXISTS (SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
         WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='source-video' AND r.resource_id=v.source_resource_id
@@ -91,11 +94,16 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
       WHERE a.source_kind='video' AND j.asset_id=a.content_asset_id AND t.kind='content-asset.prepare-video-audio'
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) v ON true
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
-        (j.upload_attempts>0 AND j.event_id IS NULL AND NOT (
-          j.finished_at IS NOT NULL AND j.remote_task_id IS NULL AND
-          (coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
+        CASE
+          WHEN j.upload_attempts=0 OR j.event_id IS NOT NULL THEN true
+          WHEN j.finished_at IS NULL THEN false
+          -- A submitted recording without a receipt needs a settled local failure.
+          WHEN a.source_kind='recorder_card' AND t.state='failed'
+            THEN t.external_state='none' AND j.transcript IS NULL AND NOT j.asset_applied
+          ELSE j.remote_task_id IS NULL AND (
+            coalesce(j.error_code,'') IN ('FUNASR_PROVIDER_HTTP_ERROR','FUNASR_UPLOAD_INVALID')
             OR (j.base_url IS NULL AND coalesce(j.error_code,'')='FUNASR_COMPUTE_TIMEOUT'))
-        )) AS unknown FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
+        END AS can_retry FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id
       WHERE j.asset_id=a.content_asset_id AND j.raw_revision_id=coalesce(v.raw_revision_id,p.part_revision_id) AND t.user_id=a.user_id
       AND (v.id IS NULL OR j.resource_id=v.audio_resource_id)
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) asr ON true
