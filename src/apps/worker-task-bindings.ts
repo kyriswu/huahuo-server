@@ -53,10 +53,6 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
       const body = String(input.body);
       return { digest: hash(body), bytes: Buffer.byteLength(body) };
     } }],
-    ['maintenance.check', { run: async () => {
-      const { rows: [row] } = await pool.query<{ n: number }>("SELECT count(*)::int AS n FROM tasks WHERE state='failed'");
-      return { digest: hash(JSON.stringify({ failedTasks: row!.n })), bytes: 0 };
-    } }],
     // Existing queued insight work has no live request scope. The owner can retry through the API.
     [insightKind, {
       run: (attempt, task) => task.fail(attempt, 'AUTH_SESSION_EXPIRED', true),

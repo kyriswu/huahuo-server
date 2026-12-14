@@ -1,3 +1,4 @@
+import { insertFixtureUser } from './jwt-fixture.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -31,7 +32,13 @@ const asrEngine = createTestTaskEngine(workerPool, 15000, { asr: { execute: asyn
 let publisher: QueuePublisher, scheduler: TaskScheduler, second: TaskScheduler, prefix: string;
 const taskIds: string[] = [], workers: Worker[] = [], connections: Redis[] = [];
 
-beforeAll(() => migrate(migrationConfig));
+const taskUser = randomUUID(), taskWorkspace = randomUUID();
+beforeAll(async () => {
+  await migrate(migrationConfig);
+  await insertFixtureUser(root,taskUser);
+  await root.query("INSERT INTO workspaces(id,user_id,display_name,bootstrap_receipt_id) VALUES($1,$2,'delivery fixture',$3)",
+    [taskWorkspace,taskUser,randomUUID()]);
+});
 beforeEach(() => {
   prefix = 'delivery-repair-' + randomUUID();
   publisher = new QueuePublisher(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, REDIS_KEY_PREFIX: prefix }));
@@ -46,15 +53,19 @@ afterEach(async () => {
     await root.query(`DELETE FROM ${table} WHERE task_id=ANY($1::uuid[])`, [taskIds]);
   }
   await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
+  await root.query('DELETE FROM task_inputs WHERE id=ANY($1::uuid[])', [taskIds]);
   taskIds.length = 0;
 });
 afterAll(() => Promise.all([root.end(), schedulerPool.end(), workerPool.end()]));
 
-async function task(withIntent = true, kind = 'maintenance.check') {
+async function task(withIntent = true, kind = 'demo.digest') {
   const id = randomUUID(); taskIds.push(id);
   // Give this fixture priority over unrelated tasks in the shared isolated DB.
-  await root.query(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at,available_at)
-    VALUES($1,$2,'maintenance','queued',$3,'1900-01-01','1900-01-01')`, [id, kind, randomUUID()]);
+  const scoped = kind === 'demo.digest';
+  if (scoped) await root.query("INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,'delivery fixture')", [id,taskUser,taskWorkspace]);
+  await root.query(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at,available_at,user_id,workspace_id,input_id)
+    VALUES($1,$2,'maintenance','queued',$3,'1900-01-01','1900-01-01',$4,$5,$6)`,
+    [id,kind,randomUUID(),scoped?taskUser:null,scoped?taskWorkspace:null,scoped?id:null]);
   if (withIntent) {
     await transaction(schedulerPool, tx => enqueueIntent(tx, id));
     await root.query("UPDATE task_outbox SET created_at='1900-01-01', available_at='1900-01-01' WHERE task_id=$1", [id]);
@@ -67,7 +78,7 @@ async function pendingMaintenanceTasks(count: number) {
   taskIds.push(...ids);
   await root.query(`WITH created AS (
     INSERT INTO tasks(id,kind,queue,state,trace_id,available_at)
-    SELECT id,'maintenance.check','maintenance','queued',id::text,'1899-01-01'
+    SELECT id,'processing.node-start','maintenance','queued',id::text,'1899-01-01'
     FROM unnest($1::uuid[]) AS fixture(id) RETURNING id
   ) INSERT INTO task_outbox(id,task_id,available_at)
     SELECT gen_random_uuid(),id,'1899-01-01' FROM created`, [ids]);
@@ -172,7 +183,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
   });
 
   it.each(['retry', 'continuation'] as const)('keeps a %s when the previous delivery settles late', async step => {
-    const id = await task(true, step === 'retry' ? 'maintenance.check' : 'processing.node-start');
+    const id = await task(true, 'processing.node-start');
     const [original] = await deliveries(id);
     const worker = manualWorker(), token = randomUUID();
     let markPublished!: () => void;
@@ -232,7 +243,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
 
   it('dispatches new work before older deliveries just rearmed by concurrent repair', async () => {
     const oldTasks = (await root.query<{ id: string }>(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at)
-      SELECT gen_random_uuid(),'maintenance.check','content','queued',gen_random_uuid()::text,'1900-01-01'
+      SELECT gen_random_uuid(),'processing.node-start','content','queued',gen_random_uuid()::text,'1900-01-01'
       FROM generate_series(1, 25) RETURNING id`)).rows.map(row => row.id);
     taskIds.push(...oldTasks);
     const old = (await root.query<{ id: string; task_id: string }>(`INSERT INTO task_outbox(id,task_id,status,created_at,sent_at)
@@ -264,11 +275,11 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
   });
 
   it('keeps automatic retries and external continuations as new explicit intents', async () => {
-    for (const kind of ['maintenance.check', 'processing.node-start']) {
-      const id = await task(true, kind), first = (await deliveries(id))[0]!;
+    for (const continuation of [false, true]) {
+      const id = await task(true, continuation ? 'processing.node-start' : 'demo.digest'), first = (await deliveries(id))[0]!;
       await sent(first);
       const attempt = (await engine.claim(id, randomUUID()))!;
-      if (kind === 'maintenance.check') await engine.fail(attempt, 'TEMPORARY_FAILURE', true);
+      if (!continuation) await engine.fail(attempt, 'TEMPORARY_FAILURE', true);
       else {
         await engine.markExternal(attempt, 'node-start:' + randomUUID());
         await engine.defer(attempt, 0);
@@ -280,7 +291,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
       await repair(id); expect(await deliveries(id)).toEqual(intents);
       await root.query('UPDATE tasks SET available_at=now() WHERE id=$1', [id]);
       const claimed = (await engine.claim(id, randomUUID()))!;
-      expect(claimed.attempt).toBe(2); expect(claimed.task.resume_count).toBe(kind === 'maintenance.check' ? 0 : 1);
+      expect(claimed.attempt).toBe(2); expect(claimed.task.resume_count).toBe(continuation ? 1 : 0);
     }
   });
 

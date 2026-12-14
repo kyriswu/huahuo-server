@@ -10,6 +10,7 @@ import { decodeDocumentReference } from '../ingestion/document-reference.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import type { StoragePort } from '../storage/port.js';
 import { StorageService } from '../storage/service.js';
+import type { TemporaryUploadStore } from '../storage/temporary-uploads.js';
 import { createImageInterpretations } from '../image-interpretations/service.js';
 import type { Attempt } from '../tasks/execution.js';
 import { enqueueIntent, event, extractOriginalKind, hash, newTaskMaxAttempts } from '../tasks/model.js';
@@ -110,9 +111,9 @@ export class AssetFileExtractionJobs {
   private readonly imageStorage: StorageService;
   private readonly images: ReturnType<typeof createImageInterpretations>;
   constructor(private readonly pool: pg.Pool, private readonly config: AppConfig, private readonly storage: StoragePort,
-    private readonly assets: ContentAssetService) {
+    private readonly assets: ContentAssetService, uploads?: TemporaryUploadStore) {
     this.extractor = new ManagedDocumentExtractor(pool,config,storage);
-    this.imageStorage = new StorageService(pool,config,storage);
+    this.imageStorage = new StorageService(pool,config,storage,uploads);
     this.images = createImageInterpretations(this.imageStorage,true);
   }
   async close() { await Promise.all([this.extractor.close(),this.imageStorage.close()]); }

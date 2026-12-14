@@ -18,7 +18,7 @@ const userId=randomUUID(),workspaceId=randomUUID();
 const producer={traceparent:'00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',tracestate:'fixture=producer'};
 const other={traceparent:'00-abcdef1234567890abcdef1234567890-abcdef1234567890-01'};
 async function queued(){
- const id=randomUUID();await api.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'maintenance.check','content','queued','original-correlation')",[id,userId,workspaceId]);return id;
+ const id=randomUUID();await api.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'demo.digest','content','queued','original-correlation')",[id,userId,workspaceId]);return id;
 }
 const context=async(id:string)=>(await api.query('SELECT trace_context FROM tasks WHERE id=$1',[id])).rows[0].trace_context;
 beforeAll(async()=>{

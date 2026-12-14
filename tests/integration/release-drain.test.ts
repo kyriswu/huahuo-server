@@ -6,8 +6,8 @@ import { migrate } from '../../src/db/migrate.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
-import { TaskWorkers } from '../../src/modules/tasks/queue.js';
-import { bindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
+import type { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { assembleTaskWorkers } from '../../src/apps/worker-services.js';
 import { insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
@@ -158,15 +158,16 @@ it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on c
   const entered = new Promise<AbortSignal>(resolve => { started = resolve; });
   const finished = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0, closed = false;
-  const workers = new TaskWorkers(workerPool, workerConfig, { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); },
-    close: async () => undefined }, bindWorkerTasks, undefined, undefined, {
+  const workers = assembleTaskWorkers(workerPool, workerConfig, {
+    rag: { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); }, close: async () => undefined },
+    asr: {
     execute: async () => false,
     collect: async signal => {
       calls++;
       started(signal!);
       await finished;
     },
-  });
+  } });
   try {
     const signal = await entered;
     expect(workers.activeJobs()).toBe(1);

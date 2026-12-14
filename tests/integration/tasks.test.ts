@@ -124,13 +124,9 @@ it('external unknown/submitted tasks reconcile without resubmission; cancel cann
  const waiting=await create(),external=(await engine.claim(waiting,randomUUID()))!;await engine.markExternal(external,null);await engine.waitingExternal(external,'fake-test-reference');
  expect((await service.detail(a,waiting)).task.state).toBe('waiting_external');await service.mutate(a,waiting,'cancel',randomUUID(),{});await scheduler.recover();expect((await service.detail(a,waiting)).task.state).toBe('reconciling');
 });
-it('two scheduler instances create one persistent window; delivery outage retains intent',async()=>{
- const scheduleId='task-concurrency-'+randomUUID();
- await root.query('INSERT INTO task_schedules(id,interval_seconds) VALUES($1,3600)',[scheduleId]);
- try{
-  const s2=createTaskScheduler(schedulerPool,publisher);await Promise.all([scheduler.schedules(),s2.schedules()]);
-  expect((await root.query('SELECT count(*)::int n FROM task_schedule_windows WHERE schedule_id=$1',[scheduleId])).rows[0].n).toBe(1);
- }finally{await root.query('UPDATE task_schedules SET enabled=false WHERE id=$1',[scheduleId]);}
+it('two link-health registrations share one durable Redis schedule, while a delivery outage retains intent',async()=>{
+ await Promise.all([publisher.scheduleLinkHealth(),publisher.scheduleLinkHealth()]);
+ expect(await publisher.queues.get('maintenance')!.getJobSchedulers()).toMatchObject([{key:'link-provider-health',name:'links.health'}]);
  const failed=createTaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
  expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE last_error='QUEUE_UNAVAILABLE' AND status='pending'")).rows[0].n).toBeGreaterThan(0);
 });

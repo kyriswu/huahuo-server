@@ -1,14 +1,13 @@
 import type pg from 'pg';
-import {resolveTraceId} from '../../lib/trace.js';
 import { randomUUID } from 'node:crypto';
 import { DomainError, transaction } from '../identity/store.js';
-import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay,newTaskMaxAttempts } from './model.js';
+import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type ExpiredTask, type SchedulerDeliveryPolicy } from './delivery-policy.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 type ClaimedDelivery = Delivery & { wait_seconds: number };
-export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;wakeChatCleanup?():Promise<void>;}
+export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;age:number;queues:QueueBacklog[];}
@@ -93,15 +92,6 @@ export class TaskScheduler {
    if(!repaired.rowCount)await enqueueIntent(tx,t.id);
   }
  });}
- async schedules(){return this.transaction(async tx=>{
-  const r=await tx.query<{id:string;window:string}>(`SELECT id,floor(extract(epoch from now())/interval_seconds)::bigint::text AS window FROM task_schedules
-   WHERE enabled AND (last_window IS NULL OR last_window<floor(extract(epoch from now())/interval_seconds)) FOR UPDATE SKIP LOCKED`);
-  for(const s of r.rows){
-   const id=randomUUID();await tx.query("INSERT INTO tasks(id,kind,queue,state,trace_id,max_attempts) VALUES($1,'maintenance.check','maintenance','queued',$2,$3)",[id,resolveTraceId(),newTaskMaxAttempts()]);
-   await tx.query('INSERT INTO task_schedule_windows(schedule_id,window_id,task_id) VALUES($1,$2,$3)',[s.id,s.window,id]);
-   await enqueueIntent(tx,id);await event(tx,id);await tx.query('UPDATE task_schedules SET last_window=$2 WHERE id=$1',[s.id,s.window]);
-  }return r.rowCount;
- });}
  async claim():Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
   const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
@@ -179,23 +169,15 @@ export class TaskScheduler {
   } catch {/* A diagnostic observer cannot invalidate this completed scheduler scan. */}
   return value;
  }
- async dispatchChatCleanup() {
-  if (!this.publisher.wakeChatCleanup) return;
-  const due = await this.pool.query(`SELECT 1 FROM chat_conversation_deletions
-    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
-  if (due.rowCount) await this.publisher.wakeChatCleanup();
- }
  async tick(isStopping = () => false) {
   return withApplicationMetrics(this.metrics, async () => {
    const recovery = await this.recover();
-   await this.schedules();
    const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping());
    if (dispatched === DISPATCH_BATCH_SIZE) {
     // Budget the next claim so an in-flight delivery can still be acknowledged.
     const deadline = performance.now() + EXTRA_DISPATCH_BUDGET_MS;
     await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline);
    }
-   await this.dispatchChatCleanup();
    return { ...await this.backlog(), recoveryFailures: recovery.failures };
   });
  }

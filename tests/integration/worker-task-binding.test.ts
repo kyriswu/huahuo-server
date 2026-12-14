@@ -7,7 +7,7 @@ import { assertScope, transaction } from '../../src/modules/identity/store.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { enqueueIntent, event, hash } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
-import { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { assembleTaskWorkers } from '../../src/apps/worker-services.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -66,10 +66,10 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
   const publisher = new QueuePublisher(config('scheduler'));
   const scheduler = createTaskScheduler(schedulerPool, publisher);
   const workerConfig = config('worker');
-  const worker = new TaskWorkers(pool, workerConfig, {
+  const worker = assembleTaskWorkers(pool, workerConfig, { bind, rag: {
     async execute() { throw new Error('UNEXPECTED_RAG_TASK'); },
     async close() {},
-  }, bind);
+  } });
   try {
     const lost = await accept('repair THREE '), expired = await accept('resume FOUR ');
     // One queued job has aged past a successful delivery, but Redis has no job.

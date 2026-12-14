@@ -95,7 +95,13 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
       perTask.set(task.taskId, observation());
     }
     const cpu = process.cpuUsage(), memory = process.memoryUsage().rss, start = performance.now();
-    await scheduler.tick();
+    // The default suite shares PG with other integration fixtures. A clean
+    // measurement run uses a single round and no unrelated Outbox entries.
+    for (let rounds = 0; rounds < 8; rounds++) {
+      await scheduler.tick();
+      const pending = await root.query("SELECT 1 FROM task_outbox WHERE task_id=ANY($1::uuid[]) AND status='pending' LIMIT 1", [ids]);
+      if (!pending.rowCount) break;
+    }
     const rows = await vi.waitFor(async () => {
       const result = await root.query<{ digest: string; attempt_no: number }>(`SELECT r.digest,t.attempt_no FROM tasks t
         JOIN task_results r ON r.task_id=t.id AND r.id=t.result_id
@@ -110,7 +116,10 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
     const count = [...perTask.values()].reduce((total, value) => ({
       queries: total.queries + value.queries, writes: total.writes + value.writes, transactions: total.transactions + value.transactions,
     }), observation());
-    expect(count.queries).toBeGreaterThan(tasksPerRun);
+    expect(engines.size).toBe(1);
+    expect(count.queries).toBeLessThanOrEqual(tasksPerRun * 18);
+    expect(count.writes).toBeLessThanOrEqual(tasksPerRun * 9);
+    expect(count.transactions).toBeLessThanOrEqual(tasksPerRun * 2);
     console.log(JSON.stringify({ experiment: 'worker-scheduler-ordinary', tasks: tasksPerRun, workers: 1,
       concurrency: worker.workers[0]?.concurrency, elapsedMs, tasksPerSecond: Math.round(tasksPerRun * 1000 / elapsedMs),
       perTask: { queries: count.queries / tasksPerRun, writes: count.writes / tasksPerRun, transactions: count.transactions / tasksPerRun },

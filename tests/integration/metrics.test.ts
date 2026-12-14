@@ -28,10 +28,11 @@ function sample(body: string, name: string, labels: Record<string, string> = {})
     Object.entries(labels).every(([key, value]) => line.includes(`${key}="${value}"`)));
   return line === undefined ? undefined : Number(line.split(' ').at(-1));
 }
-async function queued(kind = 'maintenance.check', queue: QueueName = 'maintenance') {
-  const id = randomUUID();
-  await root.query(`INSERT INTO tasks(trace_id,id,kind,queue,state,user_id,workspace_id,created_at)
-    VALUES(gen_random_uuid()::text,$1,$2,$3,'queued',$4,$5,now()-interval '1 second')`, [id, kind, queue, userId, workspaceId]);
+async function queued(kind = 'demo.digest', queue: QueueName = 'maintenance') {
+  const id = randomUUID(), input = kind === 'demo.digest' ? randomUUID() : null;
+  if (input) await root.query("INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,'metrics fixture')", [input, userId, workspaceId]);
+  await root.query(`INSERT INTO tasks(trace_id,id,kind,queue,state,user_id,workspace_id,input_id,created_at)
+    VALUES(gen_random_uuid()::text,$1,$2,$3,'queued',$4,$5,$6,now()-interval '1 second')`, [id, kind, queue, userId, workspaceId,input]);
   return id;
 }
 beforeAll(async () => {
@@ -46,11 +47,11 @@ it('counts committed attempt results once, excluding rollback, expired leases, d
   const listener = await listenMetrics(metrics, '127.0.0.1', 0);
   const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/metrics`;
   try {
-    const before = await (await fetch(url)).text(); expect(total(before, 'maintenance.check', 'success')).toBe(0);
+    const before = await (await fetch(url)).text(); expect(total(before, 'demo.digest', 'success')).toBe(0);
     const first = (await engine.claim(await queued(), randomUUID()))!;
     await expect(engine.finish(first, hash('rollback'), 0, async () => { throw new Error('ROLLBACK_PROBE'); })).rejects.toThrow('ROLLBACK_PROBE');
     expect((await root.query('SELECT state FROM tasks WHERE id=$1', [first.task.id])).rows[0].state).toBe('running');
-    expect(total(await (await fetch(url)).text(), 'maintenance.check', 'success')).toBe(0);
+    expect(total(await (await fetch(url)).text(), 'demo.digest', 'success')).toBe(0);
     expect(terminalTotal(await (await fetch(url)).text(),'succeeded')).toBe(0);
     expect(await engine.finish(first, hash('committed'), 0)).toBe(true);
     expect(await engine.finish(first, hash('duplicate'), 0)).toBe(false);
@@ -68,8 +69,8 @@ it('counts committed attempt results once, excluding rollback, expired leases, d
     await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [expired.task.id]);
     expect(await engine.finish(expired, hash('expired'), 0)).toBe(false);
     const after = await (await fetch(url)).text();
-    expect(total(after, 'maintenance.check', 'success')).toBe(1);
-    expect(total(after, 'maintenance.check', 'failure')).toBe(1);
+    expect(total(after, 'demo.digest', 'success')).toBe(1);
+    expect(total(after, 'demo.digest', 'failure')).toBe(1);
     expect(terminalTotal(after,'succeeded')).toBe(1);expect(terminalTotal(after,'failed')).toBe(1);expect(terminalTotal(after,'cancelled')).toBe(0);
     expect(after.split('\n').filter(line=>line.startsWith('task_terminal_duration_seconds_count{')).reduce((sum,line)=>sum+Number(line.split(' ').at(-1)),0)).toBe(2);
     expect(after).not.toContain(first.task.id);
@@ -154,7 +155,7 @@ it('scrapes BullMQ queue delay, execution and capacity across two worker runtime
   try {
     const tasks = [];
     for (const queue of queues) {
-      const id = await queued('maintenance.check', queue); tasks.push({ id, expected: 'succeeded' });
+      const id = await queued('demo.digest', queue); tasks.push({ id, expected: 'succeeded' });
       const deliver = () => publisher.queues.get(queue)!.add('execute', { taskId: id },
         { jobId: randomUUID(), removeOnComplete: true, timestamp: Date.now() - 500 });
       if (queue !== 'content') {
@@ -194,8 +195,8 @@ it('scrapes BullMQ queue delay, execution and capacity across two worker runtime
       }
       return values;
     });
-    expect(total(a, 'maintenance.check', 'success')).toBe(2);
-    expect(total(b, 'maintenance.check', 'success')).toBe(2);
+    expect(total(a, 'demo.digest', 'success')).toBe(2);
+    expect(total(b, 'demo.digest', 'success')).toBe(2);
     expect(total(a, 'other', 'failure')).toBe(1);
     expect(total(b, 'other', 'failure')).toBe(0);
     expect(a).not.toContain('private-kind-');

@@ -1,6 +1,7 @@
 import { loadConfig } from '../config/config.js';
 import { createDependencies } from '../plugins/dependencies.js';
 import { createTaskScheduler } from '../apps/task-workflows.js';
+import { scheduleChatCleanup } from '../modules/chat/cleanup.js';
 import { QueuePublisher } from '../modules/tasks/publisher.js';
 import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
@@ -28,7 +29,11 @@ async function tick(){
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
  try{
   // One validated snapshot for this entire durable task scheduling round.
-  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(()=>scheduler.tick(()=>stopping));}));lastScan=Date.now();
+  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(async()=>{
+   const result=await scheduler.tick(()=>stopping);
+   await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
+   return result;
+  });}));lastScan=Date.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);
   for(const failure of backlog.recoveryFailures){
    if(failure.code==='TASK_RECOVERY_LOCK_TIMEOUT')
