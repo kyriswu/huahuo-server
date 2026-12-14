@@ -7,9 +7,9 @@ import { LinkExtractionJobs } from '../content-assets/link-import.js';
 import { LinkMediaJobs } from '../content-assets/link-media.js';
 import { LinkImageInterpretations } from '../content-assets/link-image-interpretation.js';
 import { ContentAssetService } from '../content-assets/service.js';
-import { LinkExtractor } from '../../lib/link-extraction/index.js';
-import { JustOneApiAdapter } from '../../integrations/justone-api.js';
-import { XiaoyuzhouAdapter } from '../../integrations/xiaoyuzhou.js';
+import { createLinkExtractor, configuredProviders } from '../../integrations/link-resolution/index.js';
+import { LinkProviderStatus } from '../../integrations/link-resolution/status.js';
+import type { Dependencies } from '../../plugins/dependencies.js';
 import { RecordingOutlineJobs } from '../funasr/recording-outline.js';
 import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { PositioningJobs } from '../basic-positioning/jobs.js';
@@ -64,6 +64,7 @@ export class TaskWorkers {
   documentAck?: { collect(signal?: AbortSignal): Promise<void> },
   prepareAudio: typeof prepareAudioObject = prepareAudioObject,
   private readonly voiceprints?: { jobs?: Pick<VoiceprintJobs,'execute'>; cleanup(): Promise<void>; close(): Promise<void> },
+  cache?: Dependencies['cache'],
  ){
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storageFor(config) : undefined;
   if (audioStorage && (config.workerQueues.includes('ai') || config.workerQueues.includes('maintenance'))) {
@@ -73,10 +74,8 @@ export class TaskWorkers {
   const linkMedia = audioStorage && new LinkMediaJobs(pool,config,audioStorage);
   const assets = new ContentAssetService(pool,'',config);
   this.fileExtraction = new AssetFileExtractionJobs(pool,config,storageFor(config),assets);
-  const linkJobs = new LinkExtractionJobs(assets,
-    new LinkExtractor(new JustOneApiAdapter(config.justOneApiToken),{
-      huahuoHost:config.huahuoShareHost, xiaoyuzhou:new XiaoyuzhouAdapter(),
-    }),
+  const providerStatus = new LinkProviderStatus(config.queuePrefix,cache);
+  const linkJobs = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   this.chat = new ChatJobs(pool,new StorageService(pool,config));
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
@@ -132,6 +131,7 @@ export class TaskWorkers {
     this.active++;
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, 1));
     try{
+    if(name==='maintenance'&&job.name==='links.health')return providerStatus.checkOfficial();
     if(name==='maintenance'&&job.name==='chat.cleanup')return cleanDeletedChats(pool,config.agentBaseUrl);
     if(name==='content'&&job.name===audioPreparationJob){
      if(!audioStorage)throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');
@@ -170,6 +170,7 @@ export class TaskWorkers {
   const refresh = async () => {
    try {
     await settings.run(async () => {
+     if (config.workerQueues.includes('content')) void providerStatus.publishConfigured(configuredProviders(config));
      for (const w of this.workers) {
       w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
       observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));

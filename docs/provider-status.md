@@ -10,9 +10,9 @@
 
 录音卡首绑按登录账号和 SN 查询归属，绑定码由 App 提交。后台纲要使用 Worker 专用服务凭据，真实纲要提供方仍需联调身份和幂等行为。 [接口与验收记录](acceptance/recorder-v020.md)
 
-## 创作页链接导入（2026-11-27）
+## 创作页链接导入（2026-12-14）
 
-Worker 使用 JustOneAPI 适配器。供应商字段以替身验证，直播回放需授权样本确认。音频资产已有 FunASR 工作流；链接视频缺少转码服务。 [验收记录](acceptance/link-extraction.md)
+抖音、小红书、B 站和微信公众号默认使用 JustOneAPI。超级管理员在「三方平台配置」逐个来源手动切换至 TikHub，故障不会改变选择。已核对 JustOneAPI 的 8 个公开接口报告及 TikHub 的[平台深度检查](https://docs.tikhub.io/494130454e0)。TikHub 的 6 个业务接口单独展示最近调用结果，使用替身验证，未调用付费服务。B 站短链需要本地首跳取得 BV 号。[接口选型和切换边界](link-resolution.md) · [原有导入验收记录](acceptance/link-extraction.md)
 
 ## FunASR 算力适配器（2026-11-25，本地候选）
 

@@ -22,6 +22,8 @@ import { registerRedemptionCodeAdminRoutes } from '../membership-redemption/admi
 import type { AdminRedemptionCodes } from '../membership-redemption/admin-service.js';
 import type {ProcessingNodes} from '../processing-nodes/service.js';
 import type {ProcessingNode} from '../processing-nodes/model.js';
+import type { LinkProviderStatus } from '../../integrations/link-resolution/status.js';
+import { candidates, providerKey, providerNames, sourceIds, sources } from '../../integrations/link-resolution/catalog.js';
 import type {RuntimeSettings} from '../runtime-settings/service.js';
 import type {Category,Values} from '../runtime-settings/registry.js';
 import type {AdminDocumentTrials} from './document-trials.js';
@@ -44,7 +46,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -145,6 +147,34 @@ export function registerAdminRoutes(
  app.get('/admin/api/v1/tasks/:taskId',{preHandler:auth,schema:{params:Type.Object({taskId:Id},Strict),response:{200:Envelope(Type.Object({task:TaskSchema})),...taskErrors}}},async req=>success(await tasks.adminDetail(scope(req),(req.params as {taskId:string}).taskId),req.id));
  app.post('/admin/api/v1/tasks/:taskId/retry',{preHandler:[auth,csrf],schema:{params:Type.Object({taskId:Id},Strict),body:Type.Object({reason:Text(500)},Strict),response:{200:Envelope(MutationSchema),...taskErrors}}},async req=>success(await tasks.adminRetry(scope(req),(req.params as {taskId:string}).taskId,idempotencyKey(req,'required')!,(req.body as {reason:string}).reason,req.id),req.id));
  app.get('/admin/api/v1/resources/:resourceId',{preHandler:auth,schema:{params:Type.Object({resourceId:Id},Strict),response:{200:Envelope(Type.Object({resourceId:Id,userId:Id,referenceCount:Type.Integer({minimum:0}),fileName:Type.String(),mimeType:Type.String(),sizeBytes:Type.Integer(),status:Type.String(),createdAt:Type.String()})),...errors}}},async req=>success(await service.resource(scope(req),(req.params as {resourceId:string}).resourceId,req.id),req.id));
+ app.get('/admin/api/v1/link-providers',{preHandler:auth,schema:{response:{200:Envelope(Type.Object({
+  revision:Type.Integer(),workerReady:Type.Boolean(),providers:Type.Record(Type.String(),Type.String()),
+  platformHealth:Type.Record(Type.String(),Type.Object({level:Type.Union([Type.String(),Type.Null()]),checked:Type.Union([Type.Number(),Type.Null()])})),
+  sources:Type.Array(Type.Object({id:Type.String(),label:Type.String(),selected:Type.String(),available:Type.Array(Type.String())})),
+  endpoints:Type.Array(Type.Object({provider:Type.String(),source:Type.String(),path:Type.String(),label:Type.String(),
+   level:Type.Union([Type.String(),Type.Null()]),checked:Type.Union([Type.Number(),Type.Null()]),
+   outcome:Type.Union([Type.String(),Type.Null()]),called:Type.Union([Type.Number(),Type.Null()])})),
+ })),...errors}}},async req=>{
+  const [state,configured,endpoints,platformHealth]=await Promise.all([configuration.settings.load(),configuration.links.configured(),
+   configuration.links.snapshot(),configuration.links.platformHealth()]);
+  return success({revision:state.revision,workerReady:configured!==null,providers:providerNames,endpoints,platformHealth,
+   sources:sourceIds.map(id=>({id,label:sources[id],selected:state.values[providerKey(id)],
+    available:candidates(id).filter(provider=>configured?.includes(provider))}))},req.id);
+ });
+ app.put('/admin/api/v1/link-providers/:source',{preHandler:[auth,csrf],schema:{
+  params:Type.Object({source:Type.Union(sourceIds.map(s=>Type.Literal(s)))},Strict),
+  body:Type.Object({revision:Type.Integer({minimum:1}),provider:Text(64)},Strict),
+  response:{200:Envelope(Type.Object({revision:Type.Integer()})),...errors,503:ErrorSchema},
+ }},async req=>{
+  if(scope(req).role!=='superadmin')throw new DomainError(403,'ADMIN_FORBIDDEN');
+  const {source}=req.params as {source:typeof sourceIds[number]};
+  const {revision,provider}=req.body as {revision:number;provider:string};
+  const target=candidates(source).find(id=>id===provider);
+  if(!target)throw new DomainError(400,'LINK_PROVIDER_UNSUPPORTED');
+  if(!(await configuration.links.configured())?.includes(target))throw new DomainError(503,'LINK_PROVIDER_NOT_CONFIGURED');
+  const saved=await configuration.settings.save('link-providers',{[providerKey(source)]:target},revision,scope(req),req.id);
+  return success({revision:saved.revision},req.id);
+ });
  app.get('/admin/api/v1/configuration',{preHandler:auth,schema:{response:{200:Envelope(ConfigurationResponse),...errors}}},async req=>success(await configuration.settings.view(),req.id));
  app.put('/admin/api/v1/configuration/:category',{preHandler:[auth,csrf],bodyLimit:262144,schema:{
   params:Type.Object({category:Type.Union(['asr','rag','tasks','storage','billing','features','deployment'].map(c=>Type.Literal(c)))},Strict),

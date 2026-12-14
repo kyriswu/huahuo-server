@@ -13,6 +13,7 @@ import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './process
 import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
+import type { Source, ProviderId } from '../integrations/link-resolution/catalog.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE, CONTENT_ASSET_RERANK_MODEL } from '../lib/search-index/model-profile.js';
 export const DEFAULT_CONTENT_ASSET_COLLECTION = 'huahuo_kb_content_asset_hybrid_chunks';
@@ -35,7 +36,8 @@ export interface AppConfig {
   statementTimeout: number; redisCacheUrl: string; redisQueueUrl: string;
   schemaMinVersion: number; instanceId: string; logLevel: string;
   connectDeadlineMs: number; migrationLockTimeoutMs: number;
-  justOneApiToken?: string; huahuoShareHost?: string;
+  linkProviders?: Record<Source,ProviderId>;
+  justOneApiToken?: string; tikHubApiToken?: string; huahuoShareHost?: string;
   appTokenSecret?: string; adminSessionSecret?: string;
   jwt: { issuer:string; audience:string[]; serverAudience:string; keyId:string; accessTtlSeconds:number; refreshTtlSeconds:number; privateKeyPem?:string; publicKeyPem?:string };
   gatewayStudio: { enabled: boolean; origin: string; publicPath: string };
@@ -277,7 +279,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     schemaMinVersion: integer('DB_SCHEMA_MIN_VERSION', 1, 1, 99999), instanceId: randomUUID(), logLevel,
     connectDeadlineMs: integer('DATABASE_CONNECT_DEADLINE_MS', 60000, 1000, 120000),
     migrationLockTimeoutMs: integer('MIGRATION_LOCK_TIMEOUT_MS', 10000, 100, 60000),
-    ...(role === 'worker' ? {justOneApiToken:env.JUSTONE_API_TOKEN?.trim()} : {}),
+    ...(role === 'worker' ? {justOneApiToken:env.JUSTONE_API_TOKEN?.trim(),tikHubApiToken:env.TIKHUB_API_TOKEN?.trim()} : {}),
     ...(role === 'api-server' || role === 'worker' ? {huahuoShareHost:env.HUAHUO_SHARE_HOST?.trim().toLowerCase()} : {}),
     appTokenSecret: env.APP_TOKEN_SECRET,
     adminSessionSecret: env.ADMIN_SESSION_SECRET,
