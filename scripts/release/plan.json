@@ -1,28 +1,20 @@
 {
   "version": 1,
-  "id": "20261214-recording-asr-retry",
-  "baseRevision": "c94242984a4ec99b579855a437e5df4ec4932db3",
-  "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
-  ],
+  "id": "20261214-image-note-markdown",
+  "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
+  "services": ["worker"],
   "database": {
-    "migrations": ["0045_recording_retry_allocation_state.sql"],
-    "verifySql": "scripts/release/changes/20261214-recording-asr-retry/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/recording-processing.test.ts"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅授权 API 读取算力分配状态。读取任务时判定历史录音能否重试，不改写历史数据。"
+      "reason": "只调整 Worker 后续写入的图片解读正文。沿用现有 Markdown 字段和原图引用，不重写历史正文。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/config/config.ts"]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -37,9 +29,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "录音卡转写超时且原 ACS 实例已释放时允许手动重试。仅新增 API 列读取权限，数据库迁移覆盖四个运行角色，H5 保持不变。",
-    "steps": "执行 0045 并校验权限及索引，依次更新 Worker、Scheduler、API、Admin，检查健康状态和历史录音允许的操作。",
-    "recovery": "保留已提交的只读授权，核对迁移账本和镜像后恢复发布。旧版 API 仍会禁止这些超时任务重试，已入队的任务沿用原有格式。"
+    "impact": "仅 Worker 的图片解读任务调用正文组装逻辑。详情接口、任务载荷、原图引用和旧单图 OCR 均保持兼容。",
+    "steps": "核对迁移账本与原有镜像，仅滚动更新 Worker，检查新实例就绪、旧实例退出和测试入口健康。",
+    "recovery": "异常时核对 Worker 镜像、任务进度及当前正文版本。保留原图和已保存的正文，按成功记录向前发布兼容修复，不批量重跑历史任务。"
   },
   "smoke": "health"
 }
