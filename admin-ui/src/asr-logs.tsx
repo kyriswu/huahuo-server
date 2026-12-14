@@ -22,6 +22,11 @@ const duration = (milliseconds: number | null) => {
   return `${minutes} 分 ${Math.floor(seconds % 60)} 秒`;
 };
 const code = (value: string | null) => value ? <CopyValue value={value} /> : '—';
+const shortId = (value: string | null) => {
+  if (!value) return '—';
+  const displayValue = value.length > 9 ? `${value.slice(0, 4)}…${value.slice(-4)}` : value;
+  return <CopyValue value={value} displayValue={displayValue} />;
+};
 const taskStatus = (state: AsrLog['state']) => <Pill tone={states[state].tone}>{states[state].label}</Pill>;
 
 function compute(provider: string | null, device: string | null, qos: string | null) {
@@ -89,16 +94,16 @@ export function AsrTranscriptionLogs({onSessionExpired}: {onSessionExpired:()=>v
   const page = useAdminRead<AsrLogPage>('asr/transcription-logs?'+params,revision,onSessionExpired);
   const summary = useAdminRead<AsrSummary>(summaryQuery,summaryRevision,onSessionExpired);
   const current = page.data?.items.find(item=>item.taskId===selected?.taskId) ?? selected;
-  const columns:TableProps<AsrLog>['columns'] = [
-    {title:'完成时间',width:145,dataIndex:'finishedAt',render:time},
+  const columns = [
+    {title:'完成时间',width:160,dataIndex:'finishedAt',render:time},
     {title:'状态',width:80,dataIndex:'state',render:taskStatus},
-    {title:'资源 ID',width:160,key:'resource',render:(_,item) => code(item.sourceResourceId ?? item.resourceId)},
-    {title:'用户 ID',width:160,dataIndex:'userId',render:code},
-    {title:'音频时长',width:98,dataIndex:'audioDurationMs',render:duration},
-    {title:'处理耗时',width:98,dataIndex:'processingMs',render:duration},
-    {title:'总耗时',width:98,dataIndex:'elapsedMs',render:duration},
+    {title:'资源 ID',width:128,className:'asr-log-id',key:'resource',render:(_,item) => shortId(item.sourceResourceId ?? item.resourceId)},
+    {title:'用户 ID',width:128,className:'asr-log-id',dataIndex:'userId',render:shortId},
+    {title:'音频时长',width:110,dataIndex:'audioDurationMs',render:duration},
+    {title:'处理耗时',width:110,dataIndex:'processingMs',render:duration},
+    {title:'总耗时',width:110,dataIndex:'elapsedMs',render:duration},
     {title:'',width:72,key:'details',render:(_,item) => <Button type="link" onClick={()=>select(item)}>详情</Button>},
-  ];
+  ] satisfies NonNullable<TableProps<AsrLog>['columns']>;
 
   function search(values: LogFilters) {
     const next = dateQuery(values);
@@ -144,7 +149,7 @@ export function AsrTranscriptionLogs({onSessionExpired}: {onSessionExpired:()=>v
       <>{time(summary.data.from)} 至 {time(summary.data.to)} · 处理耗时已取得 {summary.data.knownProcessingTasks} 条</>
     } />}
     {page.error && <Alert type="error" showIcon title={page.error} />}
-    <Table rowKey="taskId" size="small" columns={columns} scroll={{x:999}} loading={page.loading}
+    <Table rowKey="taskId" size="small" columns={columns} scroll={{x:columns.reduce((width,column)=>width+column.width,0)}} loading={page.loading}
       dataSource={page.data?.items ?? []} pagination={false} locale={{emptyText:'暂无已结案的转写记录'}} />
     <Pager loading={page.loading} back={cursors.length ? ()=>setCursors(current=>current.slice(0,-1)) : undefined}
       next={page.data?.nextCursor ? ()=>setCursors([...cursors,page.data!.nextCursor!]) : undefined} />
