@@ -3,26 +3,60 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Attempt } from '../tasks/execution.js';
 import { DomainError,transaction } from '../identity/store.js';
-import { indexChunks, type BoundVectorStoreAdapter, type EmbeddingAdapter, type IndexItemResult } from '../../lib/rag-indexing/index.js';
-import { indexKeywordChunks } from '../../lib/search-index/keyword-indexing.js';
+import type { EmbeddingAdapter } from '../../lib/rag-indexing/index.js';
+import { writeKnowledgePoints } from './write-points.js';
 import { requireIndexKind } from '../../lib/search-index/factory.js';
 import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
+import { createMilvusInspection } from '../../integrations/search-index/milvus-inspection.js';
 import { embeddingText,splitKnowledgeContent } from './split.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
-import { createBuild,persistedPlanState,sourceContent,sourceState } from './repository.js';
+import { createBuild,persistedPlanState,sameIndexTarget,sourceContent,sourceState } from './repository.js';
 import { identifyChunks,matchesStoredChunk,type StoredChunk } from './plan.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { logAssetIndexPlan } from '../../observability/telemetry.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import {withKbSourceLock,type KbSourceLock} from './source-lock.js';
+import {assetPointMetadataFields,auditMaxPageSize,auditPrimary,mismatchedPointFields,type PointInspection} from './consistency.js';
 export class KbJobError extends Error{constructor(readonly code:string,readonly retryable=true){super(code);}}
-export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>;}
+type PointReader=Pick<PointInspection,'lookup'>&{close():Promise<void>};
+export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>; inspect?:(snapshot:KbSnapshot)=>PointReader;}
 const chunkWriteBatchSize=256;
 export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
  async close():Promise<void>{}
  private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
+ private inspect(snapshot:KbSnapshot):PointReader|undefined{
+  return this.dependencies.inspect?.(snapshot)??(!this.dependencies.index&&this.config.milvus.address?createMilvusInspection(this.config.milvus,snapshot):undefined);
+ }
+ private async restoreAcknowledged(build:KbBuild,source:KbSource,index:HybridIndex|KeywordIndex,pending:ReturnType<typeof identifyChunks>,signal:AbortSignal){
+  const inspection=pending.length?this.inspect(build.snapshot):undefined;
+  const recovered=new Set<string>();
+  if(!inspection)return recovered;
+  const primary=auditPrimary(build.snapshot);
+  try{
+   await index.ensureReady();
+   for(let offset=0;offset<pending.length;offset+=auditMaxPageSize){
+    signal.throwIfAborted();
+    const batch=pending.slice(offset,offset+auditMaxPageSize);
+    const observed=new Map((await inspection.lookup(batch.map(point=>point.pointId))).map(row=>[String(row[primary]),row]));
+    for(const {pointId,draft} of batch){
+     const row=observed.get(pointId);
+     if(!row)continue;
+     const asset=source.assetMetadata;
+     const mismatches=mismatchedPointFields(build.snapshot,{
+      build_id:build.id,point_id:pointId,ordinal:draft.ordinal,user_id:source.userId,source_id:source.id,
+      source_type:source.type,workspace_id:source.workspaceId,content_hash:draft.contentHash,
+      source_start:draft.start,source_end:draft.end,index_status:'ready',
+      ...(asset?{asset_kind:asset.assetKind,created_at:new Date(asset.createdAt),updated_at:new Date(asset.updatedAt)}:{}),
+     },row);
+     // A resumed asset build refreshes these scalar fields before publication.
+     if(mismatches.every(field=>build.snapshot.assetMetadata&&assetPointMetadataFields.has(field)))recovered.add(pointId);
+    }
+   }
+   return recovered;
+  }finally{await inspection.close();}
+ }
  private async ownsLease(tx:pg.Client,attempt:Attempt){
   const task=await lockOwnedAttemptTx(tx,attempt);
   return !!task?.user_id && task.user_id===attempt.task.user_id && task.workspace_id===attempt.task.workspace_id;
@@ -161,25 +195,11 @@ export class KnowledgeIndexJobs {
       return row.index_status==='ready'?[]:[expected];
      });
      await lock.transaction(check);
-     // Keep waiting for acknowledged vector writes even if the batch loop is
-     // cancelled. A sent RPC may commit after its caller stops waiting.
-     const writes=new Set<Promise<void>>();
-     const write=(p:Promise<void>)=>{writes.add(p);void p.finally(()=>writes.delete(p)).catch(()=>{});return p;};
-     let items:IndexItemResult[]=[];
-     try{
-      if(mode==='hybrid'&&pending.length){
-       const hybrid=requireIndexKind(index,'hybrid');
-       const records=pending.map(({draft,pointId})=>({id:pointId,embeddingText:draft.embeddingText,metadata:{content:draft.content}}));
-       const embedder=this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot);
-       const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:async(vs,o)=>write(hybrid.upsert(vs.map(v=>({id:v.id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:String(v.metadata.content),embedding:v.embedding,...(assetMetadata?{assetMetadata}:{})})),o)),delete:async(selector,options)=>{if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');await index.deletePoints(selector.ids,options);}};
-       items=(await indexChunks(records,{embeddingAdapter:embedder,tokenizer:tokenizer!,vectorStoreAdapter:store,signal,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
-      }else if(mode==='keyword'){
-       const keyword=requireIndexKind(index,'keyword');
-       const points=pending.map(({draft,pointId})=>({id:pointId,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:draft.content}));
-       items=await indexKeywordChunks(points,{upsert:(rows,o)=>write(keyword.upsert(rows,o))},{...build.snapshot.indexing,maxContentChars:build.snapshot.rules.maxChars,signal});
-      }
-     }finally{await Promise.allSettled([...writes]);}
-     const indexedIds=items.filter(item=>item.status==='indexed').map(item=>item.id);
+     const recovered=resuming?await this.restoreAcknowledged(build,source,index,pending,signal):new Set<string>();
+     const remaining=pending.filter(point=>!recovered.has(point.pointId));
+     const items=await writeKnowledgePoints(build,source,index,remaining,tokenizer,
+      ()=>this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot),signal);
+     const indexedIds=[...recovered,...items.filter(item=>item.status==='indexed').map(item=>item.id)];
      await lock.transaction(async tx=>{
       await check(tx);
       if(indexedIds.length){
@@ -230,38 +250,72 @@ export class KnowledgeIndexJobs {
   });
  }
  private async cleanupLocked(type:KbSourceType,id:string,attempt:Attempt,lock:KbSourceLock){
-  const {builds,chunks}=tablesForSource(type);
+  const {builds}=tablesForSource(type);
   const scope={source_type:type,source_id:id,user_id:attempt.task.user_id!,workspace_id:attempt.task.workspace_id!};
   const state=await lock.transaction(async tx=>{
    await this.lease(tx,attempt);
    const s=await sourceState(tx,scope,true,'status');
    const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
-   await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND (source_revision<>$5 OR $6)${changed}`,
-    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted]);
+   await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3
+    AND ${type==='content_asset'?'$7::uuid IS NULL':'workspace_id=$7'} AND (source_revision<>$5 OR $6)${changed}`,
+    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted,scope.workspace_id]);
    await this.lease(tx,attempt);
    return s;
   });
-  const retired=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted])).rows;
-  // A retried asset build skips its ready rows, even after a partial failure.
-  const retryProtection=type==='content_asset'
-   ?" OR (lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready')":'';
-  for(const b of retired){
+  let after:string|null=null;
+  for(;;){
    lock.signal.throwIfAborted();
-   const ids=(await this.pool.query<{point_id:string}>(`SELECT c.point_id FROM ${chunks} c WHERE c.build_id=$1
-    AND NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id
-     WHERE live.point_id=c.point_id AND lb.id<>$1 AND lb.config_hash=$2 AND lb.source_revision=$3
-      AND (lb.status IN ('pending','indexing','ready')${retryProtection}))`,[b.id,b.config_hash,state.revision])).rows.map(r=>r.point_id);
-   await lock.transaction(tx=>this.lease(tx,attempt));
-   const index=this.index(b.snapshot);
-   try{
-    await index.deletePoints(ids,{signal:lock.signal});
-    await lock.transaction(async tx=>{
-     await this.lease(tx,attempt);
-     await tx.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2
-      AND NOT published AND status=$3`,[b.id,b.task_id,b.status]);
-     await this.lease(tx,attempt);
-    });
-   }finally{await index.close();}
+   const retired:KbBuild[]=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2
+    AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published
+    AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')
+    AND ($7::uuid IS NULL OR id>$7) ORDER BY id LIMIT 32`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted,after])).rows;
+   for(const build of retired)await this.cleanRetiredBuild(build,attempt,lock);
+   if(retired.length<32)return;
+   after=retired.at(-1)!.id;
   }
+ }
+
+ private async cleanRetiredBuild(build:KbBuild,attempt:Attempt,lock:KbSourceLock){
+  const {builds,chunks}=tablesForSource(build.source_type),{signal}=lock;
+  const target=build.snapshot.target;
+  let index:HybridIndex|KeywordIndex|undefined,inspection:PointReader|undefined,after=-1;
+  try{
+   for(;;){
+    const page=await lock.transaction(async tx=>{
+     await this.lease(tx,attempt);
+     // A point can survive a configuration change on the same collection.
+     // Protect live references and partial plans that may be replayed.
+     return (await tx.query<{point_id:string;ordinal:number;removable:boolean}>(`SELECT c.point_id,c.ordinal,
+      NOT EXISTS(SELECT 1 FROM ${chunks} live JOIN ${builds} lb ON lb.id=live.build_id
+       WHERE live.point_id=c.point_id AND lb.id<>$1 AND ${sameIndexTarget('lb',3)}
+       AND (lb.published OR lb.status IN ('pending','indexing','ready')
+        OR (lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready'))) AS removable
+      FROM ${chunks} c WHERE c.build_id=$1 AND c.ordinal>$2 ORDER BY c.ordinal LIMIT 128`,
+     [build.id,after,target.connectionId,target.database,target.collection])).rows;
+    });
+    let ids=page.filter(point=>point.removable).map(point=>point.point_id);
+    if(ids.length){
+     signal.throwIfAborted();
+     index??=this.index(build.snapshot);
+     if(attempt.attempt>1){
+      inspection??=this.inspect(build.snapshot);
+      if(inspection){
+       await index.ensureReady();
+       const key=auditPrimary(build.snapshot),found=new Set((await inspection.lookup(ids)).map(row=>String(row[key])));
+       ids=ids.filter(id=>found.has(id));
+      }
+     }
+     if(ids.length)await index.deletePoints(ids,{signal});
+    }
+    if(page.length<128)break;
+    after=page.at(-1)!.ordinal;
+   }
+   await lock.transaction(async tx=>{
+    await this.lease(tx,attempt);
+    await tx.query(`UPDATE ${builds} SET cleanup_status='ready' WHERE id=$1 AND task_id=$2
+     AND NOT published AND status=$3`,[build.id,build.task_id,build.status]);
+    await this.lease(tx,attempt);
+   });
+  }finally{await Promise.all([index?.close(),inspection?.close()]);}
  }
 }

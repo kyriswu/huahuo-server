@@ -22,7 +22,11 @@ interface ContentAssetIndexRow {
 }
 type SourceRead = 'full' | 'status';
 // Match String.trim() for assets whose saved body consists only of whitespace.
-const trimCharacters = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+export const sourceBodyTrimCharacters = '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+export const sameIndexTarget = (alias: string, first = 1) => `
+  ${alias}.snapshot #>> '{target,connectionId}'=$${first}
+  AND ${alias}.snapshot #>> '{target,database}'=$${first+1}
+  AND ${alias}.snapshot #>> '{target,collection}'=$${first+2}`;
 export const uuidFor=(value:string)=>{const h=digest(value);return `${h.slice(0,8)}-${h.slice(8,12)}-4${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;};
 export async function createBuild(tx:Pick<pg.Client,'query'>,source:KbSource,taskId:string,snapshot:KbSnapshot):Promise<KbBuild>{
  const {builds,chunks}=tablesForSource(source.type);
@@ -55,7 +59,7 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   const statusOnly=read==='status';
   const projection=statusOnly ? 'coalesce(octet_length(btrim(p.content_markdown, $3)) > 0, false) AS has_content' : 'p.content_markdown AS content';
   const assetParams=params.slice(0,2);
-  if(statusOnly)assetParams.push(trimCharacters);
+  if(statusOnly)assetParams.push(sourceBodyTrimCharacters);
   const row=(await tx.query<ContentAssetIndexRow>(`SELECT asset.state,asset.processing_status,asset.asset_kind,asset.created_at,asset.updated_at,p.part_revision_id::text AS revision,${projection}
    FROM content_assets asset
    JOIN users u ON u.id=asset.user_id AND u.status='active' AND u.deleted_at IS NULL

@@ -117,16 +117,21 @@ function fixture(mode:IndexMode,options:{
    for(const row of updated)row.index_status='ready';
    return {rows:[],rowCount:updated.length};
   }
-  if(previous&&query.startsWith('SELECT * FROM kb_')&&query.includes('NOT published AND cleanup_status')){
+  if(previous&&query.startsWith('SELECT * FROM kb_')&&query.includes('ORDER BY id LIMIT 32')){
    return {rows:[{...previous.build,published:false,status:'superseded'}],rowCount:1};
   }
   if(previous&&query.startsWith('SELECT c.point_id')){
-   expect(query).toContain("lb.config_hash=$2 AND lb.source_revision=$3");
+   expect(query).toContain("lb.snapshot #>> '{target,connectionId}'=$3");
+   expect(query).toContain("lb.snapshot #>> '{target,database}'=$4");
+   expect(query).toContain("lb.snapshot #>> '{target,collection}'=$5");
    expect(query).toContain("lb.status IN ('pending','indexing','ready')");
    if(sourceType==='content_asset')expect(query).toContain("lb.status='failed' AND lb.planned AND lb.cleanup_status<>'ready' AND live.index_status='ready'");
-   expect(values).toEqual([previous.build.id,previous.build.config_hash,source.revision]);
-   const protectedIds=new Set(values[1]===build.config_hash?stored.map(row=>row.point_id):[]);
-   const rows=previous.pointIds.filter(id=>!protectedIds.has(id)).map(point_id=>({point_id}));
+   const target=previous.build.snapshot.target;
+   expect(values).toEqual([previous.build.id,expect.any(Number),target.connectionId,target.database,target.collection]);
+   const sameTarget=JSON.stringify(target)===JSON.stringify(snapshot.target);
+   const protectedIds=new Set(sameTarget?stored.map(row=>row.point_id):[]);
+   const rows=previous.pointIds.map((point_id,ordinal)=>({point_id,ordinal,removable:!protectedIds.has(point_id)}))
+    .filter(row=>row.ordinal>Number(values[1])).slice(0,128);
    return {rows,rowCount:rows.length};
   }
   if(query.startsWith('SELECT 1 FROM kb_')||query.startsWith('SELECT * FROM kb_')||query.startsWith('UPDATE kb_')||['BEGIN','COMMIT','ROLLBACK'].includes(query))return {rows:[],rowCount:0};
@@ -257,7 +262,8 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
  await f.run();
  expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toHaveLength(changeSection?1:0);
  expect(f.stored.map(row=>row.point_id).filter(id=>first.pointIds.includes(id))).toHaveLength(changeSection?3:4);
- expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith(changeSection?[first.pointIds[2]]:[],{signal:expect.any(AbortSignal)});
+ if(changeSection)expect(f.deletePoints).toHaveBeenCalledExactlyOnceWith([first.pointIds[2]],{signal:expect.any(AbortSignal)});
+ else expect(f.deletePoints).not.toHaveBeenCalled();
  if(changeSection)expect(f.embedding).toHaveBeenCalledWith(expect.objectContaining({indexing:requested.indexing}));
 });
 

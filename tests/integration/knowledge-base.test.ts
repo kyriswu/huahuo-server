@@ -24,6 +24,11 @@ import {RagQueryService,ragImageKey,type RagImageRequest} from '../../src/module
 import {RagIngestionRepository} from '../../src/modules/rag/repository.js';
 import {RagIngestionJobs} from '../../src/modules/rag/jobs.js';
 import {LocalStorageAdapter,storageFor} from '../../src/modules/storage/port.js';
+import {transaction} from '../../src/modules/identity/store.js';
+import {auditKbPage,type AuditCursor,type ExternalPoint} from '../../src/modules/kb/consistency.js';
+import {createMilvusInspection} from '../../src/integrations/search-index/milvus-inspection.js';
+import {repairKbSource} from '../../src/modules/kb/consistency-repair.js';
+import {kbSourceProgress,kbTaskBacklog} from '../../src/modules/kb/source-status.js';
 import {listPublishedBuilds} from '../../src/modules/kb/read.js';
 import {SearchQueryTiming} from '../../src/modules/rag/query-timing.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
@@ -841,7 +846,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assertAssetConsistency(id,scope.userId,body,updated.parts.raw!.partRevisionId);
  });
  it.each([false,true])('RAG plan: records why a URL-only asset can publish without points (resume=%s)',async resume=>{
-  const {contentAsset}=await create('https://reference.test/document');
+  const {scope,contentAsset}=await create('https://reference.test/document');
   const id=contentAsset.contentAssetId,index=mockKnowledgeIndex(),embedding=vi.fn(deps.embedding);
   if(resume)await root.query(`UPDATE kb_content_asset_hybrid_builds SET planned=true,status='indexing' WHERE source_id=$1`,[id]);
   await runContentAsset(id,new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding}));
@@ -849,6 +854,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect(index.points.size).toBe(0);
   expect((await root.query(`SELECT planned,chunk_count,published,empty_plan_reason FROM kb_content_asset_hybrid_builds
    WHERE source_id=$1`,[id])).rows).toEqual([{planned:true,chunk_count:0,published:true,empty_plan_reason:'no_model_input'}]);
+  expect(await kbSourceProgress(pool,config,{type:'content_asset',id,userId:scope.userId}))
+   .toMatchObject({state:'empty_index',plannedPoints:0,committedReadyPoints:0});
  });
  it('RAG plan: a missing keyword chunk leaves text ingestion failed and invisible',async()=>{
   const {scope}=await fixture();
@@ -1028,6 +1035,204 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect(embeddings.mock.calls).toHaveLength(before);
   expect(await matches(['link'])).toEqual([current.contentAssetId,legacy.contentAssetId].sort());
  });
+ it('RAG audit: delayed cleanup preserves a shared point across different configuration hashes on one target',async()=>{
+  const {scope,contentAsset}=await create('retentionneedle current evidence'),id=contentAsset.contentAssetId;
+  const build=await runContentAsset(id),retired=randomUUID(),hash='c'.repeat(64);
+  await root.query(`INSERT INTO kb_content_asset_hybrid_builds(id,source_type,source_id,source_revision,user_id,task_id,
+   content_hash,config_hash,snapshot,status,planned,chunk_count)
+   SELECT $2,source_type,source_id,source_revision,user_id,task_id,content_hash,$3,
+    jsonb_set(snapshot,'{configHash}',to_jsonb($3::text)),'superseded',true,chunk_count
+   FROM kb_content_asset_hybrid_builds WHERE id=$1`,[build.id,retired,hash]);
+  await root.query(`INSERT INTO kb_content_asset_hybrid_chunks(build_id,ordinal,point_id,source_start,source_end,core_start,
+   core_end,section_id,input_hash,token_count,content_hash,char_count,index_status)
+   SELECT $2,ordinal,point_id,source_start,source_end,core_start,core_end,section_id,input_hash,token_count,content_hash,char_count,index_status
+   FROM kb_content_asset_hybrid_chunks WHERE build_id=$1`,[build.id,retired]);
+  await transaction(pool,tx=>indexing.scheduleCleanup(tx,scope,id));
+  await runAssetCleanup(scope.userId);
+  expect((await queries.query(scope,{query:'retentionneedle',documentKey:id,mode:'keyword'})).results[0]?.documentKey).toBe(id);
+  expect((await root.query('SELECT cleanup_status FROM kb_content_asset_hybrid_builds WHERE id=$1',[retired])).rows[0]?.cleanup_status).toBe('ready');
+ });
+ it('RAG audit: pages independent evidence and protects a recoverable point',async()=>{
+  const {scope}=await fixture(false);
+  const settings={...config,kb:{...config.kb,contentAssetCollection:'audit_'+randomUUID().replaceAll('-','')}};
+  const repo=new ContentAssetService(pool,settings.appTokenSecret!,settings),index=mockKnowledgeIndex();
+  const worker=new ContentAssetIndexJobs(wp,{...workerConfig,kb:settings.kb},{...deps,index:()=>index});
+  const save=(raw:string)=>repo.createContentAsset(scope,{title:'Audit fixture',parts:{raw}},randomUUID());
+  const missing=await save('audit missing'),wrong=await save('audit wrong'),pending=await save('audit in flight');
+  const first=await runContentAsset(missing.contentAssetId,worker),other=await runContentAsset(wrong.contentAssetId,worker);
+  const unowned=await latest(pending.contentAssetId),retired=randomUUID();
+  const point=(buildId:string)=>root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[buildId]).then(r=>r.rows[0]!.point_id);
+  await root.query(`INSERT INTO kb_content_asset_hybrid_builds(id,source_type,source_id,source_revision,user_id,task_id,
+   content_hash,config_hash,snapshot,status,updated_at)
+   SELECT $2,source_type,source_id,$4,user_id,$3,content_hash,config_hash,snapshot,'superseded',now()-interval '2 hours'
+   FROM kb_content_asset_hybrid_builds WHERE id=$1`,[first.id,retired,randomUUID(),randomUUID()]);
+  const copy=(buildId:string,pointId:string)=>root.query(`INSERT INTO kb_content_asset_hybrid_chunks(build_id,ordinal,point_id,source_start,
+   source_end,core_start,core_end,input_hash,token_count,content_hash,char_count,index_status)
+   SELECT $2,ordinal,$3,source_start,source_end,core_start,core_end,input_hash,token_count,content_hash,char_count,'ready'
+   FROM kb_content_asset_hybrid_chunks WHERE build_id=$1`,[first.id,buildId,pointId]);
+  await copy(unowned.id,'protected-fixture');await copy(retired,'retired-fixture');
+  const wrongId=await point(other.id),missingId=await point(first.id);
+  const rows:ExternalPoint[]=[{chunk_id:wrongId,source_id:wrong.contentAssetId,user_id:randomUUID()},
+   ...['protected-fixture','retired-fixture','untracked-fixture'].map(chunk_id=>({chunk_id}))];
+  rows.sort((a,b)=>String(a.chunk_id).localeCompare(String(b.chunk_id)));
+  const inspect={
+   lookup:async(ids:readonly string[])=>rows.filter(row=>ids.includes(String(row.chunk_id))),
+   page:async(after:string|undefined,limit:number)=>rows.filter(row=>!after||String(row.chunk_id)>after).slice(0,limit),
+  };
+  try{
+   const findings=[];
+   let next:AuditCursor|undefined;
+   for(let round=0;round<8;round++){
+    const page=await auditKbPage(pool,'content_asset',first.snapshot,inspect,next,1);
+    findings.push(...page.findings);
+    next=page.next??undefined;
+    if(!next)break;
+   }
+   expect(next).toBeUndefined();
+   expect(findings).toEqual(expect.arrayContaining([
+    expect.objectContaining({pointId:missingId,reason:'missing',buildId:first.id}),
+    expect.objectContaining({pointId:wrongId,reason:'metadata',fields:expect.arrayContaining(['user_id'])}),
+    {pointId:'protected-fixture',reason:'protected'},{pointId:'retired-fixture',reason:'retired'},{pointId:'untracked-fixture',reason:'untracked'},
+   ]));
+   expect(findings).toHaveLength(5);
+   const selector={type:'content_asset' as const,id:pending.contentAssetId,userId:scope.userId};
+   expect(await kbSourceProgress(pool,settings,selector)).toMatchObject({state:'awaiting_index',taskState:'queued',waitingSeconds:expect.any(Number)});
+   expect(await kbTaskBacklog(pool)).toContainEqual(expect.objectContaining({kind:'kb.content-asset-index',state:'queued',oldestAgeSeconds:expect.any(Number)}));
+   await root.query('UPDATE kb_content_asset_hybrid_builds SET task_id=$2 WHERE id=$1',[unowned.id,randomUUID()]);
+   expect(await kbSourceProgress(pool,settings,selector)).toMatchObject({state:'stranded',taskState:null});
+   await root.query("UPDATE content_asset_parts SET content_markdown='damaged' WHERE content_asset_id=$1 AND part='raw'",[wrong.contentAssetId]);
+   const damaged={...selector,id:wrong.contentAssetId};
+   expect(await kbSourceProgress(pool,settings,damaged,{verifyBody:true})).toMatchObject({canonical:'damaged'});
+   await expect(repairKbSource(pool,settings,damaged,{buildId:other.id,revision:other.source_revision},{inspect,apply:true,index:()=>index}))
+    .rejects.toThrow('KB_BODY_CHANGED');
+  }finally{await worker.close();}
+ });
+ it('RAG audit: resumes a committed batch after a lost acknowledgement without embedding it again',async()=>{
+  const f=await create('ackneedle retained evidence'),build=await latest(f.contentAsset.contentAssetId);
+  const memory=mockKnowledgeIndex(),model=kbEmbedding(config,build.snapshot),embed=vi.fn(async(texts:string[])=>model.embed(texts));
+  let dropped=false;
+  const writer=new ContentAssetIndexJobs(wp,workerConfig,{
+   embedding:()=>({...model,model:build.snapshot.embedding!.model,dimensions:1024,embed}),
+   index:()=>({...memory,upsert:async (...args:Parameters<HybridIndex['upsert']>)=>{
+    await memory.upsert(...args);
+    if(!dropped){dropped=true;throw new Error('TEST_INDEX_ACK_LOST');}
+   }}),
+   inspect:()=>({close:async()=>{},lookup:async ids=>ids.flatMap(id=>{
+    const row=memory.points.get(id);
+    return row?[{chunk_id:id,user_id:row.userId,source_id:row.sourceId,build_id:row.assetMetadata?.buildId}]:[];
+   })}),
+  });
+  try{
+   const attempt=await claimTask(build.task_id);
+   await expect(writer.execute(attempt)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE'});
+   expect(await engine.fail(attempt,'KB_INDEX_PARTIAL_FAILURE',true)).toBe(true);
+   await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[build.task_id]);
+   await runBuild(build,writer);
+   expect(embed).toHaveBeenCalledTimes(1);
+   expect((await root.query('SELECT published,status FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0]).toEqual({published:true,status:'ready'});
+  }finally{await writer.close();}
+ });
+ it('RAG audit: confirms an acknowledged delete before replaying cleanup after a lost response',async()=>{
+  const {scope,contentAsset}=await create('cleanupneedle retired evidence'),id=contentAsset.contentAssetId;
+  const memory=mockKnowledgeIndex();
+  const deletePoints=vi.fn(async (ids:readonly string[])=>{
+   await memory.deletePoints(ids);throw new Error('TEST_DELETE_ACK_LOST');
+  });
+  const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,
+   index:()=>({...memory,deletePoints}),
+   inspect:()=>({close:async()=>{},lookup:async ids=>ids.filter(point=>memory.points.has(point)).map(chunk_id=>({chunk_id}))}),
+  });
+  try{
+   const build=await runContentAsset(id,worker);
+   await assets.deleteContentAsset(scope,id,contentAsset.etag,randomUUID());
+   const {id:taskId}=(await root.query<{id:string}>(
+    "SELECT id FROM tasks WHERE user_id=$1 AND kind='kb.content-asset-cleanup' AND state='queued'",[scope.userId])).rows[0]!;
+   const attempt=await claimTask(taskId);
+   await expect(worker.executeCleanup(attempt)).rejects.toThrow('TEST_DELETE_ACK_LOST');
+   expect(memory.points.size).toBe(0);
+   expect(await engine.fail(attempt,'TEST_DELETE_ACK_LOST',true)).toBe(true);
+   await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[taskId]);
+   const retry=await claimTask(taskId),result=await worker.executeCleanup(retry);
+   expect(await engine.finish(retry,result.digest,result.bytes)).toBe(true);
+   expect(deletePoints).toHaveBeenCalledTimes(1);
+   expect((await root.query('SELECT cleanup_status FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0]?.cleanup_status).toBe('ready');
+  }finally{await worker.close();}
+ });
+ it.skipIf(process.env.TEST_MILVUS_MODE!=='local')('RAG audit: real Milvus pages points and restores a scoped publication idempotently',async()=>{
+  const {scope}=await fixture(false);
+  const settings={...config,kb:{...config.kb,contentAssetCollection:'audit_real_'+randomUUID().replaceAll('-','')}};
+  const repo=new ContentAssetService(pool,settings.appTokenSecret!,settings);
+  const worker=new ContentAssetIndexJobs(wp,{...workerConfig,kb:settings.kb},deps);
+  const content=await repo.createContentAsset(scope,{title:'repair',parts:{raw:'repairneedle canonical evidence'}},randomUUID());
+  const neighbor=await repo.createContentAsset(scope,{title:'neighbor',parts:{raw:'other canonical evidence'}},randomUUID());
+  const build=await runContentAsset(content.contentAssetId,worker);
+  await runContentAsset(neighbor.contentAssetId,worker);
+  const inspect=createMilvusInspection(config.milvus,build.snapshot),index=requireIndexKind(factory(build.snapshot),'hybrid');
+  const source={type:'content_asset' as const,id:content.contentAssetId,userId:scope.userId};
+  const selection={buildId:build.id,revision:build.source_revision};
+  const pointId=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!.point_id;
+  const model=kbEmbedding(config,build.snapshot),embed=vi.fn(async (texts:string[])=>model.embed(texts));
+  const embedding=()=>({...model,model:build.snapshot.embedding!.model,dimensions:1024,embed});
+  const query=new RagQueryService(pool,settings,{index:factory});
+  try{
+   const page=await auditKbPage(pool,'content_asset',build.snapshot,inspect,{},1);
+   expect(page).toMatchObject({expected:1,observed:1,findings:[]});
+   expect(page.next).toBeTruthy();
+   expect(await auditKbPage(pool,'content_asset',build.snapshot,inspect,page.next!,1)).toMatchObject({expected:1,observed:1,findings:[],next:null});
+   await index.deletePoints([pointId]);
+   expect((await auditKbPage(pool,'content_asset',build.snapshot,inspect)).findings).toEqual([{reason:'missing',pointId,buildId:build.id}]);
+   expect(await repairKbSource(pool,settings,source,selection,{inspect,index:factory})).toMatchObject({detected:1,remaining:1,rewritten:0});
+   expect(embed).not.toHaveBeenCalled();
+   await expect(repairKbSource(pool,settings,source,{...selection,revision:randomUUID()},{inspect,index:factory,embedding,apply:true}))
+    .rejects.toMatchObject({code:'KB_REPAIR_PUBLICATION_CHANGED'});
+   await expect(repairKbSource(pool,settings,source,selection,{inspect,apply:true,embedding,index:snapshot=>{
+    const real=requireIndexKind(factory(snapshot),'hybrid');
+    return {...real,upsert:async (...args:Parameters<HybridIndex['upsert']>)=>{await real.upsert(...args);throw new Error('TEST_REPAIR_ACK_LOST');}};
+   }})).rejects.toThrow('KB_REPAIR_WRITE_INCOMPLETE');
+   expect(await repairKbSource(pool,settings,source,selection,{inspect,index:factory,embedding,apply:true}))
+    .toMatchObject({detected:0,rewritten:0,remaining:0,indexState:'verified'});
+   const [restored]=await inspect.lookup([pointId]);
+   await index.updateAssetMetadata!([pointId],{assetKind:'image',createdAt:Number(restored?.created_at),updatedAt:Number(restored?.updated_at),buildId:build.id});
+   expect((await auditKbPage(pool,'content_asset',build.snapshot,inspect)).findings).toEqual([{reason:'metadata',pointId,buildId:build.id,fields:['asset_kind']}]);
+   expect(await repairKbSource(pool,settings,source,selection,{inspect,index:factory,embedding,apply:true})).toMatchObject({detected:1,rewritten:0,metadataOnly:1,remaining:0});
+   expect(embed).toHaveBeenCalledTimes(1);
+   expect((await auditKbPage(pool,'content_asset',build.snapshot,inspect)).findings).toEqual([]);
+   expect((await query.query(scope,{query:'repairneedle',mode:'keyword',documentKey:content.contentAssetId})).results[0]).toMatchObject({documentKey:source.id,content:'repairneedle canonical evidence'});
+  }finally{await Promise.all([query.close(),index.close(),inspect.close(),worker.close()]);}
+ },30_000);
+ it.skipIf(process.env.TEST_MILVUS_MODE!=='local').each(['bm25','sparse-v1'] as const)(
+  'RAG audit: restores a document in the %s layout from its saved canonical source',async indexLayout=>{
+   const {scope,workspaceId}=await fixture();
+   const settings={...config,kb:{...config.kb,indexLayout,documentCollection:'audit_doc_'+randomUUID().replaceAll('-','')}};
+   const service=new TextIngestionService(pool,settings);
+   const workload=new TextIngestionJobs(wp,{...workerConfig,kb:settings.kb},{index:factory});
+   const document=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'docaudit retained canonical text'},randomUUID());
+   const task=(await root.query<{current_task_id:string}>('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[document.id])).rows[0]!;
+   try{
+    const attempt=await claimTask(task.current_task_id),result=await workload.execute(attempt);
+    expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
+    const build=(await root.query<KbBuild>('SELECT * FROM kb_document_keyword_builds WHERE source_id=$1',[document.id])).rows[0]!;
+    const index=requireIndexKind(factory(build.snapshot),'keyword'),inspect=createMilvusInspection(config.milvus,build.snapshot);
+    const selector={type:'text' as const,id:document.id,userId:scope.userId,workspaceId};
+    const selection={buildId:build.id,revision:build.source_revision};
+    const embedding=vi.fn(()=>{throw new Error('TEST_KEYWORD_EMBEDDING');});
+    const query=new RagQueryService(pool,settings,{index:factory});
+    try{
+     const id=(await root.query<{point_id:string}>('SELECT point_id FROM kb_document_keyword_chunks WHERE build_id=$1',[build.id])).rows[0]!.point_id;
+     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([]);
+     await index.deletePoints([id]);
+     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([{reason:'missing',pointId:id,buildId:build.id}]);
+     expect(await repairKbSource(pool,settings,selector,selection,{inspect,index:factory,embedding,apply:true}))
+      .toMatchObject({rewritten:1,remaining:0});
+     expect(embedding).not.toHaveBeenCalled();
+     expect((await auditKbPage(pool,'file',build.snapshot,inspect)).findings).toEqual([]);
+     expect((await query.query(scope,{query:'docaudit',sourceType:'file'})).results[0]).toMatchObject({documentKey:document.id,sourceType:'text'});
+     expect(await kbSourceProgress(pool,settings,selector,{verifyBody:true})).toMatchObject({state:'published',canonical:'valid'});
+     await root.query("UPDATE workspaces SET state='disabled' WHERE id=$1",[workspaceId]);
+     expect(await kbSourceProgress(pool,settings,selector)).toMatchObject({state:'revoked'});
+    }finally{await Promise.all([query.close(),index.close(),inspect.close()]);}
+   }finally{await workload.close();}
+  },30_000);
  it('deletion filters in-flight and future hits and cleanup protects no deleted points',async()=>{
   const f=await create();await runContentAsset(f.contentAsset.contentAssetId);await assets.deleteContentAsset(f.scope,f.contentAsset.contentAssetId,f.contentAsset.etag,randomUUID());
   expect((await queries.query(f.scope,{query:'MVCC',documentKey:f.contentAsset.contentAssetId})).results).toEqual([]);

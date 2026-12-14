@@ -93,7 +93,7 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
    return {rows:[],rowCount:updated.length};
   }
   else if (sql.startsWith('UPDATE kb_') || sql.startsWith('SELECT 1 FROM kb_') ||
-    sql.includes("NOT published AND cleanup_status") || ['BEGIN','COMMIT','ROLLBACK'].includes(sql)) {
+    sql.includes('ORDER BY id LIMIT 32') || ['BEGIN','COMMIT','ROLLBACK'].includes(sql)) {
    // Only the changed chunk was pending. No old point needs physical cleanup.
   } else throw new Error('UNEXPECTED_SQL: '+sql);
   return {rows,rowCount:rows.length};
@@ -117,7 +117,9 @@ it('fetches one full body during a resumed build and skips no-op updates of hist
  expect(sql.filter(s=>s.includes('AS has_content'))).toHaveLength(5);
  expect(embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual([chunks[3]?.embeddingText]);
  expect(sql.some(s=>s.includes("SET published=true,status='ready'"))).toBe(true);
- expect(sql.find(s=>s.includes('SET published=false,status=$4'))).toContain('AND (published OR status IS DISTINCT FROM $4)');
+ const retirement=sql.find(s=>s.includes('SET published=false,status=$4'));
+ expect(retirement).toContain('AND (published OR status IS DISTINCT FROM $4)');
+ expect(retirement).toContain('AND $7::uuid IS NULL');
 });
 
 it.each([

@@ -48,12 +48,14 @@ type BuildLookup = {
 );
 
 export const documentSourceTypes = ['file', 'text'] as const;
-const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.user_id=b.user_id AND w.state='ready'
+export const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.user_id=b.user_id AND w.state='ready'
   LEFT JOIN rag_ingestion_versions v ON b.source_type='file' AND v.id=b.source_id AND v.user_id=b.user_id AND v.workspace_id=b.workspace_id AND v.content_hash=b.source_revision AND v.active AND v.deleted_at IS NULL AND v.status='SUCCEEDED'
   LEFT JOIN text_ingestion_jobs j ON b.source_type='text' AND j.id=b.source_id AND j.created_by=b.user_id AND j.workspace_id=b.workspace_id AND j.content_hash=b.source_revision AND j.ingest_status='success'`;
-const visibleDocument = '(v.id IS NOT NULL OR j.id IS NOT NULL)';
+export const visibleDocument = '(v.id IS NOT NULL OR j.id IS NOT NULL)';
 const maxAssetRecallIds = 256;
 const currentAsset = "asset.state='active' AND asset.processing_status='ready'";
+export const assetJoins = `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id AND ${currentAsset}
+  JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision`;
 
 function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
   const { folderIds, sourceKinds, tagIds, assetKinds, from, to, timeField } = filters ?? {};
@@ -138,10 +140,7 @@ export async function listPublishedBuilds(
       scope.userId, isAsset ? ['content_asset'] : documentSourceTypes, input.documentKey ?? null, keys,
       target.collection, target.database, target.connectionId, indexLayout ?? null, keys.length,
     ];
-    let sourceJoin = isAsset
-      ? `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id AND ${currentAsset}
-         JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision`
-      : documentJoins;
+    let sourceJoin = isAsset ? assetJoins : documentJoins;
     if (isAsset) sourceJoin += assetFilterSql(input.filters, values);
     if (pointIds) {
       sourceJoin += ` JOIN ${chunks} c ON c.build_id=b.id AND c.index_status='ready' AND c.point_id=ANY($4::text[])`;

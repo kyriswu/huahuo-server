@@ -71,7 +71,9 @@ Outbox 的两项 Gauge 与任务积压共用同一快照，按环境和服务取
 
 资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。RAG 查询日志使用 `event="rag.query.finished"`，按 `sourceType` 区分资产和资料。资产列表入口加 `entry="content_asset_search"`，同样记录状态码、分阶段耗时、重排降级、已读回源字节和限制原因。日志中的 `recall` 记录索引范围、轮次、累计请求的候选位和停止原因。累计候选位包含扩窗请求的重复前缀。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
 
-资产分块计划提交后记录 `event="rag.index.planned"`，其中 `chunkCount` 是总分块数，`reusedChunkCount` 是从已发布索引复用的分块数。恢复已有分块计划时沿用原先这条记录。用同一 `traceId` 查找 Worker 的 `event="http.client.completed"` 和 `dependency="embedding"`。其中 `inputChunkCount` 是该次百炼文档请求送出的分块数，重试各记一次。这些计数与正文分离，便于查阅。
+资产分块计划提交后记录 `event="rag.index.planned"`，其中 `chunkCount` 是总分块数，`reusedChunkCount` 是从已发布索引复用的分块数。恢复已有分块计划时沿用原先这条记录。用同一 `traceId` 查找 Worker 的 `event="http.client.completed"` 和 `dependency="embedding"`。其中 `inputChunkCount` 是该次百炼文档请求送出的分块数，重试各记一次。重试会强一致读取尚未在 PG 确认的点，已存在且归属吻合的点继续确认。
+
+运维命令 `rag:consistency` 以 `runId` 关联 `rag.audit.page`、`rag.audit.source`、`rag.audit.backlog`、`rag.repair.review` 和 `rag.repair.finished` 的本次观察。分页报告含目标、扫描数量及逐页异常，不能把不同续跑或重复观察直接当成错误率。查特定构建用单来源状态和修复预演。查队列延迟用 `rag.audit.backlog` 中按任务类型的 `oldestAgeSeconds` 和 `oldestDueSeconds`。逐点 ID 仅用于操作报告，不进入指标标签。 [RAG 对账与恢复](../runbooks/milvus.md#rag-索引对账与单来源恢复)
 
 stream kind 为 node_status/document_trial/state；HTTP 200 下的 document_trial failed/cancelled 仍按 error/cancelled 结束。状态流与 Agent 原生模型输出流是不同指标族，不拿状态首事件当 LLM 首文本。
 
