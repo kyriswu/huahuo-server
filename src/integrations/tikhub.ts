@@ -2,7 +2,7 @@ import { identifyPlatform, isPlatformShortHost, LinkError, type LinkProvider, ty
 import { articleNodes } from '../lib/link-extraction/wechat.js';
 import { ServiceHttpClient, readJsonResponse } from './http-client.js';
 import { tikHubPaths as paths, type RecordCall } from './link-resolution/catalog.js';
-import { access, mapBilibili, mapDouyin, mapNote, object, partSources, string } from './link-resolution/normalize.js';
+import { access, list, mapBilibili, mapDouyin, mapNote, object, partSources, string } from './link-resolution/normalize.js';
 import { localWorkId } from './link-resolution/work-id.js';
 
 // TikHub wraps platform responses. A successful (billable) lookup can still be
@@ -11,19 +11,23 @@ function unwrap(value: unknown) {
   const data = object(value);
   access(data);
   if (data.filter_detail != null && Object.keys(object(data.filter_detail)).length ||
-      data.success === false || data.code !== undefined && data.code !== 0 && data.code !== 200) {
+      data.ok === false || data.success === false || data.code !== undefined && data.code !== 0 && data.code !== 200) {
     throw new LinkError('LINK_ACCESS_UNKNOWN');
   }
   return data.data ?? value;
 }
 
 async function noteResult(value: unknown, expected?: string) {
-  const rows = (Array.isArray(value) ? value : [value]).map(object);
-  const notes = rows.flatMap(row => Array.isArray(row.note_list) ? row.note_list.map(object) : [row]);
-  const note = expected ? notes.find(item => item.id === expected) : notes.length === 1 ? notes[0] : undefined;
-  const id = string(note?.id);
-  if (!note || !/^[a-f\d]{24}$/iu.test(id)) throw new LinkError('LINK_ACCESS_UNKNOWN');
-  // The unified App V2 response already contains the streams. No second request.
+  const items = list(object(value).items).map(object);
+  const item = expected ? items.find(row => row.id === expected) : items.length === 1 ? items[0] : undefined;
+  const card = object(item?.note_card);
+  const id = string(card.note_id);
+  if (!item || item.id !== id || !/^[a-f\d]{24}$/iu.test(id)) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  access(item);
+  const note = {
+    ...card, id, video_info_v2:card.video,
+    images_list:list(card.image_list).map(object).map(image => ({url:string(image.url_default) || string(image.url)})),
+  };
   return mapNote([{note_list:[note]}], id, async () => [note]);
 }
 
@@ -77,7 +81,8 @@ export class TikHubAdapter implements LinkProvider {
       return {title:string(article.title),nodes:articleNodes(html)};
     }
     const id = await localWorkId(platform,original,signal,this.fetchImpl);
-    const short = isPlatformShortHost(platform,new URL(original).hostname);
+    const source = new URL(original);
+    const short = isPlatformShortHost(platform,source.hostname);
     if (!id && !short) throw new LinkError('LINK_ACCESS_UNKNOWN');
     if (platform === 'douyin') {
       const data = object(id
@@ -88,7 +93,11 @@ export class TikHubAdapter implements LinkProvider {
       return mapDouyin(data,work);
     }
     if (platform === 'xiaohongshu') {
-      return noteResult(await this.request(paths.xiaohongshu,id ? {note_id:id} : {share_text:original},signal),id);
+      // Web V3 can recover the share token from a short link even when its ID is already known.
+      const params: Record<string,string> = id && !short ? {note_id:id} : {share_text:original};
+      const token = source.searchParams.get('xsec_token');
+      if (!short && token) params.xsec_token = token;
+      return noteResult(await this.request(paths.xiaohongshu,params,signal),id);
     }
     if (!id) throw new LinkError('LINK_ACCESS_UNKNOWN');
     const data = object(await this.request(paths.bilibili,{bv_id:id},signal));
