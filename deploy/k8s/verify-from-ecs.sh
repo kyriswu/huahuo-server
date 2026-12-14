@@ -256,7 +256,8 @@ if [[ -n "$rollout" ]]; then
     verification_args+=(--automatic-migrations "$automatic_migrations")
   fi
   if [[ -n "$approval" ]]; then
-    verification_args+=(--membership-maintenance --rollout-timeout 300)
+    maintenance_migrations=$(jq -ec '.maintenanceMigrations' <<<"$prepared_state")
+    verification_args+=(--maintenance-migrations "$maintenance_migrations" --rollout-timeout 300)
   fi
 fi
 
@@ -294,7 +295,9 @@ failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
 if [[ -n "$approval" ]]; then
-  jq -se 'length == 1 and (.[0] | .database == "complete" and .deployments == "complete" and .lastApplied == 30)' \
+  maintenance_target=$(jq -e '.[-1]' <<<"$maintenance_migrations")
+  jq -se --argjson target "$maintenance_target" \
+    'length == 1 and (.[0] | .database == "complete" and .deployments == "complete" and .lastApplied == $target)' \
     "$failure_report" >/dev/null
 fi
 if [[ -n "$rollout" ]]; then

@@ -48,15 +48,20 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
     require(isinstance(migrations, list) and all(valid(MIGRATION, item) for item in migrations))
     require(not migrations or set(SERVICES[:-1]).issubset(services))
     automatic_migrations = []
+    maintenance_migrations = []
     if maintenance:
         rollout = plan.get("rollout", {})
-        require(sha != state["sha"] and plan.get("id") == "20261210-independent-membership-redemption"
-                and rollout.get("mode") == "maintenance" and rollout.get("pendingPrerequisites", []) == []
-                and plan.get("compatibility") == {"database": False, "api": False, "tasks": True, "configuration": True}
-                and set(services) == set(SERVICES[:-1])
-                and migrations == ["0028_rename_membership_grants.sql", "0029_independent_redemption_codes.sql",
-                                   "0030_admin_redemption_codes.sql"]
-                and plan["database"].get("preflightSql") == "scripts/release/changes/20261210-independent-membership-redemption/preflight-db.sql")
+        plan_id = plan.get("id")
+        approved_plans = json.loads(Path(__file__).with_name("test-maintenance-plans.json").read_text())
+        approved = approved_plans.get(plan_id) if isinstance(plan_id, str) else None
+        require(sha != state["sha"] and approved is not None
+                and isinstance(rollout, dict) and rollout.get("mode") == "maintenance"
+                and rollout.get("pendingPrerequisites", []) == []
+                and plan.get("compatibility") == {
+                    "database": False, "api": approved["apiCompatible"], "tasks": True, "configuration": True}
+                and set(services) == set(SERVICES[:-1]) and migrations == approved["migrations"]
+                and plan["database"].get("preflightSql") == f"scripts/release/changes/{plan_id}/preflight-db.sql")
+        maintenance_migrations = [int(item[:4]) for item in migrations]
     elif "rollout" in plan:
         rollout = plan["rollout"]
         compatibility = plan.get("compatibility")
@@ -80,7 +85,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
         if change["operation"] != "remove" or change["required"]:
             require(all(item == "migrate" or item in services for item in targets))
     return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "automaticMigrations": automatic_migrations,
-            "checkExternal": bool(dependencies),
+            "maintenanceMigrations": maintenance_migrations, "checkExternal": bool(dependencies),
             "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
 
 

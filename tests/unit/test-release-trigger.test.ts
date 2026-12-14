@@ -102,6 +102,27 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     expect(formatTestReleaseSummary({ ...decision, reason: 'maintenance-approval-required', targetSha: target, deploy: false }))
       .toContain('等待维护窗口');
   });
+  it('approves the exact RAG maintenance plan and refuses changes to its scope', async () => {
+    const id = '20261214-rag-file-version-order';
+    const plan = { ...readyPlan(), id, services: ['worker', 'scheduler', 'api-server', 'admin'],
+      compatibility: { ...readyPlan().compatibility, database: false },
+      rollout: { mode: 'maintenance', impact: 'old writers', steps: 'drain', recovery: 'check ledger' },
+      database: { migrations: ['0046_kb_empty_plan_reason.sql', '0047_rag_file_source_versions.sql'],
+        preflightSql: `scripts/release/changes/${id}/preflight-db.sql` } };
+    const readiness = (candidate: unknown) => readTestReleaseReadiness(target, async () => planContent(candidate));
+    await expect(readiness(plan)).resolves.toMatchObject({ maintenanceTarget: 47, automaticReleaseReady: false });
+    for (const changed of [
+      { ...plan, id: 'other-release' },
+      { ...plan, services: [...plan.services.slice(0, -1), 'h5'] },
+      { ...plan, database: { ...plan.database, preflightSql: 'other.sql' } },
+      { ...plan, database: { ...plan.database, migrations: [...plan.database.migrations, '0048_unapproved.sql'] } },
+      { ...plan, rollout: { ...plan.rollout, pendingPrerequisites: ['pause external clients'] } },
+    ]) {
+      const result = await readiness(changed);
+      expect(result.automaticReleaseReady).toBe(false);
+      expect(result).not.toHaveProperty('maintenanceTarget');
+    }
+  });
   it('shows the exact incompatible areas and waits for outstanding prerequisites', async () => {
     const plan = { ...readyPlan(), rollout: { mode: 'staged', impact: 'old clients', steps: 'phase 2', recovery: 'keep phase 1',
       pendingPrerequisites: ['确认仍受支持的客户端'] } };
