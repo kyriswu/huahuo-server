@@ -44,12 +44,17 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | 指标 | 标签 | 口径 |
 | --- | --- | --- |
 | task_processing_attempts_total | kind, result | finish/fail 事务成功提交后本次处理尝试的 success/failure；不等于唯一任务完成数 |
-| task_recovery_failures_total | 无 | 恢复路径观察到的不变量失败次数，可能重复观察同一任务 |
+| task_recovery_failures_total | 无 | 单任务恢复失败次数，覆盖锁等待超时和任务状态异常。同一任务可能跨轮计数 |
 | task_terminal_total | kind, state | 已提交的 succeeded/failed/cancelled 终态变更，各终态一次 |
 | task_terminal_duration_seconds | kind, state | 数据库时钟计算任务创建至终态耗时，包含排队与重试 |
 | task_pending | queue | 到期可调度的 queued/retry_scheduled 数；不含运行中、外部等待、未来重试 |
 | task_oldest_waiting_seconds | queue | 上述任务中最早 available_at 至今的等待；重试从本次可执行时间算起；空队列为零 |
 | task_backlog_observed_timestamp_seconds | queue | 最近一次成功数据库快照的 Unix 时间；没有成功快照时无序列 |
+| task_outbox_due | 无 | 当前可领取的 Outbox 数量，包含已到期的待投递和租约过期的投递 |
+| task_outbox_oldest_due_seconds | 无 | 最早可领取的 Outbox 等待时间。待投递从可执行时间计算，过期投递从租约到期计算。空队列为零 |
+| task_outbox_dispatch_total | queue, result | 每次投递尝试记录 `success`、`publish_failed` 或 `confirm_failed`。确认写入异常或租约已换手均记为 `confirm_failed` |
+| task_stage_duration_seconds | queue, stage | `outbox` 为到期至 Scheduler 领取，`redis_wait` 为首次入队至 BullMQ 开始处理，`execution` 为实际领取的 Worker 尝试及收尾 |
+| task_worker_slots | queue, state | 各 Worker 上正在处理的 BullMQ 工作数 `active` 和已校验的并发配置 `capacity` |
 | rag_stage_duration_seconds | stage | auth/pg_scope/index_ready/embedding/index_search/pg_hydrate/rerank/pg_recheck 各实际阶段 |
 | rag_operations_total | operation, outcome | 查询入口使用 `content_asset_query` 或 `file_query`，模型尝试使用 `embedding_attempt`，结果为 `success` 或 `failure`。文档查询覆盖文件及独立文本。 |
 | rag_operation_duration_seconds | operation, outcome | 对应查询/嵌入尝试耗时；不能把查询和内部嵌入次数相加当作用户检索次数 |
@@ -60,6 +65,8 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | stream_events_total | kind | 流结束时汇总传输层已接收的数据事件数；不含心跳 |
 
 Task 延后继续、回滚、未知外部结果不伪造处理完成；重试尝试可以先失败、最终成功。终态分布的时间窗不是同一批创建任务的成功率。kind/queue 为代码中的受控枚举。队列 Gauge 为共享 PG 快照，多 Scheduler 用 max；Counter 才按副本 sum(rate(...))。快照最多每 10 秒刷新，结合抓取周期存在正常延迟。
+
+Outbox 的两项 Gauge 与任务积压共用同一快照，按环境和服务取 max。Worker 执行槽按实例求和。Redis 排队只统计首次消费且成功领取的任务，跨节点时钟倒序的样本跳过。声纹的 PostgreSQL 直领路径记录执行耗时。
 
 资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。资产查询日志使用 `event="rag.query.finished"` 和 `sourceType="content_asset"`，包含状态码、分阶段耗时和现有重排降级情况。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
 
