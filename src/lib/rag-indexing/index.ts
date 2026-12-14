@@ -1,6 +1,6 @@
 import type { TokenCounter } from '../document-processing/types.js';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { runIndexOperation } from '../search-index/operation.js';
+import { MAX_INDEX_OPERATION_TIMEOUT_MS, runIndexOperation } from '../search-index/operation.js';
 
 /** The adapter returns vectors in input order. Provider-specific index fields
  * must be checked and normalized by the embedding adapter before returning. */
@@ -92,7 +92,7 @@ function settings(options: IndexOptions | undefined, tokenizer: TokenCounter): S
   return {
     batchSize: integer(options?.batchSize, 16, 1, 512),
     concurrency: integer(options?.concurrency, 2, 1, 32),
-    timeoutMs: integer(options?.timeoutMs, 30_000, 1, 300_000),
+    timeoutMs: integer(options?.timeoutMs, 30_000, 1, MAX_INDEX_OPERATION_TIMEOUT_MS),
     maxRetries: integer(options?.maxRetries, 2, 0, 5),
     maxEmbeddingTokens: integer(options?.maxEmbeddingTokens, tokenizer.maxInputTokens, 1, tokenizer.maxInputTokens),
   };
@@ -244,7 +244,7 @@ export async function deleteVectors(adapter: BoundVectorStoreAdapter, selector: 
     if (!scope || typeof scope !== 'object' || Array.isArray(scope) || !Object.keys(scope).length || Object.entries(scope).some(([key, value]) => !key.trim() || !['string', 'number', 'boolean'].includes(typeof value) || (typeof value === 'number' && !Number.isFinite(value)) || (typeof value === 'string' && !value.trim()))) throw new IndexingError('INDEX_DELETE_SELECTOR_INVALID');
     frozen = Object.freeze({ scope: Object.freeze({ ...scope }) });
   }
-  const config: Settings = { batchSize: integer(options.batchSize, 128, 1, 512), concurrency: 1, timeoutMs: integer(options.timeoutMs, 30_000, 1, 300_000), maxRetries: integer(options.maxRetries, 2, 0, 5), maxEmbeddingTokens: 1 };
+  const config: Settings = { batchSize: integer(options.batchSize, 128, 1, 512), concurrency: 1, timeoutMs: integer(options.timeoutMs, 30_000, 1, MAX_INDEX_OPERATION_TIMEOUT_MS), maxRetries: integer(options.maxRetries, 2, 0, 5), maxEmbeddingTokens: 1 };
   const attempts = { count: 0 };
   try {
     if (frozen.ids) {

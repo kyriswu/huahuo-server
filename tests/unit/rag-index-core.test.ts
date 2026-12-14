@@ -42,7 +42,7 @@ describe('independent RAG indexing library', () => {
   });
 
   it.each([
-    { batchSize: 0 }, { concurrency: 0 }, { maxRetries: 6 }, { timeoutMs: 0 }, { maxEmbeddingTokens: 9 },
+    { batchSize: 0 }, { concurrency: 0 }, { maxRetries: 6 }, { timeoutMs: 0 }, { timeoutMs: 600_001 }, { maxEmbeddingTokens: 9 },
   ])('rejects invalid bounded settings %j', async options => {
     const deps = dependencies({ options });
     await expect(indexChunks([record('a')], deps)).rejects.toMatchObject({ code: 'INDEX_OPTIONS_INVALID' });

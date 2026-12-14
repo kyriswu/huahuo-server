@@ -7,9 +7,10 @@ import { indexChunks, type BoundVectorStoreAdapter, type EmbeddingAdapter, type 
 import { indexKeywordChunks } from '../../lib/search-index/keyword-indexing.js';
 import { requireIndexKind } from '../../lib/search-index/factory.js';
 import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
-import { splitKnowledgeContent,type KbDraft } from './split.js';
+import { embeddingText,splitKnowledgeContent } from './split.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
-import { createBuild,sourceContent,sourceState } from './repository.js';
+import { createBuild,persistedPlanState,sourceContent,sourceState } from './repository.js';
+import { identifyChunks,matchesStoredChunk,type StoredChunk } from './plan.js';
 import { tablesForSource,type KbBuild,type KbSource,type KbSnapshot,type KbSourceType } from './types.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { logAssetIndexPlan } from '../../observability/telemetry.js';
@@ -17,7 +18,6 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import {withKbSourceLock,type KbSourceLock} from './source-lock.js';
 export class KbJobError extends Error{constructor(readonly code:string,readonly retryable=true){super(code);}}
 export interface KbDependencies {index?:IndexFactory;embedding?:(snapshot:KbSnapshot)=>EmbeddingAdapter;tokenizer?:(snapshot:KbSnapshot)=>Promise<TokenCounter>;}
-interface StoredChunk{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string;}
 const chunkWriteBatchSize=256;
 export class KnowledgeIndexJobs {
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){}
@@ -113,46 +113,53 @@ export class KnowledgeIndexJobs {
     if(index){
      const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
-     let drafts:KbDraft[]|undefined;
+     const {chunks:drafts,structure}=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,...(tokenizer?{tokenizer}:{})});
+     // A zero-row build needs positive evidence from the source after model input normalization.
+     const emptyReason=!drafts.length&&sourceType==='content_asset'&&!embeddingText(source.content,[]).trim()?'no_model_input':null;
+     if(!drafts.length&&!emptyReason)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
+     const plan=identifyChunks(build,drafts);
      const retired=build.status==='deleted'||build.cleanup_status==='ready';
-     if(!build.planned||retired){
-      const plan=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,...(tokenizer?{tokenizer}:{})});
-      drafts=plan.chunks;
-      const occurrences=new Map<string,number>();
+     const resuming=build.planned&&!retired;
+     if(resuming&&build.chunk_count!==plan.length)throw new KbJobError('KB_PLAN_CHANGED',false);
+     if(!resuming){
       let reusedChunkCount=0;
       await lock.transaction(async tx=>{await check(tx);
        if(retired)await tx.query(`DELETE FROM ${chunks} WHERE build_id=$1`,[id]);
-       for(let offset=0;offset<plan.chunks.length;offset+=chunkWriteBatchSize){
+       for(let offset=0;offset<plan.length;offset+=chunkWriteBatchSize){
         signal.throwIfAborted();
-        const batch=plan.chunks.slice(offset,offset+chunkWriteBatchSize).map(draft=>{
-         const k=draft.contentHash+draft.inputHash;const occurrence=occurrences.get(k)??0;occurrences.set(k,occurrence+1);
-         return {draft,pointId:digest(JSON.stringify([source.type,source.id,build.snapshot.pointIdentityHash??build.config_hash,k,occurrence]))};
-        });
+        const batch=plan.slice(offset,offset+chunkWriteBatchSize);
         // EXISTS keeps both the lookup input and result bounded even when many
         // historical builds reference the same reusable point.
         // An unpublished asset build may already have lost points to cleanup.
-        const publishedAsset=sourceType==='content_asset'?" AND b.published AND b.status='ready'":'';
-        const reusable=new Set((mode==='hybrid'||build.snapshot.indexLayout==='sparse-v1')?(await tx.query<{point_id:string}>(`SELECT requested.point_id FROM unnest($1::text[]) AS requested(point_id)
+        const assetProof=sourceType==='content_asset'?" AND b.published AND b.status='ready' AND c.input_hash=requested.input_hash":'';
+        const reusable=new Set((mode==='hybrid'||build.snapshot.indexLayout==='sparse-v1')?(await tx.query<{point_id:string}>(`SELECT requested.point_id
+         FROM unnest($1::text[],$5::text[],$6::text[]) AS requested(point_id,content_hash,input_hash)
          WHERE EXISTS(SELECT 1 FROM ${chunks} c JOIN ${builds} b ON b.id=c.build_id
-          WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4 AND b.cleanup_status<>'ready'${publishedAsset})`,
-         [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash])).rows.map(row=>row.point_id):[]);
+          WHERE c.point_id=requested.point_id AND c.index_status='ready' AND b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4
+           AND b.cleanup_status<>'ready' AND c.content_hash=requested.content_hash${assetProof})`,
+         [batch.map(row=>row.pointId),source.id,source.userId,build.config_hash,batch.map(row=>row.draft.contentHash),batch.map(row=>row.draft.inputHash)])).rows.map(row=>row.point_id):[]);
         reusedChunkCount+=reusable.size;
         const values:unknown[]=[];
         const records=batch.map(({draft,pointId})=>{
          const fields=[id,draft.ordinal,pointId,draft.start,draft.end,draft.contentHash,draft.charCount,reusable.has(pointId)?'ready':'pending',...(sourceType==='content_asset'?[draft.coreStart,draft.coreEnd,draft.sectionId,draft.inputHash,draft.tokenCount]:[])];
          const start=values.length;values.push(...fields);return '('+fields.map((_,i)=>'$'+(start+i+1)).join(',')+')';
         });
-        await tx.query(`INSERT INTO ${chunks}(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status${sourceType==='content_asset'?',core_start,core_end,section_id,input_hash,token_count':''}) VALUES ${records.join(',')} ON CONFLICT(build_id,ordinal) DO NOTHING`,values);
+        const inserted=await tx.query(`INSERT INTO ${chunks}(build_id,ordinal,point_id,source_start,source_end,content_hash,char_count,index_status${sourceType==='content_asset'?',core_start,core_end,section_id,input_hash,token_count':''}) VALUES ${records.join(',')} ON CONFLICT(build_id,ordinal) DO NOTHING`,values);
+        if(inserted.rowCount!==batch.length)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
        }
-       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',cleanup_status='pending',toc=$3::jsonb,toc_status='ready',updated_at=now() WHERE id=$1`,[id,plan.chunks.length,JSON.stringify(plan.structure?.toc??[])]);
+       await tx.query(`UPDATE ${builds} SET planned=true,chunk_count=$2,status='indexing',cleanup_status='pending',toc=$3::jsonb,toc_status='ready',updated_at=now()${sourceType==='content_asset'?',empty_plan_reason=NULL':''} WHERE id=$1`,[id,plan.length,JSON.stringify(structure?.toc??[])]);
       });
-      if(sourceType==='content_asset')logAssetIndexPlan(plan.chunks.length,reusedChunkCount,attempt.task.trace_id);
+      if(sourceType==='content_asset')logAssetIndexPlan(plan.length,reusedChunkCount,attempt.task.trace_id);
      }
-     const rows=(await this.pool.query<StoredChunk>(`SELECT * FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' ORDER BY ordinal`,[id])).rows;
-     if(mode==='hybrid'&&rows.length&&!drafts){
-      drafts=(await splitKnowledgeContent(source.content,mode,{format:source.format,tokenizer:tokenizer!,signal})).chunks;
-      if(drafts.length!==build.chunk_count)throw new KbJobError('KB_PLAN_CHANGED',false);
-     }
+     // Ready rows are part of a resumed plan's evidence, including reused points.
+     const rows=(await this.pool.query<StoredChunk>(`SELECT ordinal,point_id,source_start,source_end,content_hash,index_status${sourceType==='content_asset'?',input_hash':''}
+      FROM ${chunks} WHERE build_id=$1 ${resuming?'':"AND index_status<>'ready'"} ORDER BY ordinal LIMIT $2`,[id,plan.length+1])).rows;
+     if(resuming&&rows.length!==plan.length)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
+     const pending=rows.flatMap(row=>{
+      const expected=plan[row.ordinal];
+      if(!expected||!matchesStoredChunk(row,expected,mode==='hybrid'))throw new KbJobError('KB_PLAN_CHANGED',false);
+      return row.index_status==='ready'?[]:[expected];
+     });
      await lock.transaction(check);
      // Keep waiting for acknowledged vector writes even if the batch loop is
      // cancelled. A sent RPC may commit after its caller stops waiting.
@@ -160,41 +167,44 @@ export class KnowledgeIndexJobs {
      const write=(p:Promise<void>)=>{writes.add(p);void p.finally(()=>writes.delete(p)).catch(()=>{});return p;};
      let items:IndexItemResult[]=[];
      try{
-      if(mode==='hybrid'&&rows.length){
+      if(mode==='hybrid'&&pending.length){
        const hybrid=requireIndexKind(index,'hybrid');
-       const records=rows.map(row=>{
-        const draft=drafts?.[row.ordinal];
-        if(!draft||draft.ordinal!==row.ordinal||draft.contentHash!==row.content_hash)throw new KbJobError('KB_PLAN_CHANGED',false);
-        return {id:row.point_id,embeddingText:draft.embeddingText,metadata:{content:draft.content}};
-       });
+       const records=pending.map(({draft,pointId})=>({id:pointId,embeddingText:draft.embeddingText,metadata:{content:draft.content}}));
        const embedder=this.dependencies.embedding?.(build.snapshot)??kbEmbedding(this.config,build.snapshot);
        const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:async(vs,o)=>write(hybrid.upsert(vs.map(v=>({id:v.id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:String(v.metadata.content),embedding:v.embedding,...(assetMetadata?{assetMetadata}:{})})),o)),delete:async(selector,options)=>{if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');await index.deletePoints(selector.ids,options);}};
        items=(await indexChunks(records,{embeddingAdapter:embedder,tokenizer:tokenizer!,vectorStoreAdapter:store,signal,options:{...build.snapshot.indexing,maxEmbeddingTokens:tokenizer!.maxInputTokens}})).items;
       }else if(mode==='keyword'){
        const keyword=requireIndexKind(index,'keyword');
-       const points=rows.map(row=>({id:row.point_id,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:source.content.slice(row.source_start,row.source_end)}));
+       const points=pending.map(({draft,pointId})=>({id:pointId,sourceId:source.id,sourceType:source.type,userId:source.userId,...(source.workspaceId?{workspaceId:source.workspaceId}:{}),content:draft.content}));
        items=await indexKeywordChunks(points,{upsert:(rows,o)=>write(keyword.upsert(rows,o))},{...build.snapshot.indexing,maxContentChars:build.snapshot.rules.maxChars,signal});
       }
      }finally{await Promise.allSettled([...writes]);}
      const indexedIds=items.filter(item=>item.status==='indexed').map(item=>item.id);
      await lock.transaction(async tx=>{
       await check(tx);
-      if(indexedIds.length)await tx.query(`UPDATE ${chunks} SET index_status='ready' WHERE build_id=$1 AND point_id=ANY($2::text[])`,[id,indexedIds]);
+      if(indexedIds.length){
+       const updated=await tx.query(`UPDATE ${chunks} SET index_status='ready' WHERE build_id=$1 AND point_id=ANY($2::text[])`,[id,indexedIds]);
+       if(updated.rowCount!==indexedIds.length)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
+      }
      });
      const failed=items.filter(item=>item.status==='failed');
      if(failed.length)throw new KbJobError('KB_INDEX_PARTIAL_FAILURE',mode==='keyword'||failed.every(item=>item.retryable));
      if(assetMetadata){
       const state=await transaction(this.pool,tx=>sourceState(tx,build,false,'status'));
       if(state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
-      if(state.assetMetadata&&(rows.length!==(drafts?.length??build.chunk_count)||build.planned
+      if(state.assetMetadata&&(pending.length!==plan.length||build.planned
        ||state.assetMetadata.updatedAt!==assetMetadata.updatedAt||state.assetMetadata.assetKind!==assetMetadata.assetKind)){
        await this.updateMetadata(requireIndexKind(index,'hybrid'),id,{...state.assetMetadata,buildId:id},signal);
       }
      }
      await lock.transaction(async tx=>{await check(tx);
-      const incomplete=await tx.query(`SELECT 1 FROM ${chunks} WHERE build_id=$1 AND index_status<>'ready' LIMIT 1`,[id]);if(incomplete.rowCount)throw new KbJobError('KB_INDEX_INCOMPLETE');
+      const persisted=await persistedPlanState(tx,sourceType,id);
+      // The primary key makes ordinals unique. Count and both endpoints prove there are no gaps.
+      if(!persisted?.planned||persisted.chunk_count!==plan.length||persisted.total!==plan.length
+       ||(plan.length>0&&(persisted.first!==0||persisted.last!==plan.length-1)))throw new KbJobError('KB_PLAN_INCOMPLETE',false);
+      if(persisted.ready!==plan.length)throw new KbJobError('KB_INDEX_INCOMPLETE');
       await tx.query(`UPDATE ${builds} SET published=false,status='superseded',updated_at=now() WHERE source_type=$1 AND source_id=$2 AND published AND id<>$3`,[source.type,source.id,id]);
-      await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now() WHERE id=$1`,[id]);
+      await tx.query(`UPDATE ${builds} SET published=true,status='ready',cleanup_status='pending',error_code=NULL,updated_at=now()${sourceType==='content_asset'?',empty_plan_reason=$2':''} WHERE id=$1`,sourceType==='content_asset'?[id,emptyReason]:[id]);
       await this.lease(tx,attempt);
      });
     }else await lock.transaction(check);

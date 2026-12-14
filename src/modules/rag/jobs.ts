@@ -7,8 +7,7 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { StoragePort } from '../storage/port.js';
 import { transaction } from '../identity/store.js';
 import { digest as sha256 } from '../../lib/crypto.js';
-import type { KbDependencies } from '../kb/jobs.js';
-import { KnowledgeIndexJobs } from '../kb/jobs.js';
+import { KbJobError, KnowledgeIndexJobs, type KbDependencies } from '../kb/jobs.js';
 import { KbSourceLockError } from '../kb/source-lock.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
 import { readingToc } from '../../lib/document-processing/toc.js';
@@ -119,7 +118,7 @@ export class RagIngestionJobs {
       if(error instanceof ParserExecutionDeferred)throw error;
       const mapped = error instanceof RagJobError ? error
         : error instanceof DocumentPreparationError || error instanceof ManagedExtractionError || error instanceof EmbeddingError
-          || error instanceof SearchIndexError || error instanceof KbSourceLockError
+          || error instanceof SearchIndexError || error instanceof KbSourceLockError || error instanceof KbJobError
           ? new RagJobError(error.code,error.message,error.retryable,{cause:error})
           : new RagJobError('RAG_INGEST_FAILED',error instanceof Error?error.message:'RAG ingestion failed',true,{cause:error});
       const retired=await transaction(this.pool,async tx=>{

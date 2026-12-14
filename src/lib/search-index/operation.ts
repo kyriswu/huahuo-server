@@ -1,3 +1,5 @@
+export const MAX_INDEX_OPERATION_TIMEOUT_MS = 600_000;
+
 /** Bound the caller's wait and propagate cancellation through to the adapter. */
 export async function runIndexOperation<T>(
   operation: (signal: AbortSignal) => Promise<T>, timeoutMs: number, timeoutError: Error, parent?: AbortSignal,

@@ -33,7 +33,7 @@ import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {knowledgeIndex,type IndexFactory} from '../../src/modules/kb/profile.js';
 import {requireIndexKind} from '../../src/lib/search-index/factory.js';
-import type {KeywordIndex,KeywordPoint,RecallHit,SearchOptions} from '../../src/lib/search-index/types.js';
+import type {HybridIndex,KeywordIndex,KeywordPoint,RecallHit,SearchOptions} from '../../src/lib/search-index/types.js';
 import {buildApiServer} from '../../src/apps/api-server.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
@@ -536,6 +536,101 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await runBuild(retry,jobs);
   await assertAssetConsistency(id,scope.userId,body,retry.source_revision);
  },20_000);
+ it.each(['removed chunk','ordinal gap'] as const)('RAG plan: %s blocks publication and preserves the prior build',async damage=>{
+  const {scope,contentAsset}=await create('prior release evidence'),id=contentAsset.contentAssetId;
+  const prior=await runContentAsset(id);
+  await assets.updateContentAsset(scope,id,{parts:{raw:'candidate release evidence'}},contentAsset.etag,randomUUID());
+  const next=await latest(id),index=mockKnowledgeIndex();
+  const upsert:HybridIndex['upsert']=async(points,options)=>{
+   await index.upsert(points,options);
+   const changed=damage==='removed chunk'
+    ? await root.query('DELETE FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[next.id])
+    : await root.query('UPDATE kb_content_asset_hybrid_chunks SET ordinal=7 WHERE build_id=$1',[next.id]);
+   expect(changed.rowCount).toBe(1);
+  };
+  const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert})});
+  await expect(worker.execute(await claimTask(next.task_id))).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
+  expect(index.points.size).toBe(1);
+  expect((await root.query('SELECT published,status FROM kb_content_asset_hybrid_builds WHERE id=$1',[prior.id])).rows)
+   .toEqual([{published:true,status:'ready'}]);
+  expect((await root.query('SELECT published,status,error_code FROM kb_content_asset_hybrid_builds WHERE id=$1',[next.id])).rows)
+   .toEqual([{published:false,status:'failed',error_code:'KB_PLAN_INCOMPLETE'}]);
+  expect((await queries.query(scope,{query:'candidate release',documentKey:id,mode:'keyword'})).results).toEqual([]);
+ });
+ it.each(['pending','ready'] as const)('RAG plan: checks the persisted model input of %s chunks on retry',async status=>{
+  const {scope,contentAsset}=await create('modeldelta\n\nmodelbeta\n\nmodelgamma'),id=contentAsset.contentAssetId;
+  const build=await latest(id),attempt=await claimTask(build.task_id),index=mockKnowledgeIndex();
+  const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding:snapshot=>{
+   const adapter=kbEmbedding(config,snapshot);
+   const embed=vi.fn((texts:string[])=>adapter.embed(texts))
+    .mockRejectedValueOnce(Object.assign(new Error('TEST_EMBED_RETRY'),{retryable:true}));
+   return {...adapter,embed};
+  }});
+  await expect(failing.execute(attempt)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
+  expect(await engine.fail(attempt,'KB_INDEX_PARTIAL_FAILURE',true)).toBe(true);
+  const change=await root.query(`UPDATE kb_content_asset_hybrid_chunks SET input_hash=$2 WHERE build_id=$1 AND index_status=$3`,
+   [build.id,createHash('sha256').update('same body with different embedding context').digest('hex'),status]);
+  expect(change.rowCount).toBeGreaterThan(0);
+  const priorPoints=index.points.size;
+  const embedding=vi.fn(deps.embedding);
+  const retry=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding});
+  await expect(retry.execute(await claimTask(build.task_id))).rejects.toMatchObject({code:'KB_PLAN_CHANGED',retryable:false});
+  expect(embedding).not.toHaveBeenCalled();
+  expect(index.points.size).toBe(priorPoints);
+  expect(await latest(id)).toMatchObject({published:false,status:'failed'});
+  expect((await queries.query(scope,{query:'modeldelta',documentKey:id,mode:'keyword'})).results).toEqual([]);
+ });
+ it('RAG plan: re-embeds a reusable point when its stored input evidence has drifted',async()=>{
+  const {scope,contentAsset}=await create('phaseanchor\n\nphaseold'),id=contentAsset.contentAssetId;
+  const prior=await runContentAsset(id);
+  const {rows:[anchor]}=await root.query<{point_id:string}>(`UPDATE kb_content_asset_hybrid_chunks SET input_hash=$2
+   WHERE build_id=$1 AND ordinal=0 RETURNING point_id`,[prior.id,createHash('sha256').update('wrong context').digest('hex')]);
+  const oldPoints=await readAssetPoints(id,scope.userId);
+  expect(oldPoints.map(point=>point.pointId)).toContain(anchor?.point_id);
+  const body='phaseanchor\n\nphasenew';
+  const updated=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
+  const embed=vi.fn((texts:string[])=>kbEmbedding(config,prior.snapshot).embed(texts));
+  const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),embed})});
+  await runContentAsset(id,worker);
+  expect(embed.mock.calls.flatMap(([texts])=>texts.map(text=>text.trim())).sort()).toEqual(['phaseanchor','phasenew']);
+  expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toContain(anchor?.point_id);
+  await assertAssetConsistency(id,scope.userId,body,updated.parts.raw!.partRevisionId);
+ });
+ it.each([false,true])('RAG plan: records why a URL-only asset can publish without points (resume=%s)',async resume=>{
+  const {contentAsset}=await create('https://reference.test/document');
+  const id=contentAsset.contentAssetId,index=mockKnowledgeIndex(),embedding=vi.fn(deps.embedding);
+  if(resume)await root.query(`UPDATE kb_content_asset_hybrid_builds SET planned=true,status='indexing' WHERE source_id=$1`,[id]);
+  await runContentAsset(id,new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding}));
+  expect(embedding).not.toHaveBeenCalled();
+  expect(index.points.size).toBe(0);
+  expect((await root.query(`SELECT planned,chunk_count,published,empty_plan_reason FROM kb_content_asset_hybrid_builds
+   WHERE source_id=$1`,[id])).rows).toEqual([{planned:true,chunk_count:0,published:true,empty_plan_reason:'no_model_input'}]);
+ });
+ it('RAG plan: a missing keyword chunk leaves text ingestion failed and invisible',async()=>{
+  const {scope}=await fixture();
+  const source=await new TextIngestionService(pool,config).create(scope,{source_type:'MANUAL_INPUT',raw_content:'keyword integrity evidence'},randomUUID());
+  const {current_task_id:taskId}=(await root.query<{current_task_id:string}>(
+   'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!;
+  const index=mockKnowledgeIndex().keyword;
+  const upsert:KeywordIndex['upsert']=async(points,options)=>{
+   await index.upsert(points,options);
+   const removed=await root.query(`DELETE FROM kb_document_keyword_chunks WHERE build_id IN
+    (SELECT id FROM kb_document_keyword_builds WHERE source_id=$1)`,[source.id]);
+   expect(removed.rowCount).toBe(1);
+  };
+  const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert})});
+  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,text);
+  try{
+   const attempt=await claimTask(taskId);
+   await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
+   expect(await worker.fail(attempt,'KB_PLAN_INCOMPLETE',false)).toBe(true);
+   expect((await root.query('SELECT ingest_status,error_msg FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows)
+    .toEqual([{ingest_status:'failed',error_msg:'KB_PLAN_INCOMPLETE'}]);
+   expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1',[source.id])).rows)
+    .toEqual([{published:false}]);
+   expect((await queries.query(scope,{query:'keyword integrity',sourceType:'file',documentKey:source.id})).results).toEqual([]);
+  }finally{await text.close();}
+ });
  it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
   const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
   const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;

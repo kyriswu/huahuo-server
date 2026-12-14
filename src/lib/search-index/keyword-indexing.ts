@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { IndexItemResult, IndexOptions } from '../rag-indexing/index.js';
 import type { KeywordPoint, KeywordIndex } from './types.js';
-import { runIndexOperation } from './operation.js';
+import { MAX_INDEX_OPERATION_TIMEOUT_MS, runIndexOperation } from './operation.js';
 
 /** Model-free, bounded keyword writes. Business persistence is the caller's responsibility. */
 export async function indexKeywordChunks(
@@ -11,7 +11,7 @@ export async function indexKeywordChunks(
   const { batchSize=32, concurrency=2, timeoutMs=30_000, maxRetries=2, maxContentChars, signal } = options;
   signal?.throwIfAborted();
   if (!Number.isInteger(batchSize) || batchSize<1 || batchSize>512 || !Number.isInteger(concurrency) || concurrency<1 || concurrency>32
-    || !Number.isInteger(timeoutMs) || timeoutMs<1 || !Number.isInteger(maxRetries) || maxRetries<0 || maxRetries>5
+    || !Number.isInteger(timeoutMs) || timeoutMs<1 || timeoutMs>MAX_INDEX_OPERATION_TIMEOUT_MS || !Number.isInteger(maxRetries) || maxRetries<0 || maxRetries>5
     || (maxContentChars!==undefined && (!Number.isSafeInteger(maxContentChars) || maxContentChars<1))) {
     throw new Error('KB_KEYWORD_OPTIONS_INVALID');
   }

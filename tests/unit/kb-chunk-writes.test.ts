@@ -29,7 +29,9 @@ vi.mock('pg',async importOriginal=>{
 vi.mock('../../src/modules/kb/repository.js',async importOriginal=>({
  ...await importOriginal<typeof import('../../src/modules/kb/repository.js')>(),sourceContent:vi.fn(),sourceState:vi.fn(),
 }));
-vi.mock('../../src/modules/kb/split.js',()=>({splitKnowledgeContent:vi.fn()}));
+vi.mock('../../src/modules/kb/split.js',async importOriginal=>({
+ ...await importOriginal<typeof import('../../src/modules/kb/split.js')>(),splitKnowledgeContent:vi.fn(),
+}));
 beforeEach(()=>vi.clearAllMocks());
 
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
@@ -67,8 +69,12 @@ function fixture(mode:IndexMode,options:{
  const reusable=new Set(previous
   ? previous.build.config_hash===build.config_hash&&previous.build.published?previous.pointIds:[]
   : options.reuse===false?[]:pointIds.filter((_,ordinal)=>ordinal===0||ordinal===256));
- const stored:Array<{ordinal:number;point_id:string;source_start:number;source_end:number;content_hash:string;index_status:string}>=options.planned
-  ? [drafts.at(-1)!].map(draft=>({ordinal:options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[draft.ordinal]!,source_start:draft.start,source_end:draft.end,content_hash:options.changedHash?'changed':draft.contentHash,index_status:'pending'})):[];
+ const stored=options.planned?drafts.map((draft,i)=>{
+  const last=i===drafts.length-1;
+  return {ordinal:last&&options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[i]!,
+   source_start:draft.start,source_end:draft.end,content_hash:last&&options.changedHash?'changed':draft.contentHash,
+   input_hash:mode==='hybrid'?draft.inputHash:undefined,index_status:last?'pending':'ready'};
+ }):[];
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
   if(query.includes('FROM kb_')&&query.includes('AND task_id=$4'))return {rows:[build],rowCount:1};
@@ -81,7 +87,8 @@ function fixture(mode:IndexMode,options:{
    reuses.push(values);
    expect(query).toContain("c.index_status='ready'");expect(query).toContain("b.cleanup_status<>'ready'");
    expect(query).toContain('b.source_id=$2 AND b.user_id=$3 AND b.config_hash=$4');
-   if(sourceType==='content_asset')expect(query).toContain("AND b.published AND b.status='ready'");
+   expect(query).toContain('c.content_hash=requested.content_hash');
+   if(sourceType==='content_asset')expect(query).toContain("AND b.published AND b.status='ready' AND c.input_hash=requested.input_hash");
    return {rows:(values[0] as string[]).filter(id=>reusable.has(id)).map(point_id=>({point_id})),rowCount:0};
   }
   if(query.startsWith('INSERT INTO kb_')){
@@ -90,12 +97,26 @@ function fixture(mode:IndexMode,options:{
    const width=mode==='hybrid'?13:8;
    for(let offset=0;offset<values.length;offset+=width){
     const row=values.slice(offset,offset+width);
-    stored.push({ordinal:Number(row[1]),point_id:String(row[2]),source_start:Number(row[3]),source_end:Number(row[4]),content_hash:String(row[5]),index_status:String(row[7])});
+    stored.push({ordinal:Number(row[1]),point_id:String(row[2]),source_start:Number(row[3]),source_end:Number(row[4]),
+     content_hash:String(row[5]),input_hash:mode==='hybrid'?String(row[11]):undefined,index_status:String(row[7])});
    }
    return {rows:[],rowCount:values.length/width};
   }
-  if(query.startsWith('SELECT * FROM kb_')&&query.includes("index_status<>'ready'"))return {rows:stored.filter(row=>row.index_status!=='ready'),rowCount:stored.length};
-  if(query.startsWith('UPDATE kb_')&&query.includes("SET index_status='ready'"))for(const row of stored)if((values[1] as string[]).includes(row.point_id))row.index_status='ready';
+  if(query.startsWith('SELECT ordinal,point_id,source_start,source_end,content_hash,index_status')){
+   const rows=query.includes("index_status<>'ready'")?stored.filter(row=>row.index_status!=='ready'):stored;
+   return {rows,rowCount:rows.length};
+  }
+  if(query.includes('SET planned=true,chunk_count=$2')){
+   build.planned=true;
+   build.chunk_count=Number(values[1]);
+  }
+  if(query.includes('SELECT b.planned,b.chunk_count'))return {rows:[{planned:build.planned,chunk_count:build.chunk_count,
+   total:stored.length,ready:stored.filter(row=>row.index_status==='ready').length,first:stored[0]?.ordinal??null,last:stored.at(-1)?.ordinal??null}],rowCount:1};
+  if(query.startsWith('UPDATE kb_')&&query.includes("SET index_status='ready'")){
+   const ids=new Set(values[1] as string[]),updated=stored.filter(row=>ids.has(row.point_id));
+   for(const row of updated)row.index_status='ready';
+   return {rows:[],rowCount:updated.length};
+  }
   if(previous&&query.startsWith('SELECT * FROM kb_')&&query.includes('NOT published AND cleanup_status')){
    return {rows:[{...previous.build,published:false,status:'superseded'}],rowCount:1};
   }
@@ -139,7 +160,7 @@ it('batches repeated content asset chunks across boundaries while reusing only r
   expect(JSON.stringify(info.mock.calls)).not.toContain('Repeated paragraph.');
  }finally{await runtime.shutdown();}
  expect(f.reuses.map(values=>(values[0] as string[]).length)).toEqual([256,256,1]);
- expect(f.reuses.every(values=>values.slice(1).join('|')===`source|user|${f.build.config_hash}`)).toBe(true);
+ expect(f.reuses.every(values=>values.slice(1,4).join('|')===`source|user|${f.build.config_hash}`)).toBe(true);
  expect(f.inserts.map(values=>values.length/13)).toEqual([256,256,1]);
  expect(f.stored.map(row=>row.point_id)).toEqual(f.pointIds);expect(new Set(f.pointIds).size).toBe(513);
  const written=f.upsert.mock.calls.flatMap(([points])=>points.map(point=>point.id));
@@ -181,7 +202,7 @@ it('publishes both searchable paragraphs with exact source offsets and omits a b
  expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual(['正文\n\n','尾段']);
  expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual(['正文\n\n','尾段']);
  expect(f.stored.map(row=>row.ordinal)).toEqual([0,1]);
- expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
+ expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,null]);
 });
 
 it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publishes a body containing only a URL without embedding or upsert (%s)',async body=>{
@@ -191,7 +212,7 @@ it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publi
  expect(f.inserts).toHaveLength(0);
  expect(f.embed).not.toHaveBeenCalled();
  expect(f.upsert).not.toHaveBeenCalled();
- expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
+ expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,'no_model_input']);
  expect((await realDrafts(body,'keyword')).map(draft=>draft.content).join('')).toBe(body);
 });
 

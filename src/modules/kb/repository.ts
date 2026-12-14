@@ -5,7 +5,7 @@ import type { ContentStatus } from '../../contracts/content-status.js';
 import type { AppConfig } from '../../config/config.js';
 import { DOCUMENT_CANONICAL_MAX_BYTES } from '../../config/document-extraction.js';
 import { transaction, DomainError } from '../identity/store.js';
-import { tablesForSource, type KbBuild, type KbSnapshot, type KbSource } from './types.js';
+import { tablesForSource, type KbBuild, type KbSnapshot, type KbSource, type KbSourceType } from './types.js';
 import { digest } from '../../lib/crypto.js';
 import type { AssetIndexMetadata } from '../../lib/search-index/types.js';
 import { storageFor } from '../storage/port.js';
@@ -35,10 +35,19 @@ export async function createBuild(tx:Pick<pg.Client,'query'>,source:KbSource,tas
  document?[...fields,source.workspaceId]:fields)).rows[0]!;
  if(!row.published&&(row.status==='deleted'||row.cleanup_status==='ready')){
   await tx.query(`DELETE FROM ${chunks} WHERE build_id=$1`,[row.id]);
-  await tx.query(`UPDATE ${builds} SET planned=false,status='pending',cleanup_status='pending',chunk_count=0 WHERE id=$1`,[row.id]);
-  row.planned=false;row.status='pending';row.cleanup_status='pending';
+  await tx.query(`UPDATE ${builds} SET planned=false,status='pending',cleanup_status='pending',chunk_count=0${document?'':',empty_plan_reason=NULL'} WHERE id=$1`,[row.id]);
+  row.planned=false;row.status='pending';row.cleanup_status='pending';row.chunk_count=0;
  }
  return row;
+}
+export async function persistedPlanState(tx:Pick<pg.Client,'query'>,type:KbSourceType,id:string){
+ const {builds,chunks}=tablesForSource(type);
+ const {rows:[state]}=await tx.query<{planned:boolean;chunk_count:number;total:number;ready:number;first:number|null;last:number|null}>(`
+  SELECT b.planned,b.chunk_count,c.total,c.ready,c.first,c.last FROM ${builds} b CROSS JOIN LATERAL (
+   SELECT count(*)::int AS total,(count(*) FILTER (WHERE index_status='ready'))::int AS ready,
+    min(ordinal) AS first,max(ordinal) AS last FROM ${chunks} WHERE build_id=b.id
+  ) c WHERE b.id=$1`,[id]);
+ return state;
 }
 export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];

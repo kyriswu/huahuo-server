@@ -3,6 +3,7 @@ import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
 import { KnowledgeIndexJobs } from '../../src/modules/kb/jobs.js';
+import { identifyChunks } from '../../src/modules/kb/plan.js';
 import { kbTokenizer, snapshotForSource } from '../../src/modules/kb/profile.js';
 import { sourceState } from '../../src/modules/kb/repository.js';
 import { splitKnowledgeContent } from '../../src/modules/kb/split.js';
@@ -72,7 +73,9 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
   chunk_count:chunks.length, planned:true, toc_status:'ready', toc:[],
  };
  const attempt={task:{id:build.task_id,user_id:asset.user_id,workspace_id:null},owner:'worker',version:1,attempt:1} as Attempt;
- const pending=last ? [{ordinal:last.ordinal, point_id:'changed', content_hash:last.contentHash, index_status:'pending'}] : [];
+ const stored=identifyChunks(build,chunks).map(({draft,pointId})=>({ordinal:draft.ordinal,point_id:pointId,
+  source_start:draft.start,source_end:draft.end,content_hash:draft.contentHash,input_hash:draft.inputHash,
+  index_status:draft===last?'pending':'ready'}));
  const query=vi.fn(async (sql:string, values:unknown[]=[])=>{
   let rows:unknown[]=[];
   if (sql.includes('FROM content_assets asset')) {
@@ -81,7 +84,14 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
   } else if (sql.includes('FROM kb_content_asset_hybrid_builds WHERE id=$1') && sql.includes('AND task_id=$4')) rows=[build];
   else if (sql.startsWith('WITH locked AS MATERIALIZED')) rows=options.leaseLost ? [] : [attempt.task];
   else if (sql.startsWith('SELECT task_id FROM')) rows=[{task_id:build.task_id}];
-  else if (sql.startsWith('SELECT * FROM kb_content_asset_hybrid_chunks')) rows=pending;
+  else if (sql.startsWith('SELECT ordinal,point_id,source_start,source_end,content_hash,index_status')) rows=stored;
+  else if (sql.includes('SELECT b.planned,b.chunk_count')) rows=[{planned:true,chunk_count:build.chunk_count,total:stored.length,
+   ready:stored.filter(row=>row.index_status==='ready').length,first:stored[0]?.ordinal??null,last:stored.at(-1)?.ordinal??null}];
+  else if (sql.startsWith('UPDATE kb_')&&sql.includes("SET index_status='ready'")){
+   const updated=stored.filter(row=>(values[1] as string[]).includes(row.point_id));
+   for(const row of updated)row.index_status='ready';
+   return {rows:[],rowCount:updated.length};
+  }
   else if (sql.startsWith('UPDATE kb_') || sql.startsWith('SELECT 1 FROM kb_') ||
     sql.includes("NOT published AND cleanup_status") || ['BEGIN','COMMIT','ROLLBACK'].includes(sql)) {
    // Only the changed chunk was pending. No old point needs physical cleanup.

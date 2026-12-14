@@ -2,6 +2,7 @@ import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
 import {defaultTaskConcurrency} from '../tasks/task-policy.js';
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
+import {MAX_INDEX_OPERATION_TIMEOUT_MS} from '../../lib/search-index/operation.js';
 export type Category='asr'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 export const DRAIN_TIMEOUT_KEY='deployment.drainTimeoutMs';
 export const DEFAULT_DRAIN_TIMEOUT_MS=600000;
@@ -18,7 +19,7 @@ export const settings:SettingDefinition[]=[
  {key:'rag.searchConcurrency',category:'rag',label:'检索客户端并发上限',description:'每个缓存检索客户端的并发预算，不是集群总额度；旧请求完成后释放旧客户端。',type:'number',min:1,max:50,default:50,effect:'后续查询客户端，不中断执行中查询'},
  {key:'rag.embeddingBatchSize',category:'rag',label:'Embedding 索引批次',description:'资产索引单次百炼请求最多20条，构建快照会将较大配置限制为20。资料关键词模式不调用 Embedding。',type:'number',min:1,max:256,default:20,effect:'新索引构建快照'},
  {key:'rag.indexConcurrency',category:'rag',label:'索引批次并发',description:'单次索引构建中的批次并发，独立于 Worker 队列并发。',type:'number',min:1,max:16,default:2,effect:'新索引构建快照'},
- {key:'rag.embeddingTimeoutMs',category:'rag',label:'Embedding 超时（毫秒）',description:'索引构建和查询向量请求的执行时限。',type:'number',min:1000,max:600000,default:30000,effect:'新索引构建快照及后续查询'},
+ {key:'rag.embeddingTimeoutMs',category:'rag',label:'Embedding 超时（毫秒）',description:'索引构建和查询向量请求的执行时限。',type:'number',min:1000,max:MAX_INDEX_OPERATION_TIMEOUT_MS,default:30000,effect:'新索引构建快照及后续查询'},
  {key:'rag.embeddingMaxRetries',category:'rag',label:'Embedding 索引重试次数',description:'单批索引的额外尝试上限；查询保持现有不自动重试约定。',type:'number',min:0,max:5,default:2,effect:'新索引构建快照'},
  {key:'rag.rerankTimeoutMs',category:'rag',label:'重排请求超时（毫秒）',description:'已配置重排服务时使用的 HTTP 执行时限。',type:'number',min:1000,max:600000,default:30000,effect:'后续查询'},
  {key:'rag.contentAssetRerankBudgetMs',category:'rag',label:'资产重排等待预算（毫秒）',description:'超出预算沿用已授权召回顺序，不把等待预算当作服务调用超时。',type:'number',min:1,max:30000,default:200,effect:'后续资产查询'},
