@@ -4,7 +4,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
-import { AdminBanner, BannerItem, BannerSaveBody, type BannerSaveInput } from './model.js';
+import { AdminBanner, BannerDeleteBody, BannerItem, BannerSaveBody, type BannerDeleteInput, type BannerSaveInput } from './model.js';
 import { maxEncodedImageLength } from './image-limits.js';
 import type { HomeBanners } from './service.js';
 
@@ -38,4 +38,13 @@ export function registerHomeBannerAdminRoutes(app: FastifyInstance, banners: Hom
         413: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema },
     },
   }, async req => success(await banners.save(guard.scope(req), (req.params as { id: string }).id, req.body as BannerSaveInput, req.id), req.id));
+
+  app.delete<{ Params: { id: string }; Body: BannerDeleteInput }>(path + '/:id', {
+    onRequest: [guard.auth, guard.csrf],
+    schema: {
+      params: Type.Object({ id: Id }, Strict), body: BannerDeleteBody,
+      response: { 200: Envelope(Type.Object({ deleted: Type.Literal(true) }, Strict)),
+        400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema },
+    },
+  }, async req => success(await banners.remove(guard.scope(req), req.params.id, req.body.expectedRevision, req.id), req.id));
 }

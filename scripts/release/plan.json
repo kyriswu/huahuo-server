@@ -1,25 +1,28 @@
 {
   "version": 1,
-  "id": "20261214-task-scheduler-p1",
-  "baseRevision": "1584a8fe6873fc1353088e8e1691213414812846",
+  "id": "20261214-home-banner-deletion",
+  "baseRevision": "b5e1f78e8772be37f9a3738272365138ae9d7990",
   "services": [
     "worker",
-    "scheduler"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0044_home_banner_deletion.sql"],
+    "verifySql": "scripts/release/changes/20261214-home-banner-deletion/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/home-banners.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有任务表、投递状态和运行角色授权，无迁移或回填。"
+      "reason": "增加可空删除时间和轮播图停用约束。既有记录无需更新，运营主动删除时才写入删除时间。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/config.ts"
-    ]
+    "reviewedFiles": ["src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -34,9 +37,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 拿到锁后校验租约，领取时结束待确认投递。Scheduler 按到期时间投递并核对确认归属。",
-    "steps": "依次更新 Worker 和 Scheduler，核对数据库与 Redis、Worker 交接、入口就绪及逐角色镜像记录。",
-    "recovery": "保留上一成功版本镜像。按逐角色成功记录和在途任务状态复核后，通过测试发布入口恢复两个角色。"
+    "impact": "Admin 新增带版本核对的轮播图删除。App 首页接口沿用已上架筛选，回包结构无变化。迁移需要四个数据库运行角色交接。",
+    "steps": "复用现有配置，执行 0044 并核对删除标记及约束，按顺序更新 Worker、Scheduler、API 和 Admin，再检查测试入口健康。",
+    "recovery": "若更新中断，保留已提交迁移，核对实际迁移账本与各角色镜像后恢复发布。旧 API 使用原有上架条件，已删除的条目仍不展示。"
   },
   "smoke": "health"
 }
