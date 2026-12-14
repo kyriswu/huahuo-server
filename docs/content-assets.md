@@ -31,6 +31,10 @@
 
 通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。全部解读成功后，按上传顺序在每张原图后保存对应文字。直接上传纯图片不自动生成纲要，用户仍可手动生成。[链接导入](acceptance/link-extraction.md)沿用原有流程。
 
+新写入的图片解读保留 Markdown 标题、强调、列表、引用、表格、代码和普通链接。模型生成的额外图片、原始 HTML 和不安全链接按文本处理。若合并后原图被隐藏或替换（例如前一张图的解读没有闭合代码块），Worker 保留原正文并将解读标为失败。历史正文和旧单图 OCR 的写入逻辑保持不变。
+
+2026-12-14 本地回归中，单图和九图用例均先复现了多余转义。修复后核对 `content.text`，Markdown 格式得到保留。相关单元与契约测试 95 项、隔离集成测试 15 项通过。集成测试使用真实 PostgreSQL、Redis、Server API 和 Worker，Agent 使用本地替身，OSS 离线签名。只读核对 App `535fcb2` 的图片分离与 Markdown 渲染路径，未运行 Flutter。[正文组装测试](../tests/unit/image-note-markdown.test.ts) · [图片任务测试](../tests/integration/document-extraction.test.ts)
+
 原图在处理期间仍可查看。读取详情的可选字段 `data.ocrStatus` 可判断进度。 `processing` 表示解读中，`succeeded` 表示已写回正文，`failed` 表示处理失败，`no_text` 用于旧的单图 OCR 任务。某张图片解读失败时保留原图，用户处理期间修改的正文也会保留。历史资产不会补跑。
 
 [图片导入测试](../tests/integration/document-extraction.test.ts)覆盖单图、九图、超长解读、模型失败、会话失效、处理中编辑及旧单图 OCR 回执。新任务不再创建首次纲要任务，旧版已排队的图片首次纲要任务由 Worker 跳过，不请求纲要模型。已生成的纲要不变。[链接导入测试](../tests/integration/content-assets.test.ts)另行验证小红书纯图笔记的解读和自动纲要。
@@ -54,13 +58,23 @@
 
 `content.resources` 包含可用于展示的已关联资源。支持直读的存储返回签名 `url` 和 `expiresAt`，其余情况用 `resourceId` 标识资源。内嵌图片继续在 Markdown 中渲染。
 
-详情 GET 的 `data.parts` 是按展示顺序返回的数组，目前依次为 `raw`（内容）、`outline`（纲要）、`germination`（深度洞察）。每项包含稳定标识 `part`、展示名 `title`、修订标识 `partRevisionId`、正文 `contentMarkdown` 和本次返回正文的 `contentSha256`。按 `part` 找指定项，新增 Markdown 部分可按标题和正文展示。空正文仍返回该项；缺少存储记录时，修订标识为 `absent-{contentAssetId}-{part}`。创建和编辑响应继续使用按部分标识取值的对象。App 共用的创建与详情解析器需要分别支持这两种形态。
+### 详情页按分栏加载
+
+| GET 路径（相对 `/api/v1/content-assets/{contentAssetId}`） | 展示字段 |
+| --- | --- |
+| 资产详情本身 | 直接展示 `data.content`。以 `contentStatus` 判断正文状态。原文版本取 `rawPartRevisionId`。按 `parts` 数组中的 `part` 和 `title` 渲染内容、纲要、深度洞察三个 Tab。 |
+| `/parts/outline` | `contentMarkdown` 为已保存纲要。展示名 `title` 来自已采用的模板版本。 |
+| `/parts/germination` | `contentMarkdown` 为当前洞察。进入分栏时查询，点击生成时另行 POST。 |
+
+两个生成分栏各自返回 `status`、`taskId`、`error`、`partRevisionId`、`contentSha256` 和资产 `etag`。仅在 `pending`（等待前置处理）或 `processing`（生成中）时轮询该分栏，建议每 2～3 秒一次。遇到 `idle`（尚未生成）、`ready`（已有结果）、`skipped`（处理已结束且无可展示结果）或 `failed`（失败）则停止。失败时读取 `error.code`、`error.message` 和 `error.retryable`。无对应任务时 `taskId` 为 null。历史分栏缺行时仍返回 200，修订标识为 `absent-{contentAssetId}-{part}`。缺少任务记录时，空分栏按 `idle` 展示。
+
+纲要查询只跟踪当前原文版本对应的自动任务，优先展示用户已经保存的纲要。手动生成的候选用模板运行接口跟踪。创建、编辑与采用响应中的 `parts` 按分栏标识取值。编辑原始 Markdown 可读取 `GET /parts/raw`，音频的当前校对全文取详情 `content.text`。
 
 纲要 Tab 直接显示 `part == "outline"` 这一项的 `title`。保存「智能纲要」后，即使又生成了「灵感记录」，Tab 仍显示「智能纲要」。保存「灵感记录」后才显示新名称。只修改原文会保留已采用的模板名。没有已采用的模板时显示「纲要」。已核对 App `535fcb2`，详情页面已用各部分的 `title` 渲染 Tab。
 
 2026-12-07 在隔离 PostgreSQL 和 Redis 上验收了原音时长、转写回退、缺时长及纲要切换。迁移 `0023` 从测试环境已部署的 `0022` 演练升级，重复执行无待迁移项，业务库外键数为零。集成测试 572 项通过，8 项按条件跳过。已回读核对 Apifox 的详情字段与音频示例。[转写用例](../tests/integration/funasr-workflow.test.ts) · [纲要选择用例](../tests/integration/ai-templates.test.ts) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
-资产详情另有独立的 `insightStatus` 和可选的 `insightTaskId`。用户通过 `POST /api/v1/content-assets/{contentAssetId}/insight` 发起一次性生成，成功后从 `parts` 中读取 `part == "germination"` 的正文。见[洞察状态与重试](acceptance/asset-insight.md)。
+用户通过 `POST /api/v1/content-assets/{contentAssetId}/insight` 发起一次性生成。成功过的洞察手动清空后，查询仍返回 `ready`。见[洞察状态与重试](acceptance/asset-insight.md)。
 
 ## 新资产首次自动生成智能纲要
 
@@ -74,7 +88,7 @@
 
 只有新版创建流程显式启用这项行为。已有资产维持原有流程，再次编辑历史草稿或完成历史音频的转写都不会补跑。后台沿用 50,000 个 UTF-16 代码单元的原文输入上限。PDF 和现代 Office 文件（DOCX、XLSX、PPTX）以及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件没有可提取的文字、原文超过纲要输入上限时均跳过自动生成。若提取的正文还超过资产原文的 500,000 字符存储上限，则只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
 
-App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 按原有详情接口重新读取即可展示。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
+App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 分别读取正文详情和纲要。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
 
 ## 原始音频附件
 

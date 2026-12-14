@@ -21,19 +21,19 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 | 方法和路径 | 请求与结果 |
 | --- | --- |
 | `GET /api/v1/ai-template-scenes/:sceneKey/items` | 场景为 `content_asset_outline` 或 `editor_polish`。省略 `parentKey` 读取顶层目录。点击 `kind: "group"` 项时传其 `itemKey` 作为 `parentKey`。返回已发布目录的 `revision`、`title`、首屏建议展示数 `displayLimit`、当前目录项数 `totalCount` 和按配置排序的 `items`。每项包含 `itemKey`、`kind`、`title`、`description`、`icon` 和 `childCount`。 |
-| `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`。从资产详情 GET 的 `data.parts` 数组按 `part == "raw"` 找到原文，取其 `partRevisionId` 作为 `sourceRevision`。润色输入为 `{text}`。 |
+| `POST /api/v1/ai-template-runs` | 传 `sceneKey`、`itemKey`、`input` 与 `X-Idempotency-Key`。可选的顶层 `variables` 为提示词提供变量值。纲要输入为 `{contentAssetId, sourceRevision}`。取资产详情 GET 的 `data.rawPartRevisionId` 作为 `sourceRevision`。润色输入为 `{text}`。 |
 | `GET /api/v1/ai-template-runs/:runId` | 读取同一用户的运行状态或结果。进行中返回 202，成功返回 200，失败使用 Server 错误信封。 |
 | `GET /api/v1/content-assets/:contentAssetId/ai-outline-results` | 返回当前原文版本下每个已生成模板的最新成功记录，用于「已整理」。记录含 `itemKey`、`runId`、`templateVersion` 和生成时间。 |
-| `GET /api/v1/content-assets/:contentAssetId` | `data.parts` 为数组，按 `part` 取 `outline.contentMarkdown` 和 `raw.partRevisionId`。顶层 `data.outlineSelection` 是当前选择或 `null`。保留 `data.etag`。 |
+| `GET /api/v1/content-assets/:contentAssetId` | `data.parts` 仅含分栏标识和标题。原文版本取 `data.rawPartRevisionId`。顶层 `data.outlineSelection` 是当前选择或 `null`。保留 `data.etag`。 |
 | `PUT /api/v1/content-assets/:contentAssetId/outline-selection` | JSON 请求体 `{"runId":"<UUID>"}`，请求头 `If-Match` 使用资产 ETag，`X-Idempotency-Key` 使用本次保存的键。200 返回资产写入响应，含新 `data.etag`、`data.outlineSelection` 和按键组织的 `data.parts.outline.contentMarkdown`。 |
 
 ### 纲要切换与恢复
 
-1. 在详情的 `data.parts` 中找到 `part == "outline"` 的一项，用 `title` 显示 Tab，用 `contentMarkdown` 展示对应正文。名称取自已采用结果所用的模板版本，缺少选择时显示「纲要」。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。当 `sourceRevision` 与当前 raw 的版本不同，保留该名称，可标记「基于旧版原文」。
+1. 在详情的 `data.parts` 中找到 `part == "outline"` 的一项，用 `title` 显示 Tab，从 `GET /api/v1/content-assets/{contentAssetId}/parts/outline` 读取 `data.status` 和 `data.contentMarkdown`。名称取自已采用结果所用的模板版本，缺少选择时显示「纲要」。`outlineSelection` 有值时包含 `runId`、`itemKey`、`templateVersion` 和 `sourceRevision`。当 `sourceRevision` 与当前 raw 的版本不同，保留该名称，可标记「基于旧版原文」。
 2. 打开模板面板，按 `itemKey` 合并已发布目录和 `ai-outline-results`。先核对返回的 `sourceRevision` 与详情一致。用结果列表标记「已整理」，用详情的 `outlineSelection` 标记当前选择。同一模板的最新成功结果可能与当前采用的运行不同。已停用的模板仍可按运行 ID 切回已有结果，新生成要求模板可用。
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。
-5. 新建手写笔记、直接上传的音频和文件首次取得正文后会自动生成智能纲要。App 无需主动发起生成请求。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以资产详情为准。
+5. 新建手写笔记、直接上传的音频和文件首次取得正文后会自动生成智能纲要。App 无需主动发起生成请求。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以纲要分栏为准。
 6. 手动编辑正文使用既有 `PUT /parts/outline` 或资产 PATCH。纲要正文实际变化时解除 AI 绑定，历史仍可切回。替换未绑定的非空纲要前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
 
 | 状态与错误码 | App 处理 |

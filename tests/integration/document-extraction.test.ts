@@ -210,8 +210,11 @@ async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:str
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
- it.each(['success','blank-file','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
-  const s=await setup('async',state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
+ it.each(['success','blank-file','revoked','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
+  const s=await setup('async',state==='revoked'?'success':state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
+  if (state==='revoked') beforeAsyncReply=async () => {
+   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
+  };
   autoCallback=state!=='pending';
   const workerConfig=mockOssUploadConfig(s.workerConfig);
   const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
@@ -228,7 +231,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const conversation=await post('/api/v1/chat/conversations',{});
    expect(conversation.statusCode,conversation.body).toBe(201);
    const path='/api/v1/chat/conversations/'+conversation.json().data.conversationId+'/messages';
-   const sent=await post(path,{input:{type:'file',resourceId}});
+   const sent=await post(path,{input:{type:'file',resourceId,text:'请查找表格中的金额'}});
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
    if(state==='pending'){
@@ -251,17 +254,22 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(errors).toEqual([]);
    const task=await s.task(id);
    expect(task,JSON.stringify({state:task.state,code:task.error_code})).toMatchObject(
-    state==='success'?{state:'succeeded'}:{state:'failed',error_code:'CHAT_FILE_UNREADABLE'});
+    state==='success'?{state:'succeeded'}:{state:'failed',error_code:state==='blank-file'?'CHAT_FILE_UNREADABLE':'AUTH_SESSION_EXPIRED'});
    expect((await root.query('SELECT consumed FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0]?.consumed).toBe(true);
    expect((await root.query('SELECT count(*) FROM resource_refs WHERE resource_id=$1',[resourceId])).rows[0].count).toBe('1');
    expect(postCount).toBe(1);
    if(state==='success'){
+    expect(chatInputs[0]).toContain('请查找表格中的金额');
     expect(chatInputs[0]).toContain('Native body');
     expect(chatInputs[0]).not.toContain('KBIMAGE');
     const follow=await post(path,{input:{type:'text',text:'表里的金额是多少？'}});
     await s.run(await s.attempt(follow.json().data.runId),engine);
     expect((await s.api.inject({url:path,headers})).json().data.items.at(-1).text).toBe('3000000.00');
-   }else expect(chatInputs).toEqual([]);
+   }else {
+    expect(chatInputs).toEqual([]);
+    expect((await root.query('SELECT material_text FROM chat_turns WHERE run_id=$1',[id])).rows[0].material_text).toBeNull();
+   }
+   if(state==='revoked') return;
    const deletion=await s.api.inject({method:'DELETE',url:path.slice(0,-'/messages'.length),headers});
    expect(deletion.statusCode).toBe(202);
    await cleanDeletedChats(s.workerPool,baseUrl);
@@ -320,15 +328,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const detail=await api.inject({url:'/api/v1/content-assets/'+assetId,headers});
    expect(detail.statusCode,detail.body).toBe(200);
    const data=detail.json().data;
-   const rawPart=data.parts.find((p:{part:string})=>p.part==='raw');
-   const raw:string=rawPart.contentMarkdown.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]');
+   const raw:string=data.content.text.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]');
    const outlines=await root.query('SELECT id,state FROM tasks WHERE user_id=$1 AND external_reference=$2 AND kind=$3',
-    [s.scope.userId,'initial-outline:'+assetId+':'+rawPart.partRevisionId,'content-asset.initial-outline']);
+    [s.scope.userId,'initial-outline:'+assetId+':'+data.rawPartRevisionId,'content-asset.initial-outline']);
    await writeFile(join(folder,'asset-result.json'),JSON.stringify({assetId,taskId,parserJobId:receipt.job_id,ocrStatus:data.ocrStatus,raw,outlineTasks:outlines.rows},null,2));
    expect(text).toContain(expected);
    expect(data.ocrStatus).toBe('succeeded');
    expect(raw).toBe('[原图]\n\n'+plainText(text.trim()));
-   expect(data.content.text).toBe(rawPart.contentMarkdown);
+   expect(data.content.format).toBe('markdown');
    expect((await s.task(taskId)).state).toBe('succeeded');
    expect(outlines.rows).toHaveLength(0);
   }finally{await files.close();await api.close();await s.close();}
@@ -372,7 +379,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(detail.parts.outline!.contentMarkdown).toBe('');
   }finally{await files.close();await s.close();}
  },10000);
- it.each(['one','nine','long','edited','failed','revoked','queued'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
+ it.each(['one','nine','long','edited','failed','unclosed','revoked','queued'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
   const s=await setup('async');
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
   config.agentBaseUrl=baseUrl;
@@ -381,6 +388,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const fileJobs=new AssetFileExtractionJobs(s.workerPool,config,s.storage,assets);
   const expectedTexts=Array.from({length:mode==='one'?1:9},(_,index)=>
    [`图片 ${index+1} `,index%2===0?'公告中的原文':'草地上的小猫',mode==='long'?'长'.repeat(9000):''].join(''));
+  if(mode==='one'||mode==='nine') expectedTexts[0]+=
+   '\n\n## **核心信息提取**\n\n- 第一项\n- `第二项`\n\n> 说明\n\n| 名称 | 数量 |\n| --- | --- |\n| A | 2 |';
+  if(mode==='unclosed') expectedTexts[0]+='\n\n```text\n未闭合';
   const resourceIds:string[]=expectedTexts.map(()=>randomUUID());
   const calls:string[]=[];
   const generate=vi.fn(async()=> 'unexpected automatic outline');
@@ -399,7 +409,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const assetId=created.json().data.contentAssetId;
    expect((await api.inject(request)).json().data.contentAssetId).toBe(assetId);
    const detail=async()=>api.inject({url:'/api/v1/content-assets/'+assetId,headers:fixtureScopeHeaders(s.bearer)});
+   const readOutline=async()=> (await api.inject({url:'/api/v1/content-assets/'+assetId+'/parts/outline',headers:fixtureScopeHeaders(s.bearer)})).json().data;
    expect((await detail()).json().data.ocrStatus).toBe('processing');
+   expect(await readOutline()).toMatchObject({status:'idle',taskId:null});
    const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
    const jobs=await tasks('content-asset.extract-original');
    expect(jobs).toHaveLength(1);
@@ -431,8 +443,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     return;
    }
    const data=(await detail()).json().data;
-   const raw=data.parts.find((part:{part:string})=>part.part==='raw').contentMarkdown as string;
-   if(mode==='edited'||mode==='failed'){
+   const raw=data.content.text as string;
+   if(mode==='edited'||mode==='failed'||mode==='unclosed'){
     expect(data.ocrStatus).toBe(mode==='edited'?undefined:'failed');
     if(mode==='edited')expect(raw).toBe('用户已编辑');
     else expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(refs.map(()=>'[原图]').join('\n\n'));
@@ -442,12 +454,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(calls.sort()).toEqual([...resourceIds].sort());
    expect(data.ocrStatus).toBe('succeeded');
    expect(data.content.format).toBe('markdown');
-   expect(data.content.text).toBe(raw);
    expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(expectedTexts.map(text=>'[原图]\n\n'+text).join('\n\n'));
-   expect(data.parts.find((part:{part:string})=>part.part==='outline').contentMarkdown).toBe('');
+   expect(await readOutline()).toMatchObject({status:'idle',taskId:null,contentMarkdown:''});
    if(mode==='queued'){
     // Simulate a first-outline task already enqueued by a previous Worker version.
-    const revision=data.parts.find((part:{part:string})=>part.part==='raw').partRevisionId;
+    const revision=data.rawPartRevisionId;
     await transaction(root,async tx=>{
      await tx.query('UPDATE content_assets SET initial_outline_pending=true WHERE content_asset_id=$1',[assetId]);
      await enqueueInitialOutline(tx,s.scope,assetId,revision,raw);
@@ -482,7 +493,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
    const queued=await tasks('content-asset.extract-original');
+   const outline=()=>apiAssets.contentAssetPart(s.scope,asset.contentAssetId,'outline');
    if(mode==='legacy'||mode==='unsupported'){expect(queued).toEqual([]);return;}
+   expect(await outline()).toMatchObject({status:'pending'});
    expect(queued).toHaveLength(1);
    expect(await tasks('content-asset.initial-outline')).toEqual([]);
    if(mode==='replaced') beforeAsyncReply=async()=>{
@@ -499,6 +512,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(errors).toEqual([]);
    const detail=await apiAssets.getContentAsset(s.scope,asset.contentAssetId);
    const raw=detail.parts.raw!.contentMarkdown;
+   if(mode==='blank')expect(await outline()).toMatchObject({status:'skipped'});
+   if(mode==='replaced'||mode==='edited')expect(await outline()).toMatchObject({status:'idle'});
    if(mode==='blank'||mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
    if(mode==='edited'){expect(raw).toBe('用户自己写入的正文');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
    expect(raw).toContain('Native body');expect(raw).not.toContain('<KBIMAGE');

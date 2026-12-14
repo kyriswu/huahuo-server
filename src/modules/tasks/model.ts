@@ -42,6 +42,7 @@ export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
 }
 export const linkExtractionKind = 'content-asset.link-extract';
 export const initialOutlineKind = 'content-asset.initial-outline';
+export const initialOutlineReference = (assetId: string, rawRevision: string) => `initial-outline:${assetId}:${rawRevision}`;
 export const extractOriginalKind = 'content-asset.extract-original';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;
