@@ -244,6 +244,8 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const fresh = await task(false);
     await transaction(schedulerPool, tx => enqueueIntent(tx, fresh));
     const [firstDelivery] = await deliveries(fresh);
+    const unrelated = await task();
+    await root.query("UPDATE tasks SET queue='content' WHERE id=$1", [unrelated]);
     await Promise.all([scheduler.recover(), second.recover()]);
 
     await scheduler.dispatch();
@@ -251,7 +253,11 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     expect((await deliveries(fresh))[0]).toMatchObject({ id: firstDelivery!.id, status: 'sent', attempts: 1 });
     expect((await publisher.queues.get('maintenance')!.getJob(firstDelivery!.id))?.data).toEqual({ taskId: fresh });
     await second.dispatch();
-    expect(await publisher.queues.get('content')!.getWaitingCount()).toBe(old.length);
+    const waiting = await publisher.queues.get('content')!.getWaiting();
+    expect(waiting.some(job => job.data.taskId === unrelated)).toBe(true);
+    const repairedJobs = waiting.filter(job => oldTasks.includes(job.data.taskId));
+    expect(repairedJobs).toHaveLength(old.length);
+    expect(repairedJobs.map(job => job.id)).toEqual(expect.arrayContaining(old.map(delivery => delivery.id)));
     const repaired = await root.query(`SELECT count(*)::int AS n FROM task_outbox
       WHERE task_id=ANY($1) AND status='sent' AND attempts=1`, [oldTasks]);
     expect(repaired.rows[0].n).toBe(old.length);

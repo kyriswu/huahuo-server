@@ -1,14 +1,17 @@
 {
   "version": 1,
-  "id": "20261214-image-note-markdown",
+  "id": "20261214-image-note-task-observability",
   "baseRevision": "45ea973f32de746933620c8bcfd94fb7d182f872",
-  "services": ["worker"],
+  "services": [
+    "worker",
+    "scheduler"
+  ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261214-image-note-task-observability/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "只调整 Worker 后续写入的图片解读正文。沿用现有 Markdown 字段和原图引用，不重写历史正文。"
+      "reason": "只调整 Worker 后续写入的图片解读正文。任务恢复沿用现有事务，监控读取现有 Outbox 字段，无迁移、回填或历史正文改写。"
     }
   },
   "configuration": {
@@ -29,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Worker 的图片解读任务调用正文组装逻辑。详情接口、任务载荷、原图引用和旧单图 OCR 均保持兼容。",
-    "steps": "核对迁移账本与原有镜像，仅滚动更新 Worker，检查新实例就绪、旧实例退出和测试入口健康。",
-    "recovery": "异常时核对 Worker 镜像、任务进度及当前正文版本。保留原图和已保存的正文，按成功记录向前发布兼容修复，不批量重跑历史任务。"
+    "impact": "Worker 保留图片解读 Markdown 并记录任务执行指标，Scheduler 隔离单任务恢复锁等待并记录投递指标。现有任务、接口和配置兼容。已获得本次测试环境联合发布授权。",
+    "steps": "核对成功镜像、迁移账本和 Outbox 列读取权限，依次滚动 Worker、Scheduler，检查就绪状态、旧实例退出、任务指标和测试入口健康。",
+    "recovery": "异常时核对两角色镜像、任务进度和原图引用。保留现有正文、任务数据库及 Redis 队列，按最近成功记录向前发布兼容修复，不重跑历史笔记。"
   },
   "smoke": "health"
 }
