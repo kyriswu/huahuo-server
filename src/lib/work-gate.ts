@@ -14,11 +14,11 @@ export class WorkGate {
   private readonly byKey = new Map<string, number>();
   private readonly queue: Waiter[] = [];
 
-  constructor(private readonly active: number, private readonly queued: number,
-    private readonly perKeyActive = active, private readonly perKeyQueued = queued) {}
+  constructor(private active: number, private readonly queued: number,
+    private readonly perKeyActive?: number, private readonly perKeyQueued = queued) {}
 
   private available(key: string) {
-    return this.running < this.active && (this.byKey.get(key) ?? 0) < this.perKeyActive;
+    return this.running < this.active && (this.byKey.get(key) ?? 0) < (this.perKeyActive ?? this.active);
   }
 
   private claim(key: string): Release {
@@ -29,12 +29,24 @@ export class WorkGate {
       const count = this.byKey.get(key)! - 1;
       if (count) this.byKey.set(key, count);
       else this.byKey.delete(key);
-      const i = this.queue.findIndex(item => this.available(item.key));
-      if (i < 0) return;
-      const [item] = this.queue.splice(i, 1);
+      this.resumeWaiting();
+    };
+  }
+
+  resize(active: number) {
+    if (active === this.active) return;
+    this.active = active;
+    this.resumeWaiting();
+  }
+
+  private resumeWaiting() {
+    while (this.running < this.active) {
+      const index = this.queue.findIndex(item => this.available(item.key));
+      if (index < 0) break;
+      const [item] = this.queue.splice(index, 1);
       item!.signal?.removeEventListener('abort', item!.abort);
       item!.resolve(this.claim(item!.key));
-    };
+    }
   }
 
   async acquire(key: string, signal?: AbortSignal): Promise<Release> {

@@ -3,6 +3,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../config/config.js';
 import { createLinkExtractor, configuredProviders } from '../integrations/link-resolution/index.js';
+import { milvusOperationGate } from '../integrations/search-index/milvus.js';
 import { LinkProviderStatus } from '../integrations/link-resolution/status.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
@@ -108,7 +109,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     beforeExecute: config.testTaskDelayMs ? async attempt => {
       if (attempt.task.kind === 'demo.digest') await new Promise(resolve => setTimeout(resolve,config.testTaskDelayMs));
     } : undefined,
-    onConfiguration: extraction ? () => { void providerStatus.publishConfigured(configuredProviders(config)); } : undefined,
+    onConfiguration: () => {
+      if (config.milvus.address && config.workerQueues.includes('indexing')) milvusOperationGate(config);
+      if (extraction) void providerStatus.publishConfigured(configuredProviders(config));
+    },
     startDedicated: transcription && voice && voiceprints?.jobs ? run => new VoiceprintDispatch(engine,config.instanceId,
       voice.dispatchConcurrency,voice.enrollmentWeight,run,
       () => logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'),

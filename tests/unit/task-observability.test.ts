@@ -146,7 +146,7 @@ it('reuses one low-frequency backlog query and clears empty queue gauges',async(
   .mockResolvedValueOnce({rows:[{count:0,age:0,queues:[],dedicated:[]}]});
  const observeTaskBacklog=vi.fn(),scheduler=createTaskScheduler({query} as unknown as pg.Pool,{publish:async()=>{}},'owner',30000,{recordTaskAttempt:vi.fn(),observeTaskBacklog});
  expect((await scheduler.backlog()).queues.find(row=>row.queue==='extraction')).toMatchObject({pendingCount:3,oldestWaitingSeconds:12.5});
- await scheduler.backlog();expect(query).toHaveBeenCalledOnce();expect(observeTaskBacklog).toHaveBeenCalledTimes(6);
+ await scheduler.backlog();expect(query).toHaveBeenCalledOnce();expect(observeTaskBacklog).toHaveBeenCalledTimes(7);
  expect(observeTaskBacklog).toHaveBeenCalledWith('voiceprint.match-transcript',{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90});
  await vi.advanceTimersByTimeAsync(10000);await scheduler.backlog();expect(query).toHaveBeenCalledTimes(2);
  expect(observeTaskBacklog).toHaveBeenLastCalledWith('maintenance',{queue:'maintenance',pendingCount:0,oldestWaitingSeconds:0});

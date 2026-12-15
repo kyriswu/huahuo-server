@@ -68,6 +68,7 @@ export interface MilvusConfig {
   tls: boolean;
   createIfMissing: boolean;
   searchConcurrency: number;
+  workerConcurrency?: number;
   denseCandidates: number;
   bm25Candidates: number;
   hybridCandidates: number;
@@ -309,6 +310,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       tls: milvusTls,
       createIfMissing: bool('MILVUS_CREATE_IF_MISSING', false),
       searchConcurrency: 50,
+      workerConcurrency: 8,
       denseCandidates: 20,
       bm25Candidates: 20,
       hybridCandidates: 30,

@@ -1,6 +1,7 @@
 import {beforeEach,describe,it,expect,vi} from 'vitest';
 import {ConsistencyLevelEnum,DataType,MilvusClient,f16BytesToF32Array} from '@zilliz/milvus2-sdk-node';
-import {createMilvusKeywordIndex,createMilvusHybridIndex,createMilvusVectorIndex,createMilvusClient,milvusScopeFilter} from '../../src/integrations/search-index/milvus.js';
+import {createMilvusKeywordIndex,createMilvusHybridIndex,createMilvusVectorIndex,createMilvusClient,milvusOperationGate,milvusScopeFilter} from '../../src/integrations/search-index/milvus.js';
+import type {WorkGate} from '../../src/lib/work-gate.js';
 import {buildMilvusSchema,BM25_FUNCTION} from '../../src/integrations/search-index/milvus-schema.js';
 import type {KeywordIndex,VectorIndex,HybridIndex,RecallScope,SearchIndex} from '../../src/lib/search-index/types.js';
 import {config} from '../helpers.js';
@@ -13,16 +14,45 @@ function setup(mode:'keyword',exists?:boolean):{repository:KeywordIndex;client:F
 function setup(mode:'vector',exists?:boolean):{repository:VectorIndex;client:FixtureClient};
 function setup(mode:'hybrid'|'keyword'|'vector',exists?:boolean):{repository:SearchIndex;client:FixtureClient};
 function setup(mode:'hybrid'|'keyword'|'vector'='hybrid',exists=true){return setupDriver(mode,exists);}
-function setupDriver(mode:'hybrid'|'keyword'|'vector'='hybrid',exists=true){
+function setupDriver(mode:'hybrid'|'keyword'|'vector'='hybrid',exists=true,operationGate?:WorkGate,collection='test_collection'){
  const client={connectPromise:Promise.resolve(),hasCollection:vi.fn(async()=>({value:exists})),createCollection:vi.fn(async(options:unknown)=>{void options;return {};}),
  describeCollection:vi.fn(async()=>({schema:{fields:buildMilvusSchema(mode),functions:mode==='vector'?[]:[BM25_FUNCTION]}})),
  describeIndex:vi.fn(async(o:{field_name:string})=>({index_descriptions:[{field_name:o.field_name,index_name:o.field_name==='dense_vector'?'huahuo_dense_hnsw':'huahuo_sparse_bm25',state:'Finished',params:Object.entries(o.field_name==='dense_vector'?{index_type:'HNSW',metric_type:'COSINE',M:'16',efConstruction:'128'}:{index_type:'SPARSE_INVERTED_INDEX',metric_type:'BM25',inverted_index_algo:'DAAT_MAXSCORE'}).map(([key,value])=>({key,value}))}]})),
  createIndex:vi.fn(async()=>({})),loadCollection:vi.fn(async()=>({})),closeConnection:vi.fn(async()=>{}),upsert:vi.fn(async({data}:{data:unknown[]})=>({upsert_cnt:data.length})),search:vi.fn(async(options:unknown)=>{void options;return {results:[]};}),hybridSearch:vi.fn(async(options:unknown)=>{void options;return {results:[]};}),deleteEntities:vi.fn(async()=>({}))};
  const factory=mode==='hybrid'?createMilvusHybridIndex:mode==='keyword'?createMilvusKeywordIndex:createMilvusVectorIndex;
- const repository=factory({...config().milvus,address:'test:19530',username:'user',password:'password',collection:'test_collection',maxContentChars:mode==='keyword'?2000:500,createIfMissing:true},()=>client as unknown as MilvusClient);
+ const repository=factory({...config().milvus,address:'test:19530',username:'user',password:'password',collection,operationGate,maxContentChars:mode==='keyword'?2000:500,createIfMissing:true},()=>client as unknown as MilvusClient);
  return {repository,client};
 }
 beforeEach(()=>vi.clearAllMocks());
+it('shares a Worker budget across different clients, including an update while requests are active',async()=>{
+ const base=config();
+ const worker={...base,role:'worker' as const,milvus:{...base.milvus,workerConcurrency:2}};
+ const gate=milvusOperationGate(worker);
+ const first=setupDriver('keyword',true,gate,'documents');
+ const second=setupDriver('keyword',true,milvusOperationGate(worker),'assets');
+ await Promise.all([first.repository.ensureReady(),second.repository.ensureReady()]);
+ const replies: Array<()=>void>=[];
+ const pending=()=>new Promise<{results:[]}>(resolve=>replies.push(()=>resolve({results:[]})));
+ first.client.search.mockImplementationOnce(pending).mockImplementationOnce(pending);
+ const index=first.repository as KeywordIndex, other=second.repository as KeywordIndex;
+ const running=[index.searchKeyword('数据库',{scope,limit:3}),index.searchKeyword('数据库',{scope,limit:3})];
+ await vi.waitFor(()=>expect(first.client.search).toHaveBeenCalledTimes(2));
+ worker.runtimeRevision++;
+ worker.milvus.workerConcurrency=1;
+ expect(milvusOperationGate(worker)).toBe(gate);
+ const canceled=new AbortController();
+ const waiting=other.searchKeyword('数据库',{scope,limit:3});
+ const removed=expect(other.searchKeyword('数据库',{scope,limit:3,signal:canceled.signal})).rejects.toThrow('canceled');
+ canceled.abort(new Error('canceled'));
+ await removed;
+ replies[0]!();
+ await running[0];
+ expect(second.client.search).not.toHaveBeenCalled();
+ replies[1]!();
+ await Promise.all([running[1],waiting]);
+ expect(second.client.search).toHaveBeenCalledTimes(1);
+ await Promise.all([index.close(),other.close()]);
+});
 describe('two mode Milvus collections',()=>{
  it('keyword schema has only sparse BM25 and zero dense/model fields',()=>{const fields=buildMilvusSchema('keyword');expect(fields.some(f=>f.data_type===DataType.FloatVector)).toBe(false);expect(fields.map(f=>f.name)).not.toContain('embedding_dimensions');});
  it('hybrid schema stores native Qwen dimensions as IEEE FP16',()=>expect(buildMilvusSchema('hybrid').find(f=>f.name==='dense_vector')).toMatchObject({dim:1024,data_type:DataType.Float16Vector}));
