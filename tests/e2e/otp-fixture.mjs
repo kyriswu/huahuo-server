@@ -9,7 +9,7 @@ export async function isolatedOtp(phone) {
   const smsRequestId=randomUUID(),code=String(randomInt(1_000_000)).padStart(6,'0');
   const mac=value=>createHmac('sha256',secret).update(value).digest('hex');
   try{
-    await pool.query("INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_hash,expires_at) VALUES($1,'phone',$2,'sign_in',$3,'sent','live',$4,now()+interval '5 minutes')",[smsRequestId,mac('+86'+phone),mac(smsRequestId+':'+code),mac(smsRequestId)]);
+    await pool.query("INSERT INTO otp_requests(id,provider,subject_hash,purpose,code_hash,delivery_status,provider_mode,request_hash,expires_at) VALUES($1,'phone',$2,'sign_in',$3,'sent','mock',$4,now()+interval '5 minutes')",[smsRequestId,mac('+86'+phone),mac(smsRequestId+':'+code),mac(smsRequestId)]);
     return {smsRequestId,code};
   }finally{await pool.end();}
 }

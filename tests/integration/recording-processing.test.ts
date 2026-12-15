@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
@@ -16,9 +17,8 @@ import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/rec
 import { enqueueRecordingTranscription } from '../../src/modules/funasr/recording-transcription.js';
 import { FunAsrStore, transcriptionQueue } from '../../src/modules/funasr/store.js';
 import { BillingService } from '../../src/modules/billing/service.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import type { TaskRow } from '../../src/modules/tasks/model.js';
-import { finalizeUnsuccessfulTaskTx } from '../../src/modules/tasks/reservations.js';
+import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
 
 const migrationUrl = process.env.TEST_DATABASE_MIGRATION_URL;
 if (!migrationUrl || !/^huahuo_test_/u.test(new URL(migrationUrl).pathname.slice(1))) throw new Error('ISOLATED_TEST_DB_REQUIRED');
@@ -61,7 +61,7 @@ it('reuses an in-flight outline, retries only the outline and requires a fresh s
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
   const [first,second] = await Promise.all([submit('start'),submit('start')]);
   expect(first.stage).toBe('outlining'); expect(first.taskId).toBe(second.taskId);
-  const engine = new TaskEngine(worker);
+  const engine = createTestTaskEngine(worker);
   const unavailable = (await engine.claim(first.taskId!,randomUUID()))!;
   await expect(engine.execute(unavailable)).rejects.toMatchObject({code:'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE'});
   await engine.fail(unavailable,'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE',false);
@@ -102,7 +102,7 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
   } else {
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
-  const engine=new TaskEngine(worker);
+  const engine=createTestTaskEngine(worker);
   let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
   const jobs=new RecordingOutlineJobs(worker,{generate:async ()=>'自动纲要'},workerAssets);
   if (mode==='legacy') {
@@ -155,7 +155,7 @@ it.each(['unavailable','rejected'] as const)('retains the original audio and per
 it('prevents a second Agent call after a lost response, including recovery before failure is recorded',async () => {
   const {scope,asset,service,status}=await fixture('记录正文');
   const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
-  const engine=new TaskEngine(worker);
+  const engine=createTestTaskEngine(worker);
   const attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
   const firstRemote=vi.fn().mockRejectedValue(new Error('response lost'));
   await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
@@ -181,7 +181,7 @@ it('reuses the compiled prompt after an explicit rejection and fences an edited 
   try {
     const {scope,asset,service,status}=await fixture('记录正文');
     const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
-    const engine=new TaskEngine(worker);
+    const engine=createTestTaskEngine(worker);
     let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
     const firstRemote=vi.fn().mockRejectedValue(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
     await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
@@ -250,7 +250,7 @@ it.each([
     const { rows: [task] } = await tx.query<TaskRow>(`UPDATE tasks SET external_state='none' WHERE id=$1 RETURNING *`,[old.taskId]);
     await tx.query('UPDATE funasr_jobs SET finished_at=clock_timestamp(),error_code=$2 WHERE task_id=$1',[old.taskId,errorCode]);
     await workerAssets.finishAudioTranscription(tx,scope,{assetId,resourceId:audio,rawRevisionId:asset.parts.raw!.partRevisionId,text:null});
-    await finalizeUnsuccessfulTaskTx(tx,task!,{state:'failed',errorCode,retryable:false});
+    await finalizeBusinessFailureTx(tx,task!,{state:'failed',errorCode,retryable:false});
   });
   const eligible={stage:'failed',failedStage:'transcription',errorCode,allowedActions:['retry'],taskId:old.taskId};
   expect((await apiAssets.getContentAsset(scope,assetId)).processing).toMatchObject(eligible);
@@ -328,7 +328,7 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
     expect(queued).toHaveLength(1);
     const generate=vi.fn().mockResolvedValue('自动生成的纲要');
     const jobs=new RecordingOutlineJobs(worker,{generate},workerAssets);
-    const engine=new TaskEngine(worker);
+    const engine=createTestTaskEngine(worker);
     const attempt=(await engine.claim(queued[0]!.id,randomUUID()))!;
     const result=await jobs.execute(attempt);
     if(mode==='edited-outline')await apiAssets.putContentAssetPart(scope,id,'outline','用户保存的纲要',current.etag,randomUUID());

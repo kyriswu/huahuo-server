@@ -1,5 +1,6 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 import { FunAsrClient, type FunAsrEvent } from '../../src/integrations/funasr/client.js';
 import { FixedFunAsrCompute } from '../../src/integrations/funasr-compute/fixed.js';
@@ -11,9 +12,8 @@ import { enqueueVoiceprintMatch } from '../../src/modules/voiceprint/match-jobs.
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { LocalStorageAdapter } from '../../src/modules/storage/port.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { linkExtractionKind, type TaskRow } from '../../src/modules/tasks/model.js';
-import { finalizeUnsuccessfulTaskTx } from '../../src/modules/tasks/reservations.js';
+import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -33,12 +33,21 @@ const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.T
 const root = poolFor(rootConfig), worker = poolFor(workerConfig), api = poolFor(apiConfig);
 const billing = new BillingService(worker,workerConfig);
 const callbacks = new FunAsrStore(api,new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig));
+const parentTasks:string[] = [];
 beforeAll(async () => migrate(rootConfig));
-afterAll(async () => { await Promise.all([root.end(),worker.end(),api.end()]); });
+afterAll(async () => {
+  try {
+    // Some linkage fixtures deliberately leave provider demand parked.
+    await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE link_task_id=ANY($1::uuid[]) AND finished_at IS NULL',[parentTasks]);
+  } finally {
+    await Promise.all([root.end(),worker.end(),api.end()]);
+  }
+});
 
 async function fixture() {
   const scope = {userId:await insertFixtureUser(root),traceId:randomUUID()};
   const input = {linkTaskId:randomUUID(),resourceId:randomUUID()};
+  parentTasks.push(input.linkTaskId);
   await root.query("INSERT INTO tasks(id,user_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'content','running',$4)",
     [input.linkTaskId,scope.userId,linkExtractionKind,scope.traceId]);
   await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,output_version,output_bytes)
@@ -55,9 +64,14 @@ async function executeChild(child: string, fetchImpl: typeof fetch = async () =>
     new FunAsrClient({ apiToken:env.FUNASR_API_TOKEN,fetchImpl }),
     new LocalStorageAdapter(workerConfig.storageLocalRoot),'local',undefined,
     new FunAsrStore(worker,new ContentAssetService(worker,env.APP_TOKEN_SECRET,workerConfig)),billing);
-  const engine = new TaskEngine(worker,15000,billing,undefined,undefined,undefined,undefined,undefined,undefined,asr);
-  const attempt = await engine.claim(child,randomUUID());
-  expect(await engine.execute(attempt!)).toBe(true);
+  const engine = createTestTaskEngine(worker, 15000, { billing: billing, asr: asr });
+  const owner=randomUUID();
+  const attempt=await vi.waitFor(async()=>{
+    const claimed=await engine.claim(child,owner);
+    expect(claimed,'link transcription must become claimable').not.toBeNull();
+    return claimed!;
+  },{timeout:1500,interval:25});
+  expect(await engine.execute(attempt)).toBe(true);
 }
 
 it('rejects cross-account media and makes one ASR reservation even for concurrent admission', async () => {
@@ -83,7 +97,7 @@ it.each(['before','after'] as const)('releases the reservation when a receipt ar
   if (timing === 'before') await callbacks.receive(job.submission_id,receipt);
   await transaction(worker,async tx => {
     const parent = (await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[f.input.linkTaskId])).rows[0]!;
-    await finalizeUnsuccessfulTaskTx(tx,parent,{state:'cancelled'});
+    await finalizeBusinessFailureTx(tx,parent,{state:'cancelled'});
   });
   expect((await root.query('SELECT state FROM tasks WHERE id=$1',[child])).rows[0].state).toBe('cancel_requested');
   if (timing === 'after') await callbacks.receive(job.submission_id,receipt);

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-positioning-bridge",
-  "baseRevision": "c8d327ad1160be45d8d6e44c41f6760d141a15ad",
+  "baseRevision": "9f283d1688d720dbcaef54485d25865282df0dea",
   "services": [
     "worker",
     "scheduler",

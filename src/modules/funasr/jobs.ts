@@ -11,9 +11,9 @@ import { transaction } from '../identity/store.js';
 import type { StoragePort } from '../storage/port.js';
 import type { Attempt, ExternalTaskExecutor } from '../tasks/execution.js';
 import { deferTaskAttemptTx } from '../tasks/external-continuation.js';
-import { finalizeTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
+import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
-import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
+import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../tasks/business-finalization.js';
 import { FunAsrAllocations } from './allocations.js';
 import { AcsFunAsrPool } from './gpu-pool.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
@@ -517,10 +517,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         const resultId = randomUUID();
         await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',
           [resultId, task.id, a.attempt, hash(text), Buffer.byteLength(text)]);
-        await finalizeTaskTx(tx, task, { state: 'succeeded', resultId }, async () => {
+        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId }, async () => {
           if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id);
         });
-      } else await finalizeUnsuccessfulTaskTx(tx, { ...task, external_state: 'none' }, cancelled
+      } else await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
         ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
       return 'recorded';
     });

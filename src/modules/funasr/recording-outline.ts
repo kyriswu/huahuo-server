@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { DomainError, transaction, type Scope, type TaskScope } from '../identity/store.js';
 import { enqueueIntent, event, hash, initialOutlineKind, linkOutlineKind, linkOutlineReference, newTaskMaxAttempts, type TaskRow } from '../tasks/model.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
-import type { Attempt, TaskExecutor } from '../tasks/execution.js';
+import type { Attempt, TaskExecutor, TaskFailure } from '../tasks/execution.js';
 import { readPublished } from '../ai-templates/catalog.js';
 import { type Catalog, MaxOutputChars, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates } from '../ai-templates/model.js';
 import type { ContentAssetService } from '../content-assets/service.js';
@@ -279,4 +279,11 @@ export async function failRecordingOutlineRun(tx: pg.PoolClient, taskId: string,
   const error = new DomainError(code === 'AI_TEMPLATE_SOURCE_CHANGED' ? 409 : 503,code);
   await tx.query(`UPDATE ai_template_runs SET state='failed',error_code=$2,error_status=$3,finished_at=clock_timestamp()
     WHERE id=$1 AND state='running'`,[taskId,error.code,error.statusCode]);
+}
+
+export async function applyOutlineFailure(tx: pg.PoolClient, task: TaskRow, failure: TaskFailure) {
+  if (failure.state === 'failed' || failure.code === 'LINK_OUTLINE_PROVIDER_REJECTED') {
+    await failRecordingOutlineRun(tx, task.id, failure.code);
+  }
+  if (failure.state === 'failed' && failure.code === 'AUTH_SESSION_EXPIRED') failure.retryable = true;
 }

@@ -52,7 +52,7 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | task_backlog_observed_timestamp_seconds | queue | 最近一次成功数据库快照的 Unix 时间；没有成功快照时无序列 |
 | task_outbox_due | 无 | 当前可领取的 Outbox 数量，包含已到期的待投递和租约过期的投递 |
 | task_outbox_oldest_due_seconds | 无 | 最早可领取的 Outbox 等待时间。待投递从可执行时间计算，过期投递从租约到期计算。空队列为零 |
-| task_outbox_dispatch_total | queue, result | 每次投递尝试记录 `success`、`publish_failed` 或 `confirm_failed`。确认写入异常或租约已换手均记为 `confirm_failed` |
+| task_outbox_dispatch_total | queue, result | 每次投递尝试记录 `success`、`publish_failed`、`confirm_failed` 或 `confirm_stale`。Redis 投递异常计入 `publish_failed`，PG 确认异常计入 `confirm_failed`，确认更新零行计入 `confirm_stale`。Worker 已领取或投递权已换手都可能导致迟到确认 |
 | task_stage_duration_seconds | queue, stage | `outbox` 为到期至 Scheduler 领取，`redis_wait` 为首次入队至 BullMQ 开始处理，`execution` 为实际领取的 Worker 尝试及收尾 |
 | task_worker_slots | queue, state | 各 Worker 上正在处理的 BullMQ 工作数 `active` 和已校验的并发配置 `capacity` |
 | rag_stage_duration_seconds | stage | auth/admission/pg_scope/index_ready/embedding/index_search/pg_hydrate/rerank/images 各实际阶段。并发或重复执行的步骤可能累计超过请求时长 |

@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Attempt } from '../tasks/execution.js';
 import type { TaskEngine } from '../tasks/engine.js';
+import { claimVoiceprint } from './task-dispatch.js';
 
 export interface VoiceprintCapabilities { enroll: boolean; match: boolean }
 
@@ -27,7 +28,7 @@ export class VoiceprintDispatch {
           await Promise.race(this.active);
           continue;
         }
-        const attempt = await engine.claimVoiceprint(owner, weight, concurrency, capabilities);
+        const attempt = await claimVoiceprint(engine, owner, weight, concurrency, capabilities);
         this.failureSince = undefined;
         if (attempt) {
           idleDelay = 250;

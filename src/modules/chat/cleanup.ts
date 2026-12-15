@@ -6,6 +6,12 @@ import { terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { removeHuoxThread } from './agent.js';
 
+export async function scheduleChatCleanup(pool: pg.Pool, wake: () => Promise<void>) {
+  const due = await pool.query(`SELECT 1 FROM chat_conversation_deletions
+    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
+  if (due.rowCount) await wake();
+}
+
 interface Receipt {
   id:string; user_id:string; session_id:string; auth_method:'bearer'|'cookie';
 }

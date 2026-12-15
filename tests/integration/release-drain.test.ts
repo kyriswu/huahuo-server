@@ -6,12 +6,13 @@ import { migrate } from '../../src/db/migrate.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
-import { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import type { TaskWorkers } from '../../src/modules/tasks/queue.js';
+import { assembleTaskWorkers } from '../../src/apps/worker-services.js';
 import { insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { hash } from '../../src/modules/tasks/model.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 
 const migrationUrl = process.env.TEST_DRAIN_DATABASE_MIGRATION_URL!;
 if (!migrationUrl || !/^\/huahuo_test_[a-f0-9]{32}_drain$/.test(new URL(migrationUrl).pathname)) throw new Error('TEST_DRAIN_DB_REQUIRED');
@@ -97,7 +98,7 @@ it('updates all shared-queue consumers before API handover, including late reque
   const oldWorkers = [createTaskWorkers(workerPool, roleConfig('worker')), createTaskWorkers(workerPool, roleConfig('worker'))];
   const nextConfig = roleConfig('worker');
   // Shorten only the fixture's delivery repair interval. Production remains 30s.
-  const nextScheduler = new TaskScheduler(schedulerPool, publisher, randomUUID(), 50);
+  const nextScheduler = createTaskScheduler(schedulerPool, publisher, randomUUID(), 50);
   let next: TaskWorkers | undefined;
   const accept = async (api: typeof oldApi, text: string, key = randomUUID()) => {
     const response = await api.inject({ method: 'POST', url: '/api/v1/tasks/demo',
@@ -157,15 +158,16 @@ it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on c
   const entered = new Promise<AbortSignal>(resolve => { started = resolve; });
   const finished = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0, closed = false;
-  const workers = new TaskWorkers(workerPool, workerConfig, { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); },
-    close: async () => undefined }, undefined, undefined, {
+  const workers = assembleTaskWorkers(workerPool, workerConfig, {
+    rag: { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); }, close: async () => undefined },
+    asr: {
     execute: async () => false,
     collect: async signal => {
       calls++;
       started(signal!);
       await finished;
     },
-  });
+  } });
   try {
     const signal = await entered;
     expect(workers.activeJobs()).toBe(1);

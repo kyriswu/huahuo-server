@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {beforeAll,afterAll,describe,it,expect,vi} from 'vitest';
@@ -35,8 +36,7 @@ import {listPublishedBuilds} from '../../src/modules/kb/read.js';
 import {SearchQueryTiming} from '../../src/modules/rag/query-timing.js';
 import {TextIngestionService} from '../../src/modules/text-ingestion/service.js';
 import {TextIngestionJobs} from '../../src/modules/text-ingestion/jobs.js';
-import {TaskEngine} from '../../src/modules/tasks/engine.js';
-import {TaskScheduler} from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import {QueuePublisher} from '../../src/modules/tasks/publisher.js';
 import {createTaskWorkers} from '../../src/apps/worker.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
@@ -73,7 +73,7 @@ const queryEmbedding=kbEmbedding(config,snapshotForSource(config,'content_asset'
 const queries=new RagQueryService(pool,config,{index:factory,embedding:queryEmbedding});
 const assets=new ContentAssetService(pool,config.appTokenSecret!,config,queries);
 const imageConfig=mockOssUploadConfig(config),imageAssets=new ContentAssetService(pool,imageConfig.appTokenSecret!,imageConfig,queries);
-const indexing=new ContentAssetIndexService(pool,config),jobs=new ContentAssetIndexJobs(wp,workerConfig,deps),engine=new TaskEngine(wp,120000);
+const indexing=new ContentAssetIndexService(pool,config),jobs=new ContentAssetIndexJobs(wp,workerConfig,deps),engine=createTestTaskEngine(wp, 120000);
 async function fixture(withWorkspace=true){const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();const bearer=await insertFixtureSession(root,userId,sessionId);if(withWorkspace)await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'KB',true,$3)",[workspaceId,userId,randomUUID()]);return {bearer,workspaceId,scope:{userId,sessionId,traceId:randomUUID()}};}
 async function latest(id:string){return (await root.query<KbBuild>(`SELECT * FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND source_revision=(SELECT part_revision_id::text FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw' ORDER BY revision DESC LIMIT 1) ORDER BY created_at DESC LIMIT 1`,[id])).rows[0]!;}
 async function claimTask(taskId:string){
@@ -267,7 +267,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const schedulerConfig=loadConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,REDIS_KEY_PREFIX:queuePrefix});
   const schedulerPool=poolFor(schedulerConfig);
   const publisher=new QueuePublisher(schedulerConfig);
-  const scheduler=new TaskScheduler(schedulerPool,publisher);
+  const scheduler=createTaskScheduler(schedulerPool,publisher);
   const workerSettings={...workerConfig,queuePrefix,workerQueues:['content' as const]};
   let workers:ReturnType<typeof createTaskWorkers>|undefined;
   // The PG/Redis-only mode still consumes real queue jobs, using the suite's in-memory vector adapter.
@@ -935,7 +935,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(removed.rowCount).toBe(1);
   };
   const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert})});
-  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,text);
+  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: text });
   try{
    const attempt=await claimTask(taskId);
    await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
@@ -960,7 +960,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    }).mockImplementation((points,options)=>index.upsert(points,options));
   const lookup=vi.fn(async()=>{throw new Error('TEST_READBACK_OFFLINE');});
   const text=new TextIngestionJobs(wp,workerConfig,{...deps,index:()=>({...index,upsert}),inspect:()=>({close:async()=>{},lookup})});
-  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,text);
+  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: text });
   const reader=new RagQueryService(pool,config,{index:()=>index});
   try{
    const taskId=await currentTask(),initial=await claimTask(taskId);
@@ -1476,10 +1476,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const { current_task_id: taskId } = (await root.query<{ current_task_id: string }>(
    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [input.id])).rows[0]!;
   const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-  const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
+  const scheduler = createTaskScheduler(schedulerPool, { publish: async () => {} });
   const index = mockKnowledgeIndex().keyword;
   const text = new TextIngestionJobs(wp, workerConfig, { index: () => index });
-  const worker = new TaskEngine(wp, 120_000, undefined, undefined, undefined, undefined, text);
+  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
   const old = await claimTask(taskId);
   let resumeOld!: () => void;
   const paused = new Promise<void>(resolve => { resumeOld = resolve; });
@@ -1513,10 +1513,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!;
   const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
   const text = new TextIngestionJobs(wp, workerConfig, { index: factory });
-  const worker = new TaskEngine(wp, 120_000, undefined, undefined, undefined, undefined, text);
+  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
   const unavailable = vi.fn(() => { throw new Error('index factory must not run again'); });
   const resumedText = new TextIngestionJobs(wp, workerConfig, { index: unavailable });
-  const resumedWorker = new TaskEngine(wp, 120_000, undefined, undefined, undefined, undefined, resumedText);
+  const resumedWorker = createTestTaskEngine(wp, 120_000, { textIngestion: resumedText });
   const read = async () => {
    const state = (await root.query(`SELECT j.ingest_status,t.state,
      (SELECT count(*)::int FROM task_results r WHERE r.task_id=t.id) AS results
@@ -1537,7 +1537,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     .toEqual([{ published: true }]);
 
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await new TaskScheduler(schedulerPool, { publish: async () => {} }).recover();
+   await createTaskScheduler(schedulerPool, { publish: async () => {} }).recover();
    const next = await claimTask(taskId);
    expect(next.attempt).toBe(first.attempt + 1);
    expect(await resumedWorker.execute(next)).toBe(true);
@@ -1557,7 +1557,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const source = await service.create(scope, { source_type: 'MANUAL_INPUT', raw_content: 'old evidence' }, randomUUID());
   const before = await service.get(scope, source.id);
   const text = new TextIngestionJobs(wp, workerConfig, { index: factory });
-  const worker = new TaskEngine(wp, 120_000, undefined, undefined, undefined, undefined, text);
+  const worker = createTestTaskEngine(wp, 120_000, { textIngestion: text });
   try {
    const taskId = (await root.query<{ current_task_id: string }>(
     'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
@@ -2016,7 +2016,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    };
    return {...keyword,upsert};
   }});
-  const worker=new TaskEngine(wp,120_000,undefined,undefined,undefined,undefined,jobs);
+  const worker=createTestTaskEngine(wp, 120_000, { textIngestion: jobs });
   const query=()=>queries.query(scope,{query:'keywordreceipt',sourceType:'file',documentKey:source.id});
   try{
    const attempt=await claimTask(taskId);

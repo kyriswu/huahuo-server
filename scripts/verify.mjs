@@ -21,8 +21,13 @@ function composeTemplate(file) {
   return JSON.parse(rendered).services;
 }
 
-for (const command of ['typecheck', 'lint', 'build', 'test', 'test:integration']) {
+for (const command of ['typecheck', 'lint', 'build', 'test']) {
   run(`pnpm ${command}`, () => execFileSync('pnpm', [command], { cwd: root, stdio: 'inherit' }));
+}
+// Match CI's fixture isolation while running the two resource-intensive groups serially.
+for (const group of ['funasr', 'rest']) {
+  const flag = '--ci-group=' + group;
+  run('pnpm test:integration ' + flag, () => execFileSync('pnpm', ['test:integration', flag], { cwd: root, stdio: 'inherit' }));
 }
 run('local compose config', () => {
   if (!composeTemplate('.env.compose.local.example').postgres) throw new Error('LOCAL_MODE_POSTGRES_MISSING');
