@@ -75,6 +75,8 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 API 和业务只读当前用户的数字孪生。Worker 仅将最新提交的成功报告写入数字孪生，乱序完成的任务只更新完成时间。报告必须包含五段 Markdown，纯 JSON 输出会触发 POSITIONING_RESULT_INVALID。问卷、任务、提示词版本和结果结构版本随分析记录保留。
 
 [0048](../../migrations/0048_basic_positioning_twin.sql) 迁入当前报告。[0049](../../migrations/0049_positioning_runtime_columns.sql) 收窄共用账号的整表 INSERT 授权，临时 PostgreSQL 17 复现旧授权冲突后连续两次同步通过。测试环境 3bdc104 完成四个服务更新，5 份当前报告均有原文和来源。
-[0050](../../migrations/0050_basic_positioning_cutover.sql) 核对交接期间新增的报告，解除完成时间和结果副本的绑定。待所有旧实例退出后删除旧列。
+[0050](../../migrations/0050_basic_positioning_cutover.sql) 核对交接期间新增的报告，解除完成时间和结果副本的绑定。
+
+[0051](../../migrations/0051_basic_positioning_remove_old_results.sql) 删除分析表的 result 和 is_active、旧正文、依赖约束和唯一索引。删除前核对当前报告来源和版本，缺失或不一致会回滚。校验生效报告必须有 Markdown。回退下限为 630c8ce。
 
 [迁移测试](../../tests/integration/migration-upgrade.test.ts)验证最后一次写入、内容一致性和回滚。[业务测试](../../tests/integration/basic-positioning.test.ts)使用临时 PostgreSQL、Redis 和模拟 Agent，覆盖跨会话、失败重试、乱序和覆盖。同级 App 535fcb2 未检出基础定位接口调用。
