@@ -288,10 +288,10 @@ it('stores the original Markdown and reads the same report across sessions witho
         firstTopic: { title: '开工第一天', angle: '从现场保护讲起。' } },
     });
     expect((await service.readProfile(user.scope, r => r.markdown))?.data).toBe(markdown);
-    const { rows } = await root.query(`SELECT a.prompt_version, a.answers_snapshot, t.*,
+    const { rows } = await root.query(`SELECT a.prompt_version, a.answers_snapshot, a.result, a.is_active, t.*,
       a.completed_at=t.basic_positioning_updated_at AS same_time
       FROM basic_positioning_analyses a JOIN user_digital_twins t USING (user_id) WHERE a.task_id=$1`, [taskId]);
-    expect(rows[0]).toMatchObject({ prompt_version: '5', answers_snapshot: business(), same_time: true,
+    expect(rows[0]).toMatchObject({ result: null, is_active: false, prompt_version: '5', answers_snapshot: business(), same_time: true,
       deep_positioning_version: 2, deep_positioning_markdown: '原深度定位', language_style_version: 0,
       basic_positioning_markdown: markdown, basic_positioning_source_analysis_id: report.analysisId,
       basic_positioning_version: '1', basic_positioning_result_schema_version: 'v1' });

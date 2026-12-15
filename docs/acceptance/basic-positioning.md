@@ -74,6 +74,8 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 
 [0048](../../migrations/0048_basic_positioning_twin.sql) 只扩展表和权限，保留旧字段。预检最多 1,000 份生效报告且合计存储大小不超过 16 MiB，超过则停止，另行评估。迁移按旧生效标记复制并比较，任何异常整笔回滚。旧实例交接期间，Worker 在同一任务事务中同步更新当前报告和旧标记，API 和业务按两个来源的已生效提交序号取较新一份。最新提交失败时继续展示原报告。
 
-本阶段保留旧报告以便回退。待所有旧实例退出后，核对交接期间新增的报告，再将读写收敛到数字孪生表。旧字段及既有历史数据的清理另行确认。客户端接口、模板、任务载荷均不变。同级 App 535fcb2 未检出基础定位接口调用。
+### 切换至唯一当前报告
 
-[迁移测试](../../tests/integration/migration-upgrade.test.ts)覆盖存量生效报告、其他维度、结构异常回滚和旧路径读写。[业务测试](../../tests/integration/basic-positioning.test.ts)使用隔离 PostgreSQL、Redis、BullMQ 与模拟 Agent。
+[0049](../../migrations/0049_basic_positioning_cutover.sql) 只在 0048 兼容版全部交接成功后执行。按原生效标记补齐交接期间的遗漏，逐账号核对。放宽旧版要求成功任务必须有结果副本的约束，兼容上个版本的读写。API 和业务只读数字孪生，Worker 仅将最新成功报告写到数字孪生。旧任务完成只更新完成时间，历史任务只保留摘要和字节数。现有报告正文不删除，旧 result 和 is_active 停止写入，物理清理独立安排。
+
+[迁移测试](../../tests/integration/migration-upgrade.test.ts)验证旧实例在交接窗口完成的报告被正确补齐。角色权限、纯 JSON、Markdown、失败重试、乱序和版本覆盖见[业务测试](../../tests/integration/basic-positioning.test.ts)。使用临时 PostgreSQL、Redis 和模拟 Agent。客户端契约、模板和任务载荷不变。

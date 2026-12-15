@@ -75,15 +75,12 @@ export class PositioningJobs {
       if (!account.rowCount) throw new DomainError(409, 'POSITIONING_ACCOUNT_UNAVAILABLE');
       // Serialize activation with submissions, including the first submission from a second device.
       await lock(tx, 'basic-positioning:' + scope.userId);
-      const saved = await tx.query(`UPDATE basic_positioning_analyses SET result=$4,completed_at=clock_timestamp()
-        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND completed_at IS NULL`, [row.id, scope.userId, a.task.id, serialized]);
+      const saved = await tx.query(`UPDATE basic_positioning_analyses SET completed_at=clock_timestamp()
+        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND completed_at IS NULL`, [row.id, scope.userId, a.task.id]);
       if (saved.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
       const latest = await tx.query<{ id: string }>(`SELECT id FROM basic_positioning_analyses
         WHERE user_id=$1 ORDER BY version DESC LIMIT 1`, [scope.userId]);
       if (latest.rows[0]?.id !== row.id) return;
-      // Transition only: the previous API must see the same activation until it drains.
-      await tx.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1 AND is_active', [scope.userId]);
-      await tx.query('UPDATE basic_positioning_analyses SET is_active=true WHERE user_id=$1 AND id=$2', [scope.userId, row.id]);
       // Keep bigint versions and the exact completion timestamp in PostgreSQL.
       const { markdown, ...profile } = result;
       const published = await tx.query(`

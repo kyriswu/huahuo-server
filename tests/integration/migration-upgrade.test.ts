@@ -93,6 +93,26 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
         WHERE user_id=$1 AND version=1`, [pending,profile]);
       expect((await client.query('SELECT result FROM basic_positioning_analyses WHERE user_id=$1 AND is_active',
         [pending])).rows).toEqual([{ result: profile }]);
+      // A final activation by the pre-bridge Worker must survive the second handover.
+      await client.query(sql(49));
+      const copied = await client.query(`SELECT basic_positioning_profile FROM user_digital_twins WHERE user_id=$1`, [pending]);
+      expect(copied.rows).toEqual([{ basic_positioning_profile: profile }]);
+      // Rolling back to the bridge release must still allow writing and reading both stores.
+      await client.query('SAVEPOINT bridge_writer');
+      await client.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1', [alice]);
+      await client.query(`UPDATE basic_positioning_analyses SET completed_at=now(),result=$2,is_active=true
+        WHERE user_id=$1 AND version=3`, [alice,profile]);
+      await client.query(`UPDATE user_digital_twins t SET basic_positioning_version=a.version,
+        basic_positioning_source_analysis_id=a.id,basic_positioning_updated_at=a.completed_at,
+        basic_positioning_profile=a.result,basic_positioning_markdown=NULL
+        FROM basic_positioning_analyses a WHERE a.is_active AND a.user_id=t.user_id AND t.user_id=$1`, [alice]);
+      expect((await client.query(`SELECT a.version FROM basic_positioning_analyses a JOIN user_digital_twins t
+        ON t.basic_positioning_source_analysis_id=a.id AND t.basic_positioning_profile=a.result
+        WHERE a.user_id=$1 AND a.is_active`, [alice])).rows).toEqual([{ version: '3' }]);
+      await client.query('ROLLBACK TO SAVEPOINT bridge_writer');
+      await client.query('UPDATE basic_positioning_analyses SET completed_at=now() WHERE user_id=$1 AND version=3', [alice]);
+      expect((await client.query('SELECT result FROM basic_positioning_analyses WHERE user_id=$1 AND version=3',
+        [alice])).rows).toEqual([{ result: null }]);
     } finally {
       await client.query('ROLLBACK');
       client.release();
