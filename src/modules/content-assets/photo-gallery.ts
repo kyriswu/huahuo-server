@@ -1,5 +1,4 @@
 import type pg from 'pg';
-import { kbImages } from '../../lib/kb-images.js';
 import type { ContentAssetResourceRef } from './content-asset-images.js';
 
 // Shared with the asset list. Only resolve live, owned links. Historical import
@@ -49,18 +48,4 @@ export async function readPhotoGallery(tx: pg.PoolClient, userId: string, id: st
     originals.push({resourceId,alt,usage:'original'});
   }
   return {originals, ids, legacy:rows[0]?.legacy ?? false};
-}
-
-// Old notes interleaved each photo and its interpretation. Strip only the
-// gallery nodes, leaving code samples and later inline uploads untouched.
-export function withoutOriginals(raw: string, ids: Set<string>) {
-  const pieces: string[] = [];
-  let start=0;
-  for (const image of kbImages(raw)) {
-    if (!ids.has(image.resourceId)) continue;
-    pieces.push(raw.slice(start,image.nodeStart));
-    start=image.nodeEnd;
-    if (raw.startsWith('\n\n',start)) start+=2;
-  }
-  return pieces.join('')+raw.slice(start);
 }
