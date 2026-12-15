@@ -207,7 +207,16 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
   await run(await attempt(id));
   expect(await task(id)).toMatchObject({state:'succeeded'});
  };
- const close=async()=>{deliverCallback=undefined;onGet=undefined;beforeAsyncReply=undefined;await api.close();await pipeline.close();await uploads.close();await Promise.all([apiPool.end(),workerPool.end()]);const keys=await redis.keys(prefix+':*');if(keys.length)await redis.del(...keys);};
+ const close=async()=>{
+  deliverCallback=undefined;onGet=undefined;beforeAsyncReply=undefined;
+  await api.close();await pipeline.close();await uploads.close();
+  await Promise.all([apiPool.end(),workerPool.end()]);
+  // Some fault cases intentionally leave asynchronous work. The next suite's
+  // Scheduler shares this disposable database, even with a different Redis prefix.
+  await root.query(`WITH fixture_tasks AS (DELETE FROM tasks WHERE user_id=$1 RETURNING id)
+    DELETE FROM task_outbox WHERE task_id IN (SELECT id FROM fixture_tasks)`,[userId]);
+  const keys=await redis.keys(prefix+':*');if(keys.length)await redis.del(...keys);
+ };
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,runDue,task,completeRemote,close,prefix,nodePrefix,nodeId,documentApi};
 }
 
