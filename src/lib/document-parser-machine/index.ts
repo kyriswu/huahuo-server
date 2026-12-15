@@ -140,7 +140,7 @@ export class DocumentParserMachine {
     }
     throw new ParserMachineError('DOCUMENT_PARSER_STARTUP_TIMEOUT');
   }
-  private async context(signal: AbortSignal): Promise<ParserContext> {
+  async context(signal: AbortSignal): Promise<ParserContext> {
     const headers: Record<string, string> = this.config.apiToken ? { Authorization: `Bearer ${this.config.apiToken}` } : {};
     const traceId=currentTraceId();if(traceId)headers['X-Trace-Id']=traceId;
     return { baseUrl: await this.eci?.baseUrl() ?? this.config.baseUrl, signal, headers: Object.freeze(headers) };
@@ -302,7 +302,7 @@ export class DocumentParserMachine {
     } finally { await this.state.unlock(token); }
   }
 
-  /** Internal reconciliation ONLY after an authoritative parser/task result proves completion. */
+  /** The caller owns the task fence and has closed this exact request. */
   async acknowledgeSettled(input: ParserRequest): Promise<void> { await this.state.resolve(identity(input), input.fingerprint); }
 }
 

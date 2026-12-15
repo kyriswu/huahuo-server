@@ -185,8 +185,8 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  const scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()},repository=new RagIngestionRepository(apiPool,apiConfig,claims);
  const api=await buildApiServer({config:apiConfig});
  deliverCallback=async(url,id,result)=>{const target=new URL(url),response=await api.inject({method:'POST',url:target.pathname+target.search,payload:{event:'extraction.completed',event_id:randomUUID(),job_id:id,state:'completed',result}});expect(response.statusCode,response.body).toBe(200);if(target.searchParams.has('traceId')){expect(response.headers['x-trace-id']).toBe(target.searchParams.get('traceId'));expect(response.json().traceId).toBe(target.searchParams.get('traceId'));}};
- const start=async()=>{
-  const response=await api.inject({method:'POST',url:'/api/v1/rag/ingestions',headers:{...fixtureScopeHeaders(bearer),'x-idempotency-key':randomUUID()},payload:{ossUrl:baseUrl+'/source.pdf',fileName:'source.pdf',mimeType:'application/pdf'}});
+ const start=async(ossUrl=baseUrl+'/source.pdf')=>{
+  const response=await api.inject({method:'POST',url:'/api/v1/rag/ingestions',headers:{...fixtureScopeHeaders(bearer),'x-idempotency-key':randomUUID()},payload:{ossUrl,fileName:'source.pdf',mimeType:'application/pdf'}});
   expect(response.statusCode,response.body).toBe(200);return response.json().data as {jobId:string;documentVersionId:string};
  };
  const attempt=async(id:string)=>vi.waitFor(async()=>{const a=await engine.claim(id,randomUUID());expect(a,a?undefined:JSON.stringify((await root.query('SELECT state,attempt_no,max_attempts,available_at,clock_timestamp() AS clock,external_state FROM tasks WHERE id=$1',[id])).rows)).not.toBeNull();return a!;},{interval:20,timeout:3000});
@@ -194,9 +194,21 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
   const row=(await root.query('SELECT state FROM tasks WHERE id=$1',[a.task.id])).rows[0];const ready=(await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[a.task.id])).rowCount;
   if(!ready||!['waiting_external','reconciling'].includes(row.state))return undefined;a=await attempt(a.task.id);
  }throw Error('TEST_PHASE_LIMIT');});
+ const runDue=async(id:string)=>{
+  await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+  return run(await attempt(id));
+ };
  const task=async(id:string)=>(await root.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
+ const completeRemote=async(id:string)=>{
+  const jobId=decodeDocumentReference((await task(id)).external_reference)?.jobId;
+  expect(jobId).toBeDefined();
+  const job=remoteJobs.get(jobId!)!;
+  await deliverCallback!(job.callbackUrl,jobId!,job.response);
+  await run(await attempt(id));
+  expect(await task(id)).toMatchObject({state:'succeeded'});
+ };
  const close=async()=>{deliverCallback=undefined;onGet=undefined;beforeAsyncReply=undefined;await api.close();await pipeline.close();await uploads.close();await Promise.all([apiPool.end(),workerPool.end()]);const keys=await redis.keys(prefix+':*');if(keys.length)await redis.del(...keys);};
- return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,task,close,prefix,nodePrefix,nodeId,documentApi};
+ return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,runDue,task,completeRemote,close,prefix,nodePrefix,nodeId,documentApi};
 }
 
 async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:string, objectVersion:string, fileName:string, mimeType:string) {
@@ -609,6 +621,107 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }finally{await s.close();}
   }finally{routing.mockRestore();}
  },15_000);
+ it.each([1,2])('waits for parser queue capacity without spending retries (concurrency=%i)',async concurrency=>{
+  const s=await setup('async','pending',false,false,{PROCESSING_NODE_MAX_PENDING:'1'});
+  try{
+   await root.query("UPDATE processing_nodes SET config=jsonb_set(config,'{concurrency}',to_jsonb($2::int)) WHERE id=$1",[s.nodeId,concurrency]);
+   const create=async()=>(await s.start(baseUrl+'/source.pdf?fixture='+randomUUID())).jobId;
+   const running:string[]=[];
+   for(let slot=0;slot<concurrency;slot++){
+    const id=await create();
+    await s.run(await s.attempt(id));
+    expect(await s.task(id)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+    running.push(id);
+   }
+   const queued=await create();
+   await s.run(await s.attempt(queued));
+   expect(await s.task(queued)).toMatchObject({state:'waiting_external',external_state:'none'});
+   expect(await redis.zcard(s.nodePrefix+':waiting')).toBe(1);
+
+   const overflow=await create();
+   const {max_attempts:maxAttempts}=await s.task(overflow);
+   for(let delivery=0;delivery<=maxAttempts;delivery++){
+    await s.runDue(overflow);
+    const waiting=await s.task(overflow);
+    expect(waiting).toMatchObject({state:'waiting_external',lease_owner:null,external_state:'none'});
+    expect(waiting.attempt_no-waiting.resume_count).toBe(1);
+   }
+   expect(postCount).toBe(concurrency);
+
+   await s.completeRemote(running[0]!);
+   await s.runDue(queued);
+   expect(await s.task(queued)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+   await s.completeRemote(queued);
+   await s.runDue(overflow);
+   expect(await s.task(overflow)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+   await s.completeRemote(overflow);
+   for(const id of running.slice(1))await s.completeRemote(id);
+   expect(postCount).toBe(concurrency+2);
+   expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
+   expect((await root.query('SELECT count(*)::int AS n FROM processing_node_assignments WHERE node_id=$1 AND NOT settled',[s.nodeId])).rows[0].n).toBe(0);
+  }finally{await s.close();}
+ });
+ it.each(['cancellation','cancellation during retry backoff','startup timeout'] as const)('settles an unsubmitted assignment on a cold ACK node after %s',async outcome=>{
+  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const fetchLocal=globalThis.fetch;
+  let size:AckNodePoolSize=0;
+  const resize:AckNodePoolSize[]=[];
+  const fakeAck={
+   async describe(){return {state:'active',desiredSize:size,totalNodes:size,name:'doc-cpu'};},
+   async setDesiredSize(value:AckNodePoolSize){resize.push(value);size=value;},
+  };
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin!==origin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:503});
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  try{
+   const s=await setup('async','pending',false,true,{
+    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+   });
+   try{
+    const ack=s.workerConfig.processingNodes.documentAck!;
+    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
+    const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!;
+    const {jobId}=await s.start();
+    await coordinator.collect();
+    await s.run(await s.attempt(jobId));
+    expect(resize).toEqual([1]);
+    expect(await s.task(jobId)).toMatchObject({state:'waiting_external',external_state:'none'});
+    expect(await store.counts()).toEqual({active:0,queued:1});
+    expect(await redis.exists(`${s.prefix}:processing-node:{${ack.nodeId}}:state`)).toBe(0);
+    expect(postCount).toBe(0);
+
+    if(outcome!=='startup timeout'){
+     if(outcome==='cancellation during retry backoff'){
+      await root.query("UPDATE tasks SET state='retry_scheduled', available_at=now()+interval '1 minute' WHERE id=$1",[jobId]);
+     }
+     await new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,jobId,'cancel',randomUUID(),{});
+    }else{
+     const bound=decodeDocumentReference((await s.task(jobId)).external_reference)!;
+     expect(bound.phase).toBe('bound');
+     await root.query('UPDATE tasks SET external_reference=$2 WHERE id=$1',
+      [jobId,encodeDocumentReference({...bound,startedAt:Date.now()-3_601_000})]);
+    }
+    await s.runDue(jobId);
+    expect(await s.task(jobId)).toMatchObject(outcome!=='startup timeout'
+     ?{state:'cancelled',external_state:'none',error_code:'TASK_CANCELLED'}
+     :{state:'failed',external_state:'none',error_code:'DOCUMENT_PARSER_STARTUP_TIMEOUT'});
+    expect((await root.query('SELECT settled FROM processing_node_assignments WHERE node_id=$1',[ack.nodeId])).rows).toEqual([{settled:true}]);
+    expect(await store.counts()).toEqual({active:0,queued:0});
+    await vi.waitFor(async()=>{
+     await coordinator.collect();
+     expect(resize).toEqual([1,0]);
+    },{timeout:2500,interval:100});
+    expect(postCount).toBe(0);
+   }finally{await s.close();}
+  }finally{routing.mockRestore();}
+ },15_000);
  it('runs existing authenticated PDF ingestion end to end and preserves exact KB output/receipts',async()=>{
   const s=await setup('sync');try{
    const created=await s.start(),version=(await root.query('SELECT processing_snapshot FROM rag_ingestion_versions WHERE id=$1',[created.documentVersionId])).rows[0];
@@ -690,6 +803,145 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(task).toMatchObject({state:'reconciling',external_state:'unknown'});expect(task.external_reference).toMatch(/^xberg-intent:/);
    await root.query("UPDATE tasks SET available_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);expect(await s.engine.claim(created.jobId,randomUUID())).toBeNull();expect(postCount).toBe(1);
    expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
+  }finally{await s.close();}
+ });
+ it('uses the other parser slot while one submission has no job ID',async()=>{
+  const s=await setup('async','accepted-without-reply');
+  try{
+   await root.query("UPDATE processing_nodes SET config=jsonb_set(config,'{concurrency}','2') WHERE id=$1",[s.nodeId]);
+   const {jobId:ambiguous}=await s.start();
+   await s.run(await s.attempt(ambiguous));
+   expect(await s.task(ambiguous)).toMatchObject({state:'reconciling',external_state:'unknown'});
+
+   scenario='pending';hold=true;
+   const {jobId:second}=await s.start(baseUrl+'/source.pdf?fixture=second');
+   const {jobId:third}=await s.start(baseUrl+'/source.pdf?fixture=third');
+   await s.run(await s.attempt(second));
+   await s.run(await s.attempt(third));
+   expect(await s.task(second)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+   expect(await s.task(third)).toMatchObject({state:'waiting_external',external_state:'none'});
+   expect(await redis.zcard(s.nodePrefix+':active')).toBe(2);
+   expect(postCount).toBe(2);
+  }finally{await s.close();}
+ });
+ it('repairs delivery for an expired submission with no job ID and releases only its slot',async()=>{
+  const s=await setup('async','pending');
+  const schedulerPool=poolFor(loadConfig('scheduler',{APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,
+   REDIS_CACHE_URL:s.workerConfig.redisCacheUrl,REDIS_QUEUE_URL:s.workerConfig.redisQueueUrl}));
+  try{
+   await root.query("UPDATE processing_nodes SET config=jsonb_set(config,'{concurrency}','2') WHERE id=$1",[s.nodeId]);
+   const {jobId:running}=await s.start(baseUrl+'/source.pdf?fixture=running');
+   await s.run(await s.attempt(running));
+   const runningRequest=decodeDocumentReference((await s.task(running)).external_reference)!;
+
+   scenario='accepted-without-reply';
+   const {jobId:expired,documentVersionId}=await s.start();
+   await s.run(await s.attempt(expired));
+   const intent=decodeDocumentReference((await s.task(expired)).external_reference)!;
+   expect(intent.phase).toBe('intent');
+   expect(await redis.zcard(s.nodePrefix+':active')).toBe(2);
+   const [lateId,lateJob]=[...remoteJobs].find(([id])=>id!==runningRequest.jobId)!;
+
+   await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[expired]);
+   await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[expired]);
+   await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1 AND status='pending'",[expired]);
+   await createTaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();
+   expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending' AND available_at<=now()",[expired])).rowCount).toBe(1);
+   await s.run(await s.attempt(expired));
+
+   expect(await s.task(expired)).toMatchObject({state:'failed',error_code:'DOCUMENT_EXTRACTION_TIMEOUT',external_state:'none'});
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[intent.requestId])).rows).toEqual([{settled:true}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[runningRequest.requestId])).rows).toEqual([{settled:false}]);
+   expect(await s.task(running)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+   expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
+   expect(postCount).toBe(2);
+
+   const url=new URL(lateJob.callbackUrl);
+   await s.api.inject({method:'POST',url:url.pathname+url.search,
+    payload:{event:'extraction.completed',event_id:randomUUID(),job_id:lateId,state:'completed',result:lateJob.response}});
+   expect(await s.task(expired)).toMatchObject({state:'failed',error_code:'DOCUMENT_EXTRACTION_TIMEOUT',external_state:'none'});
+   expect((await root.query('SELECT consumed,result FROM document_parse_callbacks WHERE task_id=$1',[expired])).rows).toEqual([{consumed:true,result:null}]);
+   expect((await root.query('SELECT canonical_content_uri FROM rag_ingestion_versions WHERE id=$1',[documentVersionId])).rows[0].canonical_content_uri).toBeNull();
+
+   scenario='pending';
+   const {jobId:next}=await s.start(baseUrl+'/source.pdf?fixture=next');
+   await s.run(await s.attempt(next));
+   expect(await s.task(next)).toMatchObject({state:'waiting_external',external_state:'submitted'});
+   expect(postCount).toBe(3);
+  }finally{await Promise.all([s.close(),schedulerPool.end()]);}
+ });
+ it('fails a known parser job that keeps returning 404 at the existing deadline',async()=>{
+  const s=await setup('async','pending');
+  try{
+   const {jobId}=await s.start();
+   await s.run(await s.attempt(jobId));
+   const request=decodeDocumentReference((await s.task(jobId)).external_reference)!;
+   expect(remoteJobs.delete(request.jobId!)).toBe(true);
+   await s.runDue(jobId);
+   expect(getCount).toBeGreaterThan(0);
+   expect(await s.task(jobId)).toMatchObject({external_state:'submitted'});
+
+   await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[jobId]);
+   await s.runDue(jobId);
+   expect(await s.task(jobId)).toMatchObject({state:'failed',error_code:'DOCUMENT_EXTRACTION_TIMEOUT',external_state:'none'});
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[request.requestId])).rows).toEqual([{settled:true}]);
+   expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
+   expect(postCount).toBe(1);
+  }finally{await s.close();}
+ });
+ it('settles a stored callback after Redis loses the parser keys without readmitting unsafe work',async()=>{
+  const s=await setup('async','pending');
+  try{
+   const {jobId:first}=await s.start();
+   await s.run(await s.attempt(first));
+   const request=decodeDocumentReference((await s.task(first)).external_reference)!;
+   const remote=remoteJobs.get(request.jobId!)!;
+   await deliverCallback!(remote.callbackUrl,request.jobId!,remote.response);
+   await redis.del(...['state','jobs','waiting','active'].map(key=>s.nodePrefix+':'+key));
+   const {jobId:next}=await s.start(baseUrl+'/source.pdf?fixture=after-redis-loss');
+   await s.run(await s.attempt(next));
+   expect(postCount).toBe(1);
+   expect(await s.task(next)).toMatchObject({external_state:'none'});
+
+   await s.run(await s.attempt(first));
+   expect(await s.task(first)).toMatchObject({state:'succeeded'});
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[request.requestId])).rows).toEqual([{settled:true}]);
+   await s.runDue(next);
+   expect(await s.task(next)).toMatchObject({external_state:'submitted'});
+   expect(postCount).toBe(2);
+  }finally{await s.close();}
+ });
+ it('sends a single cancellation for an expired known job and ends the task',async()=>{
+  const s=await setup('async','pending');
+  try{
+   const {jobId}=await s.start();
+   await s.run(await s.attempt(jobId));
+   await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[jobId]);
+   await s.runDue(jobId);
+   expect(await s.task(jobId)).toMatchObject({state:'failed',error_code:'DOCUMENT_EXTRACTION_TIMEOUT'});
+   expect(await s.engine.claim(jobId,randomUUID())).toBeNull();
+   expect(deleteCount).toBe(1);
+   expect(postCount).toBe(1);
+  }finally{await s.close();}
+ });
+ it('does not bind or store a valid callback after cutoff while timeout delivery is pending',async()=>{
+  const s=await setup('async','accepted-without-reply');
+  try{
+   const {jobId}=await s.start();
+   await s.run(await s.attempt(jobId));
+   const before=await s.task(jobId);
+   expect(before).toMatchObject({state:'reconciling',external_state:'unknown'});
+   const [lateId,lateJob]=[...remoteJobs][0]!;
+   const url=new URL(lateJob.callbackUrl);
+
+   await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[jobId]);
+   const response=await s.api.inject({method:'POST',url:url.pathname+url.search,
+    payload:{event:'extraction.completed',event_id:randomUUID(),job_id:lateId,state:'completed',result:lateJob.response}});
+
+   expect(response.statusCode).toBe(200);
+   expect(await s.task(jobId)).toMatchObject({state:'reconciling',external_state:'unknown',external_reference:before.external_reference});
+   expect((await root.query('SELECT job_id,result FROM document_parse_callbacks WHERE task_id=$1',[jobId])).rows).toEqual([{job_id:null,result:null}]);
+   expect(postCount).toBe(1);
   }finally{await s.close();}
  });
  it('recovers an accepted submission using its authenticated durable callback without another POST',async()=>{

@@ -5,10 +5,17 @@ import { extractOriginalKind } from '../tasks/model.js';
 
 const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, 'chat.reply'];
 export const usesParserCallbacks = (kind: string) => parserTaskKinds.includes(kind);
+const parserKindSql = `t.kind IN (${parserTaskKinds.map(kind => `'${kind}'`).join(',')})`;
 
-export const parserContinuationSql = `t.kind IN (${parserTaskKinds.map(kind => `'${kind}'`).join(',')})
+export const parserContinuationSql = `${parserKindSql}
   AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%'
     OR t.external_reference LIKE 'xberg-cancelling:%')`;
+
+// A POST with no job ID can only receive a callback or be closed at its deadline.
+export const expiredParserIntentSql = `${parserKindSql}
+  AND t.external_state='unknown' AND t.external_reference LIKE 'xberg-intent:%'
+  AND EXISTS (SELECT 1 FROM document_parse_callbacks c WHERE c.task_id=t.id
+    AND NOT c.consumed AND c.deadline_at<=now())`;
 
 export const hasBoundParserWork = (reference: string | null | undefined) => /^xberg-(?:bound|job|cancelling):/u.test(reference ?? '');
 

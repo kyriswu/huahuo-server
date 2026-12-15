@@ -134,7 +134,7 @@ export class DocumentExtractionClient {
     }
   }
 
-  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
+  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
     if (!files.length || files.length > 16) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
     const contexts:Array<FileContext|null>=[];
     for (const file of files) {
@@ -148,7 +148,9 @@ export class DocumentExtractionClient {
       }
       contexts.push(independent?null:{source_resource_id:file.source_resource_id!.toLowerCase(),parse_run_id:file.parse_run_id!.toLowerCase()});
     }
-    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(this.config.timeoutMs)]);
+    const timeoutMs = hooks.deadlineAt === undefined ? this.config.timeoutMs
+      : Math.max(1, Math.min(this.config.timeoutMs, hooks.deadlineAt - Date.now()));
+    const signal = AbortSignal.any([context.signal, AbortSignal.timeout(timeoutMs)]);
     let jobId = resumeJobId;
     if (!jobId) {
       const payload = {

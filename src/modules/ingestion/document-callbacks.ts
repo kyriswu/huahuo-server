@@ -15,6 +15,7 @@ export interface CallbackInbox {
  max_response_bytes:number;token_hash:string;token_sealed:string;
  fingerprint:string;
 }
+type TimedInbox = CallbackInbox & { expired: boolean };
 /** The callback token is per submission. Only a hash and encrypted retry copy are persisted. */
 export class DocumentCallbacks {
  constructor(private readonly pool:pg.Pool,private readonly config:AppConfig){}
@@ -38,7 +39,9 @@ export class DocumentCallbacks {
   url.searchParams.set('traceId',task.trace_id);
   return {row,url:url.href};
  }
- async forRequest(requestId:string){return (await this.pool.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE request_id=$1',[requestId])).rows[0];}
+ async forRequest(requestId:string, db:Pick<pg.PoolClient,'query'>=this.pool){
+  return (await db.query<TimedInbox>('SELECT *, deadline_at<=clock_timestamp() AS expired FROM document_parse_callbacks WHERE request_id=$1',[requestId])).rows[0];
+ }
  async bindJob(tx:pg.PoolClient,requestId:string,jobId:string){
   const row=(await tx.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE request_id=$1 FOR UPDATE',[requestId])).rows[0];
   if(!row||(row.job_id&&row.job_id!==jobId))throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
@@ -63,11 +66,14 @@ export class DocumentCallbacks {
   const received=await transaction(this.pool,async tx=>{
    // Task before inbox is the shared lock order with admission/defer/cancellation.
    const task=initial.task_id?(await tx.query('SELECT kind,state,external_reference,lease_until IS NULL OR lease_until<clock_timestamp() AS lease_expired FROM tasks WHERE id=$1 FOR UPDATE',[initial.task_id])).rows[0]:undefined;
-   const row=(await tx.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE id=$1 FOR UPDATE',[id])).rows[0];
+   const row=(await tx.query<TimedInbox>('SELECT *, deadline_at<=clock_timestamp() AS expired FROM document_parse_callbacks WHERE id=$1 FOR UPDATE',[id])).rows[0];
    if(!row)throw new DomainError(404,'DOCUMENT_CALLBACK_NOT_FOUND');
    if(row.job_id&&row.job_id!==b.job_id)throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
    const duplicate=Boolean(row.result_hash);
    if(duplicate&&row.result_hash!==resultHash)throw new DomainError(409,'DOCUMENT_CALLBACK_EVENT_CONFLICT');
+   // Acknowledge a late delivery so Docling can discard it. Keep any receipt
+   // already committed within the deadline available to its owning attempt.
+   if(row.consumed || row.expired&&!duplicate)return {accepted:true,duplicate:true};
    let rebound=false;
    if(!row.consumed&&task&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
     let reference;
