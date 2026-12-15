@@ -30,7 +30,7 @@ export async function submitLink(assets: ContentAssetService, scope: Scope, key:
       await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES ($1,$2,$3)',
         [inputId,scope.userId,header+'\n'+url+(thoughts ?? '')]);
       await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id)
-        VALUES ($1,$2,$3,'content','queued',$4,$5,$6)`,
+        VALUES ($1,$2,$3,'extraction','queued',$4,$5,$6)`,
         [taskId,scope.userId,linkExtractionKind,resolveTraceId(scope.traceId),newTaskMaxAttempts(),inputId]);
       await enqueueIntent(tx,taskId);
       await event(tx,taskId);

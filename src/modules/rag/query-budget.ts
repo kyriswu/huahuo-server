@@ -9,7 +9,6 @@ export interface RagQueryLimits {
   perUserQueued: number;
   deadlineMs: number;
   embeddingConcurrency: number;
-  indexConcurrency: number;
   originConcurrency: number;
   originBytes: number;
   rerankConcurrency: number;
@@ -19,7 +18,7 @@ export interface RagQueryLimits {
 
 export const defaultRagQueryLimits: Readonly<RagQueryLimits> = {
   active: 48, perUserActive: 32, queued: 32, perUserQueued: 8, deadlineMs: 8000,
-  embeddingConcurrency: 12, indexConcurrency: 24, originConcurrency: 4, originBytes: DOCUMENT_CANONICAL_MAX_BYTES,
+  embeddingConcurrency: 12, originConcurrency: 4, originBytes: DOCUMENT_CANONICAL_MAX_BYTES,
   rerankConcurrency: 8, previewConcurrency: 2, assetFilterBytes: 12 * 1024,
 };
 export const maxQueryImages = 64;

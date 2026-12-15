@@ -1,22 +1,48 @@
 {
   "version": 1,
-  "id": "20261215-asset-insight",
-  "baseRevision": "b18682a4b9836d93913c6d98056a7553a329d5c1",
-  "services": ["worker", "api-server"],
+  "id": "worker-queue-isolation",
+  "baseRevision": "313571bb6da142b4119212e6e9274aba50973ab7",
+  "services": [
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
+  ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261215-asset-insight/verify-db.sql",
-    "dataChange": { "mode": "none", "reason": "分栏读取和洞察重试沿用现有资产、任务和运行记录。" }
+    "migrations": [
+      "0052_isolate_worker_queues.sql"
+    ],
+    "verifySql": "scripts/release/changes/worker-queue-isolation/verify-db.sql",
+    "preflightSql": "scripts/release/changes/worker-queue-isolation/preflight-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/migration-upgrade.test.ts"
+    },
+    "dataChange": {
+      "mode": "inline",
+      "reason": "替换队列约束并删除三个已停用的运行配置键。任务清理由独立 test 停机步骤完成。"
+    }
   },
-  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": ["compose.yaml", "src/config/config.ts"]
+  },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": false,
+    "api": true,
+    "tasks": false,
+    "configuration": false
+  },
   "rollout": {
-    "mode": "automatic",
-    "impact": "面向已适配分栏的测试 App 发布正文、纲要和洞察读取及未知结果重试。旧 App 的资产详情解析需要升级。Worker 统一首次纲要引用函数，引用值与任务格式相同。",
-    "steps": "核对 0051 账本和读写权限，依次更新 Worker 和 API。通过入口健康后使用测试账号检查空洞察查询的 HTTP 200、idle、title、taskId 和 error。",
-    "recovery": "按最近成功记录恢复 Worker 和 API 镜像，保留已写入资产和任务记录。"
+    "mode": "maintenance",
+    "impact": "Worker 队列按所使用的服务拆分。四个数据库角色使用新版队列与配置。",
+    "steps": "停止旧写入，仅重置 test 任务状态与 BullMQ 作业，迁移后启动新版并逐队验收。",
+    "recovery": "清理后保持入口暂停。核对账本及镜像，按已审步骤向前恢复。"
   },
   "smoke": "health"
 }

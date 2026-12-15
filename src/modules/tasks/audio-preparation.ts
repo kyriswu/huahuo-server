@@ -3,9 +3,10 @@ import { Redis } from 'ioredis';
 import type { AppConfig } from '../../config/config.js';
 import { checkAudioPreparationInput, type AudioObject, type AudioPreparationInput } from './audio-object.js';
 
+export const audioPreparationQueue = 'transcription';
 export const audioPreparationJob = 'prepare-audio';
 
-/** Internal API caller: await a file result from the existing content queue. No business writes. */
+/** Internal API caller awaiting a file result from the transcription queue. */
 export class AudioPreparationClient {
   private readonly connection: Redis;
   private readonly queue: Queue;
@@ -14,8 +15,8 @@ export class AudioPreparationClient {
   constructor(config: Pick<AppConfig, 'redisQueueUrl' | 'queuePrefix'>) {
     this.connection = new Redis(config.redisQueueUrl, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 1500 });
     this.connection.on('error', () => undefined);
-    this.queue = new Queue('content', { connection: this.connection, prefix: config.queuePrefix });
-    this.events = new QueueEvents('content', { connection: { ...this.connection.options, maxRetriesPerRequest: null }, prefix: config.queuePrefix });
+    this.queue = new Queue(audioPreparationQueue, { connection: this.connection, prefix: config.queuePrefix });
+    this.events = new QueueEvents(audioPreparationQueue, { connection: { ...this.connection.options, maxRetriesPerRequest: null }, prefix: config.queuePrefix });
     this.queue.on('error', () => undefined);
     this.events.on('error', () => undefined);
   }

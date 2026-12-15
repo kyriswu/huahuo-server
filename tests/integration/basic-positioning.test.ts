@@ -46,7 +46,7 @@ beforeAll(async () => {
   await new Promise<void>(resolve => agent.listen(0, '127.0.0.1', resolve));
   const address = agent.address();
   if (!address || typeof address === 'string') throw new Error('FIXTURE_AGENT_REQUIRED');
-  const env = { ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'error', WORKER_QUEUES: 'ai',
+  const env = { ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'error', WORKER_QUEUES: 'generation',
     REDIS_KEY_PREFIX: 'positioning-' + randomUUID(), REDIS_QUEUE_URL: redis, REDIS_CACHE_URL: process.env.REDIS_CACHE_URL,
     APP_TOKEN_SECRET: secret, APP_PUBLIC_BASE_URL: 'http://api.test', HUAHUO_AGENT_BASE_URL: 'http://127.0.0.1:' + address.port };
   const config = loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL });
@@ -117,7 +117,7 @@ function business(region = '杭州') {
 const submit = (user: Account, region = '杭州', key?: string) => user.write(base + '/analyses', business(region), key);
 async function deliver(taskId: string, state: string) {
   const { rows: [delivery] } = await root.query(`SELECT o.id,o.task_id,o.attempts,t.queue FROM task_outbox o
-    JOIN tasks t ON t.id=o.task_id WHERE t.id=$1 AND t.workspace_id IS NULL AND t.queue='ai' ORDER BY o.created_at DESC`, [taskId]);
+    JOIN tasks t ON t.id=o.task_id WHERE t.id=$1 AND t.workspace_id IS NULL AND t.queue='generation' ORDER BY o.created_at DESC`, [taskId]);
   expect(delivery).toBeDefined();
   await publisher.publish(delivery);
   await vi.waitFor(async () => {

@@ -20,7 +20,7 @@ describe('Prometheus HTTP instrumentation over real loopback HTTP', () => {
     const metrics = new ApplicationMetrics(config('scheduler'));
     expect(samples(await metrics.registry.metrics(), 'task_backlog_observed_timestamp_seconds')).toHaveLength(0);
     const before = Date.now() / 1000;
-    metrics.observeTaskBacklog('content', { pendingCount: 3, oldestWaitingSeconds: 15 });
+    metrics.observeTaskBacklog('indexing', { pendingCount: 3, oldestWaitingSeconds: 15 });
     const values = samples(await metrics.registry.metrics(), 'task_backlog_observed_timestamp_seconds');
     expect(values).toHaveLength(1);
     const observed = Number(values[0]!.split(' ').at(-1));

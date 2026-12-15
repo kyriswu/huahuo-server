@@ -92,13 +92,15 @@ export class TaskScheduler {
    if(!repaired.rowCount)await enqueueIntent(tx,t.id);
   }
  });}
- async claim():Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
+ async claim(priority?: ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
+  const prefer=priority?.size ? '(t.queue=ANY($1::text[])) DESC,' : '';
   const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
      CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
    FROM task_outbox o JOIN tasks t ON t.id=o.task_id
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ORDER BY o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`);const d=r.rows[0];if(!d)return null;
+   ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,
+   priority?.size ? [[...priority]] : []);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
  async acknowledge(d:Delivery){
@@ -106,11 +108,13 @@ export class TaskScheduler {
    WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);
   return updated.rowCount===1;
  }
- async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true): Promise<number> {
+ async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true,
+   unseen?: Set<Delivery['queue']>, preferUnseen = false): Promise<number> {
   let dispatched = 0;
   while (dispatched < limit && canClaim()) {
-   const delivery = await this.claim();
+   const delivery = await this.claim(preferUnseen ? unseen : undefined);
    if (!delivery) break;
+   if (unseen && !unseen.delete(delivery.queue) && preferUnseen) unseen.clear();
    let result: TaskDispatchResult = 'publish_failed';
    try {
     if (queues.some(queue=>queue===delivery.queue)) await this.publisher.publish(delivery);
@@ -173,11 +177,14 @@ export class TaskScheduler {
  async tick(isStopping = () => false) {
   return withApplicationMetrics(this.metrics, async () => {
    const recovery = await this.recover();
-   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping());
+   const unseen = new Set<Delivery['queue']>(queues);
+   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping(), unseen);
    if (dispatched === DISPATCH_BATCH_SIZE) {
     // Budget the next claim so an in-flight delivery can still be acknowledged.
     const deadline = performance.now() + EXTRA_DISPATCH_BUDGET_MS;
-    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline);
+    // Give each other due queue one delivery inside the existing extra budget.
+    // Once all have had a turn, resume oldest-first without a priority sort.
+    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline, unseen, true);
    }
    return { ...await this.backlog(), recoveryFailures: recovery.failures };
   });

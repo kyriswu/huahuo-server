@@ -76,7 +76,7 @@ it('Admin retries use the shared encrypted store with separate caller scope and 
 });
 it('excludes a task whose workspace belongs to a different user without relying on a composite FK',async()=>{
  const id=randomUUID();
- await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'demo.digest','content','queued')",[id,a.userId,wb]);
+ await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing','queued')",[id,a.userId,wb]);
  try{
   expect((await service.running(a)).items.some(task=>task.taskId===id)).toBe(false);
   await expect(service.detail(a,id)).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
@@ -147,7 +147,7 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
  await root.query("UPDATE tasks SET created_at='1700-01-01' WHERE id=$1",[id]);
  await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE task_id=$1",[id]);
  const d=(await scheduler.claim())!;expect(d.task_id).toBe(id);await publisher.publish(d);
- const queue=publisher.queues.get('content')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
+ const queue=publisher.queues.get('indexing')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
  await root.query("UPDATE task_outbox SET lease_until=now()-interval '1 second' WHERE id=$1",[d.id]);
  const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);
  await scheduler.acknowledge(d);
@@ -170,7 +170,7 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
   await until(async()=>logs.some(log=>log.fields.taskId===id&&log.fields.event==='task.step.finished'));
   expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[id])).rows[0].n).toBe(1);
   const started=logs.find(log=>log.fields.taskId===id&&log.fields.event==='task.step.started');
-  expect(started?.fields).toMatchObject({taskId:id,kind:'demo.digest',queue:'content',attempt:1,traceId:traceId,trace_id:expect.stringMatching(/^[a-f0-9]{32}$/),span_id:expect.stringMatching(/^[a-f0-9]{16}$/)});
+  expect(started?.fields).toMatchObject({taskId:id,kind:'demo.digest',queue:'indexing',attempt:1,traceId:traceId,trace_id:expect.stringMatching(/^[a-f0-9]{32}$/),span_id:expect.stringMatching(/^[a-f0-9]{16}$/)});
   const returned=logs.find(log=>log.fields.taskId===id&&log.fields.event==='task.step.finished');
   expect(returned?.fields).toMatchObject({taskId:id,traceId:traceId,trace_id:started?.fields.trace_id,span_id:started?.fields.span_id,'step.outcome':'recorded'});
   expect(returned?.message).toBe('Task step returned');

@@ -191,7 +191,9 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  };
  const attempt=async(id:string)=>vi.waitFor(async()=>{const a=await engine.claim(id,randomUUID());expect(a,a?undefined:JSON.stringify((await root.query('SELECT state,attempt_no,max_attempts,available_at,clock_timestamp() AS clock,external_state FROM tasks WHERE id=$1',[id])).rows)).not.toBeNull();return a!;},{interval:20,timeout:3000});
  const run=(a:Attempt,executor=engine)=>withTraceId(a.task.trace_id,async()=>{for(let phase=0;phase<6;phase++){try{await executor.execute(a);}catch(error){const e=error as {code?:string;retryable?:boolean};await executor.fail(a,e.code??'TEST_FAILED',e.retryable!==false);return error;}
-  const row=(await root.query('SELECT state FROM tasks WHERE id=$1',[a.task.id])).rows[0];const ready=(await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[a.task.id])).rowCount;
+  const row=(await root.query('SELECT queue,state FROM tasks WHERE id=$1',[a.task.id])).rows[0];
+  if(a.task.queue==='extraction'&&row.queue==='indexing'&&row.state==='queued'){a=await attempt(a.task.id);continue;}
+  const ready=(await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1 AND terminal_state IS NOT NULL AND NOT consumed',[a.task.id])).rowCount;
   if(!ready||!['waiting_external','reconciling'].includes(row.state))return undefined;a=await attempt(a.task.id);
  }throw Error('TEST_PHASE_LIMIT');});
  const task=async(id:string)=>(await root.query('SELECT * FROM tasks WHERE id=$1',[id])).rows[0];
@@ -210,6 +212,36 @@ async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:str
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
+ it('commits the parsed document and indexed continuation under the same task ID', async () => {
+  const fixture=await setup('async','pending');
+  try {
+   const created=await fixture.start();
+   await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[created.jobId]);
+   const parsing=await fixture.attempt(created.jobId);
+   expect(parsing.task.queue).toBe('extraction');
+   expect(await fixture.engine.execute(parsing)).toBe(false);
+   expect(await fixture.task(created.jobId)).toMatchObject({queue:'extraction',state:'waiting_external'});
+   const [remoteId,remote]=[...remoteJobs.entries()][0]!;
+   await deliverCallback!(remote.callbackUrl,remoteId,remote.response);
+   const resumed=await fixture.attempt(created.jobId);
+   expect(await fixture.engine.execute(resumed)).toBe(false);
+   expect(await fixture.task(created.jobId)).toMatchObject({
+    queue:'indexing',state:'queued',attempt_no:2,resume_count:2,result_id:null,lease_owner:null,
+   });
+   const parsed=(await root.query('SELECT canonical_content_uri FROM rag_ingestion_versions WHERE id=$1',
+    [created.documentVersionId])).rows[0];
+   expect(parsed.canonical_content_uri).toBeTruthy();
+   expect(await fixture.engine.claim(created.jobId,randomUUID(),'extraction')).toBeNull();
+   const indexing=await fixture.attempt(created.jobId);
+   expect(indexing.task.queue).toBe('indexing');
+   expect(indexing.task.attempt_no-indexing.task.resume_count).toBe(1);
+   expect(await fixture.engine.execute(indexing)).toBe(true);
+   expect(await fixture.engine.execute(indexing)).toBe(false);
+   expect(postCount).toBe(1);
+   const { rows }=await root.query('SELECT task_id FROM task_results WHERE task_id=$1',[created.jobId]);
+   expect(rows).toEqual([{task_id:created.jobId}]);
+  } finally { await fixture.close(); }
+ });
  it.each(['success','blank-file','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
   const s=await setup('async',state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
   autoCallback=state!=='pending';
@@ -232,7 +264,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
    if(state==='pending'){
-    await engine.execute(await s.attempt(id));
+    await engine.executeAndFollowHandoff(await s.attempt(id));
     expect((await s.task(id)).state).toBe('waiting_external');
     const conversationUrl=path.slice(0,-'/messages'.length);
     expect((await s.api.inject({method:'DELETE',url:conversationUrl,headers})).statusCode).toBe(202);
@@ -303,7 +335,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(job).toBeDefined();
    const taskId=job!.id;
    await useLegacyPhotoJob(taskId,id,key,meta.version,realPhotoName,mime);
-   await engine.execute(await s.attempt(taskId));
+   await engine.executeAndFollowHandoff(await s.attempt(taskId));
    const receipt=await vi.waitFor(async()=>{
     const {rows:[row]}=await root.query(`SELECT job_id,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1`,[taskId]);
     expect(row?.terminal_state).toBe('completed');
@@ -316,7 +348,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(parsed.parse_run_id).toBe(taskId);
    const text:string=parsed.content;
    const resumed=await s.attempt(taskId);
-   await engine.execute(resumed);
+   await engine.executeAndFollowHandoff(resumed);
    const detail=await api.inject({url:'/api/v1/content-assets/'+assetId,headers});
    expect(detail.statusCode,detail.body).toBe(200);
    const data=detail.json().data;
@@ -453,7 +485,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      await enqueueInitialOutline(tx,s.scope,assetId,revision,raw);
     });
     const [queued]=await tasks('content-asset.initial-outline');
-    await engine.execute(await s.attempt(queued!.id));
+    await engine.executeAndFollowHandoff(await s.attempt(queued!.id));
     expect((await s.task(queued!.id)).state).toBe('succeeded');
    }
    expect(generate).not.toHaveBeenCalled();
@@ -566,13 +598,13 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
     await Promise.all([coordinator.collect(),replica.document!.collect()]);await coordinator.collect();
     expect(resize).toEqual([1]);expect((await status.read())?.state).toBe('warming_up');expect(await store.available()).toBe(false);
-    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
+    expect(await s.engine.executeAndFollowHandoff(await s.attempt(created.jobId))).toBe(false);
     expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
 
     ready=true;await coordinator.collect();expect(await store.available()).toBe(true);
     if(shared)expect((await pools.audio!.store.read()).readyAt).toBeNull();
     await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[created.jobId]);
-    expect(await s.engine.execute(await s.attempt(created.jobId))).toBe(false);
+    expect(await s.engine.executeAndFollowHandoff(await s.attempt(created.jobId))).toBe(false);
     expect(postCount).toBe(1);expect(await store.counts()).toEqual({active:1,queued:0});
     expect((await s.task(created.jobId)).external_state).toBe('submitted');
     await coordinator.collect();expect((await status.read())?.state).toBe('working');
@@ -663,14 +695,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
  it('releases the Worker lease immediately while keeping the remote slot, then resumes from a callback without GET',async()=>{
   const s=await setup('async','pending');try{
    const created=await s.start(),first=await s.attempt(created.jobId);
-   expect(await s.engine.execute(first)).toBe(false);const waiting=await s.task(created.jobId);
+   expect(await s.engine.executeAndFollowHandoff(first)).toBe(false);const waiting=await s.task(created.jobId);
    expect(waiting).toMatchObject({state:'waiting_external',lease_owner:null,external_state:'submitted',attempt_no:1,resume_count:0});
    expect(getCount).toBe(0);expect(postCount).toBe(1);expect(await s.engine.heartbeat(first)).toBe(false);
    expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
    const [id,remote]=[...remoteJobs][0]!;await deliverCallback!(remote.callbackUrl,id,remote.response);
    const due=(await root.query("SELECT available_at<=clock_timestamp() AS due FROM task_outbox WHERE task_id=$1 AND status='pending'",[created.jobId])).rows[0];expect(due.due).toBe(true);
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
-   const done=await s.task(created.jobId);expect(done).toMatchObject({state:'succeeded',attempt_no:2,resume_count:1});expect(getCount).toBe(0);expect(sourceReads).toBe(0);
+   const done=await s.task(created.jobId);expect(done).toMatchObject({state:'succeeded',attempt_no:3,resume_count:2});expect(getCount).toBe(0);expect(sourceReads).toBe(0);
    expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);expect(errors).toHaveLength(0);
   }finally{await s.close();}
  });
@@ -719,7 +751,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   try{
    const created=await s.start(),attempt=await s.attempt(created.jobId);
    // Leave the attempt running to model exit before Worker error bookkeeping.
-   await expect(s.engine.execute(attempt)).rejects.toBeTruthy();
+   await expect(s.engine.executeAndFollowHandoff(attempt)).rejects.toBeTruthy();
    const [jobId,job]=[...remoteJobs.entries()][0]!;
    await deliverCallback!(job.callbackUrl,jobId,job.response);expect((await s.task(created.jobId)).state).toBe('running');
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
@@ -733,7 +765,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const s=await setup('async');autoCallback=false;let release!:()=>void;const gate=new Promise<void>(done=>{release=done;});beforeAsyncReply=()=>gate;
   try{
    const created=await s.start(),attempt=await s.attempt(created.jobId);
-   const operation=s.engine.execute(attempt).catch(async error=>{await s.engine.fail(attempt,error.code??'TEST_FAILED',true);});
+   const operation=s.engine.executeAndFollowHandoff(attempt).catch(async error=>{await s.engine.fail(attempt,error.code??'TEST_FAILED',true);});
    await vi.waitFor(()=>expect(remoteJobs.size).toBe(1),{interval:10,timeout:3000});
    const before=await s.task(created.jobId),[jobId,job]=[...remoteJobs.entries()][0]!;
    const callback=await s.api.inject({method:'POST',url:new URL(job.callbackUrl).pathname,payload:{event:'extraction.completed',event_id:randomUUID(),job_id:jobId,state:'completed',result:job.response}});

@@ -355,7 +355,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
     ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
-    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: options.agentOrigin ? 'content,ai' : 'content',
+    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: options.agentOrigin ? 'transcription,extraction,generation' : 'transcription,extraction',
     HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
@@ -1111,7 +1111,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect((await admin.inject({url:listPath+'?'+range,headers})).json().data.items)
       .toMatchObject([{taskId:scenario.taskId,state:'failed'}]);
 
-    const summary = await admin.inject({url:'/admin/api/v1/asr/transcription-log-summary?userId='+second.userId,headers});
+    const summaryRange = new URLSearchParams({
+      userId:second.userId,from:startup.readyAt.toISOString(),
+      to:new Date(Date.parse(page.items[0].finishedAt)+1000).toISOString(),
+    });
+    const summary = await admin.inject({url:'/admin/api/v1/asr/transcription-log-summary?'+summaryRange,headers});
     expect(summary.statusCode,summary.body).toBe(200);
     expect(summary.json().data).toMatchObject({completedTasks:1,successfulTasks:1,knownProcessingTasks:1,
       processingMs:500,audioDurationMs:4523});
@@ -1671,7 +1675,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
         SELECT gen_random_uuid() AS id,i FROM generate_series(1,53000) AS i
       ), inserted AS (
         INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
-        SELECT id,$1,'content-asset.transcribe','content',CASE WHEN i<=50000 THEN 'failed' ELSE 'queued' END,
+        SELECT id,$1,'content-asset.transcribe','transcription',CASE WHEN i<=50000 THEN 'failed' ELSE 'queued' END,
           'gpu-history-fixture' FROM generated RETURNING id
       )
       INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,finished_at,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
@@ -1948,7 +1952,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       FROM funasr_jobs WHERE task_id=ANY($1::uuid[]) AND allocation_id IS NOT NULL AND finished_at IS NULL GROUP BY allocation_id`, [ids])).rows;
     try {
       await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at)
-        SELECT id,gen_random_uuid(),'content-asset.transcribe','content','queued','asr-five-instance-test',now()-interval '130 seconds'
+        SELECT id,gen_random_uuid(),'content-asset.transcribe','transcription','queued','asr-five-instance-test',now()-interval '130 seconds'
         FROM unnest($1::uuid[]) id`, [ids]);
       await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
         SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now()-interval '130 seconds',now(),10800

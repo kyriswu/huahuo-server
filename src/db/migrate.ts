@@ -4,6 +4,7 @@ import type { AppConfig } from '../config/config.js';
 import { poolFor } from '../plugins/dependencies.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
+import { isTestQueueMaintenance, queueMaintenanceVersion, resetTestWorkerQueues } from '../release/queue-maintenance.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
 import { assertDatabaseConditions } from './release-assertions.js';
 const pause = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -79,7 +80,9 @@ export async function migrate(config: AppConfig, directory?: string, options: {
       const membership = plan?.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance'
         && !plan.rollout.pendingPrerequisites?.length && history.rows.length === 27 && expected === '28,29,30';
       const rag = isRagTestMaintenance(plan) && history.rows.length === 45 && expected === '46,47';
-      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag);
+      const queues = isTestQueueMaintenance(plan) && history.rows.length === queueMaintenanceVersion - 1
+        && expected === String(queueMaintenanceVersion);
+      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag || queues);
       if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {
@@ -112,6 +115,7 @@ export async function migrate(config: AppConfig, directory?: string, options: {
               SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
               AND backend_type='client backend' AND pid<>pg_backend_pid()) AS stopped`);
             if (state?.stopped !== true) throw new Error('RELEASE_MAINTENANCE_WRITERS_ACTIVE');
+            if (queues && version === queueMaintenanceVersion) await resetTestWorkerQueues(client, config);
           }
           await client.query(sql);
           await assertNoPhysicalForeignKeys(client, 'MIGRATION_FOREIGN_KEYS_FORBIDDEN');
@@ -119,7 +123,8 @@ export async function migrate(config: AppConfig, directory?: string, options: {
           await client.query('COMMIT'); applied.push(version);
         } catch (error) {
           await client.query('ROLLBACK');
-          const code = error instanceof Error && ['MIGRATION_FOREIGN_KEYS_FORBIDDEN', 'RELEASE_MAINTENANCE_WRITERS_ACTIVE'].includes(error.message)
+          const code = error instanceof Error && ['MIGRATION_FOREIGN_KEYS_FORBIDDEN', 'RELEASE_MAINTENANCE_WRITERS_ACTIVE',
+            'TEST_QUEUE_RESET_SCOPE_INVALID', 'TEST_QUEUE_RESET_FAILED'].includes(error.message)
             ? error.message : 'MIGRATION_SQL_FAILED';
           throw new MigrationExecutionError(code, version, applied, error);
         }

@@ -22,7 +22,6 @@ import { knowledgeIndex,snapshotForSource } from '../../src/modules/kb/profile.j
 import { RagQueryService } from '../../src/modules/rag/query-service.js';
 import { RagIngestionRepository } from '../../src/modules/rag/repository.js';
 import { storageFor } from '../../src/modules/storage/port.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TextIngestionJobs } from '../../src/modules/text-ingestion/jobs.js';
@@ -43,7 +42,7 @@ const assetEndpoint='/api/v1/kb/content-assets/query',docEndpoint='/api/v1/kb/do
 
 describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release acceptance',()=>{
  let storage:string,prefix:string,settings:AppConfig,worker:AppConfig,schedulerSettings:AppConfig;
- let root:pg.Pool,api:pg.Pool,work:pg.Pool,engine:TaskEngine;
+ let root:pg.Pool,api:pg.Pool,work:pg.Pool,engine:ReturnType<typeof createTestTaskEngine>;
  beforeAll(async()=>{
   storage=await mkdtemp(join(tmpdir(),'rag-acceptance-'));
   prefix='rag-acceptance-'+randomUUID();
@@ -86,6 +85,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
   const jobs=new TextIngestionJobs(work,wCfg);
   try{
    const attempt=await claim(current_task_id),result=await jobs.execute(attempt);
+   if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
    expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   }finally{await jobs.close();}
   return saved.id;
@@ -325,7 +325,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
     }
    }
    // Hold consumers while producing an outbox larger than a single dispatch batch.
-   const queue=publisher.queues.get('content')!;
+   const queue=publisher.queues.get('indexing')!;
    await queue.waitUntilReady();
    const seed=[];
    for(let i=0;i<24;i++)seed.push(await createWrite('queuedfixture'+i,replicas[i%2]!));

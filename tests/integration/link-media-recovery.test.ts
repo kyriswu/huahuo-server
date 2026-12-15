@@ -151,7 +151,7 @@ it('drains multiple cleanup batches for one user while leaving active link audio
     await f.storage.putFile(key,file,'audio/wav',key);
     const object = await f.storage.head(key);
     await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
-      VALUES ($1,$2,'content-asset.link-extract','content','cancelled',$3)`,[id,f.scope.userId,f.scope.traceId]);
+      VALUES ($1,$2,'content-asset.link-extract','extraction','cancelled',$3)`,[id,f.scope.userId,f.scope.traceId]);
     await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,
       output_version,output_bytes,cleanup_after) VALUES($1,0,$2,$3,$4,$5,$6,now())`,[id,key,key,owner.output_bucket,object.version,object.bytes]);
     keys.push(key);

@@ -84,7 +84,7 @@ export class TaskWorkers {
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
-    const attempt=await engine.claim(job.data.taskId,config.instanceId);
+    const attempt=await engine.claim(job.data.taskId,config.instanceId,name);
     if(attempt){
      // Re-armed Redis jobs retain their original timestamp.
      const processedOn = job.processedOn;

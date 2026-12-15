@@ -1,6 +1,6 @@
 import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
-import {defaultTaskConcurrency} from '../tasks/task-policy.js';
+import { defaultTaskConcurrency, queues } from '../tasks/task-policy.js';
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
 import {MAX_INDEX_OPERATION_TIMEOUT_MS} from '../../lib/search-index/operation.js';
 import { sourceIds, sources, providerKey, candidates } from '../../integrations/link-resolution/catalog.js';
@@ -21,7 +21,8 @@ export const settings:SettingDefinition[]=[
  {key:'rag.bm25Candidates',category:'rag',label:'关键词召回候选数',description:'BM25 关键词分支的候选数量；最终返回数量仍由请求 topK 决定。',type:'number',min:1,max:200,default:20,effect:'后续查询'},
  {key:'rag.hybridCandidates',category:'rag',label:'混合检索候选数',description:'融合后送入权限复核与可选重排的候选预算。',type:'number',min:1,max:200,default:30,effect:'后续查询'},
  {key:'rag.rrfK',category:'rag',label:'RRF 融合平滑参数',description:'控制多路排序融合对名次差异的敏感程度；不是返回条数。',type:'number',min:1,max:10000,default:60,effect:'后续混合查询'},
- {key:'rag.searchConcurrency',category:'rag',label:'检索客户端并发上限',description:'每个缓存检索客户端的并发预算，不是集群总额度；旧请求完成后释放旧客户端。',type:'number',min:1,max:50,default:50,effect:'后续查询客户端，不中断执行中查询'},
+ {key:'rag.searchConcurrency',category:'rag',label:'Milvus 检索并发',description:'每个 API 进程同时发出的 Milvus 操作上限。',type:'number',min:1,max:50,default:50,effect:'新查询使用当前上限，执行中的操作继续完成'},
+ {key:'rag.milvusWorkerConcurrency',category:'rag',label:'Milvus 后台并发',description:'每个 Worker 进程的 Milvus 操作上限，包含写入、维护和恢复读。',type:'number',min:1,max:50,default:8,effect:'Worker 同步配置后限制新操作'},
  {key:'rag.embeddingBatchSize',category:'rag',label:'Embedding 索引批次',description:'资产索引单次百炼请求最多20条，构建快照会将较大配置限制为20。资料关键词模式不调用 Embedding。',type:'number',min:1,max:256,default:20,effect:'新索引构建快照'},
  {key:'rag.indexConcurrency',category:'rag',label:'索引批次并发',description:'单次索引构建中的批次并发，独立于 Worker 队列并发。',type:'number',min:1,max:16,default:2,effect:'新索引构建快照'},
  {key:'rag.embeddingTimeoutMs',category:'rag',label:'Embedding 超时（毫秒）',description:'索引构建和查询向量请求的执行时限。',type:'number',min:1000,max:MAX_INDEX_OPERATION_TIMEOUT_MS,default:30000,effect:'新索引构建快照及后续查询'},
@@ -32,7 +33,7 @@ export const settings:SettingDefinition[]=[
  {key:'tasks.maxAttempts',category:'tasks',label:'自动执行次数上限',description:'包含首次执行；只应用到新建任务。',type:'number',min:1,max:9,default:3,effect:'新建任务'},
  {key:'tasks.retryBaseMs',category:'tasks',label:'重试基础间隔（毫秒）',description:'指数退避并保留抖动，未知外部结果不自动重提交。',type:'number',min:100,max:60000,default:1000,effect:'新执行批次'},
  {key:'tasks.retryMaxMs',category:'tasks',label:'重试最大间隔（毫秒）',description:'必须不小于基础间隔。',type:'number',min:100,max:3600000,default:60000,effect:'新执行批次'},
- ...(['content','ai','commercial','maintenance'] as const).map(q=>({key:`tasks.concurrency.${q}`,category:'tasks' as const,label:`${({content:'内容',ai:'AI',commercial:'商业',maintenance:'维护'})[q]}队列并发`,description:'每个Worker进程的消费上限；节点另有全局并发限制。',type:'number' as const,min:1,max:32,default:defaultTaskConcurrency[q],effect:'Worker约5秒同步，不中断执行中任务'})),
+ ...queues.map(q=>({key:`tasks.concurrency.${q}`,category:'tasks' as const,label:`${({indexing:'知识库入库',transcription:'语音转写',extraction:'文档解析',generation:'AI 生成',maintenance:'系统维护'})[q]}队列并发`,description:'每个Worker进程的消费上限；节点另有全局并发限制。',type:'number' as const,min:1,max:32,default:defaultTaskConcurrency[q],effect:'Worker约5秒同步，不中断执行中任务'})),
  {key:'storage.maxUploadBytes',category:'storage',label:'业务上传上限（字节）',description:'同时受部署HTTP硬上限限制。',type:'number',min:1,max:2147483648,default:104857600,effect:'新上传申请'},
  {key:'storage.quotaBytes',category:'storage',label:'用户存储额度（字节）',description:'当前统一额度；不自动删除已有对象。',type:'number',min:1,max:Number.MAX_SAFE_INTEGER,default:1073741824,effect:'后续容量检查'},
  {key:'billing.policyVersion',category:'billing',label:'计费策略版本',description:'选择已有不可变策略；历史账户和账本不重写。',type:'string',default:'credit-policy-v1',effect:'后续新发放/预留，沿用现有计费规则'},
@@ -79,8 +80,8 @@ export function applyValues(base:AppConfig,values:Values,revision:number):AppCon
   rag:{...base.rag,enabled:v['features.documentIngestion'] as boolean,
    plainTextMaxChars:Number(v['rag.plainTextMaxChars']),embeddingBatchSize:Number(v['rag.embeddingBatchSize']),indexingConcurrency:Number(v['rag.indexConcurrency']),
    embeddingTimeoutMs:Number(v['rag.embeddingTimeoutMs']),embeddingMaxRetries:Number(v['rag.embeddingMaxRetries']),rerankTimeoutMs:Number(v['rag.rerankTimeoutMs']),contentAssetRerankBudgetMs:Number(v['rag.contentAssetRerankBudgetMs'])},
-  milvus:{...base.milvus,searchConcurrency:Number(v['rag.searchConcurrency']),denseCandidates:Number(v['rag.denseCandidates']),bm25Candidates:Number(v['rag.bm25Candidates']),hybridCandidates:Number(v['rag.hybridCandidates']),rrfK:Number(v['rag.rrfK'])},
+  milvus:{...base.milvus,searchConcurrency:Number(v['rag.searchConcurrency']),workerConcurrency:Number(v['rag.milvusWorkerConcurrency']),denseCandidates:Number(v['rag.denseCandidates']),bm25Candidates:Number(v['rag.bm25Candidates']),hybridCandidates:Number(v['rag.hybridCandidates']),rrfK:Number(v['rag.rrfK'])},
   kb:{...base.kb,contentAssetEnabled:v['features.contentAssetIndexing'] as boolean},
   taskPolicy:{maxAttempts:Number(v['tasks.maxAttempts']),retryBaseMs:Number(v['tasks.retryBaseMs']),retryMaxMs:Number(v['tasks.retryMaxMs']),
-   concurrency:Object.fromEntries(['content','ai','commercial','maintenance'].map(q=>[q,Number(v[`tasks.concurrency.${q}`])])) as AppConfig['taskPolicy']['concurrency']}};
+   concurrency:Object.fromEntries(queues.map(q=>[q,Number(v[`tasks.concurrency.${q}`])])) as AppConfig['taskPolicy']['concurrency']}};
 }

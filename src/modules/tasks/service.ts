@@ -42,7 +42,7 @@ export class TaskService {
    return idempotent(tx,this.secret,`${scope.userId}:${input.workspaceId}`,'demo.create',key,input,async()=>{
     const id=randomUUID(),ref=randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',[ref,scope.userId,input.workspaceId,input.text]);
-    const r=await tx.query<TaskRow>("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'demo.digest','content',$4,'queued',$5,$6) RETURNING *",[id,scope.userId,input.workspaceId,ref,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+    const r=await tx.query<TaskRow>("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'demo.digest','indexing',$4,'queued',$5,$6) RETURNING *",[id,scope.userId,input.workspaceId,ref,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
     if (this.billing) { await this.billing.assertCanRun(scope.userId,1n); const reservation=await this.billing.reserveCreditsTx(tx,{userId:scope.userId,reservationKey:`task:${id}`,requestedCredits:1n,taskId:id}); await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1',[id,reservation.reservationId]); }
     await enqueueIntent(tx,id);await event(tx,id);await audit(tx,scope,'task.create',id);return {task:taskDto(r.rows[0]!)};
    });
