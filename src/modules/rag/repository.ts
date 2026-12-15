@@ -13,6 +13,7 @@ import { requireTocSection, sectionResult } from '../ingestion/sections.js';
 import type { TocStatus } from '../../lib/document-processing/types.js';
 import type { StoragePort } from '../storage/port.js';
 import { publicToc, readCanonicalSection, type CanonicalTocItem } from './canonical-toc.js';
+import type { RagImageLinks } from './image-links.js';
 import {validUuid} from '../../integrations/document-extraction.js';
 import {attachResource,replaceResourceRefs} from '../storage/references.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
@@ -67,7 +68,8 @@ function assertResourceUrl(value:string,objectKey:string,objectVersion:string|nu
   if(!endpointMatches||path!==`/${prefix?prefix+'/':''}${objectKey}`||url.searchParams.has('x-oss-process')||!versionMatches)throw new DomainError(400,'RAG_SOURCE_RESOURCE_MISMATCH');
 }
 export class RagIngestionRepository {
-  constructor(readonly pool:pg.Pool,readonly appConfig:AppConfig,private readonly resourceClaims?:ResourceClaims){}
+  constructor(readonly pool:pg.Pool,readonly appConfig:AppConfig,private readonly resourceClaims?:ResourceClaims,
+    private readonly imageLinks?:Pick<RagImageLinks,'renderMarkdown'>){}
   get appEnv(){return this.appConfig.appEnv;}
   get milvusCollection(){return this.appConfig.kb.documentCollection;}
   get config(){return this.appConfig.rag;}
@@ -195,7 +197,12 @@ export class RagIngestionRepository {
     const snapshot = row.processing_snapshot as FileProcessingSnapshot | null;
     if (!row.canonical_content_uri || !snapshot?.format) throw new DomainError(503, 'DOCUMENT_SECTION_UNAVAILABLE');
     const content = await readCanonicalSection(storage, row.canonical_content_uri, section);
-    return sectionResult(section, row.id, snapshot.format, content);
+    const result = sectionResult(section, row.id, snapshot.format, content);
+    if (!this.imageLinks || snapshot.format !== 'markdown' || !row.content_hash) return result;
+    const displayMarkdown = await this.imageLinks.renderMarkdown(scope, {
+      sourceType: 'file', sourceId: row.id, sourceRevision: row.content_hash, workspaceId: row.workspace_id,
+    }, content);
+    return displayMarkdown === content ? result : { ...result, displayMarkdown };
   }
   async action(scope:Scope,jobId:string,action:'delete'|'retry-toc'){
     return transaction(this.pool,async tx=>{

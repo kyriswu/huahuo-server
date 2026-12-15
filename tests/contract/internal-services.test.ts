@@ -45,7 +45,7 @@ describe('Server internal service contract with explicit business substitutes', 
     expect(app.swagger().paths).toHaveProperty('/api/v1/rag/query');
   });
 
-  it('uses the same RAG request and response contract for public and service callers', async () => {
+  it('keeps the RAG contract and uses display links by default for the internal tool', async () => {
     const { app, query, headers } = await fixture();
     for (const url of ['/api/v1/rag/query', '/internal/v1/rag/query']) {
       const response = await app.inject({ method: 'POST', url, headers, payload: { query: 'query', mode: 'keyword', topK: 7 } });
@@ -58,6 +58,11 @@ describe('Server internal service contract with explicit business substitutes', 
     }
     expect(query).toHaveBeenCalledTimes(2);
     expect(query.mock.calls[0]![0]).toEqual(query.mock.calls[1]![0]);
+    expect(query.mock.calls[0]![1]).not.toHaveProperty('assetMode');
+    expect(query.mock.calls[1]![1]).toHaveProperty('assetMode', 'links');
+    const ids = await app.inject({method:'POST',url:'/internal/v1/rag/query',headers,payload:{query:'query',assetMode:'ids'}});
+    expect(ids.statusCode).toBe(200);
+    expect(query.mock.calls[2]![1]).toHaveProperty('assetMode', 'ids');
   });
 
   it('does not accept a user identity or a second authentication scheme in place of trusted headers', async () => {
