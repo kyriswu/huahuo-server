@@ -259,9 +259,8 @@ async function adoptGraphOutline(assets: ContentAssetService, scope: Scope, id: 
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links for one fixture account',async()=>{
-  const s=await setup('async','success',true,false,{ASSET_GRAPH_ACCOUNTS:'*'});
+  const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   const config=mockOssUploadConfig(s.workerConfig);
-  config.assetGraphAccounts=[s.scope.userId];
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,new ContentAssetService(s.workerPool,'',config));
   const engine=createTestTaskEngine(s.workerPool,120000,{fileExtraction:files});
@@ -343,10 +342,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await index.close();await files.close();await s.close();}
  },60_000);
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links from a long file tail and eligible outlines',async()=>{
-  const s=await setup('async','success',true,false,{ASSET_GRAPH_ACCOUNTS:'*'});
+  const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   s.apiConfig.kb.contentAssetEnabled=true;
   const config=mockOssUploadConfig(s.workerConfig);
-  config.assetGraphAccounts=[s.scope.userId];
   config.kb.contentAssetEnabled=true;
   const agent=process.env.TEST_GRAPH_AGENT_URL;
   if(agent){

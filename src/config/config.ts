@@ -50,7 +50,7 @@ export interface AppConfig {
   appPublicBaseUrl: string;
   apiServiceBaseUrl?: string;
   agentBaseUrl?: string;
-  assetGraphAccounts?: string[];
+  assetGraphEnabled?: boolean;
   assetGraphCompute?: boolean;
   assetGraphDailyTokens?: number;
   assetGraphUserDailyTokens?: number;
@@ -239,8 +239,6 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if (!['fatal','error','warn','info','debug','trace','silent'].includes(logLevel)) fail('LOG_LEVEL');
   const queuePrefix=env.REDIS_KEY_PREFIX??'huahuo-dev';
   if(!/^[a-zA-Z0-9_-]{1,64}$/.test(queuePrefix))fail('REDIS_KEY_PREFIX');
-  const assetGraphAccounts=(env.ASSET_GRAPH_ACCOUNTS??'').toLowerCase().split(',').map(id=>id.trim()).filter(Boolean);
-  if(assetGraphAccounts.some(id=>id!=='*'&&!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id)))fail('ASSET_GRAPH_ACCOUNTS');
   const workerQueues=(env.WORKER_QUEUES??queues.join(',')).split(',') as QueueName[];
   if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!queues.includes(q)))fail('WORKER_QUEUES');
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
@@ -267,7 +265,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
-    assetGraphAccounts,
+    assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
     assetGraphDailyTokens: integer('ASSET_GRAPH_DAILY_TOKENS',2_000_000,6528,1_000_000_000),
     assetGraphUserDailyTokens: integer('ASSET_GRAPH_USER_DAILY_TOKENS',120_000,6528,1_000_000_000),

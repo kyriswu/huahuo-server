@@ -8,7 +8,7 @@ import { GraphProcessor } from './processor.js';
 import { budgetedGenerator } from './budget.js';
 // Redis delivers bounded wakeups. Committed receipts in PostgreSQL survive lost deliveries.
 export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger) {
-  if (!config.assetGraphAccounts?.length || !config.assetGraphCompute || !config.workerQueues.includes('generation'))
+  if (!config.assetGraphEnabled || !config.assetGraphCompute || !config.workerQueues.includes('generation'))
     return;
   const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null });
   const options = { connection: redis, prefix: config.queuePrefix };

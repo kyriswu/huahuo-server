@@ -2,7 +2,6 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Scope } from '../identity/store.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
-export const graphEnabled = (config: AppConfig | undefined, userId: string) => config?.assetGraphAccounts?.some(account => account === '*' || account === userId) ?? false;
 export type GraphSource = {
   part: 'outline' | 'raw';
   revision: string;
@@ -31,7 +30,7 @@ export async function acceptsGraphOutline(db: Pick<pg.PoolClient, 'query'>, user
 export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'>, config: AppConfig,
   userId: string, id: string, chars: number) {
   if (chars <= config.rag.plainTextMaxChars) return false;
-  if (chars > CONTENT_ASSET_PART_MAX_CHARS || !graphEnabled(config, userId)) return true;
+  if (chars > CONTENT_ASSET_PART_MAX_CHARS || !config.assetGraphEnabled) return true;
   const name = await readOriginalName(db, userId, id);
   return !name || !isParseOnlyDocument(name);
 }

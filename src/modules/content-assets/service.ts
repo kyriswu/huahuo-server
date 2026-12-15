@@ -3,7 +3,7 @@ import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { acceptsGraphOutline, graphEnabled, markGraphSource } from './graph-source.js';
+import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
@@ -636,7 +636,7 @@ export class ContentAssetService {
     eventId=>{writeEventId=eventId;});
   if (!photo && isParseOnlyDocument(current.fileName)) {
    await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
-   if (graphEnabled(this.config,scope.userId)) {
+   if (this.config?.assetGraphEnabled) {
     // A normal body write already has an event. Identical prefilled text needs a parser receipt of its own.
     const eventId=writeEventId ?? (await advanceContentCursor(tx,scope.userId,'content_asset',input.assetId,'updated',false,
       saved.contentAssetRevisionId,null,null,null)).eventId;
@@ -801,7 +801,7 @@ export class ContentAssetService {
     }
     const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     onWriteEvent?.(receipt.eventId);
-    if (adoptedRevision && selection && graphEnabled(this.config,scope.userId)
+    if (adoptedRevision && selection && this.config?.assetGraphEnabled
       && await acceptsGraphOutline(tx,scope.userId,id,asset.asset_kind)) {
      await markGraphSource(tx,scope,receipt.eventId,{part:'outline',revision:adoptedRevision,run:selection.runId});
     }
@@ -921,7 +921,7 @@ export class ContentAssetService {
   return transaction(this.pool,async tx=>{
    await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
    await assertScope(tx,scope);
-   if(!graphEnabled(this.config,scope.userId))throw new DomainError(404,'ASSET_GRAPH_DISABLED');
+   if(!this.config?.assetGraphEnabled)throw new DomainError(404,'ASSET_GRAPH_DISABLED');
    return readAssetGraph(tx,scope.userId,input);
   });
  }

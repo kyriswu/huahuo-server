@@ -26,7 +26,7 @@
     "mode": "reuse",
     "changes": [
       {
-        "key": "ASSET_GRAPH_ACCOUNTS",
+        "key": "ASSET_GRAPH_ENABLED",
         "operation": "add",
         "roles": [
           "api-server",
@@ -83,7 +83,7 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "准备账号资产图谱、文档切片召回和后台关系更新。图谱开关使用已有默认值和目标账号配置。",
+    "impact": "准备账号资产图谱、文档切片召回和后台关系更新。图谱由环境全局开关控制，发布默认关闭。",
     "steps": "Agent test 版本先接受短语和文件片段。Server 审核并执行两条迁移，再更新 Worker、Scheduler、API 和 Admin。核对图谱表、索引、权限及公开健康入口。",
     "recovery": "停用图谱 Worker 计算或恢复上一成功应用镜像，保留已提交的图谱迁移。"
   },

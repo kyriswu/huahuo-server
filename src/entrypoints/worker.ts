@@ -29,7 +29,7 @@ if (process.argv[2] === '--prepare-audio') {
   const workers=createTaskWorkers(dependencies.pool!,config,metrics,app.log,{cache:dependencies.cache});background.workers=workers;
   app.lifecycle.onDrain(()=>workers.drain());
   // Stop claiming and finish bounded local work before closing shared DB dependencies.
-  const graphPool=config.assetGraphAccounts?.length && config.assetGraphCompute && config.workerQueues.includes('generation')
+  const graphPool=config.assetGraphEnabled && config.assetGraphCompute && config.workerQueues.includes('generation')
     ? poolFor({...config,poolMax:2}) : undefined;
   graphPool?.on('error',()=>app.log.warn({event:'asset_graph.database_error'},'Asset graph connection interrupted'));
   const closeGraph=graphPool && startGraphWorker(graphPool,config,app.log);

@@ -26,7 +26,7 @@ type Candidate = {
   resource_id: string | null;
 };
 const documentSourceChars = 50_000;
-const ready = `e.graph_due_at<=now() AND ($1::boolean OR e.user_id::text=ANY($2::text[]))
+const ready = `e.graph_due_at<=now()
  AND NOT EXISTS(SELECT 1 FROM asset_graph_accounts g WHERE g.user_id=e.user_id AND g.lease_until>now())`;
 const ids = (list: string[]) => list.filter(id => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(id));
 async function verifySession(db: Pick<pg.PoolClient, 'query'>, scope: Scope) {
@@ -39,11 +39,11 @@ async function verifySession(db: Pick<pg.PoolClient, 'query'>, scope: Scope) {
 export class GraphProcessor {
   constructor(private pool: pg.Pool, private config: AppConfig, private index: GraphSearch, private generate = graphGenerator(config)) { }
   private async claim(): Promise<Claim | undefined> {
-    const allowed = this.config.assetGraphAccounts ?? [];
+    if (!this.config.assetGraphEnabled) return;
     return transaction(this.pool, async (tx) => {
       const { rows: [r] } = await tx.query<Receipt>(`SELECT e.event_id,e.user_id,e.object_id,e.graph_source,e.graph_attempts
     FROM content_events e WHERE ${ready} ORDER BY e.graph_due_at,e.occurred_at,e.event_id LIMIT 1
-    FOR UPDATE OF e SKIP LOCKED`, [allowed.includes('*'), allowed]);
+    FOR UPDATE OF e SKIP LOCKED`);
       if (!r)
         return;
       const lease = randomUUID();
