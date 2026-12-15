@@ -784,6 +784,139 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }finally{await s.close();}
   }finally{routing.mockRestore();}
  },15_000);
+ it('adds a separate CPU node only for useful backlog and drains its assigned documents before release',async()=>{
+  const primaryOrigin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const elasticOrigin='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
+  const events: string[]=[];
+  let clock=Date.now();
+  const cloud=(label:string)=>{
+   let size:AckNodePoolSize=0;
+   return {
+    ready:false,
+    async describe(){return {state:'active',desiredSize:size,totalNodes:size};},
+    async setDesiredSize(value:AckNodePoolSize){events.push(label+':'+value);size=value;},
+   };
+  };
+  const primaryCloud=cloud('primary'),elasticCloud=cloud('elastic');
+  const endpoints=new Map([[primaryOrigin,primaryCloud],[elasticOrigin,elasticCloud]]);
+  const fetchLocal=globalThis.fetch;
+  const owners=new Map<string,string>();
+  const access: { path: string; method?: string; origin: string }[]=[];
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   const endpoint=endpoints.get(url.origin);
+   if(!endpoint)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:endpoint.ready?200:503});
+   const jobId=/^\/jobs\/([^/]+)/u.exec(url.pathname)?.[1];
+   if(jobId)expect(owners.get(jobId)).toBe(url.origin);
+   access.push({path:url.pathname,method:init?.method,origin:url.origin});
+   const response=await fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+   if(url.pathname==='/extract-async'&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
+   return response;
+  });
+  try{
+   const s=await setup('async','pending',false,true,{
+    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:primaryOrigin,PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL:elasticOrigin,
+    PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES:'2',PROCESSING_NODE_DOCUMENT_ACK_NODE_STARTUP_ESTIMATE_SECONDS:'60',
+    PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+   });
+   try{
+    const ack=s.workerConfig.processingNodes.documentAck!,elasticConfig=ack.elastic!.node;
+    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
+    const elasticStore=new DocumentAckNodePoolStore(s.workerPool,elasticConfig,elasticConfig.nodeId,false);
+    const deps={documentAckNodePool:primaryCloud,elasticDocumentAckNodePool:elasticCloud,ackNow:()=>clock};
+    const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
+    const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
+    const primary=pools.document!,elastic=pools.elasticDocument!;
+    const add=async()=>{
+     const {jobId}=await s.start(baseUrl+'/source.'+randomUUID()+'.pdf');
+     return jobId;
+    };
+    const current=async(id:string)=>decodeDocumentReference((await s.task(id)).external_reference)!;
+    const first=await add(),second=await add();
+    // Older work may reach the parser without the early queue marker.
+    await root.query('UPDATE tasks SET pending_document_node_id=NULL WHERE id=$1',[first]);
+    await root.query('UPDATE rag_ingestion_versions SET source_size=$2 WHERE task_id=$1',[first,1024 ** 2]);
+    await s.runDue(first);
+    expect((await s.task(first)).pending_document_node_id).toBe(ack.nodeId);
+    await primary.collect();
+    await elastic.collect();
+    expect(events).toEqual(['primary:1']);
+    await s.runDue(first);
+    expect((await s.task(first)).pending_document_node_id).toBe(ack.nodeId);
+    expect(postCount).toBe(0);
+    primaryCloud.ready=true;
+    await primary.collect();
+    await Promise.all([s.runDue(first),s.runDue(second)]);
+    expect(await store.counts()).toEqual({active:2,queued:0});
+    const reserved=await transaction(s.workerPool,client=>store.reserved(client,2));
+    expect(reserved.map(row=>row.estimateSeconds).sort()).toEqual(['30','60']);
+    const waiting=await add();
+    await elastic.collect();
+    expect(events).toEqual(['primary:1']);
+    const jobs=[];
+    for(let index=0;index<6;index++)jobs.push(await add());
+    await Promise.all([elastic.collect(),replica.elasticDocument!.collect()]);
+    await elastic.collect();
+    expect(events).toEqual(['primary:1','elastic:1']);
+    await s.runDue(waiting);
+    expect((await s.task(waiting)).pending_document_node_id).toBe(ack.nodeId);
+    expect(postCount).toBe(2);
+    expect(await elasticStore.counts()).toEqual({active:0,queued:0});
+
+    elasticCloud.ready=true;
+    await elastic.collect();
+    const [fourth,follower,...remaining]=jobs as [string,string,...string[]];
+    await Promise.all([s.runDue(waiting),s.runDue(fourth)]);
+    await s.runDue(follower);
+    expect(await elasticStore.counts()).toEqual({active:2,queued:0});
+    expect(await store.counts()).toEqual({active:2,queued:5});
+    expect([...owners.values()].sort()).toEqual([primaryOrigin,primaryOrigin,elasticOrigin,elasticOrigin].sort());
+    const elasticRemote=(await current(fourth)).jobId!;
+    expect(owners.get(elasticRemote)).toBe(elasticOrigin);
+    const cancel=(taskId:string)=>new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,taskId,'cancel',randomUUID(),{});
+    await cancel(fourth);
+    await s.runDue(fourth);
+    expect((await s.task(fourth)).state).toBe('cancelled');
+    expect(access).toContainEqual({path:'/jobs/'+elasticRemote,method:'DELETE',origin:elasticOrigin});
+    await s.runDue(follower);
+    expect(owners.get((await current(follower)).jobId!)).toBe(elasticOrigin);
+    for(const taskId of remaining)await cancel(taskId);
+    await s.completeRemote(first);
+    await s.completeRemote(second);
+    await primary.collect();
+    clock+=1100;
+    await primary.collect();
+    await elastic.collect();
+    expect(events).toEqual(['primary:1','elastic:1']);
+
+    // Drop the delayed callback for one submitted job and retrieve its result from the original service.
+    hold=false;
+    const waitingRemote=(await current(waiting)).jobId!;
+    await s.runDue(waiting);
+    expect((await s.task(waiting)).state).toBe('succeeded');
+    expect(access).toContainEqual({path:'/jobs/'+waitingRemote+'/result',method:'GET',origin:elasticOrigin});
+    await s.completeRemote(follower);
+    await elastic.collect();
+    clock+=1100;
+    await elastic.collect();
+    expect(events).toEqual(['primary:1','elastic:1','elastic:0']);
+    await primary.collect();
+    expect((await primaryCloud.describe()).totalNodes).toBe(1);
+    await elastic.collect();
+    expect((await elasticCloud.describe()).totalNodes).toBe(0);
+    expect(await elasticStore.counts()).toEqual({active:0,queued:0});
+    await primary.collect();
+    expect(events).toEqual(['primary:1','elastic:1','elastic:0','primary:0']);
+    expect(errors).toEqual([]);
+   }finally{await s.close();}
+  }finally{routing.mockRestore();}
+ },20_000);
  it.each([1,2])('waits for parser queue capacity without spending retries (concurrency=%i)',async concurrency=>{
   const s=await setup('async','pending',false,false,{PROCESSING_NODE_MAX_PENDING:'1'});
   try{

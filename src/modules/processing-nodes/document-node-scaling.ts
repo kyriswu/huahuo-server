@@ -1,7 +1,6 @@
 const MiB = 1024 * 1024;
 
-export function estimateDocumentSeconds(sizeBytes?: number | null, pageCount?: number | null): number {
-  if (pageCount && Number.isSafeInteger(pageCount) && pageCount > 0) return 5 + pageCount;
+export function estimateDocumentSeconds(sizeBytes?: number | null): number {
   if (!sizeBytes || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) return 60;
   if (sizeBytes <= MiB) return 30;
   return sizeBytes <= 10 * MiB ? 60 : 120;

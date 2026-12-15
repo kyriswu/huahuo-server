@@ -66,7 +66,8 @@ export function loadDocumentAckConfig(env: Readonly<Record<string, string | unde
   if (!/^np[a-z0-9]{8,62}$/.test(elasticPoolId) || elasticPoolId === nodePoolId) return invalid('ELASTIC_NODE_POOL_ID');
   let elasticBaseUrl: string;
   try { elasticBaseUrl = documentAckOrigin(elasticUrl); } catch { return invalid('ELASTIC_BASE_URL'); }
-  if (new URL(elasticBaseUrl).hostname === new URL(baseUrl).hostname) return invalid('ELASTIC_BASE_URL');
+  const serviceName = (origin: string) => new URL(origin).hostname.replace(/\.cluster\.local$/u, '');
+  if (serviceName(elasticBaseUrl) === serviceName(baseUrl)) return invalid('ELASTIC_BASE_URL');
   const startupEstimateMs = number('NODE_STARTUP_ESTIMATE_SECONDS', 180, 10, 3600) * 1000;
   if (startupEstimateMs > primary.startupSeconds * 1000) return invalid('NODE_STARTUP_ESTIMATE_SECONDS');
   return { ...primary, elastic: {

@@ -51,8 +51,8 @@ function fixture(startupTimeoutMs = 1000) {
     name: 'document', readCapacity: documentReady, startupTimeoutMs: startupTimeoutMs * 2, report: documentReport,
     store: { ...store, read: async () => ({ ...state, ...documentReadiness }), counts: async () => ({ ...documentTasks }) },
   };
-  const coordinator = (shared = false) => new AckNodePoolCoordinator(pool, shared ? [asr, document] : [asr],
-    { idleMs: 300_000 }, logger, () => now);
+  const coordinator = (shared = false, options: Partial<ConstructorParameters<typeof AckNodePoolCoordinator>[2]> = {}) =>
+    new AckNodePoolCoordinator(pool, shared ? [asr, document] : [asr], { idleMs: 300_000, ...options }, logger, () => now);
   return {
     tasks, documentTasks, snapshot, pool, ready, documentReady, logger, coordinator, report, documentReport,
     state: () => state, documentState: () => ({ ...state, ...documentReadiness }),
@@ -62,6 +62,23 @@ function fixture(startupTimeoutMs = 1000) {
 }
 
 describe('FunASR ACK node pool coordination', () => {
+  it('rechecks useful demand after an elastic start fails and respects the cooldown', async () => {
+    const f = fixture();
+    const shouldStart = vi.fn(async () => true);
+    const coordinator = f.coordinator(false, { shouldStart, startRetryMs: 180_000 });
+    f.pool.setDesiredSize.mockRejectedValueOnce(new Error('no capacity'));
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    f.advance(179_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    shouldStart.mockResolvedValue(false);
+    f.advance(1000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    expect(f.state().desiredOperation).toBeNull();
+  });
+
   it('reports standby, unconfirmed requests and readiness from the reconciled pool and task counts', async () => {
     const f = fixture(60_000);
     const coordinator = f.coordinator();
