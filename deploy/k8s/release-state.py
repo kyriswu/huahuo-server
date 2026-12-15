@@ -58,7 +58,9 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
                 and isinstance(rollout, dict) and rollout.get("mode") == "maintenance"
                 and rollout.get("pendingPrerequisites", []) == []
                 and plan.get("compatibility") == {
-                    "database": False, "api": approved["apiCompatible"], "tasks": True, "configuration": True}
+                    "database": False, "api": approved["apiCompatible"],
+                    "tasks": approved.get("tasksCompatible", True),
+                    "configuration": approved.get("configurationCompatible", True)}
                 and set(services) == set(SERVICES[:-1]) and migrations == approved["migrations"]
                 and plan["database"].get("preflightSql") == f"scripts/release/changes/{plan_id}/preflight-db.sql")
         maintenance_migrations = [int(item[:4]) for item in migrations]

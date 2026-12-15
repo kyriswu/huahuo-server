@@ -13,5 +13,11 @@
       "0046_kb_empty_plan_reason.sql",
       "0047_rag_file_source_versions.sql"
     ]
+  },
+  "worker-queue-isolation": {
+    "apiCompatible": true,
+    "tasksCompatible": false,
+    "configurationCompatible": false,
+    "migrations": ["0052_isolate_worker_queues.sql"]
   }
 }

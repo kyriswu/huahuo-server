@@ -123,6 +123,22 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       expect(result).not.toHaveProperty('maintenanceTarget');
     }
   });
+  it('admits the queue reset only with its exact migration and incompatible task/config flags', async () => {
+    const id = 'worker-queue-isolation';
+    const plan = { ...readyPlan(), id, services: ['worker', 'scheduler', 'api-server', 'admin'],
+      compatibility: { database: false, api: true, tasks: false, configuration: false },
+      rollout: { mode: 'maintenance', impact: 'retired queue names', steps: 'pause', recovery: 'roll forward' },
+      database: { migrations: ['0052_isolate_worker_queues.sql'],
+        preflightSql: `scripts/release/changes/${id}/preflight-db.sql` } };
+    const readiness = (candidate: unknown) => readTestReleaseReadiness(target, async () => planContent(candidate));
+    await expect(readiness(plan)).resolves.toMatchObject({ maintenanceTarget: 52, automaticReleaseReady: false });
+    for (const key of ['database', 'api', 'tasks', 'configuration'] as const) {
+      const other = { ...plan, compatibility: { ...plan.compatibility, [key]: !plan.compatibility[key] } };
+      expect(await readiness(other)).not.toHaveProperty('maintenanceTarget');
+    }
+    expect(await readiness({ ...plan, database: { ...plan.database, migrations: ['0052_another.sql'] } }))
+      .not.toHaveProperty('maintenanceTarget');
+  });
   it('shows the exact incompatible areas and waits for outstanding prerequisites', async () => {
     const plan = { ...readyPlan(), rollout: { mode: 'staged', impact: 'old clients', steps: 'phase 2', recovery: 'keep phase 1',
       pendingPrerequisites: ['确认仍受支持的客户端'] } };

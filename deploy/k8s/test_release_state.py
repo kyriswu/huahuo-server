@@ -149,6 +149,22 @@ class ReleaseStateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
 
+    def test_queue_reset_requires_exact_maintenance_compatibility(self):
+        candidate = plan(SERVICES[:-1], migrations=["0052_isolate_worker_queues.sql"])
+        candidate["id"] = "worker-queue-isolation"
+        candidate["database"]["preflightSql"] = "scripts/release/changes/worker-queue-isolation/preflight-db.sql"
+        candidate["rollout"] = {"mode": "maintenance"}
+        candidate["compatibility"] = {"database": False, "api": True, "tasks": False, "configuration": False}
+        def prepare(current):
+            return release.prepare(current, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True, maintenance=True)
+
+        self.assertEqual(prepare(candidate)["maintenanceMigrations"], [52])
+        for key in candidate["compatibility"]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                modified = copy.deepcopy(candidate)
+                modified["compatibility"][key] = not modified["compatibility"][key]
+                prepare(modified)
+
     def test_active_configuration_changes_cannot_target_an_unselected_service(self):
         for operation in ("add", "change", "remove"):
             with self.subTest(operation=operation):
