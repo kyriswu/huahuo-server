@@ -33,10 +33,14 @@ async function resource(userId: string, mimeType = 'audio/mp4') {
   return id;
 }
 
-function services() {
+function services(indexMaxChars = workerConfig.rag.plainTextMaxChars) {
   const enqueue = vi.fn<AudioTranscriptionQueue['enqueue']>().mockResolvedValue(undefined);
   const apiService = new ContentAssetService(api, apiConfig.appTokenSecret!, apiConfig, undefined, undefined, { enqueue });
-  const workerService = new ContentAssetService(worker, apiConfig.appTokenSecret!, workerConfig);
+  const workerService = new ContentAssetService(worker, apiConfig.appTokenSecret!, {
+    ...workerConfig,
+    kb: { ...workerConfig.kb, contentAssetEnabled: true },
+    rag: { ...workerConfig.rag, plainTextMaxChars: indexMaxChars },
+  });
   return { enqueue, apiService, workerService };
 }
 
@@ -130,6 +134,24 @@ describe('recording ContentAsset transcription with isolated PostgreSQL', () => 
     expect(await apiService.getContentAsset(scope, failed.contentAssetId)).toMatchObject({
       contentStatus: 'failed', resourceRefs: [original(audio)], parts: { raw: { contentMarkdown: '' } },
     });
+    const silent = await create();
+    expect(await finish('  ')).toBe(true);
+    expect((await apiService.getContentAsset(scope, silent.contentAssetId)).contentStatus).toBe('failed');
+    expect((await root.query('SELECT source_id FROM kb_content_asset_hybrid_builds WHERE user_id=$1', [scope.userId])).rows)
+      .toEqual([{ source_id: legacy.contentAssetId }]);
     expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[scope.userId])).rowCount).toBe(0);
+  });
+
+  it('preserves a transcript above the index size limit without enqueuing it', async () => {
+    const scope = await fixture(), audio = await resource(scope.userId);
+    const { apiService, workerService, enqueue } = services(2);
+    const asset = await apiService.createContentAsset(scope, recording(audio), randomUUID());
+    const input = enqueue.mock.calls[0]![2];
+    const text = '会议正文。';
+    expect(await transaction(worker, tx => workerService.finishAudioTranscription(tx, scope, { ...input, text }))).toBe(true);
+    expect(await apiService.getContentAsset(scope, asset.contentAssetId)).toMatchObject({
+      contentStatus: 'ready', parts: { raw: { contentMarkdown: text } },
+    });
+    expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='kb.content-asset-index'", [scope.userId])).rowCount).toBe(0);
   });
 });

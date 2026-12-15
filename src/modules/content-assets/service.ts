@@ -121,7 +121,11 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
   private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
- private async indexContentAsset(tx:pg.PoolClient,scope:Scope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleOwned(tx,scope,contentAssetId);}
+ private async indexContentAsset(tx: pg.PoolClient, scope: Pick<Scope, 'userId' | 'traceId'>, contentAssetId: string) {
+  if (this.config?.kb.contentAssetEnabled) {
+   await new ContentAssetIndexService(this.pool, this.config).scheduleOwned(tx, scope, contentAssetId);
+  }
+ }
  // Serialize placements with folder tree changes. ContentAsset mutations may share the
  // fence so independent account/resource and contentAsset row locks retain their order.
  private async lockTree(tx:pg.PoolClient,userId:string,shared=false){await tx.query(`SELECT ${shared?'pg_advisory_xact_lock_shared':'pg_advisory_xact_lock'}(hashtextextended($1,0))`,[`asset-tree:${userId}`]);}
@@ -472,6 +476,7 @@ export class ContentAssetService {
    const rawRevision = randomUUID();
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
+   await this.indexContentAsset(tx, scope, id);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));

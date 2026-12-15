@@ -150,7 +150,9 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 [校对音频转写分段](https://app.apifox.com/project/8965877/apis/api-548449854) 使用 `PATCH /api/v1/content-assets/{contentAssetId}/transcription/segments/{segmentId}`，携带 `X-Idempotency-Key` 并传 `{"text":"已校对的文字","revision":0}`。版本来自该段，过期返回 `409 TRANSCRIPT_SEGMENT_REVISION_CONFLICT`。成功返回 `segmentId`、`text`、`revision`、`contentRevision`、`rawPartRevisionId` 和 `etag`。同一事务更新转写分段、全文、raw、资产版本和内容变更事件，启用资产索引时同步调度刷新。保留发言人、时间戳及 FunASR 原始结果。校对后不自动重新生成纲要或洞察，已完成的录音卡不会重新提示开始。已有转写的音频直接通过资产 PATCH 写 `parts.raw` 返回 `409 TRANSCRIPT_SEGMENT_EDIT_REQUIRED`。
 
-`GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功保存推进一次，可与 `transcriptionId` 组成未来知识库的来源版本。当前转写完成和单段保存均跳过知识库自动切片。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
+`GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文 `text`、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功校对保存推进一次。
+
+首次转写成功即可读取正文。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
 ## 资产分类
 
