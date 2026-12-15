@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261215-positioning-cutover",
-  "baseRevision": "3bdc104569de9063b97732de467c759012a0b2b1",
+  "id": "20261215-positioning-cleanup",
+  "baseRevision": "630c8ce6f506596a80f8d01756c5c2993c403585",
   "services": [
     "worker",
     "scheduler",
@@ -10,16 +10,16 @@
   ],
   "database": {
     "migrations": [
-      "0050_basic_positioning_cutover.sql"
+      "0051_basic_positioning_remove_old_results.sql"
     ],
-    "verifySql": "scripts/release/changes/20261215-positioning-cutover/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261215-positioning-cutover/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261215-positioning-cleanup/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261215-positioning-cleanup/preflight-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/migration-upgrade.test.ts"
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "仅补齐 0048 交接期间旧实例产生的生效报告，限制数量及总大小并逐份核对。旧字段和历史数据保留，不再写入新报告。"
+      "reason": "按已确认范围删除原分析表两列及其全部历史正文。先检查规模及当前报告来源，保留问卷、任务、数字孪生和其他维度。"
     }
   },
   "configuration": {
@@ -40,9 +40,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "基础定位第二阶段。API 只读取孪生表，有报告时必返 Markdown，结构化字段保留，Worker 只接收五段 Markdown 并发布当前报告，分析记录仅更新完成时间。Scheduler 和 Admin 参与迁移权限验收。H5 不变。",
-    "steps": "确认上一阶段成功及旧实例退出。执行 0050，核对过渡报告。按 Worker、Scheduler、API、Admin 更新并验收。",
-    "recovery": "保留所有历史数据和新结构。异常时恢复 0049 镜像，按生效序号择新读取，不退回更早的旧镜像。"
+    "impact": "基础定位最终清理。四个后端角色随迁移更新，API、Worker 已完全停用旧列。无新配置、接口和 H5 变动。",
+    "steps": "确认 630c8ce 四个实例角色已全部切换。预检两表各不超过 1000 行，事务内核对当前报告，短时锁表删除两列并约束生效原文，按顺序更新并核验。",
+    "recovery": "迁移失败整笔回滚。提交后旧正文不可恢复，只能回退到已停止访问旧列的 630c8ce 镜像或向前修复，禁止恢复更早的镜像。"
   },
   "smoke": "health"
 }
