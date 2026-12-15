@@ -67,12 +67,12 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       assetKind:'image',title:'相册',parts:{raw:`![第一张](asset://${first})\n\n![第二张](asset://${second})`},
     },randomUUID());
     const id=created.contentAssetId;
-    expect(created.parts.raw!.contentMarkdown).toBe('');
+    expect(created.parts.raw!.contentMarkdown).toContain(first);
     if (legacy) {
       const old=`<KBIMAGE uuid="${first}" alt="第一张" />\n\n说明一\n\n<KBIMAGE uuid="${second}" alt="第二张" />\n\n说明二`;
       await root.query("UPDATE content_asset_parts SET content_markdown=$2,content_sha256=$3,revision=2 WHERE content_asset_id=$1 AND part='raw'",[id,old,sha(old)]);
-      await root.query("UPDATE content_asset_resource_refs SET usage='inline-image',anchor='raw' WHERE content_asset_id=$1",[id]);
-      expect((await contentAssets.contentAssetPart(f.scope,id,'raw')).contentMarkdown).toBe('说明一\n\n说明二');
+      await root.query("DELETE FROM content_asset_resource_refs WHERE content_asset_id=$1 AND usage='original'",[id]);
+      expect((await contentAssets.contentAssetPart(f.scope,id,'raw')).contentMarkdown).toBe(old);
     }
     const api=await buildApiServer({config});
     const headers=fixtureScopeHeaders(f.bearer), path='/api/v1/content-assets/'+id;
@@ -85,8 +85,12 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       return data;
     };
     try {
-      expect((await read()).content.text).toBe(legacy?'说明一\n\n说明二':null);
-      for (const [part, resourceId] of [['raw',inserted], ['outline',inserted], ['raw',first]] as const) {
+      const body=(await read()).content.text as string;
+      const part=(await api.inject({url:path+'/parts/raw',headers})).json().data;
+      for (const text of [body,part.contentMarkdown]) {
+        expect(text).toMatch(/!\[第一张\].*\n\n(?:说明一\n\n)?!\[第二张\]/u);
+      }
+      for (const [part, resourceId] of [['raw',inserted], ['outline',inserted], ['outline',first]] as const) {
         const rejected=await api.inject({method:'PATCH',url:path,
           payload:{parts:{[part]:`文字\n\n![插图](asset://${resourceId})`}},
           headers:{...headers,'if-match':created.etag,'x-idempotency-key':randomUUID()}});
@@ -94,9 +98,24 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
         expect(rejected.json().error.code).toBe('CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED');
       }
       expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[inserted])).rowCount).toBe(0);
+      const keep=body.split('\n\n')[0]!;
+      const patch=(raw:string,etag:string)=>api.inject({method:'PATCH',url:path,payload:{parts:{raw}},
+        headers:{...headers,'if-match':etag,'x-idempotency-key':randomUUID()}});
+      expect((await patch(keep+'\n\n'+keep,created.etag)).statusCode).toBe(400);
+      const partial=await patch(keep+'\n\n改过的文字',created.etag);
+      expect(partial.statusCode,partial.body).toBe(200);
+      const after=await read();
+      expect(after.content.text).toContain('![第一张]');
+      expect(after.content.text).not.toContain('![第二张]');
+      // The old signed Markdown still carries the deleted node's fingerprint.
+      const stale=await patch(body,after.etag);
+      expect(stale.statusCode,stale.body).toBe(409);
+      expect(stale.json().error.code).toBe('IMAGE_ORIGIN_NOT_FOUND');
+      const reinsert=await patch(`![第二张](asset://${second})`,after.etag);
+      expect(reinsert.statusCode,reinsert.body).toBe(400);
+      expect(reinsert.json().error.code).toBe('CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED');
       const raw='编辑后的文字';
-      const save=await api.inject({method:'PATCH',url:path,payload:{parts:{raw}},
-        headers:{...headers,'if-match':created.etag,'x-idempotency-key':randomUUID()}});
+      const save=await patch(raw,after.etag);
       expect(save.statusCode,save.body).toBe(200);
       const detail=await read();
       expect(detail.content.text).toBe(raw);

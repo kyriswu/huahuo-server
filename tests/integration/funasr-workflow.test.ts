@@ -9,6 +9,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
+import * as kbProfile from '../../src/modules/kb/profile.js';
+import { mockKnowledgeIndex } from '../support/kb-index.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
@@ -373,7 +375,9 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
     ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
-    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: options.agentOrigin ? 'transcription,extraction,generation' : 'transcription,extraction',
+    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false',
+    ...(options.assetIndexing && { RAG_PROVIDER_MODE:'mock', ALLOW_MOCK_PROVIDERS:'true' }),
+    WORKER_QUEUES: ['transcription','extraction',...(options.agentOrigin?['generation']:[]),...(options.assetIndexing?['indexing']:[])].join(','),
     HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
@@ -977,6 +981,48 @@ describe('Xiaoyuzhou share link to transcript', () => {
 });
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
+  it.each(['callback','poll'])('indexes the first transcript once via %s and replaces it after an edit', async delivery => {
+    const index = mockKnowledgeIndex();
+    const target = vi.spyOn(kbProfile, 'knowledgeIndex').mockReturnValue(index);
+    cleanup.push(async () => target.mockRestore());
+    const scenario = await startWorkflow(await fakeFunAsr(delivery === 'callback', false), undefined, {assetIndexing:true});
+    const {api, headers, assetPath, contentAssetId, taskId, userId} = scenario;
+    const builds = async () => {
+      const reply = await api.inject({url: assetPath + '/ingestions', headers});
+      expect(reply.statusCode, reply.body).toBe(200);
+      return reply.json().data.items as {sourceRevision:string; jobId:string; status:string}[];
+    };
+    const publish = async (revision:string, text:string) => {
+      const matching = (await builds()).filter(b => b.sourceRevision === revision);
+      expect(matching).toHaveLength(1);
+      const jobId = matching[0]!.jobId;
+      expect(await scenario.dispatchIfDue(jobId)).toBe(true);
+      await vi.waitFor(async () => expect(await scenario.state(jobId)).toBe('succeeded'), {timeout:5000});
+      expect((await builds()).find(b => b.jobId === jobId)?.status).toBe('ready');
+      // The corrected transcript has paragraph breaks and may span multiple points.
+      const {rows} = await root.query<{point_id:string}>(`SELECT c.point_id
+        FROM kb_content_asset_hybrid_chunks c JOIN kb_content_asset_hybrid_builds b ON b.id=c.build_id
+        WHERE b.task_id=$1 AND b.published ORDER BY c.ordinal`, [jobId]);
+      expect(index.points.size).toBe(rows.length);
+      const points = rows.map(row => index.points.get(row.point_id));
+      for (const point of points) expect(point).toMatchObject({
+        userId, sourceId:contentAssetId, sourceType:'content_asset',
+        assetMetadata:{assetKind:'audio'}, embedding:expect.any(Array),
+      });
+      expect(points.map(point => point!.content).join('')).toBe(text);
+    };
+    expect(await builds()).toEqual([]);
+    const revision = await scenario.finish();
+    if (delivery === 'callback') expect(await scenario.funasr.deliver()).toBe(204);
+    else expect(scenario.funasr.calls.resultRequests).toHaveLength(1);
+    await publish(revision, scenario.funasr.originalText);
+    const edit = await api.inject({method:'PATCH',url:`${assetPath}/transcription/segments/${taskId}:0`,
+      headers:{...headers,'x-idempotency-key':randomUUID()},payload:{text:'校对后。',revision:0}});
+    expect(edit.statusCode, edit.body).toBe(200);
+    await publish(edit.json().data.rawPartRevisionId, '校对后。\n\n' + secondSegment);
+    expect(await builds()).toHaveLength(2);
+  }, 20_000);
+
   it('persists a VAD-timed segment with missing CTC timestamps and returns it in asset detail', async () => {
     const provider = await fakeFunAsr(true, false, audio, [
       { start_ms: 0, end_ms: 2000, speaker_id: 'speaker_0', text: firstSegment, timestamps_ms: [[0, 2000]] },

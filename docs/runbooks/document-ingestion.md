@@ -2,6 +2,8 @@
 
 内容资产的当前原文保存在 `content_asset_parts`。保存或修改 `parts.raw` 时，如果已启用 `features.contentAssetIndexing`，业务事务固定原文修订和授权归属，并创建 `kb_content_asset_hybrid_builds`、Task 与 Outbox。仅改标题、纲要或其他原文之外的字段时复用当前原文索引。
 
+音频转写回调和 Worker 轮询补取结果共用同一写回逻辑。启用资产正文索引后，成功写入的非空转写全文和单段校对后的全文均按新正文版本调度索引，沿用 `rag.plainTextMaxChars` 限制。失败、重复或已被新版本取代的回执不会创建新构建。转写成功后可通过 `GET /api/v1/content-assets/{contentAssetId}/ingestions` 比较 `sourceRevision` 和详情的 `rawPartRevisionId`，核对当前版本的索引状态。
+
 Worker 使用 `hybrid` 规则按 H1–H6 或自然段切分，上限为 500 Unicode 码点，同范围目标重叠 50 码点。Embedding 使用 `qwen3.7-text-embedding-flash`，输入预算按 UTF-8 字节数加 16 保守估计。`kb_content_asset_hybrid_chunks` 保存范围、哈希和点 ID。只召回当前已发布构建，编辑后复用未变点，在构建保存的目标中清理失效点。 [模块化文档处理](modular-document-processing.md)
 
 请求以 `/api/v1/content-assets/{contentAssetId}` 为基础路径。
