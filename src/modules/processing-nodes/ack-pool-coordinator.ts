@@ -108,12 +108,15 @@ export class AckNodePoolCoordinator {
             allocationMs: Math.max(0, this.now() - requestedAt) }, 'ACK first reported an allocated CPU node');
         }
         const settled = observed.state === 'active' && observed.totalNodes === observed.desiredSize;
+        const unallocated = observed.state === 'active' && observed.desiredSize === 1 && observed.totalNodes === 0;
+        if (unallocated && !state.startedAt) await update({ startedAt: new Date(this.now()) });
+        const budgetMs = Math.max(operationVisibilityMs, ...workloads.map(item => item.workload.startupTimeoutMs));
         // An accepted control-plane request may ultimately leave a settled pool at the old size.
         // Persist an unconfirmed observation, then require a fresh Describe after the visibility
         // window. Admission stays closed across that interval and across Worker restarts.
-        if (settled && state.operationAccepted && state.desiredOperation !== observed.desiredSize) {
+        if ((settled || (unallocated && state.desiredOperation === 0))
+          && state.operationAccepted && state.desiredOperation !== observed.desiredSize) {
           const elapsedMs = this.now() - state.operationAt!.getTime();
-          const budgetMs = Math.max(operationVisibilityMs, ...workloads.map(item => item.workload.startupTimeoutMs));
           if (elapsedMs >= budgetMs) {
             this.logger?.warn({ event: `${this.eventPrefix}.resize_failed`, code: 'ACK_RESIZE_NOT_CONVERGED',
               desiredSize: state.desiredOperation, observedSize: observed.desiredSize, elapsedMs },
@@ -125,6 +128,12 @@ export class AckNodePoolCoordinator {
           && (state.operationAccepted || this.now() - state.operationAt!.getTime() < operationVisibilityMs);
         if (!settled || waitingForOperation) {
           if (await this.refreshReadiness(workloads, state, false, signal)) await update();
+          // An active pool can keep an expected size of one after allocation fails.
+          // Withdraw the empty target after startup expires and current demand has cleared.
+          if (unallocated && !waitingForOperation && this.now() - state.startedAt!.getTime() >= budgetMs
+            && !await readDemand(workloads, client)
+            && !await this.config.shouldStart?.(client, primary.counts)
+            && (!this.config.canStop || await this.config.canStop(client))) await resize(0);
           this.checkShutdownTimeout(state, workloads);
           return;
         }

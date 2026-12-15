@@ -44,7 +44,7 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "内网 Worker 通过 ACK VPC 地址，按队列预计等待和启动预算申请第二台同规格 CPU 节点。每座池一个 Docling 副本，依实例分配和结算。Worker 和 API 将 PDF 中的 Markdown 图片语法示例保留为文字。API 用同一解析批次的图片回执为文档读取和内网 AI 检索生成展示链接。",
+    "impact": "内网 Worker 通过 ACK VPC 地址，按队列预计等待和启动预算申请第二台同规格 CPU 节点。启动超时且无任务需要时撤销尚未分配实例的申请。每座池一个 Docling 副本，依实例分配和结算。Worker 和 API 将 PDF 中的 Markdown 图片语法示例保留为文字。API 用同一解析批次的图片回执为文档读取和内网 AI 检索生成展示链接。",
     "steps": "准备弹性 ACK 池和独立 Docling 服务，核对同环境的 OSS 与私网回调启动参数。排空旧 Worker 的待分配任务，更新 Worker 配置和镜像，再更新 API 镜像。用同一批文档比较一台与两台节点，核对不同主机、实际交付、队列等待、结算及弹性节点回读归零。",
     "recovery": "保留弹性池与服务配置，将节点上限设为 1，等弹性节点排空并归零后撤配置或回退本期 Server 镜像。",
     "pendingPrerequisites": [

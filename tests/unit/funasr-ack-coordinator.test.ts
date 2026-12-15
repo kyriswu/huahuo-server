@@ -79,6 +79,50 @@ describe('FunASR ACK node pool coordination', () => {
     expect(f.state().desiredOperation).toBeNull();
   });
 
+  it('retracts an unallocated elastic request after startup expires and demand is gone', async () => {
+    const f = fixture(60_000);
+    const shouldStart = vi.fn(async () => true);
+    const coordinator = f.coordinator(false, { shouldStart, startRetryMs: 180_000 });
+    await coordinator.collect();
+    f.snapshot.state = 'active';
+
+    f.advance(60_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined]]);
+
+    shouldStart.mockResolvedValue(false);
+    f.snapshot.state = 'scaling';
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+
+    f.snapshot.state = 'active';
+    await Promise.all([coordinator.collect(), f.coordinator(false, { shouldStart }).collect()]);
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined], [0, undefined]]);
+    f.finishResize();
+    await coordinator.collect();
+    expect(f.state()).toMatchObject({ startedAt: null, desiredOperation: null, readyAt: null });
+  });
+
+  it('waits for fresh observations before retrying a lost cancellation of an unallocated target', async () => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator();
+    f.snapshot.desiredSize = 1;
+    await coordinator.collect();
+    f.advance(60_000);
+    f.pool.setDesiredSize.mockResolvedValueOnce(undefined);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[0, undefined]]);
+
+    f.advance(60_000);
+    await coordinator.collect();
+    f.advance(14_999);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    f.advance(1);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[0, undefined], [0, undefined]]);
+  });
+
   it('reports standby, unconfirmed requests and readiness from the reconciled pool and task counts', async () => {
     const f = fixture(60_000);
     const coordinator = f.coordinator();
