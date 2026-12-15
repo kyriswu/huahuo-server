@@ -57,7 +57,7 @@
 - App 源码参照为 `3f7b663`。本轮按当前工作树 CodeGraph 核对了 API 装配、同步路由、资产事务、FunASR 的成功回调和 Worker 纲要入口。普通手机录音和录音卡共用既有文件播放接口。
 - 数据库使用 PostgreSQL 17.9，临时上传回执使用 Redis 7.4.8。原方案演练从基线 1 升级至 6，再次运行待执行迁移为零；五个数据库角色均执行了迁移验收，包括业务 Schema 的物理外键数为零和角色权限检查。测试运行器把仓库的原始初始化脚本复制进临时容器，适配 macOS Docker Desktop 的宿主机挂载执行权限。
 - 并发认领、同账号换手机、跨账号访问和解绑重绑见[绑定测试](../../tests/integration/recorder-bindings.test.ts)。上传、原音播放、软删重扫、空间占用和解绑期间的上传确认见[文件与资产测试](../../tests/integration/storage.test.ts)。
-- 生成链路覆盖回调重放、纲要版本、后台执行、失败阶段和重试。原音留在测试存储中；OSS、ASR 和 AI 服务使用本地替身。详情见[转写工作流](../../tests/integration/funasr-workflow.test.ts)和[录音处理测试](../../tests/integration/recording-processing.test.ts)。
+- 生成链路覆盖回调重放、纲要版本、后台执行、失败阶段和重试。提交前确认原音对象或版本不可用时，任务以 `FUNASR_ORIGINAL_AUDIO_UNAVAILABLE` 结案并释放预留积分，详情提示重新上传。隔离验收使用真实 PostgreSQL 和 Redis、测试文件及 FunASR HTTP 替身。详情见[转写工作流](../../tests/integration/funasr-workflow.test.ts)和[录音处理测试](../../tests/integration/recording-processing.test.ts)。
 
 2026-12-01 的绑定规则变更通过 1,233 项单元与契约测试，隔离 PostgreSQL / Redis 集成测试通过 495 项、跳过 7 项。覆盖并发认领、跨账号拒绝、原账号解绑后重绑、历史空码补录、前导零和幂等重试。新增 SN 状态查询后，工作区集成测试通过 496 项、跳过 7 项。状态用例验证登录、SN 校验、本人和其他账号查询、解绑与再次认领。
 

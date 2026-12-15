@@ -1,25 +1,17 @@
 {
   "version": 1,
-  "id": "20261215-positioning-cleanup",
-  "baseRevision": "630c8ce6f506596a80f8d01756c5c2993c403585",
+  "id": "20261215-asr-original-audio",
+  "baseRevision": "170cb56107d9544b7577a6b02db165caf618082e",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0051_basic_positioning_remove_old_results.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261215-positioning-cleanup/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261215-positioning-cleanup/preflight-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/migration-upgrade.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261215-asr-original-audio/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "按已确认范围删除原分析表两列及其全部历史正文。先检查规模及当前报告来源，保留问卷、任务、数字孪生和其他维度。"
+      "mode": "none",
+      "reason": "使用现有任务结案、原音引用和积分预留，历史数据无需回填。"
     }
   },
   "configuration": {
@@ -39,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "基础定位最终清理。四个后端角色随迁移更新，API、Worker 已完全停用旧列。无新配置、接口和 H5 变动。",
-    "steps": "确认 630c8ce 四个实例角色已全部切换。预检两表各不超过 1000 行，事务内核对当前报告，短时锁表删除两列并约束生效原文，按顺序更新并核验。",
-    "recovery": "迁移失败整笔回滚。提交后旧正文不可恢复，只能回退到已停止访问旧列的 630c8ce 镜像或向前修复，禁止恢复更早的镜像。"
+    "mode": "automatic",
+    "impact": "Worker 对提交前确认失效的原音结案并释放预留积分。API 根据已有错误字段和原音引用返回重试资格。",
+    "steps": "核对 0051 账本及现有任务表权限，依次更新 Worker 和 API，完成测试入口冒烟检查。",
+    "recovery": "保留当前迁移和队列，按最近成功记录恢复 Worker 和 API 镜像。"
   },
   "smoke": "health"
 }
