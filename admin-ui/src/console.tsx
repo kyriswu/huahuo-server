@@ -3,6 +3,7 @@ import { version } from '../../package.json';
 import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
+import { DocumentParseLogs } from './document-parse-logs';
 import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
 import { LinkProvidersPage } from './link-providers';
@@ -24,6 +25,7 @@ const pages = {
   'app-configs': { label: 'App 展示配置', icon: 'phone' },
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
   'asr-pods': { label: 'Pod 启动', icon: 'logs' },
+  'document-parse-logs': { label: '文档解析', icon: 'logs' },
 } as const;
 
 type AdminPage = keyof typeof pages;
@@ -35,7 +37,7 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
-  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions'] },
+  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'link-providers', 'ai-templates'] },
 ] as const;
 
@@ -44,9 +46,10 @@ const mobileCategories = [
   { id: 'ai-templates', ...pages['ai-templates'], pages: ['ai-templates'] },
 ] as const;
 
-const asrTabs = [
+const usageTabs = [
   { key: 'asr-transcriptions', label: '转写记录' },
   { key: 'asr-pods', label: pages['asr-pods'].label },
+  { key: 'document-parse-logs', label: pages['document-parse-logs'].label },
 ] as const;
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean) {
@@ -249,8 +252,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {(category.id === 'operations' || page === 'configuration' || page === 'link-providers') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
-        {(page === 'asr-transcriptions' || page === 'asr-pods') &&
-          <TabStrip label="语音转写" items={asrTabs} value={page} controls="asr-log-panel"
+        {category.id === 'usage' &&
+          <TabStrip label="用量与日志" items={usageTabs} value={page} controls="usage-log-panel"
             onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
@@ -262,12 +265,12 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {(page === 'asr-transcriptions' || page === 'asr-pods') && (
-          <div id="asr-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
-            aria-label={asrTabs.find(tab => tab.key === page)?.label}>
-            {page === 'asr-transcriptions'
-              ? <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />
-              : <AsrPodStartups onSessionExpired={onSessionExpired} />}
+        {category.id === 'usage' && (
+          <div id="usage-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
+            aria-label={usageTabs.find(tab => tab.key === page)?.label}>
+            {page === 'asr-transcriptions' && <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />}
+            {page === 'asr-pods' && <AsrPodStartups onSessionExpired={onSessionExpired} />}
+            {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
           </div>
         )}
       </main>
