@@ -15,7 +15,7 @@ import {handoffTaskTx,lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 export class TextIngestionError extends Error{constructor(readonly code:string,readonly retryable=false){super(code);}}
 interface TextIngestionJobRow{id:string;workspace_id:string;created_by:string;source_type:TextIngestionSourceType;raw_content:string|null;origin_resource_uri:string|null;current_task_id:string;content_hash:string|null;artifact_uri:string|null;}
 export class TextIngestionJobs {
- private readonly extractor:ManagedDocumentExtractor;
+ readonly extractor:ManagedDocumentExtractor;
  constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={},storage:StoragePort=storageFor(config)){this.extractor=new ManagedDocumentExtractor(pool,config,storage);}
  async close():Promise<void>{await this.extractor.close();}
  private async lockCurrent(tx:pg.PoolClient,id:string,a:Attempt){

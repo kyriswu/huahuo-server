@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-rag-query-validation",
-  "baseRevision": "6af1b3ecc3caaa2e42072e94ae2f4f49285d803b",
+  "baseRevision": "cf5d70f0b9b7f0a962136a7e0012beb7703c25ba",
   "services": [
     "api-server"
   ],

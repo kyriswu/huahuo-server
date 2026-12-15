@@ -10,7 +10,7 @@ import { createPositioningInput } from '../basic-positioning/service.js';
 import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
-import { usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
+import { hasBoundParserWork, usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
 import { finalizeBusinessFailureTx } from './business-finalization.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
@@ -115,7 +115,7 @@ export class TaskService {
      AND scene_key='content_asset_insight' AND (state='running' OR error_code=$2)`,[t.id,insightOutcomeUnknown])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
    const managedWaiting=usesParserCallbacks(t.kind)&&
-    (t.state==='waiting_external'||t.external_reference?.startsWith('xberg-bound:'));
+    (t.state==='waiting_external'||hasBoundParserWork(t.external_reference));
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';

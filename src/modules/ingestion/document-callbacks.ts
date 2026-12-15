@@ -42,6 +42,12 @@ export class DocumentCallbacks {
  async forRequest(requestId:string, db:Pick<pg.PoolClient,'query'>=this.pool){
   return (await db.query<TimedInbox>('SELECT *, deadline_at<=clock_timestamp() AS expired FROM document_parse_callbacks WHERE request_id=$1',[requestId])).rows[0];
  }
+ async receiptStatus(db: pg.PoolClient, requestId: string) {
+  type Status = Pick<CallbackInbox, 'task_id' | 'fingerprint' | 'job_id' | 'terminal_state'> & { remaining_ms: number };
+  return (await db.query<Status>(`SELECT task_id,fingerprint,job_id,terminal_state,
+    (extract(epoch FROM (deadline_at-clock_timestamp()))*1000)::double precision AS remaining_ms
+    FROM document_parse_callbacks WHERE request_id=$1`, [requestId])).rows[0];
+ }
  async bindJob(tx:pg.PoolClient,requestId:string,jobId:string){
   const row=(await tx.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE request_id=$1 FOR UPDATE',[requestId])).rows[0];
   if(!row||(row.job_id&&row.job_id!==jobId))throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
@@ -83,6 +89,7 @@ export class DocumentCallbacks {
     if(reference?.requestId===row.request_id){
      if(reference.fingerprint!==row.fingerprint)throw new DomainError(409,'DOCUMENT_CALLBACK_CONTEXT_CONFLICT');
      if(reference.jobId&&reference.jobId!==b.job_id)throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
+     if(reference.stopError)result=null;
      if(reference.phase==='intent'&&!row.consumed){
       task.external_reference=encodeDocumentReference({...reference,phase:'job',jobId});
       // Preserve the active attempt/version and any cancellation request. This is

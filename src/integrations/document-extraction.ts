@@ -192,8 +192,7 @@ export class DocumentExtractionClient {
         cancelling=true;
         if(cancellation==='send'&&first)try{await this.cancel(jobId,context);}catch(error){if(!(error instanceof DocumentExtractionError&&error.statusCode===409))throw error;}
       }
-      const job = object((await this.request(this.url(context.baseUrl, `/jobs/${jobId}`), { method: 'GET', headers: context.headers }, signal, false)).body);
-      if (job.job_id !== jobId) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH', 'unknown');
+      const job = await this.jobStatus(jobId,context,signal);
       if(cancelling&&['completed','failed','cancelled'].includes(String(job.state))){
         await this.ack(jobId,context);
         throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled',false,undefined,String(job.state));
@@ -223,6 +222,12 @@ export class DocumentExtractionClient {
       try { await sleep(this.config.pollMs, undefined, { signal }); }
       catch { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TRANSPORT_UNKNOWN', 'unknown', true); }
     }
+  }
+  async jobStatus(jobId:string,context:ParserContext,signal=context.signal) {
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');
+    const job = object((await this.request(this.url(context.baseUrl,`/jobs/${jobId}`),{method:'GET',headers:context.headers},signal,false)).body);
+    if(job.job_id!==jobId)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_MISMATCH','unknown');
+    return job;
   }
   async cancel(jobId:string,context:ParserContext):Promise<unknown>{
     if(!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_JOB_ID_INVALID','unknown');

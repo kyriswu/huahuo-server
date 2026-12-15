@@ -13,7 +13,7 @@ import { DocumentExtractionClient, DocumentExtractionError, type ExtractionRespo
 import { transaction,DomainError } from '../identity/store.js';
 import {type TaskRow} from '../tasks/model.js';
 import {finalizeUnsuccessfulTaskTx} from '../tasks/reservations.js';
-import type { Attempt } from '../tasks/engine.js';
+import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import type { StoragePort } from '../storage/port.js';
 import {DocumentPreparationError,validateSourceUri, type DocumentSource} from '../rag/document-preparation.js';
 import type { DocumentParserSnapshot } from '../rag/processing-profile.js';
@@ -21,21 +21,29 @@ import {DocumentCallbacks} from './document-callbacks.js';
 import {decodeDocumentReference,encodeDocumentReference,type DocumentParseState as ParseState} from './document-reference.js';
 import {ownedObjectKey} from '../storage/object-locator.js';
 import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
+import { deferParserAttempt } from './parser-task-continuation.js';
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
   requestId:string; fingerprint:string;
   configHash:string;
 }
 interface NativeOriginal {
-  validate(): Promise<void>;
+  validate?(): Promise<void>;
+  validateContent?(): Promise<void>;
   canSubmit?(tx: pg.PoolClient): Promise<boolean>;
   open(): Promise<Readable>;
   save(tx: pg.PoolClient, content: string): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
 export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false){super(code);}}
-function decode(value:string|null):ParseState|undefined{
-  try{return decodeDocumentReference(value);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
+function decode(value:string|null|undefined):ParseState|undefined{
+  try{return decodeDocumentReference(value??null);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
+}
+const admissionTimeout = (reason: 'startup' | 'capacity') => new ManagedExtractionError(
+  reason === 'startup' ? 'DOCUMENT_PARSER_STARTUP_TIMEOUT' : 'DOCUMENT_PARSER_QUEUE_TIMEOUT');
+function preparationFailure(error: unknown) {
+  if(error instanceof ManagedExtractionError||error instanceof DocumentPreparationError)return error;
+  if(error instanceof DomainError)return new ManagedExtractionError(error.code,error.statusCode===503);
 }
 export class ManagedDocumentExtractor {
   private readonly nodes:ProcessingNodes;
@@ -57,8 +65,9 @@ export class ManagedDocumentExtractor {
   async pending(a:Attempt):Promise<boolean>{const state=await this.state(a);return state?.phase==='bound'||state?.phase==='intent'||state?.phase==='job'||state?.phase==='cancelling';}
   private async saveState(tx:pg.PoolClient,a:Pick<Attempt,'task'>,state:ParseState){
     const external=state.phase==='intent'?'unknown':['job','cancelling'].includes(state.phase)?'submitted':'none';
+    const reference=state.phase==='bound'?state:{...state,admissionWait:undefined};
     await tx.query('UPDATE tasks SET external_state=$2,external_reference=$3 WHERE id=$1',
-      [a.task.id,external,encodeDocumentReference(state)]);
+      [a.task.id,external,encodeDocumentReference(reference)]);
   }
   private async setState(a:Attempt,state:ParseState){await transaction(this.pool,async tx=>{await this.fence(tx,a);await this.saveState(tx,a,state);});}
   private async cancellationRequested(tx:Pick<pg.PoolClient,'query'>,a:Attempt){return Boolean((await tx.query('SELECT cancel_requested_at FROM tasks WHERE id=$1',[a.task.id])).rows[0]?.cancel_requested_at);}
@@ -70,7 +79,7 @@ export class ManagedDocumentExtractor {
       // this does not grant a stale worker permission to publish results or start another extraction.
       if(!intent||intent.requestId!==state.requestId||intent.fingerprint!==state.fingerprint||!['intent','job'].includes(intent.phase)
         ||(intent.jobId&&intent.jobId!==state.jobId))throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
-      await this.saveState(tx,a,state);
+      await this.saveState(tx,a,{...intent,phase:'job',jobId:state.jobId});
       await this.callbacks.bindJob(tx,state.requestId,state.jobId!);
     });
   }
@@ -114,6 +123,101 @@ export class ManagedDocumentExtractor {
     try{return await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint},tx);}
     catch(error){if(!(error instanceof DomainError&&error.code==='PROCESSING_ASSIGNMENT_MISSING'))throw error;}
   }
+  private async recordParseFailure(tx: pg.PoolClient, task: TaskRow, state: ParseState, code: string, retryable = false) {
+    await this.releaseAssignment(tx,state);
+    await this.saveState(tx,{task},{...state,phase:'failed',stopError:undefined,terminalError:retryable?undefined:code});
+    await this.callbacks.consume(tx,state.requestId);
+  }
+  private async finishBusinessStop(tx: pg.PoolClient, task: TaskRow, state: ParseState, code: string, retryable = false) {
+    if (task.cancel_requested_at) {
+      await this.releaseAssignment(tx,state);
+      await this.cancelTask(tx,task,{...state,stopError:undefined});
+      return;
+    }
+    await this.recordParseFailure(tx,task,state,code,retryable);
+    await tx.query("UPDATE task_attempts SET state='failed',finished_at=now(),error_code=$3 WHERE task_id=$1 AND attempt_no=$2",
+      [task.id,task.attempt_no,code]);
+    await finalizeUnsuccessfulTaskTx(tx,{...task,external_state:'none'},{state:'failed',errorCode:code,retryable});
+  }
+  private async observeStoppedJob(a: Attempt, requestId: string, jobId: string, sendCancel: boolean) {
+    try {
+      const node = await this.nodes.assigned(requestId);
+      const runtime = await this.nodes.runtime(node);
+      const client = new DocumentExtractionClient(nodeDocumentConfig(node),this.fetchImpl);
+      const timeout = AbortSignal.timeout(10_000);
+      const context = await runtime.machine.context(a.signal ? AbortSignal.any([a.signal,timeout]) : timeout);
+      if (sendCancel) {
+        try { await client.cancel(jobId,context); }
+        catch (error) { if (!(error instanceof DocumentExtractionError && error.statusCode === 409)) throw error; }
+      }
+      const job = await client.jobStatus(jobId,context);
+      if (!['completed','failed','cancelled'].includes(String(job.state))) return false;
+      await client.ack(jobId,context).catch(() => undefined);
+      return true;
+    } catch {
+      // A lost cancel/status response leaves the existing callback and deadline responsible for settlement.
+      return false;
+    }
+  }
+  /** Close a stopped business request without loading its source or using the caller's session. */
+  async stopBusiness(a: Attempt, engine: TaskEngine, failure?: { code: string; retryable: boolean }): Promise<boolean | undefined> {
+    if (!failure && !decode(a.task.external_reference)?.stopError) return;
+    if (failure?.retryable && a.task.attempt_no-a.task.resume_count<a.task.max_attempts) return;
+    const stop = await engine.runTransaction(async tx => {
+      const task = await lockOwnedAttemptTx(tx,a);
+      if (!task) return { action:'stale' } as const;
+      let state: ParseState | undefined;
+      try { state = decodeDocumentReference(task.external_reference??null); }
+      catch { return; } // An invalid reference provides no request identity to release.
+      if (!state || state.phase === 'failed' || state.phase === 'cancelled') return;
+      if (state.phase === 'complete') {
+        await this.releaseAssignment(tx,state);
+        return;
+      }
+      if (failure?.retryable && !state.stopError && state.phase !== 'bound') return;
+      const originalCode = state.stopError ?? failure?.code;
+      if (!originalCode) return;
+      const code = /^[A-Z][A-Z0-9_]{0,95}$/.test(originalCode) ? originalCode : 'TASK_EXECUTION_FAILED';
+      if (state.phase === 'bound') {
+        await this.finishBusinessStop(tx,task,state,code,failure?.retryable);
+        return { action:'settled' } as const;
+      }
+      const receipt = await this.callbacks.receiptStatus(tx,state.requestId);
+      if (!receipt || receipt.task_id !== task.id || receipt.fingerprint !== state.fingerprint
+          || (state.jobId && state.jobId !== receipt.job_id)) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');
+      if (receipt.terminal_state || receipt.remaining_ms <= 0) {
+        await this.finishBusinessStop(tx,task,state,code);
+        return { action:'settled' } as const;
+      }
+      const sendCancel = state.phase === 'job';
+      if (sendCancel || !state.stopError) {
+        // Commit cancellation intent before the one DELETE. The callback can still attach an unknown job ID.
+        await this.saveState(tx,a,{...state,phase:sendCancel?'cancelling':state.phase,stopError:code});
+      }
+      return { action:'wait',state,code,sendCancel,remainingMs:receipt.remaining_ms } as const;
+    });
+    if (!stop) return;
+    if (stop.action === 'stale') {
+      a.stepOutcome = 'stale';
+      return false;
+    }
+    if (stop.action === 'settled') {
+      a.stepOutcome = 'recorded';
+      return true;
+    }
+    const deadline = performance.now() + stop.remainingMs;
+    if (stop.state.jobId && await this.observeStoppedJob(a,stop.state.requestId,stop.state.jobId,stop.sendCancel)) {
+      return engine.recordOwnedFailure(a,async (tx,task) => {
+        const state = decode(task.external_reference);
+        if (!state || state.requestId !== stop.state.requestId || state.jobId !== stop.state.jobId
+            || state.fingerprint !== stop.state.fingerprint) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
+        await this.finishBusinessStop(tx,task,state,stop.code);
+      });
+    }
+    // A known job keeps the normal status fallback. An unknown POST waits for its callback or deadline.
+    const remaining = Math.max(0,Math.ceil(deadline-performance.now()));
+    return deferParserAttempt(engine,a,stop.state.jobId ? Math.min(60_000,remaining) : remaining);
+  }
   private async closeBound(a:Attempt,state:ParseState,error:ManagedExtractionError|DocumentPreparationError):Promise<never>{
     const cancelled=await transaction(this.pool,async tx=>{
       const task=await this.fence(tx,a);
@@ -122,14 +226,24 @@ export class ManagedDocumentExtractor {
         throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
       // Keep the task locked through settlement: no other attempt may advance this
       // known-unsubmitted receipt to intent while its admission is being released.
-      await this.releaseAssignment(tx,current);
-      if(task.cancel_requested_at){await this.cancelTask(tx,task,current);return true;}
-      await this.saveState(tx,a,{...state,phase:'failed',...(error.retryable?{}:{terminalError:error.code})});
-      await this.callbacks.consume(tx,state.requestId);
+      if(task.cancel_requested_at){await this.releaseAssignment(tx,current);await this.cancelTask(tx,task,current);return true;}
+      await this.recordParseFailure(tx,task,current,error.code,error.retryable);
       return false;
     });
     if(cancelled)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
     throw new ManagedExtractionError(error.code,error.retryable);
+  }
+  private async deferAdmission(a: Attempt, state: ParseState, deferred: ParserExecutionDeferred): Promise<never> {
+    if (!deferred.admission) throw deferred;
+    const {reason,timeoutMs} = deferred.admission;
+    const wait = state.admissionWait;
+    const now = Date.now();
+    // Keep the deadline for each wait reason if readiness changes or another Worker resumes the task.
+    const deadline = wait?.[reason] ?? ((wait ? now : state.startedAt ?? now) + timeoutMs);
+    const remaining = deadline-now;
+    if (remaining <= 0) return this.closeBound(a,state,admissionTimeout(reason));
+    if (wait?.reason !== reason) await this.setState(a,{...state,admissionWait:{...wait,reason,[reason]:deadline}});
+    throw new ParserExecutionDeferred('admitting',Math.min(deferred.delayMs,remaining));
   }
   private async expireRemote(a:Attempt, state:ParseState):Promise<void>{
     const expired=await transaction(this.pool,async tx=>{
@@ -186,6 +300,7 @@ export class ManagedDocumentExtractor {
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,output:SaveArtifacts|NativeOriginal):Promise<SavedExtraction|void>{
     const original = typeof output==='function' ? undefined : output;
     let previous=await this.state(a);
+    if(previous?.stopError)throw new ManagedExtractionError(previous.stopError);
     if(previous?.terminalError)throw new ManagedExtractionError(previous.terminalError);
     if(previous?.phase==='failed'&&previous.timedOut)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_TIMEOUT');
     let externalInbox:Awaited<ReturnType<DocumentCallbacks['forRequest']>>;
@@ -202,8 +317,9 @@ export class ManagedDocumentExtractor {
     if(previous?.phase==='bound'){
       if(await this.cancellationRequested(this.pool,a))
         return this.closeBound(a,previous,new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED'));
-      if(previous.startedAt&&Date.now()-previous.startedAt>3600000)
-        return this.closeBound(a,previous,new ManagedExtractionError('DOCUMENT_PARSER_STARTUP_TIMEOUT'));
+      const wait = previous.admissionWait, deadline = wait?.[wait.reason];
+      if(wait && deadline !== undefined && Date.now()>=deadline)
+        return this.closeBound(a,previous,admissionTimeout(wait.reason));
     }
     const fingerprint=digest(canonical({sourceUrl:source.url,fileName:source.fileName,
       mime:source.mimeType,sourceResourceId:snapshot.sourceResourceId,parseRunId:snapshot.parseRunId}));
@@ -211,18 +327,26 @@ export class ManagedDocumentExtractor {
       return this.closeBound(a,previous,new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED'));
     if(resume&&previous!.fingerprint!==fingerprint)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
     if(!resume)try{
-      if (original) await original.validate();
-      else validateSourceUri((await this.submissionSource(a,source,snapshot)).url,this.config);
+      if (original) await original.validate?.();
+      else if (ownedObjectKey(source.url,this.config)===undefined) validateSourceUri(source.url,this.config);
     }
     catch(error){
-      if(previous?.phase==='bound'&&(error instanceof DocumentPreparationError||error instanceof ManagedExtractionError))
-        return this.closeBound(a,previous,error);
+      const failure=preparationFailure(error);
+      if(previous?.phase==='bound'&&failure)return this.closeBound(a,previous,failure);
       throw error;
     }
     const state:ParseState=resume||previous?.phase==='bound'?previous!:{phase:'bound',requestId:`${a.task.id}:parse:${a.attempt}`,fingerprint,startedAt:Date.now(),...(previous?.phase==='failed'?{retryFrom:previous.requestId}:{})};
     // Persist admission identity before assignment/startup so redelivery cannot select a second machine.
     if(!resume&&previous?.phase!=='bound')await this.setState(a,state);
     let providerFailure:DocumentExtractionError|undefined;
+    let businessFailure: ReturnType<typeof preparationFailure>;
+    const saveOutput = async (save: () => Promise<void>) => {
+      try { await save(); }
+      catch (error) {
+        businessFailure = preparationFailure(error);
+        throw error;
+      }
+    };
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
         const extraction=nodeDocumentConfig(node);
         const contexts=[{source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId}];
@@ -238,15 +362,22 @@ export class ManagedDocumentExtractor {
           }else{
           if(!context)throw new ManagedExtractionError('DOCUMENT_CALLBACK_RESULT_MISSING');
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
+          let requestSource=source;
+          if(!resume)try{
+            if(original)await original.validateContent?.();
+            else requestSource=await this.submissionSource(a,source,snapshot);
+          }catch(error){
+            const failure=preparationFailure(error);
+            throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
+          }
           const prepared=await transaction(this.pool,async tx=>{await this.fence(tx,a);return this.callbacks.prepare(tx,{requestId:state.requestId,fingerprint,taskId:a.task.id,contexts,timeoutMs:extraction.timeoutMs,maxResponseBytes:extraction.maxResponseBytes});});
-          const requestSource=resume||original?source:await this.submissionSource(a,source,snapshot);
           response=await new DocumentExtractionClient(extraction,this.fetchImpl).extract([{
             ...requestSource,
             source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId,
           }],context,{
             openOriginal:original?.open,
             beforeSubmit:async()=>{
-              if (original) try { await original.validate(); }
+              if (original) try { await original.validate?.(); }
               catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled'); throw error; }
               await transaction(this.pool,async tx=>{
               await this.fence(tx,a);
@@ -254,7 +385,13 @@ export class ManagedDocumentExtractor {
               const current=decode(row?.external_reference);
               if(current?.phase!=='bound'||current.requestId!==state.requestId||current.fingerprint!==state.fingerprint)
                 throw new DocumentExtractionError('DOCUMENT_EXTRACTION_SUBMISSION_UNKNOWN','unknown');
-              if(original?.canSubmit && !await original.canSubmit(tx))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
+              try{
+                if(original?.canSubmit && !await original.canSubmit(tx))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
+              }catch(error){
+                const failure=preparationFailure(error);
+                if(failure)throw new DocumentExtractionError(failure.code,'settled',failure.retryable);
+                throw error;
+              }
               if(await this.cancellationRequested(tx,a))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               // Startup/queueing can outlast a signed URL. Recheck before recording
               // intent so an expired source never becomes an ambiguous submission.
@@ -283,7 +420,7 @@ export class ManagedDocumentExtractor {
         if (typeof output!=='function') {
           await transaction(this.pool,async tx=>{
             await this.fence(tx,a);
-            await output.save(tx,content);
+            await saveOutput(()=>output.save(tx,content));
             await this.saveState(tx,a,{...state,phase:'complete'});
             await this.callbacks.consume(tx,state.requestId);
           });
@@ -296,7 +433,7 @@ export class ManagedDocumentExtractor {
         await this.put(manifestUri,JSON.stringify((response.results[0] as ExtractionDocument).kb.uploaded_resources),'application/json');
         const saved:SavedExtraction={response,content,contentHash,canonicalUri,artifactUri,manifestUri,requestId:state.requestId,fingerprint,configHash:extraction.configHash};
         await transaction(this.pool,async tx=>{
-          await this.fence(tx,a);await output(tx,saved);
+          await this.fence(tx,a);await saveOutput(()=>output(tx,saved));
           await this.saveState(tx,a,{...state,phase:'complete',canonicalUri,artifactUri,manifestUri});
           await this.callbacks.consume(tx,state.requestId);
         });
@@ -315,22 +452,22 @@ export class ManagedDocumentExtractor {
         retryFrom:state.retryFrom,recoverAdmission:previous?.phase==='bound',admissionSignal:a.signal,step:true,
       },(context,node)=>complete(node,context));
     }catch(error){
-      if(error instanceof ParserExecutionDeferred)throw error;
+      if(error instanceof ParserExecutionDeferred){
+        if(state.phase==='bound'&&error.phase==='admitting')return this.deferAdmission(a,state,error);
+        throw error;
+      }
       const settled=providerFailure;
       if(settled?.outcome==='settled'){
         if(settled.code==='DOCUMENT_EXTRACTION_CANCELLED')await this.settleCancellation(a,state,settled.terminalState);
         else await transaction(this.pool,async tx=>{
-          await this.fence(tx,a);
-          await this.releaseAssignment(tx,state);
-          await this.saveState(tx,a,{...state,phase:'failed',...(settled.retryable?{}:{terminalError:settled.code})});
-          await this.callbacks.consume(tx,state.requestId);
+          const task=await this.fence(tx,a);
+          await this.recordParseFailure(tx,task,state,settled.code,settled.retryable);
         });
         throw new ManagedExtractionError(settled.code,settled.retryable);
       }
-      const failure=error instanceof ManagedExtractionError ? error
-        : error instanceof DomainError ? new ManagedExtractionError(error.code,error.statusCode===503)
-        : error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code))
-        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true);
+      const failure=businessFailure??preparationFailure(error)??
+        (error instanceof ParserMachineError ? new ManagedExtractionError(error.code,!['DOCUMENT_PARSER_DUPLICATE','DOCUMENT_PARSER_CONFLICT'].includes(error.code))
+        : new ManagedExtractionError('DOCUMENT_EXTRACTION_UNKNOWN',true));
       if(!resume&&(!failure.retryable||a.task.attempt_no-a.task.resume_count>=a.task.max_attempts)){
         const current=await this.state(a);
         if(current?.phase==='bound'&&current.requestId===state.requestId)return this.closeBound(a,current,failure);
