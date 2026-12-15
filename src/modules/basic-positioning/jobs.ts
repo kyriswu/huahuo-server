@@ -32,7 +32,7 @@ export class PositioningJobs {
          FROM basic_positioning_analyses a JOIN task_inputs i ON i.id=$1 AND i.user_id=a.user_id
            AND i.body::jsonb->>'analysisId'=a.id::text
          JOIN ai_template_versions v ON v.scene_key='basic_positioning' AND v.revision=a.prompt_version::integer
-         WHERE a.user_id=$2 AND a.task_id=$3 AND a.result_schema_version=$4 AND a.result IS NULL
+         WHERE a.user_id=$2 AND a.task_id=$3 AND a.result_schema_version=$4 AND a.completed_at IS NULL
          FOR UPDATE OF a`, [task.input_id, task.user_id, task.id, schemaVersion]);
       if (!row?.prompt?.trim()) return { error: 'POSITIONING_INPUT_INVALID' };
       if (row.provider_started_at) return { error: 'POSITIONING_OUTCOME_UNKNOWN' };
@@ -76,13 +76,33 @@ export class PositioningJobs {
       // Serialize activation with submissions, including the first submission from a second device.
       await lock(tx, 'basic-positioning:' + scope.userId);
       const saved = await tx.query(`UPDATE basic_positioning_analyses SET result=$4,completed_at=clock_timestamp()
-        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND result IS NULL`, [row.id, scope.userId, a.task.id, serialized]);
+        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND completed_at IS NULL`, [row.id, scope.userId, a.task.id, serialized]);
       if (saved.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
       const latest = await tx.query<{ id: string }>(`SELECT id FROM basic_positioning_analyses
         WHERE user_id=$1 ORDER BY version DESC LIMIT 1`, [scope.userId]);
       if (latest.rows[0]?.id !== row.id) return;
+      // Transition only: the previous API must see the same activation until it drains.
       await tx.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1 AND is_active', [scope.userId]);
       await tx.query('UPDATE basic_positioning_analyses SET is_active=true WHERE user_id=$1 AND id=$2', [scope.userId, row.id]);
+      // Keep bigint versions and the exact completion timestamp in PostgreSQL.
+      const { markdown, ...profile } = result;
+      const published = await tx.query(`
+        INSERT INTO user_digital_twins AS twin
+          (user_id, basic_positioning_source_analysis_id, basic_positioning_version,
+           basic_positioning_result_schema_version, basic_positioning_updated_at,
+           basic_positioning_markdown, basic_positioning_profile)
+        SELECT user_id, id, version, result_schema_version, completed_at, $3, $4
+        FROM basic_positioning_analyses WHERE id=$1 AND user_id=$2
+        ON CONFLICT (user_id) DO UPDATE SET
+          basic_positioning_source_analysis_id=EXCLUDED.basic_positioning_source_analysis_id,
+          basic_positioning_version=EXCLUDED.basic_positioning_version,
+          basic_positioning_result_schema_version=EXCLUDED.basic_positioning_result_schema_version,
+          basic_positioning_updated_at=EXCLUDED.basic_positioning_updated_at,
+          basic_positioning_markdown=$3,
+          basic_positioning_profile=$4
+        WHERE twin.basic_positioning_version < EXCLUDED.basic_positioning_version`,
+        [row.id, scope.userId, markdown ?? null, profile]);
+      if (published.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
     });
   }
 }
@@ -92,7 +112,7 @@ export async function allowPositioningRetry(tx: pg.PoolClient, taskId: string, c
   if (code === 'AUTH_SESSION_EXPIRED' || code === 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE') return true;
   if (code !== 'POSITIONING_AGENT_REJECTED' && code !== 'POSITIONING_RESULT_INVALID') return false;
   const cleared = await tx.query(`UPDATE basic_positioning_analyses SET provider_started_at=NULL
-    WHERE task_id=$1 AND result IS NULL`, [taskId]);
+    WHERE task_id=$1 AND completed_at IS NULL`, [taskId]);
   return cleared.rowCount === 1;
 }
 
