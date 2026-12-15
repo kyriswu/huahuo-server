@@ -139,6 +139,46 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
+    def test_resumes_the_paused_queue_cutover_against_the_ledger(self):
+        cluster = FakeCluster()
+        versions = [52]
+        for deployment in cluster.live.values():
+            deployment["spec"]["replicas"] = 0
+        workloads = {role: {"spec": {"replicas": 1}} for role in release.RELEASE_ORDER}
+        workloads["migrate"] = {}
+        pods = {role: {} for role in release.ROLES}
+        for current, pending in ((51, versions), (52, [])):
+            with self.subTest(current=current):
+                history = {"current": current, "target": 52, "pending": pending, "drainTimeoutMs": 600000}
+                progress = {}
+                with (patch.object(release, "patch_maintenance"), patch.object(release, "recheck_deployments"),
+                      patch.object(release, "pause_roles") as pause, patch.object(release, "start_roles") as start,
+                      patch.object(release, "check", return_value=history) as check,
+                      patch.object(release, "migrate_existing_database") as migrate):
+                    release.release_maintenance("test", cluster.live, workloads, pods, None, history, NEW,
+                        release.time.time() + 4000, progress, versions, resume_queue=True)
+                pause.assert_called_once()
+                start.assert_called_once()
+                self.assertEqual(migrate.call_count, int(bool(pending)))
+                self.assertEqual([item.args[2] for item in check.call_args_list].count("db-verify"), len(release.ROLES))
+                self.assertTrue(all(deployment["spec"]["replicas"] == 1 for deployment in start.call_args.args[2].values()))
+                self.assertTrue(all(deployment["spec"]["replicas"] == 0 for deployment in cluster.live.values()))
+                self.assertEqual(progress["deployments"], "complete")
+
+    def test_reports_a_scoped_redis_reset_error_without_logging_the_redis_connection(self):
+        workload = {"spec": {"template": {"spec": {"containers": [{"command": ["node"], "envFrom": []}]}}}}
+        result = {"service": "migrate", "code": "TEST_QUEUE_RESET_FAILED", "failedVersion": 52, "applied": []}
+        progress = {}
+        with (patch.object(release, "target_command", return_value=["guard"]),
+              patch.object(release, "submit_job", return_value="job/huahuo-migrate-fixture"),
+              patch.object(release, "wait_for_job", return_value=False),
+              patch.object(release, "kubectl", return_value=json.dumps(result))):
+            with self.assertRaises(release.VerificationError) as error:
+                release.migrate_existing_database("test", workload, {},
+                    {"target": 52, "pending": [52]}, progress, maintenance=True)
+        self.assertEqual(error.exception.diagnostic["reason"], "TEST_QUEUE_RESET_FAILED")
+        self.assertEqual(progress, {"database": "started", "failedVersion": 52})
+
     def test_queue_reset_does_not_restart_old_roles_after_a_pg_rollback(self):
         cluster = FakeCluster()
         versions = [52]

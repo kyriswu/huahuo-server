@@ -102,7 +102,7 @@ def success_record(prepared, sha, digest):
             "roleDigests": digests, "updatedRoles": list(prepared["services"])}
 
 
-def matches(role_digests, deployments, repository):
+def matches(role_digests, deployments, repository, *, paused_runtime=False):
     try:
         items = deployments["items"]
         if not isinstance(items, list) or len(items) != len(role_digests):
@@ -123,9 +123,12 @@ def matches(role_digests, deployments, repository):
             desired = item["spec"]["replicas"]
             generation = metadata["generation"]
             status = item.get("status", {})
-            if (type(desired) is not int or desired < 1 or type(generation) is not int or generation < 1
+            paused = paused_runtime and key in RUNTIME
+            if (type(desired) is not int or (desired != 0 if paused else desired < 1)
+                    or type(generation) is not int or generation < 1
                     or status.get("observedGeneration") != generation
-                    or any(status.get(field) != desired for field in ("replicas", "updatedReplicas", "availableReplicas"))):
+                    or any(status.get(field, 0 if paused else None) != desired
+                           for field in ("replicas", "updatedReplicas", "availableReplicas"))):
                 return False
         return seen == set(role_digests)
     except (KeyError, ValueError, AttributeError, TypeError):
@@ -152,6 +155,7 @@ def main():
     baseline = commands.add_parser("matches")
     baseline.add_argument("--digests", required=True)
     baseline.add_argument("--repository", required=True)
+    baseline.add_argument("--paused-runtime", action="store_true")
     record = commands.add_parser("record")
     record.add_argument("--sha", required=True)
     record.add_argument("--digest", required=True)
@@ -171,7 +175,8 @@ def main():
             require(isinstance(digests, dict) and set(RUNTIME).issubset(digests)
                     and set(digests).issubset((*RUNTIME, "h5"))
                     and all(valid(DIGEST, value) for value in digests.values()))
-            return 0 if matches(digests, read_json(sys.stdin), args.repository) else 1
+            return 0 if matches(digests, read_json(sys.stdin), args.repository,
+                                paused_runtime=args.paused_runtime) else 1
         elif args.command == "record":
             result = success_record(read_json(sys.stdin), args.sha, args.digest)
         else:

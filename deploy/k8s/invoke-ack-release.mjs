@@ -55,6 +55,8 @@ const SERVER_REASONS = {
   DATABASE_PREFLIGHT_FAILED: '本次数据库前置断言失败',
   MIGRATION_SCOPE_CHANGED: '待执行迁移与已审清单不一致',
   MIGRATION_JOB_FAILED: '迁移 Job 未完成已审清单',
+  TEST_QUEUE_RESET_SCOPE_INVALID: '队列清理缺少已核验的 test Redis 地址或前缀',
+  TEST_QUEUE_RESET_FAILED: '清理旧 test Redis 队列失败',
   MAINTENANCE_WRITERS_ACTIVE: '目标库仍存在客户端会话，写库前停止',
   RELEASE_BUDGET_EXHAUSTED: '剩余时间不足以继续安全发布',
   DEPENDENCY_NOT_READY: '运行依赖未就绪',

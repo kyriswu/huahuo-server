@@ -395,6 +395,8 @@ def migrate_existing_database(context, workload, target, history, progress, *, m
                     diagnostic["reason"] = "DATABASE_PREFLIGHT_FAILED"
                 if result.get("code") == "RELEASE_MAINTENANCE_WRITERS_ACTIVE":
                     diagnostic["reason"] = "MAINTENANCE_WRITERS_ACTIVE"
+                if result.get("code") in ("TEST_QUEUE_RESET_SCOPE_INVALID", "TEST_QUEUE_RESET_FAILED"):
+                    diagnostic["reason"] = result["code"]
                 failed = result.get("failedVersion")
                 if type(failed) is int and len(applied) < len(pending) and failed == pending[len(applied)]:
                     progress["failedVersion"] = failed
@@ -431,6 +433,13 @@ def deployment_ready(deployment):
             and all(status.get(key) == desired for key in ("replicas", "updatedReplicas", "availableReplicas")))
 
 
+def deployment_paused(deployment):
+    status = deployment.get("status", {})
+    return (deployment["spec"]["replicas"] == 0
+            and status.get("observedGeneration") == deployment["metadata"]["generation"]
+            and all(status.get(key, 0) == 0 for key in ("replicas", "updatedReplicas", "availableReplicas")))
+
+
 def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMMAND_TIMEOUT_SECONDS):
     metadata = deployment["metadata"]
     image_path = "/spec/template/spec/containers/0/image"
@@ -452,7 +461,7 @@ def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMM
     return updated
 
 
-def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER):
+def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER, resume_queue=False):
     check_shared_resources(context, workloads)
     deployments = {}
     pods = {}
@@ -468,16 +477,19 @@ def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER):
         containers = template["containers"]
         env = {entry["name"]: entry.get("value") for entry in containers[0]["env"]}
         expected_role = "api-server" if role == "api" else role
+        replicas = spec.get("replicas")
+        ready = deployment_paused(deployment) if resume_queue else deployment_ready(deployment)
         if (deployment["kind"] != "Deployment" or metadata["namespace"] != NAMESPACE
                 or metadata["name"] != f"huahuo-{role}" or not metadata["uid"] or metadata.get("deletionTimestamp")
-                or type(metadata["generation"]) is not int or type(spec["replicas"]) is not int or spec["replicas"] < 1
+                or type(metadata["generation"]) is not int or type(replicas) is not int
+                or (replicas != 0 if resume_queue else replicas < 1)
                 or spec["selector"] != candidate["selector"] or spec["strategy"] != candidate["strategy"]
-                or (role == "scheduler" and spec["replicas"] != 1)
+                or (role == "scheduler" and not resume_queue and replicas != 1)
                 or template["serviceAccountName"] != candidate["template"]["spec"]["serviceAccountName"]
                 or template.get("initContainers") or len(containers) != 1 or containers[0]["name"] != role
                 or env.get("APP_ENV") != "test" or env.get("SERVICE_ROLE") != expected_role
                 or not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", containers[0]["image"])
-                or not deployment_ready(deployment)):
+                or not ready):
             raise VerificationError(f"existing {role} is not a ready test Deployment matching the release controls")
         deployments[role] = deployment
         # An image-only patch preserves the live configuration. Verify against that same configuration.
@@ -655,39 +667,51 @@ def start_roles(context, active, original, deadline, image=None):
         wait_for_rollout(context, role, active[role], target, set(), deadline)
 
 
-def release_maintenance(context, original, workloads, pods, target, history, image, deadline, progress, versions):
+def release_maintenance(context, original, workloads, pods, target, history, image, deadline, progress, versions,
+                        *, resume_queue=False):
     baseline = versions[0] - 1
-    if history["current"] != baseline or history["pending"] != versions:
+    def ledger_matches(state):
+        return ((state["current"] == baseline and state["pending"] == versions)
+                or (resume_queue and state["current"] == versions[-1] and not state["pending"]))
+
+    if not ledger_matches(history):
         raise VerificationError("maintenance requires the approved database baseline", reason="MIGRATION_SCOPE_CHANGED")
     drain_ms = history.get("drainTimeoutMs")
     if type(drain_ms) is not int or not 600000 <= drain_ms <= 3600000:
         raise VerificationError("maintenance drain budget is invalid", reason="RELEASE_BUDGET_EXHAUSTED")
     drain_seconds = drain_ms / 1000 + 30
+    desired = copy.deepcopy(original) if resume_queue else original
+    if resume_queue:
+        for role in RELEASE_ORDER:
+            desired[role]["spec"]["replicas"] = workloads[role]["spec"]["replicas"]
     for role, deployment in original.items():
         patch_maintenance(context, role, deployment, 0, old_image(deployment), dry_run=True)
-        patch_maintenance(context, role, deployment, deployment["spec"]["replicas"], image, dry_run=True)
+        patch_maintenance(context, role, deployment, desired[role]["spec"]["replicas"], image, dry_run=True)
     recheck_deployments(context, original, time.monotonic() + 60)
     jobs_after_pause = len(ROLES) + len(RUNTIME_ROLES) + 2
     if time.time() + drain_seconds + 300 + jobs_after_pause * JOB_WAIT_SECONDS + 120 > deadline:
         raise VerificationError("maintenance has insufficient time to stop, verify and start", reason="RELEASE_BUDGET_EXHAUSTED")
     active = dict(original)
-    reset_may_have_started = False
+    reset_may_have_started = resume_queue
     try:
         progress["deployments"] = "started"
         pause_roles(context, active, time.monotonic() + drain_seconds)
         progress["deployments"] = "paused"
         history = check(context, "migrate", "db-preflight", pods["migrate"],
                         allowed_migrations=versions, maintenance=True)
-        if history["current"] != baseline or history["pending"] != versions:
+        if not ledger_matches(history):
             raise VerificationError("maintenance history changed during drain", reason="MIGRATION_SCOPE_CHANGED")
         reset_may_have_started = versions == QUEUE_RESET_VERSIONS
-        migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
+        if history["pending"]:
+            migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
+        else:
+            progress.update(database="complete", lastApplied=history["current"])
         for role in ROLES:
             check(context, role, "db-verify", pods[role], maintenance=True)
         for role in RUNTIME_ROLES:
             check(context, role, "runtime", pods[role], maintenance=True)
         progress["deployments"] = "started"
-        start_roles(context, active, original, time.monotonic() + 300, image)
+        start_roles(context, active, desired, time.monotonic() + 300, image)
         progress["deployments"] = "complete"
     except VerificationError:
         try:
@@ -726,6 +750,8 @@ def main():
     parser.add_argument("--expected-db-port", type=int)
     parser.add_argument("--expected-database")
     parser.add_argument("--failure-report", type=Path, help="Private path for a short release diagnosis")
+    parser.add_argument("--resume-queue-maintenance", action="store_true",
+                        help="Resume the approved 0052 maintenance from verified paused test deployments")
     args = parser.parse_args()
     if not args.context.strip():
         parser.error("--context cannot be empty")
@@ -744,6 +770,8 @@ def main():
     if args.automatic_migrations and roles != RELEASE_ORDER:
         parser.error("--automatic-migrations requires all database runtime roles")
     maintenance = args.maintenance_migrations is not None
+    if args.resume_queue_maintenance and args.maintenance_migrations != QUEUE_RESET_VERSIONS:
+        parser.error("queue maintenance recovery requires exactly version 52")
     if maintenance:
         approved_plans = json.loads(Path(__file__).with_name("test-maintenance-plans.json").read_text())
         approved_versions = [[int(name[:4]) for name in plan["migrations"]] for plan in approved_plans.values()]
@@ -771,7 +799,8 @@ def main():
         if args.bootstrap_empty_db:
             check_initial_cluster(args.context, workloads)
         if args.rollout_existing:
-            deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles)
+            deployments, live_pods = prepare_rollout(args.context, workloads, args.image, roles=roles,
+                                                     resume_queue=args.resume_queue_maintenance)
             pods.update(live_pods)
         for role in verification_roles:
             check(args.context, role, "config", pods[role], target, rollout=args.rollout_existing, maintenance=maintenance)
@@ -783,7 +812,8 @@ def main():
             check(args.context, "api", "external", pods["api"], maintenance=maintenance)
         if maintenance:
             release_maintenance(args.context, deployments, workloads, pods, target, history, args.image,
-                                args.rollout_deadline, progress, args.maintenance_migrations)
+                                args.rollout_deadline, progress, args.maintenance_migrations,
+                                resume_queue=args.resume_queue_maintenance)
             return 0
         if args.bootstrap_empty_db:
             progress["database"] = "started"

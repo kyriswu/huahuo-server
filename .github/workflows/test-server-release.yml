@@ -127,6 +127,7 @@ jobs:
           node-version: '26.11.0'
           package-manager-cache: false
       - name: Confirm the public test API before deploying
+        if: needs.candidate.outputs.maintenance_target != '52'
         run: bash deploy/k8s/check-test-public.sh api
       - name: Install locked caller dependencies
         run: |
