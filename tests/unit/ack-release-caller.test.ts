@@ -125,6 +125,17 @@ describe('ACK deployment result', () => {
     });
     await expect(failedInvocation({ ...receipt, job: 'other-job' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
+  it('returns only bounded diagnostics for the paused queue maintenance', async () => {
+    const queueBaseline = [{ role: 'worker', replicas: 0, oldImage: true }];
+    const marker = { version: 1, sha, status: 'failed', stage: 'baseline', queueBaseline,
+      previousQueueCode: 'TEST_QUEUE_RESET_FAILED' };
+    await expect(failedInvocation(marker, 'server')).rejects.toMatchObject({
+      message: 'TEST_ACK_SERVER_FAILED', queueBaseline, previousQueueCode: 'TEST_QUEUE_RESET_FAILED',
+    });
+    await expect(failedInvocation({ ...marker, queueBaseline: [{ role: 'worker', replicas: 0, oldImage: true, raw: 'fixture' }] }, 'server'))
+      .rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+    await expect(failedInvocation({ ...marker, previousQueueCode: 'unexpected' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
+  });
   it('reports why the Worker configuration Job did not start and hides untrusted details', async () => {
     const diagnostic = { stage: 'verify', check: 'worker/config', reason: 'INSUFFICIENT_CPU',
       job: 'huahuo-verify-worker-config-test' };

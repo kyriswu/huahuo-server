@@ -146,8 +146,21 @@ function readReleaseProgress({ database, deployments, lastApplied, failedVersion
   if (database !== undefined || deployments !== undefined) return { database, deployments, lastApplied, failedVersion };
 }
 
+function readQueueDiagnostics(previousQueueCode, queueBaseline, errorCode) {
+  const roles = ['api', 'admin', 'scheduler', 'worker', 'h5'];
+  if (previousQueueCode !== undefined && !['TEST_QUEUE_RESET_SCOPE_INVALID', 'TEST_QUEUE_RESET_FAILED', 'MIGRATION_SQL_FAILED'].includes(previousQueueCode)) {
+    fail(errorCode);
+  }
+  if (queueBaseline !== undefined && (!Array.isArray(queueBaseline) || queueBaseline.length > roles.length ||
+      queueBaseline.some(item => !item || Object.keys(item).sort().join(',') !== 'oldImage,replicas,role' ||
+        !roles.includes(item.role) || typeof item.oldImage !== 'boolean' ||
+        !Number.isInteger(item.replicas) || item.replicas < 0 || item.replicas > 10000))) fail(errorCode);
+  return { previousQueueCode, queueBaseline };
+}
+
 function readServerFailure(receipt, sha) {
-  const { version, status, sha: revision, stage, check, reason, job, database, deployments, lastApplied, failedVersion, ...rest } = receipt;
+  const { version, status, sha: revision, stage, check, reason, job, database, deployments, lastApplied, failedVersion,
+    previousQueueCode, queueBaseline, ...rest } = receipt;
   if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
       typeof stage !== 'string' || !Object.hasOwn(SERVER_STAGES, stage)) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && (typeof check !== 'string' ||
@@ -161,6 +174,7 @@ function readServerFailure(receipt, sha) {
   if (job !== undefined && (!check || typeof job !== 'string' ||
       !new RegExp(`^${prefix}-[a-z0-9]{1,15}$`).test(job))) fail('TEST_ACK_REMOTE_FAILED');
   const error = new VerificationError('TEST_ACK_SERVER_FAILED');
+  Object.assign(error, readQueueDiagnostics(previousQueueCode, queueBaseline, 'TEST_ACK_REMOTE_FAILED'));
   error.diagnostic = { stage, ...(check && { check }), ...(reason && { reason }), ...(job && { job }) };
   error.progress = readReleaseProgress({ database, deployments, lastApplied, failedVersion }, 'TEST_ACK_REMOTE_FAILED')
     ?? (['setup', 'registry', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
@@ -194,7 +208,9 @@ function readSuccess(item, sha, lane, maintenanceTarget) {
   if (!succeeded && (lane !== 'voiceprint' || ['setup', 'registry', 'source', 'credentials'].includes(parsed.stage))) {
     readServerFailure(parsed, sha);
   }
-  const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, deployment, ...marker } = parsed;
+  const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, deployment, previousQueueCode, ...marker } = parsed;
+  if (previousQueueCode !== undefined && (lane === 'voiceprint' || maintenanceTarget !== 52)) fail(failureCode);
+  readQueueDiagnostics(previousQueueCode, undefined, failureCode);
   if ((previousBuildReason === undefined) !== (previousBuildSha === undefined) ||
     (previousBuildReason !== undefined && (lane !== 'voiceprint' || typeof previousBuildSha !== 'string' || !SHA.test(previousBuildSha) || !BUILD_REASONS.has(previousBuildReason))) ||
     (reason !== undefined && (succeeded || marker.stage !== 'build' || !BUILD_REASONS.has(reason)))) fail(failureCode);
@@ -218,7 +234,7 @@ function readSuccess(item, sha, lane, maintenanceTarget) {
   if (progress && (lane === 'voiceprint' || deployments !== 'complete' || !['complete', 'not-started'].includes(database))) fail(failureCode);
   if (maintenanceTarget !== undefined && !(database === 'complete' && deployments === 'complete' && lastApplied === maintenanceTarget)) fail(failureCode);
   const verifiedDeployment = readDeployment(deployment, lane, failureCode);
-  return { sha, digest: marker.digest, ...(progress && { progress }),
+  return { sha, digest: marker.digest, ...(progress && { progress }), ...(previousQueueCode && { previousQueueCode }),
     ...(verifiedDeployment && { deployment: verifiedDeployment }),
     ...(previousBuildReason ? { previousBuildSha, previousBuildReason } : {}) };
 }
@@ -306,8 +322,9 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment } = await releaseAckImage();
+    const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment, previousQueueCode } = await releaseAckImage();
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
+    if (previousQueueCode) console.log('Previous queue migration:', previousQueueCode);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `## 测试 K8S 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
@@ -328,6 +345,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (known.digest) console.error('Validated image digest:', known.digest);
     if (known.buildReason) console.error('Failed build step:', known.buildReason);
     if (known.previousBuildReason) console.error('Previous failed build:', known.previousBuildSha, known.previousBuildReason);
+    if (known.previousQueueCode) console.error('Previous queue migration:', known.previousQueueCode);
+    if (known.queueBaseline) console.error('Queue maintenance baseline:', JSON.stringify(known.queueBaseline));
     process.exitCode = 1;
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `failure_title=${title}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
