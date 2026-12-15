@@ -152,3 +152,40 @@ describe('basic read-only user management with real PostgreSQL and runtime grant
     expect((await list()).statusCode).toBe(401);
   });
 });
+
+it('lists only the selected user’s document tasks and distinguishes waiting from occupied slots', async () => {
+  const [queued, active, failed, image, other] = Array.from({ length: 5 }, () => randomUUID());
+  const taskIds = [queued, active, failed, image, other];
+  const requestId = `${active}:parse:1`;
+  const path = '/admin/api/v1/document-parser/logs';
+  try {
+    for (const [index, id] of taskIds.entries()) {
+      const user = index === 4 ? ids[1] : ids[0];
+      const fileName = ['queued.pdf', 'active.pdf', 'failed.pdf', 'image.png', 'other.pdf'][index];
+      await root.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)', [
+        id, user, JSON.stringify({ fileName, ...(id === image ? { source: 'single-image' } : {}), secret: 'not administrative metadata' }),
+      ]);
+      await root.query(`INSERT INTO tasks(id,user_id,input_id,kind,queue,state,trace_id,created_at,external_reference,error_code)
+        VALUES($1,$2,$1,'content-asset.extract-original','extraction',$3,$1::uuid::text,$4,$5,$6)`, [
+        id, user, id === failed ? 'failed' : 'waiting_external', new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+        id === active ? JSON.stringify({ requestId }) : null, id === failed ? 'DOCUMENT_PARSER_QUEUE_TIMEOUT' : null,
+      ]);
+    }
+    await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started)
+      VALUES($1,$2,'document','{}',true)`, [requestId, randomUUID()]);
+    expect((await app.inject({ url: `${path}?userId=${ids[0]}` })).statusCode).toBe(401);
+    expect((await app.inject({ url: path, headers: { cookie: cookies[0] } })).statusCode).toBe(400);
+    const response = await app.inject({ url: `${path}?userId=${ids[0]}`, headers: { cookie: cookies[0] } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.json().data.items).toEqual([
+      { taskId: failed, fileName: 'failed.pdf', createdAt: '2026-01-01T00:00:02.000Z', state: 'failed', errorCode: 'DOCUMENT_PARSER_QUEUE_TIMEOUT' },
+      { taskId: active, fileName: 'active.pdf', createdAt: '2026-01-01T00:00:01.000Z', state: 'processing', errorCode: null },
+      { taskId: queued, fileName: 'queued.pdf', createdAt: '2026-01-01T00:00:00.000Z', state: 'queued', errorCode: null },
+    ]);
+  } finally {
+    await root.query('DELETE FROM processing_node_assignments WHERE request_id=$1', [requestId]);
+    await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
+    await root.query('DELETE FROM task_inputs WHERE id=ANY($1::uuid[])', [taskIds]);
+  }
+});
