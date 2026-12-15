@@ -42,14 +42,16 @@ const categories = [
 ] as const;
 
 const mobileCategories = [
-  ...categories,
+  ...categories.map(category => category.id === 'usage'
+    ? { ...category, label: pages['asr-transcriptions'].label }
+    : category),
+  { id: 'document-parse-logs', ...pages['document-parse-logs'], pages: ['document-parse-logs'] },
   { id: 'ai-templates', ...pages['ai-templates'], pages: ['ai-templates'] },
 ] as const;
 
-const usageTabs = [
+const asrTabs = [
   { key: 'asr-transcriptions', label: '转写记录' },
   { key: 'asr-pods', label: pages['asr-pods'].label },
-  { key: 'document-parse-logs', label: pages['document-parse-logs'].label },
 ] as const;
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean) {
@@ -195,7 +197,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
   const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
-  const mobileCategory = page === 'ai-templates' ? page : category.id;
+  const mobileCategory = page === 'ai-templates' || page === 'document-parse-logs' ? page : category.id;
+  const showAsrTabs = page === 'asr-transcriptions' || page === 'asr-pods';
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -252,8 +255,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {(category.id === 'operations' || page === 'configuration' || page === 'link-providers') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
-        {category.id === 'usage' &&
-          <TabStrip label="用量与日志" items={usageTabs} value={page} controls="usage-log-panel"
+        {showAsrTabs &&
+          <TabStrip label="语音转写" items={asrTabs} value={page} controls="asr-log-panel"
             onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
@@ -265,12 +268,12 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {category.id === 'usage' && (
-          <div id="usage-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
-            aria-label={usageTabs.find(tab => tab.key === page)?.label}>
+        {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
+        {showAsrTabs && (
+          <div id="asr-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
+            aria-label={asrTabs.find(tab => tab.key === page)?.label}>
             {page === 'asr-transcriptions' && <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />}
             {page === 'asr-pods' && <AsrPodStartups onSessionExpired={onSessionExpired} />}
-            {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
           </div>
         )}
       </main>
