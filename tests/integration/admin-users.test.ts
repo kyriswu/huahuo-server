@@ -174,8 +174,8 @@ it('lists only the selected user’s document tasks and distinguishes waiting fr
     await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started)
       VALUES($1,$2,'document','{}',true)`, [requestId, randomUUID()]);
     expect((await app.inject({ url: `${path}?userId=${ids[0]}` })).statusCode).toBe(401);
-    expect((await app.inject({ url: path, headers: { cookie: cookies[0] } })).statusCode).toBe(400);
-    const response = await app.inject({ url: `${path}?userId=${ids[0]}`, headers: { cookie: cookies[0] } });
+    expect((await app.inject({ url: path, headers: { cookie: cookies[1] } })).statusCode).toBe(400);
+    const response = await app.inject({ url: `${path}?userId=${ids[0]}`, headers: { cookie: cookies[1] } });
     expect(response.statusCode).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.json().data.items).toEqual([
