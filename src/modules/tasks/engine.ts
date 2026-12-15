@@ -74,7 +74,10 @@ export class TaskEngine {
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
  async fail(a:Attempt,code:string,retryable:boolean){
   const binding=this.options.resolveTask?.(a.task.kind);
-  if(binding?.fail)return binding.fail(a,code,retryable,this);
+  if(binding?.fail){
+   const handled=await binding.fail(a,code,retryable,this);
+   if(handled!==undefined)return handled;
+  }
   const outcome=await this.runTransaction(async tx=>{
    const task=await lockOwnedAttemptTx(tx,a);
    if(!task)return {applied:false,result:null,stepOutcome:'stale' as const};

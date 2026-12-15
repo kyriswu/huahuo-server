@@ -2,6 +2,7 @@ import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index
 import type { Attempt, TaskHandler } from '../tasks/execution.js';
 import type { TaskEngine } from '../tasks/engine.js';
 import { extractOriginalKind } from '../tasks/model.js';
+import type { ManagedDocumentExtractor } from './document-extraction.js';
 
 const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, 'chat.reply'];
 export const usesParserCallbacks = (kind: string) => parserTaskKinds.includes(kind);
@@ -41,8 +42,11 @@ export function deferParserAttempt(engine: TaskEngine, attempt: Attempt, delayMs
   });
 }
 
-export const withParserContinuation = (run: TaskHandler): TaskHandler => async (attempt, engine) => {
+export const withParserContinuation = (run: TaskHandler,
+  extractor?: Pick<ManagedDocumentExtractor, 'stopBusiness'>): TaskHandler => async (attempt, engine) => {
   try {
+    const stopped = await extractor?.stopBusiness(attempt, engine);
+    if (stopped !== undefined) return stopped;
     return await run(attempt, engine);
   } catch (error) {
     if (!(error instanceof ParserExecutionDeferred)) throw error;

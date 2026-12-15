@@ -263,9 +263,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(rows).toEqual([{task_id:created.jobId}]);
   } finally { await fixture.close(); }
  });
- it.each(['success','blank-file','pending'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
-  const s=await setup('async',state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
-  autoCallback=state!=='pending';
+ it.each(['success','blank-file','pending','expired-queued','expired-callback','expired-running','expired-cancel-callback','expired-cancel-timeout'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
+  const pending = state !== 'success' && state !== 'blank-file';
+  const s=await setup('async',pending ? 'pending' : state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
+  autoCallback=!pending;
   const workerConfig=mockOssUploadConfig(s.workerConfig);
   const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
   const engine=createTestTaskEngine(s.workerPool, 120000, { chat: chat });
@@ -284,6 +285,60 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const sent=await post(path,{input:{type:'file',resourceId}});
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
+   if (state.startsWith('expired-')) {
+    await root.query("UPDATE processing_nodes SET config=jsonb_set(config,'{concurrency}','2') WHERE id=$1",[s.nodeId]);
+    const first = (await s.start()).jobId;
+    await s.run(await s.attempt(first));
+    const second = state === 'expired-queued' ? (await s.start()).jobId : undefined;
+    if (second) await s.run(await s.attempt(second));
+    await engine.execute(await s.attempt(id));
+    const queued = await s.task(id);
+    expect(queued.state).toBe('waiting_external');
+    const request = decodeDocumentReference(queued.external_reference)!;
+    expect(request.phase).toBe(second ? 'bound' : 'job');
+    const job = request.jobId ? remoteJobs.get(request.jobId)! : undefined;
+    const next = await Promise.all([s.start(),s.start()]);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
+    await s.completeRemote(first);
+    if (second) await s.completeRemote(second);
+    if (state === 'expired-callback') await deliverCallback!(job!.callbackUrl,request.jobId!,job!.response);
+    const cancelResponseLost = state === 'expired-cancel-callback' || state === 'expired-cancel-timeout';
+    if (cancelResponseLost) scenario = 'cancel-error';
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+    await engine.execute(await s.attempt(id));
+    if (cancelResponseLost) {
+     const waiting = await s.task(id);
+     expect(waiting.state).toBe('waiting_external');
+     expect(decodeDocumentReference(waiting.external_reference)).toMatchObject({phase:'cancelling',stopError:'AUTH_SESSION_EXPIRED'});
+     expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
+     await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[s.scope.sessionId]);
+     if (state === 'expired-cancel-callback') {
+      await deliverCallback!(job!.callbackUrl,request.jobId!,job!.response);
+      expect((await root.query('SELECT terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows)
+       .toEqual([{terminal_state:'completed',result:null}]);
+     } else {
+      await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[id]);
+      await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+     }
+     await engine.execute(await s.attempt(id));
+    }
+    expect(await s.task(id)).toMatchObject({state:'failed',external_state:'none',error_code:'AUTH_SESSION_EXPIRED'});
+    expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[request.requestId])).rows).toEqual([{settled:true}]);
+    expect(await redis.zcard(s.nodePrefix+':waiting')).toBe(0);
+    expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
+    expect(deleteCount).toBe(cancelResponseLost || state === 'expired-running' ? 1 : 0);
+    if (job) {
+     expect((await root.query('SELECT consumed,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows).toEqual([{consumed:true,result:null}]);
+     await deliverCallback!(job.callbackUrl,request.jobId!,job.response);
+     expect(await s.task(id)).toMatchObject({state:'failed',error_code:'AUTH_SESSION_EXPIRED'});
+    }
+    expect(chatInputs).toEqual([]);
+    for (const {jobId} of next) {
+     await s.run(await s.attempt(jobId));
+     expect(await s.task(jobId)).toMatchObject({external_state:'submitted'});
+    }
+    return;
+   }
    if(state==='pending'){
     await engine.executeAndFollowHandoff(await s.attempt(id));
     expect((await s.task(id)).state).toBe('waiting_external');

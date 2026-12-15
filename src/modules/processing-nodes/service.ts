@@ -184,7 +184,7 @@ export class ProcessingNodes {
  async acknowledgeSettled(input:ParserRequest,db:Pick<pg.PoolClient,'query'>=this.pool){
   const row=(await db.query('SELECT settled,snapshot FROM processing_node_assignments WHERE request_id=$1',[input.requestId])).rows[0];if(row?.settled)return;
   if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');
-  const runtime=await this.runtime(row.snapshot as ProcessingNode,input.readiness!=='instance');
+  const runtime=await this.runtime(row.snapshot as ProcessingNode,false);
   await runtime.machine.acknowledgeSettled(input);
   await db.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[input.requestId]);
   return row.snapshot as ProcessingNode;
