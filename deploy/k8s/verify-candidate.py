@@ -356,7 +356,7 @@ def migrate_empty_database(context, workload, target):
     print(f"Initialized test database with migrations 1–{current} ({job})", flush=True)
 
 
-def migrate_existing_database(context, workload, target, history, progress, *, maintenance=False):
+def migrate_existing_database(context, workload, target, history, progress, *, maintenance=False, queue_worker=None):
     workload = copy.deepcopy(workload)
     workload["spec"]["activeDeadlineSeconds"] = JOB_DEADLINE_SECONDS
     container = workload["spec"]["template"]["spec"]["containers"][0]
@@ -371,6 +371,17 @@ def migrate_existing_database(context, workload, target, history, progress, *, m
                 {"secretRef": {"name": "huahuo-redis"}},
                 *container["envFrom"],
             ]
+            if queue_worker is not None:
+                names = ("REDIS_QUEUE_URL", "REDIS_KEY_PREFIX")
+                overrides = {entry["name"]: entry for entry in queue_worker.get("env", []) if entry["name"] in names}
+                has_worker_secret = any(entry.get("secretRef", {}).get("name") == "huahuo-worker-env"
+                                        and not entry.get("prefix") for entry in queue_worker.get("envFrom", []))
+                if has_worker_secret:
+                    for name in names:
+                        overrides.setdefault(name, {"name": name, "valueFrom": {"secretKeyRef": {
+                            "name": "huahuo-worker-env", "key": name, "optional": True}}})
+                container["env"] = [entry for entry in container.get("env", []) if entry["name"] not in overrides]
+                container["env"].extend(overrides.values())
     # A dropped response during Job creation cannot prove that no write happened.
     progress["database"] = "started"
     diagnostic = {"check": "migrate/migrate", "reason": "MIGRATION_JOB_FAILED"}
@@ -696,7 +707,9 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
             raise VerificationError("maintenance history changed during drain", reason="MIGRATION_SCOPE_CHANGED")
         reset_may_have_started = versions == QUEUE_RESET_VERSIONS
         if history["pending"]:
-            migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
+            queue_worker = pods["worker"]["containers"][0] if reset_may_have_started else None
+            migrate_existing_database(context, workloads["migrate"], target, history, progress,
+                                      maintenance=True, queue_worker=queue_worker)
         else:
             progress.update(database="complete", lastApplied=history["current"])
         for role in ROLES:

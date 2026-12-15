@@ -57,6 +57,9 @@ elif command == "kubectl":
     if args[:len(expected)] != expected:
         fail()
     args = args[len(expected):]
+    if args == ["logs", "job/huahuo-migrate-4twml", "--limit-bytes=4096"]:
+        print(json.dumps({"service": "migrate", "failedVersion": 52, "code": "TEST_QUEUE_RESET_SCOPE_INVALID"}))
+        sys.exit(0)
     if args[:2] != ["get", "deployment"] or args[-2:] != ["-o", "json"]:
         fail()
     names = args[2:-2]
@@ -164,6 +167,7 @@ if is_verifier:
     parser.add_argument("--failure-report", required=True)
     parser.add_argument("--maintenance-migrations")
     parser.add_argument("--rollout-timeout", type=int)
+    parser.add_argument("--resume-queue-maintenance", action="store_true")
 else:
     parser.add_argument("--check-only", action="store_true")
 args = parser.parse_args()
@@ -171,6 +175,7 @@ expected_image = os.environ["HUAHUO_TEST_ACR_REPOSITORY"] + "@" + os.environ["FA
 assert args.context == "offline-test" and args.image == expected_image
 if is_verifier:
     assert args.check_external == (os.environ.get("FAKE_EXPECT_EXTERNAL") == "true")
+    assert args.resume_queue_maintenance == (os.environ.get("FAKE_EXPECT_RESUME") == "true")
     assert (args.expected_db_host, args.expected_db_port, args.expected_database) == ("offline.db.invalid", "5432", "offline_test")
     # Preserve the existing verifier CLI contract: absence of --services means
     # the four database roles. H5 belongs to the separate child entry.
@@ -191,6 +196,9 @@ for role in selected:
     deployment["metadata"]["resourceVersion"] = str(int(deployment["metadata"]["resourceVersion"]) + 1)
     deployment["spec"]["template"]["spec"]["containers"][0]["image"] = args.image
     deployment["status"]["observedGeneration"] = deployment["metadata"]["generation"]
+    if is_verifier and args.resume_queue_maintenance:
+        deployment["spec"]["replicas"] = 1
+        deployment["status"].update(replicas=1, updatedReplicas=1, availableReplicas=1)
     path.write_text(json.dumps(deployment, sort_keys=True) + "\n")
     with Path(os.environ["FAKE_RELEASE_UPDATES"]).open("a") as updates:
         updates.write(json.dumps({"role": role, "image": args.image}) + "\n")
@@ -390,6 +398,30 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual((receipt["status"], receipt["lastApplied"]), ("deployed", 47))
         self.assertEqual(receipt["deployment"]["services"], ["worker", "scheduler", "api-server", "admin"])
         self.assert_state_digests(H5_SHA, H5_DIGEST, {**dict.fromkeys(ROLES, H5_DIGEST), "h5": BASE_DIGEST})
+
+    def test_queue_recovery_checks_the_paused_baseline_again_after_building(self):
+        self.prepare_membership_maintenance()
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        maintenance = data[H5_SHA]["plan"]
+        maintenance.update(id="worker-queue-isolation", compatibility={
+            "database": False, "api": True, "tasks": False, "configuration": False})
+        maintenance["database"] = {"migrations": ["0052_isolate_worker_queues.sql"],
+                                   "preflightSql": "scripts/release/changes/worker-queue-isolation/preflight-db.sql"}
+        fixture.write_text(json.dumps(data))
+        for role in ROLES:
+            if role == "h5":
+                continue
+            path = self.cluster / (role + ".json")
+            workload = json.loads(path.read_text())
+            workload["spec"]["replicas"] = 0
+            workload["status"] = {"observedGeneration": workload["metadata"]["generation"]}
+            path.write_text(json.dumps(workload))
+        self.env["FAKE_EXPECT_RESUME"] = "true"
+        result = self.run_release(H5_SHA, H5_DIGEST, run=101)
+        self.assertEqual(result.returncode, 0, "\n".join(path.read_text() for path in self.state.glob("verify.*")))
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["lastApplied"], receipt["previousQueueCode"]), (52, "TEST_QUEUE_RESET_SCOPE_INVALID"))
 
     def assert_maintenance_stops_before_record(self, stage):
         self.prepare_membership_maintenance()

@@ -253,9 +253,11 @@ if [[ -n "$rollout" ]]; then
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   resume_queue_maintenance=false
+  baseline_flags=()
   if ! deployment_matches "$baseline_digests"; then
     if [[ "$queue_incident" == true ]] && deployment_matches "$baseline_digests" --paused-runtime; then
       resume_queue_maintenance=true
+      baseline_flags+=(--paused-runtime)
     else
       if [[ "$queue_incident" == true ]]; then
         queue_baseline=$(read_release_deployments "$baseline_digests" |
@@ -313,7 +315,10 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
   stage=source
   verify_test_tip
 fi
-if [[ -n "$rollout" ]]; then stage=baseline; deployment_matches "$baseline_digests"; fi
+if [[ -n "$rollout" ]]; then
+  stage=baseline
+  deployment_matches "$baseline_digests" "${baseline_flags[@]}"
+fi
 if [[ "$update_h5" == true ]]; then
   stage=h5-preflight
   docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
