@@ -139,6 +139,45 @@ class FakeCluster:
 
 
 class ExistingRolloutTest(unittest.TestCase):
+    def test_queue_reset_does_not_restart_old_roles_after_a_pg_rollback(self):
+        cluster = FakeCluster()
+        versions = [52]
+        history = {"current": 51, "target": 52, "pending": versions, "drainTimeoutMs": 600000}
+        progress = {"database": "not-started", "deployments": "not-started"}
+
+        def stop_at_migration(*_args, **_options):
+            progress["database"] = "not-written"
+            raise release.VerificationError("Redis cleanup may have committed")
+
+        with (patch.object(release, "patch_maintenance"), patch.object(release, "recheck_deployments"),
+              patch.object(release, "pause_roles") as pause, patch.object(release, "start_roles") as start,
+              patch.object(release, "check", return_value=history) as check,
+              patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
+            with self.assertRaises(release.VerificationError):
+                release.release_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                    history, NEW, release.time.time() + 4000, progress, versions)
+            pause.assert_called_once()
+            start.assert_not_called()
+            self.assertEqual(check.call_args.args[2], "db-preflight")
+            self.assertEqual(progress["deployments"], "paused")
+
+    def test_only_exact_queue_maintenance_gives_the_migration_job_redis(self):
+        migrate_env = {"secretRef": {"name": "huahuo-migrate"}}
+        workload = {"spec": {"template": {"spec": {"containers": [
+            {"command": ["node", "dist/entrypoints/migrate.js"], "envFrom": [migrate_env]}]}}}}
+        for pending, maintenance in (([52], True), ([52], False), ([46, 47], True)):
+            with self.subTest(pending=pending, maintenance=maintenance):
+                result = {"service": "migrate", "status": "complete", "current": pending[-1], "applied": pending}
+                with (patch.object(release, "target_command", return_value=["guard"]),
+                      patch.object(release, "submit_job", return_value="job/fixture") as submit,
+                      patch.object(release, "wait_for_job", return_value=True),
+                      patch.object(release, "kubectl", return_value=json.dumps(result))):
+                    release.migrate_existing_database("test", workload, {},
+                        {"target": pending[-1], "pending": pending}, {}, maintenance=maintenance)
+                container = submit.call_args.args[1]["spec"]["template"]["spec"]["containers"][0]
+                shared = [{"configMapRef": {"name": "huahuo-config"}}, {"secretRef": {"name": "huahuo-redis"}}]
+                self.assertEqual(container["envFrom"], [*shared, migrate_env] if pending == [52] and maintenance else [migrate_env])
+
     def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
         cluster = FakeCluster()
         versions = [46, 47]

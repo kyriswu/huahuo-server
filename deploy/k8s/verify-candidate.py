@@ -14,6 +14,7 @@ from release_progress import emit
 
 NAMESPACE = "ns-applications"
 RUNTIME_ROLES = ("api", "worker", "scheduler", "admin")
+QUEUE_RESET_VERSIONS = [52]
 ROLES = (*RUNTIME_ROLES, "migrate")
 JOB_DEADLINE_SECONDS = 120
 JOB_WAIT_SECONDS = 150
@@ -364,6 +365,12 @@ def migrate_existing_database(context, workload, target, history, progress, *, m
                             *container["command"][1:], json.dumps(pending)]
     if maintenance:
         container["command"].append("maintenance")
+        if pending == QUEUE_RESET_VERSIONS:
+            container["envFrom"] = [
+                {"configMapRef": {"name": "huahuo-config"}},
+                {"secretRef": {"name": "huahuo-redis"}},
+                *container["envFrom"],
+            ]
     # A dropped response during Job creation cannot prove that no write happened.
     progress["database"] = "started"
     diagnostic = {"check": "migrate/migrate", "reason": "MIGRATION_JOB_FAILED"}
@@ -664,6 +671,7 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
     if time.time() + drain_seconds + 300 + jobs_after_pause * JOB_WAIT_SECONDS + 120 > deadline:
         raise VerificationError("maintenance has insufficient time to stop, verify and start", reason="RELEASE_BUDGET_EXHAUSTED")
     active = dict(original)
+    reset_may_have_started = False
     try:
         progress["deployments"] = "started"
         pause_roles(context, active, time.monotonic() + drain_seconds)
@@ -672,6 +680,7 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
                         allowed_migrations=versions, maintenance=True)
         if history["current"] != baseline or history["pending"] != versions:
             raise VerificationError("maintenance history changed during drain", reason="MIGRATION_SCOPE_CHANGED")
+        reset_may_have_started = versions == QUEUE_RESET_VERSIONS
         migrate_existing_database(context, workloads["migrate"], target, history, progress, maintenance=True)
         for role in ROLES:
             check(context, role, "db-verify", pods[role], maintenance=True)
@@ -682,7 +691,8 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
         progress["deployments"] = "complete"
     except VerificationError:
         try:
-            if progress["database"] in ("not-started", "not-written"):
+            # PostgreSQL can roll back after the separate Redis cleanup committed.
+            if not reset_may_have_started and progress["database"] in ("not-started", "not-written"):
                 before = check(context, "migrate", "maintenance-baseline", pods["migrate"],
                                allowed_migrations=versions, maintenance=True)
                 if before["current"] == baseline and before["pending"] == versions:
