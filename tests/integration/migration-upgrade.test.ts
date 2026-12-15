@@ -50,10 +50,13 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
         ALTER TABLE public.user_digital_twins SET SCHEMA ${schema};
         ALTER TABLE public.basic_positioning_analyses SET SCHEMA ${schema}`);
       await client.query(sql(43));
-      await client.query(`CREATE TABLE public.basic_positioning_analyses
-        (LIKE ${schema}.basic_positioning_analyses INCLUDING ALL,
-         result jsonb, is_active boolean NOT NULL DEFAULT false,
-         CHECK ((result IS NULL) = (completed_at IS NULL)), CHECK (NOT is_active OR completed_at IS NOT NULL));
+      // Replay the actual pre-cutover definition independently of the latest schema.
+      const original = sql(33);
+      await client.query(original.slice(original.indexOf('CREATE TABLE public.basic_positioning_analyses'),
+        original.indexOf('GRANT SELECT (id, user_id, revoked_at')));
+      await client.query('ALTER TABLE basic_positioning_analyses RENAME COLUMN questionnaire_revision TO version');
+      await client.query(`ALTER TABLE basic_positioning_analyses ADD COLUMN is_active boolean NOT NULL DEFAULT false,
+        ADD CONSTRAINT basic_positioning_active_complete CHECK (NOT is_active OR completed_at IS NOT NULL);
         CREATE UNIQUE INDEX basic_positioning_one_active ON basic_positioning_analyses (user_id) WHERE is_active`);
       await client.query('INSERT INTO users(id) VALUES ($1),($2),($3)', [alice, bob, pending]);
       await client.query(`INSERT INTO user_digital_twins
