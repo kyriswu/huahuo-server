@@ -35,8 +35,8 @@ export class ChatJobs {
   }
   async close() { await Promise.all([this.extractor.close(), this.storage.close()]); }
 
-  private async load(a: Attempt, resumeParser = false) {
-    const { rows: [turn] } = await this.pool.query<Turn>(`SELECT m.*,c.deleted_at,r.object_key,r.object_version,r.mime_type,r.size_bytes,r.storage_driver,r.storage_bucket,
+  private async load(a: Attempt, resumeParser = false, db: Pick<pg.PoolClient,'query'> = this.pool) {
+    const { rows: [turn] } = await db.query<Turn>(`SELECT m.*,c.deleted_at,r.object_key,r.object_version,r.mime_type,r.size_bytes,r.storage_driver,r.storage_bucket,
       (r.status='ready' AND NOT coalesce(r.meta->>'purpose'='voiceprint',false)) AS usable,
       EXISTS (SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=m.session_id AND s.user_id=m.user_id
         AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND s.access_expires_at>clock_timestamp()
@@ -126,24 +126,27 @@ export class ChatJobs {
     if (prepared === null && !preparationError) {
       const open = () => this.storage.storage.read(row.object_key, undefined, row.object_version);
       const save = async (tx: pg.PoolClient, value: string) => {
+        if (!await this.active(tx,row.conversation_id)) return;
+        if (pdf) await this.load(a,false,tx);
         try { prepared = material(value); }
         catch (error) {
           if (!(error instanceof DomainError)) throw error;
           preparationError = error.code;
         }
-        if (!await this.active(tx,row.conversation_id)) return;
         await tx.query('UPDATE chat_turns SET material_text=$2,material_error=$3 WHERE run_id=$1', [a.task.id, prepared, preparationError]);
       };
       if (pdf) {
         const source = { url: 'urn:uuid:' + row.resource_id, fileName: row.file_name, mimeType: row.mime_type };
         await this.extractor.parse(a, source, {sourceResourceId:row.resource_id,parseRunId:a.task.id}, {
-          validate: async () => {
-            try { await this.load(a); await this.validateSignature(row); }
-            catch (error) {
-              if (error instanceof DomainError) throw new DocumentPreparationError(error.code);
-              throw error;
-            }
-          }, open, canSubmit: tx => this.active(tx,row.conversation_id),
+          validateContent: () => this.validateSignature(row),
+          open,
+          canSubmit: async tx => {
+            if (!await this.active(tx,row.conversation_id)) return false;
+            const current = await this.load(a,false,tx);
+            if (current.object_version !== row.object_version || current.object_key !== row.object_key)
+              throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
+            return true;
+          },
           save: (tx, text) => save(tx, replaceContentAssetImages(text, '')),
         });
       } else {
