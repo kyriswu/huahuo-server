@@ -26,16 +26,12 @@ let workerPool: ReturnType<typeof poolFor>;
 let apiPool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
 const calls: { prompt: string; stream: boolean; input: Snapshot; session?: string }[] = [];
-const result = {
-  facts: { industry: { value: '室内设计', sourceAnswerIds: ['a2'] },
-    productsOrServices: [{ value: '旧房改造', sourceAnswerIds: ['a2'] }],
-    customerRegions: [{ value: '杭州', sourceAnswerIds: ['a1'] }], servedAudiences: [],
-    intendedAudiences: [{ value: '业主', sourceAnswerIds: ['a3'] }], intendedContentDirections: [],
-    strengths: [], interests: [], readingHabits: [], workHistory: [], educationMajor: null },
-  recommendations: { targetAudiences: [{ value: '装修业主', sourceAnswerIds: ['a2','a3'] }],
-    contentDirections: [], firstTopic: { title: '开工准备', angle: '准备清单', sourceAnswerIds: ['a4'] } },
-};
-let responseText = JSON.stringify(result);
+const reportText = [
+  '# 基础定位报告', '分享装修经验。', '## 你的内容适合谁听', '装修业主',
+  '## 你可以持续讲什么', '施工准备', '## 建议从哪里讲起', '开工准备：准备清单',
+  '## 还想问你一句', '最常见的问题是什么？',
+].join('\n');
+let responseText = reportText;
 let responseStatus = 200;
 const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
@@ -174,7 +170,7 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
     expect((await other.write(taskUrl + '/retry', {})).statusCode).toBe(404);
     await publish(3);
     expect((await submit(user, '上海', key)).statusCode).toBe(409);
-    responseText = JSON.stringify({ ...result, facts: { ...result.facts, industry: { value: '错误', sourceAnswerIds: ['a99'] } } });
+    responseText = JSON.stringify({ facts: {}, recommendations: {} });
     await deliver(task, 'failed');
     expect((await user.get()).json().data.report).toBeNull();
     expect(calls[0]).toMatchObject({ prompt: 'fixture-2', stream: false, input: { businessMode: 'business', questionnaireVersion: 'v2' } });
@@ -182,15 +178,15 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
     expect(calls[0]?.input.answers.map(x => x.answerId)).toEqual(['a1','a2','a3','a4']);
     expect(calls[0]?.input.answers.map(x => x.question)).toEqual(expected.business.map(q => q.title));
     const second = await account(user.scope.userId);
-    responseText = JSON.stringify(result);
+    responseText = reportText;
     expect((await second.write(taskUrl + '/retry', {})).statusCode).toBe(200);
     await deliver(task, 'succeeded');
     expect(calls[1]).toEqual({ ...calls[0], session: second.scope.sessionId });
     const active = (await user.get()).json().data.report;
-    expect(active).toMatchObject({ resultSchemaVersion: 'v1', ...result });
-    expect(active).not.toHaveProperty('markdown');
-    expect(await service.readProfile(user.scope, r => r.facts.industry)).toEqual({
-      analysisId: active.analysisId, resultSchemaVersion: 'v1', data: result.facts.industry,
+    expect(active).toMatchObject({ resultSchemaVersion: 'v1', markdown: reportText,
+      facts: { industry: null, customerRegions: [{ value: '杭州', sourceAnswerIds: ['a1'] }] } });
+    expect(await service.readProfile(user.scope, r => r.facts.customerRegions)).toEqual({
+      analysisId: active.analysisId, resultSchemaVersion: 'v1', data: active.facts.customerRegions,
     });
     expect(await service.readProfile(other.scope, r => r.facts)).toBeNull();
     await deliver(task, 'succeeded');
@@ -235,21 +231,19 @@ it('submits the seven-question branch and renews an expired session without losi
     expect(calls).toHaveLength(count);
     expect((await device.get(url)).json().data.task.error).toMatchObject({ code: 'AUTH_SESSION_EXPIRED', retryable: true });
     expect((await device.write(url + '/retry', {})).statusCode).toBe(200);
-    responseText = JSON.stringify({
-      facts: { industry: null, productsOrServices: [], customerRegions: [], servedAudiences: [],
-        intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a1'] }], intendedContentDirections: [],
-        strengths: [], interests: [], readingHabits: [], workHistory: [], educationMajor: { value: '室内设计', sourceAnswerIds: ['a7'] } },
-      recommendations: { targetAudiences: [], contentDirections: [], firstTopic: null },
-    });
+    responseText = reportText;
     await deliver(task, 'succeeded');
     const call = calls.at(-1)!;
     expect(call.input.businessMode).toBe('no_business');
     expect(call.input.answers.map(a => a.answer)).toEqual(answers);
     expect(call.session).toBe(device.scope.sessionId);
-    expect((await device.get()).json().data.report).toMatchObject(JSON.parse(responseText));
+    expect((await device.get()).json().data.report).toMatchObject({
+      markdown: reportText, facts: { intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a1'] }],
+        educationMajor: { value: '室内设计', sourceAnswerIds: ['a7'] } },
+    });
   } finally {
     await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
-    responseText = JSON.stringify(result);
+    responseText = reportText;
   }
 }, 15000);
 
@@ -301,14 +295,13 @@ it('stores the original Markdown and reads the same report across sessions witho
     expect((await user.get()).json().data).toMatchObject({
       report, latestTask: { error: { code: 'POSITIONING_RESULT_INVALID' } },
     });
-    responseText = JSON.stringify(result);
+    responseText = reportText;
     await deliver((await submit(user)).json().data.taskId, 'succeeded');
     const replacement = (await user.get()).json().data.report;
-    expect(replacement).toMatchObject(result);
-    expect(replacement).not.toHaveProperty('markdown');
+    expect(replacement.markdown).toBe(reportText);
     expect(replacement.analysisId).not.toEqual(report.analysisId);
   } finally {
     await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
-    responseText = JSON.stringify(result);
+    responseText = reportText;
   }
 }, 15000);

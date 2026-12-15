@@ -54,11 +54,11 @@
 
 提交后即使退出页面，任务也会继续。通过 `GET /api/v1/tasks/{taskId}` 读取任务状态。若 `retryActions` 允许，可带新幂等键向 `POST /api/v1/tasks/{taskId}/retry` 提交 `{"stage":"runtime"}`。重试更新调用会话，沿用冻结的问答和模板版本。上游执行结果不明时不重复请求。
 
-报告含 `analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
+报告含 `markdown`、`analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
 
 ### Markdown 报告
 
-优先展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。旧 JSON 报告不含该字段，继续使用结构化字段展示。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
+展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。有报告时必返原文。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
 
 Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 JSON 文本传给 Agent。一次调用生成整份报告，原文和结构化字段保存在同一行数字孪生资料中。模板需依次输出一级标题「基础定位报告」及核心判断，再输出四个二级标题「你的内容适合谁听」「你可以持续讲什么」「建议从哪里讲起」「还想问你一句」。每节都需要正文。缺段、错序、空段等错误触发 `POSITIONING_RESULT_INVALID`，不会覆盖旧报告。
 
@@ -68,11 +68,11 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 | `recommendations.targetAudiences`、`contentDirections` | 提取对应章节的段落或列表项。模板未提供逐句引用，建议的 `sourceAnswerIds` 表示本次整份答卷的来源范围。 |
 | `recommendations.firstTopic` | 从选题章节按换行或冒号区分标题与切入角度。只有标题时保留原文，结构化字段为 `null`。 |
 
-[报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)同时展示 Markdown 和旧版 JSON。修改固定标题前需要同步调整服务端解析和验收用例。
+[报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)展示 Markdown 和结构化字段。修改固定标题前需要同步调整服务端解析和验收用例。
 
 ## 当前报告与答卷
 
-迁移 [0050](../../migrations/0050_basic_positioning_twin.sql) 后，当前报告仅存于 `user_digital_twins`。按账号读取本维度，版本为 0 或没有记录时返回空报告。纯 JSON 结果会清空原 Markdown，接口省略该字段。App 与 `readProfile` 共用查询，`latestTask` 仍独立按提交序号读取。
+迁移 [0050](../../migrations/0050_basic_positioning_twin.sql) 后，当前报告仅存于 `user_digital_twins`。按账号读取本维度，版本为 0 或没有记录时返回空报告。纯 JSON 输出视为结果无效，不会覆盖生效报告。App 与 `readProfile` 共用查询，`latestTask` 仍独立按提交序号读取。
 
 `basic_positioning_analyses` 保存答卷、模板与结果结构版本、任务关联和时间。Worker 在任务成功事务中记录 `completed_at`，与新提交共用账号锁。仅最新提交可替换孪生表的基础定位六列。旧任务晚完成时只更新完成时间和任务状态，任务框架保留摘要与字节数。失败任务的重试仍检查任务资格、调用状态和完成时间。历史报告正文不会保留，答案和模板版本不能保证精确复现旧报告。
 

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { definition, snapshot, type Submission } from '../../src/modules/basic-positioning/questionnaire.js';
 import { Value } from '@sinclair/typebox/value';
-import { parseResult, resultSchema } from '../../src/modules/basic-positioning/result.js';
+import { parseMarkdownReport } from '../../src/modules/basic-positioning/markdown-report.js';
+import { resultSchema } from '../../src/modules/basic-positioning/result.js';
 
 const q = (id: string) => ({ id, title: id, description: '说明', placeholder: '例如：示例', required: true, maxLength: 100 });
 const bank = definition({ branches: {
@@ -35,31 +36,6 @@ describe('complete positioning submission', () => {
   });
 });
 
-describe('positioning result v1', () => {
-  const input = { questionnaireVersion: 'v1', businessMode: 'no_business' as const,
-    answers: [{ answerId: 'a1', questionId: 'audience', question: '希望吸引谁', answer: '新手' }] };
-  const item = { value: '新手', sourceAnswerIds: ['a1'] };
-  const facts = { industry: null, productsOrServices: [], customerRegions: [], servedAudiences: [],
-    intendedAudiences: [item], intendedContentDirections: [], strengths: [], interests: [], readingHabits: [],
-    workHistory: [], educationMajor: null };
-  const recommendations = { targetAudiences: [item], contentDirections: [], firstTopic: null };
-  const valid = { facts, recommendations };
-  it('keeps declared intent separate from suggestions and accepts empty fields', () => {
-    expect(parseResult(JSON.stringify(valid), input)).toEqual(valid);
-  });
-  it('rejects missing fields, unknown fields, malformed text, empty values and invalid source references', () => {
-    expect(parseResult('not json', input)).toBeNull();
-    for (const invalid of [{ facts }, { ...valid, note: 'extra' }, { ...valid, markdown: 'untrusted' },
-      { ...valid, facts: { ...facts, workHistory: null } },
-      { facts, recommendations: { ...recommendations, firstTopic: { title: '主题', angle: '切入点', sourceAnswerIds: ['a2'] } } },
-      ...[{ value: '  ' }, { value: '\u0000' }, { value: '\ud800' }, { sourceAnswerIds: [] },
-        { sourceAnswerIds: ['a1','a1'] }, { sourceAnswerIds: ['a2'] }].map(change =>
-        ({ ...valid, facts: { ...facts, industry: { ...item, ...change } } }))]) {
-      expect(parseResult(JSON.stringify(invalid), input)).toBeNull();
-    }
-  });
-});
-
 describe('positioning Markdown report', () => {
   const keys = ['intended_audience', 'content_direction', 'strengths', 'interests', 'reading', 'work_history', 'education_major'];
   const answers = ['职场新人', '工作沟通', '整理信息', '心理学', '没有', '产品运营', '新闻学'];
@@ -73,7 +49,7 @@ describe('positioning Markdown report', () => {
     '第一次周报怎么写？', '## 还想问你一句', '你平常如何记录会议？',
   ].join('\n');
   it('keeps the whole report, the declared facts and the suggested audience distinct', () => {
-    const report = parseResult(markdown, input)!;
+    const report = parseMarkdownReport(markdown, input)!;
     expect(Value.Check(resultSchema, report)).toBe(true);
     expect(report.markdown).toBe(markdown);
     const field = (i: number) => ({ value: answers[i], sourceAnswerIds: ['a' + (i + 1)] });
@@ -89,12 +65,17 @@ describe('positioning Markdown report', () => {
       firstTopic: null,
     });
   });
+  it('rejects structured JSON even when all fields match the profile', () => {
+    const { facts, recommendations } = parseMarkdownReport(markdown, input)!;
+    expect(parseMarkdownReport(JSON.stringify({ facts, recommendations }), input)).toBeNull();
+    expect(Value.Check(resultSchema, { facts, recommendations })).toBe(false);
+  });
   it('rejects partial, reordered, duplicate, fenced and invalid reports', () => {
     for (const bad of [markdown.slice(0, markdown.lastIndexOf('##')), markdown.replace('从整理信息的经验切入。', ' '),
       markdown.replace('## 你的内容适合谁听', '## 你可以持续讲什么'), markdown + '\n## 还想问你一句\n重复',
       markdown.replace('## 你可以持续讲什么', '> ## 你可以持续讲什么'), '~~~markdown\n' + markdown + '\n~~~',
       '说明\n' + markdown, markdown + '\0', markdown + '\ud800', markdown + '长'.repeat(10000)]) {
-      expect(parseResult(bad, input)).toBeNull();
+      expect(parseMarkdownReport(bad, input)).toBeNull();
     }
   });
 });

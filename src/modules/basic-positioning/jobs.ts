@@ -6,7 +6,8 @@ import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
 import type { Snapshot } from './questionnaire.js';
-import { parseResult, schemaVersion } from './result.js';
+import { parseMarkdownReport } from './markdown-report.js';
+import { schemaVersion } from './result.js';
 
 type Input = {
   id: string; answers_snapshot: Snapshot; prompt: string; provider_started_at: Date | null;
@@ -65,7 +66,7 @@ export class PositioningJobs {
         return engine.fail(a, 'POSITIONING_RESULT_INVALID', false);
       return engine.fail(a, 'POSITIONING_OUTCOME_UNKNOWN', false);
     }
-    const result = parseResult(raw, row.answers_snapshot);
+    const result = parseMarkdownReport(raw, row.answers_snapshot);
     if (!result) return engine.fail(a, 'POSITIONING_RESULT_INVALID', false);
     const serialized = JSON.stringify(result);
     return engine.finish(a, hash(serialized), Buffer.byteLength(serialized), async tx => {
@@ -96,7 +97,7 @@ export class PositioningJobs {
           basic_positioning_markdown=$3,
           basic_positioning_profile=$4
         WHERE twin.basic_positioning_version < EXCLUDED.basic_positioning_version`,
-        [row.id, scope.userId, markdown ?? null, profile]);
+        [row.id, scope.userId, markdown, profile]);
       if (published.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
     });
   }

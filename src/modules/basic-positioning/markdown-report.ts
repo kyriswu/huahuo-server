@@ -1,3 +1,4 @@
+import { MaxOutputChars } from '../ai-templates/model.js';
 import MarkdownIt from 'markdown-it';
 import type { Snapshot } from './questionnaire.js';
 import type { PositioningResult } from './result.js';
@@ -57,6 +58,7 @@ function questionnaireFacts(input: Snapshot): PositioningResult['facts'] {
 }
 
 export function parseMarkdownReport(markdown: string, input: Snapshot): PositioningResult | null {
+  if (!markdown.trim() || markdown.length > MaxOutputChars || markdown.includes('\0') || /\p{Surrogate}/u.test(markdown)) return null;
   const parts = sections(markdown);
   if (!parts || !input.answers.length) return null;
   // The template gives recommendations for the whole questionnaire, without per-sentence citations.
