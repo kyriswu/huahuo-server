@@ -7,8 +7,7 @@ import { createTaskWorkers } from '../../src/apps/worker.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
 import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
-import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { cleanDeletedChats, scheduleChatCleanup } from '../../src/modules/chat/cleanup.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -108,7 +107,6 @@ let workers: ReturnType<typeof createTaskWorkers>;
 let startWorkers: ()=>typeof workers;
 let pool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
-let scheduler: TaskScheduler;
 let schedulerPool: ReturnType<typeof poolFor>;
 let uploads: RedisTemporaryUploads;
 beforeAll(async () => {
@@ -139,7 +137,6 @@ beforeAll(async () => {
   const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
   publisher = new QueuePublisher(schedulerConfig);
   schedulerPool=poolFor(schedulerConfig);
-  scheduler=new TaskScheduler(schedulerPool,publisher);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20000);
 afterAll(async () => {
@@ -199,7 +196,7 @@ describe('chat', () => {
     const run=(await a.post(base+'/'+first+'/messages',{input:{type:'text',text:'第一条'}})).json().data.runId;
     expect((await a.get(base)).json().data.items[0].title).toBe(title);
     expect((await a.remove(first)).statusCode).toBe(202);
-    await scheduler.dispatchChatCleanup();
+    await scheduleChatCleanup(schedulerPool,()=>publisher.wakeChatCleanup());
     await vi.waitFor(async()=>expect((await a.remove(first)).statusCode).toBe(204));
     expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[run])).rows[0].status).toBe('superseded');
     expect((await root.query('SELECT state FROM tasks WHERE id=$1',[run])).rows[0].state).toBe('cancelled');
@@ -249,7 +246,7 @@ describe('chat', () => {
     await workers.close();
     workers=startWorkers();
     await root.query('UPDATE chat_conversation_deletions SET cleanup_after=now() WHERE id=$1',[id]);
-    await scheduler.dispatchChatCleanup();
+    await scheduleChatCleanup(schedulerPool,()=>publisher.wakeChatCleanup());
     await vi.waitFor(async()=>expect((await a.remove(id)).statusCode).toBe(204));
     expect((await a.remove(id)).statusCode).toBe(204);
     expect(threads.has(a.user+'/'+id)).toBe(false);

@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
@@ -5,9 +6,13 @@ import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { BillingService } from '../../src/modules/billing/service.js';
+import { assembleTaskWorkers } from '../../src/apps/worker-services.js';
+import { bindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
+import { currentRuntimeConfig } from '../../src/modules/runtime-settings/service.js';
+import { enqueueIntent, hash } from '../../src/modules/tasks/model.js';
+import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TextIngestionService } from '../../src/modules/text-ingestion/service.js';
 import { lockOwnedAttemptTx } from '../../src/modules/tasks/lifecycle.js';
 import { transaction } from '../../src/modules/identity/store.js';
@@ -27,8 +32,8 @@ const root = poolFor(migrationConfig), api = poolFor(config('api-server')),
   worker = poolFor(config('worker')), schedulerPool = poolFor(config('scheduler')), admin = poolFor(config('admin'));
 const billing = new BillingService(api, config('api-server'));
 const tasks = new TaskService(api, env.APP_TOKEN_SECRET, billing);
-const scheduler = new TaskScheduler(schedulerPool, { publish: async () => {} });
-const engine = new TaskEngine(worker, 60000, new BillingService(worker, config('worker')));
+const scheduler = createTaskScheduler(schedulerPool, { publish: async () => {} });
+const engine = createTestTaskEngine(worker, 60000, { billing: new BillingService(worker, config('worker')) });
 
 async function fixture(options: {
   state?: TaskState; attempt?: number; maxAttempts?: number; external?: TaskRow['external_state'];
@@ -47,7 +52,7 @@ async function fixture(options: {
     SELECT id,attempt_no,version,lease_owner,'running' FROM tasks WHERE id=$1`, [id]);
   const reservation = await billing.reserveCredits({ userId, taskId: id, requestedCredits: 5n, reservationKey: `task:${id}` });
   await root.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1', [id, reservation.reservationId]);
-  return { id, userId, reservationId: reservation.reservationId, scope: { userId, sessionId, traceId: randomUUID() } };
+  return { id, userId, workspaceId, reservationId: reservation.reservationId, scope: { userId, sessionId, traceId: randomUUID() } };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function snapshot(f: Fixture) {
@@ -134,7 +139,7 @@ it.each([
 });
 
 it('Worker exhaustion and final failure use the same release even without a BillingService instance', async () => {
-  const noBilling = new TaskEngine(worker, 60000);
+  const noBilling = createTestTaskEngine(worker, 60000);
   const exhausted = await fixture({ attempt: 3 });
   expect(await noBilling.claim(exhausted.id, randomUUID())).toBeNull();
   expect(await snapshot(exhausted)).toMatchObject({ task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1 });
@@ -190,7 +195,7 @@ it('does not bypass funding through the read-only Admin account', async () => {
 
 it('concurrent schedulers recover and release each task only once', async () => {
   const fixtures = await Promise.all(Array.from({ length: 4 }, () => fixture({ state: 'running', attempt: 3 })));
-  const second = new TaskScheduler(schedulerPool, { publish: async () => {} });
+  const second = createTaskScheduler(schedulerPool, { publish: async () => {} });
   await Promise.all([scheduler.recover(), second.recover()]);
   for (const f of fixtures) expect(await snapshot(f)).toMatchObject({ task: { state: 'failed' }, reservation: { status: 'released' }, releases: 1 });
 });
@@ -225,7 +230,7 @@ it('a ledger write failure rolls back the task, attempt and balance together', a
   } });
   const pool = { connect: async () => fault, query: schedulerPool.query.bind(schedulerPool) } as unknown as pg.Pool;
   try {
-    await expect(new TaskScheduler(pool, { publish: async () => {} }).recover()).rejects.toThrow('FIXTURE_LEDGER_UNAVAILABLE');
+    await expect(createTaskScheduler(pool, { publish: async () => {} }).recover()).rejects.toThrow('FIXTURE_LEDGER_UNAVAILABLE');
     expect(await snapshot(f)).toEqual(before);
     expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1', [f.id])).rows[0]!.state).toBe('running');
   } finally { client.release(); }
@@ -238,7 +243,7 @@ it('a broken reservation cannot roll back a healthy task or stop dispatch', asyn
   await fixture();
   await root.query('UPDATE credit_reservations SET task_id=$2 WHERE reservation_id=$1',[broken.reservationId,randomUUID()]);
   const before = await snapshot(broken), delivered:string[]=[];
-  const isolated = new TaskScheduler(schedulerPool,{publish:async d=>{delivered.push(d.task_id);}});
+  const isolated = createTaskScheduler(schedulerPool,{publish:async d=>{delivered.push(d.task_id);}});
   try {
     const result = await isolated.tick();
     expect(result.recoveryFailures).toContainEqual({taskId:broken.id,code:'TASK_RESERVATION_MISMATCH'});
@@ -263,7 +268,7 @@ it('walks past a full page of bad tasks without starving a later recoverable tas
     [id,bad.id,n===0?missing:randomUUID(),new Date(Date.now()-100000+n)]);
   }
   const good=await fixture({state:'running',attempt:3});
-  const scanner=new TaskScheduler(schedulerPool,{publish:async()=>{}});
+  const scanner=createTaskScheduler(schedulerPool,{publish:async()=>{}});
   try{
     expect((await scanner.recover()).failures).toHaveLength(50);
     expect((await snapshot(good)).task.state).toBe('running');
@@ -294,7 +299,7 @@ it('defers a task blocked during recovery, recovers the next task and dispatches
   const due = randomUUID();
   await root.query("UPDATE tasks SET updated_at='2000-01-01' WHERE id=$1", [blocked.id]);
   await root.query("UPDATE tasks SET updated_at='2000-01-02' WHERE id=$1", [healthy.id]);
-  await root.query("INSERT INTO tasks(id,trace_id,kind,queue,state) VALUES($1,$2,'maintenance.check','maintenance','queued')",
+  await root.query("INSERT INTO tasks(id,trace_id,kind,queue,state) VALUES($1,$2,'processing.node-start','maintenance','queued')",
     [due, randomUUID()]);
   await root.query("INSERT INTO task_outbox(id,task_id,available_at) VALUES($1,$2,'-infinity')", [randomUUID(), due]);
   const lot = (await root.query('SELECT lot_id FROM credit_reservation_lots WHERE reservation_id=$1', [blocked.reservationId])).rows[0]!.lot_id;
@@ -302,7 +307,7 @@ it('defers a task blocked during recovery, recovers the next task and dispatches
   const attemptBefore = (await root.query('SELECT * FROM task_attempts WHERE task_id=$1', [blocked.id])).rows;
   const delivered: string[] = [];
   const recoveryPool = poolFor({ ...config('scheduler'), statementTimeout: 1000 });
-  const isolated = new TaskScheduler(recoveryPool, { publish: async delivery => { delivered.push(delivery.task_id); } });
+  const isolated = createTaskScheduler(recoveryPool, { publish: async delivery => { delivered.push(delivery.task_id); } });
   try {
     const blocker = await api.connect();
     try {
@@ -341,7 +346,7 @@ it('does not resurrect an expired lease after a heartbeat waits for a row lock',
   const blocker=await api.connect(),sender=await worker.connect();
   const pid=(await sender.query('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
   await blocker.query('BEGIN');await blocker.query('SELECT id FROM tasks WHERE id=$1 FOR UPDATE',[f.id]);
-  const heartbeat=new TaskEngine({query:sender.query.bind(sender)} as unknown as pg.Pool,60000).heartbeat(a);
+  const heartbeat=createTestTaskEngine({query:sender.query.bind(sender)} as unknown as pg.Pool, 60000).heartbeat(a);
   try{
     await vi.waitFor(async()=>{expect((await root.query('SELECT EXISTS(SELECT 1 FROM pg_locks WHERE pid=$1 AND NOT granted) waiting',[pid])).rows[0]!.waiting).toBe(true);},{timeout:1000,interval:10});
     expect((await root.query('SELECT lease_until>clock_timestamp() AS live FROM tasks WHERE id=$1',[f.id])).rows[0]!.live).toBe(true);
@@ -365,3 +370,85 @@ it('the migration grants only release columns, preserves relation indexes and ad
   expect((await root.query(`SELECT count(*)::int count FROM pg_index WHERE indisvalid AND indrelid IN
     ('credit_reservations'::regclass,'credit_reservation_lots'::regclass,'credit_lots'::regclass)`)).rows[0]!.count).toBeGreaterThanOrEqual(6);
 });
+
+it('keeps concurrent user attempts and billing isolated across a live configuration edit and cancellation', async () => {
+  const original = (await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
+  const first = await fixture(), second = await fixture();
+  const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL,
+    REDIS_KEY_PREFIX:'worker-isolation-' + randomUUID(), WORKER_QUEUES:'content', TASK_LEASE_MS:'1200' });
+  const setPolicy = (concurrency: number, maxAttempts: number) => root.query(`
+    UPDATE runtime_configuration SET "values"="values" || $1::jsonb,revision=revision+1 WHERE singleton=true`,
+    [JSON.stringify({ 'tasks.concurrency.content': concurrency, 'tasks.maxAttempts': maxAttempts })]);
+  const started = new Map<string, { signal: AbortSignal; before: number }>();
+  const after = new Map<string, number>();
+  let unblock!: () => void;
+  const barrier = new Promise<void>(resolve => { unblock = resolve; });
+  await setPolicy(2, 4);
+  const publisher = new QueuePublisher(workerConfig);
+  const actualScheduler = createTaskScheduler(schedulerPool, publisher);
+  const workers = assembleTaskWorkers(worker,workerConfig,{
+    rag: { async execute() { throw new Error('UNEXPECTED_INDEX_TASK'); }, async close() {} },
+    bind(pool, executors) {
+      const bindings = bindWorkerTasks(pool, executors);
+      return { ...bindings, resolveTask: kind => kind !== 'demo.digest' ? bindings.resolveTask(kind) : {
+        async run(attempt) {
+          const before = currentRuntimeConfig()!.taskPolicy.maxAttempts;
+          started.set(attempt.task.id, { signal: attempt.signal!, before });
+          if (attempt.task.id === first.id || attempt.task.id === second.id) await barrier;
+          after.set(attempt.task.id, currentRuntimeConfig()!.taskPolicy.maxAttempts);
+          return { digest: hash(attempt.task.user_id! + ':' + before), bytes: 1 };
+        },
+      } };
+    },
+  });
+  const dispatch = async (ids: string[]) => {
+    await root.query("UPDATE task_outbox SET available_at='1800-01-01' WHERE task_id=ANY($1::uuid[])", [ids]);
+    expect(await actualScheduler.dispatch(ids.length)).toBe(ids.length);
+  };
+  try {
+    await vi.waitFor(() => expect(workers.healthy()).toBe(true), { timeout: 7000 });
+    await transaction(api, async tx => { await enqueueIntent(tx,first.id); await enqueueIntent(tx,second.id); });
+    await dispatch([first.id,second.id]);
+    await vi.waitFor(() => expect(started.size).toBe(2), { timeout: 5000 });
+    expect(started.get(first.id)?.before).toBe(4);
+    expect(started.get(second.id)?.before).toBe(4);
+
+    await setPolicy(1, 7);
+    await vi.waitFor(() => expect(workers.workers[0]?.concurrency).toBe(1), { timeout: 7500 });
+    const next = (await tasks.create(second.scope, { workspaceId: second.workspaceId, text: 'next policy' }, randomUUID())).task.taskId;
+    await dispatch([next]);
+    expect(started.has(next)).toBe(false);
+    expect((await tasks.detail(second.scope,next)).task.state).toBe('queued');
+
+    await tasks.mutate(first.scope,first.id,'cancel',randomUUID(),{});
+    await vi.waitFor(() => expect(started.get(first.id)?.signal.aborted).toBe(true), { timeout: 3000 });
+    expect(started.get(second.id)?.signal.aborted).toBe(false);
+    unblock();
+
+    await vi.waitFor(async () => {
+      await actualScheduler.recover();
+      expect((await tasks.detail(first.scope,first.id)).task.state).toBe('cancelled');
+      expect((await tasks.detail(second.scope,second.id)).task.state).toBe('succeeded');
+      expect((await tasks.detail(second.scope,next)).task.state).toBe('succeeded');
+    }, { timeout: 4500 });
+    expect(after.get(first.id)).toBe(4);
+    expect(after.get(second.id)).toBe(4);
+    expect(started.get(next)?.before).toBe(7);
+    expect(after.get(next)).toBe(7);
+    await expect(tasks.result(first.scope,second.id)).rejects.toMatchObject({ statusCode:404 });
+    await expect(tasks.result(second.scope,second.id)).resolves.toMatchObject({ digest:hash(second.userId + ':4') });
+    await expect(tasks.result(second.scope,next)).resolves.toMatchObject({ digest:hash(second.userId + ':7') });
+    expect((await root.query('SELECT task_id FROM task_results WHERE task_id=$1', [first.id])).rowCount).toBe(0);
+    expect(await snapshot(first)).toMatchObject({ reservation:{status:'released'},releases:1,balance:{settled:'0'} });
+    expect(await snapshot(second)).toMatchObject({ reservation:{status:'committed'},releases:0,balance:{settled:'6'} });
+    const ledger = await root.query("SELECT entry_type,count(*)::int n FROM credit_ledger_entries WHERE reservation_id=$1 GROUP BY entry_type", [second.reservationId]);
+    expect(ledger.rows.filter(row=>row.entry_type==='commit')).toEqual([{entry_type:'commit',n:1}]);
+
+    await setPolicy(2, 7);
+    await vi.waitFor(() => expect(workers.workers[0]?.concurrency).toBe(2), { timeout: 7500 });
+  } finally {
+    unblock();
+    await Promise.all([workers.close(), publisher.close()]);
+    await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton=true', [JSON.stringify(original)]);
+  }
+}, 23000);

@@ -17,7 +17,7 @@ import { documentAckWorkload } from '../modules/processing-nodes/document-ack.js
 import { FunAsrStore } from '../modules/funasr/store.js';
 import { RagIngestionJobs } from '../modules/rag/jobs.js';
 import { storageFor } from '../modules/storage/port.js';
-import { TaskWorkers } from '../modules/tasks/queue.js';
+import { assembleTaskWorkers } from './worker-services.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
 import type { Dependencies } from '../plugins/dependencies.js';
 import { VoiceprintJobs } from '../modules/voiceprint/jobs.js';
@@ -69,7 +69,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
 
 export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: TaskMetrics, logger?: FastifyBaseLogger,
   dependencies?: WorkerDependencies) {
-  const storage = storageFor(config);
+  const storage = storageFor(config), billing = new BillingService(pool,config);
   const rag = new RagIngestionJobs(pool, config, storage);
   const settings = config.funAsr?.role === 'worker' ? config.funAsr : undefined;
   const mode = settings?.compute;
@@ -86,15 +86,15 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
   const storageBucket = config.storageAliyunOss?.bucket ?? config.storageS3?.bucket;
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,
     new FunAsrClient({ apiToken: settings.apiToken, uploadTimeoutMs: settings.uploadTimeoutMs, strictTaskNotFound: Boolean(pools.audio) }),
-    storage, config.storageDriver, storageBucket, store, new BillingService(pool, config),
+    storage, config.storageDriver, storageBucket, store, billing,
     Boolean(association), logger) : undefined;
   const enroll = voice && config.storageAliyunOss &&
     new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion);
   const match = new VoiceprintMatchJobs(pool, store, storage, config.storageDriver, storageBucket, association);
   const documentAck = pools.document === pools.audio?.coordinator ? undefined : pools.document;
-  return new TaskWorkers(pool, config, rag, metrics, logger, asr, documentAck, undefined, voice && {
+  const voiceprints = voice && {
     jobs: {
-      execute: (attempt, engine) => attempt.task.kind === voiceprintMatchKind
+      execute: (attempt: Parameters<VoiceprintJobs['execute']>[0], engine: Parameters<VoiceprintJobs['execute']>[1]) => attempt.task.kind === voiceprintMatchKind
         ? match.execute(attempt, engine)
         : enroll ? enroll.execute(attempt, engine) : engine.fail(attempt, 'VOICEPRINT_SERVICE_UNAVAILABLE', false),
     },
@@ -103,5 +103,6 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
       await voice.roster.cleanup();
     },
     async close() { await Promise.all([association?.close(), voice.store.close()]); },
-  },dependencies?.cache);
+  };
+  return assembleTaskWorkers(pool,config,{rag,storage,billing,asr,documentAck,voiceprints,cache:dependencies?.cache},metrics,logger);
 }

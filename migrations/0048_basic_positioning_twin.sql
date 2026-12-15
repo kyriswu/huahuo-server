@@ -1,6 +1,6 @@
--- Maintenance only: drain old API/Workers and verify a recovery snapshot before cutover.
--- Exclude old activations until the active report is copied, compared and retired.
-LOCK TABLE public.basic_positioning_analyses IN ACCESS EXCLUSIVE MODE;
+-- Compatible expansion. Older Workers can still activate reports while rolling.
+-- The first API revision chooses the newest activated version from either store.
+LOCK TABLE public.basic_positioning_analyses IN SHARE ROW EXCLUSIVE MODE;
 
 ALTER TABLE public.user_digital_twins
   ADD COLUMN basic_positioning_markdown text,
@@ -64,8 +64,6 @@ BEGIN
 END;
 $verify$;
 
--- The dependent checks and partial unique index are local to the retired columns.
-ALTER TABLE public.basic_positioning_analyses DROP COLUMN result RESTRICT, DROP COLUMN is_active RESTRICT;
 COMMENT ON TABLE public.user_digital_twins IS '每个账号一行，独立保存当前基础定位、深度定位和表达风格。';
 
 REVOKE INSERT ON public.user_digital_twins FROM huahuo_api;

@@ -70,11 +70,11 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 
 [报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)展示 Markdown 和结构化字段。修改固定标题前需要同步调整服务端解析和验收用例。
 
-## 当前报告与答卷
+## 数字孪生存储
 
-迁移 [0050](../../migrations/0050_basic_positioning_twin.sql) 后，当前报告仅存于 `user_digital_twins`。按账号读取本维度，版本为 0 或没有记录时返回空报告。纯 JSON 输出视为结果无效，不会覆盖生效报告。App 与 `readProfile` 共用查询，`latestTask` 仍独立按提交序号读取。
+版本为 0 或没有记录时返回空报告。App 与 `readProfile` 共用查询，`latestTask` 独立按提交序号读取。提交和发布使用同一把账号锁，失败重试检查任务资格、调用状态和完成时间。
 
-`basic_positioning_analyses` 保存答卷、模板与结果结构版本、任务关联和时间。Worker 在任务成功事务中记录 `completed_at`，与新提交共用账号锁。仅最新提交可替换孪生表的基础定位六列。旧任务晚完成时只更新完成时间和任务状态，任务框架保留摘要与字节数。失败任务的重试仍检查任务资格、调用状态和完成时间。历史报告正文不会保留，答案和模板版本不能保证精确复现旧报告。
+API 和业务只读当前用户的数字孪生。Worker 仅将最新提交的成功报告写入数字孪生，乱序完成的任务只更新完成时间。报告必须包含五段 Markdown，纯 JSON 输出会触发 POSITIONING_RESULT_INVALID。问卷、任务、提示词版本和结果结构版本随分析记录保留。
 
 ## 迁移及验收
 
@@ -82,14 +82,9 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 
 [单元测试](../../tests/unit/basic-positioning.test.ts)验证整卷校验、报告解析及异常输入。[隔离集成测试](../../tests/integration/basic-positioning.test.ts)用 PostgreSQL、Redis、BullMQ 和本地 HTTP 替身核对 11 题原文、提交、重试、跨会话读取及报告生效。
 
-0050 需要维护窗口。发布前统计生效及非生效报告数、数据量、异常归属及锁等待，确认历史正文处置和可恢复备份，暂停提交、排空任务并停止旧 API 与 Worker。只在数据规模和锁时长可控时执行。否则先评估独立分批迁移。旧列删除后旧服务不能继续运行。
+[0048](../../migrations/0048_basic_positioning_twin.sql) 迁入当前报告。[0049](../../migrations/0049_positioning_runtime_columns.sql) 收窄共用账号的整表 INSERT 授权，临时 PostgreSQL 17 复现旧授权冲突后连续两次同步通过。测试环境 3bdc104 完成四个服务更新，5 份当前报告均有原文和来源。
+[0050](../../migrations/0050_basic_positioning_cutover.sql) 核对交接期间新增的报告，解除完成时间和结果副本的绑定。
 
-同一迁移事务在锁内按旧 `is_active` 复制唯一生效报告，核对账号、来源、序号、结构版本、原文、结构化结果和完成时间。生效记录找不到未删除的账号、结构异常或内容不一致都会回滚。核对后移除 `result`、`is_active` 及其相关约束和索引，保留待执行任务与全部答卷。提交后需用兼容新结构的版本前向修复。
+[0051](../../migrations/0051_basic_positioning_remove_old_results.sql) 删除分析表的 result 和 is_active、旧正文、依赖约束和唯一索引。删除前核对当前报告来源和版本，缺失或不一致会回滚。校验生效报告必须有 Markdown。回退下限为 630c8ce。
 
-本轮只读核对同级 App `535fcb2` 的 `lib`，未找到基础定位接口调用。三个客户端接口与 AI 模板契约不变。本地集成测试使用真实临时数据库、队列和模拟 Agent，不代表真实 AI 或 App 联调。
-
-### 2026-12-14 本地验收
-
-- Node 26.11.0、pnpm 10.15.1。类型检查与改动文件 ESLint 通过。基础定位、迁移文件及发布清单单元测试共 105 项通过。
-- `pnpm test:integration --ci-group=rest` 在独立 PostgreSQL 17、Redis 7 和本地 HTTP Agent 替身下通过 674 项，跳过 10 项。当时的迁移从 0045 升至 0048（合并 test 前编号），重放无待执行项。未运行独立的 FunASR 工作流组。
-- [升级用例](../../tests/integration/migration-upgrade.test.ts)验证旧生效标记优先于较新但未生效的分析、纯 JSON、其他维度保留与异常数据回滚。角色测试核对 Worker 不能修改聊天维度或读取结构化报告，API 不能插入或更新基础定位资料。该证据仅覆盖本机分角色环境。
+[迁移测试](../../tests/integration/migration-upgrade.test.ts)验证最后一次写入、内容一致性和回滚。[业务测试](../../tests/integration/basic-positioning.test.ts)使用临时 PostgreSQL、Redis 和模拟 Agent，覆盖跨会话、失败重试、乱序和覆盖。同级 App 535fcb2 未检出基础定位接口调用。

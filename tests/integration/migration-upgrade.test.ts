@@ -50,10 +50,13 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
         ALTER TABLE public.user_digital_twins SET SCHEMA ${schema};
         ALTER TABLE public.basic_positioning_analyses SET SCHEMA ${schema}`);
       await client.query(sql(43));
-      await client.query(`CREATE TABLE public.basic_positioning_analyses
-        (LIKE ${schema}.basic_positioning_analyses INCLUDING ALL,
-         result jsonb, is_active boolean NOT NULL DEFAULT false,
-         CHECK ((result IS NULL) = (completed_at IS NULL)), CHECK (NOT is_active OR completed_at IS NOT NULL));
+      // Replay the actual pre-cutover definition independently of the latest schema.
+      const original = sql(33);
+      await client.query(original.slice(original.indexOf('CREATE TABLE public.basic_positioning_analyses'),
+        original.indexOf('GRANT SELECT (id, user_id, revoked_at')));
+      await client.query('ALTER TABLE basic_positioning_analyses RENAME COLUMN questionnaire_revision TO version');
+      await client.query(`ALTER TABLE basic_positioning_analyses ADD COLUMN is_active boolean NOT NULL DEFAULT false,
+        ADD CONSTRAINT basic_positioning_active_complete CHECK (NOT is_active OR completed_at IS NOT NULL);
         CREATE UNIQUE INDEX basic_positioning_one_active ON basic_positioning_analyses (user_id) WHERE is_active`);
       await client.query('INSERT INTO users(id) VALUES ($1),($2),($3)', [alice, bob, pending]);
       await client.query(`INSERT INTO user_digital_twins
@@ -69,9 +72,9 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
         [alice,bob,pending,{ ...profile, markdown },profile]);
       await client.query('SAVEPOINT before_copy');
       await client.query("UPDATE basic_positioning_analyses SET result='{}' WHERE is_active");
-      await expect(client.query(sql(50))).rejects.toMatchObject({ code: '23514' });
+      await expect(client.query(sql(48))).rejects.toMatchObject({ code: '23514' });
       await client.query('ROLLBACK TO SAVEPOINT before_copy');
-      await client.query(sql(50));
+      await client.query(sql(48));
       const { rows } = await client.query(`SELECT t.*, t.basic_positioning_updated_at=a.completed_at AS same_time
         FROM user_digital_twins t JOIN basic_positioning_analyses a
           ON a.id=t.basic_positioning_source_analysis_id AND a.user_id=t.user_id`);
@@ -84,8 +87,59 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
       expect((await client.query('SELECT * FROM user_digital_twins')).rowCount).toBe(2);
       const analyses = await client.query('SELECT * FROM basic_positioning_analyses');
       expect(analyses.rowCount).toBe(5);
-      expect(analyses.fields.map(f => f.name)).not.toContain('result');
-      expect(analyses.fields.map(f => f.name)).not.toContain('is_active');
+      expect(analyses.fields.map(f => f.name)).toContain('result');
+      // The previous Worker and API must still be able to finish and read a pending submission.
+      await client.query(`UPDATE basic_positioning_analyses SET result=$2,completed_at=now(),is_active=true
+        WHERE user_id=$1 AND version=1`, [pending,profile]);
+      expect((await client.query('SELECT result FROM basic_positioning_analyses WHERE user_id=$1 AND is_active',
+        [pending])).rows).toEqual([{ result: profile }]);
+      // A final activation by the pre-bridge Worker must survive the second handover.
+      await client.query(sql(49));
+      await client.query('SAVEPOINT missing_markdown');
+      await expect(client.query(sql(50))).rejects.toThrow('POSITIONING_TWIN_COPY_MISMATCH');
+      await client.query('ROLLBACK TO SAVEPOINT missing_markdown');
+      await client.query("UPDATE basic_positioning_analyses SET result=result || jsonb_build_object('markdown',$1::text) WHERE is_active", [markdown]);
+      await client.query('UPDATE user_digital_twins SET basic_positioning_markdown=$1 WHERE user_id=$2', [markdown,bob]);
+      await client.query(sql(50));
+      const copied = await client.query(`SELECT basic_positioning_profile FROM user_digital_twins WHERE user_id=$1`, [pending]);
+      expect(copied.rows).toEqual([{ basic_positioning_profile: profile }]);
+      // Rolling back to the bridge release must still allow writing and reading both stores.
+      await client.query('SAVEPOINT bridge_writer');
+      await client.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1', [alice]);
+      await client.query(`UPDATE basic_positioning_analyses SET completed_at=now(),result=$2,is_active=true
+        WHERE user_id=$1 AND version=3`, [alice,{ ...profile, markdown }]);
+      await client.query(`UPDATE user_digital_twins t SET basic_positioning_version=a.version,
+        basic_positioning_source_analysis_id=a.id,basic_positioning_updated_at=a.completed_at,
+        basic_positioning_profile=a.result-'markdown',basic_positioning_markdown=a.result->>'markdown'
+        FROM basic_positioning_analyses a WHERE a.is_active AND a.user_id=t.user_id AND t.user_id=$1`, [alice]);
+      expect((await client.query(`SELECT a.version FROM basic_positioning_analyses a JOIN user_digital_twins t
+        ON t.basic_positioning_source_analysis_id=a.id AND t.basic_positioning_profile=a.result-'markdown'
+        WHERE a.user_id=$1 AND a.is_active`, [alice])).rows).toEqual([{ version: '3' }]);
+      await client.query('ROLLBACK TO SAVEPOINT bridge_writer');
+      await client.query('UPDATE basic_positioning_analyses SET completed_at=now() WHERE user_id=$1 AND version=3', [alice]);
+      expect((await client.query('SELECT result FROM basic_positioning_analyses WHERE user_id=$1 AND version=3',
+        [alice])).rows).toEqual([{ result: null }]);
+      // A missing current report must abort before any history is removed.
+      await client.query('SAVEPOINT cleanup');
+      await client.query('DELETE FROM user_digital_twins WHERE user_id=$1', [bob]);
+      await expect(client.query(sql(51))).rejects.toThrow('POSITIONING_CURRENT_REPORT_MISSING');
+      await client.query('ROLLBACK TO SAVEPOINT cleanup');
+      // A newer twin may have superseded the last dual-written report.
+      await client.query(`UPDATE user_digital_twins t SET basic_positioning_version=a.version,
+        basic_positioning_source_analysis_id=a.id,basic_positioning_updated_at=a.completed_at,
+        basic_positioning_markdown='最新报告' FROM basic_positioning_analyses a
+        WHERE a.user_id=t.user_id AND t.user_id=$1 AND a.version=3`, [alice]);
+      const answers = 'SELECT id,user_id,answers_snapshot,task_id,completed_at FROM basic_positioning_analyses ORDER BY id';
+      const twins = 'SELECT * FROM user_digital_twins ORDER BY user_id';
+      const before = [(await client.query(answers)).rows, (await client.query(twins)).rows];
+      await client.query(sql(51));
+      expect([(await client.query(answers)).rows, (await client.query(twins)).rows]).toEqual(before);
+      const columns = (await client.query('SELECT * FROM basic_positioning_analyses LIMIT 0')).fields.map(f => f.name);
+      expect(columns).not.toContain('result');
+      expect(columns).not.toContain('is_active');
+      expect((await client.query("SELECT to_regclass('public.basic_positioning_one_active') AS old")).rows).toEqual([{ old: null }]);
+      await expect(client.query('UPDATE user_digital_twins SET basic_positioning_markdown=NULL WHERE user_id=$1',
+        [alice])).rejects.toMatchObject({ code: '23514' });
     } finally {
       await client.query('ROLLBACK');
       client.release();

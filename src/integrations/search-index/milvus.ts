@@ -4,8 +4,6 @@ import { drainWork, WorkGate, WorkQueueFullError } from '../../lib/work-gate.js'
 import type { MilvusConfig } from '../../config/config.js';
 import { SearchIndexError, validateSearch, type KeywordIndex, type VectorIndex, type HybridIndex, type IndexKind, type IndexPoint, type RecallHit, type RecallScope, type RecallFilter, type SearchOptions, type OperationOptions, type LexicalDictionary, type AssetIndexMetadata } from '../../lib/search-index/types.js';
 import { BM25_FUNCTION, buildMilvusAssetSchema, buildMilvusSchema, DENSE_INDEX_NAME, detectChunkLanguage, MILVUS_OUTPUT_FIELDS, MILVUS_POINT_FIELDS, MULTI_ANALYZER_PARAMS, SPARSE_INDEX_NAME, SPARSE_IP_INDEX_NAME, type ChunkLanguage } from './milvus-schema.js';
-// SDK 2.6.17 treats numeric Strong=0 as falsy; send its supported wire enum name.
-const STRONG='Strong' as unknown as ConsistencyLevelEnum;
 export class MilvusError extends SearchIndexError {
  constructor(code:string,message:string,retryable=true,options?:{cause?:unknown}){super(code,retryable,options);this.message=message;this.name='MilvusError';}
 }
@@ -281,7 +279,7 @@ class MilvusIndexDriver {
   async search(vector:readonly number[],options:SearchOptions):Promise<RecallHit[]>{
     options.signal?.throwIfAborted();
     validateSearch(options);if(this.config.kind==='keyword')incompatible('Dense search is not enabled');this.validateVector(vector,this.config.dimensions??1024);await this.ensureReady();
-    const response=await this.gate.run(()=>this.operation('search',c=>c.search({collection_name:this.collection,data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',filter:this.scopeFilter(options),limit:options.limit,metric_type:MetricType.COSINE,params:{ef:Math.max(64,options.limit)},output_fields:this.outputFields,consistency_level:STRONG})),options.signal);
+    const response=await this.gate.run(()=>this.operation('search',c=>c.search({collection_name:this.collection,data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',filter:this.scopeFilter(options),limit:options.limit,metric_type:MetricType.COSINE,params:{ef:Math.max(64,options.limit)},output_fields:this.outputFields,consistency_level:ConsistencyLevelEnum.Eventually})),options.signal);
     return this.parseHits(response);
   }
   async prepareKeywordSearch(query:string,options?:OperationOptions){
@@ -295,7 +293,7 @@ class MilvusIndexDriver {
       const filter=this.scopeFilter(options);
       const responses=await drainWork(routes.map(route=>this.gate.run(()=>this.operation('keyword',c=>c.search({
         collection_name:this.collection,data:route.data,anns_field:'sparse_vector',filter:filter+route.filter,
-        limit:options.limit,metric_type:route.metric,params:route.params,output_fields:this.outputFields,consistency_level:STRONG,
+        limit:options.limit,metric_type:route.metric,params:route.params,output_fields:this.outputFields,consistency_level:ConsistencyLevelEnum.Eventually,
       })),options.signal)));
       return this.parseHits(...responses).slice(0,options.limit);
     };
@@ -345,7 +343,7 @@ class MilvusIndexDriver {
     const response=await this.gate.run(()=>this.operation('hybrid',c=>c.hybridSearch({collection_name:this.collection,data:[
       {data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',expr:filter,params:{topk:this.config.denseCandidates,metric_type:MetricType.COSINE,params:JSON.stringify({ef:Math.max(64,this.config.denseCandidates)})}},
       ...routes.map(route=>({data:route.data,anns_field:'sparse_vector',expr:filter+route.filter,params:{topk:this.config.bm25Candidates,metric_type:route.metric,...(route.params.analyzer_name?{analyzer_name:route.params.analyzer_name}:{}),params:JSON.stringify({drop_ratio_search:0})}})),
-    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,consistency_level:STRONG})),options.signal);
+    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,consistency_level:ConsistencyLevelEnum.Eventually})),options.signal);
     return this.parseHits(response);
   }
   private parseHits(...responses:unknown[]):RecallHit[]{

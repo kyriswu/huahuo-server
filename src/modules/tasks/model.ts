@@ -24,11 +24,6 @@ export const isFunAsrTask = (t:TaskRow) => t.kind===funAsrTaskKind&&t.external_r
 export const newTaskMaxAttempts = () => currentRuntimeConfig()?.taskPolicy.maxAttempts ?? 3;
 export const retryDelay = (attempt:number, random=Math.random) => {const p=currentRuntimeConfig()?.taskPolicy;return Math.min(p?.retryMaxMs??60000,(p?.retryBaseMs??1000)*2**Math.min(attempt,20))*(0.75+random()*0.5);};
 export const hash = (text:string) => createHash('sha256').update(text).digest('hex');
-export function parserRequestId(reference:unknown):string|undefined{
- if(typeof reference!=='string')return;
- const match=/^xberg-(?:bound|job|cancelling):([A-Za-z0-9_-]+)$/.exec(reference);
- try{const id=match?JSON.parse(Buffer.from(match[1]!,'base64url').toString()).requestId:undefined;return typeof id==='string'?id:undefined;}catch{return;}
-}
 export async function event(tx:pg.PoolClient,id:string) {
  const r=await tx.query('UPDATE tasks SET event_sequence=event_sequence+1,updated_at=now() WHERE id=$1 RETURNING event_sequence,state,kind,external_reference',[id]);
  if(r.rows[0])await tx.query('INSERT INTO task_events(task_id,sequence,state) VALUES($1,$2,$3)',[id,r.rows[0].event_sequence,r.rows[0].state]);
@@ -42,15 +37,10 @@ export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
    WHERE id=$2 AND attempt_no=0 AND trace_context IS NULL AND $4::jsonb IS NOT NULL
    RETURNING id
   ) INSERT INTO task_outbox(id,task_id,available_at)
-  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM tasks WHERE id=$2 AND queue<>'voiceprint'
-  ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null]);
+  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM tasks WHERE id=$2 AND queue=ANY($5::text[])
+  ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null,queues]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';
-/** A link import admits media in source order and parks on its last admitted child. */
-export const linkChildSettledSql = `t.kind='content-asset.link-extract' AND t.state='waiting_external' AND (
- SELECT child.state FROM link_media_parts part JOIN tasks child ON child.id=part.asr_task_id
- WHERE part.link_task_id=t.id AND part.asr_task_id IS NOT NULL ORDER BY part.node_index DESC LIMIT 1
-) IN ('succeeded','failed','cancelled')`;
 export const initialOutlineKind = 'content-asset.initial-outline';
 export const initialOutlineReference = (assetId: string, rawRevision: string) => `initial-outline:${assetId}:${rawRevision}`;
 export const extractOriginalKind = 'content-asset.extract-original';

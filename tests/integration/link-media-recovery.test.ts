@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,7 @@ import { LinkExtractionJobs, submitLink } from '../../src/modules/content-assets
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { prepareLinkMediaObject } from '../../src/modules/tasks/audio-object.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -31,7 +31,7 @@ const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.T
 const workerConfig = loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const scheduleConfig = loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
 const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(workerConfig), scheduling = poolFor(scheduleConfig);
-const scheduler = new TaskScheduler(scheduling,{publish:async () => {}});
+const scheduler = createTaskScheduler(scheduling,{publish:async () => {}});
 const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
 const importTasks: string[] = [];
 let tmp: string;
@@ -65,15 +65,19 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean; extracto
       return object;
     }),convert));
   const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),options.extractor ?? new LinkExtractor({resolve}),media);
-  const engine = new TaskEngine(worker,60_000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,
-    {execute:async () => false},undefined,links);
+  const engine = createTestTaskEngine(worker, 60_000, { asr: {execute:async () => false}, links: links });
   const {taskId} = await submitLink(assets,scope,randomUUID(),options.url ?? 'https://www.douyin.com/video/12345');
   importTasks.push(taskId);
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());
-  const run = async () => engine.execute((await claim())!);
+  const claimRequired=(id:string=taskId)=>vi.waitFor(async()=>{
+    const attempt=await claim(id);
+    expect(attempt,'link task must become claimable').not.toBeNull();
+    return attempt!;
+  },{timeout:1500,interval:25});
+  const run = async () => engine.execute(await claimRequired());
   const parts = async () => (await root.query<{asr_task_id:string|null;resource_id:string;output_version:string|null}>(`
     SELECT asr_task_id,resource_id,output_version FROM link_media_parts WHERE link_task_id=$1 ORDER BY node_index`,[taskId])).rows;
-  return {scope,taskId,engine,media,storage,parts,resolve,convert,claim,run};
+  return {scope,taskId,engine,media,storage,parts,resolve,convert,claim,claimRequired,run};
 }
 
 it('parks without spending attempts, cancels the in-flight child and keeps its WAV until settlement',async () => {
@@ -165,7 +169,9 @@ it('preserves completed parts and stops before admitting the third part when the
   const f = await scenario({parts:3});
   await f.run();
   let parts = await f.parts();
-  const first = (await f.claim(parts[0]!.asr_task_id!))!;
+  const firstChild = parts[0]!.asr_task_id;
+  expect(firstChild).toBeTruthy();
+  const first = await f.claimRequired(firstChild!);
   await f.engine.finish(first,'0'.repeat(64),5,async tx => {
     await tx.query("UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1",[first.task.id,JSON.stringify({text:'first'})]);
   });
@@ -176,7 +182,7 @@ it('preserves completed parts and stops before admitting the third part when the
   parts = await f.parts();
   expect(parts[0]!.asr_task_id).toBe(first.task.id);
   expect(parts[1]!.asr_task_id).toBeTruthy();
-  const second = (await f.claim(parts[1]!.asr_task_id!))!;
+  const second = await f.claimRequired(parts[1]!.asr_task_id!);
   await f.engine.fail(second,'FUNASR_NO_SPEECH',false);
   await f.run();
   expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[f.taskId])).rows[0])

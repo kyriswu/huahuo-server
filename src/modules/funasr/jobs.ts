@@ -11,9 +11,9 @@ import { transaction } from '../identity/store.js';
 import type { StoragePort } from '../storage/port.js';
 import type { Attempt, ExternalTaskExecutor } from '../tasks/execution.js';
 import { deferTaskAttemptTx } from '../tasks/external-continuation.js';
-import { finalizeTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
+import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
-import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
+import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../tasks/business-finalization.js';
 import { FunAsrAllocations } from './allocations.js';
 import { AcsFunAsrPool } from './gpu-pool.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
@@ -27,6 +27,13 @@ type AckCapacity = { coordinator: AckNodePoolCoordinator; store: FunAsrNodePoolS
 type Capacity = { compute: FunAsrCompute; ackFallback?: AckCapacity; reportGpu?: () => Promise<void>; gpuCache?: ComputeStatusCache } | AckCapacity;
 const remaining = (at: Date) => Math.max(0, at.getTime() - Date.now());
 const retryMs = (attempts: number) => Math.min(60_000, 3000 * 2 ** Math.min(5, attempts));
+const missingSourceCodes = new Set(['ENOENT', 'NoSuchKey', 'NoSuchVersion', 'PreconditionFailed']);
+
+function sourceIsUnavailable(error: unknown) {
+  if (!(error instanceof Error)) return false;
+  const { code } = error as Error & { code?: string };
+  return missingSourceCodes.has(code ?? error.name) || error.message === 'STORAGE_VERSION_MISMATCH';
+}
 
 export class FunAsrJobs implements ExternalTaskExecutor {
   private readonly allocations?: FunAsrAllocations;
@@ -301,8 +308,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       attempt: job.upload_attempts + 1, replay: prepared.replay };
     this.logger?.info({ ...timing, ageMs: Date.now() - a.task.created_at.getTime() }, 'FunASR upload started');
     let response;
+    let openingSource = true;
     try {
       const body = await this.storage.read(resource.object_key, undefined, resource.object_version);
+      openingSource = false;
       response = await this.client.submit(job.base_url!, {
         body, filename: resource.file_name, mimeType: resource.mime_type, sizeBytes: Number(resource.size_bytes),
         callbackUrl: prepared.callbackUrl,
@@ -313,6 +322,16 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       this.logger?.warn({ ...timing, elapsedMs: Math.round(performance.now() - started),
         code: error instanceof FunAsrError ? error.code : 'FUNASR_UPLOAD_SOURCE_ERROR',
         status: error instanceof FunAsrError ? error.status : undefined }, 'FunASR upload did not return a receipt');
+      if (openingSource && !prepared.replay) {
+        if (sourceIsUnavailable(error)) return this.finish(a, 'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE');
+        // Opening the stream failed before POST. An error while streaming the
+        // request, or an earlier POST with no receipt, remains uncertain.
+        const left = remaining(job.deadline_at!);
+        const delay = !job.ack_pool_key && job.upload_attempts >= 3 ? left : Math.min(left, retryMs(job.upload_attempts));
+        return this.defer(a, delay, false, async (tx, current) => {
+          if (!current.event_id) await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
+        });
+      }
       if (error instanceof FunAsrError && error.status === 429) {
         const delay = job.ack_pool_key ? Math.max(retryMs(job.upload_attempts), error.retryAfterMs ?? 0)
           : Math.max(1000, error.retryAfterMs ?? retryMs(job.upload_attempts));
@@ -517,10 +536,10 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         const resultId = randomUUID();
         await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',
           [resultId, task.id, a.attempt, hash(text), Buffer.byteLength(text)]);
-        await finalizeTaskTx(tx, task, { state: 'succeeded', resultId }, async () => {
+        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId }, async () => {
           if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id);
         });
-      } else await finalizeUnsuccessfulTaskTx(tx, { ...task, external_state: 'none' }, cancelled
+      } else await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
         ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
       return 'recorded';
     });

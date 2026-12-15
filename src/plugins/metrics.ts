@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { telemetryIdentity } from '../observability/identity.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
-const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'maintenance.check', 'storage.delete',
+const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.delete',
   'kb.content-asset-index', 'kb.content-asset-cleanup', 'rag.document-ingest', 'rag.toc-refresh', 'rag.document-cleanup',
   'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
@@ -14,7 +14,7 @@ const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10
 const taskQueues = ['content', 'ai', 'commercial', 'maintenance', 'voiceprint'] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
-export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed';
+export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
 export interface TaskMetrics {
@@ -161,13 +161,13 @@ export class ApplicationMetrics implements TaskMetrics {
   changeTaskWorkerActive(queue: string, delta: 1 | -1) {
     this.workerSlots.inc({ queue: known(queue, taskQueues), state: 'active' }, delta);
   }
-  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'admission', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'pg_recheck', 'images']) }, Math.max(0, elapsedSeconds)); }
+  recordRagStage(stage: string, elapsedSeconds: number) { this.ragStage.observe({ stage: known(stage, ['auth', 'admission', 'pg_scope', 'index_ready', 'embedding', 'index_search', 'pg_hydrate', 'rerank', 'images']) }, Math.max(0, elapsedSeconds)); }
   recordRagOperation(operation: string, outcome: string, elapsedSeconds: number) {
     const labels = { operation: known(operation, ['content_asset_query', 'file_query', 'text_query', 'embedding_attempt']), outcome: known(outcome, ['success', 'failure']) };
     this.ragOperations.inc(labels); this.ragDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   recordRagFallback(reason: string) { this.ragFallback.inc({ reason: known(reason, ['timeout', 'error', 'invalid_response']) }); }
-  recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images', 'recall_window', 'recall_budget']) }); }
+  recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images', 'recall_window']) }); }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
     const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));

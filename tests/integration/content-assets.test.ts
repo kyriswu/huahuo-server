@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { RecordingOutlineJobs, OutlineError } from '../../src/modules/funasr/recording-outline.js';
 import { AgentOutlineProvider } from '../../src/modules/funasr/outline-provider.js';
 import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
@@ -14,7 +15,6 @@ import {loadTestConfig as loadConfig} from '../sms-fixture.js';
 import {createDependencies,poolFor} from '../../src/plugins/dependencies.js';
 import {migrate} from '../../src/db/migrate.js';
 import {ContentAssetService} from '../../src/modules/content-assets/service.js';
-import {TaskEngine} from '../../src/modules/tasks/engine.js';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
@@ -25,7 +25,7 @@ import {TemporaryUploadCleaner} from '../../src/modules/storage/temporary-upload
 import {mockOssUploadConfig,MockOssStorageAdapter} from '../support/oss-upload.js';
 type GraphEdge={source:string;target:string;relationType:string;evidence?:{sharedTags?:Array<{tagName:string}>}};const edgeList=(graph:{edges:readonly unknown[]})=>graph.edges as GraphEdge[];
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;if(!migrationUrl)throw new Error('TEST_DB_REQUIRED');
-const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=new TaskEngine(worker);
+const root=poolFor(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl}));const cfg=loadConfig('api-server',{...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'asset-test-'.repeat(8),APP_PUBLIC_BASE_URL:'http://contentAssets.test',DATABASE_URL:process.env.TEST_DATABASE_API_URL});const pool=poolFor(cfg),worker=poolFor({...cfg,role:'worker',databaseUrl:process.env.TEST_DATABASE_WORKER_URL!});const contentAssets=new ContentAssetService(pool,cfg.appTokenSecret!);const engine=createTestTaskEngine(worker);
 async function fixture(){
  const userId=await insertFixtureUser(root),sessionId=randomUUID(),workspaceId=randomUUID();
  const bearer=await insertFixtureSession(root,userId,sessionId,'fixture-fixture');
@@ -151,7 +151,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
  const get=async(id:string)=>(await api.inject({url:path+'/'+id,headers})).json().data;
  const generate=vi.fn(async()=> '第一句。第二句。');
  const executor=new RecordingOutlineJobs(worker,{generate},assets);
- const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,executor,extract);
+ const runner=createTestTaskEngine(worker, 15000, { outline: executor, links: extract });
  const claim=async(id:string)=>(await runner.claim(id,randomUUID()))!;
  try {
   const custom=mode==='custom'||mode==='retry';
@@ -274,7 +274,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
  const linkJobs=new LinkExtractionJobs(assetService,new LinkExtractor(new JustOneApiAdapter('fixture',metadata)));
  const provider=new AgentOutlineProvider(new AiTemplateAgentClient(workerConfig.agentBaseUrl));
  const outline=new RecordingOutlineJobs(worker,provider,assetService,upstreamImages);
- const runner=new TaskEngine(worker,15000,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,outline,linkJobs);
+ const runner=createTestTaskEngine(worker, 15000, { outline: outline, links: linkJobs });
  const claim=async(id:string)=>{
   const attempt=await runner.claim(id,randomUUID());
   expect(attempt).toBeTruthy();

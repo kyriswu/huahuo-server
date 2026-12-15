@@ -1,10 +1,10 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { enqueueIntent } from '../../src/modules/tasks/model.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { taskLogFields, withTaskTrace } from '../../src/modules/tasks/observability.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { withTraceContext } from '../../src/observability/telemetry.js';
@@ -18,7 +18,7 @@ const userId=randomUUID(),workspaceId=randomUUID();
 const producer={traceparent:'00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',tracestate:'fixture=producer'};
 const other={traceparent:'00-abcdef1234567890abcdef1234567890-abcdef1234567890-01'};
 async function queued(){
- const id=randomUUID();await api.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'maintenance.check','content','queued','original-correlation')",[id,userId,workspaceId]);return id;
+ const id=randomUUID();await api.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'demo.digest','content','queued','original-correlation')",[id,userId,workspaceId]);return id;
 }
 const context=async(id:string)=>(await api.query('SELECT trace_context FROM tasks WHERE id=$1',[id])).rows[0].trace_context;
 beforeAll(async()=>{
@@ -33,14 +33,14 @@ it('persists the producer with the outbox, preserves it on retry, and restores i
  expect(await context(id)).toEqual(producer);
  await withTraceContext(other,()=>transaction(api,tx=>enqueueIntent(tx,id)));
  expect(await context(id)).toEqual(producer);
- const first=(await new TaskEngine(worker,60000).claim(id,randomUUID()))!;
+ const first=(await createTestTaskEngine(worker, 60000).claim(id,randomUUID()))!;
  expect(first.task.trace_context).toEqual(producer);
  const fields=await withTaskTrace(first,async()=>taskLogFields(first));
  expect(fields).toMatchObject({taskId:id,traceId:'original-correlation',trace_id:producer.traceparent.split('-')[1]});
  expect(fields.span_id).not.toBe(producer.traceparent.split('-')[2]);
- await withTraceContext(other,()=>new TaskEngine(worker,60000).fail(first,'RETRY_PROBE',true));
+ await withTraceContext(other,()=>createTestTaskEngine(worker, 60000).fail(first,'RETRY_PROBE',true));
  await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
- const restarted=(await new TaskEngine(worker,60000).claim(id,randomUUID()))!;
+ const restarted=(await createTestTaskEngine(worker, 60000).claim(id,randomUUID()))!;
  expect(restarted.attempt).toBe(2);expect(restarted.task.trace_context).toEqual(producer);
  const retried=await withTaskTrace(restarted,async()=>taskLogFields(restarted));
  expect(retried.trace_id).toBe(fields.trace_id);expect(retried.span_id).not.toBe(fields.span_id);

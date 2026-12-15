@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,6 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { migrate } from '../../src/db/migrate.js';
 import { StorageService } from '../../src/modules/storage/service.js';
 import { StorageJobs } from '../../src/modules/storage/jobs.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { ResourceClaims } from '../../src/modules/storage/resource-claims.js';
 import { TemporaryUploadCleaner } from '../../src/modules/storage/temporary-upload-cleaner.js';
 import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
@@ -560,7 +560,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',secondRef,[],workspaceId));
     const jobs=(await root.query('SELECT j.task_id,t.workspace_id,t.state FROM storage_jobs j JOIN tasks t ON t.id=j.task_id WHERE j.resource_id=$1',[upload.resourceId])).rows;
     expect(jobs).toHaveLength(1);expect(jobs[0]).toMatchObject({workspace_id:null,state:'queued'});
-    const engine=new TaskEngine(worker,15000,undefined,new StorageJobs(worker,adapter,config)),a=await engine.claim(jobs[0].task_id,randomUUID());
+    const engine=createTestTaskEngine(worker, 15000, { storage: new StorageJobs(worker,adapter,config) }),a=await engine.claim(jobs[0].task_id,randomUUID());
     expect(a).toBeTruthy();await engine.execute(a!);
     expect((await root.query('SELECT resource_id FROM resources WHERE resource_id=$1',[upload.resourceId])).rows).toEqual([]);
     await expect(access(`${directory}/${upload.resourceId}`)).rejects.toThrow();
@@ -571,7 +571,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
     await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
     const job=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId])).rows[0];
-    const jobs=new StorageJobs(worker,adapter,config),engine=new TaskEngine(worker,15000,undefined,jobs),a=await engine.claim(job.task_id,randomUUID());expect(a).toBeTruthy();
+    const jobs=new StorageJobs(worker,adapter,config),engine=createTestTaskEngine(worker, 15000, { storage: jobs }),a=await engine.claim(job.task_id,randomUUID());expect(a).toBeTruthy();
     const remove=vi.spyOn(adapter,'remove').mockRejectedValueOnce(new Error('OSS_UNAVAILABLE'));
     try{
       await expect(jobs.execute(a!)).rejects.toThrow('OSS_UNAVAILABLE');
@@ -726,7 +726,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await storage.remove(user.scope,user.workspaceId,upload.resourceId,randomUUID());
     expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
     const task=(await root.query("SELECT task_id FROM storage_jobs WHERE resource_id=$1 AND operation='delete'",[upload.resourceId])).rows[0];
-    const engine=new TaskEngine(worker,15000,undefined,new StorageJobs(worker,adapter,config));
+    const engine=createTestTaskEngine(worker, 15000, { storage: new StorageJobs(worker,adapter,config) });
     const attempt=await engine.claim(task.task_id,randomUUID());expect(attempt).toBeTruthy();
     const remove=vi.spyOn(adapter,'remove');
     try{

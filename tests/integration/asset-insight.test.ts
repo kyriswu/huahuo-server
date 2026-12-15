@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -9,8 +10,7 @@ import { ContentAssetService } from '../../src/modules/content-assets/service.js
 import { persistAudioTranscript } from '../../src/modules/funasr/transcript-data.js';
 import { FunAsrTranscripts } from '../../src/modules/funasr/transcript.js';
 import { transaction } from '../../src/modules/identity/store.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -64,7 +64,7 @@ const agent = createServer(async (request, reply) => {
 });
 
 let server: Awaited<ReturnType<typeof buildApiServer>>;
-const engine = new TaskEngine(worker);
+const engine = createTestTaskEngine(worker);
 beforeAll(async () => {
   await migrate(migrator);
   agent.listen(0, '127.0.0.1');
@@ -341,7 +341,7 @@ it('fences an API attempt whose lease expired after sending and recovers without
   expect((await f.post(taskPath + '/cancel', randomUUID(), {})).statusCode).toBe(409);
   await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [taskId]);
   const scheduler = poolFor(loadTestConfig('scheduler', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_SCHEDULER_URL) }));
-  try { await new TaskScheduler(scheduler, { publish: async () => {} }).recover(); }
+  try { await createTaskScheduler(scheduler, { publish: async () => {} }).recover(); }
   finally { await scheduler.end(); }
   resume();
   expect((await f.get(taskPath)).json().data.task).toMatchObject({

@@ -95,6 +95,7 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) v ON true
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
         CASE
+          WHEN t.error_code='FUNASR_ORIGINAL_AUDIO_UNAVAILABLE' THEN false
           WHEN j.upload_attempts=0 OR j.event_id IS NOT NULL THEN true
           WHEN j.finished_at IS NULL THEN false
           -- A submitted recording without a receipt needs a settled local failure.

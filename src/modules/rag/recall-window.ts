@@ -1,7 +1,7 @@
 import type { RecallHit } from '../../lib/search-index/types.js';
 
 export type RecallKind = 'dense' | 'keyword';
-export type RecallStop = 'satisfied' | 'exhausted' | 'window' | 'time_reserve' | 'origin_bytes' | 'source_budget';
+export type RecallStop = 'satisfied' | 'exhausted' | 'window';
 
 const maxWindow = 1000;
 
@@ -23,16 +23,17 @@ export class RecallWindows {
     this.branches = initial.map(branch => ({ ...branch, size: Math.min(branch.size, maxWindow) }));
   }
 
+  hasFullWindow() { return this.branches.some(branch => branch.hits?.length === branch.size); }
+
   hits() { return this.branches.map(branch => branch.hits ?? []); }
 
   async advance(recall: (kind: RecallKind, limit: number) => Promise<RecallHit[]>): Promise<RecallStop | undefined> {
-    // Try a small refill first, then grow faster to avoid rereading short prefixes.
-    // With at most two branches and a 1,000 limit, the largest total is 2 × (499 + 998 + 1,000).
-    const growth = this.rounds === 1 ? 2 : 4;
+    // A distinct-asset list may widen a full branch once.
+    if (this.rounds === 2) return this.hasFullWindow() ? 'window' : 'exhausted';
     const plan = this.branches.flatMap(branch => {
       if (!branch.hits) return [{ branch, size: branch.size }];
       if (branch.hits.length < branch.size || branch.size === maxWindow) return [];
-      return [{ branch, size: Math.min(branch.size * growth, maxWindow) }];
+      return [{ branch, size: Math.min(branch.size * 2, maxWindow) }];
     });
     if (!plan.length) return this.branches.some(branch => branch.hits?.length === maxWindow) ? 'window' : 'exhausted';
     this.rounds++;

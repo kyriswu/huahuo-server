@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { PgLexicalDictionary } from './lexical-dictionary.js';
-import { DEFAULT_CONTENT_ASSET_COLLECTION, type AppConfig } from '../../config/config.js';
+import type { AppConfig } from '../../config/config.js';
 import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { storeIdentity } from '../../plugins/store-identity.js';
 import { DeterministicEmbeddingClient, BailianEmbeddingClient } from '../../integrations/embedding.js';
@@ -36,13 +36,12 @@ export function snapshotForSource(config:AppConfig,sourceType:KbSourceType,forma
  }
  return snapshot;
 }
+export function indexProfile(snapshot:KbSnapshot){
+ const {mode,providerMode,format,businessStore,rules,target,accountScope,assetMetadata,indexLayout,embedding,tokenizer}=snapshot;
+ return {mode,providerMode,format,businessStore,rules,target,accountScope,assetMetadata,indexLayout,embedding,tokenizer};
+}
 function indexIdentityHash(snapshot:KbSnapshot):string {
- // Freeze the v1 hash input so naming-only changes preserve build and point IDs.
- const collection=snapshot.target.collection===DEFAULT_CONTENT_ASSET_COLLECTION
-  ? 'huahuo_kb_note_hybrid_chunks'
-  : snapshot.target.collection;
- const mode=snapshot.mode==='hybrid'?'content-asset-hybrid':'document-keyword';
- return digest(JSON.stringify({...snapshot,mode,target:{...snapshot.target,collection},configHash:''}));
+ return digest(JSON.stringify(indexProfile(snapshot)));
 }
 export function kbTokenizer(snapshot:KbSnapshot):Promise<TokenCounter>{
  if(snapshot.mode!=='hybrid'||!snapshot.tokenizer)throw new Error('KB_TOKENIZER_NOT_APPLICABLE');

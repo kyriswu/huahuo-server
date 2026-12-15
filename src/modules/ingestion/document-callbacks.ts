@@ -4,7 +4,8 @@ import type {AppConfig} from '../../config/config.js';
 import {canonical,digest,seal,unseal} from '../../lib/crypto.js';
 import {validateExtractionResponse,type ExtractionResponse,type FileContext} from '../../integrations/document-extraction.js';
 import {DomainError,transaction} from '../identity/store.js';
-import {enqueueIntent,event,extractOriginalKind,parserRequestId} from '../tasks/model.js';
+import {enqueueIntent,event,extractOriginalKind} from '../tasks/model.js';
+import { parserRequestId } from './parser-task-continuation.js';
 import {decodeDocumentReference,encodeDocumentReference} from './document-reference.js';
 
 export interface CallbackInbox {

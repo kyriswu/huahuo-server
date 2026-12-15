@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { digest } from '../../src/lib/crypto.js';
 import type { HybridIndex, KeywordIndex, RecallHit, SearchOptions } from '../../src/lib/search-index/types.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
-import { RagQueryService } from '../../src/modules/rag/query-service.js';
+import { RagQueryService, type RagQueryDependencies } from '../../src/modules/rag/query-service.js';
 import { RecallWindows } from '../../src/modules/rag/recall-window.js';
 import { SearchQueryTiming } from '../../src/modules/rag/query-timing.js';
 import { fuseRankedRecall, type RerankAdapter } from '../../src/modules/rag/search.js';
@@ -85,7 +85,7 @@ it('fuses global branch ranks without enumerating PostgreSQL points before recal
  }finally{await service.close();}
 });
 
-it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies needed for %s', async strategy => {
+it.each(['rerank','topK','missing','revokedDuringRerank'] as const)('hydrates only the ranked bodies needed for %s', async strategy => {
  const settings=config();
  settings.kb.indexLayout='sparse-v1';
  const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
@@ -98,17 +98,21 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
   const row={build_id:build.id,point_id:pointId,ordinal:0,source_start:'🚀'.length,source_end:source.length,content_hash:digest(content),chunk_count:1};
   return {build,row,source,hit:{chunkKey:pointId,score:3-index}};
  });
+ let revoked=false;
+ let deleted=false;
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
-  if(query.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
-  if(query.includes('AS chunk'))return {rows:fixtures.map(f=>({...f.build,chunk:f.row}))};
+  if(query.includes('FROM user_sessions'))return revoked?{rows:[],rowCount:0}:{rows:[{id:scope.sessionId}],rowCount:1};
+  const visible=deleted?fixtures.filter(f=>f.row.point_id!=='second'):fixtures;
+  if(query.includes('AS chunk'))return {rows:visible.map(f=>({...f.build,chunk:f.row}))};
   if(query.includes('SELECT b.id,b.source_type')){
    const ids=values[3] as string[]|null;
-   const selected=ids?fixtures.filter(f=>ids.includes(f.build.id)):fixtures;
+   const selected=ids?visible.filter(f=>ids.includes(f.build.id)):visible;
    if(query.includes('AS source_body')){
     // The database may return a different order, and a revision can disappear after recall.
-    return {rows:selected.filter(f=>f.row.point_id!=='superseded').reverse().map(f=>({...f.build,source_body:f.source}))};
+    return {rows:selected.filter(f=>f.row.point_id!=='superseded'&&!(strategy==='missing'&&f.row.point_id==='first'))
+     .reverse().map(f=>({...f.build,source_body:f.source}))};
    }
-   return {rows:selected.filter(f=>!(ids&&strategy==='refill'&&f.row.point_id==='first')).map(f=>f.build)};
+   return {rows:selected.map(f=>f.build)};
   }
   if(['BEGIN','COMMIT','ROLLBACK'].includes(query)||query.includes("set_config('statement_timeout'"))return {rows:[],rowCount:0};
   throw new Error(`UNEXPECTED_SQL: ${query}`);
@@ -117,24 +121,74 @@ it.each(['rerank','topK','refill'] as const)('hydrates only the ranked bodies ne
  const recall=(options:SearchOptions)=>fixtures.filter(f=>options.scope.accountWide||options.scope.pointIds?.includes(f.row.point_id)).map(f=>f.hit);
  const index:HybridIndex={kind:'hybrid',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},
   search:async(_vector,options)=>recall(options),searchKeyword:async(_query,options)=>recall(options),hybridSearch:async()=>[]};
- const rerank=vi.fn<RerankAdapter['rerank']>(async(_query,candidates)=>candidates.map((candidate,i)=>({...candidate,rerankScore:i})));
- const service=new RagQueryService(pool,settings,{index:()=>index,...(strategy==='rerank'?{rerank:{rerank}}:{}),
+ const rerank=vi.fn<RerankAdapter['rerank']>(async(_query,candidates)=>{
+  if(strategy==='revokedDuringRerank')revoked=true;
+  if(strategy==='rerank')deleted=true;
+  return candidates.map((candidate,i)=>({...candidate,rerankScore:i}));
+ });
+ const useRerank=strategy==='rerank'||strategy==='revokedDuringRerank';
+ const service=new RagQueryService(pool,settings,{index:()=>index,...(useRerank?{rerank:{rerank}}:{}),
   embedding:{model:snapshot.embedding!.model,dimensions:1024,embed:async()=>[Array<number>(1024).fill(0)]}});
  try{
-  const result=await service.query(scope,{query:'candidate',mode:'hybrid',topK:1});
+  const pending=service.query(scope,{query:'candidate',mode:'hybrid',topK:1});
+  if(strategy==='revokedDuringRerank'){
+   await expect(pending).rejects.toMatchObject({statusCode:401,code:'AUTH_SESSION_EXPIRED'});
+   expect(rerank).toHaveBeenCalledOnce();
+   return;
+  }
+  const result=await pending;
   const bodyQueries=sql.mock.calls.filter(([query])=>query.includes('AS source_body'));
+  expect(sql.mock.calls.filter(([query])=>query.includes('SELECT b.id,b.source_type')
+   && !query.includes('AS source_body') && !query.includes('AS chunk'))).toHaveLength(0);
   if(strategy==='rerank'){
    expect(rerank.mock.calls[0]?.[1].map(c=>c.chunkKey)).toEqual(['first','second']);
    expect(bodyQueries.map(call=>call[1]?.[3])).toEqual([fixtures.map(f=>f.build.id)]);
   }else{
    expect(rerank).not.toHaveBeenCalled();
-   expect(bodyQueries.map(call=>call[1]?.[3])).toEqual(
-    (strategy==='refill'?fixtures.slice(0,2):fixtures.slice(0,1)).map(f=>[f.build.id]),
-   );
+   expect(bodyQueries.map(call=>call[1]?.[3])).toEqual([[fixtures[0]!.build.id]]);
   }
-  const expected=strategy==='topK'?'first':'second';
+  if(strategy==='missing'){expect(result.results).toEqual([]);return;}
+  const expected=strategy==='rerank'?'second':'first';
   expect(result.results).toHaveLength(1);
   expect(result.results[0]).toMatchObject({chunkKey:expected,content:expected+' candidate',sourceStart:'🚀'.length});
+  if(strategy==='rerank'){
+   const next=await service.query(scope,{query:'candidate',mode:'keyword',topK:1});
+   expect(next.results).toEqual([expect.objectContaining({chunkKey:'first'})]);
+  }
+ }finally{await service.close();}
+});
+
+it('checks the selected document workspace after preview',async()=>{
+ const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
+ const workspaceId=randomUUID(), resourceId=randomUUID();
+ const content=`Selected text <KBIMAGE uuid="${resourceId}" />`;
+ const build={id:randomUUID(),source_type:'text',source_id:randomUUID(),source_revision:digest(content),
+  content_hash:digest(content),workspace_id:workspaceId,chunk_count:1};
+ const chunk={point_id:'selected',ordinal:0,source_start:0,source_end:content.length,content_hash:digest(content)};
+ let enabled=true;
+ const sql=vi.fn(async(statement:string,values:unknown[]=[])=>{
+  if(statement.includes('FROM user_sessions'))return {rows:[{id:scope.sessionId}],rowCount:1};
+  if(statement.includes('FROM workspaces WHERE')){
+   expect(values).toEqual([scope.userId,enabled?null:[workspaceId]]);
+   return {rows:enabled?[{id:workspaceId}]:[]};
+  }
+  if(statement.includes('AS chunk'))return {rows:[{...build,chunk}]};
+  if(statement.includes('AS source_body'))return {rows:[{...build,source_body:content}]};
+  if(statement.includes('SELECT b.id,b.source_type'))return {rows:[build]};
+  return {rows:[]};
+ });
+ const pool={connect:async()=>Object.assign(new EventEmitter(),{query:sql,release(){}})} as unknown as pg.Pool;
+ const searchKeyword=vi.fn(async()=>[{chunkKey:chunk.point_id,content,score:1}]);
+ const index:KeywordIndex={kind:'keyword',ensureReady:async()=>{},upsert:async()=>{},deletePoints:async()=>{},close:async()=>{},searchKeyword};
+ const resolveImages=vi.fn<NonNullable<RagQueryDependencies['resolveImages']>>(async()=>{
+  enabled=false;
+  return new Map();
+ });
+ const service=new RagQueryService(pool,config(),{index:()=>index,resolveImages});
+ try{
+  expect((await service.query(scope,{query:'selected',sourceType:'file',assetMode:'links',topK:1})).results).toEqual([]);
+  expect(resolveImages).toHaveBeenCalledOnce();
+  expect(searchKeyword).toHaveBeenCalledOnce();
  }finally{await service.close();}
 });
 
@@ -165,11 +219,11 @@ it.each([{workspaceIds:[]},{workspaceIds:[randomUUID()]}])(
   const result=await service.query(scope,{query:'needle',sourceType:'file'},timing);
   expect(result.results).toEqual([]);
   if(!workspaceIds.length)expect(factory).not.toHaveBeenCalled();
-  const limits=workspaceIds.length?[20,40,160,640,1000]:[];
+  const limits=workspaceIds.length?[20]:[];
   expect(searchKeyword.mock.calls.map(([,options])=>options.limit)).toEqual(limits);
   expect(candidateBatches).toEqual(limits.map((limit,i)=>limit-(limits[i-1]??0)));
   expect(timing.snapshot().recall).toMatchObject(workspaceIds.length
-   ?{scope:'workspace',rounds:5,requestedCandidates:1860,stop:'window'}
+   ?{scope:'workspace',rounds:1,requestedCandidates:20,stop:'window'}
    :{scope:'empty',rounds:0,requestedCandidates:0});
  }finally{await service.close();}
 });
@@ -187,10 +241,11 @@ it('expands only full branches and bounds the largest cumulative window',async()
  let stop=await both.advance(full);
  while(!stop)stop=await both.advance(full);
  expect(stop).toBe('window');
- expect(both.requestedCandidates).toBe(4994);
+ expect(both.rounds).toBe(2);
+ expect(both.requestedCandidates).toBe(2*(499+998));
 });
 
-it('hydrates each new point only once when both hybrid branches fill their windows but PG rejects all hits',async()=>{
+it('returns an empty hybrid page after one scoped batch when no candidate is visible',async()=>{
  const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
  const batches:string[][]=[];
  const query=async (statement:string,values:unknown[]=[])=>{
@@ -208,11 +263,11 @@ it('hydrates each new point only once when both hybrid branches fill their windo
  const timing=new SearchQueryTiming();
  try{
   expect((await queryService.query(scope,{query:'no authorized hit',mode:'hybrid',topK:1},timing)).results).toEqual([]);
-  expect(search).toHaveBeenCalledTimes(5);expect(searchKeyword).toHaveBeenCalledTimes(5);
-  expect(batches).toHaveLength(5);
+  expect(search).toHaveBeenCalledOnce();expect(searchKeyword).toHaveBeenCalledOnce();
+  expect(batches).toHaveLength(1);
   const candidates=batches.flat();
-  expect(candidates).toHaveLength(2000);
+  expect(candidates).toHaveLength(40);
   expect(new Set(candidates).size).toBe(candidates.length);
-  expect(timing.snapshot()).toMatchObject({recall:{requestedCandidates:3720,stop:'window'},limits:['recall_window']});
+  expect(timing.snapshot()).toMatchObject({recall:{requestedCandidates:40,stop:'window'},limits:['recall_window']});
  }finally{await queryService.close();}
 });

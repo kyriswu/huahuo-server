@@ -3,13 +3,14 @@ import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { createImageInterpretations } from '../image-interpretations/service.js';
 import { ManagedDocumentExtractor } from '../ingestion/document-extraction.js';
+import { parserRequestId } from '../ingestion/parser-task-continuation.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import { StorageService } from '../storage/service.js';
 import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
 import type { TaskEngine, Attempt } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
-import { hash, parserRequestId, terminal, type TaskRow } from '../tasks/model.js';
+import { hash, terminal, type TaskRow } from '../tasks/model.js';
 import { streamHuox, type HuoxContent } from './agent.js';
 import type { StoredStep } from './execution.js';
 import { maxMaterialChars } from './model.js';

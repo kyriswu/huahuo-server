@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,8 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
-import { TaskScheduler } from '../../src/modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { prepareVideoResourceAudio } from '../../src/modules/tasks/video-resource-audio.js';
 import { VideoTranscriptionJobs } from '../../src/modules/tasks/video-transcription-jobs.js';
@@ -30,7 +30,7 @@ const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.T
 const config = loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,DATABASE_POOL_MAX:'1'});
 const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(config);
 const scheduling = poolFor(loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL}));
-const scheduler = new TaskScheduler(scheduling,{ publish: async () => {} });
+const scheduler = createTaskScheduler(scheduling,{ publish: async () => {} });
 const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
 const tasks = new TaskService(api,env.APP_TOKEN_SECRET);
 const createdAssetIds: string[] = [];
@@ -65,7 +65,7 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   createdAssetIds.push(contentAssetId);
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
-  const engine = new TaskEngine(worker,leaseMs,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,video);
+  const engine = createTestTaskEngine(worker, leaseMs, { video: video });
   const claim = async () => (await engine.claim(taskId,randomUUID()))!;
   const expire = () => root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[taskId]);
   const task = async () => (await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[taskId])).rows[0];

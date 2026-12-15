@@ -1,3 +1,4 @@
+import { createTestTaskEngine } from '../support/task-engine.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {randomUUID,createHash} from 'node:crypto';
 import {Redis} from 'ioredis';
@@ -14,7 +15,6 @@ import {validateValues} from '../../src/modules/runtime-settings/registry.js';
 import {ParserExecutionError,DocumentParserMachine,ParserMachineRedis} from '../../src/lib/document-parser-machine/index.js';
 import {ParserMachineIdleMonitor,type MonitorEvents} from '../../src/lib/document-parser-machine/monitor.js';
 import {ProcessingNodeJobs} from '../../src/modules/processing-nodes/jobs.js';
-import {TaskEngine} from '../../src/modules/tasks/engine.js';
 import {AliyunEcsPower,type EcsInstance,type EcsPowerPort} from '../../src/integrations/ecs-power.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
@@ -455,7 +455,7 @@ describe('manual startup: durable tasks, event notifications and mock cloud only
     monitor=new ParserMachineIdleMonitor(machine,subscriber,state.eventsChannel,cfg.idleMs,events);await monitor.start();
    }};
   });
-  const jobs=new ProcessingNodeJobs(workerPool,externalWorker,controlled),engine=new TaskEngine(workerPool,15000,undefined,undefined,undefined,undefined,undefined,jobs);
+  const jobs=new ProcessingNodeJobs(workerPool,externalWorker,controlled),engine=createTestTaskEngine(workerPool, 15000, { node: jobs });
   const streamAbort=new AbortController();
   const describe=vi.spyOn(AliyunEcsPower.prototype,'describe').mockImplementation(async()=>({...instance})),originalFetch=globalThis.fetch;
   const privateRequest=vi.fn();const health=vi.spyOn(globalThis,'fetch').mockImplementation(async(url,options)=>{if(String(url).startsWith(node.baseUrl)){privateRequest();throw Error('PRIVATE_API_NOT_ALLOWED_OUTSIDE');}return originalFetch(url,options);});

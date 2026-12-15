@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
-import { digest } from '../../src/lib/crypto.js';
 import { snapshotForSource } from '../../src/modules/kb/profile.js';
 import { config, env } from '../helpers.js';
 
@@ -34,24 +33,47 @@ describe('knowledge deployment configuration contract', () => {
       || /^(?:MANUAL_TEXT_|RAG_CHILD_|RAG_PARENT_|DOCUMENT_PARSER_|DOCUMENT_EXTRACTION_|TASK_RETRY_|WORKER_CONCURRENCY_)/.test(key))).toBe(false);
   });
 
-  it('keeps prior chunk identities when the asset collection changes', () => {
+  it('uses the business-specific layout and collection for each source', () => {
     const settings = config();
     const asset = snapshotForSource(settings, 'content_asset', 'markdown');
     const document = snapshotForSource(settings, 'file', 'markdown');
     expect(asset.mode).toBe('hybrid');
     expect(document.mode).toBe('keyword');
-    const { accountScope, assetMetadata, indexLayout, pointIdentityHash, ...stableAsset } = asset;
+    const { accountScope, assetMetadata, indexLayout, pointIdentityHash } = asset;
     expect({accountScope,assetMetadata,indexLayout}).toEqual({accountScope:true,assetMetadata:true,indexLayout:'sparse-v1'});
     expect(asset.target.collection).toBe(settings.kb.contentAssetCollection);
     expect(asset.configHash).not.toBe(pointIdentityHash);
-    expect(pointIdentityHash).toBe(digest(JSON.stringify({
-      ...stableAsset, mode: 'content-asset-hybrid',
-      target: { ...asset.target, collection: 'huahuo_kb_note_hybrid_chunks' }, configHash: '',
-    })));
-    expect(document.configHash).toBe(digest(JSON.stringify({
-      ...document, mode: 'document-keyword', configHash: '',
-    })));
+    expect(document.target.collection).toBe(settings.kb.documentCollection);
     expect(snapshotForSource(settings, 'text', 'markdown')).toEqual(document);
+  });
+
+  it.each([['content_asset','sparse-v1'],['file','bm25'],['text','sparse-v1']] as const)(
+    'keeps %s index identities stable under execution tuning (%s)', (sourceType, layout) => {
+      const settings = config();
+      settings.kb.indexLayout = layout;
+      const prior = snapshotForSource(settings, sourceType, 'markdown');
+      const indexing = {batchSize: 3, concurrency: 4, timeoutMs: 12_000, maxRetries: 1};
+      Object.assign(settings.rag, {
+        embeddingBatchSize: indexing.batchSize, indexingConcurrency: indexing.concurrency,
+        embeddingTimeoutMs: indexing.timeoutMs, embeddingMaxRetries: indexing.maxRetries,
+      });
+      const tuned = snapshotForSource(settings, sourceType, 'markdown');
+      expect(tuned.indexing).toEqual(indexing);
+      expect(tuned.configHash).toBe(prior.configHash);
+      expect(tuned.pointIdentityHash ?? tuned.configHash).toBe(prior.pointIdentityHash ?? prior.configHash);
+    },
+  );
+
+  it('changes the identity when the model or document layout changes', () => {
+    const settings = config();
+    const asset = snapshotForSource(settings, 'content_asset', 'markdown');
+    const document = snapshotForSource(settings, 'file', 'markdown');
+    settings.rag.embeddingModel = 'different-model';
+    const newModel = snapshotForSource(settings, 'content_asset', 'markdown');
+    expect(newModel.configHash).not.toBe(asset.configHash);
+    expect(newModel.pointIdentityHash).not.toBe(asset.pointIdentityHash);
+    settings.kb.indexLayout = 'sparse-v1';
+    expect(snapshotForSource(settings, 'file', 'markdown').configHash).not.toBe(document.configHash);
   });
 
   it('uses the configured physical asset collection name and accepts a token over TLS', () => {

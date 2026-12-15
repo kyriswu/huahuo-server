@@ -10,7 +10,8 @@ import { createPositioningInput } from '../basic-positioning/service.js';
 import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
-import { finalizeUnsuccessfulTaskTx } from './reservations.js';
+import { usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
+import { finalizeBusinessFailureTx } from './business-finalization.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
  if(t.kind===positioningKind)return t.error_code!=='POSITIONING_OUTCOME_UNKNOWN';
@@ -113,11 +114,11 @@ export class TaskService {
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
      AND scene_key='content_asset_insight' AND (state='running' OR error_code=$2)`,[t.id,insightOutcomeUnknown])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
-   const managedWaiting=t.state==='waiting_external'&&['rag.document-ingest','text.ingest','content-asset.extract-original','chat.reply'].includes(t.kind);
+   const managedWaiting=t.state==='waiting_external'&&usesParserCallbacks(t.kind);
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';
-   if(next==='cancelled'){await finalizeUnsuccessfulTaskTx(tx,t,{state:'cancelled'});return;}
+   if(next==='cancelled'){await finalizeBusinessFailureTx(tx,t,{state:'cancelled'});return;}
    await tx.query('UPDATE tasks SET state=$2,cancel_requested_at=now(),version=version+1,retryable=false WHERE id=$1',[t.id,next]);
    if(managedWaiting){await tx.query('UPDATE tasks SET available_at=now() WHERE id=$1',[t.id]);await enqueueIntent(tx,t.id);}
    if(managedAsr&&await wakeExternalTaskTx(tx,t))return;

@@ -2,6 +2,8 @@ import type pg from 'pg';
 import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
 import { DomainError, lock, transaction } from '../identity/store.js';
+import type { TaskFailure } from '../tasks/execution.js';
+import type { TaskRow } from '../tasks/model.js';
 import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
@@ -110,4 +112,8 @@ export async function allowPositioningRetry(tx: pg.PoolClient, taskId: string, c
   const cleared = await tx.query(`UPDATE basic_positioning_analyses SET provider_started_at=NULL
     WHERE task_id=$1 AND completed_at IS NULL`, [taskId]);
   return cleared.rowCount === 1;
+}
+
+export async function applyPositioningFailure(tx: pg.PoolClient, task: TaskRow, failure: TaskFailure) {
+  if (failure.state === 'failed' && await allowPositioningRetry(tx, task.id, failure.code)) failure.retryable = true;
 }

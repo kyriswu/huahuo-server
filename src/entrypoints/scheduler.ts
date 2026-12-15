@@ -1,6 +1,7 @@
 import { loadConfig } from '../config/config.js';
 import { createDependencies } from '../plugins/dependencies.js';
-import { TaskScheduler } from '../modules/tasks/scheduler.js';
+import { createTaskScheduler } from '../apps/task-workflows.js';
+import { scheduleChatCleanup } from '../modules/chat/cleanup.js';
 import { QueuePublisher } from '../modules/tasks/publisher.js';
 import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
@@ -15,7 +16,7 @@ const publisher=new QueuePublisher(config);
 const settings=new RuntimeSettings(dependencies.pool!,config);
 let stopping=false,active=false,closingMonitors=false,lastScan=0,lastWarning=0,timer:NodeJS.Timeout|undefined,inflight:Promise<void>|undefined;
 const app=await buildBase({config,dependencies,backgroundHealthy:()=>!stopping&&Date.now()-lastScan<15000,backgroundActive:()=>Number(active)+Number(closingMonitors)});
-const scheduler=new TaskScheduler(dependencies.pool!,publisher,config.instanceId,config.taskRedeliveryMs,app.metrics);
+const scheduler=createTaskScheduler(dependencies.pool!,publisher,config.instanceId,config.taskRedeliveryMs,app.metrics);
 // Keep cloud RPC latency out of the durable task/outbox scan.
 const parserMachine=new ProcessingNodes(dependencies.pool!,config);
 let monitorsClosed:Promise<void>|undefined;
@@ -28,7 +29,11 @@ async function tick(){
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
  try{
   // One validated snapshot for this entire durable task scheduling round.
-  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(()=>scheduler.tick(()=>stopping));}));lastScan=Date.now();
+  const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(async()=>{
+   const result=await scheduler.tick(()=>stopping);
+   await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
+   return result;
+  });}));lastScan=Date.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);
   for(const failure of backlog.recoveryFailures){
    if(failure.code==='TASK_RECOVERY_LOCK_TIMEOUT')

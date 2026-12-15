@@ -55,8 +55,8 @@ export async function persistedPlanState(tx:Pick<pg.Client,'query'>,type:KbSourc
 }
 export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];
+ const statusOnly=read==='status';
  if(build.source_type==='content_asset'){
-  const statusOnly=read==='status';
   const projection=statusOnly ? 'coalesce(octet_length(btrim(p.content_markdown, $3)) > 0, false) AS has_content' : 'p.content_markdown AS content';
   const assetParams=params.slice(0,2);
   if(statusOnly)assetParams.push(sourceBodyTrimCharacters);
@@ -79,11 +79,12 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   if(!row)throw new DomainError(404,'RAG_DOCUMENT_NOT_FOUND');
   return {revision:row.revision??'',uri:row.uri,deleted:!!row.deleted_at||!row.active,format:'markdown'};
  }
- const row=(await tx.query(`SELECT j.content_hash AS revision,j.raw_content AS content FROM text_ingestion_jobs j
+ const projection=statusOnly?'':',j.raw_content AS content';
+ const row=(await tx.query(`SELECT j.content_hash AS revision${projection} FROM text_ingestion_jobs j
  JOIN workspaces w ON w.id=j.workspace_id AND w.user_id=j.created_by AND w.state='ready' JOIN users u ON u.id=w.user_id AND u.status='active' AND u.deleted_at IS NULL
  WHERE j.id=$1 AND j.created_by=$2 AND j.workspace_id=$3 ${lock?'FOR UPDATE OF j':''}`,params)).rows[0];
  if(!row)throw new DomainError(404,'TEXT_INGESTION_NOT_FOUND');
- return {revision:row.revision??'',content:row.content??'',deleted:false,format:'markdown'};
+ return {revision:row.revision??'',...(statusOnly?{}:{content:row.content??''}),deleted:false,format:'markdown'};
 }
 export async function sourceContent(pool:pg.Pool,config:AppConfig,build:KbBuild,signal?:AbortSignal):Promise<KbSource>{
  signal?.throwIfAborted();
