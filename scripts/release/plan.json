@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261215-separate-admin-document-navigation",
-  "baseRevision": "1ccecae8555a933e38bd6ca295981231ea2abe43",
+  "id": "20261215-admin-document-default-list",
+  "baseRevision": "93a85bd9a01a73b3b4b64f3fd091df54a32b4dce",
   "services": [
     "admin"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "调整 Admin 导航和页面归属。"
+      "reason": "读取现有任务与文件名投影，提供默认列表和可选筛选。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "语音转写与文档解析各用独立页面。管理后台桌面侧栏并列显示两个入口，移动端提供独立入口。",
-    "steps": "更新 Admin，验证文档解析页面按用户 ID 查询，以及语音转写栏只显示自己的两个子页面。",
-    "recovery": "用基准 Admin 镜像恢复导航。"
+    "impact": "Admin 文档解析默认显示按提交时间倒序的最近 50 条记录，支持用户 ID、状态和提交时间筛选。",
+    "steps": "更新 Admin，验收默认列表和筛选。核对测试 API 健康。",
+    "recovery": "用基准 Admin 镜像恢复列表行为。"
   },
   "smoke": "health"
 }
