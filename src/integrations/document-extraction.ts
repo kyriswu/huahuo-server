@@ -6,7 +6,7 @@ import { assertCompleteExtractionConfig } from '../config/document-extraction.js
 import type { ParserContext } from '../lib/document-parser-machine/index.js';
 import { ServiceHttpClient, ServiceHttpError, readJsonResponse } from './http-client.js';
 import { ParserExecutionError,ParserExecutionDeferred } from '../lib/document-parser-machine/index.js';
-import {inputImages} from '../lib/markdown-images.js';
+import {inputImages, type InputImage} from '../lib/markdown-images.js';
 
 export interface FileContext { source_resource_id: string; parse_run_id: string }
 export interface ExtractionFile { url: string; fileName: string; mimeType: string;source_resource_id?:string;parse_run_id?:string; }
@@ -29,27 +29,39 @@ export class DocumentExtractionError extends ParserExecutionError {
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-function imageReferences(content:string):string[]{
-  try{
-    const images=inputImages(content);
-    if(images.some(image=>image.kind!=='kbimage'))protocol();
-    return images.map(image=>image.url.slice('asset://'.length));
-  }catch{protocol();}
+function resultImages(content: string): InputImage[] {
+  try { return inputImages(content); } catch { return protocol(); }
 }
+function literalImageExamples(content: string, images: readonly InputImage[]): string {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const { nodeStart, nodeEnd } of images) {
+    if (nodeStart < offset) protocol();
+    const literal = content.slice(nodeStart, nodeEnd)
+      .replace(/[&!<>[\]\\`*_]/gu, char => `&#${char.charCodeAt(0)};`);
+    parts.push(content.slice(offset, nodeStart), literal);
+    offset = nodeEnd;
+  }
+  parts.push(content.slice(offset));
+  return parts.join('');
+}
+
 function protocol():never { throw new DocumentExtractionError('DOCUMENT_EXTRACTION_RESPONSE_INVALID', 'settled'); }
-export function validateExtractionResponse(value: unknown, contexts: readonly (FileContext|null)[], allowEmpty=false): ExtractionResponse {
+export function validateExtractionResponse(value: unknown, contexts: readonly (FileContext|null)[], nativeOriginal=false): ExtractionResponse {
   const body = object(value), summary = object(body.summary);
-  if (!Array.isArray(body.errors) || !Array.isArray(body.results) || summary.inputs !== contexts.length) protocol();
-  if (summary.results !== body.results.length || summary.errors!==body.errors.length) protocol();
+  const { errors, results } = body;
+  if (!Array.isArray(errors) || !Array.isArray(results) || summary.inputs !== contexts.length) protocol();
+  if (summary.results !== results.length || summary.errors!==errors.length) protocol();
   const covered=new Set<number>();
-  for(const rawError of body.errors){const error=object(rawError);if(typeof error.index!=='number'||!Number.isInteger(error.index)||error.index<0||error.index>=contexts.length)protocol();covered.add(error.index);}
-  body.results.forEach((raw: unknown) => {
+  for(const rawError of errors){const error=object(rawError);if(typeof error.index!=='number'||!Number.isInteger(error.index)||error.index<0||error.index>=contexts.length)protocol();covered.add(error.index);}
+  let rewritten: ExtractionResponse | undefined;
+  results.forEach((raw: unknown, position: number) => {
     const doc = object(raw),i=doc.input_index;
     if(typeof i!=='number'||!Number.isInteger(i)||i<0||i>=contexts.length||covered.has(i)||typeof doc.content!=='string')protocol();
     covered.add(i);const context=contexts[i]!;
     if(context===null)return; // Independent image OCR keeps its existing response semantics.
     if (doc.source_resource_id !== context.source_resource_id || doc.parse_run_id !== context.parse_run_id
-      || doc.content_format !== 'kb-markdown-v1' || typeof doc.content !== 'string' || (!allowEmpty && !doc.content.trim()) || !Array.isArray(doc.images)) protocol();
+      || doc.content_format !== 'kb-markdown-v1' || typeof doc.content !== 'string' || (!nativeOriginal && !doc.content.trim()) || !Array.isArray(doc.images)) protocol();
     const kb = object(doc.kb), receipts = kb.uploaded_resources;
     if (!Array.isArray(receipts)) protocol();
     const ids = new Map<string, UploadedResource>();
@@ -71,8 +83,17 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
       if (!receipt || image.uuid !== image.resource_id || image.sha256 !== receipt.sha256 || image.bytes !== receipt.bytes || image.mime_type !== receipt.mime_type) protocol();
       if (['data', 'base64', 'data_base64', 'bytes_array', 'path', 'file_path', 'local_path', 'container_path'].some(key => key in image)) protocol();
     }
-    // Preserve Markdown/merged-table HTML and KB tags exactly; only verify image references.
-    for (const id of imageReferences(doc.content)) if (!ids.has(id)) protocol();
+    const images = resultImages(doc.content);
+    const examples = images.filter(image => image.kind !== 'kbimage');
+    for (const image of images) {
+      if (image.kind === 'kbimage' && !ids.has(image.url.slice('asset://'.length))) protocol();
+    }
+    if (examples.length) {
+      // A native PDF can contain printed Markdown image syntax alongside exported images.
+      if (!nativeOriginal || doc.mime_type !== 'application/pdf') protocol();
+      rewritten ??= { ...(value as ExtractionResponse), results: [...results] };
+      rewritten.results[position] = { ...doc, input_index: i, content: literalImageExamples(doc.content, examples) };
+    }
     if (Array.isArray(kb.blocks)) for (const rawBlock of kb.blocks) {
       const block = object(rawBlock);
       if (block.source_resource_id !== context.source_resource_id || block.parse_run_id !== context.parse_run_id) protocol();
@@ -80,7 +101,7 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
     }
   });
   if(covered.size!==contexts.length)protocol();
-  return value as ExtractionResponse;
+  return rewritten ?? value as ExtractionResponse;
 }
 
 // Docling accepts the original as a multipart file. Stream it from pinned storage

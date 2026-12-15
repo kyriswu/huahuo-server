@@ -66,8 +66,9 @@ export class ManagedDocumentExtractor {
   private async saveState(tx:pg.PoolClient,a:Pick<Attempt,'task'>,state:ParseState){
     const external=state.phase==='intent'?'unknown':['job','cancelling'].includes(state.phase)?'submitted':'none';
     const reference=state.phase==='bound'?state:{...state,admissionWait:undefined};
-    await tx.query('UPDATE tasks SET external_state=$2,external_reference=$3 WHERE id=$1',
-      [a.task.id,external,encodeDocumentReference(reference)]);
+    await tx.query(`UPDATE tasks SET external_state=$2,external_reference=$3,
+      pending_document_node_id=CASE WHEN $4 THEN pending_document_node_id ELSE NULL END WHERE id=$1`,
+      [a.task.id,external,encodeDocumentReference(reference),state.phase==='bound']);
   }
   private async setState(a:Attempt,state:ParseState){await transaction(this.pool,async tx=>{await this.fence(tx,a);await this.saveState(tx,a,state);});}
   private async cancellationRequested(tx:Pick<pg.PoolClient,'query'>,a:Attempt){return Boolean((await tx.query('SELECT cancel_requested_at FROM tasks WHERE id=$1',[a.task.id])).rows[0]?.cancel_requested_at);}
@@ -336,7 +337,7 @@ export class ManagedDocumentExtractor {
       throw error;
     }
     const state:ParseState=resume||previous?.phase==='bound'?previous!:{phase:'bound',requestId:`${a.task.id}:parse:${a.attempt}`,fingerprint,startedAt:Date.now(),...(previous?.phase==='failed'?{retryFrom:previous.requestId}:{})};
-    // Persist admission identity before assignment/startup so redelivery cannot select a second machine.
+    // Existing bound attempts keep their request identity and any assignment.
     if(!resume&&previous?.phase!=='bound')await this.setState(a,state);
     let providerFailure:DocumentExtractionError|undefined;
     let businessFailure: ReturnType<typeof preparationFailure>;

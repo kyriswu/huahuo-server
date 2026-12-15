@@ -9,11 +9,12 @@ import { assertCreateTextIngestionInput, assertUpdateTextIngestionInput } from '
 import { CreateTextIngestionSchema, UpdateTextIngestionSchema, TextIngestionJobSchema } from './schemas.js';
 import type { TextIngestionService } from './service.js';
 import type { StorageService } from '../storage/service.js';
+import type { RagImageLinks } from '../rag/image-links.js';
 import type { TextIngestionJob } from './types.js';
-import { textImageViews } from './image-view.js';
+import { textFileImageView, textImageViews } from './image-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 
-export function registerTextIngestionRoutes(app: FastifyInstance, service: TextIngestionService, storage: StorageService): void {
+export function registerTextIngestionRoutes(app: FastifyInstance, service: TextIngestionService, storage: StorageService, imageLinks: RagImageLinks): void {
   const path = '/api/v1/text-ingestions';
   const params = Type.Object({ id: Id }, Strict), empty = Type.Object({}, Strict);
   const errors = { 400: ErrorSchema, 401: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 412: ErrorSchema, 413: ErrorSchema, 428: ErrorSchema, 503: ErrorSchema };
@@ -26,8 +27,14 @@ export function registerTextIngestionRoutes(app: FastifyInstance, service: TextI
   app.get(path, { preHandler: guard, schema: { querystring: Type.Object({ limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })), before: Type.Optional(Id) }, Strict),
     response: { 200: Envelope(Type.Object({ items: Type.Array(TextIngestionJobSchema), nextCursor: Type.Union([Id, Type.Null()]) }, Strict)), ...errors } },
   }, async req => { const result = await service.list(scope(req), req.query as { limit?: number; before?: string }); return success({ ...result, items: await textImageViews(storage, scope(req), result.items) }, req.id); });
-  app.get<{ Params: { id: string } }>(`${path}/:id`, { preHandler: guard, schema: { params, querystring: empty, response: { 200: Envelope(TextIngestionJobSchema), ...errors } } },
-    async (req, reply) => { const result = await service.get(scope(req), req.params.id); reply.header('ETag', result.etag); return success(await view(req, result.data), req.id); });
+  app.get<{ Params: { id: string } }>(`${path}/:id`, { preHandler: guard, schema: { params, querystring: empty,
+    description: '读取导入详情。文件导入成功后，正文中的图片使用请求时签发的 15 分钟链接。',
+    response: { 200: Envelope(TextIngestionJobSchema), ...errors } } },
+    async (req, reply) => {
+      const result = await service.get(scope(req), req.params.id);
+      reply.header('ETag', result.etag);
+      return success(await textFileImageView(imageLinks, scope(req), await view(req, result.data)), req.id);
+    });
   app.patch<{ Params: { id: string } }>(`${path}/:id`, { bodyLimit: EDITABLE_MARKDOWN_BODY_LIMIT, preValidation: async (req, reply) => { await guard(req, reply); assertUpdateTextIngestionInput(req.body, EDITABLE_MARKDOWN_MAX_CHARS); },
     schema: { params, body: UpdateTextIngestionSchema, querystring: empty, response: { 200: Envelope(TextIngestionJobSchema), ...errors } },
   }, async req => {

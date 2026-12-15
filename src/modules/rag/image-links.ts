@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { addAbortSignal } from 'node:stream';
 import type { AppConfig } from '../../config/config.js';
 import { DOCUMENT_ASSET_MANIFEST_MAX_BYTES } from '../../config/document-extraction.js';
+import { kbImages, renderKbImages, type KbImage } from '../../lib/kb-images.js';
 import { assertScope, transaction, type Scope } from '../identity/store.js';
 import type { StorageService } from '../storage/service.js';
 import { TextIngestionSourceType } from '../text-ingestion/types.js';
@@ -15,6 +16,22 @@ const imageUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-
  * Signing is local. No original image is read, downloaded, or sent to a model. */
 export class RagImageLinks {
   constructor(private readonly pool: pg.Pool, private readonly config: AppConfig, private readonly storage: StorageService) {}
+
+  /** Build a response view of an authorized source using its current parse receipts. */
+  async renderMarkdown(scope: Scope, source: Omit<RagImageRequest, 'resourceId'>, markdown: string): Promise<string> {
+    let images: KbImage[];
+    try { images = kbImages(markdown); }
+    catch { return markdown; } // A partial fragment can end inside a canonical image node.
+    if (!images.length) return markdown;
+    const requests = images.map(({ resourceId }) => ({ ...source, resourceId }));
+    const links = await this.resolve(scope, requests);
+    const urls = new Map<string, string>();
+    for (const request of requests) {
+      const link = links.get(ragImageKey(request));
+      if (link) urls.set(request.resourceId, link.url);
+    }
+    return renderKbImages(markdown, images, urls);
+  }
 
   private async sign(receipt: Pick<UploadedResource, 'bucket' | 'object_key' | 'mime_type'>): Promise<RagImageLink | undefined> {
     const oss = this.config.storageAliyunOss;
@@ -73,7 +90,8 @@ export class RagImageLinks {
       },budget);
       for (const row of rows) {
         budget?.signal.throwIfAborted();
-        const group = texts.filter(image => image.sourceId === row.id && image.workspaceId === row.workspace_id && image.sourceRevision === row.content_hash);
+        const group = texts.filter(image => image.sourceId === row.id && image.sourceRevision === row.content_hash
+          && (image.workspaceId === undefined || image.workspaceId === row.workspace_id));
         if (!group.length) continue;
         if (row.source_type === TextIngestionSourceType.MANUAL_INPUT) {
           const pinned = new Set(row.image_resource_ids), selected = group.filter(image => pinned.has(image.resourceId));

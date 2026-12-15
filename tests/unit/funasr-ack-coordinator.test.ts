@@ -51,8 +51,8 @@ function fixture(startupTimeoutMs = 1000) {
     name: 'document', readCapacity: documentReady, startupTimeoutMs: startupTimeoutMs * 2, report: documentReport,
     store: { ...store, read: async () => ({ ...state, ...documentReadiness }), counts: async () => ({ ...documentTasks }) },
   };
-  const coordinator = (shared = false) => new AckNodePoolCoordinator(pool, shared ? [asr, document] : [asr],
-    { idleMs: 300_000 }, logger, () => now);
+  const coordinator = (shared = false, options: Partial<ConstructorParameters<typeof AckNodePoolCoordinator>[2]> = {}) =>
+    new AckNodePoolCoordinator(pool, shared ? [asr, document] : [asr], { idleMs: 300_000, ...options }, logger, () => now);
   return {
     tasks, documentTasks, snapshot, pool, ready, documentReady, logger, coordinator, report, documentReport,
     state: () => state, documentState: () => ({ ...state, ...documentReadiness }),
@@ -62,6 +62,67 @@ function fixture(startupTimeoutMs = 1000) {
 }
 
 describe('FunASR ACK node pool coordination', () => {
+  it('rechecks useful demand after an elastic start fails and respects the cooldown', async () => {
+    const f = fixture();
+    const shouldStart = vi.fn(async () => true);
+    const coordinator = f.coordinator(false, { shouldStart, startRetryMs: 180_000 });
+    f.pool.setDesiredSize.mockRejectedValueOnce(new Error('no capacity'));
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    f.advance(179_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    shouldStart.mockResolvedValue(false);
+    f.advance(1000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    expect(f.state().desiredOperation).toBeNull();
+  });
+
+  it('retracts an unallocated elastic request after startup expires and demand is gone', async () => {
+    const f = fixture(60_000);
+    const shouldStart = vi.fn(async () => true);
+    const coordinator = f.coordinator(false, { shouldStart, startRetryMs: 180_000 });
+    await coordinator.collect();
+    f.snapshot.state = 'active';
+
+    f.advance(60_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined]]);
+
+    shouldStart.mockResolvedValue(false);
+    f.snapshot.state = 'scaling';
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+
+    f.snapshot.state = 'active';
+    await Promise.all([coordinator.collect(), f.coordinator(false, { shouldStart }).collect()]);
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined], [0, undefined]]);
+    f.finishResize();
+    await coordinator.collect();
+    expect(f.state()).toMatchObject({ startedAt: null, desiredOperation: null, readyAt: null });
+  });
+
+  it('waits for fresh observations before retrying a lost cancellation of an unallocated target', async () => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator();
+    f.snapshot.desiredSize = 1;
+    await coordinator.collect();
+    f.advance(60_000);
+    f.pool.setDesiredSize.mockResolvedValueOnce(undefined);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[0, undefined]]);
+
+    f.advance(60_000);
+    await coordinator.collect();
+    f.advance(14_999);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(1);
+    f.advance(1);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[0, undefined], [0, undefined]]);
+  });
+
   it('reports standby, unconfirmed requests and readiness from the reconciled pool and task counts', async () => {
     const f = fixture(60_000);
     const coordinator = f.coordinator();
