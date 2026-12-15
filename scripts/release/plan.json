@@ -1,16 +1,15 @@
 {
   "version": 1,
-  "id": "20261215-document-slots",
-  "baseRevision": "11596a8228e5a247513f9849963384715e0749a9",
+  "id": "20261215-document-admission",
+  "baseRevision": "6af1b3ecc3caaa2e42072e94ae2f4f49285d803b",
   "services": [
     "worker",
-    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261215-document-slots/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261215-document-admission/verify-db.sql",
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -38,9 +37,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "回收文档解析占用并限制异常任务只占自己的名额。沿用现有任务队列、任务引用和回调。",
-    "steps": "核对现有数据库角色权限，滚动更新 Worker、Scheduler、API、Admin，检查测试 API 和 H5。",
-    "recovery": "核对发布回执和各角色镜像，按测试环境既有恢复流程处理。"
+    "impact": "业务停止时按原解析请求结算。冷启动与排队各用现有预算，不改数据库结构或任务投递资格。",
+    "steps": "核对原有角色权限，依序滚动 Worker、API、Admin，检查测试 API 和 H5。",
+    "recovery": "核对逐角色镜像及占用，优先向前恢复。回退 Worker 前确认新版本记录的中止请求已结算。"
   },
   "smoke": "health"
 }

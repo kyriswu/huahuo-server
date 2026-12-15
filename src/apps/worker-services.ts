@@ -28,7 +28,7 @@ import { prepareAudioObject, type AudioPreparationInput } from '../modules/tasks
 import { audioPreparationJob, audioPreparationQueue } from '../modules/tasks/audio-preparation.js';
 import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../modules/tasks/business-finalization.js';
 import { TaskEngine } from '../modules/tasks/engine.js';
-import type { ExternalTaskExecutor, TaskHandler } from '../modules/tasks/execution.js';
+import type { ExternalTaskExecutor } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
 import { TextIngestionJobs } from '../modules/text-ingestion/jobs.js';
@@ -36,10 +36,10 @@ import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
 import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../modules/voiceprint/jobs.js';
 import type { Dependencies } from '../plugins/dependencies.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
-import { bindWorkerTasks, type BindWorkerTasks } from './worker-task-bindings.js';
+import { bindWorkerTasks, type BindWorkerTasks, type WorkerTaskExecutors } from './worker-task-bindings.js';
 
 interface WorkerServices {
-  rag: { execute: TaskHandler; close(): Promise<void> };
+  rag: NonNullable<WorkerTaskExecutors['rag']> & { close(): Promise<void> };
   storage?: StoragePort;
   billing?: BillingService;
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> };

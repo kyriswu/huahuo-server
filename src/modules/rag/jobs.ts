@@ -42,7 +42,7 @@ async function readCanonicalBytes(stream: Readable): Promise<Uint8Array> {
 
 export class RagIngestionJobs {
   private readonly versions: RagIngestionRepository;
-  private readonly extractor:ManagedDocumentExtractor;
+  readonly extractor:ManagedDocumentExtractor;
   constructor(readonly pool: pg.Pool, readonly config: AppConfig, readonly storage: StoragePort, private readonly dependencies:{analyze?:typeof analyzeDocumentStructure;kb?:KbDependencies}={}) {
     this.versions = new RagIngestionRepository(pool,config);
     this.extractor=new ManagedDocumentExtractor(pool,config,storage);
@@ -63,8 +63,10 @@ export class RagIngestionJobs {
     }
     if(version.task_id!==attempt.task.id)throw new RagJobError('RAG_STALE_ATTEMPT','Source task changed');
     if(version.deleted_at||(!version.active&&version.status!=='SUCCEEDED')){
-      const parser=(version.processing_snapshot as FileProcessingSnapshot|null)?.parser;
-      if(parser&&await this.extractor.pending(attempt))await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},parser,async()=>{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');});
+      if(await this.extractor.pending(attempt)){
+        if(version.deleted_at)throw new RagJobError('RAG_INGESTION_NOT_FOUND','Document was deleted');
+        throw supersededVersion();
+      }
       await this.cleanupVersion(attempt,version.id);
       if(!version.deleted_at)throw supersededVersion();
       return {digest:version.content_hash??version.id,bytes:0};

@@ -25,15 +25,16 @@ export class DocumentAckNodePoolStore extends AckNodePoolStore {
 
   // The assignment already exists. Once it has seen a ready pool under the same
   // lock as scale-down, its unfinished receipt will keep that pool alive.
-  async available(): Promise<boolean> {
+  async admission(): Promise<'ready' | 'starting' | 'contended'> {
     return transaction(this.pool, async client => {
-      if (!await this.tryLockTransaction(client)) return false;
+      if (!await this.tryLockTransaction(client)) return 'contended';
       const state = await this.read(client);
-      if (!state.readyAt || state.desiredOperation !== null) return false;
+      if (!state.readyAt || state.desiredOperation !== null) return 'starting';
       if (state.idleSince) await this.markBusy(client);
-      return true;
+      return 'ready';
     });
   }
+  async available() { return await this.admission() === 'ready'; }
 }
 
 export function documentAckWorkload(pool: pg.Pool, config: AppConfig, ack: DocumentAckConfig,

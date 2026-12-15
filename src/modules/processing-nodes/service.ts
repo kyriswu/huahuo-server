@@ -153,7 +153,10 @@ export class ProcessingNodes {
   }
   catch(error){
    if(error instanceof ParserMachineError&&error.code==='DOCUMENT_PARSER_QUEUE_FULL'){
-    if(input.step)throw new ParserExecutionDeferred('admitting',3000);
+    if(input.step){
+     if(powerOnly)throw new ParserExecutionDeferred('admitting',3000);
+     throw ParserExecutionDeferred.waitingFor('queue-full',node.queueSeconds*1000);
+    }
     await this.settle(input.requestId);
    }
    throw error;
@@ -168,7 +171,9 @@ export class ProcessingNodes {
  private async waitForAck(node:ProcessingNode,input:ParserRequest){
   const store=new DocumentAckNodePoolStore(this.pool,node.ackPool!,node.id);
   if(input.step){
-   if(!await store.available())throw new ParserExecutionDeferred('admitting',3000);
+   const admission=await store.admission();
+   if(admission==='starting')throw ParserExecutionDeferred.waitingFor('startup',node.startupSeconds*1000);
+   if(admission==='contended')throw ParserExecutionDeferred.waitingFor('capacity',node.queueSeconds*1000);
    return;
   }
   const deadline=AbortSignal.timeout(node.startupSeconds*1000);
@@ -184,7 +189,7 @@ export class ProcessingNodes {
  async acknowledgeSettled(input:ParserRequest,db:Pick<pg.PoolClient,'query'>=this.pool){
   const row=(await db.query('SELECT settled,snapshot FROM processing_node_assignments WHERE request_id=$1',[input.requestId])).rows[0];if(row?.settled)return;
   if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');
-  const runtime=await this.runtime(row.snapshot as ProcessingNode,input.readiness!=='instance');
+  const runtime=await this.runtime(row.snapshot as ProcessingNode,false);
   await runtime.machine.acknowledgeSettled(input);
   await db.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[input.requestId]);
   return row.snapshot as ProcessingNode;

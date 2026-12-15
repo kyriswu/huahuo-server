@@ -107,7 +107,7 @@ export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope,
 }
 
 export class AssetFileExtractionJobs {
-  private readonly extractor: ManagedDocumentExtractor;
+  readonly extractor: ManagedDocumentExtractor;
   private readonly imageStorage: StorageService;
   private readonly images: ReturnType<typeof createImageInterpretations>;
   constructor(private readonly pool: pg.Pool, private readonly config: AppConfig, private readonly storage: StoragePort,

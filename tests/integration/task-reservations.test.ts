@@ -259,18 +259,19 @@ it('a broken reservation cannot roll back a healthy task or stop dispatch', asyn
 it('walks past a full page of bad tasks without starving a later recoverable task', async () => {
   const bad = await fixture({state:'running',attempt:3});
   const ids:string[]=[];
-  // All bad fixtures intentionally have a dangling reservation only in this ephemeral DB.
+  // Put this page and its successor before other expired tasks in the shared isolated DB.
   const missing = randomUUID();
   for(let n=0;n<50;n++){
     const id=randomUUID();ids.push(id);
     await root.query(`INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state,attempt_no,max_attempts,reservation_id,updated_at)
       SELECT gen_random_uuid()::text,$1,user_id,workspace_id,kind,queue,'running',3,3,$3,$4 FROM tasks WHERE id=$2`,
-    [id,bad.id,n===0?missing:randomUUID(),new Date(Date.now()-100000+n)]);
+    [id,bad.id,n===0?missing:randomUUID(),new Date(Date.UTC(1800,0,1,0,0,0,n))]);
   }
   const good=await fixture({state:'running',attempt:3});
+  await root.query("UPDATE tasks SET updated_at='1800-01-02' WHERE id=$1",[good.id]);
   const scanner=createTaskScheduler(schedulerPool,{publish:async()=>{}});
   try{
-    expect((await scanner.recover()).failures).toHaveLength(50);
+    expect((await scanner.recover()).failures.map(({taskId})=>taskId)).toEqual(ids);
     expect((await snapshot(good)).task.state).toBe('running');
     await scanner.recover();
     expect(await snapshot(good)).toMatchObject({task:{state:'failed'},reservation:{status:'released'},releases:1});
