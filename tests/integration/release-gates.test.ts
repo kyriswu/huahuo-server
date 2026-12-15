@@ -278,14 +278,31 @@ describe('release database gates on real isolated PostgreSQL', () => {
     dbUrl.pathname = `/${database}`;
     const config = loadConfig('migrate', { DATABASE_URL: dbUrl.href, APP_ENV: 'test',
       REDIS_KEY_PREFIX: `test-cutover-${ownedRun}`, REDIS_QUEUE_URL: redisUrl.href });
-    const baseline = await mkdtemp(join(tmpdir(), 'huahuo-queue-reset-'));
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-queue-reset-'));
+    const baseline = join(candidate, 'baseline'), migrations = join(candidate, 'migrations');
+    const id = 'worker-queue-isolation';
+    const changes = `scripts/release/changes/${id}`;
+    const preflightSql = `${changes}/preflight-db.sql`, verifySql = `${changes}/verify-db.sql`;
     const redis = new Redis(redisUrl.href);
     const old = new Queue('content', { prefix: config.queuePrefix, connection: redis });
     const other = new Queue('content', { prefix: `other-${ownedRun}`, connection: redis });
     const replacement = new Queue('indexing', { prefix: config.queuePrefix, connection: redis });
-    const maintenance = { root, expectedPending: [52], maintenance: true };
+    const maintenance = { root: candidate, expectedPending: [52], maintenance: true };
     try {
-      for (const file of files.filter(file => file.version <= 51)) await writeFile(join(baseline, file.name), file.sql);
+      await mkdir(baseline);
+      await mkdir(migrations);
+      await mkdir(join(candidate, changes), { recursive: true });
+      for (const file of files.filter(file => file.version <= 52)) {
+        await writeFile(join(migrations, file.name), file.sql);
+        if (file.version <= 51) await writeFile(join(baseline, file.name), file.sql);
+      }
+      for (const path of [preflightSql, verifySql]) await writeFile(join(candidate, path), await readFile(path));
+      const fixturePlan: ReleasePlan = { ...plan, id,
+        database: { migrations: ['0052_isolate_worker_queues.sql'], preflightSql, verifySql,
+          dataChange: { mode: 'inline', reason: 'Apply the five Worker queues.' } },
+        compatibility: { database: false, api: true, tasks: false, configuration: false },
+        rollout: { mode: 'maintenance', impact: 'Replace the Worker queues.', steps: 'Drain writers.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
       await migrate(config, baseline);
       const fixturePool = poolFor(config);
       const task = randomUUID(), user = randomUUID();
@@ -297,7 +314,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
         await old.add('deliver', {}, { jobId: task });
         await other.add('deliver', {}, { jobId: task });
         await replacement.add('deliver', {}, { jobId: task });
-        await expect(checkReleaseHistory(config, await readReleasePlan(root), root))
+        await expect(checkReleaseHistory(config, await readReleasePlan(candidate), candidate))
           .resolves.toMatchObject({ current: 51, pending: [52] });
         await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({ code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE' });
         expect(await old.getJob(task)).toBeDefined();
@@ -318,11 +335,11 @@ describe('release database gates on real isolated PostgreSQL', () => {
           (SELECT "values" ? 'tasks.concurrency.content' FROM runtime_configuration) AS kept_setting`, [user,task]);
         expect(rows).toEqual([{ kept_user: true, kept_task: false, kept_setting: false }]);
       } finally { await verifyPool.end(); }
-      await expect(verifyReleaseDatabase(config, await readReleasePlan(root), root)).resolves.toMatchObject({ current: 52 });
+      await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 52 });
     } finally {
       await Promise.all([old.close(), other.close(), replacement.close()]);
       redis.disconnect();
-      await rm(baseline, { recursive: true, force: true });
+      await rm(candidate, { recursive: true, force: true });
     }
   }, 25000);
 

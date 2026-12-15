@@ -1,10 +1,9 @@
 import { insertFixtureUser } from './jwt-fixture.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -373,19 +372,25 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
 
   it.each(['publish failure', 'drain', 'time budget'] as const)('stops additional dispatch on %s and releases the current delivery lease', async reason => {
     const ids = await pendingMaintenanceTasks(30);
+    const fixtureIds = new Set<string>(ids);
     let stopping = false;
+    let now = 0;
     let publishes = 0;
     const interrupted = createTaskScheduler(schedulerPool, {
       async publish(delivery) {
+        // A different queue can get a turn in the shared isolated database.
+        if (!fixtureIds.has(delivery.task_id)) return publisher.publish(delivery);
         publishes++;
         if (publishes === 21 && reason === 'publish failure') throw new Error('Fixture Redis write failed');
         await publisher.publish(delivery);
         if (publishes === 21 && reason === 'drain') stopping = true;
-        if (publishes === 21 && reason === 'time budget') await delay(1050);
+        if (publishes === 21 && reason === 'time budget') now = 1050;
       },
     });
 
-    await interrupted.tick(() => stopping);
+    const clock = reason === 'time budget' ? vi.spyOn(performance, 'now').mockImplementation(() => now) : undefined;
+    try { await interrupted.tick(() => stopping); }
+    finally { clock?.mockRestore(); }
 
     const { rows: [counts] } = await root.query(`SELECT
       count(*) FILTER (WHERE status='sent')::int AS sent,

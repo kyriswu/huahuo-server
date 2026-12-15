@@ -177,7 +177,7 @@ describe('single document parser coordination: real isolated Redis, mock ECS/HTT
     expect(await s.state.claim(sha(active.requestId), 'dead-active')).toBe(true); await expire(s.state, active);
     await age(s.state);
     expect(await s.machine.tick()).toBe('busy'); expect((await s.state.status())?.uncertain).toBe(1);
-    await expect(s.other.withDocumentParser(request(), async () => 'bad')).rejects.toMatchObject({ code: 'DOCUMENT_PARSER_UNCERTAIN' });
+    await expect(s.other.withDocumentParser({...request(),step:true}, async () => 'bad')).rejects.toMatchObject({ phase: 'admitting' });
     expect(s.cloud.stops).toBe(0);
     await s.machine.acknowledgeSettled(active); expect((await s.state.status())?.active).toBe(0);
   });
