@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-asr-original-audio",
-  "baseRevision": "3bdc104569de9063b97732de467c759012a0b2b1",
+  "baseRevision": "630c8ce6f506596a80f8d01756c5c2993c403585",
   "services": [
     "worker",
     "api-server"
@@ -33,7 +33,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "Worker 对提交前确认失效的原音结案并释放预留积分。API 根据已有错误字段和原音引用返回重试资格。",
-    "steps": "核对 0049 账本及现有任务表权限，依次更新 Worker 和 API，完成测试入口冒烟检查。",
+    "steps": "核对 0050 账本及现有任务表权限，依次更新 Worker 和 API，完成测试入口冒烟检查。",
     "recovery": "保留当前迁移和队列，按最近成功记录恢复 Worker 和 API 镜像。"
   },
   "smoke": "health"
