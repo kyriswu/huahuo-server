@@ -787,6 +787,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
  it('adds a separate CPU node only for useful backlog and drains its assigned documents before release',async()=>{
   const primaryOrigin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const elasticOrigin='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
+  const asrOrigin='http://funasr-cpu.ns-applications.svc.cluster.local:8000';
+  const clusterId='c'+randomUUID().replaceAll('-',''),primaryPoolId='np'+randomUUID().replaceAll('-','');
   const events: string[]=[];
   let clock=Date.now();
   const cloud=(label:string)=>{
@@ -804,6 +806,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const access: { path: string; method?: string; origin: string }[]=[];
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
    const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin===asrOrigin){
+    expect(url.pathname).toBe('/readyz');
+    return Response.json({status:'ready',device:'cpu',max_concurrency:4},{status:primaryCloud.ready?200:503});
+   }
    const endpoint=endpoints.get(url.origin);
    if(!endpoint)return fetchLocal(input,init);
    if(url.pathname==='/ready')return new Response(null,{status:endpoint.ready?200:503});
@@ -818,21 +824,26 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const s=await setup('async','pending',false,true,{
     PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
     PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
-    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
-    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:clusterId,
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:primaryPoolId,
     PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
     PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:primaryOrigin,PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL:elasticOrigin,
     PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES:'2',PROCESSING_NODE_DOCUMENT_ACK_NODE_STARTUP_ESTIMATE_SECONDS:'60',
     PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+    FUNASR_COMPUTE_PROVIDER:'ack-cpu',FUNASR_ACK_SCALING_ENABLED:'true',FUNASR_ACK_REGION_ID:'cn-beijing',
+    FUNASR_ACK_CLUSTER_ID:clusterId,FUNASR_ACK_NODE_POOL_ID:primaryPoolId,FUNASR_ACK_BASE_URL:asrOrigin,
+    FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),
+    FUNASR_API_TOKEN:'fixture-token',FUNASR_IDLE_MS:'1000',
    });
    try{
     const ack=s.workerConfig.processingNodes.documentAck!,elasticConfig=ack.elastic!.node;
     const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
     const elasticStore=new DocumentAckNodePoolStore(s.workerPool,elasticConfig,elasticConfig.nodeId,false);
-    const deps={documentAckNodePool:primaryCloud,elasticDocumentAckNodePool:elasticCloud,ackNow:()=>clock};
+    const deps={ackNodePool:primaryCloud,elasticDocumentAckNodePool:elasticCloud,ackNow:()=>clock};
     const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
     const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
     const primary=pools.document!,elastic=pools.elasticDocument!;
+    expect(pools.audio?.coordinator).toBe(primary);
     const add=async()=>{
      const {jobId}=await s.start(baseUrl+'/source.'+randomUUID()+'.pdf');
      return jobId;
