@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-separate-admin-document-navigation",
-  "baseRevision": "08e7d09426c40c99b1bdd44f6cdc339f6d121a88",
+  "baseRevision": "9463b93ee56249a57558787f7bf669f0f4cf3ba6",
   "services": [
     "admin"
   ],
