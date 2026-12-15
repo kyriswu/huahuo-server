@@ -66,7 +66,9 @@ export class DocumentCallbacks {
   if(Buffer.byteLength(JSON.stringify(body))>initial.max_response_bytes)throw new DomainError(413,'DOCUMENT_CALLBACK_TOO_LARGE');
   let result:ExtractionResponse|null=null;
   if(b.state==='completed'){
-   try{result=validateExtractionResponse(b.result,initial.contexts,initial.kind===extractOriginalKind||initial.kind==='chat.reply');}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
+   const canContainPrintedImageSyntax = initial.kind===extractOriginalKind||initial.kind==='chat.reply'
+     || (Boolean(this.config.processingNodes.documentAck) && (initial.kind==='text.ingest'||initial.kind==='rag.document-ingest'));
+   try{result=validateExtractionResponse(b.result,initial.contexts,canContainPrintedImageSyntax);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
   }
   const jobId=b.job_id,resultHash=digest(canonical({job:b.job_id,state:b.state,result,error:b.error??null}));
   const received=await transaction(this.pool,async tx=>{

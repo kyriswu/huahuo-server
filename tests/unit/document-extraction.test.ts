@@ -1,4 +1,5 @@
 import {extractionConfig} from '../support/extraction-config.js';
+import {Readable} from 'node:stream';
 import {describe,it,expect,vi} from 'vitest';
 import {DocumentExtractionClient,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
 import {assertCompleteExtractionConfig,createDocumentExtractionConfig,type EnabledDocumentExtractionConfig} from '../../src/config/document-extraction.js';
@@ -61,6 +62,21 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   expect(new Headers(request?.headers).get('content-type')).toBe('application/json');
   expect(JSON.parse(String(request?.body))).toEqual({inputs:[{kind:'uri',uri:files[0]!.url,mime_type:'application/pdf'}],config:c.parameters,file_contexts:[sampleContext]});
   expect(fetch).toHaveBeenCalledTimes(1);expect(result).toEqual(body);expect(h.beforeSubmit).toHaveBeenCalledTimes(1);expect(h.submitted).not.toHaveBeenCalled();
+ });
+ it('streams an owned Docling document with image export and preserves its registered image',async()=>{
+  const parsed=sampleExtraction();
+  parsed.results[0]!.content+='\n\n![示例](figures/device.png)\n';
+  const fetch=vi.fn<typeof globalThis.fetch>(async(input,init)=>{
+   const form=await new Request(input,init).formData();
+   expect(JSON.parse(String(form.get('config')))).toEqual({ocr_enabled:false,export_images:true});
+   expect(JSON.parse(String(form.get('file_contexts')))).toEqual([sampleContext]);
+   expect(await (form.get('files') as File).text()).toBe('%PDF-fixture');
+   return json(parsed);
+  });
+  const result=await new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,{
+   ...hooks(),openOriginal:async()=>Readable.from(['%PDF-fixture']),exportImages:true,
+  });
+  expect(inputImages(result.results[0]!.content).map(image=>image.kind)).toEqual(['kbimage']);
  });
  it('omits config when using the parser service defaults',async()=>{
   const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(sampleExtraction()));

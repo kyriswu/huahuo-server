@@ -1685,6 +1685,50 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(saved.ingest_status).toBe('success');expect(saved.raw_content).toBe(lastResponse!.results[0]!.content);expect(requests[0]!.contexts).toEqual([{source_resource_id:job.id,parse_run_id:row.current_task_id}]);
   }finally{await text.close();await s.close();}
  });
+ it('streams owned OSS text imports to ACK Docling with image export enabled',async()=>{
+  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin!==origin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:200});
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,
+  });
+  Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
+  Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
+  const text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps,s.storage);
+  try{
+   s.apiConfig.rag.providerMode='disabled';s.workerConfig.rag.providerMode='disabled';
+   const storage=new StorageService(s.apiPool,s.apiConfig,s.storage,s.uploads);
+   const upload=await storage.createUpload(s.scope,{fileName:'source.pdf',mimeType:'application/pdf',sizeBytes:BigInt(pdf.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,pdf);
+   s.storage.setHeadMetadata(upload.resourceId,{version:'oss-version:source-version'});
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   const {url}=await storage.playback(s.scope,upload.resourceId);
+   s.apiConfig.rag.sourceAllowedHosts=[new URL(url).hostname];
+   s.workerConfig.rag.sourceAllowedHosts=s.apiConfig.rag.sourceAllowedHosts;
+   const claims=new ResourceClaims(s.apiConfig,s.uploads);
+   const job=await new TextIngestionService(s.apiPool,s.apiConfig,claims).create(s.scope,{source_type:'FILE_UPLOAD',origin_resource_uri:url},randomUUID());
+   const {current_task_id:taskId}=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0];
+   const fakeAck={describe:async()=>({state:'active' as const,desiredSize:1 as const,totalNodes:1,name:'doc-cpu'}),setDesiredSize:async()=>undefined};
+   const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{ackNodePool:fakeAck,cache:redis}).document!;
+   await coordinator.collect();
+   const read=vi.spyOn(s.storage,'read');
+   const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
+   await s.run(await s.attempt(taskId),engine);
+   expect(requests[0]).toMatchObject({contexts:[{source_resource_id:upload.resourceId,parse_run_id:taskId}],
+    config:{ocr_enabled:false,export_images:true}});
+   expect(read).toHaveBeenCalledWith(upload.resourceId,undefined,'oss-version:source-version',expect.anything());
+   expect((await s.task(taskId)).state).toBe('succeeded');
+  }finally{routing.mockRestore();await text.close();await s.close();}
+ });
  it.each([false,true])('resumes accepted text jobs after URL expiry and allowlist removal (cancelled=%s)',async cancelled=>{
   const s=await setup('async','pending'),text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps),expiry=Math.floor(Date.now()/1000)+60;
   const engine=createTestTaskEngine(s.workerPool, 120000, { textIngestion: text });

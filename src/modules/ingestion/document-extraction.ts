@@ -35,6 +35,7 @@ interface NativeOriginal {
   save(tx: pg.PoolClient, content: string): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
+type SubmissionSource = DocumentSource & { open?: () => Promise<Readable> };
 export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false){super(code);}}
 function decode(value:string|null|undefined):ParseState|undefined{
   try{return decodeDocumentReference(value??null);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
@@ -281,18 +282,21 @@ export class ManagedDocumentExtractor {
     throw new ManagedExtractionError(expired.cancelled?'DOCUMENT_EXTRACTION_CANCELLED':'DOCUMENT_EXTRACTION_TIMEOUT');
   }
   /** Persistent resource identity owns the source; a stored signed URL is only its locator. */
-  private async submissionSource(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot):Promise<DocumentSource>{
+  private async submissionSource(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,streamOwned:boolean):Promise<SubmissionSource>{
     const key=ownedObjectKey(source.url,this.config);
     if(key===undefined)return source;
     if(key!==snapshot.sourceResourceId)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_MISMATCH');
     const row=(await this.pool.query<{file_name:string;mime_type:string;object_key:string;object_version:string;storage_driver:string;storage_bucket:string}>(`SELECT r.file_name,r.mime_type,r.object_key,r.object_version,r.storage_driver,r.storage_bucket
       FROM resources r JOIN workspaces w ON w.id=$3 AND w.user_id=r.user_id AND w.state='ready'
       WHERE r.resource_id=$1 AND r.user_id=$2 AND r.status='ready'`,[snapshot.sourceResourceId,a.task.user_id,a.task.workspace_id])).rows[0];
-    if(!row||row.object_key!==key||row.storage_driver!=='aliyun-oss'||row.storage_bucket!==this.config.storageAliyunOss?.bucket||!this.storage.signUrl)
+    if(!row||row.object_key!==key||row.storage_driver!=='aliyun-oss'||row.storage_bucket!==this.config.storageAliyunOss?.bucket)
       throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE');
     const version=row.object_version.startsWith('oss-version:')?row.object_version.slice('oss-version:'.length):null;
     const versions=new URL(source.url).searchParams.getAll('versionId');
     if(version?versions.length!==1||versions[0]!==version:versions.length!==0)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_MISMATCH');
+    if(streamOwned)return {url:source.url,fileName:row.file_name,mimeType:row.mime_type,
+      open:()=>this.storage.read(row.object_key,undefined,row.object_version,a.signal)};
+    if(!this.storage.signUrl)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE');
     const url=await this.storage.signUrl(row.object_key,3600,{version:row.object_version});
     return {url,fileName:row.file_name,mimeType:row.mime_type};
   }
@@ -350,6 +354,8 @@ export class ManagedDocumentExtractor {
     };
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
         const extraction=nodeDocumentConfig(node);
+        // The ACK Docling service accepts file bytes. Keep signed URI transport for other providers.
+        const streamOwned = Boolean(node.ackPool && !original && ownedObjectKey(source.url,this.config)!==undefined);
         const contexts=[{source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId}];
         let response:ExtractionResponse;
         try{
@@ -363,10 +369,10 @@ export class ManagedDocumentExtractor {
           }else{
           if(!context)throw new ManagedExtractionError('DOCUMENT_CALLBACK_RESULT_MISSING');
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
-          let requestSource=source;
+          let requestSource:SubmissionSource=source;
           if(!resume)try{
             if(original)await original.validateContent?.();
-            else requestSource=await this.submissionSource(a,source,snapshot);
+            else requestSource=await this.submissionSource(a,source,snapshot,streamOwned);
           }catch(error){
             const failure=preparationFailure(error);
             throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
@@ -376,7 +382,8 @@ export class ManagedDocumentExtractor {
             ...requestSource,
             source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId,
           }],context,{
-            openOriginal:original?.open,
+            openOriginal:original?.open ?? requestSource.open,
+            exportImages:streamOwned ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
               catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled'); throw error; }
@@ -396,7 +403,7 @@ export class ManagedDocumentExtractor {
               if(await this.cancellationRequested(tx,a))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled');
               // Startup/queueing can outlast a signed URL. Recheck before recording
               // intent so an expired source never becomes an ambiguous submission.
-              try{if (!original) validateSourceUri(requestSource.url,this.config);}
+              try{if (!original && !requestSource.open) validateSourceUri(requestSource.url,this.config);}
               catch(error){if(error instanceof DocumentPreparationError)throw new DocumentExtractionError(error.code,'settled',error.retryable);throw error;}
               if((await this.callbacks.forRequest(state.requestId,tx))?.expired)
                 throw new DocumentExtractionError('DOCUMENT_EXTRACTION_TIMEOUT','settled');
