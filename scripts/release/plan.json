@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "worker-queue-isolation",
-  "baseRevision": "170cb56107d9544b7577a6b02db165caf618082e",
+  "baseRevision": "b18682a4b9836d93913c6d98056a7553a329d5c1",
   "services": [
     "worker",
     "scheduler",
