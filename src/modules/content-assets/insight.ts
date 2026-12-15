@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { kbImages } from '../../lib/kb-images.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import { MaxSourceChars } from '../ai-templates/model.js';
+import { RunTimeoutMs } from '../ai-templates/runs.js';
 import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
 import { DomainError, type Scope } from '../identity/store.js';
 import type { InsightExecutor } from './insight-executor.js';
@@ -25,6 +26,7 @@ interface InsightStatus {
 
 const reference = (id: string) => 'insight:' + id.toLowerCase();
 const markdown = new MarkdownIt({ html: true });
+export const insightOutcomeUnknown = 'INSIGHT_OUTCOME_UNKNOWN';
 
 // Use stored text only. Never resolve resources, fetch URLs or pass picture IDs to the Agent.
 function readableText(raw: string): string {
@@ -97,15 +99,13 @@ export async function checkInsightInput(tx: pg.PoolClient, userId: string, input
 }
 
 // The successful run is the durable once-only receipt, even if the user clears the text.
-async function state(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
-  const { rows: [row] } = await tx.query<Pick<TaskRow, 'state' | 'retryable' | 'error_code' | 'attempt_no'> & {
-    id: string | null; success: string | null;
-  }>(`SELECT t.id,t.state,t.retryable,t.error_code,t.attempt_no,
+export async function readInsightStatus(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
+  const { rows: [row] } = await tx.query<TaskRow & {success: string | null}>(`SELECT t.*,
      (SELECT id FROM ai_template_runs WHERE user_id=$1 AND content_asset_id=$2
       AND scene_key='content_asset_insight' AND state='succeeded') AS success
     FROM (SELECT 1) anchor LEFT JOIN LATERAL (
-      SELECT id,state,retryable,error_code,attempt_no FROM tasks
-      WHERE user_id=$1 AND kind='content-asset.insight' AND external_reference=$3
+      SELECT * FROM tasks
+      WHERE user_id=$1 AND workspace_id IS NULL AND kind='content-asset.insight' AND external_reference=$3
       ORDER BY created_at DESC,id DESC LIMIT 1
     ) t ON true`, [userId, id, reference(id)]);
   let result: InsightStatus;
@@ -114,11 +114,6 @@ async function state(tx: pg.PoolClient, userId: string, id: string, hasText: boo
   else if (!row?.id || row.state === 'cancelled') result = { insightStatus: 'idle' };
   else result = { insightStatus: terminal(row.state) ? 'failed' : 'processing', taskId: row.id };
   return { result, row };
-}
-
-export async function readInsightStatus(tx: pg.PoolClient, userId: string, id: string, hasText: boolean) {
-  const { result } = await state(tx, userId, id, hasText);
-  return { insightStatus: result.insightStatus, ...(result.taskId ? { insightTaskId: result.taskId } : {}) };
 }
 
 export async function readInsightInput(tx: pg.PoolClient, userId: string, taskId: string): Promise<InsightInput> {
@@ -131,18 +126,39 @@ export async function readInsightInput(tx: pg.PoolClient, userId: string, taskId
 export async function assertInsightRetry(tx: pg.PoolClient, task: TaskRow) {
   const input = await readInsightInput(tx, task.user_id!, task.id);
   await checkInsightInput(tx, task.user_id!, input);
-  const { result } = await state(tx, task.user_id!, input.assetId, false);
+  const { result } = await readInsightStatus(tx, task.user_id!, input.assetId, false);
   if (result.insightStatus !== 'failed' || result.taskId !== task.id) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
+}
+
+export async function canRetryUnknownInsight(tx: pg.PoolClient, task: TaskRow) {
+  const assetId = task.external_reference?.match(/^insight:([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/u)?.[1];
+  if (!assetId || !task.user_id) return false;
+  // Give the previous Agent request time to finish independently of our connection.
+  const { rows: [eligible] } = await tx.query(
+    `SELECT 1 FROM tasks t
+     JOIN content_assets a ON a.content_asset_id=$2 AND a.user_id=t.user_id
+     LEFT JOIN ai_template_runs r ON r.id=$1 AND r.scene_key='content_asset_insight'
+       AND r.user_id=a.user_id AND r.content_asset_id=a.content_asset_id
+     WHERE t.id=$1 AND t.user_id=$3 AND t.state='failed' AND t.error_code=$4
+       AND a.state='active' AND a.processing_status='ready'
+       AND (r.id IS NULL OR (r.state='failed' AND r.error_code IN ($4,'INSIGHT_PROVIDER_REJECTED')))
+       AND clock_timestamp() >= greatest(t.available_at,r.finished_at) + $5 * interval '1 millisecond'
+       AND NOT EXISTS (SELECT 1 FROM content_asset_parts p WHERE p.content_asset_id=a.content_asset_id
+         AND p.part='germination' AND p.content_markdown ~ '[^[:space:]]')
+       AND NOT EXISTS (SELECT 1 FROM ai_template_runs s WHERE s.content_asset_id=a.content_asset_id
+         AND s.user_id=a.user_id AND s.scene_key='content_asset_insight' AND s.state='succeeded')`,
+    [task.id, assetId, task.user_id, insightOutcomeUnknown, RunTimeoutMs]);
+  return Boolean(eligible);
 }
 
 export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string, executor: InsightExecutor): Promise<InsightStatus> {
   const asset = await lockedAsset(tx, scope.userId, id);
   const target = (await tx.query<{ content_markdown: string }>(
     "SELECT content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
-  const { result, row } = await state(tx, scope.userId, id, Boolean(target?.content_markdown.trim()));
+  const { result, row } = await readInsightStatus(tx, scope.userId, id, Boolean(target?.content_markdown.trim()));
   if (result.insightStatus === 'succeeded' || result.insightStatus === 'processing') return result;
-  // A timeout may have executed. No replacement until the outcome is known.
-  if (row?.error_code === 'INSIGHT_OUTCOME_UNKNOWN') return result;
+  // Recover a potentially dispatched request only via an explicit retry of its task.
+  if (row?.error_code === insightOutcomeUnknown) return result;
   const { input } = await source(tx, scope.userId, id, asset);
   if (row?.id && row.state === 'failed' && (row.retryable || row.attempt_no >= 9)) {
     const previous = await readInsightInput(tx, scope.userId, row.id);

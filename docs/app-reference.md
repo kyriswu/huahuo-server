@@ -1,3 +1,7 @@
+## 资产详情独立加载（2026-12-14）
+
+只读核对本地 App `535fcb2`，工作区干净。`cd_content_asset_repository.dart` 的详情解析从分栏读取正文和原文修订，`cd_remote_asset_page.dart` 通过 `contentStatus` 控制结果展示。切换后应从详情 `content` 展示正文，取 `rawPartRevisionId` 作为纲要输入版本。Tab 只读 `part` 和 `title`。分别请求 `/parts/outline` 和 `/parts/germination`，局部处理各自的生成状态。App 需同步适配，尚未真机联调。[分栏契约](content-assets.md#详情页按分栏加载)
+
 ## 直接上传纯图片（2026-12-14）
 
 只读核对本地 App `535fcb2`。图片入口按选择顺序上传并创建 `assetKind=image` 资产，`parts.raw` 仅含已上传图片。仓库按 `parts` 读取详情，图片写回完成后无需等待自动纲要。没有修改或运行 App。文件均位于 `lib/features/home/data/`。
