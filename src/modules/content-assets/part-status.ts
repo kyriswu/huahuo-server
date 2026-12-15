@@ -8,7 +8,7 @@ import {
   terminal, type TaskRow, type TaskState,
 } from '../tasks/model.js';
 import { canRetryRuntime } from '../tasks/service.js';
-import { isParseOnlyDocument } from './file-extraction.js';
+import { isParseOnlyDocument } from './file-formats.js';
 import { readInsightStatus } from './insight.js';
 
 interface OutlineAsset {

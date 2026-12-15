@@ -4,7 +4,7 @@ import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
 import { acceptsGraphOutline, graphEnabled, markGraphSource } from './graph-source.js';
-import { isParseOnlyDocument } from './file-extraction.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
@@ -112,7 +112,7 @@ const parts = Object.keys(contentAssetPartTitles);
 function checkPart(part:string):asserts part is Part{if(!parts.includes(part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
 function checkContentAssetParts(values:Record<string,string>,mode:'create'|'update'|'input'='update'):void{
  for(const [part,text] of Object.entries(values)){
-  checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:500000;
+  checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:CONTENT_ASSET_PART_MAX_CHARS;
   if(text.length<=limit)continue;
   let chars=0;
   for(let offset=0;offset<text.length;offset+=text.codePointAt(offset)!>0xffff?2:1)

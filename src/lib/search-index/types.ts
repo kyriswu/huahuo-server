@@ -49,6 +49,7 @@ export interface SearchOptions extends OperationOptions {
   readonly scope: RecallScope;
   readonly limit: number;
   readonly filter?: RecallFilter;
+  readonly groupBySource?: boolean;
 }
 /** Scores order results from this search only; scores from different engines
  * or retrieval methods are not assumed to be on a common scale. */

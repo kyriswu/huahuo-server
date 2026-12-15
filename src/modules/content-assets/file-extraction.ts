@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
+import { isParseOnlyDocument } from './file-formats.js';
 import { configuredDocumentAck } from '../../config/processing-nodes.js';
 import type { Scope } from '../identity/store.js';
 import { DomainError } from '../../lib/domain-error.js';
@@ -30,13 +31,6 @@ export interface FileExtractionInput {
   mimeType: string;
 }
 interface OriginalFile extends FileExtractionInput { raw: string; driver: string; bucket: string | null }
-
-const parseOnlyDocumentExtensions: readonly string[] = ['pdf', 'docx', 'xlsx', 'pptx'];
-
-export function isParseOnlyDocument(fileName: string): boolean {
-  const extension = /\.([a-z]+)$/iu.exec(fileName)?.[1]?.toLowerCase();
-  return extension !== undefined && parseOnlyDocumentExtensions.includes(extension);
-}
 
 interface ImageNoteInput {
   source: 'image-interpretation';
