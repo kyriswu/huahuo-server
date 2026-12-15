@@ -167,6 +167,11 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect(result.outline.state).toBe('queued');
   expect(result.markdown).toBe(raw);
   const outlineId=result.outline.taskId;
+  const assetUrl='/api/v1/content-assets/'+result.contentAssetId;
+  const readOutline=async()=> (await api.inject({url:assetUrl+'/parts/outline',headers})).json().data;
+  const detail=(await api.inject({url:assetUrl,headers})).json().data;
+  expect(detail).toMatchObject({contentStatus:'ready',content:{text:raw}});
+  expect(await readOutline()).toMatchObject({status:'processing',taskId:outlineId,contentMarkdown:''});
   const attempt=await claim(outlineId);
   if(mode==='retry'||mode==='legacy'){
    if(mode==='retry') generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
@@ -175,6 +180,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
    // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
    await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
    await runner.fail(attempt,code,mode==='retry');
+   expect(await readOutline()).toMatchObject({status:'failed',taskId:outlineId,error:{code,retryable:true}});
    expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
    const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});
    expect(retry.statusCode,retry.body).toBe(200);
@@ -189,6 +195,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
    const edited=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
    expect(edited.parts.outline!.contentMarkdown).toBe('用户已编辑');
    expect(edited.outlineSelection).toBeNull();
+   expect(await readOutline()).toMatchObject({status:'ready',contentMarkdown:'用户已编辑',taskId:null});
    expect((await get(taskId)).result.outline).toMatchObject({state:'succeeded',markdown:'旧的自动纲要'});
    const history=await api.inject({url:'/api/v1/content-assets/'+result.contentAssetId+'/ai-outline-results',headers});
    expect(history.json().data.items).toMatchObject([{runId:outlineId,itemKey:'smart_outline'}]);

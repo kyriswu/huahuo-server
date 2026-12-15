@@ -9,10 +9,9 @@ import type { Attempt } from '../tasks/execution.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
-import { checkInsightInput, readInsightInput } from './insight.js';
+import { checkInsightInput, insightOutcomeUnknown as unknown, readInsightInput } from './insight.js';
 import type { ContentAssetService } from './service.js';
 
-const unknown = 'INSIGHT_OUTCOME_UNKNOWN';
 const scene = 'content_asset_insight';
 
 class InsightError extends Error {
@@ -43,7 +42,8 @@ export class InsightJobs {
       `SELECT state,error_code,request_hash,template_version FROM ai_template_runs
        WHERE id=$1 AND scene_key=$2 AND user_id=$3 AND content_asset_id=$4 AND source_revision=$5`,
       [task.id, scene, task.user_id, input.assetId, input.sourceRevision]);
-    if (previous && (previous.state !== 'failed' || previous.error_code !== 'INSIGHT_PROVIDER_REJECTED'))
+    if (previous && (previous.state !== 'failed' ||
+      (previous.error_code !== 'INSIGHT_PROVIDER_REJECTED' && previous.error_code !== unknown)))
       throw new InsightError(unknown);
     const text = await checkInsightInput(tx, task.user_id, input);
     const publication = await readPublished(tx, scene);
@@ -109,8 +109,8 @@ export class InsightJobs {
   }
 }
 
-// The caller holds the task lock. Once dispatched, transport, lease and commit failures
-// are not safe to retry: the Agent has not guaranteed idempotent execution.
+// The caller holds the task lock. An uncertain dispatch stays terminal until the
+// owner explicitly retries it after the waiting period.
 export async function failInsightRun(tx: pg.PoolClient, task: TaskRow, code: string, retryable: boolean) {
   const uncertain = retryable && code !== 'INSIGHT_PROVIDER_REJECTED';
   const run = await tx.query(`UPDATE ai_template_runs SET state='failed', error_code=$2, error_status=$3,

@@ -467,12 +467,17 @@ it('serves 20 metadata summaries over HTTP while detail retains the complete lat
     const detail = await app.inject({ method: 'GET', url: `${url}/${ids[0]}`, headers });
     expect(detail.statusCode, detail.body).toBe(200);
     const emptyHash = createHash('sha256').update('').digest('hex');
+    expect(detail.json().data).toMatchObject({rawPartRevisionId:expect.any(String),content:{text:content}});
     expect(detail.json().data.parts).toEqual([
-      { part: 'raw', title: '内容', partRevisionId: expect.any(String), contentMarkdown: content,
-        contentSha256: createHash('sha256').update(content).digest('hex') },
-      { part: 'outline', title: '纲要', partRevisionId: `absent-${ids[0]}-outline`, contentMarkdown: '', contentSha256: emptyHash },
-      { part: 'germination', title: '深度洞察', partRevisionId: `absent-${ids[0]}-germination`, contentMarkdown: '', contentSha256: emptyHash },
+      {part:'raw',title:'内容'}, {part:'outline',title:'纲要'}, {part:'germination',title:'深度洞察'},
     ]);
+    for (const part of ['outline','germination']) {
+      const response = await app.inject({url:`${url}/${ids[0]}/parts/${part}`,headers});
+      expect(response.statusCode,response.body).toBe(200);
+      expect(response.json().data).toMatchObject({
+        part, status:'idle', partRevisionId:`absent-${ids[0]}-${part}`, contentMarkdown:'', contentSha256:emptyHash,
+      });
+    }
   } finally { await app.close(); }
 });
 

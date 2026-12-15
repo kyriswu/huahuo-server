@@ -94,7 +94,12 @@ async function fixture(raw = '当前材料', germination = '', audio = false) {
     expect(res.json().data).toMatchObject({ insightStatus: 'processing', taskId: expect.any(String) });
     return res.json().data.taskId as string;
   };
-  return { scope, headers, asset, id, path, get, post, start };
+  const insight = async () => {
+    const response = await get(path + '/parts/germination');
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().data;
+  };
+  return { scope, headers, asset, id, path, get, post, start, insight };
 }
 
 const received = (id: string) => vi.waitFor(() => {
@@ -124,7 +129,10 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   await assets.selectOutline(f.scope, f.id, run.id, f.asset.etag, randomUUID());
   const tags = await assets.replaceContentAssetTags(f.scope, f.id, ['材料'], `"tags-${f.id}-0"`, randomUUID());
   const before = (await f.get()).json().data;
-  expect(before.insightStatus).toBe('idle');
+  expect(before).not.toHaveProperty('insightStatus');
+  expect(before).not.toHaveProperty('insightTaskId');
+  const initial = await f.insight();
+  expect(initial).toMatchObject({ status: 'idle', title: '深度洞察', taskId: null, error: null });
   const key = randomUUID();
   const resume = holdAgent();
   const responses = await Promise.all([f.post(undefined, key), f.post(undefined, key), f.post(undefined, randomUUID(), {})]);
@@ -133,7 +141,7 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
     expect(response.statusCode, response.body).toBe(202);
     expect(response.json().data).toMatchObject({ taskId, insightStatus: 'processing' });
   }
-  expect((await f.get()).json().data).toMatchObject({ insightStatus: 'processing', insightTaskId: taskId });
+  expect(await f.insight()).toMatchObject({ status: 'processing', taskId, contentMarkdown: '', error: null });
   const taskCount = async () => (await root.query('SELECT id FROM tasks WHERE user_id=$1', [f.scope.userId])).rowCount;
   const count = await taskCount();
   await received(taskId);
@@ -151,10 +159,11 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
     key: taskId, userId: f.scope.userId, sessionId: f.scope.sessionId, method: 'bearer', prompt: expect.any(String), text: '当前材料', stream: false,
   }]);
   const after = (await f.get()).json().data;
-  expect(after).toMatchObject({ insightStatus: 'succeeded', outlineSelection: before.outlineSelection });
+  expect(after).toMatchObject({ outlineSelection: before.outlineSelection, parts: before.parts });
   expect(after.etag).not.toBe(before.etag);
-  expect(after.parts).toEqual([before.parts[0], before.parts[1], expect.objectContaining({ part: 'germination', contentMarkdown: markdown })]);
-  expect(after.parts[2].partRevisionId).not.toBe(before.parts[2].partRevisionId);
+  const generated = await f.insight();
+  expect(generated).toMatchObject({ part: 'germination', status: 'ready', taskId, contentMarkdown: markdown, etag: after.etag });
+  expect(generated.partRevisionId).not.toBe(initial.partRevisionId);
   expect(await assets.contentAssetTags(f.scope, f.id)).toMatchObject({ tags: tags.tags, tagEtag: tags.tagEtag });
   expect((await root.query('SELECT state,result_text FROM ai_template_runs WHERE id=$1 AND scene_key=$2',
     [taskId, 'content_asset_insight'])).rows).toEqual([{ state: 'succeeded', result_text: markdown }]);
@@ -168,13 +177,16 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   const again = await f.post();
   expect(again.statusCode).toBe(200);
   expect(again.json().data.insightStatus).toBe('succeeded');
-  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
+  expect(await f.insight()).toMatchObject({status:'ready',contentMarkdown:''});
   expect(await taskCount()).toBe(count);
 });
 
 it('checks account ownership, idempotency and source readiness without exposing a generic template entry point', async () => {
   const f = await fixture(), other = await fixture('', '手写洞察');
   expect((await other.post()).json().data.insightStatus).toBe('succeeded');
+  for (const part of ['outline','germination']) {
+    expect((await other.get(f.path + '/parts/' + part)).statusCode).toBe(404);
+  }
   expect((await other.post(f.path + '/insight')).statusCode).toBe(404);
   expect((await server.inject({ method: 'POST', url: f.path + '/insight', headers: f.headers })).statusCode).toBe(400);
   for (const raw of ['', 'https://example.test/page', '文'.repeat(50_001)]) {
@@ -200,7 +212,7 @@ it('rejects model-generated image references before any body or success receipt 
   injectImage.add(f.scope.userId);
   const taskId = await f.start();
   await settled(f.headers, taskId, 'AI_TEMPLATE_AGENT_RESPONSE_INVALID');
-  expect((await f.get()).json().data).toMatchObject({ insightStatus: 'failed', etag: f.asset.etag });
+  expect(await f.insight()).toMatchObject({ status: 'failed', etag: f.asset.etag, error: { code: 'AI_TEMPLATE_AGENT_RESPONSE_INVALID' } });
   expect((await assets.getContentAsset(f.scope, f.id)).parts.germination!.contentMarkdown).toBe('');
   const next = await f.start();
   expect(next).not.toBe(taskId);
@@ -215,7 +227,7 @@ it('creates a genuinely absent germination part and retries a rejected call only
   await settled(f.headers, taskId, 'INSIGHT_PROVIDER_REJECTED');
   expect((await f.get(taskPath)).json().data).toMatchObject({ task: { state: 'failed' }, retryActions: [{ allowed: true }] });
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
-  expect((await f.get()).json().data).toMatchObject({ insightStatus: 'failed', insightTaskId: taskId });
+  expect(await f.insight()).toMatchObject({ status: 'failed', taskId, error: {code:'INSIGHT_PROVIDER_REJECTED',retryable:true} });
   expect((await f.post()).json().data).toMatchObject({ insightStatus: 'failed', taskId });
   const key = randomUUID();
   const retries = await Promise.all([f.post(taskPath + '/retry', key, {}), f.post(taskPath + '/retry', key, {})]);
@@ -224,11 +236,18 @@ it('creates a genuinely absent germination part and retries a rejected call only
   const received = calls.filter(c => c.key === taskId);
   expect(received).toHaveLength(2);
   expect(received[1]).toEqual(received[0]);
-  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe(markdown);
+  expect((await f.insight()).contentMarkdown).toBe(markdown);
 });
 
-it('blocks replay of an unknown outcome, including a legacy retryable flag or a changed source', async () => {
-  const f = await fixture();
+async function elapseUnknownInsightWait(taskId: string) {
+  await transaction(root, async tx => {
+    await tx.query("UPDATE ai_template_runs SET finished_at=now()-interval '3 minutes' WHERE id=$1", [taskId]);
+    await tx.query("UPDATE tasks SET available_at=now()-interval '3 minutes' WHERE id=$1", [taskId]);
+  });
+}
+
+it('lets only the owner explicitly retry an unknown outcome after the wait, including historical failures', async () => {
+  const f = await fixture(), other = await fixture();
   failOnce.set(f.scope.userId, 504);
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
   await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
@@ -236,14 +255,46 @@ it('blocks replay of an unknown outcome, including a legacy retryable flag or a 
     state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: false },
   });
   expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
-  await root.query('UPDATE tasks SET retryable=true WHERE id=$1', [taskId]);
   expect((await f.get(taskPath)).json().data.retryActions).toMatchObject([{ allowed: false }]);
-  expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
-  await assets.putContentAssetPart(f.scope, f.id, 'raw', '修改后的原文', f.asset.etag, randomUUID());
+  await elapseUnknownInsightWait(taskId);
+  expect((await f.get(taskPath)).json().data).toMatchObject({
+    task: { error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: true } },
+    retryActions: [{ action: 'runtime', allowed: true }],
+  });
   expect((await f.post()).json().data).toMatchObject({ insightStatus: 'failed', taskId });
+  expect((await other.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(404);
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
-  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
+  expect((await f.insight()).contentMarkdown).toBe('');
+  const resumed = holdAgent();
+  const retries = await Promise.all([f.post(taskPath + '/retry', randomUUID(), {}), f.post(taskPath + '/retry', randomUUID(), {})]);
+  expect(retries.map(r => r.statusCode).sort()).toEqual([200, 409]);
+  expect((await f.get(taskPath)).json().data.retryActions).toMatchObject([{ allowed: false }]);
+  resumed();
+  await settled(f.headers, taskId);
+  const dispatched = calls.filter(c => c.key === taskId);
+  expect(dispatched).toHaveLength(2);
+  expect(dispatched[1]).toEqual(dispatched[0]);
+  expect((await f.insight()).contentMarkdown).toBe(markdown);
+  expect((await f.post()).json().data).toMatchObject({ insightStatus: 'succeeded', taskId });
+  const alreadyDone = await f.post(taskPath + '/retry', randomUUID(), {});
+  expect(alreadyDone.statusCode).toBe(200);
+  expect(alreadyDone.json().data.task).toMatchObject({ taskId, state: 'succeeded', resultId: taskId });
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(2);
+});
+
+it.each(['raw', 'germination'] as const)('does not retry an unknown outcome after the user changed %s', async part => {
+  const f = await fixture();
+  failOnce.set(f.scope.userId, 504);
+  const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
+  await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
+  await elapseUnknownInsightWait(taskId);
+  await assets.putContentAssetPart(f.scope, f.id, part, '用户的新内容', f.asset.etag, randomUUID());
+  const retry = await f.post(taskPath + '/retry', randomUUID(), {});
+  expect(retry.statusCode).toBe(409);
+  expect(retry.json().error.code).toBe(part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'TASK_RETRY_NOT_ALLOWED');
+  expect((await f.post()).json().data.insightStatus).toBe(part === 'raw' ? 'failed' : 'succeeded');
+  expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
 });
 
 it('lets only the owner retry a legacy task using the current trusted session without storing it', async () => {
@@ -299,7 +350,7 @@ it('fences an API attempt whose lease expired after sending and recovers without
   expect((await f.post(taskPath + '/retry', randomUUID(), {})).statusCode).toBe(409);
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
-  expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('');
+  expect((await f.insight()).contentMarkdown).toBe('');
 });
 
 it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edit or commit a success record', async part => {
@@ -320,7 +371,7 @@ it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edi
     expect(calls.find(c => c.key === next)?.text).toBe('用户的新内容');
   } else {
     expect((await f.post()).json().data.insightStatus).toBe('succeeded');
-    expect((await f.get()).json().data.parts[2].contentMarkdown).toBe('用户的新内容');
+    expect((await f.insight()).contentMarkdown).toBe('用户的新内容');
   }
 });
 

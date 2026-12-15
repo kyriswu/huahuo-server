@@ -1,40 +1,22 @@
 {
   "version": 1,
-  "id": "20261215-asr-original-audio",
-  "baseRevision": "170cb56107d9544b7577a6b02db165caf618082e",
-  "services": [
-    "worker",
-    "api-server"
-  ],
+  "id": "20261215-asset-insight",
+  "baseRevision": "b18682a4b9836d93913c6d98056a7553a329d5c1",
+  "services": ["worker", "api-server"],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261215-asr-original-audio/verify-db.sql",
-    "dataChange": {
-      "mode": "none",
-      "reason": "使用现有任务结案、原音引用和积分预留，历史数据无需回填。"
-    }
+    "verifySql": "scripts/release/changes/20261215-asset-insight/verify-db.sql",
+    "dataChange": { "mode": "none", "reason": "分栏读取和洞察重试沿用现有资产、任务和运行记录。" }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
-  },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 对提交前确认失效的原音结案并释放预留积分。API 根据已有错误字段和原音引用返回重试资格。",
-    "steps": "核对 0051 账本及现有任务表权限，依次更新 Worker 和 API，完成测试入口冒烟检查。",
-    "recovery": "保留当前迁移和队列，按最近成功记录恢复 Worker 和 API 镜像。"
+    "impact": "面向已适配分栏的测试 App 发布正文、纲要和洞察读取及未知结果重试。旧 App 的资产详情解析需要升级。Worker 统一首次纲要引用函数，引用值与任务格式相同。",
+    "steps": "核对 0051 账本和读写权限，依次更新 Worker 和 API。通过入口健康后使用测试账号检查空洞察查询的 HTTP 200、idle、title、taskId 和 error。",
+    "recovery": "按最近成功记录恢复 Worker 和 API 镜像，保留已写入资产和任务记录。"
   },
   "smoke": "health"
 }

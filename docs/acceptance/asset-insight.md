@@ -8,21 +8,22 @@
 
 | 操作 | 请求与结果 |
 |---|---|
-| 进入或恢复详情 | `GET /api/v1/content-assets/{contentAssetId}` 返回 `data.insightStatus` 和可选的 `data.insightTaskId`。状态为 `idle`、`processing`、`succeeded` 或 `failed`。始终展示 `data.parts` 中 `part == "germination"` 的当前正文。 |
+| 进入深度洞察分栏 | `GET /api/v1/content-assets/{contentAssetId}/parts/germination` 返回 `data.status`、`data.taskId`、`data.error` 和 `data.contentMarkdown`。`idle` 展示生成入口，`processing` 局部轮询，`ready` 展示已保存的正文，`failed` 展示错误。 |
 | 点击洞察一下 | `POST /api/v1/content-assets/{contentAssetId}/insight` 无请求体或传 `{}`。不接受模板、用户正文或版本。新任务和进行中的任务返回 202，已有结果或需要处理的失败任务返回 200。响应为 `data.insightStatus` 和可选的 `data.taskId`。 |
-| 等待和重试 | `GET /api/v1/tasks/{taskId}` 读取 `data.task.state`、`data.task.error` 和 `data.retryActions`。允许重试时通过 `POST /api/v1/tasks/{taskId}/retry` 提交 `{}`。任务完成后刷新资产详情及 ETag。已提交 AI 的任务不能取消。 |
+| 等待和重试 | `GET /api/v1/tasks/{taskId}` 读取 `data.task.state`、`data.task.error` 和 `data.retryActions`。允许重试时通过 `POST /api/v1/tasks/{taskId}/retry` 提交 `{}`。任务完成后刷新洞察分栏及 ETag。已提交 AI 的任务不能取消。 |
 
 - `401` 表示鉴权失败。资产不存在、已删除或跨用户提交返回 `404 CONTENT_ASSET_NOT_FOUND`。
 - 正文未就绪、无可用文字或超出上限返回 `422 INSIGHT_SOURCE_INVALID`。不自动提取文件、识图、访问网址或截断正文。录音读取当前校对全文。来源上限为 50,000 个 UTF-16 码元。
-- `AI_TEMPLATE_SOURCE_CHANGED` 或 `INSIGHT_TARGET_CHANGED` 表示来源、目标或重试时的模板版本发生变化。刷新详情，有正文直接展示，仍为空可用新键再次发起。版本冲突也可能在重试请求时返回 409。
+- `AI_TEMPLATE_SOURCE_CHANGED` 或 `INSIGHT_TARGET_CHANGED` 表示来源、目标或重试时的模板版本发生变化。刷新洞察分栏，有正文直接展示，仍为空可用新键再次发起。版本冲突也可能在重试请求时返回 409。
 - 下游拒绝、缺少配置等可重试失败使用原任务，最多执行 9 次。AI 输出为空、超限或包含图片标记等无效内容时不写入，用户可用新键重新发起。
-- 超时、断连或调用中失去租约可能产生 `INSIGHT_OUTCOME_UNKNOWN`。不自动重发，也不创建替代任务。不允许手动重试，包括历史上标为可重试的未知结果。需要人工核对下游执行记录。
+- 超时、断连或调用中失去租约可能产生 `INSIGHT_OUTCOME_UNKNOWN`。失败满 90 秒后，资产就绪、洞察正文为空、无成功记录且未达到次数上限时，重新查询原任务可获得 `runtime.allowed=true`。用户在 App 重新进入资产详情后可点击「重试生成」。旧任务的 `retryable=false` 不需要批量更新。等待期间重试返回 `409 TASK_RETRY_NOT_ALLOWED`。生成接口始终复用原任务，由用户主动重试。
+- 提交重试时如果原任务已经成功，接口返回 `200`、原任务 ID 和结果 ID。刷新洞察分栏即可读取结果。
 
 ## 服务端边界
 
 - API 与手动纲要、润色共用 `HUAHUO_AGENT_BASE_URL` 和 `POST /internal/v1/ai-template-runs`。发送前复核当前用户会话及任务归属，携带受信用户、会话和认证方式，独立传递提示词和正文，以任务 ID 为幂等键。调用时限 90 秒。会话仅留在处理本次请求的 API 内存里。未新增用户额度扣减。
 - 创建或重试任务时在同一事务内领取 150 秒租约，事务提交后异步调用。执行进度存入任务和事件，成功运行也是任务结果。关闭 API 时等待进行中的调用。API 意外退出时 Scheduler 处理到期租约，发送前中断可重试，已登记发送意图则按结果未知处理。
-- 已知拒绝或未发送时由用户显式重试，沿用任务 ID，使用当次请求的有效会话。已有运行须复核发布版本和请求摘要。旧版缺配置的任务没有运行记录，可直接重试。旧队列中尚无会话的任务由 Worker 终结为可重试。自动录音和链接纲要保持原 Worker 与服务身份配置。
+- 已知拒绝、未发送或等待期结束的结果未知任务由用户显式重试，沿用任务 ID、Agent 幂等键和当次请求的有效会话。已有运行须复核发布版本和请求摘要。等待期用于减少与上一次请求重叠，Agent 重复执行仍有可能，资产正文仅能成功生成并保存一次。旧版缺配置的任务没有运行记录，可直接重试。旧队列中尚无会话的任务由 Worker 终结为可重试。自动录音和链接纲要保持原 Worker 与服务身份配置。
 - 管理后台维护唯一模板 `content_asset_insight / deep_insight`。默认生成最多三条观点、原文依据和创作角度。Markdown 上限为 10,000 个 UTF-16 码元。系统校验格式和长度，观点与引文的真实性仍需用户核对。
 - `task_inputs` 保存来源与目标的修订标识。转写以 `transcriptionId` 和 `contentRevision` 为准。写回前在资产锁内核对用户、资产、来源和目标，缺失的目标行可首次创建。运行结果、当前正文、资产修订、同步事件和任务成功在同一事务提交。
 - 洞察不改变纲要选择、有效标签或搜索索引。仅推进仍匹配旧资产修订的在途标签任务和待确认标签建议的适用修订，不新建标签任务。普通原文编辑仍使旧任务失效。
@@ -60,3 +61,11 @@
 - 换用新的幂等键再次请求，返回 HTTP 200 和同一个已成功的任务 ID。验收后软删除临时资产并退出本次会话。
 
 此次真实验收未重试用户原有的失败任务。旧任务重试由上述本地集成测试覆盖。
+
+
+## 2026-12-14 结果未知任务恢复验收
+
+- CodeGraph 核对了任务查询和重试路由，以及 API 洞察执行器、Worker 旧任务失败处理和 Scheduler 租约恢复的调用关系。再次核对查询与提交共用重试条件。
+- 只读核对 App 本地提交 `535fcb2` 和远端 [任务解析实现](https://github.com/kyriswu/huahuo-ai/blob/main/lib/features/home/data/cd_content_asset_repository.dart#L822)。远端实现使用 `retryActions` 中的 `runtime.allowed` 控制按钮，并用同一任务 ID 读取重试状态。
+- 隔离 PostgreSQL、Redis 和本地 HTTP Agent 替身的 85 项相关集成测试通过，其中 13 项洞察测试覆盖未知结果的等待期、旧失败任务、跨用户拒绝、并发点击、原文版本变化、用户填写正文及成功结果复用。回归覆盖现有 AI 模板、任务和聊天。Node 26.11.0 下类型检查、相关文件 Lint、1,626 项单元及契约测试通过。
+- Apifox 已回读[生成](https://app.apifox.com/project/8965877/apis/api-544708973)、[任务查询](https://app.apifox.com/project/8965877/apis/api-544708995)和[重试](https://app.apifox.com/project/8965877/apis/api-544708998)。本次为本地验收，测试环境实际资产待发布后验证。
