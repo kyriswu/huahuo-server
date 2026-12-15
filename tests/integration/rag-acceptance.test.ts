@@ -22,7 +22,6 @@ import { knowledgeIndex,snapshotForSource } from '../../src/modules/kb/profile.j
 import { RagQueryService } from '../../src/modules/rag/query-service.js';
 import { RagIngestionRepository } from '../../src/modules/rag/repository.js';
 import { storageFor } from '../../src/modules/storage/port.js';
-import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TextIngestionJobs } from '../../src/modules/text-ingestion/jobs.js';
@@ -43,7 +42,7 @@ const assetEndpoint='/api/v1/kb/content-assets/query',docEndpoint='/api/v1/kb/do
 
 describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release acceptance',()=>{
  let storage:string,prefix:string,settings:AppConfig,worker:AppConfig,schedulerSettings:AppConfig;
- let root:pg.Pool,api:pg.Pool,work:pg.Pool,engine:TaskEngine;
+ let root:pg.Pool,api:pg.Pool,work:pg.Pool,engine:ReturnType<typeof createTestTaskEngine>;
  beforeAll(async()=>{
   storage=await mkdtemp(join(tmpdir(),'rag-acceptance-'));
   prefix='rag-acceptance-'+randomUUID();

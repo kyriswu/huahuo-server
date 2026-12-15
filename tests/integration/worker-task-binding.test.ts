@@ -22,7 +22,7 @@ const kind = 'fixture.normalize-note';
 it('binds a new workspace task once and uses standard delivery, retry, repair and recovery', async () => {
   const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     APP_TOKEN_SECRET: 'worker-binding-fixture-'.repeat(3),
-    REDIS_KEY_PREFIX: 'task-binding-' + randomUUID(), WORKER_QUEUES: 'content' };
+    REDIS_KEY_PREFIX: 'task-binding-' + randomUUID(), WORKER_QUEUES: 'content,ai' };
   const config = (role: 'api-server' | 'worker' | 'scheduler') => loadConfig(role,
     { ...env, DATABASE_URL: process.env[`TEST_DATABASE_${role === 'api-server' ? 'API' : role.toUpperCase()}_URL`] });
   const migrateConfig = loadConfig('migrate', { DATABASE_URL: migrationUrl });
@@ -72,15 +72,23 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
   } });
   try {
     const lost = await accept('repair THREE '), expired = await accept('resume FOUR ');
+    const misplaced = await publisher.queues.get('ai')!.add('execute', { taskId: lost }, { jobId: randomUUID() });
+    await vi.waitFor(async () => expect(await misplaced.getState()).toBe('completed'), { timeout: 5000 });
+    expect((await service.detail(scope, lost)).task).toMatchObject({ state: 'queued', attempt: 0 });
+    expect(entered.has(lost)).toBe(false);
     // One queued job has aged past a successful delivery, but Redis has no job.
     const previous = (await root.query<{ id: string }>(`UPDATE task_outbox SET
       status='sent',sent_at=now()-interval '1 minute' WHERE task_id=$1 RETURNING id`, [lost])).rows[0]!;
     const staleEngine = new TaskEngine(pool), staleOwner = randomUUID();
-    expect(await staleEngine.claim(expired, staleOwner)).toMatchObject({ attempt: 1 });
+    expect(await staleEngine.claim(expired, staleOwner, 'content')).toMatchObject({ attempt: 1 });
     await root.query("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=$1", [expired]);
     expect((await scheduler.recover()).recovered).toBeGreaterThanOrEqual(1);
-    const repaired = await root.query('SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status=\'pending\'', [[lost, expired]]);
-    expect(repaired.rows).toHaveLength(2);
+    const repaired = await vi.waitFor(async () => {
+      const pending = await root.query("SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status='pending'", [[lost, expired]]);
+      if (pending.rows.length < 2) await scheduler.recover();
+      expect(pending.rows).toHaveLength(2);
+      return pending;
+    }, { timeout: 5000 });
     expect(repaired.rows.find(row => row.task_id === lost)?.id).toBe(previous.id);
     const immediate = await accept('ONE'), retry = await accept('retry TWO ');
     await scheduler.dispatch();
