@@ -25,7 +25,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["compose.yaml", "src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
