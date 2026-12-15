@@ -119,6 +119,27 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
       await client.query('UPDATE basic_positioning_analyses SET completed_at=now() WHERE user_id=$1 AND version=3', [alice]);
       expect((await client.query('SELECT result FROM basic_positioning_analyses WHERE user_id=$1 AND version=3',
         [alice])).rows).toEqual([{ result: null }]);
+      // A missing current report must abort before any history is removed.
+      await client.query('SAVEPOINT cleanup');
+      await client.query('DELETE FROM user_digital_twins WHERE user_id=$1', [bob]);
+      await expect(client.query(sql(51))).rejects.toThrow('POSITIONING_CURRENT_REPORT_MISSING');
+      await client.query('ROLLBACK TO SAVEPOINT cleanup');
+      // A newer twin may have superseded the last dual-written report.
+      await client.query(`UPDATE user_digital_twins t SET basic_positioning_version=a.version,
+        basic_positioning_source_analysis_id=a.id,basic_positioning_updated_at=a.completed_at,
+        basic_positioning_markdown='最新报告' FROM basic_positioning_analyses a
+        WHERE a.user_id=t.user_id AND t.user_id=$1 AND a.version=3`, [alice]);
+      const answers = 'SELECT id,user_id,answers_snapshot,task_id,completed_at FROM basic_positioning_analyses ORDER BY id';
+      const twins = 'SELECT * FROM user_digital_twins ORDER BY user_id';
+      const before = [(await client.query(answers)).rows, (await client.query(twins)).rows];
+      await client.query(sql(51));
+      expect([(await client.query(answers)).rows, (await client.query(twins)).rows]).toEqual(before);
+      const columns = (await client.query('SELECT * FROM basic_positioning_analyses LIMIT 0')).fields.map(f => f.name);
+      expect(columns).not.toContain('result');
+      expect(columns).not.toContain('is_active');
+      expect((await client.query("SELECT to_regclass('public.basic_positioning_one_active') AS old")).rows).toEqual([{ old: null }]);
+      await expect(client.query('UPDATE user_digital_twins SET basic_positioning_markdown=NULL WHERE user_id=$1',
+        [alice])).rejects.toMatchObject({ code: '23514' });
     } finally {
       await client.query('ROLLBACK');
       client.release();
