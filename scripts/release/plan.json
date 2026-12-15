@@ -1,35 +1,40 @@
 {
   "version": 1,
-  "id": "20261215-funasr-dedicated-cpu",
-  "baseRevision": "52eb73eb0a6458be24b60d44099015d394127c77",
-  "services": ["worker"],
+  "id": "20261216-docling-owned-oss",
+  "baseRevision": "e5c8477adff920b35c9c77e5baa6294ec1379016",
+  "services": [
+    "worker",
+    "api-server"
+  ],
   "database": {
     "migrations": [],
     "verifySql": null,
-    "dataChange": { "mode": "none", "reason": "按新的节点池 ID 复用现有的伸缩状态和任务记录。" }
+    "dataChange": {
+      "mode": "none",
+      "reason": "仅调整 ACK Docling 的文件提交和结果校验。"
+    }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      { "key": "FUNASR_ACK_NODE_POOL_ID", "operation": "change", "roles": ["worker"], "required": true, "hasDefault": false }
-    ],
-    "reviewedFiles": [
-      "deploy/k8s/config/common.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "deploy/k8s/funasr-cpu.yaml",
-      "src/apps/worker.ts",
-      "src/config/config.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261215-funasr-dedicated-cpu/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
-    "mode": "staged",
-    "impact": "测试环境的 FunASR 直接使用 CPU 或从 ACS 回退到 CPU 时，向 FunASR 专用 ACK 池申请节点。文档的基础池和弹性池继续由原队列协调。",
-    "steps": "准备初始容量为 0 的 FunASR 专用池。核对旧 CPU 任务和待确认结果已结算，验证 FunASR Deployment 只选择专用池，预置 Worker 的 FUNASR_ACK_NODE_POOL_ID。Worker 滚动更新并完成旧副本退出后，回读生效的节点池 ID 和 FunASR Deployment 的节点选择器。",
-    "recovery": "待新池的转写任务和待确认结果结算后，在同一次切换中恢复 Worker 的旧池 ID 和 FunASR 的旧节点选择器及容忍，核对旧池目标后回收新池。"
+    "mode": "automatic",
+    "impact": "已归属 test OSS 的文档由 Worker 读取原文件版本，并向 ACK Docling 发送带图片导出选项的文件流。API 回调沿用原有图片回执校验，接受 PDF 正文中印刷的图片语法示例。",
+    "steps": "更新 Worker 和 API。使用已通过来源白名单校验的 PDF 复验文件导入、原文读取、内网检索和图片签名。",
+    "recovery": "通过 test 发布回退 Worker 和 API 的这一传输改动。"
   },
   "smoke": "health"
 }
