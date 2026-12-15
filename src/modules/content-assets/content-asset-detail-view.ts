@@ -19,7 +19,7 @@ export const ContentAssetDisplayContentSchema = Type.Object({
     transcriptionId: Id, contentRevision: Type.String({ pattern: '^[0-9]+$' }),
     durationMs: Type.Integer({ minimum: 0 }), language: Type.Union([Type.String(), Type.Null()]),
     segments: Type.Array(Type.Object({
-      segmentId: Type.String(),
+      segmentId: Type.String(), revision: Type.Integer({ minimum: 0 }),
       startMs: Type.Integer({ minimum: 0 }), endMs: Type.Integer({ minimum: 0 }), text: Type.String(),
       speakerId: Type.Union([Type.String(), Type.Null()]),
       speakerNumber: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
@@ -48,7 +48,8 @@ export async function contentAssetDetailView(
     if (hideContent) return !channelIcon && ref.usage === 'icon' && ref.mimeType.toLowerCase().startsWith('image/');
     if (ref.usage === 'inline-image') return false;
     if (asset.assetKind === 'audio') return ref.usage === 'original' && ref.mimeType.startsWith('audio/');
-    if (asset.assetKind === 'image') return ref.mimeType.startsWith('image/');
+    if (asset.assetKind === 'image') return ref.usage === 'original' && (ref.anchor == null || ref.anchor === 'raw')
+      && ref.mimeType.toLowerCase().startsWith('image/');
     return true;
   });
 

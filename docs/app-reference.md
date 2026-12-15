@@ -1,3 +1,15 @@
+## 资产编辑与图片笔记轮播（2026-12-15）
+
+只读核对本地 App `535fcb2`，工作区干净。下列文件位于 `lib/features/home/`。
+
+| 文件 | 当前行为 | SHA-256 |
+| --- | --- | --- |
+| `data/cd_photo_asset_import.dart:47` | 导入 1 到 9 张已上传图片，用 `asset://` 拼出首版 Markdown。创建时可沿用此格式。 | `e812d653cae7afbb2f441b18ae5a983e72a8e4175bd52efdeabc0c413f5452bf` |
+| `data/cd_content_asset_repository.dart:1160,1217,1245` | 详情仍读取分栏，处理图片时混用了原件和内嵌图的 ID。 | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+| `presentation/cd_remote_asset_page.dart:206-225` | 轮播优先使用从 Markdown 提取的图片，正文插图可能替换轮播。 | `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c` |
+
+App 需按返回顺序用详情 `data.content.resources` 中的 `usage=original` 图片展示轮播，正文用 `data.content.text` 渲染。正文为空时仍可显示原图。正文与纲要编辑器均不提供新增图片入口，已有图片可保留或删除。本地 App 的 `cd_content_asset_repository.dart` 尚未接入正文和纲要保存。两栏统一调用 `PATCH /api/v1/content-assets/{contentAssetId}`，按需传 `parts.raw` 和 `parts.outline`，携带最新资产 `etag` 作为 `If-Match` 及本次操作的 `X-Idempotency-Key`。音频单段校对用 `data.content.transcription.segments[].revision`。校对成功后更新本地 `etag` 和 `rawPartRevisionId`。[编辑契约](content-assets.md#编辑正文与纲要) · [音频校对](content-assets.md#录音转写详情与单段保存)
+
 ## 资产详情独立加载（2026-12-14）
 
 只读核对本地 App `535fcb2`，工作区干净。`cd_content_asset_repository.dart` 的详情解析从分栏读取正文和原文修订，`cd_remote_asset_page.dart` 通过 `contentStatus` 控制结果展示。切换后应从详情 `content` 展示正文，取 `rawPartRevisionId` 作为纲要输入版本。Tab 只读 `part` 和 `title`。分别请求 `/parts/outline` 和 `/parts/germination`，局部处理各自的生成状态。App 需同步适配，尚未真机联调。[分栏契约](content-assets.md#详情页按分栏加载)

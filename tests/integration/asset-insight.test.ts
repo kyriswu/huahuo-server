@@ -289,7 +289,7 @@ it.each(['raw', 'germination'] as const)('does not retry an unknown outcome afte
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
   await settled(f.headers, taskId, 'INSIGHT_OUTCOME_UNKNOWN');
   await elapseUnknownInsightWait(taskId);
-  await assets.putContentAssetPart(f.scope, f.id, part, '用户的新内容', f.asset.etag, randomUUID());
+  await assets.updateContentAsset(f.scope, f.id, {parts:{[part]:'用户的新内容'}}, f.asset.etag, randomUUID());
   const retry = await f.post(taskPath + '/retry', randomUUID(), {});
   expect(retry.statusCode).toBe(409);
   expect(retry.json().error.code).toBe(part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'TASK_RETRY_NOT_ALLOWED');
@@ -358,7 +358,7 @@ it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edi
   const resume = holdAgent();
   const taskId = await f.start();
   await received(taskId);
-  const edited = await assets.putContentAssetPart(f.scope, f.id, part, '用户的新内容', f.asset.etag, randomUUID());
+  const edited = await assets.updateContentAsset(f.scope, f.id, {parts:{[part]:'用户的新内容'}}, f.asset.etag, randomUUID());
   const code = part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'INSIGHT_TARGET_CHANGED';
   resume();
   await settled(f.headers, taskId, code);
@@ -375,7 +375,7 @@ it.each(['raw', 'germination'] as const)('does not overwrite a concurrent %s edi
   }
 });
 
-it('uses corrected audio text and fences another segment edit even when raw has not changed', async () => {
+it('uses corrected audio text and fences another segment edit while keeping the raw revision in sync', async () => {
   const f = await fixture('原始转写', '', true);
   const resourceId = randomUUID(), transcriptionId = randomUUID();
   await transaction(root, async tx => {
@@ -386,7 +386,7 @@ it('uses corrected audio text and fences another segment edit even when raw has 
       text: '原始转写', durationSeconds: 1, segments: [{ startMs: 0, endMs: 1000, speakerId: null, text: '原始转写' }],
     } });
   });
-  const transcripts = new FunAsrTranscripts(api, config.appTokenSecret!);
+  const transcripts = new FunAsrTranscripts(api, config.appTokenSecret!, assets);
   const edit = (text: string, revision: number) =>
     transcripts.edit(f.scope, f.id, transcriptionId + ':0', { text, revision }, randomUUID());
   await edit('第一次校对', 0);
@@ -400,5 +400,7 @@ it('uses corrected audio text and fences another segment edit even when raw has 
   const next = await f.start();
   await settled(f.headers, next);
   expect(calls.find(c => c.key === next)?.text).toBe('第二次校对');
-  expect((await assets.getContentAsset(f.scope, f.id)).parts.raw).toEqual(f.asset.parts.raw);
+  const updated = (await assets.getContentAsset(f.scope, f.id)).parts.raw!;
+  expect(updated.contentMarkdown).toBe('第二次校对');
+  expect(updated.partRevisionId).not.toBe(f.asset.parts.raw!.partRevisionId);
 });

@@ -188,7 +188,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   }else if(mode==='edit'){
    generate.mockImplementationOnce(async()=>{
     const asset=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
-    await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'outline','用户已编辑',asset.etag,randomUUID());
+    await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{parts:{outline:'用户已编辑'}},asset.etag,randomUUID());
     return '旧的自动纲要';
    });
    await runner.execute(attempt);
@@ -337,7 +337,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
    expect(manual.json().data.result).toMatchObject({sourceRevision:rawRevision,outlineMarkdown:'手动生成的纲要'});
    expect(manualInputs).toEqual([text]);
    if(mode==='images'){
-    const edited=await contentAssets.putContentAssetPart(f.scope,result.contentAssetId,'raw','人工补充的新正文',saved.etag,randomUUID());
+    const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{parts:{raw:'人工补充的新正文'}},saved.etag,randomUUID());
     const stale=await generateManually(rawRevision);
     expect(stale.statusCode,stale.body).toBe(409);
     expect(stale.json().error.code).toBe('AI_TEMPLATE_SOURCE_CHANGED');
@@ -541,10 +541,10 @@ it('restores a contentAsset independently and allows detaching its inactive fold
 });
 it('overwrites the current part with ETag protection without storing previous bodies',async()=>{
  const u=await fixture(),contentAsset=await makeContentAsset(u),key=randomUUID();
- const updated=await contentAssets.putContentAssetPart(u.scope,contentAsset.contentAssetId,'raw','next',contentAsset.etag,key);
+ const updated=await contentAssets.updateContentAsset(u.scope,contentAsset.contentAssetId,{parts:{raw:'next'}},contentAsset.etag,key);
  expect(updated.parts.raw!.contentMarkdown).toBe('next');
- expect(await contentAssets.putContentAssetPart(u.scope,contentAsset.contentAssetId,'raw','next',contentAsset.etag,key)).toEqual(updated);
- await expect(contentAssets.putContentAssetPart(u.scope,contentAsset.contentAssetId,'raw','overwritten',contentAsset.etag,randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_REVISION_MISMATCH'});
+ expect(await contentAssets.updateContentAsset(u.scope,contentAsset.contentAssetId,{parts:{raw:'next'}},contentAsset.etag,key)).toEqual(updated);
+ await expect(contentAssets.updateContentAsset(u.scope,contentAsset.contentAssetId,{parts:{raw:'overwritten'}},contentAsset.etag,randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_REVISION_MISMATCH'});
  expect((await contentAssets.contentAssetPart(u.scope,contentAsset.contentAssetId,'raw')).contentMarkdown).toBe('next');
  expect((await root.query('SELECT part,revision,content_markdown FROM content_asset_parts WHERE content_asset_id=$1 ORDER BY part',[contentAsset.contentAssetId])).rows).toEqual([
   {part:'germination',revision:1,content_markdown:''},{part:'outline',revision:1,content_markdown:''},{part:'raw',revision:2,content_markdown:'next'},

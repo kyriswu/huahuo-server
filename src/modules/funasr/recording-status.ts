@@ -36,7 +36,7 @@ export const AssetProcessingSchema = Type.Object({
 interface Row {
   id: string; has_text: boolean; outline_safe_to_retry: boolean; asr_can_retry: boolean | null;
   prepare_task: string | null; prepare_state: TaskState | null; prepare_error: string | null; prepare_retryable: boolean;
-  asr_applied: boolean; source_current: boolean;
+  asr_applied: boolean; source_current: boolean; corrected: boolean;
   asr_state: TaskState | null; asr_task: string | null; asr_error: string | null;
   outline_state: TaskState | null; outline_task: string | null; outline_error: string | null; run_id: string | null;
 }
@@ -46,6 +46,9 @@ function status(row: Row): RecordingProcessingStatus {
     stage: 'pending', failedStage: null, errorCode: null, allowedActions: ['start'], taskId: null, outlineRunId: null,
   };
   if (row.prepare_task && row.asr_applied) return {...result,stage:'completed',taskId:row.asr_task,allowedActions:[]};
+  // A correction advances raw without creating a new automatic outline task.
+  // Do not offer another recording run merely because its old task key changed.
+  if (row.corrected && !row.outline_task) return {...result,stage:'completed',allowedActions:[]};
   if (row.prepare_task && !row.source_current) return {...result,stage:'failed',taskId:row.asr_task ?? row.prepare_task,
     failedStage:row.asr_task ? 'transcription' : 'audio_preparation',errorCode:'VIDEO_SOURCE_CHANGED',allowedActions:[]};
   if (row.prepare_task && !row.asr_task) {
@@ -77,6 +80,10 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
   const result = new Map<string, RecordingProcessingStatus>();
   if (!ids.length) return result;
   const { rows } = await tx.query<Row>(`SELECT a.content_asset_id AS id,
+       a.source_kind='recorder_card' AND a.processing_status='ready' AND EXISTS (
+         SELECT 1 FROM content_asset_audio_transcripts tr
+         WHERE tr.content_asset_id=a.content_asset_id AND tr.content_revision>0
+       ) AS corrected,
        asr.can_retry AND CASE WHEN a.source_kind='recorder_card' AND asr.state IN ('failed','cancelled') AND trim(p.content_markdown)=''
          THEN (SELECT count(*)=1 FROM (${originalAudioCandidatesSql('a.content_asset_id', 'a.user_id')}) original_audio)
          ELSE true END AS asr_can_retry,
