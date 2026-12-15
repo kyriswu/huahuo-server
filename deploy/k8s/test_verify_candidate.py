@@ -147,6 +147,7 @@ class ExistingRolloutTest(unittest.TestCase):
         workloads = {role: {"spec": {"replicas": 1}} for role in release.RELEASE_ORDER}
         workloads["migrate"] = {}
         pods = {role: {} for role in release.ROLES}
+        pods["worker"] = {"containers": [{}]}
         for current, pending in ((51, versions), (52, [])):
             with self.subTest(current=current):
                 history = {"current": current, "target": 52, "pending": pending, "drainTimeoutMs": 600000}
@@ -194,7 +195,8 @@ class ExistingRolloutTest(unittest.TestCase):
               patch.object(release, "check", return_value=history) as check,
               patch.object(release, "migrate_existing_database", side_effect=stop_at_migration)):
             with self.assertRaises(release.VerificationError):
-                release.release_maintenance("test", cluster.live, {"migrate": {}}, {"migrate": {}}, None,
+                release.release_maintenance("test", cluster.live, {"migrate": {}},
+                    {"migrate": {}, "worker": {"containers": [{}]}}, None,
                     history, NEW, release.time.time() + 4000, progress, versions)
             pause.assert_called_once()
             start.assert_not_called()
@@ -205,6 +207,9 @@ class ExistingRolloutTest(unittest.TestCase):
         migrate_env = {"secretRef": {"name": "huahuo-migrate"}}
         workload = {"spec": {"template": {"spec": {"containers": [
             {"command": ["node", "dist/entrypoints/migrate.js"], "envFrom": [migrate_env]}]}}}}
+        prefix = {"name": "REDIS_KEY_PREFIX", "value": "configured-queue-prefix"}
+        worker = {"env": [prefix, {"name": "OTHER_WORKER_SETTING", "value": "fixture"}],
+                  "envFrom": [{"secretRef": {"name": "huahuo-worker-env"}}]}
         for pending, maintenance in (([52], True), ([52], False), ([46, 47], True)):
             with self.subTest(pending=pending, maintenance=maintenance):
                 result = {"service": "migrate", "status": "complete", "current": pending[-1], "applied": pending}
@@ -213,10 +218,15 @@ class ExistingRolloutTest(unittest.TestCase):
                       patch.object(release, "wait_for_job", return_value=True),
                       patch.object(release, "kubectl", return_value=json.dumps(result))):
                     release.migrate_existing_database("test", workload, {},
-                        {"target": pending[-1], "pending": pending}, {}, maintenance=maintenance)
+                        {"target": pending[-1], "pending": pending}, {}, maintenance=maintenance, queue_worker=worker)
                 container = submit.call_args.args[1]["spec"]["template"]["spec"]["containers"][0]
                 shared = [{"configMapRef": {"name": "huahuo-config"}}, {"secretRef": {"name": "huahuo-redis"}}]
                 self.assertEqual(container["envFrom"], [*shared, migrate_env] if pending == [52] and maintenance else [migrate_env])
+                if pending == [52] and maintenance:
+                    self.assertEqual(container["env"], [prefix, {"name": "REDIS_QUEUE_URL", "valueFrom": {"secretKeyRef": {
+                        "name": "huahuo-worker-env", "key": "REDIS_QUEUE_URL", "optional": True}}}])
+                else:
+                    self.assertNotIn("env", container)
 
     def test_maintenance_only_restores_old_roles_after_verifying_the_unchanged_baseline(self):
         cluster = FakeCluster()
