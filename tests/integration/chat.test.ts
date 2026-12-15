@@ -90,7 +90,7 @@ beforeAll(async () => {
   const address = agent.address();
   if (!address || typeof address === 'string') throw Error('FIXTURE_ADDRESS_REQUIRED');
   agentOrigin = 'http://127.0.0.1:' + address.port;
-  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'ai,maintenance', REDIS_QUEUE_URL:redis,
+  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,maintenance', REDIS_QUEUE_URL:redis,
     REDIS_CACHE_URL:process.env.REDIS_CACHE_URL, REDIS_KEY_PREFIX:'chat-' + randomUUID(),
     APP_TOKEN_SECRET:'chat-fixture'.repeat(4), APP_PUBLIC_BASE_URL:'http://api.test', HUAHUO_AGENT_BASE_URL:'http://127.0.0.1:' + address.port };
   api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});

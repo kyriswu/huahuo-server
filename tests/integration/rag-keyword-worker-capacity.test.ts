@@ -17,21 +17,24 @@ const body=Array.from({length:52},(_,i)=>(i+1)+' '+paragraph).join('\n\n');
 const word='warehousecapacityfixture';
 const anchorWord='warehouseanchorfixture';
 const rounds=[
-  {phase:'read',read:98,write:0,seconds:30},
+  {phase:'read',read:98,write:0,seconds:80},
   {phase:'write',read:0,write:4,seconds:80},
   {phase:'mixed',read:98,write:3.5,seconds:80},
 ] as const;
+const slots = Number(process.env.TEST_RAG_INDEXING_SLOTS ?? 4);
 type Doc = {id:string};
 type Hits={mode:string;results:{documentKey:string;content?:string}[]};
 
-it.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('measures fixed keyword read, write and mixed load with one Scheduler and four Worker slots',async()=>{
+it.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('measures fixed keyword read, write and mixed load with one Scheduler and one Worker',async()=>{
   const storage=await mkdtemp(join(tmpdir(),'rag-keyword-capacity-')),prefix='rag-keyword-'+randomUUID();
   const schedulerConfig=acceptanceConfig('scheduler',storage,prefix),workerConfig=acceptanceConfig('worker',storage,prefix);
   const root=poolFor(acceptanceConfig('migrate',storage,prefix)),schedulerPool=poolFor(schedulerConfig),workerPool=poolFor(workerConfig);
   const previous=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
+  expect([4,6]).toContain(slots);
   await root.query(`
-    UPDATE runtime_configuration SET "values"="values" || '{"tasks.concurrency.content":4,"rag.embeddingBatchSize":20}'::jsonb,
-    revision=revision+1 WHERE singleton=true`);
+    UPDATE runtime_configuration SET "values"="values" || $1::jsonb,
+    revision=revision+1 WHERE singleton=true`,
+    [JSON.stringify({'tasks.concurrency.indexing':slots,'rag.embeddingBatchSize':20})]);
   const publisher=new QueuePublisher(schedulerConfig),scheduler=createTaskScheduler(schedulerPool,publisher);
   const workers=createTaskWorkers(workerPool,workerConfig);
   const background=new AbortController();
@@ -54,7 +57,8 @@ it.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('measures fixed keyword read
   try{
     replica=await launchReplica(storage,prefix);
     const server=replica;
-    await vi.waitFor(()=>{expect(workers.healthy()).toBe(true);expect(workers.workers[0]?.concurrency).toBe(4);},{timeout:10000});
+    await vi.waitFor(()=>{expect(workers.healthy()).toBe(true);expect(workers.workers[0]?.concurrency).toBe(slots);},{timeout:10000});
+    const failedRounds:string[]=[];
     for(const {phase,read,write,seconds} of rounds){
       const {userId,headers}=await tenant();
       const upload=(text:string)=>localRequest<Doc>(server.url,'/api/v1/text-ingestions',
@@ -110,15 +114,16 @@ it.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('measures fixed keyword read
         &&(!writeStats||(writeStats.offeredRate>=0.99*write&&writeStats.good>=0.99*Math.round(write*seconds)&&(writeStats.p95??Infinity)<=500
           &&completed.length===ids.length&&(publishP95??Infinity)<=5000&&queueSamples[3]!-queueSamples[1]!<=4&&visible.every(hit=>hit.expected)));
       console.log(JSON.stringify({benchmark:'worker-scheduler-rag-keyword',phase,read,write,seconds,bodyBytes:Buffer.byteLength(word+' 0\n\n'+body),
-        bodyCharacters:(word+' 0\n\n'+body).length,workers:1,concurrency:4,batchSize:20,schedulers:1,readStats,writeStats,
+        bodyCharacters:(word+' 0\n\n'+body).length,workers:1,concurrency:slots,batchSize:20,schedulers:1,readStats,writeStats,
         queueSamples,accepted:ids.length,published:completed.length,chunks,chunksPerDocument:chunks/Math.max(1,completed.length),
         publishedPerSecond:Math.round(100*completed.length/elapsed)/100,chunksPerSecond:Math.round(chunks/elapsed),
         publishP95,visible:visible.filter(hit=>hit.expected).length,sampled:visible.length,passed,server:await server.command('snapshot')}));
       expect(readStats?.wrongScope??0).toBe(0);
       expect(visible.filter(hit=>hit.wrongScope)).toEqual([]);
       expect(await backlog()).toBe(0);
-      expect(passed,phase).toBe(true);
+      if(!passed)failedRounds.push(phase);
     }
+    expect(failedRounds).toEqual([]);
   }finally{
     background.abort();
     await scheduling;

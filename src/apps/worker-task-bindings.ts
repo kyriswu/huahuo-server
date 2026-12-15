@@ -21,9 +21,9 @@ interface OwnedTask {
 
 export interface WorkerTaskExecutors {
   storage?: TaskExecutor;
-  rag?: TaskExecutor;
+  rag?: { execute: TaskHandler };
   contentAssetIndex?: TaskExecutor & { executeCleanup: TaskExecutor['execute'] };
-  textIngestion?: TaskExecutor;
+  textIngestion?: { execute: TaskHandler };
   node?: TaskExecutor;
   asr?: ExternalTaskExecutor;
   outline?: TaskExecutor;

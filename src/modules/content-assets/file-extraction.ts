@@ -58,7 +58,7 @@ export async function enqueueImageInterpretation(tx: pg.PoolClient, scope: Scope
     sessionId:scope.sessionId,authMethod:scope.authMethod};
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id)
-    VALUES($1,$2,$3,'content','queued',$4,$5,$1)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts()]);
+    VALUES($1,$2,$3,'extraction','queued',$4,$5,$1)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts()]);
   await tx.query(`INSERT INTO content_jobs(task_id,content_asset_id,content_asset_revision_id,operation,provider)
     VALUES($1,$2,$3,'import','image-interpretation')`,[id,assetId,assetRevision]);
   await enqueueIntent(tx,id);
@@ -100,7 +100,7 @@ export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope,
   const id = randomUUID();
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
-    VALUES($1,$2,$3,'content','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
+    VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
     config && configuredDocumentAck(config.processingNodes)?.nodeId]);
   await enqueueIntent(tx,id);
   await event(tx,id);

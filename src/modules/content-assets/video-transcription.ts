@@ -43,7 +43,7 @@ export async function enqueueVideoPreparation(tx: pg.PoolClient, scope: Scope, a
   sourceId: string, sourceVersion: string, credits: number) {
   const taskId = randomUUID();
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,created_at)
-    VALUES($1,$2,$3,'content','queued',$4,$5,clock_timestamp())`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+    VALUES($1,$2,$3,'transcription','queued',$4,$5,clock_timestamp())`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   await tx.query(`INSERT INTO video_transcription_jobs(task_id,asset_id,source_resource_id,source_version,raw_revision_id,audio_resource_id,asr_credits)
     VALUES($1,$2,$3,$4,$5,$6,$7)`, [taskId,assetId,sourceId,sourceVersion,rawRevisionId,randomUUID(),credits]);
   await enqueueIntent(tx,taskId);

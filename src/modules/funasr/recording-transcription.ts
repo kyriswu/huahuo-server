@@ -22,7 +22,7 @@ export async function enqueueRecordingTranscription(tx: pg.PoolClient, scope: Ta
     await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
       [inputId,scope.userId,JSON.stringify({language:input.language ?? 'auto'})]);
     await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,error_code,retryable,external_reference,input_id)
-      VALUES($1,$2,$3,'content','failed',$4,$5,true,$6,$7)`,[id,scope.userId,funAsrTaskKind,scope.traceId,error.code,funAsrTaskReference(id),inputId]);
+      VALUES($1,$2,$3,'transcription','failed',$4,$5,true,$6,$7)`,[id,scope.userId,funAsrTaskKind,scope.traceId,error.code,funAsrTaskReference(id),inputId]);
     await tx.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,finished_at,error_code)
       VALUES($1,$2,$3,$4,$5,clock_timestamp(),$6)`,[id,randomUUID(),input.assetId,input.resourceId,input.rawRevisionId,error.code]);
     await event(tx,id);

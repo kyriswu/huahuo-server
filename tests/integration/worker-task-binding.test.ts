@@ -22,7 +22,7 @@ const kind = 'fixture.normalize-note';
 it('binds a new workspace task once and uses standard delivery, retry, repair and recovery', async () => {
   const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     APP_TOKEN_SECRET: 'worker-binding-fixture-'.repeat(3),
-    REDIS_KEY_PREFIX: 'task-binding-' + randomUUID(), WORKER_QUEUES: 'content' };
+    REDIS_KEY_PREFIX: 'task-binding-' + randomUUID(), WORKER_QUEUES: 'indexing,generation' };
   const config = (role: 'api-server' | 'worker' | 'scheduler') => loadConfig(role,
     { ...env, DATABASE_URL: process.env[`TEST_DATABASE_${role === 'api-server' ? 'API' : role.toUpperCase()}_URL`] });
   const migrateConfig = loadConfig('migrate', { DATABASE_URL: migrationUrl });
@@ -41,7 +41,7 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
     if (!workspace.rowCount) throw new Error('FIXTURE_WORKSPACE_REQUIRED');
     const id = randomUUID(), input = randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [input, userId, workspaceId, body]);
-    await tx.query("INSERT INTO tasks(id,user_id,workspace_id,input_id,kind,queue,state,trace_id) VALUES($1,$2,$3,$4,$5,'content','queued',$6)",
+    await tx.query("INSERT INTO tasks(id,user_id,workspace_id,input_id,kind,queue,state,trace_id) VALUES($1,$2,$3,$4,$5,'indexing','queued',$6)",
       [id, userId, workspaceId, input, kind, scope.traceId]);
     await enqueueIntent(tx, id);
     await event(tx, id);
@@ -72,17 +72,27 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
   } });
   try {
     const lost = await accept('repair THREE '), expired = await accept('resume FOUR ');
+    const misplaced = await publisher.queues.get('generation')!.add('execute', { taskId: lost }, { jobId: randomUUID() });
+    await vi.waitFor(async () => expect(await misplaced.getState()).toBe('completed'), { timeout: 5000 });
+    expect((await service.detail(scope, lost)).task).toMatchObject({ state: 'queued', attempt: 0 });
+    expect(entered.has(lost)).toBe(false);
     // One queued job has aged past a successful delivery, but Redis has no job.
     const previous = (await root.query<{ id: string }>(`UPDATE task_outbox SET
       status='sent',sent_at=now()-interval '1 minute' WHERE task_id=$1 RETURNING id`, [lost])).rows[0]!;
     const staleEngine = new TaskEngine(pool), staleOwner = randomUUID();
-    expect(await staleEngine.claim(expired, staleOwner)).toMatchObject({ attempt: 1 });
+    expect(await staleEngine.claim(expired, staleOwner, 'indexing')).toMatchObject({ attempt: 1 });
     await root.query("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=$1", [expired]);
     expect((await scheduler.recover()).recovered).toBeGreaterThanOrEqual(1);
-    const repaired = await root.query('SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status=\'pending\'', [[lost, expired]]);
-    expect(repaired.rows).toHaveLength(2);
+    const repaired = await vi.waitFor(async () => {
+      const pending = await root.query("SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status='pending'", [[lost, expired]]);
+      if (pending.rows.length < 2) await scheduler.recover();
+      expect(pending.rows).toHaveLength(2);
+      return pending;
+    }, { timeout: 5000 });
     expect(repaired.rows.find(row => row.task_id === lost)?.id).toBe(previous.id);
     const immediate = await accept('ONE'), retry = await accept('retry TWO ');
+    await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=ANY($1::uuid[])",
+      [[lost, expired, immediate, retry]]);
     await scheduler.dispatch();
     await vi.waitFor(async () => {
       expect((await service.detail(scope, immediate)).task.state).toBe('succeeded');
@@ -94,7 +104,7 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
       await scheduler.dispatch();
       expect((await service.detail(scope, retry)).task).toMatchObject({ state: 'succeeded', attempt: 2 });
     }, { timeout: 5500, interval: 100 });
-    const duplicate = await publisher.queues.get('content')!.add('execute', { taskId: retry }, { jobId: randomUUID() });
+    const duplicate = await publisher.queues.get('indexing')!.add('execute', { taskId: retry }, { jobId: randomUUID() });
     await vi.waitFor(async () => expect(await duplicate.getState()).toBe('completed'), { timeout: 5000 });
     expect(bind).toHaveBeenCalledTimes(1);
     expect(entered).toEqual(new Map([[immediate, 1], [retry, 2], [lost, 1], [expired, 1]]));

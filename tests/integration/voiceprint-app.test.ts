@@ -122,7 +122,7 @@ beforeAll(async () => {
     APP_TOKEN_SECRET: 'voiceprint-test-secret'.repeat(2), APP_PUBLIC_BASE_URL: 'http://api.test',
     STORAGE_DRIVER: 'aliyun-oss', STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets',
     STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com',
-    TASK_LEASE_MS: '3000', WORKER_QUEUES: 'content,maintenance', VOICEPRINT_BASE_URL: `http://127.0.0.1:${address.port}`,
+    TASK_LEASE_MS: '3000', WORKER_QUEUES: 'transcription,maintenance', VOICEPRINT_BASE_URL: `http://127.0.0.1:${address.port}`,
   };
   api = await buildApiServer({ config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }) });
   rolloutConfig = loadTestConfig('api-server', {
@@ -484,7 +484,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
   await workers.close();
   const userId = await insertFixtureUser(root);
   await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now(),probe_after=now()+interval '15 seconds' WHERE id=true");
-  const enroll = await insert('voiceprint.enroll', 6, 'content');
+  const enroll = await insert('voiceprint.enroll', 6, 'voiceprint');
   const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
   const owners = [randomUUID(), randomUUID()];
   const engines = owners.map(() => createTestTaskEngine(workerPool));
@@ -494,7 +494,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
     const engine = engines[worker]!;
     const attempt = await claimVoiceprint(engine, owners[worker]!, 4, 2, { enroll: true, match: true });
     expect(attempt?.task.id).toBe(expected);
-    expect(attempt?.task.queue).toBe(enroll.includes(attempt!.task.id) ? 'content' : 'voiceprint');
+    expect(attempt?.task.queue).toBe('voiceprint');
     claimed.push(attempt!.task.id);
     await engine.finish(attempt!, 'dispatch-fixture', 0);
   }
@@ -512,7 +512,7 @@ it('shares the 4:1 dispatch order across Worker leases and drains a lone class c
     const ids: string[] = Array.from({ length: count }, () => randomUUID());
     for (const [index, id] of ids.entries()) await root.query(`
       INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
-      VALUES($1,$2,$3,$4,CASE WHEN $4='voiceprint' THEN 'waiting_external' ELSE 'queued' END,'dispatch-fixture',$1::uuid::text,now()-interval '10 minutes'+$5*interval '1 second')`,
+      VALUES($1,$2,$3,$4,CASE WHEN $3='voiceprint.match-transcript' THEN 'waiting_external' ELSE 'queued' END,'dispatch-fixture',$1::uuid::text,now()-interval '10 minutes'+$5*interval '1 second')`,
     [id, userId, kind, queue, index]);
     return ids;
   }

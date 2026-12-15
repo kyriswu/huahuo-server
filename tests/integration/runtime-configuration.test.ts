@@ -582,7 +582,7 @@ describe('Admin-only document trial, no business ingestion',()=>{
   const context={source_resource_id:randomUUID(),parse_run_id:randomUUID()},input={requestId:randomUUID(),fingerprint:'a'.repeat(64),taskId:randomUUID(),contexts:[context],timeoutMs:30000,maxResponseBytes:67108864};
   const userId=await insertFixtureUser(root),workspaceId=randomUUID();
   await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'callback fixture',true,$3)",[workspaceId,userId,randomUUID()]);
-  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'rag.document-ingest','content','queued')",[input.taskId,userId,workspaceId]);
+  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'rag.document-ingest','extraction','queued')",[input.taskId,userId,workspaceId]);
   try{
    expect(apiAddress).not.toBe(adminAddress);
    const adminResponse=await fetch(adminAddress+'/admin/api/v1/me',{headers:{cookie:superCookie}});expect(adminResponse.status).toBe(200);await adminResponse.text();

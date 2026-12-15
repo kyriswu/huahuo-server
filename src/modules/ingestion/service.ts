@@ -65,7 +65,7 @@ export class ContentAssetIndexService {
    await tx.query(`UPDATE kb_content_asset_hybrid_builds SET status=$2,error_code=NULL WHERE id=$1`,[build.id,build.status]);
   }
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({buildId:build.id})]);
-  await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+  await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','indexing',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   await enqueueIntent(tx,taskId);await event(tx,taskId);return build;
  }
  async scheduleMetadataRefresh(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,taskId:string=randomUUID()){
@@ -74,7 +74,7 @@ export class ContentAssetIndexService {
    WHERE b.source_id=$1 AND b.user_id=$2 AND (b.published OR b.status='indexing')
    AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
   const inputId=randomUUID();
-  const queued=await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','content',$3,'queued',$4,$5) ON CONFLICT(id) DO NOTHING",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+  const queued=await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','indexing',$3,'queued',$4,$5) ON CONFLICT(id) DO NOTHING",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   if(!queued.rowCount)return false;
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({refreshAssetId:contentAssetId})]);
   await enqueueIntent(tx,taskId);await event(tx,taskId);return true;
@@ -82,7 +82,7 @@ export class ContentAssetIndexService {
  async scheduleCleanup(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string){
   if(!(await tx.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND user_id=$2 LIMIT 1',[contentAssetId,scope.userId])).rowCount)return;
   const taskId=randomUUID(),inputId=randomUUID();await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({contentAssetId})]);
-  await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);await enqueueIntent(tx,taskId);await event(tx,taskId);
+  await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','indexing',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);await enqueueIntent(tx,taskId);await event(tx,taskId);
  }
  async listContentAssetJobs(scope:Scope,contentAssetId:string){return transaction(this.pool,async tx=>{
   await assertScope(tx,scope);

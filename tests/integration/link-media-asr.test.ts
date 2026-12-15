@@ -48,7 +48,7 @@ async function fixture() {
   const scope = {userId:await insertFixtureUser(root),traceId:randomUUID()};
   const input = {linkTaskId:randomUUID(),resourceId:randomUUID()};
   parentTasks.push(input.linkTaskId);
-  await root.query("INSERT INTO tasks(id,user_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'content','running',$4)",
+  await root.query("INSERT INTO tasks(id,user_id,kind,queue,state,trace_id) VALUES($1,$2,$3,'transcription','running',$4)",
     [input.linkTaskId,scope.userId,linkExtractionKind,scope.traceId]);
   await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,output_version,output_bytes)
     VALUES($1,0,$2,'test-identity','test-bucket','v1',100)`,[input.linkTaskId,input.resourceId]);

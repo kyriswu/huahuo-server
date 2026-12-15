@@ -154,8 +154,8 @@ it('scrapes due Outbox backlog, claim wait and distinct dispatch outcomes from t
 
 it('scrapes BullMQ queue delay, execution and capacity across two worker runtimes', async () => {
   const firstMetrics = new ApplicationMetrics(cfg), secondMetrics = new ApplicationMetrics(cfg);
-  const first = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['content', 'ai'] }, firstMetrics);
-  const second = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['commercial', 'maintenance'] }, secondMetrics);
+  const first = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['indexing', 'generation'] }, firstMetrics);
+  const second = createTaskWorkers(workerPool, { ...cfg, instanceId: randomUUID(), workerQueues: ['extraction', 'transcription', 'maintenance'] }, secondMetrics);
   const publisher = new QueuePublisher(cfg);
   const one = await listenMetrics(firstMetrics, '127.0.0.1', 0), two = await listenMetrics(secondMetrics, '127.0.0.1', 0);
   const read = async (server: typeof one) => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/metrics`)).text();
@@ -165,7 +165,7 @@ it('scrapes BullMQ queue delay, execution and capacity across two worker runtime
       const id = await queued('demo.digest', queue); tasks.push({ id, expected: 'succeeded' });
       const deliver = () => publisher.queues.get(queue)!.add('execute', { taskId: id },
         { jobId: randomUUID(), removeOnComplete: true, timestamp: Date.now() - 500 });
-      if (queue !== 'content') {
+      if (queue !== 'indexing') {
         await deliver();
         continue;
       }
@@ -179,8 +179,8 @@ it('scrapes BullMQ queue delay, execution and capacity across two worker runtime
         }, { timeout: 2000 });
       } finally { await blocker.query('ROLLBACK'); blocker.release(); }
     }
-    const unsupported = await queued('private-kind-' + randomUUID(), 'content'); tasks.push({ id: unsupported, expected: 'failed' });
-    await publisher.queues.get('content')!.add('execute', { taskId: unsupported }, { jobId: randomUUID(), removeOnComplete: true });
+    const unsupported = await queued('private-kind-' + randomUUID(), 'indexing'); tasks.push({ id: unsupported, expected: 'failed' });
+    await publisher.queues.get('indexing')!.add('execute', { taskId: unsupported }, { jobId: randomUUID(), removeOnComplete: true });
     const deadline = Date.now() + 15000;
     while (true) {
       const rows: { id: string; state: string }[] = (await root.query('SELECT id,state FROM tasks WHERE id=ANY($1::uuid[])', [tasks.map(t => t.id)])).rows;
@@ -195,19 +195,19 @@ it('scrapes BullMQ queue delay, execution and capacity across two worker runtime
           const queue = consumer.name;
           expect(sample(body, 'task_worker_slots', { queue, state: 'active' })).toBe(0);
           expect(sample(body, 'task_worker_slots', { queue, state: 'capacity' })).toBe(consumer.concurrency);
-          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'execution' })).toBe(queue === 'content' ? 2 : 1);
-          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'redis_wait' })).toBe(queue === 'content' ? 2 : 1);
+          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'execution' })).toBe(queue === 'indexing' ? 2 : 1);
+          expect(sample(body, 'task_stage_duration_seconds_count', { queue, stage: 'redis_wait' })).toBe(queue === 'indexing' ? 2 : 1);
           expect(sample(body, 'task_stage_duration_seconds_sum', { queue, stage: 'redis_wait' })).toBeGreaterThanOrEqual(0.49);
         }
       }
       return values;
     });
     expect(total(a, 'demo.digest', 'success')).toBe(2);
-    expect(total(b, 'demo.digest', 'success')).toBe(2);
+    expect(total(b, 'demo.digest', 'success')).toBe(3);
     expect(total(a, 'other', 'failure')).toBe(1);
     expect(total(b, 'other', 'failure')).toBe(0);
     expect(a).not.toContain('private-kind-');
-    expect(first.workers).toHaveLength(2); expect(second.workers).toHaveLength(2);
+    expect(first.workers).toHaveLength(2); expect(second.workers).toHaveLength(3);
   } finally {
     await Promise.all([first.close(), second.close()]); await publisher.close();
     await Promise.all([closeMetrics(one), closeMetrics(two)]);

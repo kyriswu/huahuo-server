@@ -167,7 +167,7 @@ export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string
   const taskId = randomUUID();
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)', [taskId, scope.userId, JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,max_attempts,created_at)
-    VALUES($1,$2,$3,'ai','queued',$1,$4,$5,1,clock_timestamp())`,
+    VALUES($1,$2,$3,'generation','queued',$1,$4,$5,1,clock_timestamp())`,
     [taskId, scope.userId, insightKind, reference(id), resolveTraceId(scope.traceId)]);
   await event(tx, taskId);
   await executor.claim(tx, scope, taskId);

@@ -20,7 +20,7 @@ const apiUrl = process.env.TEST_DRAIN_DATABASE_API_URL;
 const workerUrl = process.env.TEST_DRAIN_DATABASE_WORKER_URL;
 const env = { ...process.env, ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', APP_TOKEN_SECRET: 'test-'.repeat(12),
   APP_PUBLIC_BASE_URL: 'http://localhost:3000', ENABLE_DEMO_TASKS: 'true',
-  REDIS_KEY_PREFIX: 'release-' + randomUUID(), WORKER_QUEUES: 'content', TASK_LEASE_MS: '5000' };
+  REDIS_KEY_PREFIX: 'release-' + randomUUID(), WORKER_QUEUES: 'indexing', TASK_LEASE_MS: '5000' };
 const apiConfig = loadConfig('api-server', { ...env, DATABASE_URL: apiUrl });
 const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: workerUrl });
 const schedulerConfig = loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DRAIN_DATABASE_SCHEDULER_URL });
@@ -46,7 +46,7 @@ async function publish() {
 async function deliver(id: string) {
   // Deliver directly for the lease test. The handover test below uses the real scheduler.
   const row = (await root.query('SELECT id,task_id,attempts FROM task_outbox WHERE task_id=$1', [id])).rows[0];
-  await publisher.publish({ ...row, queue: 'content' });
+  await publisher.publish({ ...row, queue: 'indexing' });
 }
 async function state(id: string) { return (await root.query('SELECT state,attempt_no,lease_until,lease_until>now() AS leased FROM tasks WHERE id=$1', [id])).rows[0]; }
 async function until(check: () => Promise<boolean>) {
@@ -134,7 +134,7 @@ it('updates all shared-queue consumers before API handover, including late reque
       const tasks = (await root.query('SELECT id,state,attempt_no,error_code,lease_owner FROM tasks WHERE id=ANY($1::uuid[])', [ids])).rows;
       const jobs = await Promise.all(ids.map(async id => {
         const row = (await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1', [id])).rows[0];
-        const job = await publisher.queues.get('content')!.getJob(row.id);
+        const job = await publisher.queues.get('indexing')!.getJob(row.id);
         return { taskId: id, outbox: row.status, queueState: await job?.getState(), failure: job?.failedReason };
       }));
       throw new Error(JSON.stringify({ tasks, jobs, nextHealthy: next?.healthy() }), { cause: error });
@@ -158,7 +158,7 @@ it('aborts an in-flight FunASR allocation cleanup on drain and waits for it on c
   const entered = new Promise<AbortSignal>(resolve => { started = resolve; });
   const finished = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0, closed = false;
-  const workers = assembleTaskWorkers(workerPool, workerConfig, {
+  const workers = assembleTaskWorkers(workerPool, { ...workerConfig, workerQueues: ['transcription'] }, {
     rag: { execute: async () => { throw new Error('UNEXPECTED_RAG_JOB'); }, close: async () => undefined },
     asr: {
     execute: async () => false,
