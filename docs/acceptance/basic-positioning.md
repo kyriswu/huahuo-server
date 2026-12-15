@@ -77,3 +77,5 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 本阶段保留旧报告以便回退。待所有旧实例退出后，核对交接期间新增的报告，再将读写收敛到数字孪生表。旧字段及既有历史数据的清理另行确认。客户端接口、模板、任务载荷均不变。同级 App 535fcb2 未检出基础定位接口调用。
 
 [迁移测试](../../tests/integration/migration-upgrade.test.ts)覆盖存量生效报告、其他维度、结构异常回滚和旧路径读写。[业务测试](../../tests/integration/basic-positioning.test.ts)使用隔离 PostgreSQL、Redis、BullMQ 与模拟 Agent。
+
+[0049](../../migrations/0049_positioning_runtime_columns.sql) 将测试库共用账号遗留的整表 INSERT 收窄到原有聊天列。使用临时 PostgreSQL 17 和发布控制版本 b512ee3 的授权脚本，先在 0047 同步权限，再复现 0048 后的整表授权冲突。应用 0049 后连续两次同步成功，切换到共用账号核验聊天、基础定位列权限及整表 INSERT 禁止项，全部通过。

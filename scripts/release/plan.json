@@ -10,7 +10,8 @@
   ],
   "database": {
     "migrations": [
-      "0048_basic_positioning_twin.sql"
+      "0048_basic_positioning_twin.sql",
+      "0049_positioning_runtime_columns.sql"
     ],
     "verifySql": "scripts/release/changes/20261215-positioning-bridge/verify-db.sql",
     "preflightSql": "scripts/release/changes/20261215-positioning-bridge/preflight-db.sql",
@@ -19,8 +20,9 @@
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "预检限定当前报告数量及体积，按 is_active 部分索引逐账号迁入孪生表并核对，超限停止。保留旧列与已保存数据。"
-    }
+      "reason": "预检限定当前报告数量及体积，按 is_active 部分索引逐账号迁入孪生表并核对，超限停止。保留旧列与已保存数据。 0049 仅收窄共用账号遗留的整表 INSERT 授权，不改动数据。"
+    },
+    "preflightThrough": "0048_basic_positioning_twin.sql"
   },
   "configuration": {
     "mode": "reuse",
@@ -41,7 +43,7 @@
   "rollout": {
     "mode": "staged",
     "impact": "基础定位第一阶段。Worker 同事务维护两个读取路径，API 按已生效提交序号取较新一份，支持旧实例交接。Scheduler、Admin 参与数据库验收，H5 无变化。",
-    "steps": "核对基准及 0047 账本，预检生效报告范围。执行 0048 后按 Worker、Scheduler、API、Admin 交接，核对各角色权限、就绪和测试入口。全部交接后下一阶段再停止旧写入。",
+    "steps": "以最近成功回执 9f283d1 为基线。账本已到 0048 时只补 0049。收窄共用账号的旧表权限，由标准流程同步按列授权，验收后依次更新 Worker、Scheduler、API 和 Admin。",
     "recovery": "保留扩展列和已迁入资料。旧列和任务载荷继续可用，异常时按成功回执恢复原镜像，按提交序号核对后再切换。"
   },
   "smoke": "health"
