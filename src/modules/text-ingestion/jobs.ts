@@ -9,14 +9,14 @@ import {KbSourceLockError} from '../kb/source-lock.js';
 import {TextIngestionSourceType} from './types.js';
 import {assertTextEncoding} from './policy.js';
 import {ManagedDocumentExtractor,ManagedExtractionError} from '../ingestion/document-extraction.js';
-import {storageFor} from '../storage/port.js';
+import {storageFor,type StoragePort} from '../storage/port.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
 import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 export class TextIngestionError extends Error{constructor(readonly code:string,readonly retryable=false){super(code);}}
 interface TextIngestionJobRow{id:string;workspace_id:string;created_by:string;source_type:TextIngestionSourceType;raw_content:string|null;origin_resource_uri:string|null;current_task_id:string;content_hash:string|null;artifact_uri:string|null;}
 export class TextIngestionJobs {
  private readonly extractor:ManagedDocumentExtractor;
- constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={}){this.extractor=new ManagedDocumentExtractor(pool,config,storageFor(config));}
+ constructor(readonly pool:pg.Pool,readonly config:AppConfig,readonly dependencies:KbDependencies={},storage:StoragePort=storageFor(config)){this.extractor=new ManagedDocumentExtractor(pool,config,storage);}
  async close():Promise<void>{await this.extractor.close();}
  private async lockCurrent(tx:pg.PoolClient,id:string,a:Attempt){
   const task=await lockOwnedAttemptTx(tx,a);

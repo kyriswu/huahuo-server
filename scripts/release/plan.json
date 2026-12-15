@@ -1,17 +1,19 @@
 {
   "version": 1,
-  "id": "20261214-rag-eventual-reads",
-  "baseRevision": "b586bf6c038b82b26bb51a40eb7715fac1a9d485",
+  "id": "20261215-worker-scheduler-refactor",
+  "baseRevision": "c8d327ad1160be45d8d6e44c41f6760d141a15ad",
   "services": [
     "worker",
-    "api-server"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261214-rag-eventual-reads/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261215-worker-scheduler-refactor/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用已发布构建、切片、图片引用和任务表。现有点通过原记录检索，后台按现有逻辑更新和清理。"
+      "reason": "继续使用现有任务、尝试和投递表。停用维护窗口轮询，保留现有结构供旧 Scheduler 完成交接。"
     }
   },
   "configuration": {
@@ -32,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 按命中 ID 读取可见资料，允许短暂读取旧摘录。Worker 复用索引并按稳定 ID 重放删除。",
-    "steps": "核对 0047 账本、已有查询索引与发布约束。依次滚动 Worker 和 API，验证私网检索和异步发布。",
-    "recovery": "核对实际镜像、在途任务与队列。通过既有恢复流程恢复上次成功的 API 和 Worker 镜像。任务载荷和数据库结构共用。"
+    "impact": "普通任务执行器在 Worker 装配时绑定。现有 API、任务载荷、队列协议和恢复状态继续沿用。",
+    "steps": "核对迁移账本及投递与恢复索引。依次滚动 Worker、Scheduler、API 和 Admin，检查旧 Worker 退出及公网健康。",
+    "recovery": "先核对已更新角色的实际镜像、投递和任务状态。按 ACK 手册的现有恢复流程处理，沿用当前任务表和队列。"
   },
   "smoke": "health"
 }
