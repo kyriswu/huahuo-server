@@ -694,6 +694,48 @@ it('T09 resumes an external result after a process loss before local persistence
     accepted:provider.accepted.length,polls:provider.calls.results.map(result=>result.status),charges}));
 },30000);
 
+it('releases the credit reservation when the original object is missing before submission', async () => {
+  const provider = await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
+  const scenario = await startWorkflow(provider, undefined, { taskCredits: 1 });
+  await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",
+    [scenario.contentAssetId, randomUUID()]);
+  await root.query('UPDATE resources SET object_key=$2 WHERE resource_id=$1', [scenario.resourceId, randomUUID()]);
+  expect(await scenario.dispatchIfDue()).toBe(true);
+  await vi.waitFor(async () => {
+    const { rows } = await root.query(`SELECT t.state,t.external_state,t.error_code,b.status AS credit_status
+      FROM tasks t JOIN credit_reservations b ON b.reservation_id=t.reservation_id WHERE t.id=$1`, [scenario.taskId]);
+    expect(rows).toEqual([{state:'failed',external_state:'none',error_code:'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE',credit_status:'released'}]);
+  }, { timeout: 5000 });
+  expect(provider.calls.submissions).toHaveLength(0);
+  const detail = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
+  expect(detail.statusCode, detail.body).toBe(200);
+  expect(detail.json().data).toMatchObject({
+    contentStatus:'failed',resourceRefs:[{resourceId:scenario.resourceId,usage:'original'}],
+    processing:{stage:'failed',failedStage:'transcription',errorCode:'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE',allowedActions:[]},
+  });
+  const retry = await scenario.api.inject({ method:'POST',url:scenario.assetPath+'/processing-runs',
+    headers:{...scenario.headers,'idempotency-key':randomUUID()},payload:{action:'retry'} });
+  expect(retry.statusCode,retry.body).toBe(409);
+});
+
+it('keeps a transient audio read failure retryable before the first POST', async () => {
+  const provider = await fakeFunAsr(false, false);
+  const scenario = await startWorkflow(provider);
+  const read = vi.spyOn(storagePorts.LocalStorageAdapter.prototype, 'read');
+  cleanup.push(async () => { read.mockRestore(); });
+  read.mockRejectedValueOnce(Object.assign(new Error('storage timeout'), { code: 'ETIMEDOUT' }));
+
+  expect(await scenario.dispatchIfDue()).toBe(true);
+  await vi.waitFor(async () => {
+    const { rows } = await root.query('SELECT state,external_state FROM tasks WHERE id=$1', [scenario.taskId]);
+    expect(rows).toEqual([{ state:'waiting_external',external_state:'none' }]);
+  }, { timeout: 5000 });
+  expect(read).toHaveBeenCalledTimes(1);
+  await scenario.makeDue();
+  await scenario.finish();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 describe('video upload to transcript', () => {
   it('claims the uploaded video, registers the generated WAV once, and saves the provider result', async () => {
     // On a Linux development host the fixture runner can call the production extractor.
