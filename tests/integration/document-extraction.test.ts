@@ -1718,15 +1718,17 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const job=await new TextIngestionService(s.apiPool,s.apiConfig,claims).create(s.scope,{source_type:'FILE_UPLOAD',origin_resource_uri:url},randomUUID());
    const {current_task_id:taskId}=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0];
    const fakeAck={describe:async()=>({state:'active' as const,desiredSize:1 as const,totalNodes:1,name:'doc-cpu'}),setDesiredSize:async()=>undefined};
-   const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{ackNodePool:fakeAck,cache:redis}).document!;
+   const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!;
    await coordinator.collect();
+   const ack=s.workerConfig.processingNodes.documentAck!;
+   expect(await new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId).available()).toBe(true);
    const read=vi.spyOn(s.storage,'read');
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
    await s.run(await s.attempt(taskId),engine);
+   expect(await s.task(taskId)).toMatchObject({state:'succeeded',error_code:null});
    expect(requests[0]).toMatchObject({contexts:[{source_resource_id:upload.resourceId,parse_run_id:taskId}],
     config:{ocr_enabled:false,export_images:true}});
-   expect(read).toHaveBeenCalledWith(upload.resourceId,undefined,'oss-version:source-version',expect.anything());
-   expect((await s.task(taskId)).state).toBe('succeeded');
+   expect(read.mock.calls.map(args=>args.slice(0,3))).toContainEqual([upload.resourceId,undefined,'oss-version:source-version']);
   }finally{routing.mockRestore();await text.close();await s.close();}
  });
  it.each([false,true])('resumes accepted text jobs after URL expiry and allowlist removal (cancelled=%s)',async cancelled=>{
