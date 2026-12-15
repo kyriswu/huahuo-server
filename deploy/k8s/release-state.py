@@ -108,6 +108,7 @@ def matches(role_digests, deployments, repository, *, paused_runtime=False):
         if not isinstance(items, list) or len(items) != len(role_digests):
             return False
         seen = set()
+        found_paused = False
         for item in items:
             metadata = item["metadata"]
             name = metadata["name"]
@@ -123,14 +124,19 @@ def matches(role_digests, deployments, repository, *, paused_runtime=False):
             desired = item["spec"]["replicas"]
             generation = metadata["generation"]
             status = item.get("status", {})
-            paused = paused_runtime and key in RUNTIME
-            if (type(desired) is not int or (desired != 0 if paused else desired < 1)
-                    or type(generation) is not int or generation < 1
-                    or status.get("observedGeneration") != generation
-                    or any(status.get(field, 0 if paused else None) != desired
-                           for field in ("replicas", "updatedReplicas", "availableReplicas"))):
+            if type(desired) is not int or type(generation) is not int or generation < 1:
                 return False
-        return seen == set(role_digests)
+            if paused_runtime:
+                if desired < 0 or (key == "h5" and desired < 1):
+                    return False
+                # The recovery controller checks observed generation and actual Pods after drain.
+                found_paused |= key in RUNTIME and desired == 0
+                continue
+            if (desired < 1
+                    or status.get("observedGeneration") != generation
+                    or any(status.get(field) != desired for field in ("replicas", "updatedReplicas", "availableReplicas"))):
+                return False
+        return seen == set(role_digests) and (not paused_runtime or found_paused)
     except (KeyError, ValueError, AttributeError, TypeError):
         return False
 

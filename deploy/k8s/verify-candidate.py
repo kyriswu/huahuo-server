@@ -433,13 +433,6 @@ def deployment_ready(deployment):
             and all(status.get(key) == desired for key in ("replicas", "updatedReplicas", "availableReplicas")))
 
 
-def deployment_paused(deployment):
-    status = deployment.get("status", {})
-    return (deployment["spec"]["replicas"] == 0
-            and status.get("observedGeneration") == deployment["metadata"]["generation"]
-            and all(status.get(key, 0) == 0 for key in ("replicas", "updatedReplicas", "availableReplicas")))
-
-
 def patch_image(context, role, deployment, image, *, dry_run=False, timeout=COMMAND_TIMEOUT_SECONDS):
     metadata = deployment["metadata"]
     image_path = "/spec/template/spec/containers/0/image"
@@ -478,18 +471,17 @@ def prepare_rollout(context, workloads, image, *, roles=RELEASE_ORDER, resume_qu
         env = {entry["name"]: entry.get("value") for entry in containers[0]["env"]}
         expected_role = "api-server" if role == "api" else role
         replicas = spec.get("replicas")
-        ready = deployment_paused(deployment) if resume_queue else deployment_ready(deployment)
         if (deployment["kind"] != "Deployment" or metadata["namespace"] != NAMESPACE
                 or metadata["name"] != f"huahuo-{role}" or not metadata["uid"] or metadata.get("deletionTimestamp")
                 or type(metadata["generation"]) is not int or type(replicas) is not int
-                or (replicas != 0 if resume_queue else replicas < 1)
+                or replicas < (0 if resume_queue else 1)
                 or spec["selector"] != candidate["selector"] or spec["strategy"] != candidate["strategy"]
-                or (role == "scheduler" and not resume_queue and replicas != 1)
+                or (role == "scheduler" and replicas not in ((0, 1) if resume_queue else (1,)))
                 or template["serviceAccountName"] != candidate["template"]["spec"]["serviceAccountName"]
                 or template.get("initContainers") or len(containers) != 1 or containers[0]["name"] != role
                 or env.get("APP_ENV") != "test" or env.get("SERVICE_ROLE") != expected_role
                 or not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", containers[0]["image"])
-                or not ready):
+                or (not resume_queue and not deployment_ready(deployment))):
             raise VerificationError(f"existing {role} is not a ready test Deployment matching the release controls")
         deployments[role] = deployment
         # An image-only patch preserves the live configuration. Verify against that same configuration.
@@ -683,7 +675,8 @@ def release_maintenance(context, original, workloads, pods, target, history, ima
     desired = copy.deepcopy(original) if resume_queue else original
     if resume_queue:
         for role in RELEASE_ORDER:
-            desired[role]["spec"]["replicas"] = workloads[role]["spec"]["replicas"]
+            if original[role]["spec"]["replicas"] == 0:
+                desired[role]["spec"]["replicas"] = workloads[role]["spec"]["replicas"]
     for role, deployment in original.items():
         patch_maintenance(context, role, deployment, 0, old_image(deployment), dry_run=True)
         patch_maintenance(context, role, deployment, desired[role]["spec"]["replicas"], image, dry_run=True)

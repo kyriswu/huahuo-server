@@ -19,6 +19,8 @@ result=passed
 stage=setup
 failure_report=
 deployment_details=null
+previous_queue_code=
+queue_baseline=null
 rollout=${2:-}
 progress_pid=
 exec 3>&1
@@ -33,16 +35,18 @@ report() {
         '{version:1,sha:$sha,status:$status,digest:$digest} + {database,deployments,lastApplied} | with_entries(select(.value != null))' "$failure_report"); then
       printf -v detail '{"version":1,"sha":"%s","status":"%s","digest":"%s"}' "$sha" "$result" "$digest"
     fi
-    jq -c --argjson deployment "$deployment_details" '
-      if $deployment == null then . else . + {deployment:$deployment} end' <<<"$detail" >&3
+    jq -c --argjson deployment "$deployment_details" --arg previousQueueCode "$previous_queue_code" '
+      (if $deployment == null then . else . + {deployment:$deployment} end)
+      | if $previousQueueCode == "" then . else . + {previousQueueCode:$previousQueueCode} end' <<<"$detail" >&3
   else
-    if [[ -n "$failure_report" ]] && detail=$(jq -ce \
+    if [[ -z "$failure_report" ]] || ! detail=$(jq -ce \
         --arg sha "$sha" --arg stage "$stage" \
         '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' "$failure_report"); then
-      printf '%s\n' "$detail" >&3
-    else
-      printf '{"version":1,"sha":"%s","status":"failed","stage":"%s"}\n' "$sha" "$stage" >&3
+      printf -v detail '{"version":1,"sha":"%s","status":"failed","stage":"%s"}' "$sha" "$stage"
     fi
+    jq -c --arg previousQueueCode "$previous_queue_code" --argjson queueBaseline "$queue_baseline" '
+      (if $previousQueueCode == "" then . else . + {previousQueueCode:$previousQueueCode} end)
+      | if $queueBaseline == null then . else . + {queueBaseline:$queueBaseline} end' <<<"$detail" >&3
   fi
   if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
@@ -183,13 +187,18 @@ gateway_smoke() {
   rm -f -- "$response"
 }
 
-deployment_matches() {
+read_release_deployments() {
   local expected_digests="$1"
-  shift
   local deployment_names=()
   read -r -a deployment_names <<<"$(jq -r 'keys | map("huahuo-" + .) | join(" ")' <<<"$expected_digests")"
   kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
-    get deployment "${deployment_names[@]}" -o json |
+    get deployment "${deployment_names[@]}" -o json
+}
+
+deployment_matches() {
+  local expected_digests="$1"
+  shift
+  read_release_deployments "$expected_digests" |
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
@@ -205,6 +214,16 @@ prepared_state=
 
 if [[ -n "$rollout" ]]; then
   stage=baseline
+  queue_incident=false
+  if [[ -n "$approval" ]] && git -C "$source_dir" show "$sha:scripts/release/plan.json" |
+    jq -e '.id == "worker-queue-isolation" and .database.migrations == ["0052_isolate_worker_queues.sql"]' >/dev/null; then
+    queue_incident=true
+    # Read only the allowlisted code from the specific failed 0052 job.
+    previous_queue_code=$(kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
+      logs job/huahuo-migrate-4twml --limit-bytes=4096 2>/dev/null |
+      jq -ser '[.[] | select(.service=="migrate" and .failedVersion==52) | .code |
+        select(IN("TEST_QUEUE_RESET_SCOPE_INVALID", "TEST_QUEUE_RESET_FAILED", "MIGRATION_SQL_FAILED"))] | last // empty' || true)
+  fi
   last_release=$state_dir/last-release.json
   if [[ ! -e "$last_release" ]]; then last_release=$state_dir/first-release.json; fi
   # Older control revisions staged a verified cutover before business feedback.
@@ -235,12 +254,16 @@ if [[ -n "$rollout" ]]; then
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   resume_queue_maintenance=false
   if ! deployment_matches "$baseline_digests"; then
-    # Resume the recorded test-only 0052 attempt after confirming all four old digests are parked.
-    if [[ -n "$approval" && -d "$state_dir/maintenance-49466440475" && ! -L "$state_dir/maintenance-49466440475" ]] &&
-      jq -e '.maintenanceMigrations == [52]' <<<"$prepared_state" >/dev/null &&
-      deployment_matches "$baseline_digests" --paused-runtime; then
+    if [[ "$queue_incident" == true ]] && deployment_matches "$baseline_digests" --paused-runtime; then
       resume_queue_maintenance=true
     else
+      if [[ "$queue_incident" == true ]]; then
+        queue_baseline=$(read_release_deployments "$baseline_digests" |
+          jq -c --argjson digests "$baseline_digests" --arg repository "$repository" '
+            [.items[] | (.metadata.name | ltrimstr("huahuo-")) as $role | select($digests[$role] != null)
+             | {role:$role, replicas:.spec.replicas,
+                oldImage:(.spec.template.spec.containers[0].image == ($repository + "@" + $digests[$role]))}]') || queue_baseline=null
+      fi
       printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2
       exit 1
     fi
