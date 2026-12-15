@@ -271,8 +271,11 @@ export class RagQueryService {
     for(const build of rows)if(build.chunk)buildsByPoint.set(build.chunk.point_id,build);
    }
    const branches=windows.hits().map(hits=>hits.filter(hit=>{
-    const chunk=buildsByPoint.get(hit.chunkKey)?.chunk;
-    return chunk&&Number.isFinite(hit.score)&&(hit.content===undefined?!requiresIndexedText:digest(hit.content)===chunk.content_hash);
+    const build=buildsByPoint.get(hit.chunkKey);
+    if(!build?.chunk||!Number.isFinite(hit.score))return false;
+    if(hit.content===undefined)return !requiresIndexedText;
+    // Check the indexed text only when it is used as the returned excerpt.
+    return !build.plain_index_text||digest(hit.content)===build.chunk.content_hash;
    }));
    const ordered=mode==='hybrid'?fuseRankedRecall(branches,branches.reduce((total,hits)=>total+hits.length,0),tuning.rrfK)
     :branches[0]!.sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey));

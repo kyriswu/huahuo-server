@@ -1,16 +1,13 @@
 {
   "version": 1,
-  "id": "20261215-document-slots",
-  "baseRevision": "11596a8228e5a247513f9849963384715e0749a9",
+  "id": "20261215-rag-query-validation",
+  "baseRevision": "6af1b3ecc3caaa2e42072e94ae2f4f49285d803b",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261215-document-slots/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -19,11 +16,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/document-parser-machine.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -38,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "回收文档解析占用并限制异常任务只占自己的名额。沿用现有任务队列、任务引用和回调。",
-    "steps": "核对现有数据库角色权限，滚动更新 Worker、Scheduler、API、Admin，检查测试 API 和 H5。",
-    "recovery": "核对发布回执和各角色镜像，按测试环境既有恢复流程处理。"
+    "impact": "RAG 使用数据库正文生成摘录时，避免因 Milvus 正文不一致丢弃候选。保留权限和直接返回索引正文时的校验。",
+    "steps": "滚动更新 API，核对 test 健康和就绪。发布后使用 test 专用账号复测关键词查询。",
+    "recovery": "核对候选回执及 API 镜像，按现有 test 恢复流程处理。"
   },
   "smoke": "health"
 }

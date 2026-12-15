@@ -158,6 +158,37 @@ it.each(['rerank','topK','missing','revokedDuringRerank'] as const)('hydrates on
  }finally{await service.close();}
 });
 
+it.each([false, true])('uses the document body when Milvus text is ignored (%s)', async plainIndexText => {
+ const scope = {userId: randomUUID(), sessionId: randomUUID(), traceId: randomUUID()};
+ const workspaceId = randomUUID();
+ const content = 'Text from the selected revision';
+ const build = {
+  id: randomUUID(), source_type: 'text', source_id: randomUUID(), source_revision: digest(content),
+  content_hash: digest(content), workspace_id: workspaceId, chunk_count: 1, plain_index_text: plainIndexText,
+ };
+ const chunk = {point_id: 'selected', ordinal: 0, source_start: 0, source_end: content.length, content_hash: digest(content)};
+ const sql = vi.fn(async (statement: string) => {
+  if (statement.includes('FROM user_sessions')) return {rows: [{id: scope.sessionId}], rowCount: 1};
+  if (statement.includes('FROM workspaces WHERE')) return {rows: [{id: workspaceId}]};
+  if (statement.includes('AS chunk')) return {rows: [{...build, chunk}]};
+  if (statement.includes('AS source_body')) return {rows: [{...build, source_body: content}]};
+  return {rows: []};
+ });
+ const pool = {connect: async () => Object.assign(new EventEmitter(), {query: sql, release() {}})} as unknown as pg.Pool;
+ const index: KeywordIndex = {
+  kind: 'keyword', ensureReady: async () => {}, upsert: async () => {}, deletePoints: async () => {}, close: async () => {},
+  searchKeyword: async () => [{chunkKey: chunk.point_id, content: 'Different indexed text', score: 1}],
+ };
+ const service = new RagQueryService(pool, config(), {index: () => index});
+ try {
+  const {results} = await service.query(scope, {query: 'selected', sourceType: 'file', topK: 1});
+  expect(results.map(hit => hit.content)).toEqual(plainIndexText ? [] : [content]);
+  expect(sql.mock.calls.filter(([statement]) => statement.includes('AS source_body'))).toHaveLength(plainIndexText ? 0 : 1);
+ } finally {
+  await service.close();
+ }
+});
+
 it('checks the selected document workspace after preview',async()=>{
  const scope={userId:randomUUID(),sessionId:randomUUID(),traceId:randomUUID()};
  const workspaceId=randomUUID(), resourceId=randomUUID();
