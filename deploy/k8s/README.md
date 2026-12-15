@@ -88,19 +88,19 @@ done
 
 后续调整阈值或开关时，更新两个 Deployment 清单并再次执行上面的命令。用测试账号完成一次声纹录入，并用同一人的另一段录音验收匹配。
 
-## 测试 CPU 服务共用单节点
+## 测试 CPU 节点池
 
-测试池 `nodepool-cpu` 使用 AMD64 32 核、64 GiB 按量实例。节点池允许 0 到 1 台，关闭 ACK 的自动伸缩，由常驻业务节点上的 `content` Worker 协调 `desired_size`。音频或文档任务持久化后即可触发扩容。常驻 Worker 每次协调结束后约 2 秒发起下一轮，首次转写投递也会主动触发协调。两个服务独立探测就绪，已就绪的服务可以先接单。两边排队、在途和待确认结果均为空后开始计时，默认连续 300 秒空闲才归零。节点池为零时，推理 Deployment 仍各保留一个副本，Pod 可处于 Pending。
+`nodepool-funasr-cpu` 只运行 FunASR，Docling 使用基础池 `nodepool-cpu` 和弹性池 `nodepool-docling-elastic`。常驻 Worker 通过 ACK 私网 API 按队列需求调整各池的期望节点数。每座池初始化为 0，最多按需申请 1 台按量节点，关闭 ACK 自动伸缩。FunASR 池使用 AMD64 32 核、64 GiB 节点，转写和结果确认全部结算后默认空闲 300 秒归零。零节点时，FunASR Deployment 保留一个副本，Pod 等待节点调度。
 
-两份清单中的 `REPLACE_WITH_TEST_NODE_POOL_ID` 都替换为测试池的实际 ID。为该节点池模板配置 `huahuo.io/compute=cpu:NoSchedule` 污点，两份清单已声明对应容忍。启用前核对现有节点上的 Pod，将业务服务和存储依赖部署在常驻节点。FunASR 和 Docling 的 CPU request 分别为 4 核和 16 核，内存 request/limit 分别为 8/16 GiB 和 24/32 GiB。FunASR 使用 `CPU_WORKERS=auto`、每路四线程，Docling 预热六个解析进程、每进程四线程。 [FunASR 清单](funasr-cpu.yaml) · [Docling 清单](docling-cpu.yaml)
-
-| 配置位置 | 共享池启用值 |
+| 配置位置 | 部署值 |
 | --- | --- |
-| API、Worker、Scheduler、Admin 的公共配置 | `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。文档 ACK 的地域、集群和节点池 ID 指向测试池，`BASE_URL=http://docling-cpu.ns-applications.svc.cluster.local:8000`，`IDLE_SECONDS=300`。公共配置保留 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=false`。 |
-| API 和 Worker | `FUNASR_COMPUTE_PROVIDER=ack-cpu`、`FUNASR_ACK_SCALING_ENABLED=true`。API 的 `FUNASR_CALLBACK_SECRET` 与 FunASR Pod 一致。 |
-| Worker | 在 Worker 的角色配置中覆盖 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`，由消费 `content` 队列的 Worker 启停节点。`FUNASR_ACK_REGION_ID`、`FUNASR_ACK_CLUSTER_ID`、`FUNASR_ACK_NODE_POOL_ID` 与文档 ACK 的对应值一致。`FUNASR_ACK_ENDPOINT_MODE=vpc`，`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。保留现有 API token 和私网回调 origin。`FUNASR_IDLE_MS` 留空，沿用共享池的空闲窗口。 |
+| FunASR Deployment | 将 `REPLACE_WITH_FUNASR_TEST_NODE_POOL_ID` 填成 `nodepool-funasr-cpu` 的实际 ID。节点池污点和 Pod 容忍均使用 `huahuo.io/compute=funasr-cpu:NoSchedule`。 |
+| Worker | `FUNASR_ACK_NODE_POOL_ID` 使用同一个 FunASR 专用池 ID。`FUNASR_ACK_ENDPOINT_MODE=vpc`，`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。直接使用 ACK CPU 或从 ACS 回退到 ACK CPU 时，均使用这个池。 |
+| Docling Deployment 和运行配置 | 基础池、弹性池和文档队列由 `PROCESSING_NODE_DOCUMENT_ACK_*` 管理。基础池清单的 `REPLACE_WITH_TEST_NODE_POOL_ID` 填为 `nodepool-cpu` 的 ID。 |
 
-发布前排空旧推理 Pod 的任务和待交付结果，核对数据库迁移、两个镜像的拉取权限、私网回调和 Docling 的 `docling-cpu-runtime` OSS 配置。把这两份推理清单部署到测试集群，在所有消费 `content` 的 Worker 上同步交接同一版代码和配置，旧 Worker 退出后再启用共池调度。这些推理 Deployment 和私有运行配置独立于 Server 常驻角色的镜像发布。联调可先从零台提交文档，再提交音频，观察只升到一台。确认两类结果后，在空闲窗口内再提交其中一类任务，核对最后一次交付后的归零时间。 [公共配置](config/common.env.example) · [Worker 配置](config/worker.env.example) · [API 配置](config/api.env.example)
+切换前等旧 FunASR 的任务和待确认结果结算，核对 Worker 已有 RAM 身份对专用池的查询和伸缩权限，并对 FunASR 节点选择器、污点容忍和 Worker 候选配置做服务端校验。切换后核对实际 Worker 配置和 FunASR 节点选择器指向同一个专用池。验证时从零台开始，分别观察仅有音频任务和仅有文档任务时各自申请节点。 [FunASR 清单](funasr-cpu.yaml) · [Worker 配置](config/worker.env.example) · [Docling 部署](../../docs/runbooks/document-parser-machine.md)
+
+### 2026-12-02 共享节点试跑记录
 
 2026-12-02 的测试 ACK 隔离验收确认两个试跑 Pod 都调度到同一台节点。FunASR 单路从 Pod 创建到就绪 85 秒，容器启动到就绪 44 秒。用重复的公开音频片段生成 356.7 秒样例，提交到领取并 ACK 共 38.14 秒，容器内存峰值 3.62 GiB，ACK 后再次查询返回 410。测试 ACR 缺少清单中的 Docling 仓库，现有 `huahuo/huahuo-doc-parse` 仓库无镜像，双服务同时运行的验收等待发布可拉取的 Docling 镜像。试跑资源已清理，测试节点池保持一台。
 

@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 和 Docling 共用节点池。各路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-cpu`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -9,7 +9,7 @@
 | 新任务调度 | 行为 |
 | --- | --- |
 | GPU 优先 | 默认策略。扩容先申请 ACS GPU，无法取得时按配置回退到 CPU。已有空闲 CPU 也能接单。 |
-| 仅用 ACK CPU | 新转写任务跳过 GPU 申请，直接排入原 ACK CPU 池。 |
+| 仅用 ACK CPU | 新转写任务跳过 GPU 申请，直接排入 FunASR 专用 ACK CPU 池。 |
 
 `PUT /admin/api/v1/configuration/asr` 通过现有配置版本、CSRF、超级管理员校验和审计保存 `asr.computePolicy`。仅当 Worker 近期上报了 ACS 和 ACK 两种算力配置时才允许切换。默认值 `gpu-first` 不写入旧配置记录。选择 `ack-cpu` 后，转写任务在创建时把策略保存在原有任务输入中。已有排队任务、已选定的算力、重试和回调沿用原路径。链接和视频按各自的转写子任务创建时点确定策略。切换不触发扩容或抢占，空闲资源继续按原时限回收。
 
@@ -21,16 +21,16 @@ ACS 状态取自 Worker 持久化的分配和任务记录。待派发的任务�
 
 ## 测试环境 ACK CPU 按任务启停
 
-业务 API 在一笔事务里保存音频资产、原始 Resource、转写任务和 Outbox，继续异步返回。未分配 CPU 提交名额时，任务查询显示 `queued`。资产列表与详情继续通过 `contentStatus` 显示转写进度。运行在常驻节点上的现有 `content` Worker 接单后立即尝试协调，定期从 PostgreSQL 补查任务和节点池。多个 Worker 共用同一节点池锁及在途配额。
+业务 API 在一笔事务里保存音频资产、原始 Resource、转写任务和 Outbox，继续异步返回。未分配 CPU 提交名额时，任务查询显示 `queued`。资产列表与详情继续通过 `contentStatus` 显示转写进度。运行在常驻节点上的 Worker 接到转写任务后立即尝试协调，定期从 PostgreSQL 补查任务和节点池。多个 Worker 共用同一节点池锁及在途配额。
 
 开启时先确认节点池和 FunASR 的部署符合以下条件。
 
 - 使用专用、非默认的 ACK 手工伸缩节点池，节点为按量 `PostPaid`，关闭集群自动伸缩和抢占配置。配置的节点池由花火控制在 `0` 或 `1`。Worker、API、Scheduler 和 Redis 等业务依赖运行在常驻容量上。 [ACK 手工伸缩](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/scale-a-node-pool-1)
-- 测试节点池 `nodepool-cpu` 使用 Nano 的 Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 是历史模板，部署时需固定与 GPU 同版的 Nano CPU 镜像摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。若节点池配置了污点，补上对应的 toleration。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
+- 测试节点池 `nodepool-funasr-cpu` 使用 Nano 的 Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 在部署时需固定与 GPU 同版的 Nano CPU 镜像摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。节点池需设置 `huahuo.io/compute=funasr-cpu:NoSchedule` 污点，清单已设置相应容忍。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
 - 在启动节点前核对 Pod 的 ACR 拉取身份能访问 `huahuo/huahuo-funasr` 仓库。现有 `sa-huahuo-server` 的免密拉取在本次试跑返回 `insufficient_scope`。正式接入时使用已获该仓库拉取权限的身份或给 Deployment 引用对应的 `imagePullSecrets`。临时试跑凭据由 Job 单独引用并在清理时删除。
 - Worker 复用 `ALIYUN_RAM_ACCESS_KEY_ID`、`ALIYUN_RAM_ACCESS_KEY_SECRET` 及可选 `ALIYUN_RAM_SECURITY_TOKEN`。RAM 权限包含测试集群的 `cs:DescribeClusterNodePoolDetail` 和 `cs:ModifyClusterNodePool`。FunASR 使用可达的私网回调 origin，并配置相同的 `CALLBACK_SECRET` 和允许的回调 origin。使用集群内 API Service 时，先核对测试集群 NetworkPolicy 对该 FunASR Pod 的回调授权。切换算力来源或节点池前，先完成旧 Worker 的在途任务和回收。 [ACK 节点池接口](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-modifyclusternodepool)
 
-以下为 FunASR 的同集群 ACK 配置示例。与 Docling 共池时，两边填写相同地域、集群 ID 和节点池 ID，空闲窗口在公共配置中设置。 [共池部署配置](../../deploy/k8s/README.md#测试-cpu-服务共用单节点)
+以下为 FunASR 的 ACK 配置示例。`FUNASR_ACK_NODE_POOL_ID` 填写 FunASR 专用池的 ID，与 Docling 的基础池和弹性池各自独立。 [节点池部署配置](../../deploy/k8s/README.md#测试-cpu-节点池)
 
 分别按 `deploy/k8s/config/api.env.example` 和 `worker.env.example` 放入对应的私有运行配置。Compose 沿用这些键，两个 origin 按实际私网互访地址填写。
 
@@ -59,9 +59,9 @@ Worker 在节点池达到 `1` 且 `/readyz` 返回 HTTP 200、`status: ready`、
 
 FunASR 对成功和失败事件各尝试一次签名回调。Server 等远端任务 ID 落库后认领回调，提交结果事务后返回 `2xx`。早回调收到 `409` 或回调传输失败时，回调等待期结束后查询原任务。拉取到结果先使用同一幂等流程落库，再 POST ACK。已落库的回调结果也允许幂等 ACK 确认，覆盖回调 `2xx` 响应丢失。查询的 `409` 继续退避，FunASR 在 30 秒未收到 ACK 后可重新交付同一事件。`410` 会在任务锁内重读本地记录，缺少事件时将任务标记为 `FUNASR_DELIVERY_RECONCILIATION_REQUIRED` 供对账。已就绪的单实例明确报告 `404` 任务丢失时，Worker 从原始 Resource 重新排队获取当前容量，沿用业务任务 ID 并轮换回调地址。 [查询与确认契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#按任务-id-查询并确认)
 
-共享池的空闲窗口从确认语音任务、文档分配及两边待交付结果均为空后开始，默认 5 分钟。缩容请求前重读队列，节点池确认到 `0` 后才重新扩容。扩缩容意图、ACK 受理状态和空闲起点均保存在数据库中。伸缩写请求配置 15 秒超时预算，超时后根据节点池实际状态继续协调。启动预算到期会记录告警，待处理任务继续保留。若已受理的变更长时间没有完成，日志会提示核查 ACK 的变更状态，Worker 等待节点池恢复到可确认的状态。
+FunASR 池的空闲窗口从语音任务及待交付结果结算后开始，默认 5 分钟。缩容请求前重读队列，节点池确认到 `0` 后才重新扩容。扩缩容意图、ACK 受理状态和空闲起点均保存在数据库中。伸缩写请求配置 15 秒超时预算，超时后根据节点池实际状态继续协调。启动预算到期会记录告警，待处理任务继续保留。若已受理的变更长时间没有完成，日志会提示核查 ACK 的变更状态，Worker 等待节点池恢复到可确认的状态。
 
-共池模式按 `compute.ack.resize_requested`、`compute.ack.resize_failed` 和 `compute.ack.stopped` 核对物理节点池的伸缩操作和失败原因。`compute.ack.stopped` 的 `runtimeMs` 从申请扩容算到确认节点归零，包含冷启动、推理、空闲窗口和缩容确认。分别查 `funasr.ack.ready`、`document.ack.ready` 的 `startupMs`，以及 `funasr.ack.queue`、`document.ack.queue` 的排队与在途数。独立节点池的伸缩事件使用对应服务前缀。
+用 `funasr.ack.resize_requested`、`funasr.ack.resize_failed` 和 `funasr.ack.stopped` 核对专用池的伸缩和失败原因。`funasr.ack.stopped` 的 `runtimeMs` 包含冷启动、推理、空闲窗口和缩容确认。`funasr.ack.ready` 的 `startupMs` 记录服务启动时间，`funasr.ack.queue` 记录排队与在途数。
 
 本地单元与契约测试通过 1267 项。上一轮隔离 PostgreSQL 17.9 和 Redis 7.4.8 集成通过 479 项、跳过 7 项，其中 FunASR 工作流 9 项。迁移演练从 `0001` 升到 `0008`，重复执行无待应用迁移，业务 Schema 物理外键为 0。
 
@@ -174,7 +174,7 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_IMAGE` | ACS 必填，Linux AMD64 Nano GPU 镜像的完整 `仓库@sha256:摘要` |
 | `FUNASR_COMPUTE_CPU_IMAGE` | 可选的 Linux AMD64 Nano CPU 镜像摘要。设置后须配置 `FUNASR_COMPUTE_MAX_PODS`。两批 GPU 均失败后启用 CPU 候选。 |
 | `FUNASR_COMPUTE_MAX_PODS` | ACS 池的分配总数上限，1–5。留空可继续沿用旧派发方式。 |
-| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，复用已有 test ACK CPU 池。 |
+| `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，使用测试环境的 FunASR 专用 ACK CPU 池。 |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批等待 Pod 调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限。 |
 | `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
@@ -185,11 +185,11 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 
 ### ACS GPU 优先，ACK CPU 接管
 
-GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用现有 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
+GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用 FunASR 专用 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
 
 每批 GPU 都未调度时默认等 45 秒。已调度的 GPU 拥有完整的启动期限，默认 600 秒。两批全部未调度时，GPU 申请合计约 90 秒，另计轮询和回收。只有尚未绑定远端地址的任务可进入 ACK CPU 队列。转写一旦提交，查询、回调和确认继续使用已记录的地址。
 
-ACK 只在有 CPU 待处理任务或 Docling 自身有需求时扩容。回退任务在取得 Nano 的 CPU 槽位前只计入等待队列。CPU 与 Docling 继续共用原节点池和一个伸缩控制器。已有入队和回调格式沿用，数据库无需迁移。
+FunASR 的 ACK 池只在有转写 CPU 需求时扩容。回退任务在取得 Nano 的 CPU 槽位前只计入等待队列。已有入队和回调格式沿用，数据库无需迁移。
 
 | 默认批次 | 并行申请 |
 | --- | --- |

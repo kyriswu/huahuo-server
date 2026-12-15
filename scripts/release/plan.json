@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261216-docling-owned-oss",
-  "baseRevision": "52eb73eb0a6458be24b60d44099015d394127c77",
+  "baseRevision": "e5c8477adff920b35c9c77e5baa6294ec1379016",
   "services": [
     "worker",
     "api-server"
