@@ -334,7 +334,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await writeFile(join(folder,'asset-result.json'),JSON.stringify({assetId,taskId,parserJobId:receipt.job_id,ocrStatus:data.ocrStatus,raw,outlineTasks:outlines.rows},null,2));
    expect(text).toContain(expected);
    expect(data.ocrStatus).toBe('succeeded');
-   expect(raw).toBe(plainText(text.trim()));
+   expect(raw).toMatch(/^!\[图片 1\]/u);
+   expect(raw.endsWith('\n\n'+plainText(text.trim()))).toBe(true);
    expect(data.content.resources).toMatchObject([{resourceId:id,usage:'original'}]);
    expect(data.content.format).toBe('markdown');
    expect((await s.task(taskId)).state).toBe('succeeded');
@@ -373,15 +374,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(detail.ocrStatus).toBe(mode==='edited'?undefined:mode==='blank'?'no_text':'succeeded');
    const result=detail.parts.raw!.contentMarkdown;
    if(mode==='edited')expect(result).toBe('用户编辑');
-   else expect(result).not.toContain(resourceId);
-   expect(detail.resourceRefs).toMatchObject([{resourceId,usage:'original'}]);
+   else expect(result).toContain(resourceId);
+   expect(detail.resourceRefs.filter(ref=>ref.usage==='original')).toMatchObject([{resourceId,usage:'original'}]);
    if(mode==='success')expect(result).toContain(expectedPhotoText);
    const outlines=await tasks('content-asset.initial-outline');
    expect(outlines).toHaveLength(0);
    expect(detail.parts.outline!.contentMarkdown).toBe('');
   }finally{await files.close();await s.close();}
  },10000);
- it.each(['one','nine','long','edited','cleared','failed','unclosed','revoked','queued','legacy'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
+ it.each(['one','nine','long','edited','cleared','failed','unclosed','revoked','queued','legacy','gallery-only'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
   const s=await setup('async');
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
   config.agentBaseUrl=baseUrl;
@@ -410,14 +411,23 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(created.statusCode,created.body).toBe(200);
    const assetId=created.json().data.contentAssetId;
    expect((await api.inject(request)).json().data.contentAssetId).toBe(assetId);
+   if (mode==='gallery-only') {
+    // Previous writer queued the interpretation against an empty initial body.
+    await root.query("UPDATE content_asset_parts SET content_markdown='' WHERE content_asset_id=$1 AND part='raw'",[assetId]);
+    await root.query("DELETE FROM content_asset_resource_refs WHERE content_asset_id=$1 AND usage='inline-image'",[assetId]);
+   }
    if (mode==='legacy') {
     const old=resourceIds.map(id=>`<KBIMAGE uuid="${id}" alt="图片" />`).join('\n\n');
     await root.query("UPDATE content_asset_parts SET content_markdown=$2 WHERE content_asset_id=$1 AND part='raw'",[assetId,old]);
-    await root.query("UPDATE content_asset_resource_refs SET usage='inline-image',anchor='raw' WHERE content_asset_id=$1",[assetId]);
+    await root.query("DELETE FROM content_asset_resource_refs WHERE content_asset_id=$1 AND usage='original'",[assetId]);
    }
    const detail=async()=>api.inject({url:'/api/v1/content-assets/'+assetId,headers:fixtureScopeHeaders(s.bearer)});
    const readOutline=async()=> (await api.inject({url:'/api/v1/content-assets/'+assetId+'/parts/outline',headers:fixtureScopeHeaders(s.bearer)})).json().data;
-   expect((await detail()).json().data.ocrStatus).toBe('processing');
+   const pending=(await detail()).json().data;
+   expect(pending.ocrStatus).toBe('processing');
+   expect(pending.content.resources.map((ref:{resourceId:string})=>ref.resourceId)).toEqual(resourceIds);
+   const imageIds=(value:string)=>Array.from(value.matchAll(/!\[.*?\]\(<([^>]+)>\)/gu),m=>new URL(m[1]!).pathname.split('/').at(-1));
+   if(mode!=='gallery-only') expect(imageIds(pending.content.text)).toEqual(resourceIds);
    expect(await readOutline()).toMatchObject({status:'idle',taskId:null});
    const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
    const jobs=await tasks('content-asset.extract-original');
@@ -456,14 +466,16 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(mode==='edited'||mode==='cleared'||mode==='failed'||mode==='unclosed'){
     expect(data.ocrStatus).toBe(mode==='edited'||mode==='cleared'?undefined:'failed');
     if(mode==='edited')expect(raw).toBe('用户已编辑');
-    else expect(raw).toBeNull();
+    else if(mode==='cleared')expect(raw).toBeNull();
+    else expect(imageIds(raw)).toEqual(resourceIds);
     return;
    }
    expect(result).toBeUndefined();
    expect(calls.sort()).toEqual([...resourceIds].sort());
    expect(data.ocrStatus).toBe('succeeded');
    expect(data.content.format).toBe('markdown');
-   expect(raw).toBe(expectedTexts.join('\n\n'));
+   expect(imageIds(raw)).toEqual(resourceIds);
+   expect(raw.replace(/!\[.*?\]\(<[^>]+>\)\n\n/gu,'')).toBe(expectedTexts.join('\n\n'));
    expect(await readOutline()).toMatchObject({status:'idle',taskId:null,contentMarkdown:''});
    if(mode==='queued'){
     // Simulate a first-outline task already enqueued by a previous Worker version.

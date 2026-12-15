@@ -29,7 +29,7 @@ export interface FileExtractionInput {
   fileName: string;
   mimeType: string;
 }
-interface OriginalFile extends FileExtractionInput { driver: string; bucket: string | null }
+interface OriginalFile extends FileExtractionInput { raw: string; driver: string; bucket: string | null }
 
 interface ImageNoteInput {
   source: 'image-interpretation';
@@ -75,7 +75,7 @@ export async function readImageOcrStatus(tx: pg.PoolClient, userId: string, asse
 }
 
 export async function pendingFileOriginal(db: Pick<pg.PoolClient,'query'>, userId: string, assetId: string, rawRevision: string, imageId?: string) {
-  const { rows } = await db.query<OriginalFile>(`SELECT a.content_asset_id AS "assetId",p.part_revision_id AS "rawRevision",
+  const { rows } = await db.query<OriginalFile>(`SELECT p.content_markdown AS raw,a.content_asset_id AS "assetId",p.part_revision_id AS "rawRevision",
       r.resource_id AS "resourceId",r.object_version AS "objectVersion",r.file_name AS "fileName",r.mime_type AS "mimeType",
       r.storage_driver AS driver,r.storage_bucket AS bucket,r.object_key AS "objectKey"
     FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL

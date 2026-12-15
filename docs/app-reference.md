@@ -8,7 +8,7 @@
 | `data/cd_content_asset_repository.dart:1160,1217,1245` | 详情仍读取分栏，处理图片时混用了原件和内嵌图的 ID。 | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
 | `presentation/cd_remote_asset_page.dart:206-225` | 轮播优先使用从 Markdown 提取的图片，正文插图可能替换轮播。 | `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c` |
 
-App 需按返回顺序用详情 `data.content.resources` 中的 `usage=original` 图片展示轮播，正文用 `data.content.text` 渲染。正文为空时仍可显示原图。正文与纲要编辑器均不提供新增图片入口，已有图片可保留或删除。本地 App 的 `cd_content_asset_repository.dart` 尚未接入正文和纲要保存。两栏统一调用 `PATCH /api/v1/content-assets/{contentAssetId}`，按需传 `parts.raw` 和 `parts.outline`，携带最新资产 `etag` 作为 `If-Match` 及本次操作的 `X-Idempotency-Key`。音频单段校对用 `data.content.transcription.segments[].revision`。校对成功后更新本地 `etag` 和 `rawPartRevisionId`。[编辑契约](content-assets.md#编辑正文与纲要) · [音频校对](content-assets.md#录音转写详情与单段保存)
+App 需按返回顺序用详情 `data.content.resources` 中的 `usage=original` 图片展示轮播，正文按 `data.content.text` 完整渲染，包括其中的图片及对应解读。保留原图时两个位置都能看到该图。用户在正文删除图片后，轮播仍按资源数组展示。勿从正文提取轮播或用轮播补图。正文与纲要编辑器均不提供新增图片入口，已有图片可保留或删除。本地 App 的 `cd_content_asset_repository.dart` 尚未接入正文和纲要保存。两栏统一调用 `PATCH /api/v1/content-assets/{contentAssetId}`，按需传 `parts.raw` 和 `parts.outline`，携带最新资产 `etag` 作为 `If-Match` 及本次操作的 `X-Idempotency-Key`。音频单段校对用 `data.content.transcription.segments[].revision`。校对成功后更新本地 `etag` 和 `rawPartRevisionId`。[编辑契约](content-assets.md#编辑正文与纲要) · [音频校对](content-assets.md#录音转写详情与单段保存)
 
 ## 资产详情独立加载（2026-12-14）
 

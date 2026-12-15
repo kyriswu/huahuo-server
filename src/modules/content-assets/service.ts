@@ -1,9 +1,9 @@
 import { plainText } from '../../lib/link-extraction/index.js';
-import { kbImages } from '../../lib/kb-images.js';
+import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { readPhotoGallery, withoutOriginals } from './photo-gallery.js';
+import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
@@ -121,7 +121,7 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
   private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
- private async indexContentAsset(tx:pg.PoolClient,scope:Scope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleOwned(tx,scope,contentAssetId);}
+ private async indexContentAsset(tx:pg.PoolClient,scope:TaskScope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleOwned(tx,scope,contentAssetId);}
  // Serialize placements with folder tree changes. ContentAsset mutations may share the
  // fence so independent account/resource and contentAsset row locks retain their order.
  private async lockTree(tx:pg.PoolClient,userId:string,shared=false){await tx.query(`SELECT ${shared?'pg_advisory_xact_lock_shared':'pg_advisory_xact_lock'}(hashtextextended($1,0))`,[`asset-tree:${userId}`]);}
@@ -201,12 +201,9 @@ export class ContentAssetService {
     && !dto.resourceRefs.some(r=>r.usage==='original' && (r.anchor===null || r.anchor==='raw'))) {
    const gallery=await readPhotoGallery(tx,scope.userId,contentAssetId);
    if (gallery.legacy) {
-    const raw=dto.parts.raw!;
-    raw.contentMarkdown=withoutOriginals(raw.contentMarkdown,gallery.ids);
-    raw.contentSha256=sha(raw.contentMarkdown);
     const inline=new Map(dto.resourceRefs.filter(r=>r.usage==='inline-image' && r.anchor==='raw').map(r=>[r.resourceId,r]));
     const originals=gallery.originals.map(({resourceId})=>({...inline.get(resourceId)!,usage:'original',anchor:null}));
-    dto.resourceRefs=[...originals,...dto.resourceRefs.filter(r=>!(inline.get(r.resourceId)===r && gallery.ids.has(r.resourceId)))]
+    dto.resourceRefs=[...originals,...dto.resourceRefs]
      .map((ref,order)=>({...ref,order}));
    }
   }
@@ -473,6 +470,7 @@ export class ContentAssetService {
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
+   await this.indexContentAsset(tx,scope,id);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
   return true;
@@ -546,7 +544,6 @@ export class ContentAssetService {
      .map(ref=>({...ref,anchor:null})),
     ...photos.map(({resourceId,alt})=>({resourceId,alt,usage:'original'})),
    ] : [];
-   if (photos.length) canonicalParts.raw='';
    const initialOutline = !processingMode && ['creative','audio','file'].includes(assetKind);
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()||originals.length?'ready':'draft');
    await tx.query(
@@ -589,12 +586,19 @@ export class ContentAssetService {
   await this.lockTree(tx,scope.userId,true);
   const asset=await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
   if (!asset || asset.state!=='active' || asset.asset_kind!=='image') return 'superseded';
-  const {rowCount}=await tx.query(`SELECT 1 FROM content_asset_parts
+  const {rows:[part]}=await tx.query<{content_markdown:string}>(`SELECT content_markdown FROM content_asset_parts
     WHERE content_asset_id=$1 AND part='raw' AND part_revision_id=$2`,[input.assetId,input.rawRevision]);
-  if (!rowCount) return 'superseded';
+  if (!part) return 'superseded';
   const gallery=await readPhotoGallery(tx,scope.userId,input.assetId);
   if (input.resourceIds.length!==texts.length || input.resourceIds.some(id=>!gallery.ids.has(id))) return 'superseded';
-  const content=imageNoteMarkdown(texts);
+  const raw=part.content_markdown;
+  const images=uploadedNoteImages(raw);
+  if (raw && (images.length!==texts.length || images.some((image,i)=>image.resourceId!==input.resourceIds[i]))) return 'superseded';
+  // A queued job from the gallery-only writer can still have its initial empty revision.
+  // Never reconstruct photos on read or after a user edit.
+  const photos=raw ? images.map(image=>raw.slice(image.nodeStart,image.nodeEnd))
+   : input.resourceIds.map(id=>kbImageTag(id,gallery.originals.find(ref=>ref.resourceId===id)?.alt??''));
+  const content=imageNoteMarkdown(photos,texts);
   if (content===undefined) return 'failed';
   try { checkContentAssetParts({raw:content}); }
   catch (error) {
@@ -613,7 +617,7 @@ export class ContentAssetService {
   if (current?.resourceId !== input.resourceId || current.objectKey !== input.objectKey || current.objectVersion !== input.objectVersion) return 'superseded';
   if (!text.trim()) return 'no_text';
   if (text.includes('\0')) return 'failed';
-  if (photo) text=plainText(text.trim());
+  if (photo) text=current.raw+'\n\n'+plainText(text.trim());
   // The canonical raw part has the same size limit as a client edit.
   try { checkContentAssetParts({raw:text}); }
   catch (error) {
@@ -716,12 +720,11 @@ export class ContentAssetService {
     const canonicalParts=restoreOwnedImageParts(complete,prepared);
     checkContentAssetParts(canonicalParts);
     const changed=Object.entries(canonicalParts).filter(([part,text])=>complete[part]!==text);
-    // Resolve the gallery before replacing any links. Legacy originals are not editable inline images.
+    // Pin the original gallery before any body edit can remove its inline references.
     const gallery=updatesRefs && asset.asset_kind==='image' ? await readPhotoGallery(tx,scope.userId,id) : undefined;
     if (edit) for (const [part,text] of Object.entries(canonicalParts)) {
      if (part!=='raw' && part!=='outline') continue;
-     const before=complete[part]??'';
-     assertNoAddedImages(part==='raw' && gallery?.legacy ? withoutOriginals(before,gallery.ids) : before,text);
+     assertNoAddedImages(complete[part]??'',text);
     }
     const outlineChanged = changed.some(([part]) => part === 'outline');
     // Manual changes keep the adopted template as provenance. Only explicit adoption switches it.
@@ -824,16 +827,7 @@ export class ContentAssetService {
     partRevisionId:row?.part_revision_id ?? `absent-${asset.content_asset_id}-${part}`,
     contentMarkdown:row?.content_markdown ?? '', contentSha256:row?.content_sha256 ?? sha(''),
    };
-   if (part === 'raw') {
-    if (asset.asset_kind==='image') {
-     const gallery=await readPhotoGallery(tx,scope.userId,id);
-     if (gallery.legacy) {
-      value.contentMarkdown=withoutOriginals(value.contentMarkdown,gallery.ids);
-      value.contentSha256=sha(value.contentMarkdown);
-     }
-    }
-    return value;
-   }
+   if (part === 'raw') return value;
    const hasText = Boolean(value.contentMarkdown.trim());
    if (part === 'germination') {
     const state = await readGerminationStatus(tx,scope.userId,asset.content_asset_id,hasText);

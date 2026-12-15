@@ -9,6 +9,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
+import * as kbProfile from '../../src/modules/kb/profile.js';
+import { mockKnowledgeIndex } from '../support/kb-index.js';
 import { migrate } from '../../src/db/migrate.js';
 import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
@@ -334,6 +336,7 @@ async function workflow(early: boolean, longRecording = false) {
 }
 
 interface WorkflowOptions {
+  indexTranscripts?: boolean;
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
   maxComputePods?: number; acsCpu?: boolean; taskCredits?: number;
@@ -341,6 +344,11 @@ interface WorkflowOptions {
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
 async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
+  if (options.indexTranscripts) {
+    const previous = (await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values;
+    await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true}'::jsonb,revision=revision+1`);
+    cleanup.push(() => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify(previous)]));
+  }
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
   const oss = options.video || options.linkMedia ? new MockOssStorageAdapter(storageRoot) : undefined;
@@ -350,12 +358,15 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   }
   const env = {
     ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', REDIS_KEY_PREFIX: 'funasr-workflow-' + randomUUID(),
+    ...(options.indexTranscripts && { RAG_PROVIDER_MODE: 'mock', ALLOW_MOCK_PROVIDERS: 'true' }),
     REDIS_QUEUE_URL: redis, REDIS_CACHE_URL: process.env.REDIS_CACHE_URL,
     APP_TOKEN_SECRET: 'funasr-workflow-test-app-token-secret',
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
     ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
-    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false', WORKER_QUEUES: options.agentOrigin ? 'content,ai' : 'content',
+    PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false',
+    // Use the full worker queue set when the test also dispatches downstream indexing jobs.
+    WORKER_QUEUES: options.indexTranscripts ? undefined : options.agentOrigin ? 'content,ai' : 'content',
     HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
@@ -955,6 +966,48 @@ describe('Xiaoyuzhou share link to transcript', () => {
 });
 
 describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback provider', () => {
+  it.each(['callback','poll'])('indexes the first transcript once via %s and replaces it after an edit', async delivery => {
+    const index = mockKnowledgeIndex();
+    const target = vi.spyOn(kbProfile, 'knowledgeIndex').mockReturnValue(index);
+    cleanup.push(async () => target.mockRestore());
+    const scenario = await startWorkflow(await fakeFunAsr(delivery === 'callback', false), undefined, {indexTranscripts:true});
+    const {api, headers, assetPath, contentAssetId, taskId, userId} = scenario;
+    const builds = async () => {
+      const reply = await api.inject({url: assetPath + '/ingestions', headers});
+      expect(reply.statusCode, reply.body).toBe(200);
+      return reply.json().data.items as {sourceRevision:string; jobId:string; status:string}[];
+    };
+    const publish = async (revision:string, text:string) => {
+      const matching = (await builds()).filter(b => b.sourceRevision === revision);
+      expect(matching).toHaveLength(1);
+      const jobId = matching[0]!.jobId;
+      expect(await scenario.dispatchIfDue(jobId)).toBe(true);
+      await vi.waitFor(async () => expect(await scenario.state(jobId)).toBe('succeeded'), {timeout:5000});
+      expect((await builds()).find(b => b.jobId === jobId)?.status).toBe('ready');
+      // The corrected transcript has paragraph breaks and may span multiple points.
+      const {rows} = await root.query<{point_id:string}>(`SELECT c.point_id
+        FROM kb_content_asset_hybrid_chunks c JOIN kb_content_asset_hybrid_builds b ON b.id=c.build_id
+        WHERE b.task_id=$1 AND b.published ORDER BY c.ordinal`, [jobId]);
+      expect(index.points.size).toBe(rows.length);
+      const points = rows.map(row => index.points.get(row.point_id));
+      for (const point of points) expect(point).toMatchObject({
+        userId, sourceId:contentAssetId, sourceType:'content_asset',
+        assetMetadata:{assetKind:'audio'}, embedding:expect.any(Array),
+      });
+      expect(points.map(point => point!.content).join('')).toBe(text);
+    };
+    expect(await builds()).toEqual([]);
+    const revision = await scenario.finish();
+    if (delivery === 'callback') expect(await scenario.funasr.deliver()).toBe(204);
+    else expect(scenario.funasr.calls.resultRequests).toHaveLength(1);
+    await publish(revision, scenario.funasr.originalText);
+    const edit = await api.inject({method:'PATCH',url:`${assetPath}/transcription/segments/${taskId}:0`,
+      headers:{...headers,'x-idempotency-key':randomUUID()},payload:{text:'校对后。',revision:0}});
+    expect(edit.statusCode, edit.body).toBe(200);
+    await publish(edit.json().data.rawPartRevisionId, '校对后。\n\n' + secondSegment);
+    expect(await builds()).toHaveLength(2);
+  }, 20_000);
+
   it('persists a VAD-timed segment with missing CTC timestamps and returns it in asset detail', async () => {
     const provider = await fakeFunAsr(true, false, audio, [
       { start_ms: 0, end_ms: 2000, speaker_id: 'speaker_0', text: firstSegment, timestamps_ms: [[0, 2000]] },
@@ -1042,6 +1095,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(duplicate).toBeGreaterThanOrEqual(200);
     expect(duplicate).toBeLessThan(300);
     expect(await scenario.finish()).toBe(revision);
+    expect((await root.query('SELECT id FROM kb_content_asset_hybrid_builds WHERE source_id=$1', [scenario.contentAssetId])).rows).toEqual([]);
     const logged = await root.query(`SELECT user_id,resource_id,state,processing_ms,delivery,upload_attempts
       FROM asr_transcription_logs WHERE task_id=$1`,[scenario.taskId]);
     expect(logged.rows).toEqual([{user_id:scenario.userId,resource_id:scenario.resourceId,state:'succeeded',
@@ -1060,7 +1114,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       async status() { return {state:'ready',baseUrl:provider.base,slots:1,bestEffort:true,startup}; },
       async release() { return 'released'; },
     };
-    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000});
+    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000,indexTranscripts:true});
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue();
       expect(provider.accepted).toHaveLength(1);
@@ -1074,6 +1128,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     });
 
     provider.controls.failTranscription = false;
+    expect((await root.query('SELECT id FROM kb_content_asset_hybrid_builds WHERE source_id=$1', [scenario.contentAssetId])).rows).toEqual([]);
     const second = await scenario.enqueue();
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue(second.taskId);
