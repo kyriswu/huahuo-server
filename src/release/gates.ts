@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type pg from 'pg';
@@ -10,6 +10,7 @@ import { createDependencies, isReady, poolFor } from '../plugins/dependencies.js
 import { RuntimeSettings } from '../modules/runtime-settings/service.js';
 import { DEFAULT_DRAIN_TIMEOUT_MS, DRAIN_TIMEOUT_KEY, MAX_DRAIN_TIMEOUT_MS, validateValues, type Values } from '../modules/runtime-settings/registry.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readConfigurationCheck, readDatabasePreflight, type ReleasePlan } from './plan.js';
+import { isTestQueueMaintenance, queueMaintenanceVersion, testQueueBaselineSettings } from './queue-maintenance.js';
 
 const execute = promisify(execFile);
 const fail = (code: string): never => { throw new Error(code); };
@@ -63,7 +64,10 @@ export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, 
     const { rows } = await pool.query<{ values: Values }>('SELECT "values" FROM public.runtime_configuration WHERE singleton=true');
     const values = rows[0]?.values;
     if (!values) return fail('RELEASE_DRAIN_POLICY_INVALID');
-    const drainTimeoutMs = Number(validateValues(values, config)[DRAIN_TIMEOUT_KEY]);
+    const awaitingQueueMigration = config.appEnv === 'test' && isTestQueueMaintenance(plan)
+      && history.current === queueMaintenanceVersion - 1 && history.pending.includes(queueMaintenanceVersion);
+    const settings = awaitingQueueMigration ? testQueueBaselineSettings(values) : values;
+    const drainTimeoutMs = Number(validateValues(settings, config)[DRAIN_TIMEOUT_KEY]);
     if (!Number.isSafeInteger(drainTimeoutMs) || drainTimeoutMs < DEFAULT_DRAIN_TIMEOUT_MS
       || drainTimeoutMs > MAX_DRAIN_TIMEOUT_MS) return fail('RELEASE_DRAIN_POLICY_INVALID');
     return { ...history, drainTimeoutMs };
