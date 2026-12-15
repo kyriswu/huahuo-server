@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261215-positioning-bridge",
-  "baseRevision": "9f283d1688d720dbcaef54485d25865282df0dea",
+  "id": "20261215-positioning-cutover",
+  "baseRevision": "3bdc104569de9063b97732de467c759012a0b2b1",
   "services": [
     "worker",
     "scheduler",
@@ -10,19 +10,17 @@
   ],
   "database": {
     "migrations": [
-      "0048_basic_positioning_twin.sql",
-      "0049_positioning_runtime_columns.sql"
+      "0050_basic_positioning_cutover.sql"
     ],
-    "verifySql": "scripts/release/changes/20261215-positioning-bridge/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261215-positioning-bridge/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261215-positioning-cutover/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261215-positioning-cutover/preflight-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/migration-upgrade.test.ts"
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "预检限定当前报告数量及体积，按 is_active 部分索引逐账号迁入孪生表并核对，超限停止。保留旧列与已保存数据。 0049 仅收窄共用账号遗留的整表 INSERT 授权，不改动数据。"
-    },
-    "preflightThrough": "0048_basic_positioning_twin.sql"
+      "reason": "仅补齐 0048 交接期间旧实例产生的生效报告，限制数量及总大小并逐份核对。旧字段和历史数据保留，不再写入新报告。"
+    }
   },
   "configuration": {
     "mode": "reuse",
@@ -42,9 +40,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "基础定位第一阶段。Worker 同事务维护两个读取路径，API 按已生效提交序号取较新一份，支持旧实例交接。Scheduler、Admin 参与数据库验收，H5 无变化。",
-    "steps": "以最近成功回执 9f283d1 为基线。账本已到 0048 时只补 0049。收窄共用账号的旧表权限，由标准流程同步按列授权，验收后依次更新 Worker、Scheduler、API 和 Admin。",
-    "recovery": "保留扩展列和已迁入资料。旧列和任务载荷继续可用，异常时按成功回执恢复原镜像，按提交序号核对后再切换。"
+    "impact": "基础定位第二阶段。API 只读取孪生表，有报告时必返 Markdown，结构化字段保留，Worker 只接收五段 Markdown 并发布当前报告，分析记录仅更新完成时间。Scheduler 和 Admin 参与迁移权限验收。H5 不变。",
+    "steps": "确认上一阶段成功及旧实例退出。执行 0050，核对过渡报告。按 Worker、Scheduler、API、Admin 更新并验收。",
+    "recovery": "保留所有历史数据和新结构。异常时恢复 0049 镜像，按生效序号择新读取，不退回更早的旧镜像。"
   },
   "smoke": "health"
 }

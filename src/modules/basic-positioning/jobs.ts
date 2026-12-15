@@ -8,7 +8,8 @@ import type { Attempt, TaskEngine } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash } from '../tasks/model.js';
 import type { Snapshot } from './questionnaire.js';
-import { parseResult, schemaVersion } from './result.js';
+import { parseMarkdownReport } from './markdown-report.js';
+import { schemaVersion } from './result.js';
 
 type Input = {
   id: string; answers_snapshot: Snapshot; prompt: string; provider_started_at: Date | null;
@@ -67,7 +68,7 @@ export class PositioningJobs {
         return engine.fail(a, 'POSITIONING_RESULT_INVALID', false);
       return engine.fail(a, 'POSITIONING_OUTCOME_UNKNOWN', false);
     }
-    const result = parseResult(raw, row.answers_snapshot);
+    const result = parseMarkdownReport(raw, row.answers_snapshot);
     if (!result) return engine.fail(a, 'POSITIONING_RESULT_INVALID', false);
     const serialized = JSON.stringify(result);
     return engine.finish(a, hash(serialized), Buffer.byteLength(serialized), async tx => {
@@ -75,15 +76,12 @@ export class PositioningJobs {
       if (!account.rowCount) throw new DomainError(409, 'POSITIONING_ACCOUNT_UNAVAILABLE');
       // Serialize activation with submissions, including the first submission from a second device.
       await lock(tx, 'basic-positioning:' + scope.userId);
-      const saved = await tx.query(`UPDATE basic_positioning_analyses SET result=$4,completed_at=clock_timestamp()
-        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND completed_at IS NULL`, [row.id, scope.userId, a.task.id, serialized]);
+      const saved = await tx.query(`UPDATE basic_positioning_analyses SET completed_at=clock_timestamp()
+        WHERE id=$1 AND user_id=$2 AND task_id=$3 AND completed_at IS NULL`, [row.id, scope.userId, a.task.id]);
       if (saved.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
       const latest = await tx.query<{ id: string }>(`SELECT id FROM basic_positioning_analyses
         WHERE user_id=$1 ORDER BY version DESC LIMIT 1`, [scope.userId]);
       if (latest.rows[0]?.id !== row.id) return;
-      // Transition only: the previous API must see the same activation until it drains.
-      await tx.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1 AND is_active', [scope.userId]);
-      await tx.query('UPDATE basic_positioning_analyses SET is_active=true WHERE user_id=$1 AND id=$2', [scope.userId, row.id]);
       // Keep bigint versions and the exact completion timestamp in PostgreSQL.
       const { markdown, ...profile } = result;
       const published = await tx.query(`
@@ -101,7 +99,7 @@ export class PositioningJobs {
           basic_positioning_markdown=$3,
           basic_positioning_profile=$4
         WHERE twin.basic_positioning_version < EXCLUDED.basic_positioning_version`,
-        [row.id, scope.userId, markdown ?? null, profile]);
+        [row.id, scope.userId, markdown, profile]);
       if (published.rowCount !== 1) throw new DomainError(409, 'POSITIONING_ANALYSIS_CHANGED');
     });
   }
