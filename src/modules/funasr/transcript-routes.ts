@@ -44,7 +44,9 @@ export function registerFunAsrTranscripts(app: FastifyInstance, transcripts: Fun
   app.patch<{ Params: { contentAssetId: string; segmentId: string }; Body: { text: string; revision: number } }>(`${base}/segments/:segmentId`, {
     schema: { params: Type.Object({ contentAssetId: Id, segmentId }, Strict), querystring: noQuery,
       body: Type.Object({ text: Type.String({ maxLength: 20_000 }), revision: Type.Integer({ minimum: 0, maximum: 2_147_483_646 }) }, Strict),
-      response: { 200: Envelope(Type.Object({ segmentId, text: Type.String(), revision: ordinal }, Strict)), ...errors },
+      response: { 200: Envelope(Type.Object({
+        segmentId, text: Type.String(), revision: ordinal, contentRevision, rawPartRevisionId: Id, etag: Type.String(),
+      }, Strict)), ...errors },
     },
   }, async (request, reply) => {
     reply.header('Cache-Control', 'no-store');

@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261215-rag-query-validation",
-  "baseRevision": "cf5d70f0b9b7f0a962136a7e0012beb7703c25ba",
+  "id": "20261215-content-asset-edits",
+  "baseRevision": "0ee780191aadb43977ff1b1c0e5dee894e3e9221",
   "services": [
+    "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261215-content-asset-edits/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": ""
+      "reason": "沿用现有资产分栏、资源引用、任务和转写记录。旧图片笔记按现有关联读取，保存正文时在原事务中保留原图，无批量回填。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "RAG 使用数据库正文生成摘录时，避免因 Milvus 正文不一致丢弃候选。保留权限和直接返回索引正文时的校验。",
-    "steps": "滚动更新 API，核对 test 健康和就绪。发布后使用 test 专用账号复测关键词查询。",
-    "recovery": "核对候选回执及 API 镜像，按现有 test 恢复流程处理。"
+    "impact": "面向测试 App 现用分栏协议。正文、纲要统一用资产 PATCH，禁止向两栏新增图片。移除 App 未调用的 raw 和 outline 分栏 PUT，直接依赖这些入口的脚本须改用 PATCH。图片轮播取 content.resources 的 original，解读仅写文字。音频校对按段使用 revision，已有转写的音频不能整体覆盖正文。既有读取和任务载荷不变，Worker 能消费旧图片任务。",
+    "steps": "核对迁移账本、各角色镜像和读写权限，先滚动 Worker 兼容在途图片任务，再更新 API。检查入口健康、匿名拒绝和资产路由。App 使用最新 etag 保存，音频单行使用分段版本。",
+    "recovery": "发生异常时先暂停受影响的编辑和图片导入，核对在途图片任务、实际镜像和已写入的原图关联。保留现有数据，用兼容独立原图及旧任务的 Worker 和 API 修复，避免旧 Worker 处理新图片任务。"
   },
   "smoke": "health"
 }

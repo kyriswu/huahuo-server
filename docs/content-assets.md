@@ -29,7 +29,11 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
-通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。全部解读成功后，按上传顺序在每张原图后保存对应文字。直接上传纯图片不自动生成纲要，用户仍可手动生成。[链接导入](acceptance/link-extraction.md)沿用原有流程。
+通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。服务端把上传原图按顺序保存为 `original` 引用，正文初始为空。全部解读成功后，按上传顺序只写入解读文字。直接上传纯图片不自动生成纲要，用户仍可手动生成。[链接导入](acceptance/link-extraction.md)沿用原有流程。
+
+新写入的图片解读保留 Markdown 标题、强调、列表、引用、表格、代码和普通链接。模型生成的额外图片、原始 HTML 和不安全链接按文本处理。若前一张图的解读没有闭合代码块，导致下一段被吞入，Worker 保留原图并将解读标为失败。旧单图 OCR 回执也只写文字。
+
+2026-12-14 本地回归中，单图和九图用例均先复现了多余转义。修复后核对 `content.text`，Markdown 格式得到保留。相关单元与契约测试 95 项、隔离集成测试 15 项通过。集成测试使用真实 PostgreSQL、Redis、Server API 和 Worker，Agent 使用本地替身，OSS 离线签名。只读核对 App `535fcb2` 的图片分离与 Markdown 渲染路径，未运行 Flutter。[正文组装测试](../tests/unit/image-note-markdown.test.ts) · [图片任务测试](../tests/integration/document-extraction.test.ts)
 
 原图在处理期间仍可查看。读取详情的可选字段 `data.ocrStatus` 可判断进度。 `processing` 表示解读中，`succeeded` 表示已写回正文，`failed` 表示处理失败，`no_text` 用于旧的单图 OCR 任务。某张图片解读失败时保留原图，用户处理期间修改的正文也会保留。历史资产不会补跑。
 
@@ -53,6 +57,22 @@
 原文卡片已用隔离的 PostgreSQL、Redis 和模拟链接解析服务验证。回归覆盖资产改名后保留原标题、老短链恢复渠道图标、缺少快照、资源图标失效及跨账号访问。四个官网图标另以匿名 HTTPS GET 验证可加载。 [资产详情契约](https://app.apifox.com/project/8965877/apis/api-539018659)
 
 `content.resources` 包含可用于展示的已关联资源。支持直读的存储返回签名 `url` 和 `expiresAt`，其余情况用 `resourceId` 标识资源。内嵌图片继续在 Markdown 中渲染。
+
+### 编辑正文与纲要
+
+正文与纲要统一调用 [保存资产编辑](https://app.apifox.com/project/8965877/apis/api-539018661) `PATCH /api/v1/content-assets/{contentAssetId}`。仅提交有改动的分栏，每栏传完整 Markdown。省略的分栏保持原样，空字符串清空该栏。一次提交两栏时，服务端在同一事务中保存。也可同时修改标题。
+
+| 场景 | 请求体 |
+| --- | --- |
+| 只改正文 | `{"parts":{"raw":"新正文"}}` |
+| 只改纲要 | `{"parts":{"outline":"新纲要"}}` |
+| 同时修改 | `{"parts":{"raw":"新正文","outline":"新纲要"}}` |
+| 清空纲要 | `{"parts":{"outline":""}}` |
+
+- 携带最新资产 `If-Match` 和本次操作唯一的 `X-Idempotency-Key`。返回对象形式的 `data.parts` 和新 `etag`。遇到 412 先刷新并核对冲突。手动编辑纲要保留已采用的模板来源与名称，重新采用生成结果时会替换手动内容。改正文保留已保存的纲要和洞察。
+- 编辑正文和纲要均不允许新增图片。只允许保留或删除该栏已有图片。替换图片、增加同一张图片的出现次数或将图片移入另一栏，均返回 `400 CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED`。自有图片按资源 ID 核对，刷新签名不影响保存。链接资产已有的外部图片按原 URL 核对。首次创建图片笔记仍可上传原图。
+- 图片笔记的轮播取 `data.content.resources` 中按上传顺序排列的 `usage=original` 图片。正文为空时 `text` 和 `format` 可为 null。列表的 `imageCount` 和 `thumbnails` 只取原图。清空正文或传空 `resourceRefs` 仍保留轮播原图。解读期间提交正文（包括清空）会使旧任务失效。
+- 历史图片笔记在没有独立原图时，用导入记录与仍归本人、就绪且仍关联的图片匹配。导入输入缺失时对有导入记录或原文仍为首版的笔记按已有引用顺序回退。读取时分离原图，首次保存正文时将识别出的原件写入关联表。没有批量回填，已经失去关联或已删除的文件无法通过该路径找回。
 
 ### 详情页按分栏加载
 
@@ -90,7 +110,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 音视频导入或录音上传完成后，取完成响应中的 `data.resource.resourceId`。创建音频资产时传 `assetKind: "audio"` 和 `resourceRefs: [{ resourceId, usage: "original" }]`。服务端在创建事务中认领文件，把附件及用途写入已有的 `content_asset_resource_refs`，并登记资源引用。资源元数据保存在 `resources`。 [资产路由](../src/modules/content-assets/routes.ts) · [引用写入](../src/modules/content-assets/content-asset-images.ts)
 
-`parts.raw` 存纯文本或 Markdown 正文。音频的现有工作流在这个字段保留转写完成时的兼容文本。音频页面从统一详情的 `data.content.text` 取得当前全文，且可直接使用 `data.content.resources` 中可用的播放地址。原有播放接口可按 `resourceId` 刷新签名。 [播放接口](../src/modules/storage/routes.ts)
+`parts.raw` 存纯文本或 Markdown 正文。音频分段校对成功后，该字段同步为当前转写全文。音频页面从统一详情的 `data.content.text` 取得当前全文，且可直接使用 `data.content.resources` 中可用的播放地址。原有播放接口可按 `resourceId` 刷新签名。 [播放接口](../src/modules/storage/routes.ts)
 
 ## 录音转写详情与单段保存
 
@@ -99,6 +119,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 | 字段 | 说明 |
 | --- | --- |
 | `segmentId` | 由转写 ID 和原始分段序号组成的稳定标识。 |
+| `revision` | 此段文字的当前版本，未校对时为 0。 |
 | `startMs`、`endMs`、`text` | 相对音频起点的整数毫秒和当前转写文字。 |
 | `speakerId` | 同一次转写内的发言人标识，例如 `speaker_0`。缺少标识时为 `null`。 |
 | `speakerNumber` | 按发言人首次出现的顺序从 1 编号，同一标识共用一个序号。缺少标识时为 `null`。 |
@@ -127,7 +148,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 `GET /api/v1/content-assets/{contentAssetId}/transcription` 一次返回已保存的纯全文 `text`、标题、创建日期、来源、内容状态、`resourceId`、音频时长和语言码。服务直接读取全文供前端渲染。处理中 `contentStatus` 为 `processing`，`text` 和 `contentRevision` 为 `null`。历史结果缺少语言码时，`language` 为 `null`。播放地址、标签、纲要和深度洞察沿用资源播放、资产标签及 `outline` / `germination` 部分接口。
 
-`PATCH /api/v1/content-assets/{contentAssetId}/transcription/segments/{segmentId}` 使用 `Idempotency-Key` 并传 `{"text":"已校对的文字","revision":0}`。成功返回该段的新文本和版本，过期版本返回 `409 TRANSCRIPT_SEGMENT_REVISION_CONFLICT`。时序分段仍存于内部转写 JSON。保存修改 `content_asset_audio_transcripts.transcript` 中的目标段落，并在同一事务内更新 JSON 的 `text` 和转写内容版本。FunASR 原始结果保留在任务记录中。迁移 `0005` 将旧版已校对的转写保存为完整 JSON，供展示时直接读取。
+[校对音频转写分段](https://app.apifox.com/project/8965877/apis/api-548449854) 使用 `PATCH /api/v1/content-assets/{contentAssetId}/transcription/segments/{segmentId}`，携带 `X-Idempotency-Key` 并传 `{"text":"已校对的文字","revision":0}`。版本来自该段，过期返回 `409 TRANSCRIPT_SEGMENT_REVISION_CONFLICT`。成功返回 `segmentId`、`text`、`revision`、`contentRevision`、`rawPartRevisionId` 和 `etag`。同一事务更新转写分段、全文、raw、资产版本和内容变更事件，启用资产索引时同步调度刷新。保留发言人、时间戳及 FunASR 原始结果。校对后不自动重新生成纲要或洞察，已完成的录音卡不会重新提示开始。已有转写的音频直接通过资产 PATCH 写 `parts.raw` 返回 `409 TRANSCRIPT_SEGMENT_EDIT_REQUIRED`。
 
 `GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功保存推进一次，可与 `transcriptionId` 组成未来知识库的来源版本。当前转写完成和单段保存均跳过知识库自动切片。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 

@@ -61,6 +61,58 @@ beforeAll(async () => {await migrate(loadConfig('migrate', { DATABASE_URL: url }
 afterAll(async () => { await root.query(`UPDATE runtime_configuration SET "values"="values"-'features.contentAssetIndexing',revision=revision+1`);await storage.close();await Promise.all([pool.end(), root.end()]); await rm(directory, { recursive: true, force: true }); });
 
 describe('canonical ContentAsset images with real isolated PostgreSQL and mocked OSS', () => {
+  it.each([false,true])('rejects new images in both editors and keeps the original gallery when clearing the body (legacy=%s)', async legacy => {
+    const f=await fixture(), first=await image(f), second=await image(f), inserted=await image(f);
+    const created=await contentAssets.createContentAsset(f.scope,{
+      assetKind:'image',title:'相册',parts:{raw:`![第一张](asset://${first})\n\n![第二张](asset://${second})`},
+    },randomUUID());
+    const id=created.contentAssetId;
+    expect(created.parts.raw!.contentMarkdown).toBe('');
+    if (legacy) {
+      const old=`<KBIMAGE uuid="${first}" alt="第一张" />\n\n说明一\n\n<KBIMAGE uuid="${second}" alt="第二张" />\n\n说明二`;
+      await root.query("UPDATE content_asset_parts SET content_markdown=$2,content_sha256=$3,revision=2 WHERE content_asset_id=$1 AND part='raw'",[id,old,sha(old)]);
+      await root.query("UPDATE content_asset_resource_refs SET usage='inline-image',anchor='raw' WHERE content_asset_id=$1",[id]);
+      expect((await contentAssets.contentAssetPart(f.scope,id,'raw')).contentMarkdown).toBe('说明一\n\n说明二');
+    }
+    const api=await buildApiServer({config});
+    const headers=fixtureScopeHeaders(f.bearer), path='/api/v1/content-assets/'+id;
+    const read=async()=>{
+      const response=await api.inject({url:path,headers});
+      expect(response.statusCode,response.body).toBe(200);
+      const data=response.json().data;
+      expect(data.content.resources).toMatchObject([first,second].map(resourceId=>({resourceId,usage:'original',url:expect.any(String)})));
+      expect(data.contentStatus).toBe('ready');
+      return data;
+    };
+    try {
+      expect((await read()).content.text).toBe(legacy?'说明一\n\n说明二':null);
+      for (const [part, resourceId] of [['raw',inserted], ['outline',inserted], ['raw',first]] as const) {
+        const rejected=await api.inject({method:'PATCH',url:path,
+          payload:{parts:{[part]:`文字\n\n![插图](asset://${resourceId})`}},
+          headers:{...headers,'if-match':created.etag,'x-idempotency-key':randomUUID()}});
+        expect(rejected.statusCode,rejected.body).toBe(400);
+        expect(rejected.json().error.code).toBe('CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED');
+      }
+      expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[inserted])).rowCount).toBe(0);
+      const raw='编辑后的文字';
+      const save=await api.inject({method:'PATCH',url:path,payload:{parts:{raw}},
+        headers:{...headers,'if-match':created.etag,'x-idempotency-key':randomUUID()}});
+      expect(save.statusCode,save.body).toBe(200);
+      const detail=await read();
+      expect(detail.content.text).toBe(raw);
+      expect(detail.resourceRefs.map((r:{usage:string})=>r.usage)).toEqual(['original','original']);
+      const list=await api.inject({url:'/api/v1/content-assets',headers});
+      expect(list.json().data.items[0]).toMatchObject({imageCount:'2',thumbnails:[expect.anything(),expect.anything()]});
+      const clear=await api.inject({method:'PATCH',url:path,payload:{parts:{raw:''},resourceRefs:[]},
+        headers:{...headers,'if-match':detail.etag,'x-idempotency-key':randomUUID()}});
+      expect(clear.statusCode,clear.body).toBe(200);
+      expect((await read()).content.text).toBeNull();
+      const refs=await root.query("SELECT resource_id,usage FROM content_asset_resource_refs WHERE content_asset_id=$1 ORDER BY ref_order",[id]);
+      expect(refs.rows).toEqual([first,second].map(resource_id=>({resource_id,usage:'original'})));
+      expect((await root.query("SELECT 1 FROM resources WHERE resource_id=ANY($1::uuid[]) AND status='ready' AND reference_count=1",[[first,second]])).rowCount).toBe(2);
+      expect((await root.query("SELECT 1 FROM content_jobs WHERE content_asset_id=$1 AND provider='image-interpretation'",[id])).rowCount).toBe(1);
+    } finally {await api.close();}
+  });
   it('normalizes owned playback URLs before hashing/idempotency and derives references without a client list', async () => {
     const f = await fixture(false), id = await image(f, null), key = randomUUID();
     const temporary = (await storage.playback(f.scope, id)).url;
@@ -169,19 +221,34 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     expect((await contentAssets.getContentAsset(f.scope, contentAsset.contentAssetId)).title).toBe('Before');
     expect(await counts(contentAsset.contentAssetId, f.scope.userId)).toEqual(before);
   });
-  it('replaces current content and image references without retaining historical bodies or pins', async () => {
+  it('allows removing existing images but rejects replacements, duplicates and moves across parts', async () => {
     const f = await fixture(), first = await image(f), next = await image(f);
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: '历史', parts: { raw: `![图](asset://${first})`, outline: '不变' } }, randomUUID());
-    const edited = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { parts: { raw: `![图](asset://${next})`, outline: '不变' } }, contentAsset.etag, randomUUID());
+    const a=`![图](asset://${first})`, b=`![另一张](asset://${next})`;
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: '历史', parts: { raw: a, outline: b } }, randomUUID());
+    const invalidEdits: Record<string,string>[] = [{raw:b}, {raw:a+'\n'+a}, {raw:'',outline:a}, {outline:b+'\n'+b}];
+    for (const parts of invalidEdits) {
+      await expect(contentAssets.updateContentAsset(f.scope,contentAsset.contentAssetId,{parts},contentAsset.etag,randomUUID()))
+        .rejects.toMatchObject({code:'CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED'});
+    }
+    const edited = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { parts: { raw: '删除当前图', outline: b } }, contentAsset.etag, randomUUID());
     expect(edited.parts.outline!.partRevisionId).toBe(contentAsset.parts.outline!.partRevisionId);
     expect(edited.resourceRefs.map(ref => ref.resourceId)).toEqual([next]);
     const pins = (await root.query('SELECT ref_kind,ref_id_external FROM resource_refs WHERE resource_id=$1', [first])).rows;
     expect(pins).toEqual([]);
-    expect((await contentAssets.contentAssetPart(f.scope, contentAsset.contentAssetId, 'raw')).contentMarkdown).toContain(next);
+    expect((await contentAssets.contentAssetPart(f.scope, contentAsset.contentAssetId, 'outline')).contentMarkdown).toContain(next);
     expect((await storage.remove(f.scope, f.workspaceId, first, randomUUID())).status).toBe('delete_pending');
-    const empty = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { parts: { raw: '删除当前图' } }, edited.etag, randomUUID());
+    const empty = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { parts: { outline: '删除当前图' } }, edited.etag, randomUUID());
     expect(empty.resourceRefs).toEqual([]);
     expect((await root.query('SELECT count(*)::int n FROM content_asset_parts WHERE content_asset_id=$1', [contentAsset.contentAssetId])).rows[0].n).toBe(3);
+  });
+  it('allows an existing external link image but rejects changing the target or adding it to the outline', async () => {
+    const f=await fixture(), photo='![图](https://example.invalid/photo.jpg)';
+    const asset=await contentAssets.createContentAsset(f.scope,{assetKind:'link',title:'链接',parts:{raw:photo}},randomUUID());
+    const saved=await contentAssets.updateContentAsset(f.scope,asset.contentAssetId,{parts:{raw:'说明\n\n'+photo}},asset.etag,randomUUID());
+    for (const [part,markdown] of [['raw',photo.replace('photo','new')],['outline',photo]] as const) {
+      await expect(contentAssets.updateContentAsset(f.scope,asset.contentAssetId,{parts:{[part]:markdown}},saved.etag,randomUUID()))
+        .rejects.toMatchObject({code:'CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED'});
+    }
   });
   it('applies declared attachment changes atomically with ownership checks', async () => {
     const f = await fixture(), attachment = await image(f, f.workspaceId, 'text/plain'), foreign = await image(await fixture());
@@ -444,12 +511,19 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(unchanged.statusCode, unchanged.body).toBe(200); expect(unchanged.json().data.etag).toBe(contentAsset.etag);
       expect(await counts(contentAsset.contentAssetId, f.scope.userId)).toEqual(before);
       expect((await contentAssets.getContentAsset(f.scope, contentAsset.contentAssetId)).parts.raw!.contentMarkdown).toBe(canonical);
-      const edited = expired.replace('正文', '客户端编辑').replace('![原图]', '![新说明]') + `\n![新增](<${(await storage.playback(f.scope, added)).url}>)`;
+      const edited = expired.replace('正文', '客户端编辑').replace('![原图]', '![新说明]');
       const key = randomUUID(), request = { method: 'PATCH' as const, url: path, headers: { ...headers, 'if-match': contentAsset.etag, 'idempotency-key': key }, payload: { parts: { raw: edited } } };
+      const addedImage = `![新增](<${(await storage.playback(f.scope, added)).url}>)`;
+      for (const parts of [{raw:edited+'\n'+addedImage},{raw:edited,outline:addedImage}]) {
+        const rejected = await api.inject({...request,headers:{...request.headers,'idempotency-key':randomUUID()},payload:{parts}});
+        expect(rejected.statusCode,rejected.body).toBe(400);
+        expect(rejected.json().error.code).toBe('CONTENT_ASSET_IMAGE_ADD_NOT_ALLOWED');
+      }
+      expect(await counts(contentAsset.contentAssetId,f.scope.userId)).toEqual(before);
       const saved = await api.inject(request);
       expect(saved.statusCode, saved.body).toBe(200); expect(saved.json().data.etag).not.toBe(contentAsset.etag);
       const stored = await contentAssets.getContentAsset(f.scope, contentAsset.contentAssetId);
-      expect(stored.parts.raw!.contentMarkdown).toBe(canonical.replace('正文', '客户端编辑').replace('alt="原图"', 'alt="新说明"') + `\n<KBIMAGE uuid="${added}" alt="新增" />`);
+      expect(stored.parts.raw!.contentMarkdown).toBe(canonical.replace('正文', '客户端编辑').replace('alt="原图"', 'alt="新说明"'));
       expect(stored.parts.raw!.contentSha256).toBe(sha(stored.parts.raw!.contentMarkdown));
       expect(saved.json().data.parts.raw.contentMarkdown).not.toContain('原始 OCR');
       const replay = await api.inject(request);

@@ -60,7 +60,7 @@ it('serializes duplicate submissions and retries while preserving the user’s r
   const jobs = await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE asset_id=$1',[contentAssetId]);
   expect(new Set(jobs.rows.map(row=>row.audio_resource_id)).size).toBe(2);
   const current = await assets.getContentAsset(scope,contentAssetId);
-  await assets.putContentAssetPart(scope,contentAssetId,'raw','用户手写正文',current.etag,randomUUID());
+  await assets.updateContentAsset(scope,contentAssetId,{parts:{raw:'用户手写正文'}},current.etag,randomUUID());
   expect((await assets.getContentAsset(scope,contentAssetId)).processing).toBeUndefined();
   await expect(retry()).rejects.toMatchObject({code:'VIDEO_SOURCE_CHANGED'});
 });

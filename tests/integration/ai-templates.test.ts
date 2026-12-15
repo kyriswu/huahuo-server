@@ -377,10 +377,10 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     expect((await api.inject({ url: detailPath, headers: foreign.headers })).statusCode).toBe(404);
     expect((await api.inject({ url: detailPath, headers: fixture.headers })).json().data).toEqual(success);
     const applied = await api.inject({
-      method: 'PUT',
-      url: `/api/v1/content-assets/${contentAsset.contentAssetId}/parts/outline`,
+      method: 'PATCH',
+      url: `/api/v1/content-assets/${contentAsset.contentAssetId}`,
       headers: { ...fixture.headers, 'if-match': contentAsset.etag, 'x-idempotency-key': randomUUID() },
-      payload: { contentMarkdown: success.result.outlineMarkdown },
+      payload: { parts: { outline: success.result.outlineMarkdown } },
     });
     expect(applied.statusCode).toBe(200);
 
@@ -467,11 +467,13 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const back = await apply(latest, switched.etag);
 
     const edit = await api.inject({
-      method: 'PUT', url: path + '/parts/outline', payload: { contentMarkdown: '手动修改' },
+      method: 'PATCH', url: path, payload: { parts: { outline: '手动修改' } },
       headers: { ...fixture.headers, 'if-match': back.etag, 'x-idempotency-key': randomUUID() },
     });
     expect(edit.statusCode).toBe(200);
-    expect(await read()).toMatchObject({ outlineSelection: null, parts: defaultParts });
+    expect(await read()).toMatchObject({ outlineSelection: latest.selection });
+    expect(await read('/parts/outline')).toMatchObject({title:latest.title,contentMarkdown:'手动修改'});
+    expect((await select(review.selection.runId, back.etag)).statusCode).toBe(412);
     expect((await read('/ai-outline-results')).items).toEqual(results);
     const restored = await apply(review, edit.json().data.etag);
     const changed = await contentAssets.updateContentAsset(fixture.scope, asset.contentAssetId,

@@ -359,6 +359,41 @@ it('persists link creation and returns ready content status for saved text and i
   } finally { await app.close(); }
 });
 
+it('edits raw and outline through one asset PATCH and preserves independent reads and insight writes', async () => {
+  const f = await fixture(), app = await buildApiServer({ config });
+  const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
+  const writeHeaders = (etag: string) => ({ ...headers, 'if-match': etag, 'x-idempotency-key': randomUUID() });
+  try {
+    const created = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
+      payload: { title: '会议', parts: { raw: '原文', outline: '原纲要', germination: '原洞察' } } });
+    expect(created.statusCode, created.body).toBe(200);
+    const { contentAssetId, etag } = created.json().data;
+    contentAssetIds.push(contentAssetId);
+    const path = `${url}/${contentAssetId}`;
+    const parts = { raw: '正文一', outline: '纲要一' };
+    const request = { method: 'PATCH' as const, url: path, headers: writeHeaders(etag), payload: { parts } };
+    const saved = await app.inject(request);
+    expect(saved.statusCode, saved.body).toBe(200);
+    const result = saved.json().data;
+    expect(result.etag).not.toBe(etag);
+    expect(result.parts).toMatchObject({ raw: {contentMarkdown: parts.raw}, outline: {contentMarkdown: parts.outline},
+      germination: {contentMarkdown: '原洞察'} });
+    expect((await app.inject(request)).json().data).toEqual(result);
+    expect((await app.inject({...request, headers: writeHeaders(etag)})).statusCode).toBe(412);
+    const edited = await app.inject({ method: 'PATCH', url: path, headers: writeHeaders(result.etag),
+      payload: { parts: { outline: '' } } });
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(edited.json().data.parts.raw).toEqual(result.parts.raw);
+    const insight = await app.inject({ method: 'PUT', url: path + '/parts/germination',
+      headers: writeHeaders(edited.json().data.etag), payload: { contentMarkdown: '现洞察' } });
+    expect(insight.statusCode, insight.body).toBe(200);
+    for (const [part, contentMarkdown] of Object.entries({ raw: parts.raw, outline: '', germination: '现洞察' })) {
+      const read = await app.inject({ url: `${path}/parts/${part}`, headers });
+      expect(read.json().data).toMatchObject({contentMarkdown});
+    }
+  } finally { await app.close(); }
+});
+
 it('keeps content status server-owned and updates it when ordinary writes change the raw body', async () => {
   const f = await fixture(), app = await buildApiServer({ config });
   const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
@@ -405,7 +440,6 @@ it('keeps content status server-owned and updates it when ordinary writes change
     etag = body.json().data.etag;
     await assertDetailStatus(id, 'ready');
     await assertListCount('4');
-    await assertListCount('4');
     const replay = await app.inject(createRequest);
     expect(replay.statusCode, replay.body).toBe(200);
     expect(replay.json().data).toEqual(saved);
@@ -417,7 +451,7 @@ it('keeps content status server-owned and updates it when ordinary writes change
       etag = renamed.json().data.etag;
       await assertDetailStatus(id, contentStatus);
     }
-    const cleared = await app.inject({ method: 'PUT', url: `${editUrl}/parts/raw`, headers: editHeaders(), payload: { contentMarkdown: '' } });
+    const cleared = await app.inject({ method: 'PATCH', url: editUrl, headers: editHeaders(), payload: { parts: { raw: '' } } });
     expect(cleared.statusCode, cleared.body).toBe(200);
     await assertDetailStatus(id, 'draft');
     await assertListCount('0');
