@@ -57,6 +57,28 @@ spec:
               value: 0.0.0.0
             - name: DOCLING_STORAGE
               value: oss
+            # Require these per-environment values before the container starts.
+            - name: STORAGE_ALIYUN_OSS_REGION
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: STORAGE_ALIYUN_OSS_REGION}
+            - name: STORAGE_ALIYUN_OSS_ENDPOINT
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: STORAGE_ALIYUN_OSS_ENDPOINT}
+            - name: STORAGE_ALIYUN_OSS_BUCKET
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: STORAGE_ALIYUN_OSS_BUCKET}
+            - name: STORAGE_ALIYUN_OSS_KEY_PREFIX
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: STORAGE_ALIYUN_OSS_KEY_PREFIX}
+            - name: ALIYUN_RAM_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: ALIYUN_RAM_ACCESS_KEY_ID}
+            - name: ALIYUN_RAM_ACCESS_KEY_SECRET
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: ALIYUN_RAM_ACCESS_KEY_SECRET}
+            - name: DOCLING_CALLBACK_ALLOWED_HOSTS
+              valueFrom:
+                secretKeyRef: {name: docling-cpu-runtime, key: DOCLING_CALLBACK_ALLOWED_HOSTS}
             - name: DOCLING_WORKERS
               value: "6"
             - name: DOCLING_THREADS

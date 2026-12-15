@@ -4,11 +4,21 @@
 
 ## ACK CPU 按任务申请和回收
 
-测试环境可将 Docling 和 FunASR 部署在同一个按量 ACK 节点池。两份 Deployment 填入同一个节点池 ID，各自保留 Service 和并发配置。Worker 沿用现有 RAM 身份调用 `DescribeClusterNodePoolDetail`、`ModifyClusterNodePool`，让物理节点数在 0 和 1 之间切换。 [共享部署配置](../../deploy/k8s/README.md#测试-cpu-服务共用单节点)
+测试环境可将 Docling 和 FunASR 部署在同一个按量 ACK 节点池。两份 Deployment 填入同一个节点池 ID，各自保留 Service 和并发配置。Worker 沿用现有 RAM 身份，通过 ACK 的 VPC endpoint 调用 `DescribeClusterNodePoolDetail`、`ModifyClusterNodePool`，让物理节点数在 0 和 1 之间切换。 [共享部署配置](../../deploy/k8s/README.md#测试-cpu-服务共用单节点)
 
-在各 Server 角色使用同一份 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置，开启 `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true` 和 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。文档地址为 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS` 默认 900 秒，`PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY` 默认 2，与 Docling 的 `DOCLING_MAX_ACTIVE_JOBS` 一致。共池模式中，`PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` 为两种任务共用的空闲窗口，默认 300 秒。 [环境示例](../../deploy/k8s/config/common.env.example) · [上游部署与调用](https://github.com/kyriswu/huahuo-doc-parse/blob/main/docs/usage.zh-CN.md)
+在各 Server 角色注入同一环境的基础 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置，启用 `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。在公共配置里关闭云控制，仅由内网 Worker 覆盖为 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。文档地址为 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS` 默认 900 秒，`PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY` 默认 2，与 Docling 的 `DOCLING_MAX_ACTIVE_JOBS` 一致。共池模式中，`PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` 为两种任务共用的空闲窗口，默认 300 秒。 [环境示例](../../deploy/k8s/config/common.env.example)
 
-Docling 采用单副本和 `Recreate`，`/ready` 通过才接收任务。清单引用部署准备的 `docling-cpu-runtime` Secret，其中的 OSS 地址、Bucket、写入前缀和凭据与现有服务约定一致。`DOCLING_CALLBACK_ALLOWED_HOSTS` 包含 Server `API_SERVICE_BASE_URL` 的主机名。通过已有 ACR 身份拉取锁定的多架构镜像。Service 使用 ClusterIP，NetworkPolicy 允许同命名空间的 Server Worker 和 Admin 调用。
+Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访问的 ACR 内网地址按摘要部署。
+
+| 配置位置 | 随环境注入的值 |
+| --- | --- |
+| 本环境的 `docling-cpu-runtime` Secret | 独立的 OSS 桶与授权、OSS 地域和内网地址、图片写入前缀、本环境的私网回调主机名。Docling 前缀与本环境 Server 的前缀加 `/resources` 对齐。使用临时凭据时一并注入 `ALIYUN_RAM_SECURITY_TOKEN`。缺少必填 Secret 键时 Kubernetes 不启动容器。 |
+| Docling Deployment | 集群、命名空间、节点池和镜像内网拉取地址按部署目标选定。CPU、内存以及 `DOCLING_WORKERS`、`DOCLING_THREADS`、`DOCLING_MAX_ACTIVE_JOBS`、`DOCLING_STARTUP_TIMEOUT_SECONDS` 按节点规格在部署时配置。 |
+| 内网 Server Worker | 调度目标使用本环境 Docling Service；回调使用本环境 Server 的私网 `API_SERVICE_BASE_URL`，主机名与 Docling 的回调白名单对齐。启用 ACK 调度时，地域、集群、节点池、并发和启停时限在 Worker 的部署配置中填写。 |
+
+文件大小、请求大小、最大页数和图片上传并发已有可选环境参数。使用现有默认值，只有业务文件限制或实际吞吐要求改变时调整。模型、字体和解析逻辑随镜像一起发布。 [运行参数模板](../../deploy/k8s/config/docling-cpu-runtime.env.example) · [部署清单](../../deploy/k8s/docling-cpu.yaml)
+
+Docling 使用单副本和 `Recreate`，`/ready` 通过后接收任务。以 ClusterIP 提供解析接口，保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
 
 API 创建需要文档解析的业务任务时，在同一事务登记目标节点。Worker 每轮协调都能看到尚未领取的任务。领取后，节点分配记录在同一事务接替排队标记。等待扩容和模型就绪期间，解析任务让出 Worker 执行槽。远端 `/extract-async` 受理后，任务继续由原服务回调或查询。提交、解析、结果领取、取消确认和结果未知的请求都持有占用。共享池同时核对语音任务和文档分配，两边占用均清空且空闲窗口结束后才申请缩容，ACK 回读归零后显示「待命」。文档解析和语音转写可在「运行配置 → 处理节点」查看各自的队列和节点状态。
 

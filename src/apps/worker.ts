@@ -48,7 +48,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
   const elasticStore = elastic && new DocumentAckNodePoolStore(pool, elastic.node, elastic.node.nodeId, false);
   const canStopDocument = elasticStore && (async (client: pg.PoolClient) => !(await elasticStore.read(client)).startedAt);
   const elasticDocument = document && elastic && new AckNodePoolCoordinator(
-    dependencies?.elasticDocumentAckNodePool ?? new AliyunAckNodePool({ ...elastic.node, credentials }),
+    dependencies?.elasticDocumentAckNodePool ?? new AliyunAckNodePool({ ...elastic.node, endpointMode: 'vpc', credentials }),
     [documentAckWorkload(pool, config, elastic.node, dependencies, true)],
     {
       idleMs: elastic.node.idleSeconds * 1000, eventPrefix: 'document.elastic.ack', startRetryMs: elastic.startupEstimateMs,
@@ -79,7 +79,8 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
     };
     const shared = document && document.regionId === cpu.regionId &&
       document.clusterId === cpu.clusterId && document.nodePoolId === cpu.nodePoolId;
-    const ack = dependencies?.ackNodePool ?? new AliyunAckNodePool({ ...cpu, credentials });
+    const ack = dependencies?.ackNodePool ?? new AliyunAckNodePool(
+      shared ? { ...cpu, endpointMode: 'vpc', credentials } : { ...cpu, credentials });
     audio = { store, settings: cpu, coordinator: new AckNodePoolCoordinator(ack,
       shared && docWorkload ? [asrWorkload, docWorkload] : [asrWorkload],
       { ...coordination, canStop: shared ? canStopDocument : undefined }, logger, now) };
@@ -87,7 +88,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
     if (shared) return { audio, document: audio.coordinator, elasticDocument };
   }
   if (!document || !docWorkload) return { audio, document: undefined, elasticDocument };
-  const ack = dependencies?.documentAckNodePool ?? new AliyunAckNodePool({ ...document, credentials });
+  const ack = dependencies?.documentAckNodePool ?? new AliyunAckNodePool({ ...document, endpointMode: 'vpc', credentials });
   return { audio, document: new AckNodePoolCoordinator(ack, [docWorkload],
     { idleMs: document.idleSeconds * 1000, canStop: canStopDocument }, logger, now), elasticDocument };
 }
