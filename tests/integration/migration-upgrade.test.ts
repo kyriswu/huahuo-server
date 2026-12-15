@@ -37,6 +37,61 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it('moves only active positioning reports, preserving other dimensions and pending submissions', async () => {
+    const client = await pool.connect();
+    const schema = probe();
+    const sql = (version: number) => packaged.find(file => file.version === version)!.sql;
+    const [alice, bob, pending] = [randomUUID(), randomUUID(), randomUUID()] as const;
+    const profile = { facts: { industry: null }, recommendations: { firstTopic: null } };
+    const markdown = '  # 报告\r\n';
+    await client.query('BEGIN');
+    try {
+      await client.query(`CREATE SCHEMA ${schema};
+        ALTER TABLE public.user_digital_twins SET SCHEMA ${schema};
+        ALTER TABLE public.basic_positioning_analyses SET SCHEMA ${schema}`);
+      await client.query(sql(43));
+      await client.query(`CREATE TABLE public.basic_positioning_analyses
+        (LIKE ${schema}.basic_positioning_analyses INCLUDING ALL,
+         result jsonb, is_active boolean NOT NULL DEFAULT false,
+         CHECK ((result IS NULL) = (completed_at IS NULL)), CHECK (NOT is_active OR completed_at IS NOT NULL));
+        CREATE UNIQUE INDEX basic_positioning_one_active ON basic_positioning_analyses (user_id) WHERE is_active`);
+      await client.query('INSERT INTO users(id) VALUES ($1),($2),($3)', [alice, bob, pending]);
+      await client.query(`INSERT INTO user_digital_twins
+        (user_id,language_style_version,language_style_markdown,language_style_source_thread_id,language_style_updated_at)
+        VALUES ($1,3,'风格','thread',now())`, [alice]);
+      await client.query(`INSERT INTO basic_positioning_analyses
+        (id,user_id,version,questionnaire_version,business_mode,answers_snapshot,task_id,prompt_version,
+         result_schema_version,result,is_active,completed_at)
+        SELECT gen_random_uuid(),uid,v,'v2','business','{}',gen_random_uuid(),'2','v1',report,active,
+               CASE WHEN report IS NOT NULL THEN now()-interval '1 day' END
+        FROM (VALUES ($1::uuid,1,$4::jsonb,true),($1,2,$5,false),($1,3,NULL,false),
+                     ($2,1,$5,true),($3,1,NULL,false)) AS x(uid,v,report,active)`,
+        [alice,bob,pending,{ ...profile, markdown },profile]);
+      await client.query('SAVEPOINT before_copy');
+      await client.query("UPDATE basic_positioning_analyses SET result='{}' WHERE is_active");
+      await expect(client.query(sql(50))).rejects.toMatchObject({ code: '23514' });
+      await client.query('ROLLBACK TO SAVEPOINT before_copy');
+      await client.query(sql(50));
+      const { rows } = await client.query(`SELECT t.*, t.basic_positioning_updated_at=a.completed_at AS same_time
+        FROM user_digital_twins t JOIN basic_positioning_analyses a
+          ON a.id=t.basic_positioning_source_analysis_id AND a.user_id=t.user_id`);
+      expect(rows).toHaveLength(2);
+      expect(rows.find(r => r.user_id === alice)).toMatchObject({ basic_positioning_version: '1',
+        basic_positioning_markdown: markdown, basic_positioning_profile: profile, same_time: true,
+        language_style_markdown: '风格', language_style_version: 3 });
+      expect(rows.find(r => r.user_id === bob)).toMatchObject({ basic_positioning_markdown: null,
+        basic_positioning_profile: profile, same_time: true });
+      expect((await client.query('SELECT * FROM user_digital_twins')).rowCount).toBe(2);
+      const analyses = await client.query('SELECT * FROM basic_positioning_analyses');
+      expect(analyses.rowCount).toBe(5);
+      expect(analyses.fields.map(f => f.name)).not.toContain('result');
+      expect(analyses.fields.map(f => f.name)).not.toContain('is_active');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it.each([false, true])('upgrades existing App configuration data when extra legacy fields are present: %s', async hasExtra => {
     const client = await pool.connect();
     const schema = probe();

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "20261214-chat-attachment-steps",
+  "id": "20261214-positioning-twin",
   "baseRevision": "de509c0e7c4f3f552c87f005004cf63b82ee4ab3",
   "services": [
     "worker",
@@ -11,15 +11,16 @@
   "database": {
     "migrations": [
       "0048_chat_attachment_questions.sql",
-      "0049_chat_execution_steps.sql"
+      "0049_chat_execution_steps.sql",
+      "0050_basic_positioning_twin.sql"
     ],
-    "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261214-positioning-twin/verify-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/chat.test.ts"
     },
     "dataChange": {
-      "mode": "none",
-      "reason": "聊天附件提问放宽输入约束，步骤快照使用可空列。资产分栏沿用已有正文、修订和任务数据，无需回填。"
+      "mode": "inline",
+      "reason": "0048、0049 无需回填。0050 在维护窗口锁表复制已生效的基础定位，逐项核对后移除旧结果及生效标记。仅在确认规模、锁预算和恢复备份后实施。"
     }
   },
   "configuration": {
@@ -33,18 +34,19 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": false,
     "tasks": true,
     "configuration": true
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "资产详情只返回正文和分栏目录，旧 App 依赖 parts 内的正文与版本。API 和 Worker 同步更新聊天、洞察重试和图片处理。聊天增量迁移覆盖四个数据库运行角色，H5 不变。",
-    "steps": "核对已部署版本和迁移账本，协调 App 切换并排空受影响请求。依次执行 0048、0049，核对聊天约束、索引和列权限。按 Worker、Scheduler、API、Admin 顺序更新，检查分栏读取、图片解读、洞察重试及聊天回读。",
-    "recovery": "暂停新附件提问和分栏切换，保留迁移、资产、聊天和任务数据。核对各角色镜像与在途任务，使用兼容当前数据库和客户端的版本恢复。",
+    "impact": "资产详情只返回正文和分栏目录，旧 App 依赖 parts 内的正文与版本。API 和 Worker 同步更新聊天、洞察重试和图片处理。聊天增量迁移覆盖四个数据库运行角色，H5 不变。基础定位改由 Worker 发布至数字孪生，API 读取当前报告。旧 API 和 Worker 依赖将移除的列，禁止混跑。",
+    "steps": "确认数据处置和可恢复备份，暂停旧服务并排空任务。复核部署基准后依次执行 0048 至 0050，核对定位报告与权限、聊天约束、索引、列权限以及任务、原音和 Outbox 读取权限。按 Worker、Scheduler、API、Admin 顺序更新，检查健康、历史会话、图片正文、录音重试入口和任务指标。",
+    "recovery": "0050 失败时事务回滚，按实际账本恢复兼容服务。提交后不得回退依赖旧列的镜像，保持停写，使用兼容版本前向修复。保留已提交迁移、原始会话、资产正文、任务数据和 Redis 队列。异常时暂停新附件提问，核对各角色镜像与未完成任务，恢复兼容步骤快照的服务后验证续读。",
     "pendingPrerequisites": [
-      "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",
+      "发布前按测试环境最近一次成功部署复核基准和变更范围，并单独确认本分支的发布授权。",
+      "核实报告数量、锁时长和恢复演练，确认清除非生效历史报告及维护窗口，旧 API、Worker 停写后方可迁移。",
       "确认 App 已适配分栏接口并协调切换窗口。"
     ]
   },

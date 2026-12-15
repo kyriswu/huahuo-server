@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -167,11 +167,11 @@ try {
       for(const name of await readdir('migrations')) if(name.endsWith('.sql') && Number(name.slice(0,4))<=47)
         await copyFile(join('migrations',name),join(dir,name));
       assert.equal((await migrate(config,dir)).current,47);
-      assert.deepEqual((await migrate(config,'migrations')).applied,[48,49]);
+      assert.deepEqual((await migrate(config,'migrations')).applied,[48,49,50]);
       assert.deepEqual((await migrate(config,'migrations')).applied,[]);
       assert.equal((await db.query("SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'")).rows[0].count,'0');
       assert.equal((await db.query("SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename IN ('chat_turns','chat_reply_chunks','chat_conversations','chat_conversation_deletions')")).rows[0].count,'11');
-      console.log('0047 through 0049 verified; idempotent rerun, chat indexes and zero physical foreign keys.');
+      console.log('0047 through 0050 verified; idempotent rerun, chat indexes and zero physical foreign keys.');
     }finally {await db.end();await rm(dir,{recursive:true,force:true});}
   `;
   const result = await new Promise((resolve,reject)=>{

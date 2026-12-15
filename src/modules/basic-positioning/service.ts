@@ -21,9 +21,16 @@ async function loadBank(tx: pg.PoolClient, version?: string) {
 }
 
 async function activeReport(tx: pg.PoolClient, userId: string) {
-  const { rows: [row] } = await tx.query<{ id: string; result_schema_version: string; result: PositioningResult }>(
-    `SELECT id,result_schema_version,result FROM basic_positioning_analyses WHERE user_id=$1 AND is_active`, [userId]);
-  return row ? { analysisId: row.id, resultSchemaVersion: row.result_schema_version, ...row.result } : null;
+  const { rows: [row] } = await tx.query<{
+    analysisId: string; resultSchemaVersion: string; markdown: string | null; profile: Omit<PositioningResult, 'markdown'>;
+  }>(`SELECT basic_positioning_source_analysis_id AS "analysisId",
+            basic_positioning_result_schema_version AS "resultSchemaVersion",
+            basic_positioning_markdown AS markdown, basic_positioning_profile AS profile
+       FROM user_digital_twins WHERE user_id=$1 AND basic_positioning_version>0`, [userId]);
+  if (!row) return null;
+  const { analysisId, resultSchemaVersion, markdown, profile } = row;
+  return { analysisId, resultSchemaVersion, facts: profile.facts, recommendations: profile.recommendations,
+    ...(markdown === null ? {} : { markdown }) };
 }
 
 export async function createPositioningInput(tx: pg.PoolClient, scope: Scope, analysisId: string) {

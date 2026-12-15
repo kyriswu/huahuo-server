@@ -84,7 +84,7 @@ export class TaskService {
    if(t.kind===positioningKind){
     if(!scope)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
     const {rows:[analysis]}=await tx.query<{id:string}>(`SELECT id FROM basic_positioning_analyses
-      WHERE user_id=$1 AND task_id=$2 AND result IS NULL AND provider_started_at IS NULL`,[scope.userId,t.id]);
+      WHERE user_id=$1 AND task_id=$2 AND completed_at IS NULL AND provider_started_at IS NULL`,[scope.userId,t.id]);
     if(!analysis)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
     const inputId=await createPositioningInput(tx,scope,analysis.id);
     await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[t.id,inputId]);
