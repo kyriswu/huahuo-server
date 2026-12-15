@@ -54,6 +54,14 @@ const insightStatus = Type.Union([
  Type.Literal('idle'), Type.Literal('processing'), Type.Literal('succeeded'), Type.Literal('failed'),
 ], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
+const assetGraphResponse = Envelope(Type.Object({
+  scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
+  snapshotVersion: Type.String(),
+  nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
+  edges: Type.Array(Type.Object({sourceId:Id,targetId:Id},Strict),{maxItems:200}),
+  hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),
+  nodesTruncated: Type.Boolean(), edgesTruncated: Type.Boolean(),
+},Strict));
 const imageUrl = Type.String({format:'uri',pattern:'^https://'});
 const assetKindFilterDetails: Record<AssetKind, { label: string; icon_url: string }> = {
  audio: {
@@ -130,6 +138,9 @@ const partView = Type.Union([
 ]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
+ app.get('/api/v1/asset-graph',{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
+  cursor:Type.Optional(Type.String({maxLength:512}))},Strict),response:{200:assetGraphResponse,...errors}}},
+  async req=>success(await contentAssets.assetGraph(scope(req),req.query as {focusAssetId?:string;cursor?:string}),req.id));
  registerRecorderSyncRoutes(app,contentAssets);
  app.post<{Body:VideoTranscriptionInput}>('/api/v1/video-transcriptions',{
   preHandler:guard,

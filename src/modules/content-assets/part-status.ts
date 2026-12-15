@@ -8,6 +8,7 @@ import {
   terminal, type TaskRow, type TaskState,
 } from '../tasks/model.js';
 import { canRetryRuntime } from '../tasks/service.js';
+import { isParseOnlyDocument } from './file-extraction.js';
 import { readInsightStatus } from './insight.js';
 
 interface OutlineAsset {
@@ -45,8 +46,9 @@ async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAss
   if (asset.processing_status === 'processing') return status('pending');
   if (asset.processing_status === 'failed') return status('skipped');
   if (!asset.initial_outline_pending || asset.asset_kind !== 'file') return status('idle');
-  const { rows: [job] } = await tx.query<{state:TaskState}>(`
-    SELECT t.state FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
+  const { rows: [job] } = await tx.query<{state:TaskState;file_name:string|null}>(`
+    SELECT t.state, input.payload->>'fileName' AS file_name
+    FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
     CROSS JOIN LATERAL (SELECT CASE WHEN i.body IS JSON OBJECT THEN i.body::json END AS payload) input
     WHERE t.user_id=$1 AND t.workspace_id IS NULL AND t.kind=$2
       AND input.payload->>'assetId'=$3::uuid::text AND input.payload->>'rawRevision'=$4
@@ -55,7 +57,7 @@ async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAss
           AND ref.usage='original' AND ref.resource_id::text=input.payload->>'resourceId')
     ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,
     [userId,extractOriginalKind,asset.content_asset_id,revision]);
-  if (!job) return status('idle');
+  if (!job || (job.file_name && isParseOnlyDocument(job.file_name))) return status('idle');
   return status(terminal(job.state) ? 'skipped' : 'pending');
 }
 

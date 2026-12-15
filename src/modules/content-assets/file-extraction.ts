@@ -31,6 +31,13 @@ export interface FileExtractionInput {
 }
 interface OriginalFile extends FileExtractionInput { raw: string; driver: string; bucket: string | null }
 
+const parseOnlyDocumentExtensions: readonly string[] = ['pdf', 'docx', 'xlsx', 'pptx'];
+
+export function isParseOnlyDocument(fileName: string): boolean {
+  const extension = /\.([a-z]+)$/iu.exec(fileName)?.[1]?.toLowerCase();
+  return extension !== undefined && parseOnlyDocumentExtensions.includes(extension);
+}
+
 interface ImageNoteInput {
   source: 'image-interpretation';
   assetId: string;
@@ -90,11 +97,11 @@ export async function pendingFileOriginal(db: Pick<pg.PoolClient,'query'>, userI
   return rows[0];
 }
 
-export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevision: string, config?: AppConfig, options: {previousId?:string} = {}) {
+export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevision: string, config?: AppConfig, options: {previousId?:string; parseOnlyFormats?:boolean} = {}): Promise<boolean> {
   const original = await pendingFileOriginal(tx,scope.userId,assetId,rawRevision);
-  if (!original || original.resourceId === options.previousId) return;
-  // These are the document formats accepted by the existing Docling parser.
-  if (/^(?:image|audio|video)\//iu.test(original.mimeType) || !/\.(?:pdf|docx|pptx|xlsx|txt|md|html?|csv)$/iu.test(original.fileName)) return;
+  if (!original || original.resourceId === options.previousId || /^(?:image|audio|video)\//iu.test(original.mimeType)) return false;
+  // Other Docling formats still prefer supplied text when it is available.
+  if (!isParseOnlyDocument(original.fileName) && (options.parseOnlyFormats || !/\.(?:txt|md|html?|csv)$/iu.test(original.fileName))) return false;
   const {resourceId,objectKey,objectVersion,fileName,mimeType} = original;
   const input: FileExtractionInput = {sessionId:scope.sessionId,authMethod:scope.authMethod,assetId,rawRevision,resourceId,objectKey,objectVersion,fileName,mimeType};
   const id = randomUUID();
@@ -104,6 +111,7 @@ export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope,
     config && configuredDocumentAck(config.processingNodes)?.nodeId]);
   await enqueueIntent(tx,id);
   await event(tx,id);
+  return true;
 }
 
 export class AssetFileExtractionJobs {
