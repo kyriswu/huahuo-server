@@ -1,55 +1,35 @@
 {
   "version": 1,
-  "id": "20261215-test-oss-source",
-  "baseRevision": "dd1614a65f03cc1c353b78b281d80a5f36a9d0f1",
-  "services": [
-    "worker",
-    "api-server"
-  ],
+  "id": "20261215-funasr-dedicated-cpu",
+  "baseRevision": "52eb73eb0a6458be24b60d44099015d394127c77",
+  "services": ["worker"],
   "database": {
     "migrations": [],
     "verifySql": null,
-    "dataChange": {
-      "mode": "none",
-      "reason": "本次仅变更测试环境文件来源配置。"
-    }
+    "dataChange": { "mode": "none", "reason": "按新的节点池 ID 复用现有的伸缩状态和任务记录。" }
   },
   "configuration": {
     "mode": "candidate",
     "changes": [
-      {
-        "key": "RAG_SOURCE_ALLOWED_HOSTS",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
+      { "key": "FUNASR_ACK_NODE_POOL_ID", "operation": "change", "roles": ["worker"], "required": true, "hasDefault": false }
     ],
     "reviewedFiles": [
-      ".env.example",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/config/worker.env.example",
+      "deploy/k8s/funasr-cpu.yaml",
+      "src/apps/worker.ts",
       "src/config/config.ts"
     ],
-    "verifyFile": "scripts/release/changes/20261215-test-oss-source/verify-config.mjs"
+    "verifyFile": "scripts/release/changes/20261215-funasr-dedicated-cpu/verify-config.mjs"
   },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
-    "mode": "automatic",
-    "impact": "允许测试环境的 API 接受本环境 OSS 上传资源，并允许 Worker 验证重新签发的同桶源文件链接。",
-    "steps": "回读 API 和 Worker 的候选域名配置，按顺序发布，随后验证原文读取、内网 AI 检索及图片签名链接。",
-    "recovery": "从测试角色配置移除本次新增域名，走同一配置发布流程。"
+    "mode": "staged",
+    "impact": "测试环境的 FunASR 直接使用 CPU 或从 ACS 回退到 CPU 时，向 FunASR 专用 ACK 池申请节点。文档的基础池和弹性池继续由原队列协调。",
+    "steps": "准备初始容量为 0 的 FunASR 专用池。核对旧 CPU 任务和待确认结果已结算，验证 FunASR Deployment 只选择专用池，预置 Worker 的 FUNASR_ACK_NODE_POOL_ID。Worker 滚动更新并完成旧副本退出后，回读生效的节点池 ID 和 FunASR Deployment 的节点选择器。",
+    "recovery": "待新池的转写任务和待确认结果结算后，在同一次切换中恢复 Worker 的旧池 ID 和 FunASR 的旧节点选择器及容忍，核对旧池目标后回收新池。"
   },
   "smoke": "health"
 }
