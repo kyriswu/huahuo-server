@@ -185,11 +185,12 @@ gateway_smoke() {
 
 deployment_matches() {
   local expected_digests="$1"
+  shift
   local deployment_names=()
   read -r -a deployment_names <<<"$(jq -r 'keys | map("huahuo-" + .) | join(" ")' <<<"$expected_digests")"
   kubectl --context "$context" --namespace ns-applications --request-timeout=8s \
     get deployment "${deployment_names[@]}" -o json |
-    python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository"
+    python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
 check_maintenance_public() {
@@ -232,13 +233,26 @@ if [[ -n "$rollout" ]]; then
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
-  deployment_matches "$baseline_digests" || { printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2; exit 1; }
+  resume_queue_maintenance=false
+  if ! deployment_matches "$baseline_digests"; then
+    # Resume the recorded test-only 0052 attempt after confirming all four old digests are parked.
+    if [[ -n "$approval" && -d "$state_dir/maintenance-49466440475" && ! -L "$state_dir/maintenance-49466440475" ]] &&
+      jq -e '.maintenanceMigrations == [52]' <<<"$prepared_state" >/dev/null &&
+      deployment_matches "$baseline_digests" --paused-runtime; then
+      resume_queue_maintenance=true
+    else
+      printf '%s\n' 'Reconcile the actual Deployments with the last successful ACK release first.' >&2
+      exit 1
+    fi
+  fi
   stage=setup
   db_target
   stage=gateway-preflight
-  gateway_smoke
-  if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
-    check_maintenance_public "$had_h5"
+  if [[ "$resume_queue_maintenance" == false ]]; then
+    gateway_smoke
+    if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
+      check_maintenance_public "$had_h5"
+    fi
   fi
   if [[ "$last_release" == "$legacy_pending" ]]; then
     stage=record
@@ -258,6 +272,7 @@ if [[ -n "$rollout" ]]; then
   if [[ -n "$approval" ]]; then
     maintenance_migrations=$(jq -ec '.maintenanceMigrations' <<<"$prepared_state")
     verification_args+=(--maintenance-migrations "$maintenance_migrations" --rollout-timeout 300)
+    if [[ "$resume_queue_maintenance" == true ]]; then verification_args+=(--resume-queue-maintenance); fi
   fi
 fi
 

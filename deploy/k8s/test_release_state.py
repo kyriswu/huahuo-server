@@ -237,5 +237,19 @@ class ReleaseStateTest(unittest.TestCase):
                 self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY))
 
 
+    def test_paused_queue_recovery_requires_every_old_digest_and_zero_runtime_replicas(self):
+        live = deployments(ROLE_DIGESTS)
+        for deployment in live["items"][:-1]:
+            deployment["spec"]["replicas"] = 0
+            deployment["status"] = {"observedGeneration": 7}
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY))
+        self.assertTrue(release.matches(ROLE_DIGESTS, live, REPOSITORY, paused_runtime=True))
+        live["items"][0]["status"]["replicas"] = 1
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY, paused_runtime=True))
+        live["items"][0]["status"]["replicas"] = 0
+        live["items"][0]["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{NEW_DIGEST}"
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY, paused_runtime=True))
+
+
 if __name__ == "__main__":
     unittest.main()
