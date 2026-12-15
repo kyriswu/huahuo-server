@@ -1,24 +1,16 @@
 {
   "version": 1,
-  "id": "20261215-admin-document-logs",
-  "baseRevision": "cfcb815c1a2e36bad1f510bb539a753c97edd9d8",
+  "id": "20261215-separate-admin-document-navigation",
+  "baseRevision": "08e7d09426c40c99b1bdd44f6cdc339f6d121a88",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0053_admin_document_parse_metadata.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261215-admin-document-logs/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/admin-users.test.ts"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "创建只读文件名投影，读取现有任务和输入，不改写历史记录。"
+      "reason": "调整 Admin 导航和页面归属。"
     }
   },
   "configuration": {
@@ -39,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 按用户 ID 查询最近的文件资产及 RAG 文档解析任务。新增视图只向 Admin 提供文件名和关联 ID，旧 API 和任务继续使用原输入。",
-    "steps": "执行增量视图迁移，验收 Admin 可读投影及三个允许字段，按迁移流程核对四个角色并进行测试入口与 Admin 查询冒烟。",
-    "recovery": "保留只读视图和应用数据。核对迁移账本及角色镜像，必要时使用原兼容镜像恢复服务。"
+    "impact": "语音转写与文档解析各用独立页面。管理后台桌面侧栏并列显示两个入口，移动端提供独立入口。",
+    "steps": "更新 Admin，验证文档解析页面按用户 ID 查询，以及语音转写栏只显示自己的两个子页面。",
+    "recovery": "用基准 Admin 镜像恢复导航。"
   },
   "smoke": "health"
 }
