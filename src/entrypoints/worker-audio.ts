@@ -29,7 +29,7 @@ export async function runWorkerAudio(args: string[], signal: AbortSignal): Promi
   }
 
   let failed = false;
-  const parallel = defaultTaskConcurrency.content;
+  const parallel = defaultTaskConcurrency.transcription;
   for (let start = 0; start < args.length && !signal.aborted; start += parallel * 2) {
     const batch: Promise<void>[] = [];
     for (let i = start; i < Math.min(start + parallel * 2, args.length); i += 2) {

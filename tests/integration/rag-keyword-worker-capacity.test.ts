@@ -30,7 +30,7 @@ it.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('measures fixed keyword read
   const root=poolFor(acceptanceConfig('migrate',storage,prefix)),schedulerPool=poolFor(schedulerConfig),workerPool=poolFor(workerConfig);
   const previous=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
   await root.query(`
-    UPDATE runtime_configuration SET "values"="values" || '{"tasks.concurrency.content":4,"rag.embeddingBatchSize":20}'::jsonb,
+    UPDATE runtime_configuration SET "values"="values" || '{"tasks.concurrency.indexing":4,"rag.embeddingBatchSize":20}'::jsonb,
     revision=revision+1 WHERE singleton=true`);
   const publisher=new QueuePublisher(schedulerConfig),scheduler=createTaskScheduler(schedulerPool,publisher);
   const workers=createTaskWorkers(workerPool,workerConfig);

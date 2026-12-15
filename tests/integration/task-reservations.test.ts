@@ -45,7 +45,7 @@ async function fixture(options: {
   const state = options.state ?? 'queued', attempt = options.attempt ?? 0;
   await root.query(`INSERT INTO tasks(available_at,trace_id,id,user_id,workspace_id,kind,queue,state,attempt_no,max_attempts,
     external_state,external_reference,lease_owner,lease_until,resume_count)
-    VALUES(clock_timestamp()-interval '1 minute',gen_random_uuid()::text,$1,$2,$3,'demo.digest','content',$4,$5,$6,$7,$8,$9,$10,$11)`,
+    VALUES(clock_timestamp()-interval '1 minute',gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing',$4,$5,$6,$7,$8,$9,$10,$11)`,
   [id, userId, workspaceId, state, attempt, options.maxAttempts ?? 3, options.external ?? 'none', options.reference ?? null,
     attempt ? randomUUID() : null, attempt && !options.nullLease ? new Date(Date.now() - 1000) : null, options.resumeCount ?? 0]);
   if (attempt) await root.query(`INSERT INTO task_attempts(task_id,attempt_no,version,owner,state)
@@ -375,10 +375,10 @@ it('keeps concurrent user attempts and billing isolated across a live configurat
   const original = (await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
   const first = await fixture(), second = await fixture();
   const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL,
-    REDIS_KEY_PREFIX:'worker-isolation-' + randomUUID(), WORKER_QUEUES:'content', TASK_LEASE_MS:'1200' });
+    REDIS_KEY_PREFIX:'worker-isolation-' + randomUUID(), WORKER_QUEUES:'indexing', TASK_LEASE_MS:'1200' });
   const setPolicy = (concurrency: number, maxAttempts: number) => root.query(`
     UPDATE runtime_configuration SET "values"="values" || $1::jsonb,revision=revision+1 WHERE singleton=true`,
-    [JSON.stringify({ 'tasks.concurrency.content': concurrency, 'tasks.maxAttempts': maxAttempts })]);
+    [JSON.stringify({ 'tasks.concurrency.indexing': concurrency, 'tasks.maxAttempts': maxAttempts })]);
   const started = new Map<string, { signal: AbortSignal; before: number }>();
   const after = new Map<string, number>();
   let unblock!: () => void;

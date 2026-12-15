@@ -123,9 +123,11 @@ async function saveParsedFile(versionId:string,body:string){
  await storageFor(config).put(uri,Readable.from([bytes]),'text/markdown',bytes.length);
  await root.query(`UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,
   status='PARSED',current_stage='PARSED' WHERE id=$1`,[versionId,uri,createHash('sha256').update(bytes).digest('hex')]);
+ await root.query("UPDATE tasks SET queue='indexing' WHERE id=(SELECT task_id FROM rag_ingestion_versions WHERE id=$1)",[versionId]);
 }
 async function finishFile(worker:RagIngestionJobs,jobId:string){
  const attempt=await claimTask(jobId),result=await worker.execute(attempt);
+ if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
  expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
 }
 async function visibleFiles(userId:string){
@@ -268,7 +270,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const schedulerPool=poolFor(schedulerConfig);
   const publisher=new QueuePublisher(schedulerConfig);
   const scheduler=createTaskScheduler(schedulerPool,publisher);
-  const workerSettings={...workerConfig,queuePrefix,workerQueues:['content' as const]};
+  const workerSettings={...workerConfig,queuePrefix,workerQueues:['indexing' as const]};
   let workers:ReturnType<typeof createTaskWorkers>|undefined;
   // The PG/Redis-only mode still consumes real queue jobs, using the suite's in-memory vector adapter.
   const execute=ContentAssetIndexJobs.prototype.execute;
@@ -280,7 +282,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const body='anchoralpha\n\nnewgamma';
    const saved=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
    const current=await latest(id);
-   const queue=publisher.queues.get('content')!;
+   const queue=publisher.queues.get('indexing')!;
    await queue.waitUntilReady();
    const delivery=await vi.waitFor(async()=>{
     await scheduler.dispatch();
@@ -938,7 +940,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const worker=createTestTaskEngine(wp, 120_000, { textIngestion: text });
   try{
    const attempt=await claimTask(taskId);
-   await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
+   await expect(worker.executeAndFollowHandoff(attempt)).rejects.toMatchObject({code:'KB_PLAN_INCOMPLETE',retryable:false});
    expect(await worker.fail(attempt,'KB_PLAN_INCOMPLETE',false)).toBe(true);
    expect((await root.query('SELECT ingest_status,error_msg FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows)
     .toEqual([{ingest_status:'failed',error_msg:'KB_PLAN_INCOMPLETE'}]);
@@ -964,7 +966,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const reader=new RagQueryService(pool,config,{index:()=>index});
   try{
    const taskId=await currentTask(),initial=await claimTask(taskId);
-   await expect(worker.execute(initial)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
+   await expect(worker.executeAndFollowHandoff(initial)).rejects.toMatchObject({code:'KB_INDEX_PARTIAL_FAILURE',retryable:true});
    expect(await worker.fail(initial,'KB_INDEX_PARTIAL_FAILURE',retry==='automatic')).toBe(true);
    const expected=retry==='automatic'?{ingest_status:'pending',error_msg:null}:{ingest_status:'failed',error_msg:'KB_INDEX_PARTIAL_FAILURE'};
    expect((await service.get(scope,source.id)).data).toMatchObject(expected);
@@ -975,7 +977,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const resumed=await currentTask();
    if(retry==='automatic')await root.query("UPDATE tasks SET available_at=now()-interval '1 second' WHERE id=$1",[resumed]);
    else expect(resumed).not.toBe(taskId);
-   await expect(worker.execute(await claimTask(resumed))).resolves.toBe(true);
+   await expect(worker.executeAndFollowHandoff(await claimTask(resumed))).resolves.toBe(true);
    expect(lookup).toHaveBeenCalledOnce();
    expect(upsert).toHaveBeenCalledTimes(2);
    const [original,replay]=upsert.mock.calls;
@@ -1315,6 +1317,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const task=(await root.query<{current_task_id:string}>('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[document.id])).rows[0]!;
    try{
     const attempt=await claimTask(task.current_task_id),result=await workload.execute(attempt);
+    if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
     expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
     const build=(await root.query<KbBuild>('SELECT * FROM kb_document_keyword_builds WHERE source_id=$1',[document.id])).rows[0]!;
     const index=requireIndexKind(factory(build.snapshot),'keyword'),inspect=createMilvusInspection(config.milvus,build.snapshot);
@@ -1401,6 +1404,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     const {rows:[job]}=await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[doc.id]);
     const attempt=await claimTask(job.current_task_id);
     const result=await worker.execute(attempt);
+    if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
     expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
     const {rows:[chunk]}=await root.query(`SELECT c.point_id FROM kb_document_keyword_chunks c
      JOIN kb_document_keyword_builds b ON b.id=c.build_id WHERE b.source_id=$1`,[doc.id]);
@@ -1443,6 +1447,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    for(const withImage of [true,false]){
     const {rows:[job]}=await root.query<{current_task_id:string}>('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[doc.id]);
     const attempt=await claimTask(job!.current_task_id),done=await worker.execute(attempt);
+    if(typeof done==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
     expect(await engine.finish(attempt,done.digest,done.bytes,done.apply)).toBe(true);
     await vi.waitFor(async()=>{
      const timing=new SearchQueryTiming();
@@ -1463,6 +1468,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const text=new TextIngestionJobs(wp,settings,{index:factory,embedding:forbidden,tokenizer:forbidden});
   try{
    const completed=await text.execute(a!);
+   if(typeof completed==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
    expect(await engine.finish(a!,completed.digest,completed.bytes,completed.apply)).toBe(true);
   }finally{await text.close();}
   expect((await root.query('SELECT raw_content FROM text_ingestion_jobs WHERE id=$1',[input.id])).rows[0].raw_content).toBe('  文档 keyword PostgreSQL MVCC 😀\n');
@@ -1483,13 +1489,13 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const old = await claimTask(taskId);
   let resumeOld!: () => void;
   const paused = new Promise<void>(resolve => { resumeOld = resolve; });
-  const oldRun = paused.then(() => worker.execute(old)).catch((error: unknown) => error);
+  const oldRun = paused.then(() => worker.executeAndFollowHandoff(old)).catch((error: unknown) => error);
   try {
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
    await scheduler.recover();
    const replacement = await claimTask(taskId);
    expect(replacement.attempt).toBe(old.attempt + 1);
-   expect(await worker.execute(replacement)).toBe(true);
+   expect(await worker.executeAndFollowHandoff(replacement)).toBe(true);
    expect((await service.get(scope, input.id)).data.ingest_status).toBe('success');
 
    resumeOld();
@@ -1531,7 +1537,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
      await apply?.(tx);
      throw new Error('completion transaction interrupted');
     }));
-   await expect(worker.execute(first)).rejects.toThrow('completion transaction interrupted');
+   await expect(worker.executeAndFollowHandoff(first)).rejects.toThrow('completion transaction interrupted');
    expect(await read()).toEqual({ ingest_status: 'chunking', state: 'running', results: 0 });
    expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1', [source.id])).rows)
     .toEqual([{ published: true }]);
@@ -1540,7 +1546,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await createTaskScheduler(schedulerPool, { publish: async () => {} }).recover();
    const next = await claimTask(taskId);
    expect(next.attempt).toBe(first.attempt + 1);
-   expect(await resumedWorker.execute(next)).toBe(true);
+   expect(await resumedWorker.executeAndFollowHandoff(next)).toBe(true);
    expect(unavailable).not.toHaveBeenCalled();
    expect(await read()).toEqual({ ingest_status: 'success', state: 'succeeded', results: 1 });
    await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'atomic text receipt', sourceType: 'file', documentKey: source.id })).results)
@@ -1567,7 +1573,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
     await service.update(scope, source.id, { raw_content: 'replacement evidence' }, randomUUID(), before.etag);
     return finish(...args);
    });
-   expect(await worker.execute(first)).toBe(false);
+   expect(await worker.executeAndFollowHandoff(first)).toBe(false);
    expect((await service.get(scope, source.id)).data).toMatchObject({ raw_content: 'replacement evidence', ingest_status: 'pending' });
    const {rows:[oldBuild]}=await root.query<{id:string}>(`SELECT id FROM kb_document_keyword_builds
      WHERE source_id=$1 AND task_id=$2 AND published`,[source.id,taskId]);
@@ -1581,7 +1587,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const next = (await root.query<{ current_task_id: string }>(
     'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1', [source.id])).rows[0]!.current_task_id;
    expect(next).not.toBe(taskId);
-   expect(await worker.execute(await claimTask(next))).toBe(true);
+   expect(await worker.executeAndFollowHandoff(await claimTask(next))).toBe(true);
    await vi.waitFor(async()=>expect((await queries.query(scope, { query: 'replacement evidence', sourceType: 'file', documentKey: source.id })).results)
     .toEqual([expect.objectContaining({ content: 'replacement evidence' })]),{timeout:5000});
    expect((await root.query(`SELECT task_id FROM kb_document_keyword_builds WHERE source_id=$1 AND published`,[source.id])).rows)
@@ -1648,6 +1654,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const a=await engine.claim(row.current_task_id,randomUUID());expect(a).not.toBeNull();
   const forbidden=()=>{throw new Error('KEYWORD_MUST_NOT_USE_MODEL');};
   const result=await new TextIngestionJobs(wp,settings,{index:alternative,embedding:forbidden,tokenizer:forbidden}).execute(a!);
+  if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
   expect(await engine.finish(a!,result.digest,result.bytes,result.apply)).toBe(true);
   const q=new RagQueryService(pool,settings,{index:alternative,embedding:{model:'unused',dimensions:1024,embed:forbidden}});
   try{
@@ -1865,6 +1872,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const sha=createHash('sha256').update(data).digest('hex');
   // The external parser already committed its output; this fixture covers indexing recovery only.
   await root.query("UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,parser_provider='xberg',status='PARSED',current_stage='PARSED' WHERE id=$1",[created.documentVersionId,canonicalUri,sha]);
+  await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1",[created.jobId]);
   const a=await engine.claim(created.jobId,randomUUID());expect(a).not.toBeNull();
   const pipeline=new RagIngestionJobs(wp,workerConfig,source,{kb:{index:factory,embedding:()=>{throw new Error('MODEL_CALLED');}}});
   try{
@@ -1892,6 +1900,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await root.query(`UPDATE rag_ingestion_versions SET status='PARSED',current_stage='PARSED',
      canonical_content_uri=$2,content_hash=$3 WHERE id=$1`,
   [doc.documentVersionId, uri, createHash('sha256').update(content).digest('hex')]);
+  await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1",[doc.jobId]);
   const attempt = await claimTask(doc.jobId);
   const worker = new RagIngestionJobs(wp, workerConfig, storage, { kb: deps, analyze: async () => {
    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", [doc.jobId]);
@@ -2020,14 +2029,14 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const query=()=>queries.query(scope,{query:'keywordreceipt',sourceType:'file',documentKey:source.id});
   try{
    const attempt=await claimTask(taskId);
-   await expect(worker.execute(attempt)).rejects.toMatchObject({code:'KB_LOCK_LOST'});
+   await expect(worker.executeAndFollowHandoff(attempt)).rejects.toMatchObject({code:'KB_LOCK_LOST'});
    expect(sent).toHaveLength(1);
    expect((await root.query(`SELECT b.published,c.index_status FROM kb_document_keyword_builds b
     JOIN kb_document_keyword_chunks c ON c.build_id=b.id WHERE b.source_id=$1 ORDER BY c.ordinal`,[source.id])).rows)
     .toEqual([{published:false,index_status:'pending'},{published:false,index_status:'pending'}]);
    expect((await query()).results).toEqual([]);
    expect(await worker.fail(attempt,'KB_LOCK_LOST',true)).toBe(true);
-   expect(await worker.execute(await claimTask(taskId))).toBe(true);
+   expect(await worker.executeAndFollowHandoff(await claimTask(taskId))).toBe(true);
    expect(sent).toHaveLength(3);
    expect(sent[1]).toBe(sent[0]);
    expect(new Set(sent).size).toBe(2);
@@ -2104,7 +2113,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  });
  it('does not let an old task publish or overwrite a replacement build with the same body revision',async()=>{
   const f=await create();const b=await latest(f.contentAsset.contentAssetId);const a=await engine.claim(b.task_id,randomUUID());const taskId=randomUUID(),inputId=randomUUID();let replaced=false;
-  const runner=new KnowledgeIndexJobs(wp,workerConfig,{...deps,index:snapshot=>{const real=requireIndexKind(factory(snapshot),'hybrid');return {kind:'hybrid',ensureReady:()=>real.ensureReady(),upsert:async rows=>{await real.upsert(rows);if(!replaced){replaced=true;await root.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,f.scope.userId,JSON.stringify({buildId:b.id})]);await root.query("INSERT INTO tasks(trace_id,id,user_id,kind,queue,input_id,state) VALUES(gen_random_uuid()::text,$1,$2,'kb.content-asset-index','content',$3,'queued')",[taskId,f.scope.userId,inputId]);await root.query('UPDATE kb_content_asset_hybrid_builds SET task_id=$2 WHERE id=$1',[b.id,taskId]);}},search:(...args)=>real.search(...args),searchKeyword:(...args)=>real.searchKeyword(...args),hybridSearch:(...args)=>real.hybridSearch(...args),deletePoints:ids=>real.deletePoints(ids),close:()=>real.close()};}});
+  const runner=new KnowledgeIndexJobs(wp,workerConfig,{...deps,index:snapshot=>{const real=requireIndexKind(factory(snapshot),'hybrid');return {kind:'hybrid',ensureReady:()=>real.ensureReady(),upsert:async rows=>{await real.upsert(rows);if(!replaced){replaced=true;await root.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,f.scope.userId,JSON.stringify({buildId:b.id})]);await root.query("INSERT INTO tasks(trace_id,id,user_id,kind,queue,input_id,state) VALUES(gen_random_uuid()::text,$1,$2,'kb.content-asset-index','indexing',$3,'queued')",[taskId,f.scope.userId,inputId]);await root.query('UPDATE kb_content_asset_hybrid_builds SET task_id=$2 WHERE id=$1',[b.id,taskId]);}},search:(...args)=>real.search(...args),searchKeyword:(...args)=>real.searchKeyword(...args),hybridSearch:(...args)=>real.hybridSearch(...args),deletePoints:ids=>real.deletePoints(ids),close:()=>real.close()};}});
   await expect(runner.executeBuild(b.id,a!,'content_asset')).rejects.toThrow('KB_SOURCE_SUPERSEDED');
   const current=(await root.query('SELECT task_id,status,published FROM kb_content_asset_hybrid_builds WHERE id=$1',[b.id])).rows[0];expect(current).toEqual({task_id:taskId,status:'indexing',published:false});
   await runContentAsset(f.contentAsset.contentAssetId);expect((await queries.query(f.scope,{query:'MVCC',mode:'keyword',documentKey:f.contentAsset.contentAssetId})).results.length).toBeGreaterThan(0);
@@ -2199,6 +2208,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const task=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[text.id])).rows[0].current_task_id;
    const a=await engine.claim(task,randomUUID());
    const r=await new TextIngestionJobs(wp,workerSettings).execute(a!);
+   if(typeof r==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
    expect(await engine.finish(a!,r.digest,r.bytes,r.apply)).toBe(true);
    return {indexLayout,settings,f,ids,text,q:new RagQueryService(pool,settings,{embedding})};
   }));

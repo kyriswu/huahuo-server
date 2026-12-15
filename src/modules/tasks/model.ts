@@ -3,8 +3,8 @@ import type pg from 'pg';
 import { randomUUID, createHash } from 'node:crypto';
 import {currentRuntimeConfig} from '../runtime-settings/service.js';
 import { captureTraceContext, normalizeTraceContext, type TraceCarrier } from '../../observability/telemetry.js';
-export const queues = ['content','ai','commercial','maintenance'] as const;
-export type QueueName = typeof queues[number];
+import { queues, type QueueName } from './task-policy.js';
+export { queues, type QueueName } from './task-policy.js';
 export type TaskState = 'queued'|'running'|'retry_scheduled'|'waiting_external'|'reconciling'|'cancel_requested'|'succeeded'|'failed'|'cancelled';
 export interface TaskRow {
  voiceprint_failure_since?:Date|null; voiceprint_failures?:number;

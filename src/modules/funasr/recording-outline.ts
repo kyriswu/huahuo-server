@@ -97,7 +97,7 @@ async function enqueueOutline(tx: pg.PoolClient, scope: TaskScope, kind: string,
   // The shared ID distinguishes structured input from legacy recordings with a plain-text title.
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES ($1,$2,$3)',[id,scope.userId,JSON.stringify({...input,sessionId:scope.sessionId,authMethod:scope.authMethod})]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
-    VALUES($1,$2,$3,'ai','queued',$4,$5,$6,$1)`, [id,scope.userId,kind,scope.traceId,newTaskMaxAttempts(),reference]);
+    VALUES($1,$2,$3,'generation','queued',$4,$5,$6,$1)`, [id,scope.userId,kind,scope.traceId,newTaskMaxAttempts(),reference]);
   await enqueueIntent(tx,id);
   await event(tx,id);
   return id;

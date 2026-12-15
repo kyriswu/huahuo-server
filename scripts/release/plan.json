@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261215-positioning-cleanup",
-  "baseRevision": "630c8ce6f506596a80f8d01756c5c2993c403585",
+  "id": "worker-queue-isolation",
+  "baseRevision": "170cb56107d9544b7577a6b02db165caf618082e",
   "services": [
     "worker",
     "scheduler",
@@ -10,16 +10,16 @@
   ],
   "database": {
     "migrations": [
-      "0051_basic_positioning_remove_old_results.sql"
+      "0052_isolate_worker_queues.sql"
     ],
-    "verifySql": "scripts/release/changes/20261215-positioning-cleanup/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261215-positioning-cleanup/preflight-db.sql",
+    "verifySql": "scripts/release/changes/worker-queue-isolation/verify-db.sql",
+    "preflightSql": "scripts/release/changes/worker-queue-isolation/preflight-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/migration-upgrade.test.ts"
     },
     "dataChange": {
       "mode": "inline",
-      "reason": "按已确认范围删除原分析表两列及其全部历史正文。先检查规模及当前报告来源，保留问卷、任务、数字孪生和其他维度。"
+      "reason": "替换队列约束并删除三个已停用的运行配置键。任务清理由独立 test 停机步骤完成。"
     }
   },
   "configuration": {
@@ -33,16 +33,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": true,
-    "tasks": true,
-    "configuration": true
+    "tasks": false,
+    "configuration": false
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "基础定位最终清理。四个后端角色随迁移更新，API、Worker 已完全停用旧列。无新配置、接口和 H5 变动。",
-    "steps": "确认 630c8ce 四个实例角色已全部切换。预检两表各不超过 1000 行，事务内核对当前报告，短时锁表删除两列并约束生效原文，按顺序更新并核验。",
-    "recovery": "迁移失败整笔回滚。提交后旧正文不可恢复，只能回退到已停止访问旧列的 630c8ce 镜像或向前修复，禁止恢复更早的镜像。"
+    "mode": "maintenance",
+    "impact": "Worker 队列按所使用的服务拆分。四个数据库角色使用新版队列与配置。",
+    "steps": "停止旧写入，仅重置 test 任务状态与 BullMQ 作业，迁移后启动新版并逐队验收。",
+    "recovery": "清理后保持入口暂停。核对账本及镜像，按已审步骤向前恢复。"
   },
   "smoke": "health"
 }

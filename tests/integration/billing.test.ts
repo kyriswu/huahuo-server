@@ -59,7 +59,7 @@ describe('P04 billing ledger',()=>{
  it('requires owned task and reservation references at billing write boundaries',async()=>{
   const userId=await fixture(),otherUserId=await fixture(),workspaceId=randomUUID(),taskId=randomUUID();
   await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'billing-reference-fixture',true,$3)",[workspaceId,userId,randomUUID()]);
-  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'demo.digest','content','queued')",[taskId,userId,workspaceId]);
+  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing','queued')",[taskId,userId,workspaceId]);
   await expect(billing.reserveCredits({userId:otherUserId,taskId,reservationKey:randomUUID(),requestedCredits:1n})).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
   await expect(billing.reserveCredits({userId,taskId:randomUUID(),reservationKey:randomUUID(),requestedCredits:1n})).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
   await expect(billing.reserveCredits({userId,taskId,reservationKey:randomUUID(),requestedCredits:1n})).resolves.toMatchObject({status:'reserved'});

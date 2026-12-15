@@ -85,6 +85,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
   const jobs=new TextIngestionJobs(work,wCfg);
   try{
    const attempt=await claim(current_task_id),result=await jobs.execute(attempt);
+   if(typeof result==='boolean')throw new Error('EXPECTED_TASK_COMPLETION');
    expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   }finally{await jobs.close();}
   return saved.id;
@@ -324,7 +325,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
     }
    }
    // Hold consumers while producing an outbox larger than a single dispatch batch.
-   const queue=publisher.queues.get('content')!;
+   const queue=publisher.queues.get('indexing')!;
    await queue.waitUntilReady();
    const seed=[];
    for(let i=0;i<24;i++)seed.push(await createWrite('queuedfixture'+i,replicas[i%2]!));

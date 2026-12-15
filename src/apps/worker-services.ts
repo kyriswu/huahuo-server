@@ -24,10 +24,10 @@ import { StorageService } from '../modules/storage/service.js';
 import { TemporaryUploadCleaner } from '../modules/storage/temporary-upload-cleaner.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { prepareAudioObject, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
-import { audioPreparationJob } from '../modules/tasks/audio-preparation.js';
+import { audioPreparationJob, audioPreparationQueue } from '../modules/tasks/audio-preparation.js';
 import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../modules/tasks/business-finalization.js';
 import { TaskEngine } from '../modules/tasks/engine.js';
-import type { ExternalTaskExecutor, TaskExecutor } from '../modules/tasks/execution.js';
+import type { ExternalTaskExecutor, TaskHandler } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
 import { TextIngestionJobs } from '../modules/text-ingestion/jobs.js';
@@ -38,7 +38,7 @@ import type { TaskMetrics } from '../plugins/metrics.js';
 import { bindWorkerTasks, type BindWorkerTasks } from './worker-task-bindings.js';
 
 interface WorkerServices {
-  rag: TaskExecutor & { close(): Promise<void> };
+  rag: { execute: TaskHandler; close(): Promise<void> };
   storage?: StoragePort;
   billing?: BillingService;
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> };
@@ -55,7 +55,9 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const storage = services.storage ?? storageFor(config);
   const billing = services.billing ?? new BillingService(pool,config);
   const prepareAudio = services.prepareAudio ?? prepareAudioObject;
-  const content = config.workerQueues.includes('content'), maintenance = config.workerQueues.includes('maintenance');
+  const transcription = config.workerQueues.includes('transcription');
+  const extraction = config.workerQueues.includes('extraction');
+  const maintenance = config.workerQueues.includes('maintenance');
   const audioStorage = config.storageDriver === 'aliyun-oss' ? storage : undefined;
   const uploads = new RedisTemporaryUploads(config);
   const video = audioStorage && new VideoTranscriptionJobs(pool,config,audioStorage);
@@ -67,7 +69,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const chat = new ChatJobs(pool,new StorageService(pool,config,storage,uploads));
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
-  const linkImages = audioStorage && (config.workerQueues.includes('ai') || maintenance)
+  const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
     ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
   const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,linkImages);
   const node = new ProcessingNodeJobs(pool,config);
@@ -82,7 +84,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
     'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
-    ['content:' + audioPreparationJob]: { delayOnDrain: true, async run(job) {
+    [audioPreparationQueue + ':' + audioPreparationJob]: { delayOnDrain: true, async run(job) {
       if (!audioStorage) throw new UnrecoverableError('AUDIO_STORAGE_NOT_CONFIGURED');
       try {
         const output = await prepareAudio(job.data as AudioPreparationInput,audioStorage,AbortSignal.timeout(65*60_000));
@@ -106,13 +108,16 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     beforeExecute: config.testTaskDelayMs ? async attempt => {
       if (attempt.task.kind === 'demo.digest') await new Promise(resolve => setTimeout(resolve,config.testTaskDelayMs));
     } : undefined,
-    onConfiguration: content ? () => { void providerStatus.publishConfigured(configuredProviders(config)); } : undefined,
-    startDedicated: content && voice && voiceprints?.jobs ? run => new VoiceprintDispatch(engine,config.instanceId,
+    onConfiguration: extraction ? () => { void providerStatus.publishConfigured(configuredProviders(config)); } : undefined,
+    startDedicated: transcription && voice && voiceprints?.jobs ? run => new VoiceprintDispatch(engine,config.instanceId,
       voice.dispatchConcurrency,voice.enrollmentWeight,run,
       () => logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'),
       {match:voice.asrEnabled,enroll:Boolean(config.storageAliyunOss)}) : undefined,
-    collect: content && (asr?.collect || documentAck) ? async signal => {
-      const [audio, document] = await Promise.allSettled([asr?.collect?.(signal), documentAck?.collect(signal)]);
+    collect: (transcription && asr?.collect) || (extraction && documentAck) ? async signal => {
+      const [audio, document] = await Promise.allSettled([
+        transcription ? asr?.collect?.(signal) : undefined,
+        extraction ? documentAck?.collect(signal) : undefined,
+      ]);
       if (!signal.aborted && audio.status === 'rejected') logger?.warn({code:'FUNASR_ALLOCATION_CLEANUP_DEFERRED'},'FunASR allocation cleanup deferred');
       if (!signal.aborted && document.status === 'rejected') logger?.warn({code:'DOCUMENT_ACK_RECONCILIATION_DEFERRED'},'Document ACK reconciliation deferred');
     } : undefined,

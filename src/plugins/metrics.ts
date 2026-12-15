@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../config/config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { queues } from '../modules/tasks/task-policy.js';
 import { telemetryIdentity } from '../observability/identity.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
@@ -11,7 +12,7 @@ const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.
   'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
-const taskQueues = ['content', 'ai', 'commercial', 'maintenance', 'voiceprint'] as const;
+const taskQueues = [...queues, 'voiceprint'] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
 export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
@@ -137,7 +138,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.terminalTasks.inc(labels); this.terminalDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   observeTaskBacklog(queue: string, values: { pendingCount: number; oldestWaitingSeconds: number }) {
-    const labels = { queue: known(queue, ['content', 'ai', 'commercial', 'maintenance', 'voiceprint.enroll', 'voiceprint.match-transcript']) };
+    const labels = { queue: known(queue, [...queues, 'voiceprint.enroll', 'voiceprint.match-transcript']) };
     this.pendingTasks.set(labels, Math.max(0, values.pendingCount)); this.oldestTask.set(labels, Math.max(0, values.oldestWaitingSeconds));
     this.backlogObserved.set(labels, Date.now() / 1000);
   }

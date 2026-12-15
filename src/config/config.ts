@@ -1,6 +1,5 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
-import type { QueueName } from '../modules/tasks/model.js';
-import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
+import { defaultTaskConcurrency, queues, type QueueName } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
@@ -235,8 +234,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if (!['fatal','error','warn','info','debug','trace','silent'].includes(logLevel)) fail('LOG_LEVEL');
   const queuePrefix=env.REDIS_KEY_PREFIX??'huahuo-dev';
   if(!/^[a-zA-Z0-9_-]{1,64}$/.test(queuePrefix))fail('REDIS_KEY_PREFIX');
-  const workerQueues=(env.WORKER_QUEUES??'content,ai,commercial,maintenance').split(',') as QueueName[];
-  if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!['content','ai','commercial','maintenance'].includes(q)))fail('WORKER_QUEUES');
+  const workerQueues=(env.WORKER_QUEUES??queues.join(',')).split(',') as QueueName[];
+  if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!queues.includes(q)))fail('WORKER_QUEUES');
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
   const processingNodes = loadProcessingNodesConfig(env);

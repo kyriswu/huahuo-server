@@ -1,6 +1,6 @@
 import type {AppConfig} from '../../config/config.js';
 import {DomainError} from '../identity/store.js';
-import {defaultTaskConcurrency} from '../tasks/task-policy.js';
+import { defaultTaskConcurrency, queues } from '../tasks/task-policy.js';
 import {defaultImageInterpretationPrompt,imageInterpretationPromptKey} from '../image-interpretations/prompt.js';
 import {MAX_INDEX_OPERATION_TIMEOUT_MS} from '../../lib/search-index/operation.js';
 import { sourceIds, sources, providerKey, candidates } from '../../integrations/link-resolution/catalog.js';
@@ -32,7 +32,7 @@ export const settings:SettingDefinition[]=[
  {key:'tasks.maxAttempts',category:'tasks',label:'自动执行次数上限',description:'包含首次执行；只应用到新建任务。',type:'number',min:1,max:9,default:3,effect:'新建任务'},
  {key:'tasks.retryBaseMs',category:'tasks',label:'重试基础间隔（毫秒）',description:'指数退避并保留抖动，未知外部结果不自动重提交。',type:'number',min:100,max:60000,default:1000,effect:'新执行批次'},
  {key:'tasks.retryMaxMs',category:'tasks',label:'重试最大间隔（毫秒）',description:'必须不小于基础间隔。',type:'number',min:100,max:3600000,default:60000,effect:'新执行批次'},
- ...(['content','ai','commercial','maintenance'] as const).map(q=>({key:`tasks.concurrency.${q}`,category:'tasks' as const,label:`${({content:'内容',ai:'AI',commercial:'商业',maintenance:'维护'})[q]}队列并发`,description:'每个Worker进程的消费上限；节点另有全局并发限制。',type:'number' as const,min:1,max:32,default:defaultTaskConcurrency[q],effect:'Worker约5秒同步，不中断执行中任务'})),
+ ...queues.map(q=>({key:`tasks.concurrency.${q}`,category:'tasks' as const,label:`${({indexing:'知识库入库',transcription:'语音转写',extraction:'文档解析',generation:'AI 生成',maintenance:'系统维护'})[q]}队列并发`,description:'每个Worker进程的消费上限；节点另有全局并发限制。',type:'number' as const,min:1,max:32,default:defaultTaskConcurrency[q],effect:'Worker约5秒同步，不中断执行中任务'})),
  {key:'storage.maxUploadBytes',category:'storage',label:'业务上传上限（字节）',description:'同时受部署HTTP硬上限限制。',type:'number',min:1,max:2147483648,default:104857600,effect:'新上传申请'},
  {key:'storage.quotaBytes',category:'storage',label:'用户存储额度（字节）',description:'当前统一额度；不自动删除已有对象。',type:'number',min:1,max:Number.MAX_SAFE_INTEGER,default:1073741824,effect:'后续容量检查'},
  {key:'billing.policyVersion',category:'billing',label:'计费策略版本',description:'选择已有不可变策略；历史账户和账本不重写。',type:'string',default:'credit-policy-v1',effect:'后续新发放/预留，沿用现有计费规则'},
@@ -82,5 +82,5 @@ export function applyValues(base:AppConfig,values:Values,revision:number):AppCon
   milvus:{...base.milvus,searchConcurrency:Number(v['rag.searchConcurrency']),denseCandidates:Number(v['rag.denseCandidates']),bm25Candidates:Number(v['rag.bm25Candidates']),hybridCandidates:Number(v['rag.hybridCandidates']),rrfK:Number(v['rag.rrfK'])},
   kb:{...base.kb,contentAssetEnabled:v['features.contentAssetIndexing'] as boolean},
   taskPolicy:{maxAttempts:Number(v['tasks.maxAttempts']),retryBaseMs:Number(v['tasks.retryBaseMs']),retryMaxMs:Number(v['tasks.retryMaxMs']),
-   concurrency:Object.fromEntries(['content','ai','commercial','maintenance'].map(q=>[q,Number(v[`tasks.concurrency.${q}`])])) as AppConfig['taskPolicy']['concurrency']}};
+   concurrency:Object.fromEntries(queues.map(q=>[q,Number(v[`tasks.concurrency.${q}`])])) as AppConfig['taskPolicy']['concurrency']}};
 }

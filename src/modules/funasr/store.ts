@@ -45,7 +45,7 @@ async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
   if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
     [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod,...(cpuOnly && {asrComputePolicy:'ack-cpu'})})]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
-    VALUES($1,$2,$3,'content','queued',$4,$5,$6,$7)`,
+    VALUES($1,$2,$3,'transcription','queued',$4,$5,$6,$7)`,
   [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
   if ('linkTaskId' in input) {
     await tx.query('INSERT INTO funasr_jobs(task_id,submission_id,resource_id,link_task_id) VALUES($1,$2,$3,$4)',

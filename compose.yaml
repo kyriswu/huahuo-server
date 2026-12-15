@@ -259,7 +259,7 @@ services:
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       TIKHUB_API_TOKEN: ${TIKHUB_API_TOKEN:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}
-      WORKER_QUEUES: ${WORKER_QUEUES:-content,ai,commercial,maintenance}
+      WORKER_QUEUES: ${WORKER_QUEUES:-indexing,transcription,extraction,generation,maintenance}
       FUNASR_COMPUTE_PROVIDER: ${FUNASR_COMPUTE_PROVIDER:-disabled}
       FUNASR_ACK_SCALING_ENABLED: ${FUNASR_ACK_SCALING_ENABLED:-false}
       FUNASR_ACK_REGION_ID: ${FUNASR_ACK_REGION_ID:-}

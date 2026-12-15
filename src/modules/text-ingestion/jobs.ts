@@ -11,7 +11,7 @@ import {assertTextEncoding} from './policy.js';
 import {ManagedDocumentExtractor,ManagedExtractionError} from '../ingestion/document-extraction.js';
 import {storageFor,type StoragePort} from '../storage/port.js';
 import {ParserExecutionDeferred} from '../../lib/document-parser-machine/index.js';
-import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
+import {handoffTaskTx,lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 export class TextIngestionError extends Error{constructor(readonly code:string,readonly retryable=false){super(code);}}
 interface TextIngestionJobRow{id:string;workspace_id:string;created_by:string;source_type:TextIngestionSourceType;raw_content:string|null;origin_resource_uri:string|null;current_task_id:string;content_hash:string|null;artifact_uri:string|null;}
 export class TextIngestionJobs {
@@ -36,21 +36,25 @@ export class TextIngestionJobs {
   const {jobId,snapshot}=JSON.parse(String(input.body)) as {jobId:string;snapshot:FileProcessingSnapshot};
   if(snapshot?.keyword?.mode!=='keyword')throw new TextIngestionError('TEXT_INGESTION_SNAPSHOT_INVALID');
   try{
-   let job=await transaction(this.pool,tx=>this.current(tx,jobId,a));
-   if(job.raw_content===null){
+   const job=await transaction(this.pool,tx=>this.current(tx,jobId,a));
+   if(a.task.queue==='extraction'){
     await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='parsing' WHERE id=$1",[jobId]);});
     if(job.source_type!==TextIngestionSourceType.FILE_UPLOAD)throw new TextIngestionError('TEXT_SOURCE_ADAPTER_UNAVAILABLE');
     if(!snapshot.parser)throw new TextIngestionError('DOCUMENT_EXTRACTION_SNAPSHOT_INVALID');
-    const saved=await this.extractor.parse(a,sourceMetadataFromUrl(job.origin_resource_uri!),snapshot.parser,async(tx,result)=>{
+    await this.extractor.parse(a,sourceMetadataFromUrl(job.origin_resource_uri!),snapshot.parser,async(tx,result)=>{
+      assertTextEncoding(result.content);
+      if(!result.content.trim())throw new TextIngestionError('TEXT_INGESTION_CONTENT_EMPTY');
       await this.current(tx,jobId,a);
       await tx.query("UPDATE text_ingestion_jobs SET raw_content=$2,content_hash=$3,artifact_uri=$4,ingest_status='chunking' WHERE id=$1",[jobId,result.content,result.contentHash,result.canonicalUri]);
+      await handoffTaskTx(tx,a,'indexing');
     });
-    assertTextEncoding(saved.content);if(!saved.content.trim())throw new TextIngestionError('TEXT_INGESTION_CONTENT_EMPTY');
-    job=await transaction(this.pool,tx=>this.current(tx,jobId,a));
+    a.stepOutcome='deferred';
+    return false;
    }
+   if(job.raw_content===null||!job.content_hash)throw new TextIngestionError('TEXT_INGESTION_CONTENT_EMPTY');
    await this.extractor.acknowledgeCompleted(a);
    await transaction(this.pool,async tx=>{await this.current(tx,jobId,a);await tx.query("UPDATE text_ingestion_jobs SET ingest_status='chunking' WHERE id=$1",[jobId]);});
-   const result=await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies).indexSource({type:'text',id:job.id,revision:job.content_hash!,userId:job.created_by,workspaceId:job.workspace_id,content:job.raw_content!,format:snapshot.format},a,snapshot.keyword);
+   const result=await new KnowledgeIndexJobs(this.pool,this.config,this.dependencies).indexSource({type:'text',id:job.id,revision:job.content_hash,userId:job.created_by,workspaceId:job.workspace_id,content:job.raw_content!,format:snapshot.format},a,snapshot.keyword);
    return {...result, apply: async (tx:pg.PoolClient)=>{
     // The ingestion status and task result commit together in TaskEngine.finish.
     const current=await this.current(tx,jobId,a);

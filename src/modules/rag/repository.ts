@@ -139,7 +139,7 @@ export class RagIngestionRepository {
       if(sourceResource)await attachResource(tx,scope.userId,input.sourceResourceId!,'document-source',versionId,workspace.id);
       await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [inputId, scope.userId, workspace.id, JSON.stringify({ versionId })]);
       await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
-        VALUES($1,$2,$3,'rag.document-ingest','content',$4,'queued',$5,$6,$7)`,
+        VALUES($1,$2,$3,'rag.document-ingest','extraction',$4,'queued',$5,$6,$7)`,
       [taskId, scope.userId, workspace.id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
         configuredDocumentAck(this.appConfig.processingNodes)?.nodeId]);
       await enqueueIntent(tx, taskId);
@@ -215,7 +215,7 @@ export class RagIngestionRepository {
       else await tx.query("UPDATE rag_ingestion_versions SET toc_status='pending',toc_error=NULL WHERE id=$1",[version.id]);
       const taskId=randomUUID(),inputId=randomUUID();
       await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',[inputId,scope.userId,version.workspace_id,JSON.stringify({versionId:version.id})]);
-      await tx.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,$4,'content',$5,'queued',$6,$7)",[taskId,scope.userId,version.workspace_id,action==='delete'?'rag.document-cleanup':'rag.toc-refresh',inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+      await tx.query("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,$4,'indexing',$5,'queued',$6,$7)",[taskId,scope.userId,version.workspace_id,action==='delete'?'rag.document-cleanup':'rag.toc-refresh',inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
       await enqueueIntent(tx,taskId);await event(tx,taskId);return {jobId:taskId,documentVersionId:version.id,status:'RECEIVED'};
     });
   }

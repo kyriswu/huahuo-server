@@ -374,7 +374,7 @@ it('settles a legacy tag job without changing existing labels',async()=>{
  const u=await fixture(),asset=await makeContentAsset(u),taskId=randomUUID();
  const manual=await contentAssets.addContentAssetTag(u.scope,asset.contentAssetId,'自定义',`"tags-${asset.contentAssetId}-0"`,randomUUID());
  await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
-  VALUES($1,$2,'content-asset.tag-extract','content','queued','legacy-tag-fixture')`,[taskId,u.userId]);
+  VALUES($1,$2,'content-asset.tag-extract','indexing','queued','legacy-tag-fixture')`,[taskId,u.userId]);
  const attempt=await engine.claim(taskId,randomUUID());
  expect(attempt).not.toBeNull();
  expect(await engine.execute(attempt!)).toBe(true);
