@@ -29,7 +29,7 @@ export interface FileExtractionInput {
   fileName: string;
   mimeType: string;
 }
-interface OriginalFile extends FileExtractionInput { raw: string; driver: string; bucket: string | null }
+interface OriginalFile extends FileExtractionInput { driver: string; bucket: string | null }
 
 interface ImageNoteInput {
   source: 'image-interpretation';
@@ -75,7 +75,7 @@ export async function readImageOcrStatus(tx: pg.PoolClient, userId: string, asse
 }
 
 export async function pendingFileOriginal(db: Pick<pg.PoolClient,'query'>, userId: string, assetId: string, rawRevision: string, imageId?: string) {
-  const { rows } = await db.query<OriginalFile>(`SELECT p.content_markdown AS raw,a.content_asset_id AS "assetId",p.part_revision_id AS "rawRevision",
+  const { rows } = await db.query<OriginalFile>(`SELECT a.content_asset_id AS "assetId",p.part_revision_id AS "rawRevision",
       r.resource_id AS "resourceId",r.object_version AS "objectVersion",r.file_name AS "fileName",r.mime_type AS "mimeType",
       r.storage_driver AS driver,r.storage_bucket AS bucket,r.object_key AS "objectKey"
     FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
@@ -83,7 +83,7 @@ export async function pendingFileOriginal(db: Pick<pg.PoolClient,'query'>, userI
     JOIN content_asset_resource_refs ref ON ref.content_asset_id=a.content_asset_id
     JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=a.user_id AND r.status='ready'
     WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (($4::uuid IS NULL AND a.asset_kind='file' AND ref.usage='original') OR
-           (a.asset_kind='image' AND ref.usage='inline-image' AND ref.anchor='raw' AND ref.resource_id=$4
+           (a.asset_kind='image' AND (ref.usage='original' OR (ref.usage='inline-image' AND ref.anchor='raw')) AND ref.resource_id=$4
              AND r.mime_type LIKE 'image/%'))
       AND a.initial_outline_pending AND p.part_revision_id=$3
     ORDER BY (ref.anchor IS NULL OR ref.anchor='raw') DESC,ref.ref_order LIMIT 1`,[assetId,userId,rawRevision,imageId??null]);

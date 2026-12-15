@@ -1,3 +1,11 @@
+## 资产编辑与图片笔记轮播（2026-12-15）
+
+正文和纲要统一由资产 PATCH 保存，可只改一栏或同时更新两栏。手改纲要保留已采用的模板。音频分段校对同步更新全文和正文版本。图片笔记独立保存原图，解读只写入文字。编辑正文、纲要时禁止新增图片，允许保留和删除本栏已有图片。沿用既有关联表，无需迁移或批量回填。[编辑契约](content-assets.md#编辑正文与纲要) · [App 接入](app-reference.md) · [统一保存回归](../tests/integration/content-asset-pagination.test.ts) · [图片用例](../tests/integration/content-asset-images.test.ts) · [音频用例](../tests/integration/funasr-workflow.test.ts)
+
+花火AI main 的 [保存资产编辑](https://app.apifox.com/project/8965877/apis/api-539018661) 有 3 种分栏请求示例和 6 份响应示例。详情与纲要读取接口均指向资产 PATCH。音频单行编辑使用[转写分段校对](https://app.apifox.com/project/8965877/apis/api-548449854)。已核对 6 个现用接口的 23 份响应示例。
+
+Node 26.11.0 类型检查、ESLint、构建和 1,659 项单元与契约测试通过。真实隔离 PostgreSQL、Redis 集成测试中，图片解读清理后复跑 rest 通过 735 项、跳过 24 项，统一保存时运行的 funasr 通过 46 项。[路由测试](../tests/unit/current-business-contracts.test.ts)核对正文和纲要的读取与保存入口。集成测试验证同时编辑两栏、清空单栏、幂等回放、过期版本冲突和音频分段校对。外部生成、转写与存储使用本地替身或离线签名，未运行 Flutter 或真机联调。CodeGraph 索引刷新失败，本机缺少备用 CLI。已用当前源码和集成测试复核路由与调用方。
+
 ## 资产详情分栏查询（2026-12-14）
 
 先更新并回读花火AI main 的[资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)响应、三份完整示例和关联说明。已新增并回读[读取资产纲要](https://app.apifox.com/project/8965877/apis/api-548131308)与[读取资产深度洞察](https://app.apifox.com/project/8965877/apis/api-548131309)的独立 GET 条目，核对了 12 份响应示例。同步更新了 11 个原接口的相关说明或字段定义。正文请求只加载 raw，App 用 rawPartRevisionId 标识原文版本，纲要与深度洞察分别查询和轮询。[分栏契约](content-assets.md#详情页按分栏加载) · [App 核对](app-reference.md)

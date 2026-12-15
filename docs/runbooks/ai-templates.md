@@ -34,7 +34,7 @@ App 通过现有鉴权入口访问 Server，模板运行按登录账号校验会
 3. 「切换」直接 PUT 目标结果的 `runId`。「整理 / 重新整理」先 POST 生成，成功后取 `data.runId` 再 PUT。生成成功的 `data` 含 `sceneKey`、`itemKey`、`templateVersion`、`state` 和 `result`。纲要结果为 `{contentAssetId, sourceRevision, outlineMarkdown}`，润色为 `{text}`。
 4. PUT 成功后更新选择、正文和 ETag，或重新 GET 详情。写接口的 parts 是对象，详情 GET 的 parts 是数组。生成成功但保存超时，仅用原请求体、原 ETag 和原保存键重试 PUT。幂等回放返回当时保存的快照，有并发操作时再 GET 最新详情。
 5. 新建手写笔记、直接上传的音频和文件首次取得正文后会自动生成智能纲要。App 无需主动发起生成请求。后台采用会更新资产版本，发起下一次保存时使用重新读取的 ETag。链接和录音卡的后台任务仅在原文版本匹配、纲要为空且入队后未改动时自动采用。纲要已改过则只保留成功记录。任务完成后刷新资产详情及已整理列表。链接任务的 markdown 和录音卡的 outlineRunId 属于该次任务，当前展示以纲要分栏为准。
-6. 手动编辑正文使用既有 `PUT /parts/outline` 或资产 PATCH。纲要正文实际变化时解除 AI 绑定，历史仍可切回。替换未绑定的非空纲要前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
+6. 手动编辑纲要使用 `PATCH /api/v1/content-assets/{contentAssetId}`，请求体传 `{"parts":{"outline":"完整纲要"}}`。保留已采用的模板来源、名称和历史生成结果。重新采用模板将替换手动编辑过的纲要，操作前提示用户。仅修改 raw 时保留选择和纲要，旧结果退出新版原文的已整理列表。
 
 | 状态与错误码 | App 处理 |
 | --- | --- |

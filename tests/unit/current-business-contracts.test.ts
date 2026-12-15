@@ -11,6 +11,20 @@ import { failure } from '../../src/contracts/envelope.js';
 
 const id='11111111-1111-4111-8111-111111111111';
 describe('current business contracts',()=>{
+ it('exposes one PATCH for raw and outline edits while retaining both GET routes',async()=>{
+  const app=Fastify();
+  registerContentAssetRoutes(app,{} as ContentAssetService,{} as StorageService);
+  try{
+   await app.ready();
+   const url=`/api/v1/content-assets/${id}`;
+   expect(app.findRoute({method:'PATCH',url})).not.toBeNull();
+   for(const part of ['raw','outline']){
+    const path=`${url}/parts/${part}`;
+    expect(app.findRoute({method:'GET',url:path})).not.toBeNull();
+    expect(app.findRoute({method:'PUT',url:path})).toBeNull();
+   }
+  }finally{await app.close();}
+ });
  it('rejects retired search and folder restore parameters and removes regenerate',async()=>{
   const app=Fastify({ajv:{customOptions:{removeAdditional:false}}});
   app.setErrorHandler<FastifyError>((error,req,reply)=>reply.code(error.validation?400:500).send(failure(error.validation?'VALIDATION_ERROR':'INTERNAL_ERROR','Request failed',req.id)));

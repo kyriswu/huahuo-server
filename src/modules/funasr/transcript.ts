@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { ContentAssetService } from '../content-assets/service.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { advanceContentAssetMetadataRevision } from '../content-assets/content-cursor.js';
@@ -23,7 +24,7 @@ export type SpeakerNameEdit = { speakerName: string } & (
 );
 
 export class FunAsrTranscripts {
-  constructor(private readonly pool: pg.Pool, private readonly secret: string) {}
+  constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly assets: ContentAssetService) {}
 
   private async readAsset(tx: pg.PoolClient, scope: Scope, id: string, edit = false) {
     await assertScope(tx, scope);
@@ -70,10 +71,10 @@ export class FunAsrTranscripts {
       throw new DomainError(400, 'TRANSCRIPT_SEGMENT_TEXT_INVALID');
     }
     return transaction(this.pool, async tx => {
-      const { ref, resourceId } = await this.readAsset(tx, scope, id, true);
+      const { asset, ref, resourceId } = await this.readAsset(tx, scope, id, true);
       const [owner, position] = segmentId.split(':');
       const index = Number(position);
-      if (!ref || !resourceId || ref.transcriptionId !== owner || !Number.isSafeInteger(index) || index < 0 || index >= ref.segmentCount) {
+      if (asset.asset_kind !== 'audio' || !ref || !resourceId || ref.transcriptionId !== owner || !Number.isSafeInteger(index) || index < 0 || index >= ref.segmentCount) {
         throw new DomainError(404, 'TRANSCRIPT_SEGMENT_NOT_FOUND');
       }
       return idempotent(tx, this.secret, scope.userId, 'content-asset.transcript.edit', key, { id, segmentId, ...input }, async () => {
@@ -83,7 +84,8 @@ export class FunAsrTranscripts {
         }
         const result = await editAudioTranscript(tx, { transcriptionId: ref.transcriptionId, index, ...input });
         if (!result) throw new DomainError(409, 'TRANSCRIPT_SEGMENT_REVISION_CONFLICT');
-        return { segmentId, ...result };
+        const versions = await this.assets.saveCorrectedTranscript(tx, scope, id, asset, result.fullText);
+        return { segmentId, text: input.text, revision: result.revision, contentRevision: result.contentRevision, ...versions };
       });
     });
   }

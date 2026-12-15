@@ -1,4 +1,5 @@
 import { recorderDevicePrefix } from '../recorder-sync/source.js';
+import { photoGallerySql } from './photo-gallery.js';
 import type pg from 'pg';
 import MarkdownIt from 'markdown-it';
 import { DomainError } from '../identity/store.js';
@@ -102,11 +103,9 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       ARRAY(SELECT t.display_name FROM content_asset_tags membership
         JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=page.user_id
         WHERE membership.content_asset_id=page.content_asset_id ORDER BY t.normalized_name,t.tag_id) AS tag_names,
-      ARRAY(SELECT ref.resource_id FROM content_asset_resource_refs ref
-        JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=page.user_id AND r.status='ready'
-        WHERE page.asset_kind='image' AND ref.content_asset_id=page.content_asset_id AND r.mime_type ILIKE 'image/%'
-          AND ((ref.usage='original' AND (ref.anchor IS NULL OR ref.anchor='raw')) OR (ref.usage='inline-image' AND ref.anchor='raw'))
-        GROUP BY ref.resource_id ORDER BY min(ref.ref_order)) AS image_ids,
+      CASE WHEN page.asset_kind='image' THEN ARRAY(
+        SELECT g.resource_id FROM (${photoGallerySql}) g GROUP BY g.resource_id ORDER BY min(g.position)
+      ) ELSE ARRAY[]::uuid[] END AS image_ids,
       ARRAY(SELECT ref.resource_id FROM content_asset_resource_refs ref
         JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=page.user_id AND r.status='ready'
         WHERE page.asset_kind IN ('link','file') AND ref.content_asset_id=page.content_asset_id

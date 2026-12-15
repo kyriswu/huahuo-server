@@ -1016,6 +1016,15 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(calls[0]!.body).toMatchObject({stream:false,text:scenario.funasr.originalText});
     const detail=await scenario.api.inject({url:scenario.assetPath,headers:scenario.headers});
     expect(detail.json().data.processing).toMatchObject({stage:'completed',outlineRunId:outlineId});
+    const segment=detail.json().data.content.transcription.segments[0];
+    const corrected=await scenario.api.inject({method:'PATCH',url:scenario.assetPath+'/transcription/segments/'+segment.segmentId,
+      headers:{...scenario.headers,'x-idempotency-key':randomUUID()},payload:{text:'修正会议金额',revision:segment.revision}});
+    expect(corrected.statusCode,corrected.body).toBe(200);
+    const after=await scenario.api.inject({url:scenario.assetPath,headers:scenario.headers});
+    expect(after.json().data.processing).toMatchObject({stage:'completed',allowedActions:[]});
+    expect((await scenario.api.inject({url:scenario.assetPath+'/parts/outline',headers:scenario.headers})).json().data)
+      .toMatchObject({status:'ready',contentMarkdown:'录音纲要'});
+    expect(await outlines()).toHaveLength(1);
   }, 20_000);
 
   it('stores an authenticated callback delivered before 202, rejects a bad signature and applies duplicates once', async () => {
@@ -1402,8 +1411,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toContainEqual(expect.objectContaining({ contentAssetId, originalResourceId: resourceId, durationMs: '4523' }));
     expect(initialDetail.json().data.content.transcription.segments).toEqual([
-      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
-      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, revision: 0, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, revision: 0, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
     ]);
     const result = await api.inject({ method: 'GET', url: transcriptionPath, headers });
     expect(result.statusCode, result.body).toBe(200);
@@ -1443,7 +1452,17 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       { startMs: 0, endMs: 2000, speakerId: 'speaker_0', originalText: firstSegment, text: edit.text, revision: 1 },
       { startMs: 2100, endMs: 4523, speakerId: 'speaker_1', text: secondSegment },
     ]);
-    expect(await scenario.finish()).toBe(originalRevision);
+    const versions = saved.json().data;
+    expect(versions.contentRevision).toBe('1');
+    expect(versions.rawPartRevisionId).not.toBe(originalRevision);
+    expect(versions.etag).not.toBe(initialDetail.json().data.etag);
+    const raw = await api.inject({ url: assetPath + '/parts/raw', headers });
+    expect(raw.json().data).toMatchObject({contentMarkdown:editedText, partRevisionId:versions.rawPartRevisionId, etag:versions.etag});
+    const overwrite = await api.inject({method:'PATCH', url:assetPath,
+      headers:{...headers,'if-match':versions.etag,'x-idempotency-key':randomUUID()},
+      payload:{parts:{raw:'绕过分段'}}});
+    expect(overwrite.statusCode, overwrite.body).toBe(409);
+    expect(overwrite.json().error.code).toBe('TRANSCRIPT_SEGMENT_EDIT_REQUIRED');
     const fullText = await api.inject({ method: 'GET', url: `${transcriptionPath}/text`, headers });
     expect(fullText.statusCode, fullText.body).toBe(200);
     expect(fullText.json().data).toEqual({ transcriptionId: taskId, contentRevision: '1', text: editedText });
@@ -1455,8 +1474,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       content: { text: editedText, format: 'text', transcription: { transcriptionId: taskId, contentRevision: '1', durationMs: 4523, language: 'zh' } },
     });
     expect(assetDetail.json().data.content.transcription.segments).toEqual([
-      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: edit.text, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
-      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: edit.text, revision: 1, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, revision: 0, speakerId: 'speaker_1', speakerNumber: 2, speakerName: null },
     ]);
 
     const otherUserId = await insertFixtureUser(root);
@@ -1596,7 +1615,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(transcription).not.toHaveProperty('speakers');
     expect(transcription.segments).toHaveLength(6000);
     expect(transcription.segments[5999]).toEqual({
-      segmentId: `${taskId}:5999`, startMs: 17_997_000, endMs: 18_000_000, text: '第 6000 段，已校对。',
+      segmentId: `${taskId}:5999`, startMs: 17_997_000, endMs: 18_000_000, text: '第 6000 段，已校对。', revision: 1,
       speakerId: 'speaker_1', speakerNumber: 2, speakerName: null,
     });
   }, 20_000);
@@ -1615,8 +1634,8 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(legacy.statusCode).toBe(200);
     expect(legacy.json().data.durationMs).toBe('4523');
     expect(legacy.json().data.content.transcription.segments).toEqual([
-      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
-      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, speakerId: null, speakerNumber: null, speakerName: null },
+      { segmentId: `${taskId}:0`, startMs: 0, endMs: 2000, text: firstSegment, revision: 0, speakerId: 'speaker_0', speakerNumber: 1, speakerName: null },
+      { segmentId: `${taskId}:1`, startMs: 2100, endMs: 4523, text: secondSegment, revision: 0, speakerId: null, speakerNumber: null, speakerName: null },
     ]);
     const path = `${assetPath}/transcription`;
     const original = await api.inject({ method: 'GET', url: path, headers });

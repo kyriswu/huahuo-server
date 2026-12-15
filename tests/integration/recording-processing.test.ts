@@ -49,7 +49,7 @@ async function fixture(raw: string) {
   recorderFixtures.push(asset.contentAssetId);
   // The recorder ingest flow has its own tests. Seed an existing owned recording here.
   await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2,initial_outline_pending=DEFAULT WHERE content_asset_id=$1",[asset.contentAssetId,randomUUID()]);
-  if(raw)asset=await apiAssets.putContentAssetPart(scope,asset.contentAssetId,'raw',raw,asset.etag,randomUUID());
+  if(raw)asset=await apiAssets.updateContentAsset(scope,asset.contentAssetId,{parts:{raw}},asset.etag,randomUUID());
   const queue = transcriptionQueue(0,new BillingService(api,apiConfig));
   const service = new RecordingProcessing(api,apiConfig.appTokenSecret!,queue);
   const status = () => transaction(api,tx=>readRecordingProcessing(tx,userId,asset.contentAssetId));
@@ -97,8 +97,8 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
   const id=asset.contentAssetId;
   const queued=await service.submit(scope,id,'start',randomUUID());
   if (mode==='cleared') {
-    const edited=await apiAssets.putContentAssetPart(scope,id,'outline','手改',asset.etag,randomUUID());
-    await apiAssets.putContentAssetPart(scope,id,'outline','',edited.etag,randomUUID());
+    const edited=await apiAssets.updateContentAsset(scope,id,{parts:{outline:'手改'}},asset.etag,randomUUID());
+    await apiAssets.updateContentAsset(scope,id,{parts:{outline:''}},edited.etag,randomUUID());
   } else {
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
@@ -320,8 +320,8 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
       expect(await tasks()).toEqual([]);
       if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[id]);
       const saveKey=randomUUID(),text=mode==='long'?'字'.repeat(50001):'首段正文';
-      current=await apiAssets.putContentAssetPart(scope,id,'raw',text,asset.etag,saveKey);
-      await apiAssets.putContentAssetPart(scope,id,'raw',text,asset.etag,saveKey);
+      current=await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
+      await apiAssets.updateContentAsset(scope,id,{parts:{raw:text}},asset.etag,saveKey);
     }
     if(mode==='legacy'||mode==='long'){expect(await tasks()).toEqual([]);return;}
     const queued=await tasks();
@@ -331,9 +331,9 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
     const engine=createTestTaskEngine(worker);
     const attempt=(await engine.claim(queued[0]!.id,randomUUID()))!;
     const result=await jobs.execute(attempt);
-    if(mode==='edited-outline')await apiAssets.putContentAssetPart(scope,id,'outline','用户保存的纲要',current.etag,randomUUID());
+    if(mode==='edited-outline')await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
     if(mode==='changed-source'){
-      await apiAssets.putContentAssetPart(scope,id,'raw','第二次修改',current.etag,randomUUID());
+      await apiAssets.updateContentAsset(scope,id,{parts:{raw:'第二次修改'}},current.etag,randomUUID());
       await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
     }else expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
     const detail=await apiAssets.getContentAsset(scope,id);

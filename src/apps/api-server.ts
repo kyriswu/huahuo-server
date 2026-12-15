@@ -146,7 +146,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
  registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, new AppConfigs(pool, options.config)));
  registerContentAssetRoutes(app,assets,storageService,insight);
- registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!));
+ registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);
  registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight),options.config.demoTasks);return app;
 }

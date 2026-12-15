@@ -7,7 +7,7 @@ const markdown = new MarkdownIt();
 type MarkdownNode = ReturnType<typeof fromMarkdown>['children'][number];
 
 // Copy source ranges so tables, whitespace, escapes and code examples survive unchanged.
-// Only the uploaded photos may introduce image nodes into the note.
+// The gallery is stored separately. Generated Markdown cannot add images.
 function interpretationMarkdown(source: string): string {
   if (!source.includes('<') && !source.includes('[')) return source;
   const parts: string[] = [];
@@ -27,14 +27,22 @@ function interpretationMarkdown(source: string): string {
   return parts.join('');
 }
 
-export function imageNoteMarkdown(photos: readonly string[], texts: readonly string[]): string | undefined {
-  const content = photos.map((photo, i) => photo + '\n\n' + interpretationMarkdown(texts[i]!)).join('\n\n');
-  // A fence or reference definition in one answer can change how the next one parses.
-  // Never commit a body that hides, replaces or adds a photo.
-  let images;
-  try { images = inputImages(content); }
+export function imageNoteMarkdown(texts: readonly string[]): string | undefined {
+  const answers = texts.map(interpretationMarkdown);
+  const body = answers.join('\n\n');
+  // A fenced code block must not extend into the next interpretation.
+  if (answers.length > 1 && /```|~~~/u.test(body)) {
+    let line = 0;
+    const boundaries = answers.slice(0, -1).map(answer => {
+      line += (answer.match(/\r\n?|\n/gu)?.length ?? 0) + 2;
+      return line;
+    });
+    for (const token of markdown.parse(body, {})) {
+      if (token.type !== 'fence' || !token.map) continue;
+      const [start, end] = token.map;
+      if (boundaries.some(at => start < at && at < end)) return;
+    }
+  }
+  try { return inputImages(body).length ? undefined : body; }
   catch { return; }
-  if (images.length !== photos.length || images.some((image, i) =>
-    image.kind !== 'kbimage' || content.slice(image.nodeStart, image.nodeEnd) !== photos[i])) return;
-  return content;
 }

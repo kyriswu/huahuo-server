@@ -328,13 +328,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const detail=await api.inject({url:'/api/v1/content-assets/'+assetId,headers});
    expect(detail.statusCode,detail.body).toBe(200);
    const data=detail.json().data;
-   const raw:string=data.content.text.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]');
+   const raw:string=data.content.text;
    const outlines=await root.query('SELECT id,state FROM tasks WHERE user_id=$1 AND external_reference=$2 AND kind=$3',
     [s.scope.userId,'initial-outline:'+assetId+':'+data.rawPartRevisionId,'content-asset.initial-outline']);
    await writeFile(join(folder,'asset-result.json'),JSON.stringify({assetId,taskId,parserJobId:receipt.job_id,ocrStatus:data.ocrStatus,raw,outlineTasks:outlines.rows},null,2));
    expect(text).toContain(expected);
    expect(data.ocrStatus).toBe('succeeded');
-   expect(raw).toBe('[原图]\n\n'+plainText(text.trim()));
+   expect(raw).toBe(plainText(text.trim()));
+   expect(data.content.resources).toMatchObject([{resourceId:id,usage:'original'}]);
    expect(data.content.format).toBe('markdown');
    expect((await s.task(taskId)).state).toBe('succeeded');
    expect(outlines.rows).toHaveLength(0);
@@ -363,7 +364,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await useLegacyPhotoJob(jobs[0]!.id,resourceId,key,'oss-version:1',photoName,photoMime);
    expect((await api.getContentAsset(s.scope,asset.contentAssetId)).ocrStatus).toBe('processing');
    if(mode==='blank')scenario='blank-file';
-   if(mode==='edited')beforeAsyncReply=async()=>{await api.putContentAssetPart(s.scope,asset.contentAssetId,'raw','用户编辑',asset.etag,randomUUID());};
+   if(mode==='edited')beforeAsyncReply=async()=>{await api.updateContentAsset(s.scope,asset.contentAssetId,{parts:{raw:'用户编辑'}},asset.etag,randomUUID());};
    await s.run(await s.attempt(jobs[0]!.id),engine);
    expect(errors).toEqual([]);
    expect(requests[0]).toMatchObject({contexts:[{source_resource_id:resourceId,parse_run_id:jobs[0]!.id}],config:{ocr_enabled:true,export_images:false}});
@@ -372,14 +373,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(detail.ocrStatus).toBe(mode==='edited'?undefined:mode==='blank'?'no_text':'succeeded');
    const result=detail.parts.raw!.contentMarkdown;
    if(mode==='edited')expect(result).toBe('用户编辑');
-   else expect(result).toContain(resourceId);
+   else expect(result).not.toContain(resourceId);
+   expect(detail.resourceRefs).toMatchObject([{resourceId,usage:'original'}]);
    if(mode==='success')expect(result).toContain(expectedPhotoText);
    const outlines=await tasks('content-asset.initial-outline');
    expect(outlines).toHaveLength(0);
    expect(detail.parts.outline!.contentMarkdown).toBe('');
   }finally{await files.close();await s.close();}
  },10000);
- it.each(['one','nine','long','edited','failed','unclosed','revoked','queued'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
+ it.each(['one','nine','long','edited','cleared','failed','unclosed','revoked','queued','legacy'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
   const s=await setup('async');
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
   config.agentBaseUrl=baseUrl;
@@ -408,6 +410,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(created.statusCode,created.body).toBe(200);
    const assetId=created.json().data.contentAssetId;
    expect((await api.inject(request)).json().data.contentAssetId).toBe(assetId);
+   if (mode==='legacy') {
+    const old=resourceIds.map(id=>`<KBIMAGE uuid="${id}" alt="图片" />`).join('\n\n');
+    await root.query("UPDATE content_asset_parts SET content_markdown=$2 WHERE content_asset_id=$1 AND part='raw'",[assetId,old]);
+    await root.query("UPDATE content_asset_resource_refs SET usage='inline-image',anchor='raw' WHERE content_asset_id=$1",[assetId]);
+   }
    const detail=async()=>api.inject({url:'/api/v1/content-assets/'+assetId,headers:fixtureScopeHeaders(s.bearer)});
    const readOutline=async()=> (await api.inject({url:'/api/v1/content-assets/'+assetId+'/parts/outline',headers:fixtureScopeHeaders(s.bearer)})).json().data;
    expect((await detail()).json().data.ocrStatus).toBe('processing');
@@ -424,8 +431,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(index).toBeGreaterThanOrEqual(0);
     calls.push(id);
     if(index===0){
-     if(mode==='edited') await new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig)
-      .putContentAssetPart(s.scope,assetId,'raw','用户已编辑',created.json().data.etag,randomUUID());
+     if(mode==='edited'||mode==='cleared') await new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig)
+      .updateContentAsset(s.scope,assetId,{parts:{raw:mode==='edited'?'用户已编辑':''}},created.json().data.etag,randomUUID());
      if(mode==='failed') return '';
      await new Promise(resolve=>setTimeout(resolve,50));
     }
@@ -443,18 +450,20 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     return;
    }
    const data=(await detail()).json().data;
-   const raw=data.content.text as string;
-   if(mode==='edited'||mode==='failed'||mode==='unclosed'){
-    expect(data.ocrStatus).toBe(mode==='edited'?undefined:'failed');
+   const raw=data.content.text;
+   expect(data.content.resources.map((ref:{resourceId:string})=>ref.resourceId)).toEqual(resourceIds);
+   expect(data.content.resources.every((ref:{usage:string})=>ref.usage==='original')).toBe(true);
+   if(mode==='edited'||mode==='cleared'||mode==='failed'||mode==='unclosed'){
+    expect(data.ocrStatus).toBe(mode==='edited'||mode==='cleared'?undefined:'failed');
     if(mode==='edited')expect(raw).toBe('用户已编辑');
-    else expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(refs.map(()=>'[原图]').join('\n\n'));
+    else expect(raw).toBeNull();
     return;
    }
    expect(result).toBeUndefined();
    expect(calls.sort()).toEqual([...resourceIds].sort());
    expect(data.ocrStatus).toBe('succeeded');
    expect(data.content.format).toBe('markdown');
-   expect(raw.replace(/!\[[^\]]*\]\([^)]+\)/gu,'[原图]')).toBe(expectedTexts.map(text=>'[原图]\n\n'+text).join('\n\n'));
+   expect(raw).toBe(expectedTexts.join('\n\n'));
    expect(await readOutline()).toMatchObject({status:'idle',taskId:null,contentMarkdown:''});
    if(mode==='queued'){
     // Simulate a first-outline task already enqueued by a previous Worker version.
@@ -502,7 +511,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[]},asset.etag,randomUUID());
    };
    if(mode==='edited') beforeAsyncReply=async()=>{
-    await apiAssets.putContentAssetPart(s.scope,asset.contentAssetId,'raw','用户自己写入的正文',asset.etag,randomUUID());
+    await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{parts:{raw:'用户自己写入的正文'}},asset.etag,randomUUID());
    };
    expect(await s.run(await s.attempt(queued[0]!.id),engine)).toBeUndefined();
    expect((await s.task(queued[0]!.id)).state).toBe('succeeded');

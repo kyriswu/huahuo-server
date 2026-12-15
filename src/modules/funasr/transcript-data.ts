@@ -96,9 +96,9 @@ export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTra
   return {
     transcriptionId: ref.transcriptionId, contentRevision,
     text: transcript.text, durationSeconds: transcript.durationSeconds, language: transcript.language ?? null,
-    segments: transcript.segments.map(({ startMs, endMs, text, speakerId, speakerName }, index) => ({
+    segments: transcript.segments.map(({ startMs, endMs, text, speakerId, speakerName, revision = 0 }, index) => ({
       segmentId: `${ref.transcriptionId}:${index}`,
-      startMs, endMs, text, speakerId: speakerId ?? null,
+      startMs, endMs, text, revision, speakerId: speakerId ?? null,
       speakerNumber: speakerId == null ? null : numbers.get(speakerId) ?? null,
       speakerName: speakerName ?? null,
     })),
@@ -135,7 +135,7 @@ export async function persistAudioTranscript(tx: pg.PoolClient, input: {
 export async function editAudioTranscript(tx: pg.PoolClient, input: {
   transcriptionId: string; index: number; text: string; revision: number;
 }) {
-  return (await tx.query<{ text: string; revision: number }>(`
+  return (await tx.query<{ fullText: string; revision: number; contentRevision: string }>(`
     WITH previous AS (
       SELECT transcript, transcript->'segments'->$2::integer AS segment
       FROM content_asset_audio_transcripts WHERE transcription_id=$1 AND $2::integer >= 0 FOR UPDATE
@@ -154,6 +154,6 @@ export async function editAudioTranscript(tx: pg.PoolClient, input: {
       transcript=jsonb_set(full_text.transcript, '{text}', to_jsonb(full_text.text), false),
       content_revision=current.content_revision+1
     FROM full_text WHERE current.transcription_id=$1
-    RETURNING $3::text AS text, $4::integer+1 AS revision`,
+    RETURNING full_text.text AS "fullText", $4::integer+1 AS revision, current.content_revision::text AS "contentRevision"`,
   [input.transcriptionId, input.index, input.text, input.revision])).rows[0];
 }
