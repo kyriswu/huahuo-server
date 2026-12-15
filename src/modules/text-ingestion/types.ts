@@ -16,7 +16,7 @@ export type TextIngestionStatus = 'pending' | 'parsing' | 'chunking' | 'success'
 export interface TextIngestionJob {
   id: string;
   source_type: TextIngestionSourceType;
-  /** Null until extraction completes. Services keep canonical text; HTTP renders manual input as editable Markdown. */
+  /** Canonical text at rest. HTTP detail may render images with temporary links. */
   raw_content: string | null;
   origin_resource_uri: string | null;
   ingest_status: TextIngestionStatus;

@@ -113,9 +113,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerStorageRoutes(app,storageService);
  registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims));
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
- const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
- registerTextIngestionRoutes(app,textIngestion,storageService);
  const imageLinks=new RagImageLinks(pool,options.config,storageService);
+ const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
+ registerTextIngestionRoutes(app,textIngestion,storageService,imageLinks);
  const ragQuery = new RagQueryService(pool,options.config,{
   ...options.ragQueryDependencies,
   resolveImages: (scope,images,budget)=>imageLinks.resolve(scope,images,budget),
@@ -147,6 +147,6 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, new AppConfigs(pool, options.config)));
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
- registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims),storageService.storage,ragQuery);
+ registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
  registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight),options.config.demoTasks);return app;
 }
