@@ -95,19 +95,25 @@ describe('append-only upgrades with real isolated PostgreSQL', () => {
         [pending])).rows).toEqual([{ result: profile }]);
       // A final activation by the pre-bridge Worker must survive the second handover.
       await client.query(sql(49));
+      await client.query('SAVEPOINT missing_markdown');
+      await expect(client.query(sql(50))).rejects.toThrow('POSITIONING_TWIN_COPY_MISMATCH');
+      await client.query('ROLLBACK TO SAVEPOINT missing_markdown');
+      await client.query("UPDATE basic_positioning_analyses SET result=result || jsonb_build_object('markdown',$1::text) WHERE is_active", [markdown]);
+      await client.query('UPDATE user_digital_twins SET basic_positioning_markdown=$1 WHERE user_id=$2', [markdown,bob]);
+      await client.query(sql(50));
       const copied = await client.query(`SELECT basic_positioning_profile FROM user_digital_twins WHERE user_id=$1`, [pending]);
       expect(copied.rows).toEqual([{ basic_positioning_profile: profile }]);
       // Rolling back to the bridge release must still allow writing and reading both stores.
       await client.query('SAVEPOINT bridge_writer');
       await client.query('UPDATE basic_positioning_analyses SET is_active=false WHERE user_id=$1', [alice]);
       await client.query(`UPDATE basic_positioning_analyses SET completed_at=now(),result=$2,is_active=true
-        WHERE user_id=$1 AND version=3`, [alice,profile]);
+        WHERE user_id=$1 AND version=3`, [alice,{ ...profile, markdown }]);
       await client.query(`UPDATE user_digital_twins t SET basic_positioning_version=a.version,
         basic_positioning_source_analysis_id=a.id,basic_positioning_updated_at=a.completed_at,
-        basic_positioning_profile=a.result,basic_positioning_markdown=NULL
+        basic_positioning_profile=a.result-'markdown',basic_positioning_markdown=a.result->>'markdown'
         FROM basic_positioning_analyses a WHERE a.is_active AND a.user_id=t.user_id AND t.user_id=$1`, [alice]);
       expect((await client.query(`SELECT a.version FROM basic_positioning_analyses a JOIN user_digital_twins t
-        ON t.basic_positioning_source_analysis_id=a.id AND t.basic_positioning_profile=a.result
+        ON t.basic_positioning_source_analysis_id=a.id AND t.basic_positioning_profile=a.result-'markdown'
         WHERE a.user_id=$1 AND a.is_active`, [alice])).rows).toEqual([{ version: '3' }]);
       await client.query('ROLLBACK TO SAVEPOINT bridge_writer');
       await client.query('UPDATE basic_positioning_analyses SET completed_at=now() WHERE user_id=$1 AND version=3', [alice]);

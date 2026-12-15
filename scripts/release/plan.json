@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-positioning-cutover",
-  "baseRevision": "b58185e44510419719ed34bd7ca96f66b7435cc0",
+  "baseRevision": "3bdc104569de9063b97732de467c759012a0b2b1",
   "services": [
     "worker",
     "scheduler",
@@ -10,7 +10,7 @@
   ],
   "database": {
     "migrations": [
-      "0049_basic_positioning_cutover.sql"
+      "0050_basic_positioning_cutover.sql"
     ],
     "verifySql": "scripts/release/changes/20261215-positioning-cutover/verify-db.sql",
     "preflightSql": "scripts/release/changes/20261215-positioning-cutover/preflight-db.sql",
@@ -40,9 +40,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "基础定位第二阶段。API 只读取孪生表，Worker 只发布当前报告，分析记录仅更新完成时间。Scheduler 和 Admin 参与迁移权限验收。H5 不变。",
-    "steps": "确认上一阶段成功及旧实例退出。执行 0049，核对过渡报告。按 Worker、Scheduler、API、Admin 更新并验收。",
-    "recovery": "保留所有历史数据和新结构。异常时恢复 0048 兼容镜像，按生效序号择新读取，不退回更早的旧镜像。"
+    "impact": "基础定位第二阶段。API 只读取孪生表，有报告时必返 Markdown，结构化字段保留，Worker 只接收五段 Markdown 并发布当前报告，分析记录仅更新完成时间。Scheduler 和 Admin 参与迁移权限验收。H5 不变。",
+    "steps": "确认上一阶段成功及旧实例退出。执行 0050，核对过渡报告。按 Worker、Scheduler、API、Admin 更新并验收。",
+    "recovery": "保留所有历史数据和新结构。异常时恢复 0049 镜像，按生效序号择新读取，不退回更早的旧镜像。"
   },
   "smoke": "health"
 }

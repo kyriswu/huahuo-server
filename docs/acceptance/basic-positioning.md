@@ -54,11 +54,11 @@
 
 提交后即使退出页面，任务也会继续。通过 `GET /api/v1/tasks/{taskId}` 读取任务状态。若 `retryActions` 允许，可带新幂等键向 `POST /api/v1/tasks/{taskId}/retry` 提交 `{"stage":"runtime"}`。重试更新调用会话，沿用冻结的问答和模板版本。上游执行结果不明时不重复请求。
 
-报告含 `analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
+报告含 `markdown`、`analysisId`、`resultSchemaVersion`、`facts` 和 `recommendations`。仅最新提交成功时切换生效报告。新任务执行中或失败时保留上次生效资料。业务可调用 `BasicPositioning.readProfile(scope, r => r.facts)` 读取资料和版本。无报告时返回 null。
 
 ### Markdown 报告
 
-优先展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。旧 JSON 报告不含该字段，继续使用结构化字段展示。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
+展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。有报告时必返原文。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
 
 Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 JSON 文本传给 Agent。一次调用生成整份报告，原文和结构化字段保存在同一行数字孪生资料中。模板需依次输出一级标题「基础定位报告」及核心判断，再输出四个二级标题「你的内容适合谁听」「你可以持续讲什么」「建议从哪里讲起」「还想问你一句」。每节都需要正文。缺段、错序、空段等错误触发 `POSITIONING_RESULT_INVALID`，不会覆盖旧报告。
 
@@ -68,14 +68,13 @@ Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 
 | `recommendations.targetAudiences`、`contentDirections` | 提取对应章节的段落或列表项。模板未提供逐句引用，建议的 `sourceAnswerIds` 表示本次整份答卷的来源范围。 |
 | `recommendations.firstTopic` | 从选题章节按换行或冒号区分标题与切入角度。只有标题时保留原文，结构化字段为 `null`。 |
 
-[报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)同时展示 Markdown 和旧版 JSON。修改固定标题前需要同步调整服务端解析和验收用例。
+[报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)展示 Markdown 和结构化字段。修改固定标题前需要同步调整服务端解析和验收用例。
 
-## 数字孪生过渡版本
+## 数字孪生存储
 
-[0048](../../migrations/0048_basic_positioning_twin.sql) 只扩展表和权限，保留旧字段。预检最多 1,000 份生效报告且合计存储大小不超过 16 MiB，超过则停止，另行评估。迁移按旧生效标记复制并比较，任何异常整笔回滚。旧实例交接期间，Worker 在同一任务事务中同步更新当前报告和旧标记，API 和业务按两个来源的已生效提交序号取较新一份。最新提交失败时继续展示原报告。
+API 和业务只读当前用户的数字孪生。Worker 仅将最新提交的成功报告写入数字孪生，乱序完成的任务只更新完成时间。报告必须包含五段 Markdown，纯 JSON 输出会触发 POSITIONING_RESULT_INVALID。问卷、任务、提示词版本和结果结构版本随分析记录保留。
 
-### 切换至唯一当前报告
+[0048](../../migrations/0048_basic_positioning_twin.sql) 迁入当前报告。[0049](../../migrations/0049_positioning_runtime_columns.sql) 收窄共用账号的整表 INSERT 授权，临时 PostgreSQL 17 复现旧授权冲突后连续两次同步通过。测试环境 3bdc104 完成四个服务更新，5 份当前报告均有原文和来源。
+[0050](../../migrations/0050_basic_positioning_cutover.sql) 核对交接期间新增的报告，解除完成时间和结果副本的绑定。待所有旧实例退出后删除旧列。
 
-[0049](../../migrations/0049_basic_positioning_cutover.sql) 只在 0048 兼容版全部交接成功后执行。按原生效标记补齐交接期间的遗漏，逐账号核对。放宽旧版要求成功任务必须有结果副本的约束，兼容上个版本的读写。API 和业务只读数字孪生，Worker 仅将最新成功报告写到数字孪生。旧任务完成只更新完成时间，历史任务只保留摘要和字节数。现有报告正文不删除，旧 result 和 is_active 停止写入，物理清理独立安排。
-
-[迁移测试](../../tests/integration/migration-upgrade.test.ts)验证旧实例在交接窗口完成的报告被正确补齐。角色权限、纯 JSON、Markdown、失败重试、乱序和版本覆盖见[业务测试](../../tests/integration/basic-positioning.test.ts)。使用临时 PostgreSQL、Redis 和模拟 Agent。客户端契约、模板和任务载荷不变。
+[迁移测试](../../tests/integration/migration-upgrade.test.ts)验证最后一次写入、内容一致性和回滚。[业务测试](../../tests/integration/basic-positioning.test.ts)使用临时 PostgreSQL、Redis 和模拟 Agent，覆盖跨会话、失败重试、乱序和覆盖。同级 App 535fcb2 未检出基础定位接口调用。

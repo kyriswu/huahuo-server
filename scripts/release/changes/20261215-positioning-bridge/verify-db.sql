@@ -17,6 +17,8 @@ SELECT 'positioning_twin_permissions',
   AND has_column_privilege('huahuo_api','public.user_digital_twins','basic_positioning_profile','SELECT')
   AND has_column_privilege('huahuo_api','public.user_digital_twins','deep_positioning_markdown','INSERT')
   AND CASE WHEN current_user='huahuo_normal' THEN
+    NOT has_table_privilege(current_user,'public.user_digital_twins','INSERT')
+    AND has_column_privilege(current_user,'public.user_digital_twins','deep_positioning_markdown','INSERT') AND
     has_column_privilege(current_user,'public.user_digital_twins','basic_positioning_profile','UPDATE')
     AND has_column_privilege(current_user,'public.user_digital_twins','basic_positioning_profile','INSERT')
     AND has_column_privilege(current_user,'public.user_digital_twins','basic_positioning_profile','SELECT')

@@ -31,7 +31,8 @@ BEGIN
     SELECT 1 FROM public.basic_positioning_analyses a
     LEFT JOIN public.user_digital_twins t ON t.user_id=a.user_id
     WHERE a.is_active AND (
-      t.basic_positioning_source_analysis_id IS DISTINCT FROM a.id
+      t.basic_positioning_markdown IS NULL
+      OR t.basic_positioning_source_analysis_id IS DISTINCT FROM a.id
       OR t.basic_positioning_version IS DISTINCT FROM a.version
       OR t.basic_positioning_result_schema_version IS DISTINCT FROM a.result_schema_version
       OR t.basic_positioning_updated_at IS DISTINCT FROM a.completed_at
