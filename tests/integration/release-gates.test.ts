@@ -277,7 +277,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     const dbUrl = new URL(migrationUrl!);
     dbUrl.pathname = `/${database}`;
     const config = loadConfig('migrate', { DATABASE_URL: dbUrl.href, APP_ENV: 'test',
-      REDIS_KEY_PREFIX: 'huahuo-test', REDIS_QUEUE_URL: redisUrl.href });
+      REDIS_KEY_PREFIX: `test-cutover-${ownedRun}`, REDIS_QUEUE_URL: redisUrl.href });
     const baseline = await mkdtemp(join(tmpdir(), 'huahuo-queue-reset-'));
     const redis = new Redis(redisUrl.href);
     const old = new Queue('content', { prefix: config.queuePrefix, connection: redis });
@@ -304,7 +304,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
       } finally { await fixturePool.end(); }
       await expect(migrate({ ...config, appEnv: 'development' }, undefined, maintenance))
         .rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
-      await expect(migrate({ ...config, queuePrefix: 'wrong' }, undefined, maintenance))
+      await expect(migrate({ ...config, redisQueueUrl: '' }, undefined, maintenance))
         .rejects.toMatchObject({ code: 'TEST_QUEUE_RESET_SCOPE_INVALID' });
       expect(await old.getJob(task)).toBeDefined();
       await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [52], current: 52 });

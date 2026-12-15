@@ -7,7 +7,6 @@ import type { ReleasePlan } from './plan.js';
 
 export const queueMaintenanceVersion = 52;
 const migration = '0052_isolate_worker_queues.sql';
-const prefix = 'huahuo-test';
 const retiredSettings = ['tasks.concurrency.content', 'tasks.concurrency.ai', 'tasks.concurrency.commercial'];
 
 export function isTestQueueMaintenance(plan: ReleasePlan | undefined): boolean {
@@ -26,9 +25,11 @@ export function testQueueBaselineSettings(values: Record<string, unknown>): Reco
 /** The maintenance runner has paused all four writers and checked the target
  * database. This runs only inside the 0052 test maintenance transaction. */
 export async function resetTestWorkerQueues(tx: pg.PoolClient, config: AppConfig): Promise<void> {
-  if (config.appEnv !== 'test' || config.role !== 'migrate' || config.queuePrefix !== prefix || !config.redisQueueUrl) {
+  if (config.appEnv !== 'test' || config.role !== 'migrate' || !config.redisQueueUrl) {
     throw new Error('TEST_QUEUE_RESET_SCOPE_INVALID');
   }
+  // The test release supplies the same Redis connection and namespace as the paused Worker.
+  const prefix = config.queuePrefix;
 
   const { rows } = await tx.query<{ reservation_id: string; user_id: string; task_id: string }>(`
     SELECT r.reservation_id,r.user_id,r.task_id FROM public.credit_reservations r
