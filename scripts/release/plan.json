@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "20261215-asr-asset-index",
+  "id": "20261215-photo-body-asr",
   "baseRevision": "08e7d09426c40c99b1bdd44f6cdc339f6d121a88",
   "services": [
     "worker",
@@ -8,10 +8,10 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261215-photo-body-asr/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "首次转写成功时，为刚保存的正文版本提交已有的资产索引任务。"
+      "reason": "沿用正文及原图关联。仅处理新写入、正常编辑和在途任务，不回填历史正文或批量重建索引。"
     }
   },
   "configuration": {
@@ -32,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 回调和 Worker 取回有效转写后，按现有任务契约提交当前正文的索引。",
-    "steps": "核对迁移账本，依次滚动 Worker 和 API。用一条新录音验证首次转写、搜索、校对和再次搜索。",
-    "recovery": "核对正文版本、索引任务和运行镜像，必要时使用上一版兼容镜像恢复服务。"
+    "impact": "图片笔记保留正文图片和独立轮播，Worker 解读按图写入。音频转写成功时 API 回调或 Worker 补取按现有开关和长度上限提交正文索引任务。",
+    "steps": "核对账本和已有表权限，先更新 Worker 以兼容旧版空正文任务，再更新 API。核验角色镜像、健康和测试入口。",
+    "recovery": "停止后续切换并核对回执。按角色恢复上个兼容镜像，保留原图引用、转写版本及索引任务。恢复旧 Worker 前确认图片解读任务已排空，避免旧版只写文字。"
   },
   "smoke": "health"
 }

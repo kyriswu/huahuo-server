@@ -1,6 +1,14 @@
+## 音频转写正文索引（2026-12-15）
+
+首次转写成功后，在保存正文的事务内按新正文版本调度索引。回调和轮询补取沿用同一入口，分段校对继续按全文更新。索引受 `features.contentAssetIndexing` 和 `rag.plainTextMaxChars` 控制。未回填历史资产。App 创建音频仍调用现有资产接口，请求和响应不变。[写回逻辑](../src/modules/content-assets/service.ts) · [索引说明](runbooks/document-ingestion.md) · [转写回归](../tests/integration/funasr-workflow.test.ts)
+
+类型检查、改动文件 Lint 和 1,659 项单元及契约测试通过。第一次集成测试对校对后的两个段落误用了单一索引点断言，改为按发布顺序核对所有片段及新旧版本替换。隔离 PostgreSQL、Redis 下音频组通过 48 项，其余组通过 736 项、条件跳过 24 项。转写、Embedding 和索引存储使用本地替身，未连接线上服务。CodeGraph 未覆盖全部调用方，已对照当前源码核对。
+
 ## 资产编辑与图片笔记轮播（2026-12-15）
 
-正文和纲要统一由资产 PATCH 保存，可只改一栏或同时更新两栏。手改纲要保留已采用的模板。音频分段校对同步更新全文和正文版本。图片笔记独立保存原图，解读只写入文字。编辑正文、纲要时禁止新增图片，允许保留和删除本栏已有图片。沿用既有关联表，无需迁移或批量回填。[编辑契约](content-assets.md#编辑正文与纲要) · [App 接入](app-reference.md) · [统一保存回归](../tests/integration/content-asset-pagination.test.ts) · [图片用例](../tests/integration/content-asset-images.test.ts) · [音频用例](../tests/integration/funasr-workflow.test.ts)
+本次调整保留正文图片。新旧笔记均验证了正文保留一张、删除全部及清空后轮播仍按原顺序展示。单图、九图、解读失败及用户编辑与解读并发均有回归用例。首次运行发现旧图片标记与新增图片的错误码预期混淆，已分别断言 409 和 400。类型检查和改动文件 Lint 通过，单元与契约测试通过 1,659 项。隔离 PostgreSQL 和 Redis 集成组 rest 复跑通过 736 项，条件跳过 24 项。图片解读用本地替身，OSS 使用离线签名，未运行 App。CodeGraph 索引缺少轮播函数，备用 CLI 不可用，已沿源码核对调用方。Apifox 花火AI main 已回读[创建](https://app.apifox.com/project/8965877/apis/api-539018651)、[详情](https://app.apifox.com/project/8965877/apis/api-539018659)和[保存](https://app.apifox.com/project/8965877/apis/api-539018661)共 13 份响应示例。
+
+正文和纲要统一由资产 PATCH 保存，可只改一栏或同时更新两栏。手改纲要保留已采用的模板。音频分段校对同步更新全文和正文版本。图片笔记独立保存轮播原图，同时保留正文图片，逐张在图下写入解读。正文删图不改变轮播。编辑正文、纲要时禁止新增图片，允许保留和删除本栏已有图片。沿用既有关联表，无需迁移或批量回填。[编辑契约](content-assets.md#编辑正文与纲要) · [App 接入](app-reference.md) · [统一保存回归](../tests/integration/content-asset-pagination.test.ts) · [图片用例](../tests/integration/content-asset-images.test.ts) · [音频用例](../tests/integration/funasr-workflow.test.ts)
 
 花火AI main 的 [保存资产编辑](https://app.apifox.com/project/8965877/apis/api-539018661) 有 3 种分栏请求示例和 6 份响应示例。详情与纲要读取接口均指向资产 PATCH。音频单行编辑使用[转写分段校对](https://app.apifox.com/project/8965877/apis/api-548449854)。已核对 6 个现用接口的 23 份响应示例。
 
