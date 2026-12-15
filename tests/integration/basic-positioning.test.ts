@@ -82,6 +82,20 @@ async function account(userId?: string) {
   };
 }
 type Account = Awaited<ReturnType<typeof account>>;
+
+it('restricts the two writers to their own digital twin dimensions', async () => {
+  for (const field of ['deep_positioning_markdown', 'language_style_markdown']) {
+    await expect(workerPool.query(`UPDATE user_digital_twins SET ${field}=NULL WHERE false`))
+      .rejects.toMatchObject({ code: '42501' });
+  }
+  await expect(workerPool.query('SELECT basic_positioning_profile FROM user_digital_twins WHERE false'))
+    .rejects.toMatchObject({ code: '42501' });
+  await expect(apiPool.query('UPDATE user_digital_twins SET basic_positioning_profile=NULL WHERE false'))
+    .rejects.toMatchObject({ code: '42501' });
+  await expect(apiPool.query('INSERT INTO user_digital_twins(user_id,basic_positioning_version) VALUES ($1,0)', [randomUUID()]))
+    .rejects.toMatchObject({ code: '42501' });
+});
+
 const expected = {
   "business": [
     {"id":"customer_region","title":"你的客户主要在哪里？","description":"可以说说主要服务的城市或地区。","placeholder":"例如：主要服务杭州，也接全国的线上客户。"},
@@ -174,6 +188,7 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
     expect(calls[1]).toEqual({ ...calls[0], session: second.scope.sessionId });
     const active = (await user.get()).json().data.report;
     expect(active).toMatchObject({ resultSchemaVersion: 'v1', ...result });
+    expect(active).not.toHaveProperty('markdown');
     expect(await service.readProfile(user.scope, r => r.facts.industry)).toEqual({
       analysisId: active.analysisId, resultSchemaVersion: 'v1', data: result.facts.industry,
     });
@@ -187,6 +202,12 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
     expect(current.analysisId).not.toBe(active.analysisId);
     await deliver(older, 'succeeded');
     expect((await user.get()).json().data.report).toEqual(current);
+    const completed = await root.query(`SELECT a.id, a.completed_at IS NOT NULL AS done,
+      t.basic_positioning_version AS version, t.basic_positioning_source_analysis_id AS source
+      FROM basic_positioning_analyses a JOIN user_digital_twins t USING (user_id)
+      WHERE a.user_id=$1 ORDER BY a.version`, [user.scope.userId]);
+    expect(completed.rows).toHaveLength(3);
+    for (const row of completed.rows) expect(row).toMatchObject({ done: true, version: '3', source: current.analysisId });
     expect(calls.map(c => c.prompt)).toEqual(['fixture-2','fixture-2','fixture-3','fixture-3']);
     const failed = (await submit(user, '北京')).json().data.taskId;
     responseStatus = 503;
@@ -244,6 +265,10 @@ it('stores the original Markdown and reads the same report across sessions witho
   ].join('\r\n');
   await publish(5, prompt);
   try {
+    await root.query(`INSERT INTO user_digital_twins
+      (user_id,deep_positioning_version,deep_positioning_markdown,deep_positioning_source_thread_id,deep_positioning_updated_at)
+      VALUES ($1,2,'原深度定位','thread',now())`, [user.scope.userId]);
+    expect((await user.get()).json().data.report).toBeNull();
     responseText = markdown;
     const submitted = await submit(user);
     expect(submitted.statusCode).toBe(202);
@@ -263,13 +288,25 @@ it('stores the original Markdown and reads the same report across sessions witho
         firstTopic: { title: '开工第一天', angle: '从现场保护讲起。' } },
     });
     expect((await service.readProfile(user.scope, r => r.markdown))?.data).toBe(markdown);
-    const { rows } = await root.query('SELECT result, prompt_version FROM basic_positioning_analyses WHERE task_id=$1', [taskId]);
-    expect(rows[0]).toMatchObject({ prompt_version: '5', result: { markdown, facts: report.facts, recommendations: report.recommendations } });
+    const { rows } = await root.query(`SELECT a.prompt_version, a.answers_snapshot, t.*,
+      a.completed_at=t.basic_positioning_updated_at AS same_time
+      FROM basic_positioning_analyses a JOIN user_digital_twins t USING (user_id) WHERE a.task_id=$1`, [taskId]);
+    expect(rows[0]).toMatchObject({ prompt_version: '5', answers_snapshot: business(), same_time: true,
+      deep_positioning_version: 2, deep_positioning_markdown: '原深度定位', language_style_version: 0,
+      basic_positioning_markdown: markdown, basic_positioning_source_analysis_id: report.analysisId,
+      basic_positioning_version: '1', basic_positioning_result_schema_version: 'v1' });
+    expect(rows[0].basic_positioning_profile).toEqual({ facts: report.facts, recommendations: report.recommendations });
     responseText = '# 基础定位报告\n不完整的输出';
     await deliver((await submit(user, '南京')).json().data.taskId, 'failed');
     expect((await user.get()).json().data).toMatchObject({
       report, latestTask: { error: { code: 'POSITIONING_RESULT_INVALID' } },
     });
+    responseText = JSON.stringify(result);
+    await deliver((await submit(user)).json().data.taskId, 'succeeded');
+    const replacement = (await user.get()).json().data.report;
+    expect(replacement).toMatchObject(result);
+    expect(replacement).not.toHaveProperty('markdown');
+    expect(replacement.analysisId).not.toEqual(report.analysisId);
   } finally {
     await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
     responseText = JSON.stringify(result);

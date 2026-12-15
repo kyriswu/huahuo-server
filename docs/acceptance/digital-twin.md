@@ -4,14 +4,20 @@
 
 深度定位的对话、咨询状态和草稿留在各自的 Agent thread 内。用户明确要求保存定位资料后，Agent 从本人当前会话生成阶段稿或终稿，调用内部保存接口。服务端按可信身份定位用户，复核有效会话和账号状态。用户提供的正文、附件和模型都不能指定用户 ID。来源会话由 Agent 核对，Server 把该 ID 作为来源记录。
 
-迁移 `0043_user_digital_twins.sql` 新建 `public.user_digital_twins`，以 `user_id uuid` 为主键。首次保存创建一行，未保存前按空资料处理。沿用业务库零物理外键约定。无需迁移已有用户，不从历史聊天、Resource 记忆或基础定位问卷回填。只有 API 运行角色可以读取、插入和更新维度列。
+初始迁移 `0043_user_digital_twins.sql` 新建 `public.user_digital_twins`，以 `user_id uuid` 为主键。沿用业务库零物理外键约定。聊天保存接口只维护深度定位和表达风格。
 
 | 维度 | 正文 | 来源 | 版本 | 更新时间 |
 | --- | --- | --- | --- | --- |
 | 深度定位 | deep_positioning_markdown | deep_positioning_source_thread_id | deep_positioning_version | deep_positioning_updated_at |
 | 表达风格 | language_style_markdown | language_style_source_thread_id | language_style_version | language_style_updated_at |
 
-正文和来源均为 text，版本为 integer，时间为 timestamptz。版本 0 表示该维度尚未保存。每次保存替换一个维度的当前全文。相同来源且正文相同的重复提交保留原版本和更新时间。两个维度并发首次写入时使用主键冲突更新，各自只写自己的列。同一维度以最后一次成功写入为准。版本号用于辨别更新，表内仅保留当前内容。
+以上两个聊天维度的正文和来源均为 text，版本为 integer，时间为 timestamptz。版本 0 表示该维度尚未保存。每次保存替换一个维度的当前全文。相同来源且正文相同的重复提交保留原版本和更新时间。两个维度并发首次写入时使用主键冲突更新，各自只写自己的列。同一维度以最后一次成功写入为准。版本号用于辨别更新，表内仅保留当前内容。
+
+## 基础定位
+
+[0048](../../migrations/0048_basic_positioning_twin.sql) 将账号当前生效的基础定位加入同一行。Worker 在最新提交成功后写入，允许首次建行。结构化资料存入 `basic_positioning_profile`，原文存入可空的 `basic_positioning_markdown`。来源 `basic_positioning_source_analysis_id` 对应同账号答卷，`basic_positioning_version` 沿用提交序号，`basic_positioning_result_schema_version` 标识结果结构，`basic_positioning_updated_at` 沿用分析完成时间。未生成时版本为 0，另五列均为空。
+
+API 读取基础定位，聊天保存不能指定该维度。独立角色只获得各自写入列的权限。共用数据库账号的环境还需核对实际授权。详见[基础定位迁移与验收](basic-positioning.md)。
 
 ## 内部调用
 
