@@ -50,6 +50,10 @@ export interface AppConfig {
   appPublicBaseUrl: string;
   apiServiceBaseUrl?: string;
   agentBaseUrl?: string;
+  assetGraphEnabled?: boolean;
+  assetGraphCompute?: boolean;
+  assetGraphDailyTokens?: number;
+  assetGraphUserDailyTokens?: number;
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
@@ -261,6 +265,10 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
+    assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
+    assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
+    assetGraphDailyTokens: integer('ASSET_GRAPH_DAILY_TOKENS',2_000_000,6528,1_000_000_000),
+    assetGraphUserDailyTokens: integer('ASSET_GRAPH_USER_DAILY_TOKENS',120_000,6528,1_000_000_000),
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),

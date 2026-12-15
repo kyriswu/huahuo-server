@@ -1,6 +1,7 @@
 import { loadConfig } from '../config/config.js';
-import { createDependencies } from '../plugins/dependencies.js';
+import { createDependencies, poolFor } from '../plugins/dependencies.js';
 import { createTaskWorkers } from '../apps/worker.js';
+import { startGraphWorker } from '../modules/asset-graph/worker.js';
 import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
 import { ApplicationMetrics } from '../plugins/metrics.js';
@@ -28,6 +29,12 @@ if (process.argv[2] === '--prepare-audio') {
   const workers=createTaskWorkers(dependencies.pool!,config,metrics,app.log,{cache:dependencies.cache});background.workers=workers;
   app.lifecycle.onDrain(()=>workers.drain());
   // Stop claiming and finish bounded local work before closing shared DB dependencies.
-  app.addHook('preClose',async()=>{await workers.close();});
+  const graphPool=config.assetGraphEnabled && config.assetGraphCompute && config.workerQueues.includes('generation')
+    ? poolFor({...config,poolMax:2}) : undefined;
+  graphPool?.on('error',()=>app.log.warn({event:'asset_graph.database_error'},'Asset graph connection interrupted'));
+  const closeGraph=graphPool && startGraphWorker(graphPool,config,app.log);
+  app.addHook('preClose',async()=>{
+    try{await Promise.all([workers.close(),closeGraph?.()]);}finally{await graphPool?.end();}
+  });
   await serve(app,config);
 }

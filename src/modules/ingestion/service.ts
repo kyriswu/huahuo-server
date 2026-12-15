@@ -10,6 +10,7 @@ import {digest} from '../../lib/crypto.js';
 import type {KbBuild} from '../kb/types.js';
 import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
+import {assetBodyExceedsIndexLimit} from '../content-assets/graph-source.js';
 
 const assetBuildsWithOwner=`FROM kb_content_asset_hybrid_builds b LEFT JOIN tasks t
  ON t.id=b.task_id AND t.user_id=b.user_id AND t.workspace_id IS NULL AND t.kind='kb.content-asset-index'`;
@@ -30,7 +31,7 @@ export class ContentAssetIndexService {
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
   if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
   const content=state.content??'';
-  if(Array.from(content).length>this.config.rag.plainTextMaxChars){
+  if(await assetBodyExceedsIndexLimit(tx,this.config,scope.userId,contentAssetId,Array.from(content).length)){
    if(mode==='strict')throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
    await this.scheduleCleanup(tx,scope,contentAssetId);
    return;

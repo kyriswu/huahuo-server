@@ -356,7 +356,9 @@ class MilvusIndexDriver {
     const response=await this.operation('hybrid',c=>c.hybridSearch({collection_name:this.collection,data:[
       {data:[f32ArrayToF16Bytes([...vector])],anns_field:'dense_vector',expr:filter,params:{topk:this.config.denseCandidates,metric_type:MetricType.COSINE,params:JSON.stringify({ef:Math.max(64,this.config.denseCandidates)})}},
       ...routes.map(route=>({data:route.data,anns_field:'sparse_vector',expr:filter+route.filter,params:{topk:this.config.bm25Candidates,metric_type:route.metric,...(route.params.analyzer_name?{analyzer_name:route.params.analyzer_name}:{}),params:JSON.stringify({drop_ratio_search:0})}})),
-    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,consistency_level:ConsistencyLevelEnum.Eventually}),options.signal);
+    ],rerank:RRFRanker(this.config.rrfK),limit:options.limit,output_fields:this.outputFields,
+      ...(options.groupBySource?{group_by_field:'source_id',group_size:1}:{}),
+      consistency_level:ConsistencyLevelEnum.Eventually}),options.signal);
     return this.parseHits(response);
   }
   private parseHits(...responses:unknown[]):RecallHit[]{

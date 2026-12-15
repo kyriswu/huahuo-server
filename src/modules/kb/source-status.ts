@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction } from '../identity/store.js';
 import { terminal, type TaskState } from '../tasks/model.js';
+import { assetBodyExceedsIndexLimit } from '../content-assets/graph-source.js';
 import { auditTargetValues } from './consistency.js';
 import { snapshotForSource } from './profile.js';
 import { persistedPlanState, sameIndexTarget, sourceBodyTrimCharacters, sourceContent } from './repository.js';
@@ -82,7 +83,7 @@ export async function kbSourceProgress(pool:pg.Pool, config:AppConfig, source:Kb
     state=!valid?'invalid_plan':plan.total===0
       ?build.empty_plan_reason==='no_model_input'?'empty_index':'invalid_plan'
       :plan.first===0&&plan.last===plan.total-1?'published':'invalid_plan';
-  }else if(source.type==='content_asset'&&(row.chars??0)>config.rag.plainTextMaxChars)state='too_large';
+  }else if(source.type==='content_asset'&&await assetBodyExceedsIndexLimit(pool,config,source.userId,source.id,row.chars??0))state='too_large';
   else if(live(taskState))state=build?'awaiting_index':'awaiting_source';
   else if(build&&(build.status==='pending'||build.status==='indexing'))state='stranded';
   else if(row.failed||build?.status==='failed')state='failed';
