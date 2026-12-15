@@ -27,6 +27,15 @@ spec:
           effect: NoSchedule
       nodeSelector:
         alibabacloud.com/nodepool-id: REPLACE_WITH_TEST_NODE_POOL_ID
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchExpressions:
+                  - key: app.kubernetes.io/name
+                    operator: In
+                    values: [docling-cpu, docling-cpu-elastic]
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
