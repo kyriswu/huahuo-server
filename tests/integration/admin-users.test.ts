@@ -159,6 +159,10 @@ it('lists only the selected user’s document tasks and distinguishes waiting fr
   const requestId = `${active}:parse:1`;
   const path = '/admin/api/v1/document-parser/logs';
   try {
+    const { rows: [permission] } = await limited.query(
+      "SELECT has_column_privilege(current_user, 'public.task_inputs', 'body', 'SELECT') AS allowed",
+    );
+    expect(permission?.allowed).toBe(false);
     for (const [index, id] of taskIds.entries()) {
       const user = index === 4 ? ids[1] : ids[0];
       const fileName = ['queued.pdf', 'active.pdf', 'failed.pdf', 'image.png', 'other.pdf'][index];
