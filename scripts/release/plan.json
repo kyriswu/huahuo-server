@@ -41,7 +41,7 @@
   "rollout": {
     "mode": "maintenance",
     "impact": "Worker 队列按所使用的服务拆分。四个数据库角色使用新版队列与配置。",
-    "steps": "停止旧写入，仅重置 test 任务状态与 BullMQ 作业，迁移后启动新版并逐队验收。",
+    "steps": "确认 test 写入角色已暂停，按 Worker 实际 Redis 命名空间重置本次旧任务，迁移后启动新版并逐队验收。",
     "recovery": "清理后保持入口暂停。核对账本及镜像，按已审步骤向前恢复。"
   },
   "smoke": "health"
