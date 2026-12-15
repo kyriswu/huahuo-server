@@ -153,11 +153,15 @@ describe('basic read-only user management with real PostgreSQL and runtime grant
   });
 });
 
-it('lists only the selected user’s document tasks and distinguishes waiting from occupied slots', async () => {
+it('lists recent document tasks by default and filters by user, status, and time', async () => {
   const [queued, active, failed, image, other] = Array.from({ length: 5 }, () => randomUUID());
   const taskIds = [queued, active, failed, image, other];
   const requestId = `${active}:parse:1`;
   const path = '/admin/api/v1/document-parser/logs';
+  const now = Date.now();
+  const times = [now - 8 * 86_400_000, now - 3_000, now - 2_000, now - 1_000, now]
+    .map(value => new Date(value).toISOString());
+  const headers = { cookie: cookies[1] };
   try {
     const { rows: [permission] } = await limited.query(
       "SELECT has_column_privilege(current_user, 'public.task_inputs', 'body', 'SELECT') AS allowed",
@@ -171,22 +175,38 @@ it('lists only the selected user’s document tasks and distinguishes waiting fr
       ]);
       await root.query(`INSERT INTO tasks(id,user_id,input_id,kind,queue,state,trace_id,created_at,external_reference,error_code)
         VALUES($1,$2,$1,'content-asset.extract-original','extraction',$3,$1::uuid::text,$4,$5,$6)`, [
-        id, user, id === failed ? 'failed' : 'waiting_external', new Date(Date.UTC(2026, 0, 1, 0, 0, index)),
+        id, user, id === failed ? 'failed' : 'waiting_external', times[index],
         id === active ? JSON.stringify({ requestId }) : null, id === failed ? 'DOCUMENT_PARSER_QUEUE_TIMEOUT' : null,
       ]);
     }
     await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started)
       VALUES($1,$2,'document','{}',true)`, [requestId, randomUUID()]);
-    expect((await app.inject({ url: `${path}?userId=${ids[0]}` })).statusCode).toBe(401);
-    expect((await app.inject({ url: path, headers: { cookie: cookies[1] } })).statusCode).toBe(400);
-    const response = await app.inject({ url: `${path}?userId=${ids[0]}`, headers: { cookie: cookies[1] } });
+    expect((await app.inject({ url: path })).statusCode).toBe(401);
+    for (const query of ['userId=invalid', 'state=invalid', 'period=invalid']) {
+      expect((await app.inject({ url: `${path}?${query}`, headers })).statusCode).toBe(400);
+    }
+    const overview = await app.inject({ url: path, headers });
+    expect(overview.statusCode).toBe(200);
+    const recent = overview.json().data.items as Array<{ taskId: string; userId: string }>;
+    expect(recent.length).toBeLessThanOrEqual(50);
+    expect(recent.filter(item => taskIds.some(id => id === item.taskId) && item.taskId !== queued).map(item => item.taskId))
+      .toEqual([other, failed, active]);
+    expect(recent.find(item => item.taskId === other)?.userId).toBe(ids[1]);
+
+    const response = await app.inject({ url: `${path}?userId=${ids[0]}`, headers });
     expect(response.statusCode).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.json().data.items).toEqual([
-      { taskId: failed, fileName: 'failed.pdf', createdAt: '2026-01-01T00:00:02.000Z', state: 'failed', errorCode: 'DOCUMENT_PARSER_QUEUE_TIMEOUT' },
-      { taskId: active, fileName: 'active.pdf', createdAt: '2026-01-01T00:00:01.000Z', state: 'processing', errorCode: null },
-      { taskId: queued, fileName: 'queued.pdf', createdAt: '2026-01-01T00:00:00.000Z', state: 'queued', errorCode: null },
+      { taskId: failed, userId: ids[0], fileName: 'failed.pdf', createdAt: times[2], state: 'failed', errorCode: 'DOCUMENT_PARSER_QUEUE_TIMEOUT' },
+      { taskId: active, userId: ids[0], fileName: 'active.pdf', createdAt: times[1], state: 'processing', errorCode: null },
+      { taskId: queued, userId: ids[0], fileName: 'queued.pdf', createdAt: times[0], state: 'queued', errorCode: null },
     ]);
+    const filtered = await app.inject({ url: `${path}?userId=${ids[0]}&state=processing&period=week`, headers });
+    expect(filtered.statusCode).toBe(200);
+    expect(filtered.json().data.items.map((item: { taskId: string }) => item.taskId)).toEqual([active]);
+    const recentUser = await app.inject({ url: `${path}?userId=${ids[0]}&period=week`, headers });
+    expect(recentUser.statusCode).toBe(200);
+    expect(recentUser.json().data.items.map((item: { taskId: string }) => item.taskId)).toEqual([failed, active]);
   } finally {
     await root.query('DELETE FROM processing_node_assignments WHERE request_id=$1', [requestId]);
     await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
