@@ -1,25 +1,17 @@
 {
   "version": 1,
-  "id": "20261215-positioning-bridge",
-  "baseRevision": "9f283d1688d720dbcaef54485d25865282df0dea",
+  "id": "20261215-asr-original-audio",
+  "baseRevision": "3bdc104569de9063b97732de467c759012a0b2b1",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0048_basic_positioning_twin.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261215-positioning-bridge/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261215-positioning-bridge/preflight-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/migration-upgrade.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261215-asr-original-audio/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "预检限定当前报告数量及体积，按 is_active 部分索引逐账号迁入孪生表并核对，超限停止。保留旧列与已保存数据。"
+      "mode": "none",
+      "reason": "使用现有任务结案、原音引用和积分预留，历史数据无需回填。"
     }
   },
   "configuration": {
@@ -39,11 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "基础定位第一阶段。Worker 同事务维护两个读取路径，API 按已生效提交序号取较新一份，支持旧实例交接。Scheduler、Admin 参与数据库验收，H5 无变化。本次累计包含录音原音失效时的快速结案与重试资格修正。",
-    "steps": "核对基准和实际迁移账本，预检生效报告范围。执行尚待应用的 0048 后按 Worker、Scheduler、API、Admin 交接，核对各角色权限、就绪、测试入口及录音失败后的可用操作。全部交接后下一阶段再停止旧写入。",
-    "recovery": "保留扩展列和已迁入资料。旧列和任务载荷继续可用，异常时按成功回执恢复原镜像，按提交序号核对后再切换。",
-    "pendingPrerequisites": ["核对前序候选 0048 迁移失败后的测试数据库账本和镜像状态。"]
+    "mode": "automatic",
+    "impact": "Worker 对提交前确认失效的原音结案并释放预留积分。API 根据已有错误字段和原音引用返回重试资格。",
+    "steps": "核对 0049 账本及现有任务表权限，依次更新 Worker 和 API，完成测试入口冒烟检查。",
+    "recovery": "保留当前迁移和队列，按最近成功记录恢复 Worker 和 API 镜像。"
   },
   "smoke": "health"
 }
