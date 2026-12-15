@@ -6,7 +6,7 @@ import { checkAudioPreparationInput, type AudioObject, type AudioPreparationInpu
 export const audioPreparationQueue = 'transcription';
 export const audioPreparationJob = 'prepare-audio';
 
-/** Internal API caller: await a file result from the existing content queue. No business writes. */
+/** Internal API caller awaiting a file result from the transcription queue. */
 export class AudioPreparationClient {
   private readonly connection: Redis;
   private readonly queue: Queue;
