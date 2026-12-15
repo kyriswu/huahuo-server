@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "worker-queue-isolation",
-  "baseRevision": "313571bb6da142b4119212e6e9274aba50973ab7",
+  "id": "20261215-document-slots",
+  "baseRevision": "11596a8228e5a247513f9849963384715e0749a9",
   "services": [
     "worker",
     "scheduler",
@@ -9,23 +9,21 @@
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0052_isolate_worker_queues.sql"
-    ],
-    "verifySql": "scripts/release/changes/worker-queue-isolation/verify-db.sql",
-    "preflightSql": "scripts/release/changes/worker-queue-isolation/preflight-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/migration-upgrade.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261215-document-slots/verify-db.sql",
     "dataChange": {
-      "mode": "inline",
-      "reason": "替换队列约束并删除三个已停用的运行配置键。任务清理由独立 test 停机步骤完成。"
+      "mode": "none",
+      "reason": ""
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["compose.yaml", "src/config/config.ts"]
+    "reviewedFiles": [
+      "compose.yaml",
+      "src/config/config.ts",
+      "src/config/document-parser-machine.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -33,16 +31,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": false,
+    "database": true,
     "api": true,
-    "tasks": false,
-    "configuration": false
+    "tasks": true,
+    "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "Worker 队列按所使用的服务拆分。四个数据库角色使用新版队列与配置。",
-    "steps": "确认 test 写入角色已暂停，按 Worker 实际 Redis 命名空间重置本次旧任务，迁移后启动新版并逐队验收。",
-    "recovery": "清理后保持入口暂停。核对账本及镜像，按已审步骤向前恢复。"
+    "mode": "automatic",
+    "impact": "回收文档解析占用并限制异常任务只占自己的名额。沿用现有任务队列、任务引用和回调。",
+    "steps": "核对现有数据库角色权限，滚动更新 Worker、Scheduler、API、Admin，检查测试 API 和 H5。",
+    "recovery": "核对发布回执和各角色镜像，按测试环境既有恢复流程处理。"
   },
   "smoke": "health"
 }
