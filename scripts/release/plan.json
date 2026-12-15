@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261215-funasr-dedicated-cpu",
-  "baseRevision": "dd1614a65f03cc1c353b78b281d80a5f36a9d0f1",
+  "baseRevision": "52eb73eb0a6458be24b60d44099015d394127c77",
   "services": ["worker"],
   "database": {
     "migrations": [],
