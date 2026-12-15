@@ -1,15 +1,13 @@
 {
   "version": 1,
-  "id": "20261215-document-admission",
-  "baseRevision": "6af1b3ecc3caaa2e42072e94ae2f4f49285d803b",
+  "id": "20261215-rag-query-validation",
+  "baseRevision": "cf5d70f0b9b7f0a962136a7e0012beb7703c25ba",
   "services": [
-    "worker",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261215-document-admission/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -18,11 +16,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/document-parser-machine.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -37,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "业务停止时按原解析请求结算。冷启动与排队各用现有预算，不改数据库结构或任务投递资格。",
-    "steps": "核对原有角色权限，依序滚动 Worker、API、Admin，检查测试 API 和 H5。",
-    "recovery": "核对逐角色镜像及占用，优先向前恢复。回退 Worker 前确认新版本记录的中止请求已结算。"
+    "impact": "RAG 使用数据库正文生成摘录时，避免因 Milvus 正文不一致丢弃候选。保留权限和直接返回索引正文时的校验。",
+    "steps": "滚动更新 API，核对 test 健康和就绪。发布后使用 test 专用账号复测关键词查询。",
+    "recovery": "核对候选回执及 API 镜像，按现有 test 恢复流程处理。"
   },
   "smoke": "health"
 }
