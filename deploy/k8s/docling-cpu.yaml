@@ -1,4 +1,4 @@
-# 测试环境与 FunASR 共用按需启停的 nodepool-cpu。
+# 测试环境的 Docling 基础节点池为 nodepool-cpu。
 apiVersion: apps/v1
 kind: Deployment
 metadata:

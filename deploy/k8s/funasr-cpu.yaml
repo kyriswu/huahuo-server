@@ -1,4 +1,4 @@
-# 测试环境与 Docling 共用按需启停的 nodepool-cpu。
+# 测试环境使用按需启停的 FunASR 专用节点池 nodepool-funasr-cpu。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,11 +26,11 @@ spec:
       tolerations:
         - key: huahuo.io/compute
           operator: Equal
-          value: cpu
+          value: funasr-cpu
           effect: NoSchedule
       nodeSelector:
         kubernetes.io/arch: amd64
-        alibabacloud.com/nodepool-id: REPLACE_WITH_TEST_NODE_POOL_ID
+        alibabacloud.com/nodepool-id: REPLACE_WITH_FUNASR_TEST_NODE_POOL_ID
       containers:
         - name: funasr
           image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-funasr@sha256:c97977df9bf1b693c22210754a94a337de95a0c7ea1849d9055b53b47f51de51
