@@ -1,8 +1,10 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, type TableProps } from 'antd';
 import { useState } from 'react';
 import type { AsrLog, AsrLogPage, AsrStartup, AsrStartupPage, AsrSummary } from '../../src/contracts/asr-transcription-logs';
+import type { WorkloadPodList } from '../../src/contracts/workload-pods';
 import { useAdminRead } from './session';
 import { CopyValue, Pill, PodName } from './ui';
+import { WorkloadPodTable } from './workload-pods';
 
 const states = {
   succeeded: {label:'成功',tone:'success'},
@@ -160,7 +162,7 @@ function LogDetail({item,onClose}: {item:AsrLog;onClose:()=>void}) {
   </Drawer>;
 }
 
-export function AsrPodStartups({onSessionExpired}: {onSessionExpired:()=>void}) {
+export function AsrPodScheduling({onSessionExpired}: {onSessionExpired:()=>void}) {
   const [days,setDays] = useState(7);
   const [revision,reload] = useState(0);
   const [cursors,setCursors] = useState<NonNullable<AsrStartupPage['nextCursor']>[]>([]);
@@ -171,6 +173,7 @@ export function AsrPodStartups({onSessionExpired}: {onSessionExpired:()=>void}) 
     params.set('beforeAllocationId',cursor.allocationId);
   }
   const page = useAdminRead<AsrStartupPage>('asr/pod-startups?'+params,revision,onSessionExpired);
+  const cpuPods = useAdminRead<WorkloadPodList>('asr/cpu-pods',revision,onSessionExpired);
   const columns:TableProps<AsrStartup>['columns'] = [
     {title:'Pod ID',width:150,className:'asr-log-id',key:'pod',render:(_,item)=><PodName name={item.podName ?? item.allocationId} />},
     {title:'算力',width:140,key:'compute',render:(_,item)=>compute('acs',item.device,
@@ -186,13 +189,18 @@ export function AsrPodStartups({onSessionExpired}: {onSessionExpired:()=>void}) 
         : item.state==='releasing' ? <Pill tone="warning">回收中</Pill> : <Pill tone="success">运行中</Pill>},
   ];
   return <section className="asr-log-page" aria-labelledby="asr-pods-title">
-    <header className="page-heading"><h1 className="page-title" id="asr-pods-title">Pod 启动</h1>
-      <Space>
-        <Select aria-label="查看时段" value={days} onChange={value=>{setDays(value);setCursors([]);}}
-          options={[{value:1,label:'最近 24 小时'},{value:7,label:'最近 7 天'},{value:30,label:'最近 30 天'}]} />
-        <Button onClick={()=>reload(value=>value+1)}>刷新</Button>
-      </Space>
+    <header className="page-heading"><h1 className="page-title" id="asr-pods-title">Pod 调度</h1>
+      <Button loading={Boolean(cpuPods.loading || page.loading)} onClick={()=>reload(value=>value+1)}>刷新</Button>
     </header>
+    <section className="asr-log-page" aria-labelledby="asr-cpu-pods-title">
+      <h2 id="asr-cpu-pods-title" className="font-semibold">当前 ACK CPU Pod</h2>
+      <WorkloadPodTable workload="语音转写 CPU" snapshot={cpuPods} />
+    </section>
+    <div className="page-heading">
+      <h2 className="font-semibold">ACS Pod 历史</h2>
+      <Select aria-label="ACS 历史时段" value={days} onChange={value=>{setDays(value);setCursors([]);}}
+        options={[{value:1,label:'最近 24 小时'},{value:7,label:'最近 7 天'},{value:30,label:'最近 30 天'}]} />
+    </div>
     {page.error && <Alert type="error" title={page.error} showIcon />}
     <Table rowKey="allocationId" columns={columns} size="small" tableLayout="fixed" scroll={{x:960}} loading={page.loading}
       dataSource={page.data?.items ?? []} pagination={false} locale={{emptyText:'暂无已就绪的 Pod 记录'}}

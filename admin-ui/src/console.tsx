@@ -2,9 +2,9 @@ import { Alert } from 'antd';
 import { version } from '../../package.json';
 import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
-import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
+import { AsrPodScheduling, AsrTranscriptionLogs } from './asr-logs';
 import { DocumentParseLogs } from './document-parse-logs';
-import { DocumentParsePods } from './document-parse-pods';
+import { DocumentParsePods } from './workload-pods';
 import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
 import { LinkProvidersPage } from './link-providers';
@@ -23,7 +23,7 @@ const pages = {
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'app-configs': { label: 'App 内容配置', icon: 'phone' },
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
-  'asr-pods': { label: 'Pod 启动', icon: 'logs' },
+  'asr-pods': { label: 'Pod 调度', icon: 'logs' },
   'document-parse-logs': { label: '文档解析', icon: 'logs' },
   'document-parse-pods': { label: 'Pod 调度', icon: 'logs' },
 } as const;
@@ -288,7 +288,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           <div id="asr-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
             aria-label={asrTabs.find(tab => tab.key === page)?.label}>
             {page === 'asr-transcriptions' && <AsrTranscriptionLogs onSessionExpired={onSessionExpired} />}
-            {page === 'asr-pods' && <AsrPodStartups onSessionExpired={onSessionExpired} />}
+            {page === 'asr-pods' && <AsrPodScheduling onSessionExpired={onSessionExpired} />}
           </div>
         )}
       </main>
