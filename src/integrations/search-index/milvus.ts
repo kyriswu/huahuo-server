@@ -92,6 +92,23 @@ export function createMilvusClient(config: MilvusConfig): MilvusClient {
   void client.connectPromise.catch(() => undefined);
   return client;
 }
+/** Check the metadata access used by the index without altering the collection. */
+export async function hasReadableMilvusCollection(config: MilvusConfig, collectionName: string): Promise<boolean> {
+  const client = createMilvusClient(config);
+  try {
+    await client.connectPromise;
+    const request = { collection_name: collectionName, timeout: 5_000 };
+    const exists = await client.hasCollection(request);
+    ok(exists, 'hasCollection');
+    if (exists.value === false) return false;
+    if (exists.value !== true) incompatible('Collection existence could not be determined');
+    ok(await client.describeCollection(request), 'describeCollection');
+    return true;
+  } finally {
+    await client.closeConnection().catch(() => undefined);
+  }
+}
+
 export interface MilvusIndexConfig extends MilvusConfig {
  collection:string;
  operationGate?:WorkGate;
