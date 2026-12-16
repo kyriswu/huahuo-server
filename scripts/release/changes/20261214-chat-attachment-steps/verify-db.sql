@@ -29,4 +29,13 @@ SELECT 'scheduler_outbox_observation_access',
   has_column_privilege('huahuo_scheduler', 'public.task_outbox', 'status', 'SELECT')
   AND has_column_privilege('huahuo_scheduler', 'public.task_outbox', 'created_at', 'SELECT')
   AND has_column_privilege('huahuo_scheduler', 'public.task_outbox', 'available_at', 'SELECT')
-  AND has_column_privilege('huahuo_scheduler', 'public.task_outbox', 'lease_until', 'SELECT');
+  AND has_column_privilege('huahuo_scheduler', 'public.task_outbox', 'lease_until', 'SELECT')
+UNION ALL
+SELECT 'app_config_template_relations',
+  EXISTS (SELECT 1 FROM pg_index WHERE indrelid='public.app_config_items'::regclass
+    AND indexrelid=to_regclass('public.app_config_items_order') AND indisvalid AND indisready)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indrelid='public.app_configs'::regclass
+    AND indexrelid=to_regclass('public.app_configs_template') AND indisvalid AND indisready)
+  AND has_column_privilege('huahuo_api','public.app_configs','access_scope','SELECT')
+  AND has_table_privilege('huahuo_admin','public.app_config_templates','INSERT')
+  AND has_table_privilege('huahuo_admin','public.app_config_items','UPDATE');

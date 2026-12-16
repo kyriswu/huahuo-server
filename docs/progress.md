@@ -1,3 +1,23 @@
+## App 内容配置模板一期（2026-12-16）
+
+公开接口支持[批量读取指定配置](contract-compatibility.md)。`GET /api/v1/public/app-config?keys=filter_icon_url,supportContact` 与重复传 `keys` 均在数据库中一次筛选，只返回已发布且公开的匹配键。已复核调用方和 App 源码，更新并回读 Apifox 原条目。类型检查、相关文件 Lint、构建、1,675 项单元与契约测试、33 项隔离 PostgreSQL 和 Redis 集成测试通过。OSS 使用本地替身。预览 API 实测两种批量参数、部分命中、全部未命中、空参数、非法键、超量及原单键行为。
+
+配置管理统一通过模板创建。移除后台直接写入值与上传单个文件的两个 PUT 路由。新建和历史配置绑定均使用 `POST /admin/api/v1/app-configs/:key/template`，仅历史配置绑定需提供 `expectedRevision`，原值从数据库读取。明细与文件统一经 `PUT /admin/api/v1/app-configs/:key/records` 保存。没有预置模板或自动回填，App 读取接口不变。
+
+统一创建流程通过类型检查、改动文件 Lint、构建、1,674 项单元和契约测试，以及 32 项隔离 PostgreSQL、Redis 集成测试。OSS 使用本地替身。Chrome 实测新增配置时必须选择模板，首次保存数据前不公开，录入和编辑后按键读取结果与表单一致。已清理测试用的临时配置和模板。
+
+管理后台入口调整为「配置 → App 内容配置」。桌面侧栏、移动端分类、面包屑和页面标题使用同一名称，原链接 `/admin#app-configs` 和管理权限保持不变。
+
+已绑定的列表和对象模板支持[追加字段](../admin-ui/src/config-templates.tsx)。所有关联配置均无记录时可追加必填或选填字段。任一配置有记录（包括已下架的记录）时，新增字段只能选填。新字段出现在所有关联表单，既有明细与 App 快照不自动回填。模板更新和记录保存通过数据库行锁协调，管理台保存数据时校验模板版本。删除配置后重新读取引用状态，解除最后一处绑定即可编辑原字段。
+
+追加字段改动通过类型检查、改动文件 Lint、构建、1,674 项单元与契约测试，以及 31 项隔离 PostgreSQL 和 Redis 集成测试。Chrome 实测在已有上下架记录的列表模板追加字段、更新单条记录，并确认删除最后一个绑定后无需手动刷新即可解锁。使用临时模板和配置验证。
+
+新增 [`GET /api/v1/public/app-config/{key}`](contract-compatibility.md) 支持登录前按键读取公开配置，保留全量读取。管理台可复制按键路径。类型检查、改动文件 Lint、构建、1,674 项单元和契约测试通过。使用临时 PostgreSQL 和 Redis 运行展示配置、首页轮播图、聊天兼容性和无外键检查，29 项通过。Chrome 与本机 HTTP 实测核对了列表、预览和按键响应，确认登录后配置、未发布和已删除的键均返回 404。
+
+在[管理台](../admin-ui/src/app-configs.tsx)通过「模板管理」定义单值、对象或列表，在「配置管理」选择模板、录入数据和预览。列表可以启用排序和上下架。已绑定模板允许修改文案、默认值和列表展示，修改已有字段标识或组件类型需复制模板。历史配置绑定兼容的单值模板后可编辑。[迁移 0058](../migrations/0058_app_config_templates.sql) 追加模板和明细表，未预置业务数据。[服务端](../src/modules/app-configs/template-store.ts)在同一事务内校验版本、保存明细、生成快照并记录审计。
+
+CodeGraph 与源码复核了管理路由、模板读写、登录读取和管理台入口。类型检查、改动文件 Lint、构建及 1,673 项单元和契约测试通过。隔离 PostgreSQL、Redis 的 rest 集成组 774 项通过，26 项按条件跳过，含[展示配置回归](../tests/integration/app-configs.test.ts)、原轮播图、关系索引、无物理外键和迁移复跑检查。迁移演练从 0055 升至 0058，第二次无待执行迁移。文件上传使用本地替身。Chrome 在独立预览库验证了模板创建、绑定、表单、图片上传、排序、上下架、返回值和匿名访问范围。
+
 ## 音频转写正文索引（2026-12-15）
 
 首次转写成功后，在保存正文的事务内按新正文版本调度索引。回调和轮询补取沿用同一入口，分段校对继续按全文更新。索引受 `features.contentAssetIndexing` 和 `rag.plainTextMaxChars` 控制。未回填历史资产。App 创建音频仍调用现有资产接口，请求和响应不变。[写回逻辑](../src/modules/content-assets/service.ts) · [索引说明](runbooks/document-ingestion.md) · [转写回归](../tests/integration/funasr-workflow.test.ts)

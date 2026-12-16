@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import OSS from 'ali-oss';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
@@ -7,7 +8,7 @@ import { migrate } from '../../src/db/migrate.js';
 import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
-import { testJwtEnv } from './jwt-fixture.js';
+import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
 const databaseUrl = process.env.TEST_DATABASE_MIGRATION_URL;
 if (!databaseUrl || !/^\/huahuo_test_[a-z0-9_]+$/.test(new URL(databaseUrl).pathname)) {
@@ -17,29 +18,56 @@ const migrator = loadTestConfig('migrate', { ...process.env, DATABASE_URL: datab
 const pool = poolFor(migrator);
 const adminId = randomUUID();
 const origin = 'http://admin.test';
-const appPath = '/api/v1/public/app-config', adminPath = '/admin/api/v1/app-configs';
+const appPath = '/api/v1/public/app-config',
+  adminPath = '/admin/api/v1/app-configs';
 const testKeys = new Set<string>();
+const templateIds = new Set<string>();
 let api: Awaited<ReturnType<typeof buildApiServer>>;
 let admin: Awaited<ReturnType<typeof buildAdminServer>>;
 let auth: Record<string, string>;
 
 beforeAll(async () => {
   await migrate(migrator);
-  const env = { ...process.env, ...testJwtEnv, LOG_LEVEL: 'silent',
-    APP_TOKEN_SECRET: 'app-test-'.repeat(8), ADMIN_SESSION_SECRET: 'admin-test-'.repeat(8),
-    APP_PUBLIC_BASE_URL: 'http://api.test', ADMIN_PUBLIC_BASE_URL: origin, STORAGE_DRIVER: 'aliyun-oss',
-    STORAGE_ALIYUN_OSS_BUCKET: 'fixture-app-configs', STORAGE_ALIYUN_OSS_KEY_PREFIX: 'huahuo',
+  const env = {
+    ...process.env,
+    ...testJwtEnv,
+    LOG_LEVEL: 'silent',
+    APP_TOKEN_SECRET: 'app-test-'.repeat(8),
+    ADMIN_SESSION_SECRET: 'admin-test-'.repeat(8),
+    APP_PUBLIC_BASE_URL: 'http://api.test',
+    ADMIN_PUBLIC_BASE_URL: origin,
+    STORAGE_DRIVER: 'aliyun-oss',
+    STORAGE_ALIYUN_OSS_BUCKET: 'fixture-app-configs',
+    STORAGE_ALIYUN_OSS_KEY_PREFIX: 'huahuo',
     STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com',
-    ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-id', ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-secret',
+    ALIYUN_RAM_ACCESS_KEY_ID: 'fixture-id',
+    ALIYUN_RAM_ACCESS_KEY_SECRET: 'fixture-secret',
   };
-  api = await buildApiServer({ config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }) });
-  admin = await buildAdminServer({ config: loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL }) });
-  const username = 'app-config-' + adminId, password = 'isolated-config-operator';
-  await pool.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,$2,$3,'operator')",
-    [adminId, username, await hashPassword(password)]);
-  const login = await admin.inject({ method: 'POST', url: '/admin/api/v1/login', headers: { origin }, payload: { username, password } });
+  api = await buildApiServer({
+    config: loadTestConfig('api-server', { ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL }),
+  });
+  admin = await buildAdminServer({
+    config: loadTestConfig('admin', { ...env, DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL }),
+  });
+  const username = 'app-config-' + adminId,
+    password = 'isolated-config-operator';
+  await pool.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES($1,$2,$3,'operator')", [
+    adminId,
+    username,
+    await hashPassword(password),
+  ]);
+  const login = await admin.inject({
+    method: 'POST',
+    url: '/admin/api/v1/login',
+    headers: { origin },
+    payload: { username, password },
+  });
   expect(login.statusCode, login.body).toBe(200);
-  auth = { origin, cookie: String(login.headers['set-cookie']).split(';')[0]!, 'x-csrf-token': login.json().data.csrfToken };
+  auth = {
+    origin,
+    cookie: String(login.headers['set-cookie']).split(';')[0]!,
+    'x-csrf-token': login.json().data.csrfToken,
+  };
 }, 20_000);
 
 afterAll(async () => {
@@ -48,24 +76,77 @@ afterAll(async () => {
     await pool.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
     await pool.query('DELETE FROM admin_audit_events WHERE admin_id=$1', [adminId]);
     await pool.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
-  } finally { await pool.end(); }
+  } finally {
+    await pool.end();
+  }
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await pool.query('DELETE FROM app_config_items WHERE config_key = ANY($1::text[])', [[...testKeys]]);
   await pool.query('DELETE FROM app_configs WHERE key = ANY($1::text[])', [[...testKeys]]);
+  await pool.query('DELETE FROM app_config_templates WHERE id = ANY($1::uuid[])', [[...templateIds]]);
   testKeys.clear();
+  templateIds.clear();
 });
+
+async function scalarTemplate(component = 'json', publishable = true) {
+  const response = await admin.inject({
+    method: 'PUT',
+    url: '/admin/api/v1/app-config-templates/t_' + randomUUID(),
+    headers: auth,
+    payload: {
+      name: '单值',
+      revision: 0,
+      definition: {
+        mode: 'scalar',
+        sortable: false,
+        publishable,
+        fields: [{ key: 'content', label: '内容', component }],
+      },
+    },
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  const id = response.json().data.id as string;
+  templateIds.add(id);
+  return id;
+}
+
+function bind(key: string, templateId: string, extra: object = {}, headers = auth) {
+  testKeys.add(key);
+  return admin.inject({
+    method: 'POST',
+    url: adminPath + '/' + encodeURIComponent(key) + '/template',
+    headers,
+    payload: { label: '仅后台可见的名称', accessScope: 'public', templateId, templateRevision: 1, ...extra },
+  });
+}
+
+function saveValue(key: string, content: unknown, revision: number, headers = auth) {
+  return admin.inject({
+    method: 'PUT',
+    url: adminPath + '/' + key + '/records',
+    headers,
+    payload: { revision, templateRevision: 1, rows: [{ id: randomUUID(), enabled: true, data: { content } }] },
+  });
+}
+
+async function publish(key: string, templateId: string, value: unknown) {
+  const response = await bind(key, templateId);
+  expect(response.statusCode, response.body).toBe(200);
+  return saveValue(key, value, response.json().data.revision);
+}
 
 it('uploads to a private bucket and redirects anonymously only to the file selected by the current config', async () => {
   const key = 'downloadGuide';
-  testKeys.add(key);
-  const put = vi.spyOn(OSS.prototype, 'put').mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
+  const templateId = await scalarTemplate('file');
+  expect((await bind(key, templateId)).statusCode).toBe(200);
+  const put = vi
+    .spyOn(OSS.prototype, 'put')
+    .mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
   const bytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-  const file = { expectedRevision: 0, filename: '使用说明.svg', fileBase64: bytes.toString('base64') };
-  const submit = (payload: object, headers: Record<string, string> = auth) => admin.inject({
-    method: 'PUT', url: adminPath + '/' + key + '/file', payload, headers,
-  });
+  const file = { filename: '使用说明.svg', fileBase64: bytes.toString('base64') };
+  const submit = (upload: typeof file, headers = auth) => saveValue(key, upload, 1, headers);
   expect((await submit(file, {})).statusCode).toBe(401);
   expect((await submit(file, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
   expect((await submit({ ...file, fileBase64: '!!!' })).statusCode).toBe(400);
@@ -74,15 +155,19 @@ it('uploads to a private bucket and redirects anonymously only to the file selec
   const response = await submit(file);
   expect(response.statusCode, response.body).toBe(200);
   const object = expect.stringMatching(/^huahuo\/app-configs\/downloadGuide\/[a-f0-9-]+\.svg$/u);
-  expect(put).toHaveBeenCalledExactlyOnceWith(object, bytes, expect.objectContaining({
-    mime: 'application/octet-stream',
-    headers: { 'Content-Disposition': "attachment; filename*=UTF-8''%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.svg" },
-  }));
+  expect(put).toHaveBeenCalledExactlyOnceWith(
+    object,
+    bytes,
+    expect.objectContaining({
+      mime: 'application/octet-stream',
+      headers: { 'Content-Disposition': "attachment; filename*=UTF-8''%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.svg" },
+    })
+  );
   const objectKey = String(put.mock.calls[0]![0]);
   const name = objectKey.split('/').at(-1)!;
   const route = appPath + '/files/' + key + '/' + name;
   const first = 'http://api.test' + route;
-  expect(response.json().data).toMatchObject({ key, value: first, revision: 1 });
+  expect(response.json().data).toMatchObject({ value: first, revision: 2 });
   expect((await api.inject(appPath)).json().data).toEqual({ [key]: first });
   const redirect = await api.inject(route);
   expect(redirect.statusCode, redirect.body).toBe(302);
@@ -98,20 +183,28 @@ it('uploads to a private bucket and redirects anonymously only to the file selec
   expect(put).toHaveBeenCalledTimes(1);
 
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
-  const replacement = { ...file, expectedRevision: 1, filename: 'guide.png', fileBase64: png };
+  const replacement = { filename: 'guide.png', fileBase64: png };
   put.mockRejectedValueOnce(new Error('OSS_FAILURE'));
-  expect((await submit(replacement)).statusCode).toBe(502);
+  expect((await saveValue(key, replacement, 2)).statusCode).toBe(502);
   expect((await api.inject(appPath)).json().data).toEqual({ [key]: first });
-  const replaced = await submit(replacement);
+  const replaced = await saveValue(key, replacement, 2);
   expect(replaced.statusCode, replaced.body).toBe(200);
-  expect(put).toHaveBeenLastCalledWith(expect.stringMatching(/\.png$/u), Buffer.from(png, 'base64'), expect.objectContaining({
-    mime: 'image/png', headers: { 'Content-Disposition': "inline; filename*=UTF-8''guide.png" },
-  }));
+  expect(put).toHaveBeenLastCalledWith(
+    expect.stringMatching(/\.png$/u),
+    Buffer.from(png, 'base64'),
+    expect.objectContaining({
+      mime: 'image/png',
+      headers: { 'Content-Disposition': "inline; filename*=UTF-8''guide.png" },
+    })
+  );
   expect((await api.inject(route)).statusCode).toBe(404);
   const latestRoute = new URL(replaced.json().data.value).pathname;
   expect((await api.inject(latestRoute)).statusCode).toBe(302);
   const removed = await admin.inject({
-    method: 'DELETE', url: adminPath + '/' + key, headers: auth, payload: { expectedRevision: 2 },
+    method: 'DELETE',
+    url: adminPath + '/' + key,
+    headers: auth,
+    payload: { expectedRevision: 3 },
   });
   expect(removed.statusCode, removed.body).toBe(200);
   expect((await api.inject(latestRoute)).statusCode).toBe(404);
@@ -124,53 +217,67 @@ it('resolves file links in published JSON values regardless of field name, nesti
   const download = 'https://previous-api.test' + route;
   const manifest = { version: '1.2.3', packageFiles: [{ firmwareUrl: download }], update_content: 'Firmware update' };
 
-  expect((await save(key, manifest)).statusCode).toBe(200);
+  const templateId = await scalarTemplate();
+  expect((await publish(key, templateId, manifest)).statusCode).toBe(200);
   expect((await api.inject(appPath)).json().data).toMatchObject({ [key]: manifest });
   const response = await api.inject(route);
   expect(response.statusCode, response.body).toBe(302);
   expect(new URL(response.headers.location!).pathname).toBe(`/huahuo/app-configs/${key}/${name}`);
 
   const otherKey = 'otherFirmwarePackage';
-  expect((await save(otherKey, { download })).statusCode).toBe(200);
+  expect((await publish(otherKey, templateId, { download })).statusCode).toBe(200);
   expect((await api.inject(route.replace(key, otherKey))).statusCode).toBe(404);
-  expect((await save(key, { notes: `Previous release: ${download}`, [download]: true }, 1)).statusCode).toBe(200);
+  expect((await saveValue(key, { notes: `Previous release: ${download}`, [download]: true }, 2)).statusCode).toBe(200);
   expect((await api.inject(route)).statusCode).toBe(404);
-  await pool.query('UPDATE app_configs SET published=false, value=$2::jsonb WHERE key=$1', [key, JSON.stringify(manifest)]);
+  await pool.query('UPDATE app_configs SET published=false, value=$2::jsonb WHERE key=$1', [
+    key,
+    JSON.stringify(manifest),
+  ]);
   expect((await api.inject(route)).statusCode).toBe(404);
 });
 
 it('deletes a single config with CSRF, audit and revision checks, then permits safe key reuse', async () => {
-  const key = 'removeMe', other = 'keepMe';
-  expect((await save(key, 'original')).statusCode).toBe(200);
-  expect((await save(other, null)).statusCode).toBe(200);
-  const remove = (expectedRevision: number, headers: Record<string, string> = auth) => admin.inject({
-    method: 'DELETE', url: adminPath + '/' + key, headers, payload: { expectedRevision },
-  });
-  expect((await remove(1, {})).statusCode).toBe(401);
-  expect((await remove(1, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
-  expect((await remove(2)).statusCode).toBe(409);
-  const results = await Promise.all([remove(1), remove(1)]);
-  expect(results.map(result => result.statusCode).sort()).toEqual([200, 409]);
+  const key = 'removeMe',
+    other = 'keepMe';
+  const templateId = await scalarTemplate();
+  expect((await publish(key, templateId, 'original')).statusCode).toBe(200);
+  expect((await publish(other, templateId, null)).statusCode).toBe(200);
+  const remove = (expectedRevision: number, headers: Record<string, string> = auth) =>
+    admin.inject({
+      method: 'DELETE',
+      url: adminPath + '/' + key,
+      headers,
+      payload: { expectedRevision },
+    });
+  expect((await remove(2, {})).statusCode).toBe(401);
+  expect((await remove(2, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+  expect((await remove(3)).statusCode).toBe(409);
+  const results = await Promise.all([remove(2), remove(2)]);
+  expect(results.map((result) => result.statusCode).sort()).toEqual([200, 409]);
   expect((await api.inject(appPath)).json().data).toEqual({ [other]: null });
-  expect((await admin.inject({ url: adminPath, headers: auth })).json().data.items)
-    .toEqual([expect.objectContaining({ key: other })]);
-  expect((await pool.query('SELECT label,value,published,deleted_at FROM app_configs WHERE key=$1', [key])).rows)
-    .toEqual([{ label: null, value: null, published: false, deleted_at: expect.any(Date) }]);
-  expect((await pool.query("SELECT reason FROM admin_audit_events WHERE action='app_config.delete' AND admin_id=$1 AND target_id=$2",
-    [adminId, key])).rows).toEqual([{ reason: '{"revision":2}' }]);
-  const recreated = await save(key, 'replacement');
+  expect((await api.inject(appPath + '/' + key)).statusCode).toBe(404);
+  expect((await admin.inject({ url: adminPath, headers: auth })).json().data.items).toEqual([
+    expect.objectContaining({ key: other }),
+  ]);
+  expect(
+    (await pool.query('SELECT label,value,published,deleted_at FROM app_configs WHERE key=$1', [key])).rows
+  ).toEqual([{ label: null, value: null, published: false, deleted_at: expect.any(Date) }]);
+  expect(
+    (
+      await pool.query(
+        "SELECT reason FROM admin_audit_events WHERE action='app_config.delete' AND admin_id=$1 AND target_id=$2",
+        [adminId, key]
+      )
+    ).rows
+  ).toEqual([{ reason: '{"revision":3}' }]);
+  const recreated = await publish(key, templateId, 'replacement');
   expect(recreated.statusCode, recreated.body).toBe(200);
-  expect(recreated.json().data.revision).toBe(3);
-  expect((await remove(1)).statusCode).toBe(409);
-  expect((await save(key, 'stale edit', 1)).statusCode).toBe(409);
+  expect(recreated.json().data.revision).toBe(5);
+  expect((await remove(2)).statusCode).toBe(409);
+  expect((await saveValue(key, 'stale edit', 2)).statusCode).toBe(409);
   expect((await api.inject(appPath)).json().data).toEqual({ [key]: 'replacement', [other]: null });
+  expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: 'replacement' });
 });
-
-function save(key: string, value: unknown, expectedRevision = 0, options: { label?: string; headers?: Record<string, string> } = {}) {
-  testKeys.add(key);
-  return admin.inject({ method: 'PUT', url: adminPath + '/' + encodeURIComponent(key), headers: options.headers ?? auth,
-    payload: { value, expectedRevision, label: options.label } });
-}
 
 it('creates arbitrary keys from the admin console and preserves every JSON value type in the anonymous App response', async () => {
   const empty = await api.inject(appPath);
@@ -182,81 +289,238 @@ it('creates arbitrary keys from the admin console and preserves every JSON value
   expect(emptyAdmin.json().data).toEqual({ items: [] });
 
   const values = {
-    Welcome_text: '欢迎来到花火', 'feedback-enabled': false, retryCount: 0, currentOffer: null,
-    emptyText: '', supportContact: { email: 'help@example.com', customNote: '仅工作日', hours: [9, 17] },
+    Welcome_text: '欢迎来到花火',
+    'feedback-enabled': false,
+    retryCount: 0,
+    currentOffer: null,
+    emptyText: '',
+    files: [],
+    supportContact: { email: 'help@example.com', customNote: '仅工作日', hours: [9, 17] },
     supportedChannels: ['wechat', { name: 'email', enabled: true }, null],
   };
+  const templateId = await scalarTemplate();
   for (const [key, value] of Object.entries(values)) {
-    const reply = await save(key, value, 0, { label: '仅后台可见的名称' });
+    const reply = await publish(key, templateId, value);
     expect(reply.statusCode, reply.body).toBe(200);
-    expect(reply.json().data).toEqual({ key, value, label: '仅后台可见的名称',
-      revision: 1, published: true, updatedAt: expect.any(String) });
+    expect(reply.json().data).toMatchObject({ value, revision: 2, published: true });
   }
   const list = await admin.inject({ url: adminPath, headers: auth });
   expect(list.json().data.items).toHaveLength(Object.keys(values).length);
   const published = await api.inject(appPath);
   expect(published.statusCode).toBe(200);
   expect(published.json().data).toEqual(values);
+  for (const [key, value] of Object.entries(values)) {
+    const single = await api.inject(appPath + '/' + key);
+    expect(single.statusCode, single.body).toBe(200);
+    expect(single.json().data).toEqual({ [key]: value });
+  }
+  for (const key of ['unknownKey', 'welcome_text']) {
+    const missing = await api.inject(appPath + '/' + key);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json().error.code).toBe('APP_CONFIG_NOT_FOUND');
+    expect(missing.headers['cache-control']).not.toBe('private, max-age=60');
+  }
+});
+
+it('returns only requested published public keys and distinguishes null from a missing batch result', async () => {
+  const templateId = await scalarTemplate();
+  const icons = [{ image: 'https://example.com/icon.png' }];
+  for (const [key, value] of Object.entries({ filter_icon_url: icons, enabled: false, offer: null, other: 1 })) {
+    expect((await publish(key, templateId, value)).statusCode).toBe(200);
+  }
+  expect((await bind('draft', templateId)).statusCode).toBe(200);
+  expect((await bind('privateKey', templateId, { accessScope: 'authenticated' })).statusCode).toBe(200);
+  expect((await saveValue('privateKey', 'private', 1)).statusCode).toBe(200);
+  expect((await publish('removed', templateId, 'old')).statusCode).toBe(200);
+  const removed = await admin.inject({
+    method: 'DELETE', url: adminPath + '/removed', headers: auth, payload: { expectedRevision: 2 },
+  });
+  expect(removed.statusCode).toBe(200);
+  const unavailable = 'missing,Enabled,draft,privateKey,removed';
+  const result = await api.inject(appPath + '?keys=filter_icon_url,enabled,offer,enabled,' + unavailable);
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json().data).toEqual({ filter_icon_url: icons, enabled: false, offer: null });
+  expect(result.headers['cache-control']).toBe('private, max-age=60');
+  const none = await api.inject(appPath + '?keys=' + unavailable);
+  expect(none.statusCode).toBe(200);
+  expect(none.json().data).toEqual({});
+  expect((await api.inject(appPath + '?keys=enabled&keys=offer')).json().data).toEqual({ enabled: false, offer: null });
+  expect((await api.inject(appPath + '?keys=offer')).json().data).toEqual({ offer: null });
+  expect((await api.inject(appPath + '/missing')).statusCode).toBe(404);
 });
 
 it('rejects conflicting creates and edits and audits only committed revisions', async () => {
   const key = 'updatedConfig';
-  const create = await Promise.all([save(key, true), save(key, true)]);
-  expect(create.map(reply => reply.statusCode).sort()).toEqual([200, 409]);
-  expect(create.find(reply => reply.statusCode === 200)!.json().data).toMatchObject({ value: true, label: null, revision: 1 });
-  const edits = await Promise.all([
-    save(key, 'first', 1, { label: '名称一' }), save(key, ['second'], 1, { label: '名称二' }),
-  ]);
-  expect(edits.map(reply => reply.statusCode).sort()).toEqual([200, 409]);
-  expect(edits.find(reply => reply.statusCode === 409)!.json().error.code).toBe('APP_CONFIG_REVISION_CONFLICT');
-  const winner = edits.find(reply => reply.statusCode === 200)!.json().data;
+  const templateId = await scalarTemplate();
+  const create = await Promise.all([bind(key, templateId), bind(key, templateId)]);
+  expect(create.map((reply) => reply.statusCode).sort()).toEqual([200, 409]);
+  expect(create.find((reply) => reply.statusCode === 200)!.json().data.revision).toBe(1);
+  expect((await api.inject(appPath)).json().data).toEqual({});
+  const edits = await Promise.all([saveValue(key, 'first', 1), saveValue(key, ['second'], 1)]);
+  expect(edits.map((reply) => reply.statusCode).sort()).toEqual([200, 409]);
+  expect(edits.find((reply) => reply.statusCode === 409)!.json().error.code).toBe('APP_CONFIG_REVISION_CONFLICT');
+  const winner = edits.find((reply) => reply.statusCode === 200)!.json().data;
   expect(winner.revision).toBe(2);
-  expect((await admin.inject({ url: adminPath, headers: auth })).json().data).toEqual({ items: [winner] });
+  expect((await admin.inject({ url: adminPath, headers: auth })).json().data).toMatchObject({
+    items: [{ key, templateId, revision: 2, value: winner.value, published: true }],
+  });
   expect((await api.inject(appPath)).json().data).toEqual({ [key]: winner.value });
-  const events = await pool.query('SELECT action FROM admin_audit_events WHERE admin_id=$1 AND target_id=$2 ORDER BY action',
-    [adminId, key]);
-  expect(events.rows.map(row => row.action)).toEqual(['app_config.create', 'app_config.update']);
+  const events = await pool.query(
+    'SELECT action FROM admin_audit_events WHERE admin_id=$1 AND target_id=$2 ORDER BY action',
+    [adminId, key]
+  );
+  expect(events.rows.map((row) => row.action)).toEqual(['app_config.create', 'app_config.update']);
 });
 
 it('requires a valid admin session, CSRF token and origin to change a configuration', async () => {
   expect((await api.inject(adminPath)).statusCode).toBe(404);
   expect((await admin.inject(appPath)).statusCode).toBe(404);
   expect((await admin.inject(adminPath)).statusCode).toBe(401);
-  expect((await save('sample', 1, 0, { headers: {} })).statusCode).toBe(401);
-  expect((await save('sample', 1, 0, { headers: { ...auth, 'x-csrf-token': '' } })).statusCode).toBe(403);
-  expect((await save('sample', 1, 0, { headers: { ...auth, origin: 'http://other.test' } })).statusCode).toBe(403);
+  const id = await scalarTemplate();
+  expect((await bind('sample', id, {}, {})).statusCode).toBe(401);
+  expect((await bind('sample', id, {}, { ...auth, 'x-csrf-token': '' })).statusCode).toBe(403);
+  expect((await bind('sample', id, {}, { ...auth, origin: 'http://other.test' })).statusCode).toBe(403);
 });
 
-it('rejects invalid keys and payloads before writing', async () => {
-  for (const key of ['0startswithdigit', 'key.with.dot', 'bad key', 'a'.repeat(65), '__proto__', 'constructor', 'prototype', 'toString']) {
-    const reply = await save(key, 'value');
-    expect(reply.statusCode, key).toBe(400);
-  }
+it('requires a current template, and neither former PUT endpoint can create or edit a config', async () => {
   const key = 'validKey';
-  for (const payload of [
-    { expectedRevision: 0 }, { expectedRevision: -1, value: true },
-    { expectedRevision: 0, value: true, label: 'a'.repeat(121) },
-    { expectedRevision: 0, value: 'data', published: false },
-    { expectedRevision: 0, value: { nested: ['a\u0000b'] } },
+  const id = await scalarTemplate();
+  const put = vi
+    .spyOn(OSS.prototype, 'put')
+    .mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
+  for (const invalid of [
+    '0startswithdigit',
+    'key.with.dot',
+    'bad key',
+    'a'.repeat(65),
+    '__proto__',
+    'constructor',
+    'prototype',
+    'toString',
   ]) {
-    expect((await admin.inject({ method: 'PUT', url: adminPath + '/' + key, headers: auth, payload })).statusCode).toBe(400);
+    expect((await bind(invalid, id)).statusCode, invalid).toBe(400);
   }
+  for (const bad of [
+    { templateId: undefined },
+    { templateRevision: undefined },
+    { templateRevision: 0 },
+    { label: 'a'.repeat(121) },
+    { label: ' ' },
+    { accessScope: 'invalid' },
+    { value: 1 },
+  ]) {
+    expect((await bind(key, id, bad)).statusCode).toBe(400);
+  }
+  expect((await bind(key, randomUUID())).statusCode).toBe(409);
+  expect((await bind(key, id, { templateRevision: 2 })).statusCode).toBe(409);
+  expect((await bind(key, id, { expectedRevision: 1 })).statusCode).toBe(409);
+  expect((await saveValue(key, 'missing', 1)).statusCode).toBe(404);
+  for (const expectedRevision of [0, 1]) {
+    const url = adminPath + '/' + key;
+    expect(
+      (await admin.inject({ method: 'PUT', url, headers: auth, payload: { expectedRevision, value: 'direct' } }))
+        .statusCode
+    ).toBe(404);
+    expect(
+      (
+        await admin.inject({
+          method: 'PUT',
+          url: url + '/file',
+          headers: auth,
+          payload: { expectedRevision, filename: 'test.txt', fileBase64: 'YQ==' },
+        })
+      ).statusCode
+    ).toBe(404);
+    if (expectedRevision === 0) {
+      expect((await admin.inject({ url: adminPath, headers: auth })).json().data.items).toEqual([]);
+      expect((await bind(key, id)).statusCode).toBe(200);
+    }
+  }
+  expect(put).not.toHaveBeenCalled();
+  expect((await saveValue(key, { nested: ['a\u0000b'] }, 1)).statusCode).toBe(400);
   expect((await api.inject(appPath)).json().data).toEqual({});
 });
 
-it('only publishes an existing hidden configuration after the operator explicitly saves it', async () => {
-  const key = 'previously_hidden';
+it('accepts the pre-template admin writes and public reads during the rolling upgrade', async () => {
+  const key = 'legacyRolling';
   testKeys.add(key);
-  await pool.query('INSERT INTO app_configs(key,value,published) VALUES($1,$2,false)', [key, JSON.stringify('private fixture')]);
-  expect((await api.inject(appPath)).json().data).toEqual({});
-  const list = await admin.inject({ url: adminPath, headers: auth });
-  expect(list.json().data.items).toEqual([expect.objectContaining({ key, value: 'private fixture', published: false, revision: 1 })]);
-  expect((await save(key, 'public value')).statusCode).toBe(409);
-  expect((await api.inject(appPath)).json().data).toEqual({});
-  const publish = await save(key, 'public value', 1);
-  expect(publish.statusCode, publish.body).toBe(200);
-  expect(publish.json().data).toMatchObject({ key, value: 'public value', revision: 2, published: true });
-  expect((await api.inject(appPath)).json().data).toEqual({ [key]: 'public value' });
+  const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
+  const apiUrl = process.env.TEST_DATABASE_API_URL;
+  if (!adminUrl || !apiUrl || [adminUrl, apiUrl].some(url => new URL(url).pathname !== new URL(databaseUrl!).pathname)) {
+    throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
+  }
+  const previousAdmin = new pg.Pool({ connectionString: adminUrl });
+  const previousApi = new pg.Pool({ connectionString: apiUrl });
+  try {
+    const columns = 'key, label, value, published, revision, updated_at';
+    const inserted = await previousAdmin.query(
+      `INSERT INTO app_configs (key, label, value, published) VALUES ($1,$2,$3::jsonb,true)
+       ON CONFLICT (key) DO UPDATE SET label=EXCLUDED.label, value=EXCLUDED.value, published=true,
+         deleted_at=NULL, revision=app_configs.revision+1, updated_at=now()
+       WHERE app_configs.deleted_at IS NOT NULL RETURNING ${columns}`, [key, '旧版', 'false']
+    );
+    expect(inserted.rows[0]).toMatchObject({ key, value: false, revision: 1 });
+    const updated = await previousAdmin.query(
+      `UPDATE app_configs SET label=$2, value=$3::jsonb, published=true,
+       revision=revision+1, updated_at=now() WHERE key=$1 AND revision=$4 AND deleted_at IS NULL RETURNING ${columns}`,
+      [key, '旧版', '0', 1]
+    );
+    expect(updated.rows[0]).toMatchObject({ key, value: 0, revision: 2 });
+    const legacy = await previousApi.query('SELECT key, value FROM app_configs WHERE published ORDER BY key');
+    expect(legacy.rows).toContainEqual({ key, value: 0 });
+    expect((await api.inject(appPath + '?keys=' + key)).json().data).toEqual({ [key]: 0 });
+    expect((await bind(key, await scalarTemplate(), { expectedRevision: 2 })).statusCode).toBe(200);
+    expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: 0 });
+  } finally {
+    await Promise.all([previousAdmin.end(), previousApi.end()]);
+  }
+});
+
+it('binds existing values once without changing their type, scope or publication state', async () => {
+  const id = await scalarTemplate();
+  const incompatible = await scalarTemplate('number');
+  const alwaysOn = await scalarTemplate('json', false);
+  for (const published of [true, false]) {
+    const key = published ? 'legacyPublic' : 'legacyHidden';
+    testKeys.add(key);
+    const value = { entries: [false, 0, null, '旧值'] };
+    await pool.query('INSERT INTO app_configs(key,value,published) VALUES($1,$2,$3)', [
+      key,
+      JSON.stringify(value),
+      published,
+    ]);
+    const current = async () => (await api.inject(appPath)).json().data[key];
+    expect(await current()).toEqual(published ? value : undefined);
+    expect((await bind(key, id)).statusCode).toBe(409);
+    expect((await bind(key, id, { expectedRevision: 2 })).statusCode).toBe(409);
+    expect((await bind(key, id, { expectedRevision: 1, accessScope: 'authenticated' })).statusCode).toBe(409);
+    expect((await bind(key, incompatible, { expectedRevision: 1 })).statusCode).toBe(400);
+    if (!published) expect((await bind(key, alwaysOn, { expectedRevision: 1 })).statusCode).toBe(400);
+    const result = await bind(key, id, { expectedRevision: 1 });
+    expect(result.statusCode, result.body).toBe(200);
+    expect((await bind(key, id, { expectedRevision: 2 })).statusCode).toBe(409);
+    const records = (await admin.inject({ url: adminPath + '/' + key + '/records', headers: auth })).json().data;
+    expect(records).toMatchObject({ revision: 2, published, rows: [{ enabled: published, data: { content: value } }] });
+    expect(await current()).toEqual(published ? value : undefined);
+    expect((await saveValue(key, 'public value', 2)).statusCode).toBe(200);
+    expect(await current()).toBe('public value');
+  }
+});
+
+it('binds an existing managed file without re-uploading it or changing its public URL', async () => {
+  const key = 'legacyDownload';
+  testKeys.add(key);
+  const route = appPath + '/files/' + key + '/' + randomUUID() + '.pdf';
+  const value = 'https://previous-api.test' + route;
+  const put = vi.spyOn(OSS.prototype, 'put').mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
+  await pool.query('INSERT INTO app_configs(key,value,published) VALUES($1,$2,true)', [key, JSON.stringify(value)]);
+  expect((await bind(key, await scalarTemplate('image'), { expectedRevision: 1 })).statusCode).toBe(400);
+  expect((await bind(key, await scalarTemplate('file'), { expectedRevision: 1 })).statusCode).toBe(200);
+  const read = await admin.inject({ url: adminPath + '/' + key + '/records', headers: auth });
+  expect(read.json().data).toMatchObject({ revision: 2, rows: [{ enabled: true, data: { content: value } }] });
+  expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: value });
+  expect((await api.inject(route)).statusCode).toBe(302);
+  expect(put).not.toHaveBeenCalled();
 });
 
 it('limits table privileges to the API and admin roles and retains a foreign-key-free business schema', async () => {
@@ -265,9 +529,259 @@ it('limits table privileges to the API and admin roles and retains a foreign-key
     CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE']) AS privilege
     WHERE has_table_privilege(role, 'public.app_configs', privilege) ORDER BY role, privilege`);
   expect(permissions.rows).toEqual([
-    { role: 'huahuo_admin', privilege: 'INSERT' }, { role: 'huahuo_admin', privilege: 'SELECT' },
-    { role: 'huahuo_admin', privilege: 'UPDATE' }, { role: 'huahuo_api', privilege: 'SELECT' },
+    { role: 'huahuo_admin', privilege: 'INSERT' },
+    { role: 'huahuo_admin', privilege: 'SELECT' },
+    { role: 'huahuo_admin', privilege: 'UPDATE' },
+    { role: 'huahuo_api', privilege: 'SELECT' },
   ]);
-  const foreignKeys = await pool.query("SELECT conname FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace");
+  const foreignKeys = await pool.query(
+    "SELECT conname FROM pg_constraint WHERE contype='f' AND connamespace='public'::regnamespace"
+  );
   expect(foreignKeys.rows).toEqual([]);
+});
+
+it('validates templates and atomically publishes only enabled, visible data in display order', async () => {
+  const key = 'demoBanners',
+    code = 'banner_' + randomUUID().slice(0, 8);
+  testKeys.add(key);
+  const url = '/admin/api/v1/app-config-templates/' + code;
+  const base = adminPath + '/' + key;
+  const definition = {
+    mode: 'list',
+    sortable: true,
+    publishable: true,
+    fields: [
+      { key: 'title', label: '标题', component: 'input', required: true, maxLength: 20 },
+      { key: 'image', label: '配图', component: 'image', required: true, allowExternalUrl: true },
+      { key: 'note', label: '内部说明', component: 'textarea', hidden: true },
+    ],
+  };
+  const input = { name: '轮播图', definition, revision: 0 };
+  const saveTemplate = (payload: object) => admin.inject({ method: 'PUT', url, headers: auth, payload });
+  expect(
+    (
+      await saveTemplate({
+        ...input,
+        definition: { ...definition, fields: [...definition.fields, definition.fields[0]] },
+      })
+    ).statusCode
+  ).toBe(400);
+  const created = await saveTemplate(input);
+  expect(created.statusCode, created.body).toBe(200);
+  const templateId = created.json().data.id;
+  const create = (accessScope: string) =>
+    admin.inject({
+      method: 'POST',
+      url: base + '/template',
+      headers: auth,
+      payload: { templateId, templateRevision: 1, label: '首页轮播图', accessScope },
+    });
+  expect((await create('public')).statusCode).toBe(200);
+  const save = (revision: number, rows: object[]) =>
+    admin.inject({ method: 'PUT', url: base + '/records', headers: auth, payload: { revision, rows } });
+  const a = {
+    id: randomUUID(),
+    enabled: true,
+    data: { title: '活动', image: 'https://example.org/a.jpg', note: '内部' },
+  };
+  const b = { id: randomUUID(), enabled: false, data: { title: '引导', image: 'https://example.org/b.jpg' } };
+  const snapshot = async () => (await api.inject(appPath)).json().data[key];
+  const publicPath = appPath + '/' + key;
+  try {
+    expect((await api.inject(publicPath)).statusCode).toBe(404);
+    expect((await save(1, [{ ...a, data: { title: 123 } }])).statusCode).toBe(400);
+    const first = await save(1, [a, b]);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(await snapshot()).toEqual([{ title: '活动', image: a.data.image }]);
+    expect((await api.inject(publicPath)).json().data).toEqual({ [key]: [{ title: '活动', image: a.data.image }] });
+    expect((await save(1, [])).statusCode).toBe(409);
+
+    expect((await save(2, [{ ...b, enabled: true }, a])).statusCode).toBe(200);
+    expect(await snapshot()).toEqual([b.data, { title: '活动', image: a.data.image }]);
+    expect((await api.inject(publicPath)).json().data).toEqual({ [key]: await snapshot() });
+    expect((await admin.inject({ method: 'DELETE', url, headers: auth, payload: { revision: 1 } })).statusCode).toBe(
+      409
+    );
+    expect(
+      (await admin.inject({ method: 'DELETE', url: base, headers: auth, payload: { expectedRevision: 3 } })).statusCode
+    ).toBe(200);
+    expect((await create('authenticated')).statusCode).toBe(200);
+    expect((await save(5, [a])).statusCode).toBe(200);
+    expect(await snapshot()).toBeUndefined();
+    const denied = await api.inject(publicPath);
+    expect(denied.statusCode).toBe(404);
+    expect(denied.json().error.code).toBe('APP_CONFIG_NOT_FOUND');
+    expect(denied.json()).not.toHaveProperty('data');
+    const privatePath = '/api/v1/app-config/' + key;
+    expect((await api.inject(privatePath)).statusCode).toBe(401);
+    const userId = await insertFixtureUser(pool);
+    try {
+      const headers = fixtureScopeHeaders(await insertFixtureSession(pool, userId));
+      expect((await api.inject({ url: publicPath, headers })).statusCode).toBe(404);
+      const authenticated = await api.inject({ url: privatePath, headers });
+      expect(authenticated.statusCode, authenticated.body).toBe(200);
+      expect(authenticated.json().data[key]).toEqual([{ title: a.data.title, image: a.data.image }]);
+    } finally {
+      await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
+      await pool.query('DELETE FROM users WHERE id=$1', [userId]);
+    }
+    expect(
+      (await admin.inject({ method: 'DELETE', url: base, headers: auth, payload: { expectedRevision: 6 } })).statusCode
+    ).toBe(200);
+    expect((await admin.inject({ method: 'DELETE', url, headers: auth, payload: { revision: 1 } })).statusCode).toBe(
+      200
+    );
+  } finally {
+    await pool.query('DELETE FROM app_config_items WHERE config_key=$1', [key]);
+    await pool.query('DELETE FROM app_config_templates WHERE id=$1', [templateId]);
+  }
+});
+
+it.each(['list', 'object'])(
+  'extends a bound %s template without rewriting existing rows or public data',
+  async (mode) => {
+    const key = 'icons_' + randomUUID().slice(0, 8);
+    const keys = [key, key + '_other'];
+    keys.forEach((k) => testKeys.add(k));
+    const templates = '/admin/api/v1/app-config-templates';
+    const url = templates + '/' + key;
+    const records = adminPath + '/' + key + '/records';
+    const title = { key: 'title', component: 'input', label: '名称', required: true };
+    const code = { key: 'code', component: 'input', label: '编码', required: true };
+    const badge = { key: 'badge', component: 'input', label: '角标', defaultValue: '新' };
+    const definition = { mode, publishable: true, sortable: mode === 'list' };
+    const update = (revision: number, fields: object[]) =>
+      admin.inject({
+        method: 'PUT',
+        url,
+        headers: auth,
+        payload: { name: '图标', revision, definition: { ...definition, fields } },
+      });
+    const list = async () => (await admin.inject({ url: templates, headers: auth })).json().data;
+    const snapshot = async () => (await api.inject(appPath + '/' + key)).json().data[key];
+    const saveRows = (revision: number, templateRevision: number, rows: object[]) =>
+      admin.inject({
+        method: 'PUT',
+        url: records,
+        headers: auth,
+        payload: { revision, templateRevision, rows },
+      });
+    const created = await update(0, [title]);
+    expect(created.statusCode, created.body).toBe(200);
+    const templateId = created.json().data.id;
+    try {
+      for (const k of keys) {
+        const binding = await admin.inject({
+          method: 'POST',
+          url: adminPath + '/' + k + '/template',
+          headers: auth,
+          payload: { label: k, templateId, templateRevision: 1, accessScope: 'public' },
+        });
+        expect(binding.statusCode, binding.body).toBe(200);
+      }
+      expect(await list()).toContainEqual(expect.objectContaining({ id: templateId, uses: 2, hasRecords: false }));
+      expect((await update(1, [title, code])).statusCode).toBe(200);
+      const row = { id: randomUUID(), enabled: false, data: { title: '首页', code: 'home' } };
+      expect((await saveRows(1, 2, [{ ...row, data: { title: '首页' } }])).statusCode).toBe(400);
+      expect((await saveRows(1, 2, [row])).statusCode).toBe(200);
+      expect(await list()).toContainEqual(expect.objectContaining({ id: templateId, uses: 2, hasRecords: true }));
+      const required = await update(2, [title, code, { ...badge, required: true }]);
+      expect(required.statusCode).toBe(409);
+      expect(required.json().error.code).toBe('APP_CONFIG_TEMPLATE_REQUIRED_FIELD');
+      for (const fields of [
+        [title],
+        [code, title],
+        [{ ...title, component: 'number' }, code],
+        [{ ...title, key: 'other' }, code],
+      ]) {
+        expect((await update(2, fields)).statusCode).toBe(409);
+      }
+      const enabled = { ...row, enabled: true };
+      expect((await saveRows(2, 2, [enabled])).statusCode).toBe(200);
+      const before = await snapshot();
+      expect(before).toEqual(mode === 'list' ? [row.data] : row.data);
+      const extended = [{ ...title, label: '标题' }, code, badge];
+      const added = await update(2, extended);
+      expect(added.statusCode, added.body).toBe(200);
+      expect(await snapshot()).toEqual(before);
+      expect((await update(2, extended)).statusCode).toBe(409);
+      const stale = await saveRows(3, 2, [enabled]);
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().error.code).toBe('APP_CONFIG_TEMPLATE_CHANGED');
+      const read = (await admin.inject({ url: records, headers: auth })).json().data;
+      expect(read).toMatchObject({
+        templateRevision: 3,
+        revision: 3,
+        definition: { fields: extended },
+        rows: [enabled],
+      });
+      expect(read.rows[0].data).not.toHaveProperty('badge');
+      const second = (await admin.inject({ url: adminPath + '/' + keys[1] + '/records', headers: auth })).json().data;
+      expect(second).toMatchObject({ templateRevision: 3, definition: { fields: extended }, rows: [] });
+      const data = { ...row.data, badge: '热门' };
+      expect((await saveRows(3, 3, [{ ...enabled, data }])).statusCode).toBe(200);
+      expect(await snapshot()).toEqual(mode === 'list' ? [data] : data);
+    } finally {
+      await pool.query('DELETE FROM app_config_items WHERE config_key=ANY($1::text[])', [keys]);
+      await pool.query('DELETE FROM app_configs WHERE key=ANY($1::text[])', [keys]);
+      await pool.query('DELETE FROM app_config_templates WHERE id=$1', [templateId]);
+    }
+  }
+);
+
+it.each(['scalar', 'object'])('preserves typed %s data and validates nested upload references', async (mode) => {
+  const key = 'demo_' + randomUUID().slice(0, 8);
+  testKeys.add(key);
+  const templatePath = '/admin/api/v1/app-config-templates/' + key;
+  const fields: object[] = [{ key: 'flag', component: 'switch', label: '展示', required: true }];
+  if (mode === 'object')
+    fields.push({ key: 'file', component: 'file', label: '附件', required: true, accept: ['pdf'] });
+  const template = await admin.inject({
+    method: 'PUT',
+    url: templatePath,
+    headers: auth,
+    payload: {
+      name: '试用',
+      revision: 0,
+      definition: { mode, publishable: true, sortable: false, fields },
+    },
+  });
+  expect(template.statusCode, template.body).toBe(200);
+  const templateId = template.json().data.id;
+  try {
+    const create = await admin.inject({
+      method: 'POST',
+      headers: auth,
+      url: adminPath + '/' + key + '/template',
+      payload: { label: '示例', accessScope: 'public', templateId, templateRevision: 1 },
+    });
+    expect(create.statusCode, create.body).toBe(200);
+    const id = randomUUID();
+    const url = adminPath + '/' + key + '/records';
+    const save = (revision: number, data: object, enabled = true) =>
+      admin.inject({ method: 'PUT', headers: auth, url, payload: { revision, rows: [{ id, data, enabled }] } });
+    const put = vi
+      .spyOn(OSS.prototype, 'put')
+      .mockResolvedValue({} as Awaited<ReturnType<InstanceType<typeof OSS>['put']>>);
+    const file = { filename: 'file.pdf', fileBase64: Buffer.from('fixture').toString('base64') };
+    expect((await save(1, { flag: 'false' })).statusCode).toBe(400);
+    if (mode === 'object')
+      expect((await save(1, { flag: false, file: { ...file, filename: 'file.exe' } })).statusCode).toBe(400);
+    const first = await save(1, mode === 'object' ? { flag: false, file } : { flag: false });
+    expect(first.statusCode, first.body).toBe(200);
+    const data = first.json().data.rows[0].data;
+    const read = async () => (await api.inject(appPath)).json().data[key];
+    expect(await read()).toEqual(mode === 'object' ? { flag: false, file: expect.any(String) } : false);
+    expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: await read() });
+    if (mode === 'object') expect((await api.inject(new URL(data.file).pathname)).statusCode).toBe(302);
+    expect((await save(2, data, false)).statusCode).toBe(200);
+    expect(await read()).toBeUndefined();
+    expect((await api.inject(appPath + '/' + key)).statusCode).toBe(404);
+    if (mode === 'object') expect((await api.inject(new URL(data.file).pathname)).statusCode).toBe(404);
+    expect(put).toHaveBeenCalledTimes(mode === 'object' ? 1 : 0);
+  } finally {
+    await pool.query('DELETE FROM app_config_items WHERE config_key=$1', [key]);
+    await pool.query('DELETE FROM app_configs WHERE key=$1', [key]);
+    await pool.query('DELETE FROM app_config_templates WHERE id=$1', [templateId]);
+  }
 });

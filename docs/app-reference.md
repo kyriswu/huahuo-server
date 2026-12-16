@@ -1,3 +1,9 @@
+## App 内容配置模板与首页轮播图（2026-12-16）
+
+只读核对本地 App `535fcb2`，工作区干净。`lib/features/home/data/cd_home_banner_repository.dart` 的 SHA-256 为 `d7b4e8125796742bca4377f3650a1ac41491fa4d31d90469dc478ba4bef14350`。首页继续通过 `GET /api/v1/home/banners` 解析 `data.items`。每项包含 HTTPS 图片地址 `img_url`、非空标题 `title`（最多 120 个字符）、跳转类型 `type` 和地址 `url`。App 检查 `h5` 与 HTTPS、`scheme` 与 App 内部协议的对应关系。
+
+第一期仅在本地管理台用这些字段演示模板。通用链接字段按允许的协议校验，尚未引入跨字段联动。复查 App 的 `lib/` 未找到 `app-config` 路径，新增的公开按键读取不改变现有首页轮播图的调用和数据。模板统一创建只涉及管理端。公开配置接口新增可选的 [`keys` 批量筛选参数](contract-compatibility.md)，不传参数、按单键路径读取和文件下载的行为均保持不变。
+
 ## 资产编辑与图片笔记轮播（2026-12-15）
 
 只读核对本地 App `535fcb2`，工作区干净。下列文件位于 `lib/features/home/`。
