@@ -1,28 +1,58 @@
-import { Type } from '@sinclair/typebox';
-import type { FastifyInstance } from 'fastify';
+import { Type, type Static } from '@sinclair/typebox';
+import type { FastifyInstance, onSendAsyncHookHandler } from 'fastify';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { DomainError } from '../../lib/domain-error.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Strict } from '../identity/schemas.js';
 import { appConfigKeyPattern, isAppConfigKey } from './constraints.js';
 import { configFilesPath, configObjectNamePattern } from './files.js';
-import { maxConfigFileBase64Length } from './file-limits.js';
-import { AppConfigItem, DeleteConfigBody, PublicConfig, SaveConfigBody, SaveConfigFileBody } from './model.js';
+import { AppConfigItem, DeleteConfigBody, PublicConfig } from './model.js';
+import { registerTemplateRoutes } from './template-routes.js';
 import type { AppConfigs } from './service.js';
 
+const keyParams = Type.Object({ key: Type.String({ pattern: appConfigKeyPattern }) }, Strict);
+const maxPublicKeys = 50;
+const publicConfigQuery = Type.Object({
+  keys: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
+    minItems: 1, maxItems: maxPublicKeys,
+    description: '配置键区分大小写。用英文逗号分隔或重复传 keys，合计最多 50 个键，重复键只返回一次。',
+  })),
+}, Strict);
+const cachePublicConfig: onSendAsyncHookHandler = async (_req, reply, payload) => {
+  if (reply.statusCode === 200) reply.header('Cache-Control', 'private, max-age=60');
+  return payload;
+};
+
 export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfigs) {
-  app.get('/app-config', {
-    onSend: async (_req, reply, payload) => {
-      if (reply.statusCode === 200) reply.header('Cache-Control', 'private, max-age=60');
-      return payload;
-    },
+  app.get<{ Querystring: Static<typeof publicConfigQuery> }>('/app-config', {
+    onSend: cachePublicConfig,
     schema: {
       summary: 'App 展示配置',
-      description: '登录前可读取。data 的每个字段名为已公开的配置键，字段值保留保存时的 JSON 类型。没有已公开配置时返回空对象。',
-      querystring: Type.Object({}, Strict),
+      description: '登录前可读取。不传 keys 时返回全部已发布的公开配置。传入 keys 时只返回匹配的公开配置，保留原始 JSON 类型，未命中任何键时返回空对象。',
+      querystring: publicConfigQuery,
       response: { 200: Envelope(PublicConfig), 400: ErrorSchema, 500: ErrorSchema, 503: ErrorSchema },
     },
-  }, async req => success(await configs.publicView(), req.id));
+  }, async req => {
+    const keys = req.query.keys?.flatMap(group => group.split(','));
+    if (keys && keys.length > maxPublicKeys) throw new DomainError(400, 'BAD_REQUEST');
+    if (keys && !keys.every(isAppConfigKey)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
+    return success(await configs.publicView(keys && [...new Set(keys)]), req.id);
+  });
+
+  app.get<{ Params: { key: string } }>('/app-config/:key', {
+    onSend: cachePublicConfig,
+    schema: {
+      summary: '按键读取公开的 App 展示配置',
+      description: '登录前可读取。data 只包含指定的配置键，值保留原始 JSON 类型。键不存在、未发布或需要登录时均返回 404。',
+      params: keyParams,
+      querystring: Type.Object({}, Strict),
+      response: { 200: Envelope(PublicConfig), 400: ErrorSchema, 404: ErrorSchema, 500: ErrorSchema, 503: ErrorSchema },
+    },
+  }, async req => {
+    const { key } = req.params;
+    if (!isAppConfigKey(key)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
+    return success(await configs.publicByKey(key), req.id);
+  });
 
   app.get<{ Params: { key: string; name: string } }>(configFilesPath + '/:key/:name', {
     schema: {
@@ -42,8 +72,8 @@ export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfig
 }
 
 export function registerAppConfigAdminRoutes(app: FastifyInstance, configs: AppConfigs, guard: AdminRouteGuard) {
+  registerTemplateRoutes(app, configs.templates, guard);
   const path = '/admin/api/v1/app-configs';
-  const params = Type.Object({ key: Type.String({ pattern: appConfigKeyPattern }) }, Strict);
   const mutationErrors = { 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema };
   app.get(path, {
     onRequest: guard.auth,
@@ -53,39 +83,6 @@ export function registerAppConfigAdminRoutes(app: FastifyInstance, configs: AppC
     },
   }, async req => success(await configs.listAdmin(guard.scope(req)), req.id));
 
-  app.put<{ Params: { key: string }; Body: SaveConfigBody }>(path + '/:key', {
-    onRequest: [guard.auth, guard.csrf],
-    preValidation: async req => {
-      if (!isAppConfigKey(req.params.key)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
-      // Preserve the raw JSON types before Fastify validates the body with coercion enabled.
-      if (!Number.isInteger(req.body?.expectedRevision) || !Object.hasOwn(req.body, 'value')
-        || req.body.label !== undefined && typeof req.body.label !== 'string') {
-        throw new DomainError(400, 'BAD_REQUEST');
-      }
-    },
-    schema: {
-      params, body: SaveConfigBody,
-      response: { 200: Envelope(AppConfigItem), ...mutationErrors },
-    },
-  }, async req => success(await configs.save(guard.scope(req), req.params.key, req.body, req.id), req.id));
-
-  app.put<{ Params: { key: string }; Body: SaveConfigFileBody }>(path + '/:key/file', {
-    onRequest: [guard.auth, guard.csrf],
-    bodyLimit: maxConfigFileBase64Length + 16 * 1024,
-    preValidation: async req => {
-      if (!isAppConfigKey(req.params.key)) throw new DomainError(400, 'APP_CONFIG_KEY_INVALID');
-      if (!Number.isInteger(req.body?.expectedRevision) || typeof req.body.filename !== 'string'
-        || typeof req.body.fileBase64 !== 'string' || (req.body.label !== undefined && typeof req.body.label !== 'string')) {
-        throw new DomainError(400, 'BAD_REQUEST');
-      }
-      if (req.body.fileBase64.length > maxConfigFileBase64Length) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
-    },
-    schema: {
-      params, body: SaveConfigFileBody,
-      response: { 200: Envelope(AppConfigItem), ...mutationErrors, 413: ErrorSchema, 502: ErrorSchema, 503: ErrorSchema },
-    },
-  }, async req => success(await configs.saveFile(guard.scope(req), req.params.key, req.body, req.id), req.id));
-
   app.delete<{ Params: { key: string }; Body: DeleteConfigBody }>(path + '/:key', {
     onRequest: [guard.auth, guard.csrf],
     preValidation: async req => {
@@ -93,7 +90,7 @@ export function registerAppConfigAdminRoutes(app: FastifyInstance, configs: AppC
       if (!Number.isInteger(req.body?.expectedRevision)) throw new DomainError(400, 'BAD_REQUEST');
     },
     schema: {
-      params, body: DeleteConfigBody,
+      params: keyParams, body: DeleteConfigBody,
       response: { 200: Envelope(Type.Object({ deleted: Type.Boolean() }, Strict)), ...mutationErrors },
     },
   }, async req => success(await configs.remove(guard.scope(req), req.params.key, req.body.expectedRevision, req.id), req.id));

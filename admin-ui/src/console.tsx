@@ -22,7 +22,7 @@ const pages = {
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'home-banners': { label: '首页轮播图', icon: 'image' },
-  'app-configs': { label: 'App 展示配置', icon: 'phone' },
+  'app-configs': { label: 'App 内容配置', icon: 'phone' },
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
   'asr-pods': { label: 'Pod 启动', icon: 'logs' },
   'document-parse-logs': { label: '文档解析', icon: 'logs' },
@@ -36,9 +36,9 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
-  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners', 'app-configs'] },
+  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
-  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'link-providers', 'ai-templates'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'link-providers', 'ai-templates'] },
 ] as const;
 
 const mobileCategories = [
@@ -252,7 +252,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
       </nav>
       <main id="admin-main" ref={content} tabIndex={-1} className="console-content"
         data-page={page} data-category={category.id}>
-        {(category.id === 'operations' || page === 'configuration' || page === 'link-providers') && groupItems.length > 1 &&
+        {(mobileCategory === 'operations' || mobileCategory === 'configuration') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
         {showAsrTabs &&
