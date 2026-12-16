@@ -1,5 +1,23 @@
 # Server 契约与阶段记录
 
+## App 内容配置模板（2026-12-16）
+
+公开配置在登录前支持全量、批量和单键读取。成功响应均允许客户端缓存 60 秒，托管文件保留固定下载地址。
+
+| 请求 | 返回行为 |
+| --- | --- |
+| `GET /api/v1/public/app-config` | 返回全部已发布的公开配置。 |
+| `GET /api/v1/public/app-config?keys=filter_icon_url,supportContact` | 返回匹配的公开配置。也支持 `?keys=filter_icon_url&keys=supportContact`。 |
+| `GET /api/v1/public/app-config/{key}` | 只返回指定键，键不可用时返回 404。 |
+
+批量读取用英文逗号分隔或重复传入 `keys`，合计最多 50 个键，按去重前计数。相同键只返回一次。未发布、已删除、需要登录或不存在的键会被省略，无匹配项时返回 200 和空对象 `data: {}`。空参数 `?keys=`、超过上限或未声明的参数返回 400 和 `BAD_REQUEST`。键名非法、保留键或逗号之间有空项时返回 400 和 `APP_CONFIG_KEY_INVALID`。已在 Apifox 花火AI 的 main 分支核对并更新[获取 App 展示配置](https://app.apifox.com/project/8965877/apis/api-545566493)，回读确认保留原有鉴权、响应结构和示例。
+
+例如调用 `GET /api/v1/public/app-config/supportContact`，响应中的 `data` 可以是 `{"supportContact":{"email":"help@example.com"}}`。配置键区分大小写，以英文字母开头，后续可包含英文字母、数字、下划线和短横线，最长 64 个字符。格式错误或保留键返回 400。单键路径中，键不存在、配置未发布、已删除或需要登录时均返回 404 和 `APP_CONFIG_NOT_FOUND`。已发布的 JSON 值 `null`、`false`、`0`、空字符串和空列表均按原类型返回 200。[公开配置路由](../src/modules/app-configs/routes.ts)
+
+模板配置创建时选择访问范围。登录后配置单独调用 `GET /api/v1/app-config/{key}`，只读取与路径中配置键匹配的已发布登录后配置。成功时 `data` 仅包含该键，例如 `{"data":{"homeBanners":[{"title":"灵感随手记","img_url":"https://example.com/banner.jpg","type":"h5","url":"https://example.com/inspiration"}]}}`（省略通用响应字段）。托管文件的签名地址有效期为 300 秒。缺少有效身份返回 401，配置不存在、尚未发布或属于公开范围返回 404。原首页轮播图接口及返回结构不变。
+
+单值保留 JSON 类型，单对象返回字段集合，列表按排序返回上架条目。隐藏字段只用于后台。首次创建未发布，列表保存后如无上架数据则返回空数组。单值或对象下架后该键停止发布。模板数据请求体上限为 16 MiB，单个文件上限为 5 MiB，每份列表最多 200 项。[模板接口](../src/modules/app-configs/template-routes.ts) · [字段规则](../src/modules/app-configs/template.ts)
+
 ## 直接上传纯图片（2026-12-14）
 
 直接上传的纯图片资产在 `ocrStatus=succeeded` 时已写回正文，不自动生成纲要。链接导入和手动纲要接口保持原行为。已核对 Apifox 项目 8965877 的 main 分支，更新[创建资产](https://app.apifox.com/project/8965877/apis/api-539018651)和[读取详情](https://app.apifox.com/project/8965877/apis/api-539018659)原有条目说明并回读。请求、响应结构、状态码与鉴权均未变。
@@ -24,7 +42,7 @@ App 展示配置改为 `GET /api/v1/public/app-config`。旧的 `/api/v1/app-con
 
 ## App 展示配置（2026-12-07）
 
-`GET /api/v1/public/app-config` 供登录前和登录后读取，无请求参数，无需用户令牌。成功返回 HTTP 200，客户端可以缓存 60 秒。初始 `data` 为 `{}`。运营人员在管理台自行新增配置，保存后填写的键就是 `data` 的属性名。值保留原始 JSON 类型。显示名称、版本和修改时间仅供后台使用。
+`GET /api/v1/public/app-config` 供登录前和登录后读取，无需用户令牌。不传参数时读取全部已发布的公开配置。成功返回 HTTP 200，客户端可以缓存 60 秒。初始 `data` 为 `{}`。运营人员在管理台自行新增配置，保存后填写的键就是 `data` 的属性名。值保留原始 JSON 类型。显示名称、版本和修改时间仅供后台使用。
 
 ```json
 {
@@ -39,13 +57,15 @@ App 展示配置改为 `GET /api/v1/public/app-config`。旧的 `/api/v1/app-con
 
 示例中的两个键都由运营人员创建。客户端按页面约定取键，并处理键缺失的情况。显式保存的 `false`、`0`、空字符串和 `null` 都会返回。错误请求沿用标准错误响应。 [Apifox 接口](https://app.apifox.com/project/8965877/apis/api-545566493)
 
-运营管理员和超级管理员可在「App 展示配置」中点击「新增配置」，填写配置键、可选显示名称和值。文本可直接填写，JSON 模式支持数值、布尔值、对象、数组和 `null`。首次保存要求键唯一，编辑时使用读取到的版本；重名新增与并发编辑冲突都返回 HTTP 409。 [服务端契约](../src/modules/app-configs/model.ts) · [管理台](../admin-ui/src/app-configs.tsx)
+运营管理员和超级管理员在「配置 → App 内容配置」中点击「新增配置」，选择模板、填写名称和配置键并确定访问范围。没有合适的模板时先在「模板管理」中新建。创建时验证模板 ID 和版本，首次保存数据后按配置的上架状态发布。文本、JSON、文件等都通过模板字段录入。重名新增与并发编辑冲突都返回 HTTP 409。[模板契约](../src/modules/app-configs/template-routes.ts) · [管理台](../admin-ui/src/app-configs.tsx)
 
-文件模式支持不超过 5 MiB 的图片或其他文件。保存成功后，App 在原配置键下收到公开 API 的固定文件地址字符串。使用该地址发送 GET 并跟随 HTTP 302 可读取 OSS 文件。缓存或保存地址时使用原始 URL，签名地址有效期为五分钟。更换文件或删除配置后，旧的固定地址返回 404。最新列表会省略已删除的键，客户端仍可能读到最长 60 秒的列表缓存。 [接口实现](../src/modules/app-configs/routes.ts)
+历史配置在绑定前保持原有读取行为。使用「绑定模板」选择与原值匹配的单值模板，嵌套对象或数组可用单值 JSON 字段，未发布的数据需使用支持上下架的模板。绑定时校验配置与模板版本，保留键、原值、访问范围和发布状态。已绑定的配置不能重复绑定。
+
+公开配置中的图片和文件字段支持不超过 5 MiB 的图片或其他文件。保存成功后，App 在原配置键下收到公开 API 的固定文件地址字符串。使用该地址发送 GET 并跟随 HTTP 302 可读取 OSS 文件。缓存或保存地址时使用原始 URL，签名地址有效期为五分钟。更换文件或删除配置后，旧的固定地址返回 404。最新列表会省略已删除的键，客户端仍可能读到最长 60 秒的列表缓存。 [接口实现](../src/modules/app-configs/routes.ts)
 
 同一配置可以用 JSON 保存版本号、更新说明和文件链接。文件地址可放在对象或数组的任意层级，字段名由 App 和运营约定，例如 `download` 或 `firmware.url`。完整链接须作为独立字符串值保存。文件入口按当前已发布配置中的配置键和文件 ID 匹配，域名变化不影响此项校验。 [文件引用检查](../src/modules/app-configs/files.ts)
 
-管理端写入私有 OSS 的 `<STORAGE_ALIYUN_OSS_KEY_PREFIX>/app-configs/<配置键>/`。Admin 和 API 使用同一桶、前缀和 `APP_PUBLIC_BASE_URL`。Admin 需要该前缀的对象写权限，API 签名身份需要读权限。JPEG、PNG 和 WebP 按图片内容类型保存，其余格式以附件下载。管理入口如有请求体大小限制，需允许最多 7 MiB 的上传请求以容纳 Base64 编码。 [文件保存](../src/modules/app-configs/files.ts)
+管理端写入私有 OSS 的 `<STORAGE_ALIYUN_OSS_KEY_PREFIX>/app-configs/<配置键>/`。Admin 和 API 使用同一桶、前缀和 `APP_PUBLIC_BASE_URL`。Admin 需要该前缀的对象写权限，API 签名身份需要读权限。JPEG、PNG 和 WebP 按图片内容类型保存，其余格式以附件下载。模板明细保存请求体上限为 16 MiB，包含 Base64 编码后的文件。 [文件保存](../src/modules/app-configs/files.ts)
 
 ## App 单设备登录与会话替换（2026-12-07）
 
