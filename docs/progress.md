@@ -1,3 +1,9 @@
+## App 内容配置展示和复制 OSS 地址（2026-12-16）
+
+已保存的图片和文件在列表及编辑页显示 OSS 原地址，编辑页另提供 1 小时临时访问链接。仅在管理端按字段返回地址，不改动原始记录、App 读取契约和存储权限。[后台控件](../admin-ui/src/config-fields.tsx) · [明细接口](../src/modules/app-configs/template-store.ts) · [集成测试](../tests/integration/app-configs.test.ts)
+
+CodeGraph 和源码核对管理端调用链。类型检查、Lint、构建、1,675 项单元及契约测试、65 项隔离集成测试通过。PostgreSQL、Redis 使用独立临时实例，OSS 使用替身。Chrome 通过打包后的后台与只读模拟数据验证图片及文件的原地址复制、临时链接复制、长地址换行和移除后隐藏，未连接真实 OSS。
+
 ## App 内容配置单文件上限调至 200 MiB（2026-12-16）
 
 管理后台图片和文件字段未设置上限时默认 200 MiB，保留模板中显式设置的小上限。已绑定模板可调高该值。后台按 4 MiB 分片上传大文件，显示进度并支持取消。保留 16 MiB 明细 JSON 限制，文件上传期间不占用配置写锁。App 读取和下载契约不变，未改动客户端和数据库结构。[后台上传](../admin-ui/src/config-api.ts) · [服务端校验](../src/modules/app-configs/uploads.ts) · [契约说明](contract-compatibility.md)

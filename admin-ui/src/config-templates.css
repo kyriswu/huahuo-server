@@ -104,6 +104,34 @@
   border-radius: 7px;
   object-fit: cover;
 }
+.config-oss-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  width: 240px;
+  font-size: var(--font-caption);
+}
+.config-oss-detail {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--canvas);
+  font-size: var(--font-caption);
+}
+.config-oss-detail > .inline-data {
+  align-items: start;
+}
+.config-oss-detail > .inline-data code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.config-oss-compact .inline-data-feedback,
+.config-oss-detail .inline-data-feedback {
+  flex-shrink: 0;
+}
 .config-json {
   max-height: 60vh;
   padding: 14px;
