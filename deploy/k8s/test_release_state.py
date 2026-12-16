@@ -165,6 +165,24 @@ class ReleaseStateTest(unittest.TestCase):
                 modified["compatibility"][key] = not modified["compatibility"][key]
                 prepare(modified)
 
+    def test_docling_pool_requires_drained_maintenance_plan(self):
+        candidate = plan(SERVICES[:-1], migrations=["0058_document_ack_single_pool.sql"])
+        candidate["id"] = "20261216-document-single-pool"
+        candidate["database"]["preflightSql"] = "scripts/release/changes/20261216-document-single-pool/preflight-db.sql"
+        candidate["rollout"] = {"mode": "maintenance"}
+        candidate["compatibility"] = {"database": False, "api": True, "tasks": False, "configuration": False}
+
+        def prepare(maintenance):
+            return release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True,
+                                   maintenance=maintenance)
+
+        with self.assertRaises(ValueError):
+            prepare(False)
+        self.assertEqual(prepare(True)["maintenanceMigrations"], [58])
+        candidate["database"].pop("preflightSql")
+        with self.assertRaises(ValueError):
+            prepare(True)
+
     def test_active_configuration_changes_cannot_target_an_unselected_service(self):
         for operation in ("add", "change", "remove"):
             with self.subTest(operation=operation):

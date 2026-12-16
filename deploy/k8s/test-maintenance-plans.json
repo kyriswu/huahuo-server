@@ -18,6 +18,16 @@
     "apiCompatible": true,
     "tasksCompatible": false,
     "configurationCompatible": false,
-    "migrations": ["0052_isolate_worker_queues.sql"]
+    "migrations": [
+      "0052_isolate_worker_queues.sql"
+    ]
+  },
+  "20261216-document-single-pool": {
+    "apiCompatible": true,
+    "tasksCompatible": false,
+    "configurationCompatible": false,
+    "migrations": [
+      "0058_document_ack_single_pool.sql"
+    ]
   }
 }
