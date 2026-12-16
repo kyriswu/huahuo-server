@@ -12,7 +12,8 @@
     "migrations": [
       "0056_chat_attachment_questions.sql",
       "0057_chat_execution_steps.sql",
-      "0058_app_config_templates.sql"
+      "0058_app_config_templates.sql",
+      "0059_retire_home_banners.sql"
     ],
     "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
     "compatibilityEvidence": {
@@ -20,8 +21,9 @@
     },
     "dataChange": {
       "mode": "none",
-      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。既有聊天和文档均无需回填。展示配置新增模板与明细表，原配置按公开范围读取，保留原值。"
-    }
+      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。既有聊天和文档均无需回填。展示配置新增模板与明细表，原配置按公开范围读取，保留原值。旧表 home_banners 仅在空表时移除，包含已下架或软删除记录时停止。"
+    },
+    "preflightSql": "scripts/release/changes/20261214-chat-attachment-steps/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
@@ -34,19 +36,20 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": false,
     "tasks": true,
     "configuration": true
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。Worker 按归属和版本读取 OSS 文档并提交 ACK Docling，API 校验回执和图片。两份聊天迁移覆盖四个数据库运行角色，H5 不变。新增模板管理和登录后按键读取。",
-    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。依次执行 0056、0057、0058，核对聊天约束、模板索引和列权限。按 Worker、Scheduler、API、Admin 顺序更新，验证聊天附件与步骤回读、PDF 导入和图片签名。所有 API 实例更新后才可创建登录后配置。",
-    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对在途解析请求和各角色镜像，使用兼容当前数据库和客户端的版本恢复。存在登录后配置时必须使用支持访问范围的 API 版本。",
+    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。Worker 按归属和版本读取 OSS 文档并提交 ACK Docling，API 校验回执和图片。两份聊天迁移覆盖四个数据库运行角色，H5 不变。新增模板管理和登录后按键读取。停用首页轮播图专用接口和旧管理页，移除空表 home_banners。",
+    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。确认旧版 API 与 Admin 全部退出，检查 home_banners 表为空。按账本依次执行待应用的 0056 至 0059，核对聊天约束、模板索引、列权限并确认旧表已移除。按 Worker、Scheduler、API、Admin 顺序更新，验证聊天附件与步骤回读、PDF 导入和图片签名。所有 API 实例更新后才可创建登录后配置。验证登录后按 homeBanner 取数。",
+    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对在途解析请求和各角色镜像，使用兼容当前数据库和客户端的版本恢复。存在登录后配置时必须使用支持访问范围的 API 版本。移除旧表后，回退版本必须已停用旧表所有读写。",
     "pendingPrerequisites": [
       "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",
-      "确认客户端已适配聊天附件和执行步骤，协调切换窗口。"
+      "确认客户端已适配聊天附件和执行步骤，协调切换窗口。",
+      "确认 App 已改用 homeBanner，先发布停用旧表读写的版本，核对所有实例、任务和回退版本均不再访问旧表。表非空时先确认历史数据处置方案。"
     ]
   },
   "smoke": "health"

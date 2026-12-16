@@ -1,3 +1,11 @@
+## 移除首页轮播图专用接口与旧表（2026-12-16）
+
+删除 `GET /api/v1/home/banners`、旧后台菜单和 `/admin/api/v1/home-banners` 的列表、写入及删除路由。Apifox 花火 AI 项目 main 分支已删除「首页轮播图列表」并回查旧路径。轮播图统一在「配置 → App 内容配置」维护。[App 源码核对](app-reference.md)显示现有客户端仍请求旧接口，发布前需切换到登录后的 [`GET /api/v1/app-config/homeBanner`](contract-compatibility.md#首页轮播图2026-12-16)，改读 `data.homeBanner` 并核对跳转类型。
+
+[0059](../migrations/0059_retire_home_banners.sql) 仅移除空表 `public.home_banners`。发布前须确认所有旧调用方已退出、回退版本不依赖旧表。预检先查全表，迁移在锁内再次检查，存在任何记录（含软删除）都会停止。保留旧迁移和 OSS 对象。本地独立预览库执行前旧表 0 行，0058 升到 0059 后确认旧表不存在、业务外键为零，配置、模板和明细三表内容摘要均未改变。未部署到远程环境。
+
+CodeGraph 与源码复核新旧入口。类型检查、Lint、构建、1,675 项单元与契约测试通过。临时 PostgreSQL 和 Redis 上 60 项集成测试通过，OSS 使用替身。演练从 0055 升至 0059，重跑无待执行项。覆盖[旧表删除与非空保护](../tests/integration/home-banners.test.ts)、[旧路由 404、OpenAPI 移除与登录后按键读取](../tests/integration/app-configs.test.ts)。本地预览 API 和 Admin 就绪检查均为 200，Chrome 已验证桌面和移动端菜单及旧书签回退。
+
 ## App 内容配置模板一期（2026-12-16）
 
 公开接口支持[批量读取指定配置](contract-compatibility.md)。`GET /api/v1/public/app-config?keys=filter_icon_url,supportContact` 与重复传 `keys` 均在数据库中一次筛选，只返回已发布且公开的匹配键。已复核调用方和 App 源码，更新并回读 Apifox 原条目。类型检查、相关文件 Lint、构建、1,675 项单元与契约测试、33 项隔离 PostgreSQL 和 Redis 集成测试通过。OSS 使用本地替身。预览 API 实测两种批量参数、部分命中、全部未命中、空参数、非法键、超量及原单键行为。
@@ -209,13 +217,13 @@ Node 26.11.0 下通过类型检查、Lint、构建及 1,288 项单元和契约�
 
 ## 首页轮播图（2026-11-30，本地验收）
 
-后台新增和编辑轮播图时可选择本地 JPEG、PNG 或 WebP，单张上限为 5 MiB。点击保存后，Admin 将图片写入配置的 OSS 桶，对象键为 `<配置前缀>/home-banners/<轮播图 ID>/<内容 SHA-256>.<扩展名>`。数据库沿用 `home_banners.img_url` 保存对象地址。后台列表直接展示完整缩略图，点击可在新标签页查看原图。手填的 HTTPS 图片使用原地址，上传到 OSS 的图片在后台和首页列表中都使用有效期一小时的签名链接。Admin 需要该目录的写权限，签名使用的 RAM 身份需要读权限。 [上传与签名](../src/modules/home-banners/images.ts) · [前端接口](https://app.apifox.com/project/8965877/apis/api-542739726)
+后台新增和编辑轮播图时可选择本地 JPEG、PNG 或 WebP，单张上限为 5 MiB。点击保存后，Admin 将图片写入配置的 OSS 桶，对象键为 `<配置前缀>/home-banners/<轮播图 ID>/<内容 SHA-256>.<扩展名>`。数据库沿用 `home_banners.img_url` 保存对象地址。后台列表直接展示完整缩略图，点击可在新标签页查看原图。手填的 HTTPS 图片使用原地址，上传到 OSS 的图片在后台和首页列表中都使用有效期一小时的签名链接。Admin 需要该目录的写权限，签名使用的 RAM 身份需要读权限。 旧实现见 `4962718b3a:src/modules/home-banners/images.ts`。原 Apifox 条目已于 2026-12-16 移除。
 
-本机 Admin 和 API 已更新，回环地址就绪检查通过，管理页面已加载选图控件，API 容器已验证本地签名。Chrome 通过模拟后台请求验证选图和替换，并在本机后台的实际 CSP 下，以模拟图片响应验证了签名图和手填外链的缩略图显示、打开原图及加载失败提示。真实隔离 PostgreSQL、Redis 集成使用 OSS 写入替身，覆盖图片字节、并发冲突和上传失败回滚。共 493 项集成测试通过、7 项跳过，1,235 项单元与契约测试通过。真实 OSS 写入仍待运营选图试用。 [集成测试](../tests/integration/home-banners.test.ts)
+本机 Admin 和 API 已更新，回环地址就绪检查通过，管理页面已加载选图控件，API 容器已验证本地签名。Chrome 通过模拟后台请求验证选图和替换，并在本机后台的实际 CSP 下，以模拟图片响应验证了签名图和手填外链的缩略图显示、打开原图及加载失败提示。真实隔离 PostgreSQL、Redis 集成使用 OSS 写入替身，覆盖图片字节、并发冲突和上传失败回滚。共 493 项集成测试通过、7 项跳过，1,235 项单元与契约测试通过。真实 OSS 写入仍待运营选图试用。 历史测试见 `4962718b3a:tests/integration/home-banners.test.ts`。
 
-管理后台「首页轮播图」支持运营管理员与超级管理员新增、替换图片 HTTPS 地址、调整排序和上下架。新建表单默认下架，排序值小的优先，同值时按固定 ID 升序展示。保存成功后，下一次首页列表请求读取已提交的数据。并发编辑同一版本会返回 409，写入与审计同事务完成。 [接口契约](contract-compatibility.md#首页轮播图2026-11-30)
+管理后台「首页轮播图」支持运营管理员与超级管理员新增、替换图片 HTTPS 地址、调整排序和上下架。新建表单默认下架，排序值小的优先，同值时按固定 ID 升序展示。保存成功后，下一次首页列表请求读取已提交的数据。并发编辑同一版本会返回 409，写入与审计同事务完成。 [现行接口契约](contract-compatibility.md#首页轮播图2026-12-16)
 
-追加 `0009_home_banners.sql`，新表初始为空，无存量回填。隔离 PostgreSQL、Redis 已验证从基线升级至 0009、重放无待执行项、上架列表索引、角色授权和零物理外键。集成测试 492 项通过、7 项跳过，含轮播图从后台写入到首页读取、并发冲突与鉴权的回归。Node 26.11.0 下类型检查、Lint、构建及 1,235 项单元与契约测试通过。Chrome 使用本地构建与模拟 API 验证了新增、换图、改排序、上下架。 [迁移](../migrations/0012_home_banners.sql) · [集成测试](../tests/integration/home-banners.test.ts)
+追加 `0009_home_banners.sql`，新表初始为空，无存量回填。隔离 PostgreSQL、Redis 已验证从基线升级至 0009、重放无待执行项、上架列表索引、角色授权和零物理外键。集成测试 492 项通过、7 项跳过，含轮播图从后台写入到首页读取、并发冲突与鉴权的回归。Node 26.11.0 下类型检查、Lint、构建及 1,235 项单元与契约测试通过。Chrome 使用本地构建与模拟 API 验证了新增、换图、改排序、上下架。 [迁移](../migrations/0012_home_banners.sql) · 历史测试见 `4962718b3a:tests/integration/home-banners.test.ts`。
 
 ## v0.2.0 录音卡（更新于 2026-12-01）
 

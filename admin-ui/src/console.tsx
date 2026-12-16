@@ -8,7 +8,6 @@ import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
 import { LinkProvidersPage } from './link-providers';
 import { ConfigurationPage } from './configuration';
-import { HomeBannersPage } from './home-banners';
 import { Icon } from './icons';
 import { TabStrip } from './navigation';
 import { RedemptionCodesPage } from './redemption-codes';
@@ -21,7 +20,6 @@ const pages = {
   'link-providers': { label: '三方平台配置', icon: 'settings' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
-  'home-banners': { label: '首页轮播图', icon: 'image' },
   'app-configs': { label: 'App 内容配置', icon: 'phone' },
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
   'asr-pods': { label: 'Pod 启动', icon: 'logs' },
@@ -36,7 +34,7 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
-  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'home-banners'] },
+  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'link-providers', 'ai-templates'] },
 ] as const;
@@ -85,7 +83,7 @@ function Sidebar({ page, modulePage, canManageCodes, userCount, onPageLinkClick 
   return <>
     <div className="sidebar-brand"><Brand /></div>
     <nav aria-label="后台分类" className="console-nav">
-      {categories.map(category => (
+      {categories.filter(category => category.pages.some(key => canOpenPage(key, canManageCodes))).map(category => (
         <section key={category.id} aria-label={category.label}>
           <h2>{category.label}</h2>
           {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => (
@@ -266,7 +264,6 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
-        {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
         {showAsrTabs && (

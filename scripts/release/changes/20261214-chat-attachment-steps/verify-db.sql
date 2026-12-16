@@ -38,4 +38,6 @@ SELECT 'app_config_template_relations',
     AND indexrelid=to_regclass('public.app_configs_template') AND indisvalid AND indisready)
   AND has_column_privilege('huahuo_api','public.app_configs','access_scope','SELECT')
   AND has_table_privilege('huahuo_admin','public.app_config_templates','INSERT')
-  AND has_table_privilege('huahuo_admin','public.app_config_items','UPDATE');
+  AND has_table_privilege('huahuo_admin','public.app_config_items','UPDATE')
+UNION ALL
+SELECT 'removed_home_banners', to_regclass('public.home_banners') IS NULL;

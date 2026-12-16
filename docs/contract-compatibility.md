@@ -14,9 +14,32 @@
 
 例如调用 `GET /api/v1/public/app-config/supportContact`，响应中的 `data` 可以是 `{"supportContact":{"email":"help@example.com"}}`。配置键区分大小写，以英文字母开头，后续可包含英文字母、数字、下划线和短横线，最长 64 个字符。格式错误或保留键返回 400。单键路径中，键不存在、配置未发布、已删除或需要登录时均返回 404 和 `APP_CONFIG_NOT_FOUND`。已发布的 JSON 值 `null`、`false`、`0`、空字符串和空列表均按原类型返回 200。[公开配置路由](../src/modules/app-configs/routes.ts)
 
-模板配置创建时选择访问范围。登录后配置单独调用 `GET /api/v1/app-config/{key}`，只读取与路径中配置键匹配的已发布登录后配置。成功时 `data` 仅包含该键，例如 `{"data":{"homeBanners":[{"title":"灵感随手记","img_url":"https://example.com/banner.jpg","type":"h5","url":"https://example.com/inspiration"}]}}`（省略通用响应字段）。托管文件的签名地址有效期为 300 秒。缺少有效身份返回 401，配置不存在、尚未发布或属于公开范围返回 404。原首页轮播图接口及返回结构不变。
+模板配置创建时选择访问范围。登录后配置单独调用 `GET /api/v1/app-config/{key}`，只读取与路径中配置键匹配的已发布登录后配置。成功时 `data` 仅包含该键。托管文件的签名地址有效期为 300 秒。缺少有效身份返回 401，配置不存在、尚未发布或属于公开范围返回 404。
 
 单值保留 JSON 类型，单对象返回字段集合，列表按排序返回上架条目。隐藏字段只用于后台。首次创建未发布，列表保存后如无上架数据则返回空数组。单值或对象下架后该键停止发布。模板数据请求体上限为 16 MiB，单个文件上限为 5 MiB，每份列表最多 200 项。[模板接口](../src/modules/app-configs/template-routes.ts) · [字段规则](../src/modules/app-configs/template.ts)
+
+## 首页轮播图（2026-12-16）
+
+首页轮播图由「配置 → App 内容配置」中的 `homeBanner` 提供。使用登录后的 `GET /api/v1/app-config/homeBanner`，携带 `Authorization: Bearer <accessToken>`，无需请求参数或请求体。键名区分大小写。按 `data.homeBanner` 顺序展示已上架条目，空数组时隐藏轮播位。托管图片的签名地址有效期为 300 秒，过期后重新读取配置。
+
+```json
+{
+  "success": true,
+  "data": {
+    "homeBanner": [
+      {
+        "img_url": "https://cdn.example.com/home/banner.jpg",
+        "title": "活动介绍",
+        "type": "h5",
+        "url": "https://example.com/event"
+      }
+    ]
+  },
+  "traceId": "4a243964-595b-4d16-a373-0424d4bed6c4"
+}
+```
+
+服务端不再注册旧的 `GET /api/v1/home/banners`，也不再输出该接口的 `data.items`。Apifox 已删除「首页轮播图列表」。旧后台菜单和管理接口同步移除，轮播图统一在「App 内容配置」维护。[登录后配置路由](../src/modules/app-configs/template-routes.ts) · [App 适配说明](app-reference.md#app-内容配置模板与首页轮播图2026-12-16)
 
 ## 直接上传纯图片（2026-12-14）
 
@@ -78,33 +101,6 @@ WWW-Authenticate: Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"
 ```
 
 `POST /api/v1/auth/refresh` 对被替换的会话也返回此 401 响应头，标准 JSON 错误体中 `error.code` 为 `AUTH_SESSION_REPLACED`。原会话在绝对有效期内可识别换机原因，包括它最后签发的访问令牌已过期的情形。正常过期、主动退出、无效凭据和同一安装重登沿用普通 401。旧版本已有多台设备登录的账号，在该账号的下一次成功 App 登录时收敛到一个安装。[登录](https://app.apifox.com/project/8965877/apis/api-532920379) · [刷新](https://app.apifox.com/project/8965877/apis/api-532920380) · [集成用例](../tests/integration/identity.test.ts)
-
-## 首页轮播图（2026-11-30）
-
-登录后请求 `GET /api/v1/home/banners`，无请求参数。沿用宿主入口鉴权与标准 JSON 响应，成功返回 HTTP 200。客户端按 `data.items` 的顺序展示，空数组时隐藏轮播位。每项含四个必填字段。
-
-```json
-{
-  "success": true,
-  "data": {
-    "items": [
-      {
-        "img_url": "https://cdn.example.com/home/dubai.jpg",
-        "title": "写一段独白",
-        "url": "huahuoai://dubai?title=123&subtitle=456",
-        "type": "scheme"
-      }
-    ]
-  },
-  "traceId": "4a243964-595b-4d16-a373-0424d4bed6c4"
-}
-```
-
-`img_url` 为 HTTPS 图片地址，`title` 为卡片标题。`type=scheme` 时，App 将 `url` 交给已注册的内部路由。`type=h5` 时，App 打开 `url` 指向的 HTTPS 网页。客户端可跳过暂未支持的类型。身份缺失或会话失效返回 401。 [路由](../src/modules/home-banners/routes.ts) · [App 源码参照](app-reference.md#首页轮播图2026-11-30)
-
-运营从本地上传的图片使用私有 OSS 对象。每次取列表时，`img_url` 提供有效期一小时的 HTTPS 签名链接。客户端使用完整 URL 加载图片，过期后重新获取列表。手工配置的 HTTPS 地址原样返回。
-
-运营确认删除轮播图后，管理端记录删除时间、停用展示并写入审计日志。下一次读取时，后台列表和 App 首页均排除该条目。删除请求核对当前版本，发生并发修改时返回 409，后台重新加载后可再操作。数据库保留原记录及版本，OSS 图片保留。
 
 ## v0.2.0 录音卡（2026-11-27，绑定契约更新于 2026-12-01）
 
