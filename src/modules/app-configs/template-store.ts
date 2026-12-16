@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import type { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
-import { rasterImageFormat } from '../../lib/raster-image.js';
 import { assertAdminSession, type AdminScope } from '../admin/service.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { isAppConfigKey } from './constraints.js';
-import { maxConfigFileBase64Length } from './file-limits.js';
-import { configObjectKey, configFilesPath, configObjectNamePattern, prepareConfigFile } from './files.js';
+import { configFileLimit } from './file-limits.js';
+import { ConfigUploads, type UploadInput } from './uploads.js';
+import { configObjectKey, configFilesPath, configObjectNamePattern, configOssUrl, prepareConfigFile } from './files.js';
 import { PUBLIC_API_PREFIX } from '../../http/public-api.js';
 import { configLabel, encodeConfigValue, type JsonValue } from './model.js';
 import {
@@ -55,7 +55,7 @@ function fieldShape(field: TemplateField) {
     protocol: field.protocol,
     allowExternalUrl: field.allowExternalUrl,
     accept: field.accept,
-    maxSizeMB: field.maxSizeMB,
+    maxSizeMB: field.component === 'file' || field.component === 'image' ? undefined : field.maxSizeMB,
   };
 }
 
@@ -65,6 +65,7 @@ function checkBoundDefinition(previous: Definition, next: Definition, hasRecords
     previous.mode !== next.mode ||
     previous.sortable !== next.sortable ||
     previous.publishable !== next.publishable ||
+    previous.fields.some((field, i) => next.fields[i] && configFileLimit(next.fields[i]) < configFileLimit(field)) ||
     !isDeepStrictEqual(previous.fields.map(fieldShape), next.fields.slice(0, boundary).map(fieldShape))
   ) {
     throw new DomainError(409, 'APP_CONFIG_TEMPLATE_IN_USE');
@@ -103,11 +104,35 @@ function project(d: Definition, rows: ConfigRecord[]): JsonValue {
 }
 
 export class TemplateStore {
+  readonly uploads: ConfigUploads;
+
   constructor(
     private readonly pool: pg.Pool,
     private readonly oss: AliyunOssStorageAdapter | undefined,
-    private readonly base: string
-  ) {}
+    private readonly base: string,
+    secret?: string
+  ) {
+    this.uploads = new ConfigUploads(oss, base, secret);
+  }
+
+  startUpload(scope: AdminScope, key: string, input: UploadInput) {
+    checkKey(key);
+    return transaction(this.pool, async (tx) => {
+      await assertAdminSession(tx, scope);
+      const { rows: [config] } = await tx.query<{ revision: number; templateRevision: number; definition: Definition }>(
+        `SELECT c.revision, t.revision AS "templateRevision", t.definition
+         FROM app_configs c JOIN app_config_templates t ON t.id=c.template_id
+         WHERE c.key=$1 AND c.deleted_at IS NULL`,
+        [key]
+      );
+      if (!config) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
+      if (config.revision !== input.revision) conflict();
+      if (config.templateRevision !== input.templateRevision) throw new DomainError(409, 'APP_CONFIG_TEMPLATE_CHANGED');
+      const field = config.definition.fields.find((f) => f.key === input.fieldKey);
+      if (!field) invalid();
+      return this.uploads.start(scope, key, input, field);
+    });
+  }
 
   list(scope: AdminScope) {
     return transaction(this.pool, async (tx) => {
@@ -314,19 +339,24 @@ export class TemplateStore {
         if (update.templateRevision !== undefined && config.templateRevision !== update.templateRevision) {
           throw new DomainError(409, 'APP_CONFIG_TEMPLATE_CHANGED');
         }
-        config.published = await this.replace(tx, key, definition, previous, update.rows);
+        config.published = await this.replace(tx, scope, key, config, previous, update.rows);
         config.revision++;
         await audit(tx, scope, 'app_config.update', key, config.revision, trace);
       }
       const rows = update?.rows ?? previous;
       for (const row of rows) {
         const previews: Record<string, string> = {};
+        const ossUrls: Record<string, string> = {};
         for (const field of definition.fields) {
           if (field.component !== 'image' && field.component !== 'file') continue;
           const name = managedFile(key, row.data[field.key] ?? null);
-          if (name && this.oss) previews[field.key] = await this.oss.signUrl(configObjectKey(key, name), 3600);
+          if (!name || !this.oss) continue;
+          const objectKey = configObjectKey(key, name);
+          ossUrls[field.key] = configOssUrl(this.oss, objectKey);
+          previews[field.key] = await this.oss.signUrl(objectKey, 3600);
         }
         row.previews = previews;
+        row.ossUrls = ossUrls;
       }
       const value = project(definition, rows);
       return {
@@ -340,7 +370,12 @@ export class TemplateStore {
     });
   }
 
-  private async replace(tx: pg.PoolClient, key: string, d: Definition, previous: ConfigRecord[], rows: ConfigRecord[]) {
+  private async replace(
+    tx: pg.PoolClient, scope: AdminScope, key: string,
+    config: { definition: Definition; revision: number; templateRevision: number },
+    previous: ConfigRecord[], rows: ConfigRecord[]
+  ) {
+    const { definition: d, revision, templateRevision } = config;
     if ((d.mode !== 'list' && rows.length > 1) || new Set(rows.map((r) => r.id)).size !== rows.length) invalid();
     const byId = new Map(previous.map((r) => [r.id, r]));
     if (d.mode === 'list' && !d.sortable) {
@@ -356,19 +391,13 @@ export class TemplateStore {
         const value = row.data[field.key];
         if (field.component === 'file' || field.component === 'image') {
           if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const { filename, fileBase64 } = value;
-            if (typeof filename !== 'string' || filename.length > 255 || typeof fileBase64 !== 'string') invalid();
-            if (fileBase64.length > maxConfigFileBase64Length) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
-            const bytes = Buffer.from(fileBase64, 'base64');
-            const format =
-              field.component === 'image' ? rasterImageFormat(bytes) : filename.split('.').pop()?.toLowerCase();
-            if (
-              !format ||
-              bytes.length > (field.maxSizeMB ?? 5) * 1024 * 1024 ||
-              (field.accept?.length && !field.accept.includes(format === 'jpeg' ? 'jpg' : format))
-            )
-              invalid();
-            const file = prepareConfigFile(this.oss, this.base, key, filename, fileBase64);
+            const { filename, fileBase64, uploadTicket } = value;
+            const target = { rowId: row.id, fieldKey: field.key, revision, templateRevision };
+            const file = uploadTicket !== undefined
+              ? this.uploads.prepare(scope, key, target, uploadTicket)
+              : typeof filename === 'string' && typeof fileBase64 === 'string'
+                ? prepareConfigFile(this.oss, this.base, key, field, filename, fileBase64)
+                : invalid();
             row.data[field.key] = file.url;
             uploads.push(file);
             continue;

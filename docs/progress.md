@@ -1,3 +1,15 @@
+## App 内容配置展示和复制 OSS 地址（2026-12-16）
+
+已保存的图片和文件在列表及编辑页显示 OSS 原地址，编辑页另提供 1 小时临时访问链接。仅在管理端按字段返回地址，不改动原始记录、App 读取契约和存储权限。[后台控件](../admin-ui/src/config-fields.tsx) · [明细接口](../src/modules/app-configs/template-store.ts) · [集成测试](../tests/integration/app-configs.test.ts)
+
+开发提交 `d713f0f` 通过 CodeGraph 和源码核对管理端调用链。开发分支验证结果如下。类型检查、Lint、构建、1,675 项单元及契约测试、65 项隔离集成测试通过。PostgreSQL、Redis 使用独立临时实例，OSS 使用替身。Chrome 通过打包后的后台与只读模拟数据验证图片及文件的原地址复制、临时链接复制、长地址换行和移除后隐藏，未连接真实 OSS。
+
+## App 内容配置单文件上限调至 200 MiB（2026-12-16）
+
+由开发提交 `5716f7d` 移入后台上传改动。图片和文件默认上限为 200 MiB，保留字段中已指定的小上限，已绑定的模板允许调高上限。大文件按 4 MiB 分片传输，支持进度和取消。服务端校验会话、字段、分片及版本后合并 OSS 对象。明细 JSON 仍限制为 16 MiB。App 读取接口、既有文件地址、数据库结构、环境变量与队列不变。[上传实现](../src/modules/app-configs/uploads.ts) · [契约说明](contract-compatibility.md) · [测试](../tests/integration/app-configs.test.ts)
+
+按测试发布回执 `d7ec773` 准备，仅切换 Admin。该版本相对上一次核对的 59 条迁移未变。开发分支使用独立 PostgreSQL 和 Redis，OSS 为替身，覆盖 200 MiB 整、超出 1 字节、WebP 文件头、取消后重试和失败回滚。真实 OSS 读写留待测试环境试传。
+
 ## 测试环境停用首页轮播图专用接口（2026-12-16）
 
 从开发提交 `470b256` 移入 API 和后台停用代码。移除 `GET /api/v1/home/banners`、专用管理页面和后台读写接口。Apifox 已删除旧条目。[配置接口](contract-compatibility.md#首页轮播图2026-12-16)使用登录后的 `GET /api/v1/app-config/homeBanner` 和 `data.homeBanner`。[App 源码核对](app-reference.md)显示旧版仍会访问已停用路径，首次请求出错时不展示轮播，刷新失败时沿用已加载内容。旧地址返回 404，新地址的鉴权和响应由[集成测试](../tests/integration/app-configs.test.ts)覆盖。

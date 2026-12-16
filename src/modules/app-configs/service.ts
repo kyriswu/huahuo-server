@@ -17,9 +17,9 @@ export class AppConfigs {
   readonly templates: TemplateStore;
   private readonly oss?: AliyunOssStorageAdapter;
 
-  constructor(private readonly pool: pg.Pool, config: Pick<AppConfig, 'storageAliyunOss' | 'appPublicBaseUrl'>) {
+  constructor(private readonly pool: pg.Pool, config: Pick<AppConfig, 'storageAliyunOss' | 'appPublicBaseUrl' | 'adminSessionSecret'>) {
     if (config.storageAliyunOss) this.oss = new AliyunOssStorageAdapter(config.storageAliyunOss);
-    this.templates = new TemplateStore(pool, this.oss, config.appPublicBaseUrl);
+    this.templates = new TemplateStore(pool, this.oss, config.appPublicBaseUrl, config.adminSessionSecret);
   }
 
   async publicView(keys?: readonly string[]) {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261216-chat-attachments",
-  "baseRevision": "d7ec773153b90f7a23c99a5a118b88c8c2f6fcee",
+  "baseRevision": "91725494e31d2667cb80fb0cce40b8dd705d3d32",
   "services": [
     "worker",
     "scheduler",
