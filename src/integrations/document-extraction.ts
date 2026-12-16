@@ -104,9 +104,8 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
   return rewritten ?? value as ExtractionResponse;
 }
 
-// Docling accepts the original as a multipart file. Stream it from pinned storage
-// and send the per-request options to enable OCR for standalone images only.
-export interface NativeDocumentOptions { ocrEnabled?: boolean; }
+// Docling accepts the original as a multipart file streamed from pinned storage.
+export interface NativeDocumentOptions { ocrEnabled?: boolean; nativeFastPath?: boolean; }
 
 function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
   headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
@@ -115,6 +114,7 @@ function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContex
   const fields: Record<string,string> = {
     file_contexts:JSON.stringify(contexts),config:JSON.stringify({
       ocr_enabled:options?.ocrEnabled ?? file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages,
+      ...(options?.nativeFastPath ? {native_fast_path:true} : {}),
     }),
   };
   if (callbackUrl) fields.callback_url=callbackUrl;

@@ -61,13 +61,16 @@ export class TextIngestionService {
   private async schedule(tx: pg.PoolClient, scope: Scope, row: TextJobRow, taskId: string,
     snapshot = fileProcessingSnapshot(this.config, 'markdown')): Promise<void> {
     const needsParser = row.source_type === TextIngestionSourceType.FILE_UPLOAD && row.raw_content === null && snapshot.parser;
+    const owned = needsParser && row.origin_resource_uri &&
+      ownedObjectKey(row.origin_resource_uri, this.config) === needsParser.sourceResourceId;
     const inputId = randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',
       [inputId, scope.userId, row.workspace_id, JSON.stringify({ jobId: row.id, snapshot })]);
     await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
       VALUES($1,$2,$3,'text.ingest',$8,$4,'queued',$5,$6,$7)`,
     [taskId, scope.userId, row.workspace_id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
-      needsParser ? configuredDocumentAck(this.config.processingNodes)?.queueId : null, row.raw_content === null ? 'extraction' : 'indexing']);
+      needsParser && !owned ? configuredDocumentAck(this.config.processingNodes)?.queueId : null,
+      row.raw_content === null ? 'extraction' : 'indexing']);
     await enqueueIntent(tx, taskId); await event(tx, taskId);
   }
   /** The normalizer already locked and authorized these images in this transaction. */

@@ -78,6 +78,19 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   });
   expect(inputImages(result.results[0]!.content).map(image=>image.kind)).toEqual(['kbimage']);
  });
+ it('enables regional OCR and the page preflight for a PDF sent to ACK Docling',async()=>{
+  const fetch=vi.fn<typeof globalThis.fetch>(async(input,init)=>{
+   const form=await new Request(input,init).formData();
+   expect(JSON.parse(String(form.get('config')))).toEqual({
+    ocr_enabled:true,export_images:false,native_fast_path:true,
+   });
+   return json(sampleExtraction());
+  });
+  await new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,{
+   ...hooks(),openOriginal:async()=>Readable.from(['%PDF-fixture']),nativeOptions:{ocrEnabled:true,nativeFastPath:true},
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+ });
  it('omits config when using the parser service defaults',async()=>{
   const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(sampleExtraction()));
   await new DocumentExtractionClient(createDocumentExtractionConfig('sync',null),fetch).extract(files,ctx,hooks());

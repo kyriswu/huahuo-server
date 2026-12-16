@@ -1,4 +1,4 @@
-import { configuredDocumentAck } from '../../config/processing-nodes.js';
+import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import {resolveTraceId} from '../../lib/trace.js';
@@ -143,7 +143,8 @@ export class RagIngestionRepository {
       await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
         VALUES($1,$2,$3,'rag.document-ingest','extraction',$4,'queued',$5,$6,$7)`,
       [taskId, scope.userId, workspace.id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
-        configuredDocumentAck(this.appConfig.processingNodes)?.queueId]);
+        initialDocumentQueue(this.appConfig,sourceResource ? normalized : undefined,
+          sourceResource ? Number(sourceResource.size_bytes) : undefined)]);
       await enqueueIntent(tx, taskId);
       await event(tx, taskId);
       return { jobId: taskId, documentVersionId: versionId, status: 'RECEIVED', reused: false };

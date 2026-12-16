@@ -1,4 +1,5 @@
 import {DOCUMENT_CANONICAL_MAX_BYTES} from '../../config/document-extraction.js';
+import {configuredDocumentAck} from '../../config/processing-nodes.js';
 import type pg from 'pg';
 import { Readable } from 'node:stream';
 import {createHash} from 'node:crypto';
@@ -23,21 +24,41 @@ import {decodeDocumentReference,encodeDocumentReference,type DocumentParseState 
 import {ownedObjectKey} from '../storage/object-locator.js';
 import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 import { deferParserAttempt } from './parser-task-continuation.js';
+import {lightweightFormat, probeDocument} from './lightweight-document.js';
+import {currentApplicationMetrics, observeTaskMetrics, type DocumentStage} from '../../plugins/metrics.js';
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
   requestId:string; fingerprint:string;
   configHash:string;
+  provider:'local'|'xberg';
 }
 interface NativeOriginal {
   options?: NativeDocumentOptions;
   validate?(): Promise<void>;
   validateContent?(): Promise<void>;
   canSubmit?(tx: pg.PoolClient): Promise<boolean>;
-  open(): Promise<Readable>;
+  sizeBytes?: number;
+  open(signal?: AbortSignal): Promise<Readable>;
   save(tx: pg.PoolClient, content: string, document: ExtractionResponse['results'][number]): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
-type SubmissionSource = DocumentSource & { open?: () => Promise<Readable> };
+type SubmissionSource = DocumentSource & { sizeBytes?: number; open?: (signal?: AbortSignal) => Promise<Readable> };
+const documentStage = (stage: DocumentStage, seconds: number) =>
+  observeTaskMetrics(currentApplicationMetrics(), metrics => metrics.recordDocumentStage?.(stage, seconds));
+
+function observeDocling(document: ExtractionDocument) {
+  const additional = (document.metadata as { additional?: { engine?: unknown; metrics?: Record<string, unknown> } } | undefined)?.additional;
+  if (additional?.engine !== 'docling-cpu') return;
+  const metrics = additional.metrics;
+  const pairs = [
+    ['job_queue', metrics?.job_queue_seconds],
+    ['chunk_queue_max', metrics?.chunk_queue_max_seconds],
+    ['parse_wall', metrics?.parse_wall_seconds],
+    ['pipeline_total', (metrics?.pipeline_seconds as {pipeline_total?: unknown} | undefined)?.pipeline_total],
+    ['image_publish', metrics?.publish_wall_seconds],
+  ] as const;
+  for (const [stage, seconds] of pairs) if (typeof seconds === 'number') documentStage(stage, seconds);
+}
 export class ManagedExtractionError extends Error {constructor(readonly code:string,readonly retryable=false){super(code);}}
 function decode(value:string|null|undefined):ParseState|undefined{
   try{return decodeDocumentReference(value??null);}catch{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STATE_INVALID');}
@@ -119,11 +140,12 @@ export class ManagedDocumentExtractor {
     if(saved.sha256!==hash)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_ARTIFACT_CHANGED');
   }
   async acknowledgeCompleted(a:Attempt){
-    const state=await this.state(a);if(state?.phase!=='complete')return;
+    const state=await this.state(a);if(state?.phase!=='complete'||state.local)return;
     try{await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint});}
     catch(error){if(!(error instanceof ParserMachineError&&['DOCUMENT_PARSER_LEASE_LOST','DOCUMENT_PARSER_NOT_UNCERTAIN'].includes(error.code)))throw error;}
   }
   private async releaseAssignment(tx:pg.PoolClient,state:ParseState){
+    if(state.local)return;
     try{return await this.nodes.acknowledgeSettled({requestId:state.requestId,fingerprint:state.fingerprint},tx);}
     catch(error){if(!(error instanceof DomainError&&error.code==='PROCESSING_ASSIGNMENT_MISSING'))throw error;}
   }
@@ -288,7 +310,7 @@ export class ManagedDocumentExtractor {
     const key=ownedObjectKey(source.url,this.config);
     if(key===undefined)return source;
     if(key!==snapshot.sourceResourceId)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_MISMATCH');
-    const row=(await this.pool.query<{file_name:string;mime_type:string;object_key:string;object_version:string;storage_driver:string;storage_bucket:string}>(`SELECT r.file_name,r.mime_type,r.object_key,r.object_version,r.storage_driver,r.storage_bucket
+    const row=(await this.pool.query<{file_name:string;mime_type:string;object_key:string;object_version:string;storage_driver:string;storage_bucket:string;size_bytes:string}>(`SELECT r.file_name,r.mime_type,r.object_key,r.object_version,r.storage_driver,r.storage_bucket,r.size_bytes
       FROM resources r JOIN workspaces w ON w.id=$3 AND w.user_id=r.user_id AND w.state='ready'
       WHERE r.resource_id=$1 AND r.user_id=$2 AND r.status='ready'`,[snapshot.sourceResourceId,a.task.user_id,a.task.workspace_id])).rows[0];
     if(!row||row.object_key!==key||row.storage_driver!=='aliyun-oss'||row.storage_bucket!==this.config.storageAliyunOss?.bucket)
@@ -296,8 +318,8 @@ export class ManagedDocumentExtractor {
     const version=row.object_version.startsWith('oss-version:')?row.object_version.slice('oss-version:'.length):null;
     const versions=new URL(source.url).searchParams.getAll('versionId');
     if(version?versions.length!==1||versions[0]!==version:versions.length!==0)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_MISMATCH');
-    if(streamOwned)return {url:source.url,fileName:row.file_name,mimeType:row.mime_type,
-      open:()=>this.storage.read(row.object_key,undefined,row.object_version,a.signal)};
+    if(streamOwned)return {url:source.url,fileName:row.file_name,mimeType:row.mime_type,sizeBytes:Number(row.size_bytes),
+      open:signal=>this.storage.read(row.object_key,undefined,row.object_version,signal ?? a.signal)};
     if(!this.storage.signUrl)throw new ManagedExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE');
     const url=await this.storage.signUrl(row.object_key,3600,{version:row.object_version});
     return {url,fileName:row.file_name,mimeType:row.mime_type};
@@ -344,8 +366,6 @@ export class ManagedDocumentExtractor {
       throw error;
     }
     const state:ParseState=resume||previous?.phase==='bound'?previous!:{phase:'bound',requestId:`${a.task.id}:parse:${a.attempt}`,fingerprint,startedAt:Date.now(),...(previous?.phase==='failed'?{retryFrom:previous.requestId}:{})};
-    // Existing bound attempts keep their request identity and any assignment.
-    if(!resume&&previous?.phase!=='bound')await this.setState(a,state);
     let providerFailure:DocumentExtractionError|undefined;
     let businessFailure: ReturnType<typeof preparationFailure>;
     const saveOutput = async (save: () => Promise<void>) => {
@@ -355,6 +375,72 @@ export class ManagedDocumentExtractor {
         throw error;
       }
     };
+    const persist = async (response: ExtractionResponse, configHash: string, local: boolean) => {
+      const began = performance.now();
+      const content = response.results[0]!.content;
+      const finish = async (tx:pg.PoolClient, save: () => Promise<void>, artifacts?: Pick<SavedExtraction,'canonicalUri'|'artifactUri'|'manifestUri'>) => {
+        const task = await this.fence(tx,a);
+        if (local && (task.cancel_requested_at || a.signal?.aborted ||
+            (original?.canSubmit && !await original.canSubmit(tx))))
+          throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
+        await saveOutput(save);
+        await this.saveState(tx,a,{...state,phase:'complete',...artifacts,...(local?{local:true}:{})});
+        if (!local) await this.callbacks.consume(tx,state.requestId);
+      };
+      if (typeof output !== 'function') {
+        await transaction(this.pool,tx=>finish(tx,()=>output.save(tx,content,response.results[0]!)));
+        documentStage('write_back',(performance.now()-began)/1000);
+        return;
+      }
+      const contentHash=digest(content),raw=JSON.stringify(response),rawHash=digest(raw);
+      const prefix=`extractions/${snapshot.sourceResourceId}/${snapshot.parseRunId}`;
+      const canonicalUri=`${prefix}/${contentHash}.md`,artifactUri=`${prefix}/${rawHash}.json.gz`,manifestUri=`${prefix}/${rawHash}.assets.json`;
+      await this.put(canonicalUri,content,'text/markdown');await this.put(artifactUri,await promisify(gzip)(Buffer.from(raw)),'application/gzip');
+      await this.put(manifestUri,JSON.stringify((response.results[0] as ExtractionDocument).kb.uploaded_resources),'application/json');
+      const saved:SavedExtraction={response,content,contentHash,canonicalUri,artifactUri,manifestUri,
+        requestId:state.requestId,fingerprint,configHash,provider:local?'local':'xberg'};
+      await transaction(this.pool,tx=>finish(tx,()=>output(tx,saved),{canonicalUri,artifactUri,manifestUri}));
+      documentStage('write_back',(performance.now()-began)/1000);
+      return saved;
+    };
+    // An existing remote receipt must finish on its original route. A fresh
+    // owned upload may be completed without creating a parser assignment.
+    if (!previous && configuredDocumentAck(this.config.processingNodes)) {
+      const candidate = original ? { ...source, open: original.open, sizeBytes: original.sizeBytes }
+        : await this.submissionSource(a,source,snapshot,true);
+      const format = lightweightFormat(candidate);
+      if (format && candidate.open) {
+        const began = performance.now();
+        const result = await probeDocument(format,candidate.open,candidate.sizeBytes,a.signal);
+        documentStage('probe',(performance.now()-began)/1000);
+        observeTaskMetrics(currentApplicationMetrics(), metrics => metrics.recordDocumentProbe?.(result.reason));
+        if (result.reason === 'extracted') {
+          await original?.validate?.();
+          // The lightweight reader verifies the PDF signature. The caller's
+          // canSubmit check still fences changes to a chat's pinned original.
+          const content = format === 'pdf' ? result.pages.join('\n\n')+'\n' : result.pages[0]!;
+          const resultDocument: ExtractionDocument = {
+            input_index:0, source_resource_id:snapshot.sourceResourceId, parse_run_id:snapshot.parseRunId,
+            content, content_format:'kb-markdown-v1', mime_type:format==='pdf'?'application/pdf':candidate.mimeType, extraction_method:'native',
+            pages:result.pages.map((text,index)=>({page_number:index+1,content:text})), tables:[], images:[],
+            metadata:{additional:{engine:'server-lightweight'},pages:{total_count:result.pages.length,returned_count:result.pages.length}},
+            kb:{version:1,uploaded_resources:[]},
+          };
+          try {
+            return await persist({summary:{inputs:1,results:1,errors:0},results:[resultDocument],errors:[]},
+              digest('server-lightweight-v1'),true);
+          } catch(error) {
+            throw businessFailure ?? preparationFailure(error) ?? error;
+          }
+        }
+        if (a.signal?.aborted) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
+      }
+    }
+    // Existing bound attempts keep their request identity and any assignment.
+    if(!resume&&previous?.phase!=='bound') {
+      state.startedAt = Date.now();
+      await this.setState(a,state);
+    }
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
         const extraction=nodeDocumentConfig(node);
         // The ACK Docling service accepts file bytes. Keep signed URI transport for other providers.
@@ -372,6 +458,7 @@ export class ManagedDocumentExtractor {
           }else{
           if(!context)throw new ManagedExtractionError('DOCUMENT_CALLBACK_RESULT_MISSING');
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
+          if(!resume&&state.startedAt!==undefined)documentStage('node_admission',(Date.now()-state.startedAt)/1000);
           let requestSource:SubmissionSource=source;
           if(!resume)try{
             if(original)await original.validateContent?.();
@@ -381,12 +468,15 @@ export class ManagedDocumentExtractor {
             throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
           }
           const prepared=await transaction(this.pool,async tx=>{await this.fence(tx,a);return this.callbacks.prepare(tx,{requestId:state.requestId,fingerprint,taskId:a.task.id,contexts,timeoutMs:extraction.timeoutMs,maxResponseBytes:extraction.maxResponseBytes});});
+          const nativeOptions = node.ackPool && lightweightFormat(requestSource)==='pdf'
+            ? { ...original?.options, ocrEnabled: original?.options?.ocrEnabled ?? true, nativeFastPath: true }
+            : original?.options;
           response=await new DocumentExtractionClient(extraction,this.fetchImpl).extract([{
             ...requestSource,
             source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId,
           }],context,{
             openOriginal:original?.open ?? requestSource.open,
-            nativeOptions:original?.options,
+            nativeOptions,
             exportImages:streamOwned ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
@@ -428,28 +518,8 @@ export class ManagedDocumentExtractor {
           if(response.summary.errors||response.results.length!==1)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED','settled',true);
           if(Buffer.byteLength(response.results[0]!.content)>DOCUMENT_CANONICAL_MAX_BYTES)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CONTENT_TOO_LARGE','settled');
         }catch(error){if(error instanceof DocumentExtractionError)providerFailure=error;throw error;}
-        const content=response.results[0]!.content;
-        if (typeof output!=='function') {
-          await transaction(this.pool,async tx=>{
-            await this.fence(tx,a);
-            await saveOutput(()=>output.save(tx,content,response.results[0]!));
-            await this.saveState(tx,a,{...state,phase:'complete'});
-            await this.callbacks.consume(tx,state.requestId);
-          });
-          return;
-        }
-        const contentHash=digest(content),raw=JSON.stringify(response),rawHash=digest(raw);
-        const prefix=`extractions/${snapshot.sourceResourceId}/${snapshot.parseRunId}`;
-        const canonicalUri=`${prefix}/${contentHash}.md`,artifactUri=`${prefix}/${rawHash}.json.gz`,manifestUri=`${prefix}/${rawHash}.assets.json`;
-        await this.put(canonicalUri,content,'text/markdown');await this.put(artifactUri,await promisify(gzip)(Buffer.from(raw)),'application/gzip');
-        await this.put(manifestUri,JSON.stringify((response.results[0] as ExtractionDocument).kb.uploaded_resources),'application/json');
-        const saved:SavedExtraction={response,content,contentHash,canonicalUri,artifactUri,manifestUri,requestId:state.requestId,fingerprint,configHash:extraction.configHash};
-        await transaction(this.pool,async tx=>{
-          await this.fence(tx,a);await saveOutput(()=>output(tx,saved));
-          await this.saveState(tx,a,{...state,phase:'complete',canonicalUri,artifactUri,manifestUri});
-          await this.callbacks.consume(tx,state.requestId);
-        });
-        return saved;
+        observeDocling(response.results[0] as ExtractionDocument);
+        return persist(response,extraction.configHash,false);
     };
     try{
       if(resume&&externalInbox?.terminal_state&&!externalInbox.consumed){

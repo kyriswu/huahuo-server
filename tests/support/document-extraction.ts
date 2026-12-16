@@ -2,6 +2,31 @@ import type {ExtractionResponse,FileContext} from '../../src/integrations/docume
 import {createHash} from 'node:crypto';
 export const sampleContext:FileContext={source_resource_id:'5fc9971b-a472-530c-b97c-eb8813abf8d2',parse_run_id:'d886ed0c-9b25-4587-b313-6cee3ddc2f23'};
 export const sampleImage='998d9ecb-45d2-5624-a050-9cfcadf99ae6';
+
+/** A small PDF with real operators, fonts and page offsets. */
+export function samplePdf(streams: readonly string[]): Buffer {
+ const nodes = [
+  '<< /Type /Catalog /Pages 2 0 R >>',
+  '<< /Type /Pages /Count ' + streams.length + ' /Kids [' + streams.map((_, i) => (4 + i * 2) + ' 0 R').join(' ') + '] >>',
+  '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ...streams.flatMap((stream, i) => [
+   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ' + (5 + i * 2) + ' 0 R >>',
+   '<< /Length ' + Buffer.byteLength(stream) + ' >>\nstream\n' + stream + '\nendstream',
+  ]),
+ ];
+ let pdf = '%PDF-1.7\n';
+ const offsets: number[] = [];
+ for (const [index, node] of nodes.entries()) {
+  offsets.push(Buffer.byteLength(pdf));
+  pdf += (index + 1) + ' 0 obj\n' + node + '\nendobj\n';
+ }
+ const xref = Buffer.byteLength(pdf);
+ pdf += 'xref\n0 ' + (nodes.length + 1) + '\n0000000000 65535 f \n' +
+  offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('') +
+  'trailer\n<< /Size ' + (nodes.length + 1) + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
+ return Buffer.from(pdf);
+}
+
 export function sampleExtraction(context:FileContext=sampleContext,index=0,mime='application/pdf'):ExtractionResponse{
  const hash=createHash('sha1').update(Buffer.from(context.parse_run_id.replaceAll('-',''),'hex')).update(context.source_resource_id).digest().subarray(0,16);
  hash[6]=(hash[6]!&15)|80;hash[8]=(hash[8]!&63)|128;const hex=hash.toString('hex');

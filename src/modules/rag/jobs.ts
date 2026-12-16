@@ -159,11 +159,12 @@ export class RagIngestionJobs {
     if(!canIngest(current,attempt))throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');
     const doc=saved.response.results[0] as ExtractionDocument;
     await tx.query(`UPDATE rag_ingestion_versions SET canonical_content_uri=$2,raw_markdown_uri=$2,content_hash=$3,parse_artifact_uri=$4,
-      asset_manifest_uri=$5,parser_provider='xberg',parser_version='kb-markdown-v1',parser_config_hash=$6,
+      asset_manifest_uri=$5,parser_provider=$8,parser_version='kb-markdown-v1',parser_config_hash=$6,
       parser_metadata=$7::jsonb,toc=NULL,toc_status='pending',toc_error=NULL WHERE id=$1`,
       [version.id,saved.canonicalUri,saved.contentHash,saved.artifactUri,saved.manifestUri,
         saved.configHash,
-        JSON.stringify({sourceResourceId:doc.source_resource_id,parseRunId:doc.parse_run_id,contentFormat:doc.content_format,requestId:saved.requestId,fingerprint:saved.fingerprint})]);
+        JSON.stringify({sourceResourceId:doc.source_resource_id,parseRunId:doc.parse_run_id,contentFormat:doc.content_format,requestId:saved.requestId,fingerprint:saved.fingerprint}),
+        saved.provider]);
     for(const receipt of doc.kb.uploaded_resources){
       await tx.query(`INSERT INTO rag_document_assets(id,version_id,object_key,sha256,mime_type,byte_size,asset_type,page_no,metadata,
         source_asset_key,asset_ref,source_path,upload_status) VALUES($1::uuid,$2,$3,$4,$5,$6,'image',$7,$8::jsonb,$1::text,$1::text,$3,'ready')
