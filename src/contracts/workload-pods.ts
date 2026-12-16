@@ -27,3 +27,12 @@ export const WorkloadPodList = Type.Object({
 }, Strict);
 export type WorkloadPod = Static<typeof WorkloadPod>;
 export type WorkloadPodList = Static<typeof WorkloadPodList>;
+
+export const WorkloadPodHistoryList = Type.Object({
+  items: Type.Array(Type.Object({
+    ...WorkloadPod.properties,
+    uid: Type.String(),
+    endedAt: Type.String({ format: 'date-time' }),
+  }, Strict), { maxItems: 100 }),
+}, Strict);
+export type WorkloadPodHistoryList = Static<typeof WorkloadPodHistoryList>;

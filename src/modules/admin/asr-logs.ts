@@ -71,7 +71,21 @@ async function summary(pool: pg.Pool, query: AsrSummaryQuery): Promise<AsrSummar
 
 async function listPodStartups(pool: pg.Pool, query: AsrStartupQuery): Promise<AsrStartupPage> {
   if (Boolean(query.before) !== Boolean(query.beforeAllocationId)) throw new DomainError(400,'ASR_LOG_FILTER_INVALID');
-  const values = query.before ? [query.days ?? 7,query.before,query.beforeAllocationId] : [query.days ?? 7];
+  const values: unknown[] = [];
+  const filters = ['pod_ready_at IS NOT NULL'];
+  if (query.scope) filters.push("provider='acs'");
+  if (query.scope === 'current') {
+    filters.push("state IN ('active','releasing') AND pod_ended_at IS NULL");
+  } else {
+    values.push(query.days ?? 7);
+    const historyTime = query.scope === 'history' ? 'coalesce(pod_ended_at,pod_ready_at)' : 'pod_ready_at';
+    filters.push(`${historyTime} >= now()-$1::int*interval '1 day'`);
+    if (query.scope === 'history') filters.push("(state='released' OR pod_ended_at IS NOT NULL)");
+  }
+  if (query.before) {
+    values.push(query.before,query.beforeAllocationId);
+    filters.push(`(pod_ready_at,id)<($${values.length-1}::timestamptz,$${values.length}::uuid)`);
+  }
   const {rows} = await pool.query<AsrStartup>(`
     SELECT a.id AS "allocationId",a.pod_name AS "podName",a.compute_device AS device,a.gpu_best_effort AS "bestEffort",
       a.state,a.pod_end_reason AS "endReason",a.pod_started_at AS "startedAt",a.pod_ended_at AS "endedAt",
@@ -81,8 +95,7 @@ async function listPodStartups(pool: pg.Pool, query: AsrStartupQuery): Promise<A
       ${millisecondsBetween('a.pod_started_at',"coalesce(a.pod_ended_at,case when a.state='active' then now() end)")} AS "lifetimeMs",
       (SELECT count(*)::int FROM asr_transcription_logs l WHERE l.allocation_id=a.id AND l.delivery IS NOT NULL) AS "deliveredTasks"
     FROM (SELECT id,state,pod_name,compute_device,gpu_best_effort,pod_started_at,container_started_at,
-        pod_ready_at,pod_ended_at,pod_end_reason FROM funasr_allocations WHERE pod_ready_at >= now()-$1::int*interval '1 day'
-      ${query.before ? 'AND (pod_ready_at,id)<($2::timestamptz,$3::uuid)' : ''}
+        pod_ready_at,pod_ended_at,pod_end_reason FROM funasr_allocations WHERE ${filters.join(' AND ')}
       ORDER BY pod_ready_at DESC,id DESC LIMIT 31) a ORDER BY a.pod_ready_at DESC,a.id DESC`,values);
   const items = rows.slice(0,30);
   const last = items.at(-1);

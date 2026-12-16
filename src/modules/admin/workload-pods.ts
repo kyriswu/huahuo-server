@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 import type { FastifyInstance } from 'fastify';
-import { WorkloadPodList, type WorkloadPod } from '../../contracts/workload-pods.js';
+import type pg from 'pg';
+import { WorkloadPodHistoryList, WorkloadPodList, type WorkloadPod } from '../../contracts/workload-pods.js';
 import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { createKubernetesTransport, type KubernetesTransport } from '../../integrations/funasr-compute/kubernetes.js';
 import { Envelope } from '../identity/schemas.js';
 import type { AdminRouteGuard } from './routes.js';
+import { listWorkloadPodHistory, recordWorkloadPods } from './workload-pod-history.js';
 
 const credentials = '/var/run/secrets/huahuo-document-pods';
 const namespace = 'ns-applications';
@@ -93,12 +95,50 @@ function podSnapshot(value: unknown, workload: Workload): WorkloadPod | null {
   };
 }
 
-async function listWorkloadPods(request: KubernetesTransport, workload: Workload): Promise<WorkloadPod[]> {
+async function readWorkloadPage(request: KubernetesTransport, workload: Workload, continuation?: string) {
   const podQuery = new URLSearchParams({ labelSelector: `${workloadLabel} in (${workload.labels.join(',')})`, limit: String(podLimit) });
-  const podPath = `/api/v1/namespaces/${namespace}/pods?${podQuery}`;
-  const result = object(await request({ method: 'GET', path: podPath }));
+  if (continuation) podQuery.set('continue', continuation);
+  const result = object(await request({ method: 'GET', path: `/api/v1/namespaces/${namespace}/pods?${podQuery}` }));
   if (!Array.isArray(result.items)) throw new Error('WORKLOAD_POD_LIST_INVALID');
-  const pods = result.items.slice(0, podLimit).map(item => podSnapshot(item, workload)).filter(pod => pod !== null);
+  const next = object(result.metadata).continue;
+  const pods = result.items.flatMap(item => {
+    const snapshot = podSnapshot(item, workload);
+    const uid = object(object(item).metadata).uid;
+    return snapshot ? [{ snapshot, uid: typeof uid === 'string' && uid ? uid : null }] : [];
+  });
+  return { pods, next: typeof next === 'string' && next ? next : undefined };
+}
+
+export async function collectWorkloadPodHistory(app: FastifyInstance, pool: pg.Pool, request: KubernetesTransport) {
+  await Promise.all(Object.entries(workloads).map(async ([path, workload]) => {
+    try {
+      const observedAt = new Date();
+      const pods: Array<{ uid: string; snapshot: WorkloadPod }> = [];
+      let complete = true;
+      let continuation: string | undefined;
+      const seen = new Set<string>();
+      do {
+        const page = await readWorkloadPage(request, workload, continuation);
+        for (const { uid, snapshot } of page.pods) {
+          if (uid) pods.push({ uid, snapshot });
+          else complete = false;
+        }
+        continuation = page.next;
+        if (continuation) {
+          if (seen.has(continuation)) throw new Error('WORKLOAD_POD_LIST_INVALID');
+          seen.add(continuation);
+        }
+      } while (continuation);
+      await recordWorkloadPods(pool, path, pods, observedAt, complete);
+    } catch (error) {
+      app.log.warn({ err: error, workload: path }, 'Workload Pod history collection failed');
+    }
+  }));
+}
+
+async function listWorkloadPods(request: KubernetesTransport, workload: Workload): Promise<WorkloadPod[]> {
+  const { pods: listed } = await readWorkloadPage(request, workload);
+  const pods = listed.slice(0, podLimit).map(({ snapshot }) => snapshot);
   pods.sort((left, right) => left.name.localeCompare(right.name));
   await Promise.all(pods.map(async pod => {
     if (pod.state !== 'ready' && pod.state !== 'starting') return;
@@ -130,9 +170,31 @@ function inClusterTransport() {
 }
 
 export function registerWorkloadPodAdminRoutes(
-  app: FastifyInstance, auth: AdminRouteGuard['auth'], transport = inClusterTransport(),
+  app: FastifyInstance, auth: AdminRouteGuard['auth'], transport = inClusterTransport(), pool?: pg.Pool,
 ) {
+  if (transport && pool) {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let running: Promise<void> | undefined;
+    const collect = () => {
+      running ??= collectWorkloadPodHistory(app, pool, transport).finally(() => { running = undefined; });
+    };
+    app.addHook('onReady', async () => {
+      collect();
+      timer = setInterval(collect, 30_000).unref();
+    });
+    app.addHook('preClose', async () => {
+      clearInterval(timer);
+      await running;
+    });
+  }
   for (const [path, workload] of Object.entries(workloads)) {
+    if (pool) app.get(`/admin/api/v1/${path}/history`, {
+      preHandler: auth,
+      schema: { response: { 200: Envelope(WorkloadPodHistoryList), 401: ErrorSchema, 403: ErrorSchema } },
+    }, async (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      return success(await listWorkloadPodHistory(pool, path), req.id);
+    });
     app.get(`/admin/api/v1/${path}`, {
       preHandler: auth,
       schema: { response: { 200: Envelope(WorkloadPodList), 401: ErrorSchema, 403: ErrorSchema } },

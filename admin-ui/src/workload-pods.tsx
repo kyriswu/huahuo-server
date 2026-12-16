@@ -1,6 +1,6 @@
 import { Alert, Button, Descriptions, Table, type TableProps } from 'antd';
-import { useState } from 'react';
-import type { WorkloadPod, WorkloadPodList } from '../../src/contracts/workload-pods';
+import { useEffect, useState } from 'react';
+import type { WorkloadPod, WorkloadPodHistoryList, WorkloadPodList } from '../../src/contracts/workload-pods';
 import { useAdminRead } from './session';
 import { CopyValue, Pill, PodName } from './ui';
 
@@ -29,43 +29,57 @@ function formatMemory(bytes: number) {
   return `${Math.round(bytes / 2 ** 20)} MiB`;
 }
 
-function PodResource({ resource, format }: { resource: WorkloadPod['cpu']; format: (value: number) => string }) {
+type PodRow = WorkloadPod & { uid?: string; endedAt?: string };
+type PodWorkload = '文档解析' | '语音转写 CPU';
+
+export function usePodRefresh() {
+  const [revision, reload] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) reload(value => value + 1);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return [revision, reload] as const;
+}
+
+function PodResource({ resource, format, historical }: {
+  resource: WorkloadPod['cpu']; format: (value: number) => string; historical: boolean;
+}) {
   const amount = (value: number | null) => value === null ? '—' : format(value);
   return <div className="pod-resource">
-    <span>使用 {resource.used === null ? '暂无数据' : format(resource.used)}</span>
+    {!historical && <span>使用 {resource.used === null ? '暂无数据' : format(resource.used)}</span>}
     <small>申请 {amount(resource.requested)}</small>
     <small>上限 {amount(resource.limit)}</small>
   </div>;
 }
 
-const columns: NonNullable<TableProps<WorkloadPod>['columns']> = [
+const columns: NonNullable<TableProps<PodRow>['columns']> = [
   { title: 'Pod ID', width: 150, className: 'asr-log-id', key: 'pod', render: (_, pod) => <PodName name={pod.name} /> },
   { title: '调度节点', width: 160, className: 'asr-log-id', key: 'node',
     render: (_, pod) => pod.nodeName ? <PodName name={pod.nodeName} /> : '—' },
   { title: '节点池', width: 150, className: 'asr-log-id', key: 'pool',
     render: (_, pod) => pod.poolId ? <PodName name={pod.poolId} /> : '—' },
   { title: '调度状态', width: 104, key: 'status', render: (_, pod) =>
-    <Pill tone={states[pod.state].tone}>{states[pod.state].label}</Pill> },
-  { title: 'CPU', width: 128, key: 'cpu', render: (_, pod) => <PodResource resource={pod.cpu} format={formatCpu} /> },
-  { title: '内存', width: 128, key: 'memory', render: (_, pod) => <PodResource resource={pod.memory} format={formatMemory} /> },
+    pod.endedAt && pod.state !== 'failed' && pod.state !== 'completed' ? <Pill>已离场</Pill>
+      : <Pill tone={states[pod.state].tone}>{states[pod.state].label}</Pill> },
+  { title: '算力', width: 78, key: 'compute', render: (_, pod) => pod.gpu ? 'GPU' : 'CPU' },
+  { title: 'CPU', width: 128, key: 'cpu', render: (_, pod) => <PodResource resource={pod.cpu} format={formatCpu} historical={Boolean(pod.endedAt)} /> },
+  { title: '内存', width: 128, key: 'memory', render: (_, pod) => <PodResource resource={pod.memory} format={formatMemory} historical={Boolean(pod.endedAt)} /> },
   { title: '显存', width: 100, key: 'gpu', render: (_, pod) => pod.gpu ? '暂无数据' : '无 GPU' },
   { title: '创建时间', width: 160, key: 'created', dataIndex: 'createdAt', render: formatTime },
   { title: '就绪时间', width: 160, dataIndex: 'readyAt', render: formatTime },
+  { title: '确认结束', width: 160, key: 'ended', dataIndex: 'endedAt', render: formatTime },
 ];
 
-export function WorkloadPodTable({ snapshot: { data, error, loading }, workload }: {
-  snapshot: ReturnType<typeof useAdminRead<WorkloadPodList>>;
-  workload: '文档解析' | '语音转写 CPU';
+function PodTable({ items, loading, workload, history = false }: {
+  items: PodRow[]; loading?: boolean; workload: PodWorkload; history?: boolean;
 }) {
-  const busy = loading ?? (!data && !error);
-  const unavailable = data?.status === 'unconfigured' ? `当前环境尚未配置${workload} Pod 的读取权限。`
-    : data?.status === 'unavailable' || error ? `暂时无法读取${workload} Pod，请刷新重试。` : null;
-
-  if (unavailable) return <Alert type="warning" showIcon title={unavailable} />;
-  const hidden = workload === '语音转写 CPU' ? ['gpu', 'created'] : ['node'];
-  return <Table rowKey="name" columns={columns.filter(column => !hidden.includes(String(column.key)))}
-    size="small" tableLayout="fixed" scroll={{ x: 1080 }} loading={busy}
-    dataSource={data?.items ?? []} pagination={false} locale={{ emptyText: `当前没有${workload} Pod` }}
+  const hidden = workload === '语音转写 CPU' ? ['gpu', 'created'] : ['node', 'compute'];
+  if (!history) hidden.push('ended');
+  return <Table rowKey={pod => pod.uid ?? pod.name} columns={columns.filter(column => !hidden.includes(String(column.key)))}
+    size="small" tableLayout="fixed" scroll={{ x: history ? 1240 : 1080 }} loading={loading}
+    dataSource={items} pagination={false} locale={{ emptyText: history ? '暂无已记录的历史 Pod' : `当前没有${workload} Pod` }}
     expandable={{ expandedRowRender: pod =>
       <Descriptions column={1} size="small" items={[
         { key: 'pod', label: 'Pod ID', children: <CopyValue value={pod.name} /> },
@@ -76,14 +90,38 @@ export function WorkloadPodTable({ snapshot: { data, error, loading }, workload 
     }} />;
 }
 
+export function WorkloadPodTable({ snapshot: { data, error, loading }, workload }: {
+  snapshot: ReturnType<typeof useAdminRead<WorkloadPodList>>;
+  workload: PodWorkload;
+}) {
+  const unavailable = data?.status === 'unconfigured' ? `当前环境尚未配置${workload} Pod 的读取权限。`
+    : data?.status === 'unavailable' || error ? `暂时无法读取${workload} Pod，请刷新重试。` : null;
+
+  if (unavailable) return <Alert type="warning" showIcon title={unavailable} />;
+  const active = (data?.items ?? []).filter(pod => pod.state !== 'failed' && pod.state !== 'completed');
+  return <PodTable workload={workload} items={active} loading={loading ?? !data} />;
+}
+
+export function WorkloadPodHistoryTable({ history: { data, error, loading }, workload }: {
+  history: ReturnType<typeof useAdminRead<WorkloadPodHistoryList>>;
+  workload: PodWorkload;
+}) {
+  if (error) return <Alert type="error" showIcon title={error} />;
+  return <PodTable workload={workload} items={data?.items ?? []} loading={loading ?? !data} history />;
+}
+
 export function DocumentParsePods({ onSessionExpired }: { onSessionExpired: () => void }) {
-  const [revision, reload] = useState(0);
-  const snapshot = useAdminRead<WorkloadPodList>('document-parser/pods', revision, onSessionExpired);
+  const [revision, reload] = usePodRefresh();
+  const snapshot = useAdminRead<WorkloadPodList>('document-parser/pods', revision, onSessionExpired, true);
+  const history = useAdminRead<WorkloadPodHistoryList>('document-parser/pods/history', revision, onSessionExpired, true);
   return <section className="asr-log-page" aria-labelledby="document-pods-title">
     <header className="page-heading">
       <h1 className="page-title" id="document-pods-title">Pod 调度</h1>
-      <Button loading={snapshot.loading} onClick={() => reload(value => value + 1)}>刷新</Button>
+      <Button loading={snapshot.loading || history.loading} onClick={() => reload(value => value + 1)}>刷新</Button>
     </header>
+    <h2 className="font-semibold">当前 Pod</h2>
     <WorkloadPodTable workload="文档解析" snapshot={snapshot} />
+    <h2 className="font-semibold">历史 Pod（近 30 天，最多 100 条）</h2>
+    <WorkloadPodHistoryTable workload="文档解析" history={history} />
   </section>;
 }

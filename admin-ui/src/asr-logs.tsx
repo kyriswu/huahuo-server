@@ -1,10 +1,10 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, type TableProps } from 'antd';
 import { useState } from 'react';
 import type { AsrLog, AsrLogPage, AsrStartup, AsrStartupPage, AsrSummary } from '../../src/contracts/asr-transcription-logs';
-import type { WorkloadPodList } from '../../src/contracts/workload-pods';
+import type { WorkloadPodHistoryList, WorkloadPodList } from '../../src/contracts/workload-pods';
 import { useAdminRead } from './session';
 import { CopyValue, Pill, PodName } from './ui';
-import { WorkloadPodTable } from './workload-pods';
+import { usePodRefresh, WorkloadPodHistoryTable, WorkloadPodTable } from './workload-pods';
 
 const states = {
   succeeded: {label:'成功',tone:'success'},
@@ -33,7 +33,7 @@ const taskStatus = (state: AsrLog['state']) => <Pill tone={states[state].tone}>{
 
 function compute(provider: string | null, device: string | null, qos: string | null) {
   const name = provider === 'ack-cpu' ? 'ACK' : provider === 'acs' ? 'ACS' : provider === 'fixed' ? '固定实例' : '';
-  return [name,device === 'cuda:0' ? 'GPU' : device === 'cpu' ? 'CPU' : '',
+  return [name,device === 'cuda:0' ? 'GPU' : device === 'cpu' ? 'CPU' : provider === 'acs' ? '算力未知' : '',
     qos === 'best-effort' ? 'BestEffort' : qos === 'default' ? 'Default' : ''].filter(Boolean).join(' ') || '—';
 }
 
@@ -162,52 +162,62 @@ function LogDetail({item,onClose}: {item:AsrLog;onClose:()=>void}) {
   </Drawer>;
 }
 
+const podColumns:TableProps<AsrStartup>['columns'] = [
+  {title:'Pod ID',width:150,className:'asr-log-id',key:'pod',render:(_,item)=><PodName name={item.podName ?? item.allocationId} />},
+  {title:'算力',width:140,key:'compute',render:(_,item)=>compute('acs',item.device,
+    item.bestEffort===true ? 'best-effort' : item.bestEffort===false ? 'default' : null)},
+  {title:'首次就绪时间',width:145,dataIndex:'readyAt',render:time},
+  {title:'启动耗时',width:95,dataIndex:'startupMs',render:duration},
+  {title:'容器到就绪',width:105,dataIndex:'containerStartupMs',render:duration},
+  {title:'Pod 运行时长',width:110,dataIndex:'lifetimeMs',render:duration},
+  {title:'已交付',width:76,dataIndex:'deliveredTasks'},
+  {title:'状态',width:106,key:'status',render:(_,item)=>item.endReason==='abnormal'
+    ? <Pill tone="danger">{item.endedAt || item.state==='released' ? '异常退出' : '异常回收中'}</Pill>
+    : (item.endedAt || item.state==='released') ? <Pill>已回收</Pill>
+      : item.state==='releasing' ? <Pill tone="warning">回收中</Pill> : <Pill tone="success">运行中</Pill>},
+];
+
+function AcsPodTable({ page, emptyText }: { page: ReturnType<typeof useAdminRead<AsrStartupPage>>; emptyText: string }) {
+  if (page.error) return <Alert type="error" title={page.error} showIcon />;
+  return <Table rowKey="allocationId" columns={podColumns} size="small" tableLayout="fixed" scroll={{x:960}} loading={page.loading}
+    dataSource={page.data?.items ?? []} pagination={false} locale={{emptyText}}
+    expandable={{expandedRowRender:item=>
+      <Space orientation="vertical"><span>分配 ID {code(item.allocationId)}</span>
+        <span>启动 {time(item.startedAt)}</span><span>确认结束 {time(item.endedAt)}</span></Space>}} />;
+}
+
 export function AsrPodScheduling({onSessionExpired}: {onSessionExpired:()=>void}) {
   const [days,setDays] = useState(7);
-  const [revision,reload] = useState(0);
+  const [revision,reload] = usePodRefresh();
   const [cursors,setCursors] = useState<NonNullable<AsrStartupPage['nextCursor']>[]>([]);
   const cursor = cursors.at(-1);
-  const params = new URLSearchParams({days:String(days)});
+  const params = new URLSearchParams({days:String(days),scope:'history'});
   if (cursor) {
     params.set('before',cursor.readyAt);
     params.set('beforeAllocationId',cursor.allocationId);
   }
-  const page = useAdminRead<AsrStartupPage>('asr/pod-startups?'+params,revision,onSessionExpired);
-  const cpuPods = useAdminRead<WorkloadPodList>('asr/cpu-pods',revision,onSessionExpired);
-  const columns:TableProps<AsrStartup>['columns'] = [
-    {title:'Pod ID',width:150,className:'asr-log-id',key:'pod',render:(_,item)=><PodName name={item.podName ?? item.allocationId} />},
-    {title:'算力',width:140,key:'compute',render:(_,item)=>compute('acs',item.device,
-      item.bestEffort===true ? 'best-effort' : item.bestEffort===false ? 'default' : null)},
-    {title:'首次就绪时间',width:145,dataIndex:'readyAt',render:time},
-    {title:'启动耗时',width:95,dataIndex:'startupMs',render:duration},
-    {title:'容器到就绪',width:105,dataIndex:'containerStartupMs',render:duration},
-    {title:'Pod 运行时长',width:110,dataIndex:'lifetimeMs',render:duration},
-    {title:'已交付',width:76,dataIndex:'deliveredTasks'},
-    {title:'状态',width:106,key:'status',render:(_,item)=>item.endReason==='abnormal'
-      ? <Pill tone="danger">{item.endedAt ? '异常退出' : '异常回收中'}</Pill>
-      : item.state==='released' ? <Pill>已回收</Pill>
-        : item.state==='releasing' ? <Pill tone="warning">回收中</Pill> : <Pill tone="success">运行中</Pill>},
-  ];
+  const page = useAdminRead<AsrStartupPage>('asr/pod-startups?'+params,revision,onSessionExpired,true);
+  const acsPods = useAdminRead<AsrStartupPage>('asr/pod-startups?scope=current',revision,onSessionExpired,true);
+  const cpuPods = useAdminRead<WorkloadPodList>('asr/cpu-pods',revision,onSessionExpired,true);
+  const cpuHistory = useAdminRead<WorkloadPodHistoryList>('asr/cpu-pods/history',revision,onSessionExpired,true);
   return <section className="asr-log-page" aria-labelledby="asr-pods-title">
     <header className="page-heading"><h1 className="page-title" id="asr-pods-title">Pod 调度</h1>
-      <Button loading={Boolean(cpuPods.loading || page.loading)} onClick={()=>reload(value=>value+1)}>刷新</Button>
+      <Button loading={Boolean(cpuPods.loading || acsPods.loading || cpuHistory.loading || page.loading)}
+        onClick={()=>reload(value=>value+1)}>刷新</Button>
     </header>
-    <section className="asr-log-page" aria-labelledby="asr-cpu-pods-title">
-      <h2 id="asr-cpu-pods-title" className="font-semibold">当前 ACK CPU Pod</h2>
-      <WorkloadPodTable workload="语音转写 CPU" snapshot={cpuPods} />
-    </section>
+    <h2 className="font-semibold">当前 ACS Pod</h2>
+    <AcsPodTable page={acsPods} emptyText="当前没有已就绪的 ACS Pod" />
+    <h2 className="font-semibold">当前 ACK CPU Pod</h2>
+    <WorkloadPodTable workload="语音转写 CPU" snapshot={cpuPods} />
     <div className="page-heading">
       <h2 className="font-semibold">ACS Pod 历史</h2>
       <Select aria-label="ACS 历史时段" value={days} onChange={value=>{setDays(value);setCursors([]);}}
         options={[{value:1,label:'最近 24 小时'},{value:7,label:'最近 7 天'},{value:30,label:'最近 30 天'}]} />
     </div>
-    {page.error && <Alert type="error" title={page.error} showIcon />}
-    <Table rowKey="allocationId" columns={columns} size="small" tableLayout="fixed" scroll={{x:960}} loading={page.loading}
-      dataSource={page.data?.items ?? []} pagination={false} locale={{emptyText:'暂无已就绪的 Pod 记录'}}
-      expandable={{expandedRowRender:item=>
-        <Space orientation="vertical"><span>分配 ID {code(item.allocationId)}</span>
-          <span>启动 {time(item.startedAt)}</span><span>确认结束 {time(item.endedAt)}</span></Space>}} />
+    <AcsPodTable page={page} emptyText="暂无已回收的 ACS Pod" />
     <Pager loading={page.loading} back={cursors.length ? ()=>setCursors(current=>current.slice(0,-1)) : undefined}
       next={page.data?.nextCursor ? ()=>setCursors([...cursors,page.data!.nextCursor!]) : undefined} />
+    <h2 className="font-semibold">ACK CPU Pod 历史（近 30 天，最多 100 条）</h2>
+    <WorkloadPodHistoryTable workload="语音转写 CPU" history={cpuHistory} />
   </section>;
 }
