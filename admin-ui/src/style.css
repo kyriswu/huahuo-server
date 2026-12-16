@@ -578,7 +578,6 @@
   .page-heading .icon-action { width: var(--touch-target); height: var(--touch-target); padding: 0; }
   .visually-hidden-mobile,
   .console-content[data-page="redemption-codes"] .page-title,
-  .console-content[data-page="home-banners"] .page-title,
   .console-content[data-page="app-configs"] .page-title {
     position: absolute;
     width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;

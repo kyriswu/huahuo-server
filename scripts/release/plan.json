@@ -1,21 +1,17 @@
 {
   "version": 1,
-  "id": "20261216-asset-graph-photo-body",
-  "baseRevision": "56c0c93eb1ba41a9c9457fdc4db44875d450e7f9",
+  "id": "20261216-retire-home-banner-endpoints",
+  "baseRevision": "11b9fa180ebfa5aff70d735ecfb4c7a4f671aab2",
   "services": [
-    "worker",
-    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0059_asset_graph_photo_body.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261216-asset-graph-photo-body/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "扩大图谱正文视图范围，复用现有图片资产、正文分片和关系数据。"
+      "reason": "只停用旧轮播图的读写入口。测试库旧表有上架和软删除记录，原表及 OSS 对象全部保留，已有 homeBanner 配置不改写。"
     }
   },
   "configuration": {
@@ -35,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "首页六类文档及纯图片默认写入正文。图片解读成功后登记正文关联，正文候选含可见图片资产。",
-    "steps": "应用递增视图迁移，验证数据库权限，按标准顺序滚动数据库服务并验收新导入。",
-    "recovery": "保留已应用的视图迁移并按测试环境发布流程恢复旧镜像。"
+    "mode": "staged",
+    "impact": "按已确认的测试范围停用 GET /api/v1/home/banners 和旧后台管理路由。现行登录后 GET /api/v1/app-config/homeBanner 的契约不变。旧地址返回 404，仍调用它的 App 首次加载不展示轮播，首页其他内容独立加载。",
+    "steps": "核对登录后配置 homeBanner 已发布。先滚动 API，再滚动 Admin。核验入口就绪及登录保护，核对旧路由已下线。Worker、Scheduler 无调用，H5 无变更。表清理另行评估。",
+    "recovery": "保留 home_banners、原记录及图片。若需恢复旧客户端轮播展示，可按测试发布流程恢复上一版 API 和 Admin，确认旧配置与模板配置的差异。"
   },
   "smoke": "health"
 }

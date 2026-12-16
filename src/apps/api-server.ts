@@ -34,8 +34,6 @@ import { registerPublicApi } from '../http/public-api.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
-import { HomeBanners } from '../modules/home-banners/service.js';
-import { registerHomeBannerRoutes } from '../modules/home-banners/routes.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { registerAuthenticatedConfig } from '../modules/app-configs/template-routes.js';
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
@@ -144,7 +142,6 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
  app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
- registerHomeBannerRoutes(app, new HomeBanners(pool, options.config.storageAliyunOss));
  const appConfigs = new AppConfigs(pool, options.config);
  registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, appConfigs));
  registerAuthenticatedConfig(app, appConfigs.templates);

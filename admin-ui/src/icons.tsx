@@ -5,7 +5,6 @@ const shapes = {
   settings: <><path d="M4 6.5h7.5m4 0H20M4 12h3m4 0h9M4 17.5h11m4 0h1" /><circle cx="13.5" cy="6.5" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="17.5" r="2" /></>,
   template: <path d="M12 3.5H6.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M8 13h3.5M8 16.5h6m4.2-13a4.2 4.2 0 0 0 3.3 3.3 4.2 4.2 0 0 0-3.3 3.3 4.2 4.2 0 0 0-3.3-3.3 4.2 4.2 0 0 0 3.3-3.3Z" />,
   ticket: <path d="M5 5.5h14A1.5 1.5 0 0 1 20.5 7v2a3 3 0 0 0 0 6v2a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17v-2a3 3 0 0 0 0-6V7A1.5 1.5 0 0 1 5 5.5Zm8.5 3v.4m0 2.9v.4m0 2.9v.4" />,
-  image: <><rect x="3.5" y="4.5" width="17" height="13" rx="2.4" /><circle cx="8.3" cy="8.8" r="1.1" /><path d="m4.2 16.8 4.2-4 2.8 2.5 3.8-4 4.2 3.7M9 20.6h.2m2.7 0h.2m2.7 0h.2" /></>,
   phone: <><rect x="6.2" y="3" width="11.6" height="18" rx="2.6" /><path d="M10 6h4m-3.2 12h2.4" /><rect x="9.2" y="9.3" width="5.6" height="5.7" rx="1.2" /></>,
   operations: <path d="M4 11v2a2 2 0 0 0 2 2h3l2 4m-2-4 8 4V5L9 9H6a2 2 0 0 0-2 2Zm16-2v6" />,
   logs: <><rect x="5" y="4" width="14" height="16" rx="2" /><path d="M8.5 8.5h7m-7 3.5h7m-7 3.5h4" /></>,
