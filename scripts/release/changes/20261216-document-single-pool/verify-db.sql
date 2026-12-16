@@ -1,7 +1,7 @@
 WITH required_admin_grants(column_name, privilege_type) AS (
   VALUES ('pool_key','SELECT'), ('idle_since','SELECT'), ('started_at','SELECT'),
-    ('document_ready_at','SELECT'), ('document_max_concurrency','SELECT'),
-    ('document_startup_timed_out','SELECT'), ('desired_operation','SELECT'),
+    ('ready_at','SELECT'), ('max_concurrency','SELECT'), ('startup_timed_out','SELECT'),
+    ('document_ready_endpoints','SELECT'), ('document_observed_at','SELECT'), ('desired_operation','SELECT'),
     ('operation_at','SELECT'), ('operation_accepted','SELECT'), ('idle_since','UPDATE')
 ), pool_columns AS (
   SELECT attname, attacl FROM pg_attribute
@@ -11,15 +11,18 @@ WITH required_admin_grants(column_name, privilege_type) AS (
   FROM pool_columns a CROSS JOIN LATERAL aclexplode(a.attacl) g
   WHERE g.grantee IN (0, 'huahuo_admin'::regrole)
 )
-SELECT 'shared_ack_readiness' AS check_name, EXISTS (
+SELECT 'dedicated_ack_readiness' AS check_name, EXISTS (
   SELECT 1 FROM pg_constraint WHERE conrelid='public.funasr_ack_node_pools'::regclass
-    AND conname='document_ack_readiness_pair' AND convalidated
-) AND has_column_privilege('huahuo_worker','public.funasr_ack_node_pools','document_max_concurrency','UPDATE')
-  AND has_column_privilege('huahuo_worker','public.funasr_ack_node_pools','document_startup_timed_out','UPDATE') AS ok
+    AND conname='document_ack_endpoint_observation' AND convalidated
+) AND has_column_privilege('huahuo_worker','public.funasr_ack_node_pools','document_ready_endpoints','UPDATE')
+  AND has_column_privilege('huahuo_worker','public.funasr_ack_node_pools','document_observed_at','UPDATE')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='public.funasr_ack_node_pools'::regclass
+    AND conname='funasr_ack_node_pools_desired_operation_check' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%ARRAY[0, 1, 2]%') AS ok
 UNION ALL
 -- Catalog ACLs describe precisely what this migration granted, even if the
 -- RDS instance administrator happens to have the same name as a local role.
-SELECT 'shared_ack_admin_admission', NOT EXISTS (
+SELECT 'dedicated_ack_admin_admission', NOT EXISTS (
   SELECT 1 FROM required_admin_grants e FULL JOIN declared_grants g
     ON e.column_name=g.column_name AND e.privilege_type=g.privilege_type
   WHERE e.column_name IS NULL OR g.grantee IS DISTINCT FROM 'huahuo_admin'::regrole::oid
@@ -31,7 +34,7 @@ SELECT 'shared_ack_admin_admission', NOT EXISTS (
 UNION ALL
 -- The release runs this statement as the migrator and each actual runtime
 -- login. ACK uses the ordinary shared login, local roles have separate grants.
-SELECT 'shared_ack_runtime_permissions', CASE
+SELECT 'dedicated_ack_runtime_permissions', CASE
   WHEN current_user='huahuo_migrator' THEN true
   WHEN current_user='huahuo_normal' THEN EXISTS (
     SELECT 1 FROM pg_roles r WHERE r.rolname=current_user AND r.rolcanlogin

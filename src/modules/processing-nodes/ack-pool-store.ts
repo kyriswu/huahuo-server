@@ -1,4 +1,10 @@
 import type pg from 'pg';
+import type { AckNodePoolSize } from '../../integrations/funasr-compute/ack-node-pool.js';
+
+export interface DocumentAckReadiness {
+  endpointIds: string[];
+  observedAt: Date;
+}
 
 export interface AckNodePoolState {
   idleSince: Date | null;
@@ -6,7 +12,8 @@ export interface AckNodePoolState {
   readyAt: Date | null;
   maxConcurrency: number | null;
   startupTimedOut: boolean;
-  desiredOperation: 0 | 1 | null;
+  desiredOperation: AckNodePoolSize | null;
+  documentReadiness?: DocumentAckReadiness;
   operationAt: Date | null;
   operationAccepted: boolean;
 }
@@ -19,38 +26,30 @@ export interface AckPoolIdentity {
   nodePoolId: string;
 }
 
-export type AckWorkloadReadiness = Pick<AckNodePoolState, 'readyAt' | 'maxConcurrency' | 'startupTimedOut'>;
-type SaveState = (state: AckNodePoolState, peer?: AckWorkloadReadiness) => Promise<void>;
-
-const probeColumns = {
-  funasr: { ready: 'ready_at', capacity: 'max_concurrency', timeout: 'startup_timed_out' },
-  document: { ready: 'document_ready_at', capacity: 'document_max_concurrency', timeout: 'document_startup_timed_out' },
-} as const;
+type SaveState = (state: AckNodePoolState) => Promise<void>;
 
 export class AckNodePoolStore {
   readonly key: string;
   private readonly lockKey: string;
-  private readonly probe: typeof probeColumns[AckWorkload];
-  private readonly peerProbe: typeof probeColumns[AckWorkload];
 
-  constructor(protected readonly pool: pg.Pool, identity: AckPoolIdentity,
-    readonly workload: AckWorkload) {
+  constructor(protected readonly pool: pg.Pool, identity: AckPoolIdentity) {
     this.key = JSON.stringify([identity.regionId, identity.clusterId, identity.nodePoolId]);
-    // Keep the deployed advisory key so a rolling upgrade still has one owner per pool.
     this.lockKey = `funasr-ack-node-pool:${this.key}`;
-    this.probe = probeColumns[workload];
-    this.peerProbe = probeColumns[workload === 'document' ? 'funasr' : 'document'];
   }
 
   async read(client: Pick<pg.PoolClient, 'query'> = this.pool): Promise<AckNodePoolState> {
-    const { rows: [state] } = await client.query<AckNodePoolState>(`SELECT idle_since AS "idleSince",
-      started_at AS "startedAt", ${this.probe.ready} AS "readyAt", ${this.probe.capacity} AS "maxConcurrency", ${this.probe.timeout} AS "startupTimedOut",
-      desired_operation AS "desiredOperation", operation_at AS "operationAt", operation_accepted AS "operationAccepted"
+    const { rows: [row] } = await client.query<AckNodePoolState & { endpointIds: string[]; observedAt: Date | null }>(
+      `SELECT idle_since AS "idleSince", started_at AS "startedAt", ready_at AS "readyAt",
+        max_concurrency AS "maxConcurrency", startup_timed_out AS "startupTimedOut",
+        desired_operation AS "desiredOperation", operation_at AS "operationAt", operation_accepted AS "operationAccepted",
+        document_ready_endpoints AS "endpointIds", document_observed_at AS "observedAt"
       FROM public.funasr_ack_node_pools WHERE pool_key=$1`, [this.key]);
-    return state ?? {
+    if (!row) return {
       idleSince: null, startedAt: null, readyAt: null, maxConcurrency: null, startupTimedOut: false,
       desiredOperation: null, operationAt: null, operationAccepted: false,
     };
+    const { endpointIds, observedAt, ...state } = row;
+    return observedAt ? { ...state, documentReadiness: { endpointIds, observedAt } } : state;
   }
 
   async tryLockTransaction(client: pg.PoolClient): Promise<boolean> {
@@ -77,27 +76,19 @@ export class AckNodePoolStore {
       lockObserved = true;
       if (!acquired) return false;
 
-      await operation(await this.read(client), async (next, peer) => {
-        if (!acquired || discard) throw new Error('FUNASR_ACK_NODE_POOL_LOCK_LOST');
-        const probe = this.probe;
-        const other = this.peerProbe;
-        const closed = next.desiredOperation !== null || !next.startedAt;
-        const writePeer = !!peer || closed;
-        // Persist both admission gates with the resize intent before the cloud call.
-        // An ordinary single-workload observation only changes its own probe.
-        const updatePeer = writePeer ? `, ${other.ready}=EXCLUDED.${other.ready},
-          ${other.capacity}=EXCLUDED.${other.capacity}, ${other.timeout}=EXCLUDED.${other.timeout}` : '';
+      await operation(await this.read(client), async next => {
+        if (!acquired || discard) throw new Error('ACK_NODE_POOL_LOCK_LOST');
         await client.query(`INSERT INTO public.funasr_ack_node_pools
           (pool_key, idle_since, started_at, desired_operation, operation_at, operation_accepted,
-           ${probe.ready}, ${probe.capacity}, ${probe.timeout}, ${other.ready}, ${other.capacity}, ${other.timeout})
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           ready_at, max_concurrency, startup_timed_out, document_ready_endpoints, document_observed_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
           ON CONFLICT (pool_key) DO UPDATE SET idle_since=EXCLUDED.idle_since, started_at=EXCLUDED.started_at,
             desired_operation=EXCLUDED.desired_operation, operation_at=EXCLUDED.operation_at, operation_accepted=EXCLUDED.operation_accepted,
-            ${probe.ready}=EXCLUDED.${probe.ready}, ${probe.capacity}=EXCLUDED.${probe.capacity},
-            ${probe.timeout}=EXCLUDED.${probe.timeout}${updatePeer}`,
+            ready_at=EXCLUDED.ready_at, max_concurrency=EXCLUDED.max_concurrency, startup_timed_out=EXCLUDED.startup_timed_out,
+            document_ready_endpoints=EXCLUDED.document_ready_endpoints, document_observed_at=EXCLUDED.document_observed_at`,
         [this.key, next.idleSince, next.startedAt, next.desiredOperation, next.operationAt, next.operationAccepted,
-          closed ? null : next.readyAt, closed ? null : next.maxConcurrency, next.startupTimedOut,
-          closed ? null : peer?.readyAt, closed ? null : peer?.maxConcurrency, peer?.startupTimedOut ?? false]);
+          next.readyAt, next.maxConcurrency, next.startupTimedOut,
+          next.documentReadiness?.endpointIds ?? [], next.documentReadiness?.observedAt ?? null]);
       }, client);
       if (discard) throw new Error('FUNASR_ACK_NODE_POOL_LOCK_LOST');
       return true;

@@ -22,6 +22,11 @@ export function CopyValue({ value, displayValue = value }: { value: string; disp
   </span>;
 }
 
+export function PodName({ name }: { name: string }) {
+  const displayValue = name.length > 15 ? `${name.slice(0, 8)}…${name.slice(-5)}` : name;
+  return <CopyValue value={name} displayValue={displayValue} />;
+}
+
 export function SaveBar({ meta, detail, children }: { meta?: ReactNode; detail?: ReactNode; children: ReactNode }) {
   return <div className="configuration-savebar">
     <div className="configuration-save-meta">

@@ -85,14 +85,14 @@ export class ProcessingNodes {
      if(!recoverAdmission)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
      const current=await this.currentNode(tx,old.node_id);
      if(!current||routing(current)!==routing(old.snapshot))throw new DomainError(409,'PROCESSING_NODE_CONFIGURATION_CHANGED');
-     if(taskId&&current.ackPool&&ack?.elastic){
-      const store=new DocumentAckNodePoolStore(this.pool,current.ackPool,current.id);
+     if(taskId&&current.ackPool&&ack){
+      const store=new DocumentAckNodePoolStore(this.pool,ack);
       const unready=ParserExecutionDeferred.waitingFor('startup',current.startupSeconds*1000);
       const full=ParserExecutionDeferred.waitingFor('capacity',current.queueSeconds*1000);
       if(!await store.tryLockTransaction(tx))throw full;
       const state=await store.read(tx);
-      if(!state.readyAt||state.desiredOperation!==null)throw unready;
-      if((await store.reserved(tx,current.concurrency)).length>=current.concurrency)throw full;
+      if(!store.readyEndpoints(state).some(endpoint=>endpoint.nodeId===current.id))throw unready;
+      if((await store.reserved(tx,current.id)).length>=current.concurrency)throw full;
       await store.markBusy(tx);
      }
      await tx.query('UPDATE processing_node_assignments SET started=false,settled=false,settled_at=NULL WHERE request_id=$1',[requestId]);
@@ -112,17 +112,17 @@ export class ProcessingNodes {
      previousNode=previous.snapshot as ProcessingNode;
     }else{
      // A queued attempt can fail before it ever reserved a slot. POST always has a prepared callback receipt.
-     if(!ack?.elastic||!taskId||!retryFrom.startsWith(`${taskId}:parse:`)||
+     if(!ack||!taskId||!retryFrom.startsWith(`${taskId}:parse:`)||
       (await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1',[retryFrom])).rowCount)
       throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
     }
    }
-   if(taskId&&!nodeId&&ack?.elastic&&(!previousNode||previousNode.ackPool)){
+   if(taskId&&!nodeId&&ack&&(!previousNode||previousNode.ackPool)){
     // Register chat, retries and older work at the same entry point as ordinary document tasks.
     await tx.query('UPDATE tasks SET pending_document_node_id=$2 WHERE id=$1 AND pending_document_node_id IS DISTINCT FROM $2',
-     [taskId,ack.nodeId]);
+     [taskId,ack.queueId]);
     try{
-     ({node,estimateSeconds}=await reserveReadyDocumentNode(this.pool,tx,ack,taskId));
+     ({node,estimateSeconds}=await reserveReadyDocumentNode(new DocumentAckNodePoolStore(this.pool,ack),tx,taskId));
     }catch(error){
      if(error instanceof ParserExecutionDeferred)return error; // Keep the pending marker on commit.
      throw error;
@@ -155,8 +155,8 @@ export class ProcessingNodes {
  }
  private async currentNode(tx:pg.PoolClient,id:string){
   const ack=configuredDocumentAck(this.config.processingNodes);
-  if(ack?.nodeId===id)return documentAckNode(ack);
-  if(ack?.elastic?.node.nodeId===id)return documentAckNode(ack.elastic.node);
+  const endpoint=ack?.endpoints.find(endpoint=>endpoint.nodeId===id);
+  if(ack&&endpoint)return documentAckNode(ack,endpoint);
   const row=(await tx.query('SELECT * FROM processing_nodes WHERE id=$1',[id])).rows[0];
   return row?nodeFromRow(row):undefined;
  }
@@ -172,9 +172,9 @@ export class ProcessingNodes {
  async withNode<T>(capability:Capability,input:ParserRequest&BindOptions,execute:(context:ParserContext,node:ProcessingNode)=>Promise<T>):Promise<T>{
   const powerOnly=input.readiness==='instance';
   if(powerOnly&&!this.config.processingNodes.cloudControlEnabled)throw new DomainError(503,'PROCESSING_NODE_CLOUD_CONTROL_DISABLED');
-  const node=input.resume?await this.assigned(input.requestId):await this.bind(input.requestId,capability,{...input,powerOnly});
+  let node=input.resume?await this.assigned(input.requestId):await this.bind(input.requestId,capability,{...input,powerOnly});
   if(!node.capabilities.includes(capability))throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
-  if(node.ackPool&&!input.resume)await this.waitForAck(node,input);
+  if(node.ackPool&&!input.resume)node=await this.waitForAck(node,input);
   const runtime=await this.runtime(node,!powerOnly);
   try{
    // Check actual request identities. A queue length can hide a lost active
@@ -209,18 +209,42 @@ export class ProcessingNodes {
    }catch{/* Preserve the durable assignment on ambiguous coordination/storage failure. */}
   }
  }
- private async waitForAck(node:ProcessingNode,input:ParserRequest){
-  const store=new DocumentAckNodePoolStore(this.pool,node.ackPool!,node.id);
+ private async waitForAck(node:ProcessingNode,input:ParserRequest):Promise<ProcessingNode>{
+  const ack=configuredDocumentAck(this.config.processingNodes);
+  if(!ack)throw new DomainError(409,'PROCESSING_NODE_CONFIGURATION_CHANGED');
+  const store=new DocumentAckNodePoolStore(this.pool,ack);
   if(input.step){
-   const admission=await store.admission();
-   if(admission==='starting')throw ParserExecutionDeferred.waitingFor('startup',node.startupSeconds*1000);
-   if(admission==='contended')throw ParserExecutionDeferred.waitingFor('capacity',node.queueSeconds*1000);
-   return;
+   return transaction(this.pool,async tx=>{
+    if(!await store.tryLockTransaction(tx))throw ParserExecutionDeferred.waitingFor('capacity',node.queueSeconds*1000);
+    const state=await store.read(tx);
+    if(!store.readyEndpoints(state).some(endpoint=>endpoint.nodeId===node.id))
+     throw ParserExecutionDeferred.waitingFor('startup',node.startupSeconds*1000);
+    await store.markBusy(tx);
+    return node;
+   });
   }
+
   const deadline=AbortSignal.timeout(node.startupSeconds*1000);
   const signal=input.admissionSignal?AbortSignal.any([deadline,input.admissionSignal]):deadline;
   try{
-   while(!await store.available())await delay(1000,undefined,{signal});
+   for(;;){
+    signal.throwIfAborted();
+    const assigned=await transaction(this.pool,async tx=>{
+     if(!await store.tryLockTransaction(tx))return;
+     const endpoints=store.readyEndpoints(await store.read(tx));
+     for(const endpoint of endpoints){
+      if((await store.reserved(tx,endpoint.nodeId,input.requestId)).length>=ack.concurrency)continue;
+      const next=documentAckNode(ack,endpoint);
+      const moved=await tx.query(`UPDATE processing_node_assignments SET node_id=$2,snapshot=$3
+       WHERE request_id=$1 AND NOT started AND NOT settled`,[input.requestId,next.id,JSON.stringify(next)]);
+      if(moved.rowCount!==1)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
+      await store.markBusy(tx);
+      return next;
+     }
+    });
+    if(assigned)return assigned;
+    await delay(1000,undefined,{signal});
+   }
   }catch(error){
    await this.settle(input.requestId);
    if(deadline.aborted)throw new ParserMachineError('DOCUMENT_PARSER_STARTUP_TIMEOUT');

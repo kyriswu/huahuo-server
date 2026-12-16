@@ -327,10 +327,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
   const ackConfig=loadConfig('api-server',{...env,
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
-   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'http://docling-cpu.ns-applications.svc:8080'});
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc:8080,http://docling-cpu-elastic.ns-applications.svc:8080'});
   const ack=ackConfig.processingNodes.documentAck!;
-  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack,ack.nodeId);
+  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack);
   const text=new TextIngestionService(pool,ackConfig),rag=new RagIngestionRepository(pool,ackConfig);
   const {scope}=await fixture();
   const file={ossUrl:'https://fixture.test/source.pdf',fileName:'source.pdf',mimeType:'application/pdf'};
@@ -343,7 +343,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const requestId=created.jobId+':parse:1';
   await expect(nodes.bind(requestId,'document',{taskId:created.jobId,nodeId:randomUUID()})).rejects.toMatchObject({code:'PROCESSING_NODE_NOT_FOUND'});
   expect(await store.counts()).toEqual({queued:2,active:0});
-  await nodes.bind(requestId,'document',{taskId:created.jobId});
+  const startedAt=new Date();
+  await store.withLock(async(state,save)=>save({...state,startedAt,readyAt:startedAt,maxConcurrency:ack.concurrency,
+   documentReadiness:{endpointIds:[ack.endpoints[1].nodeId],observedAt:startedAt}}));
+  expect((await nodes.bind(requestId,'document',{taskId:created.jobId})).id).toBe(ack.endpoints[1].nodeId);
   expect(await store.counts()).toEqual({queued:2,active:0});
   expect((await wp.query('SELECT pending_document_node_id FROM tasks WHERE id=$1',[created.jobId])).rows[0].pending_document_node_id).toBeNull();
   await wp.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1',[requestId]);

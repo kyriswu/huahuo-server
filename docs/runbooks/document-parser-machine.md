@@ -4,9 +4,9 @@
 
 ## ACK CPU 按任务申请和回收
 
-测试环境的 Docling 基础池为 `nodepool-cpu`。它与 FunASR 专用池使用不同的节点池 ID。Worker 沿用现有 RAM 身份，通过 ACK 的 VPC 接入点查询和调整各节点池，按文档需求将基础池的期望节点数在 0 和 1 之间切换。 [节点池部署配置](../../deploy/k8s/README.md#测试-cpu-节点池)
+测试环境的 Docling 使用独立的 `nodepool-docling-elastic`。Worker 通过 ACK 私网 API 在一个池内按需申请 0、1 或 2 台。首个待解析任务触发第一台。现有排队预测达到阈值时申请第二台。 [节点池配置](../../deploy/k8s/README.md#测试-cpu-节点池)
 
-在各 Server 角色注入同一环境的基础 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置，启用 `PROCESSING_NODE_DOCUMENT_ACK_ENABLED=true`。在公共配置里关闭云控制，仅由内网 Worker 覆盖为 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。文档地址为 `http://docling-cpu.ns-applications.svc.cluster.local:8000`，`PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS` 默认 900 秒，`PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY` 默认 2，与 Docling 的 `DOCLING_MAX_ACTIVE_JOBS` 一致。`PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` 控制 Docling 的回收等待时间，默认 300 秒。 [环境示例](../../deploy/k8s/config/common.env.example)
+各数据库角色使用同一组 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置。 `POOL_ID` 填写唯一 Docling 池 ID。 `ENDPOINTS` 填写两个不同的集群内 Service 地址，用逗号分隔。只在 Worker 开启 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。默认每个 Pod 可解析 2 份，和 `DOCLING_MAX_ACTIVE_JOBS` 一致。 [环境示例](../../deploy/k8s/config/common.env.example)
 
 Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访问的 ACR 内网地址按摘要部署。
 
@@ -18,9 +18,9 @@ Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访�
 
 文件大小、请求大小、最大页数和图片上传并发已有可选环境参数。使用现有默认值，只有业务文件限制或实际吞吐要求改变时调整。模型、字体和解析逻辑随镜像一起发布。 [运行参数模板](../../deploy/k8s/config/docling-cpu-runtime.env.example) · [部署清单](../../deploy/k8s/docling-cpu.yaml)
 
-Docling 使用单副本和 `Recreate`，`/ready` 通过后接收任务。以 ClusterIP 提供解析接口，保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
+每个 Docling Deployment 使用单副本和 `Recreate`，`/ready` 通过后接收任务。以 ClusterIP 提供解析接口，保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
 
-API 创建需要文档解析的业务任务时，在同一事务登记目标节点。Worker 每轮协调都能看到尚未领取的任务。领取后，节点分配记录在同一事务接替排队标记。等待扩容和模型就绪期间，解析任务让出 Worker 执行槽。远端 `/extract-async` 受理后，任务继续由原服务回调或查询。提交、解析、结果领取、取消确认和结果未知的请求都持有占用。文档占用清空且空闲窗口结束后，Worker 申请缩容。ACK 回读归零后显示「待命」。文档解析和语音转写可在「运行配置 → 处理节点」查看各自的队列和节点状态。
+API 创建需要文档解析的业务任务时，在同一事务登记到公共文档队列。Worker 每轮协调都能看到尚未领取的任务。领取后，节点分配记录在同一事务接替排队标记。等待扩容和模型就绪期间，解析任务让出 Worker 执行槽。远端 `/extract-async` 受理后，任务继续由原服务回调或查询。提交、解析、结果领取、取消确认和结果未知的请求都持有占用。文档占用清空且空闲窗口结束后，Worker 申请缩容。ACK 回读归零后显示「待命」。文档解析和语音转写可在「运行配置 → 处理节点」查看各自的队列和节点状态。
 
 切换部署前等原服务的在途解析和结果领取完成，保留旧节点直到已有任务结算。替换文档池、Service 地址、并发或镜像前，先排空旧 Docling 任务并等节点池回到零。管理后台试用也占用解析节点。试用进程异常退出且远端结果未知时，需核实远端终态才能释放该次占用。
 
@@ -34,19 +34,13 @@ API 创建需要文档解析的业务任务时，在同一事务登记目标节�
 
 升级前核对旧版本残留的分配时，按请求 ID 查 `processing_node_assignments` 和对应任务。旧任务处于失败或取消、`external_state` 为 `none`，且解码后的 `bound` 与分配指向同一请求，才属于可定向结算的未提交分配。其余占用按已有回调及远端状态核实。
 
-### 第二台 ACK CPU 节点
+### 部署和验收 Docling 池
 
-测试环境可在同一个 ACK 集群添加一个独立的手动伸缩节点池。使用与 Docling 基础池相同规格的按量节点，期望节点数初始化为 0，关闭 ACK 自动伸缩。添加 `huahuo.io/compute=docling-elastic:NoSchedule` 污点。两个池各自的期望节点数为 0 或 1，弹性池只运行 Docling 计算负载。 [ACK 手动伸缩](https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-modifyclusternodepool)
+运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成两个 Deployment、Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。两个 Pod 指向同一个池，并通过主机级反亲和放在不同节点。两个 Service 保持各自的地址，查询、取消和结果领取都使用任务原来的接单地址。
 
-使用 `python3 deploy/k8s/render-docling-cpu-elastic.py --primary-pool <基础池ID> --elastic-pool <弹性池ID>` 生成弹性 Deployment、Service 和 NetworkPolicy。核对测试 context、目标池和 Secret 后先做服务端 dry run，再独立应用生成的清单。每个 Deployment 只有一个副本，使用独立的节点池选择器和 Service。Docling Pod 之间的硬性反亲和规则额外约束同机部署。两边复用同一镜像、每个 Pod 的两份文档并发配置和运行 Secret。 [部署模板](../../deploy/k8s/docling-cpu.yaml)
+托管 Worker 一次只协调这个物理池。第二台预留 180 秒用于申请、拉镜像和预热，能让队尾预计提前至少 30 秒，或已等待 180 秒且无空位时再申请。第一台会在第二台启动期间继续接单。两个端点都结算完且队列持续空闲 300 秒后整池归零。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
 
-先让旧 Worker 中尚未提交的分配排空，再切换运行配置。弹性池 ID、Service 和节点上限在 [Worker 配置](../../deploy/k8s/config/worker.env.example) 设置。部署弹性 Docling 后，将 `PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES` 从默认的 1 调到 2。Worker 在既有队列里读取已落库的文件大小，小于等于 1 MiB 估 30 秒，大于 1 MiB 到 10 MiB 估 60 秒，超过 10 MiB 估 120 秒。没有大小时估 60 秒。预计耗时以秒写入现有分配快照，实际占用可用同条记录的 `settled_at - created_at` 复核。
-
-模型按队列顺序算队尾何时能开始。第二台默认预留 180 秒用于申请、拉镜像和预热，能让队尾提前至少 30 秒才申请。基础 Pod 就绪且两个名额已占满时，最老文档如果实际已等过启动预算，也可触发一次申请。每座池使用现有协调锁复核云端状态。申请未确认期间保持原队列，失败申请按启动估算间隔冷却。ACK 结束调整后仍因资源不足停在期望一台、实际零台时，Worker 在启动超时且重新确认无任务需要该节点后撤销申请。
-
-Worker 只在目标服务就绪且有空位时领取公共队列头部的任务，优先使用基础节点。领取、分配快照与清除待分配标记在同一事务完成。已提交任务的查询、取消和结果仍使用接单服务。取消、未知请求、结果领取均沿用既有截止时间和结算逻辑。弹性池空闲满 5 分钟且分配已结算后先释放，ACK 回读归零之后基础池才符合回收条件。需要停止使用第二台时，先将上限设回 1 并保留两个池的配置，等弹性池实际归零后再撤配置。
-
-本地集成使用隔离的 PostgreSQL 和 Redis 验证短队列只用一台、两台服务的四个名额、原端点取消及取结果、弹性节点先释放。弹性 Deployment、Service 和 NetworkPolicy 已通过测试 ACK 的服务端 dry-run。云端验收时用同一批真实文档比较单节点和双节点的排队及整批完成时间。核对两个 Docling 的 `spec.nodeName` 不同，并用节点和 Pod 的 CPU 使用率对照吞吐。Worker 的 `document.elastic.ack.resize_requested`、`node_allocated`、`ready` 记录申请、ACK 首次可见节点和服务就绪。缩容以弹性池的期望与实际节点数均为 0 为准。
+归并已有环境时，在维护窗口暂停文档提交并结算旧分配。新版启动前核对双方 Service 的目标池、运行配置和迁移账本，避免旧配置进入新版。线上验收用单份和成批文档，分别核对一台和两台。通过 `document.ack.resize_requested`、两个 Pod 的节点与就绪状态和任务接单地址核对实际容量。队列清空后检查期望和实际容量都为 0。
 
 2026-11-15 起，正式配置入口为 PostgreSQL + Admin「运行配置」。节点登记、业务参数、ENV 边界、API 与部署验收点以 [运行配置手册](runtime-configuration.md) 为准。旧 DOCUMENT_PARSER 环境项不再控制生产目标。
 

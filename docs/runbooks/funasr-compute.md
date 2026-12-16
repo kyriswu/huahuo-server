@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-cpu`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-elastic`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -26,7 +26,7 @@ ACS 状态取自 Worker 持久化的分配和任务记录。待派发的任务�
 开启时先确认节点池和 FunASR 的部署符合以下条件。
 
 - 使用专用、非默认的 ACK 手工伸缩节点池，节点为按量 `PostPaid`，关闭集群自动伸缩和抢占配置。配置的节点池由花火控制在 `0` 或 `1`。Worker、API、Scheduler 和 Redis 等业务依赖运行在常驻容量上。 [ACK 手工伸缩](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/scale-a-node-pool-1)
-- 测试节点池 `nodepool-funasr-cpu` 使用 Nano 的 Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 在部署时需固定与 GPU 同版的 Nano CPU 镜像摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。节点池需设置 `huahuo.io/compute=funasr-cpu:NoSchedule` 污点，清单已设置相应容忍。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
+- 测试节点池 `nodepool-funasr-elastic` 使用 Nano 的 Linux AMD64 CPU 镜像。[Deployment 和 ClusterIP Service](../../deploy/k8s/funasr-cpu.yaml) 在部署时需固定与 GPU 同版的 Nano CPU 镜像摘要，使用单副本、单服务进程和 `Recreate`。将 `alibabacloud.com/nodepool-id` 填为与 `FUNASR_ACK_NODE_POOL_ID` 相同的测试节点池 ID。清单同时要求 `kubernetes.io/arch=amd64`。节点池需设置 `huahuo.io/compute=funasr-cpu:NoSchedule` 污点，清单已设置相应容忍。该清单独立于 Server 五角色发布。 [AMD64 发布记录](https://github.com/kyriswu/huahuo-funasr/actions/runs/46444672520/job/141939206688) · [ACK 调度到指定节点池](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/schedule-an-application-pod-to-a-specific-node-pool)
 - 在启动节点前核对 Pod 的 ACR 拉取身份能访问 `huahuo/huahuo-funasr` 仓库。现有 `sa-huahuo-server` 的免密拉取在本次试跑返回 `insufficient_scope`。正式接入时使用已获该仓库拉取权限的身份或给 Deployment 引用对应的 `imagePullSecrets`。临时试跑凭据由 Job 单独引用并在清理时删除。
 - Worker 复用 `ALIYUN_RAM_ACCESS_KEY_ID`、`ALIYUN_RAM_ACCESS_KEY_SECRET` 及可选 `ALIYUN_RAM_SECURITY_TOKEN`。RAM 权限包含测试集群的 `cs:DescribeClusterNodePoolDetail` 和 `cs:ModifyClusterNodePool`。FunASR 使用可达的私网回调 origin，并配置相同的 `CALLBACK_SECRET` 和允许的回调 origin。使用集群内 API Service 时，先核对测试集群 NetworkPolicy 对该 FunASR Pod 的回调授权。切换算力来源或节点池前，先完成旧 Worker 的在途任务和回收。 [ACK 节点池接口](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-modifyclusternodepool)
 
@@ -160,7 +160,7 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_TASK_CREDITS` | 仅 api-server。每笔任务预计保留的额度，默认 0。设为正数时使用现有计费账本，任务失败或取消后释放 |
 | `FUNASR_CALLBACK_WAIT_MS` | 仅 Worker。收到 202 后等回调多久才补查，默认 120000 毫秒 |
 | `FUNASR_TASK_TIMEOUT_MS`、`FUNASR_UPLOAD_TIMEOUT_MS` | 仅 Worker。单笔转写和单次上传的等待预算，默认 1800000 和 120000 毫秒 |
-| `FUNASR_IDLE_MS` | 仅 Worker。独立 `ack-cpu` 默认 300000 毫秒，`fixed` 和 `acs` 默认 10000 毫秒。共池时留空，使用公共 `PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS` |
+| `FUNASR_IDLE_MS` | 仅 Worker。独立 `ack-cpu` 默认 300000 毫秒，`fixed` 和 `acs` 默认 10000 毫秒 |
 | `FUNASR_ACK_SUBMISSION_CONCURRENCY` | 仅 ACK CPU Worker。可选并发上限 1–32，留空使用 `/readyz` 的 `max_concurrency` |
 | `FUNASR_COMPUTE_FIXED_BASE_URL` | 固定 GPU 服务的 HTTP(S) origin |
 | `FUNASR_COMPUTE_KUBE_API_URL` | ACS Kubernetes API 的私网 HTTPS origin |

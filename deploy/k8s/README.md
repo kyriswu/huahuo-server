@@ -25,7 +25,7 @@ GitHub Actions 继续从受保护的 `main` 用现有 OIDC 调用固定云助手
 
 ## 首次准备集群
 
-以下命令在持有测试集群权限的 Bash 会话执行。测试 ACK 使用托管 ACR 免密组件，将 `watchNamespace` 设为 `ns-applications`，将 `serviceAccount` 设为 `sa-huahuo-server`，并在 `AcrInstanceInfo` 中配置镜像使用的 ACR 实例和 VPC 域名。组件通过只读 RAM 权限获取并轮换拉取凭据。确认 ServiceAccount 出现 `imagePullSecrets` 后再做镜像冒烟。真实应用配置由已授权环境提供，放在仓库外。 [ACK 免密拉取](https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/user-guide/non-secret-pulling-container-image)
+以下命令在持有测试集群权限的 Bash 会话执行。测试 ACK 使用托管 ACR 免密组件，将 `watchNamespace` 设为 `ns-applications`，为 `sa-huahuo-server` 和 `sa-huahuo-admin-pod-reader` 配置镜像拉取，并在 `AcrInstanceInfo` 中配置镜像使用的 ACR 实例和 VPC 域名。组件通过只读 RAM 权限获取并轮换拉取凭据。确认 ServiceAccount 出现 `imagePullSecrets` 后再做镜像冒烟。真实应用配置由已授权环境提供，放在仓库外。 [ACK 免密拉取](https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/user-guide/non-secret-pulling-container-image)
 
 ```bash
 TEST_CONTEXT='填入测试集群 context'
@@ -36,6 +36,7 @@ ROOT=deploy/k8s
 "${K[@]}" get nodes -L kubernetes.io/arch
 "${K[@]}" apply -f "$ROOT/manifests/namespace.yaml"
 "${K[@]}" apply -f "$ROOT/manifests/service-account.yaml"
+"${K[@]}" apply -f "$ROOT/manifests/admin-pod-reader.yaml"
 "${K[@]}" get serviceaccount sa-huahuo-server -o jsonpath='{.imagePullSecrets[*].name}{"\n"}'
 
 "${K[@]}" apply -f "$ROOT/manifests/network-policy.yaml" -f "$ROOT/manifests/api-service.yaml" -f "$ROOT/manifests/admin-service.yaml"
@@ -88,17 +89,38 @@ done
 
 后续调整阈值或开关时，更新两个 Deployment 清单并再次执行上面的命令。用测试账号完成一次声纹录入，并用同一人的另一段录音验收匹配。
 
+## 文档解析 Pod 的后台视图
+
+Admin 通过独立 ServiceAccount 读取当前命名空间的 Pod 列表和单个 Pod 的用量指标。接口返回两个 Docling 工作负载的实际节点池、状态和资源。Metrics API 没有数据时，页面仍显示调度状态、申请量和上限。
+
+已有集群首次启用时，先把 Admin Deployment 的 ServiceAccount 和卷配置同步到受保护的 `main` 发布入口。该入口会用自己的清单核对实际 ServiceAccount。应用 `manifests/admin-pod-reader.yaml` 并为新 ServiceAccount 配好已有的 ACR 镜像拉取权限后，合并 ServiceAccount 和投射卷到现有 Admin Deployment。操作保留实际镜像及其他配置，完成后再触发仅换镜像的发布。
+
+```bash
+K=(kubectl --context "${TEST_CONTEXT:?请指定测试集群 context}" --namespace ns-applications)
+ROOT=deploy/k8s/manifests
+patch=$("${K[@]}" create --dry-run=client -f "$ROOT/admin.yaml" -o json | jq -ce '
+  .spec.template.spec as $spec
+  | {spec:{template:{spec:{
+      serviceAccountName:$spec.serviceAccountName,
+      volumes:[$spec.volumes[] | select(.name=="document-pod-reader")],
+      containers:[{name:"admin",volumeMounts:[
+        $spec.containers[] | select(.name=="admin") | .volumeMounts[] | select(.name=="document-pod-reader")
+      ]}]
+    }}}}')
+"${K[@]}" patch deployment huahuo-admin --type=strategic -p "$patch"
+"${K[@]}" rollout status deployment/huahuo-admin --timeout=70m
+```
+
 ## 测试 CPU 节点池
 
-`nodepool-funasr-cpu` 只运行 FunASR，Docling 使用基础池 `nodepool-cpu` 和弹性池 `nodepool-docling-elastic`。常驻 Worker 通过 ACK 私网 API 按队列需求调整各池的期望节点数。每座池初始化为 0，最多按需申请 1 台按量节点，关闭 ACK 自动伸缩。FunASR 池使用 AMD64 32 核、64 GiB 节点，转写和结果确认全部结算后默认空闲 300 秒归零。零节点时，FunASR Deployment 保留一个副本，Pod 等待节点调度。
+测试集群为 Docling 和 FunASR 各配置一个独立按量 CPU 池。Worker 按各自队列更新期望值。Docling 池为 0、1、2 台，FunASR 池为 0、1 台。ACK 自身的自动伸缩关闭。空闲窗口默认 300 秒，归零时 Pod 等待节点调度。
 
 | 配置位置 | 部署值 |
 | --- | --- |
-| FunASR Deployment | 将 `REPLACE_WITH_FUNASR_TEST_NODE_POOL_ID` 填成 `nodepool-funasr-cpu` 的实际 ID。节点池污点和 Pod 容忍均使用 `huahuo.io/compute=funasr-cpu:NoSchedule`。 |
-| Worker | `FUNASR_ACK_NODE_POOL_ID` 使用同一个 FunASR 专用池 ID。`FUNASR_ACK_ENDPOINT_MODE=vpc`，`FUNASR_ACK_BASE_URL=http://funasr-cpu.ns-applications.svc.cluster.local:8000`。直接使用 ACK CPU 或从 ACS 回退到 ACK CPU 时，均使用这个池。 |
-| Docling Deployment 和运行配置 | 基础池、弹性池和文档队列由 `PROCESSING_NODE_DOCUMENT_ACK_*` 管理。基础池清单的 `REPLACE_WITH_TEST_NODE_POOL_ID` 填为 `nodepool-cpu` 的 ID。 |
+| FunASR | `nodepool-funasr-elastic` 的 ID 填入 Deployment 的节点选择器及 `FUNASR_ACK_NODE_POOL_ID`。沿用 `huahuo.io/compute=funasr-cpu:NoSchedule`。ACK CPU 直连和 ACS 回退使用同一个内网 Service。 |
+| Docling | `nodepool-docling-elastic` 的 ID 填入 `PROCESSING_NODE_DOCUMENT_ACK_POOL_ID`，同时传给 `render-docling-cpu.py --node-pool`。两个 Service 都写入 `PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS`。 |
 
-切换前等旧 FunASR 的任务和待确认结果结算，核对 Worker 已有 RAM 身份对专用池的查询和伸缩权限，并对 FunASR 节点选择器、污点容忍和 Worker 候选配置做服务端校验。切换后核对实际 Worker 配置和 FunASR 节点选择器指向同一个专用池。验证时从零台开始，分别观察仅有音频任务和仅有文档任务时各自申请节点。 [FunASR 清单](funasr-cpu.yaml) · [Worker 配置](config/worker.env.example) · [Docling 部署](../../docs/runbooks/document-parser-machine.md)
+部署前核对 Worker 已有 RAM 身份有两座池的查询和伸缩权限。测试时分别从零提交音频和文档，验证各自独立启动。 [FunASR 清单](funasr-cpu.yaml) · [Worker 配置](config/worker.env.example) · [Docling 部署](../../docs/runbooks/document-parser-machine.md)
 
 ### 2026-12-02 共享节点试跑记录
 

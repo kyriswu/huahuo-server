@@ -39,7 +39,7 @@ beforeAll(async () => { await migrate(migrateConfig); tmp = await mkdtemp(join(t
 afterAll(async () => {
   try {
     // These recovery fixtures intentionally park ASR children. Release their demand
-    // before the next suite measures the shared CPU pool.
+    // before the next suite measures the CPU pool.
     await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE link_task_id=ANY($1::uuid[]) AND finished_at IS NULL',[importTasks]);
   } finally {
     await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);

@@ -67,8 +67,8 @@ export class AdminDocumentTrials {
    });
    if(node.ackPool){
     job.phase='waiting_for_capacity';this.changed(job);
-    job.result=await this.nodes.withNode('document',{requestId:'trial:'+job.id,fingerprint:digest(job.id),nodeId:node.id,admissionSignal:job.controller.signal},async context=>{
-     job.phase='parsing';this.changed(job);return extract(context);
+    job.result=await this.nodes.withNode('document',{requestId:'trial:'+job.id,fingerprint:digest(job.id),nodeId:node.id,admissionSignal:job.controller.signal},async (context,assigned)=>{
+     job.nodeId=assigned.id;job.phase='parsing';this.changed(job);return extract(context);
     });
    }else{
     if(target.healthPath)try{

@@ -28,37 +28,28 @@ const acsEnvironment = {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('FunASR compute configuration', () => {
-  const sharedPool = {
+  const separatePools = {
     ...env, ...ackEnvironment, PROCESSING_NODE_DOCUMENT_ACK_ENABLED: 'true',
     PROCESSING_NODE_DOCUMENT_ACK_REGION_ID: ackEnvironment.FUNASR_ACK_REGION_ID,
     PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID: ackEnvironment.FUNASR_ACK_CLUSTER_ID,
-    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID: ackEnvironment.FUNASR_ACK_NODE_POOL_ID,
-    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL: 'http://docling-cpu.test.svc:8000',
+    PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: 'npdocling123456789',
+    PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS: 'http://docling-cpu.test.svc:8000,http://docling-cpu-elastic.test.svc:8000',
   };
 
-  it('uses one idle window for the physical pool and independent probe budgets and service addresses', () => {
-    expect(loadConfig('worker', sharedPool)).toMatchObject({
-      funAsr: { idleMs: 300_000, compute: { baseUrl: ackEnvironment.FUNASR_ACK_BASE_URL, startupTimeoutMs: 600_000 } },
-      processingNodes: { documentAck: { baseUrl: sharedPool.PROCESSING_NODE_DOCUMENT_ACK_BASE_URL, startupSeconds: 900 } },
-    });
-    expect(loadConfig('worker', { ...sharedPool, PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS: '120' }).funAsr)
-      .toMatchObject({ idleMs: 120_000 });
-    expect(loadConfig('worker', { ...sharedPool, FUNASR_IDLE_MS: '12000', PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID: 'npother1234' }).funAsr)
-      .toMatchObject({ idleMs: 12_000 });
+  it('rejects a pool shared by document parsing and transcription, including ACS fallback', () => {
+    const samePool = { ...separatePools, PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: ackEnvironment.FUNASR_ACK_NODE_POOL_ID };
+    expect(() => loadConfig('worker', samePool)).toThrow('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
+    expect(() => loadConfig('worker', { ...samePool, ...acsEnvironment, FUNASR_COMPUTE_FALLBACK: 'ack-cpu',
+      FUNASR_ACK_CALLBACK_ORIGIN: ackEnvironment.FUNASR_COMPUTE_CALLBACK_ORIGIN }))
+      .toThrow('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
   });
 
-  it.each([
-    ['PROCESSING_NODE_DOCUMENT_ACK_REGION_ID', 'cn-hangzhou'],
-    ['PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID', 'cother1234'],
-    ['FUNASR_IDLE_MS', '12000'],
-    ['PROCESSING_NODES_CLOUD_CONTROL_ENABLED', 'false'],
-  ])('rejects inconsistent shared-pool configuration for %s', (key, value) => {
-    expect(() => loadConfig('worker', { ...sharedPool, [key]: value })).toThrow('INVALID_CONFIG:' + key);
-  });
-
-  it('rejects pointing both shared workloads at the same origin', () => {
-    expect(() => loadConfig('worker', { ...sharedPool, FUNASR_ACK_BASE_URL: sharedPool.PROCESSING_NODE_DOCUMENT_ACK_BASE_URL + '/' }))
-      .toThrow('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
+  it('has independent idle and readiness budgets for the distinct pools', () => {
+    expect(loadConfig('worker', { ...separatePools, PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS: '120', FUNASR_IDLE_MS: '12000' }))
+      .toMatchObject({
+        funAsr: { idleMs: 12000, compute: { baseUrl: ackEnvironment.FUNASR_ACK_BASE_URL, startupTimeoutMs: 600_000 } },
+        processingNodes: { documentAck: { idleSeconds: 120, startupSeconds: 900 } },
+      });
   });
 
   it('enables ACK CPU only with the explicit switch in the test environment', () => {

@@ -7,7 +7,7 @@ export type { AckNodePoolState as FunAsrNodePoolState } from '../processing-node
 export class FunAsrNodePoolStore extends AckNodePoolStore {
   constructor(pool: pg.Pool, identity: AckPoolIdentity, private readonly fallbackOnly = false,
     private readonly acsFallbackWaitMs?: number) {
-    super(pool, identity, 'funasr');
+    super(pool, identity);
   }
 
   async counts(client: Pick<pg.PoolClient, 'query'> = this.pool): Promise<{ active: number; queued: number }> {

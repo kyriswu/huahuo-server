@@ -4,93 +4,62 @@ import {
   AckNodePoolError, type AckNodePool, type AckNodePoolSize, type AckNodePoolSnapshot,
 } from '../../integrations/funasr-compute/ack-node-pool.js';
 import type { AckComputeObservation } from './compute-status.js';
-import type { AckNodePoolState, AckNodePoolStore, AckWorkload, AckWorkloadReadiness } from './ack-pool-store.js';
+import type { AckNodePoolState, AckNodePoolStore, AckWorkload } from './ack-pool-store.js';
 
-// A transport failure is ambiguous. Give an accepted change time to appear in Describe.
 const operationVisibilityMs = 15_000;
 type Counts = AckComputeObservation['counts'];
-type Lifecycle = Omit<AckNodePoolState, keyof AckWorkloadReadiness>;
-const cold: AckWorkloadReadiness = { readyAt: null, maxConcurrency: null, startupTimedOut: false };
-const stopped: Lifecycle = { idleSince: null, startedAt: null, desiredOperation: null, operationAt: null, operationAccepted: false };
+const cold = { readyAt: null, maxConcurrency: null, startupTimedOut: false, documentReadiness: undefined };
+const noOperation = { desiredOperation: null, operationAt: null, operationAccepted: false };
 
 export interface AckPoolWorkload {
   name: AckWorkload;
-  store: Pick<AckNodePoolStore, 'withLock' | 'read'> & { counts(client: PgPoolClient): Promise<Counts> };
-  readCapacity(signal?: AbortSignal): Promise<number | null>;
+  store: Pick<AckNodePoolStore, 'withLock'> & { counts(client: PgPoolClient): Promise<Counts> };
+  readCapacity(signal?: AbortSignal): Promise<number | { slotsPerEndpoint: number; endpointIds: string[] } | null>;
   startupTimeoutMs: number;
+  expansion?: {
+    retryMs: number;
+    needed(client: PgPoolClient, state: AckNodePoolState, now: number): Promise<boolean>;
+  };
   report?(observation: AckComputeObservation): Promise<void>;
 }
 
-interface ObservedWorkload {
-  workload: AckPoolWorkload;
-  readiness: AckWorkloadReadiness;
-  counts: Counts;
-}
-
-function observe(workload: AckPoolWorkload, state: AckNodePoolState): ObservedWorkload {
-  const { readyAt, maxConcurrency, startupTimedOut } = state;
-  return { workload, readiness: { readyAt, maxConcurrency, startupTimedOut }, counts: { queued: 0, active: 0 } };
-}
-
-async function readDemand(workloads: ObservedWorkload[], client: PgPoolClient) {
-  let busy = false;
-  for (const item of workloads) {
-    item.counts = await item.workload.store.counts(client);
-    if (item.counts.queued || item.counts.active) busy = true;
-  }
-  return busy;
-}
-
 export class AckNodePoolCoordinator {
-  private readonly previousQueues = new Map<AckPoolWorkload['name'], Counts & { loggedAt: number }>();
+  private previousQueue?: Counts & { loggedAt: number };
   private lastShutdownWarningAt = -Infinity;
   private observedAllocation: number | null = null;
 
   constructor(
     private readonly pool: AckNodePool,
-    private readonly workloads: readonly [AckPoolWorkload, AckPoolWorkload?],
-    private readonly config: {
-      idleMs: number;
-      eventPrefix?: string;
-      shouldStart?(client: PgPoolClient, counts: Counts): Promise<boolean>;
-      canStop?(client: PgPoolClient): Promise<boolean>;
-      startRetryMs?: number;
-    },
+    private readonly workload: AckPoolWorkload,
+    private readonly config: { idleMs: number },
     private readonly logger?: Pick<FastifyBaseLogger, 'info' | 'warn'>,
     private readonly now = Date.now,
   ) {}
 
-  private get eventPrefix() { return this.config.eventPrefix ?? (this.workloads[1] ? 'compute.ack' : `${this.workloads[0].name}.ack`); }
-
-  private workloadEvent(workload: AckWorkload, suffix: string) {
-    return `${this.config.eventPrefix ?? workload + '.ack'}.${suffix}`;
-  }
+  private get eventPrefix() { return `${this.workload.name}.ack`; }
 
   async collect(signal?: AbortSignal): Promise<void> {
-    const [first, second] = this.workloads;
-    await first.store.withLock(async (initial, save, client) => {
+    const { store, startupTimeoutMs, expansion } = this.workload;
+    await store.withLock(async (initial, save, client) => {
       signal?.throwIfAborted();
-      let state: Lifecycle = initial;
-      const primary = observe(first, initial);
-      const peer = second && observe(second, await second.store.read(client));
-      const workloads = peer ? [primary, peer] : [primary];
-      const update = async (patch: Partial<Lifecycle> = {}) => {
+      let state = initial;
+      const update = async (patch: Partial<AckNodePoolState>) => {
         state = { ...state, ...patch };
-        await save({ ...state, ...primary.readiness }, peer?.readiness);
+        await save(state);
       };
-
-      let busy = await readDemand(workloads, client);
-      for (const item of workloads) this.logQueue(item);
-      if (busy && state.idleSince) await update({ idleSince: null });
+      let counts = await store.counts(client);
+      const busy = () => counts.queued > 0 || counts.active > 0;
+      this.logQueue(counts);
+      if (busy() && state.idleSince) await update({ idleSince: null });
 
       const resize = async (size: AckNodePoolSize) => {
         signal?.throwIfAborted();
         const requestedAt = new Date(this.now());
-        for (const item of workloads) item.readiness = { ...cold };
-        await update({ desiredOperation: size, operationAt: requestedAt, operationAccepted: false,
-          ...(size === 1 ? { startedAt: state.startedAt ?? requestedAt } : {}) });
+        // A request for a second node leaves the existing endpoint admissible.
+        await update({ ...(size === 2 ? {} : cold), desiredOperation: size, operationAt: requestedAt,
+          operationAccepted: false, ...(size > 0 ? { startedAt: state.startedAt ?? requestedAt } : {}) });
         try { await this.pool.setDesiredSize(size, signal); }
-        catch (error) { this.logFailure(size === 1 ? 'scale_up' : 'scale_down', error, signal); return; }
+        catch (error) { this.logFailure(size === 0 ? 'scale_down' : 'scale_up', error, signal); return; }
         await update({ operationAccepted: true });
         this.logger?.info({ event: `${this.eventPrefix}.resize_requested`, desiredSize: size,
           requestedAt: requestedAt.getTime() }, 'ACK resize requested');
@@ -100,136 +69,127 @@ export class AckNodePoolCoordinator {
       const reconcile = async () => {
         try { observed = await this.pool.describe(signal); }
         catch (error) { this.logFailure('describe', error, signal); return; }
+        signal?.throwIfAborted();
+        const { state: cloudState, desiredSize, totalNodes } = observed;
+        const active = cloudState === 'active';
+        const settled = active && desiredSize === totalNodes;
+        const unallocated = active && desiredSize > 0 && totalNodes === 0;
+        if ((desiredSize > 0 || totalNodes > 0) && !state.startedAt) await update({ startedAt: new Date(this.now()) });
         const requestedAt = state.startedAt?.getTime();
-        if (requestedAt !== undefined && observed.totalNodes === 1 && this.observedAllocation !== requestedAt
-          && workloads.some(item => item.workload.name === 'document')) {
+        if (expansion && totalNodes > 0 && requestedAt !== undefined && this.observedAllocation !== requestedAt) {
           this.observedAllocation = requestedAt;
           this.logger?.info({ event: `${this.eventPrefix}.node_allocated`, requestedAt,
             allocationMs: Math.max(0, this.now() - requestedAt) }, 'ACK first reported an allocated CPU node');
         }
-        const settled = observed.state === 'active' && observed.totalNodes === observed.desiredSize;
-        const unallocated = observed.state === 'active' && observed.desiredSize === 1 && observed.totalNodes === 0;
-        if (unallocated && !state.startedAt) await update({ startedAt: new Date(this.now()) });
-        const budgetMs = Math.max(operationVisibilityMs, ...workloads.map(item => item.workload.startupTimeoutMs));
-        // An accepted control-plane request may ultimately leave a settled pool at the old size.
-        // Persist an unconfirmed observation, then require a fresh Describe after the visibility
-        // window. Admission stays closed across that interval and across Worker restarts.
-        if ((settled || (unallocated && state.desiredOperation === 0))
-          && state.operationAccepted && state.desiredOperation !== observed.desiredSize) {
+
+        const operationMatches = state.desiredOperation === desiredSize;
+        const budgetMs = Math.max(operationVisibilityMs, startupTimeoutMs);
+        // A timeout is ambiguous. Require a new observation after the visibility window before retrying.
+        if (active && !operationMatches && state.operationAccepted) {
           const elapsedMs = this.now() - state.operationAt!.getTime();
           if (elapsedMs >= budgetMs) {
             this.logger?.warn({ event: `${this.eventPrefix}.resize_failed`, code: 'ACK_RESIZE_NOT_CONVERGED',
-              desiredSize: state.desiredOperation, observedSize: observed.desiredSize, elapsedMs },
+              desiredSize: state.desiredOperation, observedSize: desiredSize, elapsedMs },
             'ACK accepted resize but the pool settled at its previous size');
             await update({ operationAccepted: false, operationAt: new Date(this.now()) });
           }
         }
-        const waitingForOperation = state.desiredOperation !== null && observed.desiredSize !== state.desiredOperation
+        const waiting = state.desiredOperation !== null && !operationMatches
           && (state.operationAccepted || this.now() - state.operationAt!.getTime() < operationVisibilityMs);
-        if (!settled || waitingForOperation) {
-          if (await this.refreshReadiness(workloads, state, false, signal)) await update();
-          // An active pool can keep an expected size of one after allocation fails.
-          // Withdraw the empty target after startup expires and current demand has cleared.
-          if (unallocated && !waitingForOperation && this.now() - state.startedAt!.getTime() >= budgetMs
-            && !await readDemand(workloads, client)
-            && !await this.config.shouldStart?.(client, primary.counts)
-            && (!this.config.canStop || await this.config.canStop(client))) await resize(0);
-          this.checkShutdownTimeout(state, workloads);
+        const waitingForSecond = expansion && (state.desiredOperation === 2 || desiredSize === 2);
+        const partial = expansion && active && totalNodes > 0 && totalNodes < desiredSize;
+        if (waiting || !settled && !partial) {
+          const canUseExisting = waitingForSecond && totalNodes <= desiredSize && state.desiredOperation !== 0;
+          const observation = await this.readiness(state, canUseExisting ? totalNodes : 0, signal);
+          if (observation) await update(observation);
+          this.checkShutdownTimeout(state);
+          if (unallocated && !waiting && this.now() - state.startedAt!.getTime() >= budgetMs) {
+            counts = await store.counts(client);
+            if (!busy()) await resize(0);
+          }
           return;
         }
-        // A failed elastic request leaves the primary available. Bound the frequency of new requests.
-        if (observed.desiredSize === 0 && state.desiredOperation === 1 && this.config.startRetryMs
-          && this.now() - state.operationAt!.getTime() < this.config.startRetryMs) return;
-        if (state.desiredOperation !== null) await update({ desiredOperation: null, operationAt: null, operationAccepted: false });
 
-        if (observed.desiredSize === 0) {
-          if (state.startedAt || state.idleSince || workloads.some(item => item.readiness.readyAt || item.readiness.startupTimedOut)) {
-            for (const item of workloads) item.readiness = { ...cold };
-            await update(stopped);
+        const coolingDown = state.desiredOperation === 2 && !operationMatches
+          && this.now() - state.operationAt!.getTime() < (expansion?.retryMs ?? 0);
+        if (state.desiredOperation !== null && !coolingDown) await update(noOperation);
+        if (settled && desiredSize === 0) {
+          if (state.startedAt || state.idleSince || state.readyAt || state.startupTimedOut) {
+            await update({ ...cold, startedAt: null, idleSince: null });
             if (initial.startedAt && initial.desiredOperation !== 1) this.logger?.info({
               event: `${this.eventPrefix}.stopped`, runtimeMs: Math.max(0, this.now() - initial.startedAt.getTime()),
             }, 'ACK node pool reached zero');
           }
-          // Work can arrive after the scale-down request and before the node disappears.
-          busy = await readDemand(workloads, client);
-          if (this.config.shouldStart ? await this.config.shouldStart(client, primary.counts) : busy) await resize(1);
+          counts = await store.counts(client);
+          if (busy()) await resize(1);
           return;
         }
+        const observation = await this.readiness(state, totalNodes, signal);
+        if (observation) await update(observation);
 
-        if (!state.startedAt) await update({ startedAt: new Date(this.now()) });
-        if (await this.refreshReadiness(workloads, state, true, signal)) await update();
-
-        // Both workload queues are durable. Recheck them under the pool lock after all external I/O.
-        busy = await readDemand(workloads, client);
-        if (busy) {
+        // Work can arrive while we're reading cloud and endpoint state.
+        counts = await store.counts(client);
+        if (busy()) {
           if (state.idleSince) await update({ idleSince: null });
+          if (expansion && settled && desiredSize === 1 && counts.queued && !coolingDown
+            && await expansion.needed(client, state, this.now())) await resize(2);
           return;
         }
         if (!state.idleSince) await update({ idleSince: new Date(this.now()) });
-        if (this.now() - state.idleSince!.getTime() >= this.config.idleMs
-          && (!this.config.canStop || await this.config.canStop(client))) await resize(0);
+        if (this.now() - state.idleSince!.getTime() >= this.config.idleMs) await resize(0);
       };
       await reconcile();
-      if (!signal?.aborted) {
-        for (const item of workloads) await item.workload.report?.({
-          pool: observed, coordination: { ...state, ...item.readiness }, counts: item.counts, observedAt: this.now(),
-        });
-      }
+      if (!signal?.aborted) await this.workload.report?.({ pool: observed, coordination: state, counts, observedAt: this.now() });
     });
   }
 
-  private async refreshReadiness(workloads: ObservedWorkload[], state: Lifecycle, probe: boolean, signal?: AbortSignal) {
-    const changes = await Promise.all(workloads.map(async item => {
-      const { workload, readiness } = item;
-      let capacity: number | null = null;
-      if (probe) {
-        try { capacity = await workload.readCapacity(signal); }
-        catch (error) { this.logFailure(`${workload.name}_readiness`, error, signal); }
-        signal?.throwIfAborted();
-      }
-      const now = this.now();
-      if (capacity !== null && Number.isSafeInteger(capacity) && capacity > 0) {
-        if (readiness.maxConcurrency === capacity && readiness.readyAt) return false;
-        if (!readiness.readyAt) this.logger?.info({
-          event: this.workloadEvent(workload.name, 'ready'), maxConcurrency: capacity,
-          requestedAt: state.startedAt!.getTime(), startupMs: Math.max(0, now - state.startedAt!.getTime()),
-        }, 'ACK CPU readiness confirmed');
-        item.readiness = { ...readiness, readyAt: readiness.readyAt ?? new Date(now), maxConcurrency: capacity };
-        return true;
-      }
-      let timedOut = readiness.startupTimedOut;
-      if (state.desiredOperation !== 0 && state.startedAt && !timedOut) {
-        const elapsedMs = now - state.startedAt.getTime();
-        if (elapsedMs >= workload.startupTimeoutMs) {
-          timedOut = true;
-          this.logger?.warn({ event: this.workloadEvent(workload.name, 'resize_failed'), code: `${workload.name.toUpperCase()}_ACK_STARTUP_TIMEOUT`, elapsedMs },
-            'ACK CPU startup exceeded its readiness budget');
-        }
-      }
-      if (!readiness.readyAt && readiness.maxConcurrency === null && timedOut === readiness.startupTimedOut) return false;
-      item.readiness = { readyAt: null, maxConcurrency: null, startupTimedOut: timedOut };
-      return true;
-    }));
-    return changes.some(Boolean);
+  private async readiness(state: AckNodePoolState, nodes: number, signal?: AbortSignal): Promise<Partial<AckNodePoolState> | undefined> {
+    let capacity: Awaited<ReturnType<AckPoolWorkload['readCapacity']>> = null;
+    if (nodes > 0) {
+      try { capacity = await this.workload.readCapacity(signal); }
+      catch (error) { this.logFailure(`${this.workload.name}_readiness`, error, signal); }
+      signal?.throwIfAborted();
+    }
+    const now = this.now();
+    const endpoints = capacity && typeof capacity === 'object' ? capacity.endpointIds.slice(0, nodes) : undefined;
+    const slots = typeof capacity === 'number' ? capacity : capacity && (endpoints?.length ?? 0) * capacity.slotsPerEndpoint;
+    if (slots !== null && Number.isSafeInteger(slots) && slots > 0) {
+      if (!endpoints && state.readyAt && state.maxConcurrency === slots) return;
+      if (!state.readyAt) this.logger?.info({
+        event: `${this.eventPrefix}.ready`, maxConcurrency: slots,
+        requestedAt: state.startedAt!.getTime(), startupMs: Math.max(0, now - state.startedAt!.getTime()),
+      }, 'ACK CPU readiness confirmed');
+      return { readyAt: state.readyAt ?? new Date(now), maxConcurrency: slots, startupTimedOut: false,
+        documentReadiness: endpoints ? { endpointIds: endpoints, observedAt: new Date(now) } : undefined };
+    }
+
+    const elapsedMs = now - (state.startedAt?.getTime() ?? now);
+    const timedOut = state.desiredOperation !== 0 && !!state.startedAt
+      && (state.startupTimedOut || elapsedMs >= this.workload.startupTimeoutMs);
+    if (timedOut && !state.startupTimedOut) this.logger?.warn({
+      event: `${this.eventPrefix}.resize_failed`, code: `${this.workload.name.toUpperCase()}_ACK_STARTUP_TIMEOUT`, elapsedMs,
+    }, 'ACK CPU startup exceeded its readiness budget');
+    if (!state.readyAt && state.maxConcurrency === null && !state.documentReadiness && timedOut === state.startupTimedOut) return;
+    return { ...cold, startupTimedOut: timedOut };
   }
 
-  private checkShutdownTimeout(state: Lifecycle, workloads: ObservedWorkload[]) {
+  private checkShutdownTimeout(state: AckNodePoolState) {
     if (state.desiredOperation !== 0) return;
     const now = this.now();
     const elapsedMs = now - state.operationAt!.getTime();
-    if (elapsedMs < Math.max(...workloads.map(item => item.workload.startupTimeoutMs)) || now - this.lastShutdownWarningAt < 60_000) return;
+    if (elapsedMs < this.workload.startupTimeoutMs || now - this.lastShutdownWarningAt < 60_000) return;
     this.lastShutdownWarningAt = now;
-    const prefix = this.workloads[1] ? 'COMPUTE' : this.workloads[0].name.toUpperCase();
-    this.logger?.warn({ event: `${this.eventPrefix}.resize_failed`, code: `${prefix}_ACK_SHUTDOWN_TIMEOUT`, elapsedMs },
-      'ACK scale-down has not reached zero');
+    this.logger?.warn({ event: `${this.eventPrefix}.resize_failed`,
+      code: `${this.workload.name.toUpperCase()}_ACK_SHUTDOWN_TIMEOUT`, elapsedMs },
+    'ACK scale-down has not reached zero');
   }
 
-  private logQueue({ workload, counts }: ObservedWorkload) {
+  private logQueue(counts: Counts) {
     const now = this.now();
-    const previous = this.previousQueues.get(workload.name);
+    const previous = this.previousQueue;
     if (previous?.queued === counts.queued && previous.active === counts.active && now - previous.loggedAt < 60_000) return;
-    this.previousQueues.set(workload.name, { ...counts, loggedAt: now });
-    this.logger?.info({ event: this.workloadEvent(workload.name, 'queue'), ...counts }, 'ACK workload queue observed');
+    this.previousQueue = { ...counts, loggedAt: now };
+    this.logger?.info({ event: `${this.eventPrefix}.queue`, ...counts }, 'ACK workload queue observed');
   }
 
   private logFailure(operation: string, error: unknown, signal?: AbortSignal) {

@@ -973,131 +973,31 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(errors).toEqual([]);
   }finally{await files.close();await s.close();}
  });
- it.each(['document only','shared with audio'])('holds the ACK CPU node through durable result receipt (%s)',async mode=>{
-  const shared=mode==='shared with audio',clusterId='c'+randomUUID().replaceAll('-',''),nodePoolId='np'+randomUUID().replaceAll('-','');
+ it('scales a single Docling pool for backlog and settles work at each original endpoint',async()=>{
+  const firstOrigin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const secondOrigin='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
   const asrOrigin='http://funasr-cpu.ns-applications.svc.cluster.local:8000';
-  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
-  const fetchLocal=globalThis.fetch;
-  let ready=false,audioReady=false,size:AckNodePoolSize=0;
-  const resize:AckNodePoolSize[]=[];
-  const fakeAck={
-   async describe(){return {state:'active',desiredSize:size,totalNodes:size,name:'doc-cpu'};},
-   async setDesiredSize(value:AckNodePoolSize){resize.push(value);size=value;},
-  };
-  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
-   const url=new URL(input instanceof Request?input.url:String(input));
-   if(url.origin===asrOrigin){
-    expect(url.pathname).toBe('/readyz');
-    return Response.json({status:'ready',device:'cpu',max_concurrency:4},{status:audioReady?200:503});
-   }
-   if(url.origin!==origin)return fetchLocal(input,init);
-   if(url.pathname==='/ready')return new Response(null,{status:ready?200:503});
-   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
-  });
-  try{
-   const s=await setup('async','pending',false,true,{
-    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
-    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:clusterId,
-    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:nodePoolId,PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,
-    PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
-    ...(shared && {
-     FUNASR_COMPUTE_PROVIDER:'ack-cpu',FUNASR_ACK_SCALING_ENABLED:'true',FUNASR_ACK_REGION_ID:'cn-beijing',
-     FUNASR_ACK_CLUSTER_ID:clusterId,FUNASR_ACK_NODE_POOL_ID:nodePoolId,FUNASR_ACK_BASE_URL:asrOrigin,FUNASR_IDLE_MS:'1000',
-     FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),FUNASR_API_TOKEN:'fixture-token',
-    }),
-   });
-   try{
-    const ack=s.workerConfig.processingNodes.documentAck!;
-    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
-    const status=new ComputeStatusCache(s.prefix,redis,'document-parser');
-    const secondCloudClient={describe:vi.fn(fakeAck.describe),setDesiredSize:vi.fn(fakeAck.setDesiredSize)};
-    const deps={documentAckNodePool:shared?secondCloudClient:fakeAck,ackNodePool:fakeAck,cache:redis};
-    const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
-    const coordinator=pools.document!;
-    const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
-    if(shared){
-     expect(pools.audio?.coordinator).toBe(coordinator);
-     expect(replica.document).toBe(replica.audio?.coordinator);
-    }
-    await coordinator.collect();
-    expect((await status.read())?.state).toBe('standby');expect(resize).toEqual([]);
-
-    const created=await s.start();
-    expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
-    await Promise.all([coordinator.collect(),replica.document!.collect()]);await coordinator.collect();
-    expect(resize).toEqual([1]);expect((await status.read())?.state).toBe('warming_up');expect(await store.available()).toBe(false);
-    expect(await s.engine.executeAndFollowHandoff(await s.attempt(created.jobId))).toBe(false);
-    expect(await store.counts()).toEqual({active:0,queued:1});expect(postCount).toBe(0);
-
-    ready=true;await coordinator.collect();expect(await store.available()).toBe(true);
-    if(shared)expect((await pools.audio!.store.read()).readyAt).toBeNull();
-    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[created.jobId]);
-    expect(await s.engine.executeAndFollowHandoff(await s.attempt(created.jobId))).toBe(false);
-    expect(postCount).toBe(1);expect(await store.counts()).toEqual({active:1,queued:0});
-    expect((await s.task(created.jobId)).external_state).toBe('submitted');
-    await coordinator.collect();expect((await status.read())?.state).toBe('working');
-    expect((await store.read()).idleSince).toBeNull();expect(resize).toEqual([1]);
-
-    const audioId=randomUUID();
-    if(shared){
-     // Persist the poll receipt in the state between result commit and remote ACK.
-     audioReady=true;
-     await s.workerPool.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,
-       ack_pool_key,remote_task_id,base_url,event_id,event_hash,delivery,asset_applied)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'poll',true)`,
-     [audioId,randomUUID(),randomUUID(),randomUUID(),randomUUID(),store.key,randomUUID(),asrOrigin,randomUUID(),'a'.repeat(64)]);
-    }
-    const [id,remote]=[...remoteJobs][0]!;await deliverCallback!(remote.callbackUrl,id,remote.response);
-    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
-    expect((await s.task(created.jobId)).state).toBe('succeeded');expect(postCount).toBe(1);
-    expect(await store.counts()).toEqual({active:0,queued:0});
-    await replica.document!.collect();expect((await status.read())?.state).toBe('idle');
-    if(shared){
-     expect(await pools.audio!.store.counts()).toEqual({active:1,queued:0});
-     expect(await pools.audio!.store.read()).toMatchObject({maxConcurrency:4,idleSince:null});
-     expect(await store.read()).toMatchObject({maxConcurrency:ack.concurrency,idleSince:null});
-     expect((await status.read())?.releaseEligibleAt).toBeNull();
-     // The last confirmation releases audio occupancy. Another replica starts the single idle window.
-     await s.workerPool.query('UPDATE funasr_jobs SET finished_at=now() WHERE task_id=$1',[audioId]);
-     await replica.audio!.coordinator.collect();
-     expect((await store.read()).idleSince).toBeInstanceOf(Date);
-    }
-    await vi.waitFor(async()=>{await coordinator.collect();expect(resize).toEqual([1,0]);},{timeout:2500,interval:100});
-    expect(secondCloudClient.describe).not.toHaveBeenCalled();
-    expect(secondCloudClient.setDesiredSize).not.toHaveBeenCalled();
-    await coordinator.collect();expect((await status.read())?.state).toBe('standby');
-   }finally{await s.close();}
-  }finally{routing.mockRestore();}
- },15_000);
- it('adds a separate CPU node only for useful backlog and drains its assigned documents before release',async()=>{
-  const primaryOrigin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
-  const elasticOrigin='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
-  const asrOrigin='http://funasr-cpu.ns-applications.svc.cluster.local:8000';
-  const clusterId='c'+randomUUID().replaceAll('-',''),primaryPoolId='np'+randomUUID().replaceAll('-','');
-  const events: string[]=[];
+  const clusterId='c'+randomUUID().replaceAll('-','');
+  const poolId='np'+randomUUID().replaceAll('-','');
+  const resizes:AckNodePoolSize[]=[];
   let clock=Date.now();
-  const cloud=(label:string)=>{
-   let size:AckNodePoolSize=0;
-   return {
-    ready:false,
-    async describe(){return {state:'active',desiredSize:size,totalNodes:size};},
-    async setDesiredSize(value:AckNodePoolSize){events.push(label+':'+value);size=value;},
-   };
+  let desired:AckNodePoolSize=0, actual:AckNodePoolSize=0;
+  const cloud={
+   async describe(){return {state:'active',desiredSize:desired,totalNodes:actual};},
+   async setDesiredSize(value:AckNodePoolSize){resizes.push(value);desired=value;},
   };
-  const primaryCloud=cloud('primary'),elasticCloud=cloud('elastic');
-  const endpoints=new Map([[primaryOrigin,primaryCloud],[elasticOrigin,elasticCloud]]);
+  const audioCloud={
+   describe:vi.fn(async()=>({state:'active',desiredSize:0 as const,totalNodes:0})),
+   setDesiredSize:vi.fn(async()=>undefined),
+  };
+  const ready=new Set<string>();
   const fetchLocal=globalThis.fetch;
   const owners=new Map<string,string>();
-  const access: { path: string; method?: string; origin: string }[]=[];
+  const access:{path:string;method?:string;origin:string}[]=[];
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
    const url=new URL(input instanceof Request?input.url:String(input));
-   if(url.origin===asrOrigin){
-    expect(url.pathname).toBe('/readyz');
-    return Response.json({status:'ready',device:'cpu',max_concurrency:4},{status:primaryCloud.ready?200:503});
-   }
-   const endpoint=endpoints.get(url.origin);
-   if(!endpoint)return fetchLocal(input,init);
-   if(url.pathname==='/ready')return new Response(null,{status:endpoint.ready?200:503});
+   if(url.origin!==firstOrigin&&url.origin!==secondOrigin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:ready.has(url.origin)?200:503});
    const jobId=/^\/jobs\/([^/]+)/u.exec(url.pathname)?.[1];
    if(jobId)expect(owners.get(jobId)).toBe(url.origin);
    access.push({path:url.pathname,method:init?.method,origin:url.origin});
@@ -1108,111 +1008,135 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   try{
    const s=await setup('async','pending',false,true,{
     PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
-    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
-    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:clusterId,
-    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:primaryPoolId,
-    PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:primaryOrigin,PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL:elasticOrigin,
-    PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES:'2',PROCESSING_NODE_DOCUMENT_ACK_NODE_STARTUP_ESTIMATE_SECONDS:'60',
-    PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:clusterId,
+    PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:poolId,PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:firstOrigin+','+secondOrigin,
+    PROCESSING_NODE_DOCUMENT_ACK_NODE_STARTUP_ESTIMATE_SECONDS:'60',PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
     FUNASR_COMPUTE_PROVIDER:'ack-cpu',FUNASR_ACK_SCALING_ENABLED:'true',FUNASR_ACK_REGION_ID:'cn-beijing',
-    FUNASR_ACK_CLUSTER_ID:clusterId,FUNASR_ACK_NODE_POOL_ID:primaryPoolId,FUNASR_ACK_BASE_URL:asrOrigin,
+    FUNASR_ACK_CLUSTER_ID:clusterId,FUNASR_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),FUNASR_ACK_BASE_URL:asrOrigin,
     FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),
-    FUNASR_API_TOKEN:'fixture-token',FUNASR_IDLE_MS:'1000',
+    FUNASR_API_TOKEN:'fixture-token',
    });
    try{
-    const ack=s.workerConfig.processingNodes.documentAck!,elasticConfig=ack.elastic!.node;
-    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
-    const elasticStore=new DocumentAckNodePoolStore(s.workerPool,elasticConfig,elasticConfig.nodeId,false);
-    const deps={ackNodePool:primaryCloud,elasticDocumentAckNodePool:elasticCloud,ackNow:()=>clock};
+    const ack=s.workerConfig.processingNodes.documentAck!;
+    const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+    const status=new ComputeStatusCache(s.prefix,redis,'document-parser');
+    const deps={documentAckNodePool:cloud,ackNodePool:audioCloud,ackNow:()=>clock,cache:redis};
     const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
-    const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
-    const primary=pools.document!,elastic=pools.elasticDocument!;
-    expect(pools.audio?.coordinator).toBe(primary);
-    const add=async()=>{
-     const {jobId}=await s.start(baseUrl+'/source.'+randomUUID()+'.pdf');
-     return jobId;
-    };
+    const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!;
+    const coordinator=pools.document!;
+    const add=async()=>(await s.start(baseUrl+'/source.'+randomUUID()+'.pdf')).jobId;
     const current=async(id:string)=>decodeDocumentReference((await s.task(id)).external_reference)!;
-    const first=await add(),second=await add();
-    // Older work may reach the parser without the early queue marker.
-    await root.query('UPDATE tasks SET pending_document_node_id=NULL WHERE id=$1',[first]);
-    await root.query('UPDATE rag_ingestion_versions SET source_size=$2 WHERE task_id=$1',[first,1024 ** 2]);
-    await s.runDue(first);
-    expect((await s.task(first)).pending_document_node_id).toBe(ack.nodeId);
-    await primary.collect();
-    await elastic.collect();
-    expect(events).toEqual(['primary:1']);
-    await s.runDue(first);
-    expect((await s.task(first)).pending_document_node_id).toBe(ack.nodeId);
-    expect(postCount).toBe(0);
-    primaryCloud.ready=true;
-    await primary.collect();
-    await Promise.all([s.runDue(first),s.runDue(second)]);
-    expect(await store.counts()).toEqual({active:2,queued:0});
-    const reserved=await transaction(s.workerPool,client=>store.reserved(client,2));
-    expect(reserved.map(row=>row.estimateSeconds).sort()).toEqual(['30','60']);
-    const waiting=await add();
-    await elastic.collect();
-    expect(events).toEqual(['primary:1']);
-    const jobs=[];
-    for(let index=0;index<6;index++)jobs.push(await add());
-    await Promise.all([elastic.collect(),replica.elasticDocument!.collect()]);
-    await elastic.collect();
-    expect(events).toEqual(['primary:1','elastic:1']);
-    await s.runDue(waiting);
-    expect((await s.task(waiting)).pending_document_node_id).toBe(ack.nodeId);
-    expect(postCount).toBe(2);
-    expect(await elasticStore.counts()).toEqual({active:0,queued:0});
 
-    elasticCloud.ready=true;
-    await elastic.collect();
-    const [fourth,follower,...remaining]=jobs as [string,string,...string[]];
-    await Promise.all([s.runDue(waiting),s.runDue(fourth)]);
-    await s.runDue(follower);
-    expect(await elasticStore.counts()).toEqual({active:2,queued:0});
-    expect(await store.counts()).toEqual({active:2,queued:5});
-    expect([...owners.values()].sort()).toEqual([primaryOrigin,primaryOrigin,elasticOrigin,elasticOrigin].sort());
-    const elasticRemote=(await current(fourth)).jobId!;
-    expect(owners.get(elasticRemote)).toBe(elasticOrigin);
-    const cancel=(taskId:string)=>new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,taskId,'cancel',randomUUID(),{});
-    await cancel(fourth);
-    await s.runDue(fourth);
-    expect((await s.task(fourth)).state).toBe('cancelled');
-    expect(access).toContainEqual({path:'/jobs/'+elasticRemote,method:'DELETE',origin:elasticOrigin});
-    await s.runDue(follower);
-    expect(owners.get((await current(follower)).jobId!)).toBe(elasticOrigin);
-    for(const taskId of remaining)await cancel(taskId);
+    const first=await add();
+    await Promise.all([coordinator.collect(),replica.collect(),pools.audio!.coordinator.collect()]);
+    expect(resizes).toEqual([1]);
+    expect(audioCloud.setDesiredSize).not.toHaveBeenCalled();
+    actual=1;
+    await s.runDue(first);
+    expect((await s.task(first)).pending_document_node_id).toBe(ack.queueId);
+    expect(postCount).toBe(0);
+
+    // On one node either Pod may be scheduled first.
+    ready.add(secondOrigin);
+    await coordinator.collect();
+    await s.runDue(first);
+    expect(owners.get((await current(first)).jobId!)).toBe(secondOrigin);
+    expect((await status.read())?.submissionSlots).toBe(2);
+    const waiting=await add();
+    await coordinator.collect();
+    expect(resizes).toEqual([1]);
+
+    const more=await Promise.all(Array.from({length:7},add));
+    await Promise.all([coordinator.collect(),replica.collect()]);
+    expect(resizes).toEqual([1,2]);
+    await coordinator.collect();
+    expect((await status.read())?.nodes).toEqual({actual:1,desired:2});
+    expect((await status.read())?.submissionSlots).toBe(2);
+
+    // The first machine still has a free slot while the second is unallocated.
+    const {rows:[oldest]}=await root.query(
+     'SELECT id FROM tasks WHERE pending_document_node_id=$1 ORDER BY created_at,id LIMIT 1',[ack.queueId]);
+    const second=oldest.id as string;
+    await s.runDue(second);
+    expect(owners.get((await current(second)).jobId!)).toBe(secondOrigin);
+    const backlog=[waiting,...more].filter(id=>id!==second);
+    expect(await store.counts()).toEqual({active:2,queued:7});
+
+    actual=2;
+    ready.add(firstOrigin);
+    await coordinator.collect();
+    expect((await status.read())?.submissionSlots).toBe(4);
+    await Promise.all(backlog.map(id=>s.runDue(id)));
+    // Contenders among the first two queued jobs may defer if they lose the pool lock.
+    for(const id of backlog)if(postCount<4)await s.runDue(id);
+    expect([...owners.values()].sort()).toEqual([firstOrigin,firstOrigin,secondOrigin,secondOrigin].sort());
+    const submitted=[];
+    for(const id of backlog)if((await s.task(id)).external_state==='submitted')submitted.push(id);
+    expect(submitted).toHaveLength(2);
+    const [cancelled,retrieved]=submitted as [string,string];
+    const cancel=(id:string)=>new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,id,'cancel',randomUUID(),{});
+    const cancelledRemote=(await current(cancelled)).jobId!;
+    await cancel(cancelled);
+    await s.runDue(cancelled);
+    expect((await s.task(cancelled)).state).toBe('cancelled');
+    expect(access).toContainEqual({path:'/jobs/'+cancelledRemote,method:'DELETE',origin:firstOrigin});
+    for(const id of backlog)if(id!==cancelled&&id!==retrieved)await cancel(id);
     await s.completeRemote(first);
     await s.completeRemote(second);
-    await primary.collect();
+    await coordinator.collect();
     clock+=1100;
-    await primary.collect();
-    await elastic.collect();
-    expect(events).toEqual(['primary:1','elastic:1']);
+    await replica.collect();
+    expect(resizes).toEqual([1,2]);
 
-    // Drop the delayed callback for one submitted job and retrieve its result from the original service.
     hold=false;
-    const waitingRemote=(await current(waiting)).jobId!;
-    await s.runDue(waiting);
-    expect((await s.task(waiting)).state).toBe('succeeded');
-    expect(access).toContainEqual({path:'/jobs/'+waitingRemote+'/result',method:'GET',origin:elasticOrigin});
-    await s.completeRemote(follower);
-    await elastic.collect();
+    const retrievedRemote=(await current(retrieved)).jobId!;
+    await s.runDue(retrieved);
+    expect((await s.task(retrieved)).state).toBe('succeeded');
+    expect(access).toContainEqual({path:'/jobs/'+retrievedRemote+'/result',method:'GET',origin:firstOrigin});
+    await replica.collect();
     clock+=1100;
-    await elastic.collect();
-    expect(events).toEqual(['primary:1','elastic:1','elastic:0']);
-    await primary.collect();
-    expect((await primaryCloud.describe()).totalNodes).toBe(1);
-    await elastic.collect();
-    expect((await elasticCloud.describe()).totalNodes).toBe(0);
-    expect(await elasticStore.counts()).toEqual({active:0,queued:0});
-    await primary.collect();
-    expect(events).toEqual(['primary:1','elastic:1','elastic:0','primary:0']);
+    await coordinator.collect();
+    expect(resizes).toEqual([1,2,0]);
+    actual=0;
+    await replica.collect();
+    expect((await status.read())?.state).toBe('standby');
+    expect(await store.counts()).toEqual({active:0,queued:0});
     expect(errors).toEqual([]);
    }finally{await s.close();}
   }finally{routing.mockRestore();}
- },20_000);
+ },25_000);
+ it('routes an Admin trial to the ready endpoint before it submits the request',async()=>{
+  const first='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const second='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:first+','+second,
+  });
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if((url.origin===first||url.origin===second)&&url.pathname==='/ready')
+    return new Response(null,{status:url.origin===second?200:503});
+   return fetchLocal(input,init);
+  });
+  const nodes=new ProcessingNodes(s.workerPool,s.workerConfig);
+  try{
+   const cloud={describe:async()=>({state:'active',desiredSize:1 as const,totalNodes:1}),setDesiredSize:async()=>undefined};
+   await createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:cloud}).document!.collect();
+   const ack=s.workerConfig.processingNodes.documentAck!;
+   const requestId='trial:'+randomUUID();
+   await nodes.withNode('document',{requestId,fingerprint:'a'.repeat(64),nodeId:ack.endpoints[0].nodeId},async(context,node)=>{
+    expect(context.baseUrl).toBe(second);
+    expect(node.id).toBe(ack.endpoints[1].nodeId);
+    return {digest:'b'.repeat(64),bytes:0};
+   });
+   const assignment=await root.query('SELECT node_id,started,settled FROM processing_node_assignments WHERE request_id=$1',[requestId]);
+   expect(assignment.rows).toEqual([{node_id:ack.endpoints[1].nodeId,started:true,settled:true}]);
+  }finally{routing.mockRestore();await nodes.close();await s.close();}
+ });
  it.each([1,2])('waits for parser queue capacity without spending retries (concurrency=%i)',async concurrency=>{
   const s=await setup('async','pending',false,false,{PROCESSING_NODE_MAX_PENDING:'1'});
   try{
@@ -1278,8 +1202,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',
    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'http://docling-cpu.ns-applications.svc.cluster.local:8000',
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc.cluster.local:8000,http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000',
   });
   try{
    const jobs:string[]=[];
@@ -1293,7 +1217,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     FROM task_outbox WHERE task_id=ANY($1) AND status='pending'`,[jobs]);
    expect(deferred).toEqual({pending:100,delayed:100});
    const ack=s.workerConfig.processingNodes.documentAck!;
-   expect(await new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId).counts()).toEqual({active:0,queued:100});
+   expect(await new DocumentAckNodePoolStore(s.workerPool,ack).counts()).toEqual({active:0,queued:100});
    expect(sourceReads).toBe(0);
    expect(postCount).toBe(0);
   }finally{await s.close();}
@@ -1309,6 +1233,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   };
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
    const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin==='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000')return new Response(null,{status:503});
    if(url.origin!==origin)return fetchLocal(input,init);
    if(url.pathname==='/ready')return new Response(null,{status:503});
    return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
@@ -1318,12 +1243,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
     PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
     PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
-    PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-    PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+    PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+    PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origin+',http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000',PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
    });
    try{
     const ack=s.workerConfig.processingNodes.documentAck!;
-    const store=new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId);
+    const store=new DocumentAckNodePoolStore(s.workerPool,ack);
     const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!;
     const {jobId}=await s.start();
     await coordinator.collect();
@@ -1332,7 +1257,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(await s.task(jobId)).toMatchObject({state:'waiting_external',external_state:'none'});
     expect(await pendingDelay(jobId)).toBe(15_000);
     expect(await store.counts()).toEqual({active:0,queued:1});
-    expect(await redis.exists(`${s.prefix}:processing-node:{${ack.nodeId}}:state`)).toBe(0);
+    expect(await redis.exists(`${s.prefix}:processing-node:{${ack.endpoints[0].nodeId}}:state`)).toBe(0);
     expect(postCount).toBe(0);
 
     if(outcome!=='startup timeout'){
@@ -1351,7 +1276,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(await s.task(jobId)).toMatchObject(outcome!=='startup timeout'
      ?{state:'cancelled',external_state:'none',error_code:'TASK_CANCELLED'}
      :{state:'failed',external_state:'none',error_code:'DOCUMENT_PARSER_STARTUP_TIMEOUT'});
-    expect((await root.query('SELECT settled FROM processing_node_assignments WHERE node_id=$1',[ack.nodeId])).rows).toEqual([{settled:true}]);
+    expect((await root.query('SELECT settled FROM processing_node_assignments WHERE node_id=$1',[ack.endpoints[0].nodeId])).rows).toEqual([]);
     expect(await store.counts()).toEqual({active:0,queued:0});
     await vi.waitFor(async()=>{
      await coordinator.collect();
@@ -1766,6 +1691,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const fetchLocal=globalThis.fetch;
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
    const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin==='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000')return new Response(null,{status:503});
    if(url.origin!==origin)return fetchLocal(input,init);
    if(url.pathname==='/ready')return new Response(null,{status:200});
    return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
@@ -1774,8 +1700,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
    PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:origin,
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origin+',http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000',
   });
   Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
   Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
@@ -1797,7 +1723,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!;
    await coordinator.collect();
    const ack=s.workerConfig.processingNodes.documentAck!;
-   expect(await new DocumentAckNodePoolStore(s.workerPool,ack,ack.nodeId).available()).toBe(true);
+   const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+   expect(store.readyEndpoints(await store.read())).toHaveLength(1);
    const read=vi.spyOn(s.storage,'read');
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
    await s.run(await s.attempt(taskId),engine);

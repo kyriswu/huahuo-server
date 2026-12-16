@@ -35,25 +35,24 @@ describe('document CPU node scaling', () => {
     })).toMatchObject({ scale: false });
   });
 
-  it('enables a second node only with a distinct pool and service', () => {
-    const primary = 'http://docling.ns-applications.svc.cluster.local:8000';
+  it('uses one pool and two independent service identities', () => {
+    const first = 'http://docling.ns-applications.svc.cluster.local:8000';
+    const second = 'http://docling-elastic.ns-applications.svc:8000';
     const env = {
       APP_ENV: 'test', PROCESSING_NODE_DOCUMENT_ACK_ENABLED: 'true',
       PROCESSING_NODE_DOCUMENT_ACK_REGION_ID: 'cn-beijing',
       PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID: 'c123456789',
-      PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID: 'np123456789',
-      PROCESSING_NODE_DOCUMENT_ACK_BASE_URL: primary,
+      PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: 'np123456789',
+      PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS: first + ',' + second,
     };
-    expect(loadDocumentAckConfig(env)?.elastic).toBeUndefined();
-    const elastic = { ...env, PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES: '2',
-      PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID: 'np987654321',
-      PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL: 'http://docling-elastic.ns-applications.svc:8000' };
-    const loaded = loadDocumentAckConfig(elastic)!;
-    expect(loaded.elastic).toMatchObject({ maxNodes: 2, startupEstimateMs: 180_000, minimumSavingsMs: 30_000 });
-    expect(loaded.elastic?.node.nodeId).not.toBe(loaded.nodeId);
-    expect(() => loadDocumentAckConfig({ ...elastic, PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES: '3' })).toThrow('MAX_NODES');
-    expect(() => loadDocumentAckConfig({ ...elastic, PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID: 'np123456789' })).toThrow('ELASTIC_NODE_POOL_ID');
-    expect(() => loadDocumentAckConfig({ ...elastic,
-      PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL: 'http://docling.ns-applications.svc:8001' })).toThrow('ELASTIC_BASE_URL');
+    const loaded = loadDocumentAckConfig(env)!;
+    expect(loaded).toMatchObject({ startupEstimateMs: 180_000, minimumSavingsMs: 30_000, nodePoolId: 'np123456789' });
+    expect(new Set([loaded.queueId, ...loaded.endpoints.map(endpoint => endpoint.nodeId)]).size).toBe(3);
+    const differentPool = loadDocumentAckConfig({ ...env, PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: 'np987654321' })!;
+    expect(differentPool.queueId).toBe(loaded.queueId);
+    expect(differentPool.endpoints).toEqual(loaded.endpoints);
+    for (const invalid of [first, first + ',http://docling.ns-applications.svc:8001', first + ',' + second + ',https://extra.test']) {
+      expect(() => loadDocumentAckConfig({ ...env, PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS: invalid })).toThrow('ENDPOINTS');
+    }
   });
 });

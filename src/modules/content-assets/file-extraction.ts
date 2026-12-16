@@ -102,7 +102,7 @@ export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope,
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
     VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
-    config && configuredDocumentAck(config.processingNodes)?.nodeId]);
+    config && configuredDocumentAck(config.processingNodes)?.queueId]);
   await enqueueIntent(tx,id);
   await event(tx,id);
   return true;
