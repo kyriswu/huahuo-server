@@ -52,7 +52,6 @@ export interface AppConfig {
   agentBaseUrl?: string;
   assetGraphEnabled?: boolean;
   assetGraphCompute?: boolean;
-  assetGraphDailyTokens?: number;
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
@@ -266,7 +265,6 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
-    assetGraphDailyTokens: integer('ASSET_GRAPH_DAILY_TOKENS',2_000_000,6528,1_000_000_000),
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
 import type { Scope } from '../identity/store.js';
 import { kbEmbedding, kbTokenizer, knowledgeIndex, snapshotForSource } from '../kb/profile.js';
@@ -95,19 +96,34 @@ export function excerpt(value: string, bytes: number) {
   return parts.join('');
 }
 type Generate = (body: object, scope: Scope, signal: AbortSignal) => Promise<Record<string, unknown>>;
-export function graphGenerator(config: AppConfig): Generate {
+export class GraphAgentRequestError extends Error {
+  constructor(readonly retryable: boolean, options?: ErrorOptions) {
+    super(retryable ? 'ASSET_GRAPH_AGENT_UNAVAILABLE' : 'ASSET_GRAPH_AGENT_REJECTED', options);
+  }
+}
+export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): Generate {
   return async (body, scope, signal) => {
     if (!config.agentBaseUrl)
       throw new Error('ASSET_GRAPH_AGENT_UNAVAILABLE');
     const response = await fetch(new URL('/internal/v1/asset-graph', config.agentBaseUrl), {
       method: 'POST', redirect: 'error', signal, headers: traceHeaders({ 'content-type': 'application/json', 'x-trace-id': scope.traceId,
         'x-huahuo-user-id': scope.userId, 'x-huahuo-session-id': scope.sessionId, 'x-huahuo-auth-method': scope.authMethod ?? 'bearer' }), body: JSON.stringify(body)
+    }).catch((cause: unknown) => {
+      signal.throwIfAborted();
+      throw new GraphAgentRequestError(true, { cause });
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(response.status === 429 ? 'ASSET_GRAPH_RATE_LIMITED' : 'ASSET_GRAPH_AGENT_FAILED');
+      throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
     }
-    return await readJsonResponse(response, 8192) as Record<string, unknown>;
+    const result = await readJsonResponse(response, 8192) as Record<string, unknown>;
+    const usage = result.usage as { input?: number; output?: number } | undefined;
+    if (logger && usage && typeof usage.input === 'number' && typeof usage.output === 'number'
+      && Number.isSafeInteger(usage.input) && Number.isSafeInteger(usage.output) && usage.input > 0 && usage.output >= 0) {
+      const step = 'step' in body && body.step === 'extract' ? 'extract' : 'select';
+      logger.info({ event: 'asset_graph.model_usage', step, inputTokens: usage.input, outputTokens: usage.output }, 'Asset graph usage');
+    }
+    return result;
   };
 }
 export async function extractPhrases(value: string, generate: Generate, scope: Scope, signal: AbortSignal) {

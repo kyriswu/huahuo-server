@@ -3,16 +3,15 @@ import { Redis } from 'ioredis';
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
-import { graphSearch } from './matcher.js';
+import { graphGenerator, graphSearch } from './matcher.js';
 import { GraphProcessor } from './processor.js';
-import { budgetedGenerator } from './budget.js';
 // Redis delivers bounded wakeups. Committed receipts in PostgreSQL survive lost deliveries.
 export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger) {
   if (!config.assetGraphEnabled || !config.assetGraphCompute || !config.workerQueues.includes('generation'))
     return;
   const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null });
   const options = { connection: redis, prefix: config.queuePrefix };
-  const index = graphSearch(config, pool), processor = new GraphProcessor(pool, config, index, budgetedGenerator(redis, config, logger));
+  const index = graphSearch(config, pool), processor = new GraphProcessor(pool, config, index, graphGenerator(config, logger));
   const stop = new AbortController();
   const queue = new Queue('asset-graph', options);
   const worker = new Worker('asset-graph', async () => {
