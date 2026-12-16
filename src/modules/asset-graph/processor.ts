@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { acceptsGraphOutline, originalSql, type GraphSource } from '../content-assets/graph-source.js';
+import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
 import { snapshotForSource } from '../kb/profile.js';
 import { documentRecallFilter, readDocumentMatches, readOutlineMatches, type GraphMatch } from './candidates.js';
 import { extractPhrases, GraphAgentRequestError, graphGenerator, selectCandidates, type GraphSearch } from './matcher.js';
@@ -68,7 +69,8 @@ export class GraphProcessor {
       return await acceptsGraphOutline(db, r.user_id, r.object_id, row.asset_kind) ? row.text : undefined;
     }
     // PostgreSQL left counts code points; the App source window counts UTF-16 units.
-    return row.text.slice(0, documentSourceChars).replace(/[\uD800-\uDBFF]$/u, '');
+    const bounded = row.text.slice(0, documentSourceChars).replace(/[\uD800-\uDBFF]$/u, '');
+    return row.asset_kind === 'image' ? replaceContentAssetImages(bounded, '') : bounded;
   }
   private async finish(r: Claim, retry = false) {
     const retryDelaySeconds = retry ? ([10, 30][r.graph_attempts] ?? 120) : null;

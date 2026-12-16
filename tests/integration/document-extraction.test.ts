@@ -480,9 +480,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(generate.mock.calls[0]?.[0]).toMatchObject({step:'extract',text:expect.not.stringContaining(phrase)});
    expect((await root.query('SELECT has_outline FROM asset_graph_profiles WHERE asset_id=$1',[file.contentAssetId])).rows[0]?.has_outline).toBe(false);
 
-   const textFile=await createFile('plain.txt','text/plain',Buffer.from(passage),passage);
-   await indexBody(textFile.contentAssetId);
-   await adoptGraphOutline(assets,s.scope,textFile.contentAssetId,'车间午餐供应安排');
+   const csvFile=await createFile('plain.csv','text/csv',Buffer.from(passage),passage);
+   await indexBody(csvFile.contentAssetId);
+   await adoptGraphOutline(assets,s.scope,csvFile.contentAssetId,'车间午餐供应安排');
    expect(await runGraph()).toBe(true);
 
    const article=await assets.createContentAsset(s.scope,{assetKind:'link',title:'Fixture article',parts:{raw:'整理一篇产品笔记'}},randomUUID());
@@ -799,7 +799,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   }finally{await files.close();await s.close();}
  },10000);
  it.each(['one','nine','long','edited','cleared','failed','unclosed','revoked','queued','legacy','gallery-only'] as const)('saves uploaded image interpretations without automatic outlines (%s)',async mode=>{
-  const s=await setup('async');
+  const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const apiConfig=mockOssUploadConfig(s.apiConfig), config=mockOssUploadConfig(s.workerConfig);
   config.agentBaseUrl=baseUrl;
   const api=await buildApiServer({config:apiConfig});
@@ -826,6 +826,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const created=await api.inject(request);
    expect(created.statusCode,created.body).toBe(200);
    const assetId=created.json().data.contentAssetId;
+   const graphReceipts=async()=>(await root.query(
+    'SELECT graph_source,graph_due_at FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL',[assetId])).rows;
+   expect(await graphReceipts()).toHaveLength(0);
    expect((await api.inject(request)).json().data.contentAssetId).toBe(assetId);
    if (mode==='gallery-only') {
     // Previous writer queued the interpretation against an empty initial body.
@@ -873,6 +876,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(mode==='revoked'){
     expect(result).toMatchObject({code:'AUTH_SESSION_EXPIRED'});
     expect(calls).toHaveLength(0);
+    expect(await graphReceipts()).toHaveLength(0);
     return;
    }
    const data=(await detail()).json().data;
@@ -884,6 +888,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     if(mode==='edited')expect(raw).toBe('用户已编辑');
     else if(mode==='cleared')expect(raw).toBeNull();
     else expect(imageIds(raw)).toEqual(resourceIds);
+    expect(await graphReceipts()).toHaveLength(0);
     return;
    }
    expect(result).toBeUndefined();
@@ -906,6 +911,34 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    expect(generate).not.toHaveBeenCalled();
    expect((await root.query('SELECT id FROM ai_template_runs WHERE content_asset_id=$1',[assetId])).rowCount).toBe(0);
+   if(mode==='one'||mode==='nine'){
+    expect(await graphReceipts()).toMatchObject([{
+     graph_source:{part:'raw',revision:data.rawPartRevisionId,resource:resourceIds[0],objectVersion:'oss-version:fixture'},
+     graph_due_at:expect.any(Date),
+    }]);
+   }
+   if(mode==='one'){
+    const graphGenerate=vi.fn<ReturnType<typeof graphGenerator>>(
+     async()=>({keyphrases:['公告中的原文']}));
+    const queryIndex={
+     find:async()=>({outlinePoints:[],documentPoints:[]}),
+     sync:async()=>{},
+     close:async()=>{},
+    };
+    const graph=new GraphProcessor(s.workerPool,config,queryIndex,graphGenerate);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+    expect(graphGenerate.mock.calls.map(([body])=>body)).toEqual([
+     {step:'extract',text:expect.stringContaining('公告中的原文')},
+    ]);
+    expect(JSON.stringify(graphGenerate.mock.calls[0]![0])).not.toContain(resourceIds[0]);
+    expect((await root.query(
+     'SELECT has_outline,resource_id FROM asset_graph_visible_profiles WHERE asset_id=$1',[assetId])).rows)
+     .toEqual([{has_outline:false,resource_id:resourceIds[0]}]);
+    const apiAssets=new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig);
+    await adoptGraphOutline(apiAssets,s.scope,assetId,'手动纲要');
+    expect(await graphReceipts()).toHaveLength(1);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
+   }
   }finally{interpretImage=undefined;await fileJobs.close();await api.close();await s.close();}
  },15000);
  it.each([
@@ -914,8 +947,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   {mode:'excel',fileName:'source.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},
   {mode:'powerpoint',fileName:'source.pptx',mimeType:'application/vnd.openxmlformats-officedocument.presentationml.presentation'},
   {mode:'prefilled'},
-  {mode:'markdown',fileName:'source.md',mimeType:'text/markdown',automaticOutline:true},
-  {mode:'text',fileName:'source.txt',mimeType:'text/plain',automaticOutline:true},
+  {mode:'markdown',fileName:'source.md',mimeType:'text/markdown'},
+  {mode:'text',fileName:'source.txt',mimeType:'text/plain'},
+  {mode:'csv',fileName:'source.csv',mimeType:'text/csv',automaticOutline:true},
   {mode:'edited'}, {mode:'legacy'}, {mode:'blank'}, {mode:'attach'}, {mode:'unsupported',fileName:'legacy.doc'}, {mode:'replaced'},
  ])('applies the default document parsing and outline policy ($mode)',async ({mode,fileName='source.pdf',mimeType='application/pdf',automaticOutline=false})=>{
   const s=await setup('async');

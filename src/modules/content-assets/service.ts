@@ -3,7 +3,7 @@ import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
+import { acceptsGraphOutline, markGraphSource, readParseOnlyOriginal } from './graph-source.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
@@ -612,7 +612,15 @@ export class ContentAssetService {
    if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
    throw error;
   }
-  await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined);
+  let writeEventId: string | undefined;
+  const saved = await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined,undefined,
+    eventId=>{writeEventId=eventId;});
+  if (this.config?.assetGraphEnabled && writeEventId) {
+   const original = await readParseOnlyOriginal(tx,scope.userId,input.assetId);
+   if (original?.object_version && input.resourceIds.includes(original.resource_id))
+    await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId,
+      resource:original.resource_id,objectVersion:original.object_version});
+  }
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {

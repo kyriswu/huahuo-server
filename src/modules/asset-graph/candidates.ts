@@ -29,7 +29,7 @@ export async function documentRecallFilter(pool: pg.Pool, userId: string, source
     [userId, sourceAssetId, target.connectionId, target.database, target.collection, indexLayout ?? null]);
   if (!rows.length) return undefined;
   // Authorize all hits again in PostgreSQL, including accounts too large for an ID filter.
-  return rows.length <= 128 ? {sourceIds: rows.map(row => row.asset_id)} : {assetKinds: ['file']};
+  return rows.length <= 128 ? {sourceIds: rows.map(row => row.asset_id)} : {assetKinds: ['file', 'image']};
 }
 
 export async function readDocumentMatches(pool: pg.Pool, userId: string, sourceAssetId: string,
