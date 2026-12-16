@@ -1,13 +1,16 @@
 import { Button, Input, InputNumber, Select, Switch } from 'antd';
-import { useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
+import { configFileLimit } from '../../src/modules/app-configs/file-limits';
 import type { JsonValue } from '../../src/modules/app-configs/model';
 import { fieldError, type ConfigRecord, type TemplateField } from '../../src/modules/app-configs/template';
 
+type EditValue = JsonValue | File;
+type EditValues = Record<string, EditValue>;
 type FieldProps = {
   field: TemplateField;
-  value?: JsonValue;
+  value?: EditValue;
   preview?: string;
-  onChange: (value?: JsonValue) => void;
+  onChange: (value?: EditValue) => void;
 };
 export function fileField(f: TemplateField) {
   return f.component === 'image' || f.component === 'file';
@@ -15,19 +18,23 @@ export function fileField(f: TemplateField) {
 
 function FileInput({ field, value, preview, onChange }: FieldProps) {
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
   const isImage = field.component === 'image';
-  const limit = field.maxSizeMB ?? 5;
+  const limit = configFileLimit(field) / (1024 * 1024);
   const accept = field.accept?.length
     ? field.accept.map((e) => '.' + e).join(',')
     : isImage
       ? '.png,.jpg,.jpeg,.webp'
       : undefined;
-  const pending = value && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
-  const ext = String(pending?.filename).split('.').pop()?.toLowerCase();
-  const mime = ext === 'jpg' || ext === 'jpeg' ? 'jpeg' : ext;
-  const src = pending ? 'data:image/' + mime + ';base64,' + pending.fileBase64 : value && (preview || String(value));
-  async function pick(file: File) {
+  const pending = value instanceof File ? value : undefined;
+  useEffect(() => {
+    if (!pending || !isImage) return;
+    const url = URL.createObjectURL(pending);
+    setImageUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pending, isImage]);
+  const src = pending ? imageUrl : value && (preview || String(value));
+  function pick(file: File) {
     setError('');
     if (!file.size || file.size > limit * 1024 * 1024) return setError('请选择不超过 ' + limit + ' MB 的非空文件');
     const ext = file.name
@@ -42,37 +49,23 @@ function FileInput({ field, value, preview, onChange }: FieldProps) {
     ) {
       return setError('不支持此文件格式');
     }
-    setLoading(true);
-    try {
-      const url = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
-      onChange({ filename: file.name, fileBase64: url.slice(url.indexOf(',') + 1) });
-    } catch {
-      setError('读取文件失败');
-    } finally {
-      setLoading(false);
-    }
+    onChange(file);
   }
   return (
     <div className="grid gap-2">
       {isImage && src && <img className="max-h-40 max-w-full rounded-lg object-contain" src={src} alt={field.label} />}
-      {!isImage && value && <span className="wrap-anywhere">{pending ? String(pending.filename) : String(value)}</span>}
+      {!isImage && value && <span className="wrap-anywhere">{pending?.name ?? String(value)}</span>}
       <div className="inline-actions">
         <label className="config-upload">
-          {loading ? '读取中…' : value ? '替换文件' : isImage ? '上传图片' : '上传文件'}
+          {value ? '替换文件' : isImage ? '上传图片' : '上传文件'}
           <input
             type="file"
             aria-label={field.label}
             accept={accept}
-            disabled={loading}
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = '';
-              if (f) void pick(f);
+              if (f) pick(f);
             }}
           />
         </label>
@@ -163,7 +156,7 @@ export function FieldControl(props: FieldProps) {
 }
 
 export function editValues(fields: TemplateField[], row?: ConfigRecord) {
-  const values: ConfigRecord['data'] = {};
+  const values: EditValues = {};
   for (const field of fields) {
     const v = row ? row.data[field.key] : (field.defaultValue ?? (field.component === 'switch' ? false : undefined));
     if (v !== undefined) values[field.key] = field.component === 'json' ? JSON.stringify(v, null, 2) : v;
@@ -171,10 +164,16 @@ export function editValues(fields: TemplateField[], row?: ConfigRecord) {
   return values;
 }
 
-export function parseFields(fields: TemplateField[], values: ConfigRecord['data'], original?: ConfigRecord) {
+export function parseFields(fields: TemplateField[], values: EditValues, original?: ConfigRecord) {
   const data: ConfigRecord['data'] = {};
+  const files = new Map<string, File>();
   for (const field of fields) {
-    let value = values[field.key];
+    const current = values[field.key];
+    if (current instanceof File) {
+      files.set(field.key, current);
+      continue;
+    }
+    let value = current;
     if (field.component === 'json' && typeof value === 'string') {
       try {
         value = value.trim() ? JSON.parse(value) : undefined;
@@ -188,7 +187,7 @@ export function parseFields(fields: TemplateField[], values: ConfigRecord['data'
     }
     if (value !== undefined) data[field.key] = value;
   }
-  return data;
+  return { data, files };
 }
 
 export function DynamicFields({
@@ -198,8 +197,8 @@ export function DynamicFields({
   original,
 }: {
   fields: TemplateField[];
-  values: ConfigRecord['data'];
-  onChange: Dispatch<SetStateAction<ConfigRecord['data']>>;
+  values: EditValues;
+  onChange: Dispatch<SetStateAction<EditValues>>;
   original?: ConfigRecord;
 }) {
   return (

@@ -119,6 +119,23 @@ export class AliyunOssStorageAdapter implements StoragePort {
       headers: { 'Content-Disposition': contentDisposition },
     });
   }
+  async beginMultipart(key: string, mime: string, disposition: string): Promise<string> {
+    const result = await this.client.initMultipartUpload(objectKey(this.config.keyPrefix, key), {
+      mime, headers: { 'Content-Disposition': disposition }, timeout: this.controlTimeoutMs,
+    });
+    return uploadId(result?.uploadId, 'STORAGE_UPLOAD_RESPONSE_INVALID');
+  }
+  async putPart(key: string, remoteUploadId: string, number: number, bytes: Buffer): Promise<string> {
+    const part = await this.client.uploadPart(objectKey(this.config.keyPrefix, key), uploadId(remoteUploadId),
+      number, bytes, 0, bytes.length, { timeout: this.config.timeoutMs });
+    return partEtag(part?.etag);
+  }
+  async finishMultipart(key: string, remoteUploadId: string, etags: string[]): Promise<void> {
+    const parts = etags.map((etag, index) => ({ number: index + 1, etag: partEtag(etag) }));
+    await this.client.completeMultipartUpload(objectKey(this.config.keyPrefix, key), uploadId(remoteUploadId), parts, {
+      headers: { 'x-oss-forbid-overwrite': 'true' }, timeout: this.controlTimeoutMs,
+    });
+  }
   /** Only the Server can initiate or publish an upload. The client receives a part-1 PUT capability. */
   async beginUpload(key:string,contentType:string,uploadSessionId:string):Promise<string>{
     uploadContentType(contentType);

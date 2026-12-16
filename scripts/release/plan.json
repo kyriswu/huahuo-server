@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "id": "20261216-asr-pod-scheduling",
-  "baseRevision": "5e61f2da0da1a8e19c5765992d2761a6c0410fc2",
+  "id": "20261216-app-config-upload-200mb",
+  "baseRevision": "d7ec773153b90f7a23c99a5a118b88c8c2f6fcee",
   "services": ["admin"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "语音转写后台沿用已有 ACS 历史记录，ACK CPU Pod 状态使用 Kubernetes 当前读数。"
+      "reason": "仅调整 App 内容配置管理端的上传限额和传输方式，沿用现有模板字段和 OSS 文件地址。无结构变更、历史数据改写或回填。"
     }
   },
   "configuration": {

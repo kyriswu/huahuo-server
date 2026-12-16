@@ -1,4 +1,5 @@
 import { isAppConfigKey } from './constraints.js';
+import { maxConfigFileMB } from './file-limits.js';
 import type { JsonValue } from './model.js';
 
 export const widgets = {
@@ -165,7 +166,7 @@ export function definitionError(d: Definition): string | undefined {
       (f.min ?? -Infinity) > (f.max ?? Infinity) ||
       (f.precision !== undefined && (!Number.isInteger(f.precision) || f.precision < 0 || f.precision > 12)) ||
       (f.maxLength !== undefined && (!Number.isInteger(f.maxLength) || f.maxLength < 1 || f.maxLength > 100000)) ||
-      (f.maxSizeMB !== undefined && (!Number.isInteger(f.maxSizeMB) || f.maxSizeMB < 1 || f.maxSizeMB > 5)) ||
+      (f.maxSizeMB !== undefined && (!Number.isInteger(f.maxSizeMB) || f.maxSizeMB < 1 || f.maxSizeMB > maxConfigFileMB)) ||
       (f.protocol !== undefined && !['https', 'huahuoai', 'auto'].includes(f.protocol)) ||
       (f.accept !== undefined &&
         (!Array.isArray(f.accept) || f.accept.some((e) => typeof e !== 'string' || !/^[a-z0-9]{1,12}$/.test(e))))

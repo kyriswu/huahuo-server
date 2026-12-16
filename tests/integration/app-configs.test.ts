@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import OSS from 'ali-oss';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { saveConfigRecords } from '../../admin-ui/src/config-api.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -152,6 +153,172 @@ async function publish(key: string, templateId: string, value: unknown) {
   expect(response.statusCode, response.body).toBe(200);
   return saveValue(key, value, response.json().data.revision);
 }
+
+function multipartFixture(key: string, filename: string) {
+  const rowId = randomUUID();
+  const url = adminPath + '/' + key + '/uploads';
+  const begin = vi.spyOn(OSS.prototype, 'initMultipartUpload').mockResolvedValue({ uploadId: 'test-upload' });
+  const part = vi.spyOn(OSS.prototype, 'uploadPart').mockResolvedValue({ etag: '"0123456789abcdef0123456789abcdef"' });
+  const finish = vi.spyOn(OSS.prototype, 'completeMultipartUpload').mockResolvedValue({});
+  const abort = vi.spyOn(OSS.prototype, 'abortMultipartUpload').mockResolvedValue({});
+  const start = (size: number, extra = {}, headers = auth) => admin.inject({
+    method: 'POST', url, headers,
+    payload: { revision: 1, templateRevision: 1, rowId, fieldKey: 'content', filename, size, ...extra },
+  });
+  const send = (ticket: string, payload: Buffer, headers = auth) => admin.inject({
+    method: 'PUT', url, headers: { ...headers, 'content-type': 'application/octet-stream', 'x-upload-ticket': ticket },
+    payload,
+  });
+  const cancel = (ticket: string) => admin.inject({ method: 'DELETE', url, headers: auth, payload: { ticket } });
+  const save = (uploadTicket: string, id = rowId) => admin.inject({
+    method: 'PUT', url: adminPath + '/' + key + '/records', headers: auth,
+    payload: { revision: 1, templateRevision: 1, rows: [{ id, enabled: true, data: { content: { uploadTicket } } }] },
+  });
+  return { begin, part, finish, abort, start, send, cancel, save };
+}
+
+it('saves exactly 200 MiB in bounded parts and rejects larger files before any OSS request', async () => {
+  const key = 'largeDownload';
+  const { start, send, save, begin, part, finish } = multipartFixture(key, 'large.mp4');
+  const size = 200 * 1024 * 1024;
+  expect((await bind(key, await scalarTemplate('file'))).statusCode).toBe(200);
+  expect((await start(size + 1)).statusCode).toBe(413);
+  expect((await start(0)).statusCode).toBe(400);
+  expect((await start(size, {}, {})).statusCode).toBe(401);
+  expect((await start(size, {}, { ...auth, 'x-csrf-token': 'invalid' })).statusCode).toBe(403);
+  expect((await start(size, { templateRevision: 2 })).statusCode).toBe(409);
+  const response = await start(size);
+  expect(response.statusCode, response.body).toBe(200);
+  const { partBytes, ticket } = response.json().data;
+  expect(partBytes).toBe(4 * 1024 * 1024);
+  const chunk = Buffer.alloc(partBytes);
+  expect((await send(ticket, Buffer.alloc(1))).statusCode).toBe(400);
+  expect((await send(ticket, Buffer.alloc(partBytes + 1))).statusCode).toBe(413);
+  expect((await send(ticket + 'invalid', chunk)).statusCode).toBe(400);
+  expect(begin).not.toHaveBeenCalled();
+  let next = ticket;
+  let sent = 0;
+  for (let i = 1; i <= 50; i++) {
+    chunk[0] = i;
+    const result = await send(next, chunk);
+    expect(result.statusCode, result.body).toBe(200);
+    next = result.json().data.ticket;
+    const call = part.mock.calls[0]!;
+    expect(call[2]).toBe(i);
+    expect((call[3] as Buffer)[0]).toBe(i);
+    expect(call[4]).toBe(0);
+    sent += Number(call[5]);
+    part.mockClear();
+    if (i === 1) expect((await save(next)).statusCode).toBe(400);
+  }
+  expect(sent).toBe(size);
+  expect((await send(next, Buffer.alloc(1))).statusCode).toBe(400);
+  expect((await save(next, randomUUID())).statusCode).toBe(400);
+  expect((await api.inject(appPath + '/' + key)).statusCode).toBe(404);
+  expect(finish).not.toHaveBeenCalled();
+  const saved = await save(next);
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(finish.mock.calls[0]![2]).toHaveLength(50);
+  const url = saved.json().data.value;
+  expect(url).toMatch(/\.mp4$/);
+  expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: url });
+  expect((await api.inject(new URL(url).pathname)).statusCode).toBe(302);
+  expect((await save(next)).statusCode).toBe(409);
+}, 30_000);
+
+it('checks the actual image header and full WebP size, aborts failed parts and keeps the previous revision', async () => {
+  const key = 'largeImage';
+  const { start, send, save, cancel, part, begin, finish, abort } = multipartFixture(key, '图标.webp');
+  expect((await bind(key, await scalarTemplate('image'))).statusCode).toBe(200);
+  const size = 6 * 1024 * 1024;
+  const { ticket, partBytes } = (await start(size)).json().data;
+  const first = Buffer.alloc(partBytes);
+  first.write('RIFF');
+  first.writeUInt32LE(partBytes - 8, 4);
+  first.write('WEBPVP8X', 8);
+  expect((await send(ticket, first)).statusCode).toBe(400);
+  expect(begin).not.toHaveBeenCalled();
+  first.writeUInt32LE(size - 8, 4);
+  const next = async () => (await send(ticket, first)).json().data.ticket;
+  const cancelled = await next();
+  expect((await cancel(cancelled)).statusCode).toBe(200);
+  expect(abort).toHaveBeenCalledTimes(1);
+  expect(begin.mock.calls[0]![1]).toMatchObject({ mime: 'image/webp' });
+  const last = Buffer.alloc(size - partBytes);
+  const failed = await next();
+  part.mockRejectedValueOnce(new Error('OSS failure'));
+  expect((await send(failed, last)).statusCode).toBe(502);
+  expect(abort).toHaveBeenCalledTimes(2);
+  const complete = (await send(await next(), last)).json().data.ticket;
+  finish.mockRejectedValueOnce(new Error('OSS failure'));
+  expect((await save(complete)).statusCode).toBe(502);
+  const read = await admin.inject({ url: adminPath + '/' + key + '/records', headers: auth });
+  expect(read.json().data).toMatchObject({ revision: 1, published: false, rows: [] });
+});
+
+it('sends browser File slices, cleans up on cancellation, and can save the same file again', async () => {
+  const key = 'browserUpload';
+  const { abort, finish, part } = multipartFixture(key, 'guide.pdf');
+  expect((await bind(key, await scalarTemplate('file'))).statusCode).toBe(200);
+  // Connect the UI request helper to the authenticated admin app, without browser or cloud I/O.
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const body = options.body;
+    const response = await admin.inject({
+      method: options.method as 'POST' | 'PUT' | 'DELETE', url,
+      headers: { origin, cookie: auth.cookie, ...options.headers as Record<string, string> },
+      payload: body instanceof Blob ? Buffer.from(await body.arrayBuffer()) : String(body),
+    });
+    return new Response(response.body, { status: response.statusCode });
+  });
+  try {
+    const id = randomUUID();
+    const file = new File([new Uint8Array(5 * 1024 * 1024), 'x'], 'guide.pdf');
+    const session = { csrfToken: auth['x-csrf-token']!, onSessionExpired: vi.fn() };
+    const controller = new AbortController();
+    const save = (signal: AbortSignal, progress: (message: string) => void) => saveConfigRecords(
+      key, session, { revision: 1, templateRevision: 1 }, [{ id, enabled: true, data: {} }],
+      { id, files: new Map([['content', file]]) }, progress, signal
+    );
+    await expect(save(controller.signal, message => {
+      if (message.endsWith('79%')) controller.abort();
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(finish).not.toHaveBeenCalled();
+    part.mockClear();
+    const progress = vi.fn();
+    await expect(save(new AbortController().signal, progress)).resolves.toMatchObject({ revision: 2, published: true });
+    expect(progress).toHaveBeenCalledWith(expect.stringContaining('100%'));
+    expect(part.mock.calls.map(call => call[5])).toEqual([4 * 1024 * 1024, 1024 * 1024 + 1]);
+    expect((part.mock.calls[1]![3] as Buffer).at(-1)).toBe('x'.charCodeAt(0));
+    expect(finish).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps an explicit smaller field cap until a bound template raises it, up to 200 MiB', async () => {
+  const key = 'customLimit';
+  const url = '/admin/api/v1/app-config-templates/t_' + randomUUID();
+  const update = (revision: number, maxSizeMB: number) => admin.inject({
+    method: 'PUT', url, headers: auth, payload: {
+      name: '附件', revision, definition: {
+        mode: 'scalar', sortable: false, publishable: false,
+        fields: [{ key: 'content', label: '附件', component: 'file', maxSizeMB, accept: ['pdf'] }],
+      },
+    },
+  });
+  const id = (await update(0, 5)).json().data.id;
+  templateIds.add(id);
+  expect((await bind(key, id)).statusCode).toBe(200);
+  const { start } = multipartFixture(key, 'guide.pdf');
+  expect((await start(5 * 1024 * 1024 + 1)).statusCode).toBe(413);
+  expect((await start(100, { filename: 'file.exe' })).statusCode).toBe(400);
+  expect((await update(1, 201)).statusCode).toBe(400);
+  expect((await update(1, 200)).statusCode).toBe(200);
+  expect((await update(2, 5)).statusCode).toBe(409);
+  expect((await start(200 * 1024 * 1024, { templateRevision: 2 })).statusCode).toBe(200);
+});
 
 it('uploads to a private bucket and redirects anonymously only to the file selected by the current config', async () => {
   const key = 'downloadGuide';

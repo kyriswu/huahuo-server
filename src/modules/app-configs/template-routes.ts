@@ -5,6 +5,7 @@ import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { appConfigKeyPattern } from './constraints.js';
+import { configPartBytes } from './file-limits.js';
 import { PublicConfig, type JsonValue } from './model.js';
 import type { Definition } from './template.js';
 import type { TemplateStore } from './template-store.js';
@@ -30,6 +31,18 @@ const binding = Type.Object(
   },
   Strict
 );
+const upload = Type.Object(
+  {
+    revision,
+    templateRevision: revision,
+    rowId: Id,
+    fieldKey: Type.String({ pattern: appConfigKeyPattern }),
+    filename: Type.String({ minLength: 1, maxLength: 255 }),
+    size: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+  },
+  Strict
+);
+const cancel = Type.Object({ ticket: Type.String({ minLength: 1, maxLength: 8192 }) }, Strict);
 const records = Type.Object(
   {
     revision,
@@ -79,6 +92,28 @@ export function registerTemplateRoutes(app: FastifyInstance, store: TemplateStor
     },
     async (req) => success(await store.bind(guard.scope(req), req.params.key, req.body, req.id), req.id)
   );
+  app.register(async (uploads) => {
+    const url = configs + '/uploads';
+    uploads.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: configPartBytes },
+      (_req, body, done) => done(null, body));
+    uploads.post<{ Params: Params; Body: Static<typeof upload> }>(
+      url,
+      { ...write, schema: { params: keyParams, body: upload } },
+      async (req) => success(await store.startUpload(guard.scope(req), req.params.key, req.body), req.id)
+    );
+    uploads.put<{ Params: Params; Body: Buffer }>(
+      url,
+      { ...write, bodyLimit: configPartBytes, schema: { params: keyParams } },
+      async (req) => success(await store.uploads.part(
+        guard.scope(req), req.params.key, req.headers['x-upload-ticket'], req.body
+      ), req.id)
+    );
+    uploads.delete<{ Params: Params; Body: Static<typeof cancel> }>(
+      url,
+      { ...write, schema: { params: keyParams, body: cancel } },
+      async (req) => success(await store.uploads.abort(guard.scope(req), req.params.key, req.body.ticket), req.id)
+    );
+  });
   app.get<{ Params: Params }>(
     configs + '/records',
     {
