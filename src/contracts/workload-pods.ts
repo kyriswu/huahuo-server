@@ -4,8 +4,9 @@ import { Strict } from '../modules/identity/schemas.js';
 const Timestamp = Type.Union([Type.String({ format: 'date-time' }), Type.Null()]);
 const Quantity = Type.Union([Type.Number({ minimum: 0 }), Type.Null()]);
 const Resources = Type.Object({ requested: Quantity, limit: Quantity, used: Quantity }, Strict);
-const DocumentParsePod = Type.Object({
+const WorkloadPod = Type.Object({
   name: Type.String(),
+  nodeName: Type.Union([Type.String(), Type.Null()]),
   poolId: Type.Union([Type.String(), Type.Null()]),
   state: Type.Union([
     Type.Literal('pending'), Type.Literal('starting'), Type.Literal('ready'),
@@ -20,9 +21,9 @@ const DocumentParsePod = Type.Object({
   gpu: Type.Boolean(),
 }, Strict);
 
-export const DocumentParsePodList = Type.Object({
+export const WorkloadPodList = Type.Object({
   status: Type.Union([Type.Literal('available'), Type.Literal('unconfigured'), Type.Literal('unavailable')]),
-  items: Type.Array(DocumentParsePod, { maxItems: 50 }),
+  items: Type.Array(WorkloadPod, { maxItems: 50 }),
 }, Strict);
-export type DocumentParsePod = Static<typeof DocumentParsePod>;
-export type DocumentParsePodList = Static<typeof DocumentParsePodList>;
+export type WorkloadPod = Static<typeof WorkloadPod>;
+export type WorkloadPodList = Static<typeof WorkloadPodList>;
