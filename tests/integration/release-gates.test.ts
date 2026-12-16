@@ -108,8 +108,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
     } finally { await pool.query('REVOKE DELETE ON public.funasr_jobs FROM PUBLIC'); }
     await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
   });
-  it('checks shared CPU grants for the ordinary local runtime roles', async () => {
-    const sql = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
+  it('checks dedicated CPU pool grants for the ordinary local runtime roles', async () => {
+    const sql = await readFile('scripts/release/changes/20261216-document-single-pool/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
       const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
@@ -434,7 +434,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     expect(label('run')).toBe(ownedRun);
     expect(label('purpose')).toBe('integration');
     expect(label('owner')).toBe(await realpath(process.cwd()));
-    const source = await readFile('scripts/release/changes/20261202-shared-cpu-pool/verify-db.sql', 'utf8');
+    const source = await readFile('scripts/release/changes/20261216-document-single-pool/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const recorderCodes = (await readFile('scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
@@ -463,9 +463,9 @@ describe('release database gates on real isolated PostgreSQL', () => {
       ${checkAs('huahuo_normal', 'ordinary runtime')}
       ${checkAs('huahuo_migrator', 'migration owner')}
       ${checkAs('huahuo_admin', 'platform account used as runtime')}
-      REVOKE SELECT(document_ready_at) ON ${table} FROM huahuo_admin;
+      REVOKE SELECT(document_observed_at) ON ${table} FROM huahuo_admin;
       ${checkAs('huahuo_normal', 'inherited read cannot replace explicit grant')}
-      GRANT SELECT(document_ready_at), UPDATE(desired_operation) ON ${table} TO huahuo_admin;
+      GRANT SELECT(document_observed_at), UPDATE(desired_operation) ON ${table} TO huahuo_admin;
       ${checkAs('huahuo_migrator', 'extra control column')}
       REVOKE UPDATE(desired_operation) ON ${table} FROM huahuo_admin;
       GRANT UPDATE(max_concurrency) ON ${table} TO PUBLIC;

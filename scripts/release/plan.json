@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261216-app-config-templates",
-  "baseRevision": "0c1d8f6faf6fd9f343a1af7d1c3e9d8f5c3cb640",
+  "id": "20261216-document-single-pool",
+  "baseRevision": "9ecc760d23c25cd79b47bfa94820614f7e4d055f",
   "services": [
     "worker",
     "scheduler",
@@ -10,21 +10,107 @@
   ],
   "database": {
     "migrations": [
-      "0057_app_config_templates.sql"
+      "0058_document_ack_single_pool.sql"
     ],
-    "verifySql": "scripts/release/changes/20261216-app-config-templates/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/app-configs.test.ts"
-    },
+    "preflightSql": "scripts/release/changes/20261216-document-single-pool/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261216-document-single-pool/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新建模板、明细表，配置增加可空模板标识和默认公开的访问范围。原值、发布状态及修订号保留，不预置业务数据，历史配置按需在后台绑定。"
+      "reason": "扩充池容量并替换已停机的 Docling 就绪字段。任务、分配账本和结果保留。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_POOL_ID",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
+          "admin"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
+          "admin"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_BASE_URL",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_BASE_URL",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_MAX_NODES",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      },
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID",
+        "operation": "remove",
+        "roles": [
+          "api-server",
+          "worker",
+          "scheduler",
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/config/worker.env.example",
+      "deploy/k8s/docling-cpu.yaml",
+      "deploy/k8s/funasr-cpu.yaml",
+      "deploy/k8s/manifests/admin.yaml",
+      "deploy/k8s/manifests/admin-pod-reader.yaml",
+      "src/config/config.ts",
+      "src/config/document-ack.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261216-document-single-pool/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -32,16 +118,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": true,
-    "tasks": true,
-    "configuration": true
+    "tasks": false,
+    "configuration": false
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "App 内容配置改为通过模板管理。公开全量查询和文件链接保持原行为，增加公开批量、单键和登录后按键查询。旧管理台可在迁移后读取并写入未绑定配置，换版后旧编辑页面需刷新。四个数据库角色随迁移更新，队列、配置和 H5 不变。",
-    "steps": "先检查成功记录、账本与配置。单事务追加 0057，锁等待 10 秒、语句 30 秒预算，检查默认值、索引、权限及零外键。按 Worker、Scheduler、API、Admin 更新，等全部更新完成再录入模板数据。检查公开按键、批量和登录保护。",
-    "recovery": "迁移超时即停止，查锁后按账本恢复，不撤销已提交 SQL。停止配置写入，核对各角色镜像。已启用模板后保留支持模板的管理端，存在登录后配置时严禁回退至忽略访问范围的 API，使用兼容版本修复。"
+    "mode": "maintenance",
+    "impact": "测试环境停止四个数据库角色后更新。Docling 通过单池运行零到两台。Admin 增加文档解析 Pod 状态和资源视图。",
+    "steps": "暂停文档入口并结算旧分配。先配置新的节点池字段并核对 Admin 只读身份，从 main 执行维护发布。启动后应用两个 Docling 工作负载的新目标池，再移除旧配置并验收双机和归零。",
+    "recovery": "根据迁移账本处理失败。迁移前原进程仍可读取原配置。迁移后根据当前账本修复前进。"
   },
   "smoke": "health"
 }

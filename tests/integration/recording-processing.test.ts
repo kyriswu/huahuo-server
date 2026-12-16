@@ -35,7 +35,7 @@ const fixedAllocations = new FunAsrAllocations(worker, new FixedFunAsrCompute('h
 beforeAll(async () => { await migrate(migrator); });
 afterAll(async () => {
   try {
-    // Simulated unfinished ASR receipts must not register demand against a later suite's shared CPU pool.
+    // Simulated unfinished ASR receipts must not register demand against a later suite's CPU pool.
     await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE asset_id=ANY($1::uuid[]) AND finished_at IS NULL',[recorderFixtures]);
     await root.query("UPDATE funasr_allocations SET state='released' WHERE id=ANY($1::uuid[]) AND state='active'", [recorderAcsAllocations]);
   } finally { await Promise.all([root.end(),api.end(),worker.end()]); }

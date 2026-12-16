@@ -1,8 +1,8 @@
 import { Alert, Button, Descriptions, Drawer, Form, Input, Select, Space, Table, type TableProps } from 'antd';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { AsrLog, AsrLogPage, AsrStartup, AsrStartupPage, AsrSummary } from '../../src/contracts/asr-transcription-logs';
-import { AdminApiError, adminRequest } from './session';
-import { CopyValue, Pill } from './ui';
+import { useAdminRead } from './session';
+import { CopyValue, Pill, PodName } from './ui';
 
 const states = {
   succeeded: {label:'成功',tone:'success'},
@@ -33,25 +33,6 @@ function compute(provider: string | null, device: string | null, qos: string | n
   const name = provider === 'ack-cpu' ? 'ACK' : provider === 'acs' ? 'ACS' : provider === 'fixed' ? '固定实例' : '';
   return [name,device === 'cuda:0' ? 'GPU' : device === 'cpu' ? 'CPU' : '',
     qos === 'best-effort' ? 'BestEffort' : qos === 'default' ? 'Default' : ''].filter(Boolean).join(' ') || '—';
-}
-
-function useAdminRead<T>(path: string | null, revision: number, onSessionExpired: () => void) {
-  const [state,setState] = useState<{data?:T;error?:string;loading?:boolean}>({});
-  useEffect(() => {
-    if (!path) { setState({}); return; }
-    const controller = new AbortController();
-    setState({loading:true});
-    void adminRequest<T>(path,{signal:controller.signal}).then(data => {
-      if (!controller.signal.aborted) setState({data});
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
-      else setState({error:error instanceof AdminApiError && error.status === 400
-        ? '请检查查询条件和日期范围。' : '暂时无法读取记录。'});
-    });
-    return () => controller.abort();
-  },[path,revision,onSessionExpired]);
-  return state;
 }
 
 function Pager({back,next,loading}: {back?:()=>void;next?:()=>void;loading?:boolean}) {
@@ -191,7 +172,7 @@ export function AsrPodStartups({onSessionExpired}: {onSessionExpired:()=>void}) 
   }
   const page = useAdminRead<AsrStartupPage>('asr/pod-startups?'+params,revision,onSessionExpired);
   const columns:TableProps<AsrStartup>['columns'] = [
-    {title:'Pod',width:200,key:'pod',render:(_,item)=>code(item.podName ?? item.allocationId)},
+    {title:'Pod ID',width:150,className:'asr-log-id',key:'pod',render:(_,item)=><PodName name={item.podName ?? item.allocationId} />},
     {title:'算力',width:140,key:'compute',render:(_,item)=>compute('acs',item.device,
       item.bestEffort===true ? 'best-effort' : item.bestEffort===false ? 'default' : null)},
     {title:'首次就绪时间',width:145,dataIndex:'readyAt',render:time},
@@ -213,7 +194,7 @@ export function AsrPodStartups({onSessionExpired}: {onSessionExpired:()=>void}) 
       </Space>
     </header>
     {page.error && <Alert type="error" title={page.error} showIcon />}
-    <Table rowKey="allocationId" columns={columns} size="small" scroll={{x:1040}} loading={page.loading}
+    <Table rowKey="allocationId" columns={columns} size="small" tableLayout="fixed" scroll={{x:960}} loading={page.loading}
       dataSource={page.data?.items ?? []} pagination={false} locale={{emptyText:'暂无已就绪的 Pod 记录'}}
       expandable={{expandedRowRender:item=>
         <Space orientation="vertical"><span>分配 ID {code(item.allocationId)}</span>

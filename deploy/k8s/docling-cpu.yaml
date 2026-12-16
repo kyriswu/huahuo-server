@@ -1,4 +1,4 @@
-# 测试环境的 Docling 基础节点池为 nodepool-cpu。
+# 两个 Docling 工作负载使用同一测试节点池。由 render-docling-cpu.py 渲染。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,7 +23,7 @@ spec:
       tolerations:
         - key: huahuo.io/compute
           operator: Equal
-          value: cpu
+          value: docling-elastic
           effect: NoSchedule
       nodeSelector:
         alibabacloud.com/nodepool-id: REPLACE_WITH_TEST_NODE_POOL_ID

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AsrPodStartups, AsrTranscriptionLogs } from './asr-logs';
 import { DocumentParseLogs } from './document-parse-logs';
+import { DocumentParsePods } from './document-parse-pods';
 import { AppConfigsPage } from './app-configs';
 import brandMark from './brand/brand-mark.svg';
 import { LinkProvidersPage } from './link-providers';
@@ -26,12 +27,14 @@ const pages = {
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
   'asr-pods': { label: 'Pod 启动', icon: 'logs' },
   'document-parse-logs': { label: '文档解析', icon: 'logs' },
+  'document-parse-pods': { label: 'Pod 调度', icon: 'logs' },
 } as const;
 
 type AdminPage = keyof typeof pages;
 
 const pageParents: Partial<Record<AdminPage, AdminPage>> = {
   'asr-pods': 'asr-transcriptions',
+  'document-parse-pods': 'document-parse-logs',
 };
 
 const categories = [
@@ -52,6 +55,11 @@ const mobileCategories = [
 const asrTabs = [
   { key: 'asr-transcriptions', label: '转写记录' },
   { key: 'asr-pods', label: pages['asr-pods'].label },
+] as const;
+
+const documentTabs = [
+  { key: 'document-parse-logs', label: '解析记录' },
+  { key: 'document-parse-pods', label: pages['document-parse-pods'].label },
 ] as const;
 
 function canOpenPage(page: AdminPage, canManageCodes: boolean) {
@@ -197,8 +205,9 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
   const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
-  const mobileCategory = page === 'ai-templates' || page === 'document-parse-logs' ? page : category.id;
-  const showAsrTabs = page === 'asr-transcriptions' || page === 'asr-pods';
+  const mobileCategory = modulePage === 'ai-templates' || modulePage === 'document-parse-logs' ? modulePage : category.id;
+  const showAsrTabs = modulePage === 'asr-transcriptions';
+  const showDocumentTabs = modulePage === 'document-parse-logs';
   const content = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -258,6 +267,9 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {showAsrTabs &&
           <TabStrip label="语音转写" items={asrTabs} value={page} controls="asr-log-panel"
             onChange={key => { window.location.hash = key; }} />}
+        {showDocumentTabs &&
+          <TabStrip label="文档解析" items={documentTabs} value={page} controls="document-parse-panel"
+            onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
@@ -268,7 +280,13 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
         {page === 'home-banners' && <HomeBannersPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
-        {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
+        {showDocumentTabs && (
+          <div id="document-parse-panel" className="min-w-0" role="tabpanel" tabIndex={0}
+            aria-label={documentTabs.find(tab => tab.key === page)?.label}>
+            {page === 'document-parse-logs' && <DocumentParseLogs onSessionExpired={onSessionExpired} />}
+            {page === 'document-parse-pods' && <DocumentParsePods onSessionExpired={onSessionExpired} />}
+          </div>
+        )}
         {showAsrTabs && (
           <div id="asr-log-panel" className="min-w-0" role="tabpanel" tabIndex={0}
             aria-label={asrTabs.find(tab => tab.key === page)?.label}>

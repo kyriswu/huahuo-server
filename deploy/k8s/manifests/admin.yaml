@@ -26,7 +26,7 @@ spec:
         app.kubernetes.io/name: huahuo-server
         app.kubernetes.io/component: admin
     spec:
-      serviceAccountName: sa-huahuo-server
+      serviceAccountName: sa-huahuo-admin-pod-reader
       automountServiceAccountToken: false
       enableServiceLinks: false
       # Preserve the database-configured 10–60 minute app budget.
@@ -109,12 +109,26 @@ spec:
               cpu: "1"
               memory: "512Mi"
           volumeMounts:
+            - name: document-pod-reader
+              mountPath: /var/run/secrets/huahuo-document-pods
+              readOnly: true
             - name: tmp
               mountPath: /tmp
             - name: db-ca
               mountPath: /app/certs
               readOnly: true
       volumes:
+        - name: document-pod-reader
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
         - name: tmp
           emptyDir:
             medium: Memory

@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { RetryOptions, RuntimeOptions } from '@darabonba/typescript';
 
-export type AckNodePoolSize = 0 | 1;
+export type AckNodePoolSize = 0 | 1 | 2;
 export type AckEndpointMode = 'public' | 'vpc';
 
 export interface AckNodePoolSnapshot {
@@ -22,6 +22,7 @@ export interface AckNodePoolConnection {
   clusterId: string;
   nodePoolId: string;
   endpointMode?: AckEndpointMode;
+  maxNodes?: 1 | 2;
   credentials: () => Promise<{ accessKeyId: string; accessKeySecret: string; securityToken?: string }>;
 }
 
@@ -38,7 +39,8 @@ const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const safe = (value: unknown) =>
   typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/u.test(value) && value !== 'undefined' ? value : undefined;
-const isSize = (value: unknown): value is AckNodePoolSize => value === 0 || value === 1;
+const isSize = (value: unknown, maxNodes: number): value is AckNodePoolSize =>
+  value === 0 || value === 1 || (value === 2 && maxNodes === 2);
 
 export class AliyunAckNodePool implements AckNodePool {
   private readonly connection: Readonly<AckNodePoolConnection>;
@@ -117,10 +119,11 @@ export class AliyunAckNodePool implements AckNodePool {
     const { desired_size: desiredSize, instance_charge_type: chargeType, spot_strategy: spot } = scaling;
     const { total_nodes: totalNodes } = status;
     const state = safe(status.state);
+    const maxNodes = this.connection.maxNodes ?? 1;
     if (info.nodepool_id !== this.connection.nodePoolId || info.region_id !== this.connection.regionId
       || (info.is_default ?? false) !== false || info.type !== 'ess' || (autoscaling ?? false) !== false
       || (autoMode ?? false) !== false || chargeType !== 'PostPaid'
-      || (spot !== undefined && spot !== 'NoSpot') || !isSize(desiredSize) || !isSize(totalNodes)) {
+      || (spot !== undefined && spot !== 'NoSpot') || !isSize(desiredSize, maxNodes) || !isSize(totalNodes, maxNodes)) {
       throw new AckNodePoolError('FUNASR_ACK_POOL_INELIGIBLE');
     }
     if (!state) throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
@@ -129,7 +132,7 @@ export class AliyunAckNodePool implements AckNodePool {
   }
 
   async setDesiredSize(size: AckNodePoolSize, signal?: AbortSignal): Promise<void> {
-    if (!isSize(size)) throw new AckNodePoolError('FUNASR_ACK_SIZE_INVALID');
+    if (!isSize(size, this.connection.maxNodes ?? 1)) throw new AckNodePoolError('FUNASR_ACK_SIZE_INVALID');
     const pool = await this.describe(signal);
     if (pool.desiredSize === size) return;
     if (pool.state !== 'active') throw new AckNodePoolError('FUNASR_ACK_POOL_BUSY');

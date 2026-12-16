@@ -245,21 +245,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
-  if (documentAck?.elastic && ackAudio && documentAck.elastic.node.nodePoolId === ackAudio.nodePoolId)
-    fail('PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID');
-  if (documentAck && funAsr?.role === 'worker' && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId) {
-    if (documentAck.regionId !== ackAudio.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
-    if (documentAck.clusterId !== ackAudio.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
-    if (documentAck.baseUrl === ackAudio.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
-    if (!processingNodes.cloudControlEnabled) fail('PROCESSING_NODES_CLOUD_CONTROL_ENABLED');
-    const sharedIdleMs = documentAck.idleSeconds * 1000;
-    if (funAsr.compute.provider === 'ack-cpu') {
-      if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
-      funAsr.idleMs = sharedIdleMs;
-    } else {
-      funAsr.ackFallbackIdleMs = sharedIdleMs;
-    }
-  }
+  if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
+    fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,

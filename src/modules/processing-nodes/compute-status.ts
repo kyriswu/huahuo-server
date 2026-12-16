@@ -72,13 +72,13 @@ function ackState({ pool, coordination, counts, observedAt }: AckComputeObservat
     if (pool.totalNodes > 0 || pool.state === 'removing') return 'releasing';
     return !settled || counts.queued || counts.active ? 'waiting_for_capacity' : 'standby';
   }
-  if (settled && pool.totalNodes === 1 && coordination.readyAt) {
+  if (coordination.readyAt && pool.totalNodes > 0 && (settled || coordination.documentReadiness)) {
     if (counts.active) return 'working';
     return counts.queued ? 'ready' : 'idle';
   }
   if (coordination.startupTimedOut) return 'startup_timeout';
   if (coordination.desiredOperation === 1 && !coordination.operationAccepted && pool.desiredSize === 0) return 'request_unconfirmed';
-  return settled && pool.totalNodes === 1 ? 'warming_up' : 'provisioning';
+  return settled && pool.totalNodes > 0 ? 'warming_up' : 'provisioning';
 }
 
 export function ackComputeStatus(target: AckTarget, observation: AckComputeObservation,
