@@ -53,6 +53,7 @@ import {ParserExecutionDeferred,ParserExecutionError} from '../../src/lib/docume
 import type {KbSnapshot} from '../../src/modules/kb/types.js';
 import {decodeDocumentReference,encodeDocumentReference} from '../../src/modules/ingestion/document-reference.js';
 import {configureTestMilvus} from '../support/milvus.js';
+import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {withTraceId} from '../../src/lib/trace.js';
 import {AliyunOssStorageAdapter} from '../../src/integrations/object-storage/aliyun-oss.js';
 import OSS from 'ali-oss';
@@ -258,6 +259,24 @@ async function adoptGraphOutline(assets: ContentAssetService, scope: Scope, id: 
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
+ it('keeps legacy graph profiles readable during the outline index rollout',async()=>{
+  const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
+  const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
+  try{
+   const create=(title:string)=>assets.createContentAsset(s.scope,{assetKind:'creative',title,parts:{raw:title}},randomUUID());
+   const legacy=await create('legacy'),outline=await create('outline');
+   await s.workerPool.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,phrases)
+     VALUES($1,$2,$3,ARRAY['legacy phrase'])`,[s.scope.userId,legacy.contentAssetId,randomUUID()]);
+   await s.workerPool.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,has_outline)
+     VALUES($1,$2,$3,true)`,[s.scope.userId,outline.contentAssetId,randomUUID()]);
+   const visible=await s.workerPool.query(
+    'SELECT asset_id,phrases FROM asset_graph_visible_profiles WHERE user_id=$1',[s.scope.userId]);
+   expect(visible.rows).toEqual(expect.arrayContaining([
+    {asset_id:legacy.contentAssetId,phrases:['legacy phrase']},
+    {asset_id:outline.contentAssetId,phrases:[]},
+   ]));
+  }finally{await s.close();}
+ });
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links for one fixture account',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   const config=mockOssUploadConfig(s.workerConfig);
@@ -267,7 +286,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const index=graphSearch(config,s.workerPool);
   const generate=vi.fn(async(body:object):Promise<Record<string,unknown>>=>{
    if('text' in body) return {keyphrases:String(body.text).includes('Native body')?['Native body']:[]};
-   return {selected:[0]};
+   const candidates=(body as {candidates: {excerpt:string}[]}).candidates;
+   const first=candidates.findIndex(candidate=>candidate.excerpt.includes('Native body'));
+   return {selected:first===-1?[]:[first]};
   });
   const processor=new GraphProcessor(s.workerPool,config,index,generate),signal=AbortSignal.timeout(50_000);
   const headers=fixtureScopeHeaders(s.bearer);
@@ -288,13 +309,48 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   try{
    const create=(kind:'creative'|'audio',title:string)=>assets.createContentAsset(s.scope,{assetKind:kind,title,parts:{raw:title}},randomUUID());
-   const a=await create('creative','Native body notes'),b=await create('audio','Native body audio'),c=await create('creative','随手记');
+   const a=await create('creative','Original text outside the outline');
+   const b=await create('audio','Native body audio'),c=await create('creative','随手记');
+   const aOutline='Native body notes';
    expect((await graph()).nodes).toHaveLength(3);
    expect(await processor.run(signal)).toBe(false);
-   for(const asset of [a,b,c]){
-    await adopt(asset.contentAssetId,asset.title);
-    expect(await processor.run(signal)).toBe(true);
-   }
+   const receipt=async(assetId:string)=>(await root.query<{graph_source:{phrases?:string[]};graph_due_at:Date|null}>(
+    'SELECT graph_source,graph_due_at FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL',
+    [assetId])).rows[0];
+   const waitForOutline=(assetId:string)=>vi.waitFor(async()=>{
+    const {outlinePoints}=await index.find(s.scope.userId,'Native body',true,undefined,signal);
+    expect(outlinePoints.some(id=>id.startsWith(assetId+':'))).toBe(true);
+   },{interval:100,timeout:5000});
+
+   await adopt(a.contentAssetId,aOutline);
+   expect(await processor.run(signal)).toBe(true);
+   expect((await receipt(a.contentAssetId))?.graph_source).not.toHaveProperty('phrases');
+   await waitForOutline(a.contentAssetId);
+   const milvus=createMilvusClient(config.milvus);
+   try {
+    const {schema}=await milvus.describeCollection({collection_name:'asset_outlines'});
+    expect(schema.fields.map(field=>field.name).sort()).toEqual([
+     'dense_vector','id','index_status','source_id','source_type','sparse_vector','user_id',
+    ]);
+   } finally { await milvus.closeConnection(); }
+
+   await adopt(b.contentAssetId,b.title);
+   const recall=vi.spyOn(index,'find').mockRejectedValueOnce(new Error('FIXTURE_RECALL_INTERRUPTED'));
+   await expect(processor.run(signal)).rejects.toThrow('FIXTURE_RECALL_INTERRUPTED');
+   expect(await receipt(b.contentAssetId)).toMatchObject({graph_source:{phrases:['Native body']},graph_due_at:expect.any(Date)});
+   recall.mockRestore();
+   const extractions=generate.mock.calls.filter(([body])=>'text' in body).length;
+   await root.query('UPDATE content_events SET graph_due_at=now() WHERE object_id=$1 AND graph_source IS NOT NULL',[b.contentAssetId]);
+   expect(await processor.run(signal)).toBe(true);
+   expect(generate.mock.calls.filter(([body])=>'text' in body)).toHaveLength(extractions);
+   expect((await receipt(b.contentAssetId))?.graph_source).not.toHaveProperty('phrases');
+   expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+    step:'select',candidates:[{excerpt:aOutline}],
+   }),expect.anything(),signal);
+   await waitForOutline(b.contentAssetId);
+
+   await adopt(c.contentAssetId,c.title);
+   expect(await processor.run(signal)).toBe(true);
    expect((await graph()).edges).toHaveLength(1);
    expect((await graph(a.contentAssetId)).nodes).toHaveLength(2);
    expect((await graph(c.contentAssetId)).edges).toHaveLength(0);
@@ -368,7 +424,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     if(agent)return graphGenerator(config)(body,scope,signal);
     if('text' in body)return {keyphrases:String(body.text).includes(phrase)?[phrase]:[]};
     const candidates=(body as {candidates: unknown[]}).candidates;
-    return {selected:candidates.flatMap((item,i)=>!Array.isArray(item)&&JSON.stringify(item).includes(phrase)?[i]:[])};
+    return {selected:candidates.flatMap((item,i)=>!Array.isArray(item)&&JSON.stringify(item).includes(passage)?[i]:[])};
    });
   const processor=new GraphProcessor(s.workerPool,config,index,generate);
   const runGraph=()=>processor.run(AbortSignal.timeout(30_000));
@@ -407,7 +463,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(tail.source_end).toBe(extractedFixtureText.length);
    expect(await runGraph()).toBe(true);
    expect(generate.mock.calls[0]?.[0]).toMatchObject({step:'extract',text:expect.not.stringContaining(phrase)});
-   expect((await root.query('SELECT phrases FROM asset_graph_profiles WHERE asset_id=$1',[file.contentAssetId])).rows[0]?.phrases).toEqual([]);
+   expect((await root.query('SELECT has_outline FROM asset_graph_profiles WHERE asset_id=$1',[file.contentAssetId])).rows[0]?.has_outline).toBe(false);
 
    const textFile=await createFile('plain.txt','text/plain',Buffer.from(passage),passage);
    await indexBody(textFile.contentAssetId);
@@ -422,7 +478,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await runGraph()).toBe(true);
    const articleCalls=generate.mock.calls.slice(-2).map(([body])=>body);
    expect(articleCalls[0]).toMatchObject({step:'extract',text:expect.stringContaining(phrase)});
-   expect(articleCalls[1]).toMatchObject({step:'select',candidates:[{excerpt:expect.stringContaining(passage)}]});
+   expect(articleCalls[1]).toMatchObject({step:'select',candidates:expect.arrayContaining([{excerpt:expect.stringContaining(passage)}])});
    const link=(a:string,b:string)=>({sourceId:[a,b].sort()[0],targetId:[a,b].sort()[1]});
    expect((await overview()).edges).toEqual([link(article.contentAssetId,file.contentAssetId)]);
 

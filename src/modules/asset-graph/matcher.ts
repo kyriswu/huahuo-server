@@ -1,26 +1,31 @@
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Scope } from '../identity/store.js';
-import { kbEmbedding, knowledgeIndex, snapshotForSource } from '../kb/profile.js';
+import { kbEmbedding, kbTokenizer, knowledgeIndex, snapshotForSource } from '../kb/profile.js';
+import { splitKnowledgeContent } from '../kb/split.js';
 import type { KbSnapshot } from '../kb/types.js';
-import type { AssetIndexMetadata, HybridIndex, RecallFilter, SearchOptions, VectorPoint } from '../../lib/search-index/types.js';
+import type { HybridIndex, RecallFilter, SearchOptions, VectorPoint } from '../../lib/search-index/types.js';
 import type { EmbeddingClient } from '../../integrations/embedding.js';
 import { readJsonResponse } from '../../integrations/http-client.js';
 import { traceHeaders } from '../../lib/trace.js';
 import { drainWork } from '../../lib/work-gate.js';
+import type { GraphMatch } from './candidates.js';
 
 export interface GraphSearch {
   find(user: string, text: string, outlines: boolean, documents: RecallFilter | undefined, signal: AbortSignal):
-    Promise<{outlineIds: string[]; documentPoints: string[]}>;
-  sync(user: string, id: string, text: string, signal: AbortSignal, metadata?: AssetIndexMetadata): Promise<void>;
+    Promise<{outlinePoints: string[]; documentPoints: string[]}>;
+  sync(user: string, id: string, revision: string, text: string, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
 export function graphSearch(config: AppConfig, pool: pg.Pool): GraphSearch {
   const documentSnapshot = snapshotForSource(config, 'content_asset', 'markdown');
+  const outlineCollection = 'asset_outlines';
+  if (documentSnapshot.target.collection === outlineCollection)
+    throw new Error('ASSET_OUTLINE_COLLECTION_CONFLICT');
   const outlineSnapshot = {
     ...documentSnapshot,
-    target: {...documentSnapshot.target, collection: config.kb.contentAssetCollection + '_graph_v1'},
-    rules: {...documentSnapshot.rules, maxChars: 512},
+    target: {...documentSnapshot.target, collection: outlineCollection},
+    assetMetadata: undefined,
   };
   const graphConfig = {...config, milvus: {...config.milvus,
     workerConcurrency: Math.min(2, config.milvus.workerConcurrency ?? 2),
@@ -34,37 +39,46 @@ export function graphSearch(config: AppConfig, pool: pg.Pool): GraphSearch {
     if (index.kind !== 'hybrid') throw new Error('ASSET_GRAPH_INDEX_UNAVAILABLE');
     return index;
   }
-  async function embed(text: string, kind: 'query' | 'document', signal: AbortSignal) {
+  async function embed(texts: string[], kind: 'query' | 'document', signal: AbortSignal) {
     embedder ??= kbEmbedding(config, documentSnapshot);
-    const [vector] = await embedder.embed([text], {signal, textType: kind});
-    if (!vector) throw new Error('ASSET_GRAPH_EMBEDDING_EMPTY');
-    return vector;
+    const vectors = await embedder.embed(texts, {signal, textType: kind});
+    if (vectors.length !== texts.length) throw new Error('ASSET_GRAPH_EMBEDDING_INCOMPLETE');
+    return vectors;
   }
   return {
     async find(user, text, outlines, documents, signal) {
-      if (!outlines && !documents) return {outlineIds: [], documentPoints: []};
+      if (!outlines && !documents) return {outlinePoints: [], documentPoints: []};
       if (outlines) outlineIndex ??= openIndex(outlineSnapshot);
       if (documents) documentIndex ??= openIndex(documentSnapshot);
-      const vector = await embed(text, 'query', signal);
+      const [vector] = await embed([text], 'query', signal);
       const options: SearchOptions = {scope: {userId: user, accountWide: true}, limit: 20, signal};
       const [outlineHits, documentHits] = await drainWork([
-        outlines ? outlineIndex!.hybridSearch(vector, text, options) : Promise.resolve([]),
-        documents ? documentIndex!.hybridSearch(vector, text, {...options, filter: documents, groupBySource: true}) : Promise.resolve([]),
+        outlines ? outlineIndex!.hybridSearch(vector!, text, {...options, groupBySource: true}) : Promise.resolve([]),
+        documents ? documentIndex!.hybridSearch(vector!, text, {...options, filter: documents, groupBySource: true}) : Promise.resolve([]),
       ]);
       return {
-        outlineIds: outlineHits!.map(hit => hit.chunkKey),
+        outlinePoints: outlineHits!.map(hit => hit.chunkKey),
         documentPoints: documentHits!.map(hit => hit.chunkKey),
       };
     },
-    async sync(user, id, text, signal, metadata) {
+    async sync(user, id, revision, text, signal) {
       const index = outlineIndex ??= openIndex(outlineSnapshot);
-      if (!text) {
-        await index.deletePoints([id], {signal});
-        return;
+      if (!index.deleteAssetPoints) throw new Error('ASSET_OUTLINE_DELETE_UNAVAILABLE');
+      const tokenizer = await kbTokenizer(outlineSnapshot);
+      const {chunks} = await splitKnowledgeContent(text, 'hybrid', {tokenizer, signal});
+      await index.deleteAssetPoints(user, id, {signal});
+
+      const batchSize = outlineSnapshot.indexing.batchSize;
+      for (let offset = 0; offset < chunks.length; offset += batchSize) {
+        const batch = chunks.slice(offset, offset + batchSize);
+        const vectors = await embed(batch.map(chunk => chunk.embeddingText), 'document', signal);
+        const points: VectorPoint[] = batch.map((chunk, i) => ({
+          id: `${id}:${revision}:${chunk.start}:${chunk.end}`,
+          sourceId: id, userId: user, sourceType: 'asset_outline',
+          content: chunk.content, embedding: vectors[i]!,
+        }));
+        await index.upsert(points, {signal});
       }
-      const vector = await embed(text, 'document', signal);
-      const point: VectorPoint = { id, sourceId: id, userId: user, sourceType: 'asset_graph', content: text, embedding: vector, assetMetadata: metadata };
-      await index.upsert([point], { signal });
     },
     async close() { await Promise.all([outlineIndex?.close(), documentIndex?.close()]); },
   };
@@ -110,21 +124,20 @@ export async function extractPhrases(value: string, generate: Generate, scope: S
     throw new Error('ASSET_GRAPH_INVALID_PHRASES');
   return [...new Set((result.keyphrases as string[]).map(v => v.trim()).filter(v => v.length >= 2 && text.includes(v)))];
 }
-export async function selectCandidates(phrases: string[], candidates: {
-  asset_id: string; phrases: string[]; excerpt?: string;
-}[], generate: Generate, scope: Scope, signal: AbortSignal) {
+export async function selectCandidates(phrases: string[], candidates: readonly GraphMatch[],
+  generate: Generate, scope: Scope, signal: AbortSignal) {
   const compact = (list: string[], bytes: number) => list.map(v => excerpt(v, 40)).filter((_, i, all) => Buffer.byteLength(JSON.stringify(all.slice(0, i + 1))) <= bytes);
   const source = compact(phrases, 230);
   if (!source.length) return [];
   const chosenIds: string[] = [];
-  const input: Array<string[] | {excerpt: string}> = [];
+  const input: {excerpt: string}[] = [];
   for (const candidate of candidates.slice(0, 8)) {
-    const passage = candidate.excerpt?.replace(/\s+/gu, ' ').trim();
-    const match = passage && source.find(phrase => passage.includes(phrase));
-    const start = match ? Math.max(0, passage!.indexOf(match) - 24) : 0;
-    const evidence = passage && excerpt(passage.slice(start).replace(/^[\uDC00-\uDFFF]/u, ''), 240).trim();
-    const row = evidence && evidence.length >= 2 ? {excerpt: evidence} : compact(candidate.phrases, 140);
-    if (Array.isArray(row) && !row.length) continue;
+    const passage = candidate.excerpt.replace(/\s+/gu, ' ').trim();
+    const match = source.find(phrase => passage.includes(phrase));
+    const start = match ? Math.max(0, passage.indexOf(match) - 24) : 0;
+    const evidence = excerpt(passage.slice(start).replace(/^[\uDC00-\uDFFF]/u, ''), 240).trim();
+    if (evidence.length < 2) continue;
+    const row = {excerpt: evidence};
     // Stay below the Agent's 2,048-byte input gate after prompts and request framing.
     if (Buffer.byteLength(JSON.stringify({phrases: source, candidates: [...input, row]})) > 1500) continue;
     input.push(row);
