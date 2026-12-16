@@ -330,8 +330,13 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     config.agentBaseUrl=process.env.TEST_GRAPH_AGENT_URL;
    }
    const d=await create('creative','Native body queue');await adopt(d.contentAssetId,d.title);
+   // A previous worker may still have left a full account counter in Redis.
+   const day = Math.floor(Date.now() / 86_400_000);
+   const legacyCounter = `${config.queuePrefix}:{asset-graph-budget}:${day}:${s.scope.userId}`;
+   await redis.set(legacyCounter, '120000', 'EX', 60);
    closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
    await vi.waitFor(async()=>expect((await graph(d.contentAssetId)).edges).toHaveLength(1),{interval:100,timeout:20000});
+   expect(await redis.get(legacyCounter)).toBe('120000');
    const snapshot=await graph();
    expect(snapshot.nodes).toHaveLength(4);
    expect(snapshot.edges).toHaveLength(2);
