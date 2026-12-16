@@ -9,7 +9,8 @@ import { canonical, digest } from '../../lib/crypto.js';
 import { ParserMachineError,ParserExecutionDeferred,type ParserContext } from '../../lib/document-parser-machine/index.js';
 import {ProcessingNodes} from '../processing-nodes/service.js';
 import {nodeDocumentConfig,type ProcessingNode} from '../processing-nodes/model.js';
-import { DocumentExtractionClient, DocumentExtractionError, type ExtractionResponse,type ExtractionDocument } from '../../integrations/document-extraction.js';
+import { DocumentExtractionClient, DocumentExtractionError, type ExtractionResponse,
+  type ExtractionDocument, type NativeDocumentOptions } from '../../integrations/document-extraction.js';
 import { transaction,DomainError } from '../identity/store.js';
 import {type TaskRow} from '../tasks/model.js';
 import {finalizeUnsuccessfulTaskTx} from '../tasks/reservations.js';
@@ -28,11 +29,12 @@ export interface SavedExtraction {
   configHash:string;
 }
 interface NativeOriginal {
+  options?: NativeDocumentOptions;
   validate?(): Promise<void>;
   validateContent?(): Promise<void>;
   canSubmit?(tx: pg.PoolClient): Promise<boolean>;
   open(): Promise<Readable>;
-  save(tx: pg.PoolClient, content: string): Promise<void>;
+  save(tx: pg.PoolClient, content: string, document: ExtractionResponse['results'][number]): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
 type SubmissionSource = DocumentSource & { open?: () => Promise<Readable> };
@@ -327,7 +329,8 @@ export class ManagedDocumentExtractor {
         return this.closeBound(a,previous,admissionTimeout(wait.reason));
     }
     const fingerprint=digest(canonical({sourceUrl:source.url,fileName:source.fileName,
-      mime:source.mimeType,sourceResourceId:snapshot.sourceResourceId,parseRunId:snapshot.parseRunId}));
+      mime:source.mimeType,sourceResourceId:snapshot.sourceResourceId,parseRunId:snapshot.parseRunId,
+      ...(original?.options && { nativeOptions: original.options })}));
     if(previous?.phase==='bound'&&previous.fingerprint!==fingerprint)
       return this.closeBound(a,previous,new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED'));
     if(resume&&previous!.fingerprint!==fingerprint)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
@@ -383,6 +386,7 @@ export class ManagedDocumentExtractor {
             source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId,
           }],context,{
             openOriginal:original?.open ?? requestSource.open,
+            nativeOptions:original?.options,
             exportImages:streamOwned ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
@@ -428,7 +432,7 @@ export class ManagedDocumentExtractor {
         if (typeof output!=='function') {
           await transaction(this.pool,async tx=>{
             await this.fence(tx,a);
-            await saveOutput(()=>output.save(tx,content));
+            await saveOutput(()=>output.save(tx,content,response.results[0]!));
             await this.saveState(tx,a,{...state,phase:'complete'});
             await this.callbacks.consume(tx,state.requestId);
           });

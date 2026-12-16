@@ -106,11 +106,16 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
 
 // Docling accepts the original as a multipart file. Stream it from pinned storage
 // and send the per-request options to enable OCR for standalone images only.
-function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,headers:Headers,exportImages:boolean) {
+export interface NativeDocumentOptions { ocrEnabled?: boolean; }
+
+function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
+  headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
   const boundary='huahuo-'+randomUUID();
   headers.set('Content-Type','multipart/form-data; boundary='+boundary);
   const fields: Record<string,string> = {
-    file_contexts:JSON.stringify(contexts),config:JSON.stringify({ocr_enabled:file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages}),
+    file_contexts:JSON.stringify(contexts),config:JSON.stringify({
+      ocr_enabled:options?.ocrEnabled ?? file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages,
+    }),
   };
   if (callbackUrl) fields.callback_url=callbackUrl;
   const name=file.fileName.replace(/[^a-z0-9._-]/giu,'_');
@@ -155,7 +160,7 @@ export class DocumentExtractionClient {
     }
   }
 
-  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
+  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; nativeOptions?:NativeDocumentOptions; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
     if (!files.length || files.length > 16) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
     const contexts:Array<FileContext|null>=[];
     for (const file of files) {
@@ -190,7 +195,7 @@ export class DocumentExtractionClient {
           if (files.length!==1) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
           try { stream=await hooks.openOriginal(); }
           catch { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true); }
-          encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true);
+          encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true,hooks.nativeOptions);
           init.body=Readable.toWeb(encoded) as unknown as ReadableStream<Uint8Array>;
           init.duplex='half';
         } else init.body=JSON.stringify(payload);

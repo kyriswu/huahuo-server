@@ -30,6 +30,7 @@ import { RagImageLinks } from '../modules/rag/image-links.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {DocumentCallbacks} from '../modules/ingestion/document-callbacks.js';
 import { registerInternalRoutes } from '../http/internal-routes.js';
+import { ChatAttachments } from '../modules/chat/attachments.js';
 import { registerPublicApi } from '../http/public-api.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
@@ -110,7 +111,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
- registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims));
+ registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl));
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const imageLinks=new RagImageLinks(pool,options.config,storageService);
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
@@ -132,7 +133,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
- registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,assets,
+  chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,

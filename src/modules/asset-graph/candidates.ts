@@ -3,7 +3,7 @@ import { digest } from '../../lib/crypto.js';
 import type { RecallFilter } from '../../lib/search-index/types.js';
 import { sameIndexTarget } from '../kb/repository.js';
 import type { KbSnapshot } from '../kb/types.js';
-import { CONTENT_ASSET_PART_MAX_CHARS } from '../content-assets/file-formats.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, documentImportSql } from '../content-assets/file-formats.js';
 
 type DocumentIndex = Pick<KbSnapshot, 'target' | 'indexLayout'>;
 export type GraphMatch = {asset_id: string; source_revision: string; excerpt: string};
@@ -16,6 +16,7 @@ const excerptSql = String.raw`regexp_replace(
     '([\U00010000-\U0010FFFF])\1','\1','g')`;
 
 const documentBuilds = `FROM asset_graph_visible_profiles p
+  JOIN content_assets a ON a.user_id=p.user_id AND a.content_asset_id=p.asset_id AND a.asset_kind='image'
   JOIN kb_content_asset_hybrid_builds b
     ON b.user_id=p.user_id AND b.source_id=p.asset_id AND b.source_revision=p.source_revision::text`;
 const visibleBuild = `p.user_id=$1 AND p.asset_id<>$2 AND p.resource_id IS NOT NULL
@@ -29,7 +30,7 @@ export async function documentRecallFilter(pool: pg.Pool, userId: string, source
     [userId, sourceAssetId, target.connectionId, target.database, target.collection, indexLayout ?? null]);
   if (!rows.length) return undefined;
   // Authorize all hits again in PostgreSQL, including accounts too large for an ID filter.
-  return rows.length <= 128 ? {sourceIds: rows.map(row => row.asset_id)} : {assetKinds: ['file', 'image']};
+  return rows.length <= 128 ? {sourceIds: rows.map(row => row.asset_id)} : {assetKinds: ['image']};
 }
 
 export async function readDocumentMatches(pool: pg.Pool, userId: string, sourceAssetId: string,
@@ -70,7 +71,8 @@ export async function readOutlineMatches(pool: pg.Pool, userId: string, sourceAs
     JOIN asset_graph_visible_profiles p ON p.user_id=$1 AND p.asset_id=h.asset_id AND p.source_revision=h.revision
     JOIN content_asset_parts outline ON outline.content_asset_id=p.asset_id
       AND outline.part='outline' AND outline.part_revision_id=p.source_revision
-    WHERE p.resource_id IS NULL
+    JOIN content_assets a ON a.user_id=p.user_id AND a.content_asset_id=p.asset_id
+    WHERE p.resource_id IS NULL AND NOT ${documentImportSql('a')}
   ) matches ORDER BY rank`, [userId, hits.map(hit => hit.assetId), hits.map(hit => hit.revision),
     hits.map(hit => hit.start), hits.map(hit => hit.end)]);
   return rows.filter(row => row.excerpt.trim());

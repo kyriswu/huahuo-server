@@ -1,10 +1,12 @@
 import { plainText } from '../../lib/link-extraction/index.js';
 import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
-import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
+import { enqueueImageInterpretation, enqueueOriginalExtraction, fileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { acceptsGraphOutline, markGraphSource, readParseOnlyOriginal } from './graph-source.js';
-import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
+import { acceptsGraphOutline, markGraphSource, readGraphPhotoOriginal } from './graph-source.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, isDocumentImport } from './file-formats.js';
+import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
+import { DocumentPreparationError } from '../rag/document-preparation.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
@@ -38,7 +40,7 @@ import { listContentAssetPage } from './content-asset-list.js';
 import { linkChannelIconUrl, readLinkCards } from './link-card.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
-import { readGerminationStatus, readOutlineStatus } from './part-status.js';
+import { readDocumentImportStatus, readGerminationStatus, readOutlineStatus } from './part-status.js';
 export const ASSET_TAG_PAGE_SIZE = 20;
 const sha=(v:string)=>createHash('sha256').update(v).digest('hex');
 const normalize=(v:string)=>v.trim().normalize('NFKC').toLocaleLowerCase();
@@ -281,11 +283,11 @@ export class ContentAssetService {
    return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
   });
  }
- async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string){
+ async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
-   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding);
+   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name);
    const processingIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND || item.sourceKind===videoSourceKind).map(item=>item.contentAssetId);
    const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
    const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
@@ -372,7 +374,7 @@ export class ContentAssetService {
     ...linkCard,
     assetKind: contentAsset.asset_kind,
     ...(contentAsset.asset_kind === 'audio' ? { durationMs: await readAudioDuration(tx, scope.userId, id) } : {}),
-    contentStatus: contentAsset.processing_status,
+    contentStatus: await readDocumentImportStatus(tx, scope.userId, contentAsset, dto.parts.raw?.partRevisionId),
     ...((contentAsset.source_kind===RECORDER_SOURCE_KIND || contentAsset.source_kind===videoSourceKind) && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
     audioTranscript,
    };
@@ -568,8 +570,15 @@ export class ContentAssetService {
     await enqueueImageInterpretation(tx,scope,id,rid,rawRevisionId,photos.map(photo=>photo.resourceId));
    } else if (initialOutline) {
     const hasRaw = Boolean(raw.trim());
-    const parsing = assetKind==='file' && await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config,{parseOnlyFormats:hasRaw});
-    if (!parsing && hasRaw) await enqueueInitialOutline(tx,scope,id,rawRevisionId,raw);
+    const original = assetKind === 'file' ? await fileOriginal(tx, scope.userId, id, rawRevisionId) : undefined;
+    const parsing = await enqueueOriginalExtraction(tx, scope, original, this.config, hasRaw);
+    if (!parsing && hasRaw) {
+     if (original && isDocumentImport(original.fileName)) {
+      await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[id,scope.userId]);
+     } else {
+      await enqueueInitialOutline(tx, scope, id, rawRevisionId, raw);
+     }
+    }
    }
    const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (processingMode === 'auto' || (!processingMode && this.audioTranscription))
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
@@ -616,7 +625,7 @@ export class ContentAssetService {
   const saved = await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined,undefined,
     eventId=>{writeEventId=eventId;});
   if (this.config?.assetGraphEnabled && writeEventId) {
-   const original = await readParseOnlyOriginal(tx,scope.userId,input.assetId);
+   const original = await readGraphPhotoOriginal(tx,scope.userId,input.assetId);
    if (original?.object_version && input.resourceIds.includes(original.resource_id))
     await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId,
       resource:original.resource_id,objectVersion:original.object_version});
@@ -628,29 +637,25 @@ export class ContentAssetService {
   await this.lockTree(tx,scope.userId,true);
   const asset = await this.findContentAsset(tx,scope,input.assetId,'FOR UPDATE OF asset');
   if (!asset?.initial_outline_pending) return 'superseded';
-  const current = await pendingFileOriginal(tx,scope.userId,input.assetId,input.rawRevision,photo?input.resourceId:undefined);
+  const current = await fileOriginal(tx,scope.userId,input.assetId,input.rawRevision,photo?input.resourceId:undefined);
   if (current?.resourceId !== input.resourceId || current.objectKey !== input.objectKey || current.objectVersion !== input.objectVersion) return 'superseded';
-  if (!text.trim()) return 'no_text';
-  if (text.includes('\0')) return 'failed';
+  if (!text.trim() || text.includes('\0')) {
+   if (photo) return text.trim() ? 'failed' : 'no_text';
+   throw new DocumentPreparationError('DOCUMENT_EXTRACTION_EMPTY_TEXT');
+  }
   if (photo) text=current.raw+'\n\n'+plainText(text.trim());
   // The canonical raw part has the same size limit as a client edit.
   try { checkContentAssetParts({raw:text}); }
   catch (error) {
-   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
+   if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') {
+    if (photo) return 'failed';
+    throw new DocumentPreparationError('DOCUMENT_EXTRACTION_CONTENT_TOO_LARGE');
+   }
    throw error;
   }
-  let writeEventId:string|undefined;
-  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
-    eventId=>{writeEventId=eventId;});
-  if (!photo && isParseOnlyDocument(current.fileName)) {
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
+  if (!photo && isDocumentImport(current.fileName)) {
    await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
-   if (this.config?.assetGraphEnabled) {
-    // A normal body write already has an event. Identical prefilled text needs a parser receipt of its own.
-    const eventId=writeEventId ?? (await advanceContentCursor(tx,scope.userId,'content_asset',input.assetId,'updated',false,
-      saved.contentAssetRevisionId,null,null,null)).eventId;
-    await markGraphSource(tx,scope,eventId,{part:'raw',revision:saved.parts.raw!.partRevisionId,
-      resource:current.resourceId,objectVersion:current.objectVersion});
-   }
   } else if (!photo) {
    await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
   }
@@ -770,8 +775,9 @@ export class ContentAssetService {
     }
     if (asset.source_kind === videoSourceKind && input.resourceRefs) await preserveVideoRefs(tx,id,input.resourceRefs);
     let rawRevision = previous.find(p => p.part==='raw')?.part_revision_id;
-    const trackFile = asset.initial_outline_pending && asset.asset_kind==='file' && !!input.resourceRefs && !complete.raw?.trim();
-    const previousFile = trackFile && rawRevision ? await pendingFileOriginal(tx,scope.userId,id,rawRevision) : undefined;
+    const trackFile = asset.asset_kind === 'file' && input.resourceRefs !== undefined;
+    const previousFile = trackFile && rawRevision
+     ? await fileOriginal(tx, scope.userId, id, rawRevision, undefined, false) : undefined;
     const originals=gallery?.legacy && input.parts?.raw===undefined ? undefined : gallery?.originals;
     const refsChanged=updatesRefs?await syncContentAssetRefs(tx,scope,id,complete,input.resourceRefs,originals):false;
     // A blank user save while interpretation is pending also supersedes the job.
@@ -798,7 +804,17 @@ export class ContentAssetService {
      if (rawChanged && asset.asset_kind === 'creative') {
       await enqueueInitialOutline(tx,scope,id,rawRevision,complete.raw ?? '');
      }
-     if (trackFile && refsChanged) await enqueueOriginalExtraction(tx,scope,id,rawRevision,this.config,{previousId:previousFile?.resourceId});
+    }
+    if (trackFile && refsChanged && rawRevision) {
+     const original = await fileOriginal(tx, scope.userId, id, rawRevision, undefined, false);
+     const newOriginal = original && original.resourceId !== previousFile?.resourceId;
+     const supported = newOriginal && isDocumentImport(original.fileName);
+     if (newOriginal && (supported || (asset.initial_outline_pending && !complete.raw?.trim()))) {
+      const parsing = await enqueueOriginalExtraction(tx, scope, original, this.config, Boolean(input.parts?.raw?.trim()));
+      if (parsing !== asset.initial_outline_pending) {
+       await tx.query('UPDATE content_assets SET initial_outline_pending=$2 WHERE content_asset_id=$1', [id, parsing]);
+      }
+     }
     }
     if(rawChanged||supersedesAudio){
      const contentStatus:ContentStatus=complete.raw?.trim()||gallery?.originals.length?'ready':'draft';
@@ -872,6 +888,24 @@ export class ContentAssetService {
    const selection = await this.outlineSelection(tx,scope.userId,asset);
    const title = await this.outlineTitle(tx,selection) ?? contentAssetPartTitles.outline;
    return {...value,title,...state};
+  });
+ }
+ async readForChat(scope: Scope, id: string) {
+  return transaction(this.pool, async tx => {
+   await assertScope(tx, scope);
+   const asset = await this.findContentAsset(tx, scope, id, 'FOR SHARE OF asset');
+   if (asset?.state !== 'active') throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
+   const {rows: [raw]} = await tx.query<ChatTextPrefix & {part_revision_id: string; has_text: boolean}>(`
+    SELECT p.part_revision_id, p.content_markdown ~ '[^[:space:]]' AS has_text, ${chatTextPrefixSql('p.content_markdown')}
+    FROM content_asset_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`, [id]);
+   const state = await readDocumentImportStatus(tx, scope.userId, asset, raw?.part_revision_id);
+   if (state === 'processing') throw new DomainError(409, 'CONTENT_ASSET_BODY_PROCESSING');
+   if (state === 'failed') throw new DomainError(409, 'CONTENT_ASSET_BODY_FAILED');
+   if (!raw?.has_text) throw new DomainError(409, 'CONTENT_ASSET_BODY_UNAVAILABLE');
+   return {
+    contentAssetId: asset.content_asset_id, title: asset.title,
+    partRevisionId: raw.part_revision_id, ...chatTextReceipt(raw),
+   };
   });
  }
  private async transitionContentAsset(tx:pg.PoolClient,scope:Scope,asset:ContentAssetStateRow,restore:boolean){

@@ -13,8 +13,10 @@ import { advanceContentAssetMetadataRevision } from '../content-assets/content-c
 import { audioSpeakerNumbers, replaceAudioTranscriptSql, type StoredTranscript } from './transcript-data.js';
 import type { SpeakerLink, VoiceprintTranscript } from '../voiceprint/association.js';
 
-type JobSource = { link_task_id: null; asset_id: string; raw_revision_id: string }
-  | { link_task_id: string; asset_id: null; raw_revision_id: null };
+export type ChatMediaKind = 'audio' | 'video';
+type JobSource = { link_task_id: null; chat_media_kind: null; asset_id: string; raw_revision_id: string }
+  | { link_task_id: string; chat_media_kind: null; asset_id: null; raw_revision_id: null }
+  | { link_task_id: null; chat_media_kind: ChatMediaKind; asset_id: null; raw_revision_id: null };
 export type FunAsrJob = JobSource & {
   task_id: string; submission_id: string; resource_id: string;
   allocation_id: string | null; ack_pool_key: string | null; base_url: string | null; remote_task_id: string | null;
@@ -23,9 +25,10 @@ export type FunAsrJob = JobSource & {
   deadline_at: Date | null; upload_attempts: number; poll_attempts: number;
   event_id: string | null; event_hash: string | null;
   error_code: string | null; delivery: 'callback' | 'poll' | null; asset_applied: boolean; finished_at: Date | null;
+  chat_audio_version: string | null; chat_audio_ready_at: Date | null;
 };
 
-export const assetInput = (job: FunAsrJob & {link_task_id:null}): AudioTranscriptionInput => ({
+export const assetInput = (job: FunAsrJob & {asset_id:string}): AudioTranscriptionInput => ({
   assetId: job.asset_id, resourceId: job.resource_id, rawRevisionId: job.raw_revision_id,
 });
 
@@ -33,11 +36,12 @@ type MatchInput = VoiceprintTranscript & { clips: import('../voiceprint/audio-cl
   offset: number; retries: number[] };
 
 interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
-
+interface ChatTranscriptionInput { taskId: string; chatMediaKind: ChatMediaKind; resourceId: string }
 
 async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
-  input: AudioTranscriptionInput | LinkTranscriptionInput, credits: number, billing: BillingService) {
-  const taskId = randomUUID(), language = 'linkTaskId' in input ? undefined : input.language;
+  input: AudioTranscriptionInput | LinkTranscriptionInput | ChatTranscriptionInput, credits: number, billing: BillingService) {
+  const taskId = 'chatMediaKind' in input ? input.taskId : randomUUID();
+  const language = 'assetId' in input ? input.language : undefined;
   // A missing policy is the historical GPU-first behaviour. Pin CPU requests before dispatch,
   // including link children that would otherwise have no task input.
   const cpuOnly = currentRuntimeConfig()?.asrComputePolicy === 'ack-cpu';
@@ -52,6 +56,9 @@ async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
       [taskId,randomUUID(),input.resourceId,input.linkTaskId]);
     await tx.query('UPDATE link_media_parts SET asr_task_id=$3 WHERE link_task_id=$1 AND resource_id=$2',
       [input.linkTaskId,input.resourceId,taskId]);
+  } else if ('chatMediaKind' in input) {
+    await tx.query('INSERT INTO funasr_jobs(task_id,submission_id,resource_id,chat_media_kind) VALUES($1,$2,$3,$4)',
+      [taskId,randomUUID(),input.resourceId,input.chatMediaKind]);
   } else {
     await tx.query('INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id) VALUES($1,$2,$3,$4,$5)',
       [taskId,randomUUID(),input.assetId,input.resourceId,input.rawRevisionId]);
@@ -71,6 +78,11 @@ export function transcriptionQueue(credits: number, billing: BillingService) {
   return { async enqueue(tx: pg.PoolClient, scope: TaskScope, input: AudioTranscriptionInput) {
     await enqueueTranscription(tx,scope,input,credits,billing);
   } };
+}
+
+export function enqueueChatTranscription(tx: pg.PoolClient, scope: TaskScope,
+  input: ChatTranscriptionInput, credits: number, billing: BillingService) {
+  return enqueueTranscription(tx,scope,input,credits,billing);
 }
 
 /** The parent holds its task lock. Serialize admission on the published WAV, including credit reservation and Outbox. */
@@ -111,10 +123,13 @@ export class FunAsrStore {
 
   async forTask(tx: pg.PoolClient, id: string) {
     const job = (await tx.query<FunAsrJob & { has_transcript: boolean; poll_wait_ms: number }>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
+      chat_media_kind,chat_audio_version,chat_audio_ready_at,
       allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,gpu_recovered_at,gpu_waiting_at,gpu_enqueued_at,
       deadline_at,greatest(0,extract(epoch FROM poll_at-clock_timestamp())*1000)::int AS poll_wait_ms,
       upload_attempts,poll_attempts,event_id,event_hash,
-      transcript IS NOT NULL AS has_transcript,
+      (transcript IS NOT NULL OR (chat_media_kind IS NOT NULL AND EXISTS (
+        SELECT 1 FROM chat_attachment_contents c WHERE c.task_id=funasr_jobs.task_id AND c.content_text IS NOT NULL
+      ))) AS has_transcript,
       error_code,delivery,asset_applied,finished_at
       FROM funasr_jobs WHERE task_id=$1 FOR UPDATE`, [id])).rows[0];
     if (!job) throw new Error('FUNASR_JOB_MISSING');
@@ -122,7 +137,15 @@ export class FunAsrStore {
   }
 
   async isCurrent(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
-    if (job.link_task_id === null) return this.assets.isAudioTranscriptionCurrent(tx,userId,assetInput(job));
+    if (job.asset_id !== null) return this.assets.isAudioTranscriptionCurrent(tx,userId,assetInput(job));
+    if (job.chat_media_kind !== null) {
+      const active = await tx.query(`SELECT 1 FROM chat_attachment_contents c
+        JOIN resources r USING(user_id,resource_id,object_version)
+        JOIN users u ON u.id=c.user_id AND u.status='active' AND u.deleted_at IS NULL
+        WHERE c.user_id=$1 AND c.resource_id=$2 AND c.task_id=$3 AND r.status='ready'`,
+      [userId,job.resource_id,job.task_id]);
+      return Boolean(active.rowCount);
+    }
     const part = await tx.query(`SELECT 1 FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
       JOIN users u ON u.id=parent.user_id AND u.status='active' AND u.deleted_at IS NULL
       WHERE p.link_task_id=$1 AND p.resource_id=$2 AND p.asr_task_id=$3 AND parent.user_id=$4 AND parent.kind=$5
@@ -132,6 +155,11 @@ export class FunAsrStore {
   }
 
   async audioSource(tx: pg.PoolClient, user: string, job: FunAsrJob, driver: string, bucket: string | undefined, estimate = false) {
+    if (job.chat_media_kind === 'video') {
+      return (await tx.query<AudioResource>(`SELECT task_id::text AS object_key,chat_audio_version AS object_version,
+        chat_audio_bytes AS size_bytes,'audio/wav' AS mime_type,'audio.wav' AS file_name,true AS generated_pcm
+        FROM funasr_jobs WHERE task_id=$1 AND chat_audio_version IS NOT NULL`, [job.task_id])).rows[0];
+    }
     if (job.link_task_id === null) {
       return (await tx.query<AudioResource>(`SELECT object_key,object_version,mime_type,size_bytes,file_name
         ${estimate ? `,meta->'durationMs' AS duration_ms,EXISTS (SELECT 1 FROM video_transcription_jobs v
@@ -150,6 +178,7 @@ export class FunAsrStore {
   }
 
   async voiceprintInput(tx: pg.PoolClient, userId: string, job: FunAsrJob) {
+    if (job.chat_media_kind !== null) return null;
     if (job.link_task_id !== null) {
       // Link audio can outlive ASR. A succeeded import must still belong to an active asset.
       const parent = await tx.query(`
@@ -178,7 +207,7 @@ export class FunAsrStore {
   }
 
   async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly (SpeakerLink & { displayName: string })[]) {
-    if (!matches.length) return;
+    if (!matches.length || job.chat_media_kind !== null) return;
     if (job.link_task_id !== null) {
       await tx.query(`UPDATE funasr_jobs SET speaker_links=coalesce(speaker_links,'[]'::jsonb)||$3::jsonb
         WHERE task_id=$1 AND event_id=$2 AND EXISTS (
@@ -259,7 +288,7 @@ export class FunAsrStore {
       // Confirm delivery for an abandoned recording result so the provider can free its slot.
       // Only the original remote task can use this path. No asset, receipt or billing writes follow.
       if (delivery === 'callback' && job.finished_at && task.state === 'failed' && task.external_state === 'none'
-        && job.remote_task_id === receipt.taskId && job.link_task_id === null && !job.has_transcript && !job.asset_applied) {
+        && job.remote_task_id === receipt.taskId && job.asset_id !== null && !job.has_transcript && !job.asset_applied) {
         const recorder = await tx.query(`SELECT 1 FROM content_assets
           WHERE content_asset_id=$1 AND user_id=$2 AND source_kind='recorder_card'`, [job.asset_id,task.user_id]);
         if (recorder.rowCount) return false;
@@ -268,7 +297,22 @@ export class FunAsrStore {
     }
     const transcript = receipt.status === 'succeeded' && receipt.result.text.trim() ? receipt.result : null;
     const error = receipt.status === 'failed' ? 'FUNASR_TRANSCRIPTION_FAILED' : transcript ? null : 'FUNASR_NO_SPEECH';
+    const milliseconds = (seconds: number | undefined) => {
+      const rounded = Math.round((seconds ?? NaN) * 1000);
+      return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
+    };
     const cancelled = Boolean(task.cancel_requested_at);
+    if (job.chat_media_kind !== null) {
+      const applied = !cancelled && await this.isCurrent(tx, task.user_id!, job);
+      if (applied && transcript) await tx.query(`UPDATE chat_attachment_contents SET content_text=$2
+        WHERE task_id=$1`, [task.id, transcript.text]);
+      await tx.query(`UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,error_code=$6,
+          segment_count=$7,receipt_audio_ms=$8,receipt_processing_ms=$9
+        WHERE task_id=$1`, [job.task_id, receipt.taskId, receipt.eventId, digest, delivery,
+        applied ? error : 'FUNASR_ASSET_SUPERSEDED', transcript?.segments.length ?? null,
+        milliseconds(receipt.result?.durationSeconds), milliseconds(receipt.result?.processingSeconds)]);
+      return true;
+    }
     let scope: TaskScope = {userId:task.user_id!,traceId:task.trace_id};
     if (job.link_task_id === null && task.input_id) {
       const {rows:[input]} = await tx.query<{body:string}>(
@@ -286,10 +330,6 @@ export class FunAsrStore {
     // Send the large JSON once. The original receipt and the editable asset must remain independent.
     const speakerIds = saved?.speakers.map(speaker => speaker.speakerId) ?? [];
     const hideIdentities = this.associateVoiceprints && saved?.speakers.some(speaker => speaker.personId || speaker.displayName);
-    const milliseconds = (seconds: number | undefined) => {
-      const rounded = Math.round((seconds ?? NaN) * 1000);
-      return Number.isSafeInteger(rounded) && rounded >= 0 ? rounded : null;
-    };
     await tx.query(`WITH receipt AS (
       UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
         transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10,

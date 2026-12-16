@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { documentImportSql } from '../content-assets/file-formats.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import { assertScope, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { tablesForSource, type KbBuild, type KbSnapshot } from './types.js';
@@ -55,7 +56,8 @@ export const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.use
   LEFT JOIN text_ingestion_jobs j ON b.source_type='text' AND j.id=b.source_id AND j.created_by=b.user_id AND j.workspace_id=b.workspace_id`;
 export const visibleDocument = "((v.content_hash=b.source_revision AND v.status='SUCCEEDED') OR (j.content_hash=b.source_revision AND j.ingest_status='success'))";
 const maxAssetRecallIds = 256;
-const activeAssetJoin = "JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id AND asset.state='active'";
+const activeAssetJoin = `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
+  AND asset.state='active' AND NOT ${documentImportSql('asset')}`;
 const rawPartTable = "content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'";
 const rawRevisionJoin = ` JOIN ${rawPartTable} AND p.part_revision_id::text=b.source_revision`;
 export const assetJoins = `${activeAssetJoin} AND asset.processing_status='ready'${rawRevisionJoin}`;
@@ -80,7 +82,7 @@ function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
 export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, input: KbBuildFilters,
   expressionBytes: number, budget: TransactionBudget): Promise<string[] | undefined> {
   const filters = input.filters;
-  const needsPrefilter = filters?.folderIds?.length || filters?.tagIds?.length || filters?.sourceKinds?.length
+  const needsPrefilter = input.documentKey || filters?.folderIds?.length || filters?.tagIds?.length || filters?.sourceKinds?.length
     || (filters?.timeField !== 'created_at' && (filters?.from || filters?.to));
   const { statement_timeout, connectionTimeoutMillis } = pool.options ?? {};
   // A standalone scope check releases its row lock at the end of the statement.
@@ -98,7 +100,8 @@ export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, inpu
     const filter = assetFilterSql(filters, values);
     budget.signal.throwIfAborted();
     const { rows } = await tx.query<{ id: string }>(`SELECT asset.content_asset_id AS id FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
+      WHERE asset.user_id=$1 AND asset.state='active' AND NOT ${documentImportSql('asset')}
+      AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
       ${filter} LIMIT $3`, values);
     if (rows.length > maxAssetRecallIds) return undefined;
     const ids = rows.map(row => row.id).sort();
@@ -177,7 +180,8 @@ export async function listPublishedBuilds(
           SELECT 1 FROM resource_refs r WHERE r.user_id=j.created_by AND r.ref_kind='text-image'
           AND r.ref_id_external=j.id::text AND r.workspace_id=j.workspace_id)) AS plain_index_text` : '';
     // Report freshness from the same row as the title and cursor without filtering an older hit.
-    const displayProjection = isAsset && assetView ? `,asset.title AS asset_title,asset.updated_at AS asset_updated_at,
+    const titleProjection = isAsset ? ',asset.title AS asset_title' : '';
+    const displayProjection = isAsset && assetView ? `,asset.updated_at AS asset_updated_at,
       p.part_revision_id::text IS DISTINCT FROM b.source_revision AS asset_stale_source,
       coalesce((SELECT next_cursor FROM account_content_state WHERE user_id=$1),0)::text AS asset_cursor` : '';
     let bodyProjection = '';
@@ -193,7 +197,7 @@ export async function listPublishedBuilds(
     budget?.signal.throwIfAborted();
     return (await tx.query<KbPublishedBuild>(`
       SELECT b.id,b.source_type,b.source_id,b.source_revision,b.content_hash,b.chunk_count,
-        ${sourceProjection}${plainTextProjection}${displayProjection}${bodyProjection}${chunkProjection}
+        ${sourceProjection}${plainTextProjection}${titleProjection}${displayProjection}${bodyProjection}${chunkProjection}
       FROM ${builds} b ${sourceJoin}
       WHERE b.user_id=$1 AND b.source_type=ANY($2::text[]) AND ($3::text IS NULL OR b.source_id::text=$3)
         ${pointIds ? '' : 'AND b.id=ANY($4::uuid[])'}

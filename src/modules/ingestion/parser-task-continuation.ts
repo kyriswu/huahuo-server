@@ -2,9 +2,10 @@ import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index
 import type { Attempt, TaskHandler } from '../tasks/execution.js';
 import type { TaskEngine } from '../tasks/engine.js';
 import { extractOriginalKind } from '../tasks/model.js';
+import { chatAttachmentKind, chatKind } from '../chat/model.js';
 import type { ManagedDocumentExtractor } from './document-extraction.js';
 
-const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, 'chat.reply'];
+const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, chatKind, chatAttachmentKind];
 export const usesParserCallbacks = (kind: string) => parserTaskKinds.includes(kind);
 const parserKindSql = `t.kind IN (${parserTaskKinds.map(kind => `'${kind}'`).join(',')})`;
 

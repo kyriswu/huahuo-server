@@ -21,6 +21,7 @@ async function fixture() {
   const callback = { authorize: vi.fn(), receive: vi.fn(async () => ({ accepted: true, duplicate: false })) };
   registerInternalRoutes(app, {
     digitalTwin: { read: vi.fn(), save: vi.fn() },
+    assets: { readForChat: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
   });
@@ -40,6 +41,7 @@ describe('Server internal service contract with explicit business substitutes', 
     expect(app.hasRoute({ method: 'GET', url: '/internal/v1/gateway/auth' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/gateway/logout' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/rag/query' })).toBe(true);
+    expect(app.hasRoute({ method: 'POST', url: '/internal/v1/content-assets/read' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/document-parser/callbacks/:id/:token' })).toBe(true);
     expect(Object.keys(app.swagger().paths ?? {}).filter(path => path.startsWith('/internal/'))).toEqual([]);
     expect(app.swagger().paths).toHaveProperty('/api/v1/rag/query');

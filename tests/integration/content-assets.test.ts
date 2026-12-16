@@ -34,6 +34,48 @@ async function fixture(){
 }
 async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
 describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>migrate(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl})));afterAll(async()=>{await Promise.all([pool.end(),root.end(),worker.end()]);});
+ it('reads only the current raw prefix of an authorized asset, counting Unicode code points', async () => {
+  const account = await fixture(), other = await fixture();
+  const asset = await contentAssets.createContentAsset(account.scope, {
+   assetKind: 'file', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
+  }, randomUUID());
+  const api = await buildApiServer({ config: cfg, dependencies: createDependencies(cfg) });
+  const url = '/internal/v1/content-assets/read';
+  const read = (bearer: string, payload: Record<string, unknown>) => api.inject({
+   method: 'POST', url, headers: fixtureScopeHeaders(bearer), payload: { contentAssetId: asset.contentAssetId, ...payload },
+  });
+  try {
+   expect((await read(other.bearer, {})).statusCode).toBe(404);
+   const pending = await contentAssets.createContentAsset(account.scope, {
+    assetKind: 'file', title: '待提取文档', parts: {},
+   }, randomUUID());
+   const unavailable = await read(account.bearer, { contentAssetId: pending.contentAssetId });
+   expect(unavailable.statusCode, unavailable.body).toBe(409);
+   expect(unavailable.json().error.code).toBe('CONTENT_ASSET_BODY_UNAVAILABLE');
+   const first = await read(account.bearer, {});
+   expect(first.statusCode, first.body).toBe(200);
+   const receipt = first.json().data;
+   expect(receipt).toMatchObject({ title: '退货规则', totalChars: 50_006, truncated: true, text: '📦'.repeat(50_000) });
+   expect((await read(account.bearer, { offset: 50_000 })).statusCode).toBe(400);
+   const outlineRun = randomUUID();
+   const outline = '保留运单作为退货凭证。';
+   await root.query(`INSERT INTO ai_template_runs(id,user_id,scene_key,item_key,template_version,content_asset_id,source_revision,
+    idempotency_key,request_hash,state,result_text,trace_id,deadline_at,finished_at)
+    VALUES($1,$2,'content_asset_outline','general',1,$3,$4,$1::uuid::text,'fixture','succeeded',$5,'test',now(),now())`,
+    [outlineRun,account.userId,asset.contentAssetId,receipt.partRevisionId,outline]);
+   const selected = await contentAssets.selectOutline(account.scope, asset.contentAssetId, outlineRun, asset.etag, randomUUID());
+   const overview = await read(account.bearer, {});
+   expect(overview.statusCode, overview.body).toBe(200);
+   expect(overview.json().data.text).toBe(receipt.text);
+   await contentAssets.updateContentAsset(account.scope, asset.contentAssetId, { parts: { raw: '新版本' } }, selected.etag, randomUUID());
+   const revised = await read(account.bearer, {});
+   expect(revised.statusCode, revised.body).toBe(200);
+   expect(revised.json().data).toMatchObject({ text: '新版本', totalChars: 3, truncated: false });
+   expect(revised.json().data.partRevisionId).not.toBe(receipt.partRevisionId);
+  } finally {
+   await api.close();
+  }
+ });
 it('accepts once, returns the current asset and fences duplicate delivery and cross-user reads',async()=>{
  const f=await fixture(), other=await fixture();
  const raw='A ![](<https://cdn.example/cover>) B';
@@ -152,7 +194,11 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
  const generate=vi.fn(async()=> '第一句。第二句。');
  const executor=new RecordingOutlineJobs(worker,{generate},assets);
  const runner=createTestTaskEngine(worker, 15000, { outline: executor, links: extract });
- const claim=async(id:string)=>(await runner.claim(id,randomUUID()))!;
+ const claim=(id:string)=>vi.waitFor(async()=>{
+  const attempt=await runner.claim(id,randomUUID());
+  expect(attempt).not.toBeNull();
+  return attempt!;
+ },{interval:20});
  try {
   const custom=mode==='custom'||mode==='retry';
   const receipt=await post(custom?' '+instruction+' ':'  ');

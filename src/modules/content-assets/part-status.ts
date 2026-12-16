@@ -8,7 +8,7 @@ import {
   terminal, type TaskRow, type TaskState,
 } from '../tasks/model.js';
 import { canRetryRuntime } from '../tasks/service.js';
-import { isParseOnlyDocument } from './file-formats.js';
+import { isDocumentImport } from './file-formats.js';
 import { readInsightStatus } from './insight.js';
 
 interface OutlineAsset {
@@ -40,12 +40,8 @@ export async function readGerminationStatus(tx: pg.PoolClient, userId: string, i
   return status(result.insightStatus === 'succeeded' ? 'ready' : result.insightStatus, result.taskId);
 }
 
-// File extraction can be active while the raw part is still an empty draft.
-// Match both its revision and the actual original so a replaced file cannot keep a tab polling.
-async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
-  if (asset.processing_status === 'processing') return status('pending');
-  if (asset.processing_status === 'failed') return status('skipped');
-  if (!asset.initial_outline_pending || asset.asset_kind !== 'file') return status('idle');
+// Match both revision and original to ignore results superseded by a replacement.
+async function originalExtraction(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
   const { rows: [job] } = await tx.query<{state:TaskState;file_name:string|null}>(`
     SELECT t.state, input.payload->>'fileName' AS file_name
     FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
@@ -57,7 +53,24 @@ async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAss
           AND ref.usage='original' AND ref.resource_id::text=input.payload->>'resourceId')
     ORDER BY t.created_at DESC,t.id DESC LIMIT 1`,
     [userId,extractOriginalKind,asset.content_asset_id,revision]);
-  if (!job || (job.file_name && isParseOnlyDocument(job.file_name))) return status('idle');
+  return job;
+}
+
+export async function readDocumentImportStatus(tx: pg.PoolClient, userId: string, asset: OutlineAsset,
+  revision?: string): Promise<ContentStatus> {
+  if (!revision || !asset.initial_outline_pending || asset.asset_kind !== 'file') return asset.processing_status;
+  const job = await originalExtraction(tx, userId, asset, revision);
+  if (!job?.file_name || !isDocumentImport(job.file_name)) return asset.processing_status;
+  if (!terminal(job.state)) return 'processing';
+  return job.state === 'succeeded' ? asset.processing_status : 'failed';
+}
+
+async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
+  if (asset.processing_status === 'processing') return status('pending');
+  if (asset.processing_status === 'failed') return status('skipped');
+  if (!asset.initial_outline_pending || asset.asset_kind !== 'file') return status('idle');
+  const job = await originalExtraction(tx, userId, asset, revision);
+  if (!job || (job.file_name && isDocumentImport(job.file_name))) return status('idle');
   return status(terminal(job.state) ? 'skipped' : 'pending');
 }
 

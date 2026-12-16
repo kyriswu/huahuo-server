@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { acceptsGraphOutline, originalSql, type GraphSource } from '../content-assets/graph-source.js';
+import { documentImportSql } from '../content-assets/file-formats.js';
 import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
 import { snapshotForSource } from '../kb/profile.js';
 import { documentRecallFilter, readDocumentMatches, readOutlineMatches, type GraphMatch } from './candidates.js';
@@ -60,8 +61,8 @@ export class GraphProcessor {
     const text = lock ? "''" : s.part === 'raw' ? `left(p.content_markdown,${documentSourceChars})` : 'p.content_markdown';
     const { rows: [row] } = await db.query<{text: string; asset_kind: string}>(`SELECT ${text} AS text,a.asset_kind FROM content_assets a
    JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part=$3 AND p.part_revision_id=$4
-   WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND
-    (($3='outline' AND a.selected_outline_run_id=$5) OR ($3='raw' AND EXISTS
+   WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND NOT ${documentImportSql('a')} AND
+    (($3='outline' AND a.selected_outline_run_id=$5) OR ($3='raw' AND a.asset_kind='image' AND EXISTS
      (SELECT 1 FROM (${originalSql}) f WHERE f.resource_id=$6 AND f.object_version=$7)))
    ${lock ? 'FOR SHARE OF a,p' : ''}`, [r.user_id, r.object_id, s.part, s.revision, s.run ?? null, s.resource ?? null, s.objectVersion ?? null]);
     if (!row) return undefined;
@@ -100,8 +101,9 @@ export class GraphProcessor {
   }
   private async match(r: Claim, phrases: string[], signal: AbortSignal): Promise<GraphMatch[]> {
     const documentIndex = snapshotForSource(this.config, 'content_asset', 'markdown');
-    const outlines = await this.pool.query(`SELECT 1 FROM asset_graph_visible_profiles
-      WHERE user_id=$1 AND asset_id<>$2 AND resource_id IS NULL AND has_outline AND NOT index_pending LIMIT 1`, [r.user_id, r.object_id]);
+    const outlines = await this.pool.query(`SELECT 1 FROM asset_graph_visible_profiles p JOIN content_assets a ON a.user_id=p.user_id AND a.content_asset_id=p.asset_id
+      WHERE p.user_id=$1 AND p.asset_id<>$2 AND p.resource_id IS NULL AND p.has_outline AND NOT p.index_pending
+        AND NOT ${documentImportSql('a')} LIMIT 1`, [r.user_id, r.object_id]);
     const documentScope = await documentRecallFilter(this.pool, r.user_id, r.object_id, documentIndex);
     const {outlinePoints, documentPoints} = await this.index.find(r.user_id, phrases.join('\n'), Boolean(outlines.rowCount), documentScope, signal);
 
@@ -134,8 +136,9 @@ export class GraphProcessor {
      (asset_graph_profiles.resource_id,asset_graph_profiles.object_version) IS DISTINCT FROM (excluded.resource_id,excluded.object_version) THEN 1 ELSE 0 END,
     source_revision=excluded.source_revision,resource_id=excluded.resource_id,object_version=excluded.object_version,
     has_outline=excluded.has_outline,index_pending=true,published_at=now() RETURNING epoch`, [r.user_id, r.object_id, s.revision, s.resource ?? null, s.objectVersion ?? null, hasOutline]);
-      const others = await tx.query<{asset_id: string; epoch: string; source_revision: string}>(`SELECT asset_id,epoch,source_revision FROM asset_graph_visible_profiles
-    WHERE user_id=$1 AND asset_id=ANY($2::uuid[])`, [r.user_id, chosen.map(c => c.asset_id)]);
+      const others = await tx.query<{asset_id: string; epoch: string; source_revision: string}>(`SELECT p.asset_id,p.epoch,p.source_revision FROM asset_graph_visible_profiles p
+    JOIN content_assets a ON a.user_id=p.user_id AND a.content_asset_id=p.asset_id
+    WHERE p.user_id=$1 AND p.asset_id=ANY($2::uuid[]) AND NOT ${documentImportSql('a')}`, [r.user_id, chosen.map(c => c.asset_id)]);
       const next = others.rows.filter(c => chosen.some(old => c.asset_id === old.asset_id && c.source_revision === old.source_revision));
       const old = await tx.query<{
         other: string;

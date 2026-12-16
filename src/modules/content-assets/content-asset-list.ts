@@ -8,6 +8,7 @@ import type { ContentStatus } from '../../contracts/content-status.js';
 import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
 import { contentAssetWordCount } from './content-asset-word-count.js';
 import { audioDuration, pageAudioMetadataSql } from './original-audio.js';
+import { digest } from '../../lib/crypto.js';
 
 export const CONTENT_ASSET_PAGE_SIZE = 20;
 export const CONTENT_ASSET_PREVIEW_LENGTH = 200;
@@ -17,9 +18,9 @@ const recentWordCounts = new Map<string, ReadonlyMap<string, number>>();
 const maxCachedPages = 256;
 const markdown = new MarkdownIt({ html: true });
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu;
-interface Cursor { bindingId?: string; assetKind?: string; userId: string; updatedAt: string; contentAssetId: string }
+interface Cursor { bindingId?: string; assetKind?: string; nameKey?: string; userId: string; updatedAt: string; contentAssetId: string }
 
-function decodeCursor(value: string | undefined, userId: string, assetKind?: string, bindingId?:string): Cursor | undefined {
+function decodeCursor(value: string | undefined, userId: string, assetKind?: string, bindingId?:string, nameKey?:string): Cursor | undefined {
   if (value === undefined) return;
   try {
     if (!/^[A-Za-z0-9_-]{1,512}$/u.test(value)) throw new Error();
@@ -28,7 +29,8 @@ function decodeCursor(value: string | undefined, userId: string, assetKind?: str
     const cursor: unknown = JSON.parse(bytes.toString('utf8'));
     if (!cursor || typeof cursor !== 'object' || Array.isArray(cursor)) throw new Error();
     const c = cursor as Record<string, unknown>;
-    if (Object.keys(c).length !== (3 + Number(assetKind !== undefined) + Number(bindingId !== undefined)) || c.bindingId !== bindingId || c.assetKind !== assetKind || c.userId !== userId || typeof c.contentAssetId !== 'string' || !uuid.test(c.contentAssetId)
+    if (Object.keys(c).length !== (3 + Number(assetKind !== undefined) + Number(bindingId !== undefined) + Number(nameKey !== undefined))
+      || c.nameKey !== nameKey || c.bindingId !== bindingId || c.assetKind !== assetKind || c.userId !== userId || typeof c.contentAssetId !== 'string' || !uuid.test(c.contentAssetId)
       || typeof c.updatedAt !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(c.updatedAt)) throw new Error();
     // Validate the calendar date while preserving the SQL timestamp's microseconds.
     if (new Date(c.updatedAt).toISOString() !== `${c.updatedAt.slice(0, 23)}Z`) throw new Error();
@@ -69,18 +71,27 @@ function listSourceRef(asset: ContentAssetListRow) {
 }
 
 /** Called after session authorization, on the same transaction connection. */
-export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cursor?: string, selectedKinds?: AssetKind[], binding?:{bindingId:string;deviceId:string}) {
+export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cursor?: string, selectedKinds?: AssetKind[],
+  binding?:{bindingId:string;deviceId:string}, name?:string) {
   const kinds = selectedKinds && [...new Set(selectedKinds)].sort();
   // Single selections retain the assetKind value encoded by older cursors.
   const assetKind = kinds?.join(',');
-  const after = decodeCursor(cursor, userId, assetKind,binding?.bindingId);
+  const query = name?.trim().toLowerCase();
+  const nameKey = query ? digest(query) : undefined;
+  const after = decodeCursor(cursor, userId, assetKind,binding?.bindingId,nameKey);
   // The time upper bound lets content_assets_scope start at the requested page, including
   // deep pages. The UUID breaks timestamp ties without depending on anchor existence.
   const boundary = after ? 'AND asset.updated_at <= $2::timestamptz AND (asset.updated_at < $2::timestamptz OR asset.content_asset_id > $3::uuid)' : '';
   const params: (string | string[])[] = after ? [userId, after.updatedAt, after.contentAssetId] : [userId];
   const kindFilter = kinds === undefined ? '' : `AND asset.asset_kind = ANY($${params.push(kinds)}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
-  const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, after?.contentAssetId]);
+  const nameParam = query && '$' + params.push(query);
+  const nameFilter = nameParam ? `AND (strpos(lower(asset.title),${nameParam})>0 OR EXISTS (
+    SELECT 1 FROM content_asset_resource_refs ref JOIN resources original
+      ON original.user_id=asset.user_id AND original.resource_id=ref.resource_id AND original.status='ready'
+    WHERE ref.content_asset_id=asset.content_asset_id AND ref.usage='original'
+      AND strpos(lower(original.file_name),${nameParam})>0))` : '';
+  const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, nameKey, after?.contentAssetId]);
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
   const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
@@ -88,7 +99,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       SELECT asset.user_id,asset.content_asset_id,asset.folder_id,asset.title,asset.state,asset.content_asset_revision_id,asset.etag,asset.asset_kind,asset.processing_status,asset.source_kind,asset.source_id,asset.created_at,asset.updated_at,
         to_char(asset.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at
       FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter}
+      WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${nameFilter}
       ORDER BY asset.updated_at DESC,asset.content_asset_id ASC LIMIT ${CONTENT_ASSET_PAGE_SIZE + 1}
     )
     SELECT page.*, (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,
@@ -141,7 +152,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       createdAt: asset.created_at.toISOString(), updatedAt: asset.updated_at.toISOString(), preview: preview(asset.preview_markdown ?? ''),
     })),
     nextCursor: last?.has_more
-      ? Buffer.from(JSON.stringify({ userId, assetKind, bindingId:binding?.bindingId, updatedAt: last.cursor_updated_at, contentAssetId: last.content_asset_id } satisfies Cursor)).toString('base64url')
+      ? Buffer.from(JSON.stringify({ userId, assetKind, bindingId:binding?.bindingId, nameKey, updatedAt: last.cursor_updated_at, contentAssetId: last.content_asset_id } satisfies Cursor)).toString('base64url')
       : null,
   };
 }

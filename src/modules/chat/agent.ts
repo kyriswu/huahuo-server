@@ -55,24 +55,28 @@ export async function* streamHuox(origin: string, scope: Scope, thread: string, 
 
 // Absence is a domain response. A missing route, an expired credential or an
 // interrupted DELETE leaves the receipt pending for another attempt.
-export async function removeHuoxThread(origin: string, scope: Scope, thread: string) {
+function huoxThreadRequest(origin: string, scope: Scope, thread: string) {
   const url = new URL('/api/memory/threads/' + encodeURIComponent(thread), origin);
   url.searchParams.set('agentId', 'huox');
   const headers = traceHeaders({'x-huahuo-user-id':scope.userId,'x-huahuo-session-id':scope.sessionId,
     'x-huahuo-auth-method':scope.authMethod ?? 'bearer','x-trace-id':scope.traceId});
-  const request = (method: string) => fetch(url, {method,headers,redirect:'error',signal:AbortSignal.timeout(5000)});
-  const exists = async () => {
-    const response = await request('GET');
-    const body = await response.text();
-    if (response.status === 404 && body.trim() === 'Thread not found') return false;
-    const data = JSON.parse(body);
-    if (response.status === 404 && (data.message === 'Thread not found' || data.error === 'Thread not found')) return false;
-    if (!response.ok || data.id !== thread || data.resourceId !== scope.userId) throw new Error('CHAT_THREAD_UNVERIFIED');
-    return true;
-  };
-  if (!await exists()) return;
-  const response = await request('DELETE');
+  return (method: string) => fetch(url, {method,headers,redirect:'error',signal:AbortSignal.timeout(5000)});
+}
+
+export async function ownsHuoxThread(origin: string, scope: Scope, thread: string) {
+  const response = await huoxThreadRequest(origin, scope, thread)('GET');
+  const body = await response.text();
+  if (response.status === 403 || (response.status === 404 && body.trim() === 'Thread not found')) return false;
+  const data = JSON.parse(body);
+  if (response.status === 404 && (data.message === 'Thread not found' || data.error === 'Thread not found')) return false;
+  if (!response.ok || data.id !== thread) throw new Error('CHAT_THREAD_UNVERIFIED');
+  return data.resourceId === scope.userId;
+}
+
+export async function removeHuoxThread(origin: string, scope: Scope, thread: string) {
+  if (!await ownsHuoxThread(origin, scope, thread)) return;
+  const response = await huoxThreadRequest(origin, scope, thread)('DELETE');
   await response.body?.cancel();
   if (!response.ok && response.status !== 404) throw new Error('CHAT_THREAD_DELETE_FAILED');
-  if (await exists()) throw new Error('CHAT_THREAD_STILL_EXISTS');
+  if (await ownsHuoxThread(origin, scope, thread)) throw new Error('CHAT_THREAD_STILL_EXISTS');
 }

@@ -6,6 +6,10 @@ import type { RuntimeSettings } from '../modules/runtime-settings/service.js';
 import { registerGatewayAuthRoute } from '../modules/gateway/routes.js';
 import { registerDocumentCallbacks } from '../modules/ingestion/document-callback-routes.js';
 import { registerInternalRagRoutes } from '../modules/rag/internal-routes.js';
+import { registerInternalContentAssetRoutes } from '../modules/content-assets/internal-routes.js';
+import type { ContentAssetService } from '../modules/content-assets/service.js';
+import { registerInternalChatAttachmentRoutes } from '../modules/chat/attachment-routes.js';
+import type { ChatAttachments } from '../modules/chat/attachments.js';
 import { registerInternalApi } from './internal-api.js';
 import { registerFunAsrCallbacks } from '../modules/funasr/routes.js';
 import type { FunAsrStore } from '../modules/funasr/store.js';
@@ -18,6 +22,8 @@ import type { DigitalTwin } from '../modules/digital-twin/service.js';
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
   digitalTwin: Pick<DigitalTwin, 'read' | 'save'>;
+  assets: Pick<ContentAssetService, 'readForChat'>;
+  chatAttachments?: ChatAttachments;
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
   funAsr?: { store: FunAsrStore; secret: string };
   voiceprints?: VoiceprintService;
@@ -26,6 +32,8 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
     registerGatewayAuthRoute(internal, services.identity);
     registerDigitalTwinRoutes(internal, services.digitalTwin);
     registerInternalRagRoutes(internal, services.ragQuery);
+    registerInternalContentAssetRoutes(internal, services.assets);
+    if (services.chatAttachments) registerInternalChatAttachmentRoutes(internal, services.chatAttachments);
     registerDocumentCallbacks(internal, services.callbacks);
     if (services.funAsr) registerFunAsrCallbacks(internal, services.funAsr.store, services.funAsr.secret, services.settings);
     if (services.voiceprints) registerVoiceprintRoutes(internal, services.voiceprints);

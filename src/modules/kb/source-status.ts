@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction } from '../identity/store.js';
 import { terminal, type TaskState } from '../tasks/model.js';
+import { documentImportSql } from '../content-assets/file-formats.js';
 import { assetBodyExceedsIndexLimit } from '../content-assets/graph-source.js';
 import { auditTargetValues } from './consistency.js';
 import { snapshotForSource } from './profile.js';
@@ -12,7 +13,7 @@ export interface KbSourceSelector { type: KbSourceType; id: string; userId: stri
 export type KbSourceProgress = 'saved'|'awaiting_source'|'awaiting_index'|'published'|'empty_index'|'empty_source'|'too_large'|'failed'|'stranded'|'revoked'|'invalid_plan'|'source_damaged'|'changed';
 interface SourceRow {
   revision: string|null; visible: boolean; ready: boolean; failed: boolean; chars: number|null;
-  age_seconds: number; source_task: TaskState|null; has_body?:boolean;
+  age_seconds: number; source_task: TaskState|null; has_body?:boolean; index_excluded?:boolean;
 }
 interface BuildRow extends KbBuild {
   empty_plan_reason?: string|null; task_state: TaskState|null; age_seconds: number; error_code: string|null;
@@ -27,6 +28,7 @@ async function readSelectedSource(pool:Pick<pg.Client,'query'>, source:KbSourceS
   const sql=asset?`SELECT p.part_revision_id::text AS revision,
     (a.state='active' AND owner.status='active' AND owner.deleted_at IS NULL) AS visible,
     a.processing_status='ready' AS ready,a.processing_status='failed' AS failed,
+    ${documentImportSql('a')} AS index_excluded,
     char_length(p.content_markdown) AS chars,coalesce(length(btrim(p.content_markdown,$3))>0,false) AS has_body,
     ${age('a.updated_at')} AS age_seconds,NULL::text AS source_task
     FROM content_assets a JOIN users owner ON owner.id=a.user_id
@@ -71,13 +73,14 @@ export async function kbSourceProgress(pool:pg.Pool, config:AppConfig, source:Kb
   const {row,build,plan}=await transaction(pool,async tx=>{
     await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
     const row=await readSelectedSource(tx,source);
-    const build=row.revision&&row.visible?await selectedBuild(tx,source,snapshot,row.revision):undefined;
+    const build=row.revision&&row.visible&&!row.index_excluded?await selectedBuild(tx,source,snapshot,row.revision):undefined;
     const plan=build?.published?await persistedPlanState(tx,source.type,build.id):undefined;
     return {row,build,plan};
   });
   const taskState=build?.task_state??row.source_task;
   let state:KbSourceProgress='saved';
   if(!row.visible)state='revoked';
+  else if(row.index_excluded)state='saved';
   else if(row.ready&&build?.published){
     const valid=plan?.planned&&plan.total===plan.chunk_count&&plan.ready===plan.total;
     state=!valid?'invalid_plan':plan.total===0

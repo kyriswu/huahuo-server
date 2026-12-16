@@ -806,6 +806,82 @@ describe('video upload to transcript', () => {
   }, 30000);
 });
 
+describe('chat media attachment transcription', () => {
+  it.each(['audio', 'video', 'video-without-audio'] as const)('prepares %s in chat and settles its reservation once', async format => {
+    const isVideo = format !== 'audio';
+    const noAudio = format === 'video-without-audio';
+    const native = isVideo && !noAudio ? process.env.TEST_VIDEO_NATIVE_FIXTURE : undefined;
+    const video = native ? await readFile(join(native,'input.mp4')) : Buffer.from('chat-video-fixture');
+    const wav = native ? await readFile(join(native,'output.wav')) : isVideo ? Buffer.alloc(80, 0x55) : audio;
+    const converter = vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (source,destination) => {
+      expect(await readFile(source)).toEqual(video);
+      if (noAudio) throw new Error('AUDIO_EXTRACTION_FAILED');
+      if (native) await promisify(execFile)(join(native,'convert'),[source,destination],{timeout:20_000});
+      else await writeFile(destination,wav,{flag:'wx'});
+    });
+    cleanup.push(async () => { converter.mockRestore(); });
+    const provider = await fakeFunAsr(true,false,wav);
+    const scenario = await setupWorkflow(provider,undefined,{video,taskCredits:1});
+    const userId = await insertFixtureUser(root);
+    const headers = fixtureScopeHeaders(await insertFixtureSession(root,userId));
+    const post = (url: string,payload: object) => scenario.api.inject({
+      method:'POST',url,headers:{...headers,'idempotency-key':randomUUID()},payload,
+    });
+    const payload = isVideo ? video : wav;
+    const token = await post('/api/v1/media/upload-token',{
+      fileName:isVideo?'sample.mp4':'voice.wav',mimeType:isVideo?'video/mp4':'audio/wav',sizeBytes:payload.length,
+    });
+    expect(token.statusCode,token.body).toBe(200);
+    const upload=token.json().data;
+    await scenario.oss!.uploadPart(upload.uploadUrl,payload,upload.headers);
+    const complete=await post(`/api/v1/media/uploads/${upload.uploadId}/complete`,{});
+    expect(complete.statusCode,complete.body).toBe(200);
+    const {resourceId}=complete.json().data.resource;
+    const prepare={threadId:randomUUID(),messageId:randomUUID(),resourceId};
+    const url='/internal/v1/chat/attachments';
+    const start=await post(url+'/prepare',prepare);
+    expect(start.statusCode,start.body).toBe(202);
+    const {taskId}=start.json().data;
+    expect((await post(url+'/prepare',prepare)).json().data.taskId).toBe(taskId);
+    const status = await post(url+'/prepare',{...prepare,statusOnly:true});
+    expect(status.statusCode,status.body).toBe(202);
+    expect(status.json().data).toMatchObject({state:'processing',taskId});
+    await vi.waitFor(async()=>{
+      provider.verify();
+      await scenario.dispatchIfDue(taskId);
+      expect(await scenario.state(taskId)).toBe(noAudio?'failed':'succeeded');
+    },{timeout:10_000});
+    expect((await root.query('SELECT 1 FROM asr_transcription_logs WHERE task_id=$1',[taskId])).rowCount).toBe(0);
+    if (noAudio) {
+      const failed = await post(url+'/prepare',{...prepare,statusOnly:true});
+      expect(failed.json().data).toMatchObject({state:'failed',errorCode:'AUDIO_EXTRACTION_FAILED'});
+      expect(provider.calls.submitted).toBe(0);
+      expect((await root.query(`SELECT r.status FROM tasks t JOIN credit_reservations r USING(reservation_id)
+        WHERE t.id=$1`,[taskId])).rows).toEqual([{status:'released'}]);
+      return;
+    }
+    expect(await provider.deliver()).toBe(204);
+    expect(provider.calls.submitted).toBe(1);
+    expect(converter).toHaveBeenCalledTimes(isVideo?1:0);
+    const committed=await post(url+'/refs',{action:'commit',threadId:prepare.threadId,messageId:prepare.messageId,attachments:[{resourceId}]});
+    expect(committed.statusCode,committed.body).toBe(200);
+    const result=await post(url+'/read',prepare);
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().data.text).toBe(provider.originalText);
+    expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[userId])).rowCount).toBe(0);
+    expect((await root.query(`SELECT transcript,asset_applied FROM funasr_jobs WHERE task_id=$1`,[taskId])).rows)
+      .toEqual([{transcript:null,asset_applied:false}]);
+    const charges=await root.query(`SELECT count(*)::int AS commits FROM tasks t JOIN credit_ledger_entries l USING(reservation_id)
+      WHERE t.id=$1 AND l.entry_type='commit'`,[taskId]);
+    expect(charges.rows).toEqual([{commits:1}]);
+    if (isVideo) await vi.waitFor(async()=>{
+      expect((await root.query('SELECT chat_audio_identity FROM funasr_jobs WHERE task_id=$1',[taskId])).rows)
+        .toEqual([{chat_audio_identity:null}]);
+      await expect(scenario.oss!.head(taskId)).rejects.toMatchObject({code:'NoSuchKey'});
+    },{timeout:9000});
+  },30_000);
+});
+
 describe('Douyin share link to transcript', () => {
   it('resumes the original import after a Worker restart and a replayed callback, creating one link asset', async () => {
     const share = 'https://v.douyin.com/fixture/';
