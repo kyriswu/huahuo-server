@@ -16,6 +16,13 @@ ROLES = ("worker", "scheduler", "api", "admin")
 
 
 class VerifierJobDiagnosticsTest(unittest.TestCase):
+    def test_workload_manifests_pin_the_release_architecture(self):
+        manifests = Path(__file__).with_name("manifests")
+        for role in ROLES:
+            with self.subTest(role=role):
+                manifest = (manifests / f"{role}.yaml").read_text(encoding="utf-8")
+                self.assertRegex(manifest, r"(?m)^ {6}nodeSelector:\n {8}kubernetes\.io/arch: arm64$")
+
     def test_reports_the_worker_outline_collection_check(self):
         source = {"status": "passed", "stage": "config", "role": "worker",
                   "automaticReleaseReady": True, "result": {"checkCount": 1, "assetOutlines": "accessible"}}
