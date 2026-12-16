@@ -115,7 +115,7 @@ export function BindTemplate({
             disabled={!!legacy}
             value={key}
             maxLength={64}
-            placeholder="例如 homeBanners"
+            placeholder="例如 homeBanner"
             onChange={(e) => setKey(e.target.value)}
           />
         </label>

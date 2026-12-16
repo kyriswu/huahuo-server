@@ -1,8 +1,8 @@
 ## App 内容配置模板与首页轮播图（2026-12-16）
 
-只读核对本地 App `535fcb2`，工作区干净。`lib/features/home/data/cd_home_banner_repository.dart` 的 SHA-256 为 `d7b4e8125796742bca4377f3650a1ac41491fa4d31d90469dc478ba4bef14350`。首页继续通过 `GET /api/v1/home/banners` 解析 `data.items`。每项包含 HTTPS 图片地址 `img_url`、非空标题 `title`（最多 120 个字符）、跳转类型 `type` 和地址 `url`。App 检查 `h5` 与 HTTPS、`scheme` 与 App 内部协议的对应关系。
+只读核对本地 App `535fcb2`，工作区干净。`lib/features/home/data/cd_home_banner_repository.dart` 的 SHA-256 为 `d7b4e8125796742bca4377f3650a1ac41491fa4d31d90469dc478ba4bef14350`。当前 App 的 `CDHomeBannerRepository.list` 仍请求已移除的 `GET /api/v1/home/banners`，从 `data.items` 解析数组。发布前需协调 App 改为登录后请求 `GET /api/v1/app-config/homeBanner`，从 `data.homeBanner` 读取，保留现有展示顺序与空列表处理。本次未修改 Flutter。
 
-第一期仅在本地管理台用这些字段演示模板。通用链接字段按允许的协议校验，尚未引入跨字段联动。复查 App 的 `lib/` 未找到 `app-config` 路径，新增的公开按键读取不改变现有首页轮播图的调用和数据。模板统一创建只涉及管理端。公开配置接口新增可选的 [`keys` 批量筛选参数](contract-compatibility.md)，不传参数、按单键路径读取和文件下载的行为均保持不变。
+首页解析器要求 `img_url` 使用 HTTPS、标题非空且不超过 120 个字符，`type` 为 `h5` 或 `scheme`。测试后台预览的「联系客服」使用 `schema`，现有解析器会跳过该项。模板字段值按配置返回，联调时应统一 App 内跳转类型。公开配置的 [`keys` 筛选](contract-compatibility.md) 不返回登录后配置。
 
 ## 资产编辑与图片笔记轮播（2026-12-15）
 

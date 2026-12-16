@@ -14,8 +14,6 @@ import { AdminUserList, AdminUserQuery } from './user-schemas.js';
 import {NodeSchema,ConfigurationResponse} from './configuration-schemas.js';
 import { registerAiTemplateAdminRoutes } from '../ai-templates/admin-routes.js';
 import type { AiTemplateCatalog } from '../ai-templates/catalog.js';
-import { registerHomeBannerAdminRoutes } from '../home-banners/routes.js';
-import type { HomeBanners } from '../home-banners/service.js';
 import { registerAppConfigAdminRoutes } from '../app-configs/routes.js';
 import type { AppConfigs } from '../app-configs/service.js';
 import { registerRedemptionCodeAdminRoutes } from '../membership-redemption/admin-routes.js';
@@ -48,7 +46,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;homeBanners:HomeBanners;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -61,7 +59,6 @@ export function registerAdminRoutes(
  const csrf=async(req:FastifyRequest)=>{origin(req);service.checkCsrf(sessionCookie(req)??'',req.headers['x-csrf-token']);};
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
- registerHomeBannerAdminRoutes(app,configuration.homeBanners,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerAsrLogAdminRoutes(app,tasks.pool,auth);

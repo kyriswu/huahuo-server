@@ -90,6 +90,22 @@ afterEach(async () => {
   templateIds.clear();
 });
 
+it('removes the dedicated banner routes and their OpenAPI entry', async () => {
+  const oldPath = '/api/v1/home/banners';
+  const response = await api.inject(oldPath);
+  expect(response.statusCode, response.body).toBe(404);
+  expect(response.json().error.code).toBe('NOT_FOUND');
+  expect(api.swagger().paths?.[oldPath]).toBeUndefined();
+  expect(api.swagger().paths?.['/api/v1/app-config/{key}']?.get).toBeDefined();
+
+  const path = '/admin/api/v1/home-banners';
+  for (const method of ['GET', 'PUT', 'DELETE'] as const) {
+    const url = method === 'GET' ? path : path + '/' + randomUUID();
+    const result = await admin.inject({ method, url, headers: auth });
+    expect(result.statusCode, result.body).toBe(404);
+  }
+});
+
 async function scalarTemplate(component = 'json', publishable = true) {
   const response = await admin.inject({
     method: 'PUT',
@@ -541,7 +557,7 @@ it('limits table privileges to the API and admin roles and retains a foreign-key
 });
 
 it('validates templates and atomically publishes only enabled, visible data in display order', async () => {
-  const key = 'demoBanners',
+  const key = 'homeBanner',
     code = 'banner_' + randomUUID().slice(0, 8);
   testKeys.add(key);
   const url = '/admin/api/v1/app-config-templates/' + code;
@@ -618,9 +634,10 @@ it('validates templates and atomically publishes only enabled, visible data in d
     try {
       const headers = fixtureScopeHeaders(await insertFixtureSession(pool, userId));
       expect((await api.inject({ url: publicPath, headers })).statusCode).toBe(404);
+      expect((await api.inject({ url: '/api/v1/home/banners', headers })).statusCode).toBe(404);
       const authenticated = await api.inject({ url: privatePath, headers });
       expect(authenticated.statusCode, authenticated.body).toBe(200);
-      expect(authenticated.json().data[key]).toEqual([{ title: a.data.title, image: a.data.image }]);
+      expect(authenticated.json().data).toEqual({ homeBanner: [{ title: a.data.title, image: a.data.image }] });
     } finally {
       await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
       await pool.query('DELETE FROM users WHERE id=$1', [userId]);
