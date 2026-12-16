@@ -1,3 +1,9 @@
+## App 内容配置单文件上限调至 200 MiB（2026-12-16）
+
+由开发提交 `5716f7d` 移入后台上传改动。图片和文件默认上限为 200 MiB，保留字段中已指定的小上限，已绑定的模板允许调高上限。大文件按 4 MiB 分片传输，支持进度和取消。服务端校验会话、字段、分片及版本后合并 OSS 对象。明细 JSON 仍限制为 16 MiB。App 读取接口、既有文件地址、数据库结构、环境变量与队列不变。[上传实现](../src/modules/app-configs/uploads.ts) · [契约说明](contract-compatibility.md) · [测试](../tests/integration/app-configs.test.ts)
+
+按测试发布回执 `d7ec773` 准备，仅切换 Admin。该版本相对上一次核对的 59 条迁移未变。开发分支使用独立 PostgreSQL 和 Redis，OSS 为替身，覆盖 200 MiB 整、超出 1 字节、WebP 文件头、取消后重试和失败回滚。真实 OSS 读写留待测试环境试传。
+
 ## 测试环境停用首页轮播图专用接口（2026-12-16）
 
 从开发提交 `470b256` 移入 API 和后台停用代码。移除 `GET /api/v1/home/banners`、专用管理页面和后台读写接口。Apifox 已删除旧条目。[配置接口](contract-compatibility.md#首页轮播图2026-12-16)使用登录后的 `GET /api/v1/app-config/homeBanner` 和 `data.homeBanner`。[App 源码核对](app-reference.md)显示旧版仍会访问已停用路径，首次请求出错时不展示轮播，刷新失败时沿用已加载内容。旧地址返回 404，新地址的鉴权和响应由[集成测试](../tests/integration/app-configs.test.ts)覆盖。

@@ -1,5 +1,6 @@
 import { Alert, Button, Checkbox, Drawer, Input, InputNumber, Modal, Popconfirm, Radio, Select } from 'antd';
 import { useState } from 'react';
+import { maxConfigFileMB } from '../../src/modules/app-configs/file-limits';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
 import {
   definitionError,
@@ -11,34 +12,8 @@ import {
   type Widget,
 } from '../../src/modules/app-configs/template';
 import { DynamicFields, editValues, FieldControl, fileField } from './config-fields';
-import { AdminApiError, adminRequest } from './session';
+import { failure, mutate, type SessionProps } from './config-api';
 
-export type SessionProps = { csrfToken: string; onSessionExpired: () => void };
-export function mutate<T>(path: string, session: SessionProps, body: unknown, method = 'PUT') {
-  return adminRequest<T>(path, {
-    method,
-    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': session.csrfToken },
-    body: JSON.stringify(body),
-  });
-}
-export function failure(error: unknown, session: SessionProps) {
-  if (error instanceof AdminApiError) {
-    if (error.status === 401) session.onSessionExpired();
-    if (error.code === 'APP_CONFIG_TEMPLATE_INCOMPATIBLE')
-      return '当前值与模板不匹配。请选择兼容的单值模板，复杂数据可使用 JSON 组件。';
-    if (error.code === 'APP_CONFIG_TEMPLATE_IN_USE')
-      return '模板正在使用，无法删除模板或改变已有字段结构。请重新加载模板列表。';
-    if (error.code === 'APP_CONFIG_TEMPLATE_REQUIRED_FIELD')
-      return '已有配置录入了数据，请取消新增字段的「必填」后再保存。';
-    if (error.code === 'APP_CONFIG_TEMPLATE_CHANGED') return '模板已更新，请重新加载数据后再编辑。';
-    if (error.status === 409) return '标识已存在或数据已更新，请重新加载后再试。';
-    if (error.status === 413) return '数据或文件过大，请减小文件后重试。';
-    if (error.status === 400) return '请检查字段、选项、上传格式和必填内容。';
-    if (error.code === 'APP_CONFIG_FILE_UPLOAD_FAILED' || error.code?.includes('OSS'))
-      return '文件上传失败，请检查存储服务。';
-  }
-  return '操作失败，请重试。';
-}
 const emptyField = (): TemplateField => ({ label: '', key: '', component: 'input', showInList: true });
 const options = (map: Record<string, string>) => Object.entries(map).map(([value, label]) => ({ value, label }));
 
@@ -47,11 +22,13 @@ function FieldSettings({
   change,
   locked,
   optionalOnly,
+  minFileMB,
 }: {
   field: TemplateField;
   change: (patch: Partial<TemplateField>) => void;
   locked: boolean;
   optionalOnly: boolean;
+  minFileMB: number;
 }) {
   const choice = f.component === 'select' || f.component === 'multiSelect';
   return (
@@ -203,13 +180,15 @@ function FieldSettings({
           <div className="inline-actions">
             <span>上限（MB）</span>
             <InputNumber
-              disabled={locked}
-              min={1}
-              max={5}
+              aria-label="上限（MB）"
+              disabled={minFileMB === maxConfigFileMB}
+              min={minFileMB}
+              max={maxConfigFileMB}
               precision={0}
-              value={f.maxSizeMB ?? 5}
-              onChange={(n) => change({ maxSizeMB: n ?? 5 })}
+              value={f.maxSizeMB ?? maxConfigFileMB}
+              onChange={(n) => change({ maxSizeMB: n ?? maxConfigFileMB })}
             />
+            {locked && <small className="stacked-meta">已使用的字段只能调高上限，最高 {maxConfigFileMB} MB</small>}
             <Checkbox
               disabled={locked}
               checked={!!f.allowExternalUrl}
@@ -231,7 +210,9 @@ function FieldSettings({
               <FieldControl
                 field={{ ...f, label: '默认值' }}
                 value={f.defaultValue}
-                onChange={(defaultValue) => change({ defaultValue })}
+                onChange={(defaultValue) => {
+                  if (!(defaultValue instanceof File)) change({ defaultValue });
+                }}
               />
             </div>
           )}
@@ -459,6 +440,7 @@ export function TemplateEditor({
           <FieldSettings
             key={active}
             locked={active < lockedCount}
+            minFileMB={active < lockedCount ? (source.definition!.fields[active]!.maxSizeMB ?? maxConfigFileMB) : 1}
             optionalOnly={active >= lockedCount && !!source.hasRecords}
             field={d.fields[active]!}
             change={(patch) => set({ ...d, fields: d.fields.map((f, i) => (i === active ? { ...f, ...patch } : f)) })}

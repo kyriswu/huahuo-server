@@ -1,5 +1,5 @@
 import { Alert, Button, Drawer, Empty, Input, Modal, Popconfirm, Radio, Select, Skeleton, Switch, Tag } from 'antd';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isAppConfigKey } from '../../src/modules/app-configs/constraints';
 import type { AppConfigItem, JsonValue } from '../../src/modules/app-configs/model';
 import {
@@ -10,7 +10,7 @@ import {
   type TemplateField,
 } from '../../src/modules/app-configs/template';
 import { DynamicFields, editValues, parseFields } from './config-fields';
-import { failure, mutate, type SessionProps } from './config-templates';
+import { failure, mutate, saveConfigRecords, type RowFiles, type SessionProps } from './config-api';
 import { adminRequest } from './session';
 import { CopyValue } from './ui';
 
@@ -160,6 +160,8 @@ function RowEditor({
   row,
   definition,
   pending,
+  progress,
+  cancelUpload,
   save,
   close,
   error,
@@ -167,7 +169,9 @@ function RowEditor({
   row: ConfigRecord | null;
   definition: Definition;
   pending: boolean;
-  save: (r: ConfigRecord) => void;
+  progress: string;
+  cancelUpload: () => void;
+  save: (r: ConfigRecord, files: Map<string, File>) => void;
   close: () => void;
   error: string;
 }) {
@@ -177,9 +181,9 @@ function RowEditor({
   const [problem, report] = useState('');
   function submit() {
     try {
-      const data = parseFields(fields, values, row ?? undefined);
+      const { data, files } = parseFields(fields, values, row ?? undefined);
       report('');
-      save({ id: row?.id ?? crypto.randomUUID(), data, enabled });
+      save({ id: row?.id ?? crypto.randomUUID(), data, enabled }, files);
     } catch (e) {
       report((e as Error).message);
     }
@@ -192,16 +196,16 @@ function RowEditor({
       onClose={() => !pending && close()}
       footer={
         <div className="flex justify-end gap-2">
-          <Button disabled={pending} onClick={close}>
-            取消
+          <Button disabled={pending && !progress} onClick={progress ? cancelUpload : close}>
+            {progress ? '取消上传' : '取消'}
           </Button>
           <Button type="primary" loading={pending} onClick={submit}>
-            保存
+            {progress || '保存'}
           </Button>
         </div>
       }
     >
-      <div className="grid gap-5">
+      <div className="grid gap-5" inert={pending}>
         <DynamicFields fields={fields} values={values} onChange={set} original={row ?? undefined} />
         {publishable && (
           <div className="inline-actions">
@@ -225,6 +229,8 @@ export function ConfigRecords({
   const [editor, edit] = useState<ConfigRecord | null>();
   const [error, report] = useState('');
   const [pending, busy] = useState(false);
+  const [progress, setProgress] = useState('');
+  const saving = useRef<AbortController | null>(null);
   const [json, show] = useState(false);
   const [attempt, retry] = useState(0);
   const path = 'app-configs/' + item.key + '/records';
@@ -242,26 +248,32 @@ export function ConfigRecords({
       .catch((e) => {
         if (!abort.signal.aborted) report(failure(e, session));
       });
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      saving.current?.abort();
+    };
   }, [path, attempt, onSessionExpired]);
 
-  async function save(next: ConfigRecord[]) {
-    if (!data || pending) return;
+  async function save(next: ConfigRecord[], files?: RowFiles) {
+    if (!data || saving.current) return;
+    const controller = new AbortController();
+    saving.current = controller;
     busy(true);
     report('');
     try {
-      const payload = next.map(({ id, data, enabled }) => ({ id, data, enabled }));
-      set(
-        await mutate<Content>(path, session, {
-          revision: data.revision,
-          templateRevision: data.templateRevision,
-          rows: payload,
-        })
+      const { revision, templateRevision } = data;
+      const result = await saveConfigRecords<Content>(
+        item.key, session, { revision, templateRevision }, next, files, setProgress, controller.signal
       );
-      edit(undefined);
+      if (!controller.signal.aborted) {
+        set(result);
+        edit(undefined);
+      }
     } catch (e) {
-      report(failure(e, session));
+      if (!controller.signal.aborted) report(failure(e, session));
     } finally {
+      saving.current = null;
+      setProgress('');
       busy(false);
     }
   }
@@ -424,9 +436,14 @@ export function ConfigRecords({
           row={editor}
           definition={d}
           pending={pending}
+          progress={progress}
+          cancelUpload={() => saving.current?.abort()}
           close={() => edit(undefined)}
           error={error}
-          save={(record) => save(editor ? rows.map((r) => (r.id === record.id ? record : r)) : [...rows, record])}
+          save={(record, files) => save(
+            editor ? rows.map((r) => (r.id === record.id ? record : r)) : [...rows, record],
+            { id: record.id, files }
+          )}
         />
       )}
       <Modal open={json} title="App 数据预览" footer={null} onCancel={() => show(false)}>
