@@ -94,15 +94,16 @@
 
 ## 新资产首次自动生成智能纲要
 
-| 新资产 | 后台开始生成的时点 |
+| 新资产 | 后台首次处理 |
 | --- | --- |
 | 手写笔记 | 创建时带有正文，或空草稿首次保存可读正文。 |
 | 直接上传的音频 | 成功转写并将全文写入资产。创建时已带转写文本的音频直接使用该文本。 |
-| 直接上传的文件 | 用现有 Docling 解析原件，将提取的文字写入正文。导入时已携带正文的文件直接使用该正文。 |
+| 直接上传的 PDF、DOCX、XLSX、PPTX | 创建后由现有 Docling 异步解析原件，将提取的文字写入正文。默认跳过智能纲要，解析期间和完成后纲要均可保持空闲。 |
+| 其他支持解析的文件 | 需要时解析原件，再用正文生成首次智能纲要。导入时已携带正文的文件沿用该正文。 |
 
 自动任务使用已发布的 `smart_outline`。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
 
-只有新版创建流程显式启用这项行为。已有资产维持原有流程，再次编辑历史草稿或完成历史音频的转写都不会补跑。后台沿用 50,000 个 UTF-16 代码单元的原文输入上限。PDF 和现代 Office 文件（DOCX、XLSX、PPTX）以及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件没有可提取的文字、原文超过纲要输入上限时均跳过自动生成。若提取的正文还超过资产原文的 500,000 字符存储上限，则只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
+只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。PDF、DOCX、XLSX、PPTX 及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件无可提取文字或提取结果超过资产正文的 500,000 字符存储上限时，只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
 
 App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 分别读取正文详情和纲要。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
 
@@ -150,7 +151,9 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 [校对音频转写分段](https://app.apifox.com/project/8965877/apis/api-548449854) 使用 `PATCH /api/v1/content-assets/{contentAssetId}/transcription/segments/{segmentId}`，携带 `X-Idempotency-Key` 并传 `{"text":"已校对的文字","revision":0}`。版本来自该段，过期返回 `409 TRANSCRIPT_SEGMENT_REVISION_CONFLICT`。成功返回 `segmentId`、`text`、`revision`、`contentRevision`、`rawPartRevisionId` 和 `etag`。同一事务更新转写分段、全文、raw、资产版本和内容变更事件，启用资产索引时同步调度刷新。保留发言人、时间戳及 FunASR 原始结果。校对后不自动重新生成纲要或洞察，已完成的录音卡不会重新提示开始。已有转写的音频直接通过资产 PATCH 写 `parts.raw` 返回 `409 TRANSCRIPT_SEGMENT_EDIT_REQUIRED`。
 
-`GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功保存推进一次。启用资产正文索引后，首次转写成功和单段校对都按最新 `rawPartRevisionId` 异步索引转写全文。索引进度与转写进度独立，详见[资产正文入库](runbooks/document-ingestion.md)。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
+`GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文 `text`、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功校对保存推进一次。
+
+首次转写成功即可读取正文。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。索引进度与转写进度独立，详见[资产正文入库](runbooks/document-ingestion.md)。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
 ## 资产分类
 

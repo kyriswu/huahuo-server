@@ -306,7 +306,7 @@ it('lets only the owner retry a legacy task using the current trusted session wi
       contentRevision: null, targetRevision: f.asset.parts.germination!.partRevisionId };
     await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)', [taskId, f.scope.userId, JSON.stringify(input)]);
     await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,
-      max_attempts,attempt_no,error_code,retryable) VALUES($1,$2,'content-asset.insight','ai','failed',$1,$3,$4,
+      max_attempts,attempt_no,error_code,retryable) VALUES($1,$2,'content-asset.insight','generation','failed',$1,$3,$4,
       1,1,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE',true)`, [taskId, f.scope.userId, 'insight:' + f.id, f.scope.traceId]);
   });
   expect((await other.post(retryPath, randomUUID(), {})).statusCode).toBe(404);

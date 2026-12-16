@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type {AppConfig} from '../../config/config.js';
 import {assertScope,DomainError,transaction,type Scope} from '../identity/store.js';
+import {MilvusError,milvusOperationGate} from '../../integrations/search-index/milvus.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer,knowledgeIndex,type IndexFactory} from '../kb/profile.js';
 import {contentAssetSearchCursor,documentSourceTypes,hasPublishedDocuments,listAssetRecallSourceIds,listDocumentWorkspaceIds,listPublishedBuilds,type KbBuildFilters,type KbPublishedBuild} from '../kb/read.js';
 import type {KbSourceType,KbSnapshot} from '../kb/types.js';
@@ -49,7 +50,6 @@ export class RagQueryService {
  private indexes=new Map<string,{target:string;index:HybridIndex|KeywordIndex;active:number;revision:number;retired:boolean}>();
  private readonly limits:RagQueryLimits;
  private readonly admissions:WorkGate;
- private readonly indexWork:WorkGate;
  private readonly originWork:WorkGate;
  private readonly embeddingWork:WorkGate;
  private readonly rerankWork:WorkGate;
@@ -59,9 +59,8 @@ export class RagQueryService {
  private readonly shutdown=new AbortController();
  constructor(private readonly pool:pg.Pool,private readonly config:AppConfig,private readonly dependencies:RagQueryDependencies={}){
   this.limits={...defaultRagQueryLimits,...dependencies.limits};
-  const {active,queued,perUserActive,perUserQueued,indexConcurrency,originConcurrency,embeddingConcurrency,rerankConcurrency,previewConcurrency}=this.limits;
+  const {active,queued,perUserActive,perUserQueued,originConcurrency,embeddingConcurrency,rerankConcurrency,previewConcurrency}=this.limits;
   this.admissions=new WorkGate(active,queued,perUserActive,perUserQueued);
-  this.indexWork=new WorkGate(indexConcurrency,active*2);
   this.originWork=new WorkGate(originConcurrency,active);
   this.embeddingWork=new WorkGate(embeddingConcurrency,active);
   this.rerankWork=new WorkGate(rerankConcurrency,0);
@@ -72,6 +71,7 @@ export class RagQueryService {
   return this.dependencies.rerank??(config.rag.rerankProvider==='mock'?new MockRerankAdapter():config.rag.rerankProvider==='http'?new HttpRerankAdapter({baseUrl:config.rag.rerankBaseUrl!,apiKey:config.rag.rerankApiKey,model:config.rag.rerankModel,timeoutMs:config.rag.rerankTimeoutMs}):undefined);
  }
  private acquireIndex(snapshot:KbSnapshot){
+  milvusOperationGate(this.config);
   const target=JSON.stringify(snapshot.target),tuning=this.config.milvus;
   const key=JSON.stringify([target,tuning.searchConcurrency,tuning.denseCandidates,tuning.bm25Candidates,tuning.hybridCandidates,tuning.rrfK]);
   let entry=this.indexes.get(key);
@@ -142,7 +142,7 @@ export class RagQueryService {
   void settled.finally(()=>this.draining.delete(settled));
   try{return await waitForAbort(work,budget.signal);}
   catch(error){
-   if(error instanceof WorkQueueFullError)timing.limited('overload');
+   if(error instanceof WorkQueueFullError || error instanceof MilvusError && error.code==='MILVUS_BUSY')timing.limited('overload');
    else if(error instanceof RagDeadlineError)timing.limited('deadline');
    else if(signal?.aborted)timing.limited('disconnect');
    if(error instanceof DomainError)throw error;
@@ -240,7 +240,7 @@ export class RagQueryService {
   const denseSize=Math.max(required+reserve,tuning.denseCandidates),keywordSize=Math.max(required+reserve,tuning.bm25Candidates);
   const windows=new RecallWindows(mode==='hybrid'?[{kind:'dense',size:denseSize},{kind:'keyword',size:keywordSize}]
    :[{kind:mode,size:mode==='dense'?denseSize:keywordSize}]);
-  const runIndex=<T>(operation:()=>Promise<T>)=>budget.track(this.indexWork.run(operation,budget.signal));
+  const runIndex=<T>(operation:()=>Promise<T>)=>budget.track(operation());
   await timing.measure('index_ready',()=>runIndex(()=>index.ensureReady()));
   const prepareKeyword=mode!=='dense'?index.prepareKeywordSearch:undefined;
   const [vector,searchKeyword]=await Promise.all([
@@ -271,8 +271,11 @@ export class RagQueryService {
     for(const build of rows)if(build.chunk)buildsByPoint.set(build.chunk.point_id,build);
    }
    const branches=windows.hits().map(hits=>hits.filter(hit=>{
-    const chunk=buildsByPoint.get(hit.chunkKey)?.chunk;
-    return chunk&&Number.isFinite(hit.score)&&(hit.content===undefined?!requiresIndexedText:digest(hit.content)===chunk.content_hash);
+    const build=buildsByPoint.get(hit.chunkKey);
+    if(!build?.chunk||!Number.isFinite(hit.score))return false;
+    if(hit.content===undefined)return !requiresIndexedText;
+    // Check the indexed text only when it is used as the returned excerpt.
+    return !build.plain_index_text||digest(hit.content)===build.chunk.content_hash;
    }));
    const ordered=mode==='hybrid'?fuseRankedRecall(branches,branches.reduce((total,hits)=>total+hits.length,0),tuning.rrfK)
     :branches[0]!.sort((a,b)=>b.score-a.score||a.chunkKey.localeCompare(b.chunkKey));

@@ -2,19 +2,25 @@ import { ConsistencyLevelEnum } from '@zilliz/milvus2-sdk-node';
 import type { MilvusConfig } from '../../config/config.js';
 import { auditIndexFields, auditPrimary, type ExternalPoint, type PointInspection } from '../../modules/kb/consistency.js';
 import type { KbSnapshot } from '../../modules/kb/types.js';
-import { createMilvusClient } from './milvus.js';
+import type { WorkGate } from '../../lib/work-gate.js';
+import { createMilvusClient, runMilvusOperation } from './milvus.js';
 
 /** Reads the existing collection directly. Audit must never create or load a collection. */
-export function createMilvusInspection(config: MilvusConfig,snapshot: KbSnapshot):PointInspection & { close():Promise<void> }{
-  const client=createMilvusClient({...config,database:snapshot.target.database});
+export function createMilvusInspection(config: MilvusConfig,snapshot: KbSnapshot,gate?: WorkGate,signal?: AbortSignal):PointInspection & { close():Promise<void> }{
+  let client:ReturnType<typeof createMilvusClient>|undefined;
   const key=auditPrimary(snapshot),fields=auditIndexFields(snapshot);
-  const query=async (filter:string,limit:number,outputFields=fields)=>{
-    await client.connectPromise;
-    const result=await client.query({collection_name:snapshot.target.collection,filter,limit,output_fields:outputFields,
-      consistency_level:ConsistencyLevelEnum.Strong,timeout:5000});
-    if(String(result.status?.error_code)!=='Success'||!Array.isArray(result.data)||result.data.length>limit)
-      throw new Error('KB_AUDIT_MILVUS_READ_FAILED');
-    return result.data as ExternalPoint[];
+  const query=(filter:string,limit:number,outputFields=fields)=>{
+    const execute=async()=>{
+      const connection=client??=createMilvusClient({...config,database:snapshot.target.database});
+      await connection.connectPromise;
+      signal?.throwIfAborted();
+      const result=await connection.query({collection_name:snapshot.target.collection,filter,limit,output_fields:outputFields,
+        consistency_level:ConsistencyLevelEnum.Strong,timeout:5000});
+      if(String(result.status?.error_code)!=='Success'||!Array.isArray(result.data)||result.data.length>limit)
+        throw new Error('KB_AUDIT_MILVUS_READ_FAILED');
+      return result.data as ExternalPoint[];
+    };
+    return gate ? runMilvusOperation(gate,execute,signal) : execute();
   };
   return {
     lookup:async ids=>ids.length?query(`${key} in [${[...new Set(ids)].map(id=>JSON.stringify(id)).join(',')}]`,ids.length):[],
@@ -31,6 +37,6 @@ export function createMilvusInspection(config: MilvusConfig,snapshot: KbSnapshot
       }
       return rows;
     },
-    close:async()=>{await client.closeConnection();},
+    close:async()=>{await client?.closeConnection();},
   };
 }

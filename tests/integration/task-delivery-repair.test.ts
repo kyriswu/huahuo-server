@@ -1,10 +1,9 @@
 import { insertFixtureUser } from './jwt-fixture.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -88,7 +87,7 @@ async function pendingMaintenanceTasks(count: number) {
 async function asrTask() {
   const id = randomUUID(); taskIds.push(id);
   await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at,max_attempts,external_reference)
-    VALUES($1,$2,$3,'content','queued',$4,'1900-01-01',1,$5)`,
+    VALUES($1,$2,$3,'indexing','queued',$4,'1900-01-01',1,$5)`,
   [id, randomUUID(), funAsrTaskKind, randomUUID(), funAsrTaskReference(id)]);
   return id;
 }
@@ -243,20 +242,20 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
 
   it('dispatches new work before older deliveries just rearmed by concurrent repair', async () => {
     const oldTasks = (await root.query<{ id: string }>(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at)
-      SELECT gen_random_uuid(),'processing.node-start','content','queued',gen_random_uuid()::text,'1900-01-01'
+      SELECT gen_random_uuid(),'processing.node-start','indexing','queued',gen_random_uuid()::text,'1900-01-01'
       FROM generate_series(1, 25) RETURNING id`)).rows.map(row => row.id);
     taskIds.push(...oldTasks);
     const old = (await root.query<{ id: string; task_id: string }>(`INSERT INTO task_outbox(id,task_id,status,created_at,sent_at)
       SELECT gen_random_uuid(),id,'sent','1900-01-01',now()-interval '1 minute'
       FROM unnest($1::uuid[]) AS t(id) RETURNING id,task_id`, [oldTasks])).rows;
-    await publisher.queues.get('content')!.addBulk(old.map(delivery => ({
+    await publisher.queues.get('indexing')!.addBulk(old.map(delivery => ({
       name: 'execute', data: { taskId: delivery.task_id }, opts: { jobId: delivery.id },
     })));
     const fresh = await task(false);
     await transaction(schedulerPool, tx => enqueueIntent(tx, fresh));
     const [firstDelivery] = await deliveries(fresh);
     const unrelated = await task();
-    await root.query("UPDATE tasks SET queue='content' WHERE id=$1", [unrelated]);
+    await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1", [unrelated]);
     await Promise.all([scheduler.recover(), second.recover()]);
 
     await scheduler.dispatch();
@@ -264,7 +263,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     expect((await deliveries(fresh))[0]).toMatchObject({ id: firstDelivery!.id, status: 'sent', attempts: 1 });
     expect((await publisher.queues.get('maintenance')!.getJob(firstDelivery!.id))?.data).toEqual({ taskId: fresh });
     await second.dispatch();
-    const waiting = await publisher.queues.get('content')!.getWaiting();
+    const waiting = await publisher.queues.get('indexing')!.getWaiting();
     expect(waiting.some(job => job.data.taskId === unrelated)).toBe(true);
     const repairedJobs = waiting.filter(job => oldTasks.includes(job.data.taskId));
     expect(repairedJobs).toHaveLength(old.length);
@@ -373,19 +372,25 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
 
   it.each(['publish failure', 'drain', 'time budget'] as const)('stops additional dispatch on %s and releases the current delivery lease', async reason => {
     const ids = await pendingMaintenanceTasks(30);
+    const fixtureIds = new Set<string>(ids);
     let stopping = false;
+    let now = 0;
     let publishes = 0;
     const interrupted = createTaskScheduler(schedulerPool, {
       async publish(delivery) {
+        // A different queue can get a turn in the shared isolated database.
+        if (!fixtureIds.has(delivery.task_id)) return publisher.publish(delivery);
         publishes++;
         if (publishes === 21 && reason === 'publish failure') throw new Error('Fixture Redis write failed');
         await publisher.publish(delivery);
         if (publishes === 21 && reason === 'drain') stopping = true;
-        if (publishes === 21 && reason === 'time budget') await delay(1050);
+        if (publishes === 21 && reason === 'time budget') now = 1050;
       },
     });
 
-    await interrupted.tick(() => stopping);
+    const clock = reason === 'time budget' ? vi.spyOn(performance, 'now').mockImplementation(() => now) : undefined;
+    try { await interrupted.tick(() => stopping); }
+    finally { clock?.mockRestore(); }
 
     const { rows: [counts] } = await root.query(`SELECT
       count(*) FILTER (WHERE status='sent')::int AS sent,

@@ -17,7 +17,7 @@ import type { RagIngestionJobs } from '../../src/modules/rag/jobs.js';
 afterEach(()=>vi.useRealTimers());
 const parent={traceparent:'00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',tracestate:'fixture=accepted'};
 function task():TaskRow{return {
- id:'12345678-1234-1234-1234-123456789abc',user_id:'user',workspace_id:'workspace',kind:'rag.document-ingest',queue:'content',input_id:null,
+ id:'12345678-1234-1234-1234-123456789abc',user_id:'user',workspace_id:'workspace',kind:'rag.document-ingest',queue:'extraction',input_id:null,
  state:'running',version:1,attempt_no:1,resume_count:0,max_attempts:3,lease_owner:'worker',reservation_id:null,
  trace_id:'original-correlation',trace_context:null,lease_until:new Date(Date.now()+60000),external_state:'none',result_id:null,
  error_code:null,retryable:false,event_sequence:0,created_at:new Date('2001-01-01'),updated_at:new Date(),
@@ -61,7 +61,7 @@ describe('durable task trace metadata',()=>{
    const a:Attempt={task:{...task(),trace_context:JSON.parse(JSON.stringify(parent))},owner:'restarted-worker',version:2,attempt:2};
    const first=await withTelemetryRuntime(runtime,()=>withTaskTrace(a,async()=>taskLogFields(a)));
    const second=await withTelemetryRuntime(runtime,()=>withTaskTrace({...a,attempt:3},async()=>taskLogFields({...a,attempt:3})));
-   expect(first).toMatchObject({taskId:a.task.id,kind:a.task.kind,queue:'content',attempt:2,traceId:'original-correlation',trace_id:'1234567890abcdef1234567890abcdef'});
+   expect(first).toMatchObject({taskId:a.task.id,kind:a.task.kind,queue:'extraction',attempt:2,traceId:'original-correlation',trace_id:'1234567890abcdef1234567890abcdef'});
    expect(first.span_id).toMatch(/^[a-f0-9]{16}$/);expect(second.span_id).not.toBe(first.span_id);
    expect(currentTelemetryFields()).toEqual({});
    await runtime.provider.forceFlush();
@@ -142,14 +142,14 @@ describe('terminal observations follow the actual committed transition',()=>{
 
 it('reuses one low-frequency backlog query and clears empty queue gauges',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-17'));
- const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,age:30,queues:[{queue:'content',pendingCount:3,oldestWaitingSeconds:12.5}],dedicated:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
+ const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,age:30,queues:[{queue:'extraction',pendingCount:3,oldestWaitingSeconds:12.5}],dedicated:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
   .mockResolvedValueOnce({rows:[{count:0,age:0,queues:[],dedicated:[]}]});
  const observeTaskBacklog=vi.fn(),scheduler=createTaskScheduler({query} as unknown as pg.Pool,{publish:async()=>{}},'owner',30000,{recordTaskAttempt:vi.fn(),observeTaskBacklog});
- expect((await scheduler.backlog()).queues.find(row=>row.queue==='content')).toMatchObject({pendingCount:3,oldestWaitingSeconds:12.5});
- await scheduler.backlog();expect(query).toHaveBeenCalledOnce();expect(observeTaskBacklog).toHaveBeenCalledTimes(6);
+ expect((await scheduler.backlog()).queues.find(row=>row.queue==='extraction')).toMatchObject({pendingCount:3,oldestWaitingSeconds:12.5});
+ await scheduler.backlog();expect(query).toHaveBeenCalledOnce();expect(observeTaskBacklog).toHaveBeenCalledTimes(7);
  expect(observeTaskBacklog).toHaveBeenCalledWith('voiceprint.match-transcript',{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90});
  await vi.advanceTimersByTimeAsync(10000);await scheduler.backlog();expect(query).toHaveBeenCalledTimes(2);
  expect(observeTaskBacklog).toHaveBeenLastCalledWith('maintenance',{queue:'maintenance',pendingCount:0,oldestWaitingSeconds:0});
- expect(observeTaskBacklog).toHaveBeenCalledWith('content',{queue:'content',pendingCount:0,oldestWaitingSeconds:0});
+ expect(observeTaskBacklog).toHaveBeenCalledWith('extraction',{queue:'extraction',pendingCount:0,oldestWaitingSeconds:0});
  const sql=query.mock.calls[0]?.[0] as string;expect(sql).toContain("state IN ('queued','retry_scheduled') AND available_at<=now()");expect(sql).toContain('GROUP BY queue');
 });

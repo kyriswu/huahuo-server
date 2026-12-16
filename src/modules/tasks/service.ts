@@ -10,7 +10,7 @@ import { createPositioningInput } from '../basic-positioning/service.js';
 import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
-import { usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
+import { hasBoundParserWork, usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
 import { finalizeBusinessFailureTx } from './business-finalization.js';
 import {resolveTraceId} from '../../lib/trace.js';
 function supportsRuntimeRetry(t: TaskRow) {
@@ -42,7 +42,7 @@ export class TaskService {
    return idempotent(tx,this.secret,`${scope.userId}:${input.workspaceId}`,'demo.create',key,input,async()=>{
     const id=randomUUID(),ref=randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',[ref,scope.userId,input.workspaceId,input.text]);
-    const r=await tx.query<TaskRow>("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'demo.digest','content',$4,'queued',$5,$6) RETURNING *",[id,scope.userId,input.workspaceId,ref,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+    const r=await tx.query<TaskRow>("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'demo.digest','indexing',$4,'queued',$5,$6) RETURNING *",[id,scope.userId,input.workspaceId,ref,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
     if (this.billing) { await this.billing.assertCanRun(scope.userId,1n); const reservation=await this.billing.reserveCreditsTx(tx,{userId:scope.userId,reservationKey:`task:${id}`,requestedCredits:1n,taskId:id}); await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1',[id,reservation.reservationId]); }
     await enqueueIntent(tx,id);await event(tx,id);await audit(tx,scope,'task.create',id);return {task:taskDto(r.rows[0]!)};
    });
@@ -114,7 +114,8 @@ export class TaskService {
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
      AND scene_key='content_asset_insight' AND (state='running' OR error_code=$2)`,[t.id,insightOutcomeUnknown])).rowCount)
      throw new DomainError(409,'TASK_EXTERNAL_OUTCOME_UNKNOWN');
-   const managedWaiting=t.state==='waiting_external'&&usesParserCallbacks(t.kind);
+   const managedWaiting=usesParserCallbacks(t.kind)&&
+    (t.state==='waiting_external'||hasBoundParserWork(t.external_reference));
    const managedAsr=isFunAsrTask(t);
    if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';

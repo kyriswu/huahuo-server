@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { queues, type TaskRow, event, enqueueIntent, retryDelay } from './model.js';
+import { queues, type QueueName, type TaskRow, event, enqueueIntent, retryDelay } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type WorkerDeliveryPolicy } from './delivery-policy.js';
 import type { Attempt, TaskFailure, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
@@ -28,13 +28,13 @@ export class TaskEngine {
  constructor(readonly pool:pg.Pool,readonly leaseMs=15000,private readonly options:TaskEngineOptions={}){}
  runTransaction<T>(operation:(tx:pg.PoolClient)=>Promise<T>){return withApplicationMetrics(this.options.metrics,()=>transaction(this.pool,operation));}
  private recordAttempt(kind:string,result:TaskResult){try{this.options.metrics?.recordTaskAttempt(kind,result);}catch{/* Diagnostics cannot replace a committed attempt result. */}}
- async claim(id:string,owner:string):Promise<Attempt|null>{
+ async claim(id:string,owner:string,queue:QueueName):Promise<Attempt|null>{
   const delivery=this.options.delivery;
   return this.runTransaction(async tx=>{
    const {rows:[row]}=await tx.query<TaskRow>(`SELECT t.* FROM tasks t WHERE t.id=$1 AND t.available_at<=now()
-    AND t.queue=ANY($2::text[]) AND (${delivery?.supportedKinds??'true'})
+    AND t.queue=$2 AND (${delivery?.supportedKinds??'true'})
     AND ((${runnableTaskSql}) OR (${releasedLeaseSql} AND ${continuationTaskSql(delivery?.continuations)}))
-    FOR UPDATE`,[id,queues]);
+    FOR UPDATE`,[id,queue]);
    return row?this.claimLocked(tx,row,owner):null;
   });
  }
@@ -74,7 +74,10 @@ export class TaskEngine {
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
  async fail(a:Attempt,code:string,retryable:boolean,settledReference?:string){
   const binding=this.options.resolveTask?.(a.task.kind);
-  if(binding?.fail)return binding.fail(a,code,retryable,this);
+  if(binding?.fail){
+   const handled=await binding.fail(a,code,retryable,this);
+   if(handled!==undefined)return handled;
+  }
   const outcome=await this.runTransaction(async tx=>{
    const task=await lockOwnedAttemptTx(tx,a);
    if(!task)return {applied:false,result:null,stepOutcome:'stale' as const};

@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { migrate, preflightMigrations } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
@@ -256,6 +258,91 @@ describe('release database gates on real isolated PostgreSQL', () => {
       await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 47 });
     } finally { await rm(candidate, { recursive: true, force: true }); }
   }, 25000);
+  it.skipIf(!ownedRun)('resets only the old test task queues during the reviewed 0052 migration', async () => {
+    const root = await realpath(process.cwd());
+    const pgContainer = `huahuo-test-postgres-${ownedRun}`;
+    const redisContainer = `huahuo-test-redis-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    for (const container of [pgContainer, redisContainer]) {
+      const labels = JSON.parse(docker('inspect', '--format', '{{json .Config.Labels}}', container));
+      expect(labels).toMatchObject({ 'huahuo.test.run': ownedRun, 'huahuo.test.owner': root, 'huahuo.test.purpose': 'integration' });
+    }
+    const redisUrl = new URL(process.env.REDIS_QUEUE_URL!);
+    const binding = JSON.parse(docker('inspect', '--format', '{{json (index .NetworkSettings.Ports "6379/tcp")}}', redisContainer));
+    expect(binding).toContainEqual({ HostIp: redisUrl.hostname, HostPort: redisUrl.port });
+
+    const database = `huahuo_test_${ownedRun}_queue_reset`;
+    docker('exec', pgContainer, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', `POSTGRES_DB=${database}`, pgContainer, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const dbUrl = new URL(migrationUrl!);
+    dbUrl.pathname = `/${database}`;
+    const config = loadConfig('migrate', { DATABASE_URL: dbUrl.href, APP_ENV: 'test',
+      REDIS_KEY_PREFIX: `test-cutover-${ownedRun}`, REDIS_QUEUE_URL: redisUrl.href });
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-queue-reset-'));
+    const baseline = join(candidate, 'baseline'), migrations = join(candidate, 'migrations');
+    const id = 'worker-queue-isolation';
+    const changes = `scripts/release/changes/${id}`;
+    const preflightSql = `${changes}/preflight-db.sql`, verifySql = `${changes}/verify-db.sql`;
+    const redis = new Redis(redisUrl.href);
+    const old = new Queue('content', { prefix: config.queuePrefix, connection: redis });
+    const other = new Queue('content', { prefix: `other-${ownedRun}`, connection: redis });
+    const replacement = new Queue('indexing', { prefix: config.queuePrefix, connection: redis });
+    const maintenance = { root: candidate, expectedPending: [52], maintenance: true };
+    try {
+      await mkdir(baseline);
+      await mkdir(migrations);
+      await mkdir(join(candidate, changes), { recursive: true });
+      for (const file of files.filter(file => file.version <= 52)) {
+        await writeFile(join(migrations, file.name), file.sql);
+        if (file.version <= 51) await writeFile(join(baseline, file.name), file.sql);
+      }
+      for (const path of [preflightSql, verifySql]) await writeFile(join(candidate, path), await readFile(path));
+      const fixturePlan: ReleasePlan = { ...plan, id,
+        database: { migrations: ['0052_isolate_worker_queues.sql'], preflightSql, verifySql,
+          dataChange: { mode: 'inline', reason: 'Apply the five Worker queues.' } },
+        compatibility: { database: false, api: true, tasks: false, configuration: false },
+        rollout: { mode: 'maintenance', impact: 'Replace the Worker queues.', steps: 'Drain writers.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await migrate(config, baseline);
+      const fixturePool = poolFor(config);
+      const task = randomUUID(), user = randomUUID();
+      try {
+        await fixturePool.query('INSERT INTO users(id) VALUES($1)', [user]);
+        await fixturePool.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id)
+          VALUES($1,$2,$2,'kb.asset-index','content','queued','queue-reset-fixture')`, [task,user]);
+        await fixturePool.query(`UPDATE runtime_configuration SET "values" = "values" || '{"tasks.concurrency.content":6}'::jsonb`);
+        await old.add('deliver', {}, { jobId: task });
+        await other.add('deliver', {}, { jobId: task });
+        await replacement.add('deliver', {}, { jobId: task });
+        await expect(checkReleaseHistory(config, await readReleasePlan(candidate), candidate))
+          .resolves.toMatchObject({ current: 51, pending: [52] });
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({ code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE' });
+        expect(await old.getJob(task)).toBeDefined();
+      } finally { await fixturePool.end(); }
+      await expect(migrate({ ...config, appEnv: 'development' }, undefined, maintenance))
+        .rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
+      await expect(migrate({ ...config, redisQueueUrl: '' }, undefined, maintenance))
+        .rejects.toMatchObject({ code: 'TEST_QUEUE_RESET_SCOPE_INVALID' });
+      expect(await old.getJob(task)).toBeDefined();
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [52], current: 52 });
+      expect(await old.getJob(task)).toBeUndefined();
+      expect(await other.getJob(task)).toBeDefined();
+      expect(await replacement.getJob(task)).toBeDefined();
+      const verifyPool = poolFor(config);
+      try {
+        const { rows } = await verifyPool.query(`SELECT EXISTS (SELECT FROM users WHERE id=$1) AS kept_user,
+          EXISTS (SELECT FROM tasks WHERE id=$2) AS kept_task,
+          (SELECT "values" ? 'tasks.concurrency.content' FROM runtime_configuration) AS kept_setting`, [user,task]);
+        expect(rows).toEqual([{ kept_user: true, kept_task: false, kept_setting: false }]);
+      } finally { await verifyPool.end(); }
+      await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 52 });
+    } finally {
+      await Promise.all([old.close(), other.close(), replacement.close()]);
+      redis.disconnect();
+      await rm(candidate, { recursive: true, force: true });
+    }
+  }, 25000);
+
   it('drops only an empty, unreferenced table and can retry safely', async () => {
     if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
     const container = `huahuo-test-postgres-${ownedRun}`;

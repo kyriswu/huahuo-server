@@ -1,7 +1,9 @@
 import {extractionConfig} from '../support/extraction-config.js';
+import {Readable} from 'node:stream';
 import {describe,it,expect,vi} from 'vitest';
 import {DocumentExtractionClient,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
 import {assertCompleteExtractionConfig,createDocumentExtractionConfig,type EnabledDocumentExtractionConfig} from '../../src/config/document-extraction.js';
+import {inputImages} from '../../src/lib/markdown-images.js';
 import {sampleContext,sampleExtraction,sampleImage} from '../support/document-extraction.js';
 const ctx={baseUrl:'http://172.18.102.101:8000',headers:{Authorization:'Bearer test-token'},signal:new AbortController().signal};
 const files:ExtractionFile[]=[{...sampleContext,url:'https://files.example/document.pdf?Expires=4102444800&Signature=fixture',fileName:'document.pdf',mimeType:'application/pdf'}];
@@ -14,6 +16,30 @@ describe('document extraction protocol; fetch is mocked, no private-network call
  it.each(['![image](asset://'+sampleImage+')','<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
   const result=sampleExtraction();result.results[0]!.content+='\n\n'+markup;
   expect(()=>validateExtractionResponse(result,[sampleContext])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
+ it('keeps image syntax examples from native PDFs as literal text without accepting an image',()=>{
+  const result=sampleExtraction(),doc=result.results[0]!;
+  const example='示例\n\n![设备拓扑](figures/topology.png "说明")\n\n<img src="https://example.test/reference.png">\n';
+  doc.content=example;
+  doc.images=[];
+  doc.kb={uploaded_resources:[]};
+  expect(()=>validateExtractionResponse(result,[sampleContext])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+  const normalized=validateExtractionResponse(result,[sampleContext],true);
+  expect(normalized.results[0]!.content).toContain('&#33;&#91;设备拓扑&#93;(figures/topology.png "说明")');
+  expect(normalized.results[0]!.content).toContain('&#60;img src="https://example.test/reference.png"&#62;');
+  expect(inputImages(normalized.results[0]!.content)).toEqual([]);
+  expect(validateExtractionResponse(normalized,[sampleContext],true)).toBe(normalized);
+  expect(doc.content).toBe(example);
+  doc.content=sampleExtraction().results[0]!.content;
+  expect(()=>validateExtractionResponse(result,[sampleContext],true)).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
+ it('keeps registered images when a native PDF also contains printed image syntax',()=>{
+  const result=sampleExtraction(),doc=result.results[0]!;
+  const canonical=doc.content;
+  doc.content+='\n\n![示例](figures/device.png)\n';
+  const normalized=validateExtractionResponse(result,[sampleContext],true);
+  expect(normalized.results[0]!.content).toContain(canonical);
+  expect(inputImages(normalized.results[0]!.content).map(image=>image.kind)).toEqual(['kbimage']);
  });
  it('ignores examples and opaque OCR CDATA while validating canonical image ownership',()=>{
   const result=sampleExtraction(),doc=result.results[0]!;
@@ -36,6 +62,21 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   expect(new Headers(request?.headers).get('content-type')).toBe('application/json');
   expect(JSON.parse(String(request?.body))).toEqual({inputs:[{kind:'uri',uri:files[0]!.url,mime_type:'application/pdf'}],config:c.parameters,file_contexts:[sampleContext]});
   expect(fetch).toHaveBeenCalledTimes(1);expect(result).toEqual(body);expect(h.beforeSubmit).toHaveBeenCalledTimes(1);expect(h.submitted).not.toHaveBeenCalled();
+ });
+ it('streams an owned Docling document with image export and preserves its registered image',async()=>{
+  const parsed=sampleExtraction();
+  parsed.results[0]!.content+='\n\n![示例](figures/device.png)\n';
+  const fetch=vi.fn<typeof globalThis.fetch>(async(input,init)=>{
+   const form=await new Request(input,init).formData();
+   expect(JSON.parse(String(form.get('config')))).toEqual({ocr_enabled:false,export_images:true});
+   expect(JSON.parse(String(form.get('file_contexts')))).toEqual([sampleContext]);
+   expect(await (form.get('files') as File).text()).toBe('%PDF-fixture');
+   return json(parsed);
+  });
+  const result=await new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,{
+   ...hooks(),openOriginal:async()=>Readable.from(['%PDF-fixture']),exportImages:true,
+  });
+  expect(inputImages(result.results[0]!.content).map(image=>image.kind)).toEqual(['kbimage']);
  });
  it('omits config when using the parser service defaults',async()=>{
   const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(sampleExtraction()));

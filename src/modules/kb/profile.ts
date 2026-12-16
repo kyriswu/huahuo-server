@@ -5,7 +5,7 @@ import type { TokenCounter } from '../../lib/document-processing/types.js';
 import { storeIdentity } from '../../plugins/store-identity.js';
 import { DeterministicEmbeddingClient, BailianEmbeddingClient } from '../../integrations/embedding.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_INPUT_TOKENS, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE } from '../../lib/search-index/model-profile.js';
-import { createMilvusKeywordIndex, createMilvusHybridIndex } from '../../integrations/search-index/milvus.js';
+import { createMilvusKeywordIndex, createMilvusHybridIndex, milvusOperationGate } from '../../integrations/search-index/milvus.js';
 import { createSearchIndex, type IndexFactories } from '../../lib/search-index/factory.js';
 import type { HybridIndex, KeywordIndex } from '../../lib/search-index/types.js';
 import { digest } from '../../lib/crypto.js';
@@ -65,14 +65,17 @@ export function knowledgeIndex(config:AppConfig,snapshot:KbSnapshot,providers?:I
  if(snapshot.businessStore!==storeIdentity(config.databaseUrl)||!snapshot.target.database||!snapshot.target.collection)throw new Error('KB_TARGET_CHANGED');
  if(snapshot.indexLayout==='sparse-v1'&&!pool&&!providers)throw new Error('KB_LEXICAL_DICTIONARY_REQUIRED');
  const dictionary=snapshot.indexLayout==='sparse-v1'&&pool?new PgLexicalDictionary(pool):undefined;
+ const milvus={...config.milvus,
+  searchConcurrency:config.role==='worker' ? config.milvus.workerConcurrency??8 : config.milvus.searchConcurrency,
+  operationGate:milvusOperationGate(config)};
  const defaultProviders:IndexFactories={
   keyword:binding=>{
    if(binding.connectionId!==connectionId(config))throw new Error('KB_TARGET_CHANGED');
-   return createMilvusKeywordIndex({...config.milvus,database:binding.namespace!,collection:binding.index,dictionary,maxContentChars:snapshot.rules.maxChars});
+   return createMilvusKeywordIndex({...milvus,database:binding.namespace!,collection:binding.index,dictionary,maxContentChars:snapshot.rules.maxChars});
   },
   hybrid:binding=>{
    if(binding.connectionId!==connectionId(config))throw new Error('KB_TARGET_CHANGED');
-   return createMilvusHybridIndex({...config.milvus,database:binding.namespace!,collection:binding.index,dictionary,accountScope:snapshot.accountScope===true,assetMetadata:snapshot.assetMetadata===true,maxContentChars:snapshot.rules.maxChars,dimensions:snapshot.embedding?.dimensions});
+   return createMilvusHybridIndex({...milvus,database:binding.namespace!,collection:binding.index,dictionary,accountScope:snapshot.accountScope===true,assetMetadata:snapshot.assetMetadata===true,maxContentChars:snapshot.rules.maxChars,dimensions:snapshot.embedding?.dimensions});
   },
  };
  return createSearchIndex(snapshot.mode,{

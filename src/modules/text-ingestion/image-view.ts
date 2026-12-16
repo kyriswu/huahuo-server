@@ -1,8 +1,18 @@
 import { kbImages } from '../../lib/kb-images.js';
 import { renderEditableKbImages } from '../../lib/kb-image-markdown.js';
+import { digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
+import type { RagImageLinks } from '../rag/image-links.js';
 import type { StorageService } from '../storage/service.js';
 import { TextIngestionSourceType, type TextIngestionJob } from './types.js';
+
+export async function textFileImageView(resolver: RagImageLinks, scope: Scope, job: TextIngestionJob): Promise<TextIngestionJob> {
+  if (job.source_type !== TextIngestionSourceType.FILE_UPLOAD || job.ingest_status !== 'success' || !job.raw_content) return job;
+  const raw_content = await resolver.renderMarkdown(scope, {
+    sourceType: 'text', sourceId: job.id, sourceRevision: digest(job.raw_content),
+  }, job.raw_content);
+  return { ...job, raw_content };
+}
 
 /** Response-only editable Markdown; persisted content and idempotent receipts stay canonical. */
 export async function textImageViews(storage: StorageService, scope: Scope, jobs: readonly TextIngestionJob[]): Promise<TextIngestionJob[]> {

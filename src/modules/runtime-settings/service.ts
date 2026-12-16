@@ -15,7 +15,7 @@ const rememberDrainSnapshot=(base:AppConfig,values:Values,revision:number)=>{
 export const currentRuntimeConfig=()=>context.getStore();
 const dynamicKeys=new Set<PropertyKey>(['runtimeRevision','linkProviders','maxUploadBytes','storageQuotaBytes','billingPolicyVersion','taskPolicy']);
 const ragKeys=['enabled','plainTextMaxChars','embeddingBatchSize','indexingConcurrency','embeddingTimeoutMs','embeddingMaxRetries','rerankTimeoutMs','contentAssetRerankBudgetMs'] as const;
-const milvusKeys=['searchConcurrency','denseCandidates','bm25Candidates','hybridCandidates','rrfK'] as const;
+const milvusKeys=['searchConcurrency','workerConcurrency','denseCandidates','bm25Candidates','hybridCandidates','rrfK'] as const;
 export const scopedConfig=(base:AppConfig):AppConfig=>{const proxy=new Proxy(base,{get(target,key){
  const active=context.getStore();
  if(active&&key==='rag')return {...target.rag,...Object.fromEntries(ragKeys.map(k=>[k,active.rag[k]]))};

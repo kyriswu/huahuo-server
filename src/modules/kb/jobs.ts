@@ -7,6 +7,7 @@ import type { EmbeddingAdapter } from '../../lib/rag-indexing/index.js';
 import { writeKnowledgePoints } from './write-points.js';
 import { requireIndexKind } from '../../lib/search-index/factory.js';
 import { SearchIndexError, type HybridIndex, type KeywordIndex } from '../../lib/search-index/types.js';
+import { milvusOperationGate } from '../../integrations/search-index/milvus.js';
 import { createMilvusInspection } from '../../integrations/search-index/milvus-inspection.js';
 import { embeddingText,splitKnowledgeContent } from './split.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
@@ -27,7 +28,7 @@ export class KnowledgeIndexJobs {
  async close():Promise<void>{}
  private index(snapshot:KbSnapshot):HybridIndex|KeywordIndex{return this.dependencies.index?.(snapshot)??knowledgeIndex(this.config,snapshot,undefined,this.pool);}
  private inspect(snapshot:KbSnapshot):PointReader|undefined{
-  return this.dependencies.inspect?.(snapshot)??(!this.dependencies.index&&this.config.milvus.address?createMilvusInspection(this.config.milvus,snapshot):undefined);
+  return this.dependencies.inspect?.(snapshot)??(!this.dependencies.index&&this.config.milvus.address?createMilvusInspection(this.config.milvus,snapshot,milvusOperationGate(this.config)):undefined);
  }
  private async restoreAcknowledged(build:KbBuild,source:KbSource,index:HybridIndex|KeywordIndex,pending:ReturnType<typeof identifyChunks>,signal:AbortSignal){
   const inspection=pending.length?this.inspect(build.snapshot):undefined;

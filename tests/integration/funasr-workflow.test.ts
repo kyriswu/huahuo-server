@@ -336,18 +336,30 @@ async function workflow(early: boolean, longRecording = false) {
 }
 
 interface WorkflowOptions {
-  indexTranscripts?: boolean;
   agentOrigin?: string; replicas?: number; cap?: number; idleMs?: number; video?: Buffer; linkMedia?: boolean;
   voiceprintEnv?: Record<string, string | undefined>; sample?: Buffer; gpuCompute?: FunAsrCompute; gpuCallbacks?: boolean;
-  maxComputePods?: number; acsCpu?: boolean; taskCredits?: number;
+  maxComputePods?: number; acsCpu?: boolean; taskCredits?: number; assetIndexing?: boolean;
 }
 interface WorkflowProvider { base: string; originalText: string; verify(): void }
 
+async function transcriptIndexIntents(userId: string) {
+  const { rows } = await root.query(`SELECT b.source_revision, t.state, o.status AS intent_status
+    FROM tasks t
+    JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
+    LEFT JOIN kb_content_asset_hybrid_builds b ON b.id::text=(i.body::jsonb->>'buildId')
+    LEFT JOIN task_outbox o ON o.task_id=t.id
+    WHERE t.kind='kb.content-asset-index' AND t.user_id=$1
+    ORDER BY b.created_at`, [userId]);
+  return rows;
+}
+
 async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?: AckNodePool, options: WorkflowOptions = {}) {
-  if (options.indexTranscripts) {
-    const previous = (await root.query('SELECT "values" FROM runtime_configuration')).rows[0].values;
-    await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true}'::jsonb,revision=revision+1`);
-    cleanup.push(() => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify(previous)]));
+  if (options.assetIndexing) {
+    const { rows: [previous] } = await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true');
+    await root.query(`UPDATE runtime_configuration SET "values"="values"||'{"features.contentAssetIndexing":true}'::jsonb,
+      revision=revision+1 WHERE singleton=true`);
+    cleanup.push(() => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton=true',
+      [JSON.stringify(previous!.values)]));
   }
   const storageRoot = await mkdtemp(join(tmpdir(), 'huahuo-funasr-workflow-'));
   cleanup.push(() => rm(storageRoot, { recursive: true, force: true }));
@@ -358,15 +370,14 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   }
   const env = {
     ...testJwtEnv, APP_ENV: 'test', LOG_LEVEL: 'silent', REDIS_KEY_PREFIX: 'funasr-workflow-' + randomUUID(),
-    ...(options.indexTranscripts && { RAG_PROVIDER_MODE: 'mock', ALLOW_MOCK_PROVIDERS: 'true' }),
     REDIS_QUEUE_URL: redis, REDIS_CACHE_URL: process.env.REDIS_CACHE_URL,
     APP_TOKEN_SECRET: 'funasr-workflow-test-app-token-secret',
     APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000',
     STORAGE_DRIVER: oss ? 'aliyun-oss' : 'local', STORAGE_LOCAL_ROOT: storageRoot,
     ...(oss && { STORAGE_ALIYUN_OSS_BUCKET: 'fixture-assets', STORAGE_ALIYUN_OSS_ENDPOINT: 'https://oss-cn-beijing.aliyuncs.com' }),
     PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false',
-    // Use the full worker queue set when the test also dispatches downstream indexing jobs.
-    WORKER_QUEUES: options.indexTranscripts ? undefined : options.agentOrigin ? 'content,ai' : 'content',
+    ...(options.assetIndexing && { RAG_PROVIDER_MODE:'mock', ALLOW_MOCK_PROVIDERS:'true' }),
+    WORKER_QUEUES: ['transcription','extraction',...(options.agentOrigin?['generation']:[]),...(options.assetIndexing?['indexing']:[])].join(','),
     HUAHUO_AGENT_BASE_URL: options.agentOrigin,
     FUNASR_COMPUTE_PROVIDER: 'fixed', FUNASR_COMPUTE_FIXED_BASE_URL: funasr.base,
     FUNASR_CALLBACK_WAIT_MS: '1000', FUNASR_UPLOAD_TIMEOUT_MS: '5000', FUNASR_IDLE_MS: String(options.idleMs ?? 1000),
@@ -762,7 +773,7 @@ describe('video upload to transcript', () => {
     });
     cleanup.push(async () => { converter.mockRestore(); });
     const provider = await fakeFunAsr(false, false, wav);
-    const scenario = await startWorkflow(provider, undefined, { video });
+    const scenario = await startWorkflow(provider, undefined, { video, assetIndexing: true });
     await vi.waitFor(async () => {
       provider.verify();
       await scenario.dispatchIfDue();
@@ -773,7 +784,11 @@ describe('video upload to transcript', () => {
     const response = await scenario.api.inject({ method: 'GET', url: scenario.assetPath + '/transcription/text', headers: scenario.headers });
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json().data.text).toBe(provider.originalText);
-    const detail = await scenario.api.inject({ method: 'GET', url: scenario.assetPath, headers: scenario.headers });
+    const detail = await scenario.api.inject({ url: scenario.assetPath, headers: scenario.headers });
+    expect(detail.statusCode).toBe(200);
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([
+      { source_revision: detail.json().data.rawPartRevisionId, state: 'queued', intent_status: 'pending' },
+    ]);
     expect(detail.json().data).toMatchObject({ contentStatus: 'ready', content: { resources: [{ usage: 'original', mimeType: 'audio/wav' }] } });
     expect(detail.json().data.resourceRefs.map((ref: { usage: string }) => ref.usage).sort()).toEqual(['original', 'source-video']);
     const rename = await scenario.api.inject({ method: 'PATCH', url: scenario.assetPath + '/transcription/speaker-name',
@@ -970,7 +985,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const index = mockKnowledgeIndex();
     const target = vi.spyOn(kbProfile, 'knowledgeIndex').mockReturnValue(index);
     cleanup.push(async () => target.mockRestore());
-    const scenario = await startWorkflow(await fakeFunAsr(delivery === 'callback', false), undefined, {indexTranscripts:true});
+    const scenario = await startWorkflow(await fakeFunAsr(delivery === 'callback', false), undefined, {assetIndexing:true});
     const {api, headers, assetPath, contentAssetId, taskId, userId} = scenario;
     const builds = async () => {
       const reply = await api.inject({url: assetPath + '/ingestions', headers});
@@ -1026,6 +1041,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     const fullText = await scenario.api.inject({ url: `${scenario.assetPath}/transcription/text`, headers: scenario.headers });
     expect(fullText.statusCode).toBe(200);
     expect(fullText.json().data.text).toBe(provider.originalText);
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([]);
   }, 20_000);
 
   it('queues one recorder outline for the newly transcribed raw revision when the callback is replayed', async () => {
@@ -1035,7 +1051,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       calls.push({headers:req.headers,body:JSON.parse((await raw(req)).toString('utf8'))});
       return json(res,200,{text:'录音纲要'});
     });
-    const scenario = await startWorkflow(await fakeFunAsr(true,false),undefined,{agentOrigin:agent.base});
+    const scenario = await startWorkflow(await fakeFunAsr(true,false),undefined,{agentOrigin:agent.base,assetIndexing:true});
     // Seed the post-archive source before dispatch; this fixture uses local storage
     // so it can run the real ASR worker without a recording card or a cloud bucket.
     const sourceId = [randomUUID(),'sample.wav'].map(value => Buffer.from(value).toString('base64url')).join('.');
@@ -1054,6 +1070,9 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(writtenRevision).not.toBe(before!.part_revision_id);
     const queued = await outlines();
     expect(queued).toEqual([{id:expect.any(String),external_reference:`recording-outline:${scenario.contentAssetId}:${writtenRevision}`,intents:1}]);
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([
+      { source_revision: writtenRevision, state: 'queued', intent_status: 'pending' },
+    ]);
     expect(await scenario.funasr.deliver()).toBe(204);
     expect(await outlines()).toEqual(queued);
     const outlineId = queued[0]!.id;
@@ -1081,7 +1100,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
   }, 20_000);
 
   it('stores an authenticated callback delivered before 202, rejects a bad signature and applies duplicates once', async () => {
-    const scenario = await workflow(true);
+    const scenario = await startWorkflow(await fakeFunAsr(true, false), undefined, { assetIndexing: true });
     const revision = await scenario.finish();
     const { calls } = scenario.funasr;
     expect(calls.invalidCallback).toBe(401);
@@ -1095,7 +1114,9 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(duplicate).toBeGreaterThanOrEqual(200);
     expect(duplicate).toBeLessThan(300);
     expect(await scenario.finish()).toBe(revision);
-    expect((await root.query('SELECT id FROM kb_content_asset_hybrid_builds WHERE source_id=$1', [scenario.contentAssetId])).rows).toEqual([]);
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([
+      { source_revision: revision, state: 'queued', intent_status: 'pending' },
+    ]);
     const logged = await root.query(`SELECT user_id,resource_id,state,processing_ms,delivery,upload_attempts
       FROM asr_transcription_logs WHERE task_id=$1`,[scenario.taskId]);
     expect(logged.rows).toEqual([{user_id:scenario.userId,resource_id:scenario.resourceId,state:'succeeded',
@@ -1114,7 +1135,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       async status() { return {state:'ready',baseUrl:provider.base,slots:1,bestEffort:true,startup}; },
       async release() { return 'released'; },
     };
-    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000,indexTranscripts:true});
+    const scenario = await startWorkflow(provider,undefined,{gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1,idleMs:180_000,assetIndexing:true});
     await vi.waitFor(async () => {
       await scenario.dispatchIfDue();
       expect(provider.accepted).toHaveLength(1);
@@ -1175,7 +1196,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect((await admin.inject({url:listPath+'?'+range,headers})).json().data.items)
       .toMatchObject([{taskId:scenario.taskId,state:'failed'}]);
 
-    const summary = await admin.inject({url:'/admin/api/v1/asr/transcription-log-summary?userId='+second.userId,headers});
+    const summaryRange = new URLSearchParams({
+      userId:second.userId,from:startup.readyAt.toISOString(),
+      to:new Date(Date.parse(page.items[0].finishedAt)+1000).toISOString(),
+    });
+    const summary = await admin.inject({url:'/admin/api/v1/asr/transcription-log-summary?'+summaryRange,headers});
     expect(summary.statusCode,summary.body).toBe(200);
     expect(summary.json().data).toMatchObject({completedTasks:1,successfulTasks:1,knownProcessingTasks:1,
       processingMs:500,audioDurationMs:4523});
@@ -1195,16 +1220,20 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
   },30_000);
 
   it('collects a finished remote result once when the Worker returns after the deadline', async () => {
-    const scenario = await workflow(false);
+    const scenario = await startWorkflow(await fakeFunAsr(false, false), undefined, { assetIndexing: true });
     expect(await scenario.dispatchIfDue()).toBe(true);
     await vi.waitFor(async () => expect(await scenario.state()).toBe('waiting_external'), { timeout: 5000 });
     await scenario.restartWorker();
     await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
     await scenario.makeDue();
-    await scenario.finish();
+    const revision = await scenario.finish();
     expect(scenario.funasr.calls.submitted).toBe(1);
     expect(scenario.funasr.calls.resultRequests).toHaveLength(1);
     expect(scenario.funasr.calls.acked).toHaveLength(1);
+    expect(await scenario.funasr.deliver()).toBe(204);
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([
+      { source_revision: revision, state: 'queued', intent_status: 'pending' },
+    ]);
   }, 15_000);
 
   it('waits without a result query and falls back to one GET and ACK after a worker restart', async () => {
@@ -1455,7 +1484,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
   }, 60_000);
 
   it('returns timed segments with speaker IDs on asset detail and keeps transcription reads text-only after edits', async () => {
-    const scenario = await workflow(true);
+    const scenario = await startWorkflow(await fakeFunAsr(true, false), undefined, { assetIndexing: true });
     const originalRevision = await scenario.finish();
     const { api, headers, assetPath, contentAssetId, resourceId, taskId } = scenario;
     const transcriptionPath = `${assetPath}/transcription`;
@@ -1513,6 +1542,10 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(versions.etag).not.toBe(initialDetail.json().data.etag);
     const raw = await api.inject({ url: assetPath + '/parts/raw', headers });
     expect(raw.json().data).toMatchObject({contentMarkdown:editedText, partRevisionId:versions.rawPartRevisionId, etag:versions.etag});
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([
+      { source_revision: originalRevision, state: 'queued', intent_status: 'pending' },
+      { source_revision: versions.rawPartRevisionId, state: 'queued', intent_status: 'pending' },
+    ]);
     const overwrite = await api.inject({method:'PATCH', url:assetPath,
       headers:{...headers,'if-match':versions.etag,'x-idempotency-key':randomUUID()},
       payload:{parts:{raw:'绕过分段'}}});
@@ -1745,7 +1778,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
         SELECT gen_random_uuid() AS id,i FROM generate_series(1,53000) AS i
       ), inserted AS (
         INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
-        SELECT id,$1,'content-asset.transcribe','content',CASE WHEN i<=50000 THEN 'failed' ELSE 'queued' END,
+        SELECT id,$1,'content-asset.transcribe','transcription',CASE WHEN i<=50000 THEN 'failed' ELSE 'queued' END,
           'gpu-history-fixture' FROM generated RETURNING id
       )
       INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,finished_at,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
@@ -1971,7 +2004,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       async release(id) { released.add(id); return 'released'; },
     };
     const scenario = await startWorkflow(provider, undefined,
-      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true, assetIndexing: true });
     provider.controls.loseReceiptOnce = true;
     const read = () => root.query(`SELECT t.state,t.external_state,j.allocation_id,j.deadline_at,j.finished_at
       FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id WHERE t.id=$1`, [scenario.taskId]).then(result => result.rows[0]);
@@ -1994,6 +2027,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       expect(provider.accepted).toHaveLength(2);
     }, { timeout: 18_000, interval: 80 });
     expect((await read()).finished_at.getTime()).toBeLessThan(deadline.getTime());
+    expect(await transcriptIndexIntents(scenario.userId)).toEqual([]);
     expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
     await scenario.finish(next);
     await vi.waitFor(() => expect(released.size).toBe(started.size), { timeout: 10_000 });
@@ -2022,7 +2056,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       FROM funasr_jobs WHERE task_id=ANY($1::uuid[]) AND allocation_id IS NOT NULL AND finished_at IS NULL GROUP BY allocation_id`, [ids])).rows;
     try {
       await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at)
-        SELECT id,gen_random_uuid(),'content-asset.transcribe','content','queued','asr-five-instance-test',now()-interval '130 seconds'
+        SELECT id,gen_random_uuid(),'content-asset.transcribe','transcription','queued','asr-five-instance-test',now()-interval '130 seconds'
         FROM unnest($1::uuid[]) id`, [ids]);
       await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds)
         SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now()-interval '130 seconds',now(),10800
@@ -2543,7 +2577,7 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
     const funasr = await fakeCpuFunAsr(pool);
     funasr.controls.capacity = 2;
     funasr.controls.callbackBeforeReceipt = true;
-    const scenario = await startWorkflow(funasr, pool, { cap: 1 });
+    const scenario = await startWorkflow(funasr, pool, { cap: 1, assetIndexing: true });
     const second = await scenario.enqueue();
     await vi.waitFor(async () => {
       funasr.verify();
@@ -2591,6 +2625,7 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
       expect(await scenario.state(second.taskId)).toBe('failed');
     }, { timeout: 6000 });
     expect(funasr.calls.acknowledgments).toEqual([first.eventId, failed.eventId]);
+    expect(await transcriptIndexIntents(second.userId)).toEqual([]);
     expect((await root.query('SELECT event_id,error_code,delivery FROM funasr_jobs WHERE task_id=$1', [second.taskId])).rows).toEqual([
       { event_id: failed.eventId, error_code: 'FUNASR_TRANSCRIPTION_FAILED', delivery: 'poll' },
     ]);

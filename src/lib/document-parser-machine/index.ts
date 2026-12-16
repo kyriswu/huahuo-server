@@ -42,7 +42,15 @@ export class ParserExecutionError extends Error {
   }
 }
 export class ParserExecutionDeferred extends Error {
-  constructor(readonly phase:'admitting'|'external',readonly delayMs=60000){super('DOCUMENT_PARSER_DEFERRED');this.name='ParserExecutionDeferred';}
+  constructor(readonly phase:'admitting'|'external',readonly delayMs=60_000,
+    readonly admission?: { reason:'startup'|'capacity'; timeoutMs:number }) {
+    super('DOCUMENT_PARSER_DEFERRED');
+    this.name='ParserExecutionDeferred';
+  }
+  static waitingFor(reason: 'startup' | 'capacity' | 'queue-full', timeoutMs: number) {
+    const delay = reason === 'startup' ? 15_000 : reason === 'queue-full' ? 10_000 : 3_000;
+    return new ParserExecutionDeferred('admitting',delay,{reason:reason==='queue-full'?'capacity':reason,timeoutMs});
+  }
 }
 function identity(input: ParserRequest): string {
   if (!input.requestId.trim() || input.requestId.length > 256 || !/^[a-f0-9]{64}$/.test(input.fingerprint)) throw new ParserMachineError('DOCUMENT_PARSER_REQUEST_INVALID');
@@ -140,7 +148,7 @@ export class DocumentParserMachine {
     }
     throw new ParserMachineError('DOCUMENT_PARSER_STARTUP_TIMEOUT');
   }
-  private async context(signal: AbortSignal): Promise<ParserContext> {
+  async context(signal: AbortSignal): Promise<ParserContext> {
     const headers: Record<string, string> = this.config.apiToken ? { Authorization: `Bearer ${this.config.apiToken}` } : {};
     const traceId=currentTraceId();if(traceId)headers['X-Trace-Id']=traceId;
     return { baseUrl: await this.eci?.baseUrl() ?? this.config.baseUrl, signal, headers: Object.freeze(headers) };
@@ -191,7 +199,7 @@ export class DocumentParserMachine {
       while(true){
         const result=await this.state.recoverAdmission(id,owner,input.fingerprint);
         if(result!=='wait'){admissionResumed=result==='resumed';break;}
-        if(input.step)throw new ParserExecutionDeferred('admitting',3000);
+        if(input.step)throw ParserExecutionDeferred.waitingFor('capacity',this.config.queueTimeoutMs);
         if(Date.now()>=deadline)throw new ParserMachineError('DOCUMENT_PARSER_RESUME_TIMEOUT');
         await pause(this.config.pollMs,admissionSignal);
       }
@@ -214,7 +222,7 @@ export class DocumentParserMachine {
     try {
       const queueDeadline = Date.now() + this.config.queueTimeoutMs;
       while (!input.resume&&!admissionResumed&&!await this.state.claim(id, owner)) {
-        if(input.step)throw new ParserExecutionDeferred('admitting',3000);
+        if(input.step)throw ParserExecutionDeferred.waitingFor('capacity',this.config.queueTimeoutMs);
         assertNotAborted(admissionSignal);
         if (Date.now() >= queueDeadline) throw new ParserMachineError('DOCUMENT_PARSER_QUEUE_TIMEOUT');
         // Also reconcile a stop already underway, so a caller can work without a local timer.
@@ -223,7 +231,10 @@ export class DocumentParserMachine {
       }
       if(input.step&&input.resume){/* A persisted job is queried on its original service; never restart it to resume. */}
       else if(input.step){
-        if(!await this.online(id,owner,input.readiness!=='instance')||(input.readiness!=='instance'&&!await this.healthy(await this.context(admissionSignal))))throw new ParserExecutionDeferred('admitting',3000);
+        if(!await this.online(id,owner,input.readiness!=='instance')||(input.readiness!=='instance'&&!await this.healthy(await this.context(admissionSignal)))){
+          if(input.readiness==='instance')throw new ParserExecutionDeferred('admitting',3000);
+          throw ParserExecutionDeferred.waitingFor('startup',this.config.startupTimeoutMs);
+        }
       }else await this.ready(id, owner, admissionSignal,input.readiness==='instance');
       assertNotAborted(admissionSignal);
       await this.state.renew(id, owner);
@@ -302,7 +313,7 @@ export class DocumentParserMachine {
     } finally { await this.state.unlock(token); }
   }
 
-  /** Internal reconciliation ONLY after an authoritative parser/task result proves completion. */
+  /** The caller owns the task fence and has closed this exact request. */
   async acknowledgeSettled(input: ParserRequest): Promise<void> { await this.state.resolve(identity(input), input.fingerprint); }
 }
 

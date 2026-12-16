@@ -89,7 +89,7 @@ export class BasicPositioning {
         [id, scope.userId, input.questionnaireVersion, input.businessMode, JSON.stringify(input), taskId, String(revision), schemaVersion]);
         const inputId = await createPositioningInput(tx, scope, id);
         await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts)
-          VALUES ($1,$2,$3,'ai',$4,'queued',$5,$6)`,
+          VALUES ($1,$2,$3,'generation',$4,'queued',$5,$6)`,
         [taskId, scope.userId, positioningKind, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts()]);
         await enqueueIntent(tx, taskId);
         await event(tx, taskId);

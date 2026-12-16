@@ -7,13 +7,13 @@ import type {AppConfig} from '../../config/config.js';
 import {createDocumentParserMachine,ParserExecutionDeferred,ParserMachineError,type ParserContext,type ParserRequest,type MachineObservation} from '../../lib/document-parser-machine/index.js';
 import {DomainError,lock,transaction} from '../identity/store.js';
 import {documentAckNode,nodeConfig,nodeFromRow,type Capability,type ProcessingNode} from './model.js';
-import {DocumentAckNodePoolStore} from './document-ack.js';
+import {DocumentAckNodePoolStore,reserveReadyDocumentNode} from './document-ack.js';
 import {defaultDocumentApi} from '../../config/document-extraction.js';
 import {assertSuperadmin,type AdminScope} from '../admin/service.js';
 type Runtime=ReturnType<typeof createDocumentParserMachine>;
 type Factory=(config:ReturnType<typeof nodeConfig>)=>Runtime;
 export type NodeObservation=MachineObservation&{checkedAt:string};
-const routing=(node:ProcessingNode)=>canonical({...node,name:'',revision:0,capabilities:[...node.capabilities].sort(),eciFallback:node.eciFallback??null});
+const routing=(node:ProcessingNode)=>canonical({...node,name:'',revision:0,estimateSeconds:null,capabilities:[...node.capabilities].sort(),eciFallback:node.eciFallback??null});
 const lifecycleRouting=(node:ProcessingNode)=>routing({...node,documentApi:defaultDocumentApi()});
 interface BindOptions {
  recoverAdmission?: boolean | undefined;
@@ -21,6 +21,7 @@ interface BindOptions {
  nodeId?: string | undefined;
  powerOnly?: boolean;
  taskId?: string | undefined;
+ fenceBind?: (tx: pg.PoolClient) => Promise<unknown>;
 }
 
 export class ProcessingNodes {
@@ -65,15 +66,18 @@ export class ProcessingNodes {
   try{await entry.connected;return entry.runtime;}catch(error){if(this.runtimes.get(node.id)===entry)this.runtimes.delete(node.id);await entry.runtime.close().catch(()=>undefined);throw error;}
  }
  async bind(requestId:string,capability:Capability,options:BindOptions={}):Promise<ProcessingNode>{
-  const {recoverAdmission,retryFrom,nodeId,powerOnly,taskId}=options;
+  const {recoverAdmission,retryFrom,nodeId,powerOnly,taskId,fenceBind}=options;
   if(!this.config.processingNodes.enabled)throw new DomainError(503,'PROCESSING_NODE_UNAVAILABLE');
   if(powerOnly&&!this.config.processingNodes.cloudControlEnabled)throw new DomainError(503,'PROCESSING_NODE_CLOUD_CONTROL_DISABLED');
   if(!requestId||requestId.length>256||!['document','audio'].includes(capability))throw new DomainError(400,'PROCESSING_ASSIGNMENT_INVALID');
-  return transaction(this.pool,async tx=>{
-   // The pending task and the bound assignment exchange ownership in one commit.
+  const binding=await transaction(this.pool,async tx=>{
    // Take the task row before the processing-node lock, as in the cancellation flow.
-   if(taskId)await tx.query('UPDATE tasks SET pending_document_node_id=NULL WHERE id=$1 AND pending_document_node_id IS NOT NULL',[taskId]);
+   if(fenceBind)await fenceBind(tx);
    await lock(tx,'processing-nodes');
+   const clearPending = async () => {
+    if(taskId)await tx.query('UPDATE tasks SET pending_document_node_id=NULL WHERE id=$1 AND pending_document_node_id IS NOT NULL',[taskId]);
+   };
+   const ack=capability==='document'?configuredDocumentAck(this.config.processingNodes):undefined;
    const old=(await tx.query('SELECT * FROM processing_node_assignments WHERE request_id=$1',[requestId])).rows[0];
    if(old){
     if(old.capability!==capability)throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
@@ -81,24 +85,56 @@ export class ProcessingNodes {
      if(!recoverAdmission)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
      const current=await this.currentNode(tx,old.node_id);
      if(!current||routing(current)!==routing(old.snapshot))throw new DomainError(409,'PROCESSING_NODE_CONFIGURATION_CHANGED');
-     await tx.query('UPDATE processing_node_assignments SET settled=false,settled_at=NULL WHERE request_id=$1',[requestId]);
+     if(taskId&&current.ackPool&&ack?.elastic){
+      const store=new DocumentAckNodePoolStore(this.pool,current.ackPool,current.id);
+      const unready=ParserExecutionDeferred.waitingFor('startup',current.startupSeconds*1000);
+      const full=ParserExecutionDeferred.waitingFor('capacity',current.queueSeconds*1000);
+      if(!await store.tryLockTransaction(tx))throw full;
+      const state=await store.read(tx);
+      if(!state.readyAt||state.desiredOperation!==null)throw unready;
+      if((await store.reserved(tx,current.concurrency)).length>=current.concurrency)throw full;
+      await store.markBusy(tx);
+     }
+     await tx.query('UPDATE processing_node_assignments SET started=false,settled=false,settled_at=NULL WHERE request_id=$1',[requestId]);
     }
+    await clearPending();
     return old.snapshot as ProcessingNode;
    }
-   const ackNode=capability==='document'?this.ackDocumentNode():undefined;
    let node:ProcessingNode;
+   let estimateSeconds:number|undefined;
+   let previousNode: ProcessingNode|undefined;
    if(retryFrom){
     const previous=(await tx.query('SELECT * FROM processing_node_assignments WHERE request_id=$1',[retryFrom])).rows[0];
-    if(!previous?.settled||previous.capability!==capability)throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
-    const current=await this.currentNode(tx,previous.node_id);
-    if(!current||lifecycleRouting(current)!==lifecycleRouting(previous.snapshot))throw new DomainError(409,'PROCESSING_NODE_CONFIGURATION_CHANGED');
-    node=previous.snapshot as ProcessingNode;
+    if(previous){
+     if(!previous.settled||previous.capability!==capability)throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
+     const current=await this.currentNode(tx,previous.node_id);
+     if(!current||lifecycleRouting(current)!==lifecycleRouting(previous.snapshot))throw new DomainError(409,'PROCESSING_NODE_CONFIGURATION_CHANGED');
+     previousNode=previous.snapshot as ProcessingNode;
+    }else{
+     // A queued attempt can fail before it ever reserved a slot. POST always has a prepared callback receipt.
+     if(!ack?.elastic||!taskId||!retryFrom.startsWith(`${taskId}:parse:`)||
+      (await tx.query('SELECT 1 FROM document_parse_callbacks WHERE request_id=$1',[retryFrom])).rowCount)
+      throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
+    }
+   }
+   if(taskId&&!nodeId&&ack?.elastic&&(!previousNode||previousNode.ackPool)){
+    // Register chat, retries and older work at the same entry point as ordinary document tasks.
+    await tx.query('UPDATE tasks SET pending_document_node_id=$2 WHERE id=$1 AND pending_document_node_id IS DISTINCT FROM $2',
+     [taskId,ack.nodeId]);
+    try{
+     ({node,estimateSeconds}=await reserveReadyDocumentNode(this.pool,tx,ack,taskId));
+    }catch(error){
+     if(error instanceof ParserExecutionDeferred)return error; // Keep the pending marker on commit.
+     throw error;
+    }
+   }else if(previousNode){
+    node=previousNode;
    }else if(nodeId){
     const current=await this.currentNode(tx,nodeId);
     if(!current)throw new DomainError(404,'PROCESSING_NODE_NOT_FOUND');node=current;
     if(!node.capabilities.includes(capability))throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
-   }else if(ackNode){
-    node=ackNode;
+   }else if(ack){
+    node=documentAckNode(ack);
    }else{
    const row=(await tx.query(`SELECT n.* FROM processing_nodes n
     WHERE n.config @> jsonb_build_object('capabilities',jsonb_build_array($1::text))
@@ -108,12 +144,19 @@ export class ProcessingNodes {
    node=nodeFromRow(row);
    }
    nodeConfig(node,this.config.processingNodes,!powerOnly);
-   await tx.query('INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot) VALUES($1,$2,$3,$4)',[requestId,node.id,capability,JSON.stringify(node)]);
+   // The pending task and the bound assignment exchange ownership in one commit.
+   await tx.query('INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot) VALUES($1,$2,$3,$4)',
+    [requestId,node.id,capability,JSON.stringify({...node,estimateSeconds})]);
+   await clearPending();
    return node;
   });
+  if(binding instanceof ParserExecutionDeferred)throw binding;
+  return binding;
  }
  private async currentNode(tx:pg.PoolClient,id:string){
-  const ack=this.ackDocumentNode();if(ack?.id===id)return ack;
+  const ack=configuredDocumentAck(this.config.processingNodes);
+  if(ack?.nodeId===id)return documentAckNode(ack);
+  if(ack?.elastic?.node.nodeId===id)return documentAckNode(ack.elastic.node);
   const row=(await tx.query('SELECT * FROM processing_nodes WHERE id=$1',[id])).rows[0];
   return row?nodeFromRow(row):undefined;
  }
@@ -122,7 +165,11 @@ export class ProcessingNodes {
   if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');if(row.settled)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');return row.snapshot as ProcessingNode;
  }
  async settle(requestId:string){await this.pool.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[requestId]);}
- async withNode<T>(capability:Capability,input:ParserRequest&{retryFrom?:string;nodeId?:string;taskId?:string},execute:(context:ParserContext,node:ProcessingNode)=>Promise<T>):Promise<T>{
+ async markStarted(requestId:string, db:Pick<pg.PoolClient,'query'>=this.pool){
+  const result=await db.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1 AND NOT settled',[requestId]);
+  if(result.rowCount!==1)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');
+ }
+ async withNode<T>(capability:Capability,input:ParserRequest&BindOptions,execute:(context:ParserContext,node:ProcessingNode)=>Promise<T>):Promise<T>{
   const powerOnly=input.readiness==='instance';
   if(powerOnly&&!this.config.processingNodes.cloudControlEnabled)throw new DomainError(503,'PROCESSING_NODE_CLOUD_CONTROL_DISABLED');
   const node=input.resume?await this.assigned(input.requestId):await this.bind(input.requestId,capability,{...input,powerOnly});
@@ -130,16 +177,30 @@ export class ProcessingNodes {
   if(node.ackPool&&!input.resume)await this.waitForAck(node,input);
   const runtime=await this.runtime(node,!powerOnly);
   try{
-   // Lost Redis must not erase durable remote occupancy or turn an uncertain old run into a new POST.
-   const count=Number((await this.pool.query('SELECT count(*) AS n FROM processing_node_assignments WHERE node_id=$1 AND NOT settled AND started AND request_id<>$2',[node.id,input.requestId])).rows[0].n);
-   const state=await runtime.machine.state.status();
-   const own=(await this.pool.query('SELECT started FROM processing_node_assignments WHERE request_id=$1',[input.requestId])).rows[0];
-   if(!state&&own?.started)throw new DomainError(503,'PROCESSING_NODE_COORDINATION_UNCERTAIN');
-   if(count>(state?.active??0)+(state?.queued??0))throw new DomainError(503,'PROCESSING_NODE_COORDINATION_UNCERTAIN');
-   await this.pool.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1',[input.requestId]);
+   // Check actual request identities. A queue length can hide a lost active
+   // receipt or differ briefly while another request is being settled.
+   if(!input.resume){
+    const {rows}=await this.pool.query<{request_id:string}>(`SELECT request_id FROM processing_node_assignments
+     WHERE node_id=$1 AND NOT settled AND started AND (request_id<>$2 OR $3)`,
+     [node.id,input.requestId,!input.taskId]);
+    const ids=rows.map(({request_id})=>createHash('sha256').update(request_id).digest('hex'));
+    if(!await runtime.machine.state.tracksRequests(ids))throw new DomainError(503,'PROCESSING_NODE_COORDINATION_UNCERTAIN');
+   }
    return await runtime.machine.withDocumentParser(input,async context=>{
+    // Managed document tasks set this flag in the same transaction as POST intent.
+    if(!input.taskId)await this.markStarted(input.requestId);
     return execute(context,node);
    });
+  }
+  catch(error){
+   if(error instanceof ParserMachineError&&error.code==='DOCUMENT_PARSER_QUEUE_FULL'){
+    if(input.step){
+     if(powerOnly)throw new ParserExecutionDeferred('admitting',3000);
+     throw ParserExecutionDeferred.waitingFor('queue-full',node.queueSeconds*1000);
+    }
+    await this.settle(input.requestId);
+   }
+   throw error;
   }
   finally{
    // A missing Redis database is not evidence of completion. Require its settled receipt.
@@ -151,7 +212,9 @@ export class ProcessingNodes {
  private async waitForAck(node:ProcessingNode,input:ParserRequest){
   const store=new DocumentAckNodePoolStore(this.pool,node.ackPool!,node.id);
   if(input.step){
-   if(!await store.available())throw new ParserExecutionDeferred('admitting',3000);
+   const admission=await store.admission();
+   if(admission==='starting')throw ParserExecutionDeferred.waitingFor('startup',node.startupSeconds*1000);
+   if(admission==='contended')throw ParserExecutionDeferred.waitingFor('capacity',node.queueSeconds*1000);
    return;
   }
   const deadline=AbortSignal.timeout(node.startupSeconds*1000);
@@ -167,9 +230,10 @@ export class ProcessingNodes {
  async acknowledgeSettled(input:ParserRequest,db:Pick<pg.PoolClient,'query'>=this.pool){
   const row=(await db.query('SELECT settled,snapshot FROM processing_node_assignments WHERE request_id=$1',[input.requestId])).rows[0];if(row?.settled)return;
   if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');
-  const runtime=await this.runtime(row.snapshot as ProcessingNode,input.readiness!=='instance');
-  try{await runtime.machine.acknowledgeSettled(input);}catch(error){if(!['DOCUMENT_PARSER_LEASE_LOST','DOCUMENT_PARSER_NOT_UNCERTAIN'].includes((error as {code:string}).code))throw error;}
+  const runtime=await this.runtime(row.snapshot as ProcessingNode,false);
+  await runtime.machine.acknowledgeSettled(input);
   await db.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[input.requestId]);
+  return row.snapshot as ProcessingNode;
  }
  async startMonitors(onError:(error:unknown)=>void=()=>undefined){
   if(!this.config.processingNodes.cloudControlEnabled)return;

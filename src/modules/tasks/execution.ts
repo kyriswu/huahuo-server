@@ -32,7 +32,8 @@ export interface TaskFailure {
 
 export interface TaskBinding {
   run?: TaskHandler;
-  fail?: (attempt: Attempt, code: string, retryable: boolean, engine: TaskEngine) => Promise<boolean>;
+  /** Return undefined to use the default failure transition. */
+  fail?: (attempt: Attempt, code: string, retryable: boolean, engine: TaskEngine) => Promise<boolean | undefined>;
   afterFailedAttempt?: (tx: pg.PoolClient, task: TaskRow, failure: TaskFailure) => void | Promise<void>;
 }
 export type TaskResolver = (kind: string) => TaskBinding | undefined;

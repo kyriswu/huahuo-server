@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import type { AppConfig } from '../../config/config.js';
 import { DOCUMENT_CANONICAL_MAX_BYTES } from '../../config/document-extraction.js';
 import type { Attempt } from '../tasks/execution.js';
-import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
+import { handoffTaskTx, lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { StoragePort } from '../storage/port.js';
 import { transaction } from '../identity/store.js';
 import { digest as sha256 } from '../../lib/crypto.js';
@@ -42,14 +42,14 @@ async function readCanonicalBytes(stream: Readable): Promise<Uint8Array> {
 
 export class RagIngestionJobs {
   private readonly versions: RagIngestionRepository;
-  private readonly extractor:ManagedDocumentExtractor;
+  readonly extractor:ManagedDocumentExtractor;
   constructor(readonly pool: pg.Pool, readonly config: AppConfig, readonly storage: StoragePort, private readonly dependencies:{analyze?:typeof analyzeDocumentStructure;kb?:KbDependencies}={}) {
     this.versions = new RagIngestionRepository(pool,config);
     this.extractor=new ManagedDocumentExtractor(pool,config,storage);
   }
   async close(): Promise<void> {await this.extractor.close();}
 
-  async execute(attempt: Attempt): Promise<{ digest: string; bytes: number }> {
+  async execute(attempt: Attempt): Promise<{ digest: string; bytes: number } | boolean> {
     const input = (await this.pool.query('SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id=$3', [attempt.task.input_id, attempt.task.user_id, attempt.task.workspace_id])).rows[0];
     if (!input) throw new RagJobError('RAG_INPUT_UNAVAILABLE', 'RAG task input is unavailable', false);
     let versionId: string;
@@ -63,8 +63,10 @@ export class RagIngestionJobs {
     }
     if(version.task_id!==attempt.task.id)throw new RagJobError('RAG_STALE_ATTEMPT','Source task changed');
     if(version.deleted_at||(!version.active&&version.status!=='SUCCEEDED')){
-      const parser=(version.processing_snapshot as FileProcessingSnapshot|null)?.parser;
-      if(parser&&await this.extractor.pending(attempt))await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},parser,async()=>{throw new ManagedExtractionError('DOCUMENT_EXTRACTION_STALE_ATTEMPT');});
+      if(await this.extractor.pending(attempt)){
+        if(version.deleted_at)throw new RagJobError('RAG_INGESTION_NOT_FOUND','Document was deleted');
+        throw supersededVersion();
+      }
       await this.cleanupVersion(attempt,version.id);
       if(!version.deleted_at)throw supersededVersion();
       return {digest:version.content_hash??version.id,bytes:0};
@@ -80,20 +82,24 @@ export class RagIngestionJobs {
       if(attemptCount>version.attempt_count)await this.updateStage(attempt,version.id,{attempt_count:attemptCount,last_attempt_at:new Date()});
       const snapshot = version.processing_snapshot as FileProcessingSnapshot | null;
       if(!snapshot || snapshot.version!=='file-processing' || snapshot.keyword?.mode!=='keyword')throw new RagJobError('RAG_PROFILE_UNAVAILABLE','Processing snapshot is unavailable');
-      let canonical:string;
-      let canonicalHash:string;
-      const storedBytes=Number(version.source_size??0);
-      if(version.canonical_content_uri&&version.content_hash){
-        await this.extractor.acknowledgeCompleted(attempt);
-        canonical=await this.loadCanonical(version.canonical_content_uri,version.content_hash);
-        canonicalHash=version.content_hash;
-      }else{
+      if(attempt.task.queue==='extraction'){
         if(!snapshot.parser)throw new RagJobError('DOCUMENT_EXTRACTION_SNAPSHOT_INVALID','Document parser snapshot is unavailable');
         await this.mark(attempt,version.id,'PARSING');
-        const saved=await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},snapshot.parser,
-          async(tx,result)=>this.saveExtraction(tx,attempt,version,result));
-        canonical=saved.content;canonicalHash=saved.contentHash;await this.mark(attempt,version.id,'PARSED');
+        await this.extractor.parse(attempt,{url:version.source_url,fileName:version.source_file_name,mimeType:version.source_mime_type},snapshot.parser,
+          async(tx,result)=>{
+            await this.saveExtraction(tx,attempt,version,result);
+            await this.writeStage(tx,version.id,{status:'PARSED',current_stage:'PARSED'});
+            await handoffTaskTx(tx,attempt,'indexing');
+          });
+        attempt.stepOutcome='deferred';
+        return false;
       }
+      if(!version.canonical_content_uri||!version.content_hash)
+        throw new RagJobError('RAG_CANONICAL_UNAVAILABLE','Parsed document is unavailable',false);
+      await this.extractor.acknowledgeCompleted(attempt);
+      const canonicalHash=version.content_hash;
+      const canonical=await this.loadCanonical(version.canonical_content_uri,canonicalHash);
+      const storedBytes=Number(version.source_size??0);
       await this.mark(attempt,version.id,'SEGMENTING');
       const latest=await this.versions.byId(version.id,version.user_id,version.workspace_id);
       if(latest?.toc_status!=='ready'){

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261214-chat-attachment-steps",
-  "baseRevision": "170cb56107d9544b7577a6b02db165caf618082e",
+  "baseRevision": "e5c8477adff920b35c9c77e5baa6294ec1379016",
   "services": [
     "worker",
     "scheduler",
@@ -10,8 +10,8 @@
   ],
   "database": {
     "migrations": [
-      "0052_chat_attachment_questions.sql",
-      "0053_chat_execution_steps.sql"
+      "0056_chat_attachment_questions.sql",
+      "0057_chat_execution_steps.sql"
     ],
     "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
     "compatibilityEvidence": {
@@ -19,7 +19,7 @@
     },
     "dataChange": {
       "mode": "none",
-      "reason": "聊天附件提问放宽输入约束，步骤快照使用可空列。资产分栏沿用已有正文、修订和任务数据，无需回填。"
+      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。既有聊天和文档均无需回填。"
     }
   },
   "configuration": {
@@ -40,12 +40,12 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "资产详情只返回正文和分栏目录，旧 App 依赖 parts 内的正文与版本。API 和 Worker 同步更新聊天、洞察重试、图片处理及原音失效处理。聊天增量迁移覆盖四个数据库运行角色，H5 不变。",
-    "steps": "核对已部署版本和迁移账本，协调 App 切换并排空受影响请求。依次执行 0052、0053，核对聊天约束、索引和列权限。按 Worker、Scheduler、API、Admin 顺序更新，检查分栏读取、图片解读、洞察重试、原音失效结案及聊天回读。",
-    "recovery": "暂停新附件提问和分栏切换，保留迁移、资产、聊天和任务数据。核对各角色镜像与在途任务，使用兼容当前数据库和客户端的版本恢复。",
+    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。Worker 按归属和版本读取 OSS 文档并提交 ACK Docling，API 校验回执和图片。两份聊天迁移覆盖四个数据库运行角色，H5 不变。",
+    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。依次执行 0056、0057，核对聊天约束、索引和列权限。按 Worker、Scheduler、API、Admin 顺序更新，验证聊天附件与步骤回读、PDF 导入和图片签名。",
+    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对在途解析请求和各角色镜像，使用兼容当前数据库和客户端的版本恢复。",
     "pendingPrerequisites": [
       "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",
-      "确认 App 已适配分栏接口并协调切换窗口。"
+      "确认客户端已适配聊天附件和执行步骤，协调切换窗口。"
     ]
   },
   "smoke": "health"

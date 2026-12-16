@@ -133,7 +133,7 @@ export class ChatService {
         await tx.query(`UPDATE chat_conversations SET next_turn=next_turn+1,updated_at=clock_timestamp(),
           title=CASE WHEN next_turn=1 AND NOT title_edited THEN left($2,48) ELSE title END WHERE id=$1`, [conversationId, text ?? fileName]);
         await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts)
-          VALUES ($1,$2,$3,'ai','queued',$4,2)`, [runId, scope.userId, chatKind, resolveTraceId(scope.traceId)]);
+          VALUES ($1,$2,$3,'generation','queued',$4,2)`, [runId, scope.userId, chatKind, resolveTraceId(scope.traceId)]);
         await enqueueIntent(tx, runId);
         await event(tx, runId);
         return { conversationId, runId, messageId };

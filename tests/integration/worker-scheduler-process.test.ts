@@ -94,11 +94,11 @@ describe.skipIf(!enabled)('isolated Worker and Scheduler process acceptance',()=
     const migration=loadTestConfig('migrate',{DATABASE_URL:postgres});
     await migrate(migration); root=poolFor(migration);
     original=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
-    await root.query(`UPDATE runtime_configuration SET "values"="values" || '{"tasks.concurrency.content":1}'::jsonb,
+    await root.query(`UPDATE runtime_configuration SET "values"="values" || '{"tasks.concurrency.indexing":1}'::jsonb,
       revision=revision+1 WHERE singleton=true`);
     baseEnv={...testJwtEnv,APP_ENV:'test',APP_TOKEN_SECRET:'worker-process-fixture-'.repeat(3),
       APP_PUBLIC_BASE_URL:'http://127.0.0.1:3000',REDIS_QUEUE_URL:redis,REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,
-      WORKER_QUEUES:'content',TASK_LEASE_MS:String(lease),SCHEDULER_INTERVAL_MS:'100',
+      WORKER_QUEUES:'indexing',TASK_LEASE_MS:String(lease),SCHEDULER_INTERVAL_MS:'100',
       METRICS_ENABLED:'false',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'false',
       RAG_PROVIDER_MODE:'disabled',BILLING_MODE:'development',ENABLE_DEMO_TASKS:'true',DATABASE_POOL_MAX:'4'};
   },20000);
@@ -297,7 +297,7 @@ describe.skipIf(!enabled)('isolated Worker and Scheduler process acceptance',()=
         expect(old.barrier()).toMatchObject({stage,delivery:{task_id:task.id}});
         return old.barrier()!;
       });
-      const id=marker.delivery.id,queue=h.publisher.queues.get('content')!;
+      const id=marker.delivery.id,queue=h.publisher.queues.get('indexing')!;
       const outbox=async()=>(await root.query('SELECT status,attempts,lease_owner FROM task_outbox WHERE id=$1',[id])).rows[0];
       expect(await outbox()).toMatchObject({status:'delivering',attempts:1,lease_owner:old.owner});
       expect(Boolean(await queue.getJob(id))).toBe(stage==='after');

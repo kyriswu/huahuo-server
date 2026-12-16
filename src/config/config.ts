@@ -1,6 +1,5 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
-import type { QueueName } from '../modules/tasks/model.js';
-import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
+import { defaultTaskConcurrency, queues, type QueueName } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
@@ -51,6 +50,10 @@ export interface AppConfig {
   appPublicBaseUrl: string;
   apiServiceBaseUrl?: string;
   agentBaseUrl?: string;
+  assetGraphEnabled?: boolean;
+  assetGraphCompute?: boolean;
+  assetGraphDailyTokens?: number;
+  assetGraphUserDailyTokens?: number;
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
@@ -69,6 +72,7 @@ export interface MilvusConfig {
   tls: boolean;
   createIfMissing: boolean;
   searchConcurrency: number;
+  workerConcurrency?: number;
   denseCandidates: number;
   bm25Candidates: number;
   hybridCandidates: number;
@@ -235,14 +239,16 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   if (!['fatal','error','warn','info','debug','trace','silent'].includes(logLevel)) fail('LOG_LEVEL');
   const queuePrefix=env.REDIS_KEY_PREFIX??'huahuo-dev';
   if(!/^[a-zA-Z0-9_-]{1,64}$/.test(queuePrefix))fail('REDIS_KEY_PREFIX');
-  const workerQueues=(env.WORKER_QUEUES??'content,ai,commercial,maintenance').split(',') as QueueName[];
-  if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!['content','ai','commercial','maintenance'].includes(q)))fail('WORKER_QUEUES');
+  const workerQueues=(env.WORKER_QUEUES??queues.join(',')).split(',') as QueueName[];
+  if(!workerQueues.length||new Set(workerQueues).size!==workerQueues.length||workerQueues.some(q=>!queues.includes(q)))fail('WORKER_QUEUES');
   if(env.ENABLE_DEMO_TASKS==='true'&&appEnv==='production')fail('ENABLE_DEMO_TASKS');
   if(env.TEST_TASK_DELAY_MS&&appEnv!=='test')fail('TEST_TASK_DELAY_MS');
   const processingNodes = loadProcessingNodesConfig(env);
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
+  if (documentAck?.elastic && ackAudio && documentAck.elastic.node.nodePoolId === ackAudio.nodePoolId)
+    fail('PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID');
   if (documentAck && funAsr?.role === 'worker' && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId) {
     if (documentAck.regionId !== ackAudio.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
     if (documentAck.clusterId !== ackAudio.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
@@ -259,6 +265,10 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
+    assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
+    assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
+    assetGraphDailyTokens: integer('ASSET_GRAPH_DAILY_TOKENS',2_000_000,6528,1_000_000_000),
+    assetGraphUserDailyTokens: integer('ASSET_GRAPH_USER_DAILY_TOKENS',120_000,6528,1_000_000_000),
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),
@@ -275,7 +285,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     ssl: sslMode === 'verify-full' ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
     statementTimeout: integer('DATABASE_STATEMENT_TIMEOUT_MS', role === 'migrate' ? 30000 : 5000, 100, 60000),
     redisCacheUrl: role === 'migrate' ? '' : url('REDIS_CACHE_URL', ['redis:', 'rediss:']),
-    redisQueueUrl: role === 'migrate' ? '' : url('REDIS_QUEUE_URL', ['redis:', 'rediss:']),
+    redisQueueUrl: role === 'migrate' && !env.REDIS_QUEUE_URL ? '' : url('REDIS_QUEUE_URL', ['redis:', 'rediss:']),
     schemaMinVersion: integer('DB_SCHEMA_MIN_VERSION', 1, 1, 99999), instanceId: randomUUID(), logLevel,
     connectDeadlineMs: integer('DATABASE_CONNECT_DEADLINE_MS', 60000, 1000, 120000),
     migrationLockTimeoutMs: integer('MIGRATION_LOCK_TIMEOUT_MS', 10000, 100, 60000),
@@ -310,6 +320,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       tls: milvusTls,
       createIfMissing: bool('MILVUS_CREATE_IF_MISSING', false),
       searchConcurrency: 50,
+      workerConcurrency: 8,
       denseCandidates: 20,
       bm25Candidates: 20,
       hybridCandidates: 30,

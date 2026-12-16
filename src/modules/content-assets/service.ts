@@ -3,6 +3,8 @@ import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, pendingFileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
+import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
@@ -20,6 +22,7 @@ import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
 import {resolveTraceId} from '../../lib/trace.js';
 import {tagGraph,type GraphQuery} from './tag-graph.js';
+import { readAssetGraph, type GraphQuery as AssetGraphQuery } from '../asset-graph/query.js';
 import type pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
 import { DomainError, assertScope, transaction, type TaskScope, type Scope } from '../identity/store.js';
@@ -109,7 +112,7 @@ const parts = Object.keys(contentAssetPartTitles);
 function checkPart(part:string):asserts part is Part{if(!parts.includes(part))throw new DomainError(400,'CONTENT_ASSET_PART_INVALID');}
 function checkContentAssetParts(values:Record<string,string>,mode:'create'|'update'|'input'='update'):void{
  for(const [part,text] of Object.entries(values)){
-  checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:500000;
+  checkPart(part);const limit=mode==='input'?EDITABLE_MARKDOWN_MAX_CHARS:mode==='create'&&part!=='raw'?200000:CONTENT_ASSET_PART_MAX_CHARS;
   if(text.length<=limit)continue;
   let chars=0;
   for(let offset=0;offset<text.length;offset+=text.codePointAt(offset)!>0xffff?2:1)
@@ -121,7 +124,11 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
   private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
- private async indexContentAsset(tx:pg.PoolClient,scope:TaskScope,contentAssetId:string){if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleOwned(tx,scope,contentAssetId);}
+ private async indexContentAsset(tx: pg.PoolClient, scope: Pick<Scope, 'userId' | 'traceId'>, contentAssetId: string) {
+  if (this.config?.kb.contentAssetEnabled) {
+   await new ContentAssetIndexService(this.pool, this.config).scheduleOwned(tx, scope, contentAssetId);
+  }
+ }
  // Serialize placements with folder tree changes. ContentAsset mutations may share the
  // fence so independent account/resource and contentAsset row locks retain their order.
  private async lockTree(tx:pg.PoolClient,userId:string,shared=false){await tx.query(`SELECT ${shared?'pg_advisory_xact_lock_shared':'pg_advisory_xact_lock'}(hashtextextended($1,0))`,[`asset-tree:${userId}`]);}
@@ -469,8 +476,8 @@ export class ContentAssetService {
    const rawRevision = randomUUID();
    await tx.query(`UPDATE content_asset_parts SET part_revision_id=$2,revision=revision+1,content_markdown=$3,
     content_sha256=$4,updated_at=now() WHERE content_asset_id=$1 AND part='raw'`,[id,rawRevision,text,sha(text)]);
+   await this.indexContentAsset(tx, scope, id);
    if (asset.initial_outline_pending) await enqueueInitialOutline(tx,scope,id,rawRevision,text);
-   await this.indexContentAsset(tx,scope,id);
   }
   await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
   return true;
@@ -559,10 +566,10 @@ export class ContentAssetService {
    await advanceContentCursor(tx,scope.userId,'content_asset',id,'created',false,rid,1,null,null);
    if (photos.length) {
     await enqueueImageInterpretation(tx,scope,id,rid,rawRevisionId,photos.map(photo=>photo.resourceId));
-   } else if (initialOutline && canonicalParts.raw?.trim()) {
-    await enqueueInitialOutline(tx,scope,id,rawRevisionId,canonicalParts.raw);
-   } else if (initialOutline && assetKind==='file') {
-    await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config);
+   } else if (initialOutline) {
+    const hasRaw = Boolean(raw.trim());
+    const parsing = assetKind==='file' && await enqueueOriginalExtraction(tx,scope,id,rawRevisionId,this.config,{parseOnlyFormats:hasRaw});
+    if (!parsing && hasRaw) await enqueueInitialOutline(tx,scope,id,rawRevisionId,raw);
    }
    const originalAudio = assetKind === 'audio' && contentStatus === 'draft' && (processingMode === 'auto' || (!processingMode && this.audioTranscription))
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
@@ -624,8 +631,21 @@ export class ContentAssetService {
    if (error instanceof DomainError && error.code==='CONTENT_ASSET_CONTENT_TOO_LARGE') return 'failed';
    throw error;
   }
-  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
-  if (!photo) await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
+  let writeEventId:string|undefined;
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
+    eventId=>{writeEventId=eventId;});
+  if (!photo && isParseOnlyDocument(current.fileName)) {
+   await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
+   if (this.config?.assetGraphEnabled) {
+    // A normal body write already has an event. Identical prefilled text needs a parser receipt of its own.
+    const eventId=writeEventId ?? (await advanceContentCursor(tx,scope.userId,'content_asset',input.assetId,'updated',false,
+      saved.contentAssetRevisionId,null,null,null)).eventId;
+    await markGraphSource(tx,scope,eventId,{part:'raw',revision:saved.parts.raw!.partRevisionId,
+      resource:current.resourceId,objectVersion:current.objectVersion});
+   }
+  } else if (!photo) {
+   await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
+  }
   return 'succeeded';
  }
  async updateContentAsset(scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string,key:string){
@@ -681,7 +701,7 @@ export class ContentAssetService {
   return this.updateAssetInTransaction(tx,scope,id,{parts:{outline:run.result_text}},ifMatch,undefined,
    {runId:run.id,rawRevision:run.source_revision,outlineRevision});
  }
- private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,edit:{key:string}|undefined,selection?:{runId:string;rawRevision:string;outlineRevision?:string|null}){
+ private async updateAssetInTransaction(tx:pg.PoolClient,scope:Scope,id:string,input:{title?:string;folderId?:string|null;parts?:Record<string,string>;resourceRefs?:ContentAssetResourceRef[]},ifMatch:string|undefined,edit:{key:string}|undefined,selection?:{runId:string;rawRevision:string;outlineRevision?:string|null},onWriteEvent?:(id:string)=>void){
    await this.lockTree(tx,scope.userId,true);
    checkContentAssetParts(input.parts??{},'input');
    // Existing image pins can survive a partial body edit. Serialize their writes
@@ -758,8 +778,10 @@ export class ContentAssetService {
     const v=Number(asset.content_asset_revision)+1,rid=randomUUID();
     await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,updated_at=now() WHERE content_asset_id=$1',
      [id,title,v,rid,etag(id,v),folderId,selectedRunId]);
+    let adoptedRevision: string | undefined;
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
+     if (selection && part==='outline') adoptedRevision=partRevisionId;
      if (part==='raw') rawRevision=partRevisionId;
      await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256,updated_at=now()',[partRevisionId,id,part,revision,text,sha(text)]);
      }
@@ -777,7 +799,12 @@ export class ContentAssetService {
        initial_outline_pending=CASE WHEN asset_kind='image' THEN false ELSE initial_outline_pending END
        WHERE content_asset_id=$1`,[id,contentStatus]);
     }
-    await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
+    const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
+    onWriteEvent?.(receipt.eventId);
+    if (adoptedRevision && selection && this.config?.assetGraphEnabled
+      && await acceptsGraphOutline(tx,scope.userId,id,asset.asset_kind)) {
+     await markGraphSource(tx,scope,receipt.eventId,{part:'outline',revision:adoptedRevision,run:selection.runId});
+    }
     if(rawChanged)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
     return this.contentAssetDto(tx,scope,id);
@@ -852,7 +879,7 @@ export class ContentAssetService {
   else if((await tx.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1 LIMIT 1',[id])).rowCount){
    const taskId=randomUUID(),inputId=randomUUID();
    await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[inputId,scope.userId,JSON.stringify({contentAssetId:id})]);
-   await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','content',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+   await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','indexing',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
    await enqueueIntent(tx,taskId);await event(tx,taskId);
   }
   return advanceContentCursor(tx,scope.userId,'content_asset',id,restore?'restored':'deleted',!restore,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
@@ -890,6 +917,14 @@ export class ContentAssetService {
  }
  async createContentAssetRelation(scope:Scope,id:string,input:{targetContentAssetId:string;relationType:string;rationale:string},key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.create',key,{id,...input},async()=>{if(!['references','supports','contradicts','related'].includes(input.relationType)||input.targetContentAssetId===id)throw new DomainError(400,'RELATION_INVALID');const ok=await tx.query("SELECT asset.content_asset_id FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",[[id,input.targetContentAssetId],scope.userId]);if(ok.rowCount!==2)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');const rid=randomUUID();await tx.query('INSERT INTO content_asset_relations(relation_id,user_id,source_content_asset_id,target_content_asset_id,relation_type,rationale,etag) VALUES($1,$2,$3,$4,$5,$6,$7)',[rid,scope.userId,id,input.targetContentAssetId,input.relationType,input.rationale,`"relation-${rid}-1"`]);return {relationId:rid,relationType:input.relationType,origin:'explicit',source:{contentAssetId:id,part:'raw'},target:{contentAssetId:input.targetContentAssetId,part:'raw'},rationale:input.rationale,version:1,etag:`"relation-${rid}-1"`};});});}
  async deleteContentAssetRelation(scope:Scope,rid:string,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.delete',key,{rid,ifMatch},async()=>{const r=await tx.query('DELETE FROM content_asset_relations WHERE relation_id=$1 AND user_id=$2 AND etag=$3 RETURNING relation_id,source_content_asset_id,target_content_asset_id',[rid,scope.userId,ifMatch]);if(!r.rowCount)throw new DomainError(412,'RELATION_REVISION_MISMATCH');return {eventId:randomUUID(),cursor:String((await tx.query('SELECT coalesce(next_cursor,0) c FROM account_content_state WHERE user_id=$1',[scope.userId])).rows[0]?.c??0),operationId:randomUUID(),occurredAt:new Date().toISOString(),objectKind:'content_asset_relation',objectId:rid,changeType:'deleted',tombstone:true,resourcePinDelta:{added:[],released:[]}};});});}
+ async assetGraph(scope:Scope,input:AssetGraphQuery){
+  return transaction(this.pool,async tx=>{
+   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+   await assertScope(tx,scope);
+   if(!this.config?.assetGraphEnabled)throw new DomainError(404,'ASSET_GRAPH_DISABLED');
+   return readAssetGraph(tx,scope.userId,input);
+  });
+ }
  async navigation(scope:Scope,map:string,input:GraphQuery={}){return transaction(this.pool,async tx=>{
   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await assertScope(tx,scope);
   return tagGraph(tx,scope.userId,map,input);

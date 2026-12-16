@@ -19,7 +19,7 @@ it('awaits file results from API internals on existing Worker concurrency withou
     APP_PUBLIC_BASE_URL:'http://127.0.0.1:3000',
     REDIS_QUEUE_URL:redis,REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_KEY_PREFIX:'audio-prepare-'+randomUUID(),
     STORAGE_DRIVER:'aliyun-oss',STORAGE_ALIYUN_OSS_ENDPOINT:'https://oss-cn-beijing.aliyuncs.com',STORAGE_ALIYUN_OSS_BUCKET:'fixture-audio',
-    PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'false',WORKER_QUEUES:'content'};
+    PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'false',WORKER_QUEUES:'transcription'};
   const config=loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
   const pool=poolFor(config),api=await buildApiServer({config:loadTestConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL})});
   let active=0,maxActive=0,release!:()=>void;

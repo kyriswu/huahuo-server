@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
+import { isParseOnlyDocument } from './file-formats.js';
 import { configuredDocumentAck } from '../../config/processing-nodes.js';
 import type { Scope } from '../identity/store.js';
 import { DomainError } from '../../lib/domain-error.js';
@@ -58,7 +59,7 @@ export async function enqueueImageInterpretation(tx: pg.PoolClient, scope: Scope
     sessionId:scope.sessionId,authMethod:scope.authMethod};
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id)
-    VALUES($1,$2,$3,'content','queued',$4,$5,$1)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts()]);
+    VALUES($1,$2,$3,'extraction','queued',$4,$5,$1)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts()]);
   await tx.query(`INSERT INTO content_jobs(task_id,content_asset_id,content_asset_revision_id,operation,provider)
     VALUES($1,$2,$3,'import','image-interpretation')`,[id,assetId,assetRevision]);
   await enqueueIntent(tx,id);
@@ -90,24 +91,25 @@ export async function pendingFileOriginal(db: Pick<pg.PoolClient,'query'>, userI
   return rows[0];
 }
 
-export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevision: string, config?: AppConfig, options: {previousId?:string} = {}) {
+export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevision: string, config?: AppConfig, options: {previousId?:string; parseOnlyFormats?:boolean} = {}): Promise<boolean> {
   const original = await pendingFileOriginal(tx,scope.userId,assetId,rawRevision);
-  if (!original || original.resourceId === options.previousId) return;
-  // These are the document formats accepted by the existing Docling parser.
-  if (/^(?:image|audio|video)\//iu.test(original.mimeType) || !/\.(?:pdf|docx|pptx|xlsx|txt|md|html?|csv)$/iu.test(original.fileName)) return;
+  if (!original || original.resourceId === options.previousId || /^(?:image|audio|video)\//iu.test(original.mimeType)) return false;
+  // Other Docling formats still prefer supplied text when it is available.
+  if (!isParseOnlyDocument(original.fileName) && (options.parseOnlyFormats || !/\.(?:txt|md|html?|csv)$/iu.test(original.fileName))) return false;
   const {resourceId,objectKey,objectVersion,fileName,mimeType} = original;
   const input: FileExtractionInput = {sessionId:scope.sessionId,authMethod:scope.authMethod,assetId,rawRevision,resourceId,objectKey,objectVersion,fileName,mimeType};
   const id = randomUUID();
   await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,scope.userId,JSON.stringify(input)]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
-    VALUES($1,$2,$3,'content','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
+    VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,[id,scope.userId,extractOriginalKind,scope.traceId,newTaskMaxAttempts(),
     config && configuredDocumentAck(config.processingNodes)?.nodeId]);
   await enqueueIntent(tx,id);
   await event(tx,id);
+  return true;
 }
 
 export class AssetFileExtractionJobs {
-  private readonly extractor: ManagedDocumentExtractor;
+  readonly extractor: ManagedDocumentExtractor;
   private readonly imageStorage: StorageService;
   private readonly images: ReturnType<typeof createImageInterpretations>;
   constructor(private readonly pool: pg.Pool, private readonly config: AppConfig, private readonly storage: StoragePort,

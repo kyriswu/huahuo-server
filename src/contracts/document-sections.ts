@@ -29,4 +29,5 @@ export const DocumentSectionSchema = Type.Object({
   offsetUnit: Type.Literal('utf16'),
   format: Type.Union([Type.Literal('markdown'), Type.Literal('text')]),
   content: Type.String(),
+  displayMarkdown: Type.Optional(Type.String({description:'本节的展示 Markdown。只在替换了已授权图片时返回，图片链接有效 15 分钟。'})),
 }, Strict);

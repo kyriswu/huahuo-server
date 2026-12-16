@@ -1,5 +1,4 @@
 import { extractAudio } from '../modules/tasks/audio-input.js';
-import { defaultTaskConcurrency } from '../modules/tasks/task-policy.js';
 import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../config/config.js';
 import { AudioPreparationClient } from '../modules/tasks/audio-preparation.js';
@@ -29,7 +28,8 @@ export async function runWorkerAudio(args: string[], signal: AbortSignal): Promi
   }
 
   let failed = false;
-  const parallel = defaultTaskConcurrency.content;
+  // This command runs local ffmpeg conversions without a Worker queue.
+  const parallel = 2;
   for (let start = 0; start < args.length && !signal.aborted; start += parallel * 2) {
     const batch: Promise<void>[] = [];
     for (let i = start; i < Math.min(start + parallel * 2, args.length); i += 2) {

@@ -28,7 +28,7 @@ function observation() {
 
 it('records the ordinary task cost through PostgreSQL, the Scheduler and the actual Worker', async () => {
   const env = { ...process.env, APP_ENV: 'test', APP_TOKEN_SECRET: 'worker-scheduler-fixture-'.repeat(3),
-    APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000', ENABLE_DEMO_TASKS: 'true', LOG_LEVEL: 'silent', WORKER_QUEUES: 'content', REDIS_KEY_PREFIX: 'work-sample-' + randomUUID() };
+    APP_PUBLIC_BASE_URL: 'http://127.0.0.1:3000', ENABLE_DEMO_TASKS: 'true', LOG_LEVEL: 'silent', WORKER_QUEUES: 'indexing', REDIS_KEY_PREFIX: 'work-sample-' + randomUUID() };
   const config = (role: 'api-server' | 'worker' | 'scheduler') => loadConfig(role,
     { ...env, DATABASE_URL: process.env[`TEST_DATABASE_${role === 'api-server' ? 'API' : role.toUpperCase()}_URL`] });
   const migrateConfig = loadConfig('migrate', { DATABASE_URL: migrationUrl });
@@ -81,7 +81,7 @@ it('records the ordinary task cost through PostgreSQL, the Scheduler and the act
   const scope = { userId, sessionId, traceId: randomUUID() };
   const average = async (metrics: ApplicationMetrics, stage: string) => {
     const histogram = (await metrics.registry.getMetricsAsJSON()).find(m => m.name === 'task_stage_duration_seconds');
-    const values = histogram?.values.filter(v => v.labels.queue === 'content' && v.labels.stage === stage) ?? [];
+    const values = histogram?.values.filter(v => v.labels.queue === 'indexing' && v.labels.stage === stage) ?? [];
     const size = values.find(v => 'metricName' in v && typeof v.metricName === 'string' && v.metricName.endsWith('_count'))?.value;
     const sum = values.find(v => 'metricName' in v && typeof v.metricName === 'string' && v.metricName.endsWith('_sum'))?.value;
     return size && sum !== undefined ? Math.round(1000_000 * sum / size) / 1000 : null;
