@@ -16,6 +16,20 @@ ROLES = ("worker", "scheduler", "api", "admin")
 
 
 class VerifierJobDiagnosticsTest(unittest.TestCase):
+    def test_reports_the_worker_outline_collection_check(self):
+        source = {"status": "passed", "stage": "config", "role": "worker",
+                  "automaticReleaseReady": True, "result": {"checkCount": 1, "assetOutlines": "accessible"}}
+        self.assertEqual(release.verify_result(source, True, "worker", "config"),
+                         "declared_checks=1, asset_outlines=accessible")
+
+    def test_preserves_worker_outline_collection_failure_reason(self):
+        for reason in ("ASSET_OUTLINES_MISSING", "ASSET_OUTLINES_UNAVAILABLE"):
+            with self.subTest(reason=reason):
+                source = {"status": "failed", "code": "RELEASE_" + reason}
+                with self.assertRaises(release.VerificationError) as failure:
+                    release.verify_result(source, False, "worker", "config")
+                self.assertEqual(failure.exception.reason, reason)
+
     def test_reports_cpu_shortage_even_after_the_deadline_removes_the_pod(self):
         job = "job/huahuo-verify-worker-config-test"
         conditions = [{ "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
