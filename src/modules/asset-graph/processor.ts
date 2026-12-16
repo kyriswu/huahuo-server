@@ -5,7 +5,7 @@ import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { acceptsGraphOutline, originalSql, type GraphSource } from '../content-assets/graph-source.js';
 import { snapshotForSource } from '../kb/profile.js';
-import { documentRecallFilter, readDocumentMatches } from './document-candidates.js';
+import { documentRecallFilter, readDocumentMatches, readOutlineMatches, type GraphMatch } from './candidates.js';
 import { extractPhrases, graphGenerator, selectCandidates, type GraphSearch } from './matcher.js';
 type Receipt = {
   event_id: string;
@@ -19,16 +19,9 @@ type Receipt = {
 type Claim = Receipt & {
   lease: string;
 };
-type Candidate = {
-  asset_id: string;
-  phrases: string[];
-  source_revision: string;
-  resource_id: string | null;
-};
 const documentSourceChars = 50_000;
 const ready = `e.graph_due_at<=now()
  AND NOT EXISTS(SELECT 1 FROM asset_graph_accounts g WHERE g.user_id=e.user_id AND g.lease_until>now())`;
-const ids = (list: string[]) => list.filter(id => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/iu.test(id));
 async function verifySession(db: Pick<pg.PoolClient, 'query'>, scope: Scope) {
   const result = await db.query(`SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id
   WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now()
@@ -46,6 +39,12 @@ export class GraphProcessor {
     FOR UPDATE OF e SKIP LOCKED`);
       if (!r)
         return;
+      if (r.graph_attempts >= 3) {
+        // The worker stopped during its last attempt. Expire its retry cache.
+        await tx.query(`UPDATE content_events SET graph_due_at=NULL,graph_source=graph_source-'phrases'
+          WHERE event_id=$1`, [r.event_id]);
+        return;
+      }
       const lease = randomUUID();
       const locked = await tx.query(`INSERT INTO asset_graph_accounts(user_id,lease,lease_until) VALUES($1,$2,now()+interval '2 minutes')
     ON CONFLICT(user_id) DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until
@@ -53,7 +52,7 @@ export class GraphProcessor {
       if (!locked.rowCount)
         return;
       // Reserve recovery for at most two abandoned attempts, including abrupt worker exits.
-      await tx.query(`UPDATE content_events SET graph_due_at=CASE WHEN graph_attempts<2 THEN now()+interval '2 minutes' END,
+      await tx.query(`UPDATE content_events SET graph_due_at=now()+interval '2 minutes',
     graph_attempts=graph_attempts+1 WHERE event_id=$1`, [r.event_id]);
       return { ...r, lease };
     });
@@ -89,47 +88,42 @@ export class GraphProcessor {
     });
   }
   private async sync(user: string, id: string, signal: AbortSignal) {
-    const { rows: [p] } = await this.pool.query(`SELECT p.source_revision,p.phrases,p.resource_id,a.asset_kind,a.created_at,a.updated_at,
-    v.asset_id AS visible FROM asset_graph_profiles p LEFT JOIN content_assets a ON a.content_asset_id=p.asset_id AND a.user_id=p.user_id
-    LEFT JOIN asset_graph_visible_profiles v ON v.user_id=p.user_id AND v.asset_id=p.asset_id
+    const { rows: [profile] } = await this.pool.query<{
+      source_revision: string; resource_id: string | null; outline: string | null;
+    }>(`SELECT p.source_revision,p.resource_id,outline.content_markdown AS outline
+    FROM asset_graph_profiles p
+    LEFT JOIN content_assets a ON a.user_id=p.user_id AND a.content_asset_id=p.asset_id AND a.state='active'
+    LEFT JOIN content_asset_parts outline ON outline.content_asset_id=a.content_asset_id
+      AND outline.part='outline' AND outline.part_revision_id=p.source_revision
     WHERE p.user_id=$1 AND p.asset_id=$2 AND p.index_pending`, [user, id]);
-    if (!p)
+    if (!profile)
       return;
-    if (p.resource_id === null) {
-      await this.index.sync(user, id, p.visible ? p.phrases.join('\n') : '', signal, p.visible ?
-        {assetKind: p.asset_kind, createdAt: p.created_at.getTime(), updatedAt: p.updated_at.getTime(), buildId: p.source_revision} : undefined);
-    }
-    await this.pool.query('UPDATE asset_graph_profiles SET index_pending=false WHERE user_id=$1 AND asset_id=$2 AND source_revision=$3', [user, id, p.source_revision]);
+    if (profile.resource_id === null)
+      await this.index.sync(user, id, profile.source_revision, profile.outline ?? '', signal);
+    await this.pool.query('UPDATE asset_graph_profiles SET index_pending=false WHERE user_id=$1 AND asset_id=$2 AND source_revision=$3',
+      [user, id, profile.source_revision]);
   }
-  private async match(r: Claim, phrases: string[], signal: AbortSignal): Promise<Candidate[]> {
-    const scope = this.scope(r);
+  private async match(r: Claim, phrases: string[], signal: AbortSignal): Promise<GraphMatch[]> {
     const documentIndex = snapshotForSource(this.config, 'content_asset', 'markdown');
-    const recent = await this.pool.query<Pick<Candidate, 'asset_id' | 'phrases'>>(`SELECT asset_id,phrases FROM asset_graph_visible_profiles
-      WHERE user_id=$1 AND asset_id<>$2 AND resource_id IS NULL ORDER BY published_at DESC,asset_id LIMIT 8`, [r.user_id, r.object_id]);
+    const outlines = await this.pool.query(`SELECT 1 FROM asset_graph_visible_profiles
+      WHERE user_id=$1 AND asset_id<>$2 AND resource_id IS NULL AND has_outline AND NOT index_pending LIMIT 1`, [r.user_id, r.object_id]);
     const documentScope = await documentRecallFilter(this.pool, r.user_id, r.object_id, documentIndex);
-    const {outlineIds, documentPoints} = await this.index.find(r.user_id, phrases.join('\n'), Boolean(recent.rowCount), documentScope, signal);
+    const {outlinePoints, documentPoints} = await this.index.find(r.user_id, phrases.join('\n'), Boolean(outlines.rowCount), documentScope, signal);
 
-    // Exact phrases cover newly published outlines while vector writes become visible.
-    const exact = recent.rows.filter(c => phrases.some(p => c.phrases.includes(p))).map(c => c.asset_id);
-    const outlines = [...new Set([...exact, ...ids(outlineIds)])].filter(id => id !== r.object_id);
-    const documents = await readDocumentMatches(this.pool, r.user_id, r.object_id, documentIndex, documentPoints);
-    const evidence = new Map(documents.map(match => [match.asset_id, match]));
-    // Reserve room for document hits even when the short-phrase index has many matches.
-    const ranked = [...new Set([...outlines.slice(0, 4), ...evidence.keys(), ...outlines])];
-    if (!ranked.length) return [];
-    const { rows } = await this.pool.query<Candidate>(`SELECT asset_id,phrases,resource_id,source_revision FROM asset_graph_visible_profiles
-      WHERE user_id=$1 AND asset_id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],asset_id)`, [r.user_id, ranked]);
-    const candidates = rows.flatMap<Candidate & {excerpt?: string}>(row => {
-      if (row.resource_id === null) return [row];
-      const match = evidence.get(row.asset_id);
-      return match?.source_revision === row.source_revision ? [{...row, excerpt: match.excerpt}] : [];
-    }).slice(0, 8);
+    const [outlineMatches, documentMatches] = await Promise.all([
+      readOutlineMatches(this.pool, r.user_id, r.object_id, outlinePoints),
+      readDocumentMatches(this.pool, r.user_id, r.object_id, documentIndex, documentPoints),
+    ]);
+    // Leave space for document hits when many outlines match.
+    const ranked = [...outlineMatches.slice(0, 4), ...documentMatches, ...outlineMatches.slice(4)];
+    const candidates = [...new Map(ranked.map(candidate => [candidate.asset_id, candidate])).values()].slice(0, 8);
     if (!candidates.length) return [];
+    const scope = this.scope(r);
     await verifySession(this.pool, scope);
     const selected = await selectCandidates(phrases, candidates, this.generate, scope, signal);
     return candidates.filter(candidate => selected.includes(candidate.asset_id));
   }
-  private async publish(r: Claim, phrases: string[], chosen: Candidate[]) {
+  private async publish(r: Claim, hasOutline: boolean, chosen: GraphMatch[]) {
     return transaction(this.pool, async (tx) => {
       const { rows: [owner] } = await tx.query('SELECT lease FROM asset_graph_accounts WHERE user_id=$1 FOR UPDATE', [r.user_id]);
       if (owner?.lease !== r.lease)
@@ -138,13 +132,13 @@ export class GraphProcessor {
       if (await this.source(tx, r, true) === undefined)
         return false;
       const s = r.graph_source;
-      const { rows: [profile] } = await tx.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,resource_id,object_version,phrases)
+      const { rows: [profile] } = await tx.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,resource_id,object_version,has_outline)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,asset_id) DO UPDATE
-    SET epoch=asset_graph_profiles.epoch+CASE WHEN cardinality(excluded.phrases)=0 OR
+    SET epoch=asset_graph_profiles.epoch+CASE WHEN (excluded.resource_id IS NULL AND NOT excluded.has_outline) OR
      (excluded.resource_id IS NOT NULL AND asset_graph_profiles.source_revision<>excluded.source_revision) OR
      (asset_graph_profiles.resource_id,asset_graph_profiles.object_version) IS DISTINCT FROM (excluded.resource_id,excluded.object_version) THEN 1 ELSE 0 END,
     source_revision=excluded.source_revision,resource_id=excluded.resource_id,object_version=excluded.object_version,
-    phrases=excluded.phrases,index_pending=true,published_at=now() RETURNING epoch`, [r.user_id, r.object_id, s.revision, s.resource ?? null, s.objectVersion ?? null, phrases]);
+    has_outline=excluded.has_outline,index_pending=true,published_at=now() RETURNING epoch`, [r.user_id, r.object_id, s.revision, s.resource ?? null, s.objectVersion ?? null, hasOutline]);
       const others = await tx.query<{asset_id: string; epoch: string; source_revision: string}>(`SELECT asset_id,epoch,source_revision FROM asset_graph_visible_profiles
     WHERE user_id=$1 AND asset_id=ANY($2::uuid[])`, [r.user_id, chosen.map(c => c.asset_id)]);
       const next = others.rows.filter(c => chosen.some(old => c.asset_id === old.asset_id && c.source_revision === old.source_revision));
@@ -193,7 +187,7 @@ export class GraphProcessor {
               return true;
           }
           const chosen = phrases.length ? await this.match(r, phrases, signal) : [];
-          await this.publish(r, phrases, chosen);
+          await this.publish(r, r.graph_source.part === 'outline' && Boolean(source.trim()), chosen);
         }
         await this.sync(r.user_id, r.object_id, signal);
       }

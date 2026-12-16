@@ -1,30 +1,30 @@
 {
   "version": 1,
-  "id": "20261216-asset-graph-shared-budget",
-  "baseRevision": "9c2a18e9acb44a66623e6758930a60d24a6ea05d",
+  "id": "20261216-asset-outline-index",
+  "baseRevision": "cfed1081ae853d8a534f81668291d6ecf0598ebd",
   "services": [
-    "worker"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0056_asset_outline_index.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261216-asset-outline-index/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "图谱模型预算沿用现有的 Redis 环境级计数。"
+      "reason": "新增纲要标记和索引。现有关系和历史短语保持可读，以便旧 Worker 完成交接。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "ASSET_GRAPH_USER_DAILY_TOKENS",
-        "operation": "remove",
-        "roles": ["worker"],
-        "required": false,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": ["compose.yaml", "src/config/config.ts"]
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -39,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图谱 Worker 使用环境共享的模型预算，取消账号级日配额。既有任务与共享计数可继续使用。",
-    "steps": "滚动更新 Worker。核对图谱全局开关，再验收 test 账号待办和 Flutter 图谱。",
-    "recovery": "通过 test 发布恢复上一版 Worker，沿用现有任务、关系与 Redis 计数。"
+    "impact": "已采用纲要切片写入 asset_outlines，新任务的匹配短语在结束时清除。旧版图谱读写可用。",
+    "steps": "迁移新增字段、默认值和部分索引，沿用现有迁移锁与 Job 预算。滚动更新 Worker、Scheduler、API、Admin，复核迁移和测试入口。",
+    "recovery": "检查 0056 账本与各角色镜像。保留已应用增量，同 SHA 交接可恢复，旧 Worker 仍可读写旧字段。"
   },
   "smoke": "health"
 }
