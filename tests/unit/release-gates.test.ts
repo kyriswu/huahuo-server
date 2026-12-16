@@ -1,13 +1,40 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import type { Env, Role } from '../../src/config/config.js';
-import { checkReleaseConfiguration, reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseRuntime, runDatabaseAssertions } from '../../src/release/gates.js';
+import { checkReleaseConfiguration, reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseAssetOutlines, checkReleaseExternal, checkReleaseRuntime, runDatabaseAssertions } from '../../src/release/gates.js';
 import { readReleasePlan, type ReleasePlan } from '../../src/release/plan.js';
-import { env } from '../helpers.js';
+import { config, env } from '../helpers.js';
+import * as milvus from '../../src/integrations/search-index/milvus.js';
+
+describe('outline collection release preflight', () => {
+  const worker = { ...config('worker'), assetGraphEnabled: true, assetGraphCompute: true };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('uses the candidate Worker connection and reports missing and unavailable collections separately', async () => {
+    const check = vi.spyOn(milvus, 'hasReadableMilvusCollection')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error('untrusted connection details'));
+    await expect(checkReleaseAssetOutlines(worker)).resolves.toBe(1);
+    await expect(checkReleaseAssetOutlines(worker)).rejects.toThrow(/^RELEASE_ASSET_OUTLINES_MISSING$/);
+    await expect(checkReleaseAssetOutlines(worker)).rejects.toThrow(/^RELEASE_ASSET_OUTLINES_UNAVAILABLE$/);
+    expect(check).toHaveBeenCalledWith(worker.milvus, 'asset_outlines');
+  });
+
+  it('only checks a Worker that runs graph computation', async () => {
+    const check = vi.spyOn(milvus, 'hasReadableMilvusCollection').mockResolvedValue(true);
+    await expect(checkReleaseAssetOutlines({ ...worker, role: 'api-server' })).resolves.toBe(0);
+    await expect(checkReleaseAssetOutlines({ ...worker, assetGraphEnabled: false })).resolves.toBe(0);
+    await expect(checkReleaseAssetOutlines({ ...worker, assetGraphCompute: false })).resolves.toBe(0);
+    await expect(checkReleaseAssetOutlines({ ...worker, workerQueues: ['indexing'] })).resolves.toBe(0);
+    expect(check).not.toHaveBeenCalled();
+  });
+});
 
 let root: string, plan: ReleasePlan;
 const production: Env = { ...env, APP_ENV: 'production', DATABASE_SSL_MODE: 'verify-full',

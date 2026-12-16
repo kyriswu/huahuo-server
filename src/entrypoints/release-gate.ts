@@ -1,7 +1,7 @@
 import { isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
 import { isTestQueueMaintenance } from '../release/queue-maintenance.js';
-import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
+import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseAssetOutlines, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
 import type { Role } from '../config/config.js';
 
 const mode = process.argv[2];
@@ -14,8 +14,11 @@ try {
   // enforce compatibility before any migration or replacement of running roles.
   const config = reviewReleaseConfiguration(plan, role);
   let result: unknown = {};
-  if (mode === 'config') result = await checkReleaseConfigurationAssertions(plan, role);
-  else if (mode === 'db-preflight') {
+  if (mode === 'config') {
+    const { checkCount } = await checkReleaseConfigurationAssertions(plan, role);
+    const outlineChecks = await checkReleaseAssetOutlines(config);
+    result = { checkCount: checkCount + outlineChecks, ...(outlineChecks ? { assetOutlines: 'accessible' } : {}) };
+  } else if (mode === 'db-preflight') {
     if (role !== 'migrate') throw new Error('RELEASE_MIGRATOR_REQUIRED');
     result = await checkReleaseHistory(config, plan);
   } else if (mode === 'maintenance-baseline') {

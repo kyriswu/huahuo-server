@@ -18,14 +18,15 @@ export interface GraphSearch {
   sync(user: string, id: string, revision: string, text: string, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
+export const ASSET_OUTLINE_COLLECTION = 'asset_outlines';
+
 export function graphSearch(config: AppConfig, pool: pg.Pool): GraphSearch {
   const documentSnapshot = snapshotForSource(config, 'content_asset', 'markdown');
-  const outlineCollection = 'asset_outlines';
-  if (documentSnapshot.target.collection === outlineCollection)
+  if (documentSnapshot.target.collection === ASSET_OUTLINE_COLLECTION)
     throw new Error('ASSET_OUTLINE_COLLECTION_CONFLICT');
   const outlineSnapshot = {
     ...documentSnapshot,
-    target: {...documentSnapshot.target, collection: outlineCollection},
+    target: {...documentSnapshot.target, collection: ASSET_OUTLINE_COLLECTION},
     assetMetadata: undefined,
   };
   const graphConfig = {...config, milvus: {...config.milvus,

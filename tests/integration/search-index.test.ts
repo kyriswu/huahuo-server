@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from '../../src/config/config.js';
-import { createMilvusClient, createMilvusKeywordIndex, createMilvusVectorIndex, createMilvusHybridIndex } from '../../src/integrations/search-index/milvus.js';
+import { createMilvusClient, createMilvusKeywordIndex, createMilvusVectorIndex, createMilvusHybridIndex, hasReadableMilvusCollection } from '../../src/integrations/search-index/milvus.js';
 import type { KeywordIndex, VectorIndex, HybridIndex, VectorPoint, SearchOptions } from '../../src/lib/search-index/types.js';
 import { configureTestMilvus } from '../support/milvus.js';
 
@@ -50,6 +50,13 @@ describe.skipIf(!enabled)('portable search adapters on real ephemeral Milvus', (
     expect(await fields(names.keyword)).toContain('sparse_vector'); expect(await fields(names.keyword)).not.toContain('dense_vector');
     expect(await fields(names.vector)).toContain('dense_vector'); expect(await fields(names.vector)).not.toContain('sparse_vector');
     expect(await fields(names.hybrid)).toEqual(expect.arrayContaining(['sparse_vector', 'dense_vector']));
+  });
+
+  it('checks existing collection access without creating a missing collection', async () => {
+    const missing = prefix + '_missing';
+    await expect(hasReadableMilvusCollection(milvusConfig, names.hybrid)).resolves.toBe(true);
+    await expect(hasReadableMilvusCollection({ ...milvusConfig, createIfMissing: true }, missing)).resolves.toBe(false);
+    expect((await client.hasCollection({ collection_name: missing })).value).toBe(false);
   });
 
   it('preserves keyword visibility, stable IDs, scope/filter isolation and idempotent deletion', async () => {
