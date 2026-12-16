@@ -298,11 +298,17 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   };
   const adopt=(id:string,text:string)=>adoptGraphOutline(assets,s.scope,id,text);
   let closeWorker:(()=>Promise<void>)|undefined;
+  let failGraphAgentOnce=true;
   const model=createServer(async(req,res)=>{
    if(req.url!=='/internal/v1/asset-graph'||req.headers['x-huahuo-user-id']!==s.scope.userId||req.headers['x-huahuo-session-id']!==s.scope.sessionId){
     res.writeHead(401).end();return;
    }
    const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);
+   if(failGraphAgentOnce){
+    failGraphAgentOnce=false;
+    res.writeHead(503).end();
+    return;
+   }
    const answer=await generate(JSON.parse(Buffer.concat(chunks).toString()));
    res.setHeader('content-type','application/json');res.end(JSON.stringify({...answer,usage:{input:24,output:12}}));
   });
@@ -386,13 +392,22 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     config.agentBaseUrl=process.env.TEST_GRAPH_AGENT_URL;
    }
    const d=await create('creative','Native body queue');await adopt(d.contentAssetId,d.title);
-   // A previous worker may still have left a full account counter in Redis.
    const day = Math.floor(Date.now() / 86_400_000);
-   const legacyCounter = `${config.queuePrefix}:{asset-graph-budget}:${day}:${s.scope.userId}`;
-   await redis.set(legacyCounter, '120000', 'EX', 60);
-   closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
-   await vi.waitFor(async()=>expect((await graph(d.contentAssetId)).edges).toHaveLength(1),{interval:100,timeout:20000});
-   expect(await redis.get(legacyCounter)).toBe('120000');
+   const legacyCounter = `${config.queuePrefix}:{asset-graph-budget}:${day}`;
+   await redis.set(legacyCounter, '1000000000', 'EX', 60);
+   const {rows: [session]} = await root.query('SELECT access_expires_at FROM user_sessions WHERE id=$1', [s.scope.sessionId]);
+   await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE id=$1", [s.scope.sessionId]);
+   try {
+    closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
+    await vi.waitFor(async()=>{
+     const result = await root.query('SELECT 1 FROM asset_graph_profiles WHERE asset_id=$1 AND NOT index_pending', [d.contentAssetId]);
+     expect(result.rowCount).toBe(1);
+    },{interval:100,timeout:25000});
+   } finally {
+    await root.query('UPDATE user_sessions SET access_expires_at=$2 WHERE id=$1', [s.scope.sessionId,session.access_expires_at]);
+   }
+   expect((await graph(d.contentAssetId)).edges).toHaveLength(1);
+   expect(await redis.get(legacyCounter)).toBe('1000000000');
    const snapshot=await graph();
    expect(snapshot.nodes).toHaveLength(4);
    expect(snapshot.edges).toHaveLength(2);
@@ -401,7 +416,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await writeFile('.local/asset-graph-focus.json',JSON.stringify(await graph(a.contentAssetId)));
    }
   }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await index.close();await files.close();await s.close();}
- },60_000);
+ },75_000);
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links from a long file tail and eligible outlines',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   s.apiConfig.kb.contentAssetEnabled=true;

@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { GraphBudgetExhausted } from './budget.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { acceptsGraphOutline, originalSql, type GraphSource } from '../content-assets/graph-source.js';
 import { snapshotForSource } from '../kb/profile.js';
 import { documentRecallFilter, readDocumentMatches, readOutlineMatches, type GraphMatch } from './candidates.js';
-import { extractPhrases, graphGenerator, selectCandidates, type GraphSearch } from './matcher.js';
+import { extractPhrases, GraphAgentRequestError, graphGenerator, selectCandidates, type GraphSearch } from './matcher.js';
 type Receipt = {
   event_id: string;
   user_id: string;
@@ -22,9 +21,10 @@ type Claim = Receipt & {
 const documentSourceChars = 50_000;
 const ready = `e.graph_due_at<=now()
  AND NOT EXISTS(SELECT 1 FROM asset_graph_accounts g WHERE g.user_id=e.user_id AND g.lease_until>now())`;
-async function verifySession(db: Pick<pg.PoolClient, 'query'>, scope: Scope) {
+// A committed graph receipt can wait beyond the access token used to submit it.
+async function verifyJobAuthorization(db: Pick<pg.PoolClient, 'query'>, scope: Scope) {
   const result = await db.query(`SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id
-  WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now()
+  WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now()
    AND u.status='active' AND u.deleted_at IS NULL`, [scope.sessionId, scope.userId]);
   if (!result.rowCount)
     throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
@@ -39,21 +39,15 @@ export class GraphProcessor {
     FOR UPDATE OF e SKIP LOCKED`);
       if (!r)
         return;
-      if (r.graph_attempts >= 3) {
-        // The worker stopped during its last attempt. Expire its retry cache.
-        await tx.query(`UPDATE content_events SET graph_due_at=NULL,graph_source=graph_source-'phrases'
-          WHERE event_id=$1`, [r.event_id]);
-        return;
-      }
       const lease = randomUUID();
       const locked = await tx.query(`INSERT INTO asset_graph_accounts(user_id,lease,lease_until) VALUES($1,$2,now()+interval '2 minutes')
     ON CONFLICT(user_id) DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until
     WHERE asset_graph_accounts.lease_until IS NULL OR asset_graph_accounts.lease_until<=now() RETURNING user_id`, [r.user_id, lease]);
       if (!locked.rowCount)
         return;
-      // Reserve recovery for at most two abandoned attempts, including abrupt worker exits.
+      // Leave due receipts below the retirement threshold understood by the preceding Worker.
       await tx.query(`UPDATE content_events SET graph_due_at=now()+interval '2 minutes',
-    graph_attempts=graph_attempts+1 WHERE event_id=$1`, [r.event_id]);
+    graph_attempts=LEAST(graph_attempts+1,2) WHERE event_id=$1`, [r.event_id]);
       return { ...r, lease };
     });
   }
@@ -76,15 +70,14 @@ export class GraphProcessor {
     // PostgreSQL left counts code points; the App source window counts UTF-16 units.
     return row.text.slice(0, documentSourceChars).replace(/[\uD800-\uDBFF]$/u, '');
   }
-  private async finish(r: Claim, retry = false, budget = false) {
+  private async finish(r: Claim, retry = false) {
+    const retryDelaySeconds = retry ? ([10, 30][r.graph_attempts] ?? 120) : null;
     await transaction(this.pool, async (tx) => {
       const changed = await tx.query('UPDATE asset_graph_accounts SET lease=NULL,lease_until=NULL WHERE user_id=$1 AND lease=$2', [r.user_id, r.lease]);
       if (changed.rowCount)
-        await tx.query(`UPDATE content_events SET graph_due_at=CASE
-    WHEN $3::boolean THEN date_trunc('day',now(),'UTC')+interval '1 day'
-    WHEN $2::boolean THEN now()+interval '10 seconds'*graph_attempts ELSE NULL END,
-    graph_source=CASE WHEN $2::boolean OR $3::boolean THEN graph_source ELSE graph_source-'phrases' END,
-    graph_attempts=graph_attempts-CASE WHEN $3::boolean THEN 1 ELSE 0 END WHERE event_id=$1`, [r.event_id, retry && r.graph_attempts < 2, budget]);
+        await tx.query(`UPDATE content_events SET graph_due_at=now()+$2::integer*interval '1 second',
+    graph_source=CASE WHEN $2::integer IS NULL THEN graph_source-'phrases' ELSE graph_source END
+    WHERE event_id=$1`, [r.event_id, retryDelaySeconds]);
     });
   }
   private async sync(user: string, id: string, signal: AbortSignal) {
@@ -119,7 +112,7 @@ export class GraphProcessor {
     const candidates = [...new Map(ranked.map(candidate => [candidate.asset_id, candidate])).values()].slice(0, 8);
     if (!candidates.length) return [];
     const scope = this.scope(r);
-    await verifySession(this.pool, scope);
+    await verifyJobAuthorization(this.pool, scope);
     const selected = await selectCandidates(phrases, candidates, this.generate, scope, signal);
     return candidates.filter(candidate => selected.includes(candidate.asset_id));
   }
@@ -128,7 +121,7 @@ export class GraphProcessor {
       const { rows: [owner] } = await tx.query('SELECT lease FROM asset_graph_accounts WHERE user_id=$1 FOR UPDATE', [r.user_id]);
       if (owner?.lease !== r.lease)
         return false;
-      await verifySession(tx, this.scope(r));
+      await verifyJobAuthorization(tx, this.scope(r));
       if (await this.source(tx, r, true) === undefined)
         return false;
       const s = r.graph_source;
@@ -171,7 +164,7 @@ export class GraphProcessor {
       return false;
     try {
       const scope = this.scope(r);
-      await verifySession(this.pool, scope);
+      await verifyJobAuthorization(this.pool, scope);
       const source = await this.source(this.pool, r);
       if (source !== undefined) {
         const { rows: [previous] } = await this.pool.query('SELECT source_revision,resource_id,object_version FROM asset_graph_profiles WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
@@ -180,7 +173,7 @@ export class GraphProcessor {
           let phrases = r.graph_source.phrases;
           if (!phrases) {
             phrases = await extractPhrases(source, this.generate, scope, signal);
-            // Keep a completed extraction while retrieval, selection or tomorrow's budget is pending.
+            // Keep a completed extraction across retrieval and selection retries.
             const saved = await this.pool.query(`UPDATE content_events e SET graph_source=jsonb_set(e.graph_source,'{phrases}',$3::jsonb)
        FROM asset_graph_accounts g WHERE e.event_id=$1 AND g.user_id=e.user_id AND g.lease=$2`, [r.event_id, r.lease, JSON.stringify(phrases)]);
             if (!saved.rowCount)
@@ -194,8 +187,11 @@ export class GraphProcessor {
       await this.finish(r);
     }
     catch (error) {
-      const failedModel = error instanceof Error && error.message === 'ASSET_GRAPH_AGENT_FAILED';
-      await this.finish(r, !(error instanceof DomainError && error.statusCode === 401) && !failedModel, error instanceof GraphBudgetExhausted);
+      const authorizationLost = error instanceof DomainError && error.statusCode === 401;
+      const retry = error instanceof GraphAgentRequestError
+        ? error.retryable
+        : !authorizationLost && (signal.aborted || r.graph_attempts < 2);
+      await this.finish(r, retry);
       throw error;
     }
     return true;

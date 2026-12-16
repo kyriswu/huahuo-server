@@ -1,30 +1,35 @@
 {
   "version": 1,
-  "id": "20261216-asset-outline-index",
-  "baseRevision": "cfed1081ae853d8a534f81668291d6ecf0598ebd",
+  "id": "20261216-asset-graph-queue-only",
+  "baseRevision": "bf15f0c9f90208a571097e6d40db79c9c7493979",
   "services": [
-    "api-server",
-    "admin",
-    "worker",
-    "scheduler"
+    "worker"
   ],
   "database": {
-    "migrations": [
-      "0056_asset_outline_index.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261216-asset-outline-index/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/document-extraction.test.ts"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增纲要标记和索引。现有关系和历史短语保持可读，以便旧 Worker 完成交接。"
+      "reason": "沿用既有图谱待办、重试字段和账号租约。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "ASSET_GRAPH_DAILY_TOKENS",
+        "operation": "remove",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      "compose.yaml",
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -39,9 +44,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "已采用纲要切片写入 asset_outlines，新任务的匹配短语在结束时清除。旧版图谱读写可用。",
-    "steps": "迁移新增字段、默认值和部分索引，沿用现有迁移锁与 Job 预算。滚动更新 Worker、Scheduler、API、Admin，复核迁移和测试入口。",
-    "recovery": "检查 0056 账本与各角色镜像。保留已应用增量，同 SHA 交接可恢复，旧 Worker 仍可读写旧字段。"
+    "impact": "图谱 Worker 用队列和并发约束执行速率，移除环境每日 Token 额度。已登记待办在短期访问令牌到期后可继续消费，Agent 暂时不可用时延时重试。",
+    "steps": "滚动更新 Worker，检查图谱开关与队列，并读取 test 账号的图谱首屏。",
+    "recovery": "从 test 发布恢复上一版 Worker。既有图谱待办、关系与租约沿用同一存储。"
   },
   "smoke": "health"
 }
