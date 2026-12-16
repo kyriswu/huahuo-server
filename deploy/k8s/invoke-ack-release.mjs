@@ -61,6 +61,8 @@ const SERVER_REASONS = {
   RELEASE_BUDGET_EXHAUSTED: '剩余时间不足以继续安全发布',
   DEPENDENCY_NOT_READY: '运行依赖未就绪',
   EXTERNAL_CHECK_FAILED: '外部依赖未通过校验',
+  ASSET_OUTLINES_MISSING: 'Worker 使用的 Milvus 缺少 asset_outlines 集合',
+  ASSET_OUTLINES_UNAVAILABLE: 'Worker 无法访问 Milvus 的 asset_outlines 集合，请核对连接和权限',
   VERIFIER_FAILED: '验收任务失败，未返回更具体的原因',
   ROLLOUT_FAILED: '测试 K8S 集群 滚动更新失败',
 };

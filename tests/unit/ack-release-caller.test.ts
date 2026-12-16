@@ -148,6 +148,16 @@ describe('ACK deployment result', () => {
     await expect(failedInvocation({ ...receipt, sha: 'c'.repeat(40) }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     await expect(failedInvocation({ ...receipt, reason: 'credentials=hidden' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
+  it.each([
+    ['ASSET_OUTLINES_MISSING', 'Worker 使用的 Milvus 缺少 asset_outlines 集合'],
+    ['ASSET_OUTLINES_UNAVAILABLE', 'Worker 无法访问 Milvus 的 asset_outlines 集合，请核对连接和权限'],
+  ])('reports the Worker outline index preflight reason %s', async (reason, detail) => {
+    const receipt = { version: 1, sha, status: 'failed', stage: 'verify', check: 'worker/config',
+      reason, job: 'huahuo-verify-worker-config-test' };
+    const error: unknown = await failedInvocation(receipt, 'server').catch((value: unknown) => value);
+    expect(releaseFailureTitle(error)).toBe('Worker 配置验收失败（' + detail + '）');
+  });
+
   it('accepts bounded current and previous reasons on a failed voiceprint build', async () => {
     await expect(failedInvocation({...failure,stage:'build',reason:'apt',previousBuildSha:sha,previousBuildReason:'python-base'})).rejects.toMatchObject({
       message:'TEST_ACK_VOICEPRINT_BUILD', buildReason:'apt', previousBuildSha:sha, previousBuildReason:'python-base',

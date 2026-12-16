@@ -252,6 +252,8 @@ def verify_result(source, success, role, stage, *, allowed_migrations=(), mainte
                     "RELEASE_UNDECLARED_MIGRATION": "MIGRATION_SCOPE_CHANGED",
                     "RELEASE_RUNTIME_NOT_READY": "DEPENDENCY_NOT_READY",
                     "RELEASE_EXTERNAL_CHECK_FAILED": "EXTERNAL_CHECK_FAILED",
+                    "RELEASE_ASSET_OUTLINES_MISSING": "ASSET_OUTLINES_MISSING",
+                    "RELEASE_ASSET_OUTLINES_UNAVAILABLE": "ASSET_OUTLINES_UNAVAILABLE",
                 }
                 reason = "INVALID_CONFIGURATION" if code.startswith("INVALID_CONFIG:") else reasons.get(code)
                 raise VerificationError(code, reason=reason)
@@ -290,7 +292,10 @@ def verify_result(source, success, role, stage, *, allowed_migrations=(), mainte
         count = result.get("checkCount")
         if type(count) is not int or count < 0:
             raise VerificationError("verifier Job returned an invalid check count")
-        return f"declared_checks={count}"
+        outcome = f"declared_checks={count}"
+        if role == "worker" and stage == "config" and result.get("assetOutlines") == "accessible":
+            outcome += ", asset_outlines=accessible"
+        return outcome
     return "dependencies and runtime settings ready"
 
 
