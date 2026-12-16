@@ -90,6 +90,8 @@ App 展示配置改为 `GET /api/v1/public/app-config`。旧的 `/api/v1/app-con
 
 管理端写入私有 OSS 的 `<STORAGE_ALIYUN_OSS_KEY_PREFIX>/app-configs/<配置键>/`。Admin 和 API 使用同一桶、前缀和 `APP_PUBLIC_BASE_URL`。Admin 需要该前缀的对象写权限，API 签名身份需要读权限。JPEG、PNG 和 WebP 按图片内容类型保存，其余格式以附件下载。直接填写的外部 HTTPS 地址原样保存。[文件保存](../src/modules/app-configs/files.ts)
 
+管理端读取和保存配置明细时，在每行的 `ossUrls` 中按字段键返回托管文件的 OSS 原地址。原地址不含签名，私有文件需要授权才能访问。配置列表和编辑页都能复制原地址。编辑页还可复制 `previews` 中的临时访问链接，从生成时起有效 1 小时，过期后重新加载数据。手填的外部链接不生成 OSS 地址。两类地址都只作为管理端附加信息，配置值和 App 接口保持原格式。[明细实现](../src/modules/app-configs/template-store.ts)
+
 后台保存时，小文件可随明细 JSON 以内联 Base64 提交，页面每次最多内联共 4 MiB 原始文件。超出这部分预算的文件走管理端 `/admin/api/v1/app-configs/:key/uploads`。POST 提交文件名、总字节数、行、字段和版本号，PUT 携带 `X-Upload-Ticket`，按顺序提交至多 4 MiB 的二进制分片，每次使用上次返回的新凭证。凭证自申请起一小时内有效，绑定当前管理员会话。分片全部上传后将 `{ "uploadTicket": "…" }` 作为该字段的值提交到原明细保存接口。服务端校验版本和表单后合并 OSS 分片并保存文件地址。取消时页面通过 DELETE 请求终止分片上传。进程异常退出或断网时可能留有未合并分片，部署前应核对 OSS 的分片终止权限和未完成分片的生命周期清理设置。[分片上传](../src/modules/app-configs/uploads.ts)
 
 ## App 单设备登录与会话替换（2026-12-07）

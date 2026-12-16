@@ -58,6 +58,7 @@ export type ConfigRecord = {
   data: Record<string, JsonValue>;
   enabled: boolean;
   previews?: Record<string, string>;
+  ossUrls?: Record<string, string>;
 };
 export type TemplateBinding = { templateId: string; accessScope: 'public' | 'authenticated' };
 
