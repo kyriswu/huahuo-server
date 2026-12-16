@@ -10,6 +10,7 @@ import {digest} from '../../lib/crypto.js';
 import type {KbBuild} from '../kb/types.js';
 import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
+import {documentImportSql} from '../content-assets/file-formats.js';
 import {assetBodyExceedsIndexLimit} from '../content-assets/graph-source.js';
 
 const assetBuildsWithOwner=`FROM kb_content_asset_hybrid_builds b LEFT JOIN tasks t
@@ -29,6 +30,10 @@ export class ContentAssetIndexService {
  }
  private async scheduleAsset(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,mode:'auto'|'strict'){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
+  if(state.indexExcluded){
+   if(mode==='strict')throw new DomainError(409,'CONTENT_ASSET_INDEX_EXCLUDED');
+   return;
+  }
   if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
   const content=state.content??'';
   if(await assetBodyExceedsIndexLimit(tx,this.config,scope.userId,contentAssetId,Array.from(content).length)){
@@ -71,9 +76,10 @@ export class ContentAssetIndexService {
  }
  async scheduleMetadataRefresh(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,taskId:string=randomUUID()){
   if(!(await tx.query(`SELECT 1 FROM kb_content_asset_hybrid_builds b
+   JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
    JOIN content_asset_parts p ON p.content_asset_id=b.source_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision
    WHERE b.source_id=$1 AND b.user_id=$2 AND (b.published OR b.status='indexing')
-   AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
+   AND NOT ${documentImportSql('asset')} AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
   const inputId=randomUUID();
   const queued=await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','indexing',$3,'queued',$4,$5) ON CONFLICT(id) DO NOTHING",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   if(!queued.rowCount)return false;

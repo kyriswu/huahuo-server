@@ -32,6 +32,9 @@ export class BillingService {
    if(!task)throw new DomainError(404,'TASK_NOT_FOUND');
    if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j WHERE j.task_id=$1 AND (
      EXISTS (SELECT 1 FROM content_assets a WHERE a.content_asset_id=j.asset_id AND a.user_id=$2 AND a.state='active')
+     OR EXISTS (SELECT 1 FROM chat_attachment_contents c JOIN resources r USING(user_id,resource_id,object_version)
+       WHERE j.chat_media_kind IS NOT NULL AND c.task_id=j.task_id AND c.resource_id=j.resource_id
+         AND c.user_id=$2 AND r.status='ready' AND r.reference_count>0)
      OR EXISTS (SELECT 1 FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
        WHERE p.asr_task_id=j.task_id AND p.link_task_id=j.link_task_id AND p.resource_id=j.resource_id
          AND parent.user_id=$2 AND parent.kind=$3 AND parent.cancel_requested_at IS NULL

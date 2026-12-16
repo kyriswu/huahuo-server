@@ -6,6 +6,9 @@ import { startGraphWorker } from '../../src/modules/asset-graph/worker.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
 import {ChatJobs} from '../../src/modules/chat/jobs.js';
+import {ChatAttachmentJobs} from '../../src/modules/chat/attachment-jobs.js';
+import {ChatAttachments, cleanExpiredAttachmentDrafts, releaseThreadAttachments} from '../../src/modules/chat/attachments.js';
+import {StorageJobs} from '../../src/modules/storage/jobs.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {Readable} from 'node:stream';
 import {createServer} from 'node:http';
@@ -47,6 +50,7 @@ import {knowledgeIndex} from '../../src/modules/kb/profile.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {createWorkerAckPools} from '../../src/apps/worker.js';
 import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
+import {loadDocumentAckConfig} from '../../src/config/document-ack.js';
 import {ComputeStatusCache} from '../../src/modules/processing-nodes/compute-status.js';
 import type {AckNodePoolSize} from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import {ParserExecutionDeferred,ParserExecutionError} from '../../src/lib/document-parser-machine/index.js';
@@ -79,6 +83,7 @@ let onGet:(()=>Promise<void>)|undefined;
 let beforeAsyncReply:(()=>Promise<void>)|undefined;
 let replyJobId:string|undefined;
 let expectedDocumentFileName = 'source.pdf';
+let expectedDocumentBytes = pdf;
 let extractedFixtureText: string | undefined;
 const requests:Array<{inputs:Array<{kind:string;uri:string;mime_type:string}>;contexts:Array<FileContext|null>;config:unknown;traceId?:string}> = [];
 const remoteJobs=new Map<string,{response:ExtractionResponse;cancelled:boolean;consumed?:boolean;callbackUrl:string}>();
@@ -134,7 +139,7 @@ const server=createServer((req,res)=>{void(async()=>{
    if(file.name===photoName){
     expect(file.type).toBe(photoMime);expect(bytes).toEqual(photoBytes);
     recognized=expectedPhotoText;
-   }else{expect(file.name).toBe(expectedDocumentFileName);expect(bytes).toEqual(pdf);}
+   }else{expect(file.name).toBe(expectedDocumentFileName);expect(bytes).toEqual(expectedDocumentBytes);}
    const config=JSON.parse(String(form.get('config')));
    contexts=JSON.parse(String(form.get('file_contexts')));
    callbackUrl=String(form.get('callback_url'));
@@ -152,6 +157,8 @@ const server=createServer((req,res)=>{void(async()=>{
   recognized ??= extractedFixtureText;
   let body:ExtractionResponse=recognized===undefined ? sampleExtraction(contexts[0]!) :
    {summary:{inputs:1,results:1,errors:0},results:[{input_index:0,content:recognized,...contexts[0],content_format:'kb-markdown-v1',images:[],kb:{uploaded_resources:[]}}],errors:[]};lastResponse=body;
+  if (expectedDocumentFileName && /\.(pdf|pptx)$/iu.test(expectedDocumentFileName))
+   body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
   if(scenario==='failed-file'){scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{index:0,error:'temporary file failure'}]};}
@@ -170,6 +177,7 @@ afterAll(async()=>{await root.query('UPDATE runtime_configuration SET "values"=\
 
 async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=false,serviceDefaults=false,extra:Record<string,string>={}){
  expectedDocumentFileName='source.pdf';
+ expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
  scenario=state;autoCallback=state==='success'||state==='failed-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
@@ -259,6 +267,127 @@ async function adoptGraphOutline(assets: ContentAssetService, scope: Scope, id: 
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
+ it.each([
+  ['source.pdf', 'application/pdf'],
+  ['original.TXT', 'text/plain'],
+ ])('prepares and reuses chat attachments, reads the selected old message, then releases the last reference (%s)',async(fileName,mimeType)=>{
+  const s=await setup('async');
+  const config=mockOssUploadConfig(s.apiConfig), workerConfig=mockOssUploadConfig(s.workerConfig);
+  const documentAck=loadDocumentAckConfig({
+   APP_ENV:'test',PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np0123456789',
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://chat-parser-primary.fixture.svc:8000,http://chat-parser-secondary.fixture.svc:8000',
+  })!;
+  config.processingNodes={...config.processingNodes,documentAck};
+  const storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,new ResourceClaims(config,s.uploads),storage,config,new BillingService(s.apiPool,config));
+  const files=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const engine=createTestTaskEngine(s.workerPool,120_000,{chatAttachments:files,storage:new StorageJobs(s.workerPool,s.storage,workerConfig)});
+  const threadId=randomUUID();
+  const draft={threadId,messageId:randomUUID()};
+  const followup={threadId,messageId:randomUUID()};
+  const balance=async()=>Number((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[s.scope.userId])).rows[0].storage_used_bytes);
+  const original=async(fileName:string,mimeType:string,data:Buffer)=>{
+   const upload=await storage.createUpload(s.scope,{fileName,mimeType,sizeBytes:BigInt(data.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,data);
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   return upload.resourceId;
+  };
+  try {
+   const paginated=mimeType==='application/pdf';
+   extractedFixtureText='# 聊天专用材料\n'+'已读取正文📦\n'.repeat(10_200)+'第 201 页后的末尾原文';
+   const document=paginated ? pdf : Buffer.from(extractedFixtureText,'utf8');
+   expectedDocumentFileName=fileName;
+   expectedDocumentBytes=document;
+   const baseline=await balance();
+   const resourceId=await original(fileName,mimeType,document);
+   const png=Buffer.from('89504e470d0a1a0a0000000d49484452','hex');
+   const imageId=await original('image.png','image/png',png);
+   const request={...draft,resourceId};
+   const secondDraft={threadId,messageId:randomUUID(),resourceId};
+   const [first,repeated,image,shared]=await Promise.all([
+    chat.prepare(s.scope,request),chat.prepare(s.scope,request),chat.prepare(s.scope,{...draft,resourceId:imageId}),
+    chat.prepare(s.scope,secondDraft),
+   ]);
+   expect(first).toMatchObject({state:'processing',kind:'document',taskId:expect.any(String)});
+   expect(await s.task(first.taskId!)).toMatchObject({pending_document_node_id:documentAck.queueId});
+   await expect(new DocumentAckNodePoolStore(s.workerPool,documentAck).counts()).resolves.toEqual({queued:1,active:0});
+   expect(repeated.taskId).toBe(first.taskId);
+   expect(shared.taskId).toBe(first.taskId);
+   await chat.removeDraft(s.scope,secondDraft);
+   expect(image).toMatchObject({kind:'image',state:'ready'});
+   expect(await balance()).toBe(baseline+document.length+png.length);
+   expect((await root.query('SELECT resource_id FROM chat_attachment_contents WHERE user_id=$1',[s.scope.userId])).rows).toEqual([{resource_id:resourceId}]);
+   const otherUser=await insertFixtureUser(root),otherSession=randomUUID();
+   await insertFixtureSession(root,otherUser,otherSession);
+   await expect(chat.prepare({...s.scope,userId:otherUser,sessionId:otherSession},request)).rejects.toMatchObject({statusCode:404});
+   await s.run(await s.attempt(first.taskId!),engine);
+   expect(await s.task(first.taskId!)).toMatchObject({state:'succeeded'});
+   expect(requests).toHaveLength(1);
+   expect(requests[0]!.config).toEqual({ocr_enabled:paginated,export_images:false});
+   const ready=await chat.prepare(s.scope,{...request,statusOnly:true});
+   expect(ready).toMatchObject({state:'ready'});
+   if (paginated) expect(ready).toMatchObject({pageCount:350});
+   else expect(ready).not.toHaveProperty('pageCount');
+   const overQuotaId=await original('over-quota.txt','text/plain',Buffer.from('another document'));
+   config.storageQuotaBytes=await balance();
+   const counts=async()=>(await root.query(`SELECT
+     (SELECT count(*) FROM resources WHERE user_id=$1) AS resources,
+     (SELECT count(*) FROM resource_refs WHERE user_id=$1) AS refs,
+     (SELECT count(*) FROM tasks WHERE user_id=$1) AS tasks,
+     (SELECT count(*) FROM storage_reservations WHERE user_id=$1 AND status='confirmed') AS confirmed
+   `,[s.scope.userId])).rows[0];
+   const beforeQuotaFailure=await counts();
+   expect(beforeQuotaFailure).toMatchObject({resources:'2',refs:'2',confirmed:'2'});
+   await expect(chat.prepare(s.scope,{...request,resourceId:overQuotaId})).rejects.toMatchObject({
+    statusCode:409,code:'STORAGE_QUOTA_EXCEEDED',
+   });
+   expect(await counts()).toEqual(beforeQuotaFailure);
+   expect(await balance()).toBe(config.storageQuotaBytes);
+   const sent={...draft,attachments:[{resourceId},{resourceId:imageId}]};
+   expect((await chat.commit(s.scope,sent)).attachments.map(item=>item.resourceId)).toEqual([resourceId,imageId]);
+   expect(await s.uploads.get(resourceId)).toBeUndefined();
+   expect((await chat.commit(s.scope,sent)).attachments).toHaveLength(2);
+   await expect(chat.read(s.scope,{...followup,resourceId})).rejects.toMatchObject({statusCode:404});
+   await chat.commit(s.scope,{...followup,attachments:[{resourceId,sourceMessageId:draft.messageId}]});
+   const abandoned={threadId,messageId:randomUUID(),resourceId};
+   expect(await chat.prepare(s.scope,abandoned)).toMatchObject({state:'ready',taskId:first.taskId});
+   await root.query(`UPDATE resource_refs SET created_at=now()-interval '25 hours'
+     WHERE user_id=$1 AND ref_kind='agent_chat_draft' AND ref_id_external=$2`,
+   [s.scope.userId,threadId+'/'+abandoned.messageId]);
+   await cleanExpiredAttachmentDrafts(s.workerPool);
+   await expect(chat.prepare(s.scope,{...abandoned,statusOnly:true})).rejects.toMatchObject({statusCode:404});
+   const head=await chat.read(s.scope,{...followup,resourceId});
+   const characters=[...extractedFixtureText];
+   expect(head).toMatchObject({text:characters.slice(0,50_000).join(''),totalChars:characters.length,truncated:true});
+   expect((await root.query('SELECT content_text FROM chat_attachment_contents WHERE resource_id=$1 AND user_id=$2',
+    [resourceId,s.scope.userId])).rows[0].content_text).toBe(extractedFixtureText);
+   expect(await balance()).toBe(baseline+document.length+png.length);
+   expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[s.scope.userId])).rowCount).toBe(0);
+   expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND (queue='indexing' OR kind='content-asset.initial-outline')",[s.scope.userId])).rowCount).toBe(0);
+   const independent={threadId:randomUUID(),messageId:randomUUID(),resourceId};
+   expect(await chat.prepare(s.scope,independent)).toMatchObject({state:'ready',taskId:first.taskId});
+   await chat.commit(s.scope,{...independent,attachments:[{resourceId}]});
+   await transaction(s.workerPool,tx=>releaseThreadAttachments(tx,s.scope.userId,threadId));
+   expect(await chat.read(s.scope,independent)).toMatchObject({state:'ready'});
+   expect(await balance()).toBe(baseline+document.length+png.length);
+   expect((await root.query('SELECT 1 FROM storage_jobs WHERE resource_id=$1',[resourceId])).rowCount).toBe(0);
+   await transaction(s.workerPool,tx=>releaseThreadAttachments(tx,s.scope.userId,independent.threadId));
+   const deletion=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[resourceId])).rows[0].task_id;
+   const remove=vi.spyOn(s.storage,'remove').mockRejectedValueOnce(new Error('TEST_OBJECT_REMOVE_FAILED'));
+   expect(await s.run(await s.attempt(deletion),engine)).toMatchObject({message:'TEST_OBJECT_REMOVE_FAILED'});
+   expect(await balance()).toBe(baseline+document.length+png.length);
+   await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[deletion]);
+   expect(await s.run(await s.attempt(deletion),engine)).toBeUndefined();
+   expect(await balance()).toBe(baseline+png.length);
+   expect(remove).toHaveBeenCalledTimes(2);
+   expect((await root.query('SELECT 1 FROM chat_attachment_contents WHERE resource_id=$1',[resourceId])).rowCount).toBe(0);
+  } finally {
+   await files.close();
+   await s.close();
+  }
+ },20_000);
  it('keeps legacy graph profiles readable during the outline index rollout',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
@@ -374,14 +503,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const doc=await assets.createContentAsset(s.scope,{assetKind:'file',title:'PDF',parts:{raw:''},resourceRefs:[{resourceId:resource,usage:'original'}]},randomUUID());
    const job=(await root.query("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId])).rows[0];
    expect(await s.run(await s.attempt(job.id),engine)).toBeUndefined();
-   expect(await processor.run(signal)).toBe(true);
-   expect((await graph(doc.contentAssetId)).edges).toHaveLength(1);
+   expect(await processor.run(signal)).toBe(false);
+   expect((await graph(doc.contentAssetId)).edges).toHaveLength(0);
    const count=generate.mock.calls.length;
    await adopt(doc.contentAssetId,'Native body manual outline');
    expect(await processor.run(signal)).toBe(false);
-   const redelivery=await root.query('UPDATE content_events SET graph_due_at=now() WHERE object_id=$1 AND graph_source IS NOT NULL',[doc.contentAssetId]);
-   expect(redelivery.rowCount).toBe(1);
-   expect(await processor.run(signal)).toBe(true);
+   expect(await receipt(doc.contentAssetId)).toBeUndefined();
    expect(generate).toHaveBeenCalledTimes(count);
    await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[doc.contentAssetId]);
    expect((await graph()).nodes.some((n:{assetId:string})=>n.assetId===doc.contentAssetId)).toBe(false);
@@ -417,16 +544,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
   }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await index.close();await files.close();await s.close();}
  },75_000);
- it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links from a long file tail and eligible outlines',async()=>{
+ it.runIf(process.env.TEST_MILVUS_MODE==='local')('keeps imported documents out of new and historical search and graph candidates',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   s.apiConfig.kb.contentAssetEnabled=true;
   const config=mockOssUploadConfig(s.workerConfig);
   config.kb.contentAssetEnabled=true;
-  const agent=process.env.TEST_GRAPH_AGENT_URL;
-  if(agent){
-   if(!/^http:\/\/127\.0\.0\.1:\d+$/u.test(agent))throw new Error('LOCAL_GRAPH_FIXTURE_REQUIRED');
-   config.agentBaseUrl=agent;
-  }
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,new ContentAssetService(s.workerPool,'',config));
   const contentAssetIndex=new ContentAssetIndexJobs(s.workerPool,config);
@@ -434,79 +556,89 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const index=graphSearch(config,s.workerPool);
   const phrase='Ceramic rotor calibration';
   const passage=phrase+' must be verified with the graphite reference gauge.';
-  const generate=vi.fn<ReturnType<typeof graphGenerator>>(
-   async(body,scope,signal)=>{
-    if(agent)return graphGenerator(config)(body,scope,signal);
-    if('text' in body)return {keyphrases:String(body.text).includes(phrase)?[phrase]:[]};
-    const candidates=(body as {candidates: unknown[]}).candidates;
-    return {selected:candidates.flatMap((item,i)=>!Array.isArray(item)&&JSON.stringify(item).includes(passage)?[i]:[])};
-   });
+  const generate=vi.fn<ReturnType<typeof graphGenerator>>(async body=>{
+   if('text' in body)return {keyphrases:[phrase]};
+   const {candidates}=body as {candidates:Array<{excerpt:string}>};
+   expect(candidates).toEqual([{excerpt:passage}]);
+   return {selected:[0]};
+  });
   const processor=new GraphProcessor(s.workerPool,config,index,generate);
   const runGraph=()=>processor.run(AbortSignal.timeout(30_000));
-  const createFile=async(fileName:string,mimeType:string,bytes:Buffer,raw:string)=>{
-   const resource=randomUUID(),key=randomUUID();
-   await s.storage.put(key,Readable.from([bytes]),mimeType,bytes.length);
+  const waitForOutline=(assetId:string)=>vi.waitFor(async()=>{
+   const {outlinePoints}=await index.find(s.scope.userId,phrase,true,undefined,AbortSignal.timeout(5_000));
+   expect(outlinePoints.some(id=>id.startsWith(assetId+':'))).toBe(true);
+  },{interval:100,timeout:5000});
+  const headers=fixtureScopeHeaders(s.bearer);
+  const fileOriginal=async (name:string)=>{
+   const resourceId=randomUUID(),key=randomUUID();
+   await s.storage.put(key,Readable.from([pdf]),'application/pdf',pdf.length);
    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-     VALUES($1,$2,$3,$4,$5,$6,'oss-version:r1','aliyun-oss',$7,'ready')`,
-     [resource,s.scope.userId,fileName,mimeType,bytes.length,key,testOssConfig.bucket]);
-   return assets.createContentAsset(s.scope,{assetKind:'file',title:fileName,parts:{raw},resourceRefs:[{resourceId:resource,usage:'original'}]},randomUUID());
+    VALUES($1,$2,$3,'application/pdf',$4,$5,'oss-version:r1','aliyun-oss',$6,'ready')`,
+    [resourceId,s.scope.userId,name,pdf.length,key,testOssConfig.bucket]);
+   return {resourceId,usage:'original'};
   };
-  const indexBody=async(assetId:string)=>{
-   const {rows:[build]}=await root.query<{id:string;task_id:string}>(`SELECT id,task_id FROM kb_content_asset_hybrid_builds
-     WHERE user_id=$1 AND source_id=$2 ORDER BY created_at DESC LIMIT 1`,[s.scope.userId,assetId]);
-   expect(build).toBeDefined();
-   expect(await s.run(await s.attempt(build!.task_id),engine)).toBeUndefined();
-   return build!.id;
+  const recall=async (mode:string)=>{
+   const response=await s.api.inject({method:'POST',url:'/internal/v1/rag/query',headers,
+    payload:{query:phrase,mode,sourceType:'content_asset'}});
+   expect(response.statusCode,response.body).toBe(200);
+   return response.json().data.results.map((row:{documentKey:string})=>row.documentKey);
   };
-  const overview=async()=>{
-   const result=await s.api.inject({method:'GET',url:'/api/v1/asset-graph',headers:fixtureScopeHeaders(s.bearer)});
-   expect(result.statusCode,result.body).toBe(200);
-   return result.json().data;
+  const runDocument=async(fileName:string)=>{
+   expectedDocumentFileName=fileName;
+   const {rows:[task]}=await root.query<{id:string}>(`SELECT id FROM tasks WHERE user_id=$1
+    AND kind='content-asset.extract-original' AND state='queued' ORDER BY created_at LIMIT 1`,[s.scope.userId]);
+   expect(await s.run(await s.attempt(task!.id),engine)).toBeUndefined();
   };
   try{
-   // The parsed tail is beyond the active file window, with real UTF-16 offset drift.
-   extractedFixtureText='# Operating notes\n\n'+'普通运行说明。'.repeat(8800)+'🔧'.repeat(40)+'\n\n# Calibration\n\n'+passage;
-   const file=await createFile('source.pdf','application/pdf',pdf,'');
-   const {rows:[extraction]}=await root.query<{id:string}>(
-    "SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId]);
-   expect(await s.run(await s.attempt(extraction!.id),engine)).toBeUndefined();
-   const buildId=await indexBody(file.contentAssetId);
-   const {rows:[tail]}=await root.query(`SELECT source_start, source_end FROM kb_content_asset_hybrid_chunks c
-     JOIN kb_content_asset_hybrid_builds b ON b.id=c.build_id AND b.published
-     WHERE b.id=$1 ORDER BY c.ordinal DESC LIMIT 1`,[buildId]);
-   expect(tail.source_start).toBeGreaterThan(50_000);
-   expect(tail.source_end).toBe(extractedFixtureText.length);
-   expect(await runGraph()).toBe(true);
-   expect(generate.mock.calls[0]?.[0]).toMatchObject({step:'extract',text:expect.not.stringContaining(phrase)});
-   expect((await root.query('SELECT has_outline FROM asset_graph_profiles WHERE asset_id=$1',[file.contentAssetId])).rows[0]?.has_outline).toBe(false);
+   extractedFixtureText=passage;
+   const fresh=await assets.createContentAsset(s.scope,{assetKind:'file',title:'New document',parts:{raw:''},
+    resourceRefs:[await fileOriginal('measurements.PDF')]},randomUUID());
+   await runDocument('measurements.PDF');
+   expect((await assets.getContentAsset(s.scope,fresh.contentAssetId)).parts.raw?.contentMarkdown).toBe(passage);
+   const documentTasks=await root.query(`SELECT 1 FROM tasks t JOIN task_inputs i ON i.id=t.input_id
+    WHERE t.user_id=$1 AND t.kind IN ('content-asset.initial-outline','kb.content-asset-index')
+     AND i.body LIKE $2`,[s.scope.userId,'%'+fresh.contentAssetId+'%']);
+   expect(documentTasks.rowCount).toBe(0);
+   const nameSearch=await s.api.inject({url:'/api/v1/content-assets?name=MEASUREMENTS',headers});
+   expect(nameSearch.json().data.items.map((item:{contentAssetId:string})=>item.contentAssetId)).toEqual([fresh.contentAssetId]);
 
-   const csvFile=await createFile('plain.csv','text/csv',Buffer.from(passage),passage);
-   await indexBody(csvFile.contentAssetId);
-   await adoptGraphOutline(assets,s.scope,csvFile.contentAssetId,'车间午餐供应安排');
-   expect(await runGraph()).toBe(true);
+   // Publish a pre-existing eligible body and then attach a document to the same raw revision.
+   const legacy=await assets.createContentAsset(s.scope,{assetKind:'file',title:'Already indexed',parts:{raw:passage}},randomUUID());
+   const {rows:[build]}=await root.query(`SELECT id,task_id FROM kb_content_asset_hybrid_builds
+    WHERE user_id=$1 AND source_id=$2`,[s.scope.userId,legacy.contentAssetId]);
+   expect(await s.run(await s.attempt(build.task_id),engine)).toBeUndefined();
+   await vi.waitFor(async()=>expect(await recall('keyword')).toContain(legacy.contentAssetId),{timeout:5000});
+   const changed=await assets.updateContentAsset(s.scope,legacy.contentAssetId,
+    {resourceRefs:[await fileOriginal('internal.pdf')]},legacy.etag,randomUUID());
+   await runDocument('internal.pdf');
+   for(const mode of ['dense','keyword','hybrid'])expect(await recall(mode)).toEqual([]);
+   expect((await root.query('SELECT published FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0].published).toBe(true);
+   expect((await root.query(`SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1`,[fresh.contentAssetId])).rowCount).toBe(0);
 
-   const article=await assets.createContentAsset(s.scope,{assetKind:'link',title:'Fixture article',parts:{raw:'整理一篇产品笔记'}},randomUUID());
-   const image=await assets.createContentAsset(s.scope,{assetKind:'image',title:'Fixture illustration',parts:{raw:'图片说明'}},randomUUID());
-   expect((await overview()).nodes).toHaveLength(4);
-   const longOutline='甲'.repeat(54_050)+' '+phrase+' '+ '乙'.repeat(17_900);
-   await adoptGraphOutline(assets,s.scope,article.contentAssetId,longOutline);
-   expect(await runGraph()).toBe(true);
-   const articleCalls=generate.mock.calls.slice(-2).map(([body])=>body);
-   expect(articleCalls[0]).toMatchObject({step:'extract',text:expect.stringContaining(phrase)});
-   expect(articleCalls[1]).toMatchObject({step:'select',candidates:expect.arrayContaining([{excerpt:expect.stringContaining(passage)}])});
-   const link=(a:string,b:string)=>({sourceId:[a,b].sort()[0],targetId:[a,b].sort()[1]});
-   expect((await overview()).edges).toEqual([link(article.contentAssetId,file.contentAssetId)]);
-
-   await adoptGraphOutline(assets,s.scope,image.contentAssetId,phrase);
-   expect(await runGraph()).toBe(true);
-   expect((await overview()).edges).toEqual(expect.arrayContaining([
-    link(article.contentAssetId,file.contentAssetId),link(image.contentAssetId,file.contentAssetId),
-   ]));
-
-   const parsed=await assets.getContentAsset(s.scope,file.contentAssetId);
-   await assets.updateContentAsset(s.scope,file.contentAssetId,{parts:{raw:'已修改的文件正文'}},parsed.etag,randomUUID());
+   const archivedOutline='ARCHIVED OUTLINE ' + passage;
+   await adoptGraphOutline(assets,s.scope,legacy.contentAssetId,archivedOutline);
+   const outline=(await assets.getContentAsset(s.scope,changed.contentAssetId)).parts.outline!;
+   await root.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,has_outline)
+    VALUES($1,$2,$3,true)`,[s.scope.userId,legacy.contentAssetId,outline.partRevisionId]);
+   await index.sync(s.scope.userId,legacy.contentAssetId,outline.partRevisionId,archivedOutline,AbortSignal.timeout(30_000));
+   await waitForOutline(legacy.contentAssetId);
    expect(await runGraph()).toBe(false);
-   expect((await overview()).edges).toEqual([]);
+   expect(generate).not.toHaveBeenCalled();
+
+   const eligible=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Notes',parts:{raw:phrase}},randomUUID());
+   const source=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Follow-up',parts:{raw:phrase}},randomUUID());
+   await adoptGraphOutline(assets,s.scope,eligible.contentAssetId,passage);
+   expect(await runGraph()).toBe(true);
+   await waitForOutline(eligible.contentAssetId);
+   await adoptGraphOutline(assets,s.scope,source.contentAssetId,phrase);
+   expect(await runGraph()).toBe(true);
+   expect(generate).toHaveBeenCalledWith(expect.objectContaining({step:'select'}),expect.anything(),expect.anything());
+   const graph=await s.api.inject({url:'/api/v1/asset-graph',headers});
+   expect(graph.statusCode,graph.body).toBe(200);
+   expect(graph.json().data.edges).toEqual([{
+    sourceId:[source.contentAssetId,eligible.contentAssetId].sort()[0],
+    targetId:[source.contentAssetId,eligible.contentAssetId].sort()[1],
+   }]);
   }finally{
    extractedFixtureText=undefined;
    await index.close();await contentAssetIndex.close();await files.close();await s.close();
@@ -949,6 +1081,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   {mode:'prefilled'},
   {mode:'markdown',fileName:'source.md',mimeType:'text/markdown'},
   {mode:'text',fileName:'source.txt',mimeType:'text/plain'},
+  {mode:'markdown-prefilled',fileName:'source.MD',mimeType:'text/markdown'},
+  {mode:'text-prefilled',fileName:'source.TXT',mimeType:'text/plain'},
   {mode:'csv',fileName:'source.csv',mimeType:'text/csv',automaticOutline:true},
   {mode:'edited'}, {mode:'legacy'}, {mode:'blank'}, {mode:'attach'}, {mode:'unsupported',fileName:'legacy.doc'}, {mode:'replaced'},
  ])('applies the default document parsing and outline policy ($mode)',async ({mode,fileName='source.pdf',mimeType='application/pdf',automaticOutline=false})=>{
@@ -968,15 +1102,19 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(mode==='blank')scenario='blank-file';
    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,$4,$5,100,$6,'oss-version:r1','aliyun-oss',$3,'ready')`,[resourceId,s.scope.userId,testOssConfig.bucket,fileName,mimeType,objectKey]);
-   const asset=await apiAssets.createContentAsset(s.scope,{title:'文档',assetKind:'file',parts:{raw:mode==='prefilled'?'Import preview':''},resourceRefs:mode==='legacy'||mode==='attach'?[]:[ref]},randomUUID());
-   if(mode==='legacy'||mode==='attach'){
+   const suppliedText=mode.endsWith('prefilled')?'Supplied text':'';
+   const asset=await apiAssets.createContentAsset(s.scope,{title:'文档',assetKind:'file',sourceKind:'import',parts:{raw:suppliedText},resourceRefs:mode==='attach'||mode==='legacy'?[]:[ref]},randomUUID());
+   if(mode==='attach'||mode==='legacy'){
     if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[asset.contentAssetId]);
     await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[ref]},asset.etag,randomUUID());
    }
    const tasks=async(kind:string)=>(await root.query<{id:string}>('SELECT id FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kind])).rows;
    const queued=await tasks('content-asset.extract-original');
    const outline=()=>apiAssets.contentAssetPart(s.scope,asset.contentAssetId,'outline');
-   if(mode==='legacy'||mode==='unsupported'){expect(queued).toEqual([]);return;}
+   if(mode==='unsupported'){
+    expect(queued).toEqual([]);
+    return;
+   }
    expect(await outline()).toMatchObject({status:automaticOutline?'pending':'idle'});
    expect(queued).toHaveLength(1);
    expect(await tasks('content-asset.initial-outline')).toEqual([]);
@@ -986,16 +1124,25 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(mode==='edited') beforeAsyncReply=async()=>{
     await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{parts:{raw:'用户自己写入的正文'}},asset.etag,randomUUID());
    };
-   expect(await s.run(await s.attempt(queued[0]!.id),engine)).toBeUndefined();
+   const outcome=await s.run(await s.attempt(queued[0]!.id),engine);
+   if(mode==='blank'){
+    expect(outcome).toMatchObject({code:'DOCUMENT_EXTRACTION_EMPTY_TEXT'});
+    const detail=await apiAssets.getContentAsset(s.scope,asset.contentAssetId);
+    expect(detail.contentStatus).toBe('failed');
+    expect(detail.parts.raw?.contentMarkdown).toBe('');
+    expect(await tasks('content-asset.initial-outline')).toEqual([]);
+    return;
+   }
+   expect(outcome).toBeUndefined();
    expect((await s.task(queued[0]!.id)).state).toBe('succeeded');
    expect(postCount).toBe(1);
-   expect(requests[0]!.config).toEqual({ocr_enabled:false,export_images:false});
+   expect(requests[0]!.config).toEqual({ocr_enabled:fileName.endsWith('.pdf'),export_images:false});
    expect(read).toHaveBeenCalledExactlyOnceWith(objectKey,undefined,'oss-version:r1');
    expect(errors).toEqual([]);
    const detail=await apiAssets.getContentAsset(s.scope,asset.contentAssetId);
    const raw=detail.parts.raw!.contentMarkdown;
    if(!automaticOutline)expect(await outline()).toMatchObject({status:'idle',taskId:null,contentMarkdown:''});
-   if(mode==='blank'||mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
+   if(mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
    if(mode==='edited'){expect(raw).toBe('用户自己写入的正文');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
    expect(raw).toContain('Native body');expect(raw).not.toContain('<KBIMAGE');
    expect(detail.contentStatus).toBe('ready');

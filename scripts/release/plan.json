@@ -1,14 +1,24 @@
 {
   "version": 1,
-  "id": "20261216-app-config-oss-address",
-  "baseRevision": "673c81e04fde4897747a759f4a98bce639b33660",
-  "services": ["admin"],
+  "id": "20261216-chat-attachments",
+  "baseRevision": "91725494e31d2667cb80fb0cce40b8dd705d3d32",
+  "services": [
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
+  ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0060_chat_attachment_contents.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261216-chat-attachments/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-workflow.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "管理端沿用现有文件记录和存储前缀，读取和保存明细时生成只读 OSS 地址。无表结构变更、数据改写或回填。"
+      "reason": "新增聊天解析表与调度索引，扩展现有任务与转写约束。既有任务、资源、资产和会话数据无需改写。"
     }
   },
   "configuration": {
@@ -27,5 +37,11 @@
     "tasks": true,
     "configuration": true
   },
-  "smoke": "health"
+  "rollout": {
+    "mode": "staged",
+    "impact": "第 60 号迁移覆盖四个使用业务数据库的服务。Worker 保存解析全文，Scheduler 负责调度和引用回收，API 提供授权读取及当前索引可见性。",
+    "steps": "从已发布的测试 Server 基线应用第 60 号迁移，依次更新 Worker、Scheduler、API 与 Admin。确认所有角色完成滚动和内网接口可用后发布 Agent，再用 App 验收整条链路。",
+    "recovery": "如果 Server 阶段失败，暂停后续 Agent 和 App 发布。保留已提交的迁移。若 Agent 已接入，先核对已受理任务的处理状态，再沿用现有发布恢复流程。"
+  },
+  "smoke": "authenticated"
 }

@@ -511,6 +511,23 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assets.deleteFolder(f.scope,folder.folderId,deletedFolder.etag,randomUUID(),true);
   expect((await filtered()).results.map(hit=>hit.ownerRef.id)).toEqual([f.contentAsset.contentAssetId]);
  });
+ it('retrieves two indexed assets by default and confines keyword follow-ups to their document key', async () => {
+  const owner = await fixture();
+  const [policy, guide] = await Promise.all([
+   assets.createContentAsset(owner.scope, { title: '售后政策', parts: { raw: '# 售后政策\n\n退货时限为七天。' } }, randomUUID()),
+   assets.createContentAsset(owner.scope, { title: '门店指南', parts: { raw: '# 门店指南\n\n退货请出示凭证 QZ417。' } }, randomUUID()),
+  ]);
+  await runContentAsset(policy.contentAssetId);
+  await runContentAsset(guide.contentAssetId);
+  const broad = await queries.query(owner.scope, { query: '退货' });
+  expect(broad.mode).toBe('hybrid');
+  expect(new Set(broad.results.map(hit => hit.title))).toEqual(new Set([policy.title, guide.title]));
+  const scoped = await queries.query(owner.scope, { query: '退货', mode: 'keyword', documentKey: policy.contentAssetId });
+  expect(scoped.results[0]).toMatchObject({ documentKey: policy.contentAssetId, title: policy.title, content: expect.stringContaining('七天') });
+  expect(scoped.results.every(hit => hit.documentKey === policy.contentAssetId)).toBe(true);
+  const missed = await queries.query(owner.scope, { query: 'QZ417', mode: 'keyword', documentKey: policy.contentAssetId });
+  expect(missed.results).toEqual([]);
+ });
  it('RAG selection: pushes the complete authorized folder and tag set past the 1000-point window',async()=>{
   const {scope}=await fixture(), foreign=await fixture();
   const folder=await assets.createFolder(scope,{displayName:'Narrow'},randomUUID());

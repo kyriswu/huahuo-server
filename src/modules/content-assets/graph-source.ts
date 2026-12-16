@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import type { Scope } from '../identity/store.js';
-import { CONTENT_ASSET_PART_MAX_CHARS, isParseOnlyDocument } from './file-formats.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, documentImportSql } from './file-formats.js';
 export type GraphSource = {
   part: 'outline' | 'raw';
   revision: string;
@@ -11,30 +11,32 @@ export type GraphSource = {
   session: string;
   method: 'bearer' | 'cookie';
 };
-export const originalSql = `SELECT r.resource_id,r.object_version,r.file_name FROM content_asset_resource_refs ref
+export const originalSql = `SELECT r.resource_id,r.object_version FROM content_asset_resource_refs ref
  JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=a.user_id AND r.status='ready'
  WHERE ref.content_asset_id=a.content_asset_id AND ref.usage='original'
-   AND (a.asset_kind<>'image' OR r.mime_type ILIKE 'image/%')
+   AND r.mime_type ILIKE 'image/%'
  ORDER BY (ref.anchor IS NULL OR ref.anchor='raw') DESC,ref.ref_order LIMIT 1`;
 
-export async function readParseOnlyOriginal(db: Pick<pg.PoolClient, 'query'>, userId: string, id: string) {
-  const { rows: [original] } = await db.query<{
-    asset_kind: 'file' | 'image'; resource_id: string; object_version: string | null; file_name: string;
-  }>(`SELECT a.asset_kind,f.* FROM content_assets a CROSS JOIN LATERAL (${originalSql}) f
-    WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND a.asset_kind IN ('file','image')`, [userId, id]);
-  if (original && (original.asset_kind === 'image' || isParseOnlyDocument(original.file_name))) return original;
+export async function readGraphPhotoOriginal(db: Pick<pg.PoolClient, 'query'>, userId: string, id: string) {
+  const { rows: [original] } = await db.query<{resource_id: string; object_version: string | null}>(`
+    SELECT photo.* FROM content_assets a CROSS JOIN LATERAL (${originalSql}) photo
+    WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND a.asset_kind='image'`, [userId, id]);
+  return original;
 }
 
 export async function acceptsGraphOutline(db: Pick<pg.PoolClient, 'query'>, userId: string, id: string, kind: string) {
-  if (kind !== 'file' && kind !== 'image') return true;
-  return !await readParseOnlyOriginal(db, userId, id);
+  if (kind === 'image') return !await readGraphPhotoOriginal(db, userId, id);
+  if (kind !== 'file') return true;
+  const result = await db.query(`SELECT 1 FROM content_assets a
+    WHERE a.user_id=$1 AND a.content_asset_id=$2 AND NOT ${documentImportSql('a')}`, [userId, id]);
+  return Boolean(result.rowCount);
 }
 
 export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'>, config: AppConfig,
   userId: string, id: string, chars: number) {
   if (chars <= config.rag.plainTextMaxChars) return false;
   if (chars > CONTENT_ASSET_PART_MAX_CHARS || !config.assetGraphEnabled) return true;
-  return !await readParseOnlyOriginal(db, userId, id);
+  return !await readGraphPhotoOriginal(db, userId, id);
 }
 export async function markGraphSource(tx: pg.PoolClient, scope: Scope, eventId: string, source: Omit<GraphSource, 'session' | 'method'>) {
   if (!scope.sessionId)

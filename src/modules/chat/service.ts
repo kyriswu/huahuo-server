@@ -8,6 +8,7 @@ import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
 import { chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
+import { ownsHuoxThread } from './agent.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
 const phaseSql = `CASE WHEN t.state='succeeded' THEN 'completed'
@@ -15,7 +16,8 @@ const phaseSql = `CASE WHEN t.state='succeeded' THEN 'completed'
   ELSE 'preparing' END AS phase`;
 
 export class ChatService {
-  constructor(private readonly pool: pg.Pool, private readonly secret: string, private readonly claims: ResourceClaims) {}
+  constructor(private readonly pool: pg.Pool, private readonly secret: string,
+    private readonly claims: ResourceClaims, private readonly agentOrigin?: string) {}
 
   private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>) {
     return transaction(this.pool, async tx => {
@@ -42,8 +44,8 @@ export class ChatService {
     });
   }
 
-  remove(scope: Scope, id: string) {
-    return this.authorized(scope, async tx => {
+  async remove(scope: Scope, id: string) {
+    const pending = await this.authorized(scope, async tx => {
       const { rows: [row] } = await tx.query('SELECT deleted_at FROM chat_conversations WHERE id=$1 AND user_id=$2 FOR UPDATE', [id, scope.userId]);
       if (row && !row.deleted_at) {
         await tx.query("UPDATE chat_conversations SET deleted_at=now(),title='' WHERE id=$1", [id]);
@@ -52,6 +54,20 @@ export class ChatService {
         return false;
       }
       const {rows:[receipt]} = await tx.query('SELECT cleaned_at FROM chat_conversation_deletions WHERE id=$1 AND user_id=$2',[id,scope.userId]);
+      return receipt ? Boolean(receipt.cleaned_at) : undefined;
+    });
+    if (pending !== undefined) return pending;
+    if (!this.agentOrigin) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+    const owned = await ownsHuoxThread(this.agentOrigin, scope, id).catch(() => {
+      throw new DomainError(503, 'CHAT_AGENT_UNAVAILABLE');
+    });
+    if (!owned) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+    return this.authorized(scope, async tx => {
+      await this.claims.lockAccount(tx, scope);
+      await tx.query(`INSERT INTO chat_conversation_deletions(id,user_id,session_id,auth_method)
+        VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING`, [id, scope.userId, scope.sessionId, scope.authMethod ?? 'bearer']);
+      const { rows: [receipt] } = await tx.query(`SELECT cleaned_at FROM chat_conversation_deletions
+        WHERE id=$1 AND user_id=$2`, [id, scope.userId]);
       if (!receipt) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return Boolean(receipt.cleaned_at);
     });

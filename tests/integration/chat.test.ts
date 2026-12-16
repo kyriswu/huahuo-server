@@ -151,6 +151,31 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  it('cleans up the native HuoX conversation and releases its attachment references', async () => {
+    const a = await account(), b = await account(), threadId = randomUUID(), messageId = randomUUID();
+    const id = await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));
+    const payload = {threadId,messageId,resourceId:id};
+    threads.set(a.user+'/'+threadId,'A Mastra-only conversation');
+    const prep = await a.post('/internal/v1/chat/attachments/prepare',payload);
+    expect(prep.statusCode,prep.body).toBe(200);
+    const commit = await a.post('/internal/v1/chat/attachments/refs',{
+      action:'commit',threadId,messageId,attachments:[{resourceId:id}],
+    });
+    expect(commit.statusCode,commit.body).toBe(200);
+    const read = await a.post('/internal/v1/chat/attachments/read',payload);
+    expect(read.statusCode,read.body).toBe(200);
+    expect(read.json().data).toMatchObject({state:'ready',kind:'image',resourceId:id,url:expect.any(String)});
+    expect((await b.remove(threadId)).statusCode).toBe(404);
+    expect((await a.remove(threadId)).statusCode).toBe(202);
+    expect((await a.post('/internal/v1/chat/attachments/prepare',{...payload,statusOnly:true})).statusCode).toBe(404);
+    await sweep(threadId);
+    expect(threads.has(a.user+'/'+threadId)).toBe(false);
+    expect((await a.remove(threadId)).statusCode).toBe(204);
+    const {rows:[job]} = await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[id]);
+    await deliver(job.task_id,'succeeded');
+    expect(objects.has(id)).toBe(false);
+    expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[id])).rowCount).toBe(0);
+  });
   it('renames without changing history order or losing a manual title on first send', async () => {
     const a=await account(), b=await account(), first=await a.create(), second=await a.create();
     const before=(await a.get(base)).json().data.items;

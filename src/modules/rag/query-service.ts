@@ -106,7 +106,8 @@ export class RagQueryService {
     const localImages=references.map(({image})=>image).filter(image=>image.nodeStart>=start&&image.nodeEnd<=end)
      .map(image=>({...image,nodeStart:image.nodeStart-start,nodeEnd:image.nodeEnd-start,contentStart:image.contentStart-start,contentEnd:image.contentEnd-start}));
     return {...candidate,chunkId:candidate.chunkKey,sourceType:build.source_type,sourceRevision:build.source_revision,sourceStart:start,sourceEnd:end,
-     part:isAsset?'raw':null,revisionId:isAsset?build.content_asset_revision_id:build.source_revision,...(isAsset?{partRevisionId:build.source_revision}:{}),
+     part:isAsset?'raw':null,revisionId:isAsset?build.content_asset_revision_id:build.source_revision,
+     ...(isAsset?{partRevisionId:build.source_revision,title:build.asset_title}:{}),
      images:references.map(({image,request})=>({resourceId:request.resourceId,alt:image.alt,sourceStart:image.nodeStart,sourceEnd:image.nodeEnd,...links?.get(ragImageKey(request))})),
      ...(input.assetMode==='links'?{displayMarkdown:renderKbImages(candidate.content,localImages,replacements)}:{}),evidence:{child:candidate.content},context:null};
    });

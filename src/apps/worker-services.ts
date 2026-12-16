@@ -9,6 +9,7 @@ import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
 import { cleanDeletedChats } from '../modules/chat/cleanup.js';
+import { ChatAttachmentJobs } from '../modules/chat/attachment-jobs.js';
 import { ChatJobs } from '../modules/chat/jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
 import { LinkImageInterpretations } from '../modules/content-assets/link-image-interpretation.js';
@@ -69,6 +70,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const chat = new ChatJobs(pool,new StorageService(pool,config,storage,uploads));
+  const chatAttachments = extraction ? new ChatAttachmentJobs(pool,config,storage) : undefined;
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
   const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
     ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
@@ -78,7 +80,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
     storage:new StorageJobs(pool,storage,config),rag,contentAssetIndex:new ContentAssetIndexJobs(pool,config),
     textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
-    positioning:new PositioningJobs(pool,agent),chat,
+    positioning:new PositioningJobs(pool,agent),chat,chatAttachments,
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
@@ -141,7 +143,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     async close() {
       const results = await Promise.allSettled([
-        uploads.close(),voiceprints?.close(),rag.close(),textIngestion.close(),fileExtraction.close(),chat.close(),node.close(),
+        uploads.close(),voiceprints?.close(),rag.close(),textIngestion.close(),fileExtraction.close(),chat.close(),chatAttachments?.close(),node.close(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures,'WORKER_DEPENDENCY_CLOSE_FAILED');
