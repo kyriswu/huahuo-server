@@ -1,23 +1,30 @@
 {
   "version": 1,
-  "id": "20261216-docling-owned-oss",
-  "baseRevision": "e5c8477adff920b35c9c77e5baa6294ec1379016",
+  "id": "20261216-asset-graph-shared-budget",
+  "baseRevision": "9c2a18e9acb44a66623e6758930a60d24a6ea05d",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 ACK Docling 的文件提交和结果校验。"
+      "reason": "图谱模型预算沿用现有的 Redis 环境级计数。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "ASSET_GRAPH_USER_DAILY_TOKENS",
+        "operation": "remove",
+        "roles": ["worker"],
+        "required": false,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": ["compose.yaml", "src/config/config.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "已归属 test OSS 的文档由 Worker 读取原文件版本，并向 ACK Docling 发送带图片导出选项的文件流。API 回调沿用原有图片回执校验，接受 PDF 正文中印刷的图片语法示例。",
-    "steps": "更新 Worker 和 API。使用已通过来源白名单校验的 PDF 复验文件导入、原文读取、内网检索和图片签名。",
-    "recovery": "通过 test 发布回退 Worker 和 API 的这一传输改动。"
+    "impact": "图谱 Worker 使用环境共享的模型预算，取消账号级日配额。既有任务与共享计数可继续使用。",
+    "steps": "滚动更新 Worker。核对图谱全局开关，再验收 test 账号待办和 Flutter 图谱。",
+    "recovery": "通过 test 发布恢复上一版 Worker，沿用现有任务、关系与 Redis 计数。"
   },
   "smoke": "health"
 }
