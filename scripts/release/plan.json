@@ -1,17 +1,14 @@
 {
   "version": 1,
-  "id": "20261216-retire-home-banner-endpoints",
-  "baseRevision": "11b9fa180ebfa5aff70d735ecfb4c7a4f671aab2",
-  "services": [
-    "api-server",
-    "admin"
-  ],
+  "id": "20261216-asr-pod-scheduling",
+  "baseRevision": "5e61f2da0da1a8e19c5765992d2761a6c0410fc2",
+  "services": ["admin"],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只停用旧轮播图的读写入口。测试库旧表有上架和软删除记录，原表及 OSS 对象全部保留，已有 homeBanner 配置不改写。"
+      "reason": "语音转写后台沿用已有 ACS 历史记录，ACK CPU Pod 状态使用 Kubernetes 当前读数。"
     }
   },
   "configuration": {
@@ -29,12 +26,6 @@
     "api": true,
     "tasks": true,
     "configuration": true
-  },
-  "rollout": {
-    "mode": "staged",
-    "impact": "按已确认的测试范围停用 GET /api/v1/home/banners 和旧后台管理路由。现行登录后 GET /api/v1/app-config/homeBanner 的契约不变。旧地址返回 404，仍调用它的 App 首次加载不展示轮播，首页其他内容独立加载。",
-    "steps": "核对登录后配置 homeBanner 已发布。先滚动 API，再滚动 Admin。核验入口就绪及登录保护，核对旧路由已下线。Worker、Scheduler 无调用，H5 无变更。表清理另行评估。",
-    "recovery": "保留 home_banners、原记录及图片。若需恢复旧客户端轮播展示，可按测试发布流程恢复上一版 API 和 Admin，确认旧配置与模板配置的差异。"
   },
   "smoke": "health"
 }
