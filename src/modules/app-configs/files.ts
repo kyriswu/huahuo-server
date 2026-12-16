@@ -43,6 +43,15 @@ export function configObjectKey(key: string, name: string) {
   return `app-configs/${key}/${name}`;
 }
 
+export function configOssUrl(oss: AliyunOssStorageAdapter, objectKey: string) {
+  const location = URL.parse(oss.objectUrl(objectKey));
+  if (!location || location.protocol !== 'https:' || location.hostname.includes('-internal.') ||
+      location.username || location.password) {
+    throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
+  }
+  return location.origin + location.pathname;
+}
+
 export function validateConfigFile(field: TemplateField, filename: string, size: number) {
   if (size > configFileLimit(field)) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
   if (!size || !filename.trim() || filename.length > 255 || /[\\/\p{Cc}\p{Surrogate}]/u.test(filename)) {
@@ -65,16 +74,12 @@ export function configFileMetadata(oss: AliyunOssStorageAdapter, base: string, k
   const suffix = image ? '.' + image : (/^\.[a-z0-9]{1,12}$/.test(extension) ? extension : '');
   const name = randomUUID() + suffix;
   const objectKey = configObjectKey(key, name);
-  let location: URL;
   let url: string;
   try {
-    location = new URL(oss.objectUrl(objectKey));
+    configOssUrl(oss, objectKey);
     url = configFileUrl(base, key, name);
   }
   catch { throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE'); }
-  if (location.protocol !== 'https:' || location.hostname.includes('-internal.') || location.username || location.password) {
-    throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
-  }
   const encodedName = encodeURIComponent(filename).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16));
   const disposition = `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`;
   return { name, objectKey, url, mime: image ? rasterImageMime[image] : 'application/octet-stream', disposition };

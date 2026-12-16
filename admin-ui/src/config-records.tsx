@@ -9,7 +9,7 @@ import {
   type Definition,
   type TemplateField,
 } from '../../src/modules/app-configs/template';
-import { DynamicFields, editValues, parseFields } from './config-fields';
+import { DynamicFields, editValues, OssAddress, parseFields } from './config-fields';
 import { failure, mutate, saveConfigRecords, type RowFiles, type SessionProps } from './config-api';
 import { adminRequest } from './session';
 import { CopyValue } from './ui';
@@ -385,6 +385,7 @@ export function ConfigRecords({
                       )}
                       {shown.map((f) => {
                         const v = r.data[f.key],
+                          ossUrl = r.ossUrls?.[f.key],
                           src = r.previews?.[f.key] ?? v;
                         return (
                           <td key={f.key}>
@@ -393,6 +394,7 @@ export function ConfigRecords({
                             ) : (
                               <span className="line-clamp-2 wrap-anywhere">{display(f, v)}</span>
                             )}
+                            {ossUrl && <OssAddress url={ossUrl} compact />}
                           </td>
                         );
                       })}

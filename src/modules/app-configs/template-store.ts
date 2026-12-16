@@ -7,7 +7,7 @@ import { assertScope, DomainError, transaction, type Scope } from '../identity/s
 import { isAppConfigKey } from './constraints.js';
 import { configFileLimit } from './file-limits.js';
 import { ConfigUploads, type UploadInput } from './uploads.js';
-import { configObjectKey, configFilesPath, configObjectNamePattern, prepareConfigFile } from './files.js';
+import { configObjectKey, configFilesPath, configObjectNamePattern, configOssUrl, prepareConfigFile } from './files.js';
 import { PUBLIC_API_PREFIX } from '../../http/public-api.js';
 import { configLabel, encodeConfigValue, type JsonValue } from './model.js';
 import {
@@ -346,12 +346,17 @@ export class TemplateStore {
       const rows = update?.rows ?? previous;
       for (const row of rows) {
         const previews: Record<string, string> = {};
+        const ossUrls: Record<string, string> = {};
         for (const field of definition.fields) {
           if (field.component !== 'image' && field.component !== 'file') continue;
           const name = managedFile(key, row.data[field.key] ?? null);
-          if (name && this.oss) previews[field.key] = await this.oss.signUrl(configObjectKey(key, name), 3600);
+          if (!name || !this.oss) continue;
+          const objectKey = configObjectKey(key, name);
+          ossUrls[field.key] = configOssUrl(this.oss, objectKey);
+          previews[field.key] = await this.oss.signUrl(objectKey, 3600);
         }
         row.previews = previews;
+        row.ossUrls = ossUrls;
       }
       const value = project(definition, rows);
       return {

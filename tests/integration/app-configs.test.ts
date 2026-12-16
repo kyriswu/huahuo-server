@@ -222,6 +222,9 @@ it('saves exactly 200 MiB in bounded parts and rejects larger files before any O
   expect(finish.mock.calls[0]![2]).toHaveLength(50);
   const url = saved.json().data.value;
   expect(url).toMatch(/\.mp4$/);
+  expect(saved.json().data.rows[0].ossUrls.content).toBe(
+    'https://fixture-app-configs.oss-cn-beijing.aliyuncs.com/' + finish.mock.calls[0]![0]
+  );
   expect((await api.inject(appPath + '/' + key)).json().data).toEqual({ [key]: url });
   expect((await api.inject(new URL(url).pathname)).statusCode).toBe(302);
   expect((await save(next)).statusCode).toBe(409);
@@ -320,6 +323,35 @@ it('keeps an explicit smaller field cap until a bound template raises it, up to 
   expect((await start(200 * 1024 * 1024, { templateRevision: 2 })).statusCode).toBe(200);
 });
 
+it('returns unsigned OSS addresses alongside expiring previews only in admin image records', async () => {
+  const key = 'signedImage';
+  const templateId = await scalarTemplate('image');
+  expect((await bind(key, templateId, { accessScope: 'authenticated' })).statusCode).toBe(200);
+  const put = vi.spyOn(OSS.prototype, 'put').mockResolvedValue({});
+  const file = { filename: '图片.jpg', fileBase64: Buffer.from('ffd8ffe00010', 'hex').toString('base64') };
+  const result = await saveValue(key, file, 1);
+  expect(result.statusCode, result.body).toBe(200);
+  const first = 'https://fixture-app-configs.oss-cn-beijing.aliyuncs.com/' + put.mock.calls[0]![0];
+  const url = adminPath + '/' + key + '/records';
+  const read = await admin.inject({ url, headers: auth });
+  for (const response of [result, read]) {
+    const { rows, value } = response.json().data;
+    expect(rows[0].ossUrls).toEqual({ content: first });
+    expect(rows[0].data).toEqual({ content: expect.stringContaining('/public/app-config/files/' + key + '/') });
+    const preview = new URL(rows[0].previews.content);
+    expect(preview.origin + preview.pathname).toBe(first);
+    expect(preview.searchParams.get('x-oss-expires')).toBe('3600');
+    expect(preview.searchParams.has('x-oss-signature')).toBe(true);
+    expect(new URL(value).searchParams.get('x-oss-expires')).toBe('300');
+  }
+  expect((await admin.inject(url)).statusCode).toBe(401);
+  expect((await api.inject(appPath + '/' + key)).statusCode).toBe(404);
+  const replaced = await saveValue(key, file, 2);
+  expect(replaced.json().data.rows[0].ossUrls.content).not.toBe(first);
+  const stored = await pool.query('SELECT data FROM app_config_items WHERE config_key=$1', [key]);
+  expect(stored.rows[0].data).toEqual(replaced.json().data.rows[0].data);
+});
+
 it('uploads to a private bucket and redirects anonymously only to the file selected by the current config', async () => {
   const key = 'downloadGuide';
   const templateId = await scalarTemplate('file');
@@ -351,6 +383,9 @@ it('uploads to a private bucket and redirects anonymously only to the file selec
   const route = appPath + '/files/' + key + '/' + name;
   const first = 'http://api.test' + route;
   expect(response.json().data).toMatchObject({ value: first, revision: 2 });
+  expect(response.json().data.rows[0].ossUrls.content).toBe(
+    'https://fixture-app-configs.oss-cn-beijing.aliyuncs.com/' + objectKey
+  );
   expect((await api.inject(appPath)).json().data).toEqual({ [key]: first });
   const redirect = await api.inject(route);
   expect(redirect.statusCode, redirect.body).toBe(302);
@@ -775,6 +810,7 @@ it('validates templates and atomically publishes only enabled, visible data in d
     expect((await save(1, [{ ...a, data: { title: 123 } }])).statusCode).toBe(400);
     const first = await save(1, [a, b]);
     expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().data.rows[0]).toMatchObject({ ossUrls: {}, previews: {} });
     expect(await snapshot()).toEqual([{ title: '活动', image: a.data.image }]);
     expect((await api.inject(publicPath)).json().data).toEqual({ [key]: [{ title: '活动', image: a.data.image }] });
     expect((await save(1, [])).statusCode).toBe(409);
