@@ -27,6 +27,8 @@ spec:
         app.kubernetes.io/component: admin
     spec:
       serviceAccountName: sa-huahuo-admin-pod-reader
+      nodeSelector:
+        kubernetes.io/arch: arm64
       automountServiceAccountToken: false
       enableServiceLinks: false
       # Preserve the database-configured 10–60 minute app budget.
