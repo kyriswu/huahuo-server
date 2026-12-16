@@ -1,3 +1,9 @@
+## App 内容配置单文件上限调至 200 MiB（2026-12-16）
+
+管理后台图片和文件字段未设置上限时默认 200 MiB，保留模板中显式设置的小上限。已绑定模板可调高该值。后台按 4 MiB 分片上传大文件，显示进度并支持取消。保留 16 MiB 明细 JSON 限制，文件上传期间不占用配置写锁。App 读取和下载契约不变，未改动客户端和数据库结构。[后台上传](../admin-ui/src/config-api.ts) · [服务端校验](../src/modules/app-configs/uploads.ts) · [契约说明](contract-compatibility.md)
+
+已在当前工作树通过 CodeGraph 与源码复核管理端、模板校验和 OSS 路径。类型检查、Lint、构建和 1,675 项单元与契约测试通过。临时 PostgreSQL 和 Redis 下 64 项集成测试通过，OSS 使用替身。[配置集成测试](../tests/integration/app-configs.test.ts)覆盖 200 MiB 分 50 片提交、超出 1 字节、字段限额、WebP 文件头、取消后重试、上传及合并失败回滚。本地预览使用文件系统替身，API 与 Admin 就绪检查通过。未部署或验证真实 OSS。
+
 ## 移除首页轮播图专用接口与旧表（2026-12-16）
 
 删除 `GET /api/v1/home/banners`、旧后台菜单和 `/admin/api/v1/home-banners` 的列表、写入及删除路由。Apifox 花火 AI 项目 main 分支已删除「首页轮播图列表」并回查旧路径。轮播图统一在「配置 → App 内容配置」维护。[App 源码核对](app-reference.md)显示现有客户端仍请求旧接口，发布前需切换到登录后的 [`GET /api/v1/app-config/homeBanner`](contract-compatibility.md#首页轮播图2026-12-16)，改读 `data.homeBanner` 并核对跳转类型。

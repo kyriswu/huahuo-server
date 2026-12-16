@@ -4,7 +4,8 @@ import type { AliyunOssStorageAdapter } from '../../integrations/object-storage/
 import { PUBLIC_API_PREFIX } from '../../http/public-api.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { rasterImageFormat, rasterImageMime } from '../../lib/raster-image.js';
-import { maxConfigFileBytes } from './file-limits.js';
+import { configFileLimit } from './file-limits.js';
+import type { TemplateField } from './template.js';
 import type { JsonValue } from './model.js';
 
 export const configFilesPath = '/app-config/files';
@@ -42,16 +43,24 @@ export function configObjectKey(key: string, name: string) {
   return `app-configs/${key}/${name}`;
 }
 
-export function prepareConfigFile(oss: AliyunOssStorageAdapter | undefined, base: string, key: string, filename: string, encoded: string) {
-  if (!oss) throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
-  if (!filename.trim() || /[\\/\p{Cc}\p{Surrogate}]/u.test(filename)) {
+export function validateConfigFile(field: TemplateField, filename: string, size: number) {
+  if (size > configFileLimit(field)) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
+  if (!size || !filename.trim() || filename.length > 255 || /[\\/\p{Cc}\p{Surrogate}]/u.test(filename)) {
     throw new DomainError(400, 'APP_CONFIG_FILE_INVALID');
   }
-  const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.length > maxConfigFileBytes) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
-  if (!bytes.length || bytes.toString('base64') !== encoded) throw new DomainError(400, 'APP_CONFIG_FILE_INVALID');
+  if (field.component === 'image') {
+    return Object.keys(rasterImageMime).filter(format => !field.accept?.length || field.accept.includes(format));
+  }
+  const ext = filename.split('.').pop()?.toLowerCase().replace(/^jpeg$/, 'jpg');
+  if (field.component !== 'file' || !ext || (field.accept?.length && !field.accept.includes(ext))) {
+    throw new DomainError(400, 'APP_CONFIG_VALUE_INVALID');
+  }
+}
 
-  const image = rasterImageFormat(bytes);
+export function configFileMetadata(oss: AliyunOssStorageAdapter, base: string, key: string,
+  filename: string, first: Buffer, size: number, images: string[] | undefined) {
+  const image = rasterImageFormat(first, size);
+  if (images && (!image || !images.includes(image))) throw new DomainError(400, 'APP_CONFIG_VALUE_INVALID');
   const extension = extname(filename).toLowerCase();
   const suffix = image ? '.' + image : (/^\.[a-z0-9]{1,12}$/.test(extension) ? extension : '');
   const name = randomUUID() + suffix;
@@ -68,15 +77,28 @@ export function prepareConfigFile(oss: AliyunOssStorageAdapter | undefined, base
   }
   const encodedName = encodeURIComponent(filename).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16));
   const disposition = `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodedName}`;
+  return { name, objectKey, url, mime: image ? rasterImageMime[image] : 'application/octet-stream', disposition };
+}
+
+export function uploadFailure(error: unknown): never {
+  const code = typeof error === 'object' && error && 'code' in error && typeof error.code === 'string'
+    && /^[A-Za-z0-9_-]{1,80}$/.test(error.code) ? error.code : 'OSS_REQUEST_FAILED';
+  throw new DomainError(502, 'APP_CONFIG_FILE_UPLOAD_FAILED', false, { cause: new Error(code) });
+}
+
+export function prepareConfigFile(oss: AliyunOssStorageAdapter | undefined, base: string, key: string,
+  field: TemplateField, filename: string, encoded: string) {
+  if (!oss) throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
+  if (encoded.length > 4 * Math.ceil(configFileLimit(field) / 3)) throw new DomainError(413, 'APP_CONFIG_FILE_TOO_LARGE');
+  const bytes = Buffer.from(encoded, 'base64');
+  const images = validateConfigFile(field, filename, bytes.length);
+  if (bytes.toString('base64') !== encoded) throw new DomainError(400, 'APP_CONFIG_FILE_INVALID');
+  const file = configFileMetadata(oss, base, key, filename, bytes, bytes.length, images);
   return {
-    url,
+    url: file.url,
     upload: async () => {
-      try { await oss.putBuffer(objectKey, bytes, image ? rasterImageMime[image] : 'application/octet-stream', disposition); }
-      catch (error) {
-        const code = typeof error === 'object' && error && 'code' in error && typeof error.code === 'string'
-          && /^[A-Za-z0-9_-]{1,80}$/.test(error.code) ? error.code : 'OSS_REQUEST_FAILED';
-        throw new DomainError(502, 'APP_CONFIG_FILE_UPLOAD_FAILED', false, { cause: new Error(code) });
-      }
+      try { await oss.putBuffer(file.objectKey, bytes, file.mime, file.disposition); }
+      catch (error) { uploadFailure(error); }
     },
   };
 }

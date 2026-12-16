@@ -41,7 +41,7 @@ export async function buildAdminServer(options: BuildOptions) {
   registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,trials,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config),redemptionCodes:new AdminRedemptionCodes(pool,secret)}, reply => (
     reply
       .header('X-Content-Type-Options', 'nosniff')
-      .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+      .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
       .sendFile('index.html', uiRoot)
   ));
   return app;
