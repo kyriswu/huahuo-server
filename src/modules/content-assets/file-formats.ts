@@ -1,4 +1,7 @@
 import { DocumentPreparationError } from '../rag/document-preparation.js';
+import type pg from 'pg';
+import type { AppConfig } from '../../config/config.js';
+import { hasOwnedPhotoOriginal } from './photo-gallery.js';
 
 export const CONTENT_ASSET_PART_MAX_CHARS = 500_000;
 
@@ -12,8 +15,17 @@ export function isDocumentImport(fileName: string): boolean {
   return documentImportExtensions.includes(extension(fileName));
 }
 
-/** Identify supported document imports by the asset's current original. */
-export function documentImportSql(asset: 'a' | 'asset') {
+/** The shared search index owns its input size policy independently of the graph. */
+export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'>, config: AppConfig,
+  userId: string, id: string, chars: number, documentImport: boolean) {
+  if (documentImport) return chars > CONTENT_ASSET_PART_MAX_CHARS;
+  if (chars <= config.rag.plainTextMaxChars) return false;
+  if (chars > CONTENT_ASSET_PART_MAX_CHARS) return true;
+  return !await hasOwnedPhotoOriginal(db, userId, id);
+}
+
+/** Identify supported document imports by the asset’s current original. */
+export function documentImportSql(asset: 'a' | 'asset' | 'neighbor') {
   return `(${asset}.asset_kind='file' AND EXISTS (
     SELECT 1 FROM content_asset_resource_refs ref
     JOIN resources original ON original.resource_id=ref.resource_id AND original.user_id=${asset}.user_id

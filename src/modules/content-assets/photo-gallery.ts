@@ -49,3 +49,13 @@ export async function readPhotoGallery(tx: pg.PoolClient, userId: string, id: st
   }
   return {originals, ids, legacy:rows[0]?.legacy ?? false};
 }
+
+export async function hasOwnedPhotoOriginal(db: Pick<pg.PoolClient, 'query'>, userId: string, id: string) {
+  const result = await db.query(`SELECT 1 FROM content_assets a
+    JOIN content_asset_resource_refs ref ON ref.content_asset_id=a.content_asset_id AND ref.usage='original'
+    JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=a.user_id
+      AND r.status='ready' AND r.mime_type ILIKE 'image/%'
+    WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND a.asset_kind='image'
+      AND (ref.anchor IS NULL OR ref.anchor='raw') LIMIT 1`, [userId,id]);
+  return Boolean(result.rowCount);
+}

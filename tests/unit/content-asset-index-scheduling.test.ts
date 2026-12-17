@@ -44,6 +44,9 @@ function fixture(content:string, options:{hasHistory?:boolean; cleanupError?:Err
    expect(sql).toContain('FOR UPDATE OF asset');
    expect(values).toEqual([assetId,scope.userId]);
    rows=[{content,revision,state:'active',processing_status:'ready',asset_kind:'creative',created_at:new Date(),updated_at:new Date()}];
+  }else if(sql.startsWith('SELECT 1 FROM content_assets a')&&sql.includes("a.asset_kind='image'")){
+   expect(values).toEqual([scope.userId,assetId]);
+   rows=[];
   }else if(sql.startsWith('SELECT 1 FROM kb_content_asset_hybrid_builds')){
    expect(values).toEqual([assetId,scope.userId]);
    if(options.cleanupError)throw options.cleanupError;

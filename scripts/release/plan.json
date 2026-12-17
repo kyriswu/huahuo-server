@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261217-docling-five-nodes",
-  "baseRevision": "9024c2fa46cb12c0ce1d98580cc147b12882c2c5",
+  "baseRevision": "3d45f64e11145d1f3b1aa34fe432f8c7fd46e6e9",
   "services": [
     "worker",
     "scheduler",
@@ -10,7 +10,7 @@
   ],
   "database": {
     "migrations": [
-      "0062_document_ack_five_nodes.sql"
+      "0063_document_ack_five_nodes.sql"
     ],
     "verifySql": "scripts/release/changes/20261217-docling-five-nodes/verify-db.sql",
     "compatibilityEvidence": {
