@@ -15,7 +15,7 @@ type Receipt = {
 };
 type Claim = Receipt & {lease: string};
 type SourceProfile = {
-  source_revision: string;
+  source_version: string;
   part: 'outline' | 'raw';
   recommendations_ready: boolean;
 };
@@ -66,15 +66,21 @@ export class GraphProcessor {
 
   private async source(db: Database, r: Receipt, readText: boolean, lock = false) {
     const s = r.graph_source;
-    const text = !readText ? "''" : "left(p.content_markdown," + graphSourceMaxChars + ")";
+    const outline = s.part === 'outline';
+    const content = outline ? 'run.result_text' : 'p.content_markdown';
+    const text = readText ? `left(${content},${graphSourceMaxChars})` : "''";
+    const join = outline
+      ? `JOIN ai_template_runs run ON run.id=a.selected_outline_run_id AND run.id=$3
+          AND run.user_id=a.user_id AND run.content_asset_id=a.content_asset_id
+          AND run.scene_key='content_asset_outline' AND run.state='succeeded'`
+      : `JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id
+          AND p.part='raw' AND p.part_revision_id=$3`;
+    const kind = outline ? "a.asset_kind<>'image'" : "a.asset_kind='image'";
     const {rows: [row]} = await db.query<{text: string}>([
-      "SELECT " + text + " AS text FROM content_assets a JOIN content_asset_parts p",
-      " ON p.content_asset_id=a.content_asset_id AND p.part=$3 AND p.part_revision_id=$4",
-      "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset,
-      "AND (($3='outline' AND a.asset_kind<>'image')",
-      " OR ($3='raw' AND a.asset_kind='image'))",
-      lock ? "FOR SHARE OF a,p" : "",
-    ].join('\n'), [r.user_id, r.object_id, s.part, s.revision]);
+      `SELECT ${text} AS text FROM content_assets a ${join}`,
+      "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset + " AND " + kind,
+      lock ? (outline ? "FOR SHARE OF a" : "FOR SHARE OF a,p") : "",
+    ].join('\n'), [r.user_id, r.object_id, s.version]);
     // The input window remains bounded by the existing asset source contract.
     return row?.text.slice(0, graphSourceMaxChars).replace(/[\uD800-\uDBFF]$/u, '');
   }
@@ -108,11 +114,11 @@ export class GraphProcessor {
       if (!await this.ownsCurrentSource(tx, r)) return false;
       const s = r.graph_source;
       await tx.query([
-        'INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part)',
+        'INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part)',
         'VALUES($1,$2,$3,$4) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
-        'source_revision=excluded.source_revision,part=excluded.part,',
+        'source_version=excluded.source_version,part=excluded.part,',
         'recommendations_ready=false',
-      ].join(' '), [r.user_id, r.object_id, s.revision, s.part]);
+      ].join(' '), [r.user_id, r.object_id, s.version, s.part]);
       await tx.query('DELETE FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
       if (mentions.length) await tx.query([
         'INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt)',
@@ -151,7 +157,7 @@ export class GraphProcessor {
       const {rows: [profile]} = await this.pool.query<SourceProfile>(
         'SELECT * FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id],
       );
-      const prepared = profile?.source_revision === r.graph_source.revision && profile.part === r.graph_source.part;
+      const prepared = profile?.source_version === r.graph_source.version && profile.part === r.graph_source.part;
       const source = await this.source(this.pool, r, !prepared);
       if (source === undefined) {
         await this.finish(r, 'superseded');

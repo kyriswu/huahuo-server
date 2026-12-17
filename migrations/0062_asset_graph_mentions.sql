@@ -12,7 +12,7 @@ WHERE lease IS NOT NULL OR lease_until IS NOT NULL;
 CREATE TABLE asset_graph_sources (
   user_id uuid NOT NULL,
   asset_id uuid NOT NULL,
-  source_revision uuid NOT NULL,
+  source_version uuid NOT NULL,
   part text NOT NULL CHECK(part IN ('outline','raw')),
   recommendations_ready boolean NOT NULL DEFAULT false,
   PRIMARY KEY(user_id,asset_id)

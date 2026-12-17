@@ -298,6 +298,7 @@ async function adoptGraphOutline(assets: ContentAssetService, scope: Scope, id: 
    'general',1,$3,$4,$1::uuid::text,'fixture','succeeded',$5,'test',now(),now())`,
    [run,scope.userId,id,a.parts.raw!.partRevisionId,text]);
  await assets.selectOutline(scope,id,run,a.etag,randomUUID());
+ return run;
 }
 
 describe('document workflows with isolated PostgreSQL, Redis and local storage',()=>{
@@ -683,8 +684,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await processor.run(signal)).toBe(false);
    const receipt=async(assetId:string)=>(await root.query(
     'SELECT graph_outcome,graph_due_at FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL ORDER BY cursor DESC LIMIT 1',[assetId])).rows[0];
-   await adopt(a.contentAssetId,aOutline);
+   await adopt(a.contentAssetId,'Outdated discarded outline');
+   const chosenRun=await adopt(a.contentAssetId,aOutline);
+   const beforeProcessing=await assets.getContentAsset(s.scope,a.contentAssetId);
+   await assets.updateContentAsset(s.scope,a.contentAssetId,{parts:{outline:'Manual edit while queued'}},beforeProcessing.etag,randomUUID());
    await drain();
+   expect(generate.mock.calls.map(([body])=>body)).toEqual([{step:'extract',text:aOutline}]);
+   const afterProcessing=await assets.getContentAsset(s.scope,a.contentAssetId);
+   await assets.selectOutline(s.scope,a.contentAssetId,chosenRun,afterProcessing.etag,randomUUID());
+   expect(await processor.run(signal)).toBe(false);
    expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'empty',graph_due_at:null});
    expect((await root.query("SELECT kind,match_key FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2",[s.scope.userId,a.contentAssetId])).rows)
     .toEqual([{kind:'concept',match_key:'Native body'}]);
@@ -820,7 +828,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     WHERE user_id=$1 AND source_id=$2`,[s.scope.userId,legacy.contentAssetId]);
    expect(await s.run(await s.attempt(build.task_id),engine)).toBeUndefined();
    await vi.waitFor(async()=>expect(await recall('keyword')).toContain(legacy.contentAssetId),{timeout:5000});
-   const changed=await assets.updateContentAsset(s.scope,legacy.contentAssetId,
+   await assets.updateContentAsset(s.scope,legacy.contentAssetId,
     {resourceRefs:[await fileOriginal('internal.pdf')]},legacy.etag,randomUUID());
    expect(await recall('keyword')).not.toContain(legacy.contentAssetId);
    await runDocument('internal.pdf');
@@ -829,10 +837,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
 
    const archivedOutline='ARCHIVED OUTLINE ' + passage;
    await adoptGraphOutline(assets,s.scope,legacy.contentAssetId,archivedOutline);
-   const outline=(await assets.getContentAsset(s.scope,changed.contentAssetId)).parts.outline!;
-   await root.query(`INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,recommendations_ready)
-    SELECT user_id,content_asset_id,$3,'outline',true FROM content_assets
-    WHERE user_id=$1 AND content_asset_id=$2`,[s.scope.userId,legacy.contentAssetId,outline.partRevisionId]);
+   await root.query(`INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,recommendations_ready)
+    SELECT user_id,content_asset_id,selected_outline_run_id,'outline',true FROM content_assets
+    WHERE user_id=$1 AND content_asset_id=$2`,[s.scope.userId,legacy.contentAssetId]);
    await root.query(`INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt)
     VALUES($1,$2,'concept',$3,$3,$4)`,[s.scope.userId,legacy.contentAssetId,phrase,archivedOutline]);
    expect(await runGraph()).toBe(false);
@@ -1259,7 +1266,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await root.query('SELECT id FROM ai_template_runs WHERE content_asset_id=$1',[assetId])).rowCount).toBe(0);
    if(mode==='one'||mode==='nine'){
     expect(await graphReceipts()).toMatchObject([{
-     graph_source:{part:'raw',revision:data.rawPartRevisionId},
+     graph_source:{part:'raw',version:data.rawPartRevisionId},
      graph_due_at:expect.any(Date),
     }]);
     const graphGenerate=vi.fn<ReturnType<typeof graphGenerator>>(
@@ -1272,8 +1279,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     ]);
     expect(JSON.stringify(graphGenerate.mock.calls[0]![0])).not.toContain(resourceIds[0]);
     expect((await root.query(
-     'SELECT part,source_revision,recommendations_ready FROM asset_graph_sources WHERE asset_id=$1',[assetId])).rows)
-     .toEqual([{part:'raw',source_revision:data.rawPartRevisionId,recommendations_ready:true}]);
+     'SELECT part,source_version,recommendations_ready FROM asset_graph_sources WHERE asset_id=$1',[assetId])).rows)
+     .toEqual([{part:'raw',source_version:data.rawPartRevisionId,recommendations_ready:true}]);
     const apiAssets=new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig);
     await adoptGraphOutline(apiAssets,s.scope,assetId,'手动纲要');
     expect(await graphReceipts()).toHaveLength(1);

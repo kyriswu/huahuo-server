@@ -625,7 +625,7 @@ export class ContentAssetService {
   const saved = await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined,undefined,
     eventId=>{writeEventId=eventId;});
   if (this.config?.assetGraphEnabled && writeEventId)
-   await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId});
+   await markGraphSource(tx,scope,writeEventId,{part:'raw',version:saved.parts.raw!.partRevisionId});
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
@@ -657,7 +657,7 @@ export class ContentAssetService {
   const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
    eventId=>{writeEventId=eventId;});
   if (photo && this.config?.assetGraphEnabled && writeEventId)
-   await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId});
+   await markGraphSource(tx,scope,writeEventId,{part:'raw',version:saved.parts.raw!.partRevisionId});
   if (documentImport && saved.parts.raw!.partRevisionId===input.rawRevision) {
    await this.indexContentAsset(tx,scope,input.assetId);
   } else if (!photo && !documentImport) {
@@ -796,10 +796,8 @@ export class ContentAssetService {
     const v=Number(asset.content_asset_revision)+1,rid=randomUUID();
     await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,updated_at=now() WHERE content_asset_id=$1',
      [id,title,v,rid,etag(id,v),folderId,selectedRunId]);
-    let adoptedRevision: string | undefined;
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
-     if (selection && part==='outline') adoptedRevision=partRevisionId;
      if (part==='raw') rawRevision=partRevisionId;
      await tx.query('INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256,updated_at=now()',[partRevisionId,id,part,revision,text,sha(text)]);
      }
@@ -831,9 +829,9 @@ export class ContentAssetService {
     }
     const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     onWriteEvent?.(receipt.eventId);
-    if (adoptedRevision && selection && this.config?.assetGraphEnabled
+    if (selection && selection.runId !== asset.selected_outline_run_id && this.config?.assetGraphEnabled
       && await acceptsGraphOutline(tx,scope.userId,id,asset.asset_kind)) {
-     await markGraphSource(tx,scope,receipt.eventId,{part:'outline',revision:adoptedRevision});
+     await markGraphSource(tx,scope,receipt.eventId,{part:'outline',version:selection.runId});
     }
     if(rawChanged)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
