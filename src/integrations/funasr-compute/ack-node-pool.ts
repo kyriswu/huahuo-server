@@ -2,7 +2,8 @@ import { createRequire } from 'node:module';
 import { $OpenApiUtil } from '@alicloud/openapi-core';
 import { RetryOptions, RuntimeOptions } from '@darabonba/typescript';
 
-export type AckNodePoolSize = 0 | 1 | 2;
+export type AckNodePoolSize = 0 | 1 | 2 | 3 | 4 | 5;
+export type AckNodePoolMaxSize = Exclude<AckNodePoolSize, 0>;
 export type AckEndpointMode = 'public' | 'vpc';
 
 export interface AckNodePoolSnapshot {
@@ -22,7 +23,7 @@ export interface AckNodePoolConnection {
   clusterId: string;
   nodePoolId: string;
   endpointMode?: AckEndpointMode;
-  maxNodes?: 1 | 2;
+  maxNodes?: AckNodePoolMaxSize;
   credentials: () => Promise<{ accessKeyId: string; accessKeySecret: string; securityToken?: string }>;
 }
 
@@ -40,7 +41,7 @@ const object = (value: unknown): Record<string, unknown> =>
 const safe = (value: unknown) =>
   typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/u.test(value) && value !== 'undefined' ? value : undefined;
 const isSize = (value: unknown, maxNodes: number): value is AckNodePoolSize =>
-  value === 0 || value === 1 || (value === 2 && maxNodes === 2);
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= Math.min(maxNodes, 5);
 
 export class AliyunAckNodePool implements AckNodePool {
   private readonly connection: Readonly<AckNodePoolConnection>;
@@ -53,6 +54,9 @@ export class AliyunAckNodePool implements AckNodePool {
     if (!/^[a-z]{2,8}(?:-[a-z0-9]+)+$/u.test(regionId) || !/^c[a-z0-9]{8,63}$/u.test(clusterId)
       || !/^np[a-z0-9]{8,62}$/u.test(nodePoolId)) {
       throw new AckNodePoolError('FUNASR_ACK_TARGET_INVALID');
+    }
+    if (connection.maxNodes !== undefined && (!isSize(connection.maxNodes, 5) || connection.maxNodes < 1)) {
+      throw new AckNodePoolError('FUNASR_ACK_SIZE_INVALID');
     }
     if (loopback && (loopback.protocol !== 'http:' || loopback.hostname !== '127.0.0.1' || !loopback.port
       || loopback.username || loopback.password || loopback.pathname !== '/' || loopback.search || loopback.hash)) {

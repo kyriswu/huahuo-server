@@ -62,7 +62,7 @@ describe('Admin document parser Pods', () => {
     ]);
     const snapshotPath = new URL(request.mock.calls[0]![0].path, 'https://kubernetes.example');
     expect(snapshotPath.pathname).toBe('/api/v1/namespaces/ns-applications/pods');
-    expect(snapshotPath.searchParams.get('labelSelector')).toBe('app.kubernetes.io/name in (docling-cpu,docling-cpu-elastic)');
+    expect(snapshotPath.searchParams.get('labelSelector')).toBe('app.kubernetes.io/name in (docling-cpu,docling-cpu-elastic,docling-cpu-worker)');
     expect(request.mock.calls[1]![0]).toEqual({
       method: 'GET', path: '/apis/metrics.k8s.io/v1beta1/namespaces/ns-applications/pods/' + ready.metadata.name,
     });

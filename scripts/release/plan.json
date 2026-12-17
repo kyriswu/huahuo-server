@@ -1,23 +1,34 @@
 {
   "version": 1,
-  "id": "20261217-asset-graph-refinements",
-  "baseRevision": "5c639b8240e80b4b399bf7eb8c10c7d1f3ae3c32",
+  "id": "20261217-docling-five-nodes",
+  "baseRevision": "3d45f64e11145d1f3b1aa34fe432f8c7fd46e6e9",
   "services": [
     "worker",
-    "api-server"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0063_document_ack_five_nodes.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261217-docling-five-nodes/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-node-pool-store.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "沿用已发布图谱引用、任务和推荐表，无数据迁移。无效抽取次数写入已有任务 JSON。"
+      "reason": "只放宽原节点数量和就绪地址数的检查约束，保留当前队列、分配和回执。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/document-ack.ts",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/docling-cpu.yaml"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -32,9 +43,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "小账号首次概览避免冗余邻居查询，图片只从 AI 解读登记。区分无效抽取与临时故障，保留旧推荐。",
-    "steps": "在上一版迁移及服务部署完成后更新 Worker 与 API；配套 Agent 无效结果响应可独立更新。",
-    "recovery": "恢复上一版镜像，已保存推荐与事件仍可读取。"
+    "impact": "Docling 使用唯一的 ACK 节点池，支持最多五个固定 Pod 地址和五台按需节点。每台节点最多一个 Docling Pod。FunASR 保留单节点上限。",
+    "steps": "先按原两端点环境滚动发布兼容版本和放宽约束的迁移。确认四个数据库角色运行新版后，在测试文档池任务全部结算、实际节点为零时切换到单个 StatefulSet 与 Headless Service，更新四角色的端点配置并重新加载。验证接单地址、节点绑定、资源显示和回收后退役旧工作负载。",
+    "recovery": "迁移保持旧节点数量和旧两地址兼容。切换前保留旧工作负载和 Service 的配置。如新端点验证失败，在池空闲时恢复旧端点配置及原副本，继续使用同一个节点池。"
   },
   "smoke": "authenticated"
 }

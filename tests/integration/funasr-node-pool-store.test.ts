@@ -104,8 +104,17 @@ describe('FunASR node pool coordination', () => {
       await save({ ...state, desiredOperation: 2, operationAt: startedAt });
     });
     await expect(document.read()).resolves.toMatchObject({ desiredOperation: 2, maxConcurrency: 2 });
-    await expect(replica.query('UPDATE public.funasr_ack_node_pools SET desired_operation=3 WHERE pool_key=$1',
+    const fiveEndpoints = Array.from({ length: 5 }, () => randomUUID());
+    await document.withLock(async (state, save) => {
+      await save({ ...state, desiredOperation: 5, operationAt: startedAt, maxConcurrency: 10,
+        documentReadiness: { endpointIds: fiveEndpoints, observedAt: startedAt } });
+    });
+    await expect(document.read()).resolves.toMatchObject({ desiredOperation: 5, maxConcurrency: 10,
+      documentReadiness: { endpointIds: fiveEndpoints, observedAt: startedAt } });
+    await expect(replica.query('UPDATE public.funasr_ack_node_pools SET desired_operation=6 WHERE pool_key=$1',
       [document.key])).rejects.toMatchObject({ code: '23514' });
+    await expect(replica.query('UPDATE public.funasr_ack_node_pools SET document_ready_endpoints=$2 WHERE pool_key=$1',
+      [document.key, [...fiveEndpoints, randomUUID()]])).rejects.toMatchObject({ code: '23514' });
   });
 
   it('counts only eligible queued jobs and unfinished slots belonging to the configured pool', async () => {

@@ -62,7 +62,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
   }
   if (!document) return { audio, document: undefined };
   const ack = dependencies?.documentAckNodePool ?? new AliyunAckNodePool({ ...document,
-    endpointMode: 'vpc', maxNodes: 2, credentials });
+    endpointMode: 'vpc', credentials });
   return { audio, document: new AckNodePoolCoordinator(ack, documentAckWorkload(pool, config, document, dependencies),
     { idleMs: document.idleSeconds * 1000 }, logger, now) };
 }

@@ -1592,6 +1592,103 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
  },25_000);
+ it('expands a single pool across five StatefulSet Pod addresses and keeps the original job owner',async()=>{
+  const origins=Array.from({length:5},(_,index)=>
+   `http://docling-cpu-${index}.docling-cpu-headless.ns-applications.svc.cluster.local:8000`);
+  const lastOrigin=origins[4]!;
+  const ready=new Set<string>();
+  const owners=new Map<string,string>();
+  const access:{path:string;method?:string;origin:string}[]=[];
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(!origins.includes(url.origin))return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:ready.has(url.origin)?200:503});
+   const jobId=/^\/jobs\/([^/]+)/u.exec(url.pathname)?.[1];
+   if(jobId)expect(owners.get(jobId)).toBe(url.origin);
+   access.push({path:url.pathname,method:init?.method,origin:url.origin});
+   const response=await fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+   if(url.pathname==='/extract-async'&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
+   return response;
+  });
+  try{
+  const s=await setup('async','pending',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origins.join(','),
+   PROCESSING_NODE_DOCUMENT_ACK_NODE_STARTUP_ESTIMATE_SECONDS:'10',
+   PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_MIN_SAVINGS_SECONDS:'1',
+   PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+  });
+  const readObject=localArtifactReader(s);
+  const resizes:AckNodePoolSize[]=[];
+  let desired:AckNodePoolSize=0,actual:AckNodePoolSize=0,clock=Date.now();
+  const cloud={
+   async describe(){return {state:'active',desiredSize:desired,totalNodes:actual};},
+   async setDesiredSize(value:AckNodePoolSize){resizes.push(value);desired=value;},
+  };
+  const ack=s.workerConfig.processingNodes.documentAck!;
+  const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+  const status=new ComputeStatusCache(s.prefix,redis,'document-parser');
+  const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{
+   documentAckNodePool:cloud,ackNow:()=>clock,cache:redis,
+  }).document!;
+  const owned=ownedAckCsv(s);
+  const add=async()=>(await owned()).jobId;
+  const current=async(id:string)=>decodeDocumentReference((await s.task(id)).external_reference)!;
+  const cancel=(id:string)=>new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,id,'cancel',randomUUID(),{});
+  try{
+   const first=await add();
+   await coordinator.collect();
+   expect(resizes).toEqual([1]);
+   // A parallel StatefulSet can schedule any ordinal first.
+   actual=1;
+   ready.add(lastOrigin);
+   await coordinator.collect();
+   await s.runDue(first);
+   const firstRemote=(await current(first)).jobId!;
+   expect(firstRemote).toBeTypeOf('string');
+   expect(owners.get(firstRemote)).toBe(lastOrigin);
+   const backlog=await Promise.all(Array.from({length:18},add));
+   await coordinator.collect();
+   expect(resizes).toEqual([1,2]);
+   for(const count of [2,3,4,5] as const){
+    await coordinator.collect();
+    expect((await status.read())?.submissionSlots).toBe((count-1)*2);
+    actual=count;
+    ready.add(origins[count-2]!);
+    await coordinator.collect();
+    expect((await status.read())?.submissionSlots).toBe(count*2);
+    expect(resizes).toEqual(Array.from({length:Math.min(count+1,5)},(_,i)=>i+1));
+   }
+   await coordinator.collect();
+   expect(resizes).toEqual([1,2,3,4,5]);
+   const {rows:waiting}=await root.query<{id:string}>(
+    'SELECT id FROM tasks WHERE pending_document_node_id=$1 ORDER BY created_at,id LIMIT 9',[ack.queueId]);
+   const submitted=waiting.map(row=>row.id);
+   expect(submitted).toHaveLength(9);
+   for(const id of submitted)await s.runDue(id);
+   expect([...owners.values()].sort()).toEqual(origins.flatMap(origin=>[origin,origin]).sort());
+   for(const id of backlog)if(!submitted.includes(id))await cancel(id);
+   hold=false;
+   await s.runDue(first);
+   expect((await s.task(first)).state).toBe('succeeded');
+   expect(access).toContainEqual({path:'/jobs/'+firstRemote+'/result',method:'GET',origin:lastOrigin});
+   for(const id of submitted)await s.completeRemote(id);
+   expect(await store.counts()).toEqual({active:0,queued:0});
+   await coordinator.collect();
+   clock+=1100;
+   await coordinator.collect();
+   expect(resizes).toEqual([1,2,3,4,5,0]);
+   actual=0;ready.clear();
+   await coordinator.collect();
+   expect((await status.read())?.state).toBe('standby');
+   expect(errors).toEqual([]);
+  }finally{readObject.mockRestore();await s.close();}
+  }finally{routing.mockRestore();}
+ },45_000);
  it('routes an Admin trial to the ready endpoint before it submits the request',async()=>{
   const first='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const second='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
