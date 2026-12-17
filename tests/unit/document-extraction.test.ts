@@ -143,6 +143,24 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   expect(validateExtractionResponse(body,[sampleContext,second,third])).toEqual(body);
   expect(()=>validateExtractionResponse(body,[sampleContext,third,second])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
  });
+ it.each([{index:0},{input_index:0},{index:0,input_index:0}])('accepts a file error without rewriting its receipt (%j)',async indexes=>{
+  const body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{...indexes,error:'ValueError',message:'Conversion failed'}]};
+  expect(validateExtractionResponse(body,[sampleContext],true)).toBe(body);
+  const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(body));
+  await expect(new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,hooks())).resolves.toEqual(body);
+ });
+ it.each([
+  [{input_index:0,index:1}], [{input_index:1}], [{input_index:null,index:0}],
+  [{input_index:-1}], [{input_index:.5}], [{error:'missing index'}], [{input_index:0},{index:0}],
+ ])('rejects invalid or repeated failure indexes (%j)',(...errors)=>{
+  const body={summary:{inputs:1,results:0,errors:errors.length},results:[],errors};
+  expect(()=>validateExtractionResponse(body,[sampleContext],true)).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
+ it('rejects a successful result and an error for the same input',()=>{
+  const body=sampleExtraction();
+  body.summary.errors=1;body.errors=[{input_index:0,error:'WorkerProcessExited'}];
+  expect(()=>validateExtractionResponse(body,[sampleContext],true)).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
  it('keeps independent image OCR null-context behavior in a mixed URL request',async()=>{
   const image:ExtractionFile={url:'https://files.example/image.png',fileName:'image.png',mimeType:'image/png'};
   const raw={summary:{inputs:2,results:2,errors:0},results:[sampleExtraction().results[0],{input_index:1,content:'image OCR',mime_type:'image/png'}],errors:[]};

@@ -75,7 +75,7 @@ const photoMime='image/png';
 const photoBytes=Buffer.from('fixture photo bytes');
 const expectedPhotoText='截图中的文字';
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
-type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'cancel-error';
+type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
 let hold=false,lastResponse:ExtractionResponse|undefined,autoCallback=true,getCount=0;
 let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promise<void>)|undefined;
@@ -161,7 +161,12 @@ const server=createServer((req,res)=>{void(async()=>{
    body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
-  if(scenario==='failed-file'){scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{index:0,error:'temporary file failure'}]};}
+  if(scenario==='failed-file'||scenario==='failed-docling-file'){
+   const failed=scenario==='failed-docling-file'
+    ? {input_index:0,error:'ValueError',message:'Document conversion did not complete'}
+    : {index:0,error:'temporary file failure'};
+   scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
+  }
   if(req.url==='/extract-async'){
    const id=randomUUID();expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
    if(scenario==='accepted-without-reply'){res.writeHead(503);res.end('{}');return;}
@@ -179,7 +184,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  expectedDocumentFileName='source.pdf';
  expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
- scenario=state;autoCallback=state==='success'||state==='failed-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
+ scenario=state;autoCallback=state==='success'||state==='failed-file'||state==='failed-docling-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
   RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
@@ -1943,6 +1948,23 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await root.query(`UPDATE processing_nodes SET config=jsonb_set(config,'{documentApi,parameters,force_ocr}','true'),revision=revision+1 WHERE id=$1`,[s.nodeId]);
    await root.query("UPDATE tasks SET available_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect(postCount).toBe(2);expect(requests[0]).toEqual(requests[1]);expect((requests[1]!.config as {force_ocr:boolean}).force_ocr).toBe(false);
+  }finally{await s.close();}
+ });
+ it('settles a Docling-shaped failed file callback and retries the same source',async()=>{
+  const s=await setup('async','failed-docling-file');
+  try{
+   const created=await s.start();
+   expect(await s.run(await s.attempt(created.jobId))).toMatchObject({code:'DOCUMENT_EXTRACTION_FAILED'});
+   expect(await s.task(created.jobId)).toMatchObject({state:'retry_scheduled',external_state:'none'});
+   expect((await root.query('SELECT consumed,terminal_state FROM document_parse_callbacks WHERE task_id=$1',[created.jobId])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed'}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[created.jobId+':%'])).rows)
+    .toEqual([{settled:true}]);
+   expect(errors).toEqual([]);
+   await root.query("UPDATE tasks SET available_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
+   expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
+   expect(await s.task(created.jobId)).toMatchObject({state:'succeeded'});
+   expect(requests[0]!.contexts).toEqual(requests[1]!.contexts);
   }finally{await s.close();}
  });
  it.each([false,true])('settles cancellation after a terminal status; ambiguous DELETE is not resent (uncertain=%s)',async uncertain=>{
