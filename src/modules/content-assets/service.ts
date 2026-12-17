@@ -830,7 +830,7 @@ export class ContentAssetService {
     const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     onWriteEvent?.(receipt.eventId);
     if (selection && selection.runId !== asset.selected_outline_run_id && this.config?.assetGraphEnabled
-      && await acceptsGraphOutline(tx,scope.userId,id,asset.asset_kind)) {
+      && acceptsGraphOutline(asset.asset_kind)) {
      await markGraphSource(tx,scope,receipt.eventId,{part:'outline',version:selection.runId});
     }
     if(rawChanged)await this.indexContentAsset(tx,scope,id);

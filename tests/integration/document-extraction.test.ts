@@ -550,7 +550,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const ids=neighbors.map(row=>row.contentAssetId);
    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) SELECT $1,unnest($2::uuid[]),$3",[s.scope.userId,ids,center.contentAssetId]);
    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,center.contentAssetId,ids[0]]);
-   const excluded:string[]=[];
+   const fileWithoutOriginal=await create('File without recognized extension','file');
+   const excluded:string[]=[fileWithoutOriginal.contentAssetId];
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,fileWithoutOriginal.contentAssetId,center.contentAssetId]);
+   expect((await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+fileWithoutOriginal.contentAssetId,headers})).statusCode).toBe(404);
    for(const ext of ['pdf','DOCX','xlsx','pptx','md','TXT']){
     const asset=await create('导入 '+ext,'file'),resource=randomUUID();
     excluded.push(asset.contentAssetId);
@@ -748,15 +751,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const day = Math.floor(Date.now() / 86_400_000);
    const legacyCounter = config.queuePrefix+':{asset-graph-budget}:'+day;
    await redis.set(legacyCounter, '1000000000', 'EX', 60);
-   const {rows: [session]} = await root.query('SELECT access_expires_at FROM user_sessions WHERE id=$1', [s.scope.sessionId]);
-   await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE id=$1", [s.scope.sessionId]);
+   const {rows: [session]} = await root.query('SELECT access_expires_at,expires_at,revoked_at FROM user_sessions WHERE id=$1', [s.scope.sessionId]);
+   await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second',expires_at=now()-interval '1 second',revoked_at=now() WHERE id=$1", [s.scope.sessionId]);
    try {
     closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
     await vi.waitFor(async()=>{
      expect((await receipt(d.contentAssetId))?.graph_outcome).toBe('completed');
     },{interval:100,timeout:25000});
    } finally {
-    await root.query('UPDATE user_sessions SET access_expires_at=$2 WHERE id=$1', [s.scope.sessionId,session.access_expires_at]);
+    await root.query('UPDATE user_sessions SET access_expires_at=$2,expires_at=$3,revoked_at=$4 WHERE id=$1', [s.scope.sessionId,session.access_expires_at,session.expires_at,session.revoked_at]);
    }
    expect((await graph(d.contentAssetId)).edges).toHaveLength(1);
    expect(await redis.get(legacyCounter)).toBe('1000000000');

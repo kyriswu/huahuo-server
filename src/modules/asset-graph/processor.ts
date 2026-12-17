@@ -25,14 +25,12 @@ const eligibleAsset = graphEligibleAssetSql('a');
 const ready = "e.graph_due_at<=now() AND e.graph_source IS NOT NULL AND NOT EXISTS(" +
   "SELECT 1 FROM asset_graph_accounts g WHERE g.user_id=e.user_id AND g.lease_until>now())";
 
-// A committed receipt can wait beyond the access token used to submit it.
-async function verifyJobAuthorization(db: Database, scope: Scope) {
+// The event was authorized when accepted; a normal logout does not cancel it.
+async function verifyJobAuthorization(db: Database, userId: string) {
   const result = await db.query(
-    "SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id " +
-    "WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() " +
-    "AND u.status='active' AND u.deleted_at IS NULL", [scope.sessionId, scope.userId],
+    "SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL", [userId],
   );
-  if (!result.rowCount) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+  if (!result.rowCount) throw new DomainError(401, 'AUTH_ACCOUNT_INACTIVE');
 }
 
 export class GraphProcessor {
@@ -105,7 +103,7 @@ export class GraphProcessor {
       'SELECT lease FROM asset_graph_accounts WHERE user_id=$1 AND lease_until>now() FOR UPDATE', [r.user_id],
     );
     if (owner?.lease !== r.lease) return false;
-    await verifyJobAuthorization(tx, this.scope(r));
+    await verifyJobAuthorization(tx, r.user_id);
     return await this.source(tx, r, false, true) !== undefined;
   }
 
@@ -153,7 +151,7 @@ export class GraphProcessor {
     if (!r) return false;
     try {
       const scope = this.scope(r);
-      await verifyJobAuthorization(this.pool, scope);
+      await verifyJobAuthorization(this.pool, r.user_id);
       const {rows: [profile]} = await this.pool.query<SourceProfile>(
         'SELECT * FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id],
       );
@@ -183,7 +181,7 @@ export class GraphProcessor {
       const candidates = await findGraphCandidates(this.pool, r.user_id, r.object_id, mentions);
       let chosen: GraphMatch[] = [];
       if (candidates.length) {
-        await verifyJobAuthorization(this.pool, scope);
+        await verifyJobAuthorization(this.pool, r.user_id);
         const ids = await this.select(candidates, this.generate, scope, signal);
         chosen = candidates.filter(candidate => ids.includes(candidate.asset_id)).slice(0, 5);
       }
