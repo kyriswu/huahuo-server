@@ -271,6 +271,15 @@ function ownedAckCsv(s: Awaited<ReturnType<typeof setup>>) {
  };
 }
 
+// The indexer constructs its own reader from the environment. Keep that
+// reader on the same disposable storage as the parser artifacts.
+function localArtifactReader(s: Awaited<ReturnType<typeof setup>>) {
+ return vi.spyOn(AliyunOssStorageAdapter.prototype,'read').mockImplementation(async key=>{
+  if(!key.startsWith('extractions/'))throw new Error('SOURCE_READ_FORBIDDEN');
+  return s.storage.read(key);
+ });
+}
+
 async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:string, objectVersion:string, fileName:string, mimeType:string) {
  await root.query(`UPDATE task_inputs SET body=(body::jsonb - 'resourceIds' || jsonb_build_object(
    'source','single-image','resourceId',$2::text,'objectKey',$3::text,'objectVersion',$4::text,'fileName',$5::text,'mimeType',$6::text))::text WHERE id=$1`,
@@ -1322,6 +1331,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),
     FUNASR_API_TOKEN:'fixture-token',
    });
+   const readObject=localArtifactReader(s);
    try{
     const ack=s.workerConfig.processingNodes.documentAck!;
     const store=new DocumentAckNodePoolStore(s.workerPool,ack);
@@ -1409,7 +1419,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect((await status.read())?.state).toBe('standby');
     expect(await store.counts()).toEqual({active:0,queued:0});
     expect(errors).toEqual([]);
-   }finally{await s.close();}
+   }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
  },25_000);
  it('routes an Admin trial to the ready endpoint before it submits the request',async()=>{
@@ -2088,6 +2098,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
   Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
   const text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps,s.storage);
+  const readObject=localArtifactReader(s);
   try{
    s.apiConfig.rag.providerMode='disabled';s.workerConfig.rag.providerMode='disabled';
    const storage=new StorageService(s.apiPool,s.apiConfig,s.storage,s.uploads);
@@ -2131,7 +2142,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(version).toMatchObject({source_object_key:upload.resourceId,parser_provider:lightweight?'local':'xberg',
     processing_snapshot:{parser:{sourceResourceId:upload.resourceId}}});
    expect(postCount).toBe(lightweight?0:2);
-  }finally{routing.mockRestore();await text.close();await s.close();}
+  }finally{readObject.mockRestore();routing.mockRestore();await text.close();await s.close();}
  });
  it.each([false,true])('resumes accepted text jobs after URL expiry and allowlist removal (cancelled=%s)',async cancelled=>{
   const s=await setup('async','pending'),text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps),expiry=Math.floor(Date.now()/1000)+60;
@@ -2151,13 +2162,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
  });
  it.each([false,true])('reuses an already uploaded mother resource and serializes same-batch retries across admission keys (versioned=%s)',async versioned=>{
   const s=await setup('sync');
-  // The worker signs as OSS but the test writes extraction artifacts on disk.
-  // Route the indexer's separately constructed reader to that same test disk;
-  // the SDK request guard still prevents every unmocked cloud method.
-  const readObject=vi.spyOn(AliyunOssStorageAdapter.prototype,'read').mockImplementation(async key=>{
-   if(!key.startsWith('extractions/'))throw new Error('SOURCE_READ_FORBIDDEN');
-   return s.storage.read(key);
-  });
+  const readObject=localArtifactReader(s);
   try{
    Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
    Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
