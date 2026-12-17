@@ -25,6 +25,7 @@ import {ownedObjectKey} from '../storage/object-locator.js';
 import {lockOwnedAttemptTx} from '../tasks/lifecycle.js';
 import { deferParserAttempt } from './parser-task-continuation.js';
 import {lightweightFormat, probeDocument} from './lightweight-document.js';
+import {stageExternalDocument} from './external-document.js';
 import {currentApplicationMetrics, observeTaskMetrics, type DocumentStage} from '../../plugins/metrics.js';
 export interface SavedExtraction {
   response:ExtractionResponse; content:string; contentHash:string; artifactUri:string; canonicalUri:string; manifestUri:string;
@@ -42,7 +43,7 @@ interface NativeOriginal {
   save(tx: pg.PoolClient, content: string, document: ExtractionResponse['results'][number]): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
-type SubmissionSource = DocumentSource & { sizeBytes?: number; open?: (signal?: AbortSignal) => Promise<Readable> };
+type SubmissionSource = DocumentSource & { sizeBytes?: number; open?: (signal?: AbortSignal) => Promise<Readable>; cleanup?: () => Promise<void> };
 const documentStage = (stage: DocumentStage, seconds: number) =>
   observeTaskMetrics(currentApplicationMetrics(), metrics => metrics.recordDocumentStage?.(stage, seconds));
 
@@ -328,6 +329,7 @@ export class ManagedDocumentExtractor {
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,original:NativeOriginal):Promise<void>;
   async parse(a:Attempt,source:DocumentSource,snapshot:DocumentParserSnapshot,output:SaveArtifacts|NativeOriginal):Promise<SavedExtraction|void>{
     const original = typeof output==='function' ? undefined : output;
+    let externalSource = false;
     let previous=await this.state(a);
     if(previous?.stopError)throw new ManagedExtractionError(previous.stopError);
     if(previous?.terminalError)throw new ManagedExtractionError(previous.terminalError);
@@ -358,7 +360,10 @@ export class ManagedDocumentExtractor {
     if(resume&&previous!.fingerprint!==fingerprint)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
     if(!resume)try{
       if (original) await original.validate?.();
-      else if (ownedObjectKey(source.url,this.config)===undefined) validateSourceUri(source.url,this.config);
+      else {
+        externalSource = ownedObjectKey(source.url,this.config)===undefined;
+        if (externalSource) validateSourceUri(source.url,this.config);
+      }
     }
     catch(error){
       const failure=preparationFailure(error);
@@ -443,10 +448,12 @@ export class ManagedDocumentExtractor {
     }
     const complete = async (node:ProcessingNode, context?:ParserContext) => {
         const extraction=nodeDocumentConfig(node);
-        // The ACK Docling service accepts file bytes. Keep signed URI transport for other providers.
-        const streamOwned = Boolean(node.ackPool && !original && ownedObjectKey(source.url,this.config)!==undefined);
+        // The ACK Docling service accepts file bytes. Registered URI parsers
+        // keep their existing protocol and assigned endpoint.
+        const streamInput = Boolean(node.ackPool && !original);
         const contexts=[{source_resource_id:snapshot.sourceResourceId,parse_run_id:snapshot.parseRunId}];
         let response:ExtractionResponse;
+        let requestSource:SubmissionSource=source;
         try{
           const inbox=!context ? externalInbox : await this.callbacks.forRequest(state.requestId);
           if(inbox?.terminal_state){
@@ -459,10 +466,12 @@ export class ManagedDocumentExtractor {
           if(!context)throw new ManagedExtractionError('DOCUMENT_CALLBACK_RESULT_MISSING');
           if(resume&&inbox?.expired)throw new ParserExecutionDeferred('external',0);
           if(!resume&&state.startedAt!==undefined)documentStage('node_admission',(Date.now()-state.startedAt)/1000);
-          let requestSource:SubmissionSource=source;
           if(!resume)try{
             if(original)await original.validateContent?.();
-            else requestSource=await this.submissionSource(a,source,snapshot,streamOwned);
+            else if(streamInput && externalSource) {
+              const signal = a.signal ? AbortSignal.any([context.signal,a.signal]) : context.signal;
+              requestSource={...source,...await stageExternalDocument(source.url,this.config,signal)};
+            } else requestSource=await this.submissionSource(a,source,snapshot,streamInput);
           }catch(error){
             const failure=preparationFailure(error);
             throw new DocumentExtractionError(failure?.code??'DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',failure?.retryable??true);
@@ -477,7 +486,7 @@ export class ManagedDocumentExtractor {
           }],context,{
             openOriginal:original?.open ?? requestSource.open,
             nativeOptions,
-            exportImages:streamOwned ? true : undefined,
+            exportImages:streamInput ? true : undefined,
             beforeSubmit:async()=>{
               if (original) try { await original.validate?.(); }
               catch (error) { if (error instanceof DocumentPreparationError) throw new DocumentExtractionError(error.code,'settled'); throw error; }
@@ -518,6 +527,7 @@ export class ManagedDocumentExtractor {
           if(response.summary.errors||response.results.length!==1)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED','settled',true);
           if(Buffer.byteLength(response.results[0]!.content)>DOCUMENT_CANONICAL_MAX_BYTES)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CONTENT_TOO_LARGE','settled');
         }catch(error){if(error instanceof DocumentExtractionError)providerFailure=error;throw error;}
+        finally { await requestSource.cleanup?.().catch(() => undefined); }
         observeDocling(response.results[0] as ExtractionDocument);
         return persist(response,extraction.configHash,false);
     };
@@ -532,6 +542,7 @@ export class ManagedDocumentExtractor {
       return await this.nodes.withNode('document',{
         requestId:state.requestId,taskId:a.task.id,fenceBind:tx=>this.fence(tx,a),fingerprint,resume,
         retryFrom:state.retryFrom,recoverAdmission:previous?.phase==='bound',admissionSignal:a.signal,step:true,
+        preferRegistered:externalSource,
       },(context,node)=>complete(node,context));
     }catch(error){
       if(error instanceof ParserExecutionDeferred){

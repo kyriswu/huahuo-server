@@ -19,6 +19,7 @@ interface BindOptions {
  recoverAdmission?: boolean | undefined;
  retryFrom?: string | undefined;
  nodeId?: string | undefined;
+ preferRegistered?: boolean;
  powerOnly?: boolean;
  taskId?: string | undefined;
  fenceBind?: (tx: pg.PoolClient) => Promise<unknown>;
@@ -66,7 +67,7 @@ export class ProcessingNodes {
   try{await entry.connected;return entry.runtime;}catch(error){if(this.runtimes.get(node.id)===entry)this.runtimes.delete(node.id);await entry.runtime.close().catch(()=>undefined);throw error;}
  }
  async bind(requestId:string,capability:Capability,options:BindOptions={}):Promise<ProcessingNode>{
-  const {recoverAdmission,retryFrom,nodeId,powerOnly,taskId,fenceBind}=options;
+  const {recoverAdmission,retryFrom,nodeId,powerOnly,taskId,fenceBind,preferRegistered}=options;
   if(!this.config.processingNodes.enabled)throw new DomainError(503,'PROCESSING_NODE_UNAVAILABLE');
   if(powerOnly&&!this.config.processingNodes.cloudControlEnabled)throw new DomainError(503,'PROCESSING_NODE_CLOUD_CONTROL_DISABLED');
   if(!requestId||requestId.length>256||!['document','audio'].includes(capability))throw new DomainError(400,'PROCESSING_ASSIGNMENT_INVALID');
@@ -117,7 +118,16 @@ export class ProcessingNodes {
       throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
     }
    }
-   if(taskId&&!nodeId&&ack&&(!previousNode||previousNode.ackPool)){
+   // Registered parser nodes use the legacy URI input contract. Synthetic ACK
+   // endpoints use native multipart input, including when no URI node exists.
+   const registered = !nodeId && !previousNode && (!ack || preferRegistered)
+    ? (await tx.query(`SELECT n.* FROM processing_nodes n
+       WHERE n.config @> jsonb_build_object('capabilities',jsonb_build_array($1::text))
+       ORDER BY (SELECT count(*)::float/(n.config->>'concurrency')::integer FROM processing_node_assignments a WHERE a.node_id=n.id AND NOT a.settled),n.created_at,n.id
+       LIMIT 1`,[capability])).rows[0] : undefined;
+   if(registered){
+    node=nodeFromRow(registered);
+   }else if(taskId&&!nodeId&&ack&&(!previousNode||previousNode.ackPool)){
     // Register chat, retries and older work at the same entry point as ordinary document tasks.
     await tx.query('UPDATE tasks SET pending_document_node_id=$2 WHERE id=$1 AND pending_document_node_id IS DISTINCT FROM $2',
      [taskId,ack.queueId]);
@@ -135,14 +145,7 @@ export class ProcessingNodes {
     if(!node.capabilities.includes(capability))throw new DomainError(409,'PROCESSING_ASSIGNMENT_CONFLICT');
    }else if(ack){
     node=documentAckNode(ack);
-   }else{
-   const row=(await tx.query(`SELECT n.* FROM processing_nodes n
-    WHERE n.config @> jsonb_build_object('capabilities',jsonb_build_array($1::text))
-    ORDER BY (SELECT count(*)::float/(n.config->>'concurrency')::integer FROM processing_node_assignments a WHERE a.node_id=n.id AND NOT a.settled),n.created_at,n.id
-    LIMIT 1`,[capability])).rows[0];
-   if(!row)throw new DomainError(503,'PROCESSING_NODE_UNAVAILABLE');
-   node=nodeFromRow(row);
-   }
+   }else throw new DomainError(503,'PROCESSING_NODE_UNAVAILABLE');
    nodeConfig(node,this.config.processingNodes,!powerOnly);
    // The pending task and the bound assignment exchange ownership in one commit.
    await tx.query('INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot) VALUES($1,$2,$3,$4)',

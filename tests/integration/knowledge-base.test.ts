@@ -19,7 +19,7 @@ import {uuidFor} from '../../src/modules/kb/repository.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer} from '../../src/modules/kb/profile.js';
 import {splitKnowledgeContent} from '../../src/modules/kb/split.js';
 import {mockKnowledgeIndex} from '../support/kb-index.js';
-import {mockOssUploadConfig} from '../support/oss-upload.js';
+import {mockOssUploadConfig,testOssConfig} from '../support/oss-upload.js';
 import type {KbBuild,KbSnapshot} from '../../src/modules/kb/types.js';
 import {RagQueryService,ragImageKey,type RagImageRequest} from '../../src/modules/rag/query-service.js';
 import {RagImageLinks} from '../../src/modules/rag/image-links.js';
@@ -325,19 +325,28 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   }
  },60_000);
  it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
-  const ackConfig=loadConfig('api-server',{...env,
+  const ackConfig=mockOssUploadConfig(loadConfig('api-server',{...env,
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc:8080,http://docling-cpu-elastic.ns-applications.svc:8080'});
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc:8080,http://docling-cpu-elastic.ns-applications.svc:8080'}));
+  ackConfig.rag.sourceAllowedHosts.push('fixture-assets.oss-cn-beijing.aliyuncs.com');
   const ack=ackConfig.processingNodes.documentAck!;
   const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack);
   const text=new TextIngestionService(pool,ackConfig),rag=new RagIngestionRepository(pool,ackConfig);
   const {scope}=await fixture();
-  const file={ossUrl:'https://fixture.test/source.pdf',fileName:'source.pdf',mimeType:'application/pdf'};
+  const resourceId=randomUUID();
+  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'source.pdf','application/pdf',3145728,$1,'etag:fixture','aliyun-oss',$3,'ready')`,
+    [resourceId,scope.userId,testOssConfig.bucket]);
+  const file={ossUrl:'https://fixture-assets.oss-cn-beijing.aliyuncs.com/uploads/'+resourceId,fileName:'source.pdf',mimeType:'application/pdf',sourceResourceId:resourceId};
   const created=await rag.create(scope,file);
   await rag.create(scope,file);
-  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:file.ossUrl},randomUUID());
+  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:'https://fixture.test/source.pdf'},randomUUID());
   await text.create(scope,{source_type:'MANUAL_INPUT',raw_content:'manually typed'},randomUUID());
+  expect(await store.counts()).toEqual({queued:1,active:0});
+  const {current_task_id:externalId}=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[upload.id])).rows[0];
+  // The Worker selects ACK for external sources only when no URI node exists.
+  await expect(nodes.bind(externalId+':parse:1','document',{taskId:externalId})).rejects.toMatchObject({phase:'admitting'});
   expect(await store.counts()).toEqual({queued:2,active:0});
 
   const requestId=created.jobId+':parse:1';
@@ -356,7 +365,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await failFile();
   expect(await store.counts()).toEqual({queued:0,active:1});
   await text.retry(scope,upload.id,randomUUID());
-  expect(await store.counts()).toEqual({queued:1,active:1});
+  expect(await store.counts()).toEqual({queued:0,active:1});
   await failFile();
   await root.query("UPDATE text_ingestion_jobs SET raw_content='already parsed' WHERE id=$1",[upload.id]);
   await text.retry(scope,upload.id,randomUUID());

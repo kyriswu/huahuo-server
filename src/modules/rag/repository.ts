@@ -16,6 +16,7 @@ import { publicToc, readCanonicalSection, type CanonicalTocItem } from './canoni
 import type { RagImageLinks } from './image-links.js';
 import {validUuid} from '../../integrations/document-extraction.js';
 import {attachResource,replaceResourceRefs} from '../storage/references.js';
+import {ownedObjectKey} from '../storage/object-locator.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import {TaskService} from '../tasks/service.js';
 import type {TaskRow} from '../tasks/model.js';
@@ -80,6 +81,9 @@ export class RagIngestionRepository {
     if(!normalized.fileName||normalized.fileName.length>255||/[\0\\/]/.test(normalized.fileName))throw new DomainError(400,'RAG_FILE_NAME_INVALID');
     const mode = modeFor(normalized.fileName, normalized.mimeType);
     if((input.sourceResourceId!==undefined&&!validUuid(input.sourceResourceId))||(input.parseRunId!==undefined&&!validUuid(input.parseRunId)))throw new DomainError(400,'DOCUMENT_EXTRACTION_CONTEXT_INVALID');
+    const inferredResourceId=input.sourceResourceId===undefined?ownedObjectKey(normalized.ossUrl,this.appConfig):undefined;
+    if(inferredResourceId!==undefined&&!validUuid(inferredResourceId))throw new DomainError(404,'RESOURCE_NOT_FOUND');
+    const resourceId=input.sourceResourceId??inferredResourceId;
     const format = 'markdown';
     const chunkConfigHash = sha256(canonical({
       format, rules: 'paragraph-2000-zero-overlap',
@@ -92,15 +96,15 @@ export class RagIngestionRepository {
       await assertScope(tx, scope);
       const workspace = (await tx.query<{ id: string }>("SELECT id FROM workspaces WHERE user_id=$1 AND is_default AND state='ready'", [scope.userId])).rows[0];
       if (!workspace) throw new DomainError(409, 'WORKSPACE_NOT_READY');
-      const source={user_id:scope.userId,workspace_id:workspace.id,source_key:fileSourceKey(normalized.ossUrl,input.sourceResourceId)};
+      const source={user_id:scope.userId,workspace_id:workspace.id,source_key:fileSourceKey(normalized.ossUrl,resourceId)};
       // Account operations can remove Resource references from a version. Keep the
       // account lock ahead of the source lock, and the Resource row after it.
-      if(input.sourceResourceId)await this.resourceClaims?.lockAccount(tx,scope);
+      if(resourceId)await this.resourceClaims?.lockAccount(tx,scope);
       await lockFileSource(tx,source);
       let sourceResource:{object_key:string;object_version:string|null;sha256:string|null;size_bytes:string;mime_type:string;storage_driver:string;storage_bucket:string}|undefined;
-      if(input.sourceResourceId){
-        await this.resourceClaims?.ensure(tx,scope,workspace.id,[input.sourceResourceId]);
-        sourceResource=(await tx.query<NonNullable<typeof sourceResource>>("SELECT object_key,object_version,sha256,size_bytes,mime_type,storage_driver,storage_bucket FROM resources WHERE resource_id=$1 AND user_id=$2 AND status='ready' FOR UPDATE",[input.sourceResourceId,scope.userId])).rows[0];
+      if(resourceId){
+        await this.resourceClaims?.ensure(tx,scope,workspace.id,[resourceId]);
+        sourceResource=(await tx.query<NonNullable<typeof sourceResource>>("SELECT object_key,object_version,sha256,size_bytes,mime_type,storage_driver,storage_bucket FROM resources WHERE resource_id=$1 AND user_id=$2 AND status='ready' FOR UPDATE",[resourceId,scope.userId])).rows[0];
         if(!sourceResource)throw new DomainError(404,'RESOURCE_NOT_FOUND');
         if(sourceResource.mime_type!==normalized.mimeType)throw new DomainError(400,'RAG_FILE_TYPE_MISMATCH');
         assertResourceUrl(normalized.ossUrl,sourceResource.object_key,sourceResource.object_version,sourceResource.storage_driver,sourceResource.storage_bucket,this.appConfig);
@@ -109,13 +113,15 @@ export class RagIngestionRepository {
       const existing = (await tx.query<RagVersionRow>(`SELECT * FROM rag_ingestion_versions
         WHERE user_id=$1 AND workspace_id=$2 AND idempotency_key=$3`, [scope.userId,workspace.id,idem])).rows[0];
       if (existing) {
-        if (existing.source_key!==source.source_key || existing.source_file_name!==normalized.fileName || existing.source_mime_type!==normalized.mimeType)
+        const sameSource=existing.source_key===source.source_key ||
+          (inferredResourceId!==undefined && existing.source_key===fileSourceKey(normalized.ossUrl));
+        if (!sameSource || existing.source_file_name!==normalized.fileName || existing.source_mime_type!==normalized.mimeType)
           throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
         const parser=(existing.processing_snapshot as FileProcessingSnapshot|null)?.parser;
         if(input.parseRunId&&parser?.parseRunId!==input.parseRunId)throw new DomainError(409,'IDEMPOTENCY_CONFLICT');
         return { jobId: existing.task_id!, documentVersionId: existing.id, status: existing.status, reused: true };
       }
-      if(input.sourceResourceId&&input.parseRunId){
+      if(resourceId&&input.parseRunId){
         // The parser's Resource and batch identify one artifact namespace across workspaces.
         // The owned Resource row is already locked for this admission.
         const {rows:[same,conflict]}=await tx.query<RagVersionRow>(`SELECT * FROM rag_ingestion_versions
@@ -129,7 +135,7 @@ export class RagIngestionRepository {
       }
       const versionId = randomUUID(), taskId = randomUUID(), inputId = randomUUID();
       const snapshot = fileProcessingSnapshot(this.appConfig, format,{
-        sourceResourceId:input.sourceResourceId??versionId,parseRunId:input.parseRunId??randomUUID(),
+        sourceResourceId:resourceId??versionId,parseRunId:input.parseRunId??randomUUID(),
       });
       await tx.query(`INSERT INTO rag_ingestion_versions
         (id,user_id,workspace_id,idempotency_key,source_url,source_file_name,source_mime_type,mode,status,current_stage,document_key,
@@ -138,13 +144,12 @@ export class RagIngestionRepository {
           (SELECT coalesce(max(source_version),0)+1 FROM rag_ingestion_versions WHERE user_id=$2 AND workspace_id=$3 AND source_key=$11),
           $12,$13,$14)`,[versionId,scope.userId,workspace.id,idem,normalized.ossUrl,normalized.fileName,normalized.mimeType,mode,
           JSON.stringify(snapshot),taskId,source.source_key,sourceResource?.object_key??null,sourceResource?.sha256??null,sourceResource?.size_bytes??null]);
-      if(sourceResource)await attachResource(tx,scope.userId,input.sourceResourceId!,'document-source',versionId,workspace.id);
+      if(sourceResource)await attachResource(tx,scope.userId,resourceId!,'document-source',versionId,workspace.id);
       await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [inputId, scope.userId, workspace.id, JSON.stringify({ versionId })]);
       await tx.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts,pending_document_node_id)
         VALUES($1,$2,$3,'rag.document-ingest','extraction',$4,'queued',$5,$6,$7)`,
       [taskId, scope.userId, workspace.id, inputId, resolveTraceId(scope.traceId), newTaskMaxAttempts(),
-        initialDocumentQueue(this.appConfig,sourceResource ? normalized : undefined,
-          sourceResource ? Number(sourceResource.size_bytes) : undefined)]);
+        sourceResource ? initialDocumentQueue(this.appConfig,normalized,Number(sourceResource.size_bytes)) : null]);
       await enqueueIntent(tx, taskId);
       await event(tx, taskId);
       return { jobId: taskId, documentVersionId: versionId, status: 'RECEIVED', reused: false };

@@ -88,7 +88,8 @@ async function responseFor(url: URL, signal: AbortSignal): Promise<IncomingMessa
   throw downloadError(lastError);
 }
 
-async function mediaResponse(input: string, signal: AbortSignal, validateUrl?: (url: URL) => void) {
+/** Open a public URL using validated DNS addresses and recheck every redirect. */
+export async function openPublicDownload(input: string, signal: AbortSignal, validateUrl?: (url: URL) => void) {
   let url: URL;
   try { url = new URL(input); } catch { throw downloadError('VIDEO_DOWNLOAD_URL_INVALID'); }
   for (let hop = 0; hop <= 5; hop++) {
@@ -120,7 +121,7 @@ export async function downloadMedia(input: string, target: string, signal: Abort
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60 * 60_000)]);
   const headerTimeout = new AbortController();
   const timer = budget && setTimeout(() => headerTimeout.abort(downloadError('VIDEO_DOWNLOAD_TIMEOUT')), 8_000);
-  const response = await mediaResponse(input, AbortSignal.any([deadline, headerTimeout.signal]),validateUrl)
+  const response = await openPublicDownload(input, AbortSignal.any([deadline, headerTimeout.signal]),validateUrl)
     .finally(() => clearTimeout(timer));
   if (nonMediaMime.test(response.headers['content-type'] ?? '')) {
     response.destroy();
