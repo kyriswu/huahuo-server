@@ -20,7 +20,8 @@ interface ContentAssetIndexRow {
  revision: string | null;
  content?: string | null;
  has_content?: boolean;
- index_excluded: boolean;
+ document_import: boolean;
+ initial_outline_pending: boolean;
 }
 type SourceRead = 'full' | 'status';
 // Match String.trim() for assets whose saved body consists only of whitespace.
@@ -55,7 +56,7 @@ export async function persistedPlanState(tx:Pick<pg.Client,'query'>,type:KbSourc
   ) c WHERE b.id=$1`,[id]);
  return state;
 }
-export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;indexExcluded?:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
+export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;documentImport?:boolean;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];
  const statusOnly=read==='status';
  if(build.source_type==='content_asset'){
@@ -63,7 +64,7 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   const assetParams=params.slice(0,2);
   if(statusOnly)assetParams.push(sourceBodyTrimCharacters);
   const row=(await tx.query<ContentAssetIndexRow>(`SELECT asset.state,asset.processing_status,asset.asset_kind,asset.created_at,asset.updated_at,p.part_revision_id::text AS revision,${projection},
-   (asset.state='active' AND ${documentImportSql('asset')}) AS index_excluded
+   ${documentImportSql('asset')} AS document_import,asset.initial_outline_pending
    FROM content_assets asset
    JOIN users u ON u.id=asset.user_id AND u.status='active' AND u.deleted_at IS NULL
    LEFT JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
@@ -72,7 +73,8 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   const content=row.content??'';
   const hasContent=statusOnly ? row.has_content : !!content.trim();
   return {revision:row.revision??'',...(statusOnly?{}:{content}),
-   deleted:row.state!=='active'||row.processing_status!=='ready'||!hasContent,indexExcluded:row.index_excluded,format:'markdown',
+   deleted:row.state!=='active'||row.processing_status!=='ready'||!hasContent||(row.document_import===true&&row.initial_outline_pending),
+   documentImport:row.document_import,format:'markdown',
    assetMetadata:{assetKind:row.asset_kind,createdAt:row.created_at.getTime(),updatedAt:row.updated_at.getTime()}};
  }
  if(build.source_type==='file'){
@@ -92,7 +94,7 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
 export async function sourceContent(pool:pg.Pool,config:AppConfig,build:KbBuild,signal?:AbortSignal):Promise<KbSource>{
  signal?.throwIfAborted();
  const state=await transaction(pool,tx=>sourceState(tx,build));
- if(state.indexExcluded||state.deleted||state.revision!==build.source_revision)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
+ if(state.deleted||state.revision!==build.source_revision)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
  const content=await readSourceBody(config,build.content_hash,state,{signal});
  return {type:build.source_type,id:build.source_id,revision:build.source_revision,userId:build.user_id,...(build.workspace_id?{workspaceId:build.workspace_id}:{}),content,format:build.snapshot.format,assetMetadata:state.assetMetadata};
 }

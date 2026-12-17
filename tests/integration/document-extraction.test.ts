@@ -47,6 +47,7 @@ import {DocumentExtractionClient,type ExtractionResponse,type FileContext} from 
 import type {Attempt} from '../../src/modules/tasks/engine.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
 import {knowledgeIndex} from '../../src/modules/kb/profile.js';
+import {kbSourceProgress} from '../../src/modules/kb/source-status.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import {createWorkerAckPools} from '../../src/apps/worker.js';
 import {DocumentAckNodePoolStore} from '../../src/modules/processing-nodes/document-ack.js';
@@ -463,6 +464,79 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await s.close();
   }
  },15_000);
+ it('reads only the chat prefix but indexes the full original when imported as an asset',async()=>{
+  const realIndex=Boolean(process.env.TEST_MILVUS_ADDRESS);
+  const s=await setup('async','success',realIndex,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://chat-parser-primary.fixture.svc:8000,http://chat-parser-secondary.fixture.svc:8000',
+  });
+  const config=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  config.kb.contentAssetEnabled=true;
+  workerConfig.kb.contentAssetEnabled=true;
+  const claims=new ResourceClaims(config,s.uploads);
+  const storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,claims,storage,config,new BillingService(s.apiPool,config));
+  const assets=new ContentAssetService(s.apiPool,config.appTokenSecret!,config,undefined,claims);
+  const chatJobs=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const fileJobs=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,new ContentAssetService(s.workerPool,'',workerConfig));
+  const memory=mockKnowledgeIndex();
+  const indexJobs=new ContentAssetIndexJobs(s.workerPool,workerConfig,{index:snapshot=>realIndex?knowledgeIndex(workerConfig,snapshot,undefined,s.workerPool):memory});
+  const rag=new RagQueryService(s.apiPool,config,{index:snapshot=>realIndex?knowledgeIndex(config,snapshot,undefined,s.apiPool):memory});
+  const engine=createTestTaskEngine(s.workerPool,120_000,{chatAttachments:chatJobs,fileExtraction:fileJobs,contentAssetIndex:indexJobs});
+  const marker='ZirconiumAnchor89173';
+  const text='A document records the original observations.\n\n'.repeat(1200)+marker+' is the last recorded observation.';
+  const fullText=Buffer.from(text,'utf8');
+  const recall=()=>rag.query(s.scope,{sourceType:'content_asset',mode:'keyword',query:marker});
+  const usedSpace=async()=>Number((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[s.scope.userId])).rows[0].storage_used_bytes);
+  try {
+   const baseline=await usedSpace();
+   const upload=await storage.createUpload(s.scope,{fileName:'observations.txt',mimeType:'text/plain',sizeBytes:BigInt(fullText.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,fullText);
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   const resourceId=upload.resourceId;
+   const draft={threadId:randomUUID(),messageId:randomUUID(),resourceId};
+   const preparation=await chat.prepare(s.scope,draft);
+   expect(await s.run(await s.attempt(preparation.taskId!),engine)).toBeUndefined();
+   await chat.commit(s.scope,{...draft,attachments:[{resourceId}]});
+   expect(await chat.read(s.scope,draft)).toMatchObject({text:text.slice(0,50_000),totalChars:text.length,truncated:true});
+   expect((await root.query('SELECT content_text FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2',[s.scope.userId,resourceId])).rows[0].content_text).toBe(text);
+   expect(await usedSpace()).toBe(baseline+fullText.length);
+   expect((await assets.listContentAssets(s.scope)).items).toHaveLength(0);
+   expect((await recall()).results).toEqual([]);
+
+   const asset=await assets.createContentAsset(s.scope,{title:'Observations',assetKind:'file',sourceKind:'import',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
+   const selector={type:'content_asset' as const,id:asset.contentAssetId,userId:s.scope.userId};
+   expect(await kbSourceProgress(s.apiPool,config,selector)).toMatchObject({state:'awaiting_source'});
+   const {rows:[parse]}=await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId]);
+   expect(await s.run(await s.attempt(parse!.id),engine)).toBeUndefined();
+   const saved=await assets.getContentAsset(s.scope,asset.contentAssetId);
+   expect(saved.parts.raw?.contentMarkdown).toBe(text);
+   expect((await assets.readForChat(s.scope,asset.contentAssetId)).text).toBe(text.slice(0,50_000));
+   expect(await kbSourceProgress(s.apiPool,config,selector)).toMatchObject({state:'awaiting_index'});
+   const {rows:[build]}=await root.query<{task_id:string}>(`SELECT task_id FROM kb_content_asset_hybrid_builds WHERE source_id=$1 AND source_revision=$2`,[asset.contentAssetId,saved.parts.raw!.partRevisionId]);
+   expect(await s.run(await s.attempt(build!.task_id),engine)).toBeUndefined();
+   expect(await kbSourceProgress(s.apiPool,config,selector,{verifyBody:true})).toMatchObject({state:'published',canonical:'valid'});
+   await vi.waitFor(async()=>expect((await recall()).results).toEqual(expect.arrayContaining([expect.objectContaining({
+    documentKey:asset.contentAssetId,content:expect.stringContaining(marker),sourceStart:expect.any(Number),
+   })])),{timeout:5000});
+   const otherUser=await insertFixtureUser(root),sessionId=randomUUID();
+   await insertFixtureSession(root,otherUser,sessionId);
+   expect((await rag.query({userId:otherUser,sessionId,traceId:randomUUID()},{sourceType:'content_asset',mode:'keyword',query:marker})).results).toEqual([]);
+   expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[s.scope.userId])).rowCount).toBe(0);
+   expect(await usedSpace()).toBe(baseline+fullText.length);
+   expect(postCount).toBe(0);
+   await transaction(s.workerPool,tx=>releaseThreadAttachments(tx,s.scope.userId,draft.threadId));
+   expect((await assets.getContentAsset(s.scope,asset.contentAssetId)).parts.raw?.contentMarkdown).toBe(text);
+   expect(await usedSpace()).toBe(baseline+fullText.length);
+   await assets.deleteContentAsset(s.scope,asset.contentAssetId,saved.etag,randomUUID());
+   expect((await recall()).results).toEqual([]);
+  } finally {
+   await rag.close();await indexJobs.close();await chatJobs.close();await fileJobs.close();await s.close();
+  }
+ },60_000);
  it('keeps legacy graph profiles readable during the outline index rollout',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
@@ -619,7 +693,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
   }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await index.close();await files.close();await s.close();}
  },75_000);
- it.runIf(process.env.TEST_MILVUS_MODE==='local')('keeps imported documents out of new and historical search and graph candidates',async()=>{
+ it.runIf(process.env.TEST_MILVUS_MODE==='local')('indexes imported documents for RAG while excluding them from graph candidates',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   s.apiConfig.kb.contentAssetEnabled=true;
   const config=mockOssUploadConfig(s.workerConfig);
@@ -670,14 +744,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     resourceRefs:[await fileOriginal('measurements.PDF')]},randomUUID());
    await runDocument('measurements.PDF');
    expect((await assets.getContentAsset(s.scope,fresh.contentAssetId)).parts.raw?.contentMarkdown).toBe(passage);
-   const documentTasks=await root.query(`SELECT 1 FROM tasks t JOIN task_inputs i ON i.id=t.input_id
-    WHERE t.user_id=$1 AND t.kind IN ('content-asset.initial-outline','kb.content-asset-index')
-     AND i.body LIKE $2`,[s.scope.userId,'%'+fresh.contentAssetId+'%']);
-   expect(documentTasks.rowCount).toBe(0);
+   const {rows:[freshBuild]}=await root.query<{task_id:string}>(`SELECT task_id FROM kb_content_asset_hybrid_builds WHERE source_id=$1`,[fresh.contentAssetId]);
+   expect(await s.run(await s.attempt(freshBuild!.task_id),engine)).toBeUndefined();
+   expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[s.scope.userId])).rowCount).toBe(0);
+   await vi.waitFor(async()=>expect(await recall('keyword')).toContain(fresh.contentAssetId),{timeout:5000});
    const nameSearch=await s.api.inject({url:'/api/v1/content-assets?name=MEASUREMENTS',headers});
    expect(nameSearch.json().data.items.map((item:{contentAssetId:string})=>item.contentAssetId)).toEqual([fresh.contentAssetId]);
 
-   // Publish a pre-existing eligible body and then attach a document to the same raw revision.
+   // Attaching an original hides the previous publication until parsing finishes.
    const legacy=await assets.createContentAsset(s.scope,{assetKind:'file',title:'Already indexed',parts:{raw:passage}},randomUUID());
    const {rows:[build]}=await root.query(`SELECT id,task_id FROM kb_content_asset_hybrid_builds
     WHERE user_id=$1 AND source_id=$2`,[s.scope.userId,legacy.contentAssetId]);
@@ -685,10 +759,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await vi.waitFor(async()=>expect(await recall('keyword')).toContain(legacy.contentAssetId),{timeout:5000});
    const changed=await assets.updateContentAsset(s.scope,legacy.contentAssetId,
     {resourceRefs:[await fileOriginal('internal.pdf')]},legacy.etag,randomUUID());
+   expect(await recall('keyword')).not.toContain(legacy.contentAssetId);
    await runDocument('internal.pdf');
-   for(const mode of ['dense','keyword','hybrid'])expect(await recall(mode)).toEqual([]);
+   for(const mode of ['dense','keyword','hybrid'])expect(await recall(mode)).toEqual(expect.arrayContaining([fresh.contentAssetId,legacy.contentAssetId]));
    expect((await root.query('SELECT published FROM kb_content_asset_hybrid_builds WHERE id=$1',[build.id])).rows[0].published).toBe(true);
-   expect((await root.query(`SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1`,[fresh.contentAssetId])).rowCount).toBe(0);
 
    const archivedOutline='ARCHIVED OUTLINE ' + passage;
    await adoptGraphOutline(assets,s.scope,legacy.contentAssetId,archivedOutline);
@@ -1164,6 +1238,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const s=await setup('async');
   const config=mockOssUploadConfig(s.workerConfig);
   config.rag.sourceAllowedHosts=[];
+  s.apiConfig.kb.contentAssetEnabled=true;
+  config.kb.contentAssetEnabled=true;
   const apiAssets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const workerAssets=new ContentAssetService(s.workerPool,'',config);
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,workerAssets);
@@ -1193,6 +1269,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await outline()).toMatchObject({status:automaticOutline?'pending':'idle'});
    expect(queued).toHaveLength(1);
    expect(await tasks('content-asset.initial-outline')).toEqual([]);
+   expect(await tasks('kb.content-asset-index')).toEqual([]);
    if(mode==='replaced') beforeAsyncReply=async()=>{
     await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[]},asset.etag,randomUUID());
    };
@@ -1206,6 +1283,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(detail.contentStatus).toBe('failed');
     expect(detail.parts.raw?.contentMarkdown).toBe('');
     expect(await tasks('content-asset.initial-outline')).toEqual([]);
+    expect(await tasks('kb.content-asset-index')).toEqual([]);
     return;
    }
    expect(outcome).toBeUndefined();
@@ -1217,10 +1295,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const detail=await apiAssets.getContentAsset(s.scope,asset.contentAssetId);
    const raw=detail.parts.raw!.contentMarkdown;
    if(!automaticOutline)expect(await outline()).toMatchObject({status:'idle',taskId:null,contentMarkdown:''});
-   if(mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
-   if(mode==='edited'){expect(raw).toBe('用户自己写入的正文');expect(await tasks('content-asset.initial-outline')).toEqual([]);return;}
+   if(mode==='replaced'){expect(raw).toBe('');expect(await tasks('content-asset.initial-outline')).toEqual([]);expect(await tasks('kb.content-asset-index')).toEqual([]);return;}
+   if(mode==='edited'){expect(raw).toBe('用户自己写入的正文');expect(await tasks('content-asset.initial-outline')).toEqual([]);expect(await tasks('kb.content-asset-index')).toHaveLength(1);return;}
    expect(raw).toContain('Native body');expect(raw).not.toContain('<KBIMAGE');
    expect(detail.contentStatus).toBe('ready');
+   expect((await root.query(`SELECT source_revision FROM kb_content_asset_hybrid_builds WHERE source_id=$1`,[asset.contentAssetId])).rows)
+    .toEqual([{source_revision:detail.parts.raw!.partRevisionId}]);
    const outlines=await tasks('content-asset.initial-outline');
    expect(outlines).toHaveLength(automaticOutline?1:0);
    if(automaticOutline)expect((await s.task(outlines[0]!.id)).external_reference).toBe('initial-outline:'+asset.contentAssetId+':'+detail.parts.raw!.partRevisionId);

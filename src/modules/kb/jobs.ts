@@ -76,7 +76,7 @@ export class KnowledgeIndexJobs {
    const build=await lock.transaction(async tx=>{
     await this.lease(tx,attempt);
     const s=await sourceState(tx,{source_type:source.type,source_id:source.id,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId}:{})},true,'status');
-    if(s.indexExcluded||s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    if(s.deleted||s.revision!==source.revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     const built=await createBuild(tx,source,attempt.task.id,snapshot);
     await this.lease(tx,attempt);
     return built;
@@ -91,7 +91,7 @@ export class KnowledgeIndexJobs {
     await this.lease(tx,attempt);
     const state=await sourceState(tx,{source_type:type,source_id:id,user_id:userId},true,'status');
     await this.lease(tx,attempt);
-    if(state.indexExcluded||state.deleted||!state.assetMetadata)return;
+    if(state.deleted||!state.assetMetadata)return;
     const build=(await tx.query<KbBuild>(`SELECT * FROM ${builds} WHERE user_id=$1 AND source_id=$2
      AND source_revision=$3 AND published AND status='ready' AND snapshot->>'assetMetadata'='true'`,[userId,id,state.revision])).rows[0];
     if(build)return {build,metadata:{...state.assetMetadata,buildId:build.id}};
@@ -147,7 +147,7 @@ export class KnowledgeIndexJobs {
     const owner=(await tx.query(`SELECT task_id FROM ${builds} WHERE id=$1 FOR UPDATE`,[id])).rows[0];
     if(owner?.task_id!==attempt.task.id)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     const newer=await tx.query(`SELECT 1 FROM ${builds} WHERE source_type=$1 AND source_id=$2 AND source_revision=$4 AND (created_at,id)>(SELECT created_at,id FROM ${builds} WHERE id=$3) LIMIT 1`,[build.source_type,build.source_id,id,build.source_revision]);
-    if(state.indexExcluded||state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+    if(state.deleted||state.revision!==build.source_revision||newer.rowCount)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
     await this.lease(tx,attempt);
    };
    try{
@@ -218,7 +218,7 @@ export class KnowledgeIndexJobs {
      if(failed.length)throw new KbJobError('KB_INDEX_PARTIAL_FAILURE',mode==='keyword'||failed.every(item=>item.retryable));
      if(assetMetadata){
       const state=await transaction(this.pool,tx=>sourceState(tx,build,false,'status'));
-      if(state.indexExcluded||state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
+      if(state.deleted||state.revision!==build.source_revision)throw new KbJobError('KB_SOURCE_SUPERSEDED',false);
       if(state.assetMetadata&&(pending.length!==plan.length||build.planned
        ||state.assetMetadata.updatedAt!==assetMetadata.updatedAt||state.assetMetadata.assetKind!==assetMetadata.assetKind)){
        await this.updateMetadata(requireIndexKind(index,'hybrid'),id,{...state.assetMetadata,buildId:id},signal);
@@ -262,7 +262,6 @@ export class KnowledgeIndexJobs {
   const state=await lock.transaction(async tx=>{
    await this.lease(tx,attempt);
    const s=await sourceState(tx,scope,true,'status');
-   if(s.indexExcluded)return undefined;
    const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
    await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3
     AND ${type==='content_asset'?'$7::uuid IS NULL':'workspace_id=$7'} AND (source_revision<>$5 OR $6)${changed}`,
@@ -270,7 +269,6 @@ export class KnowledgeIndexJobs {
    await this.lease(tx,attempt);
    return s;
   });
-  if(!state)return;
   let after:string|null=null;
   for(;;){
    lock.signal.throwIfAborted();

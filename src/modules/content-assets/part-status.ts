@@ -41,7 +41,7 @@ export async function readGerminationStatus(tx: pg.PoolClient, userId: string, i
 }
 
 // Match both revision and original to ignore results superseded by a replacement.
-async function originalExtraction(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
+async function originalExtraction(tx: pg.PoolClient, userId: string, asset: Pick<OutlineAsset, 'content_asset_id'>, revision: string) {
   const { rows: [job] } = await tx.query<{state:TaskState;file_name:string|null}>(`
     SELECT t.state, input.payload->>'fileName' AS file_name
     FROM tasks t JOIN task_inputs i ON i.id=t.input_id AND i.user_id=t.user_id
@@ -56,7 +56,8 @@ async function originalExtraction(tx: pg.PoolClient, userId: string, asset: Outl
   return job;
 }
 
-export async function readDocumentImportStatus(tx: pg.PoolClient, userId: string, asset: OutlineAsset,
+export async function readDocumentImportStatus(tx: pg.PoolClient, userId: string,
+  asset: Pick<OutlineAsset, 'content_asset_id' | 'asset_kind' | 'processing_status' | 'initial_outline_pending'>,
   revision?: string): Promise<ContentStatus> {
   if (!revision || !asset.initial_outline_pending || asset.asset_kind !== 'file') return asset.processing_status;
   const job = await originalExtraction(tx, userId, asset, revision);

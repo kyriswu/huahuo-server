@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261217-document-parse-latency",
-  "baseRevision": "f89a0aa7ea66e205f2ae42dc23b18748ddd4009e",
+  "id": "20261217-chat-document-index",
+  "baseRevision": "2c6214ef10cbacb6843568b93737e77d8a2f6d63",
   "services": [
     "worker",
     "api-server",
@@ -9,16 +9,16 @@
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261217-document-parse-latency/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261217-chat-document-index/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "沿用原文件资源、节点分配、任务和回执数据结构。"
+      "reason": "复用正式资产正文、索引和独立聊天附件表，无业务数据迁移。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/modules/runtime-settings/registry.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 在申请节点前提取简单文件，将外链路由至既有 URI 服务或以文件提交 ACK Docling。API 在资源认领和回执入口使用相同规则。Admin 展示实际绑定的节点及未调度资源申请。",
-    "steps": "按现有顺序更新 Worker、API 与 Admin，先核对真实任务回执。测试 Docling 替换前确认原分配已结算，再应用新镜像并验证短、长和混合 PDF。",
-    "recovery": "恢复 Server 或 Docling 镜像前先等新 Worker 的本地提取和原节点的远端回执结算，沿用已记录的上一版本镜像及现有发布恢复流程。"
+    "impact": "Worker 将首页文档全文送入现有资产索引，API 恢复其授权检索和显式资产读取，Admin 同步正文长度配置说明。聊天附件仅提取并保存正文。",
+    "steps": "按现有顺序更新 Worker、API 与 Admin。验证同一长文件从两个入口处理后的索引边界和查询结果。",
+    "recovery": "按现有镜像恢复流程操作。当前资产正文、附件正文与索引结构均沿用现有版本。"
   },
   "smoke": "authenticated"
 }
