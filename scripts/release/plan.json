@@ -24,7 +24,8 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [],
+    "verifyFile": "scripts/release/changes/20261217-asset-graph-mentions/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -33,13 +34,13 @@
   },
   "compatibility": {
     "database": true,
-    "api": false,
-    "tasks": false,
+    "api": true,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
     "mode": "staged",
-    "impact": "新图谱独立使用 PostgreSQL，候选 Agent 协议及 Flutter 分页契约同时更新。旧图谱待办与连线不进入新计算，旧业务资产仍可读写。",
+    "impact": "新图谱独立使用 PostgreSQL，候选 Agent 协议及 Flutter 分页契约同时更新。旧图谱待办与连线不进入新计算，旧业务资产仍可读写。 API 和任务兼容性仅适用于通过候选角色配置校验、图谱双入口暂停的分阶段切换。",
     "steps": "暂时关闭旧图谱计算与登记，并确认旧 Worker 图谱处理已停止。更新配套 Agent，按标准流程应用 0062 并更新四个服务；发布配套 Flutter 客户端，恢复图谱开关后采用新纲要或保存图片解读，核对首屏与一跳真实关联。",
     "recovery": "先停止图谱消费及入口。应用镜像可恢复，业务数据无需回滚；旧待办按重构决定已经结束。旧图谱派生表只在旧调用方完全退出后清理。"
   },
