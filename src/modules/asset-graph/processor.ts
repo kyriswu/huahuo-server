@@ -4,7 +4,7 @@ import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
 import { currentGraphCandidates, findGraphCandidates, type GraphMatch } from './candidates.js';
-import { extractMentions, GraphAgentRequestError, graphGenerator, graphSourceMaxChars, selectCandidates, type GraphMention } from './matcher.js';
+import { extractMentions, GraphAgentRequestError, GraphInvalidExtractionError, graphGenerator, graphSourceMaxChars, selectCandidates, type GraphMention } from './matcher.js';
 
 type Receipt = {
   event_id: string;
@@ -83,8 +83,8 @@ export class GraphProcessor {
     return row?.text.slice(0, graphSourceMaxChars).replace(/[\uD800-\uDBFF]$/u, '');
   }
 
-  private async finish(r: Claim, outcome: Outcome) {
-    const delay = outcome === 'retry' ? ([10, 30][r.graph_attempts] ?? 120) : outcome === 'prepared' ? 0 : null;
+  private async finish(r: Claim, outcome: Outcome, invalidExtraction = false) {
+    const delay = outcome === 'retry' ? (invalidExtraction ? 10 : [10, 30][r.graph_attempts] ?? 120) : outcome === 'prepared' ? 0 : null;
     const terminal = outcome === 'retry' || outcome === 'prepared' ? null : outcome;
     await transaction(this.pool, async tx => {
       const changed = await tx.query(
@@ -93,8 +93,11 @@ export class GraphProcessor {
       if (!changed.rowCount) return;
       await tx.query([
         "UPDATE content_events SET graph_due_at=now()+$2::integer*interval '1 second',graph_outcome=$3,",
-        "graph_attempts=CASE WHEN $4::boolean THEN 0 ELSE graph_attempts END WHERE event_id=$1",
-      ].join(' '), [r.event_id, delay, terminal, outcome === 'prepared']);
+        "graph_attempts=CASE WHEN $4::boolean THEN 0 WHEN $5::boolean THEN $6 ELSE graph_attempts END,",
+        "graph_source=CASE WHEN $5::boolean THEN jsonb_set(graph_source,'{invalidExtractionAttempts}',to_jsonb($7::integer),true)",
+        "ELSE graph_source END WHERE event_id=$1",
+      ].join(' '), [r.event_id, delay, terminal, outcome === 'prepared', invalidExtraction, r.graph_attempts,
+        (r.graph_source.invalidExtractionAttempts ?? 0) + 1]);
     });
   }
 
@@ -188,6 +191,10 @@ export class GraphProcessor {
       const published = await this.publish(r, chosen);
       await this.finish(r, published === undefined ? 'superseded' : published ? 'completed' : 'empty');
     } catch (error) {
+      if (error instanceof GraphInvalidExtractionError) {
+        await this.finish(r, (r.graph_source.invalidExtractionAttempts ?? 0) >= 1 ? 'failed' : 'retry', true);
+        throw error;
+      }
       const authorizationLost = error instanceof DomainError && error.statusCode === 401;
       const permanent = error instanceof GraphAgentRequestError && !error.retryable;
       await this.finish(r, authorizationLost ? 'authorization_lost' : permanent ? 'failed' : 'retry');

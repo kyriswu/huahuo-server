@@ -653,11 +653,7 @@ export class ContentAssetService {
   if (documentImport) {
    await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
   }
-  let writeEventId: string | undefined;
-  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
-   eventId=>{writeEventId=eventId;});
-  if (photo && this.config?.assetGraphEnabled && writeEventId)
-   await markGraphSource(tx,scope,writeEventId,{part:'raw',version:saved.parts.raw!.partRevisionId});
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
   if (documentImport && saved.parts.raw!.partRevisionId===input.rawRevision) {
    await this.indexContentAsset(tx,scope,input.assetId);
   } else if (!photo && !documentImport) {

@@ -35,6 +35,9 @@ export class GraphAgentRequestError extends Error {
     super(retryable ? 'ASSET_GRAPH_AGENT_UNAVAILABLE' : 'ASSET_GRAPH_AGENT_REJECTED', options);
   }
 }
+export class GraphInvalidExtractionError extends Error {
+  constructor(options?: ErrorOptions) { super('ASSET_GRAPH_INVALID_EXTRACTION', options); }
+}
 export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): Generate {
   return async (body, scope, signal) => {
     if (!config.agentBaseUrl)
@@ -48,6 +51,8 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     });
     if (!response.ok) {
       await response.body?.cancel();
+      if ('step' in body && body.step === 'extract' && response.status === 422)
+        throw new GraphInvalidExtractionError();
       throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
     }
     const result = await readJsonResponse(response, 8192) as Record<string, unknown>;
@@ -125,7 +130,7 @@ export async function extractMentions(value: string, generate: Generate, scope: 
   const result = await generate({step: 'extract', text: sections.join('\n\n')}, scope, signal);
   if (!Array.isArray(result.mentions) || result.mentions.length > 8 || !result.mentions.every(validMention)
     || result.mentions.reduce((n, item) => n + 1 + (item.aliases?.length ?? 0), 0) > 8) {
-    throw new GraphAgentRequestError(true, {cause: new Error('ASSET_GRAPH_INVALID_MENTIONS')});
+    throw new GraphInvalidExtractionError({cause: new Error('ASSET_GRAPH_INVALID_MENTIONS')});
   }
   const mentions = new Map<string, GraphMention>();
   for (const item of result.mentions) {
@@ -144,7 +149,7 @@ export async function extractMentions(value: string, generate: Generate, scope: 
     }
   }
   if (result.mentions.length && !mentions.size) {
-    throw new GraphAgentRequestError(true, {cause: new Error('ASSET_GRAPH_UNGROUNDED_MENTIONS')});
+    throw new GraphInvalidExtractionError({cause: new Error('ASSET_GRAPH_UNGROUNDED_MENTIONS')});
   }
   return [...mentions.values()];
 }

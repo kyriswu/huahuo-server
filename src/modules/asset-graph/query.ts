@@ -69,25 +69,29 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       'AND ($2::timestamptz IS NULL OR (a.created_at,a.content_asset_id)<($2::timestamptz,$3::uuid))',
       'ORDER BY a.created_at DESC,a.content_asset_id DESC LIMIT 101',
     ].join('\n'), [userId, time, after]);
-    const seed = recent.slice(0, 60);
-    const {rows: related} = await tx.query<Node>([
-      'SELECT ' + fields + ' FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord)',
-      'CROSS JOIN LATERAL (SELECT n.id,row_number() OVER(ORDER BY n.id) AS turn',
-      'FROM (' + neighbors('s.id', 4) + ') n ORDER BY n.id LIMIT 4) near',
-      'JOIN content_assets a ON a.content_asset_id=near.id AND a.user_id=$1 ORDER BY near.turn,s.ord',
-    ].join('\n'), [userId, seed.map(n => n.assetId), first]);
-    const selected = new Map(seed.map(n => [n.assetId, n]));
-    for (const node of related) {
-      if (selected.size === 100) break;
-      selected.set(node.assetId, node);
+    if (!input.cursor && recent.length <= 100) {
+      nodes = recent;
+    } else {
+      const seed = recent.slice(0, 60);
+      const {rows: related} = await tx.query<Node>([
+        'SELECT ' + fields + ' FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord)',
+        'CROSS JOIN LATERAL (SELECT n.id,row_number() OVER(ORDER BY n.id) AS turn',
+        'FROM (' + neighbors('s.id', 4) + ') n ORDER BY n.id LIMIT 4) near',
+        'JOIN content_assets a ON a.content_asset_id=near.id AND a.user_id=$1 ORDER BY near.turn,s.ord',
+      ].join('\n'), [userId, seed.map(n => n.assetId), first]);
+      const selected = new Map(seed.map(n => [n.assetId, n]));
+      for (const node of related) {
+        if (selected.size === 100) break;
+        selected.set(node.assetId, node);
+      }
+      let used = seed.length;
+      while (used < recent.length && selected.size < 100) {
+        const node = recent[used++]!;
+        selected.set(node.assetId, node);
+      }
+      if (used && used < recent.length) nextCursor = cursorFor(recent[used - 1]!.assetId, recent[used - 1]!.createdAt);
+      nodes = [...selected.values()];
     }
-    let used = seed.length;
-    while (used < recent.length && selected.size < 100) {
-      const node = recent[used++]!;
-      selected.set(node.assetId, node);
-    }
-    if (used && used < recent.length) nextCursor = cursorFor(recent[used - 1]!.assetId, recent[used - 1]!.createdAt);
-    nodes = [...selected.values()];
     // The chosen node set is already eligible in this repeatable-read transaction.
     // Only the (at most five) outbound choices of each displayed asset are read.
     const {rows} = await tx.query<Edge>([
