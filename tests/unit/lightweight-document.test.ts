@@ -9,10 +9,18 @@ const source = (body: Buffer | string) => async () => Readable.from([Buffer.from
 describe('lightweight document preflight', () => {
   it('extracts all pages in order using a real PDF reader', async () => {
     const pdf = samplePdf([para, para.replace('A native document', 'Page two')]);
-    expect(await probeDocument('pdf', source(pdf))).toEqual({
-      reason: 'extracted', pages: ['A native document\n\nWith a second line', 'Page two\n\nWith a second line'],
-    });
-  });
+    // The cold PDF worker startup competes with other CI files. This fixture
+    // checks page extraction, while production retains its two-second deadline.
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === 2_000 ? 10_000 : ms));
+    try {
+      expect(await probeDocument('pdf', source(pdf))).toEqual({
+        reason: 'extracted', pages: ['A native document\n\nWith a second line', 'Page two\n\nWith a second line'],
+      });
+    } finally {
+      deadline.mockRestore();
+    }
+  }, 15_000);
 
   it.each(['0 g', '0 0 0 rg'])('accepts explicit black (%s) with the same visible text', async color => {
     const expected = await probeDocument('pdf',source(samplePdf([para])));

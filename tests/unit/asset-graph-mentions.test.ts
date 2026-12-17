@@ -8,10 +8,10 @@ describe('asset graph source evidence',()=>{
   it('grounds single-character concepts and explicit aliases in exact source excerpts',async()=>{
     const text='😀《论语》讲克己复礼为仁。人工智能（AI）是一门学科。';
     const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[
-      {kind:'concept',term:'仁',excerpt:'克己复礼为仁。'},
-      {kind:'entity',term:'论语',excerpt:'《论语》讲克己复礼为仁。'},
-      {kind:'concept',term:'人工智能',aliases:['AI','AGI'],excerpt:'人工智能（AI）是一门学科。'},
-      {kind:'concept',term:'道',excerpt:'道法自然'},
+      {kind:'concept',term:'仁',anchor:'克己复礼为仁。'},
+      {kind:'entity',term:'论语'},
+      {kind:'concept',term:'人工智能',aliases:['AI','AGI']},
+      {kind:'concept',term:'道',anchor:'道法自然'},
     ]}));
     const mentions=await extractMentions(text,generate,scope,signal);
     expect(mentions.map(({kind,match_key,group_key})=>({kind,match_key,group_key}))).toEqual([
@@ -20,7 +20,31 @@ describe('asset graph source evidence',()=>{
       {kind:'concept',match_key:'人工智能',group_key:'人工智能'},
       {kind:'concept',match_key:'AI',group_key:'人工智能'},
     ]);
-    expect(mentions[0]!.excerpt).toBe('克己复礼为仁。');
+    expect(mentions[0]!.excerpt).toContain('克己复礼为仁。');
+    expect(mentions.every(mention=>text.includes(mention.excerpt))).toBe(true);
+  });
+
+  it('preserves title-only concepts and adds bounded concept keys with real evidence',async()=>{
+    const text='# 机器学习与奥卡姆剃刀\n\n表现相当时优先选择假设更少的模型。\n\n负反馈机制抵消偏差，认知失调理论解释行为，马太效应现象体现累积优势。';
+    const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[
+      {kind:'unknown',term:'机器学习'},
+      {kind:'concept',term:'奥卡姆剃刀',anchor:'模型捏造的短摘'},
+      {kind:'concept',term:'负反馈机制'},
+      {kind:'concept',term:'认知失调理论'},
+      {kind:'concept',term:'马太效应现象'},
+      {kind:'concept',term:'无依据的词'},
+    ]}));
+    const mentions=await extractMentions(text,generate,scope,signal);
+    expect(mentions.map(mention=>[mention.match_key,mention.group_key])).toEqual([
+      ['奥卡姆剃刀','奥卡姆剃刀'],['负反馈机制','负反馈机制'],['认知失调理论','认知失调理论'],
+      ['马太效应现象','马太效应现象'],['负反馈','负反馈机制'],['认知失调','认知失调理论'],
+    ]);
+    expect(mentions[0]!.excerpt).toContain('假设更少');
+    expect(mentions[4]!.excerpt).toContain('负反馈机制抵消偏差');
+    expect(mentions.every(mention=>text.includes(mention.excerpt)&&mention.excerpt.length<=120)).toBe(true);
+    const retried=await extractMentions(text,generate,scope,signal,true);
+    expect(generate).toHaveBeenLastCalledWith({step:'extract',text},scope,signal,true);
+    expect(retried.filter(mention=>mention.match_key===mention.group_key)).toHaveLength(3);
   });
 
   it('does not send photo resource metadata and allows legitimate zero mentions',async()=>{

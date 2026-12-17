@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
@@ -35,7 +36,8 @@ async function verifyJobAuthorization(db: Database, userId: string) {
 
 export class GraphProcessor {
   constructor(private pool: pg.Pool, private config: AppConfig,
-    private generate = graphGenerator(config), private select = selectCandidates) {}
+    private generate = graphGenerator(config), private select = selectCandidates,
+    private logger?: FastifyBaseLogger) {}
 
   private async claim(): Promise<Claim | undefined> {
     if (!this.config.assetGraphEnabled || this.config.assetGraphCompute === false) return;
@@ -165,7 +167,8 @@ export class GraphProcessor {
         return true;
       }
       if (!prepared) {
-        const mentions = await extractMentions(source, this.generate, scope, signal);
+        const mentions = await extractMentions(source, this.generate, scope, signal,
+          (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
         const saved = await this.prepare(r, mentions);
         // Continue after already queued extractions in the same account.
         await this.finish(r, saved ? 'prepared' : 'superseded');
@@ -192,6 +195,8 @@ export class GraphProcessor {
       await this.finish(r, published === undefined ? 'superseded' : published ? 'completed' : 'empty');
     } catch (error) {
       if (error instanceof GraphInvalidExtractionError) {
+        this.logger?.warn({event: 'asset_graph.extraction_invalid', traceId: r.event_id,
+          reason: error.reason, attempt: (r.graph_source.invalidExtractionAttempts ?? 0) + 1}, 'Invalid asset graph extraction');
         await this.finish(r, (r.graph_source.invalidExtractionAttempts ?? 0) >= 1 ? 'failed' : 'retry', true);
         throw error;
       }
