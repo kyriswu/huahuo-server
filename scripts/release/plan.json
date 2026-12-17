@@ -1,24 +1,18 @@
 {
   "version": 1,
-  "id": "20261216-admin-pod-history",
-  "baseRevision": "44eac0904a1bb695e16d8cd3e7057b0b47222f97",
+  "id": "20261217-document-parse-latency",
+  "baseRevision": "f89a0aa7ea66e205f2ae42dc23b18748ddd4009e",
   "services": [
     "worker",
-    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0061_admin_workload_pod_history.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261216-admin-pod-history/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/admin-pod-history.test.ts"
-    },
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261217-document-parse-latency/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新增空的后台 Pod 历史表并补充 Admin 读取权限，无历史数据改写。"
+      "reason": "沿用原文件资源、节点分配、任务和回执数据结构。"
     }
   },
   "configuration": {
@@ -39,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 开始记录 ACK Pod 历史并查询 ACS 当前和历史算力。新增迁移按发布流程更新四个数据库角色。",
-    "steps": "应用第 61 号迁移并验证索引和后台账号权限后更新服务，再核对后台两个 Pod 调度页面。",
-    "recovery": "保留已提交迁移。旧版 Admin 仍能查询原 Pod 接口，发布失败沿用现有恢复流程。"
+    "impact": "Worker 在申请节点前提取简单文件，将外链路由至既有 URI 服务或以文件提交 ACK Docling。API 在资源认领和回执入口使用相同规则。Admin 展示实际绑定的节点及未调度资源申请。",
+    "steps": "按现有顺序更新 Worker、API 与 Admin，先核对真实任务回执。测试 Docling 替换前确认原分配已结算，再应用新镜像并验证短、长和混合 PDF。",
+    "recovery": "恢复 Server 或 Docling 镜像前先等新 Worker 的本地提取和原节点的远端回执结算，沿用已记录的上一版本镜像及现有发布恢复流程。"
   },
   "smoke": "authenticated"
 }

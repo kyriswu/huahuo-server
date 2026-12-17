@@ -38,7 +38,11 @@ API 创建需要文档解析的业务任务时，在同一事务登记到公共�
 
 运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成两个 Deployment、Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。两个 Pod 指向同一个池，并通过主机级反亲和放在不同节点。两个 Service 保持各自的地址，查询、取消和结果领取都使用任务原来的接单地址。
 
-启用测试 ACK 路由后，Worker 会先检查已授权原文件的轻量提取资格。UTF-8 TXT、Markdown 和高置信度单栏 PDF 可在现有任务里直接写回。轻量 PDF 逐页验证可见原生文字，限制为 2 MiB、12 页。超出预算或检查未通过的文件随后登记到 Docling 节点队列。PDF 发往 ACK Docling 时会开启区域 OCR，已有充分文字层的图片会跳过识别。
+启用测试 ACK 路由后，Worker 会先检查已授权原文件的轻量提取资格。UTF-8 TXT、Markdown 和高置信度单栏 PDF 可在现有任务里直接写回。轻量 PDF 逐页验证可见原生文字，支持显式纯黑填充，限制为 2 MiB、12 页、2 秒。超出预算或检查未通过的文件随后登记到 Docling 节点队列。PDF 发往 ACK Docling 时会开启区域 OCR，已有充分文字层的图片会跳过识别。
+
+指向本平台 OSS 的签名链接须通过 Resource 用户归属和原件版本校验。RAG 未显式给出 Resource ID 时可从本平台文件地址定位后认领。其他白名单链接在 Worker 选定路由后才登记 ACK 需求，已有 URI 解析节点优先处理。若只配置 ACK Docling，Worker 在记录远端提交前将链接下载到有大小和时间预算的临时文件，以 multipart 交给 Docling；每跳重新检查白名单和公网地址，结束后清理临时文件。文件级错误回执兼容 `input_index` 和 `index` 两种序号。
+
+后台当前 Pod 列表包括 Deployment 保留的 Pending 副本。调度节点为空表示尚未分配机器，显示的 CPU、内存申请量是 Pod 配置。实际节点数量由 ACK 节点池回读，池归零期间两个待调度副本可以一直存在。
 
 查看 `document_lightweight_probe_total` 的判定原因，以及 `document_stage_duration_seconds` 的检查、节点受理、解析和发布阶段。节点申请和就绪时间仍由 ACK 协调器记录。配置线程前以目标节点 `/ready` 的架构信息和真实样本的墙钟时间为准。`pipeline_total` 累加了各页块的推理用时，各页块可以同时执行。
 

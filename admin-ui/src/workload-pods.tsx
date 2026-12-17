@@ -43,12 +43,12 @@ export function usePodRefresh() {
   return [revision, reload] as const;
 }
 
-function PodResource({ resource, format, historical }: {
-  resource: WorkloadPod['cpu']; format: (value: number) => string; historical: boolean;
+function PodResource({ resource, format, historical, allocated }: {
+  resource: WorkloadPod['cpu']; format: (value: number) => string; historical: boolean; allocated: boolean;
 }) {
   const amount = (value: number | null) => value === null ? '—' : format(value);
   return <div className="pod-resource">
-    {!historical && <span>使用 {resource.used === null ? '暂无数据' : format(resource.used)}</span>}
+    {!historical && <span>{allocated ? '使用 ' + (resource.used === null ? '暂无数据' : format(resource.used)) : '未分配节点'}</span>}
     <small>申请 {amount(resource.requested)}</small>
     <small>上限 {amount(resource.limit)}</small>
   </div>;
@@ -57,15 +57,15 @@ function PodResource({ resource, format, historical }: {
 const columns: NonNullable<TableProps<PodRow>['columns']> = [
   { title: 'Pod ID', width: 150, className: 'asr-log-id', key: 'pod', render: (_, pod) => <PodName name={pod.name} /> },
   { title: '调度节点', width: 160, className: 'asr-log-id', key: 'node',
-    render: (_, pod) => pod.nodeName ? <PodName name={pod.nodeName} /> : '—' },
+    render: (_, pod) => pod.nodeName ? <PodName name={pod.nodeName} /> : '未分配' },
   { title: '节点池', width: 150, className: 'asr-log-id', key: 'pool',
     render: (_, pod) => pod.poolId ? <PodName name={pod.poolId} /> : '—' },
   { title: '调度状态', width: 104, key: 'status', render: (_, pod) =>
     pod.endedAt && pod.state !== 'failed' && pod.state !== 'completed' ? <Pill>已离场</Pill>
       : <Pill tone={states[pod.state].tone}>{states[pod.state].label}</Pill> },
   { title: '算力', width: 78, key: 'compute', render: (_, pod) => pod.gpu ? 'GPU' : 'CPU' },
-  { title: 'CPU', width: 128, key: 'cpu', render: (_, pod) => <PodResource resource={pod.cpu} format={formatCpu} historical={Boolean(pod.endedAt)} /> },
-  { title: '内存', width: 128, key: 'memory', render: (_, pod) => <PodResource resource={pod.memory} format={formatMemory} historical={Boolean(pod.endedAt)} /> },
+  { title: 'CPU', width: 128, key: 'cpu', render: (_, pod) => <PodResource resource={pod.cpu} format={formatCpu} historical={Boolean(pod.endedAt)} allocated={Boolean(pod.nodeName)} /> },
+  { title: '内存', width: 128, key: 'memory', render: (_, pod) => <PodResource resource={pod.memory} format={formatMemory} historical={Boolean(pod.endedAt)} allocated={Boolean(pod.nodeName)} /> },
   { title: '显存', width: 100, key: 'gpu', render: (_, pod) => pod.gpu ? '暂无数据' : '无 GPU' },
   { title: '创建时间', width: 160, key: 'created', dataIndex: 'createdAt', render: formatTime },
   { title: '就绪时间', width: 160, dataIndex: 'readyAt', render: formatTime },
@@ -75,10 +75,10 @@ const columns: NonNullable<TableProps<PodRow>['columns']> = [
 function PodTable({ items, loading, workload, history = false }: {
   items: PodRow[]; loading?: boolean; workload: PodWorkload; history?: boolean;
 }) {
-  const hidden = workload === '语音转写 CPU' ? ['gpu', 'created'] : ['node', 'compute'];
+  const hidden = workload === '语音转写 CPU' ? ['gpu', 'created'] : ['compute'];
   if (!history) hidden.push('ended');
   return <Table rowKey={pod => pod.uid ?? pod.name} columns={columns.filter(column => !hidden.includes(String(column.key)))}
-    size="small" tableLayout="fixed" scroll={{ x: history ? 1240 : 1080 }} loading={loading}
+    size="small" tableLayout="fixed" scroll={{ x: (history ? 1240 : 1080) + (workload === '文档解析' ? 160 : 0) }} loading={loading}
     dataSource={items} pagination={false} locale={{ emptyText: history ? '暂无已记录的历史 Pod' : `当前没有${workload} Pod` }}
     expandable={{ expandedRowRender: pod =>
       <Descriptions column={1} size="small" items={[
@@ -99,7 +99,15 @@ export function WorkloadPodTable({ snapshot: { data, error, loading }, workload 
 
   if (unavailable) return <Alert type="warning" showIcon title={unavailable} />;
   const active = (data?.items ?? []).filter(pod => pod.state !== 'failed' && pod.state !== 'completed');
-  return <PodTable workload={workload} items={active} loading={loading ?? !data} />;
+  const boundNodes = new Set(active.flatMap(pod => pod.nodeName ? [pod.nodeName] : [])).size;
+  const unassigned = active.filter(pod => !pod.nodeName).length;
+  return <div className="grid gap-3">
+    {data?.status === 'available' && <p className="text-sm text-console-muted">
+      Pod 已绑定节点 {boundNodes} 台 · 未分配节点的 Pod {unassigned} 个
+      {unassigned > 0 && '（仅有资源申请，尚未分配机器）'}
+    </p>}
+    <PodTable workload={workload} items={active} loading={loading ?? !data} />
+  </div>;
 }
 
 export function WorkloadPodHistoryTable({ history: { data, error, loading }, workload }: {
