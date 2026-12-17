@@ -4,6 +4,7 @@ export type GraphSourceInput = { part: 'outline' | 'raw'; version: string };
 export type GraphSource = GraphSourceInput & {
   session: string;
   method: 'bearer' | 'cookie';
+  invalidExtractionAttempts?: number;
 };
 
 export function graphEligibleAssetSql(asset: 'a' | 'neighbor') {

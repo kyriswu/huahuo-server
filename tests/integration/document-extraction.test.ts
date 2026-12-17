@@ -725,6 +725,18 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await adopt(a.contentAssetId,'Native body notes again');await drain();
    expect((await graph()).edges).toHaveLength(1);
    expect((await root.query('SELECT 1 FROM asset_graph_recommendations WHERE user_id=$1',[s.scope.userId])).rowCount).toBe(2);
+   await adopt(a.contentAssetId,'Native body invalid extraction');
+   const retryNow=()=>root.query('UPDATE content_events SET graph_due_at=now() WHERE object_id=$1 AND graph_due_at IS NOT NULL',[a.contentAssetId]);
+   generate.mockRejectedValueOnce(new Error('TRANSIENT_MODEL_FIXTURE'));
+   await expect(processor.run(signal)).rejects.toThrow('TRANSIENT_MODEL_FIXTURE');
+   for(let n=0;n<2;n++){
+    await retryNow();
+    generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'Native body',excerpt:'not present at all'}]});
+    await expect(processor.run(signal)).rejects.toThrow('ASSET_GRAPH_INVALID_EXTRACTION');
+   }
+   expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'failed',graph_due_at:null});
+   expect(await processor.run(signal)).toBe(false);
+   expect((await root.query('SELECT 1 FROM asset_graph_recommendations WHERE user_id=$1',[s.scope.userId])).rowCount).toBe(2);
    await adopt(a.contentAssetId,'随手记');await drain();
    expect((await graph()).edges).toHaveLength(1);
    expect((await root.query('SELECT src,dst FROM asset_graph_recommendations WHERE user_id=$1',[s.scope.userId])).rows)

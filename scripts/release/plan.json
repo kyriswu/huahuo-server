@@ -1,31 +1,23 @@
 {
   "version": 1,
-  "id": "20261217-asset-graph-mentions",
-  "baseRevision": "9024c2fa46cb12c0ce1d98580cc147b12882c2c5",
+  "id": "20261217-asset-graph-refinements",
+  "baseRevision": "5c639b8240e80b4b399bf7eb8c10c7d1f3ae3c32",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0062_asset_graph_mentions.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261217-asset-graph-mentions/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/document-extraction.test.ts"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "新增图谱引用、当前抽取状态和有向推荐表。通过已有 graph_due_at 部分索引结束切换前旧图谱待办，仅修改图谱派生字段。旧资产、原件、内容事件和主检索数据保留，无需历史补算。"
+      "mode": "none",
+      "reason": "沿用已发布图谱引用、任务和推荐表，无数据迁移。无效抽取次数写入已有任务 JSON。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [],
-    "verifyFile": "scripts/release/changes/20261217-asset-graph-mentions/verify-config.mjs"
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -39,10 +31,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "新图谱独立使用 PostgreSQL，候选 Agent 协议及 Flutter 分页契约同时更新。旧图谱待办与连线不进入新计算，旧业务资产仍可读写。 API 和任务兼容性仅适用于通过候选角色配置校验、图谱双入口暂停的分阶段切换。",
-    "steps": "暂时关闭旧图谱计算与登记，并确认旧 Worker 图谱处理已停止。更新配套 Agent，按标准流程应用 0062 并更新四个服务；发布配套 Flutter 客户端，恢复图谱开关后采用新纲要或保存图片解读，核对首屏与一跳真实关联。",
-    "recovery": "先停止图谱消费及入口。应用镜像可恢复，业务数据无需回滚；旧待办按重构决定已经结束。旧图谱派生表只在旧调用方完全退出后清理。"
+    "mode": "automatic",
+    "impact": "小账号首次概览避免冗余邻居查询，图片只从 AI 解读登记。区分无效抽取与临时故障，保留旧推荐。",
+    "steps": "在上一版迁移及服务部署完成后更新 Worker 与 API；配套 Agent 无效结果响应可独立更新。",
+    "recovery": "恢复上一版镜像，已保存推荐与事件仍可读取。"
   },
   "smoke": "authenticated"
 }
