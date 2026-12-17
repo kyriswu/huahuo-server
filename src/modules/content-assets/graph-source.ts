@@ -33,7 +33,8 @@ export async function acceptsGraphOutline(db: Pick<pg.PoolClient, 'query'>, user
 }
 
 export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'>, config: AppConfig,
-  userId: string, id: string, chars: number) {
+  userId: string, id: string, chars: number, documentImport: boolean) {
+  if (documentImport) return chars > CONTENT_ASSET_PART_MAX_CHARS;
   if (chars <= config.rag.plainTextMaxChars) return false;
   if (chars > CONTENT_ASSET_PART_MAX_CHARS || !config.assetGraphEnabled) return true;
   return !await readGraphPhotoOriginal(db, userId, id);

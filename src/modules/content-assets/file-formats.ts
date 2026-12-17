@@ -12,7 +12,7 @@ export function isDocumentImport(fileName: string): boolean {
   return documentImportExtensions.includes(extension(fileName));
 }
 
-/** Keep query-time exclusion based on the current original, including previously indexed assets. */
+/** Identify supported document imports by the asset's current original. */
 export function documentImportSql(asset: 'a' | 'asset') {
   return `(${asset}.asset_kind='file' AND EXISTS (
     SELECT 1 FROM content_asset_resource_refs ref

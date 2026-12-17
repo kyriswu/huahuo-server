@@ -57,7 +57,7 @@ export const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.use
 export const visibleDocument = "((v.content_hash=b.source_revision AND v.status='SUCCEEDED') OR (j.content_hash=b.source_revision AND j.ingest_status='success'))";
 const maxAssetRecallIds = 256;
 const activeAssetJoin = `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
-  AND asset.state='active' AND NOT ${documentImportSql('asset')}`;
+  AND asset.state='active' AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})`;
 const rawPartTable = "content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'";
 const rawRevisionJoin = ` JOIN ${rawPartTable} AND p.part_revision_id::text=b.source_revision`;
 export const assetJoins = `${activeAssetJoin} AND asset.processing_status='ready'${rawRevisionJoin}`;
@@ -100,7 +100,7 @@ export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, inpu
     const filter = assetFilterSql(filters, values);
     budget.signal.throwIfAborted();
     const { rows } = await tx.query<{ id: string }>(`SELECT asset.content_asset_id AS id FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' AND NOT ${documentImportSql('asset')}
+      WHERE asset.user_id=$1 AND asset.state='active' AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
       AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
       ${filter} LIMIT $3`, values);
     if (rows.length > maxAssetRecallIds) return undefined;

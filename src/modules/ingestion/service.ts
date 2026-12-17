@@ -30,13 +30,9 @@ export class ContentAssetIndexService {
  }
  private async scheduleAsset(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,mode:'auto'|'strict'){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
-  if(state.indexExcluded){
-   if(mode==='strict')throw new DomainError(409,'CONTENT_ASSET_INDEX_EXCLUDED');
-   return;
-  }
   if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
   const content=state.content??'';
-  if(await assetBodyExceedsIndexLimit(tx,this.config,scope.userId,contentAssetId,Array.from(content).length)){
+  if(await assetBodyExceedsIndexLimit(tx,this.config,scope.userId,contentAssetId,Array.from(content).length,state.documentImport===true)){
    if(mode==='strict')throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
    await this.scheduleCleanup(tx,scope,contentAssetId);
    return;
@@ -79,7 +75,8 @@ export class ContentAssetIndexService {
    JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
    JOIN content_asset_parts p ON p.content_asset_id=b.source_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision
    WHERE b.source_id=$1 AND b.user_id=$2 AND (b.published OR b.status='indexing')
-   AND NOT ${documentImportSql('asset')} AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
+   AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
+   AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
   const inputId=randomUUID();
   const queued=await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-index','indexing',$3,'queued',$4,$5) ON CONFLICT(id) DO NOTHING",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   if(!queued.rowCount)return false;
