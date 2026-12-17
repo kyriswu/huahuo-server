@@ -1,3 +1,9 @@
+## 管理后台 Pod 调度历史（2026-12-16）
+
+文档解析和语音转写的 Pod 调度页区分当前 Pod 与历史 Pod。Admin 用现有的 Kubernetes 读取权限每 30 秒记录文档解析和 ACK CPU Pod，保留最近 30 天的已观测历史。当前表展示可取得的 CPU 和内存用量，历史表展示最近一次记录的资源申请、上限和可取得的退出原因。ACS 复用已落库的 Pod 生命周期和实际 GPU 或 CPU 算力，沿用原有历史查询权限。两个页面的 Pod ID 支持复制完整值。[管理台](../admin-ui/src/workload-pods.tsx) · [迁移](../migrations/0061_admin_workload_pod_history.sql) · [回归测试](../tests/integration/admin-pod-history.test.ts)
+
+类型检查、相关 ESLint、完整构建和 1,671 项单元及契约测试通过。隔离 PostgreSQL 从 0060 升至 0061，复跑无待执行迁移，所有角色数据库验收通过。FunASR 组 51 项通过，其余集成组完整复跑 786 项通过、27 项按条件跳过。最初出现的 Redis TTL 断言偏差在隔离复跑中通过。本机 Chrome 使用模拟 API 验证了两个 Pod 调度页、Pod ID 截短和刷新后 GPU 切换到 CPU 的显示。CodeGraph CLI 在当前工作树不可用，已沿源码核对入口。测试环境尚未发布本次变更。
+
 ## App 内容配置展示和复制 OSS 地址（2026-12-16）
 
 已保存的图片和文件在列表及编辑页显示 OSS 原地址，编辑页另提供 1 小时临时访问链接。仅在管理端按字段返回地址，不改动原始记录、App 读取契约和存储权限。[后台控件](../admin-ui/src/config-fields.tsx) · [明细接口](../src/modules/app-configs/template-store.ts) · [集成测试](../tests/integration/app-configs.test.ts)

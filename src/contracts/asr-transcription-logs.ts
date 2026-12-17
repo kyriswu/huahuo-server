@@ -37,6 +37,7 @@ export const AsrSummary = Type.Object({
 export type AsrSummary = Static<typeof AsrSummary>;
 
 export const AsrStartupQuery = Type.Object({
+  scope:Type.Optional(Type.Union([Type.Literal('current'),Type.Literal('history')])),
   days:Type.Optional(Type.Integer({minimum:1,maximum:30})),before:Type.Optional(DateTime),beforeAllocationId:Type.Optional(Id),
 },Strict);
 export type AsrStartupQuery = Static<typeof AsrStartupQuery>;

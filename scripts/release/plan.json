@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261216-chat-attachments",
-  "baseRevision": "91725494e31d2667cb80fb0cce40b8dd705d3d32",
+  "id": "20261216-admin-pod-history",
+  "baseRevision": "44eac0904a1bb695e16d8cd3e7057b0b47222f97",
   "services": [
     "worker",
     "scheduler",
@@ -10,15 +10,15 @@
   ],
   "database": {
     "migrations": [
-      "0060_chat_attachment_contents.sql"
+      "0061_admin_workload_pod_history.sql"
     ],
-    "verifySql": "scripts/release/changes/20261216-chat-attachments/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261216-admin-pod-history/verify-db.sql",
     "compatibilityEvidence": {
-      "test": "tests/integration/funasr-workflow.test.ts"
+      "test": "tests/integration/admin-pod-history.test.ts"
     },
     "dataChange": {
       "mode": "none",
-      "reason": "新增聊天解析表与调度索引，扩展现有任务与转写约束。既有任务、资源、资产和会话数据无需改写。"
+      "reason": "新增空的后台 Pod 历史表并补充 Admin 读取权限，无历史数据改写。"
     }
   },
   "configuration": {
@@ -38,10 +38,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "第 60 号迁移覆盖四个使用业务数据库的服务。Worker 保存解析全文，Scheduler 负责调度和引用回收，API 提供授权读取及当前索引可见性。",
-    "steps": "从已发布的测试 Server 基线应用第 60 号迁移，依次更新 Worker、Scheduler、API 与 Admin。确认所有角色完成滚动和内网接口可用后发布 Agent，再用 App 验收整条链路。",
-    "recovery": "如果 Server 阶段失败，暂停后续 Agent 和 App 发布。保留已提交的迁移。若 Agent 已接入，先核对已受理任务的处理状态，再沿用现有发布恢复流程。"
+    "mode": "automatic",
+    "impact": "Admin 开始记录 ACK Pod 历史并查询 ACS 当前和历史算力。新增迁移按发布流程更新四个数据库角色。",
+    "steps": "应用第 61 号迁移并验证索引和后台账号权限后更新服务，再核对后台两个 Pod 调度页面。",
+    "recovery": "保留已提交迁移。旧版 Admin 仍能查询原 Pod 接口，发布失败沿用现有恢复流程。"
   },
   "smoke": "authenticated"
 }
