@@ -11,8 +11,7 @@ export type GraphMention = {
   kind: MentionKind;
   match_key: string;
   group_key: string;
-  evidence_start: number;
-  evidence_length: number;
+  excerpt: string;
 };
 
 export const graphSourceMaxChars = 50_000;
@@ -134,16 +133,13 @@ export async function extractMentions(value: string, generate: Generate, scope: 
     const group = matchKey(term);
     if (!term || !group || !/[\p{L}\p{N}]/u.test(term) || !evidence.includes(term)
       || !sections.some(section => section.includes(evidence))) continue;
-    const offset = value.indexOf(evidence);
-    const length = Array.from(evidence).length;
-    if (offset < 0 || length < 2) continue;
-    const start = Array.from(value.slice(0, offset)).length;
+    if (!value.includes(evidence) || Array.from(evidence).length < 2) continue;
     for (const raw of [term, ...(item.aliases ?? [])]) {
       const alias = raw.trim(), key = matchKey(alias);
       if (!key || !/[\p{L}\p{N}]/u.test(alias) || !evidence.includes(alias)) continue;
       const id = item.kind + '\0' + key;
       if (!mentions.has(id)) mentions.set(id, {
-        kind: item.kind, match_key: key, group_key: group, evidence_start: start, evidence_length: length,
+        kind: item.kind, match_key: key, group_key: group, excerpt: evidence,
       });
     }
   }

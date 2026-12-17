@@ -17,7 +17,6 @@ type Claim = Receipt & {lease: string};
 type SourceProfile = {
   source_revision: string;
   part: 'outline' | 'raw';
-  outline_run_id: string | null;
   recommendations_ready: boolean;
 };
 type Outcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'prepared' | 'retry';
@@ -34,10 +33,6 @@ async function verifyJobAuthorization(db: Database, scope: Scope) {
     "AND u.status='active' AND u.deleted_at IS NULL", [scope.sessionId, scope.userId],
   );
   if (!result.rowCount) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
-}
-
-function outlineRunId(source: GraphSource) {
-  return source.part === 'outline' ? source.run : null;
 }
 
 export class GraphProcessor {
@@ -69,20 +64,18 @@ export class GraphProcessor {
     return {userId: r.user_id, sessionId: r.graph_source.session, authMethod: r.graph_source.method, traceId: r.event_id};
   }
 
-  private async source(db: Database, r: Receipt, lock = false) {
-    const s = r.graph_source, run = outlineRunId(s);
-    if (s.part === 'outline' && !run) return;
-    const text = lock ? "''" : "left(p.content_markdown," + graphSourceMaxChars + ")";
+  private async source(db: Database, r: Receipt, readText: boolean, lock = false) {
+    const s = r.graph_source;
+    const text = !readText ? "''" : "left(p.content_markdown," + graphSourceMaxChars + ")";
     const {rows: [row]} = await db.query<{text: string}>([
       "SELECT " + text + " AS text FROM content_assets a JOIN content_asset_parts p",
       " ON p.content_asset_id=a.content_asset_id AND p.part=$3 AND p.part_revision_id=$4",
       "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset,
-      "AND (($3='outline' AND a.asset_kind<>'image' AND a.selected_outline_run_id=$5)",
+      "AND (($3='outline' AND a.asset_kind<>'image')",
       " OR ($3='raw' AND a.asset_kind='image'))",
       lock ? "FOR SHARE OF a,p" : "",
-    ].join('\n'), [r.user_id, r.object_id, s.part, s.revision, run]);
-    // Positions are later stored in PostgreSQL code points; the input window is
-    // bounded by the same UTF-16 limit as the existing asset source contract.
+    ].join('\n'), [r.user_id, r.object_id, s.part, s.revision]);
+    // The input window remains bounded by the existing asset source contract.
     return row?.text.slice(0, graphSourceMaxChars).replace(/[\uD800-\uDBFF]$/u, '');
   }
 
@@ -107,24 +100,24 @@ export class GraphProcessor {
     );
     if (owner?.lease !== r.lease) return false;
     await verifyJobAuthorization(tx, this.scope(r));
-    return await this.source(tx, r, true) !== undefined;
+    return await this.source(tx, r, false, true) !== undefined;
   }
 
   private async prepare(r: Claim, mentions: GraphMention[]) {
     return transaction(this.pool, async tx => {
       if (!await this.ownsCurrentSource(tx, r)) return false;
-      const s = r.graph_source, run = outlineRunId(s);
+      const s = r.graph_source;
       await tx.query([
-        'INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,outline_run_id)',
-        'VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
-        'source_revision=excluded.source_revision,part=excluded.part,outline_run_id=excluded.outline_run_id,',
+        'INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part)',
+        'VALUES($1,$2,$3,$4) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
+        'source_revision=excluded.source_revision,part=excluded.part,',
         'recommendations_ready=false',
-      ].join(' '), [r.user_id, r.object_id, s.revision, s.part, run]);
+      ].join(' '), [r.user_id, r.object_id, s.revision, s.part]);
       await tx.query('DELETE FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
       if (mentions.length) await tx.query([
-        'INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,evidence_start,evidence_length)',
-        'SELECT $1,$2,m.kind,m.match_key,m.group_key,m.evidence_start,m.evidence_length',
-        'FROM jsonb_to_recordset($3::jsonb) AS m(kind text,match_key text,group_key text,evidence_start integer,evidence_length integer)',
+        'INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt)',
+        'SELECT $1,$2,m.kind,m.match_key,m.group_key,m.excerpt',
+        'FROM jsonb_to_recordset($3::jsonb) AS m(kind text,match_key text,group_key text,excerpt text)',
       ].join(' '), [r.user_id, r.object_id, JSON.stringify(mentions)]);
       return true;
     });
@@ -155,17 +148,15 @@ export class GraphProcessor {
     try {
       const scope = this.scope(r);
       await verifyJobAuthorization(this.pool, scope);
-      const source = await this.source(this.pool, r);
+      const {rows: [profile]} = await this.pool.query<SourceProfile>(
+        'SELECT * FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id],
+      );
+      const prepared = profile?.source_revision === r.graph_source.revision && profile.part === r.graph_source.part;
+      const source = await this.source(this.pool, r, !prepared);
       if (source === undefined) {
         await this.finish(r, 'superseded');
         return true;
       }
-      const {rows: [profile]} = await this.pool.query<SourceProfile>(
-        'SELECT * FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id],
-      );
-      const run = outlineRunId(r.graph_source);
-      const prepared = profile?.source_revision === r.graph_source.revision && profile.part === r.graph_source.part
-        && profile.outline_run_id === run;
       if (!prepared) {
         const mentions = await extractMentions(source, this.generate, scope, signal);
         const saved = await this.prepare(r, mentions);
@@ -180,10 +171,10 @@ export class GraphProcessor {
         return true;
       }
       const {rows: mentions} = await this.pool.query<GraphMention>([
-        'SELECT kind,match_key,group_key,evidence_start,evidence_length FROM asset_graph_mentions',
+        'SELECT kind,match_key,group_key,excerpt FROM asset_graph_mentions',
         'WHERE user_id=$1 AND asset_id=$2 ORDER BY kind,match_key',
       ].join(' '), [r.user_id, r.object_id]);
-      const candidates = await findGraphCandidates(this.pool, r.user_id, r.object_id, source, mentions);
+      const candidates = await findGraphCandidates(this.pool, r.user_id, r.object_id, mentions);
       let chosen: GraphMatch[] = [];
       if (candidates.length) {
         await verifyJobAuthorization(this.pool, scope);

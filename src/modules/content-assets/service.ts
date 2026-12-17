@@ -833,7 +833,7 @@ export class ContentAssetService {
     onWriteEvent?.(receipt.eventId);
     if (adoptedRevision && selection && this.config?.assetGraphEnabled
       && await acceptsGraphOutline(tx,scope.userId,id,asset.asset_kind)) {
-     await markGraphSource(tx,scope,receipt.eventId,{part:'outline',revision:adoptedRevision,run:selection.runId});
+     await markGraphSource(tx,scope,receipt.eventId,{part:'outline',revision:adoptedRevision});
     }
     if(rawChanged)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);

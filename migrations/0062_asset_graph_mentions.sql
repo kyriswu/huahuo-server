@@ -14,11 +14,8 @@ CREATE TABLE asset_graph_sources (
   asset_id uuid NOT NULL,
   source_revision uuid NOT NULL,
   part text NOT NULL CHECK(part IN ('outline','raw')),
-  outline_run_id uuid,
   recommendations_ready boolean NOT NULL DEFAULT false,
-  PRIMARY KEY(user_id,asset_id),
-  CHECK((part='outline' AND outline_run_id IS NOT NULL)
-    OR (part='raw' AND outline_run_id IS NULL))
+  PRIMARY KEY(user_id,asset_id)
 );
 
 CREATE TABLE asset_graph_mentions (
@@ -27,8 +24,7 @@ CREATE TABLE asset_graph_mentions (
   kind text NOT NULL CHECK(kind IN ('entity','concept')),
   match_key text NOT NULL CHECK(char_length(match_key) BETWEEN 1 AND 48),
   group_key text NOT NULL CHECK(char_length(group_key) BETWEEN 1 AND 48),
-  evidence_start integer NOT NULL CHECK(evidence_start>=0),
-  evidence_length integer NOT NULL CHECK(evidence_length BETWEEN 2 AND 120),
+  excerpt text NOT NULL CHECK(char_length(excerpt) BETWEEN 2 AND 120),
   PRIMARY KEY(user_id,asset_id,kind,match_key)
 );
 CREATE INDEX asset_graph_mentions_lookup ON asset_graph_mentions(user_id,kind,match_key,asset_id);

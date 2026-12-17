@@ -688,6 +688,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'empty',graph_due_at:null});
    expect((await root.query("SELECT kind,match_key FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2",[s.scope.userId,a.contentAssetId])).rows)
     .toEqual([{kind:'concept',match_key:'Native body'}]);
+   const beforeEdit=await assets.getContentAsset(s.scope,a.contentAssetId);
+   await assets.updateContentAsset(s.scope,a.contentAssetId,{parts:{outline:'Manually edited outline'}},beforeEdit.etag,randomUUID());
+   expect(await processor.run(signal)).toBe(false);
    await adopt(b.contentAssetId,b.title);
    expect(await processor.run(signal)).toBe(true);
    generate.mockRejectedValueOnce(new Error('FIXTURE_SELECTION_INTERRUPTED'));
@@ -827,11 +830,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const archivedOutline='ARCHIVED OUTLINE ' + passage;
    await adoptGraphOutline(assets,s.scope,legacy.contentAssetId,archivedOutline);
    const outline=(await assets.getContentAsset(s.scope,changed.contentAssetId)).parts.outline!;
-   await root.query(`INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,outline_run_id,recommendations_ready)
-    SELECT user_id,content_asset_id,$3,'outline',selected_outline_run_id,true FROM content_assets
+   await root.query(`INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,recommendations_ready)
+    SELECT user_id,content_asset_id,$3,'outline',true FROM content_assets
     WHERE user_id=$1 AND content_asset_id=$2`,[s.scope.userId,legacy.contentAssetId,outline.partRevisionId]);
-   await root.query(`INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,evidence_start,evidence_length)
-    VALUES($1,$2,'concept',$3,$3,0,$4)`,[s.scope.userId,legacy.contentAssetId,phrase,archivedOutline.length]);
+   await root.query(`INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt)
+    VALUES($1,$2,'concept',$3,$3,$4)`,[s.scope.userId,legacy.contentAssetId,phrase,archivedOutline]);
    expect(await runGraph()).toBe(false);
    expect(generate).not.toHaveBeenCalled();
 

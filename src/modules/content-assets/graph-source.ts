@@ -1,9 +1,7 @@
 import type pg from 'pg';
 import type { Scope } from '../identity/store.js';
 import { documentImportSql } from './file-formats.js';
-export type GraphSourceInput =
-  | { part: 'outline'; revision: string; run: string }
-  | { part: 'raw'; revision: string };
+export type GraphSourceInput = { part: 'outline' | 'raw'; revision: string };
 export type GraphSource = GraphSourceInput & {
   session: string;
   method: 'bearer' | 'cookie';
