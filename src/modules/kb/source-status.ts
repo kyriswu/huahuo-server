@@ -4,7 +4,7 @@ import type { ContentStatus } from '../../contracts/content-status.js';
 import { DomainError, transaction } from '../identity/store.js';
 import { terminal, type TaskState } from '../tasks/model.js';
 import { documentImportSql } from '../content-assets/file-formats.js';
-import { assetBodyExceedsIndexLimit } from '../content-assets/graph-source.js';
+import { assetBodyExceedsIndexLimit } from '../content-assets/file-formats.js';
 import { readDocumentImportStatus } from '../content-assets/part-status.js';
 import { auditTargetValues } from './consistency.js';
 import { snapshotForSource } from './profile.js';

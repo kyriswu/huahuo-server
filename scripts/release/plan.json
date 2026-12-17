@@ -1,24 +1,31 @@
 {
   "version": 1,
-  "id": "20261217-chat-document-index",
-  "baseRevision": "2c6214ef10cbacb6843568b93737e77d8a2f6d63",
+  "id": "20261217-asset-graph-mentions",
+  "baseRevision": "9024c2fa46cb12c0ce1d98580cc147b12882c2c5",
   "services": [
     "worker",
+    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261217-chat-document-index/verify-db.sql",
+    "migrations": [
+      "0062_asset_graph_mentions.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261217-asset-graph-mentions/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
+    },
     "dataChange": {
-      "mode": "none",
-      "reason": "复用正式资产正文、索引和独立聊天附件表，无业务数据迁移。"
+      "mode": "inline",
+      "reason": "新增图谱引用、当前抽取状态和有向推荐表。通过已有 graph_due_at 部分索引结束切换前旧图谱待办，仅修改图谱派生字段。旧资产、原件、内容事件和主检索数据保留，无需历史补算。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/modules/runtime-settings/registry.ts"]
+    "reviewedFiles": [],
+    "verifyFile": "scripts/release/changes/20261217-asset-graph-mentions/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -32,10 +39,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 将首页文档全文送入现有资产索引，API 恢复其授权检索和显式资产读取，Admin 同步正文长度配置说明。聊天附件仅提取并保存正文。",
-    "steps": "按现有顺序更新 Worker、API 与 Admin。验证同一长文件从两个入口处理后的索引边界和查询结果。",
-    "recovery": "按现有镜像恢复流程操作。当前资产正文、附件正文与索引结构均沿用现有版本。"
+    "mode": "staged",
+    "impact": "新图谱独立使用 PostgreSQL，候选 Agent 协议及 Flutter 分页契约同时更新。旧图谱待办与连线不进入新计算，旧业务资产仍可读写。 API 和任务兼容性仅适用于通过候选角色配置校验、图谱双入口暂停的分阶段切换。",
+    "steps": "暂时关闭旧图谱计算与登记，并确认旧 Worker 图谱处理已停止。更新配套 Agent，按标准流程应用 0062 并更新四个服务；发布配套 Flutter 客户端，恢复图谱开关后采用新纲要或保存图片解读，核对首屏与一跳真实关联。",
+    "recovery": "先停止图谱消费及入口。应用镜像可恢复，业务数据无需回滚；旧待办按重构决定已经结束。旧图谱派生表只在旧调用方完全退出后清理。"
   },
   "smoke": "authenticated"
 }

@@ -8,8 +8,6 @@ import { preflightMigrations } from '../db/migrate.js';
 import { assertDatabaseConditions, validateAssertionSql } from '../db/release-assertions.js';
 import { createDependencies, isReady, poolFor } from '../plugins/dependencies.js';
 import { RuntimeSettings } from '../modules/runtime-settings/service.js';
-import { ASSET_OUTLINE_COLLECTION } from '../modules/asset-graph/matcher.js';
-import { hasReadableMilvusCollection } from '../integrations/search-index/milvus.js';
 import { DEFAULT_DRAIN_TIMEOUT_MS, DRAIN_TIMEOUT_KEY, MAX_DRAIN_TIMEOUT_MS, validateValues, type Values } from '../modules/runtime-settings/registry.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readConfigurationCheck, readDatabasePreflight, type ReleasePlan } from './plan.js';
 import { isTestQueueMaintenance, queueMaintenanceVersion, testQueueBaselineSettings } from './queue-maintenance.js';
@@ -44,15 +42,6 @@ export async function checkReleaseConfigurationAssertions(plan: ReleasePlan, rol
     });
   } catch { fail('RELEASE_CONFIGURATION_ASSERTION_FAILED'); }
   return { checkCount: 1 };
-}
-
-export async function checkReleaseAssetOutlines(config: AppConfig): Promise<number> {
-  if (config.role !== 'worker' || !config.assetGraphEnabled || !config.assetGraphCompute
-    || !config.workerQueues.includes('generation')) return 0;
-  const exists = await hasReadableMilvusCollection(config.milvus, ASSET_OUTLINE_COLLECTION)
-    .catch(() => fail('RELEASE_ASSET_OUTLINES_UNAVAILABLE'));
-  if (!exists) fail('RELEASE_ASSET_OUTLINES_MISSING');
-  return 1;
 }
 
 export async function checkReleaseHistory(config: AppConfig, plan: ReleasePlan, root = process.cwd(), verifyPreflight = true) {

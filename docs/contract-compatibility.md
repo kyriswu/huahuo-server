@@ -509,9 +509,12 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `POST /content-asset-imports` | 将纯文本或 Markdown 写为资产，可引用已有原文件。 |
 | `POST /content-assets/batch-move` | 修改账号下资产的文件夹位置，逐项返回结果。 |
 | `POST /content-assets/search` | 当前支持 `keyword`、`hybrid`，以及标签、来源、日期和文件夹过滤。返回 `ownerRef.kind=content_asset`、`part=raw` 和整篇资产修订。 |
+| `GET /asset-graph` | 当前登录账号的真实资产节点与自动推荐的无向边。可传 `focusAssetId` 和上一页 `cursor`。概览至多 100 点、200 边，一跳每页至多 20 个邻居。 |
 | `GET /content-navigation/{map}` | 返回有界的资产与标签节点、共同标签边和 `totalContentAssets`。 |
 | `GET/POST /content-assets/{contentAssetId}/relations` | 读取或创建资产间的显式关系，创建使用 `targetContentAssetId`。 |
 | `DELETE /content-asset-relations/{relationId}` | 按关系 ETag 删除显式关系。 |
+
+Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`data` 包含 `scope`、`nodes`、`edges`、`hasMore`、`nextCursor`、`nodesTruncated`、`edgesTruncated`。`nodes[]` 为 `{assetId,title,kind,createdAt}`，`edges[]` 为 `{sourceId,targetId}`。游标无效返回 400，焦点资产不可见或图谱停用返回 404。已核对花火 AI 项目的 Apifox main，尚无该路径现有条目。真实接口和同步发布步骤见[资产图谱](runbooks/asset-graph.md)。
 
 详情 GET 的 `data.parts` 仅含 `part` 和 `title`。App 直接显示 `data.content`，用 `rawPartRevisionId` 生成纲要，按需查询 `GET /parts/outline`、`GET /parts/germination` 的 `status` 和 `contentMarkdown`。本次切换要求 App 同步更新。 [详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 

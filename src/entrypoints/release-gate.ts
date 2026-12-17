@@ -2,7 +2,7 @@ import { isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from 
 import { isDocumentPoolTestMaintenance } from '../release/document-pool-maintenance.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
 import { isTestQueueMaintenance } from '../release/queue-maintenance.js';
-import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseAssetOutlines, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
+import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
 import type { Role } from '../config/config.js';
 
 const mode = process.argv[2];
@@ -17,8 +17,7 @@ try {
   let result: unknown = {};
   if (mode === 'config') {
     const { checkCount } = await checkReleaseConfigurationAssertions(plan, role);
-    const outlineChecks = await checkReleaseAssetOutlines(config);
-    result = { checkCount: checkCount + outlineChecks, ...(outlineChecks ? { assetOutlines: 'accessible' } : {}) };
+    result = { checkCount };
   } else if (mode === 'db-preflight') {
     if (role !== 'migrate') throw new Error('RELEASE_MIGRATOR_REQUIRED');
     result = await checkReleaseHistory(config, plan);
