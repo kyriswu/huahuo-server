@@ -48,7 +48,7 @@ spec:
           emptyDir: {}
       containers:
         - name: docling
-          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:cdd023f05857d9d911c147f7524a838f1fac9652ae09a3597dd6659fa766e83d
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:32520d467ecb23b6601738b9f8583b8b602774f7681b3f97fb1f79481eb012b4
           envFrom:
             - secretRef:
                 name: docling-cpu-runtime
