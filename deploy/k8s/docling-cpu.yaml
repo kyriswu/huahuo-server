@@ -84,7 +84,7 @@ spec:
             - name: DOCLING_THREADS
               value: "4"
             - name: DOCLING_CHUNK_PAGES
-              value: "8"
+              value: "12"
             - name: DOCLING_MAX_ACTIVE_JOBS
               value: "2"
             - name: DOCLING_WARMUP
