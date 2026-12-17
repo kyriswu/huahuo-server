@@ -4,7 +4,7 @@ import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, fileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
 import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
-import { CONTENT_ASSET_PART_MAX_CHARS, isDocumentImport } from './file-formats.js';
+import { CONTENT_ASSET_PART_MAX_CHARS, documentImportSql, isDocumentImport } from './file-formats.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import { readPhotoGallery } from './photo-gallery.js';
@@ -649,14 +649,18 @@ export class ContentAssetService {
    }
    throw error;
   }
+  const documentImport = !photo && isDocumentImport(current.fileName);
+  if (documentImport) {
+   await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
+  }
   let writeEventId: string | undefined;
   const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
    eventId=>{writeEventId=eventId;});
   if (photo && this.config?.assetGraphEnabled && writeEventId)
    await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId});
-  if (!photo && isDocumentImport(current.fileName)) {
-   await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
-  } else if (!photo) {
+  if (documentImport && saved.parts.raw!.partRevisionId===input.rawRevision) {
+   await this.indexContentAsset(tx,scope,input.assetId);
+  } else if (!photo && !documentImport) {
    await enqueueInitialOutline(tx,scope,input.assetId,saved.parts.raw!.partRevisionId,text);
   }
   return 'succeeded';
@@ -805,12 +809,14 @@ export class ContentAssetService {
       await enqueueInitialOutline(tx,scope,id,rawRevision,complete.raw ?? '');
      }
     }
+    let parsingNewDocument = false;
     if (trackFile && refsChanged && rawRevision) {
      const original = await fileOriginal(tx, scope.userId, id, rawRevision, undefined, false);
      const newOriginal = original && original.resourceId !== previousFile?.resourceId;
      const supported = newOriginal && isDocumentImport(original.fileName);
      if (newOriginal && (supported || (asset.initial_outline_pending && !complete.raw?.trim()))) {
       const parsing = await enqueueOriginalExtraction(tx, scope, original, this.config, Boolean(input.parts?.raw?.trim()));
+      parsingNewDocument = Boolean(supported && parsing);
       if (parsing !== asset.initial_outline_pending) {
        await tx.query('UPDATE content_assets SET initial_outline_pending=$2 WHERE content_asset_id=$1', [id, parsing]);
       }
@@ -819,9 +825,9 @@ export class ContentAssetService {
     if(rawChanged||supersedesAudio){
      const contentStatus:ContentStatus=complete.raw?.trim()||gallery?.originals.length?'ready':'draft';
      // Older image jobs were created with the first-outline flag set.
-     await tx.query(`UPDATE content_assets SET processing_status=$2,
-       initial_outline_pending=CASE WHEN asset_kind='image' THEN false ELSE initial_outline_pending END
-       WHERE content_asset_id=$1`,[id,contentStatus]);
+     await tx.query(`UPDATE content_assets a SET processing_status=$2,
+       initial_outline_pending=CASE WHEN asset_kind='image' OR ($3::boolean AND ${documentImportSql('a')}) THEN false ELSE initial_outline_pending END
+       WHERE content_asset_id=$1`,[id,contentStatus,rawChanged&&!parsingNewDocument]);
     }
     const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     onWriteEvent?.(receipt.eventId);

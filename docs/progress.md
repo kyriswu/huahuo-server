@@ -1,3 +1,9 @@
+## 首页文档全文索引与聊天附件（2026-12-17）
+
+正式首页文档的六类原件沿用统一解析器，解析完成后保存 `raw` 并触发现有资产向量及关键词索引。索引按资产正文技术上限处理。聊天附件沿用独立业务表 `chat_attachment_contents` 和每份最多 50,000 字符的授权读取接口。两条路径复用同一原件空间认领机制。
+
+Server 类型检查、Lint、构建及 1,703 项单元和契约测试通过。真实隔离 PostgreSQL、Redis、Milvus 的知识库及文档集成用例通过，其中同一长 TXT 验证聊天只加载前缀、首页原件全文可召回、跨账号隔离和引用独立释放。Embedding 使用确定性测试替身。全量集成中的既有声纹调度用例单独复核中。
+
 ## 管理后台 Pod 调度历史（2026-12-16）
 
 文档解析和语音转写的 Pod 调度页区分当前 Pod 与历史 Pod。Admin 用现有的 Kubernetes 读取权限每 30 秒记录文档解析和 ACK CPU Pod，保留最近 30 天的已观测历史。当前表展示可取得的 CPU 和内存用量，历史表展示最近一次记录的资源申请、上限和可取得的退出原因。ACS 复用已落库的 Pod 生命周期和实际 GPU 或 CPU 算力，沿用原有历史查询权限。两个页面的 Pod ID 支持复制完整值。[管理台](../admin-ui/src/workload-pods.tsx) · [迁移](../migrations/0061_admin_workload_pod_history.sql) · [回归测试](../tests/integration/admin-pod-history.test.ts)

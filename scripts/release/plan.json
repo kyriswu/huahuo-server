@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261217-asset-graph-mentions",
-  "baseRevision": "2c6214ef10cbacb6843568b93737e77d8a2f6d63",
+  "baseRevision": "9024c2fa46cb12c0ce1d98580cc147b12882c2c5",
   "services": [
     "worker",
     "scheduler",

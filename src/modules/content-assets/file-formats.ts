@@ -17,13 +17,14 @@ export function isDocumentImport(fileName: string): boolean {
 
 /** The shared search index owns its input size policy independently of the graph. */
 export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'>, config: AppConfig,
-  userId: string, id: string, chars: number) {
+  userId: string, id: string, chars: number, documentImport: boolean) {
+  if (documentImport) return chars > CONTENT_ASSET_PART_MAX_CHARS;
   if (chars <= config.rag.plainTextMaxChars) return false;
   if (chars > CONTENT_ASSET_PART_MAX_CHARS) return true;
   return !await hasOwnedPhotoOriginal(db, userId, id);
 }
 
-/** Keep query-time exclusion based on the current original, including previously indexed assets. */
+/** Identify supported document imports by the asset’s current original. */
 export function documentImportSql(asset: 'a' | 'asset' | 'neighbor') {
   return `(${asset}.asset_kind='file' AND EXISTS (
     SELECT 1 FROM content_asset_resource_refs ref
