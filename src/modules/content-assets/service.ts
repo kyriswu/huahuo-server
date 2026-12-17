@@ -3,7 +3,7 @@ import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, fileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { acceptsGraphOutline, markGraphSource, markPhotoGraphSource } from './graph-source.js';
+import { acceptsGraphOutline, markGraphSource } from './graph-source.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, isDocumentImport } from './file-formats.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
@@ -625,7 +625,7 @@ export class ContentAssetService {
   const saved = await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined,undefined,
     eventId=>{writeEventId=eventId;});
   if (this.config?.assetGraphEnabled && writeEventId)
-   await markPhotoGraphSource(tx,scope,writeEventId,input.assetId,saved.parts.raw!.partRevisionId,input.resourceIds);
+   await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId});
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
@@ -653,7 +653,7 @@ export class ContentAssetService {
   const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
    eventId=>{writeEventId=eventId;});
   if (photo && this.config?.assetGraphEnabled && writeEventId)
-   await markPhotoGraphSource(tx,scope,writeEventId,input.assetId,saved.parts.raw!.partRevisionId,[input.resourceId]);
+   await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId});
   if (!photo && isDocumentImport(current.fileName)) {
    await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
   } else if (!photo) {

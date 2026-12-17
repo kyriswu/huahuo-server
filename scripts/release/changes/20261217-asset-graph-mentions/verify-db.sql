@@ -13,6 +13,9 @@ SELECT 'asset_graph_receipt_outcome', EXISTS (
   SELECT 1 FROM pg_attribute WHERE attrelid='public.content_events'::regclass
    AND attname='graph_outcome' AND NOT attisdropped)
 UNION ALL
+SELECT 'asset_graph_recommendations_pair_only', count(*)=3 AND bool_and(attname IN ('user_id','src','dst'))
+  FROM pg_attribute WHERE attrelid='public.asset_graph_recommendations'::regclass AND attnum>0 AND NOT attisdropped
+UNION ALL
 SELECT 'asset_graph_worker_permissions',
   bool_and(has_table_privilege('huahuo_worker','public.' || t.name,p.privilege))
   AND has_column_privilege('huahuo_worker','public.content_events','graph_outcome','UPDATE')

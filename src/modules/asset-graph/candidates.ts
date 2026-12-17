@@ -1,6 +1,5 @@
 import type pg from 'pg';
 import { graphEligibleAssetSql } from '../content-assets/graph-source.js';
-import { photoIdentitySql } from '../content-assets/photo-gallery.js';
 import type { GraphMention, MentionKind } from './matcher.js';
 
 type Database = Pick<pg.PoolClient, 'query'>;
@@ -10,7 +9,6 @@ const maxCandidates = 8;
 export type GraphMatch = {
   asset_id: string;
   source_revision: string;
-  photo_identity: string | null;
   source: string;
   excerpt: string;
 };
@@ -18,7 +16,6 @@ export type GraphMatch = {
 type Hit = {
   asset_id: string;
   source_revision: string;
-  photo_identity: string | null;
   kind: MentionKind;
   source_group: string;
   target_group: string;
@@ -28,13 +25,12 @@ type Hit = {
   common: boolean;
 };
 
-// Candidate evidence must come from the currently adopted version or the
-// saved interpretation of the same gallery, regardless of older recommendations.
+// Candidate evidence must match the current adopted outline or saved interpretation revision.
 export const currentGraphSourceSql = [
   graphEligibleAssetSql('a'),
   "p.part=s.part AND p.part_revision_id=s.source_revision",
   "((s.part='outline' AND a.asset_kind<>'image' AND a.selected_outline_run_id=s.outline_run_id) OR " +
-  "(s.part='raw' AND a.asset_kind='image' AND " + photoIdentitySql('a') + "=s.photo_identity))",
+  "(s.part='raw' AND a.asset_kind='image'))",
 ].join(' AND ');
 
 export async function findGraphCandidates(db: Database, userId: string, assetId: string,
@@ -59,7 +55,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
     "      AND m.asset_id<$2::uuid ORDER BY m.asset_id LIMIT " + (perMention + 1) + ")",
     "  ) ranges ORDER BY wrapped,asset_id LIMIT " + (perMention + 1),
     " ) bounded) h WHERE h.position<=" + perMention + ")",
-    "SELECT h.asset_id,s.source_revision,s.photo_identity,h.kind,h.source_group,h.target_group,h.source_start,h.source_length,h.common,",
+    "SELECT h.asset_id,s.source_revision,h.kind,h.source_group,h.target_group,h.source_start,h.source_length,h.common,",
     " substring(p.content_markdown FROM h.evidence_start+1 FOR h.evidence_length) AS excerpt",
     "FROM hits h JOIN asset_graph_sources s ON s.user_id=$1 AND s.asset_id=h.asset_id",
     "JOIN content_assets a ON a.user_id=s.user_id AND a.content_asset_id=s.asset_id",
@@ -86,7 +82,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
       sourceGroups.add(from);
       targetGroups.add(to);
       score += hit.common ? 1 : 3;
-      match ??= {asset_id: hit.asset_id, source_revision: hit.source_revision, photo_identity: hit.photo_identity,
+      match ??= {asset_id: hit.asset_id, source_revision: hit.source_revision,
         source: sourceExcerpt, excerpt: hit.excerpt};
     }
     if (match) ranked.push({score, match});
@@ -97,12 +93,12 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
 
 export async function currentGraphCandidates(db: Database, userId: string, candidates: readonly GraphMatch[]) {
   if (!candidates.length) return [];
-  const { rows } = await db.query<{asset_id: string; source_revision: string; photo_identity: string | null}>([
-    "SELECT s.asset_id,s.source_revision,s.photo_identity FROM asset_graph_sources s",
+  const { rows } = await db.query<{asset_id: string; source_revision: string}>([
+    "SELECT s.asset_id,s.source_revision FROM asset_graph_sources s",
     "JOIN content_assets a ON a.user_id=s.user_id AND a.content_asset_id=s.asset_id",
     "JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part=s.part",
     "WHERE s.user_id=$1 AND s.asset_id=ANY($2::uuid[]) AND " + currentGraphSourceSql,
   ].join('\n'), [userId, candidates.map(row => row.asset_id)]);
   return rows.filter(row => candidates.some(candidate => candidate.asset_id === row.asset_id
-    && candidate.source_revision === row.source_revision && candidate.photo_identity === row.photo_identity));
+    && candidate.source_revision === row.source_revision));
 }

@@ -1,7 +1,7 @@
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
-import { readPhotoOriginalIdentity } from './photo-gallery.js';
+import { hasOwnedPhotoOriginal } from './photo-gallery.js';
 
 export const CONTENT_ASSET_PART_MAX_CHARS = 500_000;
 
@@ -20,11 +20,11 @@ export async function assetBodyExceedsIndexLimit(db: Pick<pg.PoolClient, 'query'
   userId: string, id: string, chars: number) {
   if (chars <= config.rag.plainTextMaxChars) return false;
   if (chars > CONTENT_ASSET_PART_MAX_CHARS) return true;
-  return !await readPhotoOriginalIdentity(db, userId, id);
+  return !await hasOwnedPhotoOriginal(db, userId, id);
 }
 
 /** Keep query-time exclusion based on the current original, including previously indexed assets. */
-export function documentImportSql(asset: 'a' | 'asset' | 'center' | 'neighbor') {
+export function documentImportSql(asset: 'a' | 'asset' | 'neighbor') {
   return `(${asset}.asset_kind='file' AND EXISTS (
     SELECT 1 FROM content_asset_resource_refs ref
     JOIN resources original ON original.resource_id=ref.resource_id AND original.user_id=${asset}.user_id

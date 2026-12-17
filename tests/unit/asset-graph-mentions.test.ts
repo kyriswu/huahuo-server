@@ -37,7 +37,7 @@ describe('asset graph source evidence',()=>{
 
   it('lets the selection model see both sides and accepts an empty result',async()=>{
     const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({selected:[]}));
-    const candidates=[{asset_id:'a',source_revision:'version',photo_identity:null,
+    const candidates=[{asset_id:'a',source_revision:'version',
       source:'康德研究义务',excerpt:'买了一本康德的书'}];
     expect(await selectCandidates(candidates,generate,scope,signal)).toEqual([]);
     expect(generate).toHaveBeenCalledWith({step:'select',candidates:[

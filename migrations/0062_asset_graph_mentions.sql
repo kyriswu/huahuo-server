@@ -15,11 +15,10 @@ CREATE TABLE asset_graph_sources (
   source_revision uuid NOT NULL,
   part text NOT NULL CHECK(part IN ('outline','raw')),
   outline_run_id uuid,
-  photo_identity text,
   recommendations_ready boolean NOT NULL DEFAULT false,
   PRIMARY KEY(user_id,asset_id),
-  CHECK((part='outline' AND outline_run_id IS NOT NULL AND photo_identity IS NULL)
-    OR (part='raw' AND outline_run_id IS NULL AND photo_identity IS NOT NULL))
+  CHECK((part='outline' AND outline_run_id IS NOT NULL)
+    OR (part='raw' AND outline_run_id IS NULL))
 );
 
 CREATE TABLE asset_graph_mentions (
@@ -38,8 +37,6 @@ CREATE TABLE asset_graph_recommendations (
   user_id uuid NOT NULL,
   src uuid NOT NULL,
   dst uuid NOT NULL,
-  src_photo text,
-  dst_photo text,
   CHECK(src<>dst),
   PRIMARY KEY(user_id,src,dst)
 );

@@ -1182,7 +1182,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await root.query('SELECT id FROM ai_template_runs WHERE content_asset_id=$1',[assetId])).rowCount).toBe(0);
    if(mode==='one'||mode==='nine'){
     expect(await graphReceipts()).toMatchObject([{
-     graph_source:{part:'raw',revision:data.rawPartRevisionId,photoIdentity:expect.stringMatching(/^[a-f0-9]{32}$/u)},
+     graph_source:{part:'raw',revision:data.rawPartRevisionId},
      graph_due_at:expect.any(Date),
     }]);
     const graphGenerate=vi.fn<ReturnType<typeof graphGenerator>>(
@@ -1195,22 +1195,21 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     ]);
     expect(JSON.stringify(graphGenerate.mock.calls[0]![0])).not.toContain(resourceIds[0]);
     expect((await root.query(
-     'SELECT part,photo_identity,recommendations_ready FROM asset_graph_sources WHERE asset_id=$1',[assetId])).rows)
-     .toEqual([{part:'raw',photo_identity:expect.stringMatching(/^[a-f0-9]{32}$/u),recommendations_ready:true}]);
+     'SELECT part,source_revision,recommendations_ready FROM asset_graph_sources WHERE asset_id=$1',[assetId])).rows)
+     .toEqual([{part:'raw',source_revision:data.rawPartRevisionId,recommendations_ready:true}]);
     const apiAssets=new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig);
     await adoptGraphOutline(apiAssets,s.scope,assetId,'手动纲要');
     expect(await graphReceipts()).toHaveLength(1);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
-    if(mode==='nine'){
-     const note=await apiAssets.createContentAsset(s.scope,{assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
-     await adoptGraphOutline(apiAssets,s.scope,note.contentAssetId,'公告中的原文');
-     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
-     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
-     const focus=async()=>(await api.inject({url:'/api/v1/asset-graph?focusAssetId='+assetId,headers:fixtureScopeHeaders(s.bearer)})).json().data;
-     expect((await focus()).edges).toHaveLength(1);
-     await root.query("UPDATE resources SET object_version='fixture:replaced' WHERE resource_id=$1",[resourceIds[1]]);
-     expect((await focus()).edges).toHaveLength(0);
-    }
+    const note=await apiAssets.createContentAsset(s.scope,{assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
+    await adoptGraphOutline(apiAssets,s.scope,note.contentAssetId,'公告中的原文');
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+    const focus=await api.inject({url:'/api/v1/asset-graph?focusAssetId='+assetId,headers:fixtureScopeHeaders(s.bearer)});
+    expect(focus.statusCode,focus.body).toBe(200);
+    expect(focus.json().data.edges).toEqual([{
+     sourceId:[assetId,note.contentAssetId].sort()[0],targetId:[assetId,note.contentAssetId].sort()[1],
+    }]);
    }
   }finally{interpretImage=undefined;await fileJobs.close();await api.close();await s.close();}
  },15000);

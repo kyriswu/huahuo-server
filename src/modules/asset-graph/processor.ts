@@ -3,7 +3,6 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
-import { photoIdentitySql } from '../content-assets/photo-gallery.js';
 import { currentGraphCandidates, findGraphCandidates, type GraphMatch } from './candidates.js';
 import { extractMentions, GraphAgentRequestError, graphGenerator, graphSourceMaxChars, selectCandidates, type GraphMention } from './matcher.js';
 
@@ -19,7 +18,6 @@ type SourceProfile = {
   source_revision: string;
   part: 'outline' | 'raw';
   outline_run_id: string | null;
-  photo_identity: string | null;
   recommendations_ready: boolean;
 };
 type Outcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'prepared' | 'retry';
@@ -38,9 +36,8 @@ async function verifyJobAuthorization(db: Database, scope: Scope) {
   if (!result.rowCount) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
 }
 
-function sourceParams(source: GraphSource) {
-  return {run: source.part === 'outline' ? source.run : null,
-    photo: source.part === 'raw' ? source.photoIdentity : null};
+function outlineRunId(source: GraphSource) {
+  return source.part === 'outline' ? source.run : null;
 }
 
 export class GraphProcessor {
@@ -73,17 +70,17 @@ export class GraphProcessor {
   }
 
   private async source(db: Database, r: Receipt, lock = false) {
-    const s = r.graph_source, {run, photo} = sourceParams(s);
-    if (s.part === 'raw' && !photo || s.part === 'outline' && !run) return;
+    const s = r.graph_source, run = outlineRunId(s);
+    if (s.part === 'outline' && !run) return;
     const text = lock ? "''" : "left(p.content_markdown," + graphSourceMaxChars + ")";
     const {rows: [row]} = await db.query<{text: string}>([
       "SELECT " + text + " AS text FROM content_assets a JOIN content_asset_parts p",
       " ON p.content_asset_id=a.content_asset_id AND p.part=$3 AND p.part_revision_id=$4",
       "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset,
       "AND (($3='outline' AND a.asset_kind<>'image' AND a.selected_outline_run_id=$5)",
-      " OR ($3='raw' AND a.asset_kind='image' AND " + photoIdentitySql('a') + "=$6))",
+      " OR ($3='raw' AND a.asset_kind='image'))",
       lock ? "FOR SHARE OF a,p" : "",
-    ].join('\n'), [r.user_id, r.object_id, s.part, s.revision, run, photo]);
+    ].join('\n'), [r.user_id, r.object_id, s.part, s.revision, run]);
     // Positions are later stored in PostgreSQL code points; the input window is
     // bounded by the same UTF-16 limit as the existing asset source contract.
     return row?.text.slice(0, graphSourceMaxChars).replace(/[\uD800-\uDBFF]$/u, '');
@@ -116,13 +113,13 @@ export class GraphProcessor {
   private async prepare(r: Claim, mentions: GraphMention[]) {
     return transaction(this.pool, async tx => {
       if (!await this.ownsCurrentSource(tx, r)) return false;
-      const s = r.graph_source, {run, photo} = sourceParams(s);
+      const s = r.graph_source, run = outlineRunId(s);
       await tx.query([
-        'INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,outline_run_id,photo_identity)',
-        'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
+        'INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,outline_run_id)',
+        'VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
         'source_revision=excluded.source_revision,part=excluded.part,outline_run_id=excluded.outline_run_id,',
-        'photo_identity=excluded.photo_identity,recommendations_ready=false',
-      ].join(' '), [r.user_id, r.object_id, s.revision, s.part, run, photo]);
+        'recommendations_ready=false',
+      ].join(' '), [r.user_id, r.object_id, s.revision, s.part, run]);
       await tx.query('DELETE FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
       if (mentions.length) await tx.query([
         'INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,evidence_start,evidence_length)',
@@ -137,18 +134,15 @@ export class GraphProcessor {
     return transaction(this.pool, async tx => {
       if (!await this.ownsCurrentSource(tx, r)) return;
       const next = await currentGraphCandidates(tx, r.user_id, chosen);
-      const {photo} = sourceParams(r.graph_source);
       await tx.query(
         'DELETE FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 AND NOT(dst=ANY($3::uuid[]))',
         [r.user_id, r.object_id, next.map(row => row.asset_id)],
       );
       if (next.length) await tx.query([
-        'INSERT INTO asset_graph_recommendations(user_id,src,dst,src_photo,dst_photo)',
-        'SELECT $1,$2,n.asset_id,$3,n.photo_identity FROM unnest($4::uuid[],$5::text[]) n(asset_id,photo_identity)',
-        'ON CONFLICT(user_id,src,dst) DO UPDATE SET src_photo=excluded.src_photo,dst_photo=excluded.dst_photo',
-        'WHERE (asset_graph_recommendations.src_photo,asset_graph_recommendations.dst_photo)',
-        'IS DISTINCT FROM (excluded.src_photo,excluded.dst_photo)',
-      ].join(' '), [r.user_id, r.object_id, photo, next.map(row => row.asset_id), next.map(row => row.photo_identity)]);
+        'INSERT INTO asset_graph_recommendations(user_id,src,dst)',
+        'SELECT $1,$2,asset_id FROM unnest($3::uuid[]) n(asset_id)',
+        'ON CONFLICT(user_id,src,dst) DO NOTHING',
+      ].join(' '), [r.user_id, r.object_id, next.map(row => row.asset_id)]);
       await tx.query('UPDATE asset_graph_sources SET recommendations_ready=true WHERE user_id=$1 AND asset_id=$2',
         [r.user_id, r.object_id]);
       return next.length;
@@ -169,14 +163,13 @@ export class GraphProcessor {
       const {rows: [profile]} = await this.pool.query<SourceProfile>(
         'SELECT * FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id],
       );
-      const {run, photo} = sourceParams(r.graph_source);
+      const run = outlineRunId(r.graph_source);
       const prepared = profile?.source_revision === r.graph_source.revision && profile.part === r.graph_source.part
-        && profile.outline_run_id === run && profile.photo_identity === photo;
+        && profile.outline_run_id === run;
       if (!prepared) {
         const mentions = await extractMentions(source, this.generate, scope, signal);
         const saved = await this.prepare(r, mentions);
-        // Continue after already queued extractions in the same account. This
-        // also lets a rebuild prepare its input batch before comparing assets.
+        // Continue after already queued extractions in the same account.
         await this.finish(r, saved ? 'prepared' : 'superseded');
         return true;
       }
