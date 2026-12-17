@@ -11,7 +11,7 @@ import type {KbBuild} from '../kb/types.js';
 import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
 import {documentImportSql} from '../content-assets/file-formats.js';
-import {assetBodyExceedsIndexLimit} from '../content-assets/graph-source.js';
+import { assetBodyExceedsIndexLimit } from '../content-assets/file-formats.js';
 
 const assetBuildsWithOwner=`FROM kb_content_asset_hybrid_builds b LEFT JOIN tasks t
  ON t.id=b.task_id AND t.user_id=b.user_id AND t.workspace_id IS NULL AND t.kind='kb.content-asset-index'`;

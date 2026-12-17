@@ -56,7 +56,6 @@ const insightStatus = Type.Union([
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
-  snapshotVersion: Type.String(),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
   edges: Type.Array(Type.Object({sourceId:Id,targetId:Id},Strict),{maxItems:200}),
   hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),

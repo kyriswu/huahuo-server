@@ -1,18 +1,24 @@
 {
   "version": 1,
-  "id": "20261217-document-parse-latency",
-  "baseRevision": "f89a0aa7ea66e205f2ae42dc23b18748ddd4009e",
+  "id": "20261217-asset-graph-mentions",
+  "baseRevision": "2c6214ef10cbacb6843568b93737e77d8a2f6d63",
   "services": [
     "worker",
+    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261217-document-parse-latency/verify-db.sql",
+    "migrations": [
+      "0062_asset_graph_mentions.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261217-asset-graph-mentions/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
+    },
     "dataChange": {
-      "mode": "none",
-      "reason": "沿用原文件资源、节点分配、任务和回执数据结构。"
+      "mode": "inline",
+      "reason": "新增图谱引用、当前抽取状态和有向推荐表。通过已有 graph_due_at 部分索引结束切换前旧图谱待办，仅修改图谱派生字段。旧资产、原件、内容事件和主检索数据保留，无需历史补算。"
     }
   },
   "configuration": {
@@ -27,15 +33,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": true,
-    "tasks": true,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker 在申请节点前提取简单文件，将外链路由至既有 URI 服务或以文件提交 ACK Docling。API 在资源认领和回执入口使用相同规则。Admin 展示实际绑定的节点及未调度资源申请。",
-    "steps": "按现有顺序更新 Worker、API 与 Admin，先核对真实任务回执。测试 Docling 替换前确认原分配已结算，再应用新镜像并验证短、长和混合 PDF。",
-    "recovery": "恢复 Server 或 Docling 镜像前先等新 Worker 的本地提取和原节点的远端回执结算，沿用已记录的上一版本镜像及现有发布恢复流程。"
+    "mode": "staged",
+    "impact": "新图谱独立使用 PostgreSQL，候选 Agent 协议及 Flutter 分页契约同时更新。旧图谱待办与连线不进入新计算，旧业务资产仍可读写。",
+    "steps": "暂时关闭旧图谱计算与登记，并确认旧 Worker 图谱处理已停止。更新配套 Agent，按标准流程应用 0062 并更新四个服务；发布配套 Flutter 客户端，恢复图谱开关后采用新纲要或保存图片解读，核对首屏与一跳真实关联。",
+    "recovery": "先停止图谱消费及入口。应用镜像可恢复，业务数据无需回滚；旧待办按重构决定已经结束。旧图谱派生表只在旧调用方完全退出后清理。"
   },
   "smoke": "authenticated"
 }

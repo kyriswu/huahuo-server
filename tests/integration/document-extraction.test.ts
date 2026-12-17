@@ -1,6 +1,6 @@
 import { deferParserAttempt } from '../../src/modules/ingestion/parser-task-continuation.js';
 import { GraphProcessor } from '../../src/modules/asset-graph/processor.js';
-import { graphGenerator, graphSearch } from '../../src/modules/asset-graph/matcher.js';
+import { graphGenerator } from '../../src/modules/asset-graph/matcher.js';
 import { startGraphWorker } from '../../src/modules/asset-graph/worker.js';
 
 import { createTestTaskEngine } from '../support/task-engine.js';
@@ -58,7 +58,6 @@ import type {KbSnapshot} from '../../src/modules/kb/types.js';
 import {decodeDocumentReference,encodeDocumentReference} from '../../src/modules/ingestion/document-reference.js';
 import * as externalDocuments from '../../src/modules/ingestion/external-document.js';
 import {configureTestMilvus} from '../support/milvus.js';
-import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {withTraceId} from '../../src/lib/trace.js';
 import {AliyunOssStorageAdapter} from '../../src/integrations/object-storage/aliyun-oss.js';
 import OSS from 'ali-oss';
@@ -242,6 +241,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
   // Scheduler shares this disposable database, even with a different Redis prefix.
   await root.query(`WITH fixture_tasks AS (DELETE FROM tasks WHERE user_id=$1 RETURNING id)
     DELETE FROM task_outbox WHERE task_id IN (SELECT id FROM fixture_tasks)`,[userId]);
+  await root.query('UPDATE content_events SET graph_due_at=NULL WHERE user_id=$1 AND graph_due_at IS NOT NULL',[userId]);
   const keys=await redis.keys(prefix+':*');if(keys.length)await redis.del(...keys);
  };
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,runDue,task,completeRemote,close,prefix,nodePrefix,nodeId,documentApi};
@@ -463,38 +463,125 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await s.close();
   }
  },15_000);
- it('keeps legacy graph profiles readable during the outline index rollout',async()=>{
-  const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
+ it('filters graph endpoints before pagination and deduplicates mutual choices',async()=>{
+  const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
-  try{
-   const create=(title:string)=>assets.createContentAsset(s.scope,{assetKind:'creative',title,parts:{raw:title}},randomUUID());
-   const legacy=await create('legacy'),outline=await create('outline');
-   await s.workerPool.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,phrases)
-     VALUES($1,$2,$3,ARRAY['legacy phrase'])`,[s.scope.userId,legacy.contentAssetId,randomUUID()]);
-   await s.workerPool.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,has_outline)
-     VALUES($1,$2,$3,true)`,[s.scope.userId,outline.contentAssetId,randomUUID()]);
-   const visible=await s.workerPool.query(
-    'SELECT asset_id,phrases FROM asset_graph_visible_profiles WHERE user_id=$1',[s.scope.userId]);
-   expect(visible.rows).toEqual(expect.arrayContaining([
-    {asset_id:legacy.contentAssetId,phrases:['legacy phrase']},
-    {asset_id:outline.contentAssetId,phrases:[]},
-   ]));
-  }finally{await s.close();}
- });
- it.runIf(process.env.TEST_MILVUS_MODE==='local')('publishes incremental asset graph links for one fixture account',async()=>{
-  const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
+  const headers=fixtureScopeHeaders(s.bearer);
+  try {
+   const create=(title:string,kind:'creative'|'file'='creative')=>assets.createContentAsset(s.scope,{assetKind:kind,title,parts:{raw:title}},randomUUID());
+   const center=await create('中心');
+   const neighbors=[];
+   for(let n=0;n<23;n++)neighbors.push(await create('关联 '+n));
+   const ids=neighbors.map(row=>row.contentAssetId);
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) SELECT $1,unnest($2::uuid[]),$3",[s.scope.userId,ids,center.contentAssetId]);
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,center.contentAssetId,ids[0]]);
+   const excluded:string[]=[];
+   for(const ext of ['pdf','DOCX','xlsx','pptx','md','TXT']){
+    const asset=await create('导入 '+ext,'file'),resource=randomUUID();
+    excluded.push(asset.contentAssetId);
+    await root.query("INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status) VALUES($1,$2,$3,'application/octet-stream',1,$1,'fixture','local','ready')",
+     [resource,s.scope.userId,'source.'+ext]);
+    await root.query("INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,ref_order,usage) VALUES($1,$2,0,'original')",[asset.contentAssetId,resource]);
+    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,asset.contentAssetId,center.contentAssetId]);
+    const focus=await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+asset.contentAssetId,headers});
+    expect(focus.statusCode).toBe(404);
+   }
+   const alienUser=await insertFixtureUser(root),alien=randomUUID();
+   await root.query("INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag) VALUES($1,$2,'foreign',$1,'fixture')",[alien,alienUser]);
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,alien,center.contentAssetId]);
+   const overview=await s.api.inject({url:'/api/v1/asset-graph',headers});
+   expect(overview.statusCode,overview.body).toBe(200);
+   const topology=overview.json().data;
+   expect(topology.nodes).toHaveLength(24);
+   expect(topology.edges).toHaveLength(23);
+   expect(topology).not.toHaveProperty('snapshotVersion');
+   expect(topology.nodes.every((n:{assetId:string})=>!excluded.includes(n.assetId)&&n.assetId!==alien)).toBe(true);
+   const url='/api/v1/asset-graph?focusAssetId='+center.contentAssetId;
+   const first=await s.api.inject({url,headers});
+   expect(first.statusCode,first.body).toBe(200);
+   expect(first.json().data.nodes).toHaveLength(21);
+   expect(first.json().data.edges).toHaveLength(20);
+   const cursor=first.json().data.nextCursor;
+   const other=await create('不相关的更新');
+   await assets.updateContentAsset(s.scope,other.contentAssetId,{title:'改名'},other.etag,randomUUID());
+   const second=await s.api.inject({url:url+'&cursor='+cursor,headers});
+   expect(second.statusCode,second.body).toBe(200);
+   expect(second.json().data.nodes).toHaveLength(4);
+   const all=[...first.json().data.nodes.slice(1),...second.json().data.nodes.slice(1)].map((n:{assetId:string})=>n.assetId);
+   expect(new Set(all)).toEqual(new Set(ids));
+   expect((await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+ids[0]+'&cursor='+cursor,headers})).statusCode).toBe(400);
+   const alienBearer=await insertFixtureSession(root,alienUser,randomUUID());
+   expect((await s.api.inject({url:url+'&cursor='+cursor,headers:fixtureScopeHeaders(alienBearer)})).statusCode).toBe(400);
+   await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[ids[0]]);
+   const refreshed=(await s.api.inject({url:'/api/v1/asset-graph',headers})).json().data;
+   expect(refreshed.nodes.some((n:{assetId:string})=>n.assetId===ids[0])).toBe(false);
+   expect(refreshed.edges).toHaveLength(22);
+  } finally {await s.close();}
+ },30_000);
+ it('keeps the graph window bounded with ten thousand assets and a popular node',async()=>{
+  const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
+  const user=s.scope.userId,hub=randomUUID(),headers=fixtureScopeHeaders(s.bearer);
+  try {
+   await root.query("INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,created_at) VALUES($1,$2,'Popular note',$1,'fixture',now()-interval '1 hour')",[hub,user]);
+   await root.query("INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag) SELECT id,$1,'Note '||n,id,'fixture' FROM (SELECT gen_random_uuid() id,n FROM generate_series(1,9999) n) notes",[user]);
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) SELECT user_id,content_asset_id,$2 FROM content_assets WHERE user_id=$1 AND content_asset_id<>$2 ORDER BY content_asset_id LIMIT 5000",[user,hub]);
+   // Recent document imports must not consume the overview or neighbor budget.
+   await root.query([
+    "WITH files AS MATERIALIZED (SELECT gen_random_uuid() AS asset,gen_random_uuid() AS resource FROM generate_series(1,110)),",
+    "assets AS (INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,asset_kind,created_at)",
+    " SELECT asset,$1,'Excluded PDF',asset,'fixture','file',now()+interval '1 minute' FROM files RETURNING content_asset_id),",
+    "resources_added AS (INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)",
+    " SELECT resource,$1,'source.pdf','application/pdf',1,resource,'fixture','local','ready' FROM files RETURNING resource_id)",
+    "INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,ref_order,usage)",
+    "SELECT asset,resource,0,'original' FROM files",
+   ].join(' '),[user]);
+   await root.query('ANALYZE content_assets,asset_graph_recommendations,content_asset_resource_refs');
+   const p95=(values:number[])=>values.sort((a,b)=>a-b)[Math.ceil(values.length*.95)-1]!;
+   const overviewMs:number[]=[],focusMs:number[]=[];
+   for(let n=0;n<12;n++){
+    const started=performance.now();
+    const overview=await s.api.inject({url:'/api/v1/asset-graph',headers});
+    overviewMs.push(performance.now()-started);
+    expect(overview.statusCode,overview.body).toBe(200);
+    const graph=overview.json().data;
+    expect(graph.nodes).toHaveLength(100);
+    expect(graph.nodes.every((node:{kind:string})=>node.kind==='creative')).toBe(true);
+    expect(graph.edges.length).toBeLessThanOrEqual(200);
+    const focusStart=performance.now();
+    const focus=await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+hub,headers});
+    focusMs.push(performance.now()-focusStart);
+    expect(focus.statusCode,focus.body).toBe(200);
+    expect(focus.json().data).toMatchObject({hasMore:true,edgesTruncated:true});
+    expect(focus.json().data.nodes).toHaveLength(21);
+    expect(focus.json().data.edges).toHaveLength(20);
+   }
+   console.info('Graph fixture 10,000 notes / 5,000 inbound choices, local API timing (ms)',{
+    overviewFirst:Math.round(overviewMs[0]!),focusFirst:Math.round(focusMs[0]!),
+    overviewWarmP95:Math.round(p95(overviewMs.slice(1))),focusWarmP95:Math.round(p95(focusMs.slice(1))),
+   });
+  } finally {await s.close();}
+ },30_000);
+ it('publishes incremental graph links using PostgreSQL and an isolated Agent fixture',async()=>{
+  const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const config=mockOssUploadConfig(s.workerConfig);
+  config.milvus.address='127.0.0.1:1';
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,new ContentAssetService(s.workerPool,'',config));
   const engine=createTestTaskEngine(s.workerPool,120000,{fileExtraction:files});
-  const index=graphSearch(config,s.workerPool);
   const generate=vi.fn(async(body:object):Promise<Record<string,unknown>>=>{
-   if('text' in body) return {keyphrases:String(body.text).includes('Native body')?['Native body']:[]};
-   const candidates=(body as {candidates: {excerpt:string}[]}).candidates;
-   const first=candidates.findIndex(candidate=>candidate.excerpt.includes('Native body'));
+   if('text' in body){
+    const text=String(body.text);
+    return {mentions:text.includes('Native body')?[{kind:'concept',term:'Native body',excerpt:text}]:[]};
+   }
+   const candidates=(body as {candidates: {source:string;excerpt:string}[]}).candidates;
+   const first=candidates.findIndex(candidate=>candidate.excerpt.includes('Native body')&&candidate.source.includes('Native body'));
    return {selected:first===-1?[]:[first]};
   });
-  const processor=new GraphProcessor(s.workerPool,config,index,generate),signal=AbortSignal.timeout(50_000);
+  const processor=new GraphProcessor(s.workerPool,config,generate),signal=AbortSignal.timeout(65_000);
+  const drain=async()=>{
+   for(let step=0;step<12;step++)if(!await processor.run(signal))return;
+   throw new Error('GRAPH_FIXTURE_NOT_IDLE');
+  };
   const headers=fixtureScopeHeaders(s.bearer);
   const graph=async(focus?:string)=>{
    const r=await s.api.inject({method:'GET',url:'/api/v1/asset-graph'+(focus?'?focusAssetId='+focus:''),headers});
@@ -508,11 +595,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     res.writeHead(401).end();return;
    }
    const chunks:Buffer[]=[];for await(const c of req)chunks.push(c);
-   if(failGraphAgentOnce){
-    failGraphAgentOnce=false;
-    res.writeHead(503).end();
-    return;
-   }
+   if(failGraphAgentOnce){failGraphAgentOnce=false;res.writeHead(503).end();return;}
    const answer=await generate(JSON.parse(Buffer.concat(chunks).toString()));
    res.setHeader('content-type','application/json');res.end(JSON.stringify({...answer,usage:{input:24,output:12}}));
   });
@@ -524,86 +607,68 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const aOutline='Native body notes';
    expect((await graph()).nodes).toHaveLength(3);
    expect(await processor.run(signal)).toBe(false);
-   const receipt=async(assetId:string)=>(await root.query<{graph_source:{phrases?:string[]};graph_due_at:Date|null}>(
-    'SELECT graph_source,graph_due_at FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL',
-    [assetId])).rows[0];
-   const waitForOutline=(assetId:string)=>vi.waitFor(async()=>{
-    const {outlinePoints}=await index.find(s.scope.userId,'Native body',true,undefined,signal);
-    expect(outlinePoints.some(id=>id.startsWith(assetId+':'))).toBe(true);
-   },{interval:100,timeout:5000});
-
+   const receipt=async(assetId:string)=>(await root.query(
+    'SELECT graph_outcome,graph_due_at FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL ORDER BY cursor DESC LIMIT 1',[assetId])).rows[0];
    await adopt(a.contentAssetId,aOutline);
-   expect(await processor.run(signal)).toBe(true);
-   expect((await receipt(a.contentAssetId))?.graph_source).not.toHaveProperty('phrases');
-   await waitForOutline(a.contentAssetId);
-   const milvus=createMilvusClient(config.milvus);
-   try {
-    const {schema}=await milvus.describeCollection({collection_name:'asset_outlines'});
-    expect(schema.fields.map(field=>field.name).sort()).toEqual([
-     'dense_vector','id','index_status','source_id','source_type','sparse_vector','user_id',
-    ]);
-   } finally { await milvus.closeConnection(); }
-
+   await drain();
+   expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'empty',graph_due_at:null});
+   expect((await root.query("SELECT kind,match_key FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2",[s.scope.userId,a.contentAssetId])).rows)
+    .toEqual([{kind:'concept',match_key:'Native body'}]);
    await adopt(b.contentAssetId,b.title);
-   const recall=vi.spyOn(index,'find').mockRejectedValueOnce(new Error('FIXTURE_RECALL_INTERRUPTED'));
-   await expect(processor.run(signal)).rejects.toThrow('FIXTURE_RECALL_INTERRUPTED');
-   expect(await receipt(b.contentAssetId)).toMatchObject({graph_source:{phrases:['Native body']},graph_due_at:expect.any(Date)});
-   recall.mockRestore();
+   expect(await processor.run(signal)).toBe(true);
+   generate.mockRejectedValueOnce(new Error('FIXTURE_SELECTION_INTERRUPTED'));
+   await expect(processor.run(signal)).rejects.toThrow('FIXTURE_SELECTION_INTERRUPTED');
+   expect(await receipt(b.contentAssetId)).toMatchObject({graph_outcome:null,graph_due_at:expect.any(Date)});
+   expect((await root.query("SELECT recommendations_ready FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2",[s.scope.userId,b.contentAssetId])).rows[0])
+    .toEqual({recommendations_ready:false});
    const extractions=generate.mock.calls.filter(([body])=>'text' in body).length;
    await root.query('UPDATE content_events SET graph_due_at=now() WHERE object_id=$1 AND graph_source IS NOT NULL',[b.contentAssetId]);
-   expect(await processor.run(signal)).toBe(true);
+   await drain();
    expect(generate.mock.calls.filter(([body])=>'text' in body)).toHaveLength(extractions);
-   expect((await receipt(b.contentAssetId))?.graph_source).not.toHaveProperty('phrases');
-   expect(generate).toHaveBeenCalledWith(expect.objectContaining({
-    step:'select',candidates:[{excerpt:aOutline}],
-   }),expect.anything(),signal);
-   await waitForOutline(b.contentAssetId);
-
+   expect(generate).toHaveBeenCalledWith({step:'select',candidates:[{source:b.title,excerpt:aOutline}]},expect.anything(),signal);
    await adopt(c.contentAssetId,c.title);
-   expect(await processor.run(signal)).toBe(true);
+   await drain();
    expect((await graph()).edges).toHaveLength(1);
    expect((await graph(a.contentAssetId)).nodes).toHaveLength(2);
    expect((await graph(c.contentAssetId)).edges).toHaveLength(0);
    const edited=await assets.getContentAsset(s.scope,a.contentAssetId);
    await assets.updateContentAsset(s.scope,a.contentAssetId,{parts:{raw:'Native body!'}},edited.etag,randomUUID());
    expect(await processor.run(signal)).toBe(false);
-   await adopt(a.contentAssetId,'Native body notes again');await processor.run(signal);
+   await adopt(a.contentAssetId,'Native body notes again');await drain();
    expect((await graph()).edges).toHaveLength(1);
-   expect((await root.query('SELECT support_mask FROM asset_graph_edges WHERE user_id=$1',[s.scope.userId])).rows[0].support_mask).toBe(3);
-
+   expect((await root.query('SELECT 1 FROM asset_graph_recommendations WHERE user_id=$1',[s.scope.userId])).rowCount).toBe(2);
+   await adopt(a.contentAssetId,'随手记');await drain();
+   expect((await graph()).edges).toHaveLength(1);
+   expect((await root.query('SELECT src,dst FROM asset_graph_recommendations WHERE user_id=$1',[s.scope.userId])).rows)
+    .toEqual([{src:b.contentAssetId,dst:a.contentAssetId}]);
+   await adopt(a.contentAssetId,aOutline);await drain();
    const resource=randomUUID(),key=randomUUID();
    await s.storage.put(key,Readable.from([pdf]),'application/pdf',pdf.length);
-   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-     VALUES($1,$2,'source.pdf','application/pdf',100,$3,'oss-version:r1','aliyun-oss',$4,'ready')`,[resource,s.scope.userId,key,testOssConfig.bucket]);
+   await root.query("INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status) VALUES($1,$2,'source.pdf','application/pdf',100,$3,'oss-version:r1','aliyun-oss',$4,'ready')",
+    [resource,s.scope.userId,key,testOssConfig.bucket]);
    const doc=await assets.createContentAsset(s.scope,{assetKind:'file',title:'PDF',parts:{raw:''},resourceRefs:[{resourceId:resource,usage:'original'}]},randomUUID());
    const job=(await root.query("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId])).rows[0];
    expect(await s.run(await s.attempt(job.id),engine)).toBeUndefined();
    expect(await processor.run(signal)).toBe(false);
-   expect((await graph(doc.contentAssetId)).edges).toHaveLength(0);
+   expect((await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+doc.contentAssetId,headers})).statusCode).toBe(404);
+   expect((await graph()).nodes.some((n:{assetId:string})=>n.assetId===doc.contentAssetId)).toBe(false);
    const count=generate.mock.calls.length;
    await adopt(doc.contentAssetId,'Native body manual outline');
    expect(await processor.run(signal)).toBe(false);
    expect(await receipt(doc.contentAssetId)).toBeUndefined();
    expect(generate).toHaveBeenCalledTimes(count);
-   await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[doc.contentAssetId]);
-   expect((await graph()).nodes.some((n:{assetId:string})=>n.assetId===doc.contentAssetId)).toBe(false);
    const address=model.address();if(!address||typeof address==='string')throw new Error('TEST_LISTENER');
    config.agentBaseUrl='http://127.0.0.1:'+address.port;
-   if(process.env.TEST_GRAPH_AGENT_URL){
-    if(!/^http:\/\/127\.0\.0\.1:\d+$/u.test(process.env.TEST_GRAPH_AGENT_URL))throw new Error('LOCAL_GRAPH_FIXTURE_REQUIRED');
-    config.agentBaseUrl=process.env.TEST_GRAPH_AGENT_URL;
-   }
    const d=await create('creative','Native body queue');await adopt(d.contentAssetId,d.title);
    const day = Math.floor(Date.now() / 86_400_000);
-   const legacyCounter = `${config.queuePrefix}:{asset-graph-budget}:${day}`;
+   const legacyCounter = config.queuePrefix+':{asset-graph-budget}:'+day;
    await redis.set(legacyCounter, '1000000000', 'EX', 60);
    const {rows: [session]} = await root.query('SELECT access_expires_at FROM user_sessions WHERE id=$1', [s.scope.sessionId]);
    await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second' WHERE id=$1", [s.scope.sessionId]);
    try {
     closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
     await vi.waitFor(async()=>{
-     const result = await root.query('SELECT 1 FROM asset_graph_profiles WHERE asset_id=$1 AND NOT index_pending', [d.contentAssetId]);
-     expect(result.rowCount).toBe(1);
+     expect((await receipt(d.contentAssetId))?.graph_outcome).toBe('completed');
     },{interval:100,timeout:25000});
    } finally {
     await root.query('UPDATE user_sessions SET access_expires_at=$2 WHERE id=$1', [s.scope.sessionId,session.access_expires_at]);
@@ -617,7 +682,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await writeFile('.local/asset-graph-window.json',JSON.stringify(snapshot));
     await writeFile('.local/asset-graph-focus.json',JSON.stringify(await graph(a.contentAssetId)));
    }
-  }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await index.close();await files.close();await s.close();}
+  }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await files.close();await s.close();}
  },75_000);
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('keeps imported documents out of new and historical search and graph candidates',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
@@ -628,21 +693,16 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const files=new AssetFileExtractionJobs(s.workerPool,config,s.storage,new ContentAssetService(s.workerPool,'',config));
   const contentAssetIndex=new ContentAssetIndexJobs(s.workerPool,config);
   const engine=createTestTaskEngine(s.workerPool,120000,{fileExtraction:files,contentAssetIndex});
-  const index=graphSearch(config,s.workerPool);
   const phrase='Ceramic rotor calibration';
   const passage=phrase+' must be verified with the graphite reference gauge.';
   const generate=vi.fn<ReturnType<typeof graphGenerator>>(async body=>{
-   if('text' in body)return {keyphrases:[phrase]};
-   const {candidates}=body as {candidates:Array<{excerpt:string}>};
-   expect(candidates).toEqual([{excerpt:passage}]);
+   if('text' in body)return {mentions:[{kind:'concept',term:phrase,excerpt:String(body.text)}]};
+   const {candidates}=body as {candidates:Array<{source:string;excerpt:string}>};
+   expect(candidates).toEqual([{source:phrase,excerpt:passage}]);
    return {selected:[0]};
   });
-  const processor=new GraphProcessor(s.workerPool,config,index,generate);
+  const processor=new GraphProcessor(s.workerPool,config,generate);
   const runGraph=()=>processor.run(AbortSignal.timeout(30_000));
-  const waitForOutline=(assetId:string)=>vi.waitFor(async()=>{
-   const {outlinePoints}=await index.find(s.scope.userId,phrase,true,undefined,AbortSignal.timeout(5_000));
-   expect(outlinePoints.some(id=>id.startsWith(assetId+':'))).toBe(true);
-  },{interval:100,timeout:5000});
   const headers=fixtureScopeHeaders(s.bearer);
   const fileOriginal=async (name:string)=>{
    const resourceId=randomUUID(),key=randomUUID();
@@ -693,10 +753,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const archivedOutline='ARCHIVED OUTLINE ' + passage;
    await adoptGraphOutline(assets,s.scope,legacy.contentAssetId,archivedOutline);
    const outline=(await assets.getContentAsset(s.scope,changed.contentAssetId)).parts.outline!;
-   await root.query(`INSERT INTO asset_graph_profiles(user_id,asset_id,source_revision,has_outline)
-    VALUES($1,$2,$3,true)`,[s.scope.userId,legacy.contentAssetId,outline.partRevisionId]);
-   await index.sync(s.scope.userId,legacy.contentAssetId,outline.partRevisionId,archivedOutline,AbortSignal.timeout(30_000));
-   await waitForOutline(legacy.contentAssetId);
+   await root.query(`INSERT INTO asset_graph_sources(user_id,asset_id,source_revision,part,outline_run_id,recommendations_ready)
+    SELECT user_id,content_asset_id,$3,'outline',selected_outline_run_id,true FROM content_assets
+    WHERE user_id=$1 AND content_asset_id=$2`,[s.scope.userId,legacy.contentAssetId,outline.partRevisionId]);
+   await root.query(`INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,evidence_start,evidence_length)
+    VALUES($1,$2,'concept',$3,$3,0,$4)`,[s.scope.userId,legacy.contentAssetId,phrase,archivedOutline.length]);
    expect(await runGraph()).toBe(false);
    expect(generate).not.toHaveBeenCalled();
 
@@ -704,8 +765,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const source=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Follow-up',parts:{raw:phrase}},randomUUID());
    await adoptGraphOutline(assets,s.scope,eligible.contentAssetId,passage);
    expect(await runGraph()).toBe(true);
-   await waitForOutline(eligible.contentAssetId);
+   expect(await runGraph()).toBe(true);
    await adoptGraphOutline(assets,s.scope,source.contentAssetId,phrase);
+   expect(await runGraph()).toBe(true);
    expect(await runGraph()).toBe(true);
    expect(generate).toHaveBeenCalledWith(expect.objectContaining({step:'select'}),expect.anything(),expect.anything());
    const graph=await s.api.inject({url:'/api/v1/asset-graph',headers});
@@ -716,7 +778,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }]);
   }finally{
    extractedFixtureText=undefined;
-   await index.close();await contentAssetIndex.close();await files.close();await s.close();
+   await contentAssetIndex.close();await files.close();await s.close();
   }
  },60_000);
  it('commits the parsed document and indexed continuation under the same task ID', async () => {
@@ -1120,31 +1182,35 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await root.query('SELECT id FROM ai_template_runs WHERE content_asset_id=$1',[assetId])).rowCount).toBe(0);
    if(mode==='one'||mode==='nine'){
     expect(await graphReceipts()).toMatchObject([{
-     graph_source:{part:'raw',revision:data.rawPartRevisionId,resource:resourceIds[0],objectVersion:'oss-version:fixture'},
+     graph_source:{part:'raw',revision:data.rawPartRevisionId,photoIdentity:expect.stringMatching(/^[a-f0-9]{32}$/u)},
      graph_due_at:expect.any(Date),
     }]);
-   }
-   if(mode==='one'){
     const graphGenerate=vi.fn<ReturnType<typeof graphGenerator>>(
-     async()=>({keyphrases:['公告中的原文']}));
-    const queryIndex={
-     find:async()=>({outlinePoints:[],documentPoints:[]}),
-     sync:async()=>{},
-     close:async()=>{},
-    };
-    const graph=new GraphProcessor(s.workerPool,config,queryIndex,graphGenerate);
+     async body=>'text' in body?{mentions:[{kind:'concept',term:'公告中的原文',excerpt:'公告中的原文'}]}:{selected:[0]});
+    const graph=new GraphProcessor(s.workerPool,config,graphGenerate);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
     expect(graphGenerate.mock.calls.map(([body])=>body)).toEqual([
      {step:'extract',text:expect.stringContaining('公告中的原文')},
     ]);
     expect(JSON.stringify(graphGenerate.mock.calls[0]![0])).not.toContain(resourceIds[0]);
     expect((await root.query(
-     'SELECT has_outline,resource_id FROM asset_graph_visible_profiles WHERE asset_id=$1',[assetId])).rows)
-     .toEqual([{has_outline:false,resource_id:resourceIds[0]}]);
+     'SELECT part,photo_identity,recommendations_ready FROM asset_graph_sources WHERE asset_id=$1',[assetId])).rows)
+     .toEqual([{part:'raw',photo_identity:expect.stringMatching(/^[a-f0-9]{32}$/u),recommendations_ready:true}]);
     const apiAssets=new ContentAssetService(s.apiPool,apiConfig.appTokenSecret!,apiConfig);
     await adoptGraphOutline(apiAssets,s.scope,assetId,'手动纲要');
     expect(await graphReceipts()).toHaveLength(1);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
+    if(mode==='nine'){
+     const note=await apiAssets.createContentAsset(s.scope,{assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
+     await adoptGraphOutline(apiAssets,s.scope,note.contentAssetId,'公告中的原文');
+     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+     const focus=async()=>(await api.inject({url:'/api/v1/asset-graph?focusAssetId='+assetId,headers:fixtureScopeHeaders(s.bearer)})).json().data;
+     expect((await focus()).edges).toHaveLength(1);
+     await root.query("UPDATE resources SET object_version='fixture:replaced' WHERE resource_id=$1",[resourceIds[1]]);
+     expect((await focus()).edges).toHaveLength(0);
+    }
    }
   }finally{interpretImage=undefined;await fileJobs.close();await api.close();await s.close();}
  },15000);

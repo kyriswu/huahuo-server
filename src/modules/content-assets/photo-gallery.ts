@@ -49,3 +49,32 @@ export async function readPhotoGallery(tx: pg.PoolClient, userId: string, id: st
   }
   return {originals, ids, legacy:rows[0]?.legacy ?? false};
 }
+
+type AssetAlias = 'a' | 'asset' | 'center' | 'neighbor';
+
+function photoOriginalsSql(asset: AssetAlias) {
+  return `SELECT ref.ref_order,r.resource_id,r.object_version
+    FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
+    WHERE ref.content_asset_id=${asset}.content_asset_id AND ref.usage='original'
+      AND (ref.anchor IS NULL OR ref.anchor='raw') AND r.user_id=${asset}.user_id
+      AND r.status='ready' AND r.mime_type ILIKE 'image/%'`;
+}
+
+// Include every original in gallery order. This compact value changes when any
+// original, its object version, order or availability changes.
+const photoFingerprint = `CASE WHEN bool_and(object_version IS NOT NULL)
+  THEN md5(jsonb_agg(jsonb_build_array(resource_id,object_version) ORDER BY ref_order)::text) END`;
+
+export function photoIdentitySql(asset: AssetAlias) {
+  return `CASE WHEN ${asset}.asset_kind='image' THEN
+    (SELECT ${photoFingerprint} FROM (${photoOriginalsSql(asset)}) originals) END`;
+}
+
+export async function readPhotoOriginalIdentity(db: Pick<pg.PoolClient, 'query'>, userId: string, id: string) {
+  const { rows: [row] } = await db.query<{identity: string | null; ids: string[] | null}>(`
+    SELECT photo.* FROM content_assets a CROSS JOIN LATERAL (
+      SELECT ${photoFingerprint} AS identity,array_agg(resource_id ORDER BY ref_order) AS ids
+      FROM (${photoOriginalsSql('a')}) originals
+    ) photo WHERE a.user_id=$1 AND a.content_asset_id=$2 AND a.state='active' AND a.asset_kind='image'`, [userId,id]);
+  return row?.identity && row.ids ? {identity: row.identity, ids: row.ids} : undefined;
+}

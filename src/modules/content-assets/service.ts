@@ -3,7 +3,7 @@ import { kbImages, kbImageTag } from '../../lib/kb-images.js';
 import { enqueueInitialOutline } from '../funasr/recording-outline.js';
 import { enqueueImageInterpretation, enqueueOriginalExtraction, fileOriginal, readImageOcrStatus, uploadedNoteImages, type FileExtractionInput } from './file-extraction.js';
 import { imageNoteMarkdown } from './image-note-markdown.js';
-import { acceptsGraphOutline, markGraphSource, readGraphPhotoOriginal } from './graph-source.js';
+import { acceptsGraphOutline, markGraphSource, markPhotoGraphSource } from './graph-source.js';
 import { CONTENT_ASSET_PART_MAX_CHARS, isDocumentImport } from './file-formats.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
@@ -624,12 +624,8 @@ export class ContentAssetService {
   let writeEventId: string | undefined;
   const saved = await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:content}},asset.etag,undefined,undefined,
     eventId=>{writeEventId=eventId;});
-  if (this.config?.assetGraphEnabled && writeEventId) {
-   const original = await readGraphPhotoOriginal(tx,scope.userId,input.assetId);
-   if (original?.object_version && input.resourceIds.includes(original.resource_id))
-    await markGraphSource(tx,scope,writeEventId,{part:'raw',revision:saved.parts.raw!.partRevisionId,
-      resource:original.resource_id,objectVersion:original.object_version});
-  }
+  if (this.config?.assetGraphEnabled && writeEventId)
+   await markPhotoGraphSource(tx,scope,writeEventId,input.assetId,saved.parts.raw!.partRevisionId,input.resourceIds);
   return 'succeeded';
  }
  async saveExtractedFileText(tx:pg.PoolClient, scope:Scope, input:FileExtractionInput, text:string) {
@@ -653,7 +649,11 @@ export class ContentAssetService {
    }
    throw error;
   }
-  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined);
+  let writeEventId: string | undefined;
+  const saved=await this.updateAssetInTransaction(tx,scope,input.assetId,{parts:{raw:text}},asset.etag,undefined,undefined,
+   eventId=>{writeEventId=eventId;});
+  if (photo && this.config?.assetGraphEnabled && writeEventId)
+   await markPhotoGraphSource(tx,scope,writeEventId,input.assetId,saved.parts.raw!.partRevisionId,[input.resourceId]);
   if (!photo && isDocumentImport(current.fileName)) {
    await tx.query('UPDATE content_assets SET initial_outline_pending=false WHERE content_asset_id=$1 AND user_id=$2',[input.assetId,scope.userId]);
   } else if (!photo) {
