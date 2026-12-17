@@ -36,6 +36,8 @@ API 创建需要文档解析的业务任务时，在同一事务登记到公共�
 
 ### 部署和验收 Docling 池
 
+测试 Docling 节点池使用 32–64 vCPU、64–128 GiB 的 x86 CPU 实例范围。StatefulSet 的 CPU 申请为 28 核，给 ACK 系统组件预留部分可调度 CPU。启动时将容器可用核心平均分给 8 个解析进程，每个进程最多 16 个推理线程。32、48、64 核节点分别对应 8×4、8×6、8×8 的线程预算。
+
 运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成一个 StatefulSet、一个 Headless Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。Pod 地址为 `docling-cpu-0.docling-cpu-headless.ns-applications.svc.cluster.local` 至序号 4，查询、取消和结果领取继续使用原接单 Pod 地址。全部 Pod 通过主机级反亲和分布在不同节点。
 
 启用测试 ACK 路由后，Worker 会先检查已授权原文件的轻量提取资格。UTF-8 TXT、Markdown 和高置信度单栏 PDF 可在现有任务里直接写回。轻量 PDF 逐页验证可见原生文字，支持显式纯黑填充，限制为 2 MiB、12 页、2 秒。超出预算或检查未通过的文件随后登记到 Docling 节点队列。PDF 发往 ACK Docling 时会开启区域 OCR，已有充分文字层的图片会跳过识别。
