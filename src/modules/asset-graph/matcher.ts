@@ -17,6 +17,9 @@ export type GraphMention = {
 export const graphSourceMaxChars = 50_000;
 const extractInputBytes = 3_200;
 const selectInputBytes = 3_200;
+const maxTerms = 8;
+const maxDerivedTerms = 2;
+const maxExcerptChars = 120;
 
 export function excerpt(value: string, bytes: number) {
   let used = 0;
@@ -29,22 +32,26 @@ export function excerpt(value: string, bytes: number) {
   }
   return parts.join('');
 }
-type Generate = (body: object, scope: Scope, signal: AbortSignal) => Promise<Record<string, unknown>>;
+type Generate = (body: object, scope: Scope, signal: AbortSignal, essentialOnly?: boolean) => Promise<Record<string, unknown>>;
 export class GraphAgentRequestError extends Error {
   constructor(readonly retryable: boolean, options?: ErrorOptions) {
     super(retryable ? 'ASSET_GRAPH_AGENT_UNAVAILABLE' : 'ASSET_GRAPH_AGENT_REJECTED', options);
   }
 }
 export class GraphInvalidExtractionError extends Error {
-  constructor(options?: ErrorOptions) { super('ASSET_GRAPH_INVALID_EXTRACTION', options); }
+  constructor(readonly reason: 'agent_invalid_output' | 'invalid_schema' | 'no_valid_terms') {
+    super('ASSET_GRAPH_INVALID_EXTRACTION');
+  }
 }
 export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): Generate {
-  return async (body, scope, signal) => {
+  return async (body, scope, signal, essentialOnly) => {
     if (!config.agentBaseUrl)
       throw new Error('ASSET_GRAPH_AGENT_UNAVAILABLE');
+    const headers = traceHeaders({ 'content-type': 'application/json', 'x-trace-id': scope.traceId,
+      'x-huahuo-user-id': scope.userId, 'x-huahuo-session-id': scope.sessionId, 'x-huahuo-auth-method': scope.authMethod ?? 'bearer' });
+    if (essentialOnly) headers.set('x-huahuo-graph-retry', '1');
     const response = await fetch(new URL('/internal/v1/asset-graph', config.agentBaseUrl), {
-      method: 'POST', redirect: 'error', signal, headers: traceHeaders({ 'content-type': 'application/json', 'x-trace-id': scope.traceId,
-        'x-huahuo-user-id': scope.userId, 'x-huahuo-session-id': scope.sessionId, 'x-huahuo-auth-method': scope.authMethod ?? 'bearer' }), body: JSON.stringify(body)
+      method: 'POST', redirect: 'error', signal, headers, body: JSON.stringify(body)
     }).catch((cause: unknown) => {
       signal.throwIfAborted();
       throw new GraphAgentRequestError(true, { cause });
@@ -52,7 +59,7 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     if (!response.ok) {
       await response.body?.cancel();
       if ('step' in body && body.step === 'extract' && response.status === 422)
-        throw new GraphInvalidExtractionError();
+        throw new GraphInvalidExtractionError('agent_invalid_output');
       throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
     }
     const result = await readJsonResponse(response, 8192) as Record<string, unknown>;
@@ -113,43 +120,109 @@ function samples(value: string) {
   return sections;
 }
 
-type ExtractedMention = {kind: MentionKind; term: string; excerpt: string; aliases?: string[]};
+type ExtractedMention = {kind: MentionKind; term: string; anchor?: unknown; aliases?: unknown};
+function validTerm(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 48
+    && /[\p{L}\p{N}]/u.test(value);
+}
 function validMention(value: unknown): value is ExtractedMention {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<ExtractedMention>;
-  return (item.kind === 'entity' || item.kind === 'concept')
-    && typeof item.term === 'string' && item.term.length >= 1 && item.term.length <= 48
-    && typeof item.excerpt === 'string' && item.excerpt.length >= 2 && item.excerpt.length <= 120
-    && (item.aliases === undefined || Array.isArray(item.aliases) && item.aliases.length <= 3
-      && item.aliases.every(alias => typeof alias === 'string' && alias.length >= 1 && alias.length <= 48));
+  return (item.kind === 'entity' || item.kind === 'concept') && validTerm(item.term);
 }
 
-export async function extractMentions(value: string, generate: Generate, scope: Scope, signal: AbortSignal): Promise<GraphMention[]> {
-  const sections = samples(value);
-  if (!sections.length) return [];
-  const result = await generate({step: 'extract', text: sections.join('\n\n')}, scope, signal);
-  if (!Array.isArray(result.mentions) || result.mentions.length > 8 || !result.mentions.every(validMention)
-    || result.mentions.reduce((n, item) => n + 1 + (item.aliases?.length ?? 0), 0) > 8) {
-    throw new GraphInvalidExtractionError({cause: new Error('ASSET_GRAPH_INVALID_MENTIONS')});
-  }
-  const mentions = new Map<string, GraphMention>();
-  for (const item of result.mentions) {
-    const term = item.term.trim(), evidence = item.excerpt.trim();
-    const group = matchKey(term);
-    if (!term || !group || !/[\p{L}\p{N}]/u.test(term) || !evidence.includes(term)
-      || !sections.some(section => section.includes(evidence))) continue;
-    if (!value.includes(evidence) || Array.from(evidence).length < 2) continue;
-    for (const raw of [term, ...(item.aliases ?? [])]) {
-      const alias = raw.trim(), key = matchKey(alias);
-      if (!key || !/[\p{L}\p{N}]/u.test(alias) || !evidence.includes(alias)) continue;
-      const id = item.kind + '\0' + key;
-      if (!mentions.has(id)) mentions.set(id, {
-        kind: item.kind, match_key: key, group_key: group, excerpt: evidence,
-      });
+// Select evidence from the sampled source itself. The optional model anchor only
+// helps locate the most meaningful occurrence; a mistyped anchor cannot lose a term.
+function sourceExcerpt(value: string, sections: readonly string[], term: string, hint: unknown) {
+  const anchor = typeof hint === 'string' && hint.length <= maxExcerptChars && hint.includes(term)
+    && sections.some(section => section.includes(hint)) ? hint : '';
+  let best: {text: string; score: number} | undefined;
+  for (const section of sections) {
+    // Resource tags were masked with spaces; evidence must not cross a masked tag.
+    for (const text of section.split(/ {8,}/u)) {
+      const boundaries = [...text.matchAll(/[。！？.!?；;\n]/gu)].map(match => match.index + match[0].length);
+      for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) {
+        const wordEnd = at + term.length;
+        const lineStart = text.lastIndexOf('\n', at - 1) + 1;
+        const heading = /^ {0,3}#{1,6}\s/u.test(text.slice(lineStart));
+        const sentenceStart = boundaries.findLast(end => end <= at) ?? 0;
+        const sentenceEnd = boundaries.find(end => end >= wordEnd) ?? text.length;
+        let start = heading ? lineStart : sentenceStart;
+        if (sentenceEnd - start > maxExcerptChars)
+          start = Math.max(start, at - 40);
+        // Avoid splitting a surrogate pair at either end of a bounded excerpt.
+        if (start > 0 && /[\uDC00-\uDFFF]/u.test(text.charAt(start))) start--;
+        const limit = Math.min(text.length, start + maxExcerptChars);
+        let end = Math.min(sentenceEnd, limit);
+        // A title alone or a short sentence may lack the event, stance or mechanism.
+        // Include the next complete sentence when it fits, especially under a heading.
+        if (heading || end - start < 55) {
+          const following = boundaries.find(candidate => candidate > sentenceEnd && text.slice(sentenceEnd, candidate).trim().length >= 2);
+          if (following !== undefined && following <= limit) end = following;
+          else if (heading) end = limit;
+        }
+        const evidence = text.slice(start, end).replace(/[\uD800-\uDBFF]$/u, '').trim();
+        if (Array.from(evidence).length < 2 || !evidence.includes(term) || !value.includes(evidence)) continue;
+        // Prefer an actual body occurrence, then a verified anchor within it.
+        const score = (heading ? 0 : 2) + Number(!!anchor && evidence.includes(anchor));
+        if (!best || score > best.score) best = {text: evidence, score};
+        if (score === 3 || (!anchor && score === 2)) return evidence;
+      }
     }
   }
-  if (result.mentions.length && !mentions.size) {
-    throw new GraphInvalidExtractionError({cause: new Error('ASSET_GRAPH_UNGROUNDED_MENTIONS')});
+  return best?.text;
+}
+
+export async function extractMentions(value: string, generate: Generate, scope: Scope, signal: AbortSignal,
+  essentialOnly = false): Promise<GraphMention[]> {
+  const sections = samples(value);
+  if (!sections.length) return [];
+  const input = {step: 'extract', text: sections.join('\n\n')};
+  const result = essentialOnly ? await generate(input, scope, signal, true) : await generate(input, scope, signal);
+  if (!Array.isArray(result.mentions))
+    throw new GraphInvalidExtractionError('invalid_schema');
+  const limit = essentialOnly ? 3 : maxTerms;
+  const mentions = new Map<string, GraphMention>();
+  const aliasGroups: {mention: GraphMention; aliases: unknown[]}[] = [];
+  for (const item of result.mentions) {
+    if (mentions.size >= limit) break;
+    if (!validMention(item)) continue;
+    const term = item.term.trim();
+    const group = matchKey(term);
+    const id = item.kind + '\0' + group;
+    if (!group || mentions.has(id)) continue;
+    const evidence = sourceExcerpt(value, sections, term, item.anchor);
+    if (!evidence) continue;
+    const mention = {kind: item.kind, match_key: group, group_key: group, excerpt: evidence};
+    mentions.set(id, mention);
+    if (Array.isArray(item.aliases)) aliasGroups.push({mention, aliases: item.aliases});
+  }
+  if (result.mentions.length && !mentions.size)
+    throw new GraphInvalidExtractionError('no_valid_terms');
+  const originals = [...mentions.values()];
+  // Primary terms take priority over aliases sharing the same record budget.
+  for (const {mention, aliases} of aliasGroups) {
+    let accepted = 0;
+    for (const raw of aliases) {
+      if (mentions.size >= limit || accepted >= 3) break;
+      if (!validTerm(raw) || !mention.excerpt.includes(raw.trim())) continue;
+      const key = matchKey(raw.trim()), id = mention.kind + '\0' + key;
+      if (!key || mentions.has(id)) continue;
+      mentions.set(id, {...mention, match_key: key});
+      accepted++;
+    }
+  }
+  // A tiny concept-only expansion improves recall without broad substring queries.
+  // These keys share their original group and always require contextual review.
+  let derived = 0;
+  for (const mention of originals) {
+    if (derived >= maxDerivedTerms) break;
+    if (mention.kind !== 'concept') continue;
+    const key = mention.match_key.replace(/(?:机制|理论|现象|概念)$/u, '');
+    const id = mention.kind + '\0' + key;
+    if (key === mention.match_key || !/^\p{Script=Han}{3,}$/u.test(key) || mentions.has(id)) continue;
+    mentions.set(id, {...mention, match_key: key});
+    derived++;
   }
   return [...mentions.values()];
 }

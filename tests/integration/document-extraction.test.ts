@@ -731,7 +731,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await expect(processor.run(signal)).rejects.toThrow('TRANSIENT_MODEL_FIXTURE');
    for(let n=0;n<2;n++){
     await retryNow();
-    generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'Native body',excerpt:'not present at all'}]});
+    generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'Not present at all'}]});
     await expect(processor.run(signal)).rejects.toThrow('ASSET_GRAPH_INVALID_EXTRACTION');
    }
    expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'failed',graph_due_at:null});

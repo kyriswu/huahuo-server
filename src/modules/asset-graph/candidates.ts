@@ -20,6 +20,7 @@ type Hit = {
   source_excerpt: string;
   excerpt: string;
   common: boolean;
+  exact: boolean;
 };
 
 // Previously accepted excerpts remain available through normal edits.
@@ -34,6 +35,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
     "WITH keys AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS k(" +
       "kind text,match_key text,group_key text,excerpt text)),",
     "hits AS MATERIALIZED (SELECT k.kind,k.group_key AS source_group,k.excerpt AS source_excerpt," +
+      "(k.match_key=k.group_key AND k.match_key=h.target_group) AS exact," +
       "h.* FROM keys k CROSS JOIN LATERAL (",
     " SELECT bounded.*,count(*) OVER()> " + perMention + " AS common," +
       "row_number() OVER(ORDER BY wrapped,asset_id) AS position FROM (",
@@ -47,7 +49,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
     "      AND m.asset_id<$2::uuid ORDER BY m.asset_id LIMIT " + (perMention + 1) + ")",
     "  ) ranges ORDER BY wrapped,asset_id LIMIT " + (perMention + 1),
     " ) bounded) h WHERE h.position<=" + perMention + ")",
-    "SELECT h.asset_id,h.kind,h.source_group,h.target_group,h.source_excerpt,h.common,h.excerpt",
+    "SELECT h.asset_id,h.kind,h.source_group,h.target_group,h.source_excerpt,h.common,h.exact,h.excerpt",
     "FROM hits h JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=h.asset_id",
     "WHERE " + eligibleAsset,
   ].join('\n'), [userId, assetId, JSON.stringify(mentions)]);
@@ -58,7 +60,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
   }
   const ranked: Array<{score: number; match: GraphMatch}> = [];
   for (const hits of grouped.values()) {
-    hits.sort((a,b) => Number(a.common) - Number(b.common));
+    hits.sort((a,b) => Number(b.exact) - Number(a.exact) || Number(a.common) - Number(b.common));
     const sourceGroups = new Set<string>(), targetGroups = new Set<string>();
     let score = 0;
     let match: GraphMatch | undefined;
@@ -69,7 +71,7 @@ export async function findGraphCandidates(db: Database, userId: string, assetId:
       if (!sourceExcerpt.trim() || !hit.excerpt.trim()) continue;
       sourceGroups.add(from);
       targetGroups.add(to);
-      score += hit.common ? 1 : 3;
+      score += (hit.common ? 1 : 3) + (hit.exact ? 3 : 0);
       match ??= {asset_id: hit.asset_id,
         source: sourceExcerpt, excerpt: hit.excerpt};
     }

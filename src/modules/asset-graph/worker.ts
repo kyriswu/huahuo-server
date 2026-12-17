@@ -11,7 +11,7 @@ export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: Fasti
     return;
   const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null });
   const options = { connection: redis, prefix: config.queuePrefix };
-  const processor = new GraphProcessor(pool, config, graphGenerator(config, logger));
+  const processor = new GraphProcessor(pool, config, graphGenerator(config, logger), undefined, logger);
   const stop = new AbortController();
   const queue = new Queue('asset-graph', options);
   const worker = new Worker('asset-graph', async () => {
