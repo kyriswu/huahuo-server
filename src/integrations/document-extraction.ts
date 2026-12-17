@@ -53,7 +53,13 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
   if (!Array.isArray(errors) || !Array.isArray(results) || summary.inputs !== contexts.length) protocol();
   if (summary.results !== results.length || summary.errors!==errors.length) protocol();
   const covered=new Set<number>();
-  for(const rawError of errors){const error=object(rawError);if(typeof error.index!=='number'||!Number.isInteger(error.index)||error.index<0||error.index>=contexts.length)protocol();covered.add(error.index);}
+  for (const rawError of errors) {
+    const error = object(rawError);
+    if (error.input_index !== undefined && error.index !== undefined && error.input_index !== error.index) protocol();
+    const index = error.input_index === undefined ? error.index : error.input_index;
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= contexts.length || covered.has(index)) protocol();
+    covered.add(index);
+  }
   let rewritten: ExtractionResponse | undefined;
   results.forEach((raw: unknown, position: number) => {
     const doc = object(raw),i=doc.input_index;
@@ -104,9 +110,8 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
   return rewritten ?? value as ExtractionResponse;
 }
 
-// Docling accepts the original as a multipart file. Stream it from pinned storage
-// and send the per-request options to enable OCR for standalone images only.
-export interface NativeDocumentOptions { ocrEnabled?: boolean; }
+// Docling accepts the original as a multipart file streamed from pinned storage.
+export interface NativeDocumentOptions { ocrEnabled?: boolean; nativeFastPath?: boolean; }
 
 function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
   headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
@@ -115,6 +120,7 @@ function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContex
   const fields: Record<string,string> = {
     file_contexts:JSON.stringify(contexts),config:JSON.stringify({
       ocr_enabled:options?.ocrEnabled ?? file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages,
+      ...(options?.nativeFastPath ? {native_fast_path:true} : {}),
     }),
   };
   if (callbackUrl) fields.callback_url=callbackUrl;

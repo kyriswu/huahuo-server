@@ -23,8 +23,8 @@ export class ChatAttachmentJobs {
       return { digest: hash(taskId), bytes: 0 };
     }
     const current = async () => (await this.pool.query<{
-      resource_id: string; object_key: string; object_version: string; file_name: string; mime_type: string;
-    }>(`SELECT r.resource_id,r.object_key,r.object_version,r.file_name,r.mime_type
+      resource_id: string; object_key: string; object_version: string; file_name: string; mime_type: string; size_bytes: string;
+    }>(`SELECT r.resource_id,r.object_key,r.object_version,r.file_name,r.mime_type,r.size_bytes
       FROM chat_attachment_contents c JOIN resources r USING (resource_id,user_id,object_version)
       WHERE c.user_id=$1 AND c.task_id=$2 AND r.status='ready' AND r.reference_count>0`, [userId, taskId])).rows[0];
     const file = await current();
@@ -33,10 +33,11 @@ export class ChatAttachmentJobs {
       { url: 'urn:uuid:' + file.resource_id, fileName: file.file_name, mimeType: file.mime_type },
       { sourceResourceId: file.resource_id, parseRunId: taskId }, {
         options: nativeDocumentOptions(file.file_name),
+        sizeBytes: Number(file.size_bytes),
         validate: async () => {
           if (!(await current())) throw new DocumentPreparationError('CHAT_ATTACHMENT_ORIGINAL_UNAVAILABLE');
         },
-        open: () => this.storage.read(file.object_key, undefined, file.object_version, attempt.signal),
+        open: (signal) => this.storage.read(file.object_key, undefined, file.object_version, signal ?? attempt.signal),
         save: async (tx, text, document) => {
           if (!text.trim() || text.includes('\0')) throw new DocumentPreparationError('CHAT_ATTACHMENT_EMPTY_TEXT');
           const pageCount = fullDocumentPages(file.file_name, { metadata: document.metadata });

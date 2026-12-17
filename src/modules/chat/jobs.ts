@@ -124,7 +124,9 @@ export class ChatJobs {
     const pdf = row.mime_type === 'application/pdf';
     let preparationError = row.material_error;
     if (prepared === null && !preparationError) {
-      const open = () => this.storage.storage.read(row.object_key, undefined, row.object_version);
+      const open = (signal?: AbortSignal) => signal
+        ? this.storage.storage.read(row.object_key, undefined, row.object_version, signal)
+        : this.storage.storage.read(row.object_key, undefined, row.object_version);
       const save = async (tx: pg.PoolClient, value: string) => {
         if (!await this.active(tx,row.conversation_id)) return;
         if (pdf) await this.load(a,false,tx);
@@ -139,6 +141,7 @@ export class ChatJobs {
         const source = { url: 'urn:uuid:' + row.resource_id, fileName: row.file_name, mimeType: row.mime_type };
         await this.extractor.parse(a, source, {sourceResourceId:row.resource_id,parseRunId:a.task.id}, {
           validateContent: () => this.validateSignature(row),
+          sizeBytes: Number(row.size_bytes),
           open,
           canSubmit: async tx => {
             if (!await this.active(tx,row.conversation_id)) return false;

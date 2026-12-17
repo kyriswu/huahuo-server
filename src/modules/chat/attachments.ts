@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
-import { configuredDocumentAck } from '../../config/processing-nodes.js';
 import type { AppConfig } from '../../config/config.js';
 import type { BillingService } from '../billing/service.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { isDocumentImport } from '../content-assets/file-formats.js';
+import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { enqueueChatTranscription } from '../funasr/store.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { attachResource, replaceResourceRefs } from '../storage/references.js';
@@ -165,7 +165,7 @@ export class ChatAttachments {
         await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,input_id,pending_document_node_id)
           VALUES($1,$2,$3,'extraction','queued',$4,$5,$1,$6)`,
           [taskId, scope.userId, chatAttachmentKind, scope.traceId, newTaskMaxAttempts(),
-            configuredDocumentAck(this.config.processingNodes)?.queueId]);
+            initialDocumentQueue(this.config, { fileName: row.file_name, mimeType: row.mime_type }, Number(row.size_bytes))]);
         await enqueueIntent(tx, taskId);
         await event(tx, taskId);
       }

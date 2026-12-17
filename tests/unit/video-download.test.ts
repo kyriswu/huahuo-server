@@ -5,8 +5,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { downloadVideo } from '../../src/modules/tasks/video-download.js';
+import { stageExternalDocument } from '../../src/modules/ingestion/external-document.js';
+import type { AppConfig } from '../../src/config/config.js';
 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }));
 vi.mock('node:https', async importOriginal => ({ ...await importOriginal<typeof import('node:https')>(), request: vi.fn() }));
@@ -28,6 +31,56 @@ describe('video download', () => {
       return req;
     }) as never);
   }
+
+  const documentConfig = (limit = 100) => ({
+    appEnv: 'test', rag: { sourceAllowedHosts: ['public.example', 'cdn.example'] },
+    storageDriver: 'local', maxUploadBytes: limit, uploadHardMaxBytes: limit,
+  } as AppConfig);
+
+  it('stages a complete allowlisted document through the same pinned connection', async () => {
+    respond(302, { location: 'https://cdn.example/document.txt' }, '');
+    respond(200, { 'content-length': '12', 'content-type': 'text/plain' }, 'document ABC');
+    const staged = await stageExternalDocument('https://public.example/document.txt',documentConfig(),new AbortController().signal);
+    const stream=await staged.open();
+    expect(await text(stream)).toBe('document ABC');
+    await staged.cleanup();
+    await expect(text(await staged.open())).rejects.toMatchObject({code:'ENOENT'});
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an unlisted redirect before opening its address', async () => {
+    respond(302, { location: 'https://outside.example/file.pdf' }, '');
+    await expect(stageExternalDocument('https://public.example/document.pdf',documentConfig(),new AbortController().signal))
+      .rejects.toMatchObject({code:'RAG_SOURCE_HOST_NOT_ALLOWED',retryable:false});
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true,false])('rejects a document over its byte budget (declared=%s)', async declared => {
+    const headers: Record<string,string> = declared ? {'content-length':'11'} : {};
+    respond(200, headers, 'too big text');
+    await expect(stageExternalDocument('https://public.example/document.pdf',documentConfig(10),new AbortController().signal))
+      .rejects.toMatchObject({code:'RAG_SOURCE_FILE_TOO_LARGE',retryable:false});
+  });
+
+  it('rejects a truncated source response before parser submission', async () => {
+    respond(200, {'content-length':'50'}, 'short');
+    await expect(stageExternalDocument('https://public.example/document.pdf',documentConfig(),new AbortController().signal))
+      .rejects.toMatchObject({code:'RAG_SOURCE_DOWNLOAD_INCOMPLETE',retryable:true});
+  });
+
+  it('rejects expired or nonpublic document locations and aborts a pending download', async () => {
+    const url='https://public.example/document.pdf', config=documentConfig();
+    await expect(stageExternalDocument(url+'?Expires=1',config,new AbortController().signal))
+      .rejects.toMatchObject({code:'RAG_SOURCE_URL_EXPIRED'});
+    vi.mocked(lookup).mockResolvedValueOnce([{address:'127.0.0.1',family:4}] as never);
+    await expect(stageExternalDocument(url,config,new AbortController().signal)).rejects.toMatchObject({code:'RAG_SOURCE_HOST_NOT_ALLOWED'});
+    vi.mocked(lookup).mockImplementation(() => new Promise(() => {}) as never);
+    const controller=new AbortController();
+    const pending=stageExternalDocument(url,config,controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({code:'RAG_SOURCE_DOWNLOAD_FAILED'});
+    expect(request).not.toHaveBeenCalled();
+  });
 
   it('streams the video while pinning the validated address', async () => {
     respond(200, { 'content-length': '5' }, 'video');

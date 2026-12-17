@@ -42,7 +42,7 @@ import {mockKnowledgeIndex} from '../support/kb-index.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { plainText } from '../../src/lib/link-extraction/index.js';
-import {sampleExtraction} from '../support/document-extraction.js';
+import {sampleExtraction,samplePdf} from '../support/document-extraction.js';
 import {DocumentExtractionClient,type ExtractionResponse,type FileContext} from '../../src/integrations/document-extraction.js';
 import type {Attempt} from '../../src/modules/tasks/engine.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
@@ -56,6 +56,7 @@ import type {AckNodePoolSize} from '../../src/integrations/funasr-compute/ack-no
 import {ParserExecutionDeferred,ParserExecutionError} from '../../src/lib/document-parser-machine/index.js';
 import type {KbSnapshot} from '../../src/modules/kb/types.js';
 import {decodeDocumentReference,encodeDocumentReference} from '../../src/modules/ingestion/document-reference.js';
+import * as externalDocuments from '../../src/modules/ingestion/external-document.js';
 import {configureTestMilvus} from '../support/milvus.js';
 import {createMilvusClient} from '../../src/integrations/search-index/milvus.js';
 import {withTraceId} from '../../src/lib/trace.js';
@@ -75,7 +76,7 @@ const photoMime='image/png';
 const photoBytes=Buffer.from('fixture photo bytes');
 const expectedPhotoText='截图中的文字';
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
-type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'cancel-error';
+type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
 let hold=false,lastResponse:ExtractionResponse|undefined,autoCallback=true,getCount=0;
 let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promise<void>)|undefined;
@@ -161,7 +162,12 @@ const server=createServer((req,res)=>{void(async()=>{
    body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
-  if(scenario==='failed-file'){scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{index:0,error:'temporary file failure'}]};}
+  if(scenario==='failed-file'||scenario==='failed-docling-file'){
+   const failed=scenario==='failed-docling-file'
+    ? {input_index:0,error:'ValueError',message:'Document conversion did not complete'}
+    : {index:0,error:'temporary file failure'};
+   scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
+  }
   if(req.url==='/extract-async'){
    const id=randomUUID();expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
    if(scenario==='accepted-without-reply'){res.writeHead(503);res.end('{}');return;}
@@ -179,7 +185,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  expectedDocumentFileName='source.pdf';
  expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
- scenario=state;autoCallback=state==='success'||state==='failed-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
+ scenario=state;autoCallback=state==='success'||state==='failed-file'||state==='failed-docling-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
   RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
@@ -247,6 +253,33 @@ async function pendingDelay(taskId: string) {
  return row?.ms;
 }
 
+// These queue tests represent a known native upload that requires Docling.
+// Use CSV so admission can be registered without an initial PDF probe.
+function ownedAckCsv(s: Awaited<ReturnType<typeof setup>>) {
+ Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
+ Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
+ const storage=new StorageService(s.apiPool,s.apiConfig,s.storage,s.uploads);
+ const fileName='source.csv',mimeType='text/csv',bytes=Buffer.from('Name,Quantity\nApples,3\n');
+ expectedDocumentFileName=fileName;
+ expectedDocumentBytes=bytes;
+ return async()=>{
+  const upload=await storage.createUpload(s.scope,{fileName,mimeType,sizeBytes:BigInt(bytes.length)},randomUUID());
+  await s.storage.uploadPart(upload.uploadUrl,bytes);
+  await storage.complete(s.scope,upload.uploadId,randomUUID());
+  const {url}=await storage.playback(s.scope,upload.resourceId);
+  return s.repository.create(s.scope,{ossUrl:url,fileName,mimeType,sourceResourceId:upload.resourceId});
+ };
+}
+
+// The indexer constructs its own reader from the environment. Keep that
+// reader on the same disposable storage as the parser artifacts.
+function localArtifactReader(s: Awaited<ReturnType<typeof setup>>) {
+ return vi.spyOn(AliyunOssStorageAdapter.prototype,'read').mockImplementation(async key=>{
+  if(!key.startsWith('extractions/'))throw new Error('SOURCE_READ_FORBIDDEN');
+  return s.storage.read(key);
+ });
+}
+
 async function useLegacyPhotoJob(taskId:string, resourceId:string, objectKey:string, objectVersion:string, fileName:string, mimeType:string) {
  await root.query(`UPDATE task_inputs SET body=(body::jsonb - 'resourceIds' || jsonb_build_object(
    'source','single-image','resourceId',$2::text,'objectKey',$3::text,'objectVersion',$4::text,'fileName',$5::text,'mimeType',$6::text))::text WHERE id=$1`,
@@ -311,8 +344,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     chat.prepare(s.scope,secondDraft),
    ]);
    expect(first).toMatchObject({state:'processing',kind:'document',taskId:expect.any(String)});
-   expect(await s.task(first.taskId!)).toMatchObject({pending_document_node_id:documentAck.queueId});
-   await expect(new DocumentAckNodePoolStore(s.workerPool,documentAck).counts()).resolves.toEqual({queued:1,active:0});
+   expect(await s.task(first.taskId!)).toMatchObject({pending_document_node_id:null});
+   await expect(new DocumentAckNodePoolStore(s.workerPool,documentAck).counts()).resolves.toEqual({queued:0,active:0});
    expect(repeated.taskId).toBe(first.taskId);
    expect(shared.taskId).toBe(first.taskId);
    await chat.removeDraft(s.scope,secondDraft);
@@ -388,6 +421,48 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await s.close();
   }
  },20_000);
+ it('stores all pages for a lightweight chat attachment without requesting an ACK node',async()=>{
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://chat-parser-primary.fixture.svc:8000,http://chat-parser-secondary.fixture.svc:8000',
+  });
+  const apiConfig=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  const storage=new StorageService(s.apiPool,apiConfig,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,new ResourceClaims(apiConfig,s.uploads),storage,apiConfig,new BillingService(s.apiPool,apiConfig));
+  const files=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const engine=createTestTaskEngine(s.workerPool,120_000,{chatAttachments:files});
+  const original=samplePdf(['First attachment page','Second attachment page']
+   .map(line=>'BT /F1 12 Tf 72 720 Td ('+line+') Tj ET'));
+  try {
+   const upload=await storage.createUpload(s.scope,{
+    fileName:'attachment.pdf',mimeType:'application/pdf',sizeBytes:BigInt(original.length),
+   },randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,original);
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   const draft={threadId:randomUUID(),messageId:randomUUID(),resourceId:upload.resourceId};
+   const receipt=await chat.prepare(s.scope,draft);
+   expect(receipt).toMatchObject({state:'processing',taskId:expect.any(String)});
+   const taskId=receipt.taskId!;
+   expect(await s.task(taskId)).toMatchObject({pending_document_node_id:null});
+   expect(await s.run(await s.attempt(taskId),engine)).toBeUndefined();
+   const task=await s.task(taskId);
+   expect(task).toMatchObject({state:'succeeded',pending_document_node_id:null});
+   expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
+   expect(await chat.prepare(s.scope,{...draft,statusOnly:true})).toMatchObject({state:'ready',pageCount:2});
+   await chat.commit(s.scope,{...draft,attachments:[{resourceId:draft.resourceId}]});
+   expect(await chat.read(s.scope,draft)).toMatchObject({
+    state:'ready',text:'First attachment page\n\nSecond attachment page\n',truncated:false,
+   });
+   expect(postCount).toBe(0);
+   expect((await root.query('SELECT 1 FROM processing_node_assignments WHERE request_id LIKE $1',[taskId+':parse:%'])).rowCount).toBe(0);
+  } finally {
+   await files.close();
+   await s.close();
+  }
+ },15_000);
  it('keeps legacy graph profiles readable during the outline index rollout',async()=>{
   const s=await setup('async','success',true,false,{ASSET_GRAPH_ENABLED:'true'});
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
@@ -1154,6 +1229,65 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(errors).toEqual([]);
   }finally{await files.close();await s.close();}
  });
+ it('publishes lightweight originals without asking ACK to start, and admits a complex PDF on fallback',async()=>{
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc.cluster.local:8000,http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000',
+  });
+  const assets=new ContentAssetService(s.workerPool,'',s.workerConfig);
+  const files=new AssetFileExtractionJobs(s.workerPool,s.workerConfig,s.storage,assets);
+  const engine=createTestTaskEngine(s.workerPool,120000,{fileExtraction:files});
+  const cloud={
+   describe:async()=>({state:'active' as const,desiredSize:0 as const,totalNodes:0}),
+   setDesiredSize:vi.fn(async()=>undefined),
+  };
+  const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:cloud}).document!;
+  const paragraph='BT /F1 12 Tf 72 720 Td (Owned native text) Tj ET';
+  async function upload(fileName:string,mimeType:string,bytes:Buffer) {
+   const resourceId=randomUUID();
+   const stored=await s.storage.put(resourceId,Readable.from([bytes]),mimeType,bytes.length);
+   await root.query('INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)' +
+     " VALUES($1,$2,$3,$4,$5,$1,$6,'local','ready')",[resourceId,s.scope.userId,fileName,mimeType,bytes.length,stored.version]);
+   const created=await s.api.inject({method:'POST',url:'/api/v1/content-assets',
+    headers:{...fixtureScopeHeaders(s.bearer),'x-idempotency-key':randomUUID()},
+    payload:{title:fileName,assetKind:'file',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]}});
+   expect(created.statusCode,created.body).toBe(200);
+   const {contentAssetId:assetId}=created.json().data as {contentAssetId:string};
+   const {rows:[task]}=await root.query('SELECT id,pending_document_node_id FROM tasks WHERE user_id=$1 AND kind=$2 ORDER BY created_at DESC LIMIT 1',
+    [s.scope.userId,'content-asset.extract-original']);
+   expect(task?.pending_document_node_id).toBeNull();
+   return {assetId,taskId:task!.id as string};
+  }
+  try{
+   const simple=await upload('simple.pdf','application/pdf',samplePdf([paragraph]));
+   const markdown=await upload('source.md','text/markdown',Buffer.from('# 原始正文\n'));
+   const complex=await upload('complex.pdf','application/pdf',samplePdf([paragraph+' 60 650 300 20 re S']));
+   await coordinator.collect();
+   expect(cloud.setDesiredSize).not.toHaveBeenCalled();
+   for (const [fixture,content] of [[simple,'Owned native text'],[markdown,'# 原始正文']] as const) {
+    await s.run(await s.attempt(fixture.taskId),engine);
+    const task=await s.task(fixture.taskId);
+    expect(task.state).toBe('succeeded');
+    expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
+    expect((await root.query('SELECT 1 FROM processing_node_assignments WHERE request_id LIKE $1',[fixture.taskId+':parse:%'])).rowCount).toBe(0);
+    expect((await root.query('SELECT 1 FROM document_parse_callbacks WHERE task_id=$1',[fixture.taskId])).rowCount).toBe(0);
+    const asset=await new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig)
+      .getContentAsset(s.scope,fixture.assetId);
+    expect(asset.parts.raw?.contentMarkdown).toContain(content);
+    expect(asset.contentStatus).toBe('ready');
+   }
+   expect(postCount).toBe(0);
+   await s.run(await s.attempt(complex.taskId),engine);
+   expect(await s.task(complex.taskId)).toMatchObject({state:'waiting_external',
+    pending_document_node_id:s.workerConfig.processingNodes.documentAck!.queueId});
+   await coordinator.collect();
+   expect(cloud.setDesiredSize).toHaveBeenCalledTimes(1);
+   expect(cloud.setDesiredSize).toHaveBeenCalledWith(1,undefined);
+  }finally{await files.close();await s.close();}
+ },15000);
  it('scales a single Docling pool for backlog and settles work at each original endpoint',async()=>{
   const firstOrigin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const secondOrigin='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
@@ -1197,6 +1331,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://api.internal.test',FUNASR_CALLBACK_SECRET:'callback-test-secret'.repeat(2),
     FUNASR_API_TOKEN:'fixture-token',
    });
+   const readObject=localArtifactReader(s);
    try{
     const ack=s.workerConfig.processingNodes.documentAck!;
     const store=new DocumentAckNodePoolStore(s.workerPool,ack);
@@ -1205,7 +1340,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     const pools=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps);
     const replica=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!;
     const coordinator=pools.document!;
-    const add=async()=>(await s.start(baseUrl+'/source.'+randomUUID()+'.pdf')).jobId;
+    const createOwned=ownedAckCsv(s);
+    const add=async()=>(await createOwned()).jobId;
     const current=async(id:string)=>decodeDocumentReference((await s.task(id)).external_reference)!;
 
     const first=await add();
@@ -1283,7 +1419,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect((await status.read())?.state).toBe('standby');
     expect(await store.counts()).toEqual({active:0,queued:0});
     expect(errors).toEqual([]);
-   }finally{await s.close();}
+   }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
  },25_000);
  it('routes an Admin trial to the ready endpoint before it submits the request',async()=>{
@@ -1388,8 +1524,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   });
   try{
    const jobs:string[]=[];
+   const createOwned=ownedAckCsv(s);
    for(let batch=0;batch<10;batch++){
-    const accepted=await Promise.all(Array.from({length:10},()=>s.start(baseUrl+'/source.'+randomUUID()+'.pdf')));
+    const accepted=await Promise.all(Array.from({length:10},createOwned));
     jobs.push(...accepted.map(({jobId})=>jobId));
    }
    for(const jobId of jobs)await s.run(await s.attempt(jobId));
@@ -1431,7 +1568,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     const ack=s.workerConfig.processingNodes.documentAck!;
     const store=new DocumentAckNodePoolStore(s.workerPool,ack);
     const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!;
-    const {jobId}=await s.start();
+    const {jobId}=await ownedAckCsv(s)();
     await coordinator.collect();
     await s.run(await s.attempt(jobId));
     expect(resize).toEqual([1]);
@@ -1844,6 +1981,23 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect(postCount).toBe(2);expect(requests[0]).toEqual(requests[1]);expect((requests[1]!.config as {force_ocr:boolean}).force_ocr).toBe(false);
   }finally{await s.close();}
  });
+ it('settles a Docling-shaped failed file callback and retries the same source',async()=>{
+  const s=await setup('async','failed-docling-file');
+  try{
+   const created=await s.start();
+   expect(await s.run(await s.attempt(created.jobId))).toMatchObject({code:'DOCUMENT_EXTRACTION_FAILED'});
+   expect(await s.task(created.jobId)).toMatchObject({state:'retry_scheduled',external_state:'none'});
+   expect((await root.query('SELECT consumed,terminal_state FROM document_parse_callbacks WHERE task_id=$1',[created.jobId])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed'}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[created.jobId+':%'])).rows)
+    .toEqual([{settled:true}]);
+   expect(errors).toEqual([]);
+   await root.query("UPDATE tasks SET available_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
+   expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
+   expect(await s.task(created.jobId)).toMatchObject({state:'succeeded'});
+   expect(requests[0]!.contexts).toEqual(requests[1]!.contexts);
+  }finally{await s.close();}
+ });
  it.each([false,true])('settles cancellation after a terminal status; ambiguous DELETE is not resent (uncertain=%s)',async uncertain=>{
   const s=await setup('async',uncertain?'cancel-error':'pending');try{
    const created=await s.start();expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();
@@ -1867,7 +2021,64 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(saved.ingest_status).toBe('success');expect(saved.raw_content).toBe(lastResponse!.results[0]!.content);expect(requests[0]!.contexts).toEqual([{source_resource_id:job.id,parse_run_id:row.current_task_id}]);
   }finally{await text.close();await s.close();}
  });
- it('streams owned OSS text imports to ACK Docling with image export enabled',async()=>{
+ it.each([['rag',true],['text',true],['rag',false],['text',false]] as const)(
+  'routes a whitelist URL from %s, registered URI parser=%s',async(entry,registered)=>{
+  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const elastic='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin===elastic)return new Response(null,{status:503});
+   if(url.origin!==origin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:200});
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origin+','+elastic,
+  });
+  const cleanup=vi.fn(async()=>undefined);
+  const stage=vi.spyOn(externalDocuments,'stageExternalDocument').mockResolvedValue({
+   open:async()=>Readable.from([pdf]),cleanup,
+  });
+  const text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps,s.storage);
+  try{
+   if(!registered)await root.query('DELETE FROM processing_nodes WHERE id=$1',[s.nodeId]);
+   const url=baseUrl+'/source.pdf';
+   let id:string;
+   if(entry==='rag')id=(await s.start(url)).jobId;
+   else {
+    const job=await new TextIngestionService(s.apiPool,s.apiConfig).create(s.scope,{source_type:'FILE_UPLOAD',origin_resource_uri:url},randomUUID());
+    id=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0].current_task_id;
+   }
+   const ack=s.workerConfig.processingNodes.documentAck!;
+   const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+   expect(await s.task(id)).toMatchObject({state:'queued',pending_document_node_id:null});
+   expect(await store.counts()).toEqual({queued:0,active:0});
+   if(!registered) {
+    const fakeAck={describe:async()=>({state:'active' as const,desiredSize:1 as const,totalNodes:1}),setDesiredSize:async()=>undefined};
+    await createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:fakeAck,cache:redis}).document!.collect();
+   }
+   const engine=entry==='rag'?s.engine:createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
+   expect(await s.run(await s.attempt(id),engine)).toBeUndefined();
+   expect(await s.task(id)).toMatchObject({state:'succeeded',pending_document_node_id:null});
+   expect(postCount).toBe(1);
+   const assignments=(await root.query('SELECT node_id,settled FROM processing_node_assignments WHERE request_id LIKE $1',[id+':parse:%'])).rows;
+   expect(assignments).toEqual([{node_id:registered?s.nodeId:ack.endpoints[0].nodeId,settled:true}]);
+   if(registered){
+    expect(requests[0]).toMatchObject({inputs:[{kind:'uri',uri:url,mime_type:'application/pdf'}]});
+    expect(stage).not.toHaveBeenCalled();
+   }else {
+    expect(requests[0]).toMatchObject({inputs:[],config:{ocr_enabled:true,export_images:true,native_fast_path:true}});
+    expect(stage).toHaveBeenCalledExactlyOnceWith(url,s.workerConfig,expect.any(AbortSignal));
+    expect(cleanup).toHaveBeenCalledTimes(1);
+   }
+  }finally{stage.mockRestore();routing.mockRestore();await text.close();await s.close();}
+ });
+ it.each([false,true])('routes owned OSS PDF text imports, with lightweight content=%s',async(lightweight)=>{
   const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const fetchLocal=globalThis.fetch;
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
@@ -1887,11 +2098,13 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
   Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));
   const text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps,s.storage);
+  const readObject=localArtifactReader(s);
   try{
    s.apiConfig.rag.providerMode='disabled';s.workerConfig.rag.providerMode='disabled';
    const storage=new StorageService(s.apiPool,s.apiConfig,s.storage,s.uploads);
-   const upload=await storage.createUpload(s.scope,{fileName:'source.pdf',mimeType:'application/pdf',sizeBytes:BigInt(pdf.length)},randomUUID());
-   await s.storage.uploadPart(upload.uploadUrl,pdf);
+   const bytes=lightweight ? samplePdf(['BT /F1 12 Tf 72 720 Td (Original imported content) Tj ET']) : pdf;
+   const upload=await storage.createUpload(s.scope,{fileName:'source.pdf',mimeType:'application/pdf',sizeBytes:BigInt(bytes.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,bytes);
    s.storage.setHeadMetadata(upload.resourceId,{version:'oss-version:source-version'});
    await storage.complete(s.scope,upload.uploadId,randomUUID());
    const {url}=await storage.playback(s.scope,upload.resourceId);
@@ -1910,10 +2123,26 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
    await s.run(await s.attempt(taskId),engine);
    expect(await s.task(taskId)).toMatchObject({state:'succeeded',error_code:null});
-   expect(requests[0]).toMatchObject({contexts:[{source_resource_id:upload.resourceId,parse_run_id:taskId}],
-    config:{ocr_enabled:false,export_images:true}});
+   if(lightweight) {
+    expect(requests).toEqual([]);
+    expect(decodeDocumentReference((await s.task(taskId)).external_reference)).toMatchObject({phase:'complete',local:true});
+    const content=(await root.query('SELECT raw_content FROM text_ingestion_jobs WHERE id=$1',[job.id])).rows[0]?.raw_content;
+    expect(content).toContain('Original imported content');
+   } else {
+    expect(requests[0]).toMatchObject({contexts:[{source_resource_id:upload.resourceId,parse_run_id:taskId}],
+     config:{ocr_enabled:true,export_images:true,native_fast_path:true}});
+   }
    expect(read.mock.calls.map(args=>args.slice(0,3))).toContainEqual([upload.resourceId,undefined,'oss-version:source-version']);
-  }finally{routing.mockRestore();await text.close();await s.close();}
+   // RAG also receives the original as a signed link without an explicit ID.
+   // It must use the same ownership/version and never select the URI parser.
+   const linked=await s.repository.create(s.scope,{ossUrl:url,fileName:'source.pdf',mimeType:'application/pdf'});
+   expect(await s.task(linked.jobId)).toMatchObject({pending_document_node_id:null});
+   expect(await s.run(await s.attempt(linked.jobId))).toBeUndefined();
+   const version=(await root.query('SELECT source_object_key,parser_provider,processing_snapshot FROM rag_ingestion_versions WHERE id=$1',[linked.documentVersionId])).rows[0];
+   expect(version).toMatchObject({source_object_key:upload.resourceId,parser_provider:lightweight?'local':'xberg',
+    processing_snapshot:{parser:{sourceResourceId:upload.resourceId}}});
+   expect(postCount).toBe(lightweight?0:2);
+  }finally{readObject.mockRestore();routing.mockRestore();await text.close();await s.close();}
  });
  it.each([false,true])('resumes accepted text jobs after URL expiry and allowlist removal (cancelled=%s)',async cancelled=>{
   const s=await setup('async','pending'),text=new TextIngestionJobs(s.workerPool,s.workerConfig,s.deps),expiry=Math.floor(Date.now()/1000)+60;
@@ -1933,13 +2162,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
  });
  it.each([false,true])('reuses an already uploaded mother resource and serializes same-batch retries across admission keys (versioned=%s)',async versioned=>{
   const s=await setup('sync');
-  // The worker signs as OSS but the test writes extraction artifacts on disk.
-  // Route the indexer's separately constructed reader to that same test disk;
-  // the SDK request guard still prevents every unmocked cloud method.
-  const readObject=vi.spyOn(AliyunOssStorageAdapter.prototype,'read').mockImplementation(async key=>{
-   if(!key.startsWith('extractions/'))throw new Error('SOURCE_READ_FORBIDDEN');
-   return s.storage.read(key);
-  });
+  const readObject=localArtifactReader(s);
   try{
    Object.assign(s.apiConfig,mockOssUploadConfig(s.apiConfig));
    Object.assign(s.workerConfig,mockOssUploadConfig(s.workerConfig));

@@ -15,6 +15,8 @@ const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10
 const taskQueues = [...queues, 'voiceprint'] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
+export type DocumentStage = 'probe' | 'node_admission' | 'job_queue' | 'chunk_queue_max' |
+  'parse_wall' | 'pipeline_total' | 'image_publish' | 'write_back';
 export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
@@ -25,6 +27,8 @@ export interface TaskMetrics {
   observeTaskOutbox?(dueCount: number, oldestDueSeconds: number): void;
   recordTaskDispatch?(queue: string, result: TaskDispatchResult): void;
   recordTaskStage?(queue: string, stage: TaskStage, elapsedSeconds: number): void;
+  recordDocumentStage?(stage: DocumentStage, elapsedSeconds: number): void;
+  recordDocumentProbe?(reason: string): void;
   setTaskWorkerCapacity?(queue: string, capacity: number): void;
   changeTaskWorkerActive?(queue: string, delta: 1 | -1): void;
   recordOutbound?(observation: ClientObservation): void;
@@ -62,6 +66,8 @@ export class ApplicationMetrics implements TaskMetrics {
   private readonly oldestOutbox: Gauge;
   private readonly taskDispatches: Counter<'queue' | 'result'>;
   private readonly taskStages: Histogram<'queue' | 'stage'>;
+  private readonly documentStages: Histogram<'stage'>;
+  private readonly documentProbes: Counter<'reason'>;
   private readonly workerSlots: Gauge<'queue' | 'state'>;
   private readonly ragStage: Histogram<'stage'>;
   private readonly ragOperations: Counter<'operation' | 'outcome'>;
@@ -101,6 +107,12 @@ export class ApplicationMetrics implements TaskMetrics {
       labelNames: ['queue', 'result'], registers: [this.registry] });
     this.taskStages = new Histogram({ name: 'task_stage_duration_seconds', help: 'Outbox claim wait, initial Redis queue wait, and owned Worker attempt duration.',
       labelNames: ['queue', 'stage'], buckets: durationBuckets, registers: [this.registry] });
+    this.documentStages = new Histogram({ name: 'document_stage_duration_seconds',
+      help: 'Document stage durations. Pipeline total sums parallel chunks. Chunk queue uses the longest blocked chunk.',
+      labelNames: ['stage'], buckets: durationBuckets, registers: [this.registry] });
+    this.documentProbes = new Counter({ name: 'document_lightweight_probe_total',
+      help: 'Decisions from inspecting an owned document before parser admission.',
+      labelNames: ['reason'], registers: [this.registry] });
     this.workerSlots = new Gauge({ name: 'task_worker_slots', help: 'Active BullMQ jobs and configured capacity per Worker and queue.',
       labelNames: ['queue', 'state'], registers: [this.registry] });
     this.ragStage = new Histogram({ name: 'rag_stage_duration_seconds', help: 'RAG operation stage duration.', labelNames: ['stage'], buckets: durationBuckets, registers: [this.registry] });
@@ -153,6 +165,13 @@ export class ApplicationMetrics implements TaskMetrics {
     if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) {
       this.taskStages.observe({ queue: known(queue, taskQueues), stage }, elapsedSeconds);
     }
+  }
+  recordDocumentStage(stage: DocumentStage, elapsedSeconds: number) {
+    if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) this.documentStages.observe({ stage }, elapsedSeconds);
+  }
+  recordDocumentProbe(reason: string) {
+    this.documentProbes.inc({ reason: known(reason, ['extracted', 'busy', 'size_limit', 'content_limit', 'page_limit', 'pdf_layout',
+      'pdf_objects', 'pdf_empty', 'pdf_read', 'storage_read', 'timeout', 'text_encoding', 'embedded_content']) });
   }
   setTaskWorkerCapacity(queue: string, capacity: number) {
     const label = known(queue, taskQueues);
