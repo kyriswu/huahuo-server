@@ -14,8 +14,21 @@ describe('lightweight document preflight', () => {
     });
   });
 
+  it.each(['0 g', '0 0 0 rg'])('accepts explicit black (%s) with the same visible text', async color => {
+    const expected = await probeDocument('pdf',source(samplePdf([para])));
+    expect(expected.reason).toBe('extracted');
+    expect(await probeDocument('pdf', source(samplePdf([color+' '+para])))).toEqual(expected);
+  });
+
+  it('rejects transparent black text even if all other operators are supported', async () => {
+    const pdf=samplePdf([para,'/GS0 gs 0 g '+para],'/ExtGState << /GS0 << /Type /ExtGState /ca 0 /CA 0 >> >>');
+    expect(await probeDocument('pdf',source(pdf))).toEqual({reason:'pdf_objects'});
+  });
+
   it.each([
     ['graphics', para + ' 60 650 300 20 re S', 'pdf_objects'],
+    ['white text', '1 g '+para, 'pdf_objects'],
+    ['colored text', '0 0 1 rg '+para, 'pdf_objects'],
     ['invisible text', para.replace('12 Tf', '12 Tf 3 Tr'), 'pdf_objects'],
     ['columns', para + ' BT /F1 12 Tf 320 720 Td (A separate column) Tj ET', 'pdf_layout'],
     ['equation', para.replace('A native document', 'A = B'), 'pdf_layout'],

@@ -4,13 +4,13 @@ export const sampleContext:FileContext={source_resource_id:'5fc9971b-a472-530c-b
 export const sampleImage='998d9ecb-45d2-5624-a050-9cfcadf99ae6';
 
 /** A small PDF with real operators, fonts and page offsets. */
-export function samplePdf(streams: readonly string[]): Buffer {
+export function samplePdf(streams: readonly string[], pageResources = ''): Buffer {
  const nodes = [
   '<< /Type /Catalog /Pages 2 0 R >>',
   '<< /Type /Pages /Count ' + streams.length + ' /Kids [' + streams.map((_, i) => (4 + i * 2) + ' 0 R').join(' ') + '] >>',
   '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   ...streams.flatMap((stream, i) => [
-   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ' + (5 + i * 2) + ' 0 R >>',
+   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> '+pageResources+' >> /Contents ' + (5 + i * 2) + ' 0 R >>',
    '<< /Length ' + Buffer.byteLength(stream) + ' >>\nstream\n' + stream + '\nendstream',
   ]),
  ];

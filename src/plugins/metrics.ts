@@ -170,7 +170,7 @@ export class ApplicationMetrics implements TaskMetrics {
     if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 0) this.documentStages.observe({ stage }, elapsedSeconds);
   }
   recordDocumentProbe(reason: string) {
-    this.documentProbes.inc({ reason: known(reason, ['extracted', 'busy', 'size_limit', 'page_limit', 'pdf_layout',
+    this.documentProbes.inc({ reason: known(reason, ['extracted', 'busy', 'size_limit', 'content_limit', 'page_limit', 'pdf_layout',
       'pdf_objects', 'pdf_empty', 'pdf_read', 'storage_read', 'timeout', 'text_encoding', 'embedded_content']) });
   }
   setTaskWorkerCapacity(queue: string, capacity: number) {

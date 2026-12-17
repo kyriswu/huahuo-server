@@ -26,7 +26,11 @@ async function readPdf(data: Uint8Array) {
       const page = await pdf.getPage(number);
       if (page.rotate !== 0 || (await page.getAnnotations()).length) return { reason: 'pdf_layout' } as const;
       const operators = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
-      if (operators.fnArray.length > 20_000 || operators.fnArray.some(code => !textOperators.has(code)))
+      if (operators.fnArray.length > 20_000 || operators.fnArray.some((code, index) => {
+        if (textOperators.has(code)) return false;
+        const args = operators.argsArray[index];
+        return code !== OPS.setFillRGBColor || args?.length !== 1 || args[0] !== '#000000';
+      }))
         return { reason: 'pdf_objects' } as const;
       const { items } = await page.getTextContent({ disableNormalization: true });
       const lines = items.flatMap(item => 'str' in item && item.str.trim() ? [item] : []);
