@@ -109,7 +109,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
   });
   it('checks dedicated CPU pool grants for the ordinary local runtime roles', async () => {
-    const sql = await readFile('scripts/release/changes/20261216-document-single-pool/verify-db.sql', 'utf8');
+    const sql = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
       const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
@@ -434,7 +434,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     expect(label('run')).toBe(ownedRun);
     expect(label('purpose')).toBe('integration');
     expect(label('owner')).toBe(await realpath(process.cwd()));
-    const source = await readFile('scripts/release/changes/20261216-document-single-pool/verify-db.sql', 'utf8');
+    const source = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const recorderCodes = (await readFile('scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
