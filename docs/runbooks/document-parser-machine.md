@@ -4,21 +4,21 @@
 
 ## ACK CPU 按任务申请和回收
 
-测试环境的 Docling 使用独立的 `nodepool-docling-elastic`。Worker 通过 ACK 私网 API 在一个池内按需申请 0、1 或 2 台。首个待解析任务触发第一台。现有排队预测达到阈值时申请第二台。 [节点池配置](../../deploy/k8s/README.md#测试-cpu-节点池)
+测试环境的 Docling 使用一个专用节点池 `nodepool-docling-elastic`。Worker 通过 ACK 私网 API 按需申请 0–5 台。一个 StatefulSet 管理五个 Docling Pod，强制主机反亲和保证每台节点最多运行一个 Docling Pod。首个待解析任务触发第一台，排队预测达到阈值时继续申请节点。 [节点池配置](../../deploy/k8s/README.md#测试-cpu-节点池)
 
-各数据库角色使用同一组 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置。 `POOL_ID` 填写唯一 Docling 池 ID。 `ENDPOINTS` 填写两个不同的集群内 Service 地址，用逗号分隔。只在 Worker 开启 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。默认每个 Pod 可解析 2 份，和 `DOCLING_MAX_ACTIVE_JOBS` 一致。 [环境示例](../../deploy/k8s/config/common.env.example)
+各数据库角色使用同一组 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置。 `POOL_ID` 填写唯一 Docling 池 ID。 `ENDPOINTS` 填写 StatefulSet 五个 Pod 的固定集群内地址，用逗号分隔，地址数量即节点上限。只在 Worker 开启 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。默认每个 Pod 可解析 2 份，和 `DOCLING_MAX_ACTIVE_JOBS` 一致。 [环境示例](../../deploy/k8s/config/common.env.example)
 
 Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访问的 ACR 内网地址按摘要部署。
 
 | 配置位置 | 随环境注入的值 |
 | --- | --- |
 | 本环境的 `docling-cpu-runtime` Secret | 独立的 OSS 桶与授权、OSS 地域和内网地址、图片写入前缀、本环境的私网回调主机名。Docling 前缀与本环境 Server 的前缀加 `/resources` 对齐。使用临时凭据时一并注入 `ALIYUN_RAM_SECURITY_TOKEN`。缺少必填 Secret 键时 Kubernetes 不启动容器。 |
-| Docling Deployment | 集群、命名空间、节点池和镜像内网拉取地址按部署目标选定。CPU、内存以及 `DOCLING_WORKERS`、`DOCLING_THREADS`、`DOCLING_MAX_ACTIVE_JOBS`、`DOCLING_STARTUP_TIMEOUT_SECONDS` 按节点规格在部署时配置。 |
-| 内网 Server Worker | 调度目标使用本环境 Docling Service；回调使用本环境 Server 的私网 `API_SERVICE_BASE_URL`，主机名与 Docling 的回调白名单对齐。启用 ACK 调度时，地域、集群、节点池、并发和启停时限在 Worker 的部署配置中填写。 |
+| Docling StatefulSet | 集群、命名空间、节点池和镜像内网拉取地址按部署目标选定。CPU、内存以及 `DOCLING_WORKERS`、`DOCLING_THREADS`、`DOCLING_MAX_ACTIVE_JOBS`、`DOCLING_STARTUP_TIMEOUT_SECONDS` 按节点规格在部署时配置。 |
+| 内网 Server Worker | 调度目标使用本环境 Docling Pod 的固定 DNS 地址，回调使用本环境 Server 的私网 `API_SERVICE_BASE_URL`，主机名与 Docling 的回调白名单对齐。启用 ACK 调度时，地域、集群、节点池、并发和启停时限在 Worker 的部署配置中填写。 |
 
 文件大小、请求大小、最大页数和图片上传并发已有可选环境参数。使用现有默认值，只有业务文件限制或实际吞吐要求改变时调整。模型、字体和解析逻辑随镜像一起发布。 [运行参数模板](../../deploy/k8s/config/docling-cpu-runtime.env.example) · [部署清单](../../deploy/k8s/docling-cpu.yaml)
 
-每个 Docling Deployment 使用单副本和 `Recreate`，`/ready` 通过后接收任务。以 ClusterIP 提供解析接口，保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
+Docling StatefulSet 使用 `Parallel` 创建副本，由一个 Headless Service 提供每个 Pod 的稳定 DNS。Worker 只向 `/ready` 通过的 Pod 提交任务。保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
 
 API 创建需要文档解析的业务任务时，在同一事务登记到公共文档队列。Worker 每轮协调都能看到尚未领取的任务。领取后，节点分配记录在同一事务接替排队标记。等待扩容和模型就绪期间，解析任务让出 Worker 执行槽。远端 `/extract-async` 受理后，任务继续由原服务回调或查询。提交、解析、结果领取、取消确认和结果未知的请求都持有占用。文档占用清空且空闲窗口结束后，Worker 申请缩容。ACK 回读归零后显示「待命」。文档解析和语音转写可在「运行配置 → 处理节点」查看各自的队列和节点状态。
 
@@ -36,19 +36,19 @@ API 创建需要文档解析的业务任务时，在同一事务登记到公共�
 
 ### 部署和验收 Docling 池
 
-运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成两个 Deployment、Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。两个 Pod 指向同一个池，并通过主机级反亲和放在不同节点。两个 Service 保持各自的地址，查询、取消和结果领取都使用任务原来的接单地址。
+运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成一个 StatefulSet、一个 Headless Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。Pod 地址为 `docling-cpu-0.docling-cpu-headless.ns-applications.svc.cluster.local` 至序号 4，查询、取消和结果领取继续使用原接单 Pod 地址。全部 Pod 通过主机级反亲和分布在不同节点。
 
 启用测试 ACK 路由后，Worker 会先检查已授权原文件的轻量提取资格。UTF-8 TXT、Markdown 和高置信度单栏 PDF 可在现有任务里直接写回。轻量 PDF 逐页验证可见原生文字，支持显式纯黑填充，限制为 2 MiB、12 页、2 秒。超出预算或检查未通过的文件随后登记到 Docling 节点队列。PDF 发往 ACK Docling 时会开启区域 OCR，已有充分文字层的图片会跳过识别。
 
 指向本平台 OSS 的签名链接须通过 Resource 用户归属和原件版本校验。RAG 未显式给出 Resource ID 时可从本平台文件地址定位后认领。其他白名单链接在 Worker 选定路由后才登记 ACK 需求，已有 URI 解析节点优先处理。若只配置 ACK Docling，Worker 在记录远端提交前将链接下载到有大小和时间预算的临时文件，以 multipart 交给 Docling；每跳重新检查白名单和公网地址，结束后清理临时文件。文件级错误回执兼容 `input_index` 和 `index` 两种序号。
 
-后台当前 Pod 列表包括 Deployment 保留的 Pending 副本。调度节点为空表示尚未分配机器，显示的 CPU、内存申请量是 Pod 配置。实际节点数量由 ACK 节点池回读，池归零期间两个待调度副本可以一直存在。
+后台当前 Pod 列表包括 StatefulSet 保留的 Pending 副本。调度节点为空表示尚未分配机器，显示的 CPU、内存申请量是 Pod 配置。实际节点数量由 ACK 节点池回读，池归零期间五个待调度副本不会占用节点算力。
 
 查看 `document_lightweight_probe_total` 的判定原因，以及 `document_stage_duration_seconds` 的检查、节点受理、解析和发布阶段。节点申请和就绪时间仍由 ACK 协调器记录。配置线程前以目标节点 `/ready` 的架构信息和真实样本的墙钟时间为准。`pipeline_total` 累加了各页块的推理用时，各页块可以同时执行。
 
-托管 Worker 一次只协调这个物理池。第二台预留 180 秒用于申请、拉镜像和预热，能让队尾预计提前至少 30 秒，或已等待 180 秒且无空位时再申请。第一台会在第二台启动期间继续接单。两个端点都结算完且队列持续空闲 300 秒后整池归零。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
+托管 Worker 只协调这个节点池。每次新增节点预留 180 秒用于申请、拉镜像和预热，预测队尾至少提前 30 秒或已等待 180 秒且全池无空位时再申请，最多五台。现有就绪 Pod 在扩容期间继续接单。全部端点结算完且队列持续空闲 300 秒后整池归零。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
 
-归并已有环境时，在维护窗口暂停文档提交并结算旧分配。新版启动前核对双方 Service 的目标池、运行配置和迁移账本，避免旧配置进入新版。线上验收用单份和成批文档，分别核对一台和两台。通过 `document.ack.resize_requested`、两个 Pod 的节点与就绪状态和任务接单地址核对实际容量。队列清空后检查期望和实际容量都为 0。
+从旧 Deployment 切换时，先上线兼容旧地址的 Server 版本并确认队列与节点池归零。将新 StatefulSet 和 Headless Service 准备就绪，停旧副本，向四个数据库角色同步新地址，再启用五个新副本。确认业务使用新 Pod 地址后退役旧工作负载。更新镜像或分块参数时同样先结算任务并等池归零，将 StatefulSet 副本临时降为 0、更新模板后恢复为 5。通过 `document.ack.resize_requested`、Pod 的绑定节点、就绪状态与原接单地址验证实际容量。队列清空后核对期望和实际容量均为 0。
 
 2026-11-15 起，正式配置入口为 PostgreSQL + Admin「运行配置」。节点登记、业务参数、ENV 边界、API 与部署验收点以 [运行配置手册](runtime-configuration.md) 为准。旧 DOCUMENT_PARSER 环境项不再控制生产目标。
 

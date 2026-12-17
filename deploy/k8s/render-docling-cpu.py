@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render two independently addressed Docling Pods in the same test ACK pool."""
+"""Render the Docling StatefulSet for the test ACK pool."""
 
 import argparse
 import re
@@ -18,15 +18,7 @@ def main() -> None:
     pool_placeholder = "REPLACE_WITH_TEST_NODE_POOL_ID"
     if template.count(pool_placeholder) != 1:
         parser.error("Docling template must specify one node pool")
-    first = template.replace(pool_placeholder, args.node_pool)
-    second, renamed = re.subn(
-        r"(?m)^( +(?:name|app\.kubernetes\.io/name): )docling-cpu(-ingress)?$",
-        r"\g<1>docling-cpu-elastic\g<2>",
-        first,
-    )
-    if renamed != 7:
-        parser.error("Docling template names and selectors have changed")
-    sys.stdout.write(first + "---\n" + second)
+    sys.stdout.write(template.replace(pool_placeholder, args.node_pool))
 
 
 if __name__ == "__main__":

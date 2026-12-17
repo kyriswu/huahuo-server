@@ -9,6 +9,7 @@ import type { AckPoolWorkload } from './ack-pool-coordinator.js';
 import { AckNodePoolStore, type AckNodePoolState } from './ack-pool-store.js';
 import { elasticNodeDecision, estimateDocumentSeconds } from './document-node-scaling.js';
 import { documentAckNode } from './model.js';
+import type { AckNodePoolSize } from '../../integrations/funasr-compute/ack-node-pool.js';
 
 const pendingDocuments = `pending_document_node_id=$1 AND cancel_requested_at IS NULL
   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'cancel_requested')`;
@@ -95,25 +96,30 @@ export async function reserveReadyDocumentNode(store: DocumentAckNodePoolStore, 
 }
 
 export async function forecastElasticDocumentNode(store: DocumentAckNodePoolStore, tx: pg.PoolClient,
-  state: AckNodePoolState, queueLimit: number, now: number) {
-  if (!state.startedAt) return false;
+  state: AckNodePoolState, queueLimit: number, now: number, desiredNodes: AckNodePoolSize) {
+  const startedAt = state.startedAt;
+  if (!startedAt || desiredNodes === 0) return false;
   const { startupEstimateMs, concurrency, minimumSavingsMs } = store.config;
   const waiting = await store.waiting(tx, queueLimit);
   if (!waiting.length) return false;
-  const [readyEndpoint] = store.readyEndpoints(state, now);
-  const endpoint = readyEndpoint ?? store.config.endpoints[0];
-  const reservations = readyEndpoint ? await store.reserved(tx, endpoint.nodeId) : [];
-  const warming = readyEndpoint ? 0 : Math.max(5000, startupEstimateMs - (now - state.startedAt.getTime()));
-  const primarySlotsMs = Array.from({ length: concurrency }, (_, index) => {
-    const reservation = reservations[index];
-    if (!reservation) return warming;
+  const endpoints = store.readyEndpoints(state, now).slice(0, desiredNodes);
+  const reservations = await Promise.all(endpoints.map(endpoint => store.reserved(tx, endpoint.nodeId)));
+  const currentSlotsMs = reservations.flatMap(active => Array.from({ length: concurrency }, (_, index) => {
+    const reservation = active[index];
+    if (!reservation) return 0;
     const durationMs = (Number(reservation.estimateSeconds) || estimateDocumentSeconds()) * 1000;
-    return Math.max(warming, 5000, durationMs - (now - reservation.createdAt.getTime()));
-  });
-  const oldestWaitMs = readyEndpoint && state.readyAt && reservations.length === concurrency
+    return Math.max(5000, durationMs - (now - reservation.createdAt.getTime()));
+  }));
+  // Requested nodes that are still starting contribute their estimated future slots.
+  for (let node = endpoints.length; node < desiredNodes; node++) {
+    const warming = node === 0 ? Math.max(5000, startupEstimateMs - (now - startedAt.getTime())) : startupEstimateMs;
+    currentSlotsMs.push(...Array<number>(concurrency).fill(warming));
+  }
+  const full = endpoints.length === desiredNodes && reservations.every(active => active.length >= concurrency);
+  const oldestWaitMs = full && state.readyAt
     ? now - Math.max(state.readyAt.getTime(), waiting[0]!.createdAt.getTime()) : 0;
   return elasticNodeDecision({ queueMs: waiting.map(item => estimateDocumentSeconds(item.sizeBytes) * 1000),
-    primarySlotsMs, concurrency, startupEstimateMs, minimumSavingsMs, oldestWaitMs }).scale;
+    currentSlotsMs, concurrency, startupEstimateMs, minimumSavingsMs, oldestWaitMs }).scale;
 }
 
 export function documentAckWorkload(pool: pg.Pool, config: AppConfig, ack: DocumentAckConfig,
@@ -127,8 +133,9 @@ export function documentAckWorkload(pool: pg.Pool, config: AppConfig, ack: Docum
   return {
     name: 'document', store, startupTimeoutMs: coordination.startupTimeoutMs,
     expansion: {
+      maxNodes: ack.maxNodes,
       retryMs: ack.startupEstimateMs,
-      needed: (client, state, now) => forecastElasticDocumentNode(store, client, state, config.processingNodes.coordination.maxPending, now),
+      needed: (client, state, now, desiredNodes) => forecastElasticDocumentNode(store, client, state, config.processingNodes.coordination.maxPending, now, desiredNodes),
     },
     readCapacity: async signal => {
       const checks = await Promise.all(ack.endpoints.map(async endpoint => {

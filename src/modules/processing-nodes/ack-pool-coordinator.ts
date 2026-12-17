@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { PoolClient as PgPoolClient } from 'pg';
 import {
-  AckNodePoolError, type AckNodePool, type AckNodePoolSize, type AckNodePoolSnapshot,
+  AckNodePoolError, type AckNodePool, type AckNodePoolMaxSize, type AckNodePoolSize, type AckNodePoolSnapshot,
 } from '../../integrations/funasr-compute/ack-node-pool.js';
 import type { AckComputeObservation } from './compute-status.js';
 import type { AckNodePoolState, AckNodePoolStore, AckWorkload } from './ack-pool-store.js';
@@ -17,8 +17,9 @@ export interface AckPoolWorkload {
   readCapacity(signal?: AbortSignal): Promise<number | { slotsPerEndpoint: number; endpointIds: string[] } | null>;
   startupTimeoutMs: number;
   expansion?: {
+    maxNodes: AckNodePoolMaxSize;
     retryMs: number;
-    needed(client: PgPoolClient, state: AckNodePoolState, now: number): Promise<boolean>;
+    needed(client: PgPoolClient, state: AckNodePoolState, now: number, desiredNodes: AckNodePoolSize): Promise<boolean>;
   };
   report?(observation: AckComputeObservation): Promise<void>;
 }
@@ -55,8 +56,8 @@ export class AckNodePoolCoordinator {
       const resize = async (size: AckNodePoolSize) => {
         signal?.throwIfAborted();
         const requestedAt = new Date(this.now());
-        // A request for a second node leaves the existing endpoint admissible.
-        await update({ ...(size === 2 ? {} : cold), desiredOperation: size, operationAt: requestedAt,
+        // Expanding the pool leaves the existing ready endpoints admissible.
+        await update({ ...(size > 1 ? {} : cold), desiredOperation: size, operationAt: requestedAt,
           operationAccepted: false, ...(size > 0 ? { startedAt: state.startedAt ?? requestedAt } : {}) });
         try { await this.pool.setDesiredSize(size, signal); }
         catch (error) { this.logFailure(size === 0 ? 'scale_down' : 'scale_up', error, signal); return; }
@@ -96,10 +97,10 @@ export class AckNodePoolCoordinator {
         }
         const waiting = state.desiredOperation !== null && !operationMatches
           && (state.operationAccepted || this.now() - state.operationAt!.getTime() < operationVisibilityMs);
-        const waitingForSecond = expansion && (state.desiredOperation === 2 || desiredSize === 2);
+        const waitingForExpansion = expansion && ((state.desiredOperation ?? 0) > 1 || desiredSize > 1);
         const partial = expansion && active && totalNodes > 0 && totalNodes < desiredSize;
         if (waiting || !settled && !partial) {
-          const canUseExisting = waitingForSecond && totalNodes <= desiredSize && state.desiredOperation !== 0;
+          const canUseExisting = waitingForExpansion && totalNodes <= desiredSize && state.desiredOperation !== 0;
           const observation = await this.readiness(state, canUseExisting ? totalNodes : 0, signal);
           if (observation) await update(observation);
           this.checkShutdownTimeout(state);
@@ -110,7 +111,7 @@ export class AckNodePoolCoordinator {
           return;
         }
 
-        const coolingDown = state.desiredOperation === 2 && !operationMatches
+        const coolingDown = state.desiredOperation !== null && state.desiredOperation > 1 && !operationMatches
           && this.now() - state.operationAt!.getTime() < (expansion?.retryMs ?? 0);
         if (state.desiredOperation !== null && !coolingDown) await update(noOperation);
         if (settled && desiredSize === 0) {
@@ -131,8 +132,10 @@ export class AckNodePoolCoordinator {
         counts = await store.counts(client);
         if (busy()) {
           if (state.idleSince) await update({ idleSince: null });
-          if (expansion && settled && desiredSize === 1 && counts.queued && !coolingDown
-            && await expansion.needed(client, state, this.now())) await resize(2);
+          if (expansion && settled && desiredSize < expansion.maxNodes && counts.queued && !coolingDown
+            && await expansion.needed(client, state, this.now(), desiredSize)) {
+            await resize((desiredSize + 1) as AckNodePoolSize);
+          }
           return;
         }
         if (!state.idleSince) await update({ idleSince: new Date(this.now()) });

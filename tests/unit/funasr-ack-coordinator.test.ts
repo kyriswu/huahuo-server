@@ -251,7 +251,7 @@ describe('Docling ACK pool with two endpoints', () => {
     const workload = {
       name: 'document' as const,
       readCapacity: async () => ({ slotsPerEndpoint: 2, endpointIds: ['available'] }),
-      expansion: { retryMs: 180_000, needed: async () => true },
+      expansion: { maxNodes: 2 as const, retryMs: 180_000, needed: async () => true },
     };
     f.pool.setDesiredSize.mockRejectedValueOnce(new Error('no capacity'));
     await Promise.all([f.coordinator(workload).collect(), f.coordinator(workload).collect()]);
@@ -274,7 +274,7 @@ describe('Docling ACK pool with two endpoints', () => {
     const coordinator = f.coordinator({
       name: 'document',
       readCapacity: async () => ({ slotsPerEndpoint: 2, endpointIds: ['available'] }),
-      expansion: { retryMs: 180_000, needed: async () => false },
+      expansion: { maxNodes: 2, retryMs: 180_000, needed: async () => false },
     });
     await coordinator.collect();
     expect(f.state()).toMatchObject({ maxConcurrency: 2, idleSince: null });
@@ -294,5 +294,48 @@ describe('Docling ACK pool with two endpoints', () => {
     f.finishResize();
     await coordinator.collect();
     expect(f.pool.setDesiredSize.mock.calls).toEqual([[0, undefined], [1, undefined]]);
+  });
+});
+
+describe('Docling ACK pool with five Pod identities', () => {
+  it('expands one pool to five nodes while retaining existing slots and reclaims it after the last task', async () => {
+    const f = fixture(60_000);
+    const endpoints: string[] = [];
+    const coordinator = f.coordinator({
+      name: 'document',
+      readCapacity: async () => ({ slotsPerEndpoint: 2, endpointIds: [...endpoints] }),
+      expansion: { maxNodes: 5, retryMs: 180_000, needed: async () => true },
+    });
+    f.tasks.queued = 50;
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined]]);
+    for (let nodes = 1; nodes <= 5; nodes++) {
+      f.finishResize();
+      endpoints.push(`docling-pod-${nodes - 1}`);
+      await coordinator.collect();
+      expect(f.state().maxConcurrency).toBe(nodes * 2);
+      expect(f.state().documentReadiness?.endpointIds).toEqual(endpoints);
+      if (nodes < 5) {
+        expect(f.pool.setDesiredSize.mock.lastCall).toEqual([nodes + 1, undefined]);
+        await coordinator.collect();
+        expect(f.state().maxConcurrency).toBe(nodes * 2);
+      }
+      expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(Math.min(nodes + 1, 5));
+    }
+    expect(f.pool.setDesiredSize.mock.calls.map(([size]) => size)).toEqual([1, 2, 3, 4, 5]);
+    f.tasks.queued = 0;
+    f.tasks.active = 1;
+    f.advance(600_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(5);
+    f.tasks.active = 0;
+    await coordinator.collect();
+    f.advance(300_000);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls.map(([size]) => size)).toEqual([1, 2, 3, 4, 5, 0]);
+    expect(f.state().documentReadiness).toBeUndefined();
+    f.finishResize();
+    await coordinator.collect();
+    expect(f.state()).toMatchObject({ startedAt: null, idleSince: null, desiredOperation: null });
   });
 });

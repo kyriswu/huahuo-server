@@ -15,7 +15,7 @@ const workloadLabel = 'app.kubernetes.io/name';
 const podLimit = 50;
 const usagePath = `/apis/metrics.k8s.io/v1beta1/namespaces/${namespace}/pods`;
 const workloads = {
-  'document-parser/pods': { labels: ['docling-cpu', 'docling-cpu-elastic'], container: 'docling' },
+  'document-parser/pods': { labels: ['docling-cpu', 'docling-cpu-elastic', 'docling-cpu-worker'], container: 'docling' },
   'asr/cpu-pods': { labels: ['funasr-cpu'], container: 'funasr' },
 } as const;
 type Workload = (typeof workloads)[keyof typeof workloads];

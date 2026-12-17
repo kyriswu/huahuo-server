@@ -1,20 +1,20 @@
-# 两个 Docling 工作负载使用同一测试节点池。由 render-docling-cpu.py 渲染。
+# 同一个测试节点池最多承载五个具有稳定地址的 Docling Pod。
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: docling-cpu
   namespace: ns-applications
 spec:
-  replicas: 1
-  strategy:
-    type: Recreate
+  serviceName: docling-cpu-headless
+  replicas: 5
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
-      app.kubernetes.io/name: docling-cpu
+      app.kubernetes.io/name: docling-cpu-worker
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: docling-cpu
+        app.kubernetes.io/name: docling-cpu-worker
         huahuo.io/api-trusted: "true"
     spec:
       serviceAccountName: sa-huahuo-server
@@ -35,7 +35,7 @@ spec:
                 matchExpressions:
                   - key: app.kubernetes.io/name
                     operator: In
-                    values: [docling-cpu, docling-cpu-elastic]
+                    values: [docling-cpu-worker, docling-cpu, docling-cpu-elastic]
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -48,7 +48,7 @@ spec:
           emptyDir: {}
       containers:
         - name: docling
-          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:f6e05a120003615d7f2ea9bade08703068683bbe212172193e93091000532edd
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:cdd023f05857d9d911c147f7524a838f1fac9652ae09a3597dd6659fa766e83d
           envFrom:
             - secretRef:
                 name: docling-cpu-runtime
@@ -124,12 +124,13 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: docling-cpu
+  name: docling-cpu-headless
   namespace: ns-applications
 spec:
-  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
   selector:
-    app.kubernetes.io/name: docling-cpu
+    app.kubernetes.io/name: docling-cpu-worker
   ports:
     - name: http
       port: 8000
@@ -138,12 +139,12 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: docling-cpu-ingress
+  name: docling-cpu-worker-ingress
   namespace: ns-applications
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: docling-cpu
+      app.kubernetes.io/name: docling-cpu-worker
   policyTypes: [Ingress]
   ingress:
     - from:

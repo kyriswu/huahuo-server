@@ -1,24 +1,34 @@
 {
   "version": 1,
-  "id": "20261217-chat-document-index",
-  "baseRevision": "2c6214ef10cbacb6843568b93737e77d8a2f6d63",
+  "id": "20261217-docling-five-nodes",
+  "baseRevision": "9024c2fa46cb12c0ce1d98580cc147b12882c2c5",
   "services": [
     "worker",
+    "scheduler",
     "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261217-chat-document-index/verify-db.sql",
+    "migrations": [
+      "0062_document_ack_five_nodes.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261217-docling-five-nodes/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-node-pool-store.test.ts"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "复用正式资产正文、索引和独立聊天附件表，无业务数据迁移。"
+      "reason": "只放宽原节点数量和就绪地址数的检查约束，保留当前队列、分配和回执。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/modules/runtime-settings/registry.ts"]
+    "reviewedFiles": [
+      "src/config/document-ack.ts",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/docling-cpu.yaml"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +43,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 将首页文档全文送入现有资产索引，API 恢复其授权检索和显式资产读取，Admin 同步正文长度配置说明。聊天附件仅提取并保存正文。",
-    "steps": "按现有顺序更新 Worker、API 与 Admin。验证同一长文件从两个入口处理后的索引边界和查询结果。",
-    "recovery": "按现有镜像恢复流程操作。当前资产正文、附件正文与索引结构均沿用现有版本。"
+    "impact": "Docling 使用唯一的 ACK 节点池，支持最多五个固定 Pod 地址和五台按需节点。每台节点最多一个 Docling Pod。FunASR 保留单节点上限。",
+    "steps": "先按原两端点环境滚动发布兼容版本和放宽约束的迁移。确认四个数据库角色运行新版后，在测试文档池任务全部结算、实际节点为零时切换到单个 StatefulSet 与 Headless Service，更新四角色的端点配置并重新加载。验证接单地址、节点绑定、资源显示和回收后退役旧工作负载。",
+    "recovery": "迁移保持旧节点数量和旧两地址兼容。切换前保留旧工作负载和 Service 的配置。如新端点验证失败，在池空闲时恢复旧端点配置及原副本，继续使用同一个节点池。"
   },
   "smoke": "authenticated"
 }

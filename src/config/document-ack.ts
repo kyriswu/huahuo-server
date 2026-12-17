@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { AckNodePoolMaxSize } from '../integrations/funasr-compute/ack-node-pool.js';
 
 export interface DocumentAckEndpoint {
   nodeId: string;
@@ -10,7 +11,8 @@ export interface DocumentAckConfig {
   regionId: string;
   clusterId: string;
   nodePoolId: string;
-  endpoints: readonly [DocumentAckEndpoint, DocumentAckEndpoint];
+  endpoints: readonly [DocumentAckEndpoint, DocumentAckEndpoint, ...DocumentAckEndpoint[]];
+  maxNodes: AckNodePoolMaxSize;
   concurrency: number;
   idleSeconds: number;
   startupSeconds: number;
@@ -21,7 +23,7 @@ export interface DocumentAckConfig {
 export function documentAckOrigin(value: string): string {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash
-    || !/^[a-z0-9-]+\.[a-z0-9-]+\.svc(?:\.cluster\.local)?$/u.test(url.hostname)) {
+    || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)?\.[a-z0-9-]+\.svc(?:\.cluster\.local)?$/u.test(url.hostname)) {
     throw new Error('INVALID_CONFIG:PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS');
   }
   return url.origin;
@@ -52,23 +54,25 @@ export function loadDocumentAckConfig(env: Readonly<Record<string, string | unde
     const hash = createHash('sha256').update(JSON.stringify(['document-ack', regionId, clusterId, identity])).digest('hex');
     return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
   };
-  const serviceName = (origin: string) => new URL(origin).hostname.replace(/\.cluster\.local$/u, '');
+  const endpointName = (origin: string) => new URL(origin).hostname.replace(/\.cluster\.local$/u, '');
   const urls = get('ENDPOINTS').split(',');
-  if (urls.length !== 2) return invalid('ENDPOINTS');
-  const [first, second] = urls as [string, string];
+  if (urls.length < 2 || urls.length > 5) return invalid('ENDPOINTS');
   const endpoint = (url: string) => {
     const baseUrl = documentAckOrigin(url.trim());
-    return { nodeId: endpointId(serviceName(baseUrl)), baseUrl };
+    return { nodeId: endpointId(endpointName(baseUrl)), baseUrl };
   };
-  let endpoints: DocumentAckConfig['endpoints'];
-  try { endpoints = [endpoint(first), endpoint(second)]; } catch { return invalid('ENDPOINTS'); }
-  if (endpoints[0].nodeId === endpoints[1].nodeId) return invalid('ENDPOINTS');
+  let parsed: DocumentAckEndpoint[];
+  try { parsed = urls.map(endpoint); } catch { return invalid('ENDPOINTS'); }
+  const [first, second, ...rest] = parsed;
+  if (!first || !second || new Set(parsed.map(item => item.nodeId)).size !== urls.length) return invalid('ENDPOINTS');
+  const endpoints: DocumentAckConfig['endpoints'] = [first, second, ...rest];
 
   const startupSeconds = number('STARTUP_SECONDS', 900, 10, 3600);
   const startupEstimateMs = number('NODE_STARTUP_ESTIMATE_SECONDS', 180, 10, 3600) * 1000;
   if (startupEstimateMs > startupSeconds * 1000) return invalid('NODE_STARTUP_ESTIMATE_SECONDS');
   return {
-    queueId: endpointId('queue'), regionId, clusterId, nodePoolId, endpoints, startupSeconds, startupEstimateMs,
+    queueId: endpointId('queue'), regionId, clusterId, nodePoolId, endpoints, maxNodes: endpoints.length as AckNodePoolMaxSize,
+    startupSeconds, startupEstimateMs,
     concurrency: number('CONCURRENCY', 2, 1, 16), idleSeconds: number('IDLE_SECONDS', 300, 1, 3600),
     minimumSavingsMs: number('ELASTIC_MIN_SAVINGS_SECONDS', 30, 1, 3600) * 1000,
   };

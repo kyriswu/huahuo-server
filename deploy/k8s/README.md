@@ -91,7 +91,7 @@ done
 
 ## 文档解析 Pod 的后台视图
 
-Admin 通过独立 ServiceAccount 读取当前命名空间的 Pod 列表和单个 Pod 的用量指标。接口返回两个 Docling 工作负载的实际节点池、状态和资源。Metrics API 没有数据时，页面仍显示调度状态、申请量和上限。
+Admin 通过独立 ServiceAccount 读取当前命名空间的 Pod 列表和单个 Pod 的用量指标。接口返回 Docling StatefulSet 的 Pod 实际节点池、状态和资源，并兼容切换期间的旧工作负载。Metrics API 没有数据时，页面仍显示调度状态、申请量和上限。
 
 已有集群首次启用时，先把 Admin Deployment 的 ServiceAccount 和卷配置同步到受保护的 `main` 发布入口。该入口会用自己的清单核对实际 ServiceAccount。应用 `manifests/admin-pod-reader.yaml` 并为新 ServiceAccount 配好已有的 ACR 镜像拉取权限后，合并 ServiceAccount 和投射卷到现有 Admin Deployment。操作保留实际镜像及其他配置，完成后再触发仅换镜像的发布。
 
@@ -113,12 +113,12 @@ patch=$("${K[@]}" create --dry-run=client -f "$ROOT/admin.yaml" -o json | jq -ce
 
 ## 测试 CPU 节点池
 
-测试集群为 Docling 和 FunASR 各配置一个独立按量 CPU 池。Worker 按各自队列更新期望值。Docling 池为 0、1、2 台，FunASR 池为 0、1 台。ACK 自身的自动伸缩关闭。空闲窗口默认 300 秒，归零时 Pod 等待节点调度。
+测试集群为 Docling 和 FunASR 各配置一个独立按量 CPU 池。Worker 按各自队列更新期望值。Docling 池为 0–5 台，FunASR 池为 0–1 台。ACK 自身的自动伸缩关闭。空闲窗口默认 300 秒，归零时 Pod 等待节点调度。
 
 | 配置位置 | 部署值 |
 | --- | --- |
 | FunASR | `nodepool-funasr-elastic` 的 ID 填入 Deployment 的节点选择器及 `FUNASR_ACK_NODE_POOL_ID`。沿用 `huahuo.io/compute=funasr-cpu:NoSchedule`。ACK CPU 直连和 ACS 回退使用同一个内网 Service。 |
-| Docling | `nodepool-docling-elastic` 的 ID 填入 `PROCESSING_NODE_DOCUMENT_ACK_POOL_ID`，同时传给 `render-docling-cpu.py --node-pool`。两个 Service 都写入 `PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS`。 |
+| Docling | `nodepool-docling-elastic` 的 ID 填入 `PROCESSING_NODE_DOCUMENT_ACK_POOL_ID`，同时传给 `render-docling-cpu.py --node-pool`。一个 StatefulSet 通过 Headless Service 提供五个固定 Pod 地址，写入 `PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS`。每台 Node 最多承载一个 Docling Pod。 |
 
 部署前核对 Worker 已有 RAM 身份有两座池的查询和伸缩权限。测试时分别从零提交音频和文档，验证各自独立启动。 [FunASR 清单](funasr-cpu.yaml) · [Worker 配置](config/worker.env.example) · [Docling 部署](../../docs/runbooks/document-parser-machine.md)
 
