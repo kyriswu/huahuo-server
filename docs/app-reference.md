@@ -1,3 +1,17 @@
+## 后台任务一致性（2026-12-18）
+
+本地 App `924b1fb` 工作区干净。核对实际消费者。
+
+| 文件 | 当前行为 | SHA-256 |
+| --- | --- | --- |
+| `lib/features/home/data/cd_content_asset_repository.dart` | 解析 `cancel_requested` 为待完成状态，通过 `GET /api/v1/tasks/{taskId}` 查询，并按服务端动作重试。 | `54208ea892ffbb47235a51aa0e3374dc4cba56aed9113673cb591db79423` |
+| `lib/features/device/data/cd_voiceprint_repository.dart` | 通过通用任务查询接口读取声纹状态，处理 `cancel_requested`。 | `60869d70827136861424d75e7d17596b1a2127fc4f8b36f13a208fc223be308e` |
+| `lib/features/cd_record_card/data/cd_recorder_bindings_repository.dart` | 使用原绑定 ID 调用 DELETE，验证返回相同 ID 和 UTC 格式的 `unboundAt`。 | `618b0575322f1accd7828db13ed5591ce8ee084dbf9811dd5beabe5c9fcf5af9` |
+
+服务器重复取消保持既有待完成状态，直到权威恢复路径确认取消。状态枚举、任务标识、响应字段及轮询方式兼容当前 App。绑定更新时间和解绑时间按已有数据库记录及当前数据库时间推进，仍返回 UTC 格式。详见[后台任务一致性验收](acceptance/queue-consistency-20261218.md)。
+
+同步远端 Server 后，另只读核对 App 跟踪分支 `origin/main@964f5e3` 与 `origin/release/voiceprint-enrollment-quality@fe5544f`。主分支资产任务消费者 SHA-256 为 `cbd42870db83de442e963f6e1107a96ac98c344ec9fbc4ede1e597efef0db853`，继续处理 `cancel_requested` 和 `retryActions`。声纹发布分支仓库文件 SHA-256 为 `689f25522e7fd4f600fb79f0af27448a61136c672ead549f49ec0f16867143a3`，通过原任务查询接口识别细分质量错误及取消状态。本地 App 工作树仍为 `924b1fb`，保持干净。
+
 ## 声纹录入质量检测（2026-12-18）
 
 核对 App `origin/main@3bf1a3d` 后，在 `release/voiceprint-enrollment-quality` 分支同步调整 `lib/features/device/presentation/cd_voiceprint_recording_page.dart` 与 `lib/features/device/data/cd_voiceprint_repository.dart`。录制仍通过共享上传服务获取 `resourceId`，新增和替换分别调用现有声纹录入接口。App 10 秒后允许结束，14 秒自动停止，再查询 `GET /api/v1/tasks/:taskId`，按后端录音错误码反馈重录原因。首次录入成功后经用户确认调用现有 `PATCH /api/v1/voiceprints/settings`，开关请求失败也保留已确认的录入结果。质量观测数据留在后端日志。[联调契约](acceptance/voiceprint-milvus.md#app-录入质量与提示2026-12-18)
