@@ -5,7 +5,7 @@ import { Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
-import { migrate } from '../../src/db/migrate.js';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { ProcessingNodeJobs } from '../../src/modules/processing-nodes/jobs.js';
@@ -21,45 +21,49 @@ if (!database || !/^huahuo_test_[a-z0-9_]+$/u.test(new URL(database).pathname.sl
   || new URL(database).hostname !== '127.0.0.1' || !redisUrl || new URL(redisUrl).hostname !== '127.0.0.1'
   || Number(new URL(redisUrl).pathname.slice(1)) < 10) throw new Error('ISOLATED_DEPENDENCIES_REQUIRED');
 const env = { APP_ENV: 'test', LOG_LEVEL: 'silent', REDIS_CACHE_URL: process.env.REDIS_CACHE_URL, REDIS_QUEUE_URL: redisUrl };
-const migrationConfig = loadConfig('migrate', { DATABASE_URL: database });
-const root = poolFor(migrationConfig);
-const schedulerPool = poolFor(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
-const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
-const workerPool = poolFor(workerConfig);
-const engine = createTestTaskEngine(workerPool, 15000);
-const asrEngine = createTestTaskEngine(workerPool, 15000, { asr: { execute: async attempt => attempt.task.kind === funAsrTaskKind } });
-let publisher: QueuePublisher, scheduler: TaskScheduler, second: TaskScheduler, prefix: string;
-const taskIds: string[] = [], workers: Worker[] = [], connections: Redis[] = [];
-
-const taskUser = randomUUID(), taskWorkspace = randomUUID();
-beforeAll(async () => {
-  await migrate(migrationConfig);
+const databases=isolatedDatabaseFixture('repair');
+let fixtureDatabase:ReturnType<typeof databases.open>;
+let root:ReturnType<typeof poolFor>,schedulerPool:ReturnType<typeof poolFor>,workerPool:ReturnType<typeof poolFor>;
+let workerConfig:ReturnType<typeof loadConfig>;
+let engine:ReturnType<typeof createTestTaskEngine>,asrEngine:ReturnType<typeof createTestTaskEngine>;
+let publisher:QueuePublisher,scheduler:TaskScheduler,second:TaskScheduler,prefix:string;
+const workers:Worker[]=[],connections:Redis[]=[];
+const taskUser=randomUUID(),taskWorkspace=randomUUID();
+beforeAll(()=>databases.prepare(),30_000);
+beforeEach(async()=>{
+  fixtureDatabase=databases.open();
+  root=poolFor(loadConfig('migrate',{DATABASE_URL:fixtureDatabase.url('MIGRATION')}));
+  schedulerPool=poolFor(loadConfig('scheduler',{...env,DATABASE_URL:fixtureDatabase.url('SCHEDULER')}));
+  workerConfig=loadConfig('worker',{...env,DATABASE_URL:fixtureDatabase.url('WORKER')});
+  workerPool=poolFor(workerConfig);
+  engine=createTestTaskEngine(workerPool,15000);
+  asrEngine=createTestTaskEngine(workerPool,15000,{asr:{execute:async attempt=>attempt.task.kind===funAsrTaskKind}});
   await insertFixtureUser(root,taskUser);
   await root.query("INSERT INTO workspaces(id,user_id,display_name,bootstrap_receipt_id) VALUES($1,$2,'delivery fixture',$3)",
     [taskWorkspace,taskUser,randomUUID()]);
-});
-beforeEach(() => {
-  prefix = 'delivery-repair-' + randomUUID();
-  publisher = new QueuePublisher(loadConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, REDIS_KEY_PREFIX: prefix }));
-  scheduler = createTaskScheduler(schedulerPool, publisher);
-  second = createTaskScheduler(schedulerPool, publisher);
-});
-afterEach(async () => {
-  await Promise.all(workers.splice(0).map(worker => worker.close(true)));
-  connections.splice(0).forEach(connection => connection.disconnect());
-  await publisher.close();
-  for (const table of ['task_outbox', 'task_attempts', 'task_events', 'task_results']) {
-    await root.query(`DELETE FROM ${table} WHERE task_id=ANY($1::uuid[])`, [taskIds]);
+  prefix='delivery-repair-'+randomUUID();
+  publisher=new QueuePublisher(loadConfig('scheduler',{...env,DATABASE_URL:fixtureDatabase.url('SCHEDULER'),REDIS_KEY_PREFIX:prefix}));
+  scheduler=createTaskScheduler(schedulerPool,publisher);
+  second=createTaskScheduler(schedulerPool,publisher);
+  await publisher.queues.get('maintenance')!.waitUntilReady();
+},15_000);
+afterEach(async()=>{
+  try {
+    await Promise.all(workers.splice(0).map(consumer=>consumer.close(true)));
+  } finally {
+    connections.splice(0).forEach(connection=>connection.disconnect());
+    try {await publisher?.close();}
+    finally{
+      try{await Promise.all([root?.end(),schedulerPool?.end(),workerPool?.end()]);}
+      finally{fixtureDatabase?.close();}
+    }
   }
-  await root.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])', [taskIds]);
-  await root.query('DELETE FROM task_inputs WHERE id=ANY($1::uuid[])', [taskIds]);
-  taskIds.length = 0;
-});
-afterAll(() => Promise.all([root.end(), schedulerPool.end(), workerPool.end()]));
+},20_000);
+afterAll(()=>databases.close(),15_000);
 
 async function task(withIntent = true, kind = 'demo.digest') {
-  const id = randomUUID(); taskIds.push(id);
-  // Give this fixture priority over unrelated tasks in the shared isolated DB.
+  const id = randomUUID();
+  // A fixture task is deliberately due, independently of wall-clock adjustments.
   const scoped = kind === 'demo.digest';
   if (scoped) await root.query("INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,'delivery fixture')", [id,taskUser,taskWorkspace]);
   await root.query(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at,available_at,user_id,workspace_id,input_id)
@@ -74,7 +78,6 @@ async function task(withIntent = true, kind = 'demo.digest') {
 
 async function pendingMaintenanceTasks(count: number) {
   const ids = Array.from({ length: count }, () => randomUUID());
-  taskIds.push(...ids);
   await root.query(`WITH created AS (
     INSERT INTO tasks(id,kind,queue,state,trace_id,available_at)
     SELECT id,'processing.node-start','maintenance','queued',id::text,'1899-01-01'
@@ -85,9 +88,9 @@ async function pendingMaintenanceTasks(count: number) {
 }
 
 async function asrTask() {
-  const id = randomUUID(); taskIds.push(id);
-  await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at,max_attempts,external_reference)
-    VALUES($1,$2,$3,'indexing','queued',$4,'1900-01-01',1,$5)`,
+  const id = randomUUID();
+  await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,created_at,available_at,max_attempts,external_reference)
+    VALUES($1,$2,$3,'indexing','queued',$4,'1900-01-01','1900-01-01',1,$5)`,
   [id, randomUUID(), funAsrTaskKind, randomUUID(), funAsrTaskReference(id)]);
   return id;
 }
@@ -102,8 +105,7 @@ async function sent(delivery: Delivery) {
 async function repair(id: string) {
   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE task_id=$1 AND status='sent'", [id]);
   await Promise.all([scheduler.recover(), second.recover()]);
-  // Repair assigns the current time, which can put this fixture behind work from
-  // other files in the shared integration database. Make this intent due first.
+  // The repair uses the database clock. Explicitly make this test delivery due.
   await root.query("UPDATE task_outbox SET available_at='-infinity' WHERE task_id=$1 AND status='pending'", [id]);
 }
 async function dispatch(id: string) {
@@ -225,26 +227,32 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     // Advance only the retry deadline. No delivery repair or Redis completion of the old job.
     if (step === 'retry') {
       expect(next.status).toBe('pending');
-      await root.query("UPDATE task_outbox SET available_at=now() WHERE id=$1", [next.id]);
-      await root.query("UPDATE tasks SET available_at=now() WHERE id=$1", [id]);
+      await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE id=$1", [next.id]);
+      await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1", [id]);
     }
-    await Promise.all([scheduler.dispatch(), second.dispatch()]);
+    // Continuations scheduled for the current database time can briefly become future after a clock rollback.
+    await vi.waitFor(async()=>{
+      await Promise.all([scheduler.dispatch(),second.dispatch()]);
+      expect((await deliveries(id)).find(delivery=>delivery.id===next.id)?.status).toBe('sent');
+    },{timeout:5000,interval:50});
     expect(await previous!.getState()).toBe('active');
     const nextToken = randomUUID(), job = await worker.getNextJob(nextToken, { block: false });
     expect(job?.id).toBe(next.id);
-    const claims = await Promise.all([engine.claim(id, randomUUID()), engine.claim(id, randomUUID())]);
-    expect(claims.filter(Boolean)).toHaveLength(1);
-    expect(await engine.finish(claims.find(attempt => attempt !== null)!, 'fixture', 0)).toBe(true);
+    const claims = await vi.waitFor(async()=>{
+      const claims=await Promise.all([engine.claim(id,randomUUID()),engine.claim(id,randomUUID())]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      return claims;
+    },{timeout:5000,interval:50});
+    expect(await engine.finish(claims.find(attempt=>attempt!==null)!, 'fixture', 0)).toBe(true);
     await job!.moveToCompleted(null, nextToken, false);
     await previous!.moveToCompleted(null, token, false);
     expect((await root.query('SELECT count(*)::int AS n FROM task_results WHERE task_id=$1', [id])).rows[0].n).toBe(1);
   });
 
   it('dispatches new work before older deliveries just rearmed by concurrent repair', async () => {
-    const oldTasks = (await root.query<{ id: string }>(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at)
-      SELECT gen_random_uuid(),'processing.node-start','indexing','queued',gen_random_uuid()::text,'1900-01-01'
+    const oldTasks = (await root.query<{ id: string }>(`INSERT INTO tasks(id,kind,queue,state,trace_id,created_at,available_at)
+      SELECT gen_random_uuid(),'processing.node-start','indexing','queued',gen_random_uuid()::text,'1900-01-01','1900-01-01'
       FROM generate_series(1, 25) RETURNING id`)).rows.map(row => row.id);
-    taskIds.push(...oldTasks);
     const old = (await root.query<{ id: string; task_id: string }>(`INSERT INTO task_outbox(id,task_id,status,created_at,sent_at)
       SELECT gen_random_uuid(),id,'sent','1900-01-01',now()-interval '1 minute'
       FROM unnest($1::uuid[]) AS t(id) RETURNING id,task_id`, [oldTasks])).rows;
@@ -254,6 +262,8 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     const fresh = await task(false);
     await transaction(schedulerPool, tx => enqueueIntent(tx, fresh));
     const [firstDelivery] = await deliveries(fresh);
+    // Fix the relative due order while the old sent rows will get the current repair timestamp.
+    await root.query("UPDATE task_outbox SET available_at='2000-01-01' WHERE id=$1",[firstDelivery!.id]);
     const unrelated = await task();
     await root.query("UPDATE tasks SET queue='indexing' WHERE id=$1", [unrelated]);
     await Promise.all([scheduler.recover(), second.recover()]);
@@ -288,7 +298,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
       expect(intents.find(delivery => delivery.id === first.id)?.status).toBe('sent');
       const next = intents.find(delivery => delivery.status === 'pending')!; expect(next.id).not.toBe(first.id);
       await repair(id); expect(await deliveries(id)).toEqual(intents);
-      await root.query('UPDATE tasks SET available_at=now() WHERE id=$1', [id]);
+      await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1", [id]);
       const claimed = (await engine.claim(id, randomUUID()))!;
       expect(claimed.attempt).toBe(2); expect(claimed.task.resume_count).toBe(continuation ? 1 : 0);
     }
@@ -310,7 +320,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
       // The provider assignment settles before the original Worker can finish the PG task.
       await root.query(`INSERT INTO processing_node_assignments(request_id,node_id,capability,snapshot,started,settled,settled_at)
         VALUES($1,$2,'document',$3,true,true,now())`, [requestId, nodeId, JSON.stringify({ id: nodeId })]);
-      await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+      await root.query("UPDATE tasks SET lease_until=now()-interval '10 seconds' WHERE id=$1", [id]);
       await Promise.all([scheduler.recover(), second.recover()]);
       expect((await deliveries(id)).filter(delivery => delivery.status === 'pending')).toHaveLength(1);
 
@@ -378,8 +388,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
     let publishes = 0;
     const interrupted = createTaskScheduler(schedulerPool, {
       async publish(delivery) {
-        // A different queue can get a turn in the shared isolated database.
-        if (!fixtureIds.has(delivery.task_id)) return publisher.publish(delivery);
+          if (!fixtureIds.has(delivery.task_id)) return publisher.publish(delivery);
         publishes++;
         if (publishes === 21 && reason === 'publish failure') throw new Error('Fixture Redis write failed');
         await publisher.publish(delivery);
@@ -431,7 +440,7 @@ describe('delivery repair with real isolated PostgreSQL and Redis', () => {
   it('repairs an expired ASR attempt and any lost delivery for its deferred continuation', async () => {
     const id = await asrTask();
     await asrEngine.claim(id, randomUUID());
-    await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+    await root.query("UPDATE tasks SET lease_until=now()-interval '10 seconds' WHERE id=$1", [id]);
     await Promise.all([scheduler.recover(), second.recover()]);
     expect(await deliveries(id)).toEqual([expect.objectContaining({task_id:id,status:'pending'})]);
     const resumed = (await asrEngine.claim(id, randomUUID()))!;

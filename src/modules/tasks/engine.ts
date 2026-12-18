@@ -57,7 +57,7 @@ export class TaskEngine {
   const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no};
  }
- async heartbeat(a:Attempt){const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
+ async heartbeat(a:Attempt){if(a.signal?.aborted)return false;const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
   SELECT id,lease_owner,version,attempt_no,state,lease_until FROM tasks WHERE id=$1 FOR UPDATE
  ) UPDATE tasks t SET lease_until=clock_timestamp()+$5*interval '1 millisecond' FROM locked l
  WHERE t.id=l.id AND l.lease_owner=$2 AND l.version=$3 AND l.attempt_no=$4
@@ -69,10 +69,14 @@ export class TaskEngine {
   const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
   await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
   await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,{state:'succeeded',resultId},async()=>{
-   if(this.options.billing&&t.reservation_id)await this.options.billing.commitReservationTx(tx,t.reservation_id);
+   if(t.reservation_id){
+    if(!this.options.billing)throw new Error('BILLING_NOT_CONFIGURED');
+    await this.options.billing.commitReservationTx(tx,t.reservation_id,{userId:t.user_id,taskId:t.id});
+   }
   });return true;
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
  async fail(a:Attempt,code:string,retryable:boolean){
+  if(a.signal?.aborted){a.stepOutcome='stale';return false;}
   const binding=this.options.resolveTask?.(a.task.kind);
   if(binding?.fail){
    const handled=await binding.fail(a,code,retryable,this);
@@ -131,6 +135,9 @@ export class TaskEngine {
     SELECT * FROM tasks WHERE id=$1 FOR UPDATE
    ) SELECT * FROM locked WHERE lease_owner=$2 AND attempt_no=$3 AND lease_until>clock_timestamp()`,[a.task.id,a.owner,a.attempt]);
    if(!task)return false;
+   // A cancelled parser may release its existing receipt to the next attempt.
+   // Any other locally abandoned attempt must stay fenced after a clock change.
+   if(a.signal?.aborted&&!(prepare&&task.state==='cancel_requested'&&task.version>a.version))return false;
    const handoff=prepare?await prepare(tx,task):
     task.state==='running'&&task.version===a.version?{state:'waiting_external',delayMs}:undefined;
    if(!handoff)return false;
@@ -146,6 +153,7 @@ export class TaskEngine {
  }
  async execute(a:Attempt){
   a.stepOutcome=undefined;
+  if(a.signal?.aborted){a.stepOutcome='stale';return false;}
   const handler=this.options.resolveTask?.(a.task.kind)?.run;
   if(!handler)return this.fail(a,'TASK_KIND_UNSUPPORTED',false);
   const result=await handler(a,this);

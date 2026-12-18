@@ -1,3 +1,4 @@
+import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
@@ -170,7 +171,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const late = await storage.createUpload(user.scope,{...info,recordingKey:'late'},tokenKey);
     await adapter.uploadPart(late.uploadUrl,bytes);
     await storage.complete(user.scope,late.uploadId,randomUUID());
-    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+    await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,bindingId,randomUUID());
     await expect(storage.playback(user.scope,late.uploadId)).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
     await expect(storage.recover(user.scope,late.uploadId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
@@ -202,7 +203,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const restored = await assets.getContentAsset(user.scope,id);
     expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [{...synced, etag: restored.etag}]});
     expect((await storage.playback(user.scope,upload.uploadId)).resourceId).toBe(upload.uploadId);
-    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1', [next]);
+    await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,next,randomUUID());
     await bind(stranger.userId);
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
@@ -226,7 +227,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     try {
       const pending=storage.complete(user.scope,upload.uploadId,randomUUID());
       await entered.promise;
-      await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+      await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,bindingId,randomUUID());
       resume.resolve();
       await expect(pending).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
       expect((await uploads.get(upload.uploadId))?.status).toBe('initiated');

@@ -46,7 +46,12 @@ export class TaskWorkers {
     const startedAt = performance.now();
     const log=logger;log?.info({event:'task.step.started',...taskLogFields(a)},'Task step started');
     let lost=false;let heartbeatRunning=false;const controller=new AbortController();a.signal=controller.signal;
-    const timer=setInterval(()=>{if(heartbeatRunning)return;heartbeatRunning=true;void engine.heartbeat(a).then(ok=>{if(!ok){lost=true;controller.abort();}}).catch(()=>{lost=true;controller.abort();}).finally(()=>{heartbeatRunning=false;});},Math.max(250,config.taskLeaseMs/3));
+    const loseLease=()=>{lost=true;clearInterval(timer);controller.abort();};
+    const timer=setInterval(()=>{
+     if(lost||heartbeatRunning)return;
+     heartbeatRunning=true;
+     void engine.heartbeat(a).then(ok=>{if(!ok)loseLease();}).catch(loseLease).finally(()=>{heartbeatRunning=false;});
+    },Math.max(250,config.taskLeaseMs/3));
     try{
      if(options.beforeExecute)await options.beforeExecute(a);
      if(!lost){await engine.execute(a);log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':a.stepOutcome??'stale'},'Task step returned');}

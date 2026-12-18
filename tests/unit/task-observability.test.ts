@@ -142,7 +142,7 @@ describe('terminal observations follow the actual committed transition',()=>{
 
 it('reuses one low-frequency backlog query and clears empty queue gauges',async()=>{
  vi.useFakeTimers();vi.setSystemTime(new Date('2026-11-17'));
- const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,age:30,queues:[{queue:'extraction',pendingCount:3,oldestWaitingSeconds:12.5}],dedicated:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
+ const query=vi.fn().mockResolvedValueOnce({rows:[{count:2,dueCount:1,oldestDueSeconds:30,queues:[{queue:'extraction',pendingCount:3,oldestWaitingSeconds:12.5}],dedicated:[{queue:'voiceprint.match-transcript',pendingCount:2,oldestWaitingSeconds:90}]}]})
   .mockResolvedValueOnce({rows:[{count:0,age:0,queues:[],dedicated:[]}]});
  const observeTaskBacklog=vi.fn(),scheduler=createTaskScheduler({query} as unknown as pg.Pool,{publish:async()=>{}},'owner',30000,{recordTaskAttempt:vi.fn(),observeTaskBacklog});
  expect((await scheduler.backlog()).queues.find(row=>row.queue==='extraction')).toMatchObject({pendingCount:3,oldestWaitingSeconds:12.5});
@@ -151,5 +151,5 @@ it('reuses one low-frequency backlog query and clears empty queue gauges',async(
  await vi.advanceTimersByTimeAsync(10000);await scheduler.backlog();expect(query).toHaveBeenCalledTimes(2);
  expect(observeTaskBacklog).toHaveBeenLastCalledWith('maintenance',{queue:'maintenance',pendingCount:0,oldestWaitingSeconds:0});
  expect(observeTaskBacklog).toHaveBeenCalledWith('extraction',{queue:'extraction',pendingCount:0,oldestWaitingSeconds:0});
- const sql=query.mock.calls[0]?.[0] as string;expect(sql).toContain("state IN ('queued','retry_scheduled') AND available_at<=now()");expect(sql).toContain('GROUP BY queue');
+ const sql=query.mock.calls[0]?.[0] as string;expect(sql).toContain("t.state IN ('queued','retry_scheduled') AND t.external_state='none'");expect(sql).toContain('t.available_at<=now()');expect(sql).toContain('GROUP BY queue');
 });

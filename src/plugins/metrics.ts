@@ -150,7 +150,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.terminalTasks.inc(labels); this.terminalDuration.observe(labels, Math.max(0, elapsedSeconds));
   }
   observeTaskBacklog(queue: string, values: { pendingCount: number; oldestWaitingSeconds: number }) {
-    const labels = { queue: known(queue, [...queues, 'voiceprint.enroll', 'voiceprint.match-transcript']) };
+    const labels = { queue: known(queue, [...queues, 'voiceprint.enroll', 'voiceprint.match-transcript', 'asset-graph']) };
     this.pendingTasks.set(labels, Math.max(0, values.pendingCount)); this.oldestTask.set(labels, Math.max(0, values.oldestWaitingSeconds));
     this.backlogObserved.set(labels, Date.now() / 1000);
   }

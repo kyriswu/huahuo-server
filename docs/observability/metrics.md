@@ -47,8 +47,8 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | task_recovery_failures_total | 无 | 单任务恢复失败次数，覆盖锁等待超时和任务状态异常。同一任务可能跨轮计数 |
 | task_terminal_total | kind, state | 已提交的 succeeded/failed/cancelled 终态变更，各终态一次 |
 | task_terminal_duration_seconds | kind, state | 数据库时钟计算任务创建至终态耗时，包含排队与重试 |
-| task_pending | queue | 到期可调度的 queued/retry_scheduled 数；不含运行中、外部等待、未来重试 |
-| task_oldest_waiting_seconds | queue | 上述任务中最早 available_at 至今的等待；重试从本次可执行时间算起；空队列为零 |
+| task_pending | queue | 到期且可领取的普通任务和外部续跑，以及声纹、图谱的到期工作，不含正在占有有效执行权或未来重试的记录 |
+| task_oldest_waiting_seconds | queue | 上述任务最早 available_at 至今的等待，图谱使用 graph_due_at。空队列为零 |
 | task_backlog_observed_timestamp_seconds | queue | 最近一次成功数据库快照的 Unix 时间；没有成功快照时无序列 |
 | task_outbox_due | 无 | 当前可领取的 Outbox 数量，包含已到期的待投递和租约过期的投递 |
 | task_outbox_oldest_due_seconds | 无 | 最早可领取的 Outbox 等待时间。待投递从可执行时间计算，过期投递从租约到期计算。空队列为零 |

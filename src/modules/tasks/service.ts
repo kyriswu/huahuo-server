@@ -43,7 +43,7 @@ export class TaskService {
     const id=randomUUID(),ref=randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)',[ref,scope.userId,input.workspaceId,input.text]);
     const r=await tx.query<TaskRow>("INSERT INTO tasks(id,user_id,workspace_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,$3,'demo.digest','indexing',$4,'queued',$5,$6) RETURNING *",[id,scope.userId,input.workspaceId,ref,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
-    if (this.billing) { await this.billing.assertCanRun(scope.userId,1n); const reservation=await this.billing.reserveCreditsTx(tx,{userId:scope.userId,reservationKey:`task:${id}`,requestedCredits:1n,taskId:id}); await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1',[id,reservation.reservationId]); }
+    if (this.billing) { const reservation=await this.billing.reserveCreditsTx(tx,{userId:scope.userId,reservationKey:`task:${id}`,requestedCredits:1n,taskId:id}); await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1',[id,reservation.reservationId]); }
     await enqueueIntent(tx,id);await event(tx,id);await audit(tx,scope,'task.create',id);return {task:taskDto(r.rows[0]!)};
    });
   });
@@ -99,7 +99,7 @@ export class TaskService {
     const renewed=await this.billing.reserveTaskRetryTx(tx,{userId:t.user_id,taskId:t.id,reservationId:t.reservation_id,reservationKey:`task:${t.id}:retry:${t.version}`});
     await tx.query('UPDATE tasks SET reservation_id=$2 WHERE id=$1',[t.id,renewed.reservationId]);
    }
-   await tx.query("UPDATE tasks SET state='queued',version=version+1,max_attempts=LEAST(attempt_no+3,9),error_code=NULL,retryable=false,available_at=now() WHERE id=$1 AND attempt_no<9",[t.id]);
+   await tx.query("UPDATE tasks SET state='queued',version=version+1,max_attempts=LEAST(attempt_no+3,9),error_code=NULL,retryable=false,cancel_requested_at=NULL,available_at=now() WHERE id=$1 AND attempt_no<9",[t.id]);
    // A bounded lifetime attempt budget prevents unlimited automated/admin retries.
    if(t.kind===insightKind){
     if(!scope||!this.insight)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
@@ -109,7 +109,7 @@ export class TaskService {
    }
    await enqueueIntent(tx,t.id);
   } else {
-   if(terminal(t.state))return;
+   if(terminal(t.state)||t.state==='cancel_requested'||t.cancel_requested_at)return;
    // An accepted request cannot be recalled. Preserve its ID even while an explicit retry is queued.
    if(t.kind===insightKind&&(await tx.query(`SELECT 1 FROM ai_template_runs WHERE id=$1
      AND scene_key='content_asset_insight' AND (state='running' OR error_code=$2)`,[t.id,insightOutcomeUnknown])).rowCount)
@@ -117,7 +117,6 @@ export class TaskService {
    const managedWaiting=usesParserCallbacks(t.kind)&&
     (t.state==='waiting_external'||hasBoundParserWork(t.external_reference));
    const managedAsr=isFunAsrTask(t);
-   if(managedAsr&&t.cancel_requested_at)return;
    const next=t.external_state!=='none'||t.state==='running'||managedWaiting||managedAsr?'cancel_requested':'cancelled';
    if(next==='cancelled'){await finalizeBusinessFailureTx(tx,t,{state:'cancelled'});return;}
    await tx.query('UPDATE tasks SET state=$2,cancel_requested_at=now(),version=version+1,retryable=false WHERE id=$1',[t.id,next]);

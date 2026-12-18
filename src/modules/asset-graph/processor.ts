@@ -39,23 +39,38 @@ export class GraphProcessor {
     private generate = graphGenerator(config), private select = selectCandidates,
     private logger?: FastifyBaseLogger) {}
 
-  private async claim(): Promise<Claim | undefined> {
-    if (!this.config.assetGraphEnabled || this.config.assetGraphCompute === false) return;
+  async backlog() {
+    const {rows: [backlog]} = await this.pool.query<{pendingCount:number;oldestWaitingSeconds:number}>(`
+      SELECT count(*)::int AS "pendingCount",
+        coalesce(greatest(0,extract(epoch FROM now()-min(e.graph_due_at))),0)::double precision AS "oldestWaitingSeconds"
+      FROM content_events e WHERE ${ready}`);
+    return backlog!;
+  }
+
+  private async claim(canClaim: () => boolean): Promise<Claim | undefined> {
+    if (!this.config.assetGraphEnabled || this.config.assetGraphCompute === false || !canClaim()) return;
     return transaction(this.pool, async tx => {
+      if (!canClaim()) return;
       const {rows: [receipt]} = await tx.query<Receipt>(
         "SELECT e.event_id,e.user_id,e.object_id,e.graph_source,e.graph_attempts FROM content_events e WHERE " + ready +
         " ORDER BY e.graph_due_at,e.occurred_at,e.event_id LIMIT 1 FOR UPDATE OF e SKIP LOCKED",
       );
-      if (!receipt) return;
+      if (!receipt || !canClaim()) return;
       const lease = randomUUID();
-      const locked = await tx.query([
-        "INSERT INTO asset_graph_accounts(user_id,lease,lease_until) VALUES($1,$2,now()+interval '2 minutes')",
-        "ON CONFLICT(user_id) DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until",
-        "WHERE asset_graph_accounts.lease_until IS NULL OR asset_graph_accounts.lease_until<=now() RETURNING user_id",
+      const {rows: [owner]} = await tx.query<{lease_until: Date}>([
+        "INSERT INTO asset_graph_accounts(user_id,lease,lease_until) VALUES($1,$2,clock_timestamp()+interval '2 minutes')",
+        "ON CONFLICT(user_id) DO UPDATE SET lease=excluded.lease,lease_until=clock_timestamp()+interval '2 minutes'",
+        "WHERE asset_graph_accounts.lease_until IS NULL OR asset_graph_accounts.lease_until<=clock_timestamp()",
+        "RETURNING lease_until",
       ].join(' '), [receipt.user_id, lease]);
-      if (!locked.rowCount) return;
-      await tx.query("UPDATE content_events SET graph_due_at=now()+interval '2 minutes', " +
-        "graph_attempts=LEAST(graph_attempts+1,3),graph_outcome=NULL WHERE event_id=$1", [receipt.event_id]);
+      if (!owner) return;
+      if (!canClaim()) {
+        await tx.query('UPDATE asset_graph_accounts SET lease=NULL,lease_until=NULL WHERE user_id=$1 AND lease=$2',
+          [receipt.user_id, lease]);
+        return;
+      }
+      await tx.query("UPDATE content_events SET graph_due_at=$2, " +
+        "graph_attempts=LEAST(graph_attempts+1,3),graph_outcome=NULL WHERE event_id=$1", [receipt.event_id, owner.lease_until]);
       return {...receipt, lease};
     });
   }
@@ -85,36 +100,57 @@ export class GraphProcessor {
     return row?.text.slice(0, graphSourceMaxChars).replace(/[\uD800-\uDBFF]$/u, '');
   }
 
-  private async finish(r: Claim, outcome: Outcome, invalidExtraction = false) {
+  // Claim and completion take the same locks in the same order: event, then account.
+  // Only decide whether the lease is still live after obtaining both locks.
+  private async lockClaim(tx: pg.PoolClient, r: Claim) {
+    const receipt = await tx.query(
+      'SELECT event_id FROM content_events WHERE event_id=$1 AND user_id=$2 AND graph_due_at IS NOT NULL FOR UPDATE',
+      [r.event_id, r.user_id],
+    );
+    if (!receipt.rowCount) return false;
+    const owner = await tx.query(
+      `WITH locked AS MATERIALIZED (
+        SELECT lease,lease_until FROM asset_graph_accounts WHERE user_id=$1 FOR UPDATE
+      ) SELECT 1 FROM locked WHERE lease=$2 AND lease_until>clock_timestamp()`, [r.user_id, r.lease],
+    );
+    return owner.rowCount === 1;
+  }
+
+  private async finishClaim(tx: pg.PoolClient, r: Claim, outcome: Outcome, invalidExtraction = false) {
     const delay = outcome === 'retry' ? (invalidExtraction ? 10 : [10, 30][r.graph_attempts] ?? 120) : outcome === 'prepared' ? 0 : null;
     const terminal = outcome === 'retry' || outcome === 'prepared' ? null : outcome;
+    const live = await tx.query(
+      `UPDATE asset_graph_accounts SET lease=NULL,lease_until=NULL
+        WHERE user_id=$1 AND lease=$2 AND lease_until>clock_timestamp()`, [r.user_id, r.lease],
+    );
+    if (live.rowCount !== 1) throw new DomainError(409, 'GRAPH_LEASE_LOST');
+    await tx.query([
+      "UPDATE content_events SET graph_due_at=clock_timestamp()+$2::integer*interval '1 second',graph_outcome=$3,",
+      "graph_attempts=CASE WHEN $4::boolean THEN 0 WHEN $5::boolean THEN $6 ELSE graph_attempts END,",
+      "graph_source=CASE WHEN $5::boolean THEN jsonb_set(graph_source,'{invalidExtractionAttempts}',to_jsonb($7::integer),true)",
+      "ELSE graph_source END WHERE event_id=$1",
+    ].join(' '), [r.event_id, delay, terminal, outcome === 'prepared', invalidExtraction, r.graph_attempts,
+      (r.graph_source.invalidExtractionAttempts ?? 0) + 1]);
+  }
+
+  private async finish(r: Claim, outcome: Outcome, invalidExtraction = false) {
     await transaction(this.pool, async tx => {
-      const changed = await tx.query(
-        'UPDATE asset_graph_accounts SET lease=NULL,lease_until=NULL WHERE user_id=$1 AND lease=$2', [r.user_id, r.lease],
-      );
-      if (!changed.rowCount) return;
-      await tx.query([
-        "UPDATE content_events SET graph_due_at=now()+$2::integer*interval '1 second',graph_outcome=$3,",
-        "graph_attempts=CASE WHEN $4::boolean THEN 0 WHEN $5::boolean THEN $6 ELSE graph_attempts END,",
-        "graph_source=CASE WHEN $5::boolean THEN jsonb_set(graph_source,'{invalidExtractionAttempts}',to_jsonb($7::integer),true)",
-        "ELSE graph_source END WHERE event_id=$1",
-      ].join(' '), [r.event_id, delay, terminal, outcome === 'prepared', invalidExtraction, r.graph_attempts,
-        (r.graph_source.invalidExtractionAttempts ?? 0) + 1]);
+      if (await this.lockClaim(tx, r)) await this.finishClaim(tx, r, outcome, invalidExtraction);
     });
   }
 
-  private async ownsCurrentSource(tx: pg.PoolClient, r: Claim) {
-    const {rows: [owner]} = await tx.query<{lease: string}>(
-      'SELECT lease FROM asset_graph_accounts WHERE user_id=$1 AND lease_until>now() FOR UPDATE', [r.user_id],
-    );
-    if (owner?.lease !== r.lease) return false;
-    await verifyJobAuthorization(tx, r.user_id);
-    return await this.source(tx, r, false, true) !== undefined;
+  // Graph data and its receipt are updated atomically. Losing a lease leaves the receipt for recovery.
+  private async withCurrentSource(r: Claim, apply: (tx: pg.PoolClient) => Promise<Outcome>) {
+    await transaction(this.pool, async tx => {
+      if (!await this.lockClaim(tx, r)) return;
+      await verifyJobAuthorization(tx, r.user_id);
+      const current = await this.source(tx, r, false, true) !== undefined;
+      await this.finishClaim(tx, r, current ? await apply(tx) : 'superseded');
+    });
   }
 
   private async prepare(r: Claim, mentions: GraphMention[]) {
-    return transaction(this.pool, async tx => {
-      if (!await this.ownsCurrentSource(tx, r)) return false;
+    return this.withCurrentSource(r, async tx => {
       const s = r.graph_source;
       await tx.query([
         'INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part)',
@@ -128,13 +164,13 @@ export class GraphProcessor {
         'SELECT $1,$2,m.kind,m.match_key,m.group_key,m.excerpt',
         'FROM jsonb_to_recordset($3::jsonb) AS m(kind text,match_key text,group_key text,excerpt text)',
       ].join(' '), [r.user_id, r.object_id, JSON.stringify(mentions)]);
-      return true;
+      // Continue after already queued extractions in the same account.
+      return 'prepared';
     });
   }
 
   private async publish(r: Claim, chosen: GraphMatch[]) {
-    return transaction(this.pool, async tx => {
-      if (!await this.ownsCurrentSource(tx, r)) return;
+    return this.withCurrentSource(r, async tx => {
       const next = await currentGraphCandidates(tx, r.user_id, chosen);
       await tx.query(
         'DELETE FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 AND NOT(dst=ANY($3::uuid[]))',
@@ -147,12 +183,12 @@ export class GraphProcessor {
       ].join(' '), [r.user_id, r.object_id, next.map(row => row.asset_id)]);
       await tx.query('UPDATE asset_graph_sources SET recommendations_ready=true WHERE user_id=$1 AND asset_id=$2',
         [r.user_id, r.object_id]);
-      return next.length;
+      return next.length ? 'completed' : 'empty';
     });
   }
 
-  async run(signal: AbortSignal): Promise<boolean> {
-    const r = await this.claim();
+  async run(signal: AbortSignal, canClaim: () => boolean = () => true): Promise<boolean> {
+    const r = await this.claim(() => !signal.aborted && canClaim());
     if (!r) return false;
     try {
       const scope = this.scope(r);
@@ -163,21 +199,22 @@ export class GraphProcessor {
       const prepared = profile?.source_version === r.graph_source.version && profile.part === r.graph_source.part;
       const source = await this.source(this.pool, r, !prepared);
       if (source === undefined) {
-        await this.finish(r, 'superseded');
+        // Recheck the source under lock before discarding a persisted receipt.
+        await this.withCurrentSource(r, async () => 'retry');
         return true;
       }
       if (!prepared) {
         const mentions = await extractMentions(source, this.generate, scope, signal,
           (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
-        const saved = await this.prepare(r, mentions);
-        // Continue after already queued extractions in the same account.
-        await this.finish(r, saved ? 'prepared' : 'superseded');
+        await this.prepare(r, mentions);
         return true;
       }
       if (profile.recommendations_ready) {
-        const existing = await this.pool.query('SELECT 1 FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 LIMIT 1',
-          [r.user_id,r.object_id]);
-        await this.finish(r, existing.rowCount ? 'completed' : 'empty');
+        await this.withCurrentSource(r, async tx => {
+          const existing = await tx.query('SELECT 1 FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 LIMIT 1',
+            [r.user_id, r.object_id]);
+          return existing.rowCount ? 'completed' : 'empty';
+        });
         return true;
       }
       const {rows: mentions} = await this.pool.query<GraphMention>([
@@ -191,9 +228,9 @@ export class GraphProcessor {
         const ids = await this.select(candidates, this.generate, scope, signal);
         chosen = candidates.filter(candidate => ids.includes(candidate.asset_id)).slice(0, 5);
       }
-      const published = await this.publish(r, chosen);
-      await this.finish(r, published === undefined ? 'superseded' : published ? 'completed' : 'empty');
+      await this.publish(r, chosen);
     } catch (error) {
+      if (error instanceof DomainError && error.code === 'GRAPH_LEASE_LOST') return true;
       if (error instanceof GraphInvalidExtractionError) {
         this.logger?.warn({event: 'asset_graph.extraction_invalid', traceId: r.event_id,
           reason: error.reason, attempt: (r.graph_source.invalidExtractionAttempts ?? 0) + 1}, 'Invalid asset graph extraction');

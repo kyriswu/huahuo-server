@@ -122,10 +122,11 @@ export class FunAsrStore {
   }
 
   async forTask(tx: pg.PoolClient, id: string) {
-    const job = (await tx.query<FunAsrJob & { has_transcript: boolean; poll_wait_ms: number }>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
+    const job = (await tx.query<FunAsrJob & { has_transcript: boolean; poll_wait_ms: number; database_now: Date }>(`SELECT task_id,submission_id,asset_id,resource_id,raw_revision_id,link_task_id,
       chat_media_kind,chat_audio_version,chat_audio_ready_at,
       allocation_id,ack_pool_key,base_url,remote_task_id,callback_url,gpu_recovered_at,gpu_waiting_at,gpu_enqueued_at,
-      deadline_at,greatest(0,extract(epoch FROM poll_at-clock_timestamp())*1000)::int AS poll_wait_ms,
+      deadline_at,clock_timestamp() AS database_now,
+      greatest(0,extract(epoch FROM poll_at-clock_timestamp())*1000)::int AS poll_wait_ms,
       upload_attempts,poll_attempts,event_id,event_hash,
       (transcript IS NOT NULL OR (chat_media_kind IS NOT NULL AND EXISTS (
         SELECT 1 FROM chat_attachment_contents c WHERE c.task_id=funasr_jobs.task_id AND c.content_text IS NOT NULL

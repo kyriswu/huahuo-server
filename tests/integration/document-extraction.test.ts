@@ -766,7 +766,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const {rows: [session]} = await root.query('SELECT access_expires_at,expires_at,revoked_at FROM user_sessions WHERE id=$1', [s.scope.sessionId]);
    await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 second',expires_at=now()-interval '1 second',revoked_at=now() WHERE id=$1", [s.scope.sessionId]);
    try {
-    closeWorker=startGraphWorker(s.workerPool,config,s.api.log);
+    closeWorker=startGraphWorker(s.workerPool,config,s.api.log)?.close;
     await vi.waitFor(async()=>{
      expect((await receipt(d.contentAssetId))?.graph_outcome).toBe('completed');
     },{interval:100,timeout:25000});

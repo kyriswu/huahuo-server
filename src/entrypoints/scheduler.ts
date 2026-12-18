@@ -14,8 +14,9 @@ import { withApplicationMetrics } from '../plugins/metrics.js';
 const config=loadConfig('scheduler');const dependencies=createDependencies(config);
 const publisher=new QueuePublisher(config);
 const settings=new RuntimeSettings(dependencies.pool!,config);
-let stopping=false,active=false,closingMonitors=false,lastScan=0,lastWarning=0,timer:NodeJS.Timeout|undefined,inflight:Promise<void>|undefined;
-const app=await buildBase({config,dependencies,backgroundHealthy:()=>!stopping&&Date.now()-lastScan<15000,backgroundActive:()=>Number(active)+Number(closingMonitors)});
+let stopping=false,active=false,closingMonitors=false,lastScan=Number.NEGATIVE_INFINITY,lastWarning=Number.NEGATIVE_INFINITY,timer:NodeJS.Timeout|undefined,inflight:Promise<void>|undefined;
+let healthVerifiedAt=Number.NEGATIVE_INFINITY;
+const app=await buildBase({config,dependencies,backgroundHealthy:()=>!stopping&&performance.now()-lastScan<15000&&performance.now()-healthVerifiedAt<25000,backgroundActive:()=>Number(active)+Number(closingMonitors)});
 const scheduler=createTaskScheduler(dependencies.pool!,publisher,config.instanceId,config.taskRedeliveryMs,app.metrics);
 // Keep cloud RPC latency out of the durable task/outbox scan.
 const parserMachine=new ProcessingNodes(dependencies.pool!,config);
@@ -23,7 +24,7 @@ let monitorsClosed:Promise<void>|undefined;
 const closeMonitors=()=>{if(!monitorsClosed){closingMonitors=true;monitorsClosed=parserMachine.close().finally(()=>{closingMonitors=false;});}return monitorsClosed;};
 app.lifecycle.onDrain(()=>{stopping=true;if(timer)clearTimeout(timer);return closeMonitors();});
 await parserMachine.startMonitors(error=>{app.log.warn({code:error instanceof ParserMachineError||error instanceof EcsPowerError?error.code:'PROCESSING_NODE_SCAN_FAILED'},'Processing node scan failed');});
-let healthScheduled=false;
+let nextHealthCheck=0;
 async function tick(){
  active=true;
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
@@ -31,18 +32,22 @@ async function tick(){
   // One validated snapshot for this entire durable task scheduling round.
   const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(async()=>{
    const result=await scheduler.tick(()=>stopping);
-   await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
+   if(!stopping)await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
    return result;
-  });}));lastScan=Date.now();
+  });}));lastScan=performance.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);
   for(const failure of backlog.recoveryFailures){
    if(failure.code==='TASK_RECOVERY_LOCK_TIMEOUT')
     app.log.warn({event:'task.recovery.deferred',...failure,...scanFields},'Task recovery deferred after waiting for a database lock');
    else app.log.error({event:'task.recovery.failed',...failure,...scanFields},'Task recovery invariant failed; task retained for investigation');
   }
-  if(!healthScheduled)await publisher.scheduleLinkHealth().then(()=>{healthScheduled=true;},
-    ()=>app.log.warn({code:'LINK_HEALTH_SCHEDULE_FAILED'},'Link health schedule unavailable'));
-  if(backlog.age>60&&Date.now()-lastWarning>60000){app.log.warn({backlog:backlog.count,oldestSeconds:backlog.age,...scanFields},'Task delivery backlog');lastWarning=Date.now();}}
+  if(!stopping&&performance.now()>=nextHealthCheck)await publisher.scheduleLinkHealth().then(()=>{
+    healthVerifiedAt=performance.now();nextHealthCheck=healthVerifiedAt+10000;
+   },()=>{
+    healthVerifiedAt=Number.NEGATIVE_INFINITY;
+    app.log.warn({code:'LINK_HEALTH_SCHEDULE_FAILED'},'Link health schedule unavailable');
+   });
+  if(backlog.oldestDueSeconds>60&&performance.now()-lastWarning>60000){app.log.warn({backlog:backlog.dueCount,oldestSeconds:backlog.oldestDueSeconds,...scanFields},'Task delivery backlog');lastWarning=performance.now();}}
  catch{app.log.warn({code:'SCHEDULER_SCAN_FAILED',...scanFields},'Task scan failed');}
  finally{active=false;if(!stopping)timer=setTimeout(()=>{inflight=tick();},config.schedulerIntervalMs);}
 }
