@@ -8,14 +8,20 @@ CPU 内网服务。花火 Server 认领当前账号的 OSS 音频后，将短音
 
 | 接口 | 输入 | 输出 |
 | --- | --- | --- |
-| `POST /v1/embeddings` | 单人登记录音，至少 10 秒，至少 5 秒被检测为人声 | `modelId`、`dimension`、归一化 `vector`、`durationMs`、`speechMs` |
+| `POST /v1/embeddings` | 单人登记录音，总时长 10～30 秒，有效人声至少 5 秒。App 录入请求另传 `X-Voiceprint-App-Sample: true`，总时长限定为 10～15 秒 | `modelId`、`dimension`、归一化 `vector`、`durationMs`、`speechMs` |
 | `POST /v1/recognitions` | 单人查询音频，至少 3 秒被检测为人声，另传文本字段 `options` | `status` 是 `matched` 或 `unknown`，另有 `personId`、`score`、`modelId`、两种时长 |
 | `GET /readyz` | 集群就绪探针 | 已预热的模型标识和维数 |
 | `GET /healthz` | 集群存活探针 | 进程状态 |
 
 `options` 是 JSON 对象，包含当前账号已授权的 `candidates`、余弦阈值 `threshold` 和前两名最小分差 `margin`。每个人物提交一个对象，字段为 `personId`、登记时返回的 `modelId` 和完整的 192 维 `vector`。名单限制为零到五人，单人名单执行 1:1 核验。两个门槛均为 0 到 1 之间的数，必须由调用方显式传入。需要使用目标录音设备的独立留出集标定。空名单返回 `unknown` 和空分数，同分或达不到门槛时返回 `unknown` 和空人物 ID。
 
-输入质量不合格返回 HTTP 422，包括 `insufficient_audio`、`clipped_audio`、`inconsistent_speaker`、`audio_too_long` 或 `invalid_audio`。窗口间的声音一致性只能排除一部分串音。模型或预处理标识不匹配返回 409。超出请求大小返回 413，上传超时返回 408，令牌无效返回 401，推理槽位忙返回 429 并提供 `Retry-After`。
+输入质量不合格返回 HTTP 422，包括 `invalid_duration`（App 录入超出 10～15 秒）、`insufficient_audio`、`clipped_audio`、`inconsistent_speaker`、`audio_too_long` 或 `invalid_audio`。窗口间的声音一致性只能排除一部分串音。模型或预处理标识不匹配返回 409。超出请求大小返回 413，上传超时返回 408，令牌无效返回 401，推理槽位忙返回 429 并提供 `Retry-After`。
+
+## 录入质量观测
+
+每份可解码的录入样本在推理前输出一条 INFO 日志 `voiceprint.enrollment.quality`，包含 `traceId`、`appSample`、`durationMs`、`speechMs`、`nonSpeechMs`、`snrDb` 和 `speechRmsDbfs`。使用相同的 WebRTC VAD 20 ms 分帧，取人声帧的均方幅度计算 RMS dBFS，以非人声帧估计噪声功率，再从人声帧总功率中扣除噪声功率估计 SNR。计算采用 16 位 PCM 的 1 LSB 功率下限。非人声不足 500 ms 时 SNR 为 `null`，没有人声时两项均为 `null`。日志中的 `traceId` 可关联 Server 的录入任务，连续语音和设备降噪会影响估计值。
+
+先观察 SNR 10 dB（推荐 15 dB）和 RMS -40 dBFS 附近的样本及实际识别效果。两项指标只记录，录入通过条件继续使用时长、有效人声、削波和声纹分段一致性。识别请求沿用原有条件。可从声纹服务 Pod 日志按事件名筛选，日志仅包含追踪标识和标量统计。
 
 ## 本地复核
 
