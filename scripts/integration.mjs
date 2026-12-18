@@ -206,7 +206,9 @@ try {
     ? join(tempDirectory, 'compatibility-test.json') : undefined;
   if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
+    const suite = args.length === 1 && args[0] === '--jev'
+      ? ['exec', 'vitest', 'run', 'tests/integration/jev.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
+      : ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
       ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',

@@ -5,6 +5,7 @@ import { startGraphWorker } from '../modules/asset-graph/worker.js';
 import { serve } from './runtime.js';
 import { buildBase } from '../apps/base.js';
 import { ApplicationMetrics } from '../plugins/metrics.js';
+import { createJevService } from '../modules/jev/service.js';
 
 if (process.argv[2] === '--prepare-audio') {
   const { runAudioPreparation } = await import('./worker-audio.js');
@@ -26,6 +27,7 @@ if (process.argv[2] === '--prepare-audio') {
   const metrics=new ApplicationMetrics(config);
   const background:{workers?:ReturnType<typeof createTaskWorkers>}={};
   const app=await buildBase({config,dependencies,metrics,backgroundHealthy:()=>background.workers?.healthy()??false,backgroundActive:()=>background.workers?.activeJobs()??0});
+  app.decorate('jev',createJevService(dependencies.pool!,config,dependencies,app.log));
   const workers=createTaskWorkers(dependencies.pool!,config,metrics,app.log,{cache:dependencies.cache});background.workers=workers;
   app.lifecycle.onDrain(()=>workers.drain());
   // Stop claiming and finish bounded local work before closing shared DB dependencies.

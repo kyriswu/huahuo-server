@@ -18,10 +18,14 @@ import type { VoiceprintService } from '../modules/voiceprint/service.js';
 
 import { registerDigitalTwinRoutes } from '../modules/digital-twin/routes.js';
 import type { DigitalTwin } from '../modules/digital-twin/service.js';
+import { registerJevRoutes, type VerifyJevWorkload } from '../modules/jev/internal-routes.js';
+import type { JevService } from '../modules/jev/service.js';
 
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
   digitalTwin: Pick<DigitalTwin, 'read' | 'save'>;
+  jev: JevService;
+  verifyJevWorkload?: VerifyJevWorkload;
   assets: Pick<ContentAssetService, 'readForChat'>;
   chatAttachments?: ChatAttachments;
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
@@ -31,6 +35,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
   registerInternalApi(app, internal => {
     registerGatewayAuthRoute(internal, services.identity);
     registerDigitalTwinRoutes(internal, services.digitalTwin);
+    registerJevRoutes(internal, services.jev, services.verifyJevWorkload);
     registerInternalRagRoutes(internal, services.ragQuery);
     registerInternalContentAssetRoutes(internal, services.assets);
     if (services.chatAttachments) registerInternalChatAttachmentRoutes(internal, services.chatAttachments);
