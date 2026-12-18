@@ -27,7 +27,7 @@ const answers = {
   intent: { type: 'choice', choice: 'meet', probabilities: { meet: 0.9, other: 0.1 }, confidence: 0.8 },
 };
 const response = { answers, model: cfg.model, usage: { input_tokens: 31, output_tokens: 15 } };
-const redis = () => ({ eval: vi.fn(async () => [0, 500, 1, 500, 1]) });
+const redis = () => ({ eval: vi.fn(async () => [0, 800, 1, 800, 1]) });
 
 it('requires complete, pinned configuration and only enables API and Worker', () => {
   expect(loadJevConfig({})).toBeUndefined();
@@ -118,7 +118,7 @@ it('rejects stale permits before dispatch and releases the unused concurrency sl
   const coordination = redis();
   coordination.eval.mockImplementationOnce(async () => {
     await sleep(125);
-    return [0, 500, 1, 500, 1];
+    return [0, 800, 1, 800, 1];
   });
   const fetchImpl = vi.fn(async () => Response.json(response));
   await expect(createJevClient(cfg, coordination, { fetchImpl }).evaluate(input)).rejects.toThrow('JEV_LIMITER_UNAVAILABLE');
@@ -128,10 +128,77 @@ it('rejects stale permits before dispatch and releases the unused concurrency sl
 
 it('keeps a completed result when the Redis settlement response is lost', async () => {
   const coordination = redis(), observe = vi.fn();
-  coordination.eval.mockResolvedValueOnce([0, 500, 1, 500, 1]).mockRejectedValueOnce(new Error('redis'));
+  coordination.eval.mockResolvedValueOnce([0, 800, 1, 800, 1]).mockRejectedValueOnce(new Error('redis'));
   const fetchImpl = vi.fn(async () => Response.json(response));
   const result = await createJevClient(cfg, coordination, { fetchImpl, observe }).evaluate(input);
   expect(result.answers.intent.choice).toBe('meet');
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(observe).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'settlement_failed' }));
+});
+
+it('keeps the lease when a 200 stream breaks before EOF', async () => {
+  const coordination = redis();
+  const fetchImpl = vi.fn(async () => new Response(new ReadableStream({
+    start(controller) { controller.error(new TypeError('socket closed')); },
+  })));
+  await expect(createJevClient(cfg, coordination, { fetchImpl }).evaluate(input)).rejects.toThrow('JEV_NETWORK_ERROR');
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(coordination.eval).toHaveBeenCalledOnce();
+});
+
+it('releases an unused grant that arrives after the caller has cancelled', async () => {
+  const controller = new AbortController(), coordination = redis();
+  let grant!: (value: number[]) => void;
+  coordination.eval.mockImplementationOnce(() => new Promise(resolve => { grant = resolve; }));
+  const fetchImpl = vi.fn(async () => Response.json(response));
+  const pending = createJevClient(cfg, coordination, { fetchImpl }).evaluate(input, { signal: controller.signal });
+  await vi.waitFor(() => expect(coordination.eval).toHaveBeenCalledOnce());
+  controller.abort();
+  await expect(pending).rejects.toThrow('JEV_CANCELLED');
+  grant([0, 800, 1, 800, 1]);
+  await sleep(0);
+  expect(fetchImpl).not.toHaveBeenCalled();
+  expect(coordination.eval).toHaveBeenCalledTimes(2);
+  expect(coordination.eval.mock.calls[1]).toContain('finish');
+});
+
+it('rejects impossible Redis grants before sending', async () => {
+  const fetchImpl = vi.fn(async () => Response.json(response));
+  for (const reply of [[0, 0, 0, 0, 0], [0, 800, 1, 799, 1], [0, 800, 1, 800, -1]]) {
+    const coordination = redis();
+    coordination.eval.mockResolvedValueOnce(reply);
+    await expect(createJevClient(cfg, coordination, { fetchImpl }).evaluate(input)).rejects.toThrow('JEV_LIMITER_UNAVAILABLE');
+  }
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('rejects unsafe usage totals and snapshots without invoking caller accessors', () => {
+  expect(() => parseResult({ ...response, usage: { input_tokens: Number.MAX_SAFE_INTEGER, output_tokens: 1 } },
+    input.questions, cfg.model)).toThrow('JEV_RESPONSE_INVALID');
+  const getter = vi.fn(() => 'changed');
+  const state = Object.defineProperty({}, 'key', { enumerable: true, get: getter });
+  expect(() => prepare({ ...input, state }, cfg.model)).toThrow('JEV_INPUT_INVALID');
+  expect(getter).not.toHaveBeenCalled();
+});
+
+it('returns a completed answer within budget even when settlement stalls', async () => {
+  const coordination = redis();
+  coordination.eval.mockResolvedValueOnce([0, 800, 1, 800, 1]).mockImplementationOnce(async () => {
+    await sleep(400);
+    return [0, 0, 1, 500, 0];
+  });
+  const fetchImpl = vi.fn(async () => Response.json(response)), observe = vi.fn();
+  const client = createJevClient(cfg, coordination, { fetchImpl, observe });
+  const result = await Promise.race([client.evaluate(input, { timeoutMs: 100 }), sleep(300, 'late')]);
+  expect(result).toMatchObject({ model: cfg.model });
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(observe).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'settlement_failed' }));
+});
+
+it('never retries a provider rejection without positive cooldown confirmation', async () => {
+  const coordination = redis();
+  coordination.eval.mockResolvedValueOnce([0, 800, 1, 800, 1]).mockResolvedValueOnce([0, 0, 1, 800, 0]);
+  const fetchImpl = vi.fn(async () => new Response(null, { status: 429 }));
+  await expect(createJevClient(cfg, coordination, { fetchImpl }).evaluate(input)).rejects.toThrow('JEV_LIMITER_UNAVAILABLE');
+  expect(fetchImpl).toHaveBeenCalledOnce();
 });

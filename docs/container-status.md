@@ -1,3 +1,7 @@
+## Jev 内部调用（2026-12-18）
+
+API 和 Worker 共用 Redis 配额域，无新增容器或迁移。[隔离验收](acceptance/jev.md)使用临时 PostgreSQL 和 Redis，四进程测试使用本机 HTTP 替身。测试结束仅清理本次临时资源，未部署。
+
 ## 直接上传纯图片（2026-12-14）
 
 沿用 API 和 Worker，未新增迁移、环境变量或容器。Worker 可接收旧版图片解读任务并跳过尚未执行的图片首次纲要。[隔离集成测试](progress.md)使用临时 PostgreSQL 和 Redis，结束后已清理测试资源。
