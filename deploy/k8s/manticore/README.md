@@ -26,7 +26,7 @@ export HUAHUO_TEST_ACK_CONTEXT=<现有测试运维上下文>
 bash deploy/k8s/manticore/release-from-node01.sh "$(git rev-parse HEAD)"
 ```
 
-首次发布确认 Node01 Ready、磁盘挂载及可用空间；同步官方 ARM64 镜像到现有内网 ACR 的独立 Manticore 标签并复核 digest；服务端 dry-run 后创建本地存储、Secret、ServiceAccount、Service、NetworkPolicy、ConfigMap 与 StatefulSet。镜像在节点使用 ACR digest。启动、身份检查及 Pod/PVC/Service 验证均通过才写成功记录 `/var/lib/huahuo-manticore-test-release/last-release.json`。重复执行同一版本保留原 Secret、原 PV 及正在运行的工作负载。
+首次发布确认 Node01 Ready、磁盘挂载及可用空间；通过 Node01 已有的 Docker 镜像代理同步官方 ARM64 镜像到现有内网 ACR 的独立 Manticore 标签并复核 digest；服务端 dry-run 后创建本地存储、Secret、ServiceAccount、Service、NetworkPolicy、ConfigMap 与 StatefulSet。镜像在节点使用 ACR digest。启动、身份检查及 Pod/PVC/Service 验证均通过才写成功记录 `/var/lib/huahuo-manticore-test-release/last-release.json`。重复执行同一版本保留原 Secret、原 PV 及正在运行的工作负载。
 
 引擎版本升级修改 `image.lock`，配置修改 `manticore.conf`。同样经过 test PR 检查并在 Node01 执行独立发布。镜像或配置发生变化时，先停止唯一 Pod，再将静止的数据目录完整归档，包括认证状态以及 binlog，验证归档后启动新版本。维护前指定运维已准备好的受保护备份目录，建议使用独立于 Node01 磁盘的备份去向：
 
