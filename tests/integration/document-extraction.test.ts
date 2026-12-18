@@ -42,7 +42,7 @@ import {mockKnowledgeIndex} from '../support/kb-index.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { plainText } from '../../src/lib/link-extraction/index.js';
-import {sampleExtraction,samplePdf} from '../support/document-extraction.js';
+import {sampleOfficePackage,sampleExtraction,samplePdf} from '../support/document-extraction.js';
 import {DocumentExtractionClient,type ExtractionResponse,type FileContext} from '../../src/integrations/document-extraction.js';
 import type {Attempt} from '../../src/modules/tasks/engine.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
@@ -76,7 +76,7 @@ const photoMime='image/png';
 const photoBytes=Buffer.from('fixture photo bytes');
 const expectedPhotoText='截图中的文字';
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
-type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'cancel-error';
+type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'failed-office-file'|'rejected-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
 let hold=false,lastResponse:ExtractionResponse|undefined,autoCallback=true,getCount=0;
 let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promise<void>)|undefined;
@@ -162,9 +162,13 @@ const server=createServer((req,res)=>{void(async()=>{
    body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
-  if(scenario==='failed-file'||scenario==='failed-docling-file'){
+  if(['failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(scenario)){
    const failed=scenario==='failed-docling-file'
     ? {input_index:0,error:'ValueError',message:'Document conversion did not complete'}
+    : scenario==='failed-office-file'
+    ? {input_index:0,error:'RuntimeError',message:'Document conversion or confirmed resource upload failed'}
+    : scenario==='rejected-file'
+    ? {input_index:0,error:'ValueError',message:"page_range exceeds the input's page count"}
     : {index:0,error:'temporary file failure'};
    scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
   }
@@ -185,7 +189,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  expectedDocumentFileName='source.pdf';
  expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
- scenario=state;autoCallback=state==='success'||state==='failed-file'||state==='failed-docling-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
+ scenario=state;autoCallback=['success','failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(state);getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
   RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
@@ -2253,6 +2257,54 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await root.query("UPDATE tasks SET available_at=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect(postCount).toBe(2);expect(requests[0]).toEqual(requests[1]);expect((requests[1]!.config as {force_ocr:boolean}).force_ocr).toBe(false);
   }finally{await s.close();}
+ });
+ it('settles a deterministic parser input rejection without spending another attempt',async()=>{
+  const s=await setup('async','rejected-file');
+  try{
+   const created=await s.start();
+   expect(await s.run(await s.attempt(created.jobId))).toMatchObject({code:'DOCUMENT_EXTRACTION_INPUT_INVALID',retryable:false});
+   const task=await s.task(created.jobId);
+   expect(task).toMatchObject({state:'failed',external_state:'none',error_code:'DOCUMENT_EXTRACTION_INPUT_INVALID'});
+   expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'failed',terminalError:'DOCUMENT_EXTRACTION_INPUT_INVALID'});
+   expect((await root.query('SELECT consumed,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[created.jobId])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed',result:null}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[created.jobId+':%'])).rows).toEqual([{settled:true}]);
+   expect(postCount).toBe(1);
+  }finally{await s.close();}
+ });
+ it.each([false,true])('settles an Office file error with retry based on provable package structure (root=%s)',async rootRelationships=>{
+  const s=await setup('async','failed-office-file');
+  const config=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  const storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,new ResourceClaims(config,s.uploads),storage,config,new BillingService(s.apiPool,config));
+  const files=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const engine=createTestTaskEngine(s.workerPool,120_000,{chatAttachments:files});
+  try{
+   const bytes=sampleOfficePackage(rootRelationships),fileName='source.docx',mimeType='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+   expectedDocumentFileName=fileName;expectedDocumentBytes=bytes;
+   const upload=await storage.createUpload(s.scope,{fileName,mimeType,sizeBytes:BigInt(bytes.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,bytes);
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   const draft={threadId:randomUUID(),messageId:randomUUID(),resourceId:upload.resourceId};
+   const prepared=await chat.prepare(s.scope,draft),id=prepared.taskId!;
+   const code=rootRelationships?'DOCUMENT_EXTRACTION_PROVIDER_FAILED':'DOCUMENT_EXTRACTION_INPUT_INVALID';
+   expect(await s.run(await s.attempt(id),engine)).toMatchObject({code,retryable:rootRelationships});
+   const task=await s.task(id);
+   expect(task).toMatchObject({state:rootRelationships?'retry_scheduled':'failed',external_state:'none',error_code:code});
+   expect(decodeDocumentReference(task.external_reference)?.terminalError).toBe(rootRelationships?undefined:code);
+   expect((await root.query('SELECT consumed,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed',result:null}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[id+':%'])).rows).toEqual([{settled:true}]);
+   expect(postCount).toBe(1);
+   if(rootRelationships){
+    extractedFixtureText='Recovered document';
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+    expect(await s.run(await s.attempt(id),engine)).toBeUndefined();
+    expect(await s.task(id)).toMatchObject({state:'succeeded',external_state:'none'});
+    expect(postCount).toBe(2);
+   }else expect((await chat.prepare(s.scope,{...draft,statusOnly:true})).state).toBe('failed');
+   expect(errors).toEqual([]);
+  }finally{await files.close();await s.close();}
  });
  it('settles a Docling-shaped failed file callback and retries the same source',async()=>{
   const s=await setup('async','failed-docling-file');

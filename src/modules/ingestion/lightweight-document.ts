@@ -10,7 +10,7 @@ type Format = 'pdf' | 'text';
 export type DocumentProbe =
   | { reason: 'extracted'; pages: string[] }
   | { reason: 'busy' | 'size_limit' | 'content_limit' | 'page_limit' | 'pdf_layout' | 'pdf_objects' | 'pdf_empty' |
-      'pdf_read' | 'storage_read' | 'timeout' | 'text_encoding' | 'embedded_content' };
+      'pdf_read' | 'storage_read' | 'timeout' | 'text_encoding' | 'embedded_content' | 'office_invalid' | 'office_unknown' };
 
 const maxBytes = 2 * 1024 * 1024;
 let active = 0;
@@ -55,7 +55,36 @@ async function inspectPdf(data: Uint8Array<ArrayBuffer>, signal: AbortSignal): P
   }
 }
 
-export async function probeDocument(format: Format, open: (signal: AbortSignal) => Promise<Readable>,
+/** Check the mandatory OPC package metadata without decompressing untrusted entries.
+ * Only a fully read, ordinary single-disk ZIP directory proves an absent part.
+ * ZIP64, unusual archive layouts and incomplete reads remain inconclusive.
+ */
+function missingOfficeMetadata(bytes: Buffer): boolean {
+  const minimum = Math.max(0, bytes.length - 22 - 0xffff);
+  for (let end = bytes.length - 22; end >= minimum; end--) {
+    if (bytes.readUInt32LE(end) !== 0x06054b50 || end + 22 + bytes.readUInt16LE(end + 20) !== bytes.length) continue;
+    const entries = bytes.readUInt16LE(end + 10);
+    const directorySize = bytes.readUInt32LE(end + 12);
+    let offset = bytes.readUInt32LE(end + 16);
+    if (bytes.readUInt16LE(end + 4) || bytes.readUInt16LE(end + 6) || bytes.readUInt16LE(end + 8) !== entries ||
+        entries === 0xffff || offset + directorySize !== end) return false;
+    let types = false, relationships = false;
+    for (let index = 0; index < entries; index++) {
+      if (offset + 46 > end || bytes.readUInt32LE(offset) !== 0x02014b50 || bytes.readUInt16LE(offset + 34) !== 0) return false;
+      const nameLength = bytes.readUInt16LE(offset + 28);
+      const next = offset + 46 + nameLength + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32);
+      if (next > end) return false;
+      const name = bytes.toString('latin1', offset + 46, offset + 46 + nameLength).toLowerCase();
+      if (name === '[content_types].xml') types = true;
+      if (name === '_rels/.rels') relationships = true;
+      offset = next;
+    }
+    return offset === end && (!types || !relationships);
+  }
+  return false;
+}
+
+export async function probeDocument(format: Format | 'office', open: (signal: AbortSignal) => Promise<Readable>,
   sizeBytes?: number, taskSignal?: AbortSignal): Promise<DocumentProbe> {
   if (sizeBytes !== undefined && sizeBytes > maxBytes) return { reason: 'size_limit' };
   if (active >= 2) return { reason: 'busy' };
@@ -90,6 +119,8 @@ export async function probeDocument(format: Format, open: (signal: AbortSignal) 
       chunks.push(chunk);
     }
     const bytes = Buffer.concat(chunks, length);
+    if (format === 'office') return { reason: sizeBytes === length && !signal.aborted && missingOfficeMetadata(bytes)
+      ? 'office_invalid' : 'office_unknown' };
     let result: DocumentProbe;
     if (format === 'pdf') {
       if (bytes.toString('ascii', 0, 5) !== '%PDF-') return { reason: 'pdf_read' };

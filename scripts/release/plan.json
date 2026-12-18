@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-h5-knowledge-graph",
-  "baseRevision": "2d93472eea9202432bc3616a0aaa88e9501f605e",
+  "id": "20261218-document-failure-settlement",
+  "baseRevision": "b0f6ad49a36cccfd2f139b4ecc289dbbb0a4edb7",
   "services": [
-    "h5"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "图谱在浏览器内存中生成示例资产和关系，不读取或写入用户数据。"
+      "reason": "沿用现有任务、任务尝试、解析回执与算力分配表；错误分类复用任务错误码和解析状态。无需回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "只更新 H5，在 /knowledge-graph 按需加载独立图谱。首页、隐私政策、协议和使用说明沿用原路径。没有业务接口、后台、任务或配置变更。",
-    "steps": "滚动更新 H5，核对健康检查和发布回执，浏览器打开图谱验证示例数量、缩放、回放与直接关联，复核首页和协议页。",
-    "recovery": "健康检查或页面异常时停止继续发布，核对 H5 实际镜像和最近成功回执，按现有测试发布恢复流程恢复上一成功版本或发布修复，无需数据回退。"
+    "impact": "Worker 对单文档解析错误使用稳定错误码，确定性输入拒绝直接终止，其他故障保留重试。模糊 Office 转换错误仅在有界读取已知原文件、证明普通 ZIP 缺少必需包元数据时终止。回执协议、任务载荷、解析状态格式及 API 调用不变。",
+    "steps": "滚动更新 Worker，核对成功回执、镜像和就绪状态以及任务积压。执行测试账号的合法 XLSX 与缺失 Office 包元数据的 DOCX，核对任务尝试、解析回执、算力分配和资源清理。",
+    "recovery": "核对 Worker 实际镜像、就绪、在途任务与回执；按测试发布恢复流程回到最近成功应用或继续兼容修复，无数据库回退或重置。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

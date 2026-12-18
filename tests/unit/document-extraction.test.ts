@@ -1,7 +1,7 @@
 import {extractionConfig} from '../support/extraction-config.js';
 import {Readable} from 'node:stream';
 import {describe,it,expect,vi} from 'vitest';
-import {DocumentExtractionClient,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
+import {DocumentExtractionClient,documentFileFailure,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
 import {assertCompleteExtractionConfig,createDocumentExtractionConfig,type EnabledDocumentExtractionConfig} from '../../src/config/document-extraction.js';
 import {inputImages} from '../../src/lib/markdown-images.js';
 import {sampleContext,sampleExtraction,sampleImage} from '../support/document-extraction.js';
@@ -13,6 +13,18 @@ function configuration(mode:'sync'|'async'='sync'):EnabledDocumentExtractionConf
 }
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
 describe('document extraction protocol; fetch is mocked, no private-network calls',()=>{
+ it.each([
+  ['RuntimeError','arbitrary provider text','DOCUMENT_EXTRACTION_PROVIDER_FAILED',true],
+  ['WorkerProcessExited','worker exited','DOCUMENT_EXTRACTION_WORKER_EXITED',true],
+  ['TimeoutError','worker timeout','DOCUMENT_EXTRACTION_WORKER_TIMEOUT',true],
+  ['OSError','I/O failure','DOCUMENT_EXTRACTION_IO_FAILED',true],
+  ['ValueError',"page_range exceeds the input's page count",'DOCUMENT_EXTRACTION_INPUT_INVALID',false],
+  ['ValueError','Document conversion did not complete','DOCUMENT_EXTRACTION_FAILED',true],
+  ['NEW_PROVIDER_ERROR','unknown failure','DOCUMENT_EXTRACTION_FAILED',true],
+ ] as const)('classifies a %s file error with a stable task code', (error,message,code,retryable)=>{
+  const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error,message}]},[sampleContext]);
+  expect(documentFileFailure(response)).toMatchObject({code,retryable,outcome:'settled'});
+ });
  it.each(['![image](asset://'+sampleImage+')','<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
   const result=sampleExtraction();result.results[0]!.content+='\n\n'+markup;
   expect(()=>validateExtractionResponse(result,[sampleContext])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
