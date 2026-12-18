@@ -12,13 +12,16 @@ const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.
   'text.ingest', 'processing.node-start', 'content-asset.transcribe', 'voiceprint.enroll', 'voiceprint.match-transcript']);
 const excluded = new Set(['/metrics', '/health/live', '/health/ready']);
 const durationBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 900, 3600];
-const taskQueues = [...queues, 'voiceprint'] as const;
+const taskQueues = [...queues, 'voiceprint', 'asset-graph'] as const;
 export type TaskResult = 'success' | 'failure';
 export type TaskStage = 'outbox' | 'redis_wait' | 'execution';
 export type DocumentStage = 'probe' | 'node_admission' | 'job_queue' | 'chunk_queue_max' |
   'parse_wall' | 'pipeline_total' | 'image_publish' | 'write_back';
 export type TaskDispatchResult = 'success' | 'publish_failed' | 'confirm_failed' | 'confirm_stale';
 export type ClientOutcome = 'success' | 'http_error' | 'business_error' | 'network_error' | 'timeout' | 'cancelled' | 'response_error';
+export type GraphReadView = 'overview' | 'focus';
+export type GraphReadOutcome = 'success' | 'busy' | 'failure' | 'cancelled';
+export type GraphJobOutcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'retry' | 'lease_lost' | 'contended';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
 export interface TaskMetrics {
   recordTaskAttempt(kind: string, result: TaskResult): void;
@@ -32,6 +35,7 @@ export interface TaskMetrics {
   setTaskWorkerCapacity?(queue: string, capacity: number): void;
   changeTaskWorkerActive?(queue: string, delta: 1 | -1): void;
   recordOutbound?(observation: ClientObservation): void;
+  recordGraphJob?(outcome: GraphJobOutcome, seconds: number): void;
 }
 const metricContext = new AsyncLocalStorage<TaskMetrics | undefined>();
 export const currentApplicationMetrics = () => metricContext.getStore();
@@ -74,6 +78,10 @@ export class ApplicationMetrics implements TaskMetrics {
   private readonly ragDuration: Histogram<'operation' | 'outcome'>;
   private readonly ragFallback: Counter<'reason'>;
   private readonly ragQueryLimited: Counter<'reason'>;
+  private readonly graphReadDuration: Histogram<'view' | 'outcome'>;
+  private readonly graphConnectionWait: Histogram<'view'>;
+  private readonly graphJobs: Counter<'outcome'>;
+  private readonly graphJobDuration: Histogram<'outcome'>;
   private readonly streams: Counter<'kind' | 'outcome'>;
   private readonly streamDuration: Histogram<'kind' | 'outcome'>;
   private readonly streamFirstEvent: Histogram<'kind'>;
@@ -120,6 +128,13 @@ export class ApplicationMetrics implements TaskMetrics {
     this.ragDuration = new Histogram({ name: 'rag_operation_duration_seconds', help: 'RAG business operation and embedding attempt duration.', labelNames: ['operation', 'outcome'], buckets: durationBuckets, registers: [this.registry] });
     this.ragFallback = new Counter({ name: 'rag_fallbacks_total', help: 'Rerank fallback decisions.', labelNames: ['reason'], registers: [this.registry] });
     this.ragQueryLimited = new Counter({ name: 'rag_query_limits_total', help: 'RAG requests affected by admission, deadlines or origin limits.', labelNames: ['reason'], registers: [this.registry] });
+    this.graphReadDuration = new Histogram({ name: 'asset_graph_read_duration_seconds', help: 'Graph view handling time including admission and database checkout.',
+      labelNames: ['view', 'outcome'], buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2.5, 5, 10], registers: [this.registry] });
+    this.graphConnectionWait = new Histogram({ name: 'asset_graph_connection_wait_seconds', help: 'Time spent acquiring a database connection for a graph read.',
+      labelNames: ['view'], buckets: durationBuckets, registers: [this.registry] });
+    this.graphJobs = new Counter({ name: 'asset_graph_jobs_total', help: 'Graph processing attempts by outcome.', labelNames: ['outcome'], registers: [this.registry] });
+    this.graphJobDuration = new Histogram({ name: 'asset_graph_job_duration_seconds', help: 'Graph processing attempt time including model calls.',
+      labelNames: ['outcome'], buckets: durationBuckets, registers: [this.registry] });
     this.streams = new Counter({ name: 'stream_sessions_total', help: 'Ended state-stream sessions by semantic terminal outcome.', labelNames: ['kind', 'outcome'], registers: [this.registry] });
     this.streamDuration = new Histogram({ name: 'stream_duration_seconds', help: 'State-stream connection lifetime.', labelNames: ['kind', 'outcome'], buckets: [...durationBuckets, 14400, 86400], registers: [this.registry] });
     this.streamFirstEvent = new Histogram({ name: 'stream_first_event_seconds', help: 'Time until the first state update is accepted by transport.', labelNames: ['kind'], buckets: durationBuckets, registers: [this.registry] });
@@ -188,6 +203,16 @@ export class ApplicationMetrics implements TaskMetrics {
   }
   recordRagFallback(reason: string) { this.ragFallback.inc({ reason: known(reason, ['timeout', 'error', 'invalid_response']) }); }
   recordRagLimit(reason: string) { this.ragQueryLimited.inc({ reason: known(reason, ['overload', 'deadline', 'disconnect', 'origin_bytes', 'images', 'recall_window']) }); }
+  recordGraphRead(view: GraphReadView, outcome: GraphReadOutcome, seconds: number) {
+    this.graphReadDuration.observe({ view, outcome }, Math.max(0, seconds));
+  }
+  recordGraphConnectionWait(view: GraphReadView, seconds: number) {
+    this.graphConnectionWait.observe({ view }, Math.max(0, seconds));
+  }
+  recordGraphJob(outcome: GraphJobOutcome, seconds: number) {
+    this.graphJobs.inc({ outcome });
+    this.graphJobDuration.observe({ outcome }, Math.max(0, seconds));
+  }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
     const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));

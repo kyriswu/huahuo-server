@@ -1,22 +1,46 @@
 {
   "version": 1,
-  "id": "20261218-h5-graph-app-bridge",
-  "baseRevision": "edca0ae86a1042c37dfce1b6cda2d510286a3317",
+  "id": "20261218-asset-graph-jev-review",
+  "baseRevision": "c46fa09187e76a76cb8b1490c93d94c3b2bf49d1",
   "services": [
-    "h5"
+    "worker",
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "知识图谱 H5 沿用现有只读图谱接口。资产详情交给 App 打开，页面不写数据库，无迁移或回填。"
+      "reason": "复用资产图谱既有回执、引用、主动推荐和账号租约，无数据库结构变更或历史回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "ASSET_GRAPH_CONCURRENCY",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "ASSET_GRAPH_REVIEW_PROVIDER",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      "compose.yaml",
+      "src/config/config.ts",
+      "deploy/k8s/config/worker.env.example"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +55,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅滚动 H5，更新 /knowledge-graph 的 App 通信、图谱分页、资产选择和返回刷新。没有 App 通道时提示在花火 App 内打开。模拟入口只在本地开发时开启。现有 API、管理后台、队列、调度和公开协议页不变。",
-    "steps": "按测试发布流程更新 H5，核对发布回执、健康状态、图谱浏览器提示和公开页面。真机联调另需 App 通道及同域图谱接口转发，本次不改宿主配置。",
-    "recovery": "若发布或页面验证失败，核对实际 H5 镜像和最近成功记录，按测试环境恢复流程恢复上一版 H5 或发布修复。无需停写或回退数据。"
+    "impact": "Worker 复用既有 Jev 客户端、图谱回执及 PostgreSQL 租约，默认全局建图并发 2；API 增加读图准入、局部查询合并及可重试 503。成功响应结构保持一致，Admin、Scheduler 与 H5 本次无执行行为变化。",
+    "steps": "先更新 Worker，再更新 API，确认实际镜像、就绪与图谱入口。复用现有 Jev 配置。发布后以测试账号跨领域样本验证真实关联及建图期间读图延迟。",
+    "recovery": "检查当前部署记录、Worker 图谱待办和模型反馈，必要时采用现有配置暂停计算或人工切回 DeepSeek 复判，再按标准流程发布兼容修复。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }
