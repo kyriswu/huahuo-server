@@ -1,26 +1,22 @@
 {
   "version": 1,
-  "id": "20261218-compute-readiness-errors",
-  "baseRevision": "c58e32c871587999c6a86dc66ecafc794d5d7f9a",
+  "id": "20261218-h5-graph-app-bridge",
+  "baseRevision": "edca0ae86a1042c37dfce1b6cda2d510286a3317",
   "services": [
-    "worker"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用持久化任务延迟、尝试、回执、算力分配及现有伸缩状态；不改变数据库结构或现有数据。"
+      "reason": "知识图谱 H5 沿用现有只读图谱接口。资产详情交给 App 打开，页面不写数据库，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/document-parser-machine.ts",
-      "deploy/k8s/docling-cpu.yaml",
-      "deploy/k8s/funasr-cpu.yaml"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -35,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 使用统一的 1 秒算力就绪间隔和原有持久化任务调度，保留外部回执、失败退避和任务截止边界。Docling 结构化错误由 Worker 识别，旧解析响应继续兼容。API 请求和回执校验、Admin 非持久化试用、Scheduler 调度、H5 均无执行行为变更。独立算力工作负载探针改为 1 秒、保留原启动预算。",
-    "steps": "按现有 test 自动发布滚动 Worker。排空旧解析与转写在途任务，确认算力池待命后，按运行手册应用 Docling 的已发布镜像及两个工作负载探针。实际执行文档和音频冷启动，核对任务、回执、结果、算力分配及全局队列。",
-    "recovery": "核对实际 Worker 及算力工作负载镜像、就绪、在途任务与回执。先排空任务，再按测试发布恢复流程恢复上一次兼容镜像及探针配置；无需回退数据库。保留未知外部请求的持久记录。"
+    "impact": "仅滚动 H5，更新 /knowledge-graph 的 App 通信、图谱分页、资产选择和返回刷新。没有 App 通道时提示在花火 App 内打开。模拟入口只在本地开发时开启。现有 API、管理后台、队列、调度和公开协议页不变。",
+    "steps": "按测试发布流程更新 H5，核对发布回执、健康状态、图谱浏览器提示和公开页面。真机联调另需 App 通道及同域图谱接口转发，本次不改宿主配置。",
+    "recovery": "若发布或页面验证失败，核对实际 H5 镜像和最近成功记录，按测试环境恢复流程恢复上一版 H5 或发布修复。无需停写或回退数据。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
