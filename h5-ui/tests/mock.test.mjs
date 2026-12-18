@@ -109,7 +109,7 @@ it('旧版动作 2 带资产 ID 时禁止关闭，拒绝无效操作和多余参
     [2, { assetId: '00000000-0000-4000-8000-000000000001' }], [2, []], [2, null], [2, undefined],
     [3, { visible: 1 }], [3, { visible: 'false' }], [3, { visible: false, title: '标题' }],
     [4, { title: '  ' }], [4, { title: 1 }], [4, { title: '标题', visible: true }],
-    [10, { assetId: 'bad' }], [10, {}], [5, {}, 'UNSUPPORTED_ACTION'],
+    [10, { assetId: 'bad' }], [10, {}], [5, { after: null }], [6, {}, 'UNSUPPORTED_ACTION'],
   ];
   for (const [index, [action, data, code = 'INVALID_PARAMS']] of invalid.entries()) {
     const request = { v: 1, requestId: String(index), action };

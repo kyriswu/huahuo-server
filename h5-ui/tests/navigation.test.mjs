@@ -2,38 +2,88 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createAppBridge } from '../src/app-bridge.js';
 import { createGraphNavigation } from '../src/graph/navigation.js';
 
+const portrait = { left: 0, top: 54, right: 0, bottom: 24 };
+const landscape = { left: 50, top: 0, right: 0, bottom: 15 };
+
 function setup() {
-  const button = { hidden: false, disabled: false }, notice = vi.fn(), sent = [];
+  const button = { hidden: false, disabled: false }, notice = vi.fn(), applied = vi.fn(), sent = [];
   const host = { HuahuoBridge: { postMessage: value => sent.push(JSON.parse(value)) } };
   const bridge = createAppBridge(host);
-  const navigation = createGraphNavigation(bridge, button, notice);
-  const reply = (i, code) => host.onHuahuoMessage({
-    ...sent[i], ok: !code, data: {}, error: code ? { code } : undefined,
+  const navigation = createGraphNavigation(bridge, button, notice, applied);
+  const reply = (i, code, data = {}) => host.onHuahuoMessage({
+    ...sent[i], ok: !code, data, error: code ? { code } : undefined,
   });
-  return { button, notice, sent, reply, bridge, navigation };
+  return { button, notice, applied, sent, reply, bridge, navigation };
 }
 
 afterEach(() => vi.useRealTimers());
 
-it('返回先绑定再隐藏，恢复顶栏时等成功后才移除网页返回入口，过期回调不会反转状态', async () => {
-  const { button, sent, reply, navigation } = setup();
+it('先应用安全区再隐藏顶栏，持续更新四边距离，恢复后忽略旧安全区', async () => {
+  vi.useFakeTimers();
+  const { button, applied, sent, reply, bridge, navigation } = setup();
   expect(button.onclick).toBeTypeOf('function');
   const hide = navigation.setVisible(false);
+  expect(button.hidden).toBe(true);
+  expect(sent[0]).toMatchObject({ action: 5, data: {} });
+  reply(0, null, { safeArea: portrait });
+  await Promise.resolve();
+  expect(applied).toHaveBeenLastCalledWith(portrait);
   expect(button.hidden).toBe(false);
-  reply(0);
+  expect(sent[1]).toMatchObject({ action: 3, data: { visible: false } });
+  reply(1);
   expect(await hide).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent[2]).toMatchObject({ action: 5, data: { after: portrait } });
+  reply(2, null, { safeArea: landscape });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(applied).toHaveBeenLastCalledWith(landscape);
+  expect(sent[3]).toMatchObject({ action: 5, data: { after: landscape } });
+
   const show = navigation.setVisible(true);
   expect(button.hidden).toBe(false);
-  reply(1, 'SET_NAV_FAILED');
+  reply(4, 'SET_NAV_FAILED');
   expect(await show).toBe(false);
   expect(button.hidden).toBe(false);
-  const first = navigation.setVisible(false), last = navigation.setVisible(true);
-  reply(3);
+  const restore = navigation.setVisible(true);
+  reply(5);
+  expect(await restore).toBe(true);
+  expect(button.hidden).toBe(true);
+  expect(applied).toHaveBeenLastCalledWith(null);
+  reply(3, null, { safeArea: portrait });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(applied).toHaveBeenLastCalledWith(null);
+  expect(sent).toHaveLength(6);
+  navigation.dispose();
+  bridge.dispose();
+});
+
+it('旧 App 无安全区能力或结果无效时保留原生返回及标题', async () => {
+  const { button, applied, sent, reply, navigation, bridge } = setup();
+  const first = navigation.setVisible(false);
+  reply(0, 'UNSUPPORTED_ACTION');
+  expect(await first).toBe(false);
+  const second = navigation.setVisible(false);
+  reply(1, null, { safeArea: { top: 10 } });
+  expect(await second).toBe(false);
+  expect(button.hidden).toBe(true);
+  expect(applied).not.toHaveBeenCalled();
+  expect(sent.map(r => r.action)).toEqual([5, 5]);
+  navigation.dispose();
+  bridge.dispose();
+});
+
+it('过期安全区读取不会再次隐藏原生导航栏', async () => {
+  const { button, sent, reply, navigation, bridge } = setup();
+  const first = navigation.setVisible(false);
+  const last = navigation.setVisible(true);
+  reply(1);
   expect(await last).toBe(true);
-  reply(2);
+  reply(0, null, { safeArea: portrait });
   expect(await first).toBe(false);
   expect(button.hidden).toBe(true);
-  expect(sent.map(r => r.data.visible)).toEqual([false, true, false, true]);
+  expect(sent.map(r => r.action)).toEqual([5, 3]);
+  navigation.dispose();
+  bridge.dispose();
 });
 
 it('返回不需要登录，等待和受理时连点不重复，失败或超时后只能手动重试', async () => {
@@ -70,7 +120,7 @@ it('顶栏、标题超时与关闭页面相互独立，退出后不再提示或�
   navigation.setTitle('直接关联');
   await vi.advanceTimersByTimeAsync(5001);
   expect(await pending).toBe(false);
-  expect(button.hidden).toBe(false);
+  expect(button.hidden).toBe(true);
   const closing = button.onclick();
   navigation.dispose();
   bridge.dispose();
@@ -78,6 +128,6 @@ it('顶栏、标题超时与关闭页面相互独立，退出后不再提示或�
   navigation.setTitle('知识图谱');
   expect(notice).not.toHaveBeenCalled();
   expect(sent.map(r => [r.action, r.data])).toEqual([
-    [3, { visible: false }], [4, { title: '知识图谱' }], [4, { title: '直接关联' }], [2, {}],
+    [5, {}], [4, { title: '知识图谱' }], [4, { title: '直接关联' }], [2, {}],
   ]);
 });
