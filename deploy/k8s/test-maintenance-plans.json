@@ -29,5 +29,12 @@
     "migrations": [
       "0058_document_ack_single_pool.sql"
     ]
+  },
+  "20261219-shared-file-documents": {
+    "apiCompatible": false,
+    "tasksCompatible": false,
+    "migrations": [
+      "0065_shared_file_documents.sql"
+    ]
   }
 }
