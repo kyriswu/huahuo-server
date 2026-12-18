@@ -1,3 +1,7 @@
+## 声纹录入质量检测（2026-12-18）
+
+核对 App `origin/main@3bf1a3d` 后，在 `release/voiceprint-enrollment-quality` 分支同步调整 `lib/features/device/presentation/cd_voiceprint_recording_page.dart` 与 `lib/features/device/data/cd_voiceprint_repository.dart`。录制仍通过共享上传服务获取 `resourceId`，新增和替换分别调用现有声纹录入接口。App 10 秒后允许结束，14 秒自动停止，再查询 `GET /api/v1/tasks/:taskId`，按后端录音错误码反馈重录原因。首次录入成功后经用户确认调用现有 `PATCH /api/v1/voiceprints/settings`，开关请求失败也保留已确认的录入结果。质量观测数据留在后端日志。[联调契约](acceptance/voiceprint-milvus.md#app-录入质量与提示2026-12-18)
+
 ## App 内容配置模板与首页轮播图（2026-12-16）
 
 只读核对本地 App `535fcb2`，工作区干净。`lib/features/home/data/cd_home_banner_repository.dart` 的 SHA-256 为 `d7b4e8125796742bca4377f3650a1ac41491fa4d31d90469dc478ba4bef14350`。当前 App 的 `CDHomeBannerRepository.list` 仍请求已移除的 `GET /api/v1/home/banners`，从 `data.items` 解析数组。发布前需协调 App 改为登录后请求 `GET /api/v1/app-config/homeBanner`，从 `data.homeBanner` 读取，保留现有展示顺序与空列表处理。本次未修改 Flutter。

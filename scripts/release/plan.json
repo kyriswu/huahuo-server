@@ -1,143 +1,24 @@
 {
   "version": 1,
-  "id": "20261218-jev-disabled",
-  "baseRevision": "9e8e32d313d87eaabbe1148cfe36d4f55563b01e",
+  "id": "20261218-voiceprint-enrollment-quality",
+  "baseRevision": "6b09907bb2061fe8f5c7da75cfca3a4c72a62aba",
   "services": [
     "worker",
-    "api-server"
+    "api-server",
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Jev 仅复用现有会话和任务归属读取，入口保持停用。无结构或数据变更。"
+      "reason": "录入样本校验和任务失败原因复用现有数据结构，无迁移或数据回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "TYPESAFE_API_KEY",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_MODEL",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_QUOTA_SCOPE",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_QUOTA_REVISION",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_RPS_LIMIT",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_TPS_LIMIT",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_MAX_IN_FLIGHT",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_PRINCIPAL_RPS",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_QUOTA_HEADROOM",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_TIMEOUT_MS",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "JEV_MAX_QUEUED",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      ".env.host.example",
-      ".env.compose.cloud.example",
-      ".env.compose.local.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "src/config/jev.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261218-jev-disabled/verify-config.mjs"
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -152,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "只发布 Jev 库及受信内部接口，保持关闭。所有新增配置缺省时不发起模型请求，不变更已有业务、公开接口、队列或迁移。",
-    "steps": "预检确认 API 和 Worker 的密钥、配额标识均为空。先滚动 Worker，再滚动 API，复核镜像、健康和认证冒烟。无 SQL 或额外锁等待。",
-    "recovery": "遇到异常保持停用，核对实际角色镜像与成功记录，按测试恢复流程恢复受影响角色。无需回退数据库。"
+    "impact": "Worker 传递录入专用请求头并映射失败码，API 复用声纹客户端，H5 更新录入说明。旧调用方及已有录入任务仍可处理，Admin、Scheduler 无相关变化。",
+    "steps": "先通过独立发布验收 CAM++ 声纹服务，再滚动 Worker、API、H5，核对镜像、健康和认证冒烟。无迁移或配置调整。",
+    "recovery": "若异常，核对实际角色镜像和成功记录，沿用测试恢复流程恢复受影响角色。旧 Worker 兼容更新后的推理服务，无数据库回退。"
   },
   "smoke": "authenticated"
 }

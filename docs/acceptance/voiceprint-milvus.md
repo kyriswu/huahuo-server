@@ -35,6 +35,25 @@ API 和 Worker 共用 `default.speaker_voiceprint`。Zilliz 的 HTTPS 地址 `ZI
 4. 声纹任务的 Worker 调用 CAM++ 提取 192 维向量并写入 Milvus。提交前复核任务、账号、授权、人数和人物版本。人物变更、模板生效与任务成功在同一 PostgreSQL 事务中提交。重录失败或取消时旧模板继续生效。专用样本不能作为普通资产读取或复用，任务结束后由 `maintenance` 释放引用并提交存储删除任务。
 5. `effective` 要求用户开启、系统开启关联，并能读取当前模型和授权版本下的候选模板。FunASR 转写完成后按独讲区间匹配，写回前再次核对名单和权限。仅为新处理的录音中尚未命名的分段填写 `speakerName`，同步推进资产版本。保留手动名称，不回填历史资产。未命中或依赖异常时保留原转写结果。
 
+### App 录入质量与提示（2026-12-18）
+
+App 录满 10 秒后允许手动结束，14 秒自动停止，给音频封装及计时预留 1 秒。Worker 调用声纹服务时标记 App 样本，推理前校验解码时长 10～15 秒。Worker 也会复核实际解码时长及有效人声时长，以兼容旧版推理服务回执。有效人声至少 5 秒，人声削波比例不得超过 2%，分段最低余弦相似度不得低于 0.20。
+
+信噪比 `snrDb` 与人声平均音量 `speechRmsDbfs` 仅用于观测。参考阈值分别为 10 dB（推荐 15 dB）和 -40 dBFS。SNR 用 500 ms 以上的 VAD 非人声帧估计背景噪声，无足够背景样本时记录 `null`。可在声纹服务日志筛选 `voiceprint.enrollment.quality`，通过 `traceId` 与任务日志关联。真实设备阈值需通过独立样本标定。
+
+录入或重录的质量问题从 `GET /api/v1/tasks/:taskId` 的 `data.task.error.code` 获取，任务处于 `failed`，`retryable` 为 `false`，重新录制后提交新样本。
+
+| 错误码 | 原因 |
+| --- | --- |
+| `VOICEPRINT_DURATION_INVALID` | 解码音频总时长不在 10～15 秒范围 |
+| `VOICEPRINT_SPEECH_SHORT` | 有效人声不足 |
+| `VOICEPRINT_CLIPPED` | 削波导致录音失真 |
+| `VOICEPRINT_INCONSISTENT` | 不同语音分段的声纹特征差异过大 |
+| `VOICEPRINT_AUDIO_TOO_LARGE` | 音频超出大小限制 |
+| `VOICEPRINT_AUDIO_INVALID` | 文件无效或旧服务的通用音频错误 |
+
+App 在新增任务成功且名单只有一人、识别开关关闭时提示是否开启自动识别。用户确认后调用已有 `PATCH /api/v1/voiceprints/settings`。用户暂不开启或开关请求失败时，已成功录入的人物仍然可在设置页管理。替换录入直接保留原有开关偏好。
+
 ### 表结构
 
 | 位置 | 用途 |

@@ -1,5 +1,11 @@
 # Server 契约与阶段记录
 
+## 声纹录入质量检测（2026-12-18）
+
+新增与重录沿用原受理接口及 HTTP 202。任务详情在 `voiceprint.enroll` 失败时返回具体录音错误码 `VOICEPRINT_DURATION_INVALID`、`VOICEPRINT_SPEECH_SHORT`、`VOICEPRINT_CLIPPED`、`VOICEPRINT_INCONSISTENT`、`VOICEPRINT_AUDIO_TOO_LARGE` 或通用 `VOICEPRINT_AUDIO_INVALID`。质量失败为不可重试，需要重新上传样本。App 通过既有任务详情和识别开关接口完成录入，SNR 和 RMS 数据写入推理服务日志用于观测。[录入质量契约](acceptance/voiceprint-milvus.md#app-录入质量与提示2026-12-18)
+
+已更新并回读 Apifox 花火AI 主分支的[任务详情](https://app.apifox.com/project/8965877/apis/api-544708995)、[新增录入](https://app.apifox.com/project/8965877/apis/api-547233796)和[重新录入](https://app.apifox.com/project/8965877/apis/api-547233805)的说明，确认方法、路径、请求、鉴权、状态码、响应结构与示例完整保留。
+
 ## App 内容配置模板（2026-12-16）
 
 公开配置在登录前支持全量、批量和单键读取。成功响应均允许客户端缓存 60 秒，托管文件保留固定下载地址。
