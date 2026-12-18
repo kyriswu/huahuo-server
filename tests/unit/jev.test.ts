@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, expectTypeOf, it, vi } from 'vitest';
+import { ProxyAgent } from 'undici';
 import { loadJevConfig } from '../../src/config/jev.js';
 import { createJevClient } from '../../src/lib/jev/index.js';
 import { parseResult, prepare } from '../../src/lib/jev/contracts.js';
@@ -54,7 +55,7 @@ it('sends a single typed mixed query, snapshots it and only projects valid answe
   expectTypeOf(result.answers.deadline.noul).toEqualTypeOf<number>();
   expect(fetchImpl).toHaveBeenCalledOnce();
   const [url, init] = fetchImpl.mock.calls[0]!;
-  expect(url).toBe('https://api.typesafe.ai/v1/systemone');
+  expect(url).toBe('https://coze-js-api.devtool.uk/typesafe/v1/systemone');
   expect(init?.redirect).toBe('error');
   expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-key');
   expect(JSON.parse(String(init?.body))).toEqual({ ...input, model: cfg.model });
@@ -79,6 +80,30 @@ it('selects only the configured provider credentials and accepts the JevModel si
     expect(() => loadJevConfig({...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEYS: keys}))
       .toThrow('INVALID_CONFIG:JEVMODEL_API_KEYS');
   expect(() => loadJevConfig({...settings, JEV_PROVIDER: 'unknown'})).toThrow('INVALID_CONFIG:JEV_PROVIDER');
+});
+
+it('applies the configured proxy only to TypeSafe requests without replacing global fetch', async () => {
+  const proxyUrl = 'http://egress-proxy.net-ops:3128';
+  const proxyConfig = loadJevConfig({ ...settings, TYPESAFE_PROXY_URL: proxyUrl })!;
+  expect(proxyConfig).toEqual({ ...cfg, proxyUrl });
+  expect(loadJevConfig({ ...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEYS: 'fixture-a',
+    TYPESAFE_PROXY_URL: proxyUrl })).toEqual({ provider: 'jevmodel', apiKeys: ['fixture-a'],
+    model: cfg.model, timeoutMs: cfg.timeoutMs });
+  for (const invalid of ['ftp://proxy.example', 'http://proxy.example/path', 'http://user:pass@proxy.example'])
+    expect(() => loadJevConfig({ ...settings, TYPESAFE_PROXY_URL: invalid })).toThrow('INVALID_CONFIG:TYPESAFE_PROXY_URL');
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(response));
+  vi.stubGlobal('fetch', fetchImpl);
+  let dispatcher: ProxyAgent | undefined;
+  try {
+    await createJevClient(proxyConfig).evaluate(input);
+    dispatcher = (fetchImpl.mock.calls[0]?.[1] as RequestInit & { dispatcher?: ProxyAgent }).dispatcher;
+    expect(dispatcher).toBeInstanceOf(ProxyAgent);
+    await createJevClient(gatewayConfig).evaluate(input);
+    expect(fetchImpl.mock.calls[1]?.[1]).not.toHaveProperty('dispatcher');
+  } finally {
+    vi.unstubAllGlobals();
+    await dispatcher?.close();
+  }
 });
 
 it('rotates three JevModel keys across 60 concurrent requests and carries noul true/false criteria', async () => {

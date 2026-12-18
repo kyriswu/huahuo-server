@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-asset-list-keyword",
-  "baseRevision": "92073f77a67d3b47af4cd4b31050abb1483b79cb",
+  "baseRevision": "142a236e1ad952e3a3e650968037ec7dabde7289",
   "services": [
     "api-server"
   ],

@@ -2,6 +2,10 @@
 
 2026-12-18 · [当前调用接口、配置和调度边界](../jev-lib-design.md)
 
+## TypeSafe 接入新地址
+
+测试 ACK 的 API Pod 直连新域名时 DNS 解析成功，但两个 IPv4 地址的 TLS 握手超时。经现有出网代理访问同一端点，未认证 POST 返回 HTTP 403；随后沿用原 TypeSafe Key 和 `jev-1.16.0` 发送一次最小 choice 样例，获得 HTTP 200、正确分类及 317 个输入 Token、31 个输出 Token，耗时约 1.05 秒。该验证使用现有测试环境秘密配置和 TLS 隧道，未输出密钥。API Server 与 Worker 可通过 `TYPESAFE_PROXY_URL` 向同一端点发起请求。
+
 ## JevModel provider
 
 按 [JevModel 接口文档](https://jevmodel.org/docs/) 接入固定端点和 Bearer 密钥。用户授权的一次 `jev-1.16.0` 工单样例返回 HTTP 402，类型为 `payment_required`。根据用户决定，JevModel 本地配置固定为 `jev-1.14.0`，随后通过现有客户端依次使用三个密钥各发送一次同一工单样例。三个请求均返回 HTTP 200，choice、noul、score（含完整概率分布）及用量通过运行时校验，各扣除 537 个输入 Token；共享余额由 98,950 依次降至 98,413、97,876、97,339。真实密钥保存在 Git 忽略、权限为 0600 的本地配置中，逐个密钥均纳入错误日志脱敏。

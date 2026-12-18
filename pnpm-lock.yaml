@@ -98,6 +98,9 @@ importers:
       proxy-from-env:
         specifier: 2.1.0
         version: 2.1.0
+      undici:
+        specifier: 8.14.1
+        version: 8.14.1
     devDependencies:
       '@eslint/js':
         specifier: 10.0.1
@@ -3289,6 +3292,10 @@ packages:
 
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
+
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
+    engines: {node: '>=22.19.0'}
 
   unescape@1.0.1:
     resolution: {integrity: sha512-O0+af1Gs50lyH1nUu3ZyYS1cRh01Q/kUKatTOkSs7jukXE6/NebucDVxyiDsA9AQ4JC1V1jUH9EO8JX2nMDgGQ==}
@@ -6796,6 +6803,8 @@ snapshots:
   undici-types@7.10.0: {}
 
   undici-types@8.9.0: {}
+
+  undici@8.14.1: {}
 
   unescape@1.0.1:
     dependencies:
