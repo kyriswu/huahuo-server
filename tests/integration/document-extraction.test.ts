@@ -252,6 +252,15 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,runDue,task,completeRemote,close,prefix,nodePrefix,nodeId,documentApi};
 }
 
+// These tests assert native PDF output. A shared CI runner can spend more
+// than the production two-second probe budget starting the PDF worker.
+// The separate timeout/fallback cases still exercise the real deadline.
+async function withColdPdfWorker<T>(run: () => Promise<T>): Promise<T> {
+ const timeout=AbortSignal.timeout.bind(AbortSignal);
+ const deadline=vi.spyOn(AbortSignal,'timeout').mockImplementation(ms=>timeout(ms===2_000?10_000:ms));
+ try{return await run();}finally{deadline.mockRestore();}
+}
+
 async function pendingDelay(taskId: string) {
  const {rows:[row]}=await root.query<{ ms:number }>(`SELECT (extract(epoch FROM (available_at-created_at))*1000)::double precision AS ms
   FROM task_outbox WHERE task_id=$1 AND status='pending'`,[taskId]);
@@ -453,7 +462,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(receipt).toMatchObject({state:'processing',taskId:expect.any(String)});
    const taskId=receipt.taskId!;
    expect(await s.task(taskId)).toMatchObject({pending_document_node_id:null});
-   expect(await s.run(await s.attempt(taskId),engine)).toBeUndefined();
+   expect(await withColdPdfWorker(async()=>s.run(await s.attempt(taskId),engine))).toBeUndefined();
    const task=await s.task(taskId);
    expect(task).toMatchObject({state:'succeeded',pending_document_node_id:null});
    expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
@@ -1442,7 +1451,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await coordinator.collect();
    expect(cloud.setDesiredSize).not.toHaveBeenCalled();
    for (const [fixture,content] of [[simple,'Owned native text'],[markdown,'# 原始正文']] as const) {
-    await s.run(await s.attempt(fixture.taskId),engine);
+    await withColdPdfWorker(async()=>s.run(await s.attempt(fixture.taskId),engine));
     const task=await s.task(fixture.taskId);
     expect(task.state).toBe('succeeded');
     expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
@@ -2446,7 +2455,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(store.readyEndpoints(await store.read())).toHaveLength(1);
    const read=vi.spyOn(s.storage,'read');
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
-   await s.run(await s.attempt(taskId),engine);
+   const runText=async()=>s.run(await s.attempt(taskId),engine);
+   if(lightweight)await withColdPdfWorker(runText);else await runText();
    expect(await s.task(taskId)).toMatchObject({state:'succeeded',error_code:null});
    if(lightweight) {
     expect(requests).toEqual([]);
@@ -2462,7 +2472,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    // It must use the same ownership/version and never select the URI parser.
    const linked=await s.repository.create(s.scope,{ossUrl:url,fileName:'source.pdf',mimeType:'application/pdf'});
    expect(await s.task(linked.jobId)).toMatchObject({pending_document_node_id:null});
-   expect(await s.run(await s.attempt(linked.jobId))).toBeUndefined();
+   const runRag=async()=>s.run(await s.attempt(linked.jobId));
+   expect(await (lightweight?withColdPdfWorker(runRag):runRag())).toBeUndefined();
    const version=(await root.query('SELECT source_object_key,parser_provider,processing_snapshot FROM rag_ingestion_versions WHERE id=$1',[linked.documentVersionId])).rows[0];
    expect(version).toMatchObject({source_object_key:upload.resourceId,parser_provider:lightweight?'local':'xberg',
     processing_snapshot:{parser:{sourceResourceId:upload.resourceId}}});

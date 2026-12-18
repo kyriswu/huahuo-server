@@ -11,6 +11,7 @@ import { poolFor } from '../../src/plugins/dependencies.js';
 import { createJevClient } from '../../src/lib/jev/index.js';
 import { prepare } from '../../src/lib/jev/contracts.js';
 import { RedisLimiter } from '../../src/lib/jev/redis-limiter.js';
+import { JevService } from '../../src/modules/jev/service.js';
 import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { loadTestConfig } from '../sms-fixture.js';
 
@@ -71,6 +72,13 @@ it('requires a live scope, validates without coercion, and isolates workload aut
   for (const invalid of [{ ...payload, userId }, { ...payload, model: 'other' }, { ...payload, state: 5 },
     { ...payload, questions: { q: { type: 'noul', instructions: 1 } } }])
     expect((await post(invalid)).statusCode).toBe(400);
+  const large = await post({ ...payload, state: 'x'.repeat(256 * 1024) });
+  expect(large.statusCode).toBe(413);
+  expect(large.json().error).toMatchObject({ code: 'JEV_INPUT_TOO_LARGE', retryable: false });
+  const broken = await app.inject({ url: '/internal/v1/jev/evaluate', method: 'POST',
+    headers: { ...headers, 'content-type': 'application/json' }, payload: '{' });
+  expect(broken.statusCode).toBe(400);
+  expect(broken.json().error).toMatchObject({ code: 'JEV_INPUT_INVALID', retryable: false });
   expect(fetchImpl).not.toHaveBeenCalled();
   const result = await post(payload);
   expect(result.statusCode, result.body).toBe(200);
@@ -287,3 +295,80 @@ it('shares one rolling budget across two API processes and two Worker processes 
     await root.query("UPDATE tasks SET state='cancelled',lease_owner=NULL,lease_until=NULL WHERE id=$1", [taskId]);
   }
 }, 30000);
+
+it('rejects duplicate live grants without corrupting counters for the next caller', async () => {
+  const limiter = new RedisLimiter(redis, policy());
+  await limiter.take('same', 100);
+  await sleep(30);
+  await expect(limiter.take('same', 100)).rejects.toThrow('JEV_LIMITER_UNAVAILABLE');
+  expect(await limiter.finish('same', 100)).toMatchObject({ active: 0, requests: 1 });
+  expect(await limiter.take('next', 100)).toMatchObject({ waitMs: 0, active: 1 });
+});
+
+it('checks the live session again after a provider rejection before retrying', async () => {
+  const userId = await insertFixtureUser(root), sessionId = randomUUID();
+  await insertFixtureSession(root, userId, sessionId);
+  const stub = vi.fn(async () => {
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [sessionId]);
+    return new Response(null, { status: 429 });
+  });
+  const cfg = { ...policy(), concurrency: 1 };
+  const service = new JevService(root, createJevClient(cfg, redis, { fetchImpl: stub }));
+  await expect(service.evaluate({ userId, sessionId, traceId: 'revoke' }, payload)).rejects.toMatchObject({ code: 'AUTH_SESSION_EXPIRED' });
+  expect(stub).toHaveBeenCalledOnce();
+  expect(await redis.zcard('jev:{' + cfg.scope + '}:active')).toBe(0);
+});
+
+it('stops a worker retry if its task is cancelled while the first attempt is in flight', async () => {
+  const id = randomUUID(), owner = randomUUID();
+  const userId = await insertFixtureUser(root);
+  const { rows: [task] } = await root.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id,lease_owner,lease_until,attempt_no)
+    VALUES($1,$3,gen_random_uuid(),'demo.digest','indexing','running','jev-test',$2,now()+interval '1 minute',1) RETURNING *`, [id, owner, userId]);
+  const stub = vi.fn(async () => {
+    await root.query("UPDATE tasks SET state='cancel_requested',cancel_requested_at=now(),version=version+1 WHERE id=$1", [id]);
+    return new Response(null, { status: 529 });
+  });
+  const service = new JevService(root, createJevClient(policy(), redis, { fetchImpl: stub }));
+  await expect(service.evaluateTask({ task, version: task.version, owner, attempt: 1 }, payload))
+    .rejects.toMatchObject({ code: 'TASK_LEASE_LOST' });
+  expect(stub).toHaveBeenCalledOnce();
+});
+
+it('blocks stale retry feedback and recovers from bad calibration on a newer quota revision', async () => {
+  const cfg = { ...policy(), tps: 1000 };
+  const limiter = new RedisLimiter(redis, cfg);
+  await limiter.take('completed', 100);
+  await limiter.finish('completed', 100, { status: 200, actual: 1000, base: 100 });
+  await expect(limiter.finish('completed', 100, { status: 429 })).rejects.toThrow('JEV_LIMITER_UNAVAILABLE');
+  await expect(limiter.take('blocked', 100)).rejects.toThrow('JEV_REQUEST_OVER_BUDGET');
+  const next = new RedisLimiter(redis, { ...cfg, revision: cfg.revision + 1 });
+  expect((await next.take('new', 100)).waitMs).toBeGreaterThan(0);
+  await sleep(1020);
+  expect(await next.take('recovered', 100)).toMatchObject({ kind: 'granted', cost: 100 });
+});
+
+it('retains the only slot across replicas when a loopback 200 response disconnects mid-body', async () => {
+  const cfg = { ...policy(), concurrency: 1 };
+  let requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '1024' });
+    res.write('{"answers":', () => setTimeout(() => res.destroy(), 30));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw Error('NO_PORT');
+    const transport: typeof fetch = (_, init) => fetch('http://127.0.0.1:' + address.port, init);
+    const replica = () => createJevClient(cfg, redis, { fetchImpl: transport });
+    await expect(replica().evaluate(payload)).rejects.toThrow('JEV_NETWORK_ERROR');
+    expect(await redis.zcard('jev:{' + cfg.scope + '}:active')).toBe(1);
+    await expect(replica().evaluate(payload, { timeoutMs: 90 })).rejects.toThrow('JEV_QUEUE_BUSY');
+    expect(requests).toBe(1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
