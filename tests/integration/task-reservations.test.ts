@@ -47,7 +47,7 @@ async function fixture(options: {
     external_state,external_reference,lease_owner,lease_until,resume_count)
     VALUES(clock_timestamp()-interval '1 minute',gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing',$4,$5,$6,$7,$8,$9,$10,$11)`,
   [id, userId, workspaceId, state, attempt, options.maxAttempts ?? 3, options.external ?? 'none', options.reference ?? null,
-    attempt ? randomUUID() : null, attempt && !options.nullLease ? new Date(Date.now() - 1000) : null, options.resumeCount ?? 0]);
+    attempt ? randomUUID() : null, attempt && !options.nullLease ? new Date('1900-01-01T00:00:00Z') : null, options.resumeCount ?? 0]);
   if (attempt) await root.query(`INSERT INTO task_attempts(task_id,attempt_no,version,owner,state)
     SELECT id,attempt_no,version,lease_owner,'running' FROM tasks WHERE id=$1`, [id]);
   const reservation = await billing.reserveCredits({ userId, taskId: id, requestedCredits: 5n, reservationKey: `task:${id}` });
@@ -64,7 +64,7 @@ async function snapshot(f: Fixture) {
   return { task, reservation, balance, releases };
 }
 async function expire(id: string) {
-  await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+  await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1", [id]);
 }
 beforeAll(async () => { await migrate(migrationConfig); });
 afterAll(async () => { await Promise.all([root.end(), api.end(), worker.end(), schedulerPool.end(), admin.end()]); });

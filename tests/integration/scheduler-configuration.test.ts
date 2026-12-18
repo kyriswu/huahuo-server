@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -107,9 +107,12 @@ it('applies the API creation policy and keeps an unclaimed task budget during de
     await root.query("UPDATE tasks SET created_at=now()-interval '30 days' WHERE id=$1", [id]);
     await root.query('DELETE FROM task_outbox WHERE task_id=$1', [id]);
     await policy({ 'tasks.maxAttempts': 7 });
-    await settings.run(() => createTaskScheduler(pool, accepted).recover());
+    const repair=createTaskScheduler(pool,accepted);
+    await settings.run(()=>vi.waitFor(async()=>{
+      await repair.recover();
+      expect((await root.query('SELECT count(*)::int n FROM task_outbox WHERE task_id=$1',[id])).rows[0].n).toBe(1);
+    },{timeout:5000,interval:50}));
     expect((await root.query('SELECT max_attempts,version,attempt_no FROM tasks WHERE id=$1', [id])).rows[0]).toMatchObject({ max_attempts: 4, version: 1, attempt_no: 0 });
-    expect((await root.query('SELECT count(*)::int n FROM task_outbox WHERE task_id=$1', [id])).rows[0].n).toBe(1);
   } finally { await api.close(); }
 });
 

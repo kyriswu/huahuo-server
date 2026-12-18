@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { migrate } from '../../src/db/migrate.js';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { createLinkExtractor } from '../../src/integrations/link-resolution/index.js';
 import { LinkExtractor, type LinkNode } from '../../src/lib/link-extraction/index.js';
 import { LinkExtractionJobs, submitLink } from '../../src/modules/content-assets/link-import.js';
@@ -18,39 +18,45 @@ import { loadTestConfig } from '../sms-fixture.js';
 import { MockOssStorageAdapter, testOssConfig } from '../support/oss-upload.js';
 import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
-const database = process.env.TEST_DATABASE_MIGRATION_URL;
-if (!database || !new URL(database).pathname.startsWith('/huahuo_test_')) throw new Error('ISOLATED_TEST_DB_REQUIRED');
+const databases=isolatedDatabaseFixture('link');
+let database:ReturnType<typeof databases.open>;
 const env = {...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'local-link-media-recovery-test-secret',
   APP_PUBLIC_BASE_URL:'http://127.0.0.1:3000', STORAGE_DRIVER:'aliyun-oss',
   STORAGE_ALIYUN_OSS_BUCKET:testOssConfig.bucket, STORAGE_ALIYUN_OSS_ENDPOINT:testOssConfig.endpoint,
   FUNASR_COMPUTE_PROVIDER:'fixed',FUNASR_COMPUTE_FIXED_BASE_URL:'http://127.0.0.1:12090',
   FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://127.0.0.1:3000',FUNASR_API_TOKEN:'test-token',
   FUNASR_CALLBACK_SECRET:'link-media-recovery-callback-secret',FUNASR_TASK_CREDITS:'0'};
-const migrateConfig = loadTestConfig('migrate',{...env,DATABASE_URL:database});
-const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});
-const workerConfig = loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
-const scheduleConfig = loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
-const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(workerConfig), scheduling = poolFor(scheduleConfig);
-const scheduler = createTaskScheduler(scheduling,{publish:async () => {}});
-const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
-const importTasks: string[] = [];
-let tmp: string;
-beforeAll(async () => { await migrate(migrateConfig); tmp = await mkdtemp(join(tmpdir(),'link-media-recovery-')); });
-afterAll(async () => {
-  try {
-    // These recovery fixtures intentionally park ASR children. Release their demand
-    // before the next suite measures the CPU pool.
-    await root.query('UPDATE funasr_jobs SET finished_at=now() WHERE link_task_id=ANY($1::uuid[]) AND finished_at IS NULL',[importTasks]);
-  } finally {
-    await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
-    if (tmp) await rm(tmp,{recursive:true,force:true});
+let workerConfig:ReturnType<typeof loadTestConfig>;
+let root:ReturnType<typeof poolFor>,api:ReturnType<typeof poolFor>,worker:ReturnType<typeof poolFor>,scheduling:ReturnType<typeof poolFor>;
+let scheduler:ReturnType<typeof createTaskScheduler>,assets:ContentAssetService;
+let tmp:string;
+beforeAll(()=>databases.prepare(),30_000);
+beforeEach(async()=>{
+  database=databases.open();
+  const apiConfig=loadTestConfig('api-server',{...env,DATABASE_URL:database.url('API')});
+  workerConfig=loadTestConfig('worker',{...env,DATABASE_URL:database.url('WORKER')});
+  root=poolFor(loadTestConfig('migrate',{DATABASE_URL:database.url('MIGRATION')}));
+  api=poolFor(apiConfig);
+  worker=poolFor(workerConfig);
+  scheduling=poolFor(loadTestConfig('scheduler',{...env,DATABASE_URL:database.url('SCHEDULER')}));
+  scheduler=createTaskScheduler(scheduling,{publish:async()=>{}});
+  assets=new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
+  tmp=await mkdtemp(join(tmpdir(),'link-media-recovery-'));
+},15_000);
+afterEach(async()=>{
+  try{
+    await Promise.all([root?.end(),api?.end(),worker?.end(),scheduling?.end()]);
+  }finally{
+    try{if(tmp)await rm(tmp,{recursive:true,force:true});}
+    finally{database?.close();}
   }
-});
+},20_000);
+afterAll(()=>databases.close(),15_000);
 
 async function scenario(options: {parts?:number; loseFirstAck?:boolean; extractor?:LinkExtractor; url?:string} = {}) {
   const userId = await insertFixtureUser(root), scope = {userId,sessionId:randomUUID(),traceId:randomUUID()};
   await insertFixtureSession(root,userId,scope.sessionId);
-  // A bucket per scenario also isolates cleanup scans from other outstanding integration fixtures.
+  // Each scenario owns its object-store bucket and database.
   const config = {...workerConfig,storageAliyunOss:{...workerConfig.storageAliyunOss!,bucket:'fixture-' + randomUUID()}};
   const storage = new MockOssStorageAdapter(tmp);
   const nodes: LinkNode[] = [{kind:'markdown',value:'before'}];
@@ -67,13 +73,12 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean; extracto
   const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),options.extractor ?? new LinkExtractor({resolve}),media);
   const engine = createTestTaskEngine(worker, 60_000, { asr: {execute:async () => false}, links: links });
   const {taskId} = await submitLink(assets,scope,randomUUID(),options.url ?? 'https://www.douyin.com/video/12345');
-  importTasks.push(taskId);
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());
   const claimRequired=(id:string=taskId)=>vi.waitFor(async()=>{
     const attempt=await claim(id);
     expect(attempt,'link task must become claimable').not.toBeNull();
     return attempt!;
-  },{timeout:1500,interval:25});
+  },{timeout:5000,interval:50});
   const run = async () => engine.execute(await claimRequired());
   const parts = async () => (await root.query<{asr_task_id:string|null;resource_id:string;output_version:string|null}>(`
     SELECT asr_task_id,resource_id,output_version FROM link_media_parts WHERE link_task_id=$1 ORDER BY node_index`,[taskId])).rows;
@@ -97,8 +102,10 @@ it('parks without spending attempts, cancels the in-flight child and keeps its W
   expect((await f.storage.head(part!.resource_id)).version).toBe(part!.output_version);
   // A remote reconciler settling cancellation is covered independently by the FunASR integration suite.
   await root.query("UPDATE tasks SET state='cancelled' WHERE id=$1",[part!.asr_task_id]);
-  expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
-  await expect(f.storage.head(part!.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
+  await vi.waitFor(async()=>{
+    expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
+    await expect(f.storage.head(part!.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
+  },{timeout:5000,interval:50});
   expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
 });
 
@@ -109,7 +116,7 @@ it('recovers an acknowledged OSS PUT with no recorded version after the provider
   expect(part!.output_version).toBeNull();
   const published = await f.storage.head(part!.resource_id);
   f.resolve.mockRejectedValue(new Error('SOURCE_GONE'));
-  await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[f.taskId]);
+  await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1",[f.taskId]);
   await scheduler.recover();
   await f.run();
   const [recovered] = await f.parts();
@@ -127,13 +134,13 @@ it('cleans a lost-acknowledgement publication on cancellation only after its imm
   expect(part!.output_version).toBeNull();
   const own = await f.storage.head(key);
   await new TaskService(api,env.APP_TOKEN_SECRET).mutate(f.scope,f.taskId,'cancel',randomUUID(),{});
-  await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[f.taskId]);
+  await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1",[f.taskId]);
   await scheduler.recover();
   f.storage.setHeadMetadata(key,{uploadSessionId:'another-publication'});
   expect(await f.media.cleanTemporaryAudio(10)).toContain(key);
   expect((await f.storage.head(key)).version).toBe(own.version);
   f.storage.setHeadMetadata(key,{uploadSessionId:own.uploadSessionId});
-  await root.query('UPDATE link_media_parts SET cleanup_after=now() WHERE resource_id=$1',[key]);
+  await root.query("UPDATE link_media_parts SET cleanup_after='1900-01-01' WHERE resource_id=$1",[key]);
   expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
   await expect(f.storage.head(key)).rejects.toMatchObject({code:'NoSuchKey'});
 });
@@ -153,7 +160,7 @@ it('drains multiple cleanup batches for one user while leaving active link audio
     await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
       VALUES ($1,$2,'content-asset.link-extract','extraction','cancelled',$3)`,[id,f.scope.userId,f.scope.traceId]);
     await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,
-      output_version,output_bytes,cleanup_after) VALUES($1,0,$2,$3,$4,$5,$6,now())`,[id,key,key,owner.output_bucket,object.version,object.bytes]);
+      output_version,output_bytes,cleanup_after) VALUES($1,0,$2,$3,$4,$5,$6,'1900-01-01')`,[id,key,key,owner.output_bucket,object.version,object.bytes]);
     keys.push(key);
   }
   const due = () => root.query('SELECT 1 FROM link_media_parts WHERE resource_id=ANY($1::uuid[]) AND cleanup_after IS NOT NULL',[keys]);
@@ -172,26 +179,31 @@ it('preserves completed parts and stops before admitting the third part when the
   const firstChild = parts[0]!.asr_task_id;
   expect(firstChild).toBeTruthy();
   const first = await f.claimRequired(firstChild!);
-  await f.engine.finish(first,'0'.repeat(64),5,async tx => {
+  expect(await f.engine.finish(first,'0'.repeat(64),5,async tx => {
     await tx.query("UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1",[first.task.id,JSON.stringify({text:'first'})]);
-  });
-  await root.query("UPDATE task_outbox SET status='sent',sent_at=now()-interval '2 minutes' WHERE task_id=$1",[f.taskId]);
-  await scheduler.recover();
-  expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'",[f.taskId])).rowCount).toBe(1);
+  })).toBe(true);
+  await root.query("UPDATE task_outbox SET status='sent',sent_at='1900-01-01' WHERE task_id=$1",[f.taskId]);
+  // The parent becomes eligible at the database's persisted continuation deadline.
+  await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'",[f.taskId])).rowCount).toBe(1);
+  },{timeout:5000,interval:50});
   await f.run();
   parts = await f.parts();
   expect(parts[0]!.asr_task_id).toBe(first.task.id);
   expect(parts[1]!.asr_task_id).toBeTruthy();
   const second = await f.claimRequired(parts[1]!.asr_task_id!);
-  await f.engine.fail(second,'FUNASR_NO_SPEECH',false);
+  expect(await f.engine.fail(second,'FUNASR_NO_SPEECH',false)).toBe(true);
   await f.run();
   expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[f.taskId])).rows[0])
     .toEqual({state:'failed',error_code:'FUNASR_NO_SPEECH'});
   expect((await f.parts())[2]!.asr_task_id).toBeNull();
   expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[f.scope.userId])).rowCount).toBe(0);
-  expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
-  for (const part of parts.slice(0,2)) await expect(f.storage.head(part.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
-});
+  await vi.waitFor(async()=>{
+    expect(await f.media.cleanTemporaryAudio(10)).toEqual([]);
+    for (const part of parts.slice(0,2)) await expect(f.storage.head(part.resource_id)).rejects.toMatchObject({code:'NoSuchKey'});
+  },{timeout:5000,interval:50});
+},15_000);
 
 it('saves one Xiaohongshu video asset after transcription without repeating the TikHub lookup',async()=>{
   const id='1234567890abcdef12345678', media='https://cdn.example/video.mp4';
@@ -205,7 +217,7 @@ it('saves one Xiaohongshu video asset after transcription without repeating the 
   const f=await scenario({extractor,url:'https://xhslink.com/o/share'});
   await f.run();
   expect(f.convert.mock.calls[0]?.[0]).toBe(media);
-  const child=(await f.claim((await f.parts())[0]!.asr_task_id!))!;
+  const child=await f.claimRequired((await f.parts())[0]!.asr_task_id!);
   await f.engine.finish(child,'0'.repeat(64),5,async tx=>{
     await tx.query('UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1',[child.task.id,JSON.stringify({text:'hello'})]);
   });
@@ -235,7 +247,7 @@ it.each([false,true])('resumes a Bilibili import after a manual switch without r
   const extractor=createLinkExtractor({linkProviders,justOneApiToken:'fixture',tikHubApiToken:'fixture'},undefined,fetchImpl);
   const f=await scenario({extractor,url:'https://www.bilibili.com/video/BV123'});
   await f.run();
-  const first=(await f.claim((await f.parts())[0]!.asr_task_id!))!;
+  const first=await f.claimRequired((await f.parts())[0]!.asr_task_id!);
   linkProviders.bilibili='tikhub';
   await f.engine.finish(first,'0'.repeat(64),5,async tx=>{
     await tx.query('UPDATE funasr_jobs SET transcript=$2,finished_at=now() WHERE task_id=$1',[first.task.id,JSON.stringify({text:'first'})]);

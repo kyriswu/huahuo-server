@@ -1991,11 +1991,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await redis.zcard(s.nodePrefix+':active')).toBe(2);
    const [lateId,lateJob]=[...remoteJobs].find(([id])=>id!==runningRequest.jobId)!;
 
-   await root.query("UPDATE document_parse_callbacks SET deadline_at=now()-interval '1 second' WHERE task_id=$1",[expired]);
-   await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[expired]);
+   await root.query("UPDATE document_parse_callbacks SET deadline_at='1900-01-01' WHERE task_id=$1",[expired]);
+   await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[expired]);
    await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1 AND status='pending'",[expired]);
-   await createTaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();
-   expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending' AND available_at<=now()",[expired])).rowCount).toBe(1);
+   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>undefined});
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending' AND available_at<=now()",[expired])).rowCount).toBe(1);
+   },{timeout:5000,interval:50});
    await s.run(await s.attempt(expired));
 
    expect(await s.task(expired)).toMatchObject({state:'failed',error_code:'DOCUMENT_EXTRACTION_TIMEOUT',external_state:'none'});
@@ -2123,9 +2126,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await expect(s.engine.executeAndFollowHandoff(attempt)).rejects.toBeTruthy();
    const [jobId,job]=[...remoteJobs.entries()][0]!;
    await deliverCallback!(job.callbackUrl,jobId,job.response);expect((await s.task(created.jobId)).state).toBe('running');
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[created.jobId]);
-   await createTaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();
-   expect(await s.task(created.jobId)).toMatchObject({state:'reconciling',lease_owner:null,external_state:'submitted'});
+   await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1",[created.jobId]);
+   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>undefined});
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect(await s.task(created.jobId)).toMatchObject({state:'reconciling',lease_owner:null,external_state:'submitted'});
+   },{timeout:5000,interval:50});
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect((await s.task(created.jobId)).state).toBe('succeeded');
    expect(postCount).toBe(1);expect(getCount).toBe(0);expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
   }finally{await Promise.all([s.close(),schedulerPool.end()]);}

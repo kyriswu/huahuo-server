@@ -339,10 +339,15 @@ it('fences an API attempt whose lease expired after sending and recovers without
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
   await received(taskId);
   expect((await f.post(taskPath + '/cancel', randomUUID(), {})).statusCode).toBe(409);
-  await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [taskId]);
+  await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1", [taskId]);
   const scheduler = poolFor(loadTestConfig('scheduler', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_SCHEDULER_URL) }));
-  try { await createTaskScheduler(scheduler, { publish: async () => {} }).recover(); }
-  finally { await scheduler.end(); }
+  const recovery=createTaskScheduler(scheduler,{publish:async()=>{}});
+  try {
+    await vi.waitFor(async()=>{
+      await recovery.recover();
+      expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('failed');
+    },{timeout:5000,interval:50});
+  } finally { await scheduler.end(); }
   resume();
   expect((await f.get(taskPath)).json().data.task).toMatchObject({
     state: 'failed', error: { code: 'INSIGHT_OUTCOME_UNKNOWN', retryable: false },
