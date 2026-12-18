@@ -107,12 +107,13 @@ Jev Lib 每次调用最多发送一次上游 HTTP 请求。数据库授权在发
 
 ## 5. 上游调用和失败语义
 
-使用 `JEV_PROVIDER` 选择 [TypeSafe System One](https://docs.typesafe.ai/api/system-one) 的 `POST https://api.typesafe.ai/v1/systemone` 或 [JevModel](https://jevmodel.org/docs/) 的 `POST https://jevmodel.org/v1/systemone`，均发送 `{ model, state, questions }`。沿用项目现有 [ServiceHttpClient](../src/integrations/http-client.ts) 的超时、取消、禁止重定向、响应大小限制和追踪。
+使用 `JEV_PROVIDER` 选择 [TypeSafe System One](https://docs.typesafe.ai/api/system-one) 的 `POST https://coze-js-api.devtool.uk/typesafe/v1/systemone` 或 [JevModel](https://jevmodel.org/docs/) 的 `POST https://jevmodel.org/v1/systemone`，均发送 `{ model, state, questions }`。沿用项目现有 [ServiceHttpClient](../src/integrations/http-client.ts) 的超时、取消、禁止重定向、响应大小限制和追踪。
 
 | 部署配置 | 含义 |
 | --- | --- |
 | `JEV_PROVIDER` | `typesafe` 或 `jevmodel`。未指定时优先使用已配置的 TypeSafe 密钥，只有 JevModel 密钥时自动选用 JevModel |
 | `TYPESAFE_API_KEY` | TypeSafe 单个密钥 |
+| `TYPESAFE_PROXY_URL` | TypeSafe 可选专用 HTTP(S) CONNECT 代理，测试 ACK 使用现有出网代理；留空时直连 |
 | `JEVMODEL_API_KEY` | JevModel 单个密钥 |
 | `JEVMODEL_API_KEYS` | 逗号分隔的 JevModel 密钥列表，优先于单密钥配置 |
 | `JEVMODEL_MODEL` | JevModel 独立固定模型版本，测试环境使用 `jev-1.14.0`；留空时沿用 `JEV_MODEL` |
