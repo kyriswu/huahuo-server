@@ -1,19 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-queue-consistency",
-  "baseRevision": "4863a6f0d1bbc219d1e75e6f60db3c0f66bd79d0",
+  "id": "20261218-h5-knowledge-graph",
+  "baseRevision": "2d93472eea9202432bc3616a0aaa88e9501f605e",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用现有任务、投递、租约、计费和绑定表；修复事务与执行边界，无历史数据回填。"
+      "reason": "图谱在浏览器内存中生成示例资产和关系，不读取或写入用户数据。"
     }
   },
   "configuration": {
@@ -34,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 执行租约、图谱排空、ASR 与计费结算；Scheduler 补投与周期恢复；API 任务取消、重试、计费及录音卡；Admin 共用任务重试路径。既有任务、回调及旧 Worker 的交接通过隔离测试，无结构或配置变更。",
-    "steps": "按 Worker、Scheduler、API、Admin 顺序滚动，核对各部署镜像和就绪状态、迁移账本、依赖及认证冒烟。复用已成功发布的 Jev 及其他配置。",
-    "recovery": "核对发布回执和各角色实际镜像、就绪、在途任务与成功记录；沿现有发布恢复流程继续兼容修复。无数据库回退或重置。"
+    "impact": "只更新 H5，在 /knowledge-graph 按需加载独立图谱。首页、隐私政策、协议和使用说明沿用原路径。没有业务接口、后台、任务或配置变更。",
+    "steps": "滚动更新 H5，核对健康检查和发布回执，浏览器打开图谱验证示例数量、缩放、回放与直接关联，复核首页和协议页。",
+    "recovery": "健康检查或页面异常时停止继续发布，核对 H5 实际镜像和最近成功回执，按现有测试发布恢复流程恢复上一成功版本或发布修复，无需数据回退。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

@@ -5,7 +5,18 @@ import terms from './terms.html?raw';
 const { location, document } = globalThis;
 const path = location.pathname.replace(/\/$/, '');
 
-if (path === '/help' || path === '/guide') {
+if (path === '/knowledge-graph') {
+  document.title = '知识图谱 · 无限花火';
+  document.querySelector('meta[name="theme-color"]').content = '#1d1d1d';
+  document.documentElement.classList.add('graph-page');
+  document.body.replaceChildren();
+  import('./graph/page.js').then(({ renderGraph }) => renderGraph()).catch(() => {
+    const retry = document.createElement('button');
+    retry.textContent = '图谱加载失败，点击重试';
+    retry.onclick = () => location.reload();
+    document.body.replaceChildren(retry);
+  });
+} else if (path === '/help' || path === '/guide') {
   document.documentElement.classList.add('help-page');
   document.body.classList.add('help-page');
   import('./help.js').then(({ renderHelpPage }) => renderHelpPage());
