@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-asset-source-kind",
-  "baseRevision": "8f274ab3307df4ea942797b8a4f8fa552afb92bd",
+  "baseRevision": "f4f2c24f251863ec42612bcbbcb90c0e88456d34",
   "services": [
     "worker",
     "scheduler",
