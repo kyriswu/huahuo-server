@@ -12,6 +12,7 @@ import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './process
 import { ackCpuCompute } from '../integrations/funasr-compute/config.js';
 import { loadFunAsrWorkflowConfig, type FunAsrWorkflowConfig } from './funasr.js';
 import { loadVoiceprintConfig, type VoiceprintConfig } from './voiceprint.js';
+import { loadJevConfig, type JevConfig } from './jev.js';
 import type { Source, ProviderId } from '../integrations/link-resolution/catalog.js';
 import { scopedConfig } from '../modules/runtime-settings/service.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL, CONTENT_ASSET_EMBEDDING_PROFILE, CONTENT_ASSET_EMBEDDING_MAX_BATCH_SIZE, CONTENT_ASSET_RERANK_MODEL } from '../lib/search-index/model-profile.js';
@@ -24,6 +25,7 @@ export interface AppConfig {
   processingNodes: ProcessingNodesConfig;
   funAsr?: FunAsrWorkflowConfig;
   voiceprint?: VoiceprintConfig;
+  jev?: JevConfig;
   runtimeRevision: number;
   uploadHardMaxBytes: number;
   taskPolicy: { maxAttempts:number;retryBaseMs:number;retryMaxMs:number;concurrency:Record<QueueName,number> };
@@ -254,6 +256,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
+    jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env) : undefined,
     telemetry: loadTelemetryConfig(env, packageVersion),
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,

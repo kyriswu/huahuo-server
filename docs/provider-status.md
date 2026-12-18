@@ -1,3 +1,7 @@
+## TypeSafe Jev（2026-12-18）
+
+[模型适配器](../src/integrations/jev/client.ts)已接入内部服务和 Worker，默认停用。启用前需配置密钥、固定模型版本、组织额度和全局并发。[限流和接口](jev-lib-design.md)通过[本地替身验收](acceptance/jev.md)。未验证真实账号配额及模型效果。
+
 ## 直接上传纯图片（2026-12-14）
 
 图片解读继续逐张调用 Agent。直接上传的图片资产不再自动调用纲要模型。[图片导入回归](content-assets.md)使用本地 Agent 替身及离线 OSS 签名，未调用真实付费服务。

@@ -96,6 +96,19 @@ x-app-env: &app-env
   SCHEDULER_INTERVAL_MS: ${SCHEDULER_INTERVAL_MS:-1000}
   REDIS_KEY_PREFIX: ${REDIS_KEY_PREFIX:-huahuo-dev}
 
+x-jev-env: &jev-env
+  TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+  JEV_MODEL: ${JEV_MODEL:-}
+  JEV_QUOTA_SCOPE: ${JEV_QUOTA_SCOPE:-}
+  JEV_QUOTA_REVISION: ${JEV_QUOTA_REVISION:-1}
+  JEV_RPS_LIMIT: ${JEV_RPS_LIMIT:-}
+  JEV_PRINCIPAL_RPS: ${JEV_PRINCIPAL_RPS:-}
+  JEV_TPS_LIMIT: ${JEV_TPS_LIMIT:-}
+  JEV_MAX_IN_FLIGHT: ${JEV_MAX_IN_FLIGHT:-}
+  JEV_QUOTA_HEADROOM: ${JEV_QUOTA_HEADROOM:-0.2}
+  JEV_TIMEOUT_MS: ${JEV_TIMEOUT_MS:-10000}
+  JEV_MAX_QUEUED: ${JEV_MAX_QUEUED:-64}
+
 x-voiceprint-env: &voiceprint-env
   VOICEPRINT_ASR_ENABLED: ${VOICEPRINT_ASR_ENABLED:-false}
   VOICEPRINT_ENROLLMENT_WEIGHT: ${VOICEPRINT_ENROLLMENT_WEIGHT:-4}
@@ -138,7 +151,7 @@ services:
     <<: *backend
     command: ['node', '--enable-source-maps', 'dist/entrypoints/api-server.js']
     environment:
-      <<: [*app-env, *voiceprint-env]
+      <<: [*app-env, *voiceprint-env, *jev-env]
       SERVICE_ROLE: api-server
       HOST: 0.0.0.0
       PORT: '3000'
@@ -259,7 +272,7 @@ services:
     tmpfs: []
     command: ['node', '--enable-source-maps', 'dist/entrypoints/worker.js']
     environment:
-      <<: [*app-env, *processing-nodes-env, *voiceprint-env]
+      <<: [*app-env, *processing-nodes-env, *voiceprint-env, *jev-env]
       JUSTONE_API_TOKEN: ${JUSTONE_API_TOKEN:-}
       TIKHUB_API_TOKEN: ${TIKHUB_API_TOKEN:-}
       HUAHUO_SHARE_HOST: ${HUAHUO_SHARE_HOST:-}

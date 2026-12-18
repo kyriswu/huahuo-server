@@ -1,24 +1,143 @@
 {
   "version": 1,
-  "id": "20261217-asset-graph-grounded-extraction",
-  "baseRevision": "45635ce571b170ff03c0b9b0e112f30f25f1ada8",
+  "id": "20261218-jev-disabled",
+  "baseRevision": "9e8e32d313d87eaabbe1148cfe36d4f55563b01e",
   "services": [
-    "worker"
+    "worker",
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用已发布的图谱引用、分组与推荐表。辅助词同组保存，既有事件和用户资产不回填。"
+      "reason": "Jev 仅复用现有会话和任务归属读取，入口保持停用。无结构或数据变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
+    "changes": [
+      {
+        "key": "TYPESAFE_API_KEY",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_MODEL",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_QUOTA_SCOPE",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_QUOTA_REVISION",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_RPS_LIMIT",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_TPS_LIMIT",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_MAX_IN_FLIGHT",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_PRINCIPAL_RPS",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_QUOTA_HEADROOM",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_TIMEOUT_MS",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "JEV_MAX_QUEUED",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
     "reviewedFiles": [
-      "deploy/k8s/docling-cpu.yaml"
-    ]
+      ".env.example",
+      ".env.host.example",
+      ".env.compose.cloud.example",
+      ".env.compose.local.example",
+      "compose.yaml",
+      "src/config/config.ts",
+      "src/config/jev.ts"
+    ],
+    "verifyFile": "scripts/release/changes/20261218-jev-disabled/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +152,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 从已采用来源定位证据，逐项校验词项，增加每资产最多两个概念辅助键，保留批量复判和原有异步重试上限。",
-    "steps": "先发布 Worker，兼容仍返回旧短摘的 Agent（额外字段不参与校验）；随后独立发布新 Agent。用既有的十二个合成样本验收。",
-    "recovery": "保留已保存的图谱引用与推荐。若必须恢复旧 Worker，先恢复旧 Agent 输出契约。"
+    "impact": "只发布 Jev 库及受信内部接口，保持关闭。所有新增配置缺省时不发起模型请求，不变更已有业务、公开接口、队列或迁移。",
+    "steps": "预检确认 API 和 Worker 的密钥、配额标识均为空。先滚动 Worker，再滚动 API，复核镜像、健康和认证冒烟。无 SQL 或额外锁等待。",
+    "recovery": "遇到异常保持停用，核对实际角色镜像与成功记录，按测试恢复流程恢复受影响角色。无需回退数据库。"
   },
   "smoke": "authenticated"
 }
