@@ -2590,6 +2590,11 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
       const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [scenario.taskId]);
       expect(deferred.rows[0]).toMatchObject({ state: 'queued', attempt_no: expect.any(Number) });
       expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+      const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM t.available_at-a.finished_at)*1000 AS delay_ms,
+        t.resume_count=t.attempt_no AS uncharged
+        FROM tasks t JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no WHERE t.id=$1`,[scenario.taskId]);
+      expect(Number(timing.delay_ms)).toBe(1000);
+      expect(timing.uncharged).toBe(true);
     });
     expect(funasr.calls.submissions).toEqual([]);
     funasr.controls.device = 'cpu';
