@@ -13,7 +13,7 @@ function docker(...args: string[]) {
 }
 
 /** A migrated template and a fresh owned database for each test needing global SQL scans. */
-export function isolatedDatabaseFixture(label: 'asr' | 'queue' | 'repair' | 'tasks') {
+export function isolatedDatabaseFixture(label: 'asr' | 'queue' | 'repair' | 'tasks' | 'video') {
   const urls = Object.fromEntries(roles.map(role => [role, new URL(process.env[`TEST_DATABASE_${role}_URL`] ?? '')])) as Record<Role, URL>;
   const base = urls.MIGRATION;
   const run = /^\/huahuo_test_([a-f0-9]{32})$/.exec(base.pathname)?.[1];
