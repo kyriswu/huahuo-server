@@ -188,7 +188,7 @@ describe('ACS FunASR compute', () => {
         spec: { activeDeadlineSeconds: 3600, ttlSecondsAfterFinished: 60, backoffLimit: 0, podReplacementPolicy: 'Failed',
           template: { spec: { restartPolicy: 'Never', automountServiceAccountToken: false,
             imagePullSecrets: [{ name: 'funasr-acr' }],
-            containers: [{ image: options.image, resources: {
+            containers: [{ image: options.image, readinessProbe: { httpGet: { path: '/readyz', port: 8000 }, periodSeconds: 1, timeoutSeconds: 3 }, resources: {
               requests: { cpu: '4', memory: '15Gi', 'nvidia.com/gpu': '1' },
               limits: { cpu: '4', memory: '15Gi', 'nvidia.com/gpu': '1' },
             } }],
@@ -293,7 +293,7 @@ describe('ACS FunASR compute', () => {
     const cpuJob = cluster.jobSubmissions().at(-1)!.body;
     expect(cpuJob).toMatchObject({ spec: { template: {
       metadata: { labels: { 'alibabacloud.com/compute-class': 'general-purpose', 'alibabacloud.com/compute-qos': 'default' } },
-      spec: { containers: [{ image: cpuImage, resources: { requests: { cpu: '4', memory: '16Gi' } },
+      spec: { containers: [{ image: cpuImage, readinessProbe: { periodSeconds: 1 }, resources: { requests: { cpu: '4', memory: '16Gi' } },
         env: expect.arrayContaining([{ name: 'DEVICE', value: 'cpu' }]) }] },
     } } });
     expect(cpuJob).not.toHaveProperty(['spec', 'template', 'spec', 'containers', '0', 'resources', 'requests', 'nvidia.com/gpu']);

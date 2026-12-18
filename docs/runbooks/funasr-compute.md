@@ -115,7 +115,7 @@ Worker 同一轮竞争 ACS 调度锁时，由取得锁的副本先派发，再�
 用 `createFunAsrCompute(loadFunAsrComputeConfig())` 创建实例。调用方先持久化本轮算力申请的 `allocationId`，将同一批等待的转写任务绑定到这个 ID。每轮使用一个新 ID，同一轮投递或 Worker 重启时沿用原 ID。
 
 1. 首个待转写请求经现有 Task、Outbox 和 BullMQ 入队。Worker 按当前算力申请的持久记录调用一次 `start(allocationId)`，提交第一批候选。同一 ID 防止重复创建，后续转写等待同一轮申请。
-2. Scheduler 负责到期投递和补偿。Worker 调用 `status(allocationId)`，返回 `starting` 时由现有异步任务流程安排下一次检查。当前批候选全部终止，或达到当前批启动期限仍未选定胜者时，适配器在确认本批 Job 和 Pod 均已回收后提交下一批。候选须 Pod Ready 且 Worker 通过 Pod 私网 IP 访问 `/readyz` 确认模型为 `Fun-ASR-Nano-2512`，并发容量为正整数，设备与候选类型一致（`cuda:0` 或 `cpu`）。胜者写入 Kubernetes 后，适配器确认同批其余候选已回收，再返回 `ready` 和 `baseUrl`。
+2. Scheduler 负责到期投递和补偿。Worker 调用 `status(allocationId)`，返回 `starting` 时由现有异步任务流程安排下一次检查。当前批候选全部终止，或达到当前批启动期限仍未选定胜者时，适配器在确认本批 Job 和 Pod 均已回收后提交下一批。候选的 Kubernetes 就绪探针每 1 秒调用 `/readyz`。候选须 Pod Ready 且 Worker 通过 Pod 私网 IP 访问 `/readyz` 确认模型为 `Fun-ASR-Nano-2512`，并发容量为正整数，设备与候选类型一致（`cuda:0` 或 `cpu`）。胜者写入 Kubernetes 后，适配器确认同批其余候选已回收，再返回 `ready` 和 `baseUrl`。
 3. 转写任务持久化各自的 FunASR 远端任务 ID，并等待签名回调。仅在回调等待期限已过且本地没有终态时，才向提交任务的原实例查询兜底。等本轮没有待处理或在途转写，结果均已持久化并确认消费，再调用 `release(allocationId)`。返回 `releasing` 时继续用同一 ID 补偿释放，`released` 表示释放完成。固定 GPU 的释放只结束本轮借用。
 4. 全部候选批次用完仍未就绪时，本轮失败。创建应答不明且无法通过同名 Job 找回时，本轮进入失败清理流程。失败或取消后调用 `release(allocationId)` 完成释放，已提交的 Job 另有运行期限和完成后 TTL。需要继续等待算力时，由上层任务按有上限的退避策略使用新 `allocationId` 重试。
 
