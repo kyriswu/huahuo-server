@@ -14,6 +14,8 @@ export type GraphMention = {
   excerpt: string;
 };
 
+export type GraphExtraction = {mentions: GraphMention[]; evidence: string | null};
+
 export const graphSourceMaxChars = 50_000;
 const extractInputBytes = 3_200;
 const selectInputBytes = 3_200;
@@ -149,6 +151,8 @@ function validMention(value: unknown): value is ExtractedMention {
 // Select evidence from the sampled source itself. The optional model anchor only
 // helps locate the most meaningful occurrence; a mistyped anchor cannot lose a term.
 function sourceExcerpt(value: string, sections: readonly string[], term: string, hint: unknown) {
+  if (sections.length === 1 && sections[0]!.length <= maxExcerptChars
+    && Array.from(sections[0]!).length >= 2 && sections[0]!.includes(term) && value.includes(sections[0]!)) return sections[0]!;
   const anchor = typeof hint === 'string' && hint.length <= maxExcerptChars && hint.includes(term)
     && sections.some(section => section.includes(hint)) ? hint : '';
   let best: {text: string; score: number} | undefined;
@@ -189,9 +193,9 @@ function sourceExcerpt(value: string, sections: readonly string[], term: string,
 }
 
 export async function extractMentions(value: string, generate: Generate, scope: Scope, signal: AbortSignal,
-  essentialOnly = false): Promise<GraphMention[]> {
+  essentialOnly = false): Promise<GraphExtraction> {
   const sections = samples(value);
-  if (!sections.length) return [];
+  if (!sections.length) return {mentions: [], evidence: null};
   const input = {step: 'extract', text: sections.join('\n\n')};
   const result = essentialOnly ? await generate(input, scope, signal, true) : await generate(input, scope, signal);
   if (!Array.isArray(result.mentions))
@@ -239,7 +243,16 @@ export async function extractMentions(value: string, generate: Generate, scope: 
     mentions.set(id, {...mention, match_key: key});
     derived++;
   }
-  return [...mentions.values()];
+  let evidence: string | null = null;
+  if (mentions.size) {
+    const short = sections.length === 1 && sections[0]!.length <= maxExcerptChars
+      && value.includes(sections[0]!) ? sections[0]! : null;
+    const hint = typeof result.evidence === 'string' ? result.evidence.trim() : '';
+    const grounded = Array.from(hint).length >= 2 && hint.length <= maxExcerptChars && /[\p{L}\p{N}]/u.test(hint)
+      && sections.some(section => section.includes(hint)) && value.includes(hint);
+    evidence = short ?? (grounded ? hint : originals[0]!.excerpt);
+  }
+  return {mentions: [...mentions.values()], evidence};
 }
 
 export async function selectCandidates(candidates: readonly GraphMatch[], generate: Generate, scope: Scope, signal: AbortSignal) {

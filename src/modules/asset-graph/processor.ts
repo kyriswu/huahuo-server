@@ -7,11 +7,12 @@ import { WorkGate } from '../../lib/work-gate.js';
 import { observeTaskMetrics, type GraphJobOutcome, type TaskMetrics } from '../../plugins/metrics.js';
 import { DomainError, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
+import { evidenceFragments } from './fragments.js';
 import { findGraphCandidates, type GraphMatch } from './candidates.js';
 import { createGraphReviewer, type GraphReviewer } from './jev-selector.js';
 import {
   extractMentions, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
-  graphGenerator, graphSourceMaxChars, type GraphMention,
+  graphGenerator, graphSourceMaxChars, type GraphExtraction, type GraphMention,
 } from './matcher.js';
 
 type Receipt = {
@@ -22,7 +23,7 @@ type Receipt = {
   graph_attempts: number;
 };
 type Claim = Receipt & {lease: string};
-type Source = {text: string; prepared: boolean; recommendations_ready: boolean};
+type Source = {text: string; prepared: boolean; recommendations_ready: boolean; evidence: string | null};
 type Outcome = Exclude<GraphJobOutcome, 'lease_lost' | 'contended'>;
 type InvalidAttempt = 'invalidExtractionAttempts' | 'invalidSelectionAttempts';
 type Retry = {invalid?: InvalidAttempt; retryAfterMs?: number};
@@ -123,7 +124,7 @@ export class GraphProcessor {
     const kind = outline ? "a.asset_kind<>'image'" : "a.asset_kind='image'";
     const {rows: [row]} = await db.query<Source>([
       `SELECT ${text} AS text,stored.source_version IS NOT NULL AS prepared,`,
-      "coalesce(stored.recommendations_ready,false) AS recommendations_ready",
+      "coalesce(stored.recommendations_ready,false) AS recommendations_ready,stored.evidence",
       `FROM content_assets a ${join} LEFT JOIN asset_graph_sources stored`,
       "ON stored.user_id=a.user_id AND stored.asset_id=a.content_asset_id AND stored.source_version=$3 AND stored.part=$4",
       "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset + " AND " + kind,
@@ -190,17 +191,22 @@ export class GraphProcessor {
     }
   }
 
-  private async prepare(r: Claim, mentions: GraphMention[], signal: AbortSignal): Promise<GraphJobOutcome | 'prepared'> {
+  private async prepare(r: Claim, extraction: GraphExtraction, signal: AbortSignal): Promise<GraphJobOutcome | 'prepared'> {
     const result = await this.database.run(() => transaction(this.pool, async tx => {
       const guard = await this.guard(tx, r);
       if (guard === 'lease_lost') return guard;
       if (guard !== 'current') return this.finishClaim(tx, r, guard);
       const s = r.graph_source;
+      const {mentions,evidence} = extraction;
       await tx.query([
-        'INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,recommendations_ready)',
-        'VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
-        'source_version=excluded.source_version,part=excluded.part,recommendations_ready=excluded.recommendations_ready',
-      ].join(' '), [r.user_id, r.object_id, s.version, s.part, mentions.length === 0]);
+        'INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,recommendations_ready,evidence)',
+        'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
+        'source_version=excluded.source_version,part=excluded.part,recommendations_ready=excluded.recommendations_ready,evidence=excluded.evidence',
+      ].join(' '), [r.user_id, r.object_id, s.version, s.part, mentions.length === 0, evidence]);
+      await tx.query('DELETE FROM asset_graph_fragments WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
+      if (evidence) await tx.query(
+        'INSERT INTO asset_graph_fragments(user_id,asset_id,fragment) SELECT $1,$2,fragment FROM unnest($3::text[]) fragment',
+        [r.user_id,r.object_id,evidenceFragments(evidence)]);
       await tx.query('DELETE FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
       if (!mentions.length) {
         await this.replaceRecommendations(tx, r, []);
@@ -283,6 +289,7 @@ export class GraphProcessor {
     }
 
     let mentions: GraphMention[];
+    let evidence = source.evidence;
     if (source.prepared) {
       const {rows} = await this.database.run(() => this.pool.query<GraphMention>([
         'SELECT kind,match_key,group_key,excerpt FROM asset_graph_mentions',
@@ -291,14 +298,15 @@ export class GraphProcessor {
       mentions = rows;
     } else {
       signal.throwIfAborted();
-      mentions = await extractMentions(source.text, this.generate, scope, signal,
+      const extraction = await extractMentions(source.text, this.generate, scope, signal,
         (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
-      const prepared = await this.prepare(r, mentions, signal);
+      ({mentions,evidence} = extraction);
+      const prepared = await this.prepare(r, extraction, signal);
       if (prepared !== 'prepared') return prepared;
     }
 
     signal.throwIfAborted();
-    const candidates = await this.database.run(() => findGraphCandidates(this.pool, r.user_id, r.object_id, mentions), signal);
+    const candidates = await this.database.run(() => findGraphCandidates(this.pool, r.user_id, r.object_id, mentions, evidence), signal);
     const chosen: GraphMatch[] = [];
     if (candidates.length) {
       const ids = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget)});
@@ -312,6 +320,9 @@ export class GraphProcessor {
         if (chosen.length === 5) break;
       }
     }
+    this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
+      candidates:candidates.map(candidate => ({assetId:candidate.asset_id,via:candidate.via ?? 'term'})),
+      selectedAssetIds:chosen.map(candidate=>candidate.asset_id)}, 'Asset graph candidates reviewed');
     return this.publish(r, chosen);
   }
 

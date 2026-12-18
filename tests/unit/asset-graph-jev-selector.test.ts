@@ -43,8 +43,8 @@ it('batches three independent questions per pair and ranks at most five selectio
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
   const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
-  expect(body.state.pairs).toEqual(candidates.map(({kind, match_key, source, excerpt}, index) =>
-    ({id: 'p' + index, kind, match_key, source, excerpt})));
+  expect(body.state.pairs).toEqual(candidates.map(({source, excerpt}, index) =>
+    ({id: 'p' + index, source, excerpt})));
   expect(Object.keys(body.questions)).toHaveLength(24);
   for (const [key, question] of Object.entries<{type: string; instructions: string}>(body.questions)) {
     expect(question.type).toBe('noul');

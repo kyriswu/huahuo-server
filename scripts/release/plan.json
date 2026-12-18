@@ -1,16 +1,24 @@
 {
   "version": 1,
-  "id": "20261218-huox-conversation-list",
-  "baseRevision": "fba8cd8a10e2035c284f56f8b9623261ee1ed3ad",
+  "id": "20261218-graph-dual-recall",
+  "baseRevision": "dba982845b1196178d392d2b9edebaf37e41d1af",
   "services": [
-    "api-server"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0064_asset_graph_dual_recall.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261218-graph-dual-recall/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "复用 chat_conversations、chat_conversation_deletions 及既有历史索引，登记写入沿用现有结构；无需迁移和历史回填。"
+      "reason": "增加可空的原文证据字段及空的有界片段索引表，现有资产和关联无需回填。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
     }
   },
   "configuration": {
@@ -31,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API Server 增加可信 Agent 的父会话登记入口，按 ID 幂等写入会话列表并推进活跃时间。改名与删除沿用既有业务契约及清理流程。",
-    "steps": "先更新 API Server 并验收登记、列表和删除；随后由 Agent 与 App 各自按发布流程接入。在新会话发送两轮，核对 Server 一条父会话记录和 Mastra 原生详情四条消息。",
-    "recovery": "恢复上一成功 API Server 镜像前协调 App 列表和 Agent 登记版本，已保存的 Mastra 消息及已登记会话行保留。数据库无需回退。"
+    "impact": "图谱 Worker 采用完整短纲要或经校验的代表性证据，有限文本索引和一跳召回复用当前八个复判候选。新增可空列和空表，旧版本读写兼容。",
+    "steps": "先迁移及四角色验收，按标准流程滚动四个数据库角色。Agent 可独立发布，旧版抽取无代表证据时从现有原文短摘回退。使用测试合成资产验证关联与日志候选。",
+    "recovery": "迁移单事务失败可重试，回滚镜像时保留新增列及空表或已写入派生数据，原有边仍可读取。"
   },
   "smoke": "authenticated"
 }

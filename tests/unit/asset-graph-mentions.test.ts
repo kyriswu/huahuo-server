@@ -13,7 +13,7 @@ describe('asset graph source evidence',()=>{
       {kind:'concept',term:'人工智能',aliases:['AI','AGI']},
       {kind:'concept',term:'道',anchor:'道法自然'},
     ]}));
-    const mentions=await extractMentions(text,generate,scope,signal);
+    const {mentions}=await extractMentions(text,generate,scope,signal);
     expect(mentions.map(({kind,match_key,group_key})=>({kind,match_key,group_key}))).toEqual([
       {kind:'concept',match_key:'仁',group_key:'仁'},
       {kind:'entity',match_key:'论语',group_key:'论语'},
@@ -34,7 +34,7 @@ describe('asset graph source evidence',()=>{
       {kind:'concept',term:'马太效应现象'},
       {kind:'concept',term:'无依据的词'},
     ]}));
-    const mentions=await extractMentions(text,generate,scope,signal);
+    const {mentions}=await extractMentions(text,generate,scope,signal);
     expect(mentions.map(mention=>[mention.match_key,mention.group_key])).toEqual([
       ['奥卡姆剃刀','奥卡姆剃刀'],['负反馈机制','负反馈机制'],['认知失调理论','认知失调理论'],
       ['马太效应现象','马太效应现象'],['负反馈','负反馈机制'],['认知失调','认知失调理论'],
@@ -42,19 +42,31 @@ describe('asset graph source evidence',()=>{
     expect(mentions[0]!.excerpt).toContain('假设更少');
     expect(mentions[4]!.excerpt).toContain('负反馈机制抵消偏差');
     expect(mentions.every(mention=>text.includes(mention.excerpt)&&mention.excerpt.length<=120)).toBe(true);
-    const retried=await extractMentions(text,generate,scope,signal,true);
+    const {mentions:retried}=await extractMentions(text,generate,scope,signal,true);
     expect(generate).toHaveBeenLastCalledWith({step:'extract',text},scope,signal,true);
     expect(retried.filter(mention=>mention.match_key===mention.group_key)).toHaveLength(3);
+  });
+
+  it('keeps short source complete and validates a representative excerpt for longer sources',async()=>{
+    const short='# 临时人员\n\n原人员无法到场，替代人员完成了工作。';
+    const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[{kind:'concept',term:'临时人员'}],evidence:'虚构内容'}));
+    const result=await extractMentions(short,generate,scope,signal);
+    expect(result.evidence).toBe(short);
+    expect(result.mentions[0]!.excerpt).toBe(short);
+    const evidence='原人员无法到场，替代人员完成了工作。';
+    const long=short+'\n\n'+'其他背景信息。'.repeat(30);
+    generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'临时人员'}],evidence});
+    expect((await extractMentions(long,generate,scope,signal)).evidence).toBe(evidence);
   });
 
   it('does not send photo resource metadata and allows legitimate zero mentions',async()=>{
     const id='00000000-0000-4000-8000-000000000001';
     const text='<KBIMAGE uuid="'+id+'" alt="照片" />\n\n随手保存';
     const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[]}));
-    expect(await extractMentions(text,generate,scope,signal)).toEqual([]);
+    expect(await extractMentions(text,generate,scope,signal)).toEqual({mentions:[],evidence:null});
     expect(generate).toHaveBeenCalledWith({step:'extract',text:'随手保存'},scope,signal);
     generate.mockClear();
-    expect(await extractMentions('   ',generate,scope,signal)).toEqual([]);
+    expect(await extractMentions('   ',generate,scope,signal)).toEqual({mentions:[],evidence:null});
     expect(generate).not.toHaveBeenCalled();
   });
 
