@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-funasr-final-fallback",
-  "baseRevision": "92073f77a67d3b47af4cd4b31050abb1483b79cb",
+  "baseRevision": "ff5714393bb9206a4a37d22874eb618e99fde4e1",
   "services": [
     "worker"
   ],
