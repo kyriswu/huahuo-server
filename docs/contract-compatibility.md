@@ -528,7 +528,7 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `GET/POST /content-assets/{contentAssetId}/relations` | 读取或创建资产间的显式关系，创建使用 `targetContentAssetId`。 |
 | `DELETE /content-asset-relations/{relationId}` | 按关系 ETag 删除显式关系。 |
 
-Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`data` 包含 `scope`、`nodes`、`edges`、`hasMore`、`nextCursor`、`nodesTruncated`、`edgesTruncated`。`nodes[]` 为 `{assetId,title,kind,createdAt}`，`edges[]` 为 `{sourceId,targetId}`。游标无效返回 400，焦点资产不可见或图谱停用返回 404。已核对花火 AI 项目的 Apifox main，尚无该路径现有条目。真实接口和同步发布步骤见[资产图谱](runbooks/asset-graph.md)。
+Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`data` 包含 `scope`、`nodes`、`edges`、`hasMore`、`nextCursor`、`nodesTruncated`、`edgesTruncated`。`nodes[]` 为 `{assetId,title,kind,createdAt}`，`edges[]` 为 `{sourceId,targetId}`。游标无效返回 400，焦点资产不可见或图谱停用返回 404。图谱读请求繁忙或数据库查询达到时限时返回 503，业务错误为 `ASSET_GRAPH_BUSY` 或 `ASSET_GRAPH_UNAVAILABLE`，使用统一的可重试错误信封和 `Retry-After: 1`。已核对花火 AI 项目的 Apifox main，尚无该路径现有条目。真实接口和同步发布步骤见[资产图谱](runbooks/asset-graph.md)。
 
 详情 GET 的 `data.parts` 仅含 `part` 和 `title`。App 直接显示 `data.content`，用 `rawPartRevisionId` 生成纲要，按需查询 `GET /parts/outline`、`GET /parts/germination` 的 `status` 和 `contentMarkdown`。本次切换要求 App 同步更新。 [详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 

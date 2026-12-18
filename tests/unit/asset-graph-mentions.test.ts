@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {extractMentions,selectCandidates,type graphGenerator} from '../../src/modules/asset-graph/matcher.js';
+import {extractMentions,GraphInvalidSelectionError,selectCandidates,type graphGenerator} from '../../src/modules/asset-graph/matcher.js';
 
 const scope = {userId:'user',sessionId:'session',traceId:'trace'};
 const signal = new AbortController().signal;
@@ -60,7 +60,7 @@ describe('asset graph source evidence',()=>{
 
   it('lets the selection model see both sides and accepts an empty result',async()=>{
     const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({selected:[]}));
-    const candidates=[{asset_id:'a',
+    const candidates=[{asset_id:'a',kind:'entity' as const,match_key:'康德',
       source:'康德研究义务',excerpt:'买了一本康德的书'}];
     expect(await selectCandidates(candidates,generate,scope,signal)).toEqual([]);
     expect(generate).toHaveBeenCalledWith({step:'select',candidates:[
@@ -69,5 +69,11 @@ describe('asset graph source evidence',()=>{
     generate.mockClear();
     expect(await selectCandidates([],generate,scope,signal)).toEqual([]);
     expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each([{selected:[0,0]},{selected:[1]},{selected:'0'}])('classifies invalid selection output %#',async result=>{
+    const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>result);
+    await expect(selectCandidates([{asset_id:'a',kind:'concept',match_key:'观点',source:'甲方观点',excerpt:'相关材料'}],generate,scope,signal))
+      .rejects.toBeInstanceOf(GraphInvalidSelectionError);
   });
 });
