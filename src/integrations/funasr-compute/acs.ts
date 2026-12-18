@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
+import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { readNanoCapacity } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandidates, validateAllocationId,
@@ -428,7 +429,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
             ports: [{ name: 'http', containerPort: port }],
             env,
             resources: { requests: resources, limits: resources },
-            readinessProbe: { httpGet: { path: '/readyz', port }, periodSeconds: 5, timeoutSeconds: 3 },
+            readinessProbe: { httpGet: { path: '/readyz', port }, periodSeconds: COMPUTE_READINESS_POLL_MS / 1000, timeoutSeconds: 3 },
           }],
         } },
       },
