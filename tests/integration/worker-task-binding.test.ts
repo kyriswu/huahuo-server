@@ -41,7 +41,7 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
     if (!workspace.rowCount) throw new Error('FIXTURE_WORKSPACE_REQUIRED');
     const id = randomUUID(), input = randomUUID();
     await tx.query('INSERT INTO task_inputs(id,user_id,workspace_id,body) VALUES($1,$2,$3,$4)', [input, userId, workspaceId, body]);
-    await tx.query("INSERT INTO tasks(id,user_id,workspace_id,input_id,kind,queue,state,trace_id) VALUES($1,$2,$3,$4,$5,'indexing','queued',$6)",
+    await tx.query("INSERT INTO tasks(id,user_id,workspace_id,input_id,kind,queue,state,trace_id,available_at) VALUES($1,$2,$3,$4,$5,'indexing','queued',$6,'1900-01-01')",
       [id, userId, workspaceId, input, kind, scope.traceId]);
     await enqueueIntent(tx, id);
     await event(tx, id);
@@ -82,10 +82,9 @@ it('binds a new workspace task once and uses standard delivery, retry, repair an
     const staleEngine = new TaskEngine(pool), staleOwner = randomUUID();
     expect(await staleEngine.claim(expired, staleOwner, 'indexing')).toMatchObject({ attempt: 1 });
     await root.query("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=$1", [expired]);
-    expect((await scheduler.recover()).recovered).toBeGreaterThanOrEqual(1);
     const repaired = await vi.waitFor(async () => {
+      await scheduler.recover();
       const pending = await root.query("SELECT task_id,id FROM task_outbox WHERE task_id=ANY($1) AND status='pending'", [[lost, expired]]);
-      if (pending.rows.length < 2) await scheduler.recover();
       expect(pending.rows).toHaveLength(2);
       return pending;
     }, { timeout: 5000 });

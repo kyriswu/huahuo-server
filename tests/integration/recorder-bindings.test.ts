@@ -37,6 +37,28 @@ beforeAll(async () => {
 afterAll(async () => { try { await api?.close(); } finally { await root.end(); } });
 
 describe('recorder binding routes against isolated PostgreSQL', () => {
+  it('keeps binding mutation timestamps ordered if the database wall clock moves backwards', async () => {
+    const user = await account(), deviceId = randomUUID();
+    const created = await bind(user, firstClaim(deviceId));
+    expect(created.statusCode).toBe(200);
+    const bindingId = created.json().data.bindingId as string;
+    const {rows:[before]} = await root.query<{bound_at:Date;updated_at:Date}>(`
+      UPDATE recorder_bindings SET bound_at=statement_timestamp()+interval '1 minute',
+        updated_at=statement_timestamp()+interval '1 minute'
+      WHERE binding_id=$1 RETURNING bound_at,updated_at`,[bindingId]);
+    const url=listPath+'/'+bindingId;
+    const changed=await api.inject({method:'PATCH',url,headers:writeHeaders(user),payload:{displayName:'clock fixture'}});
+    expect(changed.statusCode).toBe(200);
+    expect.soft(new Date(changed.json().data.updatedAt).getTime()).toBeGreaterThanOrEqual(before!.updated_at.getTime());
+    const ended=await api.inject({method:'DELETE',url,headers:writeHeaders(user)});
+    expect(ended.statusCode).toBe(200);
+    const {rows:[after]}=await root.query<{bound_at:Date;updated_at:Date;unbound_at:Date}>(
+      'SELECT bound_at,updated_at,unbound_at FROM recorder_bindings WHERE binding_id=$1',[bindingId]);
+    expect(after!.bound_at).toEqual(before!.bound_at);
+    expect(after!.unbound_at.getTime()).toBeGreaterThanOrEqual(before!.updated_at.getTime());
+    expect(after!.updated_at).toEqual(after!.unbound_at);
+  });
+
   it('requires login, transfer preference and a Bluetooth code for a new binding', async () => {
     const user = await account(), deviceId = randomUUID();
     expect((await api.inject(listPath)).statusCode).toBe(401);
@@ -140,8 +162,9 @@ describe('recorder binding routes against isolated PostgreSQL', () => {
     expect(newBinding).toMatchObject({ displayName: null, bindingCode: 'new-code' });
     expect((await end(owner, endKey)).json().data).toEqual(ended.json().data);
     expect((await api.inject({ url: filtered, headers: other.headers })).json().data.items).toEqual([newBinding]);
-    const history = await root.query('SELECT user_id, unbound_at FROM recorder_bindings WHERE device_id=$1 ORDER BY bound_at', [deviceId]);
-    expect(history.rows).toEqual([{ user_id: owner.userId, unbound_at: expect.any(Date) }, { user_id: other.userId, unbound_at: null }]);
+    const history = await root.query('SELECT binding_id,user_id,unbound_at FROM recorder_bindings WHERE device_id=$1', [deviceId]);
+    expect(history.rows).toHaveLength(2);
+    expect(history.rows).toEqual(expect.arrayContaining([{ binding_id:binding.bindingId,user_id:owner.userId,unbound_at:expect.any(Date) }, { binding_id:newBinding.bindingId,user_id:other.userId,unbound_at:null }]));
   });
 
   it('serializes first claims from different accounts for the same SN', async () => {

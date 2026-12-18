@@ -26,7 +26,7 @@ import { collectChatVideoAudio, invalidChatVideo, prepareChatVideo } from './cha
 type Settings = Extract<FunAsrWorkflowConfig, { role: 'worker' }>;
 type AckCapacity = { coordinator: AckNodePoolCoordinator; store: FunAsrNodePoolStore; settings: AckCpuComputeConfig };
 type Capacity = { compute: FunAsrCompute; ackFallback?: AckCapacity; reportGpu?: () => Promise<void>; gpuCache?: ComputeStatusCache } | AckCapacity;
-const remaining = (at: Date) => Math.max(0, at.getTime() - Date.now());
+const remaining = (at: Date, databaseNow: Date) => Math.max(0, at.getTime() - databaseNow.getTime());
 const retryMs = (attempts: number) => Math.min(60_000, 3000 * 2 ** Math.min(5, attempts));
 const missingSourceCodes = new Set(['ENOENT', 'NoSuchKey', 'NoSuchVersion', 'PreconditionFailed']);
 
@@ -72,13 +72,24 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     finally { if (!follower) await this.ack?.coordinator.collect(signal); }
   }
 
+  // Persisted execution deadlines are expressed in PostgreSQL time.
+  private async databaseNow(): Promise<Date> {
+    const {rows: [row]} = await this.pool.query<{now: Date}>('SELECT clock_timestamp() AS now');
+    return row!.now;
+  }
+
+  private async remaining(at: Date) {
+    return remaining(at, await this.databaseNow());
+  }
+
   async fail(a: Attempt, code: string, retryable: boolean): Promise<boolean> {
     if (a.signal?.aborted) return false;
     const maxAge = this.config.computeWaitMs + this.config.taskTimeoutMs;
-    const { rows: [job] } = await this.pool.query<Pick<FunAsrJob, 'gpu_recovered_at' | 'chat_audio_ready_at' | 'deadline_at'>>(
-      'SELECT gpu_recovered_at,chat_audio_ready_at,deadline_at FROM funasr_jobs WHERE task_id=$1', [a.task.id]);
-    const left = job?.deadline_at ? remaining(job.deadline_at)
-      : maxAge - (Date.now() - (job?.gpu_recovered_at ?? job?.chat_audio_ready_at ?? a.task.created_at).getTime());
+    const { rows: [job] } = await this.pool.query<Pick<FunAsrJob, 'gpu_recovered_at' | 'chat_audio_ready_at' | 'deadline_at'> & { database_now: Date }>(
+      'SELECT gpu_recovered_at,chat_audio_ready_at,deadline_at,clock_timestamp() AS database_now FROM funasr_jobs WHERE task_id=$1', [a.task.id]);
+    const now = job?.database_now ?? await this.databaseNow();
+    const left = job?.deadline_at ? remaining(job.deadline_at, now)
+      : maxAge - Math.max(0, now.getTime() - (job?.gpu_recovered_at ?? job?.chat_audio_ready_at ?? a.task.created_at).getTime());
     return retryable && left > 0 ? this.defer(a, Math.min(5000, left), true) : this.finish(a, code);
   }
 
@@ -101,7 +112,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           job.allocation_id = await this.allocations.assign(tx, task.id);
         }
       }
-      return { job, eligible, cpuOnly, needsAudioTrack, age: Date.now() - (job.gpu_recovered_at ?? job.chat_audio_ready_at ?? task.created_at).getTime(),
+      return { job, eligible, cpuOnly, needsAudioTrack, age: Math.max(0, job.database_now.getTime() - (job.gpu_recovered_at ?? job.chat_audio_ready_at ?? task.created_at).getTime()),
         cancelled: Boolean(task.cancel_requested_at),
         submissionUnknown: task.external_state === 'unknown' };
     });
@@ -143,7 +154,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       }
       return this.provision(a, job.allocation_id!);
     }
-    const left = remaining(job.deadline_at!);
+    const left = remaining(job.deadline_at!, job.database_now);
     if (!left && (!job.remote_task_id || cancelled)) {
       const recovered = !cancelled && submissionUnknown ? await this.recoverLostAcs(a, job) : undefined;
       return recovered ?? this.finish(a, 'FUNASR_TASK_TIMEOUT');
@@ -344,7 +355,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         if (sourceIsUnavailable(error)) return this.finish(a, 'FUNASR_ORIGINAL_AUDIO_UNAVAILABLE');
         // Opening the stream failed before POST. An error while streaming the
         // request, or an earlier POST with no receipt, remains uncertain.
-        const left = remaining(job.deadline_at!);
+        const left = await this.remaining(job.deadline_at!);
         const delay = !job.ack_pool_key && job.upload_attempts >= 3 ? left : Math.min(left, retryMs(job.upload_attempts));
         return this.defer(a, delay, false, async (tx, current) => {
           if (!current.event_id) await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1", [a.task.id]);
@@ -353,10 +364,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (error instanceof FunAsrError && error.status === 429) {
         const delay = job.ack_pool_key ? Math.max(retryMs(job.upload_attempts), error.retryAfterMs ?? 0)
           : Math.max(1000, error.retryAfterMs ?? retryMs(job.upload_attempts));
-        if (prepared.replay) return this.defer(a, Math.min(delay, remaining(job.deadline_at!)));
+        if (prepared.replay) return this.defer(a, Math.min(delay, await this.remaining(job.deadline_at!)));
+        if (job.ack_pool_key && job.gpu_enqueued_at === null) return this.requeueCompute(a, delay);
         const admissionEnd = (job.gpu_recovered_at ?? a.task.created_at).getTime() + this.config.computeWaitMs;
-        return this.requeueCompute(a, job.ack_pool_key && job.gpu_enqueued_at === null ? delay
-          : Math.min(delay, Math.max(0, admissionEnd - Date.now())));
+        const now = await this.databaseNow();
+        return this.requeueCompute(a, Math.min(delay, Math.max(0, admissionEnd - now.getTime())));
       }
       if (error instanceof FunAsrError && !error.retryable && !prepared.replay) return this.finish(a, error.code);
       if (job.ack_pool_key) return this.defer(a, retryMs(job.upload_attempts));
@@ -365,7 +377,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         if (recovered !== undefined) return recovered;
       }
       if (prepared.replay && job.upload_attempts >= 3) {
-        return this.defer(a, remaining(job.deadline_at!));
+        return this.defer(a, await this.remaining(job.deadline_at!));
       }
       return this.defer(a, retryMs(job.upload_attempts));
     }
@@ -463,8 +475,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     }, 'queued');
   }
 
-  private deferPoll(a: Attempt, job: FunAsrJob) {
-    const left = remaining(job.deadline_at!);
+  private async deferPoll(a: Attempt, job: FunAsrJob) {
+    const left = await this.remaining(job.deadline_at!);
     if (!left) return this.finish(a, 'FUNASR_TASK_TIMEOUT');
     const delay = Math.min(left, retryMs(job.poll_attempts));
     return this.defer(a, delay, false, async tx => {
@@ -495,8 +507,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     return this.finish(a);
   }
 
-  private deferAck(a: Attempt, job: FunAsrJob) {
-    const left = remaining(job.deadline_at!);
+  private async deferAck(a: Attempt, job: FunAsrJob) {
+    const left = await this.remaining(job.deadline_at!);
     if (!left) return this.finish(a);
     return this.defer(a, Math.min(left, retryMs(job.poll_attempts)), true, async tx => {
       await tx.query('UPDATE funasr_jobs SET poll_attempts=poll_attempts+1 WHERE task_id=$1', [a.task.id]);
@@ -558,7 +570,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',
           [resultId, task.id, a.attempt, hash(text), Buffer.byteLength(text)]);
         await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId }, async () => {
-          if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id);
+          if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id, { userId: task.user_id, taskId: task.id });
         });
       } else await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
         ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });

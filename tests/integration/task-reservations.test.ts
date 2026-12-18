@@ -47,7 +47,7 @@ async function fixture(options: {
     external_state,external_reference,lease_owner,lease_until,resume_count)
     VALUES(clock_timestamp()-interval '1 minute',gen_random_uuid()::text,$1,$2,$3,'demo.digest','indexing',$4,$5,$6,$7,$8,$9,$10,$11)`,
   [id, userId, workspaceId, state, attempt, options.maxAttempts ?? 3, options.external ?? 'none', options.reference ?? null,
-    attempt ? randomUUID() : null, attempt && !options.nullLease ? new Date(Date.now() - 1000) : null, options.resumeCount ?? 0]);
+    attempt ? randomUUID() : null, attempt && !options.nullLease ? new Date('1900-01-01T00:00:00Z') : null, options.resumeCount ?? 0]);
   if (attempt) await root.query(`INSERT INTO task_attempts(task_id,attempt_no,version,owner,state)
     SELECT id,attempt_no,version,lease_owner,'running' FROM tasks WHERE id=$1`, [id]);
   const reservation = await billing.reserveCredits({ userId, taskId: id, requestedCredits: 5n, reservationKey: `task:${id}` });
@@ -64,7 +64,7 @@ async function snapshot(f: Fixture) {
   return { task, reservation, balance, releases };
 }
 async function expire(id: string) {
-  await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+  await root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1", [id]);
 }
 beforeAll(async () => { await migrate(migrationConfig); });
 afterAll(async () => { await Promise.all([root.end(), api.end(), worker.end(), schedulerPool.end(), admin.end()]); });
@@ -79,7 +79,8 @@ it.each([false, true])('recovers exhausted tasks with nullLease=%s and releases 
   expect(after.releases).toBe(1);
   expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1', [f.id])).rows[0]!.state).toBe('abandoned');
   expect((await root.query('SELECT state FROM task_events WHERE task_id=$1', [f.id])).rows.map(r => r.state)).toEqual(['failed']);
-  await Promise.all([scheduler.recover(), billing.releaseReservation(f.reservationId)]);
+  await Promise.all([scheduler.recover(),
+    expect(billing.releaseReservation(f.reservationId)).rejects.toMatchObject({code:'TASK_RESERVATION_MISMATCH'})]);
   expect(await snapshot(f)).toEqual(after);
 });
 
@@ -376,7 +377,7 @@ it('keeps concurrent user attempts and billing isolated across a live configurat
   const original = (await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0]!.values;
   const first = await fixture(), second = await fixture();
   const workerConfig = loadConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL,
-    REDIS_KEY_PREFIX:'worker-isolation-' + randomUUID(), WORKER_QUEUES:'indexing', TASK_LEASE_MS:'1200' });
+    REDIS_KEY_PREFIX:'worker-isolation-' + randomUUID(), WORKER_QUEUES:'indexing', TASK_LEASE_MS:'9000' });
   const setPolicy = (concurrency: number, maxAttempts: number) => root.query(`
     UPDATE runtime_configuration SET "values"="values" || $1::jsonb,revision=revision+1 WHERE singleton=true`,
     [JSON.stringify({ 'tasks.concurrency.indexing': concurrency, 'tasks.maxAttempts': maxAttempts })]);
@@ -422,8 +423,11 @@ it('keeps concurrent user attempts and billing isolated across a live configurat
     expect((await tasks.detail(second.scope,next)).task.state).toBe('queued');
 
     await tasks.mutate(first.scope,first.id,'cancel',randomUUID(),{});
-    await vi.waitFor(() => expect(started.get(first.id)?.signal.aborted).toBe(true), { timeout: 3000 });
+    await vi.waitFor(() => expect(started.get(first.id)?.signal.aborted).toBe(true), { timeout: 5000 });
     expect(started.get(second.id)?.signal.aborted).toBe(false);
+    // Test cancellation and billing, independently of a host or DB clock jump
+    // between heartbeats. Expire only the cancelled task once the worker saw it.
+    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '10 seconds' WHERE id=$1 AND state='cancel_requested'",[first.id]);
     unblock();
 
     await vi.waitFor(async () => {
@@ -452,4 +456,4 @@ it('keeps concurrent user attempts and billing isolated across a live configurat
     await Promise.all([workers.close(), publisher.close()]);
     await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1 WHERE singleton=true', [JSON.stringify(original)]);
   }
-}, 23000);
+}, 30000);

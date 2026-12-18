@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 后台任务一致性（2026-12-18）
+
+`POST /api/v1/tasks/{taskId}/cancel` 继续返回同一任务。运行中任务第一次取消进入 `cancel_requested`，再次取消（包括不同幂等键）保留该状态，由租约恢复或业务续跑完成取消。查询与重试端点沿用现有任务响应 Schema、错误码和身份验证。Apifox 花火AI 项目主分支的查询、重试条目均包含现有状态；未定位到独立取消条目，本轮仅修正实现中的状态转换。录音卡绑定 POST/PATCH/DELETE 沿用原 API 及 UTC 时间字段，数据库壁钟回拨时使用已有时间下界保证绑定记录一致。
+
 ## 声纹录入质量检测（2026-12-18）
 
 新增与重录沿用原受理接口及 HTTP 202。任务详情在 `voiceprint.enroll` 失败时返回具体录音错误码 `VOICEPRINT_DURATION_INVALID`、`VOICEPRINT_SPEECH_SHORT`、`VOICEPRINT_CLIPPED`、`VOICEPRINT_INCONSISTENT`、`VOICEPRINT_AUDIO_TOO_LARGE` 或通用 `VOICEPRINT_AUDIO_INVALID`。质量失败为不可重试，需要重新上传样本。App 通过既有任务详情和识别开关接口完成录入，SNR 和 RMS 数据写入推理服务日志用于观测。[录入质量契约](acceptance/voiceprint-milvus.md#app-录入质量与提示2026-12-18)

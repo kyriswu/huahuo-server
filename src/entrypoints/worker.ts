@@ -25,8 +25,10 @@ if (process.argv[2] === '--prepare-audio') {
 } else {
   const config=loadConfig('worker');const dependencies=createDependencies(config);
   const metrics=new ApplicationMetrics(config);
-  const background:{workers?:ReturnType<typeof createTaskWorkers>}={};
-  const app=await buildBase({config,dependencies,metrics,backgroundHealthy:()=>background.workers?.healthy()??false,backgroundActive:()=>background.workers?.activeJobs()??0});
+  const background:{workers?:ReturnType<typeof createTaskWorkers>;graph?:ReturnType<typeof startGraphWorker>}={};
+  const app=await buildBase({config,dependencies,metrics,
+    backgroundHealthy:()=>Boolean(background.workers?.healthy()) && (background.graph?.healthy()??true),
+    backgroundActive:()=>(background.workers?.activeJobs()??0)+(background.graph?.activeJobs()??0)});
   app.decorate('jev',createJevService(dependencies.pool!,config,dependencies,app.log));
   const workers=createTaskWorkers(dependencies.pool!,config,metrics,app.log,{cache:dependencies.cache});background.workers=workers;
   app.lifecycle.onDrain(()=>workers.drain());
@@ -34,9 +36,10 @@ if (process.argv[2] === '--prepare-audio') {
   const graphPool=config.assetGraphEnabled && config.assetGraphCompute && config.workerQueues.includes('generation')
     ? poolFor({...config,poolMax:2}) : undefined;
   graphPool?.on('error',()=>app.log.warn({event:'asset_graph.database_error'},'Asset graph connection interrupted'));
-  const closeGraph=graphPool && startGraphWorker(graphPool,config,app.log);
+  background.graph=graphPool && startGraphWorker(graphPool,config,app.log,metrics);
+  if(background.graph)app.lifecycle.onDrain(background.graph.drain);
   app.addHook('preClose',async()=>{
-    try{await Promise.all([workers.close(),closeGraph?.()]);}finally{await graphPool?.end();}
+    try{await Promise.all([workers.close(),background.graph?.close()]);}finally{await graphPool?.end();}
   });
   await serve(app,config);
 }

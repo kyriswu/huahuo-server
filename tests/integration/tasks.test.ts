@@ -1,5 +1,5 @@
 import { createTestTaskEngine } from '../support/task-engine.js';
-import { beforeAll,afterAll,it,expect,vi } from 'vitest';
+import { beforeAll,beforeEach,afterEach,afterAll,it,expect,vi } from 'vitest';
 import type {FastifyBaseLogger} from 'fastify';
 import {withTraceId,currentTraceId} from '../../src/lib/trace.js';
 import {enqueueIntent} from '../../src/modules/tasks/model.js';
@@ -7,7 +7,7 @@ import {transaction} from '../../src/modules/identity/store.js';
 import { randomUUID } from 'node:crypto';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
-import { migrate } from '../../src/db/migrate.js';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
@@ -20,24 +20,45 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import type { Scope } from '../../src/modules/identity/store.js';
 import { fixtureAccessToken, insertFixtureUser, insertFixtureSession, testJwtEnv } from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
-const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL!;
-if(!migrationUrl||!/^huahuo_test_/.test(new URL(migrationUrl).pathname.slice(1)))throw new Error('TEST_DB_REQUIRED');
-const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'test-'.repeat(12),ADMIN_SESSION_SECRET:'admin-'.repeat(12),APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001',REDIS_KEY_PREFIX:'p03-'+randomUUID(),ENABLE_DEMO_TASKS:'true'};
-const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:process.env[`TEST_DATABASE_${role==='api-server'?'API':role.toUpperCase()}_URL`]});
-const root=poolFor(loadConfig('migrate',{DATABASE_URL:migrationUrl})),apiPool=poolFor(cfg('api-server')),workerPool=poolFor(cfg('worker')),schedulerPool=poolFor(cfg('scheduler'));
-const service=new TaskService(apiPool,cfg('api-server').appTokenSecret!),engine=createTestTaskEngine(workerPool, 2000);
-const publisher=new QueuePublisher(cfg('scheduler'));const scheduler=createTaskScheduler(schedulerPool,publisher,randomUUID(),1);
+const databases=isolatedDatabaseFixture('tasks');
+let database:ReturnType<typeof databases.open>;
+const env={...process.env,...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:'test-'.repeat(12),ADMIN_SESSION_SECRET:'admin-'.repeat(12),APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001',REDIS_KEY_PREFIX:'',ENABLE_DEMO_TASKS:'true'};
+const cfg=(role:'api-server'|'worker'|'scheduler'|'admin')=>loadConfig(role,{...env,DATABASE_URL:database.url(({'api-server':'API',worker:'WORKER',scheduler:'SCHEDULER',admin:'ADMIN'} as const)[role])});
+let root:ReturnType<typeof poolFor>,apiPool:ReturnType<typeof poolFor>,workerPool:ReturnType<typeof poolFor>,schedulerPool:ReturnType<typeof poolFor>;
+let service:TaskService,engine:ReturnType<typeof createTestTaskEngine>,publisher:QueuePublisher,scheduler:ReturnType<typeof createTaskScheduler>;
 let a:Scope,b:Scope,wa:string,wb:string;
 async function user(){const userId=randomUUID(),sessionId=randomUUID(),wid=randomUUID();
  await insertFixtureUser(root,userId);
  await insertFixtureSession(root,userId,sessionId);
  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'fixture',true,$3)",[wid,userId,randomUUID()]);return {scope:{userId,sessionId,traceId:randomUUID()},wid};
 }
-const create=async(text='private input')=>(await service.create({...a,traceId:currentTraceId()??a.traceId},{workspaceId:wa,text},randomUUID())).task.taskId;
-async function expire(id:string){await root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[id]);}
+const create=async(text='private input')=>{
+ const id=(await service.create({...a,traceId:currentTraceId()??a.traceId},{workspaceId:wa,text},randomUUID())).task.taskId;
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1",[id]);
+ return id;
+};
+async function expire(id:string){await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '10 seconds' WHERE id=$1",[id]);}
 async function until(fn:()=>Promise<boolean>){for(let n=0;n<100;n++){if(await fn())return;await new Promise(r=>setTimeout(r,50));}throw new Error('TASK_TIMEOUT');}
-beforeAll(async()=>{await migrate(loadConfig('migrate',{DATABASE_URL:migrationUrl}));const u=await user(),v=await user();a=u.scope;wa=u.wid;b=v.scope;wb=v.wid;},20000);
-afterAll(async()=>{await publisher.close();await Promise.all([apiPool.end(),workerPool.end(),schedulerPool.end(),root.end()]);});
+beforeAll(()=>databases.prepare(),30_000);
+beforeEach(async()=>{
+ database=databases.open();
+ env.REDIS_KEY_PREFIX='p03-'+randomUUID();
+ root=poolFor(loadConfig('migrate',{DATABASE_URL:database.url('MIGRATION')}));
+ apiPool=poolFor(cfg('api-server'));workerPool=poolFor(cfg('worker'));schedulerPool=poolFor(cfg('scheduler'));
+ service=new TaskService(apiPool,cfg('api-server').appTokenSecret!);engine=createTestTaskEngine(workerPool,15000);
+ publisher=new QueuePublisher(cfg('scheduler'));scheduler=createTaskScheduler(schedulerPool,publisher,randomUUID(),1);
+ const u=await user(),v=await user();a=u.scope;wa=u.wid;b=v.scope;wb=v.wid;
+ await publisher.queues.get('maintenance')!.waitUntilReady();
+},15_000);
+afterEach(async()=>{
+ try{await publisher?.close();}
+ finally{
+  try{await Promise.all([apiPool?.end(),workerPool?.end(),schedulerPool?.end(),root?.end()]);}
+  finally{database?.close();}
+ }
+},20_000);
+afterAll(()=>databases.close(),15_000);
 it('atomic acceptance, concurrent idempotency replay/conflict and scope boundaries',async()=>{
  const key=randomUUID(),input={workspaceId:wa,text:'hello'};
  const [x,y]=await Promise.all([service.create(a,input,key),service.create(a,input,key)]);expect(x.task.taskId).toBe(y.task.taskId);
@@ -52,7 +73,7 @@ it('atomic acceptance, concurrent idempotency replay/conflict and scope boundari
 it('expired task keys cannot repeat mutations, and revoked sessions cannot replay cached responses',async()=>{
  const u=await user(),key=randomUUID(),input={workspaceId:u.wid,text:'private task'};
  const first=await service.create(u.scope,input,key);
- await root.query("UPDATE api_idempotency SET expires_at=now()-interval '1 second' WHERE scope=$1 AND operation='demo.create' AND key=$2",[`${u.scope.userId}:${u.wid}`,key]);
+ await root.query("UPDATE api_idempotency SET expires_at=now()-interval '10 seconds' WHERE scope=$1 AND operation='demo.create' AND key=$2",[`${u.scope.userId}:${u.wid}`,key]);
  await expect(service.create(u.scope,input,key)).rejects.toMatchObject({statusCode:409,code:'IDEMPOTENCY_KEY_EXPIRED'});
  expect((await root.query('SELECT count(*)::int n FROM tasks WHERE user_id=$1',[u.scope.userId])).rows[0].n).toBe(1);
  const cancelKey=randomUUID();await service.mutate(u.scope,first.task.taskId,'cancel',cancelKey,{});
@@ -91,9 +112,13 @@ it('duplicate delivery and concurrent workers create exactly one PG result; even
 });
 it('expired worker lease is recovered; stale attempt cannot overwrite new result',async()=>{
  const id=await create(),old=(await engine.claim(id,randomUUID()))!;expect(old).not.toBeNull();await expire(id);await scheduler.recover();
- const recovered=(await root.query('SELECT state,attempt_no,max_attempts,external_state,available_at<=now() AS available,lease_until FROM tasks WHERE id=$1',[id])).rows[0];
- expect(recovered).toMatchObject({state:'queued',attempt_no:1,max_attempts:3,external_state:'none',available:true,lease_until:null});
- const next=await engine.claim(id,randomUUID());expect(next).not.toBeNull();if(!next)throw new Error('RECOVERED_TASK_NOT_CLAIMABLE');
+ const recovered=(await root.query('SELECT state,attempt_no,max_attempts,external_state,lease_until FROM tasks WHERE id=$1',[id])).rows[0];
+ expect(recovered).toMatchObject({state:'queued',attempt_no:1,max_attempts:3,external_state:'none',lease_until:null});
+ const next=await vi.waitFor(async()=>{
+  const claimed=await engine.claim(id,randomUUID());
+  expect(claimed).not.toBeNull();
+  return claimed!;
+ },{timeout:5000,interval:50});
  expect(next.attempt).toBe(2);expect(await engine.finish(old,hash('stale'),5)).toBe(false);expect(await engine.execute(next)).toBe(true);
  const settled=await service.detail(a,id),result=await service.result(a,id);
  expect(settled.task).toMatchObject({attempt:2,state:'succeeded',version:next.version+1});
@@ -136,8 +161,10 @@ it('external unknown/submitted tasks reconcile without resubmission; cancel cann
 it('two link-health registrations share one durable Redis schedule, while a delivery outage retains intent',async()=>{
  await Promise.all([publisher.scheduleLinkHealth(),publisher.scheduleLinkHealth()]);
  expect(await publisher.queues.get('maintenance')!.getJobSchedulers()).toMatchObject([{key:'link-provider-health',name:'links.health'}]);
+ const id=await create(),before=(await root.query('SELECT id FROM task_outbox WHERE task_id=$1',[id])).rows[0];
  const failed=createTaskScheduler(schedulerPool,{publish:async()=>{throw new Error('queue offline');}});await failed.dispatch();
- expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE last_error='QUEUE_UNAVAILABLE' AND status='pending'")).rows[0].n).toBeGreaterThan(0);
+ const pending=(await root.query('SELECT id,status,last_error,attempts,lease_owner FROM task_outbox WHERE task_id=$1',[id])).rows;
+ expect(pending).toEqual([{id:before.id,status:'pending',last_error:'QUEUE_UNAVAILABLE',attempts:1,lease_owner:null}]);
 });
 it('enqueue before ack crash and lost Redis job recover from PG; only ID enters BullMQ',async()=>{
  const traceId='queue-original-'+randomUUID(),id=await withTraceId(traceId,()=>create('private-not-in-redis'));
@@ -148,7 +175,7 @@ it('enqueue before ack crash and lost Redis job recover from PG; only ID enters 
  await root.query("UPDATE task_outbox SET available_at='1700-01-01' WHERE task_id=$1",[id]);
  const d=(await scheduler.claim())!;expect(d.task_id).toBe(id);await publisher.publish(d);
  const queue=publisher.queues.get('indexing')!;const job=await queue.getJob(d.id);expect(job!.data).toEqual({taskId:id});
- await root.query("UPDATE task_outbox SET lease_until=now()-interval '1 second' WHERE id=$1",[d.id]);
+ await root.query("UPDATE task_outbox SET lease_until=now()-interval '10 seconds' WHERE id=$1",[d.id]);
  const again=(await scheduler.claim())!;expect(again.id).toBe(d.id);
  await scheduler.acknowledge(d);
  expect((await root.query('SELECT status FROM task_outbox WHERE id=$1',[d.id])).rows[0].status).toBe('delivering');

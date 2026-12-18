@@ -10,12 +10,14 @@ type ClaimedDelivery = Delivery & { wait_seconds: number };
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
 export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
-interface Backlog {count:number;age:number;queues:QueueBacklog[];}
+interface Backlog {count:number;dueCount:number;oldestDueSeconds:number;queues:QueueBacklog[];}
+const RECOVERY_PAGE_SIZE = 50;
 const DISPATCH_BATCH_SIZE = 20;
 const MAX_EXTRA_DELIVERIES = 3 * DISPATCH_BATCH_SIZE;
 const EXTRA_DISPATCH_BUDGET_MS = 1000;
 
 export class TaskScheduler {
+ private repairAfter?:{id:string;created:string};
  private recoveryAfter?:{id:string;updated_at:string};
  private backlogSnapshot?:{at:number;value:Backlog};
  constructor(readonly pool:pg.Pool,readonly publisher:TaskPublisher,readonly owner:string=randomUUID(),readonly redeliveryMs=30000,private readonly metrics?:TaskMetrics,private readonly delivery?:SchedulerDeliveryPolicy){}
@@ -27,7 +29,7 @@ export class TaskScheduler {
    WHERE state IN ('running','cancel_requested') AND ${releasedLeaseSql}
     AND ($1::timestamptz IS NULL OR (updated_at,id)>($1,$2::uuid))
     AND (${this.delivery?.recoverable??'true'})
-   ORDER BY updated_at,id LIMIT 50`,[this.recoveryAfter?.updated_at??null,this.recoveryAfter?.id??null]);
+   ORDER BY updated_at,id LIMIT ${RECOVERY_PAGE_SIZE}`,[this.recoveryAfter?.updated_at??null,this.recoveryAfter?.id??null]);
   let page=await candidates();
   if(!page.rowCount&&this.recoveryAfter){this.recoveryAfter=undefined;page=await candidates();}
   this.recoveryAfter=page.rows.at(-1);
@@ -69,38 +71,55 @@ export class TaskScheduler {
   }
   return true;
  });}
- private async repairDeliveries(){return this.transaction(async tx=>{
-  // Redis is a delivery mechanism; periodic PG repair also covers acknowledged-but-lost jobs.
-  const pending=await tx.query<{id:string}>(`SELECT t.id FROM tasks t WHERE t.queue=ANY($2::text[]) AND t.available_at<=now()
-   AND ((${runnableTaskSql}) OR ${continuationTaskSql(this.delivery?.continuations)})
-   AND NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=t.id AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$1*interval '1 millisecond'))
-   ORDER BY t.created_at LIMIT 50 FOR UPDATE SKIP LOCKED`,[this.redeliveryMs,queues]);
-  for(const t of pending.rows){
-   // A concurrent repair can commit after this scan's snapshot but before
-   // it locks the unchanged task row. Recheck with a fresh statement snapshot.
-   const current=await tx.query(`SELECT 1 FROM task_outbox WHERE task_id=$1
-    AND (status IN ('pending','delivering') OR sent_at>now()-$2*interval '1 millisecond') LIMIT 1`,[t.id,this.redeliveryMs]);
-   if(current.rowCount)continue;
-   // Repair the same delivery instead of adding another PG row and Redis job
-   // while its worker is unavailable. Explicit retries/continuations still
-   // create their own intents through enqueueIntent. The task lock above and
-   // the pending-delivery unique index serialize these two paths.
-   const repaired=await tx.query(`UPDATE task_outbox SET status='pending',available_at=now(),lease_owner=NULL,lease_until=NULL,last_error=NULL
-    WHERE id=(SELECT id FROM task_outbox WHERE task_id=$1 AND status='sent'
-     ORDER BY sent_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 1 FOR UPDATE)
-    RETURNING id`,[t.id]);
-   if(!repaired.rowCount)await enqueueIntent(tx,t.id);
-  }
- });}
- async claim(priority?: ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
-  const prefer=priority?.size ? '(t.queue=ANY($1::text[])) DESC,' : '';
+ private async repairDeliveries(){
+  const after=this.repairAfter;
+  this.repairAfter=await this.transaction(async tx=>{
+   // Advance over a full page even if those same jobs become due again before the next scan.
+   // Keep outbox history lookup correlated to each due task, using task_id rather than a history-wide anti-join.
+   const scan=(cursor:typeof after)=>tx.query<{id:string;created:string}>(`SELECT t.id,t.created_at::text AS created
+    FROM tasks t WHERE t.queue=ANY($2::text[]) AND t.available_at<=now()
+    AND ($3::timestamptz IS NULL OR (t.created_at,t.id)>($3,$4::uuid))
+    AND ((${runnableTaskSql}) OR ${continuationTaskSql(this.delivery?.continuations)})
+    AND NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=t.id
+      AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$1*interval '1 millisecond') OFFSET 0)
+    ORDER BY t.created_at,t.id LIMIT ${RECOVERY_PAGE_SIZE} FOR UPDATE SKIP LOCKED`,[this.redeliveryMs,queues,cursor?.created??null,cursor?.id??null]);
+   let pending=await scan(after);
+   if(!pending.rowCount&&after)pending=await scan(undefined);
+   if(!pending.rowCount)return;
+   // Recheck after obtaining the task locks with a fresh statement snapshot. Choose
+   // the latest sent ID before skipping locks. A busy ID is not missing history.
+   const missing=await tx.query<{task_id:string}>(`WITH latest AS MATERIALIZED (
+     SELECT c.task_id,prior.id FROM unnest($1::uuid[]) AS c(task_id)
+     LEFT JOIN LATERAL (
+       SELECT id FROM task_outbox WHERE task_id=c.task_id AND status='sent'
+       ORDER BY sent_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 1
+     ) prior ON true
+     WHERE NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=c.task_id
+       AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$2*interval '1 millisecond'))
+    ), unlocked AS (
+     SELECT o.id FROM task_outbox o JOIN latest l ON l.id=o.id
+     WHERE o.status='sent' FOR UPDATE OF o SKIP LOCKED
+    ), repaired AS (
+     UPDATE task_outbox o SET status='pending',available_at=now(),lease_owner=NULL,lease_until=NULL,last_error=NULL
+     FROM unlocked u WHERE o.id=u.id
+    ) SELECT task_id FROM latest WHERE id IS NULL`,[pending.rows.map(t=>t.id),this.redeliveryMs]);
+   for(const t of missing.rows)await enqueueIntent(tx,t.task_id);
+   return pending.rowCount===RECOVERY_PAGE_SIZE?pending.rows.at(-1):undefined;
+  });
+ }
+ async claim(priority?: ReadonlySet<Delivery['queue']>,excluded?:ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
+  const args:unknown[]=[];
+  const prefer=priority?.size ? `(t.queue=ANY($${args.push([...priority])}::text[])) DESC,` : '';
+  const filter=excluded?.size ? `AND t.queue<>ALL($${args.push([...excluded])}::text[])` : '';
+  // Drive the lookup from due outbox rows. Keep the task PK lookup parameterized
+  // to avoid a hash join scanning every historical task for a single claim.
   const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
      CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
-   FROM task_outbox o JOIN tasks t ON t.id=o.task_id
+   FROM task_outbox o
+   JOIN LATERAL (SELECT queue FROM tasks WHERE id=o.task_id OFFSET 0) t ON true
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,
-   priority?.size ? [[...priority]] : []);const d=r.rows[0];if(!d)return null;
+   ${filter} ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,args);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
  });}
  async acknowledge(d:Delivery){
@@ -109,10 +128,11 @@ export class TaskScheduler {
   return updated.rowCount===1;
  }
  async dispatch(limit = DISPATCH_BATCH_SIZE, canClaim = () => true,
-   unseen?: Set<Delivery['queue']>, preferUnseen = false): Promise<number> {
+   unseen?: Set<Delivery['queue']>, preferUnseen = false,
+   failedQueues = new Set<Delivery['queue']>()): Promise<number> {
   let dispatched = 0;
-  while (dispatched < limit && canClaim()) {
-   const delivery = await this.claim(preferUnseen ? unseen : undefined);
+  for(let tries=0;tries<limit && canClaim();tries++){
+   const delivery = await this.claim(preferUnseen ? unseen : undefined,failedQueues);
    if (!delivery) break;
    if (unseen && !unseen.delete(delivery.queue) && preferUnseen) unseen.clear();
    let result: TaskDispatchResult = 'publish_failed';
@@ -125,7 +145,9 @@ export class TaskScheduler {
     await this.pool.query(`UPDATE task_outbox SET status='pending',available_at=now()+$3*interval '1 millisecond',lease_until=NULL,lease_owner=NULL,last_error='QUEUE_UNAVAILABLE'
      WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$4::integer+1`,
     [delivery.id, this.owner, retryDelay(delivery.attempts), delivery.attempts]);
-    break;
+    // Try each unavailable queue at most once per tick. Healthy queues retain the remaining batch budget.
+    failedQueues.add(delivery.queue);
+    continue;
    } finally {
     observeTaskMetrics(this.metrics, metrics => {
      metrics.recordTaskDispatch?.(delivery.queue, result);
@@ -137,16 +159,16 @@ export class TaskScheduler {
   return dispatched;
  }
  async backlog():Promise<Backlog>{
-  const cached=this.backlogSnapshot;if(cached&&Date.now()-cached.at<10000)return cached.value;
-  // Reuse the existing scheduler observation query. Only due queued/retry work
-  // is execution backlog; active work and external waits are not queue latency.
+  const cached=this.backlogSnapshot;if(cached&&performance.now()-cached.at<10000)return cached.value;
+  // Reuse the same due eligibility as delivery repair, including ready continuations.
+  // Future work and attempts still holding a lease are excluded.
   const dedicatedSql=this.delivery?.dedicatedBacklog?.sql??'SELECT NULL::text AS queue,0::int AS "pendingCount",0::double precision AS "oldestWaitingSeconds" WHERE false';
-  const r=await this.pool.query<Backlog & { dueCount: number; oldestDueSeconds: number; dedicated: QueueBacklog<string>[] }>(`WITH deliveries AS (
-   SELECT count(*)::int count,coalesce(extract(epoch FROM now()-min(created_at)),0)::int age,
+  const r=await this.pool.query<Backlog & { dedicated: QueueBacklog<string>[] }>(`WITH deliveries AS (
+   SELECT count(*)::int count,
     count(due_at)::int AS "dueCount",
     coalesce(extract(epoch FROM now()) - extract(epoch FROM min(due_at)),0)::double precision AS "oldestDueSeconds"
    FROM (
-    SELECT created_at,CASE
+    SELECT CASE
      WHEN status='pending' AND available_at<=now() THEN available_at
      WHEN status='delivering' AND lease_until<now() THEN lease_until
     END AS due_at
@@ -155,16 +177,18 @@ export class TaskScheduler {
   ), waiting AS (
    SELECT queue,count(*)::int AS "pendingCount",
     greatest(0,extract(epoch FROM now()-min(available_at)))::double precision AS "oldestWaitingSeconds"
-   FROM tasks WHERE state IN ('queued','retry_scheduled') AND available_at<=now() GROUP BY queue
+   FROM tasks t WHERE t.queue=ANY($1::text[]) AND t.available_at<=now()
+    AND ((${runnableTaskSql}) OR (${releasedLeaseSql} AND ${continuationTaskSql(this.delivery?.continuations)}))
+   GROUP BY queue
   ), dedicated AS (
    ${dedicatedSql}
   ) SELECT deliveries.*,
     coalesce((SELECT json_agg(waiting) FROM waiting),'[]'::json) AS queues,
-    coalesce((SELECT json_agg(dedicated) FROM dedicated),'[]'::json) AS dedicated FROM deliveries`);
-  const {count,age,dueCount,oldestDueSeconds,queues: observed,dedicated}=r.rows[0]!;
+    coalesce((SELECT json_agg(dedicated) FROM dedicated),'[]'::json) AS dedicated FROM deliveries`,[queues]);
+  const {count,dueCount,oldestDueSeconds,queues: observed,dedicated}=r.rows[0]!;
   const empty = <Queue extends string>(queue:Queue) => ({queue,pendingCount:0,oldestWaitingSeconds:0});
-  const value={count,age,queues:queues.map(queue=>observed.find(item=>item.queue===queue)??empty(queue))};
-  this.backlogSnapshot={at:Date.now(),value};
+  const value={count,dueCount,oldestDueSeconds,queues:queues.map(queue=>observed.find(item=>item.queue===queue)??empty(queue))};
+  this.backlogSnapshot={at:performance.now(),value};
   try {
    this.metrics?.observeTaskOutbox?.(dueCount, oldestDueSeconds);
    for (const kind of this.delivery?.dedicatedBacklog?.kinds??[]) {
@@ -178,13 +202,14 @@ export class TaskScheduler {
   return withApplicationMetrics(this.metrics, async () => {
    const recovery = await this.recover();
    const unseen = new Set<Delivery['queue']>(queues);
-   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping(), unseen);
-   if (dispatched === DISPATCH_BATCH_SIZE) {
+   const failedQueues = new Set<Delivery['queue']>();
+   const dispatched = await this.dispatch(DISPATCH_BATCH_SIZE, () => !isStopping(), unseen, false, failedQueues);
+   if (dispatched + failedQueues.size === DISPATCH_BATCH_SIZE) {
     // Budget the next claim so an in-flight delivery can still be acknowledged.
     const deadline = performance.now() + EXTRA_DISPATCH_BUDGET_MS;
     // Give each other due queue one delivery inside the existing extra budget.
     // Once all have had a turn, resume oldest-first without a priority sort.
-    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline, unseen, true);
+    await this.dispatch(MAX_EXTRA_DELIVERIES, () => !isStopping() && performance.now() < deadline, unseen, true, failedQueues);
    }
    return { ...await this.backlog(), recoveryFailures: recovery.failures };
   });

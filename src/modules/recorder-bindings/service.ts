@@ -114,7 +114,7 @@ export class RecorderBindingService {
       const response = await idempotent(tx, this.secret, scope.userId, 'recorder.bind', key, request, async () => {
         if (owner) {
           if (bindingCode !== undefined) {
-            await tx.query(`UPDATE recorder_bindings SET binding_code=$2, updated_at=clock_timestamp()
+            await tx.query(`UPDATE recorder_bindings SET binding_code=$2, updated_at=greatest(updated_at,bound_at,clock_timestamp())
               WHERE binding_id=$1 AND binding_code IS DISTINCT FROM $2`, [owner.binding_id, bindingCode]);
           }
           return { bindingId: owner.binding_id };
@@ -122,8 +122,8 @@ export class RecorderBindingService {
         if (!transferMode) throw new DomainError(400, 'RECORDER_TRANSFER_MODE_REQUIRED');
         if (bindingCode === undefined) throw new DomainError(400, 'RECORDER_BINDING_CODE_REQUIRED');
         const bindingId = randomUUID();
-        await tx.query(`INSERT INTO recorder_bindings (binding_id,user_id,device_id,binding_code,transfer_mode)
-          VALUES($1,$2,$3,$4,$5)`, [bindingId, scope.userId, deviceId, bindingCode, transferMode]);
+        await tx.query(`INSERT INTO recorder_bindings (binding_id,user_id,device_id,binding_code,transfer_mode,bound_at,updated_at)
+          VALUES($1,$2,$3,$4,$5,statement_timestamp(),statement_timestamp())`, [bindingId, scope.userId, deviceId, bindingCode, transferMode]);
         return { bindingId };
       });
       // A request replay must never advertise a historical binding as active.
@@ -139,7 +139,7 @@ export class RecorderBindingService {
         const { rows: [row] } = await tx.query<BindingRow>(`UPDATE recorder_bindings SET
           display_name=COALESCE($3,display_name), transfer_mode=COALESCE($4,transfer_mode),
           generation_mode=COALESCE($5,generation_mode), transcription_language=COALESCE($6,transcription_language),
-          updated_at=clock_timestamp()
+          updated_at=greatest(updated_at,bound_at,clock_timestamp())
           WHERE binding_id=$1 AND user_id=$2 AND unbound_at IS NULL RETURNING ${columns}`,
         [bindingId, scope.userId, patch.displayName?.trim(), patch.transferMode, patch.generationMode, patch.transcriptionLanguage]);
         if (!row) throw new DomainError(404, 'RECORDER_BINDING_NOT_FOUND');
@@ -155,7 +155,8 @@ export class RecorderBindingService {
       await assertScope(tx, scope);
       return idempotent(tx, this.secret, scope.userId, 'recorder.unbind', key, { bindingId }, async () => {
         const { rows: [row] } = await tx.query<{unbound_at: Date}>(`UPDATE recorder_bindings
-          SET unbound_at=statement_timestamp(), updated_at=statement_timestamp()
+          SET unbound_at=greatest(bound_at,updated_at,statement_timestamp()),
+            updated_at=greatest(bound_at,updated_at,statement_timestamp())
           WHERE binding_id=$1 AND user_id=$2 AND unbound_at IS NULL RETURNING unbound_at`, [bindingId, scope.userId]);
         if (!row) throw new DomainError(404, 'RECORDER_BINDING_NOT_FOUND');
         return { bindingId, unboundAt: row.unbound_at.toISOString() };

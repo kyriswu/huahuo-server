@@ -294,12 +294,14 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(original?.data).toEqual({taskId:current.task_id});
    await original!.remove();
    expect(await queue.getJob(delivery.id)).toBeUndefined();
-   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[delivery.id]);
-   await scheduler.recover();
-   await scheduler.dispatch();
-   expect((await queue.getJob(delivery.id))?.data).toEqual({taskId:current.task_id});
-   expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[current.task_id])).rows)
-    .toEqual([{id:delivery.id,status:'sent'}]);
+   await root.query("UPDATE task_outbox SET sent_at='1900-01-01' WHERE id=$1",[delivery.id]);
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    await scheduler.dispatch();
+    expect((await queue.getJob(delivery.id))?.data).toEqual({taskId:current.task_id});
+    expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[current.task_id])).rows)
+     .toEqual([{id:delivery.id,status:'sent'}]);
+   },{timeout:6000,interval:100});
    workers=createTaskWorkers(wp,workerSettings);
    await vi.waitFor(async()=>{
     const task=(await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[current.task_id])).rows[0];
@@ -1520,8 +1522,11 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const paused = new Promise<void>(resolve => { resumeOld = resolve; });
   const oldRun = paused.then(() => worker.executeAndFollowHandoff(old)).catch((error: unknown) => error);
   try {
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await scheduler.recover();
+   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
+   },{timeout:5000,interval:50});
    const replacement = await claimTask(taskId);
    expect(replacement.attempt).toBe(old.attempt + 1);
    expect(await worker.executeAndFollowHandoff(replacement)).toBe(true);
@@ -1571,8 +1576,12 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1', [source.id])).rows)
     .toEqual([{ published: true }]);
 
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await createTaskScheduler(schedulerPool, { publish: async () => {} }).recover();
+   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
+   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>{}});
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
+   },{timeout:5000,interval:50});
    const next = await claimTask(taskId);
    expect(next.attempt).toBe(first.attempt + 1);
    expect(await resumedWorker.executeAndFollowHandoff(next)).toBe(true);
