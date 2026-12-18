@@ -1,0 +1,51 @@
+# Manticore 测试环境独立组件
+
+本目录负责 Manticore 引擎本身的发布。业务 API、Admin、Worker、Scheduler、H5 均没有接入，服务端发布清单不需要更新，也不执行 PostgreSQL 迁移。测试 ACK 使用北京 Node01（ECS `i-2zeaydxol26pp3dxg1ak`、节点 `cn-beijing.172.16.71.173`）。生产实例和存储另行配置。
+
+| 配置 | 测试值 |
+| --- | --- |
+| StatefulSet / Pod | `ns-applications/huahuo-manticore` / `huahuo-manticore-0` |
+| CPU / 内存 requests | 100m / 384Mi |
+| CPU / 内存 limits | 500m / 1Gi |
+| 引擎 | 官方 ARM64 镜像，`image.lock` 记录版本与不可变 digest |
+| 服务地址 | `http://huahuo-manticore.ns-applications.svc.cluster.local:9308` |
+| 管理 SQL | Pod 内部 127.0.0.1:9306 |
+| 数据目录 | Node01 `/var/lib/container/huahuo-manticore/test` |
+| PVC / PV | `huahuo-manticore-data` / `huahuo-manticore-test-data`（Retain，5Gi 声明容量） |
+
+容器内的官方入口启动 searchd，并根据持久化的认证状态使用同一个管理员 Secret。Service 只暴露集群内 HTTP，NetworkPolicy 只允许同命名空间显式带 `huahuo.io/manticore-client=true` 的 Pod；首期没有业务 Pod 使用这个标签。管理员只用于维护和验收。后续业务接入时单独分配最小权限的身份，并启用适当的传输保护。管理员密码由首次发布生成并存于 `huahuo-manticore-admin` Secret，后续发布保持原值。
+
+## 独立发布与更新
+
+使用已获准管理测试 ACK 的运维身份在 Node01 上执行。宿主复用现有 Docker/Buildx、ACR 内网镜像写入凭据、读取 huahuo-server 的 Git 身份、kubectl 和已验证的测试集群上下文。脚本固定集群 API 地址和节点实例 ID，签入的测试分支 SHA 为独立组件的发布版本。该入口由运维单独触发，可以直接通过 Node01 维护终端执行，与 Server 的自动发布时序独立。
+
+在专用 Git checkout 中检出当前已审 `origin/test` 提交，使用该提交工作树中的脚本：
+
+```bash
+export HUAHUO_TEST_ACK_CONTEXT=<现有测试运维上下文>
+bash deploy/k8s/manticore/release-from-node01.sh "$(git rev-parse HEAD)"
+```
+
+首次发布确认 Node01 Ready、磁盘挂载及可用空间；同步官方 ARM64 镜像到现有内网 ACR 的独立 Manticore 标签并复核 digest；服务端 dry-run 后创建本地存储、Secret、ServiceAccount、Service、NetworkPolicy、ConfigMap 与 StatefulSet。镜像在节点使用 ACR digest。启动、身份检查及 Pod/PVC/Service 验证均通过才写成功记录 `/var/lib/huahuo-manticore-test-release/last-release.json`。重复执行同一版本保留原 Secret、原 PV 及正在运行的工作负载。
+
+引擎版本升级修改 `image.lock`，配置修改 `manticore.conf`。同样经过 test PR 检查并在 Node01 执行独立发布。镜像或配置发生变化时，先停止唯一 Pod，再将静止的数据目录完整归档，包括认证状态以及 binlog，验证归档后启动新版本。维护前指定运维已准备好的受保护备份目录，建议使用独立于 Node01 磁盘的备份去向：
+
+```bash
+export HUAHUO_MANTICORE_BACKUP_DIR=<已有受保护备份目录>
+bash deploy/k8s/manticore/release-from-node01.sh "$(git rev-parse HEAD)"
+```
+
+单副本在升级期间有短暂中断。若升级或归档失败，原目录和旧成功回执仍保留。查看 StatefulSet 与 Pod 现场状态，确认旧镜像是否已打开过新格式，再决定重试或从升级前完整归档恢复到新的数据目录。备份包含认证材料，需要限制读取与保留。删除 PVC 或回滚镜像不会自动恢复旧磁盘格式。
+
+5Gi 是本地 PV 的声明容量，多个目录共享 Node01 的实际 ext4 文件系统。文件系统扩容后路径可继续使用；新增独立磁盘时应安排维护窗口，确保数据迁移和路径挂载正确。日常监控 Node01 文件系统剩余空间，以及 Pod CPU、内存、CPU throttling、重启与 OOM。后续分词和表结构按业务单独提交并管理，不放在引擎启动步骤里。
+
+## 验收
+
+```bash
+image=$(jq -r .image /var/lib/huahuo-manticore-test-release/last-release.json)
+bash deploy/k8s/manticore/verify.sh "$image" --verify-persistence
+```
+
+常规发布会核对 Node01 节点、精确资源配置、PVC Bound、服务端点、管理员 SQL 成功和匿名 SQL 拒绝，并通过独立的临时 Pod 检查集群 DNS 及匿名 HTTP 401。首发自动额外执行上述持久化验收：新建随机名称的临时测试表，插入测试文档，进行关键词检索，滚动替换 Pod 后复查原记录与权限，成功后只删除本次临时表。若测试中断，临时表留作诊断，先确认具体名称再清理。
+
+实时表在业务设计时限制各表 `rt_mem_limit`，可先从 32–64 MiB 起步。该值只限制单张表的 RAM chunk；整个容器由 1Gi 的内存限制约束。
