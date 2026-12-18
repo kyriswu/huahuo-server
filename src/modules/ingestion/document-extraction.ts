@@ -10,7 +10,7 @@ import { canonical, digest } from '../../lib/crypto.js';
 import { ParserMachineError,ParserExecutionDeferred,type ParserContext } from '../../lib/document-parser-machine/index.js';
 import {ProcessingNodes} from '../processing-nodes/service.js';
 import {nodeDocumentConfig,type ProcessingNode} from '../processing-nodes/model.js';
-import { DocumentExtractionClient, DocumentExtractionError, type ExtractionResponse,
+import { DocumentExtractionClient, DocumentExtractionError, documentFileFailure, type ExtractionResponse,
   type ExtractionDocument, type NativeDocumentOptions } from '../../integrations/document-extraction.js';
 import { transaction,DomainError } from '../identity/store.js';
 import {type TaskRow} from '../tasks/model.js';
@@ -524,7 +524,19 @@ export class ManagedDocumentExtractor {
           },resume?state.jobId:undefined);
           }
           if(await this.cancellation(a,state))throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CANCELLED','settled',false,undefined,'completed');
-          if(response.summary.errors||response.results.length!==1)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED','settled',true);
+          if(response.summary.errors||response.results.length!==1) {
+            const failure = documentFileFailure(response);
+            if (failure.retryable && /\.(?:docx|xlsx|pptx)$/iu.test(source.fileName)) {
+              // The persisted source/version is the only evidence that can make
+              // an ambiguous conversion/upload failure a permanent input error.
+              const candidate = original ?? await this.submissionSource(a,source,snapshot,true).catch(()=>undefined);
+              if (candidate?.open && candidate.sizeBytes !== undefined) {
+                const probe = await probeDocument('office',candidate.open,candidate.sizeBytes,a.signal);
+                if (probe.reason === 'office_invalid') throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
+              }
+            }
+            throw failure;
+          }
           if(Buffer.byteLength(response.results[0]!.content)>DOCUMENT_CANONICAL_MAX_BYTES)throw new DocumentExtractionError('DOCUMENT_EXTRACTION_CONTENT_TOO_LARGE','settled');
         }catch(error){if(error instanceof DocumentExtractionError)providerFailure=error;throw error;}
         finally { await requestSource.cleanup?.().catch(() => undefined); }

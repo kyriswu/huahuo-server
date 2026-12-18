@@ -29,6 +29,22 @@ export class DocumentExtractionError extends ParserExecutionError {
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+/** Stable diagnostics from the parser wire contract. Unknown provider errors
+ * retain the retry budget; arbitrary provider text never becomes a task code. */
+export function documentFileFailure(response: ExtractionResponse): DocumentExtractionError {
+  const { error, message } = object(response.errors[0]);
+  switch (error) {
+    case 'WorkerProcessExited': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_EXITED', 'settled', true);
+    case 'TimeoutError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_TIMEOUT', 'settled', true);
+    case 'OSError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_IO_FAILED', 'settled', true);
+    case 'RuntimeError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_PROVIDER_FAILED', 'settled', true);
+    case 'ValueError':
+      if (message === 'page_range is supported only for PDF inputs' || message === "page_range exceeds the input's page count")
+        return new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
+  }
+  return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
+}
+
 function resultImages(content: string): InputImage[] {
   try { return inputImages(content); } catch { return protocol(); }
 }

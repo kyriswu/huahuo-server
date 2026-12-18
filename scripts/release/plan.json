@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "id": "20261218-jev-admission-audit",
+  "id": "20261218-document-failure-settlement",
   "baseRevision": "b0f6ad49a36cccfd2f139b4ecc289dbbb0a4edb7",
   "services": [
     "worker",
@@ -11,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 Jev 内部请求的授权、发送和共享限流，复用既有会话及任务查询，无数据库变更或回填。"
+      "reason": "沿用现有任务、任务尝试、解析回执与算力分配表；错误分类复用任务错误码和解析状态。无需回填。 同时包含 test 已合入、尚未部署的 Jev 授权与共享限流修复，无数据库变更。"
     }
   },
   "configuration": {
@@ -34,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 与 API 共享 Jev 许可，等待后和补发前复核权限，断流保留租约。保留既有 Redis 键、配额版本和测试启用配置。无公开 API、任务载荷或数据库变更。Admin、Scheduler、H5 保持原镜像。",
-    "steps": "先滚动 Worker，再滚动 API。核对镜像、就绪与认证冒烟，不发送付费推理。旧实例可读取相同配额和租约，滚动期间不调整配额版本。",
-    "recovery": "异常时停止滚动，核对已更新角色及最近成功回执，按测试恢复流程恢复相应角色的上一成功镜像。保留 Redis 窗口、租约和冷却，不重放结果未知的请求。"
+    "impact": "Worker 对单文档解析错误使用稳定错误码，确定性输入拒绝直接终止，其他故障保留重试。模糊 Office 转换错误仅在有界读取已知原文件、证明普通 ZIP 缺少必需包元数据时终止。回执协议、任务载荷、解析状态格式及 API 调用不变。 同批应用已合入的 Jev Worker/API 授权复核与共享配额修复，复用既有 Redis 键、配额版本和配置。",
+    "steps": "先滚动 Worker，再滚动 API。滚动更新 Worker，核对成功回执、镜像和就绪状态以及任务积压。执行测试账号的合法 XLSX 与缺失 Office 包元数据的 DOCX，核对任务尝试、解析回执、算力分配和资源清理。 认证冒烟核对 Jev 配置，禁止实际付费推理。",
+    "recovery": "核对 Worker 实际镜像、就绪、在途任务与回执；按测试发布恢复流程回到最近成功应用或继续兼容修复，无数据库回退或重置。 Jev 保留 Redis 窗口、租约及冷却，不重放结果未知的模型请求。"
   },
   "smoke": "authenticated"
 }

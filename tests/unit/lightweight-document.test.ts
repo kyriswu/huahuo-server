@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { probeDocument } from '../../src/modules/ingestion/lightweight-document.js';
-import { samplePdf } from '../support/document-extraction.js';
+import { sampleOfficePackage, samplePdf } from '../support/document-extraction.js';
 
 const para = 'BT /F1 12 Tf 72 720 Td (A native document) Tj 0 -24 Td (With a second line) Tj ET';
 const source = (body: Buffer | string) => async () => Readable.from([Buffer.from(body)]);
@@ -51,6 +51,16 @@ describe('lightweight document preflight', () => {
     });
     expect(await probeDocument('text', source('![配图](figure.png)'))).toEqual({ reason: 'embedded_content' });
     expect(await probeDocument('text', source(Buffer.from([0xff])))).toEqual({ reason: 'text_encoding' });
+  });
+
+  it('only establishes an incomplete Office package from its complete ZIP directory', async () => {
+    const incomplete = sampleOfficePackage(false);
+    const possible = sampleOfficePackage(true);
+    expect(await probeDocument('office', source(incomplete), incomplete.length)).toEqual({reason:'office_invalid'});
+    expect(await probeDocument('office', source(possible), possible.length)).toEqual({reason:'office_unknown'});
+    expect(await probeDocument('office', source(incomplete.subarray(0,-1)), incomplete.length)).toEqual({reason:'office_unknown'});
+    expect(await probeDocument('office', source(incomplete), incomplete.length + 1)).toEqual({reason:'office_unknown'});
+    expect(await probeDocument('office', async()=>{throw Error('temporary storage failure');}, incomplete.length)).toEqual({reason:'storage_read'});
   });
 
   it('keeps oversized files out of the lightweight storage read', async () => {
