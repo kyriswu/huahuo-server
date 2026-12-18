@@ -38,8 +38,8 @@ html.graph-page, .graph-page body { overflow: hidden; overscroll-behavior: none;
 #atlas .target::after { inset: -4px 6px; background: linear-gradient(currentColor 4px, transparent 4px 18px, currentColor 18px); }
 #atlas header { padding: 8px 10px 0; }
 #atlas .toolbar { display: flex; align-items: center; position: relative; }
-#atlas #back { gap: 2px; font-size: 14px; }
-#atlas #all { margin-right: 9px; }
+#atlas #all { font-size: 13px; margin-right: 5px; background: var(--surface); border-radius: 14px; min-height: 28px; }
+#atlas #back[hidden] ~ h1 { display: none; }
 #atlas #search { margin-left: auto; }
 #atlas #simulation { font-size: 11px; color: var(--muted); }
 #atlas button:disabled { opacity: .45; cursor: default; }
@@ -135,5 +135,6 @@ html.graph-page, .graph-page body { overflow: hidden; overscroll-behavior: none;
   #atlas .summary { gap: 5px; font-size: 12px; }
   #atlas #stats::before { margin-right: 5px; }
   #atlas #simulation { font-size: 10px; }
-  #atlas #back:has(#all:not([hidden])) + #simulation { display: none; }
+  #atlas #all:not([hidden]) + #simulation { font-size: 0; min-width: 26px; }
+  #atlas #all:not([hidden]) + #simulation::after { content: "模拟"; font-size: 10px; }
 }

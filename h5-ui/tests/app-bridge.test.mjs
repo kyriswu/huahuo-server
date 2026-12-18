@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAppBridge } from '../src/app-bridge.js';
 
+const assetId = '00000000-0000-4000-8000-000000000002';
+
 function setup() {
   const requests = [];
   const host = { HuahuoBridge: { postMessage: value => requests.push(JSON.parse(value)) } };
@@ -30,15 +32,15 @@ describe('H5 与 App 消息通道 v1', () => {
     const { requests, callApp, receive } = setup();
     expect(requests).toEqual([]);
     const auth = callApp(1);
-    const assetId = '00000000-0000-4000-8000-000000000002';
-    const open = callApp(2, { assetId, title: '访谈提纲.pdf' });
+    const open = callApp(10, { assetId, title: '访谈提纲.pdf' });
     const [first, second] = requests;
     expect(first).toEqual({ v: 1, action: 1, requestId: expect.stringMatching(/^[0-9a-f]{32}$/), data: { reason: 'init' } });
-    expect(second).toEqual({ v: 1, action: 2, requestId: expect.any(String), data: { assetId } });
+    expect(second).toEqual({ v: 1, action: 10, requestId: expect.any(String), data: { assetId } });
     expect(first.requestId).not.toBe(second.requestId);
     for (const bad of [{ v: 2 }, { action: 2 }, { requestId: 'late' }, { ok: 'true' }]) {
       receive({ ...first, ok: true, ...bad });
     }
+    receive({ ...second, action: 2, ok: true, data: {} });
     receive({ ...second, ok: true, data: { refresh: false } });
     receive({ ...second, ok: false });
     receive({ ...first, ok: true, data: { jwt: 'MOCK_ACCESS_TOKEN' } });
@@ -46,20 +48,77 @@ describe('H5 与 App 消息通道 v1', () => {
     await expect(auth).resolves.toEqual({ jwt: 'MOCK_ACCESS_TOKEN' });
   });
 
+  it('导航和返回不依赖登录，各自只发送约定的字段并保留布尔值', async () => {
+    const { requests, callApp, receive } = setup();
+    const tasks = [
+      callApp(3, { visible: false, title: '忽略' }),
+      callApp(4, { title: '  知识图谱  ', visible: true }),
+      callApp(3, { visible: true }),
+      callApp(2),
+    ];
+    expect(requests.map(({ v, action, data }) => [v, action, data])).toEqual([
+      [1, 3, { visible: false }], [1, 4, { title: '知识图谱' }], [1, 3, { visible: true }], [1, 2, {}],
+    ]);
+    expect(new Set(requests.map(r => r.requestId)).size).toBe(tasks.length);
+    for (const request of requests) receive({ ...request, ok: true, data: {} });
+    await expect(Promise.all(tasks)).resolves.toEqual([{}, {}, {}, {}]);
+  });
+
+  it.each([
+    [2, [null, [], '', 0, { assetId }, { visible: false }]],
+    [3, [undefined, null, {}, { visible: 'true' }, { visible: 'false' }, { visible: 0 }, { visible: 1 }]],
+    [4, [undefined, null, {}, { title: '' }, { title: '  \t ' }, { title: 1 }]],
+    [10, [undefined, null, {}, { assetId: 1 }, { assetId: '' }, { assetId: 'ABCDEF00-0000-4000-8000-000000000002' }]],
+  ])('动作 %i 拒绝无效参数，不发送消息', async (action, inputs) => {
+    const { requests, callApp } = setup();
+    for (const params of inputs) await expect(callApp(action, params)).rejects.toThrow('INVALID_PARAMS');
+    expect(requests).toHaveLength(0);
+  });
+
+  it('未登记的动作不下发给 App', async () => {
+    const { requests, callApp } = setup();
+    await expect(callApp(5)).rejects.toThrow('UNSUPPORTED_ACTION');
+    expect(requests).toHaveLength(0);
+  });
+
+  it.each([
+    [2, {}, 'BACK_FAILED'], [3, { visible: false }, 'SET_NAV_FAILED'], [4, { title: '直接关联' }, 'SET_TITLE_FAILED'],
+  ])('动作 %i 在 5 秒超时，不自动重发，忽略旧回复且允许手动重试', async (action, data, code) => {
+    vi.useFakeTimers();
+    const { requests, callApp, receive } = setup();
+    const task = callApp(action, data);
+    vi.advanceTimersByTime(4999);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    await expect(task).rejects.toThrow('BRIDGE_TIMEOUT');
+    expect(requests).toHaveLength(1);
+    const retry = callApp(action, data);
+    expect(requests[1].requestId).not.toBe(requests[0].requestId);
+    receive({ ...requests[0], ok: true, data: {} });
+    receive({ ...requests[1], ok: false, error: { code } });
+    await expect(retry).rejects.toThrow(code);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('凭证等待 20 秒，长时间查看原件不会超时，手动刷新后忽略旧回调', async () => {
     vi.useFakeTimers();
     const { requests, callApp, receive, cancelOpen } = setup();
     const auth = callApp(1, { reason: 'expired' });
-    const open = callApp(2, { assetId: 'a' });
+    const open = callApp(10, { assetId });
     expect(requests[0].data).toEqual({ reason: 'expired' });
-    vi.advanceTimersByTime(20000);
+    vi.advanceTimersByTime(19999);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
     await expect(auth).rejects.toThrow('BRIDGE_TIMEOUT');
     vi.advanceTimersByTime(600000);
+    const back = callApp(2);
     cancelOpen();
-    await expect(open).rejects.toThrow('OPEN_CANCELLED');
     receive({ ...requests[1], ok: true, data: { refresh: true } });
-    const retry = callApp(2, { assetId: 'a' });
-    receive({ ...requests[2], ok: false, error: { code: 'OPEN_FAILED' } });
+    receive({ ...requests[2], ok: true, data: {} });
+    await expect(open).rejects.toThrow('OPEN_CANCELLED');
+    await expect(back).resolves.toEqual({});
+    const retry = callApp(10, { assetId });
+    receive({ ...requests[3], ok: false, error: { code: 'OPEN_FAILED' } });
     await expect(retry).rejects.toThrow('OPEN_FAILED');
   });
 

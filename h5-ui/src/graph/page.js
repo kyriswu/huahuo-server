@@ -3,10 +3,11 @@ import template from './page.html?raw';
 import { createAppBridge } from '../app-bridge.js';
 import { createGraphApi } from './api.js';
 import { createGraphSession } from './session.js';
+import { createGraphNavigation } from './navigation.js';
 import { buildGraph } from './model.js';
 import { createCanvas } from './canvas.js';
 
-const { document, history, location, clearTimeout, setTimeout } = globalThis;
+const { document, location, clearTimeout, setTimeout } = globalThis;
 const element = id => document.getElementById(id);
 
 function assetRow(asset, open) {
@@ -26,7 +27,10 @@ export async function renderGraph() {
     const mode = new globalThis.URLSearchParams(location.search).get('mock');
     if (mode && mode !== '0' && mode !== 'false') {
       const { installMock } = await import('./mock.js');
-      mock = installMock(mode);
+      mock = installMock(mode, () => {
+        dispose();
+        mock.showHome();
+      });
     }
   }
 
@@ -40,6 +44,7 @@ export async function renderGraph() {
   const open = element('open'), focus = element('focus'), back = element('back');
   const canvas = element('graph'), status = element('status'), retry = element('retry');
   let view, nodes = [], center = null, selected = null, tooltipTimer, noticeTimer;
+  const navigation = createGraphNavigation(bridge, back, notice);
   element('simulation').hidden = !mock;
 
   const events = {
@@ -126,8 +131,9 @@ export async function renderGraph() {
     element('stats').textContent = '';
     events.play(false, true);
     element('all').hidden = !local;
-    back.setAttribute('aria-label', local ? '返回概览' : '返回');
-    document.querySelector('#atlas h1').textContent = local ? '直接关联' : '知识图谱';
+    const title = local ? '直接关联' : '知识图谱';
+    document.querySelector('#atlas .toolbar h1').textContent = title;
+    navigation.setTitle(title);
     document.querySelector('#atlas .summary').hidden = !hasGraph;
     document.querySelector('#atlas footer').hidden = !hasGraph;
     canvas.hidden = play.hidden = element('search').hidden = !hasGraph;
@@ -211,23 +217,24 @@ export async function renderGraph() {
   element('minus').onclick = () => view.change(1 / 1.3);
   slider.oninput = () => view.slider(slider.valueAsNumber);
   play.onclick = () => { select(null); view.toggle(); };
-  back.onclick = () => {
-    if (center !== null) session.back();
-    else if (selected !== null) select(null);
-    else if (history.length > 1) history.back();
-    else location.assign('/');
-  };
+  element('all').onclick = () => session.back();
 
-  globalThis.addEventListener('pagehide', () => {
+  function dispose() {
+    globalThis.removeEventListener('pagehide', dispose);
+    navigation.dispose();
     session.dispose();
     mock?.dispose();
     reset(false);
     clearTimeout(tooltipTimer);
     document.body.replaceChildren();
-  }, { once: true });
+  }
+  globalThis.addEventListener('pagehide', dispose, { once: true });
   // 从浏览器往返缓存恢复也应重新核对当前账号。
   globalThis.addEventListener('pageshow', event => {
     if (event.persisted) location.reload();
   });
+  mock?.bindNavigation(navigation.setVisible);
+  void navigation.setVisible(false);
+  navigation.setTitle('知识图谱');
   await session.refresh();
 }
