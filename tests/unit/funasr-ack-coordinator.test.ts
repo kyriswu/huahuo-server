@@ -47,6 +47,71 @@ function fixture(startupTimeoutMs = 1000) {
 }
 
 describe('FunASR ACK node pool coordination', () => {
+  it.each(['funasr', 'document'] as const)('rechecks an idle %s pool every 30 seconds and checks new demand on the next tick', async name => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator({name});
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenCalledTimes(1);
+    for (let second = 1; second < 30; second++) {
+      f.advance(1000);
+      await coordinator.collect();
+    }
+    expect(f.pool.describe).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenCalledTimes(1);
+    f.advance(1000);
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(2);
+    expect(f.pool.setDesiredSize).not.toHaveBeenCalled();
+    f.advance(1000);
+    f.tasks.queued = 1;
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(3);
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined]]);
+    f.finishResize();
+    f.advance(1000);
+    f.ready.mockResolvedValue(2);
+    await coordinator.collect();
+    expect(f.state().readyAt).toBeInstanceOf(Date);
+    expect(f.pool.describe).toHaveBeenCalledTimes(4);
+  });
+
+  it('keeps observing ACK while related GPU work is active and can admit a newly available CPU slot', async () => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator();
+    await coordinator.collect();
+    f.advance(1000);
+    f.snapshot.desiredSize = f.snapshot.totalNodes = 1;
+    f.ready.mockResolvedValue(1);
+    await coordinator.collect(undefined, true);
+    expect(f.pool.describe).toHaveBeenCalledTimes(2);
+    expect(f.state().readyAt).toBeInstanceOf(Date);
+    expect(f.pool.setDesiredSize).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a cold observation after a clock rollback, an unavailable describe or a resize by another coordinator', async () => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator();
+    await coordinator.collect();
+    f.advance(-1);
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(2);
+    f.advance(30_000);
+    f.pool.describe.mockRejectedValueOnce(new Error('unavailable'));
+    await coordinator.collect();
+    expect(f.report.mock.lastCall![0].pool).toBeNull();
+    f.advance(1000);
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(4);
+    f.tasks.queued = 1;
+    await f.coordinator().collect();
+    f.tasks.queued = 0;
+    f.advance(1000);
+    await coordinator.collect();
+    expect(f.pool.describe).toHaveBeenCalledTimes(6);
+    expect(f.state().desiredOperation).toBe(1);
+  });
+
   it('waits for fresh observations before retrying a lost cancellation of an unallocated target', async () => {
     const f = fixture(60_000);
     const coordinator = f.coordinator();
@@ -76,6 +141,7 @@ describe('FunASR ACK node pool coordination', () => {
     expect(status()).toMatchObject({ target: { ...target, name: 'nodepool-cpu' }, state: 'standby', nodes: { actual: 0, desired: 0 }, queued: 0, active: 0, submissionSlots: null });
 
     f.snapshot.state = 'updating';
+    f.advance(30_000);
     await coordinator.collect();
     expect(status().state).toBe('waiting_for_capacity');
     f.snapshot.state = 'active';

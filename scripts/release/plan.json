@@ -1,18 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-asset-source-kind",
-  "baseRevision": "f4f2c24f251863ec42612bcbbcb90c0e88456d34",
+  "id": "20261218-queue-recovery-idle",
+  "baseRevision": "5139210403968d48d702aa6e56b0236eb1d157e2",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用 content_assets.source_kind 与 resources.meta，历史来源按现有值兼容读取和筛选，无数据库结构变更或回填。"
+      "reason": "复用已有 gpu_recovered_at、ACS 批次偏移和 ACK 持久状态，无数据迁移或回填。"
     }
   },
   "configuration": {
@@ -33,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "统一首页、聊天和录音卡来源；API 记录资产和上传来源，Worker 与 Scheduler 依据现有任务、资产类型及原件关系处理链接、音轨提取和转写，兼容旧来源。Admin、H5 未涉及。",
-    "steps": "先更新 Worker、Scheduler，再更新 API；核对健康、鉴权及来源写入。App 新版本在 Server 更新完成后启用 sourceKind 上传参数。",
-    "recovery": "若出现失败，核实实际更新角色及任务状态，暂停新客户端对应来源写入，按现有发布流程恢复成功版本；无需数据库回滚。"
+    "impact": "Worker 在确认原算力丢失后优先使用已有默认型算力批次和可用稳定槽位，沿用一次恢复及回执隔离。ACK 确认完全待命且没有其他共享算力工作后每 30 秒回读云节点池；数据库需求检查、启动和就绪循环保持 1 秒。",
+    "steps": "先完成真实空闲基线采样，再滚动 Worker；检查 Docling 和 FunASR 新需求、已丢失的合成转写任务恢复、回执与结果唯一、资源释放，并复测空闲云查询。",
+    "recovery": "按已有测试发布恢复流程恢复上一成功 Worker 镜像。ACS 批次指纹和偏移协议沿用已有格式，核对在途任务与外部回执。无需回退数据库。"
   },
   "smoke": "authenticated"
 }

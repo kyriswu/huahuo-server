@@ -66,11 +66,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   }
 
   private async collectCapacity(signal?: AbortSignal) {
-    if (!this.gpuPool) return Promise.all([this.allocations?.collect(signal), this.ack?.coordinator.collect(signal)]);
+    if (!this.gpuPool) return Promise.all([this.allocations?.collect(signal), this.ack?.coordinator.collect(signal, Boolean(this.allocations))]);
     // A losing replica must not take the ACK lock for cloud I/O while the leader is admitting CPU work.
-    let follower = false;
-    try { follower = await this.gpuPool.collect(signal) === 'follower'; }
-    finally { if (!follower) await this.ack?.coordinator.collect(signal); }
+    let gpuState: Awaited<ReturnType<AcsFunAsrPool['collect']>> = undefined;
+    try { gpuState = await this.gpuPool.collect(signal); }
+    finally { if (gpuState !== 'follower') await this.ack?.coordinator.collect(signal, gpuState !== 'standby'); }
   }
 
   // Persisted execution deadlines are expressed in PostgreSQL time.
@@ -153,7 +153,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (age >= this.config.computeWaitMs) {
         return this.ack && job.allocation_id ? this.queueAckFallback(a, job.allocation_id, false) : this.finish(a, 'FUNASR_COMPUTE_TIMEOUT');
       }
-      return this.provision(a, job.allocation_id!);
+      return this.provision(a, job.allocation_id!, job.gpu_recovered_at !== null);
     }
     const left = remaining(job.deadline_at!, job.database_now);
     if (!left && (!job.remote_task_id || cancelled)) {
@@ -219,11 +219,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     }
   }
 
-  private async provision(a: Attempt, id: string) {
+  private async provision(a: Attempt, id: string, preferDefault: boolean) {
     if (!('compute' in this.capacity)) throw new Error('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
     let status;
     try {
-      await this.capacity.compute.start(id, a.signal);
+      await this.capacity.compute.start(id, a.signal, { preferDefault });
       status = await this.capacity.compute.status(id, a.signal);
     } catch (error) {
       if (a.signal?.aborted) return false;

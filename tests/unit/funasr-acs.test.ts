@@ -198,6 +198,31 @@ describe('ACS FunASR compute', () => {
     }
   });
 
+  it('starts recovery at the default batch, keeps the persisted claim across restarts, and retains CPU fallback', async () => {
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_MAX_PODS: '1',
+      FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/funasr-cpu@sha256:' + 'b'.repeat(64) });
+    const cluster = new FakeCluster();
+    const probe = async () => 1;
+    const id = 'recovered-allocation';
+    const compute = new AcsFunAsrCompute(config, cluster.request, probe);
+    await compute.start(id, undefined, { preferDefault: true });
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+      .toEqual(Array(7).fill('default'));
+    const restarted = new AcsFunAsrCompute(config, cluster.request, probe);
+    await restarted.start(id);
+    expect(cluster.jobSubmissions()).toHaveLength(7);
+    cluster.failJobs();
+    await restarted.status(id);
+    await restarted.status(id);
+    expect(cluster.jobSubmissions()).toHaveLength(8);
+    expect(cluster.jobs()).toHaveLength(1);
+    expect(cluster.jobs()[0]!.spec?.template.metadata.labels['alibabacloud.com/compute-class']).toBe('general-purpose');
+    await compute.start('ordinary-allocation');
+    expect(cluster.jobSubmissions().slice(-7).every(job =>
+      (job.body as Resource).spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
+  });
+
   it('drains the BestEffort batch before concurrent observers launch the same hardware as default', async () => {
     const config = defaultAcsOptions();
     const cluster = new FakeCluster();
