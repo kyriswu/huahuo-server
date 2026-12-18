@@ -52,7 +52,13 @@ image=$repository@$digest
 # A tag provides a human-readable retention reference; the workload uses digest.
 tag=$repository:manticore-$version-arm64-${digest:7:12}
 if ! docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
-  docker buildx imagetools create --prefer-index=false --tag "$tag" "$source"
+  # Node01 already uses this registry mirror. The direct Docker Hub registry
+  # is not reachable from this host. Keep the reviewed upstream digest for
+  # both transport paths; Buildx and the ACR checks verify the content.
+  mirror="docker.devtool.uk/manticoresearch/manticore@$digest"
+  if ! timeout 300 docker buildx imagetools create --prefer-index=false --tag "$tag" "$mirror"; then
+    timeout 300 docker buildx imagetools create --prefer-index=false --tag "$tag" "$source"
+  fi
 fi
 docker buildx imagetools inspect "$image" >"$scratch/image.txt"
 [[ "$(awk '/^Digest:/ {print $2; exit}' "$scratch/image.txt")" == "$digest" ]] || fail 'ACR digest mismatch'
