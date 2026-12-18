@@ -307,8 +307,6 @@ export class GraphProcessor {
 
     signal.throwIfAborted();
     const candidates = await this.database.run(() => findGraphCandidates(this.pool, r.user_id, r.object_id, mentions, evidence), signal);
-    this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
-      candidates:candidates.map(candidate => ({assetId:candidate.asset_id,via:candidate.via ?? 'term'}))}, 'Asset graph candidates');
     const chosen: GraphMatch[] = [];
     if (candidates.length) {
       const ids = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget)});
@@ -322,6 +320,9 @@ export class GraphProcessor {
         if (chosen.length === 5) break;
       }
     }
+    this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
+      candidates:candidates.map(candidate => ({assetId:candidate.asset_id,via:candidate.via ?? 'term'})),
+      selectedAssetIds:chosen.map(candidate=>candidate.asset_id)}, 'Asset graph candidates reviewed');
     return this.publish(r, chosen);
   }
 

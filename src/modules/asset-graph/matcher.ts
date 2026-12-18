@@ -152,7 +152,7 @@ function validMention(value: unknown): value is ExtractedMention {
 // helps locate the most meaningful occurrence; a mistyped anchor cannot lose a term.
 function sourceExcerpt(value: string, sections: readonly string[], term: string, hint: unknown) {
   if (sections.length === 1 && sections[0]!.length <= maxExcerptChars
-    && sections[0]!.includes(term) && value.includes(sections[0]!)) return sections[0]!;
+    && Array.from(sections[0]!).length >= 2 && sections[0]!.includes(term) && value.includes(sections[0]!)) return sections[0]!;
   const anchor = typeof hint === 'string' && hint.length <= maxExcerptChars && hint.includes(term)
     && sections.some(section => section.includes(hint)) ? hint : '';
   let best: {text: string; score: number} | undefined;
@@ -248,7 +248,7 @@ export async function extractMentions(value: string, generate: Generate, scope: 
     const short = sections.length === 1 && sections[0]!.length <= maxExcerptChars
       && value.includes(sections[0]!) ? sections[0]! : null;
     const hint = typeof result.evidence === 'string' ? result.evidence.trim() : '';
-    const grounded = hint.length >= 2 && hint.length <= maxExcerptChars
+    const grounded = Array.from(hint).length >= 2 && hint.length <= maxExcerptChars && /[\p{L}\p{N}]/u.test(hint)
       && sections.some(section => section.includes(hint)) && value.includes(hint);
     evidence = short ?? (grounded ? hint : originals[0]!.excerpt);
   }
