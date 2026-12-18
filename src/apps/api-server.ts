@@ -119,7 +119,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
- registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl));
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
+ registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const imageLinks=new RagImageLinks(pool,options.config,storageService);
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
@@ -144,7 +145,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
-  chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
+  chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,

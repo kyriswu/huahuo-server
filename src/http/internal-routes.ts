@@ -10,6 +10,8 @@ import { registerInternalContentAssetRoutes } from '../modules/content-assets/in
 import type { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerInternalChatAttachmentRoutes } from '../modules/chat/attachment-routes.js';
 import type { ChatAttachments } from '../modules/chat/attachments.js';
+import { registerInternalChatConversationRoutes } from '../modules/chat/routes.js';
+import type { ChatService } from '../modules/chat/service.js';
 import { registerInternalApi } from './internal-api.js';
 import { registerFunAsrCallbacks } from '../modules/funasr/routes.js';
 import type { FunAsrStore } from '../modules/funasr/store.js';
@@ -28,6 +30,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
   verifyJevWorkload?: VerifyJevWorkload;
   assets: Pick<ContentAssetService, 'readForChat'>;
   chatAttachments?: ChatAttachments;
+  chatConversations?: Pick<ChatService, 'recordHuoxMessage'>;
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
   funAsr?: { store: FunAsrStore; secret: string };
   voiceprints?: VoiceprintService;
@@ -38,6 +41,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
     registerJevRoutes(internal, services.jev, services.verifyJevWorkload);
     registerInternalRagRoutes(internal, services.ragQuery);
     registerInternalContentAssetRoutes(internal, services.assets);
+    if (services.chatConversations) registerInternalChatConversationRoutes(internal, services.chatConversations);
     if (services.chatAttachments) registerInternalChatAttachmentRoutes(internal, services.chatAttachments);
     registerDocumentCallbacks(internal, services.callbacks);
     if (services.funAsr) registerFunAsrCallbacks(internal, services.funAsr.store, services.funAsr.secret, services.settings);

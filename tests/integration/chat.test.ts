@@ -151,6 +151,61 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  it('registers each native HuoX parent once, keeps the newest user-message time and respects deletion', async () => {
+    const a = await account(), b = await account(), conversationId = randomUUID();
+    const path = '/internal/v1/chat/conversations/record';
+    const first = {conversationId, title:'第一轮', messageAt:'2026-12-18T10:00:00.000Z'};
+    const second = {...first, title:'第二轮', messageAt:'2026-12-18T11:00:00.000Z'};
+    expect((await a.get(base)).json().data.items).toEqual([]);
+    expect((await api.inject({method:'POST', url:path, payload:first})).statusCode).toBe(401);
+    threads.set(a.user+'/'+conversationId, first.title);
+    for (const response of await Promise.all([a.post(path,first), a.post(path,first)])) {
+      expect(response.statusCode,response.body).toBe(200);
+      expect(response.json().data).toEqual({conversationId});
+    }
+    expect((await a.get(base)).json().data).toEqual({
+      items:[{conversationId,title:first.title,lastMessageAt:'2026-12-18T10:00:00.000000Z'}],nextCursor:null,
+    });
+    expect((await b.post(path,second)).statusCode).toBe(404);
+    expect((await b.get(base)).json().data.items).toEqual([]);
+    expect((await a.rename(conversationId,'手动标题')).statusCode).toBe(200);
+    expect((await a.post(path,second)).statusCode).toBe(200);
+    expect((await a.post(path,first)).statusCode).toBe(200);
+    expect((await a.get(base)).json().data).toEqual({
+      items:[{conversationId,title:'手动标题',lastMessageAt:'2026-12-18T11:00:00.000000Z'}],nextCursor:null,
+    });
+    expect((await root.query('SELECT agent_contacted,title_edited FROM chat_conversations WHERE id=$1',[conversationId])).rows)
+      .toEqual([{agent_contacted:true,title_edited:true}]);
+    expect((await a.remove(conversationId)).statusCode).toBe(202);
+    expect((await a.post(path,second)).statusCode).toBe(404);
+    await sweep(conversationId);
+    expect(threads.has(a.user+'/'+conversationId)).toBe(false);
+    expect((await root.query('SELECT 1 FROM chat_conversations WHERE id=$1',[conversationId])).rowCount).toBe(0);
+    expect((await a.post(path,second)).statusCode).toBe(404);
+    expect((await a.get(base)).json().data.items).toEqual([]);
+  });
+  it('paginates recorded HuoX parents by the existing time and ID cursor', async () => {
+    const a = await account();
+    const ids = [randomUUID(),randomUUID(),randomUUID()].sort().reverse();
+    const messageAt = '2026-12-18T12:00:00.123Z';
+    for (const conversationId of ids) {
+      threads.set(a.user+'/'+conversationId, '会话');
+      const result = await a.post('/internal/v1/chat/conversations/record',{conversationId,title:'会话',messageAt});
+      expect(result.statusCode,result.body).toBe(200);
+    }
+    const first = (await a.get(base+'?limit=1')).json().data;
+    expect(first.items.map((item:{conversationId:string})=>item.conversationId)).toEqual(ids.slice(0,1));
+    expect(first.nextCursor).toBe('2026-12-18T12:00:00.123000Z|'+ids[0]);
+    // A deleted cursor row still identifies the correct boundary for the next page.
+    expect((await a.remove(ids[0]!)).statusCode).toBe(202);
+    const second = (await a.get(base+'?limit=1&cursor='+encodeURIComponent(first.nextCursor))).json().data;
+    expect(second.items.map((item:{conversationId:string})=>item.conversationId)).toEqual(ids.slice(1,2));
+    const last = (await a.get(base+'?limit=1&cursor='+encodeURIComponent(second.nextCursor))).json().data;
+    expect(last.items.map((item:{conversationId:string})=>item.conversationId)).toEqual(ids.slice(2));
+    expect(last.nextCursor).toBeNull();
+    await sweep(ids[0]!);
+    expect((await a.remove(ids[0]!)).statusCode).toBe(204);
+  });
   it('cleans up the native HuoX conversation and releases its attachment references', async () => {
     const a = await account(), b = await account(), threadId = randomUUID(), messageId = randomUUID();
     const id = await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));

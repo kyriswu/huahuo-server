@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-queue-recovery-idle",
-  "baseRevision": "5139210403968d48d702aa6e56b0236eb1d157e2",
+  "id": "20261218-huox-conversation-list",
+  "baseRevision": "fba8cd8a10e2035c284f56f8b9623261ee1ed3ad",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用已有 gpu_recovered_at、ACS 批次偏移和 ACK 持久状态，无数据迁移或回填。"
+      "reason": "复用 chat_conversations、chat_conversation_deletions 及既有历史索引，登记写入沿用现有结构；无需迁移和历史回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 在确认原算力丢失后优先使用已有默认型算力批次和可用稳定槽位，沿用一次恢复及回执隔离。ACK 确认完全待命且没有其他共享算力工作后每 30 秒回读云节点池；数据库需求检查、启动和就绪循环保持 1 秒。",
-    "steps": "先完成真实空闲基线采样，再滚动 Worker；检查 Docling 和 FunASR 新需求、已丢失的合成转写任务恢复、回执与结果唯一、资源释放，并复测空闲云查询。",
-    "recovery": "按已有测试发布恢复流程恢复上一成功 Worker 镜像。ACS 批次指纹和偏移协议沿用已有格式，核对在途任务与外部回执。无需回退数据库。"
+    "impact": "API Server 增加可信 Agent 的父会话登记入口，按 ID 幂等写入会话列表并推进活跃时间。改名与删除沿用既有业务契约及清理流程。",
+    "steps": "先更新 API Server 并验收登记、列表和删除；随后由 Agent 与 App 各自按发布流程接入。在新会话发送两轮，核对 Server 一条父会话记录和 Mastra 原生详情四条消息。",
+    "recovery": "恢复上一成功 API Server 镜像前协调 App 列表和 Agent 登记版本，已保存的 Mastra 消息及已登记会话行保留。数据库无需回退。"
   },
   "smoke": "authenticated"
 }
