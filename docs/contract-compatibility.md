@@ -194,7 +194,7 @@ Server内部接口统一由src/http/internal-routes.ts注册到/internal/v1，RA
 
 ## 通用上传与业务认领分离（2026-11-17，本地候选，待发布）
 
-客户端可只配置一个 API Base URL，通过统一上传组件完成申请、OSS part PUT 和 complete；文件字节不经过 Server，临时 OSS 地址仍可在客户端网络层看到。本仓库只实现 Server 协议，没有修改 App 或声称客户端 SDK 已接线。当前 `upload-token` 接受 `fileName/mimeType/sizeBytes/workspaceId?`，移除 `sourceScene/durationSeconds/distillToDigitalTwin/sha256`，不保留旧参数兼容。新文件返回 `uploadId=resourceId=Object Key UUID`、短期签名 `expiresAt` 与 24 小时 `retentionExpiresAt`；同次上传请求的重试沿用其上传 ID，独立重传不合并，详见上项。
+客户端可只配置一个 API Base URL，通过统一上传组件完成申请、OSS part PUT 和 complete；文件字节不经过 Server，临时 OSS 地址仍可在客户端网络层看到。本仓库只实现 Server 协议，没有修改 App 或声称客户端 SDK 已接线。当前 `upload-token` 接受 `fileName/mimeType/sizeBytes/workspaceId?/sourceKind?`，移除 `sourceScene/durationSeconds/distillToDigitalTwin/sha256`，不保留旧参数兼容。新文件返回 `uploadId=resourceId=Object Key UUID`、短期签名 `expiresAt` 与 24 小时 `retentionExpiresAt`；同次上传请求的重试沿用其上传 ID，独立重传不合并，详见上项。
 
 上传阶段只在 Redis 登记临时归属、幂等和清理索引，不写 PG 上传／资源／容量记录，不计用户实际用量，也不读取额度汇总或判断剩余空间。本次不增加异常上传限流或临时上传数量／总量限制。Server 初始化 OSS multipart，仅签发 part 1 PUT，complete 核对分片、完成远端对象并 HEAD 校验大小、声明 MIME、上传身份和版本；不下载正文、不做内容嗅探／音频时长／SHA 实测，也不触发解析或收费。`sha256` 返回 null。Complete 成功后的远端 uploadId 失效，原 part 签名无法在删除后重新创建对象。
 
@@ -506,7 +506,7 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 
 | API | 请求／响应约定 | 后端状态 |
 |---|---|---|
-| `POST /api/v1/media/upload-token` | Bearer + `X-Idempotency-Key`；`fileName/mimeType/sizeBytes/workspaceId?`；返回 uploadId/resourceId、绝对 uploadUrl、method、headers、expiresAt、retentionExpiresAt | 本地候选；Redis 幂等受理，不检查剩余空间或预留容量；只签发 OSS part 1 PUT；不写 PG 资源 |
+| `POST /api/v1/media/upload-token` | Bearer + `X-Idempotency-Key`；`fileName/mimeType/sizeBytes/workspaceId?/sourceKind?`；返回 uploadId/resourceId、绝对 uploadUrl、method、headers、expiresAt、retentionExpiresAt | 本地候选；Redis 幂等受理，不检查剩余空间或预留容量；只签发 OSS part 1 PUT；不写 PG 资源 |
 | `POST /api/v1/media/uploads/{uploadId}/complete` | Bearer + 幂等键；body 可含 workspaceId；响应丢失可用同 uploadId 重试 | 本地候选；校验单分片和 HEAD 元数据，保存 Redis completed；返回 `resourceId/fileName/mimeType/sizeBytes/sha256:null`，不触发后续业务 |
 | `GET /api/v1/media/uploads/{uploadId}` | Bearer；返回状态、大小与临时有效期 | 本地候选；Redis 临时状态；业务已认领则从 PG 返回 `claimed` 与 `expiresAt:null` |
 | `POST /api/v1/media/uploads/{uploadId}/cancel` | Bearer + 幂等键；空 body；返回 `cancel_pending` | 本地候选；取消与业务认领互斥；已认领资源不能当临时上传取消 |
@@ -538,7 +538,7 @@ Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`da
 
 详情 GET 的 `data.parts` 仅含 `part` 和 `title`。App 直接显示 `data.content`，用 `rawPartRevisionId` 生成纲要，按需查询 `GET /parts/outline`、`GET /parts/germination` 的 `status` 和 `contentMarkdown`。本次切换要求 App 同步更新。 [详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
-创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，缺省时从 `sourceKind` 推断。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
+创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，旧版来源值可用于兼容推断。新建资产 `sourceKind` 为 `home` 或 `chat`，录音卡归档写入 `recorder_card`。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
 
 `GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。
 

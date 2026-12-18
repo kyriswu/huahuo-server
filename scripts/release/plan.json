@@ -1,17 +1,18 @@
 {
   "version": 1,
-  "id": "20261218-voiceprint-completion",
-  "baseRevision": "8f274ab3307df4ea942797b8a4f8fa552afb92bd",
+  "id": "20261218-asset-source-kind",
+  "baseRevision": "f4f2c24f251863ec42612bcbbcb90c0e88456d34",
   "services": [
     "worker",
+    "scheduler",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261218-voiceprint-completion/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用任务输入与原始回执字段；仅改变新转写任务的写入时点，无迁移或回填。"
+      "reason": "沿用 content_assets.source_kind 与 resources.meta，历史来源按现有值兼容读取和筛选，无数据库结构变更或回填。"
     }
   },
   "configuration": {
@@ -32,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "开启声纹匹配且拥有有效模板的新转写任务，在最多 60 秒内结算匹配并一次性发布逐字稿，未命中或匹配异常保留默认说话人编号。复用现有 API、回执和任务队列。",
-    "steps": "先滚动 Worker 并等待旧实例退出，再切换 API。仅由新版 API 受理且带等待匹配标记的转写任务进入延迟发布；旧任务沿用立即发布默认逐字稿的路径。无需停流。测试环境核实已开启声纹的转写和未命中回退。",
-    "recovery": "优先修复并向前发布。恢复旧镜像前暂停受影响的新请求并排空带标记且尚未发布正文的 ASR 任务；确认状态后按测试发布恢复流程恢复 Worker 和 API 镜像。数据库无需回退。"
+    "impact": "统一首页、聊天和录音卡来源；API 记录资产和上传来源，Worker 与 Scheduler 依据现有任务、资产类型及原件关系处理链接、音轨提取和转写，兼容旧来源。Admin、H5 未涉及。",
+    "steps": "先更新 Worker、Scheduler，再更新 API；核对健康、鉴权及来源写入。App 新版本在 Server 更新完成后启用 sourceKind 上传参数。",
+    "recovery": "若出现失败，核实实际更新角色及任务状态，暂停新客户端对应来源写入，按现有发布流程恢复成功版本；无需数据库回滚。"
   },
   "smoke": "authenticated"
 }

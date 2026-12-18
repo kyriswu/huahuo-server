@@ -9,7 +9,7 @@ import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../l
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
-import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, videoSourceKind, type VideoTranscriptionInput } from './video-transcription.js';
+import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
 import type { InsightExecutor } from './insight-executor.js';
 import { checkInsightInput, enqueueInsight, type InsightInput } from './insight.js';
@@ -19,6 +19,8 @@ import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, 
 import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import {inferAssetKind} from './asset-kind.js';
+import { assetSourceForCreate } from './asset-source-kind.js';
+import { assetSourceReferenceKind, readAssetSourceKind } from '../../contracts/asset-source-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
@@ -201,8 +203,8 @@ export class ContentAssetService {
     resourceId: ref.resource_id, order: ref.ref_order, usage: ref.usage, anchor: ref.anchor, alt: ref.alt,
     sha256: ref.sha256, mimeType: ref.mime_type,
    })),
-   etag: contentAsset.etag, contentCursor: String(cursor?.next_cursor ?? 0), sourceKind: contentAsset.source_kind,
-   sourceRef: contentAsset.source_id ? { kind: contentAsset.source_kind, id: contentAsset.source_id } : null,
+   etag: contentAsset.etag, contentCursor: String(cursor?.next_cursor ?? 0), sourceKind: readAssetSourceKind(contentAsset.source_kind,contentAsset.asset_kind),
+   sourceRef: contentAsset.source_id ? { kind: assetSourceReferenceKind(contentAsset.source_kind,contentAsset.asset_kind), id: contentAsset.source_id } : null,
    createdAt: contentAsset.created_at.toISOString(), updatedAt: contentAsset.updated_at.toISOString(),
   };
   if (contentAsset.asset_kind==='image' && contentAsset.state==='active'
@@ -288,7 +290,7 @@ export class ContentAssetService {
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
    const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword);
-   const processingIds=page.items.filter(item=>item.sourceKind===RECORDER_SOURCE_KIND || item.sourceKind===videoSourceKind).map(item=>item.contentAssetId);
+   const processingIds=page.items.filter(item=>item.assetKind==='audio').map(item=>item.contentAssetId);
    const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
    const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
    const cards=await readLinkCards(tx,scope.userId,linkIds);
@@ -375,7 +377,7 @@ export class ContentAssetService {
     assetKind: contentAsset.asset_kind,
     ...(contentAsset.asset_kind === 'audio' ? { durationMs: await readAudioDuration(tx, scope.userId, id) } : {}),
     contentStatus: await readDocumentImportStatus(tx, scope.userId, contentAsset, dto.parts.raw?.partRevisionId),
-    ...((contentAsset.source_kind===RECORDER_SOURCE_KIND || contentAsset.source_kind===videoSourceKind) && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
+    ...(contentAsset.asset_kind==='audio' && contentAsset.state==='active' ? {processing:await readRecordingProcessing(tx,scope.userId,id)} : {}),
     audioTranscript,
    };
   });
@@ -458,7 +460,7 @@ export class ContentAssetService {
       WHERE j.asset_id=asset.content_asset_id AND j.audio_resource_id=$4 AND NOT EXISTS (
         SELECT 1 FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id
         WHERE ref.content_asset_id=j.asset_id AND ref.usage='source-video' AND r.resource_id=j.source_resource_id
-          AND asset.source_kind='video' AND asset.source_id=j.source_resource_id::text
+          AND asset.source_id=j.source_resource_id::text
           AND r.user_id=asset.user_id AND r.status='ready' AND r.object_version=j.source_version))
    ${lock?'FOR UPDATE OF asset':''}`,[input.assetId,userId,input.rawRevisionId,input.resourceId]);
   if(asset && await originalAudioResource(tx,userId,input.assetId)===input.resourceId)return asset;
@@ -508,7 +510,7 @@ export class ContentAssetService {
   const owner = await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE", [scope.userId]);
   if (!owner.rowCount) throw new DomainError(404, 'LINK_OWNER_UNAVAILABLE');
   return this.createAssetInTransaction(tx,scope,{
-   title:body.title, sourceKind:'link', assetKind:'link', sourceId:url, parts:{raw:body.markdown}
+   title:body.title, sourceKind:'home', assetKind:'link', sourceId:url, parts:{raw:body.markdown}
   });
  }
  async submitVideoTranscription(scope: Scope, input: VideoTranscriptionInput, key: string) {
@@ -519,10 +521,10 @@ export class ContentAssetService {
    await this.lockTree(tx,scope.userId,true);
    return idempotent(tx,this.secret,scope.userId,'video-transcription.create',key,{sourceId,folderId,title:input.title},async () => {
     const {bucket,credits} = videoAdmission(this.config);
-    await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId]);
+    await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId],undefined,undefined,'home');
     const source = await requireVideoResource(tx,scope.userId,sourceId,bucket);
     const asset = await this.createAssetInTransaction(tx,scope,{
-     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:videoSourceKind, sourceId,
+     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:'home', sourceId,
      resourceRefs:[{resourceId:sourceId,usage:'source-video'}], parts:{raw:''},
     },undefined,'video');
     const taskId = await enqueueVideoPreparation(tx,scope,asset.contentAssetId,asset.parts.raw!.partRevisionId,sourceId,source.object_version,credits);
@@ -531,14 +533,15 @@ export class ContentAssetService {
   });
  }
  async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
-  if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
+  if(assetSourceForCreate(input.sourceKind)===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
   return transaction(this.pool,async tx=>{await assertScope(tx,scope);return this.createAssetInTransaction(tx,scope,input,key);});
  }
  private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,processingMode?:'manual'|'auto'|'video'){
   await this.lockTree(tx,scope.userId,true);
   checkContentAssetParts(input.parts,'input');
-  if (!processingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId));
-  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,(input.assetKind??inferAssetKind(input.sourceKind))==='link');
+  const sourceKind=assetSourceForCreate(input.sourceKind);
+  if (!processingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId),undefined,undefined,sourceKind);
+  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,(input.assetKind??inferAssetKind(input.sourceKind))==='link',sourceKind);
   const normalized={...input,parts:prepared.parts,imageOrigins:prepared.imageOrigins};
   return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,normalized,async()=>{
    const canonicalParts=restoreOwnedImageParts({},prepared);
@@ -557,7 +560,7 @@ export class ContentAssetService {
    const contentStatus:ContentStatus=processingMode==='video'?'processing':input.processingStatus??(canonicalParts.raw?.trim()||originals.length?'ready':'draft');
    await tx.query(
     'INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,folder_id,asset_kind,processing_status,initial_outline_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-    [id,scope.userId,input.title.trim(),input.sourceKind??'manual',input.sourceId??null,rid,etag(id,1),input.folderId??null,assetKind,contentStatus,initialOutline],
+    [id,scope.userId,input.title.trim(),sourceKind,input.sourceId??null,rid,etag(id,1),input.folderId??null,assetKind,contentStatus,initialOutline],
    );
    await syncContentAssetRefs(tx,scope,id,canonicalParts,input.resourceRefs,originals);
    const rawRevisionId=randomUUID();
@@ -773,7 +776,7 @@ export class ContentAssetService {
      if(originals.length!==1 || originals[0]!.resourceId.toLowerCase()!==await originalAudioResource(tx,scope.userId,id))
       throw new DomainError(409,'RECORDING_ORIGINAL_IMMUTABLE');
     }
-    if (asset.source_kind === videoSourceKind && input.resourceRefs) await preserveVideoRefs(tx,id,input.resourceRefs);
+    if (asset.asset_kind === 'audio' && asset.source_id && input.resourceRefs) await preserveVideoRefs(tx,id,input.resourceRefs);
     let rawRevision = previous.find(p => p.part==='raw')?.part_revision_id;
     const trackFile = asset.asset_kind === 'file' && input.resourceRefs !== undefined;
     const previousFile = trackFile && rawRevision

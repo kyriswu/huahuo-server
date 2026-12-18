@@ -22,7 +22,7 @@
 
 客户端只需配置一个 API Base URL，可在客户端上传组件中封装“申请 → 直传 → 确认”。实际文件连接使用 API 下发的 OSS 临时地址，文件字节不经过 Server；业务 JWT 只发给自己的 API，不发给 OSS。客户端可统计 PUT 的发送进度，但最终成功以 complete 响应为准。本仓库没有修改 App 或交付客户端 SDK，以下是其应遵守的协议。
 
-1. `POST /api/v1/media/upload-token`：传 `fileName`、`mimeType`、`sizeBytes` 和可选 `workspaceId`，带 JWT 与 `X-Idempotency-Key`。同用户同键、同元数据在临时回执存在时返回相同上传 ID；同键改变文件元数据返回冲突，不同键独立分配 UUID。幂等只对小量元数据计算内部摘要，不读文件。可选工作区仅校验业务上下文，不写入资源归属。不接收 `contentMd5`、上传 SHA、`sourceScene`、`durationSeconds` 或 `distillToDigitalTwin`。
+1. `POST /api/v1/media/upload-token`：传 `fileName`、`mimeType`、`sizeBytes` 和可选 `workspaceId`、`sourceKind`，带 JWT 与 `X-Idempotency-Key`。同用户同键、同元数据在临时回执存在时返回相同上传 ID；同键改变文件元数据返回冲突，不同键独立分配 UUID。幂等只对小量元数据计算内部摘要，不读文件。可选工作区仅校验业务上下文，不写入资源归属。`sourceKind` 取 `home`、`chat` 或 `recorder_card`，首次业务认领写入资源现有 `meta.sourceKind`，录音卡由已验证绑定确认来源。不接收 `contentMd5`、上传 SHA、`sourceScene`、`durationSeconds` 或 `distillToDigitalTwin`。
 2. `uploadRequired=true` 时，返回 `uploadId=resourceId`、`uploadUrl`、`method=PUT`、必需请求头、签名 `expiresAt` 与 24 小时 `retentionExpiresAt`。客户端按这些 URL／头直接 PUT 文件；签名绑定具体 OSS uploadId、partNumber=1、长度和 Content-Type，不能改成其他分片或完成请求，不要求客户端计算内容摘要。签名最多一小时，重试不延长 24 小时有效期。
 3. `POST /api/v1/media/uploads/{uploadId}/complete`（带幂等键）：Server 核对唯一分片及大小，使用 OSS 返回的分片 ETag 完成上传，再 HEAD 校验字节、声明 MIME、上传身份和物理对象定位；完成记录仍只在 Redis。响应丢失可按同一个 uploadId 重试或查询状态，不应立即另开上传。`POST .../cancel` 只标记取消并让清理优先处理，返回 `cancel_pending` 不代表已经物理删除。
 4. 后续业务 API 通过 `resourceId` 调用 `ResourceClaims`，在业务事务中建立资源及归属。上传成功本身不创建资产、文档、解析任务或计费事件，也不意味着完成了业务保存。

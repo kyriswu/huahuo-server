@@ -1,3 +1,4 @@
+import { isAssetSourceKind, type AssetSourceKind } from '../../contracts/asset-source-kind.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Redis } from 'ioredis';
 import type { AppConfig } from '../../config/config.js';
@@ -10,6 +11,7 @@ export interface TemporaryUploadInput {
   userId: string;
   bindingId?: string;
   recordingKey?: string;
+  sourceKind?: AssetSourceKind;
   fileName: string;
   mimeType: string;
   sizeBytes: number;
@@ -70,7 +72,7 @@ local raw = redis.call('GET', KEYS[1])
 if not raw then return {-1} end
 local previous = cjson.decode(raw)
 local next = cjson.decode(ARGV[1])
-local immutable = {'id','userId','fileName','mimeType','sizeBytes','storageDriver','storageBucket','createdAt','expiresAt','idempotencyHash','requestHash','bindingId','recordingKey'}
+local immutable = {'id','userId','fileName','mimeType','sizeBytes','storageDriver','storageBucket','createdAt','expiresAt','idempotencyHash','requestHash','bindingId','recordingKey','sourceKind'}
 for _, field in ipairs(immutable) do
   if previous[field] ~= next[field] then return {-2} end
 end
@@ -141,6 +143,7 @@ function recordFrom(value: unknown): TemporaryUpload {
       if(typeof record.bindingId !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu.test(record.bindingId)
         || typeof record.recordingKey !== 'string' || !record.recordingKey.trim() || Buffer.byteLength(record.recordingKey)>256) throw new Error('UPLOAD_RECORD_INVALID');
     }
+    if (record.sourceKind !== undefined && !isAssetSourceKind(record.sourceKind)) throw new Error('UPLOAD_RECORD_INVALID');
     validId(record.id);
     if (record.status === 'completed' && !record.object) throw new Error('UPLOAD_COMPLETED_OBJECT_MISSING');
     if (record.object && (!Number.isSafeInteger(record.object.bytes) || record.object.bytes < 0
@@ -201,6 +204,7 @@ export class RedisTemporaryUploads implements TemporaryUploadStore {
       userId: input.userId, fileName: input.fileName, mimeType: input.mimeType,
       sizeBytes: input.sizeBytes, storageDriver: input.storageDriver, storageBucket: input.storageBucket,
       ...(input.bindingId ? { bindingId: input.bindingId, recordingKey: input.recordingKey } : {}),
+      ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
     };
     const idempotencyHash = hash(JSON.stringify([input.userId, key]));
     const record = { ...fields, id: randomUUID(), status: 'initiated', idempotencyHash, requestHash: hash(JSON.stringify(fields)) };

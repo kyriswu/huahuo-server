@@ -16,7 +16,7 @@ export async function lockCurrentVideoJob(tx: pg.PoolClient, task: TaskRow) {
   const job = (await tx.query<VideoPreparationJob>(`SELECT j.asset_id,j.source_resource_id,j.source_version,
       j.raw_revision_id,j.audio_resource_id,j.asr_credits
     FROM video_transcription_jobs j JOIN content_assets a ON a.content_asset_id=j.asset_id
-    WHERE j.task_id=$1 AND a.user_id=$2 AND a.source_kind='video' AND a.source_id=j.source_resource_id::text
+    WHERE j.task_id=$1 AND a.user_id=$2 AND a.source_id=j.source_resource_id::text
       AND a.asset_kind='audio' AND a.state='active' AND a.processing_status='processing'
     FOR UPDATE OF a`, [task.id,task.user_id])).rows[0];
   if (!job) return;

@@ -56,13 +56,22 @@ async function fixture(raw: string) {
   return {scope,asset,service,status};
 }
 
+async function claimReady(engine: ReturnType<typeof createTestTaskEngine>, taskId: string) {
+  const owner = randomUUID();
+  return vi.waitFor(async () => {
+    const attempt = await engine.claim(taskId, owner);
+    expect(attempt).not.toBeNull();
+    return attempt!;
+  }, { timeout: 2000, interval: 25 });
+}
+
 it('reuses an in-flight outline, retries only the outline and requires a fresh session after logout',async () => {
   const {scope,asset,service,status} = await fixture('可读的转写正文');
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
   const [first,second] = await Promise.all([submit('start'),submit('start')]);
   expect(first.stage).toBe('outlining'); expect(first.taskId).toBe(second.taskId);
   const engine = createTestTaskEngine(worker);
-  const unavailable = (await engine.claim(first.taskId!,randomUUID()))!;
+  const unavailable = await claimReady(engine, first.taskId!);
   await expect(engine.execute(unavailable)).rejects.toMatchObject({code:'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE'});
   await engine.fail(unavailable,'RECORDING_OUTLINE_PROVIDER_UNAVAILABLE',false);
   expect(await status()).toMatchObject({stage:'failed',failedStage:'outline',allowedActions:['retry']});
@@ -72,14 +81,14 @@ it('reuses an in-flight outline, retries only the outline and requires a fresh s
   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[scope.sessionId]);
   const generate=vi.fn().mockResolvedValue('这是纲要');
   const jobs = new RecordingOutlineJobs(worker,{generate},workerAssets);
-  const expired=(await engine.claim(retried.taskId!,randomUUID()))!;
+  const expired=await claimReady(engine, retried.taskId!);
   await expect(jobs.execute(expired)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
   await engine.fail(expired,'AUTH_SESSION_EXPIRED',false);
   expect(generate).not.toHaveBeenCalled();
   const sessionId=randomUUID();
   await insertFixtureSession(root,scope.userId,sessionId);
   await service.submit({...scope,sessionId},asset.contentAssetId,'retry',randomUUID());
-  const attempt=(await engine.claim(retried.taskId!,randomUUID()))!;
+  const attempt=await claimReady(engine, retried.taskId!);
   const result=await jobs.execute(attempt);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(false);
@@ -103,13 +112,13 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
   const engine=createTestTaskEngine(worker);
-  let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+  let attempt=await claimReady(engine, queued.taskId!);
   const jobs=new RecordingOutlineJobs(worker,{generate:async ()=>'自动纲要'},workerAssets);
   if (mode==='legacy') {
     await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
     await engine.fail(attempt,'AUTH_SESSION_EXPIRED',false);
     await service.submit(scope,id,'retry',randomUUID());
-    attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+    attempt=await claimReady(engine, queued.taskId!);
   }
   const result=await jobs.execute(attempt);
   await engine.finish(attempt,result.digest,result.bytes,result.apply);
@@ -156,7 +165,7 @@ it('prevents a second Agent call after a lost response, including recovery befor
   const {scope,asset,service,status}=await fixture('记录正文');
   const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
   const engine=createTestTaskEngine(worker);
-  const attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+  const attempt=await claimReady(engine, queued.taskId!);
   const firstRemote=vi.fn().mockRejectedValue(new Error('response lost'));
   await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
     .toMatchObject({code:'RECORDING_OUTLINE_OUTCOME_UNKNOWN'});
@@ -182,7 +191,7 @@ it('reuses the compiled prompt after an explicit rejection and fences an edited 
     const {scope,asset,service,status}=await fixture('记录正文');
     const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
     const engine=createTestTaskEngine(worker);
-    let attempt=(await engine.claim(queued.taskId!,randomUUID()))!;
+    let attempt=await claimReady(engine, queued.taskId!);
     const firstRemote=vi.fn().mockRejectedValue(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
     await expect(new RecordingOutlineJobs(worker,{generate:firstRemote},workerAssets).execute(attempt)).rejects
       .toMatchObject({code:'RECORDING_OUTLINE_PROVIDER_REJECTED'});
@@ -199,7 +208,7 @@ it('reuses the compiled prompt after an explicit rejection and fences an edited 
         WHERE content_asset_id=$1 AND part='raw'`,[asset.contentAssetId,randomUUID()]);
       return '旧纲要';
     });
-    attempt=(await engine.claim(retry.taskId!,randomUUID()))!;
+    attempt=await claimReady(engine, retry.taskId!);
     const result=await new RecordingOutlineJobs(worker,{generate:secondRemote},workerAssets).execute(attempt);
     await expect(engine.finish(attempt,result.digest,result.bytes,result.apply)).rejects
       .toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
@@ -329,7 +338,7 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
     const generate=vi.fn().mockResolvedValue('自动生成的纲要');
     const jobs=new RecordingOutlineJobs(worker,{generate},workerAssets);
     const engine=createTestTaskEngine(worker);
-    const attempt=(await engine.claim(queued[0]!.id,randomUUID()))!;
+    const attempt=await claimReady(engine, queued[0]!.id);
     const result=await jobs.execute(attempt);
     if(mode==='edited-outline')await apiAssets.updateContentAsset(scope,id,{parts:{outline:'用户保存的纲要'}},current.etag,randomUUID());
     if(mode==='changed-source'){

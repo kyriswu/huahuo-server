@@ -14,7 +14,7 @@ type RunRow = {
   content_asset_id: string | null; source_revision: string | null; request_hash: string; expired: boolean;
   state: 'running' | 'succeeded' | 'failed'; result_text: string | null; error_code: string | null; error_status: number | null;
 };
-type Source = { title: string; source_kind: string; content_markdown: string; part_revision_id: string };
+type Source = { title: string; source_kind: string; asset_kind: string; content_markdown: string; part_revision_id: string };
 const fields = `id, scene_key, item_key, template_version, content_asset_id, source_revision, request_hash,
   state, result_text, error_code, error_status, deadline_at <= clock_timestamp() AS expired`;
 
@@ -22,8 +22,8 @@ export const RunTimeoutMs = 90_000;
 
 async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: string, includeContent = false) {
   // Lock the content asset before reading its parts, matching the write path.
-  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'source_kind'>>(
-    `SELECT asset.title, asset.source_kind FROM content_assets asset
+  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'source_kind' | 'asset_kind'>>(
+    `SELECT asset.title, asset.source_kind, asset.asset_kind FROM content_assets asset
      WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND asset.state='active' FOR SHARE OF asset`, [contentAssetId, userId],
   );
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
@@ -40,7 +40,7 @@ function assertSourceRevision(source: Source, revision: string) {
 }
 
 async function readOutlineText(tx: pg.PoolClient, userId: string, contentAssetId: string, source: Source) {
-  if (source.source_kind !== 'link') return source.content_markdown;
+  if (source.asset_kind !== 'link' && source.source_kind !== 'link') return source.content_markdown;
 
   // The import job identifies the asset, while the outline reference pins its raw revision.
   const { rows: [snapshot] } = await tx.query<{ body: string }>(

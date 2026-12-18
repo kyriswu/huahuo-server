@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { AssetSourceKind } from '../../contracts/asset-source-kind.js';
 import type { AppConfig } from '../../config/config.js';
 import { inputImages, normalizeImageTags } from '../../lib/markdown-images.js';
 import { DomainError, type Scope } from '../identity/store.js';
@@ -34,7 +35,7 @@ function imageTarget(value: string, config?: AppConfig): { id?: string; key?: st
   } catch { throw new DomainError(400, 'IMAGE_URL_INVALID'); }
 }
 
-export async function normalizeOwnedImageParts(tx: pg.PoolClient, scope: Scope, parts: Record<string, string>, config?: AppConfig, claims?: ResourceClaims, workspaceId?: string, allowExternalMarkdown = false): Promise<NormalizedImageParts> {
+export async function normalizeOwnedImageParts(tx: pg.PoolClient, scope: Scope, parts: Record<string, string>, config?: AppConfig, claims?: ResourceClaims, workspaceId?: string, allowExternalMarkdown = false, sourceKind?: AssetSourceKind): Promise<NormalizedImageParts> {
   const parsed = Object.entries(parts).map(([part, text]) => ({ part, text, images: parseInputImages(text) }));
   const imageCount = parsed.reduce((total, part) => total + part.images.length, 0);
   if (imageCount > MAX_REFS) throw new DomainError(400, 'IMAGE_LIMIT_EXCEEDED');
@@ -59,7 +60,7 @@ export async function normalizeOwnedImageParts(tx: pg.PoolClient, scope: Scope, 
   if (workspaceId && !claims && !(await tx.query(
     "SELECT id FROM workspaces WHERE id=$1 AND user_id=$2 AND state='ready' FOR SHARE", [workspaceId, scope.userId],
   )).rowCount) throw new DomainError(404, 'WORKSPACE_NOT_FOUND');
-  await claims?.ensure(tx, scope, workspaceId, [...ids, ...keys]);
+  await claims?.ensure(tx, scope, workspaceId, [...ids, ...keys],undefined,undefined,sourceKind);
   // Object keys are UUIDs in the current schema. Keep the typed equality indexed;
   // arbitrary filenames still fail the owned lookup without reaching a UUID cast.
   const rows = (await tx.query<{ resource_id: string; object_key: string; mime_type: string }>(`SELECT r.resource_id,r.object_key,r.mime_type
