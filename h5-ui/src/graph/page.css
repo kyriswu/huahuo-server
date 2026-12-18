@@ -3,6 +3,10 @@ html.graph-page, .graph-page body { overflow: hidden; overscroll-behavior: none;
   position: fixed;
   inset: 0;
   box-sizing: border-box;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-  --graph-dialog-bottom: env(safe-area-inset-bottom);
+  --graph-safe-top: max(env(safe-area-inset-top, 0px), var(--graph-host-top, 0px));
+  --graph-safe-right: max(env(safe-area-inset-right, 0px), var(--graph-host-right, 0px));
+  --graph-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--graph-host-bottom, 0px));
+  --graph-safe-left: max(env(safe-area-inset-left, 0px), var(--graph-host-left, 0px));
+  padding: var(--graph-safe-top) var(--graph-safe-right) var(--graph-safe-bottom) var(--graph-safe-left);
+  --graph-dialog-bottom: var(--graph-safe-bottom);
 }

@@ -1,6 +1,13 @@
 // 注册通道不会申请登录凭证。页面根据需要调用，只有 App 能提供凭证。
 const version = 1;
 const assetIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const sides = ['left', 'top', 'right', 'bottom'];
+
+export function parseSafeArea(value) {
+  if (!value || typeof value !== 'object' || Object.keys(value).length !== sides.length ||
+      sides.some(side => !Number.isFinite(value[side]) || value[side] < 0)) return null;
+  return Object.fromEntries(sides.map(side => [side, value[side]]));
+}
 
 function messageData(action, params) {
   switch (action) {
@@ -16,6 +23,13 @@ function messageData(action, params) {
       break;
     case 4:
       if (typeof params?.title === 'string' && params.title.trim()) return { title: params.title.trim() };
+      break;
+    case 5:
+      if (params && typeof params === 'object' && !Array.isArray(params)) {
+        if (Object.keys(params).length === 0) return {};
+        const after = parseSafeArea(params.after);
+        if (Object.keys(params).length === 1 && after) return { after };
+      }
       break;
     case 10:
       if (typeof params?.assetId === 'string' && assetIdPattern.test(params.assetId)) {
@@ -59,7 +73,8 @@ export function createAppBridge(host = globalThis) {
       const task = { action, resolve, reject };
       pending.set(requestId, task);
       if (action !== 10) {
-        task.timer = globalThis.setTimeout(() => finish(requestId, 'BRIDGE_TIMEOUT'), action === 1 ? 20000 : 5000);
+        const timeout = action === 1 || (action === 5 && data.after) ? 20000 : 5000;
+        task.timer = globalThis.setTimeout(() => finish(requestId, 'BRIDGE_TIMEOUT'), timeout);
       }
       try {
         bridge.postMessage(JSON.stringify({ v: version, action, requestId, data }));

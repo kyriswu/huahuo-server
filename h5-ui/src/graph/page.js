@@ -57,7 +57,11 @@ export async function renderGraph() {
       onAssetOpen: assetId => session.open(assetId),
       onTitleChange: title => navigation?.setTitle(title),
     });
-    navigation = createGraphNavigation(bridge, ui.backButton, ui.notice);
+    navigation = createGraphNavigation(bridge, ui.backButton, ui.notice, safeArea => {
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        container.style.setProperty('--graph-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
+      }
+    });
     session = createGraphSession(api, bridge, {
       ...ui,
       present(page, focusAssetId, saved) {

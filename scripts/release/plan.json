@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261219-graph-fragment-selection",
-  "baseRevision": "7085fc69d4866f3719931d14fdc456feb0cfd5b1",
+  "id": "20261219-h5-graph-webview",
+  "baseRevision": "1388ecf868cc9742d9e0528214afde3fd71a0073",
   "services": [
-    "worker"
+    "h5"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只调整现有片段选择优先级。已有片段仍可正常匹配，后续来源更新自然采用新选择。"
+      "reason": "调整图谱 H5 的错误提示与安全区交接，沿用现有只读资产图谱 API，无数据库变更。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图谱 Worker 在原48个片段内优先保留已有完整词语，其余按稳定哈希补足。API、Scheduler、Admin 和 H5 没有受影响的调用路径。",
-    "steps": "标准流程核对数据库账本、配置和运行就绪，仅滚动 Worker。在 test 使用已授权合成资产核对新旧召回及模型用量。",
-    "recovery": "新旧 Worker 使用相同索引键类型、表结构和任务格式，可以读取已有片段；如有问题按标准流程发布修正。"
+    "impact": "仅 H5 页面调整。普通 404 提供重试，真实业务错误保留原提示。支持安全区动作的新 App 在交接原生导航栏前设置四边安全区，旧 App 保留原生导航栏。",
+    "steps": "标准流程滚动 H5，核对公网健康与成功回执。使用测试环境已登录的 App 验证概览、直接关联及首次打开时的导航控件位置。",
+    "recovery": "核对 H5 镜像与回执，按测试环境标准流程发布兼容修复。新增动作与旧版 App 兼容，无需数据恢复。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

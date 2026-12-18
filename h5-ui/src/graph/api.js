@@ -28,7 +28,7 @@ function parseGraph(data, focusAssetId) {
     ids.add(assetId);
     return { assetId, createdAt, title, kind };
   });
-  if (focus && !ids.has(focusAssetId)) throw new Error('CONTENT_ASSET_NOT_FOUND');
+  if (focus && !ids.has(focusAssetId)) throw new Error('INVALID_GRAPH');
 
   const pairs = new Set();
   const links = edges.map(edge => {
@@ -109,7 +109,6 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal) {
     throw new Error('AUTH_REQUIRED');
   }
   if (code === 'ASSET_GRAPH_DISABLED' || code === 'CONTENT_ASSET_NOT_FOUND') throw new Error(code);
-  if (status === 404) throw new Error(focusAssetId ? 'CONTENT_ASSET_NOT_FOUND' : 'ASSET_GRAPH_DISABLED');
   if (!response.ok || body?.success !== true) throw new Error('INVALID_GRAPH');
   return parseGraph(body.data, focusAssetId);
 }

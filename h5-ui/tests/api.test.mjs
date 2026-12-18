@@ -88,7 +88,9 @@ describe('图谱接口 · 凭证与请求', () => {
     [401, null, 'Bearer reason="AUTH_SESSION_REPLACED"', 'AUTH_SESSION_REPLACED'],
     [401, null, '', 'AUTH_REQUIRED'],
     [403, 'AUTH_SESSION_EXPIRED', '', 'FORBIDDEN'],
-    [404, null, '', 'ASSET_GRAPH_DISABLED'],
+    [404, null, '', 'INVALID_GRAPH'],
+    [404, 'NOT_FOUND', '', 'INVALID_GRAPH'],
+    [404, 'ASSET_GRAPH_DISABLED', '', 'ASSET_GRAPH_DISABLED'],
     [404, 'CONTENT_ASSET_NOT_FOUND', '', 'CONTENT_ASSET_NOT_FOUND'],
     [503, 'ASSET_GRAPH_DISABLED', '', 'ASSET_GRAPH_DISABLED'],
     [500, 'AUTH_SESSION_EXPIRED', '', 'INVALID_GRAPH'],
@@ -100,6 +102,14 @@ describe('图谱接口 · 凭证与请求', () => {
     await expect(load()).rejects.toThrow(expected);
     expect(callApp.mock.calls).toEqual([[1]]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, 'NOT_FOUND'])('焦点接口普通 404 %s 不误判为资产不可见', async code => {
+    const { load, fetch } = setup();
+    fetch.mockResolvedValueOnce(new Response(code ? JSON.stringify({ error: { code } }) : 'not JSON', {
+      status: 404,
+    }));
+    await expect(load({ focusAssetId: a.assetId })).rejects.toThrow('INVALID_GRAPH');
   });
 
   it('关闭页面后过期登录回复不触发请求，切换视图取消进行中的请求', async () => {
@@ -159,9 +169,10 @@ describe('图谱接口 · 数据校验与分页', () => {
   it('直接关联只允许中心与邻居之间的连线，中心失效时单独提示', async () => {
     const { load, fetch } = setup();
     fetch.mockResolvedValueOnce(success({ scope: 'focus', nodes: [a, b, c] }))
-      .mockResolvedValueOnce(success({ scope: 'focus' })).mockResolvedValueOnce(new Response('', { status: 404 }));
+      .mockResolvedValueOnce(success({ scope: 'focus' }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'CONTENT_ASSET_NOT_FOUND' } }), { status: 404 }));
     await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('INVALID_GRAPH');
-    await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('CONTENT_ASSET_NOT_FOUND');
+    await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('INVALID_GRAPH');
     await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('CONTENT_ASSET_NOT_FOUND');
   });
 

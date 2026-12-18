@@ -1,5 +1,6 @@
 import './mock.css';
 import mockNavigationStyles from './mock-navigation.css?url&no-inline';
+import { parseSafeArea } from '../app-bridge.js';
 import { createMockFixture, failure, graphPage } from './mock-data.js';
 
 const { Response, Headers, URL, setTimeout, clearTimeout } = globalThis;
@@ -120,6 +121,8 @@ export function installMock(mode, onBack) {
       || globalThis.HuahuoBridge) throw new Error('MOCK_UNAVAILABLE');
   const data = createMockFixture(mode);
   const navigation = { visible: true, title: globalThis.document?.title ?? '' };
+  const safeArea = { left: 0, top: 0, right: 0, bottom: 0 };
+  const safeAreaTimers = new Set();
   let navBar, closing = false, backAttempted = false;
   let jwt = 'MOCK_ACCESS_TOKEN';
   let dialog, failedOnce = false;
@@ -139,7 +142,7 @@ export function installMock(mode, onBack) {
       }
       const reject = code => reply({ ok: false, error: { code } });
       if (v !== 1) return reject('UNSUPPORTED_VERSION');
-      if (![1, 2, 3, 4, 10].includes(action)) return reject('UNSUPPORTED_ACTION');
+      if (![1, 2, 3, 4, 5, 10].includes(action)) return reject('UNSUPPORTED_ACTION');
       if (!params || typeof params !== 'object' || Array.isArray(params)) return reject('INVALID_PARAMS');
       if (action === 1) {
         if (mode === 'auth-timeout') return;
@@ -159,6 +162,19 @@ export function installMock(mode, onBack) {
         }
         closing = true;
         return reply({ ok: true, data: {} }, onBack);
+      }
+      if (action === 5) {
+        const current = { ok: true, data: { safeArea } };
+        if (Object.keys(params).length === 0) return reply(current);
+        const after = parseSafeArea(params.after);
+        if (Object.keys(params).length !== 1 || !after) return reject('INVALID_PARAMS');
+        if (Object.keys(safeArea).some(side => after[side] !== safeArea[side])) return reply(current);
+        const timer = setTimeout(() => {
+          safeAreaTimers.delete(timer);
+          reply(current);
+        }, 15000);
+        safeAreaTimers.add(timer);
+        return;
       }
       if (Object.keys(params).length !== 1) return reject('INVALID_PARAMS');
       if (action === 3) {
@@ -224,6 +240,8 @@ export function installMock(mode, onBack) {
     },
     dispose() {
       if (globalThis.HuahuoBridge === bridge) delete globalThis.HuahuoBridge;
+      for (const timer of safeAreaTimers) clearTimeout(timer);
+      safeAreaTimers.clear();
       navBar?.dispose();
       navBar = null;
       dialog?.remove();

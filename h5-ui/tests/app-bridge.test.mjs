@@ -68,6 +68,7 @@ describe('H5 与 App 消息通道 v1', () => {
     [2, [null, [], '', 0, { assetId }, { visible: false }]],
     [3, [undefined, null, {}, { visible: 'true' }, { visible: 'false' }, { visible: 0 }, { visible: 1 }]],
     [4, [undefined, null, {}, { title: '' }, { title: '  \t ' }, { title: 1 }]],
+    [5, [null, [], { after: null }, { after: { top: 47, bottom: 34 } }]],
     [10, [undefined, null, {}, { assetId: 1 }, { assetId: '' }, { assetId: 'ABCDEF00-0000-4000-8000-000000000002' }]],
   ])('动作 %i 拒绝无效参数，不发送消息', async (action, inputs) => {
     const { requests, callApp } = setup();
@@ -77,7 +78,7 @@ describe('H5 与 App 消息通道 v1', () => {
 
   it('未登记的动作不下发给 App', async () => {
     const { requests, callApp } = setup();
-    await expect(callApp(5)).rejects.toThrow('UNSUPPORTED_ACTION');
+    await expect(callApp(6)).rejects.toThrow('UNSUPPORTED_ACTION');
     expect(requests).toHaveLength(0);
   });
 
