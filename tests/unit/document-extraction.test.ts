@@ -25,7 +25,23 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error,message}]},[sampleContext]);
   expect(documentFileFailure(response)).toMatchObject({code,retryable,outcome:'settled'});
  });
- it.each(['![image](asset://'+sampleImage+')','<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
+ it.each([
+  ['DOCUMENT_EXTRACTION_INPUT_INVALID','input',false],
+  ['DOCUMENT_EXTRACTION_LIMIT_EXCEEDED','limit',false],
+  ['DOCUMENT_EXTRACTION_CONVERSION_FAILED','conversion',true],
+  ['DOCUMENT_EXTRACTION_STORAGE_FAILED','storage',true],
+  ['DOCUMENT_EXTRACTION_RESOURCE_INTEGRITY_FAILED','storage',false],
+ ] as const)('honors the structured parser code %s', (code,stage,retryable)=>{
+  const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error:'RuntimeError',message:'Safe diagnostic',code,stage,retryable}]},[sampleContext]);
+  expect(documentFileFailure(response)).toMatchObject({code,retryable,outcome:'settled'});
+ });
+ it('does not stop retrying for a contradictory or unrecognized parser code',()=>{
+  for(const code of ['DOCUMENT_EXTRACTION_INPUT_INVALID','UNRECOGNIZED']){
+   const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error:'RuntimeError',message:'Safe diagnostic',code,stage:'input',retryable:true}]},[sampleContext]);
+   expect(documentFileFailure(response)).toMatchObject({retryable:true,outcome:'settled'});
+  }
+ });
+ it.each(['![image](asset://'+sampleImage+')' ,'<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
   const result=sampleExtraction();result.results[0]!.content+='\n\n'+markup;
   expect(()=>validateExtractionResponse(result,[sampleContext])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
  });

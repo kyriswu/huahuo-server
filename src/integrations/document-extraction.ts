@@ -29,10 +29,29 @@ export class DocumentExtractionError extends ParserExecutionError {
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const structuredDocumentFailures = new Map<string, readonly [string, boolean]>([
+  ['DOCUMENT_EXTRACTION_INPUT_INVALID', ['input', false]],
+  ['DOCUMENT_EXTRACTION_LIMIT_EXCEEDED', ['limit', false]],
+  ['DOCUMENT_EXTRACTION_CONVERSION_FAILED', ['conversion', true]],
+  ['DOCUMENT_EXTRACTION_STORAGE_FAILED', ['storage', true]],
+  ['DOCUMENT_EXTRACTION_RESOURCE_INTEGRITY_FAILED', ['storage', false]],
+  ['DOCUMENT_EXTRACTION_WORKER_EXITED', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_WORKER_TIMEOUT', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_IO_FAILED', ['conversion', true]],
+]);
+
 /** Stable diagnostics from the parser wire contract. Unknown provider errors
  * retain the retry budget; arbitrary provider text never becomes a task code. */
 export function documentFileFailure(response: ExtractionResponse): DocumentExtractionError {
-  const { error, message } = object(response.errors[0]);
+  const { error, message, code, stage, retryable } = object(response.errors[0]);
+  if (code !== undefined) {
+    // Only the agreed code/stage/retry triple can end a retry budget. Older
+    // providers have no code and keep their existing classification.
+    const known = typeof code === 'string' ? structuredDocumentFailures.get(code) : undefined;
+    if (known && typeof code === 'string' && stage === known[0] && retryable === known[1])
+      return new DocumentExtractionError(code, 'settled', known[1]);
+    return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
+  }
   switch (error) {
     case 'WorkerProcessExited': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_EXITED', 'settled', true);
     case 'TimeoutError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_TIMEOUT', 'settled', true);

@@ -168,7 +168,7 @@ const server=createServer((req,res)=>{void(async()=>{
     : scenario==='failed-office-file'
     ? {input_index:0,error:'RuntimeError',message:'Document conversion or confirmed resource upload failed'}
     : scenario==='rejected-file'
-    ? {input_index:0,error:'ValueError',message:"page_range exceeds the input's page count"}
+    ? {input_index:0,error:'ValueError',message:'Input document is invalid',code:'DOCUMENT_EXTRACTION_INPUT_INVALID',stage:'input',retryable:false}
     : {index:0,error:'temporary file failure'};
    scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
   }
@@ -1811,11 +1811,19 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    for(const jobId of jobs)await s.run(await s.attempt(jobId));
    const {rows:[deferred]}=await root.query(`SELECT count(*)::int AS pending,
-    count(*) FILTER (WHERE available_at=created_at+interval '15 seconds')::int AS delayed
+    count(*) FILTER (WHERE available_at=created_at+interval '1 second')::int AS delayed
     FROM task_outbox WHERE task_id=ANY($1) AND status='pending'`,[jobs]);
    expect(deferred).toEqual({pending:100,delayed:100});
    const ack=s.workerConfig.processingNodes.documentAck!;
    expect(await new DocumentAckNodePoolStore(s.workerPool,ack).counts()).toEqual({active:0,queued:100});
+   // A subsequent one-second poll resumes admission without spending another
+   // actual execution attempt or creating a second pending outbox intent.
+   await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[jobs[0]]);
+   await s.run(await s.attempt(jobs[0]!));
+   const resumed=await s.task(jobs[0]!);
+   expect(resumed.attempt_no-resumed.resume_count).toBe(1);
+   expect(await pendingDelay(jobs[0]!)).toBe(1_000);
+   expect((await root.query("SELECT count(*)::int AS n FROM task_outbox WHERE task_id=$1 AND status='pending'",[jobs[0]])).rows[0]?.n).toBe(1);
    expect(sourceReads).toBe(0);
    expect(postCount).toBe(0);
   }finally{await s.close();}
@@ -1853,7 +1861,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await s.run(await s.attempt(jobId));
     expect(resize).toEqual([1]);
     expect(await s.task(jobId)).toMatchObject({state:'waiting_external',external_state:'none'});
-    expect(await pendingDelay(jobId)).toBe(15_000);
+    expect(await pendingDelay(jobId)).toBe(1_000);
     expect(await store.counts()).toEqual({active:0,queued:1});
     expect(await redis.exists(`${s.prefix}:processing-node:{${ack.endpoints[0].nodeId}}:state`)).toBe(0);
     expect(postCount).toBe(0);

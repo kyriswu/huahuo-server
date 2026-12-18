@@ -244,6 +244,22 @@ describe('FunASR ACK node pool coordination', () => {
 });
 
 describe('Docling ACK pool with two endpoints', () => {
+  it('admits a healthy first Docling endpoint before ACK finishes reporting node creation', async () => {
+    const f = fixture(60_000);
+    f.tasks.queued = 1;
+    const readCapacity = vi.fn(async () => ({ slotsPerEndpoint: 2, endpointIds: ['available'] }));
+    const coordinator = f.coordinator({
+      name: 'document', readCapacity,
+      expansion: { maxNodes: 2, retryMs: 180_000, needed: async () => false },
+    });
+    await coordinator.collect();
+    expect(f.snapshot.state).toBe('scaling');
+    expect(f.state().documentReadiness).toBeUndefined();
+    f.snapshot.totalNodes = 1;
+    await coordinator.collect();
+    expect(f.state()).toMatchObject({ maxConcurrency: 2, documentReadiness: { endpointIds: ['available'] } });
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[1, undefined]]);
+  });
   it('keeps the first endpoint admitted when a request for the second node fails', async () => {
     const f = fixture(60_000);
     f.snapshot.desiredSize = f.snapshot.totalNodes = 1;

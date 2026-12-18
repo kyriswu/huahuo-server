@@ -8,6 +8,7 @@ import { DocumentParserEciFallback, type ParserEciProvider } from './eci-fallbac
 import { ParserMachineRedis, ParserMachineError, type MachinePhase } from './redis.js';
 import { ParserMachineIdleMonitor, type MonitorEvents } from './monitor.js';
 import {currentTraceId} from '../trace.js';
+import { COMPUTE_READINESS_POLL_MS } from '../compute-readiness.js';
 import { ServiceHttpClient } from '../../integrations/http-client.js';
 
 export { ParserMachineError, ParserMachineRedis } from './redis.js';
@@ -48,7 +49,7 @@ export class ParserExecutionDeferred extends Error {
     this.name='ParserExecutionDeferred';
   }
   static waitingFor(reason: 'startup' | 'capacity' | 'queue-full', timeoutMs: number) {
-    const delay = reason === 'startup' ? 15_000 : reason === 'queue-full' ? 10_000 : 3_000;
+    const delay = reason === 'startup' ? COMPUTE_READINESS_POLL_MS : reason === 'queue-full' ? 10_000 : 3_000;
     return new ParserExecutionDeferred('admitting',delay,{reason:reason==='queue-full'?'capacity':reason,timeoutMs});
   }
 }
