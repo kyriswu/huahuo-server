@@ -851,8 +851,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await s.run(await s.attempt(freshBuild!.task_id),engine)).toBeUndefined();
    expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[s.scope.userId])).rowCount).toBe(0);
    await vi.waitFor(async()=>expect(await recall('keyword')).toContain(fresh.contentAssetId),{timeout:5000});
-   const nameSearch=await s.api.inject({url:'/api/v1/content-assets?name=MEASUREMENTS',headers});
-   expect(nameSearch.json().data.items.map((item:{contentAssetId:string})=>item.contentAssetId)).toEqual([fresh.contentAssetId]);
+   for (const field of ['name','keyword']) {
+    const search=await s.api.inject({url:`/api/v1/content-assets?${field}=MEASUREMENTS`,headers});
+    expect(search.json().data.items.map((item:{contentAssetId:string})=>item.contentAssetId)).toEqual([fresh.contentAssetId]);
+   }
 
    // Attaching an original hides the previous publication until parsing finishes.
    const legacy=await assets.createContentAsset(s.scope,{assetKind:'file',title:'Already indexed',parts:{raw:passage}},randomUUID());

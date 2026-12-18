@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-voiceprint-completion",
-  "baseRevision": "142a236e1ad952e3a3e650968037ec7dabde7289",
+  "baseRevision": "8f274ab3307df4ea942797b8a4f8fa552afb92bd",
   "services": [
     "worker",
     "api-server"

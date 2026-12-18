@@ -156,6 +156,16 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 首次转写成功后发布正文。开启自动声纹且需要匹配时，待整轮匹配结算（60 秒预算，包含排队和重试）再发布逐字稿与已确认姓名。未命中的说话人保留原编号。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
+## 资产列表关键字搜索
+
+`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。原有 `name` 仍限于标题和原文件名，保留旧游标。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
+
+标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签的显示名称任一处包含搜索词即可命中。匹配不区分大小写，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
+
+可叠加 `assetKind` 和 `bindingId`。先筛选再按更新时间倒序分页，仍返回原有的列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
+
+已核对 App 的 `cd_content_asset_repository.dart`，当前列表请求仅发送游标、类型和录音卡绑定 ID。接入搜索时增加 `keyword` 即可。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
+
 ## 资产分类
 
 `AssetKind` 是代码中定义的全局资产分类，创建、列表、详情、搜索 Schema 和索引元数据共用同一个枚举。资产行直接保存 `content_assets.asset_kind`，PostgreSQL 通过 `CHECK` 约束校验，Milvus 使用同名字符串字段。类型的来源是公共契约中的 `assetKinds`。 [公共契约](../src/contracts/asset-kind.ts)
