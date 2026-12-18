@@ -45,6 +45,8 @@ function knownSecrets(config: AppConfig, env: Env): string[] {
       } else visit(child, depth + 1);
     }
   };
+  if (config.jev?.provider === 'jevmodel') config.jev.apiKeys.forEach(add);
+  for (const key of env.JEVMODEL_API_KEYS?.split(',') ?? []) add(key.trim());
   visit(config, 0); visit(env, 0);
   return [...found].sort((a, b) => b.length - a.length);
 }

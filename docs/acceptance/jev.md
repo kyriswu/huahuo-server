@@ -2,6 +2,16 @@
 
 2026-12-18 · [当前调用接口、配置和调度边界](../jev-lib-design.md)
 
+## JevModel provider
+
+按 [JevModel 接口文档](https://jevmodel.org/docs/) 接入固定端点和 Bearer 密钥。用户授权的一次 `jev-1.16.0` 工单样例返回 HTTP 402，类型为 `payment_required`。根据用户决定，JevModel 本地配置固定为 `jev-1.14.0`，随后通过现有客户端依次使用三个密钥各发送一次同一工单样例。三个请求均返回 HTTP 200，choice、noul、score（含完整概率分布）及用量通过运行时校验，各扣除 537 个输入 Token；共享余额由 98,950 依次降至 98,413、97,876、97,339。真实密钥保存在 Git 忽略、权限为 0600 的本地配置中，逐个密钥均纳入错误日志脱敏。
+
+- 在 `codex/jevmodel-provider`（基于 `test@0b24dfc`）通过类型检查、构建、改动文件 ESLint、本地与云 Compose 示例检查。全量单元及契约测试 131 个文件、1,778 项通过。
+- 60 个同时发出的模拟请求在三个密钥间各分配 20 次，单次调用只发送一个请求。429、402、502 的错误映射、noul 双标签及 compact score 响应覆盖通过。原 TypeSafe 路径继续解析完整结果。
+- 知识图谱 Worker 模拟 8 个候选分 4 批，每批 6 题，最后统一排序。7 项 Jev 隔离集成测试通过，使用本机 PostgreSQL、Redis 与 HTTP 替身，迁移演练 0063 到 0063。
+- CodeGraph 复查 API、Worker 与图谱实际调用。只读检查 App 的 lib 未发现 JevModel 直连或新内部调用契约。
+- 目标测试发布以 `f1273d1` 成功部署为基准，补充 `JEVMODEL_MODEL` 独立模型设置。现有 API、Worker Secret 已加密传递并回读核验，确认 provider 为 jevmodel、固定模型为 jev-1.14.0、三把密钥逐个与授权来源一致，原 TypeSafe 配置保留。候选发布的配置门禁复用该配置。在最新 test 上重新验证构建、1,784 项单元及契约测试和改动文件 Lint。
+
 ## 直接调用改造
 
 删除 Jev 的 Redis 许可及 Lua 脚本、本地队列、估算额度和内部重试。Worker 通过既有任务重试机制处理上游等待提示，Scheduler 沿用现有 outbox。Server 与 Worker 继续共用 Jev Library。

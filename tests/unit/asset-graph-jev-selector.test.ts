@@ -53,6 +53,38 @@ it('batches three independent questions per pair and ranks at most five selectio
   expect(JSON.stringify(body)).not.toContain('private-');
 });
 
+it('submits graph batches within JevModel question limits and preserves the global ranking', async () => {
+  const values = [
+    [.85, .10, .10], [.10, .80, .10], [.10, .10, .90], [.90, .90, .91],
+    [.85, .80, .89], [.849, .799, .899], [.87, .10, .10], [.1, .1, .1],
+  ];
+  const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    const answerKeys = Object.keys(body.questions);
+    const answers = Object.fromEntries(answerKeys.map(key => {
+      const [pair, criterion] = key.split('_');
+      return [key, {type: 'noul', noul: values[Number(pair!.slice(1))]![Number(criterion!.slice(1)) - 1]}];
+    }));
+    return Response.json({model: config.model, usage: {input_tokens: 10, output_tokens: 5}, answers});
+  });
+  const generate = vi.fn<ReturnType<typeof graphGenerator>>();
+  const client = createJevClient({provider: 'jevmodel', apiKeys: ['key-a','key-b','key-c'],
+    model: config.model, timeoutMs: config.timeoutMs}, {fetchImpl});
+  const review = createGraphReviewer('jev', generate, client);
+  const call = context();
+  expect(await review(candidates, call)).toEqual([3, 4, 0, 1, 2].map(index => candidates[index]!.asset_id));
+  expect(call.authorize).toHaveBeenCalledTimes(4);
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
+  for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
+    expect(url).toBe('https://jevmodel.org/v1/systemone');
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer key-' + ['a','b','c'][index % 3]);
+    const body = JSON.parse(String(init?.body));
+    expect(body.state.pairs.map((pair: {id: string}) => pair.id)).toEqual(['p' + index * 2, 'p' + (index * 2 + 1)]);
+    expect(Object.keys(body.questions)).toHaveLength(6);
+  }
+  expect(generate).not.toHaveBeenCalled();
+});
+
 it('does not call Jev for an empty candidate set or fall back for legitimate low probabilities', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
   const fetchImpl = vi.fn<typeof fetch>(async () => scores([[.84, .79, .89]]));

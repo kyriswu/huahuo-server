@@ -9,7 +9,7 @@
 ```text
 Server 业务模块 ─────────────────────────┐
 Agent / 其他服务 → 内部路由 → 身份与授权 ─┤
-                                        ├→ jev.evaluate → TypeSafe → Jev
+                                        ├→ jev.evaluate → TypeSafe 或 JevModel
 Worker 任务 → 任务归属与执行权校验 ───────┘
 ```
 
@@ -18,7 +18,7 @@ Worker 任务 → 任务归属与执行权校验 ───────┘
 | 实现位置 | 责任 |
 | --- | --- |
 | `src/lib/jev/index.ts`、`contracts.ts` | 导出 `createJevClient`、问题和答案类型、校验规则与错误类型。一次调用最多发送一个 HTTP 请求，按原问题校验答案 |
-| `src/integrations/jev/client.ts` | 唯一了解 TypeSafe 端点、Bearer、模型版本及上游字段的适配器。通过现有 [ServiceHttpClient](../src/integrations/http-client.ts) 发请求 |
+| `src/integrations/jev/client.ts` | 按部署选定的 provider 选择固定端点及对应的 Bearer 密钥。通过现有 [ServiceHttpClient](../src/integrations/http-client.ts) 发请求 |
 | `src/modules/jev/service.ts` | 向业务注入 `jev`，即 `JevService` 实例。其 `evaluate(context, input, options)` 负责业务授权，再调用库的 `client.evaluate(input, options)`，记录用量并映射错误 |
 | `src/modules/jev/internal-routes.ts` | 将可信身份和请求体交给 Service，返回项目标准响应。经 [registerInternalRoutes](../src/http/internal-routes.ts) 注册 |
 | [API Server](../src/apps/api-server.ts)、[Worker](../src/entrypoints/worker.ts) | 注入配置、适配器和 Service。单测注入替身 |
@@ -51,9 +51,9 @@ const { answers, model, usage } = await jev.evaluate(context, input, { signal })
 
 | 问题 | 首版输入 | 返回语义 |
 | --- | --- | --- |
-| `noul` | 一条是非判断 | `noul` 表示“是”的概率，无单独的 `confidence` |
+| `noul` | 一条是非判断，可附带 `criteria: { true: "…", false: "…" }` | `noul` 表示“是”的概率，无单独的 `confidence` |
 | `choice` | 候选键与描述组成的对象 | `choice`、各候选的 `probabilities`、`confidence` |
-| `score` | 从低到高排列的等级描述数组 | `score` 是从 0 开始的等级期望值，可为小数。保留 `legend`、各等级的 `probabilities`、`confidence` |
+| `score` | 从低到高排列的等级描述数组 | `score` 是从 0 开始的等级期望值，可为小数。保留 `legend` 和 `confidence`，以及上游提供的 `probabilities` |
 
 [置信度](https://docs.typesafe.ai/confidence)反映分布的集中程度。库不把它当作正确率，也不设置跨场景统一阈值。若 B 依赖 A 的答案，由调用方先取 A，再决定是否发起 B。同一请求内的问题相互独立。首版关闭需要额外启用的图片、`box` 与长上下文功能，详见[模型能力与版本](https://docs.typesafe.ai/models)。
 
@@ -61,7 +61,9 @@ const { answers, model, usage } = await jev.evaluate(context, input, { signal })
 
 - `evaluate<const Q extends Questions>(context, input, options)` 返回 `Promise<JevResult<Q>>`。答案映射为 `{ [K in keyof Q]: AnswerFor<Q[K]> }`，其中 Choice 的候选键从 `criteria` 推导。HTTP 与本地调用共用 TypeBox Schema 和语义校验，避免进程内调用绕过约束。
 - 首版 `state` 接受字符串、JSON 对象或数组。问题名使用短标识符，排除原型相关键。每题必填非空文本 `instructions`。Choice 要求 2–255 个具名文本选项，Score 要求 2–10 个文本等级。禁止未知控制字段，拒绝非有限数字、循环引用、超深或超大输入。当前本地限制为每次 1–32 题、内部请求和包含模型名的上游请求各 256 KiB、响应 1 MiB、嵌套深度 16。进程内按数据属性复制快照，拒绝代理、可枚举访问器和稀疏数组。这些是花火侧预算，字节限制不能替代模型的 token 限制。
+- JevModel 端点每次最多 8 题、Choice 最多 20 个选项。客户端提供 `maxQuestions`，超过选定 provider 的题量上限时返回 `JEV_INPUT_INVALID`。知识图谱 Worker 按每个候选 3 题组成批次，JevModel 每批最多 2 个候选，最后沿用全局排序逻辑。
 - 校验答案键集合、题型、候选或等级集合、分数范围、概率及置信度范围、概率和的浮点误差、模型版本与非负安全整数用量，输入输出 Token 合计也须为安全整数。缺题、错题、未知候选或非法数值整次失败，禁止补默认答案。只投影已声明的返回字段。
+- JevModel 文档示例中的 score 可只有分值和置信度。等级标签来自输入 criteria，缺失的概率分布保持省略；TypeSafe 仍校验完整等级标签与概率分布。
 
 ## 3. 跨服务契约与授权
 
@@ -105,15 +107,19 @@ Jev Lib 每次调用最多发送一次上游 HTTP 请求。数据库授权在发
 
 ## 5. 上游调用和失败语义
 
-直接调用 [TypeSafe System One](https://docs.typesafe.ai/api/system-one) 的 `POST https://api.typesafe.ai/v1/systemone`，发送 `{ model, state, questions }`。沿用项目现有 [ServiceHttpClient](../src/integrations/http-client.ts) 的超时、取消、禁止重定向、响应大小限制和追踪。
+使用 `JEV_PROVIDER` 选择 [TypeSafe System One](https://docs.typesafe.ai/api/system-one) 的 `POST https://api.typesafe.ai/v1/systemone` 或 [JevModel](https://jevmodel.org/docs/) 的 `POST https://jevmodel.org/v1/systemone`，均发送 `{ model, state, questions }`。沿用项目现有 [ServiceHttpClient](../src/integrations/http-client.ts) 的超时、取消、禁止重定向、响应大小限制和追踪。
 
 | 部署配置 | 含义 |
 | --- | --- |
-| `TYPESAFE_API_KEY` | 现有上游密钥；留空时停用 |
-| `JEV_MODEL` | 固定模型版本，如 `jev-1.14.0` |
+| `JEV_PROVIDER` | `typesafe` 或 `jevmodel`。未指定时优先使用已配置的 TypeSafe 密钥，只有 JevModel 密钥时自动选用 JevModel |
+| `TYPESAFE_API_KEY` | TypeSafe 单个密钥 |
+| `JEVMODEL_API_KEY` | JevModel 单个密钥 |
+| `JEVMODEL_API_KEYS` | 逗号分隔的 JevModel 密钥列表，优先于单密钥配置 |
+| `JEVMODEL_MODEL` | JevModel 独立固定模型版本，测试环境使用 `jev-1.14.0`；留空时沿用 `JEV_MODEL` |
+| `JEV_MODEL` | TypeSafe 的固定模型版本及兼容的通用默认值 |
 | `JEV_TIMEOUT_MS` | 总时限，默认 10,000 ms |
 
-[环境模板](../.env.example)与 [Compose](../compose.yaml) 仅配置这三项。已有部署中遗留的 Jev 配额和队列环境变量不参与当前配置解析，无需修改原有密钥。实际的组织限额由上游决定，Jev Lib 通过明确的上游错误反馈限流情况。
+[环境模板](../.env.example)与 [Compose](../compose.yaml) 仅向 API Server 和 Worker 提供这些配置。选定 provider 的密钥留空时停用。JevModel 每个客户端按请求顺序轮询自己的密钥列表，不在同一次调用中切换 Key 重试。按该平台每 Key 每分钟 120 次的限制，三个 Key 合计每分钟 360 次（持续平均 6 次/秒），瞬时并发由上游实际剩余额度决定。Worker 负责任务层并发流控，Jev Lib 只将上游反馈交还调用方。已有 TypeSafe 单密钥配置可继续使用。
 
 | 情况 | 内部 HTTP 与错误码 | `retryable` |
 | --- | --- | --- |
@@ -121,12 +127,14 @@ Jev Lib 每次调用最多发送一次上游 HTTP 请求。数据库授权在发
 | 参数非法、超出上下文或请求体过大 | 400 `JEV_INPUT_INVALID` / 413 `JEV_INPUT_TOO_LARGE` | false |
 | 上游限流（429）或过载（529） | 429 `JEV_RATE_LIMITED` / 503 `JEV_OVERLOADED` | true |
 | 配置缺失、上游凭据失效 | 503 `JEV_NOT_CONFIGURED` / `JEV_PROVIDER_AUTH_FAILED` | false |
+| JevModel 余额或模型访问限制（402） | 503 `JEV_PROVIDER_PAYMENT_REQUIRED` | false |
+| JevModel 明确上游失败（502） | 502 `JEV_UPSTREAM_UNAVAILABLE` | true |
 | 响应不合法、未识别协议错误 | 502 `JEV_RESPONSE_INVALID` / `JEV_PROVIDER_ERROR` | false |
 | 取消、超时或连接中断 | 499 `JEV_CANCELLED` / 504 `JEV_TIMEOUT` / 502 `JEV_NETWORK_ERROR` | false |
 
 进程内调用读取 `JevError.code`、`statusCode`、`retryable` 和可选的 `retryAfterMs`。两个内部 HTTP 入口继续使用原有响应 Envelope，限流和过载错误的 `error.retryable` 为 true。上游提供有效的 Retry-After 时，内部 HTTP 响应附带 `Retry-After` 秒数（向上取整），供调用方自行调度。
 
-日志记录 trace、模型版本、尝试次数（0 或 1）、耗时、实际用量、错误码及上游等待提示。密钥、原始输入、答案和上游错误正文不进入日志。指标使用现有 `typesafe` 和 `system_one` 定义。
+日志记录 trace、provider、模型版本、尝试次数（0 或 1）、耗时、实际用量、错误码及上游等待提示。密钥、原始输入、答案和上游错误正文不进入日志。指标按 `typesafe` 或 `jevmodel` 统计 `system_one` 操作。
 
 ## 6. 验收范围
 

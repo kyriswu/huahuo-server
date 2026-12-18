@@ -1,3 +1,7 @@
+## JevModel provider（2026-12-18）
+
+通过现有 Jev 客户端接入 JevModel System One，按配置选择 provider，仅 JevModel 支持密钥列表轮询。增加 noul 的可选 true/false criteria，知识图谱按新 provider 的 8 题上限在 Worker 分批审核。真实示例的 `jev-1.16.0` 请求返回 402，切换本地配置至 `jev-1.14.0` 后三个密钥各发送一次，均返回 200 并通过客户端数据校验。[设计](jev-lib-design.md)与[验收](acceptance/jev.md)。
+
 ## Jev 直接 HTTP 调用（2026-12-18）
 
 Jev Lib 单次调用最多发送一个上游请求，移除本地排队、Redis 许可、估算额度和内部重试。上游限流及过载错误携带重试提示交还业务调用方。Worker 的现有任务重试和 Scheduler outbox 调度接收等待提示。调用签名、题型、业务权限和成功响应沿用原契约。见[设计](jev-lib-design.md)和[验收](acceptance/jev.md)。

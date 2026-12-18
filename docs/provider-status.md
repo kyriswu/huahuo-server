@@ -1,6 +1,6 @@
-## TypeSafe Jev（2026-12-18）
+## Jev provider（2026-12-18）
 
-[模型适配器](../src/integrations/jev/client.ts)在 API 和 Worker 进程内直接调用 TypeSafe，密钥留空时停用。上游限流或过载时将错误和有效等待提示交给调用方处理。现有 Worker 业务任务未自动切换到 Jev。[调用接口](jev-lib-design.md)与[本地验收](acceptance/jev.md)。未验证真实账号配额及模型效果。
+[模型适配器](../src/integrations/jev/client.ts)在 API 和 Worker 进程内调用选定的 TypeSafe 或 JevModel。JevModel 可按配置轮询多个密钥，每次调用发出一个请求。上游限流或过载时将错误和有效等待提示交给调用方处理。[调用接口](jev-lib-design.md)与[本地验收](acceptance/jev.md)。
 
 ## 直接上传纯图片（2026-12-14）
 
