@@ -959,13 +959,22 @@ export class ContentAssetService {
  }
  async createContentAssetRelation(scope:Scope,id:string,input:{targetContentAssetId:string;relationType:string;rationale:string},key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.create',key,{id,...input},async()=>{if(!['references','supports','contradicts','related'].includes(input.relationType)||input.targetContentAssetId===id)throw new DomainError(400,'RELATION_INVALID');const ok=await tx.query("SELECT asset.content_asset_id FROM content_assets asset WHERE asset.content_asset_id=ANY($1::uuid[]) AND asset.user_id=$2 AND asset.state='active'",[[id,input.targetContentAssetId],scope.userId]);if(ok.rowCount!==2)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');const rid=randomUUID();await tx.query('INSERT INTO content_asset_relations(relation_id,user_id,source_content_asset_id,target_content_asset_id,relation_type,rationale,etag) VALUES($1,$2,$3,$4,$5,$6,$7)',[rid,scope.userId,id,input.targetContentAssetId,input.relationType,input.rationale,`"relation-${rid}-1"`]);return {relationId:rid,relationType:input.relationType,origin:'explicit',source:{contentAssetId:id,part:'raw'},target:{contentAssetId:input.targetContentAssetId,part:'raw'},rationale:input.rationale,version:1,etag:`"relation-${rid}-1"`};});});}
  async deleteContentAssetRelation(scope:Scope,rid:string,ifMatch:string,key:string){return transaction(this.pool,async tx=>{await assertScope(tx,scope);return idempotent(tx,this.secret,scope.userId,'content-asset.relation.delete',key,{rid,ifMatch},async()=>{const r=await tx.query('DELETE FROM content_asset_relations WHERE relation_id=$1 AND user_id=$2 AND etag=$3 RETURNING relation_id,source_content_asset_id,target_content_asset_id',[rid,scope.userId,ifMatch]);if(!r.rowCount)throw new DomainError(412,'RELATION_REVISION_MISMATCH');return {eventId:randomUUID(),cursor:String((await tx.query('SELECT coalesce(next_cursor,0) c FROM account_content_state WHERE user_id=$1',[scope.userId])).rows[0]?.c??0),operationId:randomUUID(),occurredAt:new Date().toISOString(),objectKind:'content_asset_relation',objectId:rid,changeType:'deleted',tombstone:true,resourcePinDelta:{added:[],released:[]}};});});}
- async assetGraph(scope:Scope,input:AssetGraphQuery){
-  return transaction(this.pool,async tx=>{
-   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-   await assertScope(tx,scope);
-   if(!this.config?.assetGraphEnabled)throw new DomainError(404,'ASSET_GRAPH_DISABLED');
-   return readAssetGraph(tx,scope.userId,input);
-  });
+ async assetGraph(scope:Scope,input:AssetGraphQuery,disconnect?:AbortSignal,onConnectionWait?:(seconds:number)=>void){
+  const deadline=performance.now()+1500;
+  const timeout=AbortSignal.timeout(1500);
+  const signal=disconnect?AbortSignal.any([disconnect,timeout]):timeout;
+  try{
+   return await transaction(this.pool,async tx=>{
+    await assertScope(tx,scope);
+    signal.throwIfAborted();
+    if(!this.config?.assetGraphEnabled)throw new DomainError(404,'ASSET_GRAPH_DISABLED');
+    return readAssetGraph(tx,scope.userId,input,signal);
+   },{signal,remainingMs:()=>Math.max(0,Math.ceil(deadline-performance.now()))},{isolation:'repeatable read',onConnectionWait});
+  }catch(error){
+   if(!disconnect?.aborted&&(timeout.aborted||(error as {code?:string})?.code==='57014'))
+    throw new DomainError(503,'ASSET_GRAPH_UNAVAILABLE');
+   throw error;
+  }
  }
  async navigation(scope:Scope,map:string,input:GraphQuery={}){return transaction(this.pool,async tx=>{
   await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await assertScope(tx,scope);

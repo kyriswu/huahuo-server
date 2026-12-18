@@ -43,10 +43,9 @@ export class JevService {
   }
 }
 
-export function createJevService(pool: pg.Pool, config: AppConfig,
-  logger: FastifyBaseLogger, fetchImpl?: typeof fetch) {
-  if (!config.jev) return new JevService(pool);
-  const client = createJevClient(config.jev, {
+export function createConfiguredJevClient(config: AppConfig, logger: FastifyBaseLogger, fetchImpl?: typeof fetch) {
+  if (!config.jev) return;
+  return createJevClient(config.jev, {
     fetchImpl,
     observe: observation => {
       const data = { event: 'jev.evaluate', ...observation };
@@ -54,5 +53,9 @@ export function createJevService(pool: pg.Pool, config: AppConfig,
       else logger.warn(data);
     },
   });
-  return new JevService(pool, client);
+}
+
+export function createJevService(pool: pg.Pool, config: AppConfig,
+  logger: FastifyBaseLogger, fetchImpl?: typeof fetch) {
+  return new JevService(pool, createConfiguredJevClient(config, logger, fetchImpl));
 }

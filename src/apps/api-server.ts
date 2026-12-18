@@ -19,7 +19,7 @@ import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
-import { registerContentAssetRoutes } from '../modules/content-assets/routes.js';
+import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
 import { InsightExecutor } from '../modules/content-assets/insight-executor.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
@@ -73,6 +73,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
+   // Graph admission happens before checkout and uses only startup settings.
+   // The route still validates the current account and session in PostgreSQL.
+   if (path === assetGraphPath) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();

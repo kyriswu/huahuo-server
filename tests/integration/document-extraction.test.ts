@@ -192,7 +192,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  scenario=state;autoCallback=['success','failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(state);getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
-  RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
+  RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),ASSET_GRAPH_REVIEW_PROVIDER:'deepseek',...extra,
   };
  const apiConfig=loadConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL}),workerConfig=loadConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
  if(realKeyword)for(const cfg of [apiConfig,workerConfig])configureTestMilvus(cfg);
@@ -705,7 +705,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const beforeProcessing=await assets.getContentAsset(s.scope,a.contentAssetId);
    await assets.updateContentAsset(s.scope,a.contentAssetId,{parts:{outline:'Manual edit while queued'}},beforeProcessing.etag,randomUUID());
    await drain();
-   expect(generate.mock.calls.map(([body])=>body)).toEqual([{step:'extract',text:aOutline}]);
+   const graphReceipts=(await root.query(`SELECT graph_source->>'version' AS version,graph_outcome,graph_attempts,graph_due_at,
+     (SELECT selected_outline_run_id FROM content_assets WHERE content_asset_id=$1) AS selected,
+     (SELECT lease_until FROM asset_graph_accounts WHERE user_id=$2) AS lease_until,clock_timestamp() AS clock
+     FROM content_events WHERE object_id=$1 AND graph_source IS NOT NULL ORDER BY cursor`,[a.contentAssetId,s.scope.userId])).rows;
+   expect(generate.mock.calls.map(([body])=>body),JSON.stringify(graphReceipts)).toEqual([{step:'extract',text:aOutline}]);
    const afterProcessing=await assets.getContentAsset(s.scope,a.contentAssetId);
    await assets.selectOutline(s.scope,a.contentAssetId,chosenRun,afterProcessing.etag,randomUUID());
    expect(await processor.run(signal)).toBe(false);
@@ -716,9 +720,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await assets.updateContentAsset(s.scope,a.contentAssetId,{parts:{outline:'Manually edited outline'}},beforeEdit.etag,randomUUID());
    expect(await processor.run(signal)).toBe(false);
    await adopt(b.contentAssetId,b.title);
-   expect(await processor.run(signal)).toBe(true);
+   generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'Native body',excerpt:b.title}]});
    generate.mockRejectedValueOnce(new Error('FIXTURE_SELECTION_INTERRUPTED'));
-   await expect(processor.run(signal)).rejects.toThrow('FIXTURE_SELECTION_INTERRUPTED');
+   expect(await processor.run(signal)).toBe(true);
    expect(await receipt(b.contentAssetId)).toMatchObject({graph_outcome:null,graph_due_at:expect.any(Date)});
    expect((await root.query("SELECT recommendations_ready FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2",[s.scope.userId,b.contentAssetId])).rows[0])
     .toEqual({recommendations_ready:false});
@@ -741,11 +745,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await adopt(a.contentAssetId,'Native body invalid extraction');
    const retryNow=()=>root.query('UPDATE content_events SET graph_due_at=now() WHERE object_id=$1 AND graph_due_at IS NOT NULL',[a.contentAssetId]);
    generate.mockRejectedValueOnce(new Error('TRANSIENT_MODEL_FIXTURE'));
-   await expect(processor.run(signal)).rejects.toThrow('TRANSIENT_MODEL_FIXTURE');
+   expect(await processor.run(signal)).toBe(true);
    for(let n=0;n<2;n++){
     await retryNow();
     generate.mockResolvedValueOnce({mentions:[{kind:'concept',term:'Not present at all'}]});
-    await expect(processor.run(signal)).rejects.toThrow('ASSET_GRAPH_INVALID_EXTRACTION');
+    expect(await processor.run(signal)).toBe(true);
    }
    expect(await receipt(a.contentAssetId)).toMatchObject({graph_outcome:'failed',graph_due_at:null});
    expect(await processor.run(signal)).toBe(false);
@@ -877,10 +881,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const source=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Follow-up',parts:{raw:phrase}},randomUUID());
    await adoptGraphOutline(assets,s.scope,eligible.contentAssetId,passage);
    expect(await runGraph()).toBe(true);
-   expect(await runGraph()).toBe(true);
+   expect(await runGraph()).toBe(false);
    await adoptGraphOutline(assets,s.scope,source.contentAssetId,phrase);
    expect(await runGraph()).toBe(true);
-   expect(await runGraph()).toBe(true);
+   expect(await runGraph()).toBe(false);
    expect(generate).toHaveBeenCalledWith(expect.objectContaining({step:'select'}),expect.anything(),expect.anything());
    const graph=await s.api.inject({url:'/api/v1/asset-graph',headers});
    expect(graph.statusCode,graph.body).toBe(200);
@@ -1301,7 +1305,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      async body=>'text' in body?{mentions:[{kind:'concept',term:'公告中的原文',excerpt:'公告中的原文'}]}:{selected:[0]});
     const graph=new GraphProcessor(s.workerPool,config,graphGenerate);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
-    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
     expect(graphGenerate.mock.calls.map(([body])=>body)).toEqual([
      {step:'extract',text:expect.stringContaining('公告中的原文')},
     ]);
@@ -1316,7 +1320,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     const note=await apiAssets.createContentAsset(s.scope,{assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
     await adoptGraphOutline(apiAssets,s.scope,note.contentAssetId,'公告中的原文');
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
-    expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
+    expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
     const focus=await api.inject({url:'/api/v1/asset-graph?focusAssetId='+assetId,headers:fixtureScopeHeaders(s.bearer)});
     expect(focus.statusCode,focus.body).toBe(200);
     expect(focus.json().data.edges).toEqual([{

@@ -18,6 +18,10 @@ import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { bindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
 import { finalizeBusinessFailureTx,finalizeBusinessSuccessTx } from '../../src/modules/tasks/business-finalization.js';
 import { hash } from '../../src/modules/tasks/model.js';
+import { createJevClient } from '../../src/lib/jev/index.js';
+import { createGraphReviewer } from '../../src/modules/asset-graph/jev-selector.js';
+import { GraphProcessor } from '../../src/modules/asset-graph/processor.js';
+import type { graphGenerator } from '../../src/modules/asset-graph/matcher.js';
 
 const databases = isolatedDatabaseFixture('queue');
 const redisUrl = new URL(process.env.REDIS_QUEUE_URL!);
@@ -30,6 +34,7 @@ const env = {
   WORKER_QUEUES: 'generation', SCHEDULER_INTERVAL_MS: '100', TASK_REDELIVERY_MS: '1000',
   RAG_PROVIDER_MODE: 'disabled', RAG_RERANK_PROVIDER: 'disabled', PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'false',
   METRICS_ENABLED: 'false', ASSET_GRAPH_ENABLED: 'true', ASSET_GRAPH_COMPUTE: 'true',
+  ASSET_GRAPH_REVIEW_PROVIDER: 'deepseek', ASSET_GRAPH_CONCURRENCY: '500',
 };
 const cfg = (role: 'migrate'|'api-server'|'worker'|'scheduler') => loadTestConfig(role, {...env,
   DATABASE_URL:database.url(({migrate:'MIGRATION','api-server':'API',worker:'WORKER',scheduler:'SCHEDULER'} as const)[role])});
@@ -117,6 +122,16 @@ async function graphEvent(){
   [id,userId,JSON.stringify({part:'raw',session:randomUUID(),method:'bearer',version:randomUUID()})]);
   return async()=>(await root.query('SELECT graph_outcome FROM content_events WHERE event_id=$1',[id])).rows[0].graph_outcome;
 }
+async function graphAsset(userId:string,cursor:number,body:string){
+  const event=randomUUID(),asset=randomUUID(),version=randomUUID();
+  await root.query("INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,asset_kind) VALUES($1,$2,'test',$1,'test','image')",[asset,userId]);
+  await root.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
+    VALUES($1,$2,'raw',1,$3,$4)`,[version,asset,body,hash(body)]);
+  await root.query(`INSERT INTO content_events(event_id,user_id,cursor,operation_id,object_kind,object_id,change_type,graph_source,graph_due_at)
+    VALUES($1,$2,$3,gen_random_uuid(),'asset',$4,'updated',$5,'2000-01-01')`,
+    [event,userId,cursor,asset,JSON.stringify({part:'raw',session:randomUUID(),method:'bearer',version})]);
+  return {event,asset,version};
+}
 it('periodic registrations recover when Redis loses them, while owner processes remain alive',async()=>{
   const graph=new Queue('asset-graph',{connection:publisher.connection,prefix:env.REDIS_KEY_PREFIX});
   const maintenance=publisher.queues.get('maintenance')!;
@@ -125,10 +140,12 @@ it('periodic registrations recover when Redis loses them, while owner processes 
     const w=await start('worker');
     try{
       const counts=async()=>[await graph.getJobSchedulersCount(),await maintenance.getJobSchedulersCount()];
-      await vi.waitFor(async()=>expect(await counts()).toEqual([2,1]),{timeout:8000});
+      await vi.waitFor(async()=>expect(await counts()).toEqual([1,1]),{timeout:8000});
+      expect(await graph.getGlobalConcurrency()).toBe(500);
+      expect((await graph.getJobScheduler('a'))?.name).toBe('dispatch');
       const control=await graphEvent();
       await vi.waitFor(async()=>expect(await control()).toBe('superseded'),{timeout:7500});
-      for(const id of ['a','b'])expect(await graph.removeJobScheduler(id)).toBe(true);
+      expect(await graph.removeJobScheduler('a')).toBe(true);
       expect(await maintenance.removeJobScheduler('link-provider-health')).toBe(true);
       await sleep(550);
       const next=await graphEvent();
@@ -137,7 +154,7 @@ it('periodic registrations recover when Redis loses them, while owner processes 
       const observed={counts:await counts(),graph:await next(),scheduler:await proc.ready(),worker:await w.ready(),
         ordinary:(await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[ordinary.id])).rows[0].status};
 
-      expect(observed).toMatchObject({counts:[2,1],graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
+      expect(observed).toMatchObject({counts:[1,1],graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
     }finally{await w.stop();}
   }finally{await proc.stop();await graph.close();}
 },57000);
@@ -290,15 +307,8 @@ it('a full older page of unconsumed deliveries must not starve repair of another
   expect(rounds.at(-1)?.recovered).toBe(true);
 },16000);
 it('graph lease expiry without takeover must not classify a current source as superseded',async()=>{
-  const userId=await insertFixtureUser(root),event=randomUUID(),asset=randomUUID(),version=randomUUID();
-  const body='A current source for graph extraction';
-  await root.query("INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,asset_kind) VALUES($1,$2,'test',$1,'test','image')",[asset,userId]);
-  await root.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256)
-    VALUES($1,$2,'raw',1,$3,$4)`,[version,asset,body,hash(body)]);
-  await root.query(`INSERT INTO content_events(event_id,user_id,cursor,operation_id,object_kind,object_id,change_type,graph_source,graph_due_at)
-    VALUES($1,$2,1,gen_random_uuid(),'asset',$3,'updated',$4,'2000-01-01')`,
-    [event,userId,asset,JSON.stringify({part:'raw',session:randomUUID(),method:'bearer',version})]);
-  const {GraphProcessor}=await import('../../src/modules/asset-graph/processor.js');
+  const userId=await insertFixtureUser(root);
+  const {event,asset,version}=await graphAsset(userId,1,'A current source for graph extraction');
   let calls=0;
   const processor=new GraphProcessor(worker,cfg('worker'),async()=>{
     calls++;
@@ -317,9 +327,98 @@ it('graph lease expiry without takeover must not classify a current source as su
   expect((await root.query('SELECT 1 FROM asset_graph_sources WHERE user_id=$1',[userId])).rowCount).toBe(0);
   const replacement=new GraphProcessor(worker,cfg('worker'),async()=>({mentions:[]}));
   await vi.waitFor(async()=>expect(await replacement.run(AbortSignal.timeout(6000))).toBe(true),{timeout:5000});
-  await vi.waitFor(async()=>expect(await replacement.run(AbortSignal.timeout(6000))).toBe(true),{timeout:5000});
+  expect(await replacement.run(AbortSignal.timeout(6000))).toBe(false);
   expect((await root.query('SELECT graph_outcome,graph_due_at FROM content_events WHERE event_id=$1',[event])).rows[0])
     .toEqual({graph_outcome:'empty',graph_due_at:null});
+});
+it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and settles unknown outcomes',async()=>{
+  const userId=await insertFixtureUser(root);
+  const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[{kind:'concept',term:'负反馈'}]}));
+  const fetchImpl=vi.fn<typeof fetch>(async(_url,init)=>{
+    const input=JSON.parse(String(init?.body));
+    return Response.json({model:'jev-1.16.0',usage:{input_tokens:10,output_tokens:5},
+      answers:Object.fromEntries(Object.keys(input.questions).map(key=>[key,{type:'noul',noul:0.1}]))});
+  });
+  fetchImpl.mockResolvedValueOnce(new Response('',{status:429,headers:{'retry-after':'90'}}));
+  fetchImpl.mockResolvedValueOnce(new Response('',{status:529,headers:{'retry-after':'1'}}));
+  const client=createJevClient({apiKey:'fixture-key',model:'jev-1.16.0',timeoutMs:10000},{fetchImpl});
+  const config=cfg('worker');
+  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client));
+  const run=()=>processor.run(AbortSignal.timeout(6000));
+  const receipt=async(event:string)=>(await root.query(`SELECT graph_outcome,graph_attempts,
+    extract(epoch FROM graph_due_at-clock_timestamp())::float8 AS delay,
+    EXISTS(SELECT 1 FROM asset_graph_accounts WHERE user_id=$2 AND lease IS NOT NULL) AS leased
+    FROM content_events WHERE event_id=$1`,[event,userId])).rows[0];
+  const retryNow=(event:string)=>root.query("UPDATE content_events SET graph_due_at=clock_timestamp()-interval '1 second' WHERE event_id=$1",[event]);
+  const oldLink=(source:string,target:string)=>root.query('INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)',[userId,source,target]);
+  const links=async(source:string)=>(await root.query('SELECT dst FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2',[userId,source])).rows;
+
+  const a=await graphAsset(userId,1,'控制理论通过负反馈抵消系统偏差。');
+  expect(await run()).toBe(true);
+  expect(await receipt(a.event)).toMatchObject({graph_outcome:'empty',delay:null});
+  expect(fetchImpl).not.toHaveBeenCalled();
+  const b=await graphAsset(userId,2,'人体以负反馈控制体温。');
+  await oldLink(b.asset,a.asset);
+  expect(await run()).toBe(true);
+  const first=await receipt(b.event);
+  expect(first).toMatchObject({graph_outcome:null,graph_attempts:1,leased:false});
+  expect(first.delay).toBeGreaterThan(85);
+  expect(await links(b.asset)).toEqual([{dst:a.asset}]);
+  expect(await run()).toBe(false);
+  await retryNow(b.event);
+  expect(await run()).toBe(true);
+  const second=await receipt(b.event);
+  expect(second).toMatchObject({graph_outcome:null,graph_attempts:2,leased:false});
+  expect(second.delay).toBeGreaterThan(28);
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(await links(b.asset)).toEqual([{dst:a.asset}]);
+  await retryNow(b.event);
+  expect(await run()).toBe(true);
+  expect(await receipt(b.event)).toMatchObject({graph_outcome:'empty',delay:null,leased:false});
+  expect(await links(b.asset)).toEqual([]);
+  expect(generate).toHaveBeenCalledTimes(2);
+
+  const c=await graphAsset(userId,3,'装置通过负反馈调节过高的压力。');
+  await oldLink(c.asset,a.asset);
+  fetchImpl.mockRejectedValueOnce(new TypeError('FIXTURE_NETWORK_INTERRUPTED'));
+  expect(await run()).toBe(true);
+  expect(await receipt(c.event)).toMatchObject({graph_outcome:'failed',delay:null,leased:false});
+  expect(await links(c.asset)).toEqual([{dst:a.asset}]);
+  expect(await run()).toBe(false);
+  expect(generate).toHaveBeenCalledTimes(3);
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
+});
+it('graph work runs across accounts, serializes each account, and releases database connections while models wait',async()=>{
+  const first=await insertFixtureUser(root),second=await insertFixtureUser(root);
+  await graphAsset(first,1,'First note for account one');
+  await graphAsset(first,2,'Second note for account one');
+  await graphAsset(second,1,'First note for account two');
+  let release!:()=>void;
+  const modelReady=new Promise<void>(resolve=>{release=resolve;});
+  const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>{
+    await modelReady;
+    return {mentions:[]};
+  });
+  const processor=new GraphProcessor(worker,cfg('worker'),generate);
+  const run=()=>processor.run(AbortSignal.timeout(6000));
+  expect(await processor.availableAccounts(500)).toBe(2);
+  const running=[run()];
+  try{
+    await vi.waitFor(()=>expect(generate).toHaveBeenCalledTimes(1));
+    running.push(run());
+    await vi.waitFor(()=>expect(generate).toHaveBeenCalledTimes(2));
+    expect(new Set(generate.mock.calls.map(([,scope])=>scope.userId))).toEqual(new Set([first,second]));
+    expect(worker.idleCount).toBe(worker.totalCount);
+    expect(await processor.availableAccounts(500)).toBe(0);
+    expect(await run()).toBe(false);
+  }finally{
+    release();
+    await Promise.all(running);
+  }
+  expect(await processor.availableAccounts(500)).toBe(1);
+  expect(await run()).toBe(true);
+  expect(generate).toHaveBeenCalledTimes(3);
+  expect(await run()).toBe(false);
 });
 it('settles concurrent reservations once into a missing UTC usage period without granting credits',async()=>{
   const f=await create();
