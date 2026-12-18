@@ -95,7 +95,7 @@ export function createGraphSession(api, bridge, ui) {
 
   async function open(assetId) {
     if (opening || !current?.page.nodes.some(node => node.assetId === assetId)) return;
-    const task = opening = bridge.callApp(2, { assetId });
+    const task = opening = bridge.callApp(10, { assetId });
     ui.waiting(true);
     try {
       const result = await task;

@@ -1,5 +1,32 @@
 // 注册通道不会申请登录凭证。页面根据需要调用，只有 App 能提供凭证。
 const version = 1;
+const assetIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function messageData(action, params) {
+  switch (action) {
+    case 1:
+      return { reason: params?.reason ?? 'init' };
+    case 2:
+      // 禁止将旧版的打开原件请求误当作关闭 WebView。
+      if (params && typeof params === 'object' && !Array.isArray(params) &&
+          Object.keys(params).length === 0) return {};
+      break;
+    case 3:
+      if (typeof params?.visible === 'boolean') return { visible: params.visible };
+      break;
+    case 4:
+      if (typeof params?.title === 'string' && params.title.trim()) return { title: params.title.trim() };
+      break;
+    case 10:
+      if (typeof params?.assetId === 'string' && assetIdPattern.test(params.assetId)) {
+        return { assetId: params.assetId };
+      }
+      break;
+    default:
+      throw new Error('UNSUPPORTED_ACTION');
+  }
+  throw new Error('INVALID_PARAMS');
+}
 
 export function createAppBridge(host = globalThis) {
   const pending = new Map();
@@ -24,17 +51,15 @@ export function createAppBridge(host = globalThis) {
   function callApp(action, params = {}) {
     return new Promise((resolve, reject) => {
       if (closed) return reject(new Error('PAGE_CLOSED'));
+      const data = messageData(action, params);
       const bridge = host.HuahuoBridge;
       if (typeof bridge?.postMessage !== 'function') return reject(new Error('NO_BRIDGE'));
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
       const requestId = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
-      let data = params;
-      if (action === 1) data = { reason: params.reason ?? 'init' };
-      if (action === 2) data = { assetId: params.assetId };
       const task = { action, resolve, reject };
       pending.set(requestId, task);
-      if (action === 1) {
-        task.timer = globalThis.setTimeout(() => finish(requestId, 'BRIDGE_TIMEOUT'), 20000);
+      if (action !== 10) {
+        task.timer = globalThis.setTimeout(() => finish(requestId, 'BRIDGE_TIMEOUT'), action === 1 ? 20000 : 5000);
       }
       try {
         bridge.postMessage(JSON.stringify({ v: version, action, requestId, data }));
@@ -47,7 +72,7 @@ export function createAppBridge(host = globalThis) {
   // 查看原件没有超时。手动刷新可解除等待，丢弃原请求的迟到回复。
   function cancelOpen() {
     for (const [id, task] of pending) {
-      if (task.action === 2) finish(id, 'OPEN_CANCELLED');
+      if (task.action === 10) finish(id, 'OPEN_CANCELLED');
     }
   }
 

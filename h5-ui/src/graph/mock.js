@@ -118,23 +118,87 @@ function wait(delay, signal) {
   });
 }
 
-export function installMock(mode) {
+function bindMockNavigation(navigation, setVisible, back) {
+  const { document } = globalThis;
+  const toggle = document.getElementById('simulation');
+  const bar = document.createElement('nav');
+  bar.id = 'mock-nav';
+  bar.setAttribute('aria-label', '模拟 App 顶部导航栏');
+  const exit = document.createElement('button');
+  exit.textContent = '返回';
+  exit.setAttribute('aria-label', '模拟 App 返回');
+  exit.onclick = back;
+  const title = document.createElement('strong');
+  const label = document.createElement('small');
+  label.textContent = '模拟 App';
+  bar.append(exit, title, label);
+  document.getElementById('atlas').prepend(bar);
+  toggle.setAttribute('aria-controls', bar.id);
+  toggle.onclick = async () => {
+    toggle.disabled = true;
+    try {
+      await setVisible(!navigation.visible);
+    } finally {
+      toggle.disabled = false;
+    }
+  };
+  function render() {
+    bar.hidden = !navigation.visible;
+    title.textContent = navigation.title;
+    toggle.title = navigation.visible ? '隐藏模拟 App 顶部导航栏' : '显示模拟 App 顶部导航栏';
+    toggle.setAttribute('aria-label', toggle.title);
+    toggle.setAttribute('aria-expanded', String(navigation.visible));
+  }
+  render();
+  return {
+    render,
+    dispose() {
+      toggle.onclick = null;
+      bar.remove();
+    },
+  };
+}
+
+function showHome() {
+  const { document } = globalThis;
+  const home = document.createElement('section');
+  home.id = 'mock-home';
+  const heading = document.createElement('h2');
+  heading.textContent = '已返回模拟首页';
+  const enter = document.createElement('button');
+  enter.textContent = '重新进入图谱';
+  enter.onclick = () => globalThis.location.reload();
+  home.append(heading, enter);
+  document.body.replaceChildren(home);
+  enter.focus();
+}
+
+export function installMock(mode, onBack) {
   if (!import.meta.env.DEV || !mode || !['localhost', '127.0.0.1', '[::1]'].includes(globalThis.location.hostname)
       || globalThis.HuahuoBridge) throw new Error('MOCK_UNAVAILABLE');
   const data = fixture(mode);
+  const navigation = { visible: true, title: globalThis.document?.title ?? '' };
+  let navBar, closing = false, backAttempted = false;
   let jwt = 'MOCK_ACCESS_TOKEN';
   let dialog, failedOnce = false;
 
   const bridge = {
     postMessage(raw) {
+      if (globalThis.HuahuoBridge !== bridge || closing) return;
       const { requestId, v, action, data: params } = JSON.parse(raw);
-      function reply(payload) {
+      function reply(payload, after) {
         globalThis.queueMicrotask(() => {
-          if (globalThis.HuahuoBridge === bridge) globalThis.onHuahuoMessage?.({ requestId, v, action, ...payload });
+          if (globalThis.HuahuoBridge !== bridge) return;
+          globalThis.onHuahuoMessage?.({ requestId, v, action, ...payload });
+          if (after) globalThis.queueMicrotask(() => {
+            if (globalThis.HuahuoBridge === bridge) after();
+          });
         });
       }
       const reject = code => reply({ ok: false, error: { code } });
       if (v !== 1) return reject('UNSUPPORTED_VERSION');
+      if (![1, 2, 3, 4, 10].includes(action)) return reject('UNSUPPORTED_ACTION');
+      if (!params || typeof params !== 'object' || Array.isArray(params)) return reject('INVALID_PARAMS');
       if (action === 1) {
         if (mode === 'auth-timeout') return;
         if (mode === 'logged-out') return reject('AUTH_REQUIRED');
@@ -142,9 +206,37 @@ export function installMock(mode) {
         const clientHeaders = { clienttype: 'app', clientversion: '1.0.0', timezone: 'Asia/Shanghai', devicename: '' };
         return reply({ ok: true, data: { jwt, clientHeaders } });
       }
-      if (action !== 2) return reject('UNSUPPORTED_ACTION');
-      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(params?.assetId) ||
-          Object.keys(params).length !== 1) return reject('INVALID_PARAMS');
+      if (action === 2) {
+        // 拒绝旧协议的 { assetId }，也不能从资产详情连退两层。
+        if (Object.keys(params).length !== 0) return reject('INVALID_PARAMS');
+        if (dialog) return reject('BACK_FAILED');
+        if (!backAttempted) {
+          backAttempted = true;
+          if (mode === 'back-timeout') return;
+          if (mode === 'back-fail') return reject('BACK_FAILED');
+        }
+        closing = true;
+        return reply({ ok: true, data: {} }, onBack);
+      }
+      if (Object.keys(params).length !== 1) return reject('INVALID_PARAMS');
+      if (action === 3) {
+        if (typeof params.visible !== 'boolean') return reject('INVALID_PARAMS');
+        if (mode === 'nav-timeout') return;
+        if (mode === 'nav-fail') return reject('SET_NAV_FAILED');
+        navigation.visible = params.visible;
+        navBar?.render();
+        return reply({ ok: true, data: {} });
+      }
+      if (action === 4) {
+        if (typeof params.title !== 'string' || !params.title.trim()) return reject('INVALID_PARAMS');
+        if (mode === 'title-timeout') return;
+        if (mode === 'title-fail') return reject('SET_TITLE_FAILED');
+        navigation.title = params.title.trim();
+        navBar?.render();
+        return reply({ ok: true, data: {} });
+      }
+      if (typeof params.assetId !== 'string' ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(params.assetId)) return reject('INVALID_PARAMS');
       const asset = data.assets.get(params.assetId);
       if (!asset || dialog || (mode === 'open-fail' && !failedOnce)) {
         failedOnce = true;
@@ -160,6 +252,16 @@ export function installMock(mode) {
 
   // 仅注入到图谱 API。所有分支都在本地返回，从不调用全局 fetch。
   return {
+    get navigation() { return { ...navigation }; },
+    bindNavigation(setVisible) {
+      navBar?.dispose();
+      navBar = bindMockNavigation(navigation, setVisible, () => {
+        if (dialog || closing || globalThis.HuahuoBridge !== bridge) return;
+        closing = true;
+        onBack?.();
+      });
+    },
+    showHome,
     async fetch(url, { headers, signal } = {}) {
       const { pathname, searchParams } = new URL(url, globalThis.location.origin);
       if (pathname !== '/api/v1/asset-graph') return failure(404, 'NOT_FOUND');
@@ -180,6 +282,8 @@ export function installMock(mode) {
     },
     dispose() {
       if (globalThis.HuahuoBridge === bridge) delete globalThis.HuahuoBridge;
+      navBar?.dispose();
+      navBar = null;
       dialog?.remove();
       data.assets.clear();
       jwt = null;
