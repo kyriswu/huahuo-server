@@ -1,18 +1,18 @@
 import { createLayout, growthFrame, radius } from './layout.js';
 import { bindGestures } from './gestures.js';
 
-const { requestAnimationFrame, ResizeObserver, devicePixelRatio } = globalThis;
 const minZoom = .045, maxZoom = 3.2;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const zoomRatio = Math.log(maxZoom / minZoom);
 
-export function createCanvas(canvas, graph, events, focus = null, camera = null) {
+export function createCanvas(canvas, graph, events, focus = null, camera = null, layout = createLayout(graph, focus)) {
+  const { requestAnimationFrame, cancelAnimationFrame, ResizeObserver, setTimeout, clearTimeout } = globalThis;
   const ctx = canvas.getContext('2d');
-  const layout = createLayout(graph, focus);
-  let width = 0, height = 0, fitScale = 1;
+  let width = 0, height = 0, density = 0, fitScale = 1;
   let scale = 1, cx = 0, cy = 0, fitted = true;
   let selected = null, held = null, hot = null, energy = 0;
   let lastTime = 0, frame = null, labelAlpha = 0;
+  let disposed = false, zoomTimer = null;
   let playing = false, elapsed = Infinity;
   let counts = growthFrame(layout, elapsed);
   const titles = graph.nodes.map(({ title }) => {
@@ -21,7 +21,8 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   });
 
   function schedule() {
-    frame ??= requestAnimationFrame(draw);
+    if (disposed || !width || !height || frame !== null) return;
+    frame = requestAnimationFrame(draw);
   }
 
   function scaleChanged(showPercent) {
@@ -30,6 +31,10 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   }
 
   function bounds() {
+    if (!layout.nodes.length) {
+      fitScale = 1;
+      return { x: 0, y: 0 };
+    }
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
     for (const p of layout.nodes) {
       left = Math.min(left, p.x);
@@ -46,6 +51,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   }
 
   function fit() {
+    clearZoomTimer();
     const center = bounds();
     cx = center.x;
     cy = center.y;
@@ -55,10 +61,14 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   }
 
   function resize() {
+    if (disposed) return;
     const box = canvas.getBoundingClientRect();
+    const nextDensity = Math.min(3, globalThis.devicePixelRatio || 1);
+    if (width === box.width && height === box.height && density === nextDensity) return;
     width = box.width;
     height = box.height;
-    const density = Math.min(3, devicePixelRatio || 1);
+    density = nextDensity;
+    if (!width || !height) return;
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
     ctx.setTransform(density, 0, 0, density, 0, 0);
@@ -66,8 +76,20 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
     else { bounds(); schedule(); }
   }
 
+  function clearZoomTimer() {
+    clearTimeout(zoomTimer);
+    zoomTimer = null;
+  }
+
   function zoom(next, x = width / 2, y = height / 2) {
     const target = clamp(next, minZoom, maxZoom);
+    if (target !== scale) {
+      clearZoomTimer();
+      zoomTimer = setTimeout(() => {
+        zoomTimer = null;
+        schedule();
+      }, 100);
+    }
     cx += (x - width / 2) * (1 / scale - 1 / target);
     cy += (y - height / 2) * (1 / scale - 1 / target);
     scale = target;
@@ -88,6 +110,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
     const dt = clamp(time - lastTime, 1, 34);
     lastTime = time;
     frame = null;
+    if (disposed || !width || !height) return;
     if (playing) {
       elapsed += dt;
       counts = growthFrame(layout, elapsed);
@@ -165,7 +188,8 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#1d1d1d';
       ctx.fillStyle = p === active ? '#fff' : '#c4c4c4';
-      ctx.strokeText(title, x, y);
+      // 连续缩放时保留标题及选中节点描边，停手后恢复所有描边。
+      if (zoomTimer === null || p === active) ctx.strokeText(title, x, y);
       ctx.fillText(title, x, y);
     }
     let fading = false;
@@ -207,7 +231,11 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   const unbind = bindGestures(canvas, {
     get layout() { return layout; },
     get scale() { return scale; },
-    hover(point) { hot = point; schedule(); },
+    hover(point) {
+      if (hot === point) return;
+      hot = point;
+      schedule();
+    },
     move(point, dx, dy) {
       if (point) {
         held = point;
@@ -231,11 +259,15 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null)
   observer.observe(canvas);
   events.stats(counts);
   return {
-    fit, select, snapshot,
+    get nodes() { return layout.nodes; },
+    fit, select, snapshot, resize,
     destroy() {
+      if (disposed) return;
+      disposed = true;
+      clearZoomTimer();
       observer.disconnect();
       unbind();
-      if (frame !== null) globalThis.cancelAnimationFrame(frame);
+      if (frame !== null) cancelAnimationFrame(frame);
       ctx.clearRect(0, 0, width, height);
     },
     slider: value => zoom(minZoom * Math.exp(value / 100 * zoomRatio)),

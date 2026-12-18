@@ -1,7 +1,7 @@
 import { sliceGraph } from './model.js';
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
-export function createLayout(graph, focus = null) {
+export function createLayout(graph, focus = null, initialPositions = null) {
   const { ids, edges } = sliceGraph(graph, focus);
   const extent = 49 * Math.sqrt(ids.length);
   const local = focus !== null;
@@ -81,10 +81,33 @@ export function createLayout(graph, focus = null) {
       }
     }
   }
-  if (!local) {
+  if (!local && initialPositions) {
+    for (const p of nodes) {
+      [p.x, p.y, p.vx, p.vy] = initialPositions[p.rank];
+    }
+  } else if (!local) {
     for (let i = 0; i < 180; i++) step(Math.pow(.001, i / 180));
   }
   return { nodes, points, edges, step, focus };
+}
+
+export function createOverviewLayout(graph, previous) {
+  // 资产顺序和连线顺序都影响布局，同时也决定生长动画的顺序。
+  const topology = JSON.stringify([
+    graph.nodes.map(node => node.assetId),
+    graph.edges.map(({ a, b }) => [a, b]),
+  ]);
+  const positions = previous?.positions;
+  const reusable = previous?.topology === topology &&
+    Array.isArray(positions) && positions.length === graph.nodes.length &&
+    graph.nodes.every((_, index) => {
+      const point = positions[index];
+      return Array.isArray(point) && point.length === 4 && [...point].every(Number.isFinite);
+    });
+  const layout = createLayout(graph, null, reusable ? positions : null);
+  // 记录初始布局的副本，避免拖动节点污染下次数据刷新的布局。
+  const snapshot = { topology, positions: layout.nodes.map(({ x, y, vx, vy }) => [x, y, vx, vy]) };
+  return { layout, snapshot };
 }
 
 export function radius(degree, zoom) {
