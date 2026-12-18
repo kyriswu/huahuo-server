@@ -1,4 +1,5 @@
 import io
+import json
 import subprocess
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from engine import AudioError, Engine, MAX_SAMPLES, SAMPLE_RATE, decode
+from engine import AudioError, Engine, MAX_SAMPLES, SAMPLE_RATE, decode, log_enrollment_quality
 
 
 def wav(samples: np.ndarray) -> bytes:
@@ -47,11 +48,80 @@ class AudioTests(unittest.TestCase):
         engine = object.__new__(Engine)
         engine.dimension = 2
         samples = np.ones(10 * SAMPLE_RATE, dtype="<i2")
-        with patch("engine.voiced_samples", return_value=samples * 32767):
+        empty = np.empty(0, dtype="<i2")
+        with patch("engine.split_speech_frames", return_value=(samples * 32767, empty)):
             with self.assertRaisesRegex(AudioError, "^clipped_audio$"):
                 engine.extract(wav(samples), True)
         first, second = np.eye(2, dtype=np.float32)
-        with (patch("engine.voiced_samples", return_value=samples),
+        with (patch("engine.split_speech_frames", return_value=(samples, empty)),
               patch.object(engine, "_infer", side_effect=[first, first, second, second])):
             with self.assertRaisesRegex(AudioError, "^inconsistent_speaker$"):
                 engine.extract(wav(samples), True)
+
+    def test_low_snr_and_volume_are_logged_without_rejecting_enrollment(self):
+        engine = object.__new__(Engine)
+        engine.dimension = 2
+        speech = np.full(6 * SAMPLE_RATE, 100, dtype="<i2")
+        noise = np.full(6 * SAMPLE_RATE, 80, dtype="<i2")
+        vector = np.array([1.0, 0.0], dtype=np.float32)
+        with (patch("engine.split_speech_frames", return_value=(speech, noise)),
+              patch.object(engine, "_infer", return_value=vector),
+              self.assertLogs("uvicorn.error", level="INFO") as logs):
+            result = engine.extract(wav(np.concatenate((speech, noise))), True,
+                                    app_sample=True, trace_id="fixture-trace")
+        self.assertEqual(result.vector, [1.0, 0.0])
+        self.assertEqual(result.speech_ms, 6000)
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(json.loads(logs.records[0].getMessage()), {
+            "event": "voiceprint.enrollment.quality", "traceId": "fixture-trace",
+            "appSample": True, "durationMs": 12000, "speechMs": 6000,
+            "nonSpeechMs": 6000, "snrDb": -2.5, "speechRmsDbfs": -50.31,
+        })
+
+    def test_snr_needs_half_a_second_of_non_speech(self):
+        speech = np.full(10 * SAMPLE_RATE, 3276, dtype="<i2")
+        with self.assertLogs("uvicorn.error", level="INFO") as logs:
+            log_enrollment_quality(10480, speech, np.zeros(7680, dtype="<i2"), True, None)
+            log_enrollment_quality(10500, speech, np.zeros(8000, dtype="<i2"), True, None)
+            log_enrollment_quality(10000, np.empty(0, dtype="<i2"), speech, True, None)
+        short, enough, silent = (json.loads(record.getMessage()) for record in logs.records)
+        self.assertIsNone(short["snrDb"])
+        self.assertEqual(short["speechRmsDbfs"], -20.0)
+        self.assertGreater(enough["snrDb"], 60)
+        self.assertIsNone(silent["snrDb"])
+        self.assertIsNone(silent["speechRmsDbfs"])
+
+    def test_app_sample_duration_rejected_before_embedding_keeps_internal_limit(self):
+        engine = object.__new__(Engine)
+        engine.dimension = 2
+        for duration in (9, 16):
+            speech = np.full(duration * SAMPLE_RATE, 3000, dtype="<i2")
+            with (self.subTest(duration=duration),
+                  patch("engine.split_speech_frames", return_value=(speech, np.empty(0, dtype="<i2"))),
+                  patch.object(engine, "_infer", return_value=np.array([1.0, 0.0], dtype=np.float32)) as infer,
+                  self.assertLogs("uvicorn.error", level="INFO") as logs):
+                with self.assertRaisesRegex(AudioError, "^invalid_duration$"):
+                    engine.extract(wav(speech), True, app_sample=True)
+                infer.assert_not_called()
+                self.assertEqual(json.loads(logs.records[0].getMessage())["durationMs"], duration * 1000)
+                if duration == 16:
+                    self.assertEqual(engine.extract(wav(speech), True).vector, [1.0, 0.0])
+
+    def test_recognition_does_not_record_enrollment_quality(self):
+        engine = object.__new__(Engine)
+        engine.dimension = 2
+        speech = np.full(3 * SAMPLE_RATE, 100, dtype="<i2")
+        with (patch("engine.split_speech_frames", return_value=(speech, np.empty(0, dtype="<i2"))),
+              patch.object(engine, "_infer", return_value=np.array([1.0, 0.0], dtype=np.float32)),
+              patch("engine.log_enrollment_quality") as log):
+            self.assertEqual(engine.extract(wav(speech)).vector, [1.0, 0.0])
+        log.assert_not_called()
+
+    def test_telemetry_failure_does_not_block_a_valid_enrollment(self):
+        engine = object.__new__(Engine)
+        engine.dimension = 2
+        speech = np.full(10 * SAMPLE_RATE, 3000, dtype="<i2")
+        with (patch("engine.split_speech_frames", return_value=(speech, np.empty(0, dtype="<i2"))),
+              patch.object(engine, "_infer", return_value=np.array([1.0, 0.0], dtype=np.float32)),
+              patch("engine.log_enrollment_quality", side_effect=OSError("log unavailable"))):
+            self.assertEqual(engine.extract(wav(speech), True, app_sample=True).vector, [1.0, 0.0])

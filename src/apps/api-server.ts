@@ -13,6 +13,8 @@ import { registerMembershipRoutes } from '../modules/membership-redemption/route
 import { RecorderMembershipRedemption } from '../modules/membership-redemption/service.js';
 import { StorageService } from '../modules/storage/service.js';
 import { DigitalTwin } from '../modules/digital-twin/service.js';
+import { createJevService, type JevService } from '../modules/jev/service.js';
+import type { VerifyJevWorkload } from '../modules/jev/internal-routes.js';
 import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
@@ -56,10 +58,13 @@ import { registerVoiceprints } from '../modules/voiceprint/app-routes.js';
 import { Voiceprints } from '../modules/voiceprint/people.js';
 import { VoiceprintService } from '../modules/voiceprint/service.js';
 declare module 'fastify' { interface FastifyInstance {
+ jev?: JevService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
+ jevFetch?: typeof fetch;
+ verifyJevWorkload?: VerifyJevWorkload;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  const dependencies=options.dependencies??createDependencies(options.config);
@@ -133,7 +138,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
- registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,assets,
+ const jev=createJevService(pool,options.config,dependencies,app.log,options.jevFetch);
+ app.decorate('jev',jev);
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
   chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
