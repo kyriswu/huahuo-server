@@ -1,40 +1,48 @@
 import './page.css';
 import template from './page.html?raw';
-import { makeDemo } from './model.js';
+import { createAppBridge } from '../app-bridge.js';
+import { createGraphApi } from './api.js';
+import { createGraphSession } from './session.js';
+import { buildGraph } from './model.js';
 import { createCanvas } from './canvas.js';
 
 const { document, history, location, clearTimeout, setTimeout } = globalThis;
 const element = id => document.getElementById(id);
 
-function text(tag, value) {
-  const item = document.createElement(tag);
-  item.textContent = value;
-  return item;
-}
-
-function assetRow(asset, open, excerpt = '') {
+function assetRow(asset, open) {
   const row = document.createElement('button');
   row.className = 'row';
   const copy = document.createElement('span');
   copy.className = 'copy';
-  copy.append(text('span', asset.title));
-  if (excerpt) copy.append(text('small', excerpt));
+  copy.textContent = asset.title;
   row.append(copy);
   row.onclick = open;
   return row;
 }
 
-export function renderGraph() {
+export async function renderGraph() {
+  let mock;
+  if (import.meta.env.DEV) {
+    const mode = new globalThis.URLSearchParams(location.search).get('mock');
+    if (mode && mode !== '0' && mode !== 'false') {
+      const { installMock } = await import('./mock.js');
+      mock = installMock(mode);
+    }
+  }
+
   document.body.innerHTML = template;
-  const graph = makeDemo();
-  const { nodes, neighbors } = graph;
+  const bridge = createAppBridge();
+  const api = createGraphApi({ callApp: bridge.callApp, fetch: mock?.fetch });
+  const session = createGraphSession(api, bridge, { present, snapshot, busy, waiting, notice, error });
   const play = element('play'), slider = element('zoom'), percent = element('percent');
   const finder = element('finder'), query = element('query'), results = element('results');
-  const sheet = element('sheet'), details = element('details');
-  let focus = null, selected = null, tooltipTimer;
-  const trail = [];
+  const sheet = element('sheet'), details = element('details'), more = element('more');
+  const open = element('open'), focus = element('focus'), back = element('back');
+  const canvas = element('graph'), status = element('status'), retry = element('retry');
+  let view, nodes = [], center = null, selected = null, tooltipTimer, noticeTimer;
+  element('simulation').hidden = !mock;
 
-  const view = createCanvas(element('graph'), graph, {
+  const events = {
     stats({ count, links }) {
       const value = count + ' 份资产 · ' + links + ' 条关系';
       if (element('stats').textContent !== value) element('stats').textContent = value;
@@ -55,78 +63,117 @@ export function renderGraph() {
       }
     },
     tap(point, edge) {
-      if (point || edge) {
-        view.finish();
-        select(null);
-        showDetails(point ? point.id : edge);
-      } else select(null);
+      if (point || edge) view.finish();
+      select(point?.id ?? null);
+      if (edge) {
+        details.replaceChildren(...[edge.a, edge.b].map(id => assetRow(nodes[id], () => {
+          sheet.close();
+          select(id);
+        })));
+        sheet.showModal();
+      }
     },
-  });
+  };
 
-  function select(id) {
+  function select(id, locate = false) {
     selected = id;
-    view.select(id, id !== null);
+    view?.select(id, locate);
     element('selection').hidden = id === null;
     element('inspect').textContent = nodes[id]?.title ?? '';
-    element('focus').hidden = id === focus;
+    focus.hidden = id === center;
+    percent.hidden = true;
   }
 
-  function showGraph(id) {
-    if (sheet.open) sheet.close();
-    focus = id;
+  function notice(message = '', again) {
+    clearTimeout(noticeTimer);
+    element('notice').hidden = !message;
+    element('note').textContent = message;
+    element('again').hidden = !again;
+    element('again').onclick = again ?? null;
+    if (message) noticeTimer = setTimeout(() => notice(), again ? 6000 : 3000);
+  }
+
+  function busy(loading) {
+    if (loading) notice();
+    element('stage').setAttribute('aria-busy', String(loading));
+    more.disabled = loading;
+    retry.disabled = loading;
+  }
+
+  function waiting(pending) {
+    open.disabled = pending;
+    open.textContent = pending ? '等待返回…' : '打开原件';
+  }
+
+  function snapshot() {
+    return { camera: view?.snapshot(), selectedId: nodes[selected]?.assetId };
+  }
+
+  function reset(hasGraph, local = false) {
+    view?.destroy();
+    view = null;
+    nodes = [];
+    center = null;
     select(null);
-    view.show(id);
-    element('scope').textContent = nodes[id]?.title ?? '全图';
-    element('all').hidden = id === null;
+    notice();
+    finder.close();
+    sheet.close();
+    query.value = '';
+    results.replaceChildren();
+    details.replaceChildren();
+    element('matches').textContent = '';
+    element('scope').textContent = '概览';
+    element('stats').textContent = '';
+    events.play(false, true);
+    element('all').hidden = !local;
+    back.setAttribute('aria-label', local ? '返回概览' : '返回');
+    document.querySelector('#atlas h1').textContent = local ? '直接关联' : '知识图谱';
+    document.querySelector('#atlas .summary').hidden = !hasGraph;
+    document.querySelector('#atlas footer').hidden = !hasGraph;
+    canvas.hidden = play.hidden = element('search').hidden = !hasGraph;
+    status.hidden = hasGraph;
+    retry.onclick = null;
   }
 
-  function showDetails(item) {
-    if (!sheet.open) trail.length = 0;
-    trail.push(item);
-    element('previous').hidden = trail.length === 1;
-    const isAsset = typeof item === 'number';
-    element('kind').textContent = isAsset ? '资产详情' : '关联详情';
-    const title = text('h2', isAsset ? nodes[item].title : '直接关联');
-    title.id = 'sheet-title';
-    details.replaceChildren(title);
-    const row = id => assetRow(nodes[id], () => showDetails(id));
-    if (isAsset) {
-      details.append(text('p', nodes[item].excerpt));
-      const button = text('button', item === focus ? '看全图' : '只看关联');
-      button.className = 'primary';
-      button.onclick = () => showGraph(item === focus ? null : item);
-      details.append(button);
-      const related = neighbors[item];
-      details.append(text('h3', related.length ? '关联资产 · ' + related.length : '暂无关联资产'));
-      for (const id of related) details.append(row(id));
-    } else {
-      if (item.evidence) details.append(text('h3', '为什么相关'), text('p', item.evidence));
-      details.append(row(item.a), row(item.b));
+  function error(message, action, label = '重试') {
+    reset(false);
+    element('message').textContent = message;
+    retry.hidden = !action;
+    retry.textContent = label;
+    retry.onclick = action ?? null;
+  }
+
+  function present(page, focusAssetId, saved) {
+    if (!page.nodes.length) {
+      error('还没有资产', page.hasMore ? session.more : session.refresh, page.hasMore ? '下一页' : '刷新');
+      return;
     }
-    details.scrollTop = 0;
-    if (!sheet.open) sheet.showModal();
-  }
-
-  function previous() {
-    if (trail.length > 1) {
-      trail.pop();
-      showDetails(trail.pop());
-    } else sheet.close();
+    reset(true, !!focusAssetId);
+    // 与 App 相同，先按照创建时间回放，同一时刻用稳定的资产 ID 排序。
+    nodes = [...page.nodes].sort((a, b) =>
+      Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.assetId.localeCompare(b.assetId));
+    const indexOf = assetId => nodes.findIndex(node => node.assetId === assetId);
+    center = focusAssetId ? indexOf(focusAssetId) : null;
+    element('scope').textContent = nodes[center]?.title ?? '概览';
+    element('partial').hidden = !(page.nodesTruncated || page.edgesTruncated);
+    more.hidden = !page.hasMore;
+    more.textContent = focusAssetId ? '更多关联' : '下一页';
+    const graph = buildGraph({ nodes, edges: page.edges });
+    view = createCanvas(canvas, graph, events, center, saved?.camera);
+    const id = indexOf(saved?.selectedId);
+    if (id !== -1) select(id);
   }
 
   function find() {
     const term = query.value.trim().toLowerCase();
     const matches = document.createDocumentFragment();
     let count = 0;
-    for (const { id } of view.nodes) {
-      const node = nodes[id];
-      const pos = node.excerpt.toLowerCase().indexOf(term);
-      if (pos === -1 && !node.title.toLowerCase().includes(term)) continue;
-      const snippet = pos > 8 ? '…' + node.excerpt.slice(pos - 8) : node.excerpt;
+    for (const [id, node] of nodes.entries()) {
+      if (!node.title.toLowerCase().includes(term)) continue;
       matches.append(assetRow(node, () => {
         finder.close();
-        select(id);
-      }, snippet));
+        select(id, true);
+      }));
       count++;
     }
     element('matches').textContent = count ? '当前图谱 · ' + count + ' 份资产' : '当前图谱中没有匹配的资产';
@@ -146,9 +193,7 @@ export function renderGraph() {
     if (e.key === 'Enter' && !e.isComposing) results.firstElementChild?.click();
   };
   element('cancel').onclick = () => finder.close();
-  element('previous').onclick = previous;
   element('close').onclick = () => sheet.close();
-  sheet.oncancel = e => { e.preventDefault(); previous(); };
   for (const dialog of [sheet, finder]) {
     dialog.onclick = e => {
       const box = dialog.getBoundingClientRect();
@@ -156,20 +201,33 @@ export function renderGraph() {
           e.clientX < box.left || e.clientX > box.right)) dialog.close();
     };
   }
-
-  element('all').onclick = () => showGraph(null);
+  more.onclick = session.more;
+  element('refresh').onclick = session.refresh;
   element('clear').onclick = () => select(null);
-  element('inspect').onclick = () => showDetails(selected);
-  element('focus').onclick = () => showGraph(selected);
+  focus.onclick = () => session.focus(nodes[selected]?.assetId);
+  open.onclick = () => session.open(nodes[selected]?.assetId);
   element('fit').onclick = () => { select(null); view.fit(); };
   element('plus').onclick = () => view.change(1.3);
   element('minus').onclick = () => view.change(1 / 1.3);
   slider.oninput = () => view.slider(slider.valueAsNumber);
   play.onclick = () => { select(null); view.toggle(); };
-  element('back').onclick = () => {
-    if (selected !== null) select(null);
-    else if (focus !== null) showGraph(null);
+  back.onclick = () => {
+    if (center !== null) session.back();
+    else if (selected !== null) select(null);
     else if (history.length > 1) history.back();
     else location.assign('/');
   };
+
+  globalThis.addEventListener('pagehide', () => {
+    session.dispose();
+    mock?.dispose();
+    reset(false);
+    clearTimeout(tooltipTimer);
+    document.body.replaceChildren();
+  }, { once: true });
+  // 从浏览器往返缓存恢复也应重新核对当前账号。
+  globalThis.addEventListener('pageshow', event => {
+    if (event.persisted) location.reload();
+  });
+  await session.refresh();
 }

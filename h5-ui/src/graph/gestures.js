@@ -95,9 +95,15 @@ export function bindGestures(canvas, view) {
     tap = null;
   };
   canvas.onpointerleave = () => { if (!pointers.size) view.hover(null); };
-  canvas.addEventListener('wheel', event => {
+  function wheel(event) {
     event.preventDefault();
     const { x, y } = coords(event);
     view.zoom(view.scale * Math.exp(-event.deltaY * .002), x, y);
-  }, { passive: false });
+  }
+  canvas.addEventListener('wheel', wheel, { passive: false });
+  return () => {
+    canvas.removeEventListener('wheel', wheel);
+    canvas.onpointerdown = canvas.onpointermove = canvas.onpointerleave = null;
+    canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = canvas.onclick = null;
+  };
 }
