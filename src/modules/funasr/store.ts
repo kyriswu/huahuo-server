@@ -10,8 +10,11 @@ import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, hash, linkExtractionKind, newTaskMaxAttempts, terminal, type TaskRow } from '../tasks/model.js';
 import { enqueueRecordingOutline } from './recording-outline.js';
 import { advanceContentAssetMetadataRevision } from '../content-assets/content-cursor.js';
-import { audioSpeakerNumbers, replaceAudioTranscriptSql, type StoredTranscript } from './transcript-data.js';
+import { audioSpeakerNumbers, persistAudioTranscript, replaceAudioTranscriptSql, type StoredTranscript } from './transcript-data.js';
 import type { SpeakerLink, VoiceprintTranscript } from '../voiceprint/association.js';
+import { speakerClips } from '../voiceprint/audio-clips.js';
+import { enqueueVoiceprintMatch } from '../voiceprint/match-jobs.js';
+import { hasVoiceprintCandidates } from '../voiceprint/model.js';
 
 export type ChatMediaKind = 'audio' | 'video';
 type JobSource = { link_task_id: null; chat_media_kind: null; asset_id: string; raw_revision_id: string }
@@ -34,6 +37,27 @@ export const assetInput = (job: FunAsrJob & {asset_id:string}): AudioTranscripti
 
 type MatchInput = VoiceprintTranscript & { clips: import('../voiceprint/audio-clips.js').SpeakerClip[] | null;
   offset: number; retries: number[] };
+type NamedSpeakerLink = SpeakerLink & { displayName: string };
+
+function applySpeakerMatches(transcript: StoredTranscript, matches: readonly NamedSpeakerLink[], nameSegments = true) {
+  const associations = new Map(matches.map(match => [match.speakerId, match]));
+  for (const speaker of transcript.speakers ?? []) {
+    const match = associations.get(speaker.speakerId);
+    if (match) speaker.personId = match.personId;
+  }
+  let named = false;
+  if (nameSegments) {
+    for (const segment of transcript.segments) {
+      const match = segment.speakerId && associations.get(segment.speakerId);
+      if (match && !segment.speakerName) {
+        segment.speakerName = match.displayName;
+        named = true;
+      }
+    }
+  }
+  if (named) transcript.speakerNumbers = Object.fromEntries(audioSpeakerNumbers(transcript));
+  return named;
+}
 
 interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
 interface ChatTranscriptionInput { taskId: string; chatMediaKind: ChatMediaKind; resourceId: string }
@@ -111,7 +135,7 @@ interface AudioResource {
 }
 
 export class FunAsrStore {
-  constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService, private readonly associateVoiceprints = false) {}
+  constructor(private readonly pool: pg.Pool, readonly assets: ContentAssetService, private readonly voiceprintConsentVersion?: string) {}
 
   async cpuOnly(tx: pg.PoolClient, task: TaskRow): Promise<boolean> {
     if (!task.input_id) return false;
@@ -192,6 +216,7 @@ export class FunAsrStore {
           )))`, [job.link_task_id,userId,linkExtractionKind,job.resource_id,job.task_id]);
       if (!parent.rowCount) return;
     }
+    if (job.asset_id !== null && !job.asset_applied && !await this.isCurrent(tx, userId, job)) return;
     const { rows: [result] } = await tx.query<MatchInput>(`
       SELECT (j.transcript->>'durationSeconds')::double precision AS "durationSeconds",
         CASE WHEN j.voiceprint_clips IS NULL THEN j.transcript->'segments' END AS segments,
@@ -199,7 +224,7 @@ export class FunAsrStore {
       FROM funasr_jobs j JOIN users u ON u.id=$3 AND u.status='active' AND u.deleted_at IS NULL
       JOIN account_memberships membership ON membership.user_id=u.id AND membership.voiceprint_enabled
       WHERE j.task_id=$1 AND j.event_id=$2 AND j.transcript IS NOT NULL
-        AND (j.link_task_id IS NOT NULL OR EXISTS (
+        AND (j.link_task_id IS NOT NULL OR NOT j.asset_applied OR EXISTS (
           SELECT 1 FROM content_asset_audio_transcripts tr JOIN content_assets a ON a.content_asset_id=tr.content_asset_id
           WHERE tr.transcription_id=j.task_id AND tr.resource_id=j.resource_id AND tr.content_asset_id=j.asset_id
             AND a.state='active' AND a.processing_status='ready' AND a.user_id=u.id
@@ -207,7 +232,7 @@ export class FunAsrStore {
     return result;
   }
 
-  async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly (SpeakerLink & { displayName: string })[]) {
+  async associateSpeakers(tx: pg.PoolClient, userId: string, job: FunAsrJob, matches: readonly NamedSpeakerLink[]) {
     if (!matches.length || job.chat_media_kind !== null) return;
     if (job.link_task_id !== null) {
       await tx.query(`UPDATE funasr_jobs SET speaker_links=coalesce(speaker_links,'[]'::jsonb)||$3::jsonb
@@ -222,6 +247,13 @@ export class FunAsrStore {
         [job.task_id, job.event_id, JSON.stringify(matches.map(({ speakerId, personId }) => ({ speakerId, personId }))), userId]);
       return;
     }
+    if (!job.asset_applied) {
+      if (await this.isCurrent(tx, userId, job)) await tx.query(`UPDATE funasr_jobs
+        SET speaker_links=coalesce(speaker_links,'[]'::jsonb)||$3::jsonb WHERE task_id=$1 AND event_id=$2`,
+      [job.task_id, job.event_id, JSON.stringify(matches)]);
+      return;
+    }
+    // An already published transcript may still have matching work from the previous version.
     const { rows: [result] } = await tx.query<{
       transcript: StoredTranscript; asset_kind: string; content_asset_revision: string; content_asset_revision_id: string;
     }>(`
@@ -232,26 +264,45 @@ export class FunAsrStore {
         AND tr.transcription_id=$3 AND tr.resource_id=$4 FOR UPDATE OF a,tr`, [job.asset_id, userId, job.task_id, job.resource_id]);
     if (!result?.transcript.speakers) return;
     const { transcript } = result;
-    const associations = new Map(matches.map(match => [match.speakerId, match]));
-    for (const speaker of result.transcript.speakers) {
-      const match = associations.get(speaker.speakerId);
-      if (match) speaker.personId = match.personId;
-    }
-    let named = false;
-    if (result.asset_kind === 'audio') {
-      for (const segment of transcript.segments) {
-        const match = segment.speakerId && associations.get(segment.speakerId);
-        if (match && !segment.speakerName) {
-          segment.speakerName = match.displayName;
-          named = true;
-        }
-      }
-    }
-    if (named) transcript.speakerNumbers = Object.fromEntries(audioSpeakerNumbers(transcript));
+    const named = applySpeakerMatches(transcript, matches, result.asset_kind === 'audio');
     await tx.query(`UPDATE content_asset_audio_transcripts SET transcript=$4::jsonb
       WHERE content_asset_id=$1 AND transcription_id=$2 AND resource_id=$3`,
     [job.asset_id, job.task_id, job.resource_id, JSON.stringify(transcript)]);
     if (named) await advanceContentAssetMetadataRevision(tx, userId, job.asset_id, result);
+  }
+
+  private async taskScope(tx: pg.PoolClient, task: TaskRow): Promise<TaskScope> {
+    const scope: TaskScope = {userId:task.user_id!,traceId:task.trace_id};
+    if (!task.input_id) return scope;
+    const {rows:[input]} = await tx.query<{body:string}>(
+      'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,scope.userId]);
+    if (!input) return scope;
+    const {sessionId,authMethod} = JSON.parse(input.body) as Partial<TaskScope>;
+    return {...scope,sessionId,authMethod};
+  }
+
+  private async enqueueRecorderOutline(tx: pg.PoolClient, scope: TaskScope, assetId: string) {
+    const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
+      FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
+      WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.source_kind='recorder_card'`,[assetId,scope.userId])).rows[0];
+    if (source) await enqueueRecordingOutline(tx,scope,assetId,source.revision);
+  }
+
+  /** The caller has locked the ASR and matching tasks and settled the matching round. */
+  async publishVoiceprintTranscript(tx: pg.PoolClient, task: TaskRow, job: FunAsrJob & {asset_id: string}) {
+    const { rows: [saved] } = await tx.query<{ transcript: StoredTranscript; speaker_links: NamedSpeakerLink[] | null }>(`
+      SELECT transcript,speaker_links FROM funasr_jobs WHERE task_id=$1 AND NOT asset_applied AND transcript IS NOT NULL`, [job.task_id]);
+    if (!saved) return false;
+    const { transcript } = saved;
+    const scope = await this.taskScope(tx, task);
+    if (!await this.assets.finishAudioTranscription(tx, scope, {...assetInput(job), text: transcript.text})) return false;
+    // Only the confirmed matches from this round may supply identities; keep the raw receipt intact.
+    transcript.speakers = transcript.speakers?.map(({speakerId}) => ({speakerId}));
+    applySpeakerMatches(transcript, saved.speaker_links ?? []);
+    await persistAudioTranscript(tx, {assetId:job.asset_id,resourceId:job.resource_id,transcriptionId:job.task_id,transcript});
+    await tx.query('UPDATE funasr_jobs SET asset_applied=true WHERE task_id=$1', [job.task_id]);
+    await this.enqueueRecorderOutline(tx,scope,job.asset_id);
+    return true;
   }
 
   async receive(submissionId: string, receipt: FunAsrEvent) {
@@ -314,44 +365,39 @@ export class FunAsrStore {
         milliseconds(receipt.result?.durationSeconds), milliseconds(receipt.result?.processingSeconds)]);
       return true;
     }
-    let scope: TaskScope = {userId:task.user_id!,traceId:task.trace_id};
-    if (job.link_task_id === null && task.input_id) {
-      const {rows:[input]} = await tx.query<{body:string}>(
-        'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,scope.userId]);
-      if (input) {
-        const {sessionId,authMethod} = JSON.parse(input.body) as Partial<TaskScope>;
-        scope = {...scope,sessionId,authMethod};
-      }
-    }
-    const applied = job.link_task_id !== null ? await this.isCurrent(tx,task.user_id!,job)
-      : await this.assets.finishAudioTranscription(tx, scope,
+    const scope = await this.taskScope(tx, task);
+    const clips = !cancelled && transcript && this.voiceprintConsentVersion
+      && await hasVoiceprintCandidates(tx, scope.userId, this.voiceprintConsentVersion)
+      ? speakerClips(transcript.segments, transcript.durationSeconds) : [];
+    const currentLink = job.link_task_id !== null && await this.isCurrent(tx,scope.userId,job);
+    const awaitingVoiceprints = clips.length > 0
+      && (job.link_task_id !== null ? currentLink : await this.isCurrent(tx,scope.userId,job))
+      && await enqueueVoiceprintMatch(tx, task);
+    const applied = job.link_task_id !== null ? currentLink : awaitingVoiceprints
+      || await this.assets.finishAudioTranscription(tx, scope,
         { ...assetInput(job), text: cancelled ? null : transcript?.text ?? null });
     const saved = applied && !cancelled ? transcript : null;
     const receiptError = job.link_task_id !== null && (!applied || cancelled) ? 'FUNASR_ASSET_SUPERSEDED' : error;
     // Send the large JSON once. The original receipt and the editable asset must remain independent.
     const speakerIds = saved?.speakers.map(speaker => speaker.speakerId) ?? [];
-    const hideIdentities = this.associateVoiceprints && saved?.speakers.some(speaker => speaker.personId || speaker.displayName);
+    const hideIdentities = this.voiceprintConsentVersion && saved?.speakers.some(speaker => speaker.personId || speaker.displayName);
     await tx.query(`WITH receipt AS (
       UPDATE funasr_jobs SET remote_task_id=$2,event_id=$3,event_hash=$4,delivery=$5,
         transcript=$6,error_code=$7,asset_applied=$8,segment_count=$9,speaker_ids=$10,
-        receipt_audio_ms=$12,receipt_processing_ms=$13 WHERE task_id=$1
+        receipt_audio_ms=$12,receipt_processing_ms=$13,voiceprint_clips=$14 WHERE task_id=$1
       RETURNING task_id,asset_id,resource_id,segment_count,transcript
     )
     INSERT INTO content_asset_audio_transcripts(content_asset_id,resource_id,transcription_id,segment_count,content_revision,transcript)
     SELECT asset_id,resource_id,task_id,segment_count,0,
       CASE WHEN $11::jsonb IS NULL THEN transcript ELSE jsonb_set(transcript,'{speakers}',$11) END
-    FROM receipt WHERE asset_id IS NOT NULL AND transcript IS NOT NULL
+    FROM receipt WHERE asset_id IS NOT NULL AND transcript IS NOT NULL AND $8::boolean
     ${replaceAudioTranscriptSql}`,
     [job.task_id, receipt.taskId, receipt.eventId, digest, delivery,
-      saved ? JSON.stringify(saved) : null, receiptError, job.link_task_id === null && applied, saved?.segments.length ?? null,
+      saved ? JSON.stringify(saved) : null, receiptError, job.link_task_id === null && applied && !awaitingVoiceprints, saved?.segments.length ?? null,
       speakerIds, hideIdentities ? JSON.stringify(speakerIds.map(speakerId => ({ speakerId }))) : null,
-      milliseconds(receipt.result?.durationSeconds), milliseconds(receipt.result?.processingSeconds)]);
-    if (saved && job.link_task_id === null) {
-      const source = (await tx.query<{ revision: string }>(`SELECT p.part_revision_id AS revision
-        FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
-        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.source_kind='recorder_card'`,[job.asset_id,task.user_id])).rows[0];
-      if (source) await enqueueRecordingOutline(tx,scope,job.asset_id,source.revision);
-    }
+      milliseconds(receipt.result?.durationSeconds), milliseconds(receipt.result?.processingSeconds),
+      awaitingVoiceprints ? JSON.stringify(clips) : null]);
+    if (saved && job.link_task_id === null && !awaitingVoiceprints) await this.enqueueRecorderOutline(tx,scope,job.asset_id);
     return true;
   }
 }

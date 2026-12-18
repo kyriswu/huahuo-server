@@ -1,3 +1,9 @@
+## 声纹匹配结算后发布逐字稿（2026-12-18）
+
+以 `origin/test@ff57143` 为起始基线，复用 `voiceprint.match-transcript` 与 ASR 原任务续跑，收到转写回执后继续保持资产处理中。存在候选与独讲片段时，整轮匹配预算为 60 秒，匹配结束、部分识别或零命中均按已确认结果发布逐字稿，无候选与短音频直接发布。超时使匹配尝试失权，迟到结果不能覆盖正式逐字稿。无需数据库迁移。[验收与发布流程](acceptance/voiceprint-milvus.md#匹配结算与逐字稿发布2026-12-18) · [契约](contract-compatibility.md#声纹匹配结算与音频详情2026-12-18)。
+
+同步 `origin/test@142a236` 后，完整构建、类型检查、Lint、1,785 项单元及契约测试通过。真实隔离 PostgreSQL/Redis 的 FunASR 工作流 60 项通过，声纹专项 28 项通过，模型、向量存储、云算力及 OSS 使用替身。验证正常命中、全部未命中、空名单、语音不足、排队超时、部分命中超时、迟到结果、ACK 故障、录音卡和视频状态及链接子任务收尾。App 源码已只读复核，实际模型识别准确率和真机展示另行验证，未执行部署。
+
 ## JevModel provider（2026-12-18）
 
 通过现有 Jev 客户端接入 JevModel System One，按配置选择 provider，仅 JevModel 支持密钥列表轮询。增加 noul 的可选 true/false criteria，知识图谱按新 provider 的 8 题上限在 Worker 分批审核。真实示例的 `jev-1.16.0` 请求返回 402，切换本地配置至 `jev-1.14.0` 后三个密钥各发送一次，均返回 200 并通过客户端数据校验。[设计](jev-lib-design.md)与[验收](acceptance/jev.md)。

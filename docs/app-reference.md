@@ -1,3 +1,15 @@
+## 声纹匹配结算与音频详情（2026-12-18）
+
+只读核对本地 App `9788b977822bdb7d0fca5346e097a1f1b8a540a3`，工作树有聊天页面和相关测试的并行修改。
+
+| 文件 | 当前行为 | SHA-256 |
+| --- | --- | --- |
+| `lib/features/home/data/cd_content_asset_repository.dart` | 解析资产列表与详情的 `contentStatus`、音频 `processing.stage`，以及可空的 `speakerName` 和 `speakerNumber`。 | `8f863aa4e3375100c9aab364017361802992c0116a4b96627085c2abb3b4db58` |
+| `lib/features/home/presentation/cd_remote_asset_page.dart` | `_schedulePoll` 在 `generationStatus` 为 `processing` 时继续查询详情。当正文就绪且纲要独立处理时可显示逐字稿。 | `3c02612fb4af3addadd8625db0745b236d605a474a5f9ce9a5b3a6cc35be2838` |
+| `lib/features/home/presentation/cd_import_analysis/cd_import_analysis_transcript.dart` | 优先显示 `speakerName`，无名称时显示发言人编号，无编号时显示未知发言人。 | `e6addb56aade829b6b3688dc70487a78a0057c48eaf29daf81e2acd9ff50e361` |
+
+Server 保持匹配期间的 `processing` 和未发布逐字稿，结算后以原响应结构发布 `ready`。视频和录音卡继续使用现有 `transcribing` 阶段。实际 API 回归验证列表、详情、逐字稿和任务查询。本地 App 源码仅作只读参照，尚未执行真机联调。
+
 ## Jev 内部调用（2026-12-18）
 
 只读复核本地 App `535fcb2`，工作区干净。`lib` 未发现 Jev 或 TypeSafe 直连调用。[内部路由](../src/modules/jev/internal-routes.ts)仅供受信调用方使用，无客户端接线变动。

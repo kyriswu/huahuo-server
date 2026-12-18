@@ -154,7 +154,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 `GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文 `text`、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功校对保存推进一次。
 
-首次转写成功即可读取正文。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
+首次转写成功后发布正文。开启自动声纹且需要匹配时，待整轮匹配结算（60 秒预算，包含排队和重试）再发布逐字稿与已确认姓名。未命中的说话人保留原编号。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
 ## 资产分类
 
@@ -173,7 +173,7 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 | `ready` | 资产所需的内容已就绪。 |
 | `failed` | 后台任务处理资产内容失败。 |
 
-保存非空原文或成功导入纯文本／Markdown 后进入 `ready`。启用 FunASR 时，创建类型为 `audio`、原文为空且只关联一份 `usage: "original"` 原始音频 Resource 的资产会同时创建转写任务并进入 `processing`。未提交转写的空白资产为 `draft`。排队、等待 GPU、转写和结果查询兜底期间保持 `processing`。转写成功时原文与 `ready` 在同一事务保存，任务最终失败时写入 `failed`。 [回调与查询兜底](runbooks/funasr-compute.md#异步转写接口与长音频)
+保存非空原文或成功导入纯文本／Markdown 后进入 `ready`。启用 FunASR 时，创建类型为 `audio`、原文为空且只关联一份 `usage: "original"` 原始音频 Resource 的资产会同时创建转写任务并进入 `processing`。未提交转写的空白资产为 `draft`。排队、等待 GPU、转写、结果查询兜底和声纹匹配期间保持 `processing`。转写可发布时原文与 `ready` 在同一事务保存，声纹未命中或超时仍可发布，转写最终失败时写入 `failed`。 [回调与查询兜底](runbooks/funasr-compute.md#异步转写接口与长音频)
 
 仅修改标题或移动文件夹会保留正在进行的转写。手动保存原文、更换原始音频或软删除会使待写回的转写失效，避免迟到结果覆盖现有内容。搜索索引独立管理任务状态。 [接口对照](contract-compatibility.md#p06-个人资产文件夹检索与图谱)
 

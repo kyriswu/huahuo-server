@@ -83,12 +83,12 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
   const capacity = compute ? { compute, ackFallback: pools.audio, reportGpu, gpuCache } : pools.audio;
   const voice = config.voiceprint && createVoiceprints(config.voiceprint, pool);
   const association = voice && config.voiceprint?.asrEnabled ? new VoiceprintAssociation(voice.matching) : undefined;
-  const store = new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config), config.voiceprint?.asrEnabled);
+  const store = new FunAsrStore(pool, new ContentAssetService(pool, config.appTokenSecret ?? '', config),
+    config.voiceprint?.asrEnabled ? config.voiceprint.consentVersion : undefined);
   const storageBucket = config.storageAliyunOss?.bucket ?? config.storageS3?.bucket;
   const asr = settings && capacity ? new FunAsrJobs(pool, settings, capacity,
     new FunAsrClient({ apiToken: settings.apiToken, uploadTimeoutMs: settings.uploadTimeoutMs, strictTaskNotFound: Boolean(pools.audio) }),
-    storage, config.storageDriver, storageBucket, store, billing,
-    Boolean(association), logger) : undefined;
+    storage, config.storageDriver, storageBucket, store, billing, logger) : undefined;
   const enroll = voice && config.storageAliyunOss &&
     new VoiceprintJobs(pool, storage, config.storageAliyunOss.bucket, voice, config.voiceprint!.consentVersion);
   const match = new VoiceprintMatchJobs(pool, store, storage, config.storageDriver, storageBucket, association);

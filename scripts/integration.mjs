@@ -211,7 +211,7 @@ try {
       : ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
       : voiceprintFixture || process.argv.includes('--voiceprint')
-      ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts',
+      ? ['exec', 'vitest', 'run', 'tests/integration/voiceprint-app.test.ts', 'tests/integration/funasr-workflow.test.ts', 'tests/integration/link-media-asr.test.ts',
         '--exclude', '**/.local/**', '-t', 'voiceprint']
       : photoFixture
       ? ['exec', 'vitest', 'run', 'tests/integration/document-extraction.test.ts', '-t', 'reads an uploaded image through the real local Docling service']

@@ -22,6 +22,7 @@ import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js'
 import * as mediaDownload from '../../src/modules/tasks/video-download.js';
 import * as voiceprintMatching from '../../src/modules/voiceprint/matching.js';
 import * as voiceprintAudio from '../../src/modules/voiceprint/audio-clips.js';
+import { voiceprintMatchTimeoutMs } from '../../src/modules/voiceprint/model.js';
 import { VoiceprintRoster } from '../../src/modules/voiceprint/roster.js';
 import type { Template } from '../../src/integrations/voiceprint/store.js';
 import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrations/voiceprint/connection.js';
@@ -171,6 +172,7 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     submitted: 0, resultRequests: [] as number[], acked: [] as unknown[], invalidCallback: 0, callback: 0,
     acceptanceAt: 0, callbackAt: 0,
   };
+  const controls = { ackAvailable: true };
   let callbackUrl: string | undefined;
   async function deliver(valid = true) {
     if (!callbackUrl) throw new Error('FUNASR_CALLBACK_URL_REQUIRED');
@@ -209,11 +211,12 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     }
     if (request.method === 'POST' && request.url === `/v1/tasks/${taskId}/ack`) {
       calls.acked.push(JSON.parse((await raw(request)).toString('utf8')));
+      if (!controls.ackAvailable) return json(response, 503, { detail: 'Fixture ACK outage' });
       return json(response, 200, { task_id: taskId, event_id: eventId, acknowledged: true, consumed_by: 'ack' });
     }
     throw new Error('UNEXPECTED_FUNASR_REQUEST:' + request.method + ':' + request.url);
   };
-  return { ...await listenFunAsr(handle), calls, deliver, eventId, originalText };
+  return { ...await listenFunAsr(handle), calls, controls, deliver, eventId, originalText };
 }
 
 function fakeAckNodePool(initial: AckNodePoolSize) {
@@ -586,7 +589,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     const detail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(detail.statusCode, detail.body).toBe(200);
     expect(detail.json().data).toMatchObject({
-      assetKind: 'audio', contentStatus: 'ready', resourceRefs: [{ resourceId, usage: 'original' }],
+      assetKind: 'audio', contentStatus: 'ready', resourceRefs: options.video
+        ? [{usage:'source-video'},{resourceId,usage:'original'}] : [{resourceId,usage:'original'}],
       content: {
         text: expect.any(String), format: 'text', resources: [{ resourceId, mimeType: 'audio/wav', usage: 'original' }],
         transcription: { transcriptionId: taskId, contentRevision: expect.any(String), durationMs: expect.any(Number), language: 'zh' },
@@ -651,6 +655,28 @@ async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     makeDue: (id = initial.taskId) => env.makeDue(id), state: (id = initial.taskId) => env.state(id),
     finish: (task = initial) => env.finish(task), waitForIdleRelease: () => env.waitForIdleRelease(initial.taskId),
   };
+}
+
+async function expectVoiceprintProcessing(scenario: Awaited<ReturnType<typeof startWorkflow>>) {
+  const { api, assetPath, headers, contentAssetId, taskId } = scenario;
+  const detail = await api.inject({ url: assetPath, headers });
+  expect(detail.statusCode, detail.body).toBe(200);
+  const data = detail.json().data;
+  expect(data.contentStatus).toBe('processing');
+  expect(data.content?.transcription ?? null).toBeNull();
+  expect(data.content?.text ?? null).toBeNull();
+  if (data.processing) expect(data.processing.stage).toBe('transcribing');
+  const list = await api.inject({ url: '/api/v1/content-assets', headers, query: { assetKind: 'audio' } });
+  expect(list.statusCode, list.body).toBe(200);
+  expect(list.json().data.items).toContainEqual(expect.objectContaining({contentAssetId,contentStatus:'processing'}));
+  const transcript = await api.inject({ url: assetPath+'/transcription', headers });
+  expect(transcript.json().data).toMatchObject({contentStatus:'processing',transcriptionId:null,text:null});
+  expect((await api.inject({ url: assetPath+'/transcription/text', headers })).statusCode).toBe(404);
+  expect((await api.inject({ url: assetPath+'/parts/raw', headers })).json().data.contentMarkdown).toBe('');
+  const task = await api.inject({ url: '/api/v1/tasks/'+taskId, headers });
+  expect(task.statusCode, task.body).toBe(200);
+  expect(['running','waiting_external','reconciling']).toContain(task.json().data.task.state);
+  expect((await root.query('SELECT 1 FROM content_asset_audio_transcripts WHERE transcription_id=$1',[taskId])).rowCount).toBe(0);
 }
 
 describe('ASR Worker handover on the same Redis queue', () => {
@@ -1445,6 +1471,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         : { MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture' }),
     };
     let holdPut: (() => Promise<void>) | undefined;
+    let holdRecognition: (() => Promise<void>) | undefined;
     let busyMatches = 0;
     const matchOrder: string[] = [];
     const templates = new Map<string, Map<string, Template>>();
@@ -1460,6 +1487,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           modelId: 'fixture-192', vector: [1, ...Array<number>(191).fill(0)],
         });
         vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) => {
+          if (clip.type === '') await holdRecognition?.();
           if (clip.type === '' && delivery === 'poll') {
             const speaker = await clip.text();
             matchOrder.push(speaker);
@@ -1552,18 +1580,21 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
         await scenario.makeDue();
       }
-      if (!fixtureDir && delivery === 'poll') {
-        const match = voiceprintMatching.VoiceprintMatching.prototype.match;
-        const edited = vi.spyOn(voiceprintMatching.VoiceprintMatching.prototype, 'match')
-          .mockImplementationOnce(async function (this: voiceprintMatching.VoiceprintMatching, ...args) {
-            await root.query(`UPDATE content_asset_audio_transcripts
-              SET transcript=jsonb_set(transcript,'{segments,0,speakerName}','"手动姓名"') WHERE transcription_id=$1`,
-            [scenario.taskId]);
-            return match.apply(this, args);
-          });
-        cleanup.push(async () => { edited.mockRestore(); });
-      }
-      await scenario.finish();
+      if (!fixtureDir) {
+        let entered!: () => void, release!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        const barrier = new Promise<void>(resolve => { release = resolve; });
+        holdRecognition = () => { entered(); return barrier; };
+        const completion = scenario.finish();
+        try {
+          await Promise.race([started, completion.then(() => { throw new Error('VOICEPRINT_PUBLISHED_EARLY'); })]);
+          await expectVoiceprintProcessing(scenario);
+        } finally {
+          holdRecognition = undefined;
+          release();
+          await completion;
+        }
+      } else await scenario.finish();
       if (delivery === 'callback-during-finish') {
         expect(await lateCallback).toBe(204);
         expect(provider.calls.resultRequests).toHaveLength(1);
@@ -1584,7 +1615,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       const named = await root.query(`SELECT transcript->'segments'->0->>'speakerName' AS name,
         transcript->'segments'->1->>'speakerName' AS other FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
       [scenario.taskId]);
-      expect(named.rows[0]).toEqual({ name: !fixtureDir && delivery === 'poll' ? '手动姓名' : '芋圆', other: null });
+      expect(named.rows[0]).toEqual({ name: '芋圆', other: null });
       const rawReceipt = (await root.query("SELECT delivery,transcript->'speakers' AS speakers FROM funasr_jobs WHERE task_id=$1",
         [scenario.taskId])).rows[0];
       expect(rawReceipt).toEqual({ delivery: delivery === 'poll' ? 'poll' : 'callback', speakers: [
@@ -1629,6 +1660,126 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     }
     expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
   }, 60_000);
+
+  it.each(['unknown','empty-roster','short-audio','queued-timeout','partial-timeout','ack-outage'] as const)(
+    'publishes the transcript when voiceprint matching settles with %s', async mode => {
+      const voiceprintEnv = {
+        VOICEPRINT_BASE_URL: 'http://127.0.0.1:1', VOICEPRINT_API_TOKEN: 'voiceprint-fixture-token',
+        VOICEPRINT_THRESHOLD: '0.5', VOICEPRINT_MARGIN: '0.05', VOICEPRINT_ASR_ENABLED: 'true',
+        MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture',
+      };
+      const personId = randomUUID(), modelId = 'fixture-192';
+      const recognized: string[] = [];
+      let releaseLate!: () => void;
+      const blocked = new Promise<void>(resolve => { releaseLate = resolve; });
+      const create = voiceprintMatching.createVoiceprints;
+      const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation((config,pool) => {
+        const voiceprints = create(config,pool);
+        vi.spyOn(voiceprints.inference,'model').mockResolvedValue(modelId);
+        vi.spyOn(voiceprints.store,'candidates').mockImplementation(async (_user,model,refs) =>
+          refs.map(ref => ({personId:ref.personId,modelId:model,vector:[1,...Array<number>(191).fill(0)]})));
+        vi.spyOn(voiceprints.inference,'recognize').mockImplementation(async clip => {
+          const speaker = await clip.text();
+          recognized.push(speaker);
+          if (mode === 'partial-timeout') {
+            if (speaker === '5000') await blocked;
+            return {status:'matched',personId,score:0.9};
+          }
+          return {status:'unknown',personId:null,score:0.1};
+        });
+        return voiceprints;
+      });
+      const decode = vi.spyOn(voiceprintAudio,'decodeVoiceprintClip').mockImplementation(async (_file,windows) =>
+        new Blob([String(windows[0]!.startMs)]));
+      cleanup.push(async () => { stub.mockRestore(); decode.mockRestore(); });
+
+      const video = mode === 'queued-timeout' ? Buffer.from('voiceprint-video-fixture') : undefined;
+      const sample = video ? Buffer.alloc(76,0x55) : audio;
+      if (video) {
+        const convert = vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (_source,destination) => {
+          await writeFile(destination,sample,{flag:'wx'});
+        });
+        cleanup.push(async () => { convert.mockRestore(); });
+      }
+      const provider = await fakeFunAsr(mode !== 'ack-outage',false,sample,[
+        {start_ms:0,end_ms:mode==='short-audio'?1000:4800,speaker_id:'speaker_0',text:firstSegment},
+        {start_ms:5000,end_ms:mode==='short-audio'?6000:10200,speaker_id:'speaker_1',text:secondSegment},
+      ]);
+      if (mode === 'ack-outage') provider.controls.ackAvailable = false;
+      const scenario = await startWorkflow(provider,undefined,{voiceprintEnv,video,taskCredits:1,assetIndexing:true});
+      const {taskId,userId,api,assetPath,headers,contentAssetId} = scenario;
+      await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+        VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
+        ON CONFLICT(user_id) DO UPDATE SET voiceprint_enabled=true`,[randomUUID(),userId]);
+      if (mode !== 'empty-roster') {
+        await root.query(`INSERT INTO voiceprint_people(user_id,person_id,is_self,display_name,consent_version,consented_at)
+          VALUES($1,$2,true,'我','v1',now())`,[userId,personId]);
+        await root.query(`INSERT INTO voiceprint_templates(template_id,user_id,person_id,model_id,state)
+          VALUES($1,$2,$3,$4,'active')`,[randomUUID(),userId,personId,modelId]);
+      }
+      if (mode === 'queued-timeout') await root.query("UPDATE voiceprint_dispatch SET resume_after='infinity' WHERE id=true");
+      if (mode === 'partial-timeout') {
+        const source = [randomUUID(),'sample.wav'].map(value => Buffer.from(value).toString('base64url')).join('.');
+        await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",[contentAssetId,source]);
+      }
+      const matching = async () => (await root.query(`SELECT id,state,error_code FROM tasks
+        WHERE kind='voiceprint.match-transcript' AND external_reference=$1`,[taskId])).rows[0];
+      const timeout = mode === 'queued-timeout' || mode === 'partial-timeout';
+      try {
+        if (timeout) {
+          await vi.waitFor(async () => {
+            await scenario.dispatchIfDue();
+            expect(await matching()).toMatchObject({state:mode==='queued-timeout'?'waiting_external':'running'});
+            if (mode === 'partial-timeout') expect(recognized).toEqual(['0','5000']);
+            // The ASR provider has been settled and its compute is free while the result remains gated.
+            expect((await root.query('SELECT finished_at,asset_applied FROM funasr_jobs WHERE task_id=$1',[taskId])).rows[0])
+              .toEqual({finished_at:expect.any(Date),asset_applied:false});
+          },{timeout:8000,interval:50});
+          await expectVoiceprintProcessing(scenario);
+          expect(await transcriptIndexIntents(userId)).toEqual([]);
+          await root.query(`UPDATE tasks SET created_at=clock_timestamp()-$2*interval '1 millisecond' WHERE id=$1`,
+            [(await matching()).id,voiceprintMatchTimeoutMs+1000]);
+          await scenario.makeDue();
+        } else if (mode === 'ack-outage') {
+          await vi.waitFor(async () => {
+            await scenario.dispatchIfDue();
+            expect(await matching()).toMatchObject({state:'succeeded'});
+            expect((await api.inject({url:assetPath,headers})).json().data.contentStatus).toBe('ready');
+            expect(await scenario.state()).toBe('waiting_external');
+          },{timeout:8000,interval:50});
+          provider.controls.ackAvailable = true;
+          await scenario.makeDue();
+        }
+        const revision = await scenario.finish();
+        const detail = (await api.inject({url:assetPath,headers})).json().data;
+        expect(detail.content.transcription.segments.map((s: {speakerNumber:number;speakerName:string|null}) =>
+          ({speakerNumber:s.speakerNumber,speakerName:s.speakerName}))).toEqual([
+          {speakerNumber:1,speakerName:mode==='partial-timeout'?'我':null},{speakerNumber:2,speakerName:null},
+        ]);
+        expect(await transcriptIndexIntents(userId)).toEqual([{source_revision:revision,state:'queued',intent_status:'pending'}]);
+        expect((await root.query('SELECT status FROM credit_reservations WHERE task_id=$1',[taskId])).rows)
+          .toEqual([{status:'committed'}]);
+        if (timeout) {
+          expect(await matching()).toMatchObject({state:'failed',error_code:'VOICEPRINT_MATCH_TIMEOUT'});
+          if (mode === 'partial-timeout') {
+            releaseLate();
+            await scenario.restartWorker();
+            const after = (await api.inject({url:assetPath,headers})).json().data;
+            expect(after.etag).toBe(detail.etag);
+            expect(after.content.transcription).toEqual(detail.content.transcription);
+            expect((await root.query('SELECT speaker_links FROM funasr_jobs WHERE task_id=$1',[taskId])).rows[0].speaker_links)
+              .toEqual([{speakerId:'speaker_0',personId,displayName:'我'}]);
+            expect((await root.query(`SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.recording-outline'`,[userId])).rowCount).toBe(1);
+          } else expect(recognized).toEqual([]);
+        } else if (mode==='unknown' || mode==='ack-outage') {
+          expect(await matching()).toMatchObject({state:'succeeded',error_code:null});
+          expect(recognized).toEqual(['0','5000']);
+        } else {
+          expect(await matching()).toBeUndefined();
+          expect(recognized).toEqual([]);
+        }
+      } finally { releaseLate(); }
+    },40_000);
 
   it('returns timed segments with speaker IDs on asset detail and keeps transcription reads text-only after edits', async () => {
     const scenario = await startWorkflow(await fakeFunAsr(true, false), undefined, { assetIndexing: true });
