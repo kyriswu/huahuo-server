@@ -36,7 +36,7 @@ export class LinkMediaJobs {
     this.billing = new BillingService(pool,config);
   }
 
-  async step(attempt: Attempt, resolve: Resolve, credits?: number) {
+  async step(attempt: Attempt, resolve: Resolve, credits?: number, waitForVoiceprint = false) {
     const id = attempt.task.id;
     let snapshot = (await this.pool.query<ResolvedLink>('SELECT platform,title,nodes FROM link_media_imports WHERE link_task_id=$1',[id])).rows[0];
     let fresh: ResolvedLink | undefined;
@@ -75,7 +75,7 @@ export class LinkMediaJobs {
         await tx.query(`UPDATE link_media_parts SET output_version=$2,output_bytes=$3,cleanup_after=now() WHERE resource_id=$1`,
           [part.resource_id,output.version,output.sizeBytes]);
         await enqueueLinkTranscription(tx,{userId:attempt.task.user_id!,traceId:attempt.task.trace_id},
-          {linkTaskId:id,resourceId:part.resource_id},credits,this.billing);
+          {linkTaskId:id,resourceId:part.resource_id},credits,this.billing,waitForVoiceprint);
       });
       return;
     }

@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261218-asset-list-keyword",
-  "baseRevision": "142a236e1ad952e3a3e650968037ec7dabde7289",
+  "id": "20261218-voiceprint-completion",
+  "baseRevision": "8f274ab3307df4ea942797b8a4f8fa552afb92bd",
   "services": [
+    "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261218-asset-list-keyword/verify-db.sql",
+    "verifySql": "scripts/release/changes/20261218-voiceprint-completion/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "列表在现有用户、资产、正文、标签和原文件关联的权限范围内只读查询，无表结构变更、迁移或回填。"
+      "reason": "沿用任务输入与原始回执字段；仅改变新转写任务的写入时点，无迁移或回填。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "只有 API 的资产列表查询增加可选 keyword，标题、原文件名、当前正文和本人关联标签任一命中即可。保留原有 name 查询和游标，未传搜索条件的请求保持原行为。无任务、配置或外部依赖变更。",
-    "steps": "核对 API 对现有表的读取权限，按既有预算仅滚动 api-server，核对部署回执、健康及鉴权入口。新客户端待 API 切换完成后再发送 keyword。",
-    "recovery": "失败时核实 API 镜像和实际流量，暂停发送 keyword，保留原有请求。按既有流程恢复上次成功 API 版本，不调整数据库和其余角色。"
+    "impact": "开启声纹匹配且拥有有效模板的新转写任务，在最多 60 秒内结算匹配并一次性发布逐字稿，未命中或匹配异常保留默认说话人编号。复用现有 API、回执和任务队列。",
+    "steps": "先滚动 Worker 并等待旧实例退出，再切换 API。仅由新版 API 受理且带等待匹配标记的转写任务进入延迟发布；旧任务沿用立即发布默认逐字稿的路径。无需停流。测试环境核实已开启声纹的转写和未命中回退。",
+    "recovery": "优先修复并向前发布。恢复旧镜像前暂停受影响的新请求并排空带标记且尚未发布正文的 ASR 任务；确认状态后按测试发布恢复流程恢复 Worker 和 API 镜像。数据库无需回退。"
   },
   "smoke": "authenticated"
 }

@@ -1,5 +1,11 @@
 # Server 契约与阶段记录
 
+## 声纹匹配结算与音频详情（2026-12-18）
+
+已开启声纹且存在已授权模板和可匹配片段时，资产列表、详情和转写查询继续返回 `contentStatus=processing`，录音卡与视频的 `processing.stage=transcribing`，普通音频的 `content` 为空。原文段落在整轮匹配结束或 60 秒预算到达后发布，`speakerName` 沿用可空字段，未命中时仍有原说话人编号。ASR 任务 `content-asset.transcribe` 在匹配结算前继续等待。全部未命中或声纹超时可正常成功，`VOICEPRINT_MATCH_TIMEOUT` 仅记录在内部匹配任务。现有路由、请求、响应、鉴权和状态枚举继续使用。
+
+已回读 Apifox 花火AI 主分支的资产创建、列表、详情、录音卡归档、处理重试、任务详情、声纹开关及链接导入查询共 8 个既有条目，更新完成时机说明。响应与示例、请求、鉴权和路径均原样保留。视频提交 `/api/v1/video-transcriptions`、转写读取 `/api/v1/content-assets/{contentAssetId}/transcription` 及 `/transcription/text`、原文分栏 `/parts/raw` 在该项目未定位到独立条目，本轮沿用现有代码契约并在资产详情说明发布时机。
+
 ## Jev 内部调用（2026-12-18）
 
 [内部评估接口](jev-lib-design.md)在 Fastify 解析阶段也将无效 JSON 和超限请求映射为 400 `JEV_INPUT_INVALID` 和 413 `JEV_INPUT_TOO_LARGE`，均返回 `retryable: false`。上游 429/529 对应既有 429 `JEV_RATE_LIMITED` / 503 `JEV_OVERLOADED`，均标记 `retryable: true`，有效的上游等待时间通过 HTTP Retry-After 返回。无工作负载验证器时服务专用路径不注册。公开接口与 App 契约未变。[验收证据](acceptance/jev.md)
