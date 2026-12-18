@@ -1,24 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-graph-dual-recall",
-  "baseRevision": "dba982845b1196178d392d2b9edebaf37e41d1af",
+  "id": "20261219-graph-fragment-selection",
+  "baseRevision": "7085fc69d4866f3719931d14fdc456feb0cfd5b1",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "worker"
   ],
   "database": {
-    "migrations": [
-      "0064_asset_graph_dual_recall.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261218-graph-dual-recall/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "增加可空的原文证据字段及空的有界片段索引表，现有资产和关联无需回填。"
-    },
-    "compatibilityEvidence": {
-      "test": "tests/integration/document-extraction.test.ts"
+      "reason": "只调整现有片段选择优先级。已有片段仍可正常匹配，后续来源更新自然采用新选择。"
     }
   },
   "configuration": {
@@ -39,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "图谱 Worker 采用完整短纲要或经校验的代表性证据，有限文本索引和一跳召回复用当前八个复判候选。新增可空列和空表，旧版本读写兼容。",
-    "steps": "先迁移及四角色验收，按标准流程滚动四个数据库角色。Agent 可独立发布，旧版抽取无代表证据时从现有原文短摘回退。使用测试合成资产验证关联与日志候选。",
-    "recovery": "迁移单事务失败可重试，回滚镜像时保留新增列及空表或已写入派生数据，原有边仍可读取。"
+    "impact": "图谱 Worker 在原48个片段内优先保留已有完整词语，其余按稳定哈希补足。API、Scheduler、Admin 和 H5 没有受影响的调用路径。",
+    "steps": "标准流程核对数据库账本、配置和运行就绪，仅滚动 Worker。在 test 使用已授权合成资产核对新旧召回及模型用量。",
+    "recovery": "新旧 Worker 使用相同索引键类型、表结构和任务格式，可以读取已有片段；如有问题按标准流程发布修正。"
   },
   "smoke": "authenticated"
 }
