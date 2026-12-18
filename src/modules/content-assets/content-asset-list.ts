@@ -3,6 +3,7 @@ import { photoGallerySql } from './photo-gallery.js';
 import type pg from 'pg';
 import MarkdownIt from 'markdown-it';
 import { DomainError } from '../identity/store.js';
+import { assetSourceReferenceKind, readAssetSourceKind } from '../../contracts/asset-source-kind.js';
 import { assetKinds, type AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
@@ -67,7 +68,7 @@ function listSourceRef(asset: ContentAssetListRow) {
   const id = asset.asset_kind === 'link'
     ? contentAssetSourceUrl(asset.source_id) ?? contentAssetSourceUrl(asset.legacy_link)
     : asset.source_id;
-  return id ? { kind: asset.source_kind, id } : null;
+  return id ? { kind: assetSourceReferenceKind(asset.source_kind,asset.asset_kind), id } : null;
 }
 
 /** Called after session authorization, on the same transaction connection. */
@@ -162,7 +163,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       contentAssetId: asset.content_asset_id, folderId: asset.active_folder_id, title: asset.title, state: asset.state,
       contentAssetRevisionId: asset.content_asset_revision_id, etag: asset.etag, contentCursor: asset.content_cursor,
       assetKind: asset.asset_kind, contentStatus: asset.processing_status,
-      sourceKind: asset.source_kind, sourceRef: listSourceRef(asset),
+      sourceKind: readAssetSourceKind(asset.source_kind,asset.asset_kind), sourceRef: listSourceRef(asset),
       createdAt: asset.created_at.toISOString(), updatedAt: asset.updated_at.toISOString(), preview: preview(asset.preview_markdown ?? ''),
     })),
     nextCursor: last?.has_more

@@ -134,7 +134,7 @@ export class ChatAttachments {
         await this.requireRef(tx, scope.userId, input.resourceId, attachmentDraft, referenceKey(input));
         return receipt(await this.resource(tx, scope.userId, input.resourceId));
       }
-      await this.claims.ensure(tx, scope, undefined, [input.resourceId]);
+      await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
       await assertThreadOpen(tx, scope, input.threadId);
       const row = await this.resource(tx, scope.userId, input.resourceId);
       const mediaKind = /\.(?:mp4|mov)$/iu.test(row.file_name) && videoMime.test(row.mime_type) ? 'video'

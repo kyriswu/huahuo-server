@@ -41,7 +41,7 @@ it('serializes duplicate submissions and retries while preserving the user’s r
   await expect(assets.submitVideoTranscription(scope,{videoResourceId,title:'改标题'},key)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
   const {contentAssetId,taskId} = receipt;
   const detail = await assets.getContentAsset(scope,contentAssetId);
-  expect(detail).toMatchObject({title:'source.mov',contentStatus:'processing',processing:{stage:'preparing_audio',taskId},
+  expect(detail).toMatchObject({title:'source.mov',sourceKind:'home',contentStatus:'processing',processing:{stage:'preparing_audio',taskId},
     resourceRefs:[{resourceId:videoResourceId,usage:'source-video'}]});
   expect((await assets.listContentAssets(scope)).items).toMatchObject([{contentAssetId,processing:{stage:'preparing_audio',taskId}}]);
   expect((await root.query('SELECT task_id FROM task_outbox WHERE task_id=$1',[taskId])).rowCount).toBe(1);

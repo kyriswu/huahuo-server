@@ -30,7 +30,7 @@ const folder=Type.Object({folderId:Id,parentFolderId:Type.Union([Id,Type.Null()]
 const contentAsset=Type.Any();
 const createContentAssetBody = Type.Object({
  title: Text(240),
- sourceKind: Type.Optional(Text(32)),
+ sourceKind: Type.Optional(Type.String({ minLength: 1, maxLength: 32, pattern: '\\S', description: '资产产生来源：home 或 chat；recorder_card 由录音卡归档接口写入。兼容旧版来源值。' })),
  assetKind: Type.Optional(AssetKindSchema),
  sourceId: Type.Optional(Text(255)),
  folderId: Type.Optional(Type.Union([Id, Type.Null()])),

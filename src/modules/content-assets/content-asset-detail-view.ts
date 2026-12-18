@@ -36,7 +36,7 @@ export async function contentAssetDetailView(
 ) {
   const isLink = asset.assetKind === 'link';
   const hideContent = asset.sourceKind !== 'recorder_card' && (asset.contentStatus === 'processing' || asset.contentStatus === 'failed');
-  const keepOriginal = hideContent && asset.assetKind === 'file' && asset.sourceKind === 'import';
+  const keepOriginal = hideContent && asset.assetKind === 'file' && asset.resourceRefs.some(ref => ref.usage === 'original');
   if (asset.state !== 'active' || (hideContent && !isLink && !keepOriginal)) return { content: null };
   const raw = asset.parts.raw?.contentMarkdown ?? '';
   const text = keepOriginal ? null : transcript?.text ?? (asset.assetKind === 'creative' || raw.trim() ? raw : null);

@@ -5,7 +5,7 @@ import type { AppConfig } from '../../config/config.js';
 import { success, ErrorSchema } from '../../contracts/envelope.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { originalAudioResource, type AudioTranscriptionQueue } from '../content-assets/service.js';
-import { enqueueVideoPreparation, requireVideoResource, touchVideoAsset, videoAdmission, videoSourceKind } from '../content-assets/video-transcription.js';
+import { enqueueVideoPreparation, requireVideoResource, touchVideoAsset, videoAdmission } from '../content-assets/video-transcription.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
 import { enqueueIntent, event } from '../tasks/model.js';
@@ -27,11 +27,11 @@ export class RecordingProcessing {
       if (!owner.rowCount) throw new DomainError(401,'UNAUTHORIZED');
       const asset = (await tx.query<{source_kind: string}>(`SELECT a.source_kind FROM content_assets a
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.asset_kind='audio'
-        AND (a.source_kind='recorder_card' OR (a.source_kind='video' AND EXISTS (
-          SELECT 1 FROM video_transcription_jobs j WHERE j.asset_id=a.content_asset_id AND j.source_resource_id::text=a.source_id)))
+        AND (a.source_kind='recorder_card' OR EXISTS (
+          SELECT 1 FROM video_transcription_jobs j WHERE j.asset_id=a.content_asset_id AND j.source_resource_id::text=a.source_id))
         AND a.state='active' FOR UPDATE`, [id,scope.userId])).rows[0];
       if (!asset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
-      const video = asset.source_kind === videoSourceKind;
+      const video = asset.source_kind !== 'recorder_card';
       if (video && action !== 'retry') throw new DomainError(409,'RECORDING_ACTION_NOT_ALLOWED');
       return idempotent(tx, this.secret, scope.userId, 'recorder.processing', key, { id, action }, async () => {
         const before = await readRecordingProcessing(tx, scope.userId, id);

@@ -7,7 +7,6 @@ import { enqueueIntent, event, newTaskMaxAttempts, videoPreparationKind } from '
 import type { ContentAssetResourceRef } from './content-asset-images.js';
 import { advanceContentCursor } from './content-cursor.js';
 
-export const videoSourceKind = 'video';
 export interface VideoTranscriptionInput { videoResourceId: string; title?: string; folderId?: string | null }
 
 export function videoAssetTitle(explicit: string | undefined, fileName: string) {
@@ -75,7 +74,8 @@ export async function touchVideoAsset(tx: pg.PoolClient, userId: string, assetId
   const previous = (await tx.query<{content_asset_revision_id: string; content_asset_revision: string}>(`
     WITH previous AS MATERIALIZED (
       SELECT content_asset_revision_id,content_asset_revision FROM content_assets
-      WHERE content_asset_id=$1 AND user_id=$2 AND state='active' AND source_kind='video' FOR UPDATE
+      WHERE content_asset_id=$1 AND user_id=$2 AND state='active' AND asset_kind='audio'
+        AND EXISTS (SELECT 1 FROM video_transcription_jobs j WHERE j.asset_id=content_assets.content_asset_id AND j.source_resource_id::text=content_assets.source_id) FOR UPDATE
     ) UPDATE content_assets a SET processing_status=$3,content_asset_revision_id=$4,updated_at=now(),
       content_asset_revision=previous.content_asset_revision+1,
       etag=format('"content-asset-%s-%s"',a.content_asset_id,previous.content_asset_revision+1)
