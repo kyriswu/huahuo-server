@@ -1,5 +1,7 @@
 import type { Env } from './config.js';
 
+export const maxTokenBudget = 1_000_000_000;
+
 export interface JevConfig {
   apiKey: string;
   model: string;
@@ -30,7 +32,7 @@ export function loadJevConfig(env: Env): JevConfig | undefined {
   if (!(headroom >= 0 && headroom < 1)) invalid('JEV_QUOTA_HEADROOM');
   const rps = Number(read('JEV_RPS_LIMIT'));
   if (!(rps >= 0.001 && rps <= 10_000)) invalid('JEV_RPS_LIMIT');
-  const tps = number('JEV_TPS_LIMIT', 1, 1_000_000_000);
+  const tps = number('JEV_TPS_LIMIT', 1, maxTokenBudget);
   if (tps * (1 - headroom) < 1) invalid('JEV_TPS_LIMIT');
   return Object.freeze({
     apiKey, scope, model, headroom,

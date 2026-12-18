@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyRequest, FastifyReply, FastifyError } from 'fastify';
 import type { Socket } from 'node:net';
 import { Type } from '@sinclair/typebox';
 import { success, failure } from '../../contracts/envelope.js';
@@ -15,6 +15,15 @@ export function registerJevRoutes(app: FastifyInstance, service: JevService, ver
   const identities = new WeakMap<FastifyRequest, string>();
   const route = {
     bodyLimit: requestLimit,
+    errorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+      // Fastify may reject the wire body before the handler gets control.
+      const failureCode = error.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 'JEV_INPUT_TOO_LARGE'
+        : ['FST_ERR_CTP_INVALID_JSON_BODY', 'FST_ERR_CTP_EMPTY_JSON_BODY'].includes(error.code) ? 'JEV_INPUT_INVALID'
+        : undefined;
+      const problem = failureCode ? new JevError(failureCode) : error;
+      if (!(problem instanceof JevError)) throw error;
+      return reply.code(problem.statusCode).send(failure(problem.code, 'Jev evaluation failed', request.id));
+    },
     schema: { body: jevBody, querystring: Type.Object({}, { additionalProperties: false }) },
     // Reject non-string criteria before Fastify's default AJV coercion can change them.
     validatorCompiler: ({ httpPart }: { httpPart?: string }) => (data: unknown) =>
@@ -23,16 +32,11 @@ export function registerJevRoutes(app: FastifyInstance, service: JevService, ver
   };
   const handler = async (request: FastifyRequest, reply: FastifyReply) => withRequestCancellation(reply, async signal => {
     const input = request.body as JevInput;
-    try {
-      const workload = identities.get(request);
-      const data = workload
-        ? await service.evaluateService(workload, input, { signal })
-        : await service.evaluate(request.authScope!, input, { signal });
-      return success(data, request.id);
-    } catch (error) {
-      if (!(error instanceof JevError)) throw error;
-      return reply.code(error.statusCode).send(failure(error.code, 'Jev evaluation failed', request.id, false));
-    }
+    const workload = identities.get(request);
+    const data = workload
+      ? await service.evaluateService(workload, input, { signal })
+      : await service.evaluate(request.authScope!, input, { signal });
+    return success(data, request.id);
   });
   app.post('/jev/evaluate', { ...route, config: { internalApi: { auth: 'trusted-scope' } } }, handler);
   if (verify) app.post('/jev/service/evaluate', {

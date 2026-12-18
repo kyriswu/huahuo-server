@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## Jev 内部调用（2026-12-18）
+
+[内部评估接口](jev-lib-design.md)在 Fastify 解析阶段也将无效 JSON 和超限请求映射为 400 `JEV_INPUT_INVALID` 和 413 `JEV_INPUT_TOO_LARGE`，均返回 `retryable: false`。无工作负载验证器时服务专用路径不注册。公开接口与 App 契约未变。[验收证据](acceptance/jev.md)
+
 ## 后台任务一致性（2026-12-18）
 
 `POST /api/v1/tasks/{taskId}/cancel` 继续返回同一任务。运行中任务第一次取消进入 `cancel_requested`，再次取消（包括不同幂等键）保留该状态，由租约恢复或业务续跑完成取消。查询与重试端点沿用现有任务响应 Schema、错误码和身份验证。Apifox 花火AI 项目主分支的查询、重试条目均包含现有状态；未定位到独立取消条目，本轮仅修正实现中的状态转换。录音卡绑定 POST/PATCH/DELETE 沿用原 API 及 UTC 时间字段，数据库壁钟回拨时使用已有时间下界保证绑定记录一致。
