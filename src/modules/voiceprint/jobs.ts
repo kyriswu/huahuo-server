@@ -99,7 +99,10 @@ export class VoiceprintJobs {
       const retry = voiceprintRetry(error, attempt.task);
       if (retry) return yieldVoiceprint(engine, attempt, retry.delay, undefined, retry.code);
       if (error instanceof DomainError) {
-        if ([422, 413].includes(error.statusCode)) return engine.fail(attempt, 'VOICEPRINT_AUDIO_INVALID', false);
+        if (error.statusCode === 413) return engine.fail(attempt, 'VOICEPRINT_AUDIO_TOO_LARGE', false);
+        if (error.statusCode === 422 && error.code === 'VOICEPRINT_AUDIO_REJECTED') {
+          return engine.fail(attempt, 'VOICEPRINT_AUDIO_INVALID', false);
+        }
         if (error.statusCode < 500 && error.statusCode !== 429) return engine.fail(attempt, error.code, false);
       }
       return engine.fail(attempt, 'VOICEPRINT_SERVICE_UNAVAILABLE', true);
