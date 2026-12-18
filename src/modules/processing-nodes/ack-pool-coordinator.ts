@@ -100,7 +100,10 @@ export class AckNodePoolCoordinator {
         const waitingForExpansion = expansion && ((state.desiredOperation ?? 0) > 1 || desiredSize > 1);
         const partial = expansion && active && totalNodes > 0 && totalNodes < desiredSize;
         if (waiting || !settled && !partial) {
-          const canUseExisting = waitingForExpansion && totalNodes <= desiredSize && state.desiredOperation !== 0;
+          // Document endpoint readiness is authoritative once a node is
+          // allocated, even while ACK is reporting its creation operation.
+          const canUseExisting = expansion && desiredSize > 0 && totalNodes > 0 && totalNodes <= desiredSize
+            && state.desiredOperation !== 0 && (!waiting || waitingForExpansion);
           const observation = await this.readiness(state, canUseExisting ? totalNodes : 0, signal);
           if (observation) await update(observation);
           this.checkShutdownTimeout(state);

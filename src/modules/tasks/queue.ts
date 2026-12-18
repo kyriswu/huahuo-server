@@ -3,6 +3,7 @@ import { Redis } from 'ioredis';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
+import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import type { QueueName } from './model.js';
 import { defaultTaskConcurrency } from './task-policy.js';
 import type { TaskEngine } from './engine.js';
@@ -152,7 +153,7 @@ export class TaskWorkers {
    }
   };
   const schedule = () => {
-   this.computeCollectionTimer = setTimeout(() => { this.computeCollection = run(); }, 2000);
+   this.computeCollectionTimer = setTimeout(() => { this.computeCollection = run(); }, COMPUTE_READINESS_POLL_MS);
    this.computeCollectionTimer.unref();
   };
   schedule();

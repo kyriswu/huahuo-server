@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { FunAsrWorkflowConfig } from '../../config/funasr.js';
+import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { FunAsrError, type FunAsrClient, type FunAsrEvent } from '../../integrations/funasr/client.js';
 import type { AckCpuComputeConfig } from '../../integrations/funasr-compute/config.js';
 import type { FunAsrCompute } from '../../integrations/funasr-compute/index.js';
@@ -173,7 +174,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
         }
         if (!submissionUnknown && (!await this.gpuPool.reserved(job.allocation_id, job.base_url) ||
           !await this.originalEndpoint(job, a.signal))) {
-          return this.requeueCompute(a, 2000);
+          return this.requeueCompute(a, COMPUTE_READINESS_POLL_MS);
         }
       }
       return this.submit(a, job);
@@ -232,7 +233,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       return this.defer(a, 5000);
     }
     if (status.state !== 'ready') {
-      if (status.state === 'starting') return this.defer(a, 3000);
+      if (status.state === 'starting') return this.defer(a, COMPUTE_READINESS_POLL_MS);
       if (status.state === 'failed' && this.ack) return this.queueAckFallback(a, id, true);
       return this.replaceAllocation(a, id);
     }
@@ -275,7 +276,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       await ack.coordinator.collect(a.signal);
       admitted = await admit();
     }
-    return admitted ? this.submit(a, admitted) : this.defer(a, 1000, false, undefined, 'queued');
+    return admitted ? this.submit(a, admitted) : this.defer(a, COMPUTE_READINESS_POLL_MS, false, undefined, 'queued');
   }
 
   private queueAckFallback(a: Attempt, allocationId: string | null, retire: boolean) {
@@ -301,8 +302,8 @@ export class FunAsrJobs implements ExternalTaskExecutor {
 
   private async submit(a: Attempt, job: FunAsrJob) {
     if (job.ack_pool_key && !await this.cpuReady(job.base_url!, a.signal)) {
-      if (job.gpu_enqueued_at !== null && a.task.external_state === 'none') return this.requeueCompute(a, 2000);
-      return this.defer(a, 1000);
+      if (job.gpu_enqueued_at !== null && a.task.external_state === 'none') return this.requeueCompute(a, COMPUTE_READINESS_POLL_MS);
+      return this.defer(a, COMPUTE_READINESS_POLL_MS);
     }
     const prepared = await transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, a);

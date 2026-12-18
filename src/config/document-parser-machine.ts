@@ -1,3 +1,4 @@
+import { COMPUTE_READINESS_POLL_MS } from '../lib/compute-readiness.js';
 import { isIP } from 'node:net';
 import type { DocumentParserEciConfig } from './document-parser-eci.js';
 import { documentAckOrigin } from './document-ack.js';
@@ -84,7 +85,7 @@ export function createDocumentParserConfig(input: ParserMachineOptions): Enabled
     idleMs: integer('idleMs', 60000, 1000, 3600000),
     startupTimeoutMs: integer('startupTimeoutMs', 600000, 10000, 3600000),
     queueTimeoutMs: integer('queueTimeoutMs', 3600000, 10000, 86400000),
-    leaseMs, pollMs: Math.min(1000, Math.floor(leaseMs / 6)),
+    leaseMs, pollMs: Math.min(COMPUTE_READINESS_POLL_MS, Math.floor(leaseMs / 6)),
     receiptTtlMs: integer('receiptTtlMs', 86400000, 60000, 604800000),
   };
   if (mode === 'always-on') return {...common, mode};

@@ -53,7 +53,7 @@ FUNASR_API_TOKEN=<existing-funasr-api-token>
 
 测试 ACK 内的 Worker 使用 `FUNASR_ACK_ENDPOINT_MODE=vpc` 访问阿里云同地域 VPC 接入点。默认使用 `public`，适用于从 VPC 外调用的环境。 [ACK API 接入点](https://www.alibabacloud.com/help/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-endpoint)
 
-Worker 在节点池达到 `1` 且 `/readyz` 返回 HTTP 200、`status: ready`、`device: cpu` 及正整数 `max_concurrency` 后才提交。各副本在同一个数据库锁内使用 Pod 容量分配名额。`FUNASR_ACK_SUBMISSION_CONCURRENCY` 留空即随 Pod 调整。填写时取 Pod 容量与配置值中的较小值。已有测试配置若曾固定为 `1`，希望使用全部 Pod 容量时移除该值。CPU 镜像默认每路使用四个线程，并按 Pod 可见 CPU 和内存自动决定路数。上传中、提交结果未知、推理中和待确认结果均占用名额。 [FunASR 接口契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#同步转写与业务调度)
+Docling 与 FunASR 共用 1 秒算力就绪轮询间隔，等待算力期间沿用持久化任务调度。Worker 在节点池达到 `1` 且 `/readyz` 返回 HTTP 200、`status: ready`、`device: cpu` 及正整数 `max_concurrency` 后才提交。各副本在同一个数据库锁内使用 Pod 容量分配名额。`FUNASR_ACK_SUBMISSION_CONCURRENCY` 留空即随 Pod 调整。填写时取 Pod 容量与配置值中的较小值。已有测试配置若曾固定为 `1`，希望使用全部 Pod 容量时移除该值。CPU 镜像默认每路使用四个线程，并按 Pod 可见 CPU 和内存自动决定路数。上传中、提交结果未知、推理中和待确认结果均占用名额。 [FunASR 接口契约](https://github.com/kyriswu/huahuo-funasr/blob/28a12d921d213060a91fc1e22dedc35f3f2ff7dc/README.md#同步转写与业务调度)
 
 429 退避至少遵守 `Retry-After`。如果还没有提交结果未知的请求，确认被拒的任务退回业务队列。202 响应丢失时，向原服务用同一业务任务 ID 作为 `Idempotency-Key`、同一份原音频和提交前持久化的回调地址重放。任务完成确认前保留所关联的原始 Resource。FunASR 在 Deployment 中通过已有 Secret 读取分别对应 Worker 的 `FUNASR_API_TOKEN` 和 API Server 的 `FUNASR_CALLBACK_SECRET`，并把 Worker 的 `FUNASR_COMPUTE_CALLBACK_ORIGIN` 加入允许的回调来源。切换镜像前先完成旧 Pod 的任务和结果确认。CPU 镜像摘要通过 Deployment 配置，`FUNASR_COMPUTE_IMAGE` 继续供 ACS 使用。
 
