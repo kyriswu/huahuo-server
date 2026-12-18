@@ -75,11 +75,13 @@ export class TaskScheduler {
   const after=this.repairAfter;
   this.repairAfter=await this.transaction(async tx=>{
    // Advance over a full page even if those same jobs become due again before the next scan.
+   // Keep outbox history lookup correlated to each due task, using task_id rather than a history-wide anti-join.
    const scan=(cursor:typeof after)=>tx.query<{id:string;created:string}>(`SELECT t.id,t.created_at::text AS created
     FROM tasks t WHERE t.queue=ANY($2::text[]) AND t.available_at<=now()
     AND ($3::timestamptz IS NULL OR (t.created_at,t.id)>($3,$4::uuid))
     AND ((${runnableTaskSql}) OR ${continuationTaskSql(this.delivery?.continuations)})
-    AND NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=t.id AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$1*interval '1 millisecond'))
+    AND NOT EXISTS(SELECT 1 FROM task_outbox o WHERE o.task_id=t.id
+      AND (o.status IN ('pending','delivering') OR o.sent_at>now()-$1*interval '1 millisecond') OFFSET 0)
     ORDER BY t.created_at,t.id LIMIT ${RECOVERY_PAGE_SIZE} FOR UPDATE SKIP LOCKED`,[this.redeliveryMs,queues,cursor?.created??null,cursor?.id??null]);
    let pending=await scan(after);
    if(!pending.rowCount&&after)pending=await scan(undefined);
@@ -109,10 +111,13 @@ export class TaskScheduler {
   const args:unknown[]=[];
   const prefer=priority?.size ? `(t.queue=ANY($${args.push([...priority])}::text[])) DESC,` : '';
   const filter=excluded?.size ? `AND t.queue<>ALL($${args.push([...excluded])}::text[])` : '';
+  // Drive the lookup from due outbox rows. Keep the task PK lookup parameterized
+  // to avoid a hash join scanning every historical task for a single claim.
   const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
      CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
-   FROM task_outbox o JOIN tasks t ON t.id=o.task_id
+   FROM task_outbox o
+   JOIN LATERAL (SELECT queue FROM tasks WHERE id=o.task_id OFFSET 0) t ON true
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
    ${filter} ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,args);const d=r.rows[0];if(!d)return null;
   await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;

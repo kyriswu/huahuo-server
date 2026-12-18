@@ -13,6 +13,7 @@ import { TaskService } from '../../src/modules/tasks/service.js';
 import { BillingService } from '../../src/modules/billing/service.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import type { Delivery } from '../../src/modules/tasks/scheduler.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { bindWorkerTasks } from '../../src/apps/worker-task-bindings.js';
 import { finalizeBusinessFailureTx,finalizeBusinessSuccessTx } from '../../src/modules/tasks/business-finalization.js';
@@ -340,6 +341,33 @@ it('settles concurrent reservations once into a missing UTC usage period without
   expect(ledger.settled).toBe('2');
   expect(lots).toEqual({n:1,settled:'2'});
   expect((await reconcile()).utc_settlement_user_month_mismatch).toBe(0);
+});
+
+it('claims due work in priority order while leaving excluded and orphaned deliveries untouched',async()=>{
+  const oldest=await create(),preferred=await create(),excluded=await create();
+  await root.query("UPDATE tasks SET queue='maintenance' WHERE id=$1",[oldest.id]);
+  await root.query("UPDATE tasks SET queue='generation' WHERE id=$1",[preferred.id]);
+  await root.query(`UPDATE task_outbox SET status='delivering',lease_owner=gen_random_uuid(),
+    lease_until='1900-01-01',available_at='1901-01-01',attempts=1 WHERE task_id=$1`,[oldest.id]);
+  await root.query("UPDATE task_outbox SET available_at='1902-01-01' WHERE task_id=$1",[preferred.id]);
+  await root.query("UPDATE task_outbox SET available_at='1900-01-01' WHERE task_id=$1",[excluded.id]);
+  const orphan=randomUUID();
+  await root.query("INSERT INTO task_outbox(id,task_id,available_at) VALUES($1,$2,'1899-01-01')",[orphan,randomUUID()]);
+  const omitted=new Set<Delivery['queue']>(['indexing']);
+  const high=await scheduler.claim(new Set<Delivery['queue']>(['generation']),omitted);
+  expect(high).toMatchObject({task_id:preferred.id,queue:'generation',attempts:0});
+  expect(await scheduler.acknowledge(high!)).toBe(true);
+  const recovered=await scheduler.claim(undefined,omitted);
+  expect(recovered).toMatchObject({task_id:oldest.id,queue:'maintenance',attempts:1});
+  expect(await scheduler.acknowledge(recovered!)).toBe(true);
+  expect(await scheduler.claim(undefined,omitted)).toBeNull();
+  const remaining=await scheduler.claim();
+  expect(remaining).toMatchObject({task_id:excluded.id,queue:'indexing'});
+  expect(await scheduler.acknowledge(remaining!)).toBe(true);
+  expect(await scheduler.claim()).toBeNull();
+  expect((await root.query('SELECT status,attempts FROM task_outbox WHERE id=$1',[orphan])).rows)
+    .toEqual([{status:'pending',attempts:0}]);
+  expect((await reconcile()).open_outbox_without_task).toBe(1);
 });
 
 it('retains durable outbox work when a producer has never connected to Redis',async()=>{
