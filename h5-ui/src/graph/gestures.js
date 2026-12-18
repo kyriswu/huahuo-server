@@ -105,5 +105,9 @@ export function bindGestures(canvas, view) {
     canvas.removeEventListener('wheel', wheel);
     canvas.onpointerdown = canvas.onpointermove = canvas.onpointerleave = null;
     canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = canvas.onclick = null;
+    for (const id of pointers.keys()) {
+      if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+    }
+    pointers.clear();
   };
 }

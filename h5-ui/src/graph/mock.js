@@ -1,70 +1,8 @@
 import './mock.css';
-import { makeDemo } from './model.js';
+import mockNavigationStyles from './mock-navigation.css?url&no-inline';
+import { createMockFixture, failure, graphPage } from './mock-data.js';
 
 const { Response, Headers, URL, setTimeout, clearTimeout } = globalThis;
-const kinds = ['creative', 'file', 'audio', 'image', 'link'];
-const examples = ['访谈笔记', '访谈提纲.pdf'];
-
-// 整个模拟会话只存在这一页。概览、关联和模拟 App 共用一份可编辑数据。
-function fixture(mode) {
-  const { nodes, neighbors } = makeDemo();
-  const count = mode === 'empty' ? 0 : mode === 'sample' ? 2 : nodes.length;
-  const assets = new Map();
-  for (let i = 0; i < count; i++) {
-    const assetId = '00000000-0000-4000-8000-' + String(i + 1).padStart(12, '0');
-    const title = examples[i] ?? nodes[i].title;
-    const kind = kinds[i % kinds.length];
-    const date = i === 0 ? Date.UTC(2026, 11, 1, 9) : Date.UTC(2026, 11, 2, 8 + i);
-    const createdAt = new Date(date).toISOString().replace('.000Z', 'Z');
-    assets.set(assetId, { assetId, title, kind, createdAt, index: i });
-  }
-  // 「访谈笔记」有两页直接关联。第 8 个节点仍是独立资产。
-  for (let i = 8; i < 28; i++) {
-    neighbors[0].push(i);
-    neighbors[i].push(0);
-  }
-  return { assets, neighbors, notes: nodes };
-}
-
-function failure(status, code) {
-  return Response.json({ success: false, error: { code } }, { status });
-}
-
-function graphPage({ assets, neighbors }, params) {
-  const focusId = params.get('focusAssetId');
-  const focus = assets.get(focusId);
-  if (focusId !== null && !focus) return failure(404, 'CONTENT_ASSET_NOT_FOUND');
-
-  const scope = focus ? 'focus' : 'overview';
-  const all = Array.from(assets.values());
-  const list = focus ? all.filter(a => neighbors[focus.index].includes(a.index)) : all;
-  const limit = focus ? 20 : 100;
-  // 保留特殊字符，检验 H5 是否只对游标编码一次。
-  const cursor = offset => (focusId ?? scope) + '+/' + offset + '=';
-  let offset = 0;
-  if (params.has('cursor')) {
-    offset = list.findIndex((_, i) => cursor(i) === params.get('cursor'));
-    if (offset < 0) return failure(400, 'INVALID_PARAMS');
-  }
-  const page = list.slice(offset, offset + limit);
-  if (focus) page.unshift(focus);
-  const hasMore = offset + limit < list.length;
-  const edges = [];
-  for (const source of page) {
-    for (const target of page) {
-      if (source.assetId >= target.assetId || (focus && source !== focus && target !== focus)) continue;
-      if (neighbors[source.index].includes(target.index)) {
-        edges.push({ sourceId: source.assetId, targetId: target.assetId });
-      }
-    }
-  }
-  return Response.json({ success: true, data: {
-    scope, nodes: page.map(({ assetId, title, kind, createdAt }) => ({ assetId, title, kind, createdAt })),
-    edges: edges.slice(0, 200), hasMore, nextCursor: hasMore ? cursor(offset + limit) : null,
-    nodesTruncated: hasMore, edgesTruncated: edges.length > 200,
-  } });
-}
-
 function openOriginal({ assets, notes }, asset, onReturn) {
   const { document } = globalThis;
   const dialog = document.createElement('dialog');
@@ -118,9 +56,12 @@ function wait(delay, signal) {
   });
 }
 
-function bindMockNavigation(navigation, setVisible, back) {
+function bindMockNavigation(navigation, setVisible, back, toggle) {
   const { document } = globalThis;
-  const toggle = document.getElementById('simulation');
+  const stylesheet = document.createElement('link');
+  stylesheet.rel = 'stylesheet';
+  stylesheet.href = mockNavigationStyles;
+  toggle.getRootNode().append(stylesheet);
   const bar = document.createElement('nav');
   bar.id = 'mock-nav';
   bar.setAttribute('aria-label', '模拟 App 顶部导航栏');
@@ -132,7 +73,7 @@ function bindMockNavigation(navigation, setVisible, back) {
   const label = document.createElement('small');
   label.textContent = '模拟 App';
   bar.append(exit, title, label);
-  document.getElementById('atlas').prepend(bar);
+  toggle.closest('#atlas').prepend(bar);
   toggle.setAttribute('aria-controls', bar.id);
   toggle.onclick = async () => {
     toggle.disabled = true;
@@ -155,6 +96,7 @@ function bindMockNavigation(navigation, setVisible, back) {
     dispose() {
       toggle.onclick = null;
       bar.remove();
+      stylesheet.remove();
     },
   };
 }
@@ -176,7 +118,7 @@ function showHome() {
 export function installMock(mode, onBack) {
   if (!import.meta.env.DEV || !mode || !['localhost', '127.0.0.1', '[::1]'].includes(globalThis.location.hostname)
       || globalThis.HuahuoBridge) throw new Error('MOCK_UNAVAILABLE');
-  const data = fixture(mode);
+  const data = createMockFixture(mode);
   const navigation = { visible: true, title: globalThis.document?.title ?? '' };
   let navBar, closing = false, backAttempted = false;
   let jwt = 'MOCK_ACCESS_TOKEN';
@@ -253,13 +195,13 @@ export function installMock(mode, onBack) {
   // 仅注入到图谱 API。所有分支都在本地返回，从不调用全局 fetch。
   return {
     get navigation() { return { ...navigation }; },
-    bindNavigation(setVisible) {
+    bindNavigation(setVisible, toggle) {
       navBar?.dispose();
       navBar = bindMockNavigation(navigation, setVisible, () => {
         if (dialog || closing || globalThis.HuahuoBridge !== bridge) return;
         closing = true;
         onBack?.();
-      });
+      }, toggle);
     },
     showHome,
     async fetch(url, { headers, signal } = {}) {
