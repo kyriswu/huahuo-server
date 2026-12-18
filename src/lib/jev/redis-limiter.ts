@@ -32,7 +32,8 @@ if op == 'take' then
   if version < get('version') then return failed() end
   if version > get('version') then
     -- Fence old replicas immediately. Existing leases and all cooldowns remain valid.
-    set('version',version,'signature',signature,'slots',math.min(capacity,get('slots')),
+    -- A new policy is the explicit recovery point for a bad usage calibration.
+    set('version',version,'signature',signature,'scale',1,'slots',math.min(capacity,get('slots')),
         'next',math.max(now+1000,get('next')))
   end
   if signature ~= redis.call('HGET',meta,'signature') then return failed() end
@@ -65,7 +66,9 @@ local function account(cost)
 end
 if op == 'take' then
   local cost = math.ceil(estimate*get('scale'))
-  if cost > tokens then return result(-2,cost) end
+  -- ZADD updates an existing member in place. Never increment counters for a replay.
+  if redis.call('ZSCORE',active,id) or redis.call('ZSCORE',window,cost..':'..id) then return failed() end
+  if cost > tokens then return result(-2,0) end
   local speed = get('speed')
   local wait = math.max(get('cool')-now,get('next')-now,0)
   if count >= math.max(1,math.floor(rate*speed)) or total+cost > tokens then
@@ -93,7 +96,11 @@ if op == 'take' then
   return result(0,cost)
 end
 -- Only a live owner may settle a lease once. Unknown outcomes do not call this operation.
-if redis.call('ZREM',active,id) == 0 then return result(0,0) end
+if redis.call('ZREM',active,id) == 0 then
+  -- A stale rejection cannot establish a shared cooldown or authorize another send.
+  if status == 429 or status == 529 then return failed() end
+  return result(0,0)
+end
 running = running - 1
 set('running',running)
 if probe == id then redis.call('HDEL',meta,'probe') end
@@ -115,7 +122,8 @@ if status == 200 then
     -- A distinct member expires one second after discovery, even for a late response.
     id = id..':debt'
     account(extra)
-    set('next',math.max(get('next'),now+1000),'scale',math.max(get('scale'),actual/tonumber(ARGV[14])))
+    set('next',math.max(get('next'),now+1000))
+    if version == get('version') then set('scale',math.max(get('scale'),actual/tonumber(ARGV[14]))) end
   end
 end
 return result(0,0)
@@ -130,17 +138,26 @@ export class RedisLimiter {
   private cached = false;
   private cooldownUntil = 0;
   private readonly principalRps: number;
+  private readonly tokens: number;
+  private readonly capacity: number;
   constructor(private readonly redis: Coordination, config: JevConfig) {
     this.keys = ['meta', 'window', 'active'].map(name => 'jev:{' + config.scope + '}:' + name);
     const rate = config.rps * (1 - config.headroom);
     const tokens = Math.floor(config.tps * (1 - config.headroom));
+    this.tokens = tokens;
+    this.capacity = config.concurrency;
     this.principalRps = config.principalRps ?? 0;
     this.policy = [JSON.stringify([rate, tokens, config.concurrency, this.principalRps]), config.revision,
       rate, tokens, config.concurrency, config.timeoutMs + 2000];
   }
 
-  take(id: string, estimate: number, principal = 'local') {
-    return this.run('take', id, estimate, 0, 0, 0, estimate, principal);
+  async take(id: string, estimate: number, principal = 'local') {
+    const result = await this.run('take', id, estimate, 0, 0, 0, estimate, principal);
+    if (result.waitMs > 0) return { ...result, kind: 'wait' as const };
+    const { cost, requests, tokens, active } = result;
+    if (cost < estimate || requests < 1 || tokens < cost || tokens > this.tokens || active < 1 || active > this.capacity)
+      throw new JevError('JEV_LIMITER_UNAVAILABLE');
+    return { ...result, kind: 'granted' as const, id };
   }
 
   finish(id: string, reserved: number, outcome?:
@@ -154,7 +171,7 @@ export class RedisLimiter {
     const keys = this.principalRps && principal !== undefined
       ? [...this.keys, this.keys[0] + ':' + createHash('sha256').update(principal).digest('hex')] : this.keys;
     const args = [...keys, op, id, ...this.policy, estimate, actual, status, retry,
-      this.seen ? 'seen' : 'new', base, this.principalRps, Math.max(0, this.cooldownUntil - Date.now())];
+      this.seen ? 'seen' : 'new', base, this.principalRps, Math.max(0, Math.ceil(this.cooldownUntil - performance.now()))];
     let raw: unknown;
     try {
       // Never replay an ambiguous write. NOSCRIPT alone proves that Redis did not execute it.
@@ -176,7 +193,10 @@ export class RedisLimiter {
     this.seen = true;
     if (raw[0] === -2) throw new JevError('JEV_REQUEST_OVER_BUDGET');
     const [waitMs, cost, requests, tokens, active] = raw as [number, number, number, number, number];
-    if (waitMs > 0) this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + waitMs);
+    if (Math.min(cost, requests, tokens, active) < 0
+      || ((status === 429 || status === 529) && waitMs < Math.max(250, retry)))
+      throw new JevError('JEV_LIMITER_UNAVAILABLE');
+    if (waitMs > 0) this.cooldownUntil = Math.max(this.cooldownUntil, performance.now() + waitMs);
     return { waitMs, cost, requests, tokens, active };
   }
 }

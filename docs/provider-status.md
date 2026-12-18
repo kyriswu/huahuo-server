@@ -1,6 +1,6 @@
 ## TypeSafe Jev（2026-12-18）
 
-[模型适配器](../src/integrations/jev/client.ts)已接入内部服务和 Worker，默认停用。启用前需配置密钥、固定模型版本、组织额度和全局并发。[限流和接口](jev-lib-design.md)通过[本地替身验收](acceptance/jev.md)。未验证真实账号配额及模型效果。
+[模型适配器](../src/integrations/jev/client.ts)已在 API 和 Worker 装配，默认停用。测试环境沿用现有启用配置，现有 Worker 业务任务未自动切换到 Jev。[限流和接口](jev-lib-design.md)通过[本地替身验收](acceptance/jev.md)。未验证真实账号配额及模型效果。
 
 ## 直接上传纯图片（2026-12-14）
 

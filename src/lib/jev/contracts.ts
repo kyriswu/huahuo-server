@@ -1,3 +1,5 @@
+import { maxTokenBudget } from '../../config/jev.js';
+import { isProxy } from 'node:util/types';
 import { Type } from '@sinclair/typebox';
 import { TypeCompiler } from '@sinclair/typebox/compiler';
 
@@ -59,36 +61,39 @@ export const jevBody = Type.Object({
 const validator = TypeCompiler.Compile(jevBody);
 export const validBody = (value: unknown) => validator.Check(value);
 
-// Check before serialization. JSON.stringify silently drops undefined and converts NaN to null.
-function validateJson(value: unknown, depth: number, budget: { remaining: number }) {
-  if (--budget.remaining < 0) throw new JevError('JEV_INPUT_TOO_LARGE');
+// Copy data properties once. Never invoke accessors, iterators or toJSON from the caller.
+function snapshotJson(value: unknown, depth: number, budget: { remaining: number }): Json {
+  budget.remaining -= typeof value === 'string' ? value.length + 1 : 1;
+  if (budget.remaining < 0) throw new JevError('JEV_INPUT_TOO_LARGE');
   if (depth > 16) throw new JevError('JEV_INPUT_INVALID');
-  if (typeof value === 'string') {
-    budget.remaining -= value.length;
-    if (budget.remaining < 0) throw new JevError('JEV_INPUT_TOO_LARGE');
-    return;
-  }
-  if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return;
-  if (typeof value !== 'object') throw new JevError('JEV_INPUT_INVALID');
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'object' || isProxy(value)) throw new JevError('JEV_INPUT_INVALID');
+  const read = (key: string) => {
+    const prop = Object.getOwnPropertyDescriptor(value, key);
+    if (!prop?.enumerable || !('value' in prop)) throw new JevError('JEV_INPUT_INVALID');
+    return snapshotJson(prop.value, depth + 1, budget);
+  };
   if (Array.isArray(value)) {
-    for (const item of value) validateJson(item, depth + 1, budget);
-    return;
+    if (value.length > budget.remaining) throw new JevError('JEV_INPUT_TOO_LARGE');
+    if (Object.keys(value).length !== value.length) throw new JevError('JEV_INPUT_INVALID');
+    return Array.from({ length: value.length }, (_, i) => read(String(i)));
   }
   if (![null, Object.prototype].includes(Object.getPrototypeOf(value))) throw new JevError('JEV_INPUT_INVALID');
-  for (const [key, item] of Object.entries(value)) {
+  const copy: Record<string, Json> = Object.create(null);
+  for (const key of Object.keys(value)) {
     if (['__proto__', 'constructor', 'prototype'].includes(key)) throw new JevError('JEV_INPUT_INVALID');
     budget.remaining -= key.length;
-    validateJson(item, depth + 1, budget);
+    copy[key] = read(key);
   }
+  return copy;
 }
 
 export function prepare(input: unknown, model: string) {
-  validateJson(input, 0, { remaining: requestLimit });
-  const json = JSON.stringify(input);
-  if (Buffer.byteLength(json) > requestLimit) throw new JevError('JEV_INPUT_TOO_LARGE');
-  const snapshot: unknown = JSON.parse(json);
+  const snapshot: unknown = snapshotJson(input, 0, { remaining: requestLimit });
   if (!validator.Check(snapshot)) throw new JevError('JEV_INPUT_INVALID');
   const body = JSON.stringify({ model, state: snapshot.state, questions: snapshot.questions });
+  if (Buffer.byteLength(body) > requestLimit) throw new JevError('JEV_INPUT_TOO_LARGE');
   // Budget includes framing, question overhead and output distributions. Calibrate with actual usage.
   const questions = snapshot.questions as Questions;
   let tokens = Buffer.byteLength(body) + 64;
@@ -136,10 +141,13 @@ function answer(q: Question, raw: unknown): AnswerFor<Question> {
 
 export function parseResult(raw: unknown, questions: Questions, model: string): JevResult {
   const data = record(raw), answers = record(data.answers), usage = record(data.usage);
+  const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
+  // Match the largest supported one-second budget. Keep aggregate debt exact in Redis Lua.
+  check(inputTokens + outputTokens <= maxTokenBudget);
   check(data.model === model && Object.keys(questions).length === Object.keys(answers).length);
   return {
     model,
     answers: Object.fromEntries(Object.entries(questions).map(([key, q]) => [key, answer(q, answers[key])])),
-    usage: { inputTokens: count(usage.input_tokens), outputTokens: count(usage.output_tokens) },
+    usage: { inputTokens, outputTokens },
   };
 }
