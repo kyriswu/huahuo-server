@@ -98,7 +98,7 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
     FROM content_assets a JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw'
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,t.retryable,j.raw_revision_id,j.audio_resource_id,j.source_resource_id,j.source_version
       FROM video_transcription_jobs j JOIN tasks t ON t.id=j.task_id AND t.user_id=a.user_id
-      WHERE a.source_kind='video' AND j.asset_id=a.content_asset_id AND t.kind='content-asset.prepare-video-audio'
+      WHERE j.asset_id=a.content_asset_id AND t.kind='content-asset.prepare-video-audio'
       ORDER BY t.created_at DESC,t.id DESC LIMIT 1) v ON true
     LEFT JOIN LATERAL (SELECT t.id,t.state,t.error_code,(j.asset_applied AND j.transcript IS NOT NULL) AS applied,
         CASE

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-queue-recovery-idle",
-  "baseRevision": "f4f2c24f251863ec42612bcbbcb90c0e88456d34",
+  "baseRevision": "5139210403968d48d702aa6e56b0236eb1d157e2",
   "services": [
     "worker"
   ],

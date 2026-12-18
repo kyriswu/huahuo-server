@@ -1,3 +1,4 @@
+import type { AssetSourceKind } from '../../contracts/asset-source-kind.js';
 import { maxClipBytes } from '../../integrations/voiceprint/client.js';
 import type { RecordingUpload } from '../recorder-sync/source.js';
 import { randomUUID } from 'node:crypto';
@@ -33,7 +34,7 @@ export class ResourceClaims {
       receipt.storageBucket !== this.config.storageAliyunOss?.bucket) throw new DomainError(409, 'RESOURCE_STORAGE_MISMATCH');
   return receipt;
  }
- async ensure(tx:pg.PoolClient,scope:Scope,workspaceId:string|undefined,resourceIds:readonly string[], recording?: RecordingUpload, purpose?: 'voiceprint'):Promise<void>{
+ async ensure(tx:pg.PoolClient,scope:Scope,workspaceId:string|undefined,resourceIds:readonly string[], recording?: RecordingUpload, purpose?: 'voiceprint', sourceKind?: AssetSourceKind):Promise<void>{
   const ids=[...new Set(resourceIds.map(id=>id.toLowerCase()))].sort();if(!ids.length)return;
   if(ids.length>1000||ids.some(id=>!/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/u.test(id)))throw new DomainError(400,'RESOURCE_IDS_INVALID');
   await this.lockAccount(tx,scope);
@@ -56,7 +57,11 @@ export class ResourceClaims {
   if(!(await tx.query(`UPDATE users SET storage_used_bytes=storage_used_bytes+$2::bigint
    WHERE id=$1 AND storage_used_bytes+storage_reserved_bytes+$2::bigint<=$3::bigint RETURNING id`,[scope.userId,added,this.config.storageQuotaBytes])).rowCount)throw new DomainError(409,'STORAGE_QUOTA_EXCEEDED');
   for(const r of completed){
-   const meta = purpose ? {purpose} : recording?.durationMs === undefined ? {} : {durationMs: recording.durationMs};
+   const origin = recording ? 'recorder_card' : r.sourceKind ?? sourceKind;
+   const meta = {
+    ...(origin && {sourceKind: origin}),
+    ...(purpose ? {purpose} : recording?.durationMs === undefined ? {} : {durationMs: recording.durationMs}),
+   };
    await tx.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status,meta)
     VALUES($1,$2,$3,$4,$5,NULL,$1,$6,$7,$8,'ready',$9::jsonb)`,[r.id,r.userId,r.fileName,r.mimeType,r.sizeBytes,r.object!.version,r.storageDriver,r.storageBucket,meta]);
    await tx.query(`INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,confirmed_bytes,status,expires_at)

@@ -111,7 +111,7 @@ export class ChatService {
         const runId = randomUUID(), messageId = randomUUID();
         let fileName: string | null = null;
         if (input.type !== 'text') {
-          await this.claims.ensure(tx, scope, undefined, [input.resourceId]);
+          await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
           const { rows: [r] } = await tx.query('SELECT file_name,mime_type,size_bytes FROM resources WHERE resource_id=$1 AND user_id=$2',
             [input.resourceId, scope.userId]);
           if (input.type === 'image') {

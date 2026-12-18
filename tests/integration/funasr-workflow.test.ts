@@ -1064,7 +1064,7 @@ describe('Douyin share link to transcript', () => {
         title: '视频分享', contentType: 'video', markdown: provider.originalText, outline: { taskId: expect.any(String) } } });
     }, { timeout: 10000 });
     expect((await submit()).json().data).toEqual({ taskId });
-    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'link' }]);
+    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'home' }]);
     expect(download.mock.calls.map(call => call[0])).toEqual([page, direct]);
     const saved = await root.query('SELECT nodes FROM link_media_imports WHERE link_task_id=$1', [taskId]);
     expect(saved.rows[0].nodes).toEqual([{ kind: 'media', format: 'video', id: videoId }]);
@@ -1806,7 +1806,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(result.json()).toEqual({
       success: true, traceId: expect.any(String),
       data: {
-        contentAssetId, title: '测试录音', sourceKind: 'recording',
+        contentAssetId, title: '测试录音', sourceKind: 'home',
         createdAt: expect.any(String), contentStatus: 'ready', transcriptionId: taskId,
         resourceId, durationMs: 4523, language: 'zh', contentRevision: '0', text: scenario.funasr.originalText,
       },

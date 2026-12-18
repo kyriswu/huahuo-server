@@ -9,7 +9,7 @@
 | 文件与录音原件 | `Resource`，表为 `resources`，API 使用 `resourceId`。`content_asset_resource_refs` 建立资产与原文件的引用。 |
 | 可见范围与整理 | 按登录账号读取资产。`content_assets.folder_id` 保存唯一的可空文件夹位置。文件夹软删后，API 的 `folderId` 显示为空；恢复文件夹后重新显示原位置。 |
 | 标签与关系 | `content_asset_tags` 建立资产与标签的关联。`content_asset_relations` 保存资产间的显式关系。「我的标签」是 App 本机的最近使用记录。 |
-| 来源 | 资产的 `sourceKind`、`sourceRef` 描述来源。索引的 `source_type` 指定原始记录类别，取值为 `content_asset`、`file`、`text`。 |
+| 来源 | `sourceKind` 记录资产首次产生入口，值为 `home`、`chat`、`recorder_card`。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
 
 ## 写入入口
 
@@ -167,6 +167,8 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 已核对 App 的 `cd_content_asset_repository.dart`，当前列表请求仅发送游标、类型和录音卡绑定 ID。接入搜索时增加 `keyword` 即可。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
 
 ## 资产分类
+
+资产来源统一使用 `content_assets.source_kind` 和 API `sourceKind`。首页上传、录音、创作、链接导入使用 `home`，AI 聊天附件及新生成资产使用 `chat`，录音卡归档使用 `recorder_card`。旧来源值根据可确认的来源兼容读取、筛选；历史 `manual` 创作来源无法区分时保留原值。上传时可传相同的 `sourceKind`，首次认领后保存在资源现有 `meta.sourceKind`。链接、文档、音轨提取和录音处理分别使用资产类型及已有任务或原件关系决定流程。Milvus 集合结构沿用现有设计。
 
 `AssetKind` 是代码中定义的全局资产分类，创建、列表、详情、搜索 Schema 和索引元数据共用同一个枚举。资产行直接保存 `content_assets.asset_kind`，PostgreSQL 通过 `CHECK` 约束校验，Milvus 使用同名字符串字段。类型的来源是公共契约中的 `assetKinds`。 [公共契约](../src/contracts/asset-kind.ts)
 

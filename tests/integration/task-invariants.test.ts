@@ -174,7 +174,13 @@ it('worker paused by SIGUSR2 must not claim a new graph event',async()=>{
 },32000);
 
 it('two distinct cancellation keys must retain a live reservation until lease recovery',async()=>{
-  const f=await create(),a=(await engine.claim(f.id,randomUUID(),'indexing'))!;
+  const f=await create(),owner=randomUUID();
+  // Wait for a live lease before testing cancellation.
+  const a=await vi.waitFor(async()=>{
+    const attempt=await engine.claim(f.id,owner,'indexing');
+    expect(attempt).not.toBeNull();
+    return attempt!;
+  },{timeout:2000,interval:25});
   const key=randomUUID();
   const one=await service.mutate(f.scope,f.id,'cancel',key,{});
   expect(await service.mutate(f.scope,f.id,'cancel',key,{})).toEqual(one);

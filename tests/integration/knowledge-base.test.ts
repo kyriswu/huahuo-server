@@ -581,10 +581,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   });
   const index=()=>({...mockKnowledgeIndex(),searchKeyword});
   const query=new RagQueryService(pool,config,{index}),short=new RagQueryService(pool,config,{index,limits:{assetFilterBytes:40}});
-  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['manual']}} as const;
+  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['home']}} as const;
   const run=(service:RagQueryService)=>service.query(scope,{...input,filters:{...input.filters,folderIds:[...input.filters.folderIds],sourceKinds:[...input.filters.sourceKinds]}});
-  const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id)
-   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2 FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
+  const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id,source_kind)
+   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2,'home' FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
   try{
    expect((await run(short)).results[0]?.documentKey).toBe(asset.contentAssetId);
    expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toBeUndefined();

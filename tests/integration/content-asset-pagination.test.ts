@@ -308,6 +308,7 @@ it('returns the persisted asset kind and content status in both list and detail 
   const f = await fixture();
   const cases = [
     { assetKind: 'creative', sourceKind: 'manual', sourceId: null, contentStatus: 'draft' },
+    { assetKind: 'creative', sourceKind: 'ai_chat', sourceId: null, contentStatus: 'ready' },
     { assetKind: 'image', sourceKind: 'link', sourceId: 'https://example.invalid/image.png', contentStatus: 'ready' },
     { assetKind: 'audio', sourceKind: 'recording', sourceId: null, contentStatus: 'processing' },
     { assetKind: 'link', sourceKind: 'manual', sourceId: 'https://example.invalid/article', contentStatus: 'failed' },
@@ -326,7 +327,7 @@ it('returns the persisted asset kind and content status in both list and detail 
     const list = await app.inject({ url, headers });
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toEqual(cases.map((item, index) => expect.objectContaining({
-      contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
+      contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind === 'ai_chat' ? 'chat' : item.assetKind === 'creative' ? 'manual' : 'home', contentStatus: item.contentStatus,
       iconUrl: item.sourceId?.includes('xhslink.com') ? expect.stringContaining('xiaohongshu.com/') : null, subtitle: null,
     })));
     const audio = list.json().data.items.find((item: { assetKind: string }) => item.assetKind === 'audio');
@@ -337,7 +338,7 @@ it('returns the persisted asset kind and content status in both list and detail 
       expect(detail.statusCode, detail.body).toBe(200);
       const data = detail.json().data;
       expect(data).toMatchObject({
-        contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
+        contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind === 'ai_chat' ? 'chat' : item.assetKind === 'creative' ? 'manual' : 'home', contentStatus: item.contentStatus,
       });
       if (item.assetKind === 'audio') expect(data.durationMs).toBe('');
       else expect(data).not.toHaveProperty('durationMs');
@@ -358,17 +359,20 @@ it('persists link creation and returns ready content status for saved text and i
   const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
   const writes = [
     { title: 'Saved work', assetKind: 'creative', sourceKind: 'manual', expectedKind: 'creative' },
+    { title: 'Saved AI work', assetKind: 'creative', sourceKind: 'chat', expectedKind: 'creative' },
+    { title: 'Old client writing', assetKind: 'creative', sourceKind: 'free_create', expectedKind: 'creative' },
+    { title: 'Old client AI work', assetKind: 'creative', sourceKind: 'ai_chat', expectedKind: 'creative' },
     { title: 'Explicit link', assetKind: 'link', sourceKind: 'manual', expectedKind: 'link' },
     { title: 'Legacy link', sourceKind: 'link', expectedKind: 'link' },
     { title: 'Link-sourced image', assetKind: 'image', sourceKind: 'link', expectedKind: 'image' },
   ];
-  const assertSaved = async (id: string, assetKind: string, content: Record<string, unknown>) => {
+  const assertSaved = async (id: string, assetKind: string, content: Record<string, unknown>, sourceKind='home') => {
     contentAssetIds.push(id);
-    expect((await root.query('SELECT asset_kind FROM content_assets WHERE content_asset_id=$1', [id])).rows)
-      .toEqual([{ asset_kind: assetKind }]);
+    expect((await root.query('SELECT asset_kind,source_kind FROM content_assets WHERE content_asset_id=$1', [id])).rows)
+      .toEqual([{ asset_kind: assetKind, source_kind: sourceKind }]);
     const detail = await app.inject({ url: `${url}/${id}`, headers });
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().data).toMatchObject({ contentAssetId: id, assetKind, contentStatus: 'ready', content });
+    expect(detail.json().data).toMatchObject({ contentAssetId: id, assetKind, sourceKind, contentStatus: 'ready', content });
     return detail.json().data;
   };
   try {
@@ -379,7 +383,7 @@ it('persists link creation and returns ready content status for saved text and i
       expect(result.statusCode, result.body).toBe(200);
       await assertSaved(result.json().data.contentAssetId, expectedKind, {
         text: 'Asset body', format: 'markdown', resources: [], ...(expectedKind === 'creative' ? {} : { sourceUrl: sourceId }),
-      });
+      }, ['chat','ai_chat'].includes(input.sourceKind) ? 'chat' : 'home');
     }
     const unsafeLink = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
       payload: { title: 'Legacy source', assetKind: 'link', sourceId: 'javascript:alert(1)', parts: { raw: 'Already saved' } } });

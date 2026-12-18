@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { readAssetSourceKind } from '../../contracts/asset-source-kind.js';
 import { DomainError } from '../identity/store.js';
 export interface GraphQuery {tagId?:string;contentAssetId?:string;cursor?:string;maxNodes?:number;maxEdges?:number;}
 export interface TagEvidence {tagId:string;tagName:string;}
@@ -30,7 +31,7 @@ export async function tagGraph(tx:pg.PoolClient,userId:string,map:string,input:G
   AND ($3::uuid IS NULL OR asset.content_asset_id=$3 OR EXISTS(SELECT 1 FROM content_asset_tags a JOIN content_asset_tags b ON a.tag_id=b.tag_id WHERE a.content_asset_id=$3 AND b.content_asset_id=asset.content_asset_id))`;
  const values=[userId,input.tagId??null,input.contentAssetId??null];
  const totalContentAssets=Number((await tx.query(`SELECT count(*) FROM content_assets asset WHERE ${filter}`,values)).rows[0].count);
- const page=await tx.query<{content_asset_id:string;title:string;content_asset_revision_id:string;source_kind:string;updated_at:Date}>(`SELECT asset.content_asset_id,asset.title,asset.content_asset_revision_id,asset.source_kind,asset.updated_at FROM content_assets asset WHERE ${filter} AND ($4::uuid IS NULL OR (asset.content_asset_id>$4 AND ($3::uuid IS NULL OR asset.content_asset_id<>$3))) ORDER BY (asset.content_asset_id=$3) DESC NULLS LAST,asset.content_asset_id LIMIT $5`,[...values,after,contentAssetBudget+1]);
+ const page=await tx.query<{content_asset_id:string;title:string;content_asset_revision_id:string;source_kind:string;asset_kind:string;updated_at:Date}>(`SELECT asset.content_asset_id,asset.title,asset.content_asset_revision_id,asset.source_kind,asset.asset_kind,asset.updated_at FROM content_assets asset WHERE ${filter} AND ($4::uuid IS NULL OR (asset.content_asset_id>$4 AND ($3::uuid IS NULL OR asset.content_asset_id<>$3))) ORDER BY (asset.content_asset_id=$3) DESC NULLS LAST,asset.content_asset_id LIMIT $5`,[...values,after,contentAssetBudget+1]);
  const contentAssets=page.rows.slice(0,contentAssetBudget),ids=contentAssets.map(asset=>asset.content_asset_id),hasMore=page.rows.length>contentAssetBudget;
  const tagBudget=maxNodes-contentAssets.length;
  // Counts are over all active authorized contentAssets, not just the returned page.
@@ -51,7 +52,7 @@ export async function tagGraph(tx:pg.PoolClient,userId:string,map:string,input:G
  const remaining=maxEdges-edges.length;
  const memberships=await tx.query<{content_asset_id:string;tag_id:string;display_name:string}>(`SELECT m.content_asset_id,m.tag_id,t.display_name FROM content_asset_tags m JOIN asset_tags t ON t.tag_id=m.tag_id AND t.user_id=$1 WHERE m.content_asset_id=ANY($2::uuid[]) AND m.tag_id=ANY($3::uuid[]) ORDER BY m.content_asset_id,m.tag_id LIMIT $4`,[userId,ids,tagIds,remaining+1]);
  for(const m of memberships.rows.slice(0,remaining))edges.push({id:`tagged:${m.content_asset_id}:${m.tag_id}`,source:m.content_asset_id,target:m.tag_id,kind:'membership',relationType:'tagged_with',origin:'tag',label:m.display_name,directed:false,evidence:{tagId:m.tag_id,tagName:m.display_name}});
- const nodes=[...contentAssets.map(asset=>({id:asset.content_asset_id,kind:'content_asset',entityType:'content_asset',contentId:asset.content_asset_id,label:asset.title,revisionId:asset.content_asset_revision_id,sourceKind:asset.source_kind})),...tags.map(t=>({id:t.tag_id,kind:'tag',entityType:'Topic',label:t.display_name,count:t.count}))];
+ const nodes=[...contentAssets.map(asset=>({id:asset.content_asset_id,kind:'content_asset',entityType:'content_asset',contentId:asset.content_asset_id,label:asset.title,revisionId:asset.content_asset_revision_id,sourceKind:readAssetSourceKind(asset.source_kind,asset.asset_kind)})),...tags.map(t=>({id:t.tag_id,kind:'tag',entityType:'Topic',label:t.display_name,count:t.count}))];
  // Current App overview mapper requires relative unique logical paths and one
  // revisionId OR version. It currently ignores supplied edges; no fake paths
  // are invented to make the client infer arbitrary semantic relationships.
