@@ -45,7 +45,7 @@ afterAll(async () => {
   }
 });
 
-async function fixture() {
+async function fixture(waitForVoiceprint = false) {
   const scope = {userId:await insertFixtureUser(root),traceId:randomUUID()};
   const input = {linkTaskId:randomUUID(),resourceId:randomUUID()};
   parentTasks.push(input.linkTaskId);
@@ -54,7 +54,7 @@ async function fixture() {
   await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,output_version,output_bytes)
     VALUES($1,0,$2,'test-identity','test-bucket','v1',100)`,[input.linkTaskId,input.resourceId]);
   const enqueue = (userId = scope.userId) => transaction(worker,tx =>
-    enqueueLinkTranscription(tx,{...scope,userId},input,1,billing));
+    enqueueLinkTranscription(tx,{...scope,userId},input,1,billing,waitForVoiceprint));
   return {scope,input,enqueue};
 }
 
@@ -171,7 +171,7 @@ it('holds the versioned source past ASR completion until the voiceprint matching
 });
 
 it('keeps the link ASR child open for voiceprint matching and releases it on timeout', async () => {
-  const f = await fixture(), child = await f.enqueue(), personId = randomUUID();
+  const f = await fixture(true), child = await f.enqueue(), personId = randomUUID();
   await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
     VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
     ON CONFLICT(user_id) DO UPDATE SET voiceprint_enabled=true`,[randomUUID(),f.scope.userId]);

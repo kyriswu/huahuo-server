@@ -42,8 +42,9 @@ export async function requireVideoResource(tx: pg.PoolClient, userId: string, re
 export async function enqueueVideoPreparation(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevisionId: string,
   sourceId: string, sourceVersion: string, credits: number) {
   const taskId = randomUUID();
-  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,created_at)
-    VALUES($1,$2,$3,'transcription','queued',$4,$5,clock_timestamp())`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[taskId,scope.userId,JSON.stringify({waitForVoiceprint:true})]);
+  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,created_at,input_id)
+    VALUES($1,$2,$3,'transcription','queued',$4,$5,clock_timestamp(),$1)`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   await tx.query(`INSERT INTO video_transcription_jobs(task_id,asset_id,source_resource_id,source_version,raw_revision_id,audio_resource_id,asr_credits)
     VALUES($1,$2,$3,$4,$5,$6,$7)`, [taskId,assetId,sourceId,sourceVersion,rawRevisionId,randomUUID(),credits]);
   await enqueueIntent(tx,taskId);

@@ -1661,7 +1661,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
   }, 60_000);
 
-  it.each(['unknown','empty-roster','short-audio','queued-timeout','partial-timeout','ack-outage'] as const)(
+  it.each(['unknown','empty-roster','short-audio','legacy-receipt','queued-timeout','partial-timeout','ack-outage'] as const)(
     'publishes the transcript when voiceprint matching settles with %s', async mode => {
       const voiceprintEnv = {
         VOICEPRINT_BASE_URL: 'http://127.0.0.1:1', VOICEPRINT_API_TOKEN: 'voiceprint-fixture-token',
@@ -1716,6 +1716,11 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           VALUES($1,$2,true,'我','v1',now())`,[userId,personId]);
         await root.query(`INSERT INTO voiceprint_templates(template_id,user_id,person_id,model_id,state)
           VALUES($1,$2,$3,$4,'active')`,[randomUUID(),userId,personId,modelId]);
+      }
+      if (mode === 'legacy-receipt') {
+        // Emulate a task accepted by the old API during a Worker-first rollout.
+        await root.query(`UPDATE task_inputs SET body=(body::jsonb-'waitForVoiceprint')::text
+          WHERE id=(SELECT input_id FROM tasks WHERE id=$1)`,[taskId]);
       }
       if (mode === 'queued-timeout') await root.query("UPDATE voiceprint_dispatch SET resume_after='infinity' WHERE id=true");
       if (mode === 'partial-timeout') {

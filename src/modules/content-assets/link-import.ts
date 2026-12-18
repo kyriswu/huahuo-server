@@ -21,7 +21,7 @@ export async function submitLink(assets: ContentAssetService, scope: Scope, key:
   // The old header is a session UUID. New headers length-prefix the URL so both fields may contain newlines.
   const funAsr = assets.config?.funAsr;
   const header = JSON.stringify({sessionId:scope.sessionId,authMethod:scope.authMethod,urlLength:url.length,
-    ...(funAsr?.role === 'api-server' && {asrCredits:funAsr.taskCredits})});
+    ...(funAsr?.role === 'api-server' && {asrCredits:funAsr.taskCredits,waitForVoiceprint:true})});
   return transaction(assets.pool, async tx => {
     await assertScope(tx,scope);
     const receipt = await idempotent(tx, assets.secret, scope.userId, 'content-asset.link-extraction', key, payload, async () => {
@@ -99,9 +99,9 @@ export class LinkExtractionJobs {
     const header = input.body.slice(0,boundary);
     // Already queued imports store only the session UUID on the first line.
     const payload = input.body.slice(boundary+1);
-    const {sessionId,authMethod,urlLength,asrCredits} = header.startsWith('{')
-      ? JSON.parse(header) as {sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number}
-      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined};
+    const {sessionId,authMethod,urlLength,asrCredits,waitForVoiceprint} = header.startsWith('{')
+      ? JSON.parse(header) as {sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number;waitForVoiceprint?:boolean}
+      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined,waitForVoiceprint:undefined};
     const url = payload.slice(0,urlLength);
     const thoughts = payload.slice(urlLength);
     // Provider metadata lookup has its own deadline. Conversion and remote ASR run on independent budgets.
@@ -119,7 +119,7 @@ export class LinkExtractionJobs {
     };
     try {
       const body = this.media
-        ? await this.media.step(attempt,part => resolveMetadata(signal => this.extractor.resolve(url,signal,part)),asrCredits)
+        ? await this.media.step(attempt,part => resolveMetadata(signal => this.extractor.resolve(url,signal,part)),asrCredits,waitForVoiceprint === true)
         : await resolveMetadata(signal => this.extractor.extract(url,signal));
       if (!body || attempt.signal?.aborted) return false;
       const scope = {userId:task.user_id,sessionId,authMethod,traceId:task.trace_id};

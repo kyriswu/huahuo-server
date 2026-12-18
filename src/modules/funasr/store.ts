@@ -63,15 +63,17 @@ interface LinkTranscriptionInput { linkTaskId: string; resourceId: string }
 interface ChatTranscriptionInput { taskId: string; chatMediaKind: ChatMediaKind; resourceId: string }
 
 async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
-  input: AudioTranscriptionInput | LinkTranscriptionInput | ChatTranscriptionInput, credits: number, billing: BillingService) {
+  input: AudioTranscriptionInput | LinkTranscriptionInput | ChatTranscriptionInput, credits: number, billing: BillingService,
+  waitForVoiceprint = false) {
   const taskId = 'chatMediaKind' in input ? input.taskId : randomUUID();
   const language = 'assetId' in input ? input.language : undefined;
   // A missing policy is the historical GPU-first behaviour. Pin CPU requests before dispatch,
   // including link children that would otherwise have no task input.
   const cpuOnly = currentRuntimeConfig()?.asrComputePolicy === 'ack-cpu';
-  const inputId = cpuOnly || language !== undefined || scope.sessionId ? randomUUID() : null;
+  // Only tasks admitted by an API that understands deferred publication may stage a receipt.
+  const inputId = cpuOnly || language !== undefined || scope.sessionId || waitForVoiceprint ? randomUUID() : null;
   if (inputId) await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',
-    [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod,...(cpuOnly && {asrComputePolicy:'ack-cpu'})})]);
+    [inputId,scope.userId,JSON.stringify({language,sessionId:scope.sessionId,authMethod:scope.authMethod,...(cpuOnly && {asrComputePolicy:'ack-cpu'}),...(waitForVoiceprint && {waitForVoiceprint:true})})]);
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,external_reference,input_id)
     VALUES($1,$2,$3,'transcription','queued',$4,$5,$6,$7)`,
   [taskId, scope.userId, funAsrTaskKind, resolveTraceId(scope.traceId), newTaskMaxAttempts(), funAsrTaskReference(taskId),inputId]);
@@ -98,9 +100,9 @@ async function enqueueTranscription(tx: pg.PoolClient, scope: TaskScope,
   return taskId;
 }
 
-export function transcriptionQueue(credits: number, billing: BillingService) {
+export function transcriptionQueue(credits: number, billing: BillingService, waitForVoiceprint = billing.config.role === 'api-server') {
   return { async enqueue(tx: pg.PoolClient, scope: TaskScope, input: AudioTranscriptionInput) {
-    await enqueueTranscription(tx,scope,input,credits,billing);
+    await enqueueTranscription(tx,scope,input,credits,billing,waitForVoiceprint);
   } };
 }
 
@@ -111,7 +113,7 @@ export function enqueueChatTranscription(tx: pg.PoolClient, scope: TaskScope,
 
 /** The parent holds its task lock. Serialize admission on the published WAV, including credit reservation and Outbox. */
 export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskScope,
-  input: LinkTranscriptionInput, credits: number, billing: BillingService): Promise<string> {
+  input: LinkTranscriptionInput, credits: number, billing: BillingService, waitForVoiceprint = false): Promise<string> {
   const part = (await tx.query<{asr_task_id:string|null}>(`SELECT p.asr_task_id
     FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
     JOIN users u ON u.id=parent.user_id AND u.status='active' AND u.deleted_at IS NULL
@@ -126,7 +128,7 @@ export async function enqueueLinkTranscription(tx: pg.PoolClient, scope: TaskSco
     if (!previous.rowCount) throw new DomainError(409,'LINK_MEDIA_SOURCE_CHANGED');
     return part.asr_task_id;
   }
-  return enqueueTranscription(tx,scope,input,credits,billing);
+  return enqueueTranscription(tx,scope,input,credits,billing,waitForVoiceprint);
 }
 
 interface AudioResource {
@@ -271,14 +273,14 @@ export class FunAsrStore {
     if (named) await advanceContentAssetMetadataRevision(tx, userId, job.asset_id, result);
   }
 
-  private async taskScope(tx: pg.PoolClient, task: TaskRow): Promise<TaskScope> {
+  private async taskScope(tx: pg.PoolClient, task: TaskRow): Promise<TaskScope & {waitForVoiceprint?: boolean}> {
     const scope: TaskScope = {userId:task.user_id!,traceId:task.trace_id};
     if (!task.input_id) return scope;
     const {rows:[input]} = await tx.query<{body:string}>(
       'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,scope.userId]);
     if (!input) return scope;
-    const {sessionId,authMethod} = JSON.parse(input.body) as Partial<TaskScope>;
-    return {...scope,sessionId,authMethod};
+    const {sessionId,authMethod,waitForVoiceprint} = JSON.parse(input.body) as Partial<TaskScope> & {waitForVoiceprint?: boolean};
+    return {...scope,sessionId,authMethod,waitForVoiceprint};
   }
 
   private async enqueueRecorderOutline(tx: pg.PoolClient, scope: TaskScope, assetId: string) {
@@ -366,7 +368,7 @@ export class FunAsrStore {
       return true;
     }
     const scope = await this.taskScope(tx, task);
-    const clips = !cancelled && transcript && this.voiceprintConsentVersion
+    const clips = scope.waitForVoiceprint === true && !cancelled && transcript && this.voiceprintConsentVersion
       && await hasVoiceprintCandidates(tx, scope.userId, this.voiceprintConsentVersion)
       ? speakerClips(transcript.segments, transcript.durationSeconds) : [];
     const currentLink = job.link_task_id !== null && await this.isCurrent(tx,scope.userId,job);
