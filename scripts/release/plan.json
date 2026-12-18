@@ -1,111 +1,25 @@
 {
   "version": 1,
-  "id": "20261218-jev-test-enable",
-  "baseRevision": "2a4978155429df7a43b622ae4fa5502c3229f0d5",
+  "id": "20261218-queue-consistency",
+  "baseRevision": "4863a6f0d1bbc219d1e75e6f60db3c0f66bd79d0",
   "services": [
     "worker",
-    "api-server"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅为测试环境配置 Jev，沿用既有会话校验和 Redis 协调，无数据库变更。"
+      "reason": "沿用现有任务、投递、租约、计费和绑定表；修复事务与执行边界，无历史数据回填。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "TYPESAFE_API_KEY",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_MODEL",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_RPS_LIMIT",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_TPS_LIMIT",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_MAX_IN_FLIGHT",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_QUOTA_SCOPE",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_QUOTA_HEADROOM",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEV_QUOTA_REVISION",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      "src/config/jev.ts",
-      "src/config/config.ts",
-      "deploy/k8s/manifests/api.yaml",
-      "deploy/k8s/manifests/worker.yaml",
-      "compose.yaml"
-    ],
-    "verifyFile": "scripts/release/changes/20261218-jev-test-enable/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -120,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅测试环境启用 Jev。API 和 Worker 共享 Redis 限速与并发，已有内部入口开始接受推理，其他角色无配置变化。无数据库、任务或外部 API 契约变更。",
-    "steps": "先在两个角色的测试 Secret 准备一致配置。候选预检验证角色、密钥存在、固定版本和保守测试额度。按 Worker、API 顺序滚动，核对健康和认证冒烟。验收不调用推理。",
-    "recovery": "如配置或运行异常，恢复两份 Secret 中本次新增的 Jev 键到变更前状态并滚动受影响角色，按最近成功版本核对工作负载和认证冒烟。无需回退数据库。"
+    "impact": "Worker 执行租约、图谱排空、ASR 与计费结算；Scheduler 补投与周期恢复；API 任务取消、重试、计费及录音卡；Admin 共用任务重试路径。既有任务、回调及旧 Worker 的交接通过隔离测试，无结构或配置变更。",
+    "steps": "按 Worker、Scheduler、API、Admin 顺序滚动，核对各部署镜像和就绪状态、迁移账本、依赖及认证冒烟。复用已成功发布的 Jev 及其他配置。",
+    "recovery": "核对发布回执和各角色实际镜像、就绪、在途任务与成功记录；沿现有发布恢复流程继续兼容修复。无数据库回退或重置。"
   },
   "smoke": "authenticated"
 }
