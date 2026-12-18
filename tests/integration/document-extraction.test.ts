@@ -660,8 +660,13 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   try {
    const create=async(title:string,evidence:string,term:string)=>{
     const a=await assets.createContentAsset(s.scope,{assetKind:'creative',title,parts:{raw:evidence}},randomUUID());
-    await root.query("INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,evidence) VALUES($1,$2,$3,'outline',$4)",
-      [s.scope.userId,a.contentAssetId,randomUUID(),evidence]);
+    // A previous Worker can still insert and update a source without evidence.
+    await s.workerPool.query("INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,recommendations_ready) VALUES($1,$2,$3,'outline',false)",
+      [s.scope.userId,a.contentAssetId,randomUUID()]);
+    expect((await s.workerPool.query('SELECT evidence FROM asset_graph_sources WHERE user_id=$1 AND asset_id=$2',
+      [s.scope.userId,a.contentAssetId])).rows[0]).toEqual({evidence:null});
+    await s.workerPool.query('UPDATE asset_graph_sources SET evidence=$3 WHERE user_id=$1 AND asset_id=$2',
+      [s.scope.userId,a.contentAssetId,evidence]);
     await root.query("INSERT INTO asset_graph_fragments(user_id,asset_id,fragment) SELECT $1,$2,fragment FROM unnest($3::text[]) fragment",
       [s.scope.userId,a.contentAssetId,evidenceFragments(evidence)]);
     await root.query("INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt) VALUES($1,$2,'concept',$3,$3,$4)",

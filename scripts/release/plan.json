@@ -16,6 +16,9 @@
     "dataChange": {
       "mode": "none",
       "reason": "增加可空的原文证据字段及空的有界片段索引表，现有资产和关联无需回填。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
     }
   },
   "configuration": {
