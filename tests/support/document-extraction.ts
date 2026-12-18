@@ -27,6 +27,14 @@ export function samplePdf(streams: readonly string[], pageResources = ''): Buffe
  return Buffer.from(pdf);
 }
 
+// Ordinary ZIP archives generated with stored entries. Only their directory
+// structure matters to the Office package probe.
+export function sampleOfficePackage(rootRelationships: boolean) {
+ return Buffer.from(rootRelationships
+  ? 'UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbGZpeHR1cmVQSwMEFAAAAAAAAAAhAO5A5QUHAAAABwAAAAsAAABfcmVscy8ucmVsc2ZpeHR1cmVQSwECFAMUAAAAAAAAACEA7kDlBQcAAAAHAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLAQIUAxQAAAAAAAAAIQDuQOUFBwAAAAcAAAALAAAAAAAAAAAAAACAATgAAABfcmVscy8ucmVsc1BLBQYAAAAAAgACAHoAAABoAAAAAAA='
+  : 'UEsDBBQAAAAAAAAAIQDuQOUFBwAAAAcAAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbGZpeHR1cmVQSwECFAMUAAAAAAAAACEA7kDlBQcAAAAHAAAAEwAAAAAAAAAAAAAAgAEAAAAAW0NvbnRlbnRfVHlwZXNdLnhtbFBLBQYAAAAAAQABAEEAAAA4AAAAAAA=', 'base64');
+}
+
 export function sampleExtraction(context:FileContext=sampleContext,index=0,mime='application/pdf'):ExtractionResponse{
  const hash=createHash('sha1').update(Buffer.from(context.parse_run_id.replaceAll('-',''),'hex')).update(context.source_resource_id).digest().subarray(0,16);
  hash[6]=(hash[6]!&15)|80;hash[8]=(hash[8]!&63)|128;const hex=hash.toString('hex');

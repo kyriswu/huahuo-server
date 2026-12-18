@@ -343,8 +343,11 @@ it('blocks stale retry feedback and recovers from bad calibration on a newer quo
   await expect(limiter.take('blocked', 100)).rejects.toThrow('JEV_REQUEST_OVER_BUDGET');
   const next = new RedisLimiter(redis, { ...cfg, revision: cfg.revision + 1 });
   expect((await next.take('new', 100)).waitMs).toBeGreaterThan(0);
-  await sleep(1020);
-  expect(await next.take('recovered', 100)).toMatchObject({ kind: 'granted', cost: 100 });
+  // The shared Redis clock is authoritative. A host timer can elapse before
+  // Redis has advanced its full window, especially on a loaded runner.
+  await vi.waitFor(async () => {
+    expect(await next.take('recovered', 100)).toMatchObject({ kind: 'granted', cost: 100 });
+  }, { timeout: 4000, interval: 50 });
 });
 
 it('retains the only slot across replicas when a loopback 200 response disconnects mid-body', async () => {

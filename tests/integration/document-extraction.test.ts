@@ -42,7 +42,7 @@ import {mockKnowledgeIndex} from '../support/kb-index.js';
 import {insertFixtureUser,insertFixtureSession,testJwtEnv} from './jwt-fixture.js';
 import { fixtureScopeHeaders } from './jwt-fixture.js';
 import { plainText } from '../../src/lib/link-extraction/index.js';
-import {sampleExtraction,samplePdf} from '../support/document-extraction.js';
+import {sampleOfficePackage,sampleExtraction,samplePdf} from '../support/document-extraction.js';
 import {DocumentExtractionClient,type ExtractionResponse,type FileContext} from '../../src/integrations/document-extraction.js';
 import type {Attempt} from '../../src/modules/tasks/engine.js';
 import {RagQueryService} from '../../src/modules/rag/query-service.js';
@@ -76,7 +76,7 @@ const photoMime='image/png';
 const photoBytes=Buffer.from('fixture photo bytes');
 const expectedPhotoText='截图中的文字';
 const pdf=Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
-type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'cancel-error';
+type Scenario='success'|'blank-file'|'pending'|'get-error'|'unknown-post'|'accepted-without-reply'|'failed-file'|'failed-docling-file'|'failed-office-file'|'rejected-file'|'cancel-error';
 let scenario:Scenario='success',baseUrl='',postCount=0,sourceReads=0,deleteCount=0,failGet=false;
 let hold=false,lastResponse:ExtractionResponse|undefined,autoCallback=true,getCount=0;
 let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promise<void>)|undefined;
@@ -162,9 +162,13 @@ const server=createServer((req,res)=>{void(async()=>{
    body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
   if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
-  if(scenario==='failed-file'||scenario==='failed-docling-file'){
+  if(['failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(scenario)){
    const failed=scenario==='failed-docling-file'
     ? {input_index:0,error:'ValueError',message:'Document conversion did not complete'}
+    : scenario==='failed-office-file'
+    ? {input_index:0,error:'RuntimeError',message:'Document conversion or confirmed resource upload failed'}
+    : scenario==='rejected-file'
+    ? {input_index:0,error:'ValueError',message:"page_range exceeds the input's page count"}
     : {index:0,error:'temporary file failure'};
    scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
   }
@@ -185,7 +189,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  expectedDocumentFileName='source.pdf';
  expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
- scenario=state;autoCallback=state==='success'||state==='failed-file'||state==='failed-docling-file';getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
+ scenario=state;autoCallback=['success','failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(state);getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
   RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),...extra,
@@ -246,6 +250,15 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
   const keys=await redis.keys(prefix+':*');if(keys.length)await redis.del(...keys);
  };
  return {apiConfig,workerConfig,apiPool,workerPool,storage,uploads,deps,pipeline,engine,scope,workspaceId,bearer,repository,api,start,attempt,run,runDue,task,completeRemote,close,prefix,nodePrefix,nodeId,documentApi};
+}
+
+// These tests assert native PDF output. A shared CI runner can spend more
+// than the production two-second probe budget starting the PDF worker.
+// The separate timeout/fallback cases still exercise the real deadline.
+async function withColdPdfWorker<T>(run: () => Promise<T>): Promise<T> {
+ const timeout=AbortSignal.timeout.bind(AbortSignal);
+ const deadline=vi.spyOn(AbortSignal,'timeout').mockImplementation(ms=>timeout(ms===2_000?10_000:ms));
+ try{return await run();}finally{deadline.mockRestore();}
 }
 
 async function pendingDelay(taskId: string) {
@@ -449,7 +462,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(receipt).toMatchObject({state:'processing',taskId:expect.any(String)});
    const taskId=receipt.taskId!;
    expect(await s.task(taskId)).toMatchObject({pending_document_node_id:null});
-   expect(await s.run(await s.attempt(taskId),engine)).toBeUndefined();
+   expect(await withColdPdfWorker(async()=>s.run(await s.attempt(taskId),engine))).toBeUndefined();
    const task=await s.task(taskId);
    expect(task).toMatchObject({state:'succeeded',pending_document_node_id:null});
    expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
@@ -1438,7 +1451,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await coordinator.collect();
    expect(cloud.setDesiredSize).not.toHaveBeenCalled();
    for (const [fixture,content] of [[simple,'Owned native text'],[markdown,'# 原始正文']] as const) {
-    await s.run(await s.attempt(fixture.taskId),engine);
+    await withColdPdfWorker(async()=>s.run(await s.attempt(fixture.taskId),engine));
     const task=await s.task(fixture.taskId);
     expect(task.state).toBe('succeeded');
     expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'complete',local:true});
@@ -2254,6 +2267,54 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await s.run(await s.attempt(created.jobId))).toBeUndefined();expect(postCount).toBe(2);expect(requests[0]).toEqual(requests[1]);expect((requests[1]!.config as {force_ocr:boolean}).force_ocr).toBe(false);
   }finally{await s.close();}
  });
+ it('settles a deterministic parser input rejection without spending another attempt',async()=>{
+  const s=await setup('async','rejected-file');
+  try{
+   const created=await s.start();
+   expect(await s.run(await s.attempt(created.jobId))).toMatchObject({code:'DOCUMENT_EXTRACTION_INPUT_INVALID',retryable:false});
+   const task=await s.task(created.jobId);
+   expect(task).toMatchObject({state:'failed',external_state:'none',error_code:'DOCUMENT_EXTRACTION_INPUT_INVALID'});
+   expect(decodeDocumentReference(task.external_reference)).toMatchObject({phase:'failed',terminalError:'DOCUMENT_EXTRACTION_INPUT_INVALID'});
+   expect((await root.query('SELECT consumed,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[created.jobId])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed',result:null}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[created.jobId+':%'])).rows).toEqual([{settled:true}]);
+   expect(postCount).toBe(1);
+  }finally{await s.close();}
+ });
+ it.each([false,true])('settles an Office file error with retry based on provable package structure (root=%s)',async rootRelationships=>{
+  const s=await setup('async','failed-office-file');
+  const config=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  const storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,new ResourceClaims(config,s.uploads),storage,config,new BillingService(s.apiPool,config));
+  const files=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const engine=createTestTaskEngine(s.workerPool,120_000,{chatAttachments:files});
+  try{
+   const bytes=sampleOfficePackage(rootRelationships),fileName='source.docx',mimeType='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+   expectedDocumentFileName=fileName;expectedDocumentBytes=bytes;
+   const upload=await storage.createUpload(s.scope,{fileName,mimeType,sizeBytes:BigInt(bytes.length)},randomUUID());
+   await s.storage.uploadPart(upload.uploadUrl,bytes);
+   await storage.complete(s.scope,upload.uploadId,randomUUID());
+   const draft={threadId:randomUUID(),messageId:randomUUID(),resourceId:upload.resourceId};
+   const prepared=await chat.prepare(s.scope,draft),id=prepared.taskId!;
+   const code=rootRelationships?'DOCUMENT_EXTRACTION_PROVIDER_FAILED':'DOCUMENT_EXTRACTION_INPUT_INVALID';
+   expect(await s.run(await s.attempt(id),engine)).toMatchObject({code,retryable:rootRelationships});
+   const task=await s.task(id);
+   expect(task).toMatchObject({state:rootRelationships?'retry_scheduled':'failed',external_state:'none',error_code:code});
+   expect(decodeDocumentReference(task.external_reference)?.terminalError).toBe(rootRelationships?undefined:code);
+   expect((await root.query('SELECT consumed,terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows)
+    .toEqual([{consumed:true,terminal_state:'completed',result:null}]);
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[id+':%'])).rows).toEqual([{settled:true}]);
+   expect(postCount).toBe(1);
+   if(rootRelationships){
+    extractedFixtureText='Recovered document';
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+    expect(await s.run(await s.attempt(id),engine)).toBeUndefined();
+    expect(await s.task(id)).toMatchObject({state:'succeeded',external_state:'none'});
+    expect(postCount).toBe(2);
+   }else expect((await chat.prepare(s.scope,{...draft,statusOnly:true})).state).toBe('failed');
+   expect(errors).toEqual([]);
+  }finally{await files.close();await s.close();}
+ });
  it('settles a Docling-shaped failed file callback and retries the same source',async()=>{
   const s=await setup('async','failed-docling-file');
   try{
@@ -2394,7 +2455,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(store.readyEndpoints(await store.read())).toHaveLength(1);
    const read=vi.spyOn(s.storage,'read');
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
-   await s.run(await s.attempt(taskId),engine);
+   const runText=async()=>s.run(await s.attempt(taskId),engine);
+   if(lightweight)await withColdPdfWorker(runText);else await runText();
    expect(await s.task(taskId)).toMatchObject({state:'succeeded',error_code:null});
    if(lightweight) {
     expect(requests).toEqual([]);
@@ -2410,7 +2472,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    // It must use the same ownership/version and never select the URI parser.
    const linked=await s.repository.create(s.scope,{ossUrl:url,fileName:'source.pdf',mimeType:'application/pdf'});
    expect(await s.task(linked.jobId)).toMatchObject({pending_document_node_id:null});
-   expect(await s.run(await s.attempt(linked.jobId))).toBeUndefined();
+   const runRag=async()=>s.run(await s.attempt(linked.jobId));
+   expect(await (lightweight?withColdPdfWorker(runRag):runRag())).toBeUndefined();
    const version=(await root.query('SELECT source_object_key,parser_provider,processing_snapshot FROM rag_ingestion_versions WHERE id=$1',[linked.documentVersionId])).rows[0];
    expect(version).toMatchObject({source_object_key:upload.resourceId,parser_provider:lightweight?'local':'xberg',
     processing_snapshot:{parser:{sourceResourceId:upload.resourceId}}});
