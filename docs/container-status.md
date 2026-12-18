@@ -1,6 +1,6 @@
 ## Jev 内部调用（2026-12-18）
 
-API 和 Worker 共用 Redis 配额域，无新增容器或迁移。[隔离验收](acceptance/jev.md)使用临时 PostgreSQL 和 Redis，四进程测试使用本机 HTTP 替身。测试结束仅清理本次临时资源，未部署。
+API 和 Worker 在各自现有进程中直接调用 TypeSafe，Jev 只需密钥、固定模型和超时配置。调度沿用现有 Worker 和 Scheduler，无新增运行角色或迁移。[验收记录](acceptance/jev.md)。
 
 ## 直接上传纯图片（2026-12-14）
 

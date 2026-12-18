@@ -22,7 +22,8 @@ export function registerJevRoutes(app: FastifyInstance, service: JevService, ver
         : undefined;
       const problem = failureCode ? new JevError(failureCode) : error;
       if (!(problem instanceof JevError)) throw error;
-      return reply.code(problem.statusCode).send(failure(problem.code, 'Jev evaluation failed', request.id));
+      if (problem.retryAfterMs !== undefined) reply.header('Retry-After', String(Math.ceil(problem.retryAfterMs / 1000)));
+      return reply.code(problem.statusCode).send(failure(problem.code, 'Jev evaluation failed', request.id, problem.retryable));
     },
     schema: { body: jevBody, querystring: Type.Object({}, { additionalProperties: false }) },
     // Reject non-string criteria before Fastify's default AJV coercion can change them.

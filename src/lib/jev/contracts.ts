@@ -1,21 +1,22 @@
-import { maxTokenBudget } from '../../config/jev.js';
 import { isProxy } from 'node:util/types';
 import { Type } from '@sinclair/typebox';
 import { TypeCompiler } from '@sinclair/typebox/compiler';
 
 const errors = {
-  JEV_INPUT_INVALID: 400, JEV_INPUT_TOO_LARGE: 413, JEV_REQUEST_OVER_BUDGET: 413,
-  JEV_QUEUE_BUSY: 429, JEV_RATE_LIMITED: 429, JEV_CANCELLED: 499,
+  JEV_INPUT_INVALID: 400, JEV_INPUT_TOO_LARGE: 413,
+  JEV_RATE_LIMITED: 429, JEV_CANCELLED: 499,
   JEV_RESPONSE_INVALID: 502, JEV_PROVIDER_ERROR: 502, JEV_NETWORK_ERROR: 502,
-  JEV_LIMITER_UNAVAILABLE: 503, JEV_OVERLOADED: 503, JEV_NOT_CONFIGURED: 503,
+  JEV_OVERLOADED: 503, JEV_NOT_CONFIGURED: 503,
   JEV_PROVIDER_AUTH_FAILED: 503, JEV_TIMEOUT: 504,
 };
 export class JevError extends Error {
   readonly statusCode: number;
+  readonly retryable: boolean;
   constructor(readonly code: keyof typeof errors, readonly retryAfterMs?: number) {
     super(code);
     this.name = 'JevError';
     this.statusCode = errors[code];
+    this.retryable = code === 'JEV_RATE_LIMITED' || code === 'JEV_OVERLOADED';
   }
 }
 
@@ -94,13 +95,7 @@ export function prepare(input: unknown, model: string) {
   if (!validator.Check(snapshot)) throw new JevError('JEV_INPUT_INVALID');
   const body = JSON.stringify({ model, state: snapshot.state, questions: snapshot.questions });
   if (Buffer.byteLength(body) > requestLimit) throw new JevError('JEV_INPUT_TOO_LARGE');
-  // Budget includes framing, question overhead and output distributions. Calibrate with actual usage.
-  const questions = snapshot.questions as Questions;
-  let tokens = Buffer.byteLength(body) + 64;
-  for (const q of Object.values(questions)) {
-    tokens += 64 + (q.type === 'noul' ? 0 : Buffer.byteLength(JSON.stringify(q.criteria)) + Object.keys(q.criteria).length * 16);
-  }
-  return { body, questions, tokens };
+  return { body, questions: snapshot.questions as Questions };
 }
 
 type Dict = Record<string, unknown>;
@@ -142,8 +137,7 @@ function answer(q: Question, raw: unknown): AnswerFor<Question> {
 export function parseResult(raw: unknown, questions: Questions, model: string): JevResult {
   const data = record(raw), answers = record(data.answers), usage = record(data.usage);
   const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
-  // Match the largest supported one-second budget. Keep aggregate debt exact in Redis Lua.
-  check(inputTokens + outputTokens <= maxTokenBudget);
+  check(Number.isSafeInteger(inputTokens + outputTokens));
   check(data.model === model && Object.keys(questions).length === Object.keys(answers).length);
   return {
     model,

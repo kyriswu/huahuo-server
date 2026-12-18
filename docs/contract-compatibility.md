@@ -2,7 +2,7 @@
 
 ## Jev 内部调用（2026-12-18）
 
-[内部评估接口](jev-lib-design.md)在 Fastify 解析阶段也将无效 JSON 和超限请求映射为 400 `JEV_INPUT_INVALID` 和 413 `JEV_INPUT_TOO_LARGE`，均返回 `retryable: false`。无工作负载验证器时服务专用路径不注册。公开接口与 App 契约未变。[验收证据](acceptance/jev.md)
+[内部评估接口](jev-lib-design.md)在 Fastify 解析阶段也将无效 JSON 和超限请求映射为 400 `JEV_INPUT_INVALID` 和 413 `JEV_INPUT_TOO_LARGE`，均返回 `retryable: false`。上游 429/529 对应既有 429 `JEV_RATE_LIMITED` / 503 `JEV_OVERLOADED`，均标记 `retryable: true`，有效的上游等待时间通过 HTTP Retry-After 返回。无工作负载验证器时服务专用路径不注册。公开接口与 App 契约未变。[验收证据](acceptance/jev.md)
 
 ## 后台任务一致性（2026-12-18）
 

@@ -138,7 +138,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
- const jev=createJevService(pool,options.config,dependencies,app.log,options.jevFetch);
+ const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
   chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),

@@ -3,12 +3,12 @@ import { ServiceHttpClient, ServiceHttpError, readJsonResponse } from '../http-c
 import type { JevConfig } from '../../config/jev.js';
 
 function retryAfter(value: string | null) {
-  if (!value) return 0;
+  if (!value) return;
   const ms = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-  return Number.isSafeInteger(Math.ceil(ms) + Date.now()) ? Math.max(0, Math.ceil(ms)) : 0;
+  return Number.isSafeInteger(Math.ceil(ms) + Date.now()) ? Math.max(0, Math.ceil(ms)) : undefined;
 }
 
-// Only the library's admission loop calls this transport. Never forward caller headers or URLs.
+// Only the Jev library calls this transport. Never forward caller headers or URLs.
 export function typeSafeTransport(config: JevConfig, fetchImpl?: typeof fetch) {
   const http = new ServiceHttpClient({ dependency: 'typesafe', operation: 'system_one', fetchImpl });
   return async (body: string, questions: Questions, timeoutMs: number, signal: AbortSignal) => {
@@ -19,9 +19,8 @@ export function typeSafeTransport(config: JevConfig, fetchImpl?: typeof fetch) {
       }, { timeoutMs }, async response => {
         const status = response.status;
         if (status === 429 || status === 529) {
-          const delay = retryAfter(response.headers.get('retry-after'));
-          const error = new JevError(status === 429 ? 'JEV_RATE_LIMITED' : 'JEV_OVERLOADED', delay);
-          return { kind: 'retry', status, error } as const;
+          throw new JevError(status === 429 ? 'JEV_RATE_LIMITED' : 'JEV_OVERLOADED',
+            retryAfter(response.headers.get('retry-after')));
         }
         if (status === 401 || status === 403) throw new JevError('JEV_PROVIDER_AUTH_FAILED');
         if (status === 413) throw new JevError('JEV_INPUT_TOO_LARGE');
@@ -34,11 +33,10 @@ export function typeSafeTransport(config: JevConfig, fetchImpl?: typeof fetch) {
           if (err instanceof ServiceHttpError) throw new JevError('JEV_RESPONSE_INVALID');
           throw err;
         }
-        return { kind: 'success', result: parseResult(raw, questions, config.model) } as const;
+        return parseResult(raw, questions, config.model);
       });
     } catch (error) {
-      // Only completed HTTP exchanges settle immediately. Thrown failures retain the lease.
-      if (error instanceof JevError) return { kind: 'rejected', error } as const;
+      if (error instanceof JevError) throw error;
       if (signal.aborted) throw new JevError('JEV_CANCELLED');
       // Node fetch may surface the transport's timeout as an AbortError with a TimeoutError cause.
       if (error instanceof Error && (error.name === 'TimeoutError'

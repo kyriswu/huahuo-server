@@ -57,10 +57,10 @@ export class TaskWorkers {
      if(!lost){await engine.execute(a);log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':a.stepOutcome??'stale'},'Task step returned');}
      else log?.info({event:'task.step.finished',...taskLogFields(a),'step.outcome':'stale'},'Task step lease lost');
     }catch(error){
-     const failure=error as {code?:unknown;retryable?:boolean}|null|undefined;
+     const failure=error as {code?:unknown;retryable?:boolean;retryAfterMs?:number}|null|undefined;
      const errorCode=typeof failure?.code==='string'?failure.code:'TASK_EXECUTION_FAILED';
      let outcome='unrecorded';
-     try{await engine.fail(a,errorCode,failure?.retryable!==false);outcome=a.stepOutcome??'stale';}
+     try{await engine.fail(a,errorCode,failure?.retryable!==false,failure?.retryAfterMs);outcome=a.stepOutcome??'stale';}
      finally{log?.error({event:'task.step.error',...taskLogFields(a),err:error,errorCode,'step.outcome':outcome},'Task step error');}
     }
     finally{
