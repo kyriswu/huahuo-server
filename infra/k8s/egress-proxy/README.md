@@ -24,6 +24,8 @@ kubectl --context "$ACK_CONTEXT" -n net-ops rollout status daemonset/egress-prox
 
 测试 overlay 从代理容器内发起一次普通 HTTP 请求，收到预期的 403 后将副本标为就绪。节点 TCP 探针此前超时，导致 Service 丢失全部端点，而代理仍能建立经过验证的 HTTPS 隧道。容器内探针同时确认监听端口和 CONNECT 限制生效。
 
+代理入口使用镜像现有的 BusyBox shell 作为容器 PID 1，回收探针遗留的孤儿进程，并向 3proxy 转发终止信号、等待其退出。BusyBox `timeout` 会创建监视子进程，之前的 3proxy PID 1 没有回收它们，测试 Node01 曾积累 7,470 个僵尸进程。独立回归入口为 `python3 infra/k8s/egress-proxy/tests/test-proxy.py probe-reaping`，同时验证重复探针与正常停机。
+
 确认并应用来源网段后，从获准的测试 Pod 验证 JustOneAPI 的 TLS 握手及证书，并检查内网目标、其他端口和未授权来源会被拒绝。TLS 验证不需要供应商令牌。
 
 ## Worker 怎么接

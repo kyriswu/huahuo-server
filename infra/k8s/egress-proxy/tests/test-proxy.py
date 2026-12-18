@@ -21,6 +21,16 @@ SECOND_ORIGIN_HOST = "second-provider.test"
 ORIGIN_BODY = b"local HTTPS origin\n"
 CERT = "/certs/cert.pem"
 KEY = "/certs/key.pem"
+READINESS_PROBE = r"""response=$(printf 'GET / HTTP/1.0\r\n\r\n' | timeout 2 nc -w 1 "$NODE_IP" 3128 | head -n 1)
+case "$response" in
+  HTTP/1.[01]\ 403\ *) exit 0 ;;
+  *) exit 1 ;;
+esac"""
+ZOMBIES = r"""for file in /proc/[0-9]*/stat; do
+  [ -r "$file" ] || continue
+  read -r pid comm state rest < "$file" || continue
+  [ "$state" != Z ] || printf '%s %s\n' "$pid" "$comm"
+done"""
 
 
 class OriginHandler(BaseHTTPRequestHandler):
@@ -96,6 +106,43 @@ def docker(*args, check=True):
     return subprocess.run(["docker", *args], check=check, text=True, stdout=subprocess.PIPE).stdout
 
 
+def check_probe_reaps_children(proxy):
+    # BusyBox timeout forks a watcher that can outlive nc. Give it time to exit
+    # so the assertion detects a real orphan that PID 1 failed to reap.
+    for _ in range(12):
+        docker("exec", proxy, "/bin/sh", "-ec", READINESS_PROBE)
+    time.sleep(3)
+    zombies = docker("exec", proxy, "/bin/sh", "-ec", ZOMBIES).strip()
+    assert not zombies, f"readiness probe left zombie processes: {zombies}"
+
+
+def check_probe_lifecycle(image, user):
+    proxy = f"egress-test-reaping-{uuid4().hex[:12]}"
+    with ExitStack() as cleanup:
+        cleanup.callback(docker, "rm", "-f", proxy, check=False)
+        docker(
+            "run", "-d", "--name", proxy, "--network", "none",
+            "--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--read-only", "--tmpfs", "/tmp:rw,size=16m",
+            "-e", "NODE_IP=127.0.0.1", "-v", f"{BASE}:/etc/egress-proxy:ro",
+            "--entrypoint", "/bin/sh", image, "/etc/egress-proxy/start.sh",
+        )
+        for _ in range(40):
+            try:
+                docker("exec", proxy, "/bin/sh", "-ec",
+                       r"""printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 1 "$NODE_IP" 3128 | grep -q '403'""")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("proxy readiness did not become available")
+        check_probe_reaps_children(proxy)
+        docker("stop", "--time", "5", proxy)
+        exit_code = docker("inspect", "--format", "{{.State.ExitCode}}", proxy).strip()
+        assert exit_code == "0", f"proxy did not shut down cleanly: {exit_code}"
+    print("PASS readiness probe process reaping and graceful shutdown", flush=True)
+
+
 def run_fixture(name, subnet, certs, config, image, user):
     prefix = subnet.rsplit(".", 1)[0]
     origin_ip, proxy_ip = f"{prefix}.10", f"{prefix}.11"
@@ -134,10 +181,13 @@ def run_fixture(name, subnet, certs, config, image, user):
     print(f"PASS {name} destination checks", flush=True)
 
 
-def main():
+def main(probe_only=False):
     manifest = (BASE / "daemonset.yaml").read_text(encoding="utf-8").splitlines()
     fields = dict(line.strip().split(": ", 1) for line in manifest if ": " in line)
     user = f"{fields['runAsUser']}:{fields['runAsGroup']}"
+    check_probe_lifecycle(fields["image"], user)
+    if probe_only:
+        return
 
     with TemporaryDirectory(prefix=".egress-test-", dir=TEST_FILE.parent) as temporary:
         certs = Path(temporary)
@@ -164,5 +214,7 @@ if __name__ == "__main__":
         exercise_proxy(sys.argv[2], sys.argv[3], sys.argv[4] == "private")
     elif len(sys.argv) == 3 and sys.argv[1] == "denied-client":
         check_connect(sys.argv[2], ORIGIN_HOST, 443, 403)
+    elif sys.argv[1:] == ["probe-reaping"]:
+        main(probe_only=True)
     else:
         main()

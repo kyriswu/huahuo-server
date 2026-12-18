@@ -30,4 +30,15 @@ esac
   done < /etc/egress-proxy/clients.txt
   printf 'deny *\nproxy -4 -p3128 -i%s\n' "$NODE_IP"
 } > /tmp/egress-proxy.cfg
-exec /bin/3proxy /tmp/egress-proxy.cfg
+# BusyBox ash remains PID 1 to reap adopted children from exec probes.
+# Forward shutdown to the foreground proxy and wait for it to exit.
+/bin/3proxy /tmp/egress-proxy.cfg &
+proxy_pid=$!
+stop_proxy() {
+  trap '' TERM INT
+  kill -TERM "$proxy_pid" 2>/dev/null || :
+  wait "$proxy_pid" || :
+  exit 0
+}
+trap stop_proxy TERM INT
+wait "$proxy_pid"
