@@ -54,6 +54,8 @@ export interface AppConfig {
   agentBaseUrl?: string;
   assetGraphEnabled?: boolean;
   assetGraphCompute?: boolean;
+  assetGraphConcurrency: number;
+  assetGraphReviewProvider: 'jev' | 'deepseek';
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
@@ -249,11 +251,15 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
   if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
     fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
+  const graphReviewProvider = env.ASSET_GRAPH_REVIEW_PROVIDER ?? 'jev';
+  if (graphReviewProvider !== 'jev' && graphReviewProvider !== 'deepseek') fail('ASSET_GRAPH_REVIEW_PROVIDER');
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
+    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',2,1,500),
+    assetGraphReviewProvider: graphReviewProvider === 'deepseek' ? 'deepseek' : 'jev',
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env) : undefined,

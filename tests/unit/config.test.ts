@@ -4,6 +4,15 @@ import { loadGpuSpotConfig } from '../../src/integrations/gpu-spot/config.js';
 import { env } from '../helpers.js';
 import {applyValues,validateValues} from '../../src/modules/runtime-settings/registry.js';
 describe('role configuration',()=>{
+ it('bounds the environment-wide graph consumer concurrency',()=>{
+  expect(loadConfig('worker',env).assetGraphConcurrency).toBe(2);
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:'8'}).assetGraphConcurrency).toBe(8);
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:'500'}).assetGraphConcurrency).toBe(500);
+  for(const value of ['0','501','1.5'])expect(()=>loadConfig('worker',{...env,ASSET_GRAPH_CONCURRENCY:value})).toThrow('INVALID_CONFIG:ASSET_GRAPH_CONCURRENCY');
+  expect(loadConfig('worker',env).assetGraphReviewProvider).toBe('jev');
+  expect(loadConfig('worker',{...env,ASSET_GRAPH_REVIEW_PROVIDER:'deepseek'}).assetGraphReviewProvider).toBe('deepseek');
+  expect(()=>loadConfig('worker',{...env,ASSET_GRAPH_REVIEW_PROVIDER:'auto'})).toThrow('INVALID_CONFIG:ASSET_GRAPH_REVIEW_PROVIDER');
+ });
  it('defaults standalone HTTP to no proxy trust and bounds explicit trust to two hops',()=>{
   expect(loadConfig('api-server',env).httpTrustProxyHops).toBe(0);
   expect(loadConfig('admin',{...env,HTTP_TRUST_PROXY_HOPS:'1'}).httpTrustProxyHops).toBe(1);

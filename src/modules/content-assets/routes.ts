@@ -19,6 +19,8 @@ import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './cont
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
+import { createGraphReadGate } from '../asset-graph/query.js';
+import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
@@ -54,6 +56,7 @@ const insightStatus = Type.Union([
  Type.Literal('idle'), Type.Literal('processing'), Type.Literal('succeeded'), Type.Literal('failed'),
 ], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
+export const assetGraphPath = '/api/v1/asset-graph';
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
@@ -137,9 +140,25 @@ const partView = Type.Union([
 ]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
- app.get('/api/v1/asset-graph',{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
+ const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
+ app.get(assetGraphPath,{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
   cursor:Type.Optional(Type.String({maxLength:512}))},Strict),response:{200:assetGraphResponse,...errors}}},
-  async req=>success(await contentAssets.assetGraph(scope(req),req.query as {focusAssetId?:string;cursor?:string}),req.id));
+  async (req,reply)=>withRequestCancellation(reply,async signal=>{
+   const input=req.query as {focusAssetId?:string;cursor?:string},caller=scope(req);
+   const view=input.focusAssetId?'focus':'overview',started=performance.now();
+   let outcome:GraphReadOutcome='success';
+   try{
+    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,input,signal,
+     seconds=>app.metrics?.recordGraphConnectionWait(view,seconds)));
+    return success(result,req.id);
+   }catch(error){
+    outcome=signal.aborted?'cancelled':error instanceof DomainError&&error.code==='ASSET_GRAPH_BUSY'?'busy':'failure';
+    if(error instanceof DomainError&&error.statusCode===503)reply.header('Retry-After','1');
+    throw error;
+   }finally{
+    try{app.metrics?.recordGraphRead(view,outcome,(performance.now()-started)/1000);}catch{/* Diagnostics must not affect the response. */}
+   }
+  }));
  registerRecorderSyncRoutes(app,contentAssets);
  app.post<{Body:VideoTranscriptionInput}>('/api/v1/video-transcriptions',{
   preHandler:guard,

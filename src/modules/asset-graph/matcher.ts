@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
 import type { Scope } from '../identity/store.js';
-import { readJsonResponse } from '../../integrations/http-client.js';
+import { readJsonResponse, ServiceHttpError } from '../../integrations/http-client.js';
 import { traceHeaders } from '../../lib/trace.js';
 import { kbImages } from '../../lib/kb-images.js';
 import type { GraphMatch } from './candidates.js';
@@ -43,30 +43,45 @@ export class GraphInvalidExtractionError extends Error {
     super('ASSET_GRAPH_INVALID_EXTRACTION');
   }
 }
+export class GraphInvalidSelectionError extends Error {
+  constructor(readonly reason: 'agent_invalid_output' | 'invalid_schema' | 'invalid_indices') {
+    super('ASSET_GRAPH_INVALID_SELECTION');
+  }
+}
 export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): Generate {
   return async (body, scope, signal, essentialOnly) => {
     if (!config.agentBaseUrl)
       throw new Error('ASSET_GRAPH_AGENT_UNAVAILABLE');
+    signal.throwIfAborted();
+    const step = 'step' in body && body.step === 'extract' ? 'extract' : 'select';
+    const invalidOutput = () => step === 'extract'
+      ? new GraphInvalidExtractionError('agent_invalid_output') : new GraphInvalidSelectionError('agent_invalid_output');
     const headers = traceHeaders({ 'content-type': 'application/json', 'x-trace-id': scope.traceId,
       'x-huahuo-user-id': scope.userId, 'x-huahuo-session-id': scope.sessionId, 'x-huahuo-auth-method': scope.authMethod ?? 'bearer' });
     if (essentialOnly) headers.set('x-huahuo-graph-retry', '1');
     const response = await fetch(new URL('/internal/v1/asset-graph', config.agentBaseUrl), {
-      method: 'POST', redirect: 'error', signal, headers, body: JSON.stringify(body)
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]), headers, body: JSON.stringify(body)
     }).catch((cause: unknown) => {
       signal.throwIfAborted();
       throw new GraphAgentRequestError(true, { cause });
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      if ('step' in body && body.step === 'extract' && response.status === 422)
-        throw new GraphInvalidExtractionError('agent_invalid_output');
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 422) throw invalidOutput();
       throw new GraphAgentRequestError(response.status === 408 || response.status === 429 || response.status >= 500);
     }
-    const result = await readJsonResponse(response, 8192) as Record<string, unknown>;
+    let raw: unknown;
+    try { raw = await readJsonResponse(response, 8192); }
+    catch (cause) {
+      signal.throwIfAborted();
+      if (cause instanceof ServiceHttpError) throw invalidOutput();
+      throw new GraphAgentRequestError(true, { cause });
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalidOutput();
+    const result = raw as Record<string, unknown>;
     const usage = result.usage as { input?: number; output?: number } | undefined;
     if (logger && usage && typeof usage.input === 'number' && typeof usage.output === 'number'
       && Number.isSafeInteger(usage.input) && Number.isSafeInteger(usage.output) && usage.input > 0 && usage.output >= 0) {
-      const step = 'step' in body && body.step === 'extract' ? 'extract' : 'select';
       logger.info({ event: 'asset_graph.model_usage', step, inputTokens: usage.input, outputTokens: usage.output }, 'Asset graph usage');
     }
     return result;
@@ -239,10 +254,11 @@ export async function selectCandidates(candidates: readonly GraphMatch[], genera
   }
   if (!input.length) return [];
   const result = await generate({step: 'select', candidates: input}, scope, signal);
-  if (!Array.isArray(result.selected) || result.selected.length > 5
+  if (!Array.isArray(result.selected)) throw new GraphInvalidSelectionError('invalid_schema');
+  if (result.selected.length > 5
     || result.selected.some(i => !Number.isInteger(i) || i < 0 || i >= chosenIds.length)
     || new Set(result.selected).size !== result.selected.length) {
-    throw new GraphAgentRequestError(true, {cause: new Error('ASSET_GRAPH_INVALID_SELECTION')});
+    throw new GraphInvalidSelectionError('invalid_indices');
   }
   return (result.selected as number[]).map(i => chosenIds[i]!);
 }

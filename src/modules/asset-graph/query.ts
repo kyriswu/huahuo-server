@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { WorkGate, WorkQueueFullError } from '../../lib/work-gate.js';
 import { DomainError } from '../identity/store.js';
 import { graphEligibleAssetSql } from '../content-assets/graph-source.js';
 
@@ -7,30 +8,53 @@ type Node = {assetId: string; title: string; kind: string; createdAt: string};
 type Edge = {sourceId: string; targetId: string};
 export type GraphQuery = {focusAssetId?: string; cursor?: string};
 
+/** Limit graph traffic before it reaches the API database pool. */
+export function createGraphReadGate(poolMax: number) {
+  const active = Math.max(1, Math.floor(poolMax / 2));
+  const gate = new WorkGate(active, active * 8, 2, 4);
+  return async <T>(userId: string, signal: AbortSignal, read: () => Promise<T>): Promise<T> => {
+    const waiting = AbortSignal.any([signal, AbortSignal.timeout(250)]);
+    let release: () => void;
+    try { release = await gate.acquire(userId, waiting); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (waiting.aborted || error instanceof WorkQueueFullError)
+        throw new DomainError(503, 'ASSET_GRAPH_BUSY');
+      throw error;
+    }
+    try {
+      signal.throwIfAborted();
+      return await read();
+    } finally { release(); }
+  };
+}
+
 const fields = "a.content_asset_id AS \"assetId\",a.title,a.asset_kind AS kind," +
   "to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS \"createdAt\"";
 const eligible = graphEligibleAssetSql('a');
 
 // Both indexes are used in the direction that starts at the center. Filter
 // current assets before limiting, then deduplicate mutual links.
-function neighborDirection(center: string, limit: number, outbound: boolean) {
+function neighborDirection(center: string, limit: number, outbound: boolean, after?: string) {
   const src = outbound ? 'src' : 'dst', dst = outbound ? 'dst' : 'src';
   return [
     '(SELECT r.' + dst + ' AS id FROM asset_graph_recommendations r',
     'JOIN content_assets neighbor ON neighbor.user_id=r.user_id AND neighbor.content_asset_id=r.' + dst,
-    'WHERE r.user_id=$1 AND r.' + src + '=' + center + ' AND r.' + dst + '>$3::uuid',
+    'WHERE r.user_id=$1 AND r.' + src + '=' + center,
+    after ? 'AND r.' + dst + '>' + after + '::uuid' : '',
     'AND ' + graphEligibleAssetSql('neighbor'),
     'ORDER BY r.' + dst + ' LIMIT ' + limit + ')',
   ].join('\n');
 }
-function neighbors(center: string, limit: number) {
-  return neighborDirection(center, limit, true) + '\nUNION\n' + neighborDirection(center, limit, false);
+function neighbors(center: string, limit: number, after?: string) {
+  return neighborDirection(center, limit, true, after) + '\nUNION\n' + neighborDirection(center, limit, false, after);
 }
 
 const first = '00000000-0000-0000-0000-000000000000';
 const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 
-export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: GraphQuery) {
+export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: GraphQuery, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const focus = input.focusAssetId?.toLowerCase() ?? null;
   let after = first, time: string | null = null;
   if (input.cursor) {
@@ -50,35 +74,45 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
     Buffer.from(JSON.stringify([userId, focus, id, created])).toString('base64url');
   let nodes: Node[], edges: Edge[], nextCursor: string | null = null, edgesTruncated = false;
   if (focus) {
-    const {rows: [center]} = await tx.query<Node>(
-      'SELECT ' + fields + ' FROM content_assets a WHERE a.user_id=$1 AND a.content_asset_id=$2 AND ' + eligible,
-      [userId, focus],
-    );
-    if (!center) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
-    const {rows} = await tx.query<Node>([
-      'SELECT ' + fields + ' FROM (' + neighbors('$2', 21) + ') n',
-      'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=n.id ORDER BY n.id LIMIT 21',
+    const {rows: [window]} = await tx.query<{center: Node | null; related: Node[]}>([
+      'WITH center AS MATERIALIZED (SELECT ' + fields + ' FROM content_assets a',
+      'WHERE a.user_id=$1 AND a.content_asset_id=$2 AND ' + eligible + '),',
+      'related AS (SELECT ' + fields + ' FROM center c',
+      'CROSS JOIN LATERAL (SELECT n.id FROM (' + neighbors('c."assetId"', 21, '$3') + ') n ORDER BY n.id LIMIT 21) near',
+      'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=near.id)',
+      'SELECT (SELECT to_jsonb(c) FROM center c) AS center,',
+      `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r."assetId") FROM related r),'[]'::jsonb) AS related`,
     ].join('\n'), [userId, focus, after]);
+    if (!window?.center) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
+    const {center, related: rows} = window;
     const page = rows.slice(0, 20);
     if (rows.length > 20) nextCursor = cursorFor(page[19]!.assetId, null);
     nodes = [center, ...page];
     edges = page.map(({assetId}) => ({sourceId: focus < assetId ? focus : assetId, targetId: focus < assetId ? assetId : focus}));
   } else {
-    const {rows: recent} = await tx.query<Node>([
-      'SELECT ' + fields + ' FROM content_assets a WHERE a.user_id=$1 AND ' + eligible,
+    // Read the recent window and its bounded neighbor sample in one round trip.
+    // For a small account's first page, the CASE skips the neighbor subquery.
+    const {rows: [window]} = await tx.query<{recent: Node[]; related: Node[]}>([
+      'WITH recent AS MATERIALIZED (SELECT ' + fields + ' FROM content_assets a WHERE a.user_id=$1 AND ' + eligible,
       'AND ($2::timestamptz IS NULL OR (a.created_at,a.content_asset_id)<($2::timestamptz,$3::uuid))',
-      'ORDER BY a.created_at DESC,a.content_asset_id DESC LIMIT 101',
+      'ORDER BY a.created_at DESC,a.content_asset_id DESC LIMIT 101),',
+      'seed AS (SELECT "assetId" AS id,row_number() OVER (ORDER BY "createdAt" DESC,"assetId" DESC) AS ord',
+      'FROM recent',
+      'ORDER BY "createdAt" DESC,"assetId" DESC LIMIT 60),',
+      'related AS (SELECT ' + fields + ',near.turn,s.ord FROM seed s',
+      'CROSS JOIN LATERAL (SELECT n.id,row_number() OVER(ORDER BY n.id) AS turn',
+      'FROM (' + neighbors('s.id', 4) + ') n ORDER BY n.id LIMIT 4) near',
+      'JOIN content_assets a ON a.content_asset_id=near.id AND a.user_id=$1)',
+      `SELECT coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r."createdAt" DESC,r."assetId" DESC) FROM recent r),'[]'::jsonb) AS recent,`,
+      `CASE WHEN $2::timestamptz IS NULL AND (SELECT count(*) FROM recent)<=100 THEN '[]'::jsonb`,
+      `ELSE coalesce((SELECT jsonb_agg(to_jsonb(r)-'turn'-'ord' ORDER BY r.turn,r.ord) FROM related r),'[]'::jsonb) END AS related`,
     ].join('\n'), [userId, time, after]);
+    const {recent, related} = window!;
+    signal?.throwIfAborted();
     if (!input.cursor && recent.length <= 100) {
       nodes = recent;
     } else {
       const seed = recent.slice(0, 60);
-      const {rows: related} = await tx.query<Node>([
-        'SELECT ' + fields + ' FROM unnest($2::uuid[]) WITH ORDINALITY s(id,ord)',
-        'CROSS JOIN LATERAL (SELECT n.id,row_number() OVER(ORDER BY n.id) AS turn',
-        'FROM (' + neighbors('s.id', 4) + ') n ORDER BY n.id LIMIT 4) near',
-        'JOIN content_assets a ON a.content_asset_id=near.id AND a.user_id=$1 ORDER BY near.turn,s.ord',
-      ].join('\n'), [userId, seed.map(n => n.assetId), first]);
       const selected = new Map(seed.map(n => [n.assetId, n]));
       for (const node of related) {
         if (selected.size === 100) break;
@@ -94,7 +128,7 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
     }
     // The chosen node set is already eligible in this repeatable-read transaction.
     // Only the (at most five) outbound choices of each displayed asset are read.
-    const {rows} = await tx.query<Edge>([
+    const {rows} = nodes.length < 2 ? {rows: []} : await tx.query<Edge>([
       'WITH selected AS MATERIALIZED (SELECT id FROM unnest($2::uuid[]) s(id))',
       'SELECT DISTINCT least(r.src,r.dst) AS "sourceId",greatest(r.src,r.dst) AS "targetId"',
       'FROM selected s CROSS JOIN LATERAL (SELECT src,dst FROM asset_graph_recommendations',

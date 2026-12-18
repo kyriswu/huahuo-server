@@ -12,9 +12,20 @@ export function afterCommit(tx: pg.PoolClient, callback: () => Promise<void>): v
   callbacks.push(callback);
 }
 export interface TransactionBudget { signal: AbortSignal; remainingMs(): number; }
-export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>, budget?: TransactionBudget): Promise<T> {
+interface TransactionOptions {
+  isolation?: 'repeatable read';
+  onConnectionWait?: (seconds: number) => void;
+}
+export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => Promise<T>, budget?: TransactionBudget, options?: TransactionOptions): Promise<T> {
   budget?.signal.throwIfAborted();
-  const tx = await pool.connect();
+  const waitingSince = options?.onConnectionWait ? performance.now() : undefined;
+  let tx: pg.PoolClient;
+  try { tx = await pool.connect(); }
+  finally {
+    if (waitingSince !== undefined) {
+      try { options?.onConnectionWait?.((performance.now() - waitingSince) / 1000); } catch { /* Diagnostics must not affect checkout. */ }
+    }
+  }
   if (budget?.signal.aborted) { tx.release(); budget.signal.throwIfAborted(); }
   const callbacks: Array<() => Promise<void>> = [];
   commitCallbacks.set(tx, callbacks);
@@ -25,7 +36,7 @@ export async function transaction<T>(pool: pg.Pool, fn: (tx: pg.PoolClient) => P
   const onError = (error: Error) => { connectionError = error; discard = true; };
   tx.on('error', onError);
   try {
-    await tx.query('BEGIN');
+    await tx.query(options?.isolation === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
     try {
       if (budget) {
         budget.signal.throwIfAborted();
