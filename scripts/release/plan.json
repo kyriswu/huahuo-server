@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261218-compute-readiness-errors",
-  "baseRevision": "c58e32c871587999c6a86dc66ecafc794d5d7f9a",
+  "id": "20261218-compute-admission-1s",
+  "baseRevision": "edca0ae86a1042c37dfce1b6cda2d510286a3317",
   "services": [
     "worker"
   ],
@@ -10,17 +10,13 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用持久化任务延迟、尝试、回执、算力分配及现有伸缩状态；不改变数据库结构或现有数据。"
+      "reason": "沿用原任务可执行时间、尝试及 outbox，无数据或 Schema 变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/config/document-parser-machine.ts",
-      "deploy/k8s/docling-cpu.yaml",
-      "deploy/k8s/funasr-cpu.yaml"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -35,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 使用统一的 1 秒算力就绪间隔和原有持久化任务调度，保留外部回执、失败退避和任务截止边界。Docling 结构化错误由 Worker 识别，旧解析响应继续兼容。API 请求和回执校验、Admin 非持久化试用、Scheduler 调度、H5 均无执行行为变更。独立算力工作负载探针改为 1 秒、保留原启动预算。",
-    "steps": "按现有 test 自动发布滚动 Worker。排空旧解析与转写在途任务，确认算力池待命后，按运行手册应用 Docling 的已发布镜像及两个工作负载探针。实际执行文档和音频冷启动，核对任务、回执、结果、算力分配及全局队列。",
-    "recovery": "核对实际 Worker 及算力工作负载镜像、就绪、在途任务与回执。先排空任务，再按测试发布恢复流程恢复上一次兼容镜像及探针配置；无需回退数据库。保留未知外部请求的持久记录。"
+    "impact": "Worker 将解析名额及协调锁等待、手动实例启动续跑也统一为 1 秒。队列已满仍采用 10 秒背压，保留既有超时、回执及失败重试。合并后的 Manticore 工作负载目录独立发布，对 Server 运行角色无影响。",
+    "steps": "滚动 Worker，检查 test 真实文档及语音转写任务，确认算力等待续跑和回执结算、全局积压及重试。",
+    "recovery": "按已有测试发布恢复方式回到上一成功镜像，核对任务和外部回执；无需回退数据库。"
   },
   "smoke": "authenticated"
 }
