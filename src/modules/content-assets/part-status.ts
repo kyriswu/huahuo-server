@@ -60,6 +60,11 @@ export async function readDocumentImportStatus(tx: pg.PoolClient, userId: string
   asset: Pick<OutlineAsset, 'content_asset_id' | 'asset_kind' | 'processing_status' | 'initial_outline_pending'>,
   revision?: string): Promise<ContentStatus> {
   if (!revision || !asset.initial_outline_pending || asset.asset_kind !== 'file') return asset.processing_status;
+  const {rows:[shared]}=await tx.query<{state:TaskState|null}>(`SELECT t.state FROM content_asset_parts p
+    JOIN file_documents d ON d.id=p.pending_file_document_id AND d.user_id=$2
+    LEFT JOIN tasks t ON t.id=d.task_id AND t.user_id=d.user_id
+    WHERE p.content_asset_id=$1 AND p.part='raw' AND p.part_revision_id=$3`,[asset.content_asset_id,userId,revision]);
+  if (shared) return !shared.state || ['failed','cancelled'].includes(shared.state) ? 'failed' : 'processing';
   const job = await originalExtraction(tx, userId, asset, revision);
   if (!job?.file_name || !isDocumentImport(job.file_name)) return asset.processing_status;
   if (!terminal(job.state)) return 'processing';
@@ -67,6 +72,8 @@ export async function readDocumentImportStatus(tx: pg.PoolClient, userId: string
 }
 
 async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAsset, revision: string) {
+  if (asset.asset_kind==='file' && (await tx.query("SELECT 1 FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw' AND pending_file_document_id IS NOT NULL",[asset.content_asset_id])).rowCount)
+    return status('idle');
   if (asset.processing_status === 'processing') return status('pending');
   if (asset.processing_status === 'failed') return status('skipped');
   if (!asset.initial_outline_pending || asset.asset_kind !== 'file') return status('idle');

@@ -4,11 +4,12 @@ import { success } from '../../contracts/envelope.js';
 import { Id, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import type { ChatAttachments } from './attachments.js';
+import { FileReadProperties } from '../file-documents/reader.js';
 
 const message = { threadId: Id, messageId: Id };
 const resource = { ...message, resourceId: Id };
 const prepare = Type.Object({ ...resource, statusOnly: Type.Optional(Type.Boolean()), retryOfTaskId: Type.Optional(Id) }, Strict);
-const read = Type.Object(resource, Strict);
+const read = Type.Object({...resource,...FileReadProperties}, Strict);
 const refs = Type.Union([
   Type.Object({ action: Type.Literal('commit'), ...message,
     attachments: Type.Array(Type.Object({ resourceId: Id, sourceMessageId: Type.Optional(Id) }, Strict), { minItems: 1, maxItems: 9 }) }, Strict),

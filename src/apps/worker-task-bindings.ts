@@ -9,7 +9,7 @@ import { parkVoiceprintRetry } from '../modules/voiceprint/task-dispatch.js';
 import { chatAttachmentKind, chatKind } from '../modules/chat/model.js';
 import { enrollmentKind, voiceprintMatchKind } from '../modules/voiceprint/model.js';
 import {
-  extractOriginalKind, funAsrTaskKind, hash, initialOutlineKind, insightKind,
+  extractOriginalKind, fileDocumentParseKind, funAsrTaskKind, hash, initialOutlineKind, insightKind,
   linkExtractionKind, linkOutlineKind, positioningKind, videoPreparationKind,
 } from '../modules/tasks/model.js';
 import { workerDeliveryPolicy } from './task-workflows.js';
@@ -88,6 +88,7 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
     [recordingOutlineKind, boundOutline],
     [linkOutlineKind, boundOutline],
     [extractOriginalKind, parserTask(jobs.fileExtraction,unavailable('FILE_EXTRACTION_NOT_CONFIGURED'))],
+    [fileDocumentParseKind, parserTask(jobs.fileExtraction,unavailable('FILE_EXTRACTION_NOT_CONFIGURED'))],
     ['processing.node-start', { run: jobs.node && withParserContinuation(jobs.node.execute.bind(jobs.node)) }],
     ['text.ingest', parserTask(jobs.textIngestion)],
     ['rag.document-ingest', parserTask(jobs.rag)],

@@ -1,39 +1,80 @@
 {
   "version": 1,
-  "id": "20261219-h5-graph-webview",
-  "baseRevision": "1388ecf868cc9742d9e0528214afde3fd71a0073",
+  "id": "20261219-shared-file-documents",
+  "baseRevision": "83847bfd935265b6010a1cd979cac7c9187e5794",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0065_shared_file_documents.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261219-shared-file-documents/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "调整图谱 H5 的错误提示与安全区交接，沿用现有只读资产图谱 API，无数据库变更。"
-    }
+      "reason": "新增共享文档元数据和引用列，用户确认本次基于新上传文件验收，无历史数据回填。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
+    },
+    "preflightSql": "scripts/release/changes/20261219-shared-file-documents/preflight-db.sql"
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "MANTICORE_URL",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "worker"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "MANTICORE_TOKEN",
+        "operation": "add",
+        "roles": [
+          "api-server",
+          "worker"
+        ],
+        "required": true,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "src/config/config.ts",
+      "deploy/k8s/config/api.env.example",
+      "deploy/k8s/config/worker.env.example"
+    ],
+    "verifyFile": "scripts/release/changes/20261219-shared-file-documents/verify-config.mjs"
   },
-  "dependencies": [],
+  "dependencies": [
+    {
+      "name": "manticore",
+      "checkFile": "scripts/release/changes/20261219-shared-file-documents/verify-external.mjs"
+    }
+  ],
   "backfill": {
     "required": false,
     "reference": null
   },
   "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
+    "database": false,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "仅 H5 页面调整。普通 404 提供重试，真实业务错误保留原提示。支持安全区动作的新 App 在交接原生导航栏前设置四边安全区，旧 App 保留原生导航栏。",
-    "steps": "标准流程滚动 H5，核对公网健康与成功回执。使用测试环境已登录的 App 验证概览、直接关联及首次打开时的导航控件位置。",
-    "recovery": "核对 H5 镜像与回执，按测试环境标准流程发布兼容修复。新增动作与旧版 App 兼容，无需数据恢复。"
+    "mode": "maintenance",
+    "impact": "文件资产和文档附件统一经 file-document.parse 任务解析及写入 Manticore。新正文引用、新任务类型和内部读取回执需要协调 Agent 与 Server 更新。旧资产数据不纳入本次验证。",
+    "steps": "先发布向后兼容的 Agent。测试环境完成 Manticore 两张表及 API、Worker 表级读写令牌配置，确认独立写入暂停及旧业务任务结束。执行标准维护发布，更新四个数据库角色。使用合成文件验证一次解析、多处引用、摘要、全文分页和关键词召回。",
+    "recovery": "PG 迁移保留。Manticore 已确认正文作为文件版本内容，故恢复使用支持该版本的新代码及配置。优先向前修复，避免旧版将外部正文视为空文本。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

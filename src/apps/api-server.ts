@@ -154,12 +154,12 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
    app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
  app.addHook('onClose',async()=>insight.drain());
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
  const appConfigs = new AppConfigs(pool, options.config);
  registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, appConfigs));
  registerAuthenticatedConfig(app, appConfigs.templates);
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);return app;
 }

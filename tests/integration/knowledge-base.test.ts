@@ -49,6 +49,8 @@ import { fixtureScopeHeaders } from './jwt-fixture.js';
 import {RuntimeSettings} from '../../src/modules/runtime-settings/service.js';
 import {configureTestMilvus} from '../support/milvus.js';
 import {generateDiffEdits,type DiffPoint} from '../support/kb-diff.js';
+import {ManticoreFileDocuments} from '../../src/integrations/search-index/file-documents.js';
+import {unseal} from '../../src/lib/crypto.js';
 import {refreshLinkAssetIndexPage} from '../../src/entrypoints/refresh-link-asset-index.js';
 import {DataType,type ConsistencyLevelEnum} from '@zilliz/milvus2-sdk-node';
 import * as markdownInput from '../../src/lib/markdown-images.js';
@@ -479,6 +481,63 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(parseInput).not.toHaveBeenCalled();
   }finally{parseInput.mockRestore();await q.close();}
  });
+ it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore stores file assets once and merges authorized keyword results with Milvus',async()=>{
+  const owner=await fixture(false),stranger=await fixture(false),{scope}=owner;
+  const fileConfig={...config,manticore:{url:process.env.TEST_MANTICORE_URL!,token:process.env.TEST_MANTICORE_READER!}};
+  const embed=vi.fn(queryEmbedding.embed.bind(queryEmbedding));
+  const index=vi.fn(factory);
+  const reader=new RagQueryService(pool,fileConfig,{index,embedding:{model:queryEmbedding.model,dimensions:1024,embed}});
+  const service=new ContentAssetService(pool,fileConfig.appTokenSecret!,fileConfig,reader);
+  const store=new ManticoreFileDocuments(fileConfig.manticore);
+  const query='花火季度报表';
+  const raw='账'.repeat(1998)+query+' 复核 报表😀';
+  try{
+   const key=randomUUID(),input={title:'表格',assetKind:'file' as const,sourceKind:'chat',parts:{raw}};
+   const file=await service.createContentAsset(scope,input,key),id=file.contentAssetId;
+   expect(file.parts.raw?.contentMarkdown).toBe(raw);
+   const document=(await root.query(`SELECT d.*,p.content_markdown FROM content_asset_parts p JOIN file_documents d
+     ON d.id=p.file_document_id WHERE p.content_asset_id=$1 AND p.part='raw'`,[id])).rows[0];
+   expect(document.content_markdown).toBe('');
+   expect(document.summary_markdown).toContain('原文位置');
+   expect(await store.shortBody(document,document.content_sha256)).toBe(raw);
+   expect(await store.range(document,0,raw.length)).toBe(raw);
+   expect((await root.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[id])).rowCount).toBe(0);
+   const receipt=(await root.query('SELECT response_cipher FROM api_idempotency WHERE scope=$1 AND key=$2',[scope.userId,key])).rows[0];
+   const cached=unseal<{parts:{raw:{contentMarkdown:string}};fileDocumentReceipt:string}>(receipt.response_cipher,fileConfig.appTokenSecret!);
+   expect(cached).toMatchObject({parts:{raw:{contentMarkdown:''}},fileDocumentReceipt:document.id});
+   expect(await service.createContentAsset(scope,input,key)).toEqual(file);
+   const fileSearch=(text=query)=>service.search(scope,{query:text,mode:'hybrid',assetKinds:['file']});
+   expect(await fileSearch()).toMatchObject({mode:'keyword',vectorStatus:'unavailable',results:[{ownerRef:{id},matchMode:'keyword'}]});
+   const hits=await reader.query(scope,{query,documentKey:id});
+   expect(hits.results[0]).toMatchObject({documentKey:id,content:expect.stringContaining(query)});
+   for(const hit of hits.results)expect(hit.content).toBe(raw.slice(Number(hit.sourceStart),Number(hit.sourceEnd)));
+   expect((await reader.query(scope,{query,mode:'dense',filters:{assetKinds:['file']}})).results).toEqual([]);
+   expect((await service.search(stranger.scope,{query,assetKinds:['file']})).results).toEqual([]);
+   expect((await service.search(scope,{query,sourceKinds:['chat']})).results).toHaveLength(1);
+   expect((await service.search(scope,{query,assetKinds:['file'],from:'2099-01-01',timeField:'created_at'})).results).toEqual([]);
+   expect((await service.listContentAssets(scope,undefined,['file'],undefined,undefined,query)).items).toMatchObject([{contentAssetId:id}]);
+   expect(embed).not.toHaveBeenCalled();
+   expect(index).not.toHaveBeenCalled();
+   const note=await service.createContentAsset(scope,{title:'笔记',assetKind:'creative',parts:{raw:query}},randomUUID());
+   const noteBuild=await runContentAsset(note.contentAssetId);
+   expect(noteBuild.snapshot.mode).toBe('hybrid');
+   for(const mode of ['hybrid','keyword']){
+    const result=await service.search(scope,{query,mode});
+    expect(result.results.map(row=>row.ownerRef.id).sort()).toEqual([id,note.contentAssetId].sort());
+   }
+   expect(embed).toHaveBeenCalledTimes(1);
+   const edited=await service.updateContentAsset(scope,id,{parts:{raw:'最新库存统计'}},file.etag,randomUUID());
+   expect(edited.parts.raw?.contentMarkdown).toBe('最新库存统计');
+   expect((await fileSearch()).results).toEqual([]);
+   expect((await fileSearch('库存统计')).results).toHaveLength(1);
+   expect(await service.createContentAsset(scope,input,key)).toEqual(file);
+   await service.deleteContentAsset(scope,id,edited.etag,randomUUID());
+   expect((await fileSearch('库存统计')).results).toEqual([]);
+   const deleted=await service.getContentAsset(scope,id);
+   await service.deleteContentAsset(scope,id,deleted.etag,randomUUID(),true);
+   expect((await fileSearch('库存统计')).results).toHaveLength(1);
+  }finally{await reader.close();}
+ },60_000);
  it('initializes knowledge metadata and the sparse dictionary with no physical FKs',async()=>{
   const cols=await root.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND table_name LIKE 'kb_%'");
   expect(new Set(cols.rows.map(r=>r.table_name))).toEqual(new Set(['kb_content_asset_hybrid_builds','kb_content_asset_hybrid_chunks','kb_document_keyword_builds','kb_document_keyword_chunks','kb_lexical_terms']));expect(cols.rows.some(r=>['content','embedding_text','embedding_vector'].includes(r.column_name))).toBe(false);

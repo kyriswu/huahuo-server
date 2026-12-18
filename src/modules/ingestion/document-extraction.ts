@@ -40,6 +40,7 @@ interface NativeOriginal {
   canSubmit?(tx: pg.PoolClient): Promise<boolean>;
   sizeBytes?: number;
   open(signal?: AbortSignal): Promise<Readable>;
+  prepareSave?(content:string,document:ExtractionResponse['results'][number]):Promise<void>;
   save(tx: pg.PoolClient, content: string, document: ExtractionResponse['results'][number]): Promise<void>;
 }
 type SaveArtifacts = (tx: pg.PoolClient, saved: SavedExtraction) => Promise<void>;
@@ -393,6 +394,9 @@ export class ManagedDocumentExtractor {
         if (!local) await this.callbacks.consume(tx,state.requestId);
       };
       if (typeof output !== 'function') {
+        // External document-store writes can take longer than a task heartbeat.
+        // Prepare outside the task-row fence; the short save transaction verifies the durable result.
+        if(output.prepareSave)await saveOutput(()=>output.prepareSave!(content,response.results[0]!));
         await transaction(this.pool,tx=>finish(tx,()=>output.save(tx,content,response.results[0]!)));
         documentStage('write_back',(performance.now()-began)/1000);
         return;

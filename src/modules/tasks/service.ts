@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { AppConfig } from '../../config/config.js';
 import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
@@ -29,7 +30,7 @@ export async function canRetryRuntime(tx: pg.PoolClient, task: TaskRow) {
  return hasUnknownInsightOutcome(task) ? canRetryUnknownInsight(tx, task) : task.retryable;
 }
 export class TaskService {
- constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
+ constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor,private readonly config?:AppConfig){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
  async authorized(tx:pg.PoolClient,scope:Scope,id:string,locking=false) {
   await assertScope(tx,scope);
   const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.id=$1 AND t.user_id=$2 AND ((t.workspace_id IS NULL AND t.kind=ANY($3::text[])) OR w.state='ready') ${locking?'FOR UPDATE OF t':''}`,[id,scope.userId,accountAssetTaskKinds]);
@@ -90,7 +91,7 @@ export class TaskService {
     const inputId=await createPositioningInput(tx,scope,analysis.id);
     await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[t.id,inputId]);
    }
-   if(t.kind===insightKind)await assertInsightRetry(tx,t);
+   if(t.kind===insightKind)await assertInsightRetry(tx,t,this.config);
    // A terminal failure releases the old reservation. A new execution must
    // reserve the same amount again, within this task mutation's transaction.
    if(t.reservation_id){

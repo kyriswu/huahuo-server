@@ -87,9 +87,51 @@ function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
   return sql;
 }
 
+const sharedFileAssetFrom=`FROM content_assets asset
+  JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
+  JOIN file_documents d ON d.id=p.file_document_id AND d.user_id=asset.user_id
+    AND d.content_sha256=p.content_sha256 AND d.summary_markdown IS NOT NULL`;
+const sharedFileAssetWhere=`asset.user_id=$1 AND asset.asset_kind='file' AND asset.state='active'
+  AND asset.processing_status='ready' AND p.pending_file_document_id IS NULL
+  AND ($2::text IS NULL OR asset.content_asset_id::text=$2)`;
+const fileRecallPageSize=128;
+
+export interface FileAssetSearchRow {
+  document_id:string; source_id:string; source_revision:string; content_asset_revision_id:string;
+  content_hash:string; chunk_count:number; source_length:number; asset_title:string;asset_updated_at:Date;asset_cursor:string;
+}
+
+/** A bounded page of PG-authorized document IDs. Chat-only documents never enter asset recall. */
+export function listFileAssetDocumentPage(pool:pg.Pool,scope:Scope,input:KbBuildFilters,after:string|null,budget:TransactionBudget) {
+  return transaction(pool,async tx=>{
+    await assertScope(tx,scope);
+    const values:unknown[]=[scope.userId,input.documentKey??null,after,fileRecallPageSize];
+    const filter=assetFilterSql(input.filters,values);
+    const rows=(await tx.query<{id:string}>(`SELECT DISTINCT d.id ${sharedFileAssetFrom}
+      WHERE ${sharedFileAssetWhere} AND ($3::uuid IS NULL OR d.id>$3) ${filter} ORDER BY d.id LIMIT $4`,values)).rows;
+    return rows.map(row=>row.id);
+  },budget);
+}
+
+/** Revalidate association, owner, version and visibility after the search RPC. */
+export function hydrateFileAssetDocuments(pool:pg.Pool,scope:Scope,input:KbBuildFilters,documentIds:readonly string[],budget:TransactionBudget) {
+  if (!documentIds.length) return Promise.resolve([] as FileAssetSearchRow[]);
+  return transaction(pool,async tx=>{
+    await assertScope(tx,scope);
+    const values:unknown[]=[scope.userId,input.documentKey??null,documentIds];
+    const filter=assetFilterSql(input.filters,values);
+    return (await tx.query<FileAssetSearchRow>(`SELECT d.id AS document_id, asset.content_asset_id AS source_id,
+      p.part_revision_id::text AS source_revision,asset.content_asset_revision_id,
+      d.content_sha256 AS content_hash,d.chunk_count,d.source_length,asset.title AS asset_title,
+      asset.updated_at AS asset_updated_at,coalesce((SELECT next_cursor FROM account_content_state WHERE user_id=$1),0)::text AS asset_cursor
+      ${sharedFileAssetFrom} WHERE ${sharedFileAssetWhere} AND d.id=ANY($3::uuid[]) ${filter}
+      ORDER BY asset.content_asset_id`,values)).rows;
+  },budget);
+}
+
 /** undefined means the index must use the authorized account scope. An empty array proves no asset matches. */
-export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, input: KbBuildFilters,
-  expressionBytes: number, budget: TransactionBudget): Promise<string[] | undefined> {
+export async function listAssetRecallSources(pool: pg.Pool, scope: Scope, input: KbBuildFilters,
+  expressionBytes: number, budget: TransactionBudget): Promise<Array<{id:string; kind:AssetKind}> | undefined> {
   const filters = input.filters;
   const needsPrefilter = input.documentKey || filters?.folderIds?.length || filters?.tagIds?.length || filters?.sourceKinds?.length
     || (filters?.timeField !== 'created_at' && (filters?.from || filters?.to));
@@ -108,14 +150,14 @@ export async function listAssetRecallSourceIds(pool: pg.Pool, scope: Scope, inpu
     const values: unknown[] = [scope.userId, input.documentKey ?? null, maxAssetRecallIds + 1];
     const filter = assetFilterSql(filters, values);
     budget.signal.throwIfAborted();
-    const { rows } = await tx.query<{ id: string }>(`SELECT asset.content_asset_id AS id FROM content_assets asset
+    const { rows } = await tx.query<{ id: string; kind:AssetKind }>(`SELECT asset.content_asset_id AS id,asset.asset_kind AS kind FROM content_assets asset
       WHERE asset.user_id=$1 AND asset.state='active' AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
       AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
       ${filter} LIMIT $3`, values);
     if (rows.length > maxAssetRecallIds) return undefined;
-    const ids = rows.map(row => row.id).sort();
+    const ids = rows.map(row => row.id);
     if (ids.length && Buffer.byteLength(`source_id in ${JSON.stringify(ids)}`) > expressionBytes) return undefined;
-    return ids;
+    return rows.sort((a,b) => a.id.localeCompare(b.id));
   }, budget);
 }
 
@@ -172,7 +214,7 @@ export async function listPublishedBuilds(
     // Candidate IDs only need a visible source. Read a matching body revision when offsets must be used.
     let sourceJoin = isAsset ? activeAssetJoin : documentJoins;
     if (isAsset && assetView) sourceJoin += ` LEFT JOIN ${rawPartTable}`;
-    if (isAsset && ids) sourceJoin += rawRevisionJoin;
+    else if (isAsset && ids) sourceJoin += rawRevisionJoin;
     const documentCondition = pointIds ? '(v.id IS NOT NULL OR j.id IS NOT NULL)' : '(v.content_hash=b.source_revision OR j.content_hash=b.source_revision)';
     if (isAsset && pointIds) sourceJoin += assetFilterSql(input.filters, values);
     if (pointIds) {

@@ -5,6 +5,7 @@ import { poolFor } from '../plugins/dependencies.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
 import { documentPoolMaintenanceVersion, isDocumentPoolTestMaintenance } from '../release/document-pool-maintenance.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
+import { isSharedFileTestMaintenance, sharedFileMaintenanceVersion } from '../release/shared-file-maintenance.js';
 import { isTestQueueMaintenance, queueMaintenanceVersion, resetTestWorkerQueues } from '../release/queue-maintenance.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
 import { assertDatabaseConditions } from './release-assertions.js';
@@ -85,7 +86,9 @@ export async function migrate(config: AppConfig, directory?: string, options: {
         && expected === String(queueMaintenanceVersion);
       const documentPool = isDocumentPoolTestMaintenance(plan) && history.rows.length === documentPoolMaintenanceVersion - 1
         && expected === String(documentPoolMaintenanceVersion);
-      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag || queues || documentPool);
+      const sharedFiles = isSharedFileTestMaintenance(plan) && history.rows.length === sharedFileMaintenanceVersion - 1
+        && expected === String(sharedFileMaintenanceVersion);
+      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag || queues || documentPool || sharedFiles);
       if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {

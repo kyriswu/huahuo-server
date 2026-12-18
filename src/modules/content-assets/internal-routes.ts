@@ -1,19 +1,21 @@
-import { Type } from '@sinclair/typebox';
+import { Type, type Static } from '@sinclair/typebox';
 import type { FastifyInstance } from 'fastify';
 import { success } from '../../contracts/envelope.js';
 import { Id, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import type { ContentAssetService } from './service.js';
+import { FileReadProperties } from '../file-documents/reader.js';
 
-const chatAssetBody = Type.Object({ contentAssetId: Id }, Strict);
+const chatAssetBody = Type.Object({ contentAssetId: Id, ...FileReadProperties }, Strict);
 
 export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat'>) {
-  app.post<{ Body: { contentAssetId: string } }>(
+  app.post<{ Body: Static<typeof chatAssetBody> }>(
     '/content-assets/read',
     { schema: { body: chatAssetBody }, config: { internalApi: { auth: 'trusted-scope' } } },
     async request => {
       if (!request.authScope) throw new DomainError(401, 'UNAUTHORIZED');
-      return success(await assets.readForChat(request.authScope, request.body.contentAssetId), request.id);
+      const {contentAssetId,...selection}=request.body;
+      return success(await assets.readForChat(request.authScope, contentAssetId,selection), request.id);
     },
   );
 }

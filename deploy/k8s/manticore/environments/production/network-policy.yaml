@@ -65,6 +65,14 @@ spec:
         - podSelector:
             matchLabels:
               huahuo.io/manticore-client: "true"
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [huahuo-server, huahuo-server-verifier]
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [api, worker]
       ports:
         - protocol: TCP
           port: 9308

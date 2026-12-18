@@ -17,6 +17,7 @@ const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
 const args = process.argv.slice(2);
 const group = integrationGroup(args);
 const withMilvus = args.includes('--milvus');
+const withManticore = args.includes('--manticore');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
@@ -94,6 +95,7 @@ if (withMilvus && args.length === 1) {
 try {
   if (ragAcceptance && !withMilvus) throw new IntegrationError('TEST_RAG_ACCEPTANCE_REQUIRES_LOCAL_MILVUS');
   if (voiceprintFixture && !withMilvus) throw new IntegrationError('TEST_VOICEPRINT_REQUIRES_LOCAL_MILVUS');
+  if (withManticore && withCloudMilvus) throw new IntegrationError('TEST_MANTICORE_REQUIRES_LOCAL_DEPENDENCIES');
   if (withMilvus && withCloudMilvus) throw new IntegrationError('TEST_MILVUS_MODES_CONFLICT');
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], 'LOCAL_DOCKER_REQUIRED');
@@ -113,6 +115,12 @@ try {
     '-e', 'ETCD_USE_EMBED=true',
     '-e', 'ETCD_DATA_DIR=/var/lib/milvus/etcd', '-e', 'COMMON_STORAGETYPE=local', '-e', 'DEPLOY_MODE=STANDALONE',
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
+  const manticore = withManticore ? create('manticore', [
+    '--memory', '1g', '--cpus', '0.5', '--tmpfs', '/var/lib/manticore:rw',
+    '-v', join(root, 'deploy/k8s/manticore/environments/test/manticore.conf') + ':/etc/huahuo-manticore/manticore.conf:ro',
+    '-p', '127.0.0.1::9308', readFileSync(join(root, 'deploy/k8s/manticore/environments/test/image.lock'), 'utf8').trim(),
+    'searchd', '--config', '/etc/huahuo-manticore/manticore.conf', '--nodetach',
+  ]) : undefined;
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
   // Allow only process-launch essentials. Inherited DB/model/service credentials,
   // NODE_OPTIONS preloads and dotenv settings cannot reach the test subprocess.
@@ -144,6 +152,31 @@ try {
     TEST_MILVUS_MODE: 'local', TEST_MILVUS_ADDRESS: `127.0.0.1:${boundPort(milvus, 19530)}`,
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
+  if (manticore) {
+    const sql = readFileSync(join(root, 'infra/manticore/file-documents-v1.sql'), 'utf8');
+    // Bootstrap only the disposable container. The runner captures the two scoped tokens in memory.
+    const tokens = docker(['exec', manticore.id, 'bash', '-ec', `
+      for i in {1..80}; do test -e /var/run/manticore/searchd.pid && break; sleep 0.2; done
+      export MYSQL_PWD=$(cat /proc/sys/kernel/random/uuid)
+      printf 'admin\\n%s\\n%s\\n' "$MYSQL_PWD" "$MYSQL_PWD" |
+        gosu manticore searchd --config /etc/huahuo-manticore/manticore.conf --auth-non-interactive >/dev/null
+      mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN <<SQL
+${sql}
+CREATE USER 'asset_api' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
+CREATE USER 'asset_worker' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
+GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
+GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_api';
+GRANT read ON 'huahuo_file_document_short_v1' TO 'asset_api';
+GRANT write ON 'huahuo_file_document_short_v1' TO 'asset_api';
+GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
+GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
+GRANT read ON 'huahuo_file_document_short_v1' TO 'asset_worker';
+GRANT write ON 'huahuo_file_document_short_v1' TO 'asset_worker';
+SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t')[0]);
+    if (tokens.length !== 2 || tokens.some(token => !/^[a-f0-9]{64}$/.test(token))) throw new IntegrationError('TEST_MANTICORE_ROLES_FAILED');
+    testEnv.TEST_MANTICORE_URL = 'http://127.0.0.1:' + boundPort(manticore, 9308);
+    [testEnv.TEST_MANTICORE_READER, testEnv.TEST_MANTICORE_WRITER] = tokens;
+  }
   if (ragAcceptance) testEnv.TEST_RAG_ACCEPTANCE = 'true';
   if (ragDiff) testEnv.TEST_RAG_DIFF = 'true';
   const milvusHealthUrl = milvus ? `http://127.0.0.1:${boundPort(milvus, 9091)}/healthz` : undefined;
@@ -177,7 +210,7 @@ try {
     checkInterrupted();
     console.log('Cloud Milvus isolated database ready; business databases/collections are not used.');
   }
-  console.log(`Ephemeral PostgreSQL/Redis${milvus ? '/Milvus' : ''} ready on loopback; no business SQL database, volume, model or OSS configuration used.`);
+  console.log(`Ephemeral PostgreSQL/Redis${milvus ? '/Milvus' : ''}${manticore ? '/Manticore' : ''} ready on loopback; no business SQL database, volume, model or OSS configuration used.`);
   // Rehearse the actual declared deployed SQL baseline before the fresh business
   // suite initializes any tables. Both phases use only this runner's resources.
   const rehearsalExit = await new Promise((resolve, reject) => {
@@ -206,7 +239,10 @@ try {
     ? join(tempDirectory, 'compatibility-test.json') : undefined;
   if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = args.length === 1 && args[0] === '--jev'
+    const suite = withManticore
+      ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
+        '-t', 'Manticore|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
+      : args.length === 1 && args[0] === '--jev'
       ? ['exec', 'vitest', 'run', 'tests/integration/jev.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude', '**/.local/**']
       : ragAcceptance ? ['exec','vitest','run','tests/integration/rag-acceptance.test.ts'] : group ? group.suite : ragDiff
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', '-t', 'RAG diff']
@@ -233,7 +269,7 @@ try {
         && file.assertionResults.some(test => test.status === 'passed'))) throw new Error();
     } catch { throw new IntegrationError('TEST_SCHEMA_COMPATIBILITY_EVIDENCE_NOT_EXECUTED'); }
   }
-  console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''} integration ${group ? 'group ' + group.name : 'suite'} passed.`);
+  console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''}${manticore ? '/Manticore' : ''} integration ${group ? 'group ' + group.name : 'suite'} passed.`);
 } catch (error) {
   console.error(JSON.stringify({ code: error instanceof IntegrationError || error instanceof TestMilvusError ? error.message : 'INTEGRATION_RUNNER_FAILED' }));
   process.exitCode = interrupted ? 130 : 1;
