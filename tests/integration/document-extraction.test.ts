@@ -1753,7 +1753,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const queued=await create();
    await s.run(await s.attempt(queued));
    expect(await s.task(queued)).toMatchObject({state:'waiting_external',external_state:'none'});
-   expect(await pendingDelay(queued)).toBe(3000);
+   expect(await pendingDelay(queued)).toBe(1000);
    expect(await redis.zcard(s.nodePrefix+':waiting')).toBe(1);
 
    const overflow=await create();

@@ -1,46 +1,22 @@
 {
   "version": 1,
-  "id": "20261218-asset-graph-jev-review",
-  "baseRevision": "c46fa09187e76a76cb8b1490c93d94c3b2bf49d1",
+  "id": "20261218-compute-admission-1s",
+  "baseRevision": "b300fa1982a530dc3322378378a33d38c4fde0cb",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用资产图谱既有回执、引用、主动推荐和账号租约，无数据库结构变更或历史回填。"
+      "reason": "沿用原任务可执行时间、尝试及 outbox，无数据或 Schema 变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "ASSET_GRAPH_CONCURRENCY",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "ASSET_GRAPH_REVIEW_PROVIDER",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "compose.yaml",
-      "src/config/config.ts",
-      "deploy/k8s/config/worker.env.example"
-    ]
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -55,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 复用既有 Jev 客户端、图谱回执及 PostgreSQL 租约，默认全局建图并发 2；API 增加读图准入、局部查询合并及可重试 503。成功响应结构保持一致，Admin、Scheduler 与 H5 本次无执行行为变化。",
-    "steps": "先更新 Worker，再更新 API，确认实际镜像、就绪与图谱入口。复用现有 Jev 配置。发布后以测试账号跨领域样本验证真实关联及建图期间读图延迟。",
-    "recovery": "检查当前部署记录、Worker 图谱待办和模型反馈，必要时采用现有配置暂停计算或人工切回 DeepSeek 复判，再按标准流程发布兼容修复。"
+    "impact": "Worker 将解析名额及协调锁等待、手动实例启动续跑也统一为 1 秒。动态创建的 ACS 算力 Job 就绪探针也使用共享 1 秒间隔，保留候选回收确认。队列已满仍采用 10 秒背压，保留既有超时、回执及失败重试。",
+    "steps": "滚动 Worker，检查 test 真实文档及语音转写任务，确认算力等待续跑和回执结算、全局积压及重试。",
+    "recovery": "按已有测试发布恢复方式回到上一成功镜像，核对任务和外部回执；无需回退数据库。"
   },
   "smoke": "authenticated"
 }
