@@ -6,26 +6,22 @@ const minZoom = .045, maxZoom = 3.2;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const zoomRatio = Math.log(maxZoom / minZoom);
 
-export function createCanvas(canvas, graph, events) {
+export function createCanvas(canvas, graph, events, focus = null, camera = null) {
   const ctx = canvas.getContext('2d');
-  const overview = createLayout(graph);
-  let layout = overview;
+  const layout = createLayout(graph, focus);
   let width = 0, height = 0, fitScale = 1;
   let scale = 1, cx = 0, cy = 0, fitted = true;
   let selected = null, held = null, hot = null, energy = 0;
-  let lastTime = 0, scheduled = false, labelAlpha = 0;
+  let lastTime = 0, frame = null, labelAlpha = 0;
   let playing = false, elapsed = Infinity;
   let counts = growthFrame(layout, elapsed);
-  let previousView;
   const titles = graph.nodes.map(({ title }) => {
     const chars = Array.from(title);
     return chars.length > 14 ? chars.slice(0, 13).join('') + '…' : title;
   });
 
   function schedule() {
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(draw);
+    frame ??= requestAnimationFrame(draw);
   }
 
   function scaleChanged(showPercent) {
@@ -45,7 +41,7 @@ export function createCanvas(canvas, graph, events) {
     fitScale = clamp(Math.min(
       Math.max(1, width - (local ? 122 : 38)) / Math.max(1, right - left),
       Math.max(1, height - (local ? 90 : 38)) / Math.max(1, bottom - top),
-    ), minZoom, local ? 1.45 : maxZoom);
+    ), minZoom, local || layout.nodes.length < 4 ? 1.45 : maxZoom);
     return { x: (left + right) / 2, y: (top + bottom) / 2 };
   }
 
@@ -91,7 +87,7 @@ export function createCanvas(canvas, graph, events) {
   function draw(time) {
     const dt = clamp(time - lastTime, 1, 34);
     lastTime = time;
-    scheduled = false;
+    frame = null;
     if (playing) {
       elapsed += dt;
       counts = growthFrame(layout, elapsed);
@@ -194,20 +190,21 @@ export function createCanvas(canvas, graph, events) {
     schedule();
   }
 
-  function show(focus) {
-    if (layout === overview) previousView = { cx, cy, scale, fitted };
-    layout = focus === null ? overview : createLayout(graph, focus);
-    selected = hot = held = null;
-    energy = 0;
-    setPlayback(false, Infinity);
-    if (focus === null && previousView && !previousView.fitted) {
-      ({ cx, cy, scale, fitted } = previousView);
-      bounds();
-      scaleChanged(false);
-    } else fit();
+  // 重新请求后数组下标可能变化，按真实资产 ID 恢复拖过的位置和视角。
+  function snapshot() {
+    const positions = new Map(layout.nodes.map(({ id, x, y }) => [graph.nodes[id].assetId, { x, y }]));
+    return { cx, cy, scale, fitted, positions, labelAlpha };
   }
 
-  bindGestures(canvas, {
+  if (camera && graph.nodes.some(node => camera.positions.has(node.assetId))) {
+    for (const p of layout.nodes) {
+      const position = camera.positions.get(graph.nodes[p.id].assetId);
+      if (position) Object.assign(p, position);
+    }
+    ({ cx, cy, scale, fitted, labelAlpha } = camera);
+  }
+
+  const unbind = bindGestures(canvas, {
     get layout() { return layout; },
     get scale() { return scale; },
     hover(point) { hot = point; schedule(); },
@@ -229,11 +226,18 @@ export function createCanvas(canvas, graph, events) {
     tap: events.tap,
   });
   resize();
-  new ResizeObserver(resize).observe(canvas);
+  if (!fitted) scaleChanged(false);
+  const observer = new ResizeObserver(resize);
+  observer.observe(canvas);
   events.stats(counts);
   return {
-    get nodes() { return layout.nodes; },
-    fit, select, show,
+    fit, select, snapshot,
+    destroy() {
+      observer.disconnect();
+      unbind();
+      if (frame !== null) globalThis.cancelAnimationFrame(frame);
+      ctx.clearRect(0, 0, width, height);
+    },
     slider: value => zoom(minZoom * Math.exp(value / 100 * zoomRatio)),
     change: factor => zoom(scale * factor),
     toggle() {

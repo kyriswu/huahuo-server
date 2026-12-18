@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261218-compute-admission-1s",
-  "baseRevision": "edca0ae86a1042c37dfce1b6cda2d510286a3317",
+  "baseRevision": "c46fa09187e76a76cb8b1490c93d94c3b2bf49d1",
   "services": [
     "worker"
   ],
@@ -31,7 +31,7 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 将解析名额及协调锁等待、手动实例启动续跑也统一为 1 秒。动态创建的 ACS 算力 Job 就绪探针也使用共享 1 秒间隔，保留候选回收确认。队列已满仍采用 10 秒背压，保留既有超时、回执及失败重试。合并后的 Manticore 工作负载目录独立发布，对 Server 运行角色无影响。",
+    "impact": "Worker 将解析名额及协调锁等待、手动实例启动续跑也统一为 1 秒。动态创建的 ACS 算力 Job 就绪探针也使用共享 1 秒间隔，保留候选回收确认。队列已满仍采用 10 秒背压，保留既有超时、回执及失败重试。",
     "steps": "滚动 Worker，检查 test 真实文档及语音转写任务，确认算力等待续跑和回执结算、全局积压及重试。",
     "recovery": "按已有测试发布恢复方式回到上一成功镜像，核对任务和外部回执；无需回退数据库。"
   },
