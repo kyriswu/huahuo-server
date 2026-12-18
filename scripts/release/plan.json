@@ -1,24 +1,111 @@
 {
   "version": 1,
-  "id": "20261218-voiceprint-enrollment-quality",
-  "baseRevision": "6b09907bb2061fe8f5c7da75cfca3a4c72a62aba",
+  "id": "20261218-jev-test-enable",
+  "baseRevision": "2a4978155429df7a43b622ae4fa5502c3229f0d5",
   "services": [
     "worker",
-    "api-server",
-    "h5"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "录入样本校验和任务失败原因复用现有数据结构，无迁移或数据回填。"
+      "reason": "仅为测试环境配置 Jev，沿用既有会话校验和 Redis 协调，无数据库变更。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "TYPESAFE_API_KEY",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_MODEL",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_RPS_LIMIT",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_TPS_LIMIT",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_MAX_IN_FLIGHT",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_QUOTA_SCOPE",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_QUOTA_HEADROOM",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      },
+      {
+        "key": "JEV_QUOTA_REVISION",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "api-server"
+        ],
+        "required": true,
+        "hasDefault": false
+      }
+    ],
+    "reviewedFiles": [
+      "src/config/jev.ts",
+      "src/config/config.ts",
+      "deploy/k8s/manifests/api.yaml",
+      "deploy/k8s/manifests/worker.yaml",
+      "compose.yaml"
+    ],
+    "verifyFile": "scripts/release/changes/20261218-jev-test-enable/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +120,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 传递录入专用请求头并映射失败码，API 复用声纹客户端，H5 更新录入说明。旧调用方及已有录入任务仍可处理，Admin、Scheduler 无相关变化。",
-    "steps": "先通过独立发布验收 CAM++ 声纹服务，再滚动 Worker、API、H5，核对镜像、健康和认证冒烟。无迁移或配置调整。",
-    "recovery": "若异常，核对实际角色镜像和成功记录，沿用测试恢复流程恢复受影响角色。旧 Worker 兼容更新后的推理服务，无数据库回退。"
+    "impact": "仅测试环境启用 Jev。API 和 Worker 共享 Redis 限速与并发，已有内部入口开始接受推理，其他角色无配置变化。无数据库、任务或外部 API 契约变更。",
+    "steps": "先在两个角色的测试 Secret 准备一致配置。候选预检验证角色、密钥存在、固定版本和保守测试额度。按 Worker、API 顺序滚动，核对健康和认证冒烟。验收不调用推理。",
+    "recovery": "如配置或运行异常，恢复两份 Secret 中本次新增的 Jev 键到变更前状态并滚动受影响角色，按最近成功版本核对工作负载和认证冒烟。无需回退数据库。"
   },
   "smoke": "authenticated"
 }
