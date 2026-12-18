@@ -32,23 +32,3 @@ spec:
     - name: http
       port: 9308
       targetPort: http
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: huahuo-manticore
-  namespace: ns-applications
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: huahuo-manticore
-  policyTypes: [Ingress, Egress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              huahuo.io/manticore-client: "true"
-      ports:
-        - protocol: TCP
-          port: 9308
-  egress: []

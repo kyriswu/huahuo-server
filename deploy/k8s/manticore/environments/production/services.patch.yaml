@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: huahuo-manticore
+  namespace: ns-applications
+spec:
+  # New pods start with independent data. Route business traffic to the
+  # original pod until replication or sharding has been configured.
+  selector:
+    statefulset.kubernetes.io/pod-name: huahuo-manticore-0
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huahuo-manticore-headless
+  namespace: ns-applications
+spec:
+  publishNotReadyAddresses: true
+  ports:
+    - name: peer
+      port: 9312
+      targetPort: peer

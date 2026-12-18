@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: huahuo-manticore
+  namespace: ns-applications
+spec:
+  # Each replacement is driven by the production operator after backup
+  # and verification of the replica's engine and cluster state.
+  updateStrategy:
+    type: OnDelete
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: huahuo-manticore
+      spec:
+        accessModes: [ReadWriteOnce]
+        # The production cluster supplies a dedicated Retain StorageClass.
+        storageClassName: huahuo-manticore-production
+        resources:
+          requests:
+            storage: 20Gi
+  template:
+    spec:
+      nodeSelector:
+        huahuo.io/manticore-pool: production
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: huahuo.io/manticore-pool
+          operator: Equal
+          value: production
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: huahuo-manticore
+              topologyKey: kubernetes.io/hostname
+      imagePullSecrets:
+        - name: huahuo-manticore-registry
+      containers:
+        - name: manticore
+          # Example sizing. Review against production load before rollout.
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          ports:
+            - name: peer
+              containerPort: 9312

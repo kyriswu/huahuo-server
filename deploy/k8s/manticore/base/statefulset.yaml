@@ -24,29 +24,18 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: 120
       nodeSelector:
-        kubernetes.io/hostname: cn-beijing.172.16.71.173
-        kubernetes.io/arch: arm64
         kubernetes.io/os: linux
       securityContext:
         seccompProfile:
           type: RuntimeDefault
-      imagePullSecrets:
-        - name: acr-credential-secret-aggregation
       containers:
         - name: manticore
-          image: IMAGE_REF
+          image: example.invalid/manticore:replace-me
           imagePullPolicy: IfNotPresent
           args: [searchd, --config, /etc/huahuo-manticore/manticore.conf, --nodetach]
           ports:
             - name: http
               containerPort: 9308
-          resources:
-            requests:
-              cpu: 100m
-              memory: 384Mi
-            limits:
-              cpu: 500m
-              memory: 1Gi
           securityContext:
             allowPrivilegeEscalation: false
           lifecycle:
@@ -78,9 +67,6 @@ spec:
               mountPath: /run/huahuo-manticore-secret
               readOnly: true
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: huahuo-manticore-data
         - name: config
           configMap:
             name: huahuo-manticore-config

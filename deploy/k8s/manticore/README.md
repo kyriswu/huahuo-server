@@ -1,13 +1,23 @@
-# Manticore 测试环境独立组件
+# Manticore 独立组件
 
-本目录负责 Manticore 引擎本身的发布。业务 API、Admin、Worker、Scheduler、H5 均没有接入，服务端发布清单不需要更新，也不执行 PostgreSQL 迁移。测试 ACK 使用北京 Node01（ECS `i-2zeaydxol26pp3dxg1ak`、节点 `cn-beijing.172.16.71.173`）。生产实例和存储另行配置。
+本目录负责 Manticore 引擎本身的发布。业务 API、Admin、Worker、Scheduler、H5 均没有接入，服务端发布清单不需要更新，也不执行 PostgreSQL 迁移。
+
+- [base](base/) 共享 ServiceAccount、Service、StatefulSet 容器规范与认证脚本。
+- [environments/test](environments/test/) 对应 `test` 分支，使用现有 Node01 和静态本地卷。
+- [environments/production](environments/production/) 对应未来从 `main` 发布的独立生产 ACK，预留独立资源规格、节点池、持久卷及多节点通信。
+- `render.py` 使用 `kubectl kustomize`（或独立 Kustomize）在本地渲染指定环境，检查该环境的镜像 digest，并生成配置校验和。两个环境各自管理 `image.lock` 和 `manticore.conf`。
+- `release-test.py`、`release-from-node01.sh` 和 `verify.sh` 是现有测试部署入口，核对测试 ACK 与 Node01。生产模板当前仅供配置和渲染，正式生产发布入口待生产环境接入时单独建设。
+
+## 测试环境
+
+测试 ACK 使用北京 Node01（ECS `i-2zeaydxol26pp3dxg1ak`、节点 `cn-beijing.172.16.71.173`）。
 
 | 配置 | 测试值 |
 | --- | --- |
 | StatefulSet / Pod | `ns-applications/huahuo-manticore` / `huahuo-manticore-0` |
 | CPU / 内存 requests | 100m / 384Mi |
 | CPU / 内存 limits | 500m / 1Gi |
-| 引擎 | 官方 ARM64 镜像，`image.lock` 记录版本与不可变 digest |
+| 引擎 | 官方 ARM64 镜像，`environments/test/image.lock` 记录版本与不可变 digest |
 | 服务地址 | `http://huahuo-manticore.ns-applications.svc.cluster.local:9308` |
 | 管理 SQL | Pod 内部 127.0.0.1:9306 |
 | 数据目录 | Node01 `/var/lib/container/huahuo-manticore/test` |
@@ -27,7 +37,7 @@ python3 deploy/k8s/manticore/release-test.py "$(git rev-parse HEAD)"
 
 升级时通过 `--backup-dir /path/to/protected-backup` 指定 Node01 已准备好的保护目录。
 
-也可以直接通过 Node01 维护终端执行。宿主复用现有 Docker/Buildx、ACR 内网镜像写入凭据、读取 huahuo-server 的 Git 身份、kubectl 和已验证的测试集群上下文。脚本固定集群 API 地址和节点实例 ID，签入的测试分支 SHA 为独立组件的发布版本。
+也可以直接通过 Node01 维护终端执行。宿主复用现有 Docker/Buildx、ACR 内网镜像写入凭据、读取 huahuo-server 的 Git 身份、Python 3、kubectl 和已验证的测试集群上下文。脚本固定集群 API 地址和节点实例 ID，签入的测试分支 SHA 为独立组件的发布版本。
 
 在专用 Git checkout 中检出当前已审 `origin/test` 提交，使用该提交工作树中的脚本：
 
@@ -38,7 +48,7 @@ bash deploy/k8s/manticore/release-from-node01.sh "$(git rev-parse HEAD)"
 
 首次发布确认 Node01 Ready、磁盘挂载及可用空间；通过 Node01 已有的 Docker 镜像代理同步官方 ARM64 镜像到现有内网 ACR 的独立 Manticore 标签并复核 digest；服务端 dry-run 后创建本地存储、Secret、ServiceAccount、Service、NetworkPolicy、ConfigMap 与 StatefulSet。镜像在节点使用 ACR digest。启动、身份检查及 Pod/PVC/Service 验证均通过才写成功记录 `/var/lib/huahuo-manticore-test-release/last-release.json`。重复执行同一版本保留原 Secret、原 PV 及正在运行的工作负载。
 
-引擎版本升级修改 `image.lock`，配置修改 `manticore.conf`。同样经过 test PR 检查并在 Node01 执行独立发布。镜像或配置发生变化时，先停止唯一 Pod，再将静止的数据目录完整归档，包括认证状态以及 binlog，验证归档后启动新版本。维护前指定运维已准备好的受保护备份目录，建议使用独立于 Node01 磁盘的备份去向：
+引擎版本升级修改 `environments/test/image.lock`，配置修改 `environments/test/manticore.conf`。同样经过 test PR 检查并在 Node01 执行独立发布。镜像或配置发生变化时，先停止唯一 Pod，再将静止的数据目录完整归档，包括认证状态以及 binlog，验证归档后启动新版本。维护前指定运维已准备好的受保护备份目录，建议使用独立于 Node01 磁盘的备份去向：
 
 ```bash
 export HUAHUO_MANTICORE_BACKUP_DIR=<已有受保护备份目录>
@@ -49,7 +59,7 @@ bash deploy/k8s/manticore/release-from-node01.sh "$(git rev-parse HEAD)"
 
 5Gi 是本地 PV 的声明容量，多个目录共享 Node01 的实际 ext4 文件系统。文件系统扩容后路径可继续使用；新增独立磁盘时应安排维护窗口，确保数据迁移和路径挂载正确。日常监控 Node01 文件系统剩余空间，以及 Pod CPU、内存、CPU throttling、重启与 OOM。后续分词和表结构按业务单独提交并管理，不放在引擎启动步骤里。
 
-## 验收
+## 测试验收
 
 ```bash
 image=$(jq -r .image /var/lib/huahuo-manticore-test-release/last-release.json)
@@ -60,7 +70,11 @@ bash deploy/k8s/manticore/verify.sh "$image" --verify-persistence
 
 实时表在业务设计时限制各表 `rt_mem_limit`，可先从 32–64 MiB 起步。该值只限制单张表的 RAM chunk；整个容器由 1Gi 的内存限制约束。
 
-Manticore 独立部署目录内已列入检查范围的变更使用仓库现有 release 检查，运行独立脚本验收测试。如果包含业务改动或新增未列入的部署文件，再走完整 Server CI。
+Manticore 独立部署目录内已列入检查范围的变更使用仓库现有 release 检查，运行独立脚本及两个环境的渲染测试。如果包含业务改动或新增未列入的部署文件，再走完整 Server CI。两套清单可以在装有 Python 3、kubectl（或独立 Kustomize）和 Ruby 的环境离线验证。
+
+```bash
+python3 -B deploy/k8s/test_manticore_release.py
+```
 
 ### 首次现场结果（2026-12-18）
 
@@ -69,3 +83,38 @@ Manticore 独立部署目录内已列入检查范围的变更使用仓库现有 
 - 独立验收云助手执行 `t-bj076frqtvjr20w` 成功，临时客户端经集群 DNS 获得匿名 HTTP 401，测试表在 Pod 重建后仍返回原记录，随后删除临时表。
 - 成功发布回执记录 test SHA `8b6f8f749c55e3ddb96ad971e9b0bfd522f75d91`。重建后观测到 9m CPU、36Mi 内存（空闲快照；实际业务负载尚未接入）。
 - 官方镜像的 MySQL 客户端配置默认启用表格输出；现场以无默认配置的批量 SQL 客户端完成验收，发布脚本同步修复此行为。
+
+## 生产环境配置与扩容
+
+生产模板采用独立 ACK 和集群内凭据，示例规格在实际生产部署前根据负载、节点和磁盘确定。该模板可以离线渲染，当前没有生产部署任务、生产云凭据或自动扩容控制器。
+
+| 配置 | 位置与示例值 |
+| --- | --- |
+| 副本数 | `production/kustomization.yaml` 的 `replicas.count`，初始 1 |
+| CPU / 内存 | `production/statefulset.patch.yaml`，示例 requests 500m / 1Gi，limits 1 / 2Gi |
+| 节点池 | `huahuo.io/manticore-pool=production`，示例 ARM64 |
+| 存储 | `volumeClaimTemplates`，独立 StorageClass `huahuo-manticore-production`，示例每 Pod 20Gi |
+| 镜像与引擎 | `production/image.lock`、`production/manticore.conf` |
+| 拉取与管理员凭据 | 生产集群的 `huahuo-manticore-registry`、`huahuo-manticore-admin` Secret |
+
+这里的路径均相对于 `environments/`。离线预览使用对应环境的上游 digest，实际部署时使用生产仓库中相同 digest 的镜像。
+
+```bash
+python3 deploy/k8s/manticore/render.py production \
+  --image "$(cat deploy/k8s/manticore/environments/production/image.lock)" \
+  > /tmp/manticore-production.yaml
+```
+
+### 节点和磁盘
+
+生产环境准备带有 `huahuo.io/manticore-pool=production` 标签及同名 `NoSchedule` taint 的专用节点池。必须提供足够的节点，Pod 反亲和性要求每台主机最多运行一个 Manticore Pod。若采用会自动扩展的节点池，按实际 ACK 配置协调节点数量和副本数。
+
+StorageClass 由生产集群提供，使用 `Retain` 回收策略和 `WaitForFirstConsumer` 绑定。可以选择 ECS 独立数据盘或节点本地 PV。使用本地 PV 时，每台主机准备独立挂载目录及带该主机 nodeAffinity 的 PV，容量满足 claim 请求。Kubernetes 为各序号创建 `data-huahuo-manticore-0`、`data-huahuo-manticore-1` 等 PVC。缩容或删除 StatefulSet 时保留 PVC。若后期增加单卷容量，按所选 StorageClass 的扩容机制处理现有 PVC。
+
+### 多节点数据与访问
+
+扩容时调整生产 `replicas.count`，为每个副本准备一个符合条件的节点及独立磁盘。生产引擎通过 Downward API 获取 Pod IPv4 地址与序号，配置专用 peer 端口 9312、复制端口 9360–9370 和稳定的 `server_id`（1–127）。每个 Pod 的 DNS 为 `huahuo-manticore-<序号>.huahuo-manticore-headless.ns-applications.svc.cluster.local`。NetworkPolicy 允许 Manticore Pod 之间的 peer 通信，以及 CoreDNS 的 53 端口。正式接入时核对 CNI 对端口范围的支持及实际 DNS 标签。
+
+新增 Pod 初始有独立的数据目录。业务 ClusterIP 和客户端 NetworkPolicy 暂时只指向 `huahuo-manticore-0`，确保扩容中的空节点不会接收业务查询。生产正式启用多节点数据时，使用 Manticore [复制集群](https://manual.manticoresearch.com/Creating_a_cluster/Setting_up_replication/Setting_up_replication) 或 [分片表](https://manual.manticoresearch.com/Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table)，安排集群建组、表归属和数据同步。如果开启复制，同步受控的复制用户及其存储认证数据，检查加入状态、数据一致性和节点替换后重新加入的行为。相同密码独立初始化出的认证记录可能不同。开放多个节点的业务流量前，需要将集群与数据同步状态纳入就绪探针，并按拓扑调整对外 Service 和客户端 NetworkPolicy。生产模板不会自动创建集群或业务表。
+
+生产 StatefulSet 使用 `OnDelete` 更新策略，ConfigMap 名称含内容哈希，运维可按节点安排版本升级、备份并核对集群状态。旧 ConfigMap 需保留至旧版本 Pod 全部替换完成。正式生产入口应从已审的 `main` 版本渲染生产清单，并校验生产 ACK 的独立上下文和凭据。生产规格、StorageClass、网络、备份和实际多节点一致性需要在生产接入时验证。
