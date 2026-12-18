@@ -98,13 +98,13 @@
 | --- | --- |
 | 手写笔记 | 创建时带有正文，或空草稿首次保存可读正文。 |
 | 直接上传的音频 | 成功转写并将全文写入资产。创建时已带转写文本的音频直接使用该文本。 |
-| 直接上传的 PDF、DOCX、XLSX、PPTX、Markdown、TXT | 创建后由现有 Docling 异步解析原件，将提取的文字写入正文。默认跳过智能纲要，解析期间和完成后纲要均可保持空闲。 |
+| 直接上传的 PDF、DOCX、XLSX、PPTX、Markdown、TXT、CSV、HTML、HTM | 由共享文档任务异步处理原件，已解析版本直接复用。配置 Manticore 时，正文分片存入 Manticore，PG 保存共享引用与摘要。默认跳过智能纲要。 |
 | 首页导入的纯图片 | 图片解读完成后写回正文。默认纲要保持空闲。 |
-| 其他支持解析的文件 | 需要时解析原件，再用正文生成首次智能纲要。导入时已携带正文的文件沿用该正文。 |
+| 其他文件 | 保留原件。导入时已携带正文的文件沿用该正文生成首次智能纲要。 |
 
 自动任务使用已发布的 `smart_outline`。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
 
-只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。PDF、DOCX、XLSX、PPTX 及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件无可提取文字或提取结果超过资产正文的 500,000 字符存储上限时，只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
+只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。小型 PDF 和符合条件的文本先走轻量解析。提交到解析节点时仅 PDF 开启 OCR，关闭图片导出。共享文件解析沿用解析产物 16 MiB 上限。无可提取文字或超出解析上限时，保留原件并报告解析失败。其它资产沿用既有正文上限。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
 
 App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 分别读取正文详情和纲要。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
 
@@ -191,9 +191,9 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 ## 搜索与观测
 
-*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。当前资产原文使用 `hybrid` 索引，独立文件和文本记录使用 `keyword` 索引。 [索引与查询](runbooks/milvus.md)
+*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。启用[文件资产关键词索引](runbooks/manticore-file-assets.md)后，`asset_kind=file` 的解析版本的概要由 PostgreSQL 保存，正文分片由 Manticore 保存并做关键词召回，聊天附件可引用同一版本。音频、图片、自由创作、链接继续使用 Milvus 的 `hybrid` 索引。独立文件和文本导入记录使用单独的 Milvus `keyword` 索引。 [索引与查询](runbooks/milvus.md)
 
-资产查询入口为 `/api/v1/kb/content-assets/query`。资产查询的指标标签为 `operation="content_asset_query"`，结构化日志使用 `sourceType="content_asset"`，任务按 `kb.content-asset-index`、`kb.content-asset-cleanup` 和 `content-asset.tag-extract` 观测。 [指标说明](observability/metrics.md)
+资产搜索入口为 `POST /api/v1/content-assets/search`，按资产返回结果。查询正文片段用 `POST /api/v1/kb/content-assets/query`。资产查询的指标标签为 `operation="content_asset_query"`，结构化日志使用 `sourceType="content_asset"`，任务按 `kb.content-asset-index`、`kb.content-asset-cleanup` 和 `content-asset.tag-extract` 观测。 [指标说明](observability/metrics.md)
 
 ## 正文编辑与索引复用
 
@@ -207,8 +207,8 @@ Server 的 `sparse-v1` 集合保存向量、稳定分块 ID 和筛选字段。�
 
 ### 资产搜索集合
 
-资产使用 `KB_CONTENT_ASSET_HYBRID_COLLECTION` 指定的完整集合名，默认是 `huahuo_kb_content_asset_hybrid_chunks`。集合保留 `chunk_id` 主键、`source_id`、`user_id`、`asset_kind`、`created_at`、`updated_at`、`build_id`、`sparse_vector` 和 FP16/1024 的 `dense_vector`。`build_id` 记录写入批次。正文由 PostgreSQL 按命中的 `chunk_id` 回读。Milvus 先按账号、可选资产类型和时间筛选，PostgreSQL 再校验账号、当前正文和其余条件。时间以资产的 UTC 毫秒时间戳存储。
+使用混合索引的资产由 `KB_CONTENT_ASSET_HYBRID_COLLECTION` 指定完整的集合名，默认是 `huahuo_kb_content_asset_hybrid_chunks`。集合保留 `chunk_id` 主键、`source_id`、`user_id`、`asset_kind`、`created_at`、`updated_at`、`build_id`、`sparse_vector` 和 FP16/1024 的 `dense_vector`。`build_id` 记录写入批次。正文由 PostgreSQL 按命中的 `chunk_id` 回读。Milvus 先按账号、可选资产类型和时间筛选，PostgreSQL 再校验账号、当前正文和其余条件。时间以资产的 UTC 毫秒时间戳存储。
 
-创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，索引 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。独立文件和文本的关键词索引继续使用 `KB_INDEX_LAYOUT`。
+创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，使用混合索引时 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。独立文件和文本的关键词索引继续使用 `KB_INDEX_LAYOUT`。
 
 切换前需在目标 Milvus 预建和加载新集合，并核实支持部分更新。0025 遇到遗留资产索引或未结束索引任务会停止。测试／开发共享库已核对无旧资产，维护时排空旧写入方后再次确认。

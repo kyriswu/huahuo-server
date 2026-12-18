@@ -4,6 +4,8 @@ import type { AppConfig } from '../../config/config.js';
 import type { BillingService } from '../billing/service.js';
 import { chatTextPrefixSql, chatTextReceipt, type ChatTextPrefix } from '../../lib/chat-text.js';
 import { isDocumentImport } from '../content-assets/file-formats.js';
+import { isReadyFileDocument, prepareResourceDocument, readyFileDocument } from '../file-documents/repository.js';
+import { readFileIntent, type FileReadRequest } from '../file-documents/reader.js';
 import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { enqueueChatTranscription } from '../funasr/store.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
@@ -25,7 +27,7 @@ interface AttachmentPrepare extends AttachmentMessage {
   statusOnly?: boolean;
   retryOfTaskId?: string;
 }
-interface AttachmentRead extends AttachmentMessage {
+interface AttachmentRead extends AttachmentMessage, FileReadRequest {
   resourceId: string;
 }
 interface AttachmentCommit extends AttachmentMessage {
@@ -44,6 +46,7 @@ interface AttachmentRow {
   task_state: TaskState | null;
   error_code: string | null;
   has_content: boolean;
+  file_document_id: string | null;
   page_count: number | null;
 }
 
@@ -89,7 +92,7 @@ function isImage(row: AttachmentRow) {
 
 function receipt(row: AttachmentRow) {
   const image = isImage(row);
-  const ready = image || (row.has_content && row.task_state === 'succeeded');
+  const ready = image || (row.has_content && (row.file_document_id!==null || row.task_state === 'succeeded'));
   const failed = !ready && row.task_state !== null && terminal(row.task_state);
   return {
     resourceId: row.resource_id, fileName: row.file_name, mimeType: row.mime_type,
@@ -108,11 +111,15 @@ export class ChatAttachments {
   private async resource(tx: pg.PoolClient, userId: string, resourceId: string) {
     const { rows: [row] } = await tx.query<AttachmentRow>(`
       SELECT r.resource_id,r.file_name,r.mime_type,r.object_key,r.object_version,r.size_bytes,r.storage_driver,r.storage_bucket,
-        c.task_id,t.state AS task_state,t.error_code,c.content_text IS NOT NULL AS has_content,c.page_count
+        coalesce(d.task_id,c.task_id) AS task_id,t.state AS task_state,t.error_code,
+        (c.content_text IS NOT NULL OR d.summary_markdown IS NOT NULL) AS has_content,c.file_document_id,
+        coalesce(d.page_count,c.page_count) AS page_count
       FROM resources r
       LEFT JOIN chat_attachment_contents c ON c.user_id=r.user_id AND c.resource_id=r.resource_id
         AND c.object_version=r.object_version
-      LEFT JOIN tasks t ON t.user_id=r.user_id AND t.id=c.task_id
+      LEFT JOIN file_documents d ON d.id=c.file_document_id AND d.user_id=r.user_id
+        AND d.resource_id=r.resource_id AND d.object_version=r.object_version
+      LEFT JOIN tasks t ON t.user_id=r.user_id AND t.id=coalesce(d.task_id,c.task_id)
       WHERE r.user_id=$1 AND r.resource_id=$2 AND r.status='ready'
         AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`, [userId, resourceId]);
     if (!row) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
@@ -147,13 +154,26 @@ export class ChatAttachments {
       }
       await attachResource(tx, scope.userId, row.resource_id, attachmentDraft, referenceKey(input));
       if (isImage(row)) return receipt(row);
+      if (!mediaKind && this.config.manticore) {
+        const document = await prepareResourceDocument(tx,scope,{
+          resourceId:row.resource_id,objectVersion:row.object_version,fileName:row.file_name,
+          mimeType:row.mime_type,sizeBytes:Number(row.size_bytes),
+        },this.config,input.retryOfTaskId);
+        if (!document.task_id) throw new Error('FILE_DOCUMENT_TASK_MISSING');
+        await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id,file_document_id)
+          VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,resource_id) DO UPDATE SET
+          object_version=excluded.object_version,task_id=excluded.task_id,file_document_id=excluded.file_document_id,
+          content_text=NULL,page_count=NULL`,[scope.userId,row.resource_id,row.object_version,document.task_id,document.id]);
+        return receipt({...row,task_id:document.task_id,task_state:document.task_state,has_content:isReadyFileDocument(document),
+          page_count:document.page_count,file_document_id:document.id});
+      }
       if (row.task_id && (receipt(row).state !== 'failed' || row.task_id !== input.retryOfTaskId)) return receipt(row);
 
       const taskId = randomUUID();
       await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id)
         VALUES($1,$2,$3,$4) ON CONFLICT(user_id,resource_id) DO UPDATE
         SET task_id=excluded.task_id,object_version=excluded.object_version,content_text=NULL,
-          page_count=NULL`, [scope.userId, row.resource_id, row.object_version, taskId]);
+          file_document_id=NULL,page_count=NULL`, [scope.userId, row.resource_id, row.object_version, taskId]);
       if (mediaKind) {
         const asr = this.config.funAsr;
         if (asr?.role !== 'api-server') throw new DomainError(503, 'CHAT_ATTACHMENT_TRANSCRIPTION_UNAVAILABLE');
@@ -250,6 +270,15 @@ export class ChatAttachments {
       const item = receipt(resource);
       if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
       if (item.kind === 'image') return item;
+      if (resource.file_document_id) {
+        const document=await readyFileDocument(tx,scope.userId,resource.file_document_id);
+        if (document.resource_id!==resource.resource_id || document.object_version!==resource.object_version)
+          throw new DomainError(409,'CHAT_ATTACHMENT_NOT_READY');
+        return {...item,...await readFileIntent(this.config,document,input)};
+      }
+      if (isDocumentImport(resource.file_name) && this.config.manticore)
+        throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
+      if (input.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
       const { rows: [row] } = await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('content_text')}
         FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2 AND object_version=$3
           AND task_id=$4 AND content_text IS NOT NULL`, [scope.userId, input.resourceId, resource.object_version, resource.task_id]);

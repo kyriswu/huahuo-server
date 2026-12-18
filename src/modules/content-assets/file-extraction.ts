@@ -3,7 +3,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { fullDocumentPages, isDocumentImport, nativeDocumentOptions } from './file-formats.js';
 import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
-import type { Scope } from '../identity/store.js';
+import { transaction, type Scope } from '../identity/store.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { kbImages } from '../../lib/kb-images.js';
 import { ManagedDocumentExtractor } from '../ingestion/document-extraction.js';
@@ -14,9 +14,12 @@ import { StorageService } from '../storage/service.js';
 import type { TemporaryUploadStore } from '../storage/temporary-uploads.js';
 import { createImageInterpretations } from '../image-interpretations/service.js';
 import type { Attempt } from '../tasks/execution.js';
-import { enqueueIntent, event, extractOriginalKind, hash, newTaskMaxAttempts } from '../tasks/model.js';
+import { enqueueIntent, event, extractOriginalKind, fileDocumentParseKind, hash, newTaskMaxAttempts } from '../tasks/model.js';
 import { replaceContentAssetImages } from './content-asset-word-count.js';
 import type { ContentAssetService } from './service.js';
+import { findFileDocument, isReadyFileDocument, publishParsedFileDocument, type FileDocument, type FileParseTaskInput } from '../file-documents/repository.js';
+import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
+import { digest } from '../../lib/crypto.js';
 
 export interface FileExtractionInput {
   sessionId?: string;
@@ -93,9 +96,9 @@ export async function fileOriginal(db: Pick<pg.PoolClient,'query'>, userId: stri
 }
 
 export async function enqueueOriginalExtraction(tx: pg.PoolClient, scope: Scope, original: OriginalFile | undefined,
-  config?: AppConfig, suppliedBody = false): Promise<boolean> {
+  config?: AppConfig): Promise<boolean> {
   if (!original || /^(?:image|audio|video)\//iu.test(original.mimeType)) return false;
-  if (!isDocumentImport(original.fileName) && (suppliedBody || !/\.(?:html?|csv)$/iu.test(original.fileName))) return false;
+  if (!isDocumentImport(original.fileName)) return false;
   const { assetId, rawRevision } = original;
   const {resourceId,objectKey,objectVersion,fileName,mimeType} = original;
   const sizeBytes = Number(original.storedSize);
@@ -152,6 +155,59 @@ export class AssetFileExtractionJobs {
     }};
   }
 
+  private async executeShared(a: Attempt,userId:string,input:FileParseTaskInput) {
+    if (!this.config.manticore) throw new Error('FILE_DOCUMENT_STORE_UNAVAILABLE');
+    const {documentId,resourceId,objectVersion,fileName,mimeType,objectKey}=input;
+    const current = async () => (await this.pool.query<FileDocument & {
+      object_key:string;storage_driver:string;storage_bucket:string|null;
+    }>(`SELECT d.*,r.object_key,r.storage_driver,r.storage_bucket
+      FROM file_documents d JOIN resources r ON r.user_id=d.user_id AND r.resource_id=d.resource_id AND r.object_version=d.object_version
+      WHERE d.id=$1 AND d.user_id=$2 AND d.task_id=$3 AND r.status='ready' AND r.reference_count>0`,
+      [documentId,userId,a.task.id])).rows[0];
+    const reference=decodeDocumentReference(a.task.external_reference??null);
+    const file=await current();
+    if (!file && !reference) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
+    if (reference?.phase!=='complete' && (!isReadyFileDocument(file) || reference)) {
+      const bucket=this.config.storageDriver==='aliyun-oss'?this.config.storageAliyunOss?.bucket
+        :this.config.storageDriver==='s3'?this.config.storageS3?.bucket:null;
+      const validate=async()=>{
+        const row=await current();
+        if (!row || row.resource_id!==resourceId || row.object_version!==objectVersion || row.object_key!==objectKey
+          || row.storage_driver!==input.driver || row.storage_bucket!==input.bucket
+          || row.storage_driver!==this.config.storageDriver || row.storage_bucket!==bucket)
+          throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
+      };
+      await this.extractor.parse(a,{url:'urn:uuid:'+resourceId,fileName,mimeType},
+        {sourceResourceId:resourceId,parseRunId:a.task.id},{
+          options:nativeDocumentOptions(fileName),sizeBytes:input.sizeBytes,validate,
+          open:signal=>signal??a.signal
+            ?this.storage.read(objectKey,undefined,objectVersion,signal??a.signal)
+            :this.storage.read(objectKey,undefined,objectVersion),
+          prepareSave:async(text,document)=>{
+            const pageCount=fullDocumentPages(fileName,{metadata:document.metadata});
+            const content=replaceContentAssetImages(text,'');
+            if (!content.trim() || content.includes('\0')) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_EMPTY_TEXT');
+            await transaction(this.pool,tx=>publishParsedFileDocument(tx,this.config,{userId,documentId,taskId:a.task.id},
+              content,pageCount,a.signal,async()=>{
+                if(!await lockOwnedAttemptTx(tx,a))throw new DomainError(503,'FILE_DOCUMENT_LEASE_LOST');
+              }));
+          },
+          save:async(tx,text)=>{
+            const row=await findFileDocument(tx,userId,documentId);
+            if (isReadyFileDocument(row) && row.content_sha256!==digest(replaceContentAssetImages(text,'')))
+              throw new DomainError(409,'FILE_DOCUMENT_BODY_CHANGED');
+            if (row && !isReadyFileDocument(row) && (await tx.query(`SELECT 1 FROM resources WHERE user_id=$1 AND resource_id=$2
+              AND object_version=$3 AND status='ready' AND reference_count>0`,[userId,resourceId,objectVersion])).rowCount)
+              throw new DomainError(503,'FILE_DOCUMENT_NOT_PUBLISHED');
+          },
+        });
+    }
+    if (reference || !isReadyFileDocument(file)) await this.extractor.acknowledgeCompleted(a);
+    return {digest:hash(documentId),bytes:0,apply:async(tx:pg.PoolClient)=>{
+      await this.assets.publishFileDocumentForAssets(tx,{userId,sessionId:'',traceId:a.task.trace_id},documentId);
+    }};
+  }
+
   async execute(a: Attempt): Promise<{digest:string;bytes:number;apply?:(tx:pg.PoolClient)=>Promise<void>}> {
     const {task} = a;
     const userId = task.user_id;
@@ -159,6 +215,7 @@ export class AssetFileExtractionJobs {
     const {rows:[row]} = await this.pool.query<{body:string}>(
       'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.id,userId]);
     if (!row) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_INPUT_MISSING');
+    if (task.kind===fileDocumentParseKind) return this.executeShared(a,userId,JSON.parse(row.body));
     const input: FileExtractionInput | ImageNoteInput = JSON.parse(row.body);
     if (input.source==='image-interpretation') return this.interpretImages(a,input,userId);
     const state = decodeDocumentReference(task.external_reference ?? null);

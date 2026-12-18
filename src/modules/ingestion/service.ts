@@ -12,6 +12,8 @@ import {requireTocSection,sectionResult} from './sections.js';
 import {resolveTraceId} from '../../lib/trace.js';
 import {documentImportSql} from '../content-assets/file-formats.js';
 import { assetBodyExceedsIndexLimit } from '../content-assets/file-formats.js';
+import { fileDocumentStore, readyFileDocument } from '../file-documents/repository.js';
+import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
 
 const assetBuildsWithOwner=`FROM kb_content_asset_hybrid_builds b LEFT JOIN tasks t
  ON t.id=b.task_id AND t.user_id=b.user_id AND t.workspace_id IS NULL AND t.kind='kb.content-asset-index'`;
@@ -30,7 +32,10 @@ export class ContentAssetIndexService {
  }
  private async scheduleAsset(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,mode:'auto'|'strict'){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
-  if(state.deleted||!state.revision){await this.scheduleCleanup(tx,scope,contentAssetId);return;}
+  if(state.deleted||!state.revision||state.fileDocumentId||state.pendingFileDocumentId
+    ||(state.assetMetadata?.assetKind==='file'&&this.config.manticore)){
+   await this.scheduleCleanup(tx,scope,contentAssetId);return;
+  }
   const content=state.content??'';
   if(await assetBodyExceedsIndexLimit(tx,this.config,scope.userId,contentAssetId,Array.from(content).length,state.documentImport===true)){
    if(mode==='strict')throw new DomainError(413,'RAG_PLAIN_TEXT_TOO_LARGE');
@@ -90,7 +95,19 @@ export class ContentAssetIndexService {
  }
  async listContentAssetJobs(scope:Scope,contentAssetId:string){return transaction(this.pool,async tx=>{
   await assertScope(tx,scope);
-  await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId});
+  const source=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId});
+  const documentId=source.pendingFileDocumentId??source.fileDocumentId;
+  if(documentId){
+   const {rows:[document]}=await tx.query<{id:string;task_id:string|null;task_state:TaskState|null;chunk_count:number|null}>(`SELECT
+    d.id,d.task_id,d.chunk_count,t.state AS task_state FROM file_documents d
+    LEFT JOIN tasks t ON t.id=d.task_id AND t.user_id=d.user_id WHERE d.id=$1 AND d.user_id=$2`,[documentId,scope.userId]);
+   if(document){
+    const published=Boolean(source.fileDocumentId===document.id && !source.pendingFileDocumentId && !source.deleted && document.chunk_count);
+    const failed=Boolean(document.task_state && ['failed','cancelled'].includes(document.task_state));
+    return {items:[{buildId:document.id,jobId:document.task_id??document.id,sourceRevision:source.revision,
+      status:published?'ready':failed?'failed':'pending',chunkCount:document.chunk_count??0,tocStatus:published?'ready':'pending'}]};
+   }
+  }
   const {rows}=await tx.query<Pick<KbBuild,'id'|'task_id'|'source_revision'|'status'|'chunk_count'|'toc_status'>>(
    `SELECT b.id,b.task_id,b.source_revision,${reportedBuildStatus} AS status,b.chunk_count,b.toc_status
    ${assetBuildsWithOwner} WHERE b.source_id=$1 AND b.user_id=$2 ORDER BY b.created_at DESC LIMIT 50`,[contentAssetId,scope.userId]);
@@ -106,5 +123,26 @@ export class ContentAssetIndexService {
   const {reported_status:status,...build}=row;
   return {...build,status};
  });}
- async contentAssetSection(scope:Scope,contentAssetId:string,jobId:string,sectionId:string){const b=await this.contentAssetJob(scope,contentAssetId,jobId);const section=requireTocSection(b.toc_status,b.toc,sectionId);const state=await transaction(this.pool,tx=>sourceState(tx,b));if(state.revision!==b.source_revision||digest(state.content!)!==b.content_hash)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');return sectionResult(section,b.source_revision,'markdown',state.content!.slice(section.sourceStart,section.sourceEnd));}
+ async contentAssetSection(scope:Scope,contentAssetId:string,jobId:string,sectionId:string){
+  const shared=await transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   const source=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId});
+   if(!source.fileDocumentId)return;
+   if(source.deleted||source.pendingFileDocumentId)throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
+   const document=await readyFileDocument(tx,scope.userId,source.fileDocumentId);
+   if((document.task_id??document.id)!==jobId)throw new DomainError(404,'INGEST_JOB_NOT_FOUND');
+   return {document,revision:source.revision};
+  });
+  if(shared){
+   const body=await fileDocumentStore(this.config).range(shared.document,0,shared.document.source_length);
+   if(digest(body)!==shared.document.content_sha256)throw new DomainError(503,'FILE_DOCUMENT_BODY_CHANGED');
+   const section=requireTocSection('ready',(await analyzeDocumentStructure(body)).toc,sectionId);
+   return sectionResult(section,shared.revision,'markdown',body.slice(section.sourceStart,section.sourceEnd));
+  }
+  const b=await this.contentAssetJob(scope,contentAssetId,jobId);const section=requireTocSection(b.toc_status,b.toc,sectionId);
+  const state=await transaction(this.pool,tx=>sourceState(tx,b));if(state.revision!==b.source_revision||digest(state.content!)!==b.content_hash)
+   throw new DomainError(409,'KB_SOURCE_SUPERSEDED');
+  return sectionResult(section,b.source_revision,'markdown',state.content!.slice(section.sourceStart,section.sourceEnd));
+ }
+
 }

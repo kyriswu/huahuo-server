@@ -4,7 +4,7 @@ import type {AppConfig} from '../../config/config.js';
 import {canonical,digest,seal,unseal} from '../../lib/crypto.js';
 import {validateExtractionResponse,type ExtractionResponse,type FileContext} from '../../integrations/document-extraction.js';
 import {DomainError,transaction} from '../identity/store.js';
-import {enqueueIntent,event,extractOriginalKind} from '../tasks/model.js';
+import {enqueueIntent,event,extractOriginalKind,fileDocumentParseKind} from '../tasks/model.js';
 import { parserRequestId } from './parser-task-continuation.js';
 import {decodeDocumentReference,encodeDocumentReference} from './document-reference.js';
 import { chatAttachmentKind, chatKind } from '../chat/model.js';
@@ -67,7 +67,7 @@ export class DocumentCallbacks {
   if(Buffer.byteLength(JSON.stringify(body))>initial.max_response_bytes)throw new DomainError(413,'DOCUMENT_CALLBACK_TOO_LARGE');
   let result:ExtractionResponse|null=null;
   if(b.state==='completed'){
-   const canContainPrintedImageSyntax = initial.kind===extractOriginalKind||initial.kind===chatKind||initial.kind===chatAttachmentKind
+   const canContainPrintedImageSyntax = initial.kind===extractOriginalKind||initial.kind===fileDocumentParseKind||initial.kind===chatKind||initial.kind===chatAttachmentKind
      || (Boolean(this.config.processingNodes.documentAck) && (initial.kind==='text.ingest'||initial.kind==='rag.document-ingest'));
    try{result=validateExtractionResponse(b.result,initial.contexts,canContainPrintedImageSyntax);}catch{throw new DomainError(400,'DOCUMENT_CALLBACK_RESULT_INVALID');}
   }
@@ -84,7 +84,7 @@ export class DocumentCallbacks {
    // already committed within the deadline available to its owning attempt.
    if(row.consumed || row.expired&&!duplicate)return {accepted:true,duplicate:true};
    let rebound=false;
-   if(!row.consumed&&task&&['rag.document-ingest','text.ingest',extractOriginalKind,chatKind,chatAttachmentKind].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
+   if(!row.consumed&&task&&['rag.document-ingest','text.ingest',extractOriginalKind,fileDocumentParseKind,chatKind,chatAttachmentKind].includes(task.kind)&&['running','waiting_external','reconciling','cancel_requested'].includes(task.state)){
     let reference;
     try{reference=decodeDocumentReference(task.external_reference);}catch{throw new DomainError(409,'DOCUMENT_CALLBACK_CONTEXT_CONFLICT');}
     // The authenticated inbox belongs to one immutable submission. A late callback

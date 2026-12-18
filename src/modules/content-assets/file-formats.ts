@@ -5,7 +5,7 @@ import { hasOwnedPhotoOriginal } from './photo-gallery.js';
 
 export const CONTENT_ASSET_PART_MAX_CHARS = 500_000;
 
-const documentImportExtensions: readonly string[] = ['docx', 'xlsx', 'pptx', 'pdf', 'md', 'txt'];
+const documentImportExtensions: readonly string[] = ['docx', 'xlsx', 'pptx', 'pdf', 'md', 'txt', 'csv', 'html', 'htm'];
 
 function extension(fileName: string): string {
   return /\.([a-z0-9]+)$/iu.exec(fileName)?.[1]?.toLowerCase() ?? '';

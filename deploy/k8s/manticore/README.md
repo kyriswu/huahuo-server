@@ -1,6 +1,6 @@
 # Manticore 独立组件
 
-本目录负责 Manticore 引擎本身的发布。业务 API、Admin、Worker、Scheduler、H5 均没有接入，服务端发布清单不需要更新，也不执行 PostgreSQL 迁移。
+本目录仅负责 Manticore 引擎本身的发布。[文件资产索引](../../../docs/runbooks/manticore-file-assets.md)由 API、Worker 通过独立配置接入。引擎发布不会自动建业务表、启用索引或回填数据。
 
 - [base](base/) 共享 ServiceAccount、Service、StatefulSet 容器规范与认证脚本。
 - [environments/test](environments/test/) 对应 `test` 分支，使用现有 Node01 和静态本地卷。
@@ -23,7 +23,7 @@
 | 数据目录 | Node01 `/var/lib/container/huahuo-manticore/test` |
 | PVC / PV | `huahuo-manticore-data` / `huahuo-manticore-test-data`（Retain，5Gi 声明容量） |
 
-容器内的官方入口启动 searchd，并根据持久化的认证状态使用同一个管理员 Secret。Service 只暴露集群内 HTTP，NetworkPolicy 只允许同命名空间显式带 `huahuo.io/manticore-client=true` 的 Pod；首期没有业务 Pod 使用这个标签。管理员只用于维护和验收。后续业务接入时单独分配最小权限的身份，并启用适当的传输保护。管理员密码由首次发布生成并存于 `huahuo-manticore-admin` Secret，后续发布保持原值。
+容器内的官方入口启动 searchd，并根据持久化的认证状态使用同一个管理员 Secret。Service 只暴露集群内 HTTP，NetworkPolicy 允许同命名空间的 Server API、Worker、对应发布验证 Job 和显式带 `huahuo.io/manticore-client=true` 的探测 Pod。管理员用于维护，API 与 Worker 各用独立的业务表级读写令牌。管理员密码由首次发布生成并存于 `huahuo-manticore-admin` Secret，后续发布保持原值。
 
 ## 独立发布与更新
 

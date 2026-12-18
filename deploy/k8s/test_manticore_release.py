@@ -12,6 +12,13 @@ import unittest
 
 COMPONENT = Path(__file__).resolve().parent / "manticore"
 
+MANTICORE_CLIENTS = [
+    {"podSelector": {"matchLabels": {"huahuo.io/manticore-client": "true"}}},
+    {"podSelector": {"matchExpressions": [
+        {"key": "app.kubernetes.io/name", "operator": "In", "values": ["huahuo-server", "huahuo-server-verifier"]},
+        {"key": "app.kubernetes.io/component", "operator": "In", "values": ["api", "worker"]},
+    ]}},
+]
 
 def render_bundle(environment, component=COMPONENT, image=None):
     lock = (component / "environments" / environment / "image.lock").read_text().strip()
@@ -110,6 +117,7 @@ class ManticoreReleaseTest(unittest.TestCase):
         self.assertEqual(rendered["StorageClass", name + "-test-local"]["volumeBindingMode"], "WaitForFirstConsumer")
         self.assertEqual(rendered["Service", name]["spec"]["selector"], {"app.kubernetes.io/name": name})
         self.assertEqual(rendered["NetworkPolicy", name]["spec"]["egress"], [])
+        self.assertEqual(rendered["NetworkPolicy", name]["spec"]["ingress"][0]["from"], MANTICORE_CLIENTS)
         data = rendered["ConfigMap", name + "-config"]["data"]
         paths = {
             "manticore.conf": COMPONENT / "environments/test/manticore.conf",
@@ -194,7 +202,7 @@ class ManticoreReleaseTest(unittest.TestCase):
         self.assertEqual({port["port"] for port in peers["egress"][1]["ports"]}, {53})
         client = rendered["NetworkPolicy", name + "-client"]["spec"]
         self.assertEqual(client["podSelector"]["matchLabels"]["statefulset.kubernetes.io/pod-name"], name + "-0")
-        self.assertEqual(client["ingress"][0]["from"], [{"podSelector": {"matchLabels": {"huahuo.io/manticore-client": "true"}}}])
+        self.assertEqual(client["ingress"][0]["from"], MANTICORE_CLIENTS)
         self.assertEqual(client["ingress"][0]["ports"], [{"protocol": "TCP", "port": 9308}])
         production_json = json.dumps(list(rendered.values()))
         self.assertNotIn("cn-beijing.172.16.71.173", production_json)

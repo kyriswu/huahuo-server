@@ -265,7 +265,7 @@ export class KnowledgeIndexJobs {
    const changed=type==='content_asset'?' AND (published OR status IS DISTINCT FROM $4)':'';
    await tx.query(`UPDATE ${builds} SET published=false,status=$4 WHERE source_type=$1 AND source_id=$2 AND user_id=$3
     AND ${type==='content_asset'?'$7::uuid IS NULL':'workspace_id=$7'} AND (source_revision<>$5 OR $6)${changed}`,
-    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted,scope.workspace_id]);
+    [type,id,scope.user_id,s.deleted?'deleted':'superseded',s.revision,s.deleted||Boolean(s.fileDocumentId),scope.workspace_id]);
    await this.lease(tx,attempt);
    return s;
   });
@@ -275,7 +275,7 @@ export class KnowledgeIndexJobs {
    const retired:KbBuild[]=(await this.pool.query<KbBuild>(`SELECT * FROM ${builds} WHERE source_type=$1 AND source_id=$2
     AND user_id=$3 AND ${type==='content_asset'?'$4::uuid IS NULL':'workspace_id=$4'} AND NOT published
     AND cleanup_status<>'ready' AND (source_revision<>$5 OR $6 OR status='superseded')
-    AND ($7::uuid IS NULL OR id>$7) ORDER BY id LIMIT 32`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted,after])).rows;
+    AND ($7::uuid IS NULL OR id>$7) ORDER BY id LIMIT 32`,[type,id,scope.user_id,scope.workspace_id,state.revision,state.deleted||Boolean(state.fileDocumentId),after])).rows;
    for(const build of retired)await this.cleanRetiredBuild(build,attempt,lock);
    if(retired.length<32)return;
    after=retired.at(-1)!.id;

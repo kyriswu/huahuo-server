@@ -9,6 +9,7 @@ import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
 import { cleanDeletedChats } from '../modules/chat/cleanup.js';
+import { cleanUnreferencedFileDocuments } from '../modules/file-documents/cleanup.js';
 import { ChatAttachmentJobs } from '../modules/chat/attachment-jobs.js';
 import { ChatJobs } from '../modules/chat/jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
@@ -127,9 +128,11 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
       if (!signal.aborted && audio.status === 'rejected') logger?.warn({code:'FUNASR_ALLOCATION_CLEANUP_DEFERRED'},'FunASR allocation cleanup deferred');
       if (!signal.aborted && document.status === 'rejected') logger?.warn({code:'DOCUMENT_ACK_RECONCILIATION_DEFERRED'},'Document ACK reconciliation deferred');
     } : undefined,
-    cleanup: maintenance && (voiceprints || cleaner) ? {
+    cleanup: maintenance && (voiceprints || cleaner || config.manticore) ? {
       stop: () => cleaner?.stop(),
       async run() {
+        if(config.manticore)await cleanUnreferencedFileDocuments(pool,config).catch(()=>
+          logger?.warn({code:'FILE_DOCUMENT_CLEANUP_DEFERRED'},'File document cleanup deferred'));
         await voiceprints?.cleanup().catch(() => logger?.warn({code:'VOICEPRINT_CLEANUP_DEFERRED'},'Voiceprint cleanup deferred'));
         if (!cleaner || !video || !linkMedia) return;
         for (const taskId of await video.cleanUnregisteredAudio(10))

@@ -45,7 +45,7 @@ export class InsightJobs {
     if (previous && (previous.state !== 'failed' ||
       (previous.error_code !== 'INSIGHT_PROVIDER_REJECTED' && previous.error_code !== unknown)))
       throw new InsightError(unknown);
-    const text = await checkInsightInput(tx, task.user_id, input);
+    const text = await checkInsightInput(tx, task.user_id, input,this.assets.config);
     const publication = await readPublished(tx, scene);
     if (previous && previous.template_version !== publication.revision)
       throw new InsightError('AI_TEMPLATE_SOURCE_CHANGED');
