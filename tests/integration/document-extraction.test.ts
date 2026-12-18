@@ -1,6 +1,8 @@
 import { deferParserAttempt } from '../../src/modules/ingestion/parser-task-continuation.js';
 import { GraphProcessor } from '../../src/modules/asset-graph/processor.js';
 import { graphGenerator } from '../../src/modules/asset-graph/matcher.js';
+import { findGraphCandidates } from '../../src/modules/asset-graph/candidates.js';
+import { evidenceFragments } from '../../src/modules/asset-graph/fragments.js';
 import { startGraphWorker } from '../../src/modules/asset-graph/worker.js';
 
 import { createTestTaskEngine } from '../support/task-engine.js';
@@ -652,6 +654,32 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    });
   } finally {await s.close();}
  },30_000);
+ it('recalls bounded text and one-hop candidates without common extracted terms',async()=>{
+  const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
+  const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
+  try {
+   const create=async(title:string,evidence:string,term:string)=>{
+    const a=await assets.createContentAsset(s.scope,{assetKind:'creative',title,parts:{raw:evidence}},randomUUID());
+    await root.query("INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,evidence) VALUES($1,$2,$3,'outline',$4)",
+      [s.scope.userId,a.contentAssetId,randomUUID(),evidence]);
+    await root.query("INSERT INTO asset_graph_fragments(user_id,asset_id,fragment) SELECT $1,$2,fragment FROM unnest($3::text[]) fragment",
+      [s.scope.userId,a.contentAssetId,evidenceFragments(evidence)]);
+    await root.query("INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt) VALUES($1,$2,'concept',$3,$3,$4)",
+      [s.scope.userId,a.contentAssetId,term,evidence]);
+    return a.contentAssetId;
+   };
+   const a=await create('a','甲根据观察结果调整参数。','参数');
+   const b=await create('b','乙讨论参数与系统稳定。','参数');
+   const c=await create('c','丙根据观察结果调整燃料。','燃料');
+   const d=await create('d','丁介绍设备的工作过程。','设备');
+   await root.query('INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)',[s.scope.userId,d,b]);
+   const result=await findGraphCandidates(s.workerPool,s.scope.userId,a,
+    [{kind:'concept',match_key:'参数',group_key:'参数',excerpt:'甲根据观察结果调整参数。'}],'甲根据观察结果调整参数。');
+   expect(result.map(row=>[row.asset_id,row.via??'term'])).toEqual(expect.arrayContaining([[b,'term'],[c,'text'],[d,'neighbor']]));
+   expect(result.some(row=>row.asset_id===a)).toBe(false);
+   expect(new Set(result.map(row=>row.asset_id)).size).toBe(result.length);
+  }finally{await s.close();}
+ });
  it('publishes incremental graph links using PostgreSQL and an isolated Agent fixture',async()=>{
   const s=await setup('async','success',false,false,{ASSET_GRAPH_ENABLED:'true'});
   const config=mockOssUploadConfig(s.workerConfig);
