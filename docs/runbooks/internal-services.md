@@ -12,7 +12,7 @@ Server 只有 `src/http/internal-routes.ts` 一个内部注册入口，`internal
 
 | 内部入口 | 当前用途 | 鉴别策略 |
 | --- | --- | --- |
-| `POST /internal/v1/jev/evaluate` | [Jev 结构化判断](../jev-lib-design.md) | 可信用户身份头，事务内校验活跃账号和会话 |
+| `POST /internal/v1/jev/evaluate` | [Jev 结构化判断](../jev-lib-design.md)，上游限流和过载由调用方处理（见 Retry-After） | 可信用户身份头，事务内校验活跃账号和会话 |
 | `POST /internal/v1/jev/service/evaluate` | 无用户服务调用同一 Jev 服务，默认未注册 | 装配时注入的连接身份验证器及服务白名单，不接受自报身份 |
 | `POST /internal/v1/rag/query` | Agent 读取当前用户有权访问的知识内容 | 可信用户身份头，业务事务再验证会话、工作区、来源与版本 |
 | `GET /internal/v1/gateway/auth` | 可信入口的认证子请求 | GatewaySession 验证原始 Bearer/Cookie；成功返回204和身份头 |

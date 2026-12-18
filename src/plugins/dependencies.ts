@@ -9,7 +9,6 @@ export interface DependencyHealth { postgres: boolean; schema: boolean; redisCac
 export interface Dependencies {
   pool?: pg.Pool;
   cache?: Pick<Redis, 'get' | 'set'>;
-  coordination?: Pick<Redis, 'eval' | 'evalsha'>;
   bearerCache?: Redis;
   check(): Promise<DependencyHealth>;
   close(): Promise<void>;
@@ -42,7 +41,6 @@ export function createDependencies(config: AppConfig, migrationDirectory = resol
   return {
     pool,
     cache,
-    coordination: queue,
     ...(bearerCache ? { bearerCache } : {}),
     check() {
       // Coalesce probes to avoid opening many simultaneous pool queries during outages.

@@ -75,7 +75,7 @@ export class TaskEngine {
    }
   });return true;
  });a.stepOutcome=applied?'recorded':'stale';if(applied)this.recordAttempt(a.task.kind,'success');return applied;}
- async fail(a:Attempt,code:string,retryable:boolean){
+ async fail(a:Attempt,code:string,retryable:boolean,retryAfterMs?:number){
   if(a.signal?.aborted){a.stepOutcome='stale';return false;}
   const binding=this.options.resolveTask?.(a.task.kind);
   if(binding?.fail){
@@ -87,7 +87,9 @@ export class TaskEngine {
    if(!task)return {applied:false,result:null,stepOutcome:'stale' as const};
    const used=task.attempt_no-task.resume_count;
    const retry=retryable&&used<task.max_attempts&&task.external_state==='none';
-   const delay=retryDelay(used);
+   let delay=retryDelay(used);
+   if(retry&&typeof retryAfterMs==='number'&&retryAfterMs>delay&&Number.isSafeInteger(retryAfterMs)
+      &&Number.isFinite(new Date(Date.now()+retryAfterMs).getTime()))delay=retryAfterMs;
    const failure:TaskFailure={state:task.external_state!=='none'?'reconciling':retry?'retry_scheduled':'failed',code,retryable};
    await tx.query("UPDATE task_attempts SET state='failed',error_code=$3,finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[task.id,a.attempt,code]);
    if(binding?.afterFailedAttempt)await binding.afterFailedAttempt(tx,task,failure);

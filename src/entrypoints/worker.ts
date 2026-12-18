@@ -29,7 +29,7 @@ if (process.argv[2] === '--prepare-audio') {
   const app=await buildBase({config,dependencies,metrics,
     backgroundHealthy:()=>Boolean(background.workers?.healthy()) && (background.graph?.healthy()??true),
     backgroundActive:()=>(background.workers?.activeJobs()??0)+(background.graph?.activeJobs()??0)});
-  app.decorate('jev',createJevService(dependencies.pool!,config,dependencies,app.log));
+  app.decorate('jev',createJevService(dependencies.pool!,config,app.log));
   const workers=createTaskWorkers(dependencies.pool!,config,metrics,app.log,{cache:dependencies.cache});background.workers=workers;
   app.lifecycle.onDrain(()=>workers.drain());
   // Stop claiming and finish bounded local work before closing shared DB dependencies.
