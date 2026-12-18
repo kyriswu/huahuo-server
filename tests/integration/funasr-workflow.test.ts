@@ -2135,6 +2135,40 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     }, { timeout: 10_000 });
   }, 40_000);
 
+  it('cold-starts ACK CPU when the configured ACS GPU and CPU tiers both fail', async () => {
+    const ack = fakeAckNodePool(0);
+    const provider = await fakeCpuFunAsr(ack);
+    const started = new Set<string>();
+    const released = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) { started.add(id); },
+      async status(id) { return started.has(id) ? { state: 'failed' } : { state: 'missing' }; },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await startWorkflow(provider, ack,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(ack.changes).toEqual([1]);
+      expect(provider.accepted).toHaveLength(1);
+      expect(await scenario.state()).toBe('waiting_external');
+    }, { timeout: 15_000, interval: 100 });
+    const { rows: [job] } = await root.query(`SELECT allocation_id,ack_pool_key,gpu_enqueued_at,remote_task_id
+      FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId]);
+    expect(job).toMatchObject({ allocation_id: null, ack_pool_key: expect.any(String),
+      gpu_enqueued_at: expect.any(Date), remote_task_id: provider.accepted[0]!.taskId });
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+    await scenario.finish();
+    await vi.waitFor(async () => {
+      expect(started.size).toBeGreaterThan(0);
+      expect(released.size).toBe(started.size);
+      const { rows: [allocation] } = await root.query(`SELECT count(*)::int AS count
+        FROM funasr_allocations WHERE id=ANY($1::uuid[]) AND state='released' AND gpu_retry_at IS NOT NULL`, [[...started]]);
+      expect(allocation.count).toBe(started.size);
+    }, { timeout: 10_000 });
+  }, 40_000);
+
   it('releases a lost instance promptly when an uncertain upload has been cancelled', async () => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1));
     const started = new Set<string>();

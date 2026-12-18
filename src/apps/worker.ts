@@ -46,7 +46,8 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
   const cpu = ackCpuCompute(mode);
   if (settings && cpu) {
     const requireNano = mode?.provider === 'acs';
-    const coldAckFallback = requireNano && !mode.options.cpuImage && settings.maxComputePods !== undefined;
+    // The shared ACS pool enters retry cooldown after all configured candidates fail.
+    const coldAckFallback = requireNano && settings.maxComputePods !== undefined;
     const store = new FunAsrNodePoolStore(pool, cpu, requireNano, coldAckFallback ? settings.computeWaitMs : undefined);
     const status = new ComputeStatusCache(config.queuePrefix, dependencies?.cache);
     const target = { kind: 'ack-node-pool', device: 'cpu', regionId: cpu.regionId,
