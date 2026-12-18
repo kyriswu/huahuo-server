@@ -23,13 +23,20 @@ test('keeps shared release routing and the active backfill document in full CI',
 });
 
 test('standalone Manticore changes run the release tests without the application suite', () => {
-  const manifest = 'deploy/k8s/manticore/statefulset.yaml';
+  const manifest = 'deploy/k8s/manticore/base/statefulset.yaml';
+  const oldManifest = 'deploy/k8s/manticore/statefulset.yaml';
   const runner = 'deploy/k8s/manticore/release-test.py';
   const testFile = 'deploy/k8s/test_manticore_release.py';
-  assert.equal(ciScope([manifest, runner, testFile], path => path === testFile), 'release');
+  const renderer = 'deploy/k8s/manticore/render.py';
+  const testOverlay = 'deploy/k8s/manticore/environments/test/statefulset.patch.yaml';
+  const productionOverlay = 'deploy/k8s/manticore/environments/production/statefulset.patch.yaml';
+  const productionConfig = 'deploy/k8s/manticore/environments/production/manticore.conf';
+  assert.equal(ciScope([oldManifest, manifest, renderer, runner, testOverlay, productionOverlay, productionConfig, testFile],
+    path => path === testFile), 'release');
   assert.equal(ciScope([manifest], () => false), 'full');
   assert.equal(ciScope([runner, plan], () => true), 'full');
   assert.equal(ciScope(['deploy/k8s/manticore/unknown.sh'], () => true), 'full');
+  assert.equal(ciScope(['deploy/k8s/manticore/environments/production/unknown.yaml'], () => true), 'full');
 });
 
 test('requires a fresh plan for runtime files and configuration templates', () => {

@@ -8,10 +8,19 @@ const releaseTests = new Map([
   ['release-h5.py', 'test_h5_release.py'],
   ['release-state.py', 'test_release_state.py'],
   ['verify-candidate.py', 'test_verify_candidate.py'],
+  // Keep former Manticore paths for classification of renames and deletions.
   ...[
     'README.md', 'admin-sql.sh', 'bootstrap-auth.sh', 'image.lock',
     'manticore.conf', 'release-from-node01.sh', 'release-test.py',
     'resources.yaml', 'statefulset.yaml', 'storage.yaml', 'verify.sh',
+    'render.py', 'base/admin-sql.sh', 'base/bootstrap-auth.sh',
+    'base/kustomization.yaml', 'base/resources.yaml', 'base/statefulset.yaml',
+    'environments/test/image.lock', 'environments/test/kustomization.yaml',
+    'environments/test/manticore.conf', 'environments/test/network-policy.yaml',
+    'environments/test/statefulset.patch.yaml', 'environments/test/storage.yaml',
+    'environments/production/image.lock', 'environments/production/kustomization.yaml',
+    'environments/production/manticore.conf', 'environments/production/network-policy.yaml',
+    'environments/production/services.patch.yaml', 'environments/production/statefulset.patch.yaml',
   ].map(file => [`manticore/${file}`, 'test_manticore_release.py']),
 ]);
 

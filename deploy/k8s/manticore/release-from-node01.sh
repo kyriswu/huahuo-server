@@ -42,7 +42,7 @@ flock -n 9 || fail 'another Manticore release is running'
 scratch=$(mktemp -d "$state_dir/run.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 
-source=$(cat "$here/image.lock")
+source=$(cat "$here/environments/test/image.lock")
 [[ "$source" =~ ^docker\.io/manticoresearch/manticore:([0-9]+\.[0-9]+\.[0-9]+)@(sha256:[a-f0-9]{64})$ ]] ||
   fail 'invalid pinned upstream image'
 version=${BASH_REMATCH[1]}
@@ -69,11 +69,8 @@ if ! docker buildx imagetools inspect "$tag" >"$scratch/tag.txt" 2>/dev/null; th
 fi
 [[ "$(awk '/^Digest:/ {print $2; exit}' "$scratch/tag.txt")" == "$digest" ]] || fail 'ACR tag mismatch'
 
-config_sha=$(cat "$here/manticore.conf" "$here/admin-sql.sh" "$here/bootstrap-auth.sh" | sha256sum | cut -d' ' -f1)
-sed -e "s|IMAGE_REF|$image|" -e "s|CONFIG_SHA|$config_sha|" "$here/statefulset.yaml" >"$scratch/statefulset.yaml"
-k create configmap "$name-config" --dry-run=client -o yaml \
-  --from-file="$here/manticore.conf" --from-file="$here/admin-sql.sh" \
-  --from-file="$here/bootstrap-auth.sh" >"$scratch/config.yaml"
+python3 "$here/render.py" test --image "$image" --output-dir "$scratch"
+config_sha=$(cat "$scratch/config-sha")
 
 existing=$(k get statefulset "$name" --ignore-not-found -o json)
 if [[ -n "$existing" ]]; then
@@ -101,7 +98,7 @@ else
   install -d -m 0700 /var/lib/container/huahuo-manticore "$data_dir"
 fi
 
-for manifest in "$here/storage.yaml" "$here/resources.yaml" "$scratch/config.yaml" "$scratch/statefulset.yaml"; do
+for manifest in "$scratch/prerequisites.yaml" "$scratch/config.yaml" "$scratch/statefulset.yaml"; do
   k apply --dry-run=server -f "$manifest" -o name
 done
 # Preserve the existing credential. A lost Secret with existing auth data
@@ -112,8 +109,7 @@ if [[ -z "$(k get secret "$name-admin" --ignore-not-found -o name)" ]]; then
   k create secret generic "$name-admin" --from-file="admin-password=$scratch/admin-password" -o name
   rm -- "$scratch/admin-password"
 fi
-k apply -f "$here/storage.yaml" -o name
-k apply -f "$here/resources.yaml" -o name
+k apply -f "$scratch/prerequisites.yaml" -o name
 
 # Stop the one writer before a configuration or binary upgrade and copy the
 # complete on-disk state (including binlog and auth). Do not downgrade
