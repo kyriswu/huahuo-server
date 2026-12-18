@@ -76,6 +76,19 @@ describe('FunASR ACK node pool coordination', () => {
     expect(f.pool.describe).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps observing ACK while related GPU work is active and can admit a newly available CPU slot', async () => {
+    const f = fixture(60_000);
+    const coordinator = f.coordinator();
+    await coordinator.collect();
+    f.advance(1000);
+    f.snapshot.desiredSize = f.snapshot.totalNodes = 1;
+    f.ready.mockResolvedValue(1);
+    await coordinator.collect(undefined, true);
+    expect(f.pool.describe).toHaveBeenCalledTimes(2);
+    expect(f.state().readyAt).toBeInstanceOf(Date);
+    expect(f.pool.setDesiredSize).not.toHaveBeenCalled();
+  });
+
   it('refreshes a cold observation after a clock rollback, an unavailable describe or a resize by another coordinator', async () => {
     const f = fixture(60_000);
     const coordinator = f.coordinator();

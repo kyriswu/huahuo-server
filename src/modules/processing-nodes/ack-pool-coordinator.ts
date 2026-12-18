@@ -41,7 +41,7 @@ export class AckNodePoolCoordinator {
 
   private get eventPrefix() { return `${this.workload.name}.ack`; }
 
-  async collect(signal?: AbortSignal): Promise<void> {
+  async collect(signal?: AbortSignal, relatedComputeActive = false): Promise<void> {
     const { store, startupTimeoutMs, expansion } = this.workload;
     await store.withLock(async (initial, save, client) => {
       signal?.throwIfAborted();
@@ -57,7 +57,7 @@ export class AckNodePoolCoordinator {
 
       // Keep checking durable demand on every collector tick. Only a confirmed
       // zero-sized pool with no pending operation can reuse its last observation.
-      const standby = () => !busy() && state.startedAt === null && state.idleSince === null
+      const standby = () => !relatedComputeActive && !busy() && state.startedAt === null && state.idleSince === null
         && state.readyAt === null && state.maxConcurrency === null && !state.startupTimedOut
         && state.desiredOperation === null && state.operationAt === null && !state.operationAccepted && !state.documentReadiness;
       if (standby() && this.standbyObservedAt !== undefined) {

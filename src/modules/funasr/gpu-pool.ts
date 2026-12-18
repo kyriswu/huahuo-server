@@ -80,14 +80,16 @@ export class AcsFunAsrPool {
     void this.cache?.publishGpuDemand(randomUUID());
   }
 
-  async collect(signal?: AbortSignal): Promise<'follower' | void> {
+  async collect(signal?: AbortSignal): Promise<'follower' | 'standby' | 'active' | void> {
     if (signal?.aborted) return;
     if (Date.now() < this.standbyUntil) {
       const token = await this.cache?.readGpuDemand();
       const now = Date.now();
-      if (now < this.standbyUntil && (token === undefined || token === this.lastDemandToken)) return;
+      if (now < this.standbyUntil && (token === undefined || token === this.lastDemandToken)) return 'standby';
       this.lastDemandToken = token;
     }
+    // A Redis demand hint received from another replica must also end standby.
+    this.standbyUntil = 0;
     const demandAtStart = this.demandVersion;
     const leader = await this.pool.connect();
     let acquired = false, discard = true;
@@ -107,8 +109,9 @@ export class AcsFunAsrPool {
       if (!rows.length && !needed) {
         if (demandAtStart === this.demandVersion) {
           this.standbyUntil = Date.now() + standbyScanMs;
+          return 'standby';
         }
-        return;
+        return 'active';
       }
       const lost: string[] = [];
       const observed = await Promise.all(rows.map(async row => {
@@ -132,6 +135,7 @@ export class AcsFunAsrPool {
         await leader.query('COMMIT');
         discard = false;
       }
+      return 'active';
     } finally {
       if (acquired && !discard) {
         try {

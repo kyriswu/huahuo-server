@@ -66,11 +66,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
   }
 
   private async collectCapacity(signal?: AbortSignal) {
-    if (!this.gpuPool) return Promise.all([this.allocations?.collect(signal), this.ack?.coordinator.collect(signal)]);
+    if (!this.gpuPool) return Promise.all([this.allocations?.collect(signal), this.ack?.coordinator.collect(signal, Boolean(this.allocations))]);
     // A losing replica must not take the ACK lock for cloud I/O while the leader is admitting CPU work.
-    let follower = false;
-    try { follower = await this.gpuPool.collect(signal) === 'follower'; }
-    finally { if (!follower) await this.ack?.coordinator.collect(signal); }
+    let gpuState: Awaited<ReturnType<AcsFunAsrPool['collect']>> = undefined;
+    try { gpuState = await this.gpuPool.collect(signal); }
+    finally { if (gpuState !== 'follower') await this.ack?.coordinator.collect(signal, gpuState !== 'standby'); }
   }
 
   // Persisted execution deadlines are expressed in PostgreSQL time.

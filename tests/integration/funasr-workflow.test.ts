@@ -2242,7 +2242,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
         SELECT id,gen_random_uuid(),'content-asset.transcribe','transcription','queued','asr-recovery-tier' FROM unnest($1::uuid[]) id`, [[ordinary,recovered]]);
       await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds,gpu_recovered_at)
-        SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now(),now(),10800,
+        SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+          CASE WHEN id=$2 THEN now() ELSE now()-interval '1 second' END,now(),10800,
           CASE WHEN id=$2 THEN now() END FROM unnest($1::uuid[]) id`, [[ordinary,recovered],recovered]);
       await pool.collect();
       const { rows } = await root.query('SELECT task_id,allocation_id FROM funasr_jobs WHERE task_id=ANY($1::uuid[])', [[ordinary,recovered]]);
