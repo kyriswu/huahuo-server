@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## Jev 内部调用（2026-12-18）
+
+[内部评估接口](jev-lib-design.md)在 Fastify 解析阶段也将无效 JSON 和超限请求映射为 400 `JEV_INPUT_INVALID` 和 413 `JEV_INPUT_TOO_LARGE`，均返回 `retryable: false`。无工作负载验证器时服务专用路径不注册。公开接口与 App 契约未变。[验收证据](acceptance/jev.md)
+
 ## App 内容配置模板（2026-12-16）
 
 公开配置在登录前支持全量、批量和单键读取。成功响应均允许客户端缓存 60 秒，托管文件保留固定下载地址。

@@ -1,3 +1,7 @@
+## Jev 公共库与内部调用（2026-12-18）
+
+API Server 与 Worker 共用 [Jev 库](../src/lib/jev/index.ts)和 Redis 组织额度。支持多题分类、评分与是非概率。新增[内部入口](jev-lib-design.md)，未变更客户端契约。边界审计覆盖撤权后补发、断流、迟到许可、重复申请及结算超时。1,693 项单元及契约测试、25 项隔离集成测试通过。真实 PostgreSQL、Redis，TypeSafe 使用本地替身。[四进程限流验收](acceptance/jev.md)
+
 ## App 内容配置展示和复制 OSS 地址（2026-12-16）
 
 已保存的图片和文件在列表及编辑页显示 OSS 原地址，编辑页另提供 1 小时临时访问链接。仅在管理端按字段返回地址，不改动原始记录、App 读取契约和存储权限。[后台控件](../admin-ui/src/config-fields.tsx) · [明细接口](../src/modules/app-configs/template-store.ts) · [集成测试](../tests/integration/app-configs.test.ts)

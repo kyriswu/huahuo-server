@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildBase } from '../../src/apps/base.js';
 import { registerInternalRoutes } from '../../src/http/internal-routes.js';
+import type { JevService } from '../../src/modules/jev/service.js';
 import { registerRagRoutes } from '../../src/modules/rag/routes.js';
 import type { RagQueryService } from '../../src/modules/rag/query-service.js';
 import type { RagIngestionRepository } from '../../src/modules/rag/repository.js';
@@ -20,6 +21,7 @@ async function fixture() {
   const service = { query } as unknown as RagQueryService;
   const callback = { authorize: vi.fn(), receive: vi.fn(async () => ({ accepted: true, duplicate: false })) };
   registerInternalRoutes(app, {
+    jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
@@ -40,6 +42,9 @@ describe('Server internal service contract with explicit business substitutes', 
     expect(app.hasRoute({ method: 'GET', url: '/internal/v1/gateway/auth' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/gateway/logout' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/rag/query' })).toBe(true);
+    expect(app.hasRoute({ method: 'POST', url: '/internal/v1/jev/evaluate' })).toBe(true);
+    expect(app.hasRoute({ method: 'POST', url: '/internal/v1/jev/service/evaluate' })).toBe(false);
+    expect(app.hasRoute({ method: 'POST', url: '/api/v1/jev/evaluate' })).toBe(false);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/document-parser/callbacks/:id/:token' })).toBe(true);
     expect(Object.keys(app.swagger().paths ?? {}).filter(path => path.startsWith('/internal/'))).toEqual([]);
     expect(app.swagger().paths).toHaveProperty('/api/v1/rag/query');

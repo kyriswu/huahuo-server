@@ -1,3 +1,7 @@
+## Jev 内部调用（2026-12-18）
+
+只读复核本地 App `535fcb2`，工作区干净。`lib` 未发现 Jev 或 TypeSafe 直连调用。[内部路由](../src/modules/jev/internal-routes.ts)仅供受信调用方使用，无客户端接线变动。
+
 ## App 内容配置模板与首页轮播图（2026-12-16）
 
 只读核对本地 App `535fcb2`，工作区干净。`lib/features/home/data/cd_home_banner_repository.dart` 的 SHA-256 为 `d7b4e8125796742bca4377f3650a1ac41491fa4d31d90469dc478ba4bef14350`。当前 App 的 `CDHomeBannerRepository.list` 仍请求已移除的 `GET /api/v1/home/banners`，从 `data.items` 解析数组。发布前需协调 App 改为登录后请求 `GET /api/v1/app-config/homeBanner`，从 `data.homeBanner` 读取，保留现有展示顺序与空列表处理。本次未修改 Flutter。
