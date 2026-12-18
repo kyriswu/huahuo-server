@@ -72,12 +72,13 @@ function listSourceRef(asset: ContentAssetListRow) {
 
 /** Called after session authorization, on the same transaction connection. */
 export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cursor?: string, selectedKinds?: AssetKind[],
-  binding?:{bindingId:string;deviceId:string}, name?:string) {
+  binding?:{bindingId:string;deviceId:string}, name?:string, keyword?:string) {
   const kinds = selectedKinds && [...new Set(selectedKinds)].sort();
   // Single selections retain the assetKind value encoded by older cursors.
   const assetKind = kinds?.join(',');
-  const query = name?.trim().toLowerCase();
-  const nameKey = query ? digest(query) : undefined;
+  const query = (keyword ?? name)?.trim().toLowerCase();
+  // Preserve existing name cursors and separate full keyword searches for the same text.
+  const nameKey = query ? (keyword === undefined ? digest(query) : 'keyword:' + digest(query)) : undefined;
   const after = decodeCursor(cursor, userId, assetKind,binding?.bindingId,nameKey);
   // The time upper bound lets content_assets_scope start at the requested page, including
   // deep pages. The UUID breaks timestamp ties without depending on anchor existence.
@@ -85,12 +86,25 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const params: (string | string[])[] = after ? [userId, after.updatedAt, after.contentAssetId] : [userId];
   const kindFilter = kinds === undefined ? '' : `AND asset.asset_kind = ANY($${params.push(kinds)}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
-  const nameParam = query && '$' + params.push(query);
-  const nameFilter = nameParam ? `AND (strpos(lower(asset.title),${nameParam})>0 OR EXISTS (
-    SELECT 1 FROM content_asset_resource_refs ref JOIN resources original
-      ON original.user_id=asset.user_id AND original.resource_id=ref.resource_id AND original.status='ready'
-    WHERE ref.content_asset_id=asset.content_asset_id AND ref.usage='original'
-      AND strpos(lower(original.file_name),${nameParam})>0))` : '';
+  const term = query && '$' + params.push(query);
+  const contentFilter = term && keyword !== undefined ? `
+    OR EXISTS (
+      SELECT 1 FROM content_asset_tags membership
+      JOIN asset_tags tag ON tag.tag_id=membership.tag_id AND tag.user_id=asset.user_id
+      WHERE membership.content_asset_id=asset.content_asset_id AND strpos(lower(tag.display_name),${term}) > 0)
+    OR EXISTS (
+      SELECT 1 FROM content_asset_parts raw
+      WHERE raw.content_asset_id=asset.content_asset_id AND raw.part='raw'
+        AND strpos(lower(raw.content_markdown),${term}) > 0)` : '';
+  const keywordFilter = term ? `AND (
+    strpos(lower(asset.title),${term}) > 0
+    OR EXISTS (
+      SELECT 1 FROM content_asset_resource_refs ref JOIN resources original
+        ON original.user_id=asset.user_id AND original.resource_id=ref.resource_id AND original.status='ready'
+      WHERE ref.content_asset_id=asset.content_asset_id AND ref.usage='original'
+        AND strpos(lower(original.file_name),${term}) > 0)
+    ${contentFilter}
+  )` : '';
   const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, nameKey, after?.contentAssetId]);
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
@@ -99,7 +113,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       SELECT asset.user_id,asset.content_asset_id,asset.folder_id,asset.title,asset.state,asset.content_asset_revision_id,asset.etag,asset.asset_kind,asset.processing_status,asset.source_kind,asset.source_id,asset.created_at,asset.updated_at,
         to_char(asset.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at
       FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${nameFilter}
+      WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter}
       ORDER BY asset.updated_at DESC,asset.content_asset_id ASC LIMIT ${CONTENT_ASSET_PAGE_SIZE + 1}
     )
     SELECT page.*, (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,

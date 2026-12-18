@@ -1,72 +1,22 @@
 {
   "version": 1,
-  "id": "20261218-jevmodel-provider",
-  "baseRevision": "f1273d16f1c7f4ad26c0bc3e80b61dfe6ce848aa",
+  "id": "20261218-asset-list-keyword",
+  "baseRevision": "92073f77a67d3b47af4cd4b31050abb1483b79cb",
   "services": [
-    "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261218-asset-list-keyword/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新增 Jev provider 及密钥轮询，图谱在现有 Worker 内按供应商题量分批。保持已有任务、回执、租约、outbox 与图谱数据结构及事务，未新增 SQL 或回填。"
+      "reason": "列表在现有用户、资产、正文、标签和原文件关联的权限范围内只读查询，无表结构变更、迁移或回填。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "JEV_PROVIDER",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "JEVMODEL_API_KEY",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": false
-      },
-      {
-        "key": "JEVMODEL_API_KEYS",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "JEVMODEL_MODEL",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      ".env.host.example",
-      "compose.yaml",
-      "src/config/jev.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261218-jevmodel-provider/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -81,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 与 Worker 共用 Jev Lib，新增 JevModel HTTP 适配及三密钥轮询，原 TypeSafe 配置保留。测试环境选择 JevModel 并固定 jev-1.14.0。图谱 Worker 按 JevModel 单次 8 题限制分批并保持全局排序，其他角色、公开接口与既有任务载荷不变。模型限流与重试仍由上层调用方及现有任务系统处理。",
-    "steps": "已核对测试 ACK 现有 API 与 Worker Secret，只增补选择器、独立模型和三个密钥，逐角色回读与私密来源完全匹配。候选配置门禁分别验证 provider、模型、三把互异密钥的格式和角色范围。先滚动 Worker，再滚动 API，核对新镜像、健康及认证冒烟。已在本地用三把实际密钥各执行一次合同样例，无需发布阶段再发起付费推理。",
-    "recovery": "失败时按既有测试发布流程定位实际运行角色及成功回执。上一版本仍可读取保留的 TypeSafe 密钥与原模型配置，新增变量对其无效。保留数据和任务，不重放结果未知的请求。"
+    "impact": "只有 API 的资产列表查询增加可选 keyword，标题、原文件名、当前正文和本人关联标签任一命中即可。保留原有 name 查询和游标，未传搜索条件的请求保持原行为。无任务、配置或外部依赖变更。",
+    "steps": "核对 API 对现有表的读取权限，按既有预算仅滚动 api-server，核对部署回执、健康及鉴权入口。新客户端待 API 切换完成后再发送 keyword。",
+    "recovery": "失败时核实 API 镜像和实际流量，暂停发送 keyword，保留原有请求。按既有流程恢复上次成功 API 版本，不调整数据库和其余角色。"
   },
   "smoke": "authenticated"
 }
