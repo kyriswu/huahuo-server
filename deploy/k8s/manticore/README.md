@@ -17,7 +17,17 @@
 
 ## 独立发布与更新
 
-使用已获准管理测试 ACK 的运维身份在 Node01 上执行。宿主复用现有 Docker/Buildx、ACR 内网镜像写入凭据、读取 huahuo-server 的 Git 身份、kubectl 和已验证的测试集群上下文。脚本固定集群 API 地址和节点实例 ID，签入的测试分支 SHA 为独立组件的发布版本。该入口由运维单独触发，可以直接通过 Node01 维护终端执行，与 Server 的自动发布时序独立。
+使用已获准管理测试 ACK、写入已有 ACR 仓库、调用 Node01 云助手的运维身份。独立发布入口由运维单独触发，与 Server 的自动发布时序独立。
+
+从本地已检出的受审 test 代码执行以下命令。复用现有 Aliyun CLI 身份，也可指定已有 `--profile`。本地需 Python 3 和 OpenSSL。启动器核对账号，获取短期 ACK 与 ACR 凭据，使用 Node01 独立生成的一次性密钥加密传输，在 Node01 执行该提交中的独立发布入口，读取真实验收回执。短期明文仅存于 Node01 私有的 `/run` 目录，命令结束时清理。用户的长期 AccessKey 只由原有 CLI 身份使用。
+
+```bash
+python3 deploy/k8s/manticore/release-test.py "$(git rev-parse HEAD)"
+```
+
+升级时通过 `--backup-dir /path/to/protected-backup` 指定 Node01 已准备好的保护目录。
+
+也可以直接通过 Node01 维护终端执行。宿主复用现有 Docker/Buildx、ACR 内网镜像写入凭据、读取 huahuo-server 的 Git 身份、kubectl 和已验证的测试集群上下文。脚本固定集群 API 地址和节点实例 ID，签入的测试分支 SHA 为独立组件的发布版本。
 
 在专用 Git checkout 中检出当前已审 `origin/test` 提交，使用该提交工作树中的脚本：
 
@@ -49,3 +59,13 @@ bash deploy/k8s/manticore/verify.sh "$image" --verify-persistence
 常规发布会核对 Node01 节点、精确资源配置、PVC Bound、服务端点、管理员 SQL 成功和匿名 SQL 拒绝，并通过独立的临时 Pod 检查集群 DNS 及匿名 HTTP 401。首发自动额外执行上述持久化验收：新建随机名称的临时测试表，插入测试文档，进行关键词检索，滚动替换 Pod 后复查原记录与权限，成功后只删除本次临时表。若测试中断，临时表留作诊断，先确认具体名称再清理。
 
 实时表在业务设计时限制各表 `rt_mem_limit`，可先从 32–64 MiB 起步。该值只限制单张表的 RAM chunk；整个容器由 1Gi 的内存限制约束。
+
+Manticore 独立部署目录内已列入检查范围的变更使用仓库现有 release 检查，运行独立脚本验收测试。如果包含业务改动或新增未列入的部署文件，再走完整 Server CI。
+
+### 首次现场结果（2026-12-18）
+
+- Node01 数据盘已挂载至 `/var/lib/container`，194 GiB 总容量、约 95 GiB 可用。
+- 官方 32.1.3 的 ARM64 digest 已同步至 ACR，运行的 Pod Ready 为 1/1。PVC Bound，HTTP ClusterIP 192.168.31.40:9308。
+- 独立验收云助手执行 `t-bj076frqtvjr20w` 成功，临时客户端经集群 DNS 获得匿名 HTTP 401，测试表在 Pod 重建后仍返回原记录，随后删除临时表。
+- 成功发布回执记录 test SHA `8b6f8f749c55e3ddb96ad971e9b0bfd522f75d91`。重建后观测到 9m CPU、36Mi 内存（空闲快照；实际业务负载尚未接入）。
+- 官方镜像的 MySQL 客户端配置默认启用表格输出；现场以无默认配置的批量 SQL 客户端完成验收，发布脚本同步修复此行为。

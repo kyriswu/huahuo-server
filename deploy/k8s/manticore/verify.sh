@@ -19,8 +19,16 @@ check() {
     and any(.spec.containers[]; .name=="manticore" and .image==$image
       and .resources.requests=={"cpu":"100m","memory":"384Mi"}
       and .resources.limits=={"cpu":"500m","memory":"1Gi"})' >/dev/null
-  k get endpoints "$name" -o json | jq -e '
-    any(.subsets[]?; any(.addresses[]?; .targetRef.name=="huahuo-manticore-0") and any(.ports[]?; .port==9308))' >/dev/null
+  # EndpointSlice reconciliation can lag Pod Ready by a few seconds.
+  for ((attempt=0; attempt<20; attempt++)); do
+    if k get endpointslices -l "kubernetes.io/service-name=$name" -o json | jq -e '
+      any(.items[]?; any(.endpoints[]?; .targetRef.name=="huahuo-manticore-0" and .conditions.ready==true)
+        and any(.ports[]?; .port==9308))' >/dev/null; then
+      break
+    fi
+    sleep 2
+  done
+  ((attempt < 20))
   [[ "$(sql -e 'SELECT 1')" == 1 ]]
   # A loopback anonymous SQL connection must be denied once bootstrapped.
   if k exec "$name-0" -c manticore -- mysql --protocol=TCP --ssl-mode=DISABLED \

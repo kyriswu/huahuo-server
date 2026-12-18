@@ -8,6 +8,11 @@ const releaseTests = new Map([
   ['release-h5.py', 'test_h5_release.py'],
   ['release-state.py', 'test_release_state.py'],
   ['verify-candidate.py', 'test_verify_candidate.py'],
+  ...[
+    'README.md', 'admin-sql.sh', 'bootstrap-auth.sh', 'image.lock',
+    'manticore.conf', 'release-from-node01.sh', 'release-test.py',
+    'resources.yaml', 'statefulset.yaml', 'storage.yaml', 'verify.sh',
+  ].map(file => [`manticore/${file}`, 'test_manticore_release.py']),
 ]);
 
 function docsOnly(path) {
