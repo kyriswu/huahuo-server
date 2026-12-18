@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261218-voiceprint-completion",
-  "baseRevision": "8f274ab3307df4ea942797b8a4f8fa552afb92bd",
+  "id": "20261218-queue-recovery-idle",
+  "baseRevision": "f4f2c24f251863ec42612bcbbcb90c0e88456d34",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261218-voiceprint-completion/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "沿用任务输入与原始回执字段；仅改变新转写任务的写入时点，无迁移或回填。"
+      "reason": "复用已有 gpu_recovered_at、ACS 批次偏移和 ACK 持久状态，无数据迁移或回填。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "开启声纹匹配且拥有有效模板的新转写任务，在最多 60 秒内结算匹配并一次性发布逐字稿，未命中或匹配异常保留默认说话人编号。复用现有 API、回执和任务队列。",
-    "steps": "先滚动 Worker 并等待旧实例退出，再切换 API。仅由新版 API 受理且带等待匹配标记的转写任务进入延迟发布；旧任务沿用立即发布默认逐字稿的路径。无需停流。测试环境核实已开启声纹的转写和未命中回退。",
-    "recovery": "优先修复并向前发布。恢复旧镜像前暂停受影响的新请求并排空带标记且尚未发布正文的 ASR 任务；确认状态后按测试发布恢复流程恢复 Worker 和 API 镜像。数据库无需回退。"
+    "impact": "Worker 在确认原算力丢失后优先使用已有默认型算力批次和可用稳定槽位，沿用一次恢复及回执隔离。ACK 确认完全待命后每 30 秒回读云节点池；数据库需求检查、启动和就绪循环保持 1 秒。",
+    "steps": "先完成真实空闲基线采样，再滚动 Worker；检查 Docling 和 FunASR 新需求、已丢失的合成转写任务恢复、回执与结果唯一、资源释放，并复测空闲云查询。",
+    "recovery": "按已有测试发布恢复流程恢复上一成功 Worker 镜像。ACS 批次指纹和偏移协议沿用已有格式，核对在途任务与外部回执。无需回退数据库。"
   },
   "smoke": "authenticated"
 }

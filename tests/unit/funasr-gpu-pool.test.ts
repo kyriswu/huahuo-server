@@ -7,7 +7,7 @@ const now = Date.parse('2026-12-13T00:00:00Z');
 
 describe('ACS pool decisions', () => {
   const jobs = (count: number, seconds: number | null, age = 20) => Array.from({ length: count }, (_, i) => ({
-    task_id: String(i), created_at: new Date(now - age * 1000), gpu_enqueued_at: new Date(now - age * 1000), gpu_audio_seconds: seconds,
+    task_id: String(i), created_at: new Date(now - age * 1000), gpu_enqueued_at: new Date(now - age * 1000), gpu_audio_seconds: seconds, gpu_recovered_at: null,
   }));
 
   it('uses hot slots first and adds capacity only when it substantially helps queued work', () => {

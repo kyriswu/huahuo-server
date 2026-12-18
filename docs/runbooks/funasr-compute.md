@@ -1,6 +1,6 @@
 # FunASR 算力适配器
 
-测试环境的转写使用 Fun-ASR-Nano-2512。Worker 每次扩容先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-elastic`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
+测试环境的转写使用 Fun-ASR-Nano-2512。Worker 为首次执行的转写任务扩容时先并行申请七个单卡 BestEffort 候选，再用同一名单申请默认型。两批都没有可用 GPU 时，可按配置启动 ACS CPU 或回退到现有 ACK 集群的 `funasr-cpu`。ACK CPU 转写使用 FunASR 专用池 `nodepool-funasr-elastic`。各路使用同一版本的 Nano。新环境默认关闭异步转写。
 
 ## 管理后台的 ASR 状态和调度
 
@@ -21,7 +21,7 @@ ACS 状态取自 Worker 持久化的分配和任务记录。待派发的任务�
 
 ## 测试环境 ACK CPU 按任务启停
 
-业务 API 在一笔事务里保存音频资产、原始 Resource、转写任务和 Outbox，继续异步返回。未分配 CPU 提交名额时，任务查询显示 `queued`。资产列表与详情继续通过 `contentStatus` 显示转写进度。运行在常驻节点上的 Worker 接到转写任务后立即尝试协调，定期从 PostgreSQL 补查任务和节点池。多个 Worker 共用同一节点池锁及在途配额。
+业务 API 在一笔事务里保存音频资产、原始 Resource、转写任务和 Outbox，继续异步返回。未分配 CPU 提交名额时，任务查询显示 `queued`。资产列表与详情继续通过 `contentStatus` 显示转写进度。运行在常驻节点上的 Worker 接到转写任务后立即尝试协调，定期从 PostgreSQL 补查任务和节点池。多个 Worker 共用同一节点池锁及在途配额。 FunASR 与 Docling 共用 ACK 协调器，每 1 秒检查 PostgreSQL 中的需求；仅在已确认节点数和期望数均为零、没有任务及未完成的伸缩操作时，每 30 秒重新读取云节点池。新任务、未结算操作或就绪中的节点池在下一轮立即检查云状态。管理后台保留上一次真实观测时间，手工伸缩的空闲状态变化通常在 30 秒内发现。
 
 开启时先确认节点池和 FunASR 的部署符合以下条件。
 
@@ -196,7 +196,7 @@ FunASR 的 ACK 池只在有转写 CPU 需求时扩容。回退任务在取得 Na
 | 第一批 | BestEffort，I 区 A10、G28Ti、L20N，H 区 G28Ti，L 区 G49E、G59、L20 |
 | 第二批 | 对第一批的同一份名单申请默认型 |
 
-新申请先尝试 BestEffort 批次，批内没有可用实例且回收完成后才申请默认型。升级前已创建的申请按原批次继续。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
+新申请先尝试 BestEffort 批次，批内没有可用实例且回收完成后才申请默认型。任务已确认原 Pod 丢失并进入一次恢复时，若需要新申请，从已有默认型批次开始，继续沿用后续 CPU 回退。共享池已有空位时优先使用可用的非 BestEffort 算力，没有其他即用空位时仍可使用健康的 BestEffort。原提交回执隔离及一次恢复预算照常执行。升级前已创建的申请按原批次继续。适配器在 Pod 模板设置 `alibabacloud.com/compute-class: gpu`，用 `alibabacloud.com/compute-qos` 指定算力质量。`best-effort` 使用动态库存，运行中回收前约五分钟会产生 `BestEffortToBeReleased` 事件。整轮等待时间取决于实际尝试的批数、回收确认和轮询间隔。 [ACS 算力质量](https://help.aliyun.com/zh/cs/user-guide/acs-pod-instance-overview) · [BestEffort 回收](https://help.aliyun.com/zh/cs/user-guide/besteeffort-instance-overview)
 
 L 区 L20NE 可通过自定义配置使用，驱动为 `580.126.09-open`。以下示例用 I 区 A10 和 L 区 L20NE 替换默认名单。
 

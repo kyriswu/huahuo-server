@@ -42,15 +42,16 @@ export const acsWaitingJobsSql = `FROM funasr_jobs j JOIN tasks t ON t.id=j.task
   AND j.allocation_id IS NULL AND j.ack_pool_key IS NULL AND j.finished_at IS NULL
   AND t.state='queued' AND t.external_state='none' AND t.cancel_requested_at IS NULL`;
 
-export function gpuWaitingQuery(range: 'any' | 'aged' | 'short' | 'other', waitMs: number, limit: number) {
+export function gpuWaitingQuery(range: 'any' | 'aged' | 'short' | 'other' | 'recovered', waitMs: number, limit: number) {
   const threshold = `now()-interval '${gpuShortTargetSeconds} seconds'`;
   const recent = `AND j.gpu_enqueued_at>${threshold}`;
   const filter = {
     any: '', aged: `AND j.gpu_enqueued_at<=${threshold}`,
     short: `${recent} AND j.gpu_audio_seconds<=${gpuShortAudioSeconds}`,
     other: `${recent} AND (j.gpu_audio_seconds>${gpuShortAudioSeconds} OR j.gpu_audio_seconds IS NULL)`,
+    recovered: 'AND j.gpu_recovered_at IS NOT NULL',
   }[range];
-  return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds
+  return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds,j.gpu_recovered_at
       ${acsWaitingJobsSql}
         AND coalesce(j.gpu_recovered_at,t.created_at)+$1*interval '1 millisecond'>now()
         ${filter}
@@ -157,7 +158,8 @@ export class AcsFunAsrPool {
     if (status.state === 'missing' && !row.gpu_url) {
       // A committed intent can survive a Worker stopping before its first cloud call.
       signal?.throwIfAborted();
-      await this.compute.start(row.id, signal);
+      const recovered = await client.query(gpuWaitingQuery('recovered', this.options.waitMs, 1));
+      await this.compute.start(row.id, signal, { preferDefault: recovered.rows.length > 0 });
       return null;
     }
     if (status.state === 'failed' || status.state === 'missing' || status.state === 'releasing') {
@@ -286,7 +288,8 @@ export class AcsFunAsrPool {
     const remaining: WaitingAsrJob[] = [];
     for (const job of waiting) {
       const [target] = endpoints.filter(endpoint => endpoint.busy.length < endpoint.slots && fits(endpoint, job))
-        .sort((a, b) => asrWorkSeconds(job.gpu_audio_seconds, a.device) - asrWorkSeconds(job.gpu_audio_seconds, b.device)
+        .sort((a, b) => (job.gpu_recovered_at ? Number(a.bestEffort) - Number(b.bestEffort) : 0)
+          || asrWorkSeconds(job.gpu_audio_seconds, a.device) - asrWorkSeconds(job.gpu_audio_seconds, b.device)
           || b.busy.length - a.busy.length || Number(b.bestEffort) - Number(a.bestEffort));
       if (!target) { remaining.push(job); continue; }
       const current = await tx.query(`SELECT 1 FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id

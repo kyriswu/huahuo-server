@@ -2178,6 +2178,79 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       [first.taskId])).rows).toEqual([{recovered:true,upload_attempts:2}]);
   }, 65_000);
 
+  it('recovers a confirmed lost BestEffort GPU on a new default allocation without repeating the original receipt', async () => {
+    const ack = fakeAckNodePool(0);
+    const providers = await Promise.all([fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0'), fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0')]);
+    const allocations: { id: string; preferDefault: boolean }[] = [];
+    const lost = new Set<string>();
+    const released = new Set<string>();
+    const selected = (id: string) => providers[allocations.findIndex(allocation => allocation.id === id)];
+    const compute: FunAsrCompute = {
+      async start(id, _signal, options?: { preferDefault?: boolean }) {
+        if (!allocations.some(allocation => allocation.id === id)) allocations.push({ id, preferDefault: options?.preferDefault ?? false });
+      },
+      async status(id) {
+        if (lost.has(id)) return { state: 'failed' };
+        const provider = selected(id);
+        const allocation = allocations.find(entry => entry.id === id);
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: 'cuda:0', bestEffort: !allocation!.preferDefault,
+          startup:{podName:'fixture-'+id,readyAt:new Date()} } : { state: 'missing' };
+      },
+      async selectedPodGone(id) { return lost.has(id); },
+      async selectedEndpointMatches(id, baseUrl) { return !lost.has(id) && selected(id)?.base === baseUrl; },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await startWorkflow(providers[0]!, ack,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+    const job = async () => (await root.query('SELECT j.*,t.state FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id WHERE t.id=$1', [scenario.taskId])).rows[0];
+    const pump = async (observe: () => Promise<void>) => vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      await observe();
+    }, { timeout: 18_000, interval: 80 });
+    await pump(async () => { expect((await job()).remote_task_id).toBe(providers[0]!.accepted[0]?.taskId); expect(providers[0]!.accepted).toHaveLength(1); });
+    expect(allocations).toEqual([{ id: expect.any(String), preferDefault: false }]);
+    const original = providers[0]!.accepted[0]!;
+    lost.add(allocations[0]!.id);
+    await pump(async () => expect((await job()).gpu_recovered_at).toBeInstanceOf(Date));
+    expect(await providers[0]!.deliver(original)).toBe(404);
+    await pump(async () => { expect(providers[1]!.accepted).toHaveLength(1); expect((await job()).remote_task_id).toBe(providers[1]!.accepted[0]!.taskId); });
+    expect(allocations).toHaveLength(2);
+    expect(allocations[1]).toMatchObject({ id: expect.any(String), preferDefault: true });
+    expect(providers[1]!.accepted[0]!.key).not.toBe(original.key);
+    expect(await providers[1]!.deliver(providers[1]!.accepted[0]!)).toBe(204);
+    await scenario.finish();
+    expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[scenario.taskId])).rows[0].n).toBe(1);
+    expect((await root.query('SELECT recovered,upload_attempts,compute_qos FROM asr_transcription_logs WHERE task_id=$1',[scenario.taskId])).rows[0])
+      .toEqual({ recovered: true, upload_attempts: 2, compute_qos: 'default' });
+    await vi.waitFor(() => expect(released).toEqual(new Set(allocations.map(allocation => allocation.id))), { timeout: 10_000 });
+  }, 45_000);
+
+  it('prefers ready default capacity for recovered work while ordinary jobs still use BestEffort', async () => {
+    const worker = poolFor({ ...migrateConfig, databaseUrl: database!.url('WORKER')!, poolMax: 1 });
+    const [bestEffort, standard, ordinary, recovered] = Array.from({ length: 4 }, () => randomUUID()) as [string,string,string,string];
+    const compute: FunAsrCompute = {
+      start: vi.fn(),
+      async status(id) {
+        return { state: 'ready', baseUrl: id === bestEffort ? 'http://127.0.0.1:9801' : 'http://127.0.0.1:9802',
+          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort };
+      },
+      async release() { return 'released'; },
+    };
+    const pool = new AcsFunAsrPool(worker, compute, {maxPods: 2, idleMs: 1000, waitMs: 600_000, taskTimeoutMs: 1_800_000});
+    try {
+      await root.query("INSERT INTO funasr_allocations(id,provider) SELECT id,'acs' FROM unnest($1::uuid[]) id", [[bestEffort,standard]]);
+      await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
+        SELECT id,gen_random_uuid(),'content-asset.transcribe','transcription','queued','asr-recovery-tier' FROM unnest($1::uuid[]) id`, [[ordinary,recovered]]);
+      await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds,gpu_recovered_at)
+        SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),now(),now(),10800,
+          CASE WHEN id=$2 THEN now() END FROM unnest($1::uuid[]) id`, [[ordinary,recovered],recovered]);
+      await pool.collect();
+      const { rows } = await root.query('SELECT task_id,allocation_id FROM funasr_jobs WHERE task_id=ANY($1::uuid[])', [[ordinary,recovered]]);
+      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:bestEffort},{task_id:recovered,allocation_id:standard}]));
+      expect(compute.start).not.toHaveBeenCalled();
+    } finally { await worker.end(); }
+  }, 10_000);
+
   it('uses an idle ACK CPU slot while a GPU is busy and promptly reuses a freed GPU slot', async () => {
     const ack = fakeAckNodePool(0);
     const cpu = await fakeCpuFunAsr(ack);

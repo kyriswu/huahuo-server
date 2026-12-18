@@ -7,6 +7,7 @@ import type { AckComputeObservation } from './compute-status.js';
 import type { AckNodePoolState, AckNodePoolStore, AckWorkload } from './ack-pool-store.js';
 
 const operationVisibilityMs = 15_000;
+const standbyDescribeMs = 30_000;
 type Counts = AckComputeObservation['counts'];
 const cold = { readyAt: null, maxConcurrency: null, startupTimedOut: false, documentReadiness: undefined };
 const noOperation = { desiredOperation: null, operationAt: null, operationAccepted: false };
@@ -28,6 +29,7 @@ export class AckNodePoolCoordinator {
   private previousQueue?: Counts & { loggedAt: number };
   private lastShutdownWarningAt = -Infinity;
   private observedAllocation: number | null = null;
+  private standbyObservedAt?: number;
 
   constructor(
     private readonly pool: AckNodePool,
@@ -52,6 +54,17 @@ export class AckNodePoolCoordinator {
       const busy = () => counts.queued > 0 || counts.active > 0;
       this.logQueue(counts);
       if (busy() && state.idleSince) await update({ idleSince: null });
+
+      // Keep checking durable demand on every collector tick. Only a confirmed
+      // zero-sized pool with no pending operation can reuse its last observation.
+      const standby = () => !busy() && state.startedAt === null && state.idleSince === null
+        && state.readyAt === null && state.maxConcurrency === null && !state.startupTimedOut
+        && state.desiredOperation === null && state.operationAt === null && !state.operationAccepted && !state.documentReadiness;
+      if (standby() && this.standbyObservedAt !== undefined) {
+        const age = this.now() - this.standbyObservedAt;
+        if (age >= 0 && age < standbyDescribeMs) return;
+      }
+      this.standbyObservedAt = undefined;
 
       const resize = async (size: AckNodePoolSize) => {
         signal?.throwIfAborted();
@@ -126,6 +139,7 @@ export class AckNodePoolCoordinator {
           }
           counts = await store.counts(client);
           if (busy()) await resize(1);
+          else if (standby()) this.standbyObservedAt = this.now();
           return;
         }
         const observation = await this.readiness(state, totalNodes, signal);

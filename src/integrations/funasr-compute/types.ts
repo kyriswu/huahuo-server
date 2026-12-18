@@ -13,8 +13,8 @@ export type FunComputeStatus =
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {
-  /** Use one persisted allocation ID per activation attempt. */
-  start(allocationId: string, signal?: AbortSignal): Promise<void>;
+  /** Use one persisted allocation ID per activation attempt. A confirmed loss can begin in the default tier. */
+  start(allocationId: string, signal?: AbortSignal, options?: { preferDefault?: boolean }): Promise<void>;
   /** Check readiness and advance to the next eligible batch. Poll while starting or releasing. */
   status(allocationId: string, signal?: AbortSignal): Promise<FunComputeStatus>;
   /** Read-only confirmation that no live Pod remains in a previously admitted allocation. */

@@ -153,7 +153,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       if (age >= this.config.computeWaitMs) {
         return this.ack && job.allocation_id ? this.queueAckFallback(a, job.allocation_id, false) : this.finish(a, 'FUNASR_COMPUTE_TIMEOUT');
       }
-      return this.provision(a, job.allocation_id!);
+      return this.provision(a, job.allocation_id!, job.gpu_recovered_at !== null);
     }
     const left = remaining(job.deadline_at!, job.database_now);
     if (!left && (!job.remote_task_id || cancelled)) {
@@ -219,11 +219,11 @@ export class FunAsrJobs implements ExternalTaskExecutor {
     }
   }
 
-  private async provision(a: Attempt, id: string) {
+  private async provision(a: Attempt, id: string, preferDefault: boolean) {
     if (!('compute' in this.capacity)) throw new Error('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
     let status;
     try {
-      await this.capacity.compute.start(id, a.signal);
+      await this.capacity.compute.start(id, a.signal, { preferDefault });
       status = await this.capacity.compute.status(id, a.signal);
     } catch (error) {
       if (a.signal?.aborted) return false;
