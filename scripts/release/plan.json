@@ -1,52 +1,22 @@
 {
   "version": 1,
-  "id": "20261218-typesafe-proxy",
-  "baseRevision": "92073f77a67d3b47af4cd4b31050abb1483b79cb",
+  "id": "20261218-funasr-final-fallback",
+  "baseRevision": "ff5714393bb9206a4a37d22874eb618e99fde4e1",
   "services": [
-    "worker",
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "切换 TypeSafe 固定上游地址及专用出网代理。没有数据库、任务载荷或持久化格式变化。"
+      "reason": "沿用共享算力分配冷却、ACK 节点池协调及已有任务状态，不涉及 Schema 或数据回填。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "JEV_PROVIDER",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": true
-      },
-      {
-        "key": "TYPESAFE_PROXY_URL",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "api-server"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      ".env.compose.local.example",
-      ".env.compose.cloud.example",
-      ".env.host.example",
-      "compose.yaml",
-      "src/config/jev.ts"
-    ],
-    "verifyFile": "scripts/release/changes/20261218-typesafe-proxy/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -61,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 和 Worker 的 Jev transport 使用新 TypeSafe URL，专用 CONNECT 代理只应用于 TypeSafe。保留单密钥及固定模型，JevModel 三密钥轮询和调用契约保持兼容。Admin、Scheduler、H5 不需滚动；无数据迁移。",
-    "steps": "测试 ACK 现有出网代理可访问新地址。使用原 TypeSafe Key 和原模型实际 POST 一次，HTTP 200。将 API 与 Worker 的 JEV_PROVIDER 设置为 typesafe，TYPESAFE_PROXY_URL 设置为现有测试出网代理，保留原密钥、原模型与 JevModel 配置。候选配置验证角色、模型、代理值及凭据存在后，滚动 Worker 和 API，核对运行配置与健康。",
-    "recovery": "发布失败先核对实际回执及角色状态。将选择器恢复为 jevmodel 即可沿用原 JevModel 密钥池和独立模型；TypeSafe 代理配置对 JevModel 无效。 不重放未确认结果的上游请求。"
+    "impact": "显式启用 ACK CPU 回退的共享 ACS 调度，在整轮 GPU 和已配置的 ACS CPU 候选都失败并进入冷却时，按现有待派任务唤醒 ACK CPU 池。延续共用队列、原子槽位分配、回执及重试协议。",
+    "steps": "滚动 Worker，使用独立合成音频模拟整轮 ACS 候选不可用，验证 ACK CPU 自动冷启动、真实回调、任务结算与算力回收，复核全局队列和重试。",
+    "recovery": "按已有测试发布恢复流程使用上一成功 Worker 镜像，核对任务、外部算力和回执状态；数据库无需回退。"
   },
   "smoke": "authenticated"
 }
