@@ -11,6 +11,9 @@ const settings = {
   ...env, TYPESAFE_API_KEY: 'fixture-key', JEV_MODEL: 'jev-1.14.0',
 };
 const cfg = loadJevConfig(settings)!;
+const gatewayConfig = loadJevConfig({
+  ...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEYS: 'fixture-a,fixture-b,fixture-c',
+})!;
 const input = {
   state: [{ text: '明天开会' }],
   questions: {
@@ -61,6 +64,85 @@ it('sends a single typed mixed query, snapshots it and only projects valid answe
   expect(observe).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success', attempts: 1, actual: 46 }));
 });
 
+it('selects only the configured provider credentials and accepts the JevModel single-key form', () => {
+  expect(loadJevConfig({...settings, JEVMODEL_API_KEYS: 'fixture-a,fixture-b'})).toEqual(cfg);
+  expect(gatewayConfig).toEqual({provider: 'jevmodel', apiKeys: ['fixture-a','fixture-b','fixture-c'],
+    model: cfg.model, timeoutMs: cfg.timeoutMs});
+  expect(loadJevConfig({...settings, TYPESAFE_API_KEY: '', JEVMODEL_API_KEY: 'fixture-a'}))
+    .toEqual({provider: 'jevmodel', apiKeys: ['fixture-a'], model: cfg.model, timeoutMs: cfg.timeoutMs});
+  expect(loadJevConfig({...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEY: 'fixture-a',
+    JEV_MODEL: 'jev-1.16.0', JEVMODEL_MODEL: 'jev-1.14.0'}))
+    .toEqual({provider: 'jevmodel', apiKeys: ['fixture-a'], model: 'jev-1.14.0', timeoutMs: cfg.timeoutMs});
+  expect(loadJevConfig({...settings, JEV_PROVIDER: 'typesafe', JEVMODEL_MODEL: 'jev-1.16.0'})).toEqual(cfg);
+  expect(loadJevConfig({...settings, JEV_PROVIDER: 'jevmodel'})).toBeUndefined();
+  for (const keys of ['fixture-a,,fixture-b','fixture-a,fixture-a','invalid key'])
+    expect(() => loadJevConfig({...settings, JEV_PROVIDER: 'jevmodel', JEVMODEL_API_KEYS: keys}))
+      .toThrow('INVALID_CONFIG:JEVMODEL_API_KEYS');
+  expect(() => loadJevConfig({...settings, JEV_PROVIDER: 'unknown'})).toThrow('INVALID_CONFIG:JEV_PROVIDER');
+});
+
+it('rotates three JevModel keys across 60 concurrent requests and carries noul true/false criteria', async () => {
+  let release!: () => void;
+  const responseReady = new Promise<void>(resolve => { release = resolve; });
+  const fetchImpl = vi.fn<typeof fetch>(async () => {
+    await responseReady;
+    return Response.json(response);
+  });
+  const observe = vi.fn();
+  const client = createJevClient(gatewayConfig, {fetchImpl, observe});
+  const example = {
+    ...input, questions: {...input.questions, deadline: {type: 'noul' as const, instructions: '今天需要处理？',
+      criteria: {true: '有当日截止时间', false: '可以按正常队列处理'}}},
+  };
+  expect(client.maxQuestions).toBe(8);
+  const pending = Promise.all(Array.from({length: 60}, () => client.evaluate(example)));
+  try {
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(60));
+    for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
+      expect(url).toBe('https://jevmodel.org/v1/systemone');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-' + ['a','b','c'][index % 3]);
+      expect(JSON.parse(String(init?.body))).toEqual({...example, model: cfg.model});
+    }
+  } finally { release(); }
+  expect(await pending).toHaveLength(60);
+  expect(observe).toHaveBeenCalledTimes(60);
+  expect(observe).toHaveBeenCalledWith(expect.objectContaining({provider: 'jevmodel', outcome: 'success', attempts: 1}));
+  expect(JSON.stringify(observe.mock.calls)).not.toContain('fixture-');
+});
+
+it('returns JevModel errors to the caller without retry or same-call key fallback', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(response))
+    .mockResolvedValueOnce(new Response(null, {status: 402}))
+    .mockResolvedValueOnce(new Response(null, {status: 429, headers: {'Retry-After': '30'}}))
+    .mockResolvedValueOnce(new Response(null, {status: 502}));
+  const client = createJevClient(gatewayConfig, {fetchImpl});
+  await expect(client.evaluate(input)).rejects.toMatchObject({code: 'JEV_PROVIDER_PAYMENT_REQUIRED', retryable: false});
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  await expect(client.evaluate(input)).rejects.toMatchObject({code: 'JEV_RATE_LIMITED', retryable: true, retryAfterMs: 30000});
+  await expect(client.evaluate(input)).rejects.toMatchObject({code: 'JEV_UPSTREAM_UNAVAILABLE', retryable: true});
+  expect(await client.evaluate(input)).toMatchObject({model: cfg.model});
+  expect(fetchImpl).toHaveBeenCalledTimes(4);
+  expect(fetchImpl.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization')))
+    .toEqual(['Bearer fixture-a','Bearer fixture-b','Bearer fixture-c','Bearer fixture-a']);
+});
+
+it('accepts a documented compact JevModel score without inventing probabilities', async () => {
+  const compact = {...response, answers: {...answers, urgent: {type: 'score', score: 1.7, confidence: 0.55}}};
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(compact));
+  const result = await createJevClient(gatewayConfig, {fetchImpl}).evaluate(input);
+  expect(result.answers.urgent).toEqual({type: 'score', score: 1.7, confidence: 0.55,
+    legend: {'0': '低', '1': '中', '2': '高'}});
+  await expect(createJevClient(cfg, {fetchImpl}).evaluate(input)).rejects.toThrow('JEV_RESPONSE_INVALID');
+});
+
+it('rejects a request beyond the selected provider question limit before dispatch', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(response));
+  const client = createJevClient(gatewayConfig, {fetchImpl});
+  const questions = Object.fromEntries(Array.from({length: 9}, (_, i) => ['q' + i, input.questions.deadline]));
+  await expect(client.evaluate({state: input.state, questions})).rejects.toThrow('JEV_INPUT_INVALID');
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
 it('rejects controls, unsafe or oversized state, and malformed questions before sending', () => {
   const cycle: unknown[] = [];
   cycle.push(cycle);
@@ -104,7 +186,7 @@ it('returns an unknown network outcome without replaying it', async () => {
 it('keeps paid transport imports behind the library', () => {
   for (const file of readdirSync('src', { recursive: true, encoding: 'utf8' })) {
     if (!file.endsWith('.ts') || file === 'lib/jev/index.ts' || file === 'integrations/jev/client.ts') continue;
-    expect(readFileSync('src/' + file, 'utf8'), file).not.toMatch(/integrations\/jev\/|api\.typesafe\.ai/);
+    expect(readFileSync('src/' + file, 'utf8'), file).not.toMatch(/integrations\/jev\/|api\.typesafe\.ai|jevmodel\.org\/v1\/systemone/);
   }
 });
 

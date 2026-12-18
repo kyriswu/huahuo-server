@@ -1,5 +1,5 @@
 import type { JevConfig } from '../../config/jev.js';
-import { typeSafeTransport } from '../../integrations/jev/client.js';
+import { jevTransport } from '../../integrations/jev/client.js';
 import { waitForAbort } from '../work-gate.js';
 import { JevError, prepare, type JevInput, type JevOptions, type JevResult, type Questions } from './contracts.js';
 
@@ -8,6 +8,7 @@ export type { JevInput, JevOptions, JevResult, Questions };
 
 export interface JevObservation {
   outcome: string;
+  provider: 'typesafe' | 'jevmodel';
   model: string;
   durationMs: number;
   attempts: number;
@@ -19,14 +20,16 @@ interface CallOptions extends JevOptions {
   authorize?: (budget: Budget) => Promise<void>;
 }
 export interface JevClient {
+  readonly maxQuestions: number;
   evaluate<const Q extends Questions>(input: JevInput<Q>, options?: CallOptions): Promise<JevResult<Q>>;
 }
 
 export function createJevClient(config: JevConfig,
   options: { fetchImpl?: typeof fetch; observe?: (observation: JevObservation) => void } = {}): JevClient {
-  const send = typeSafeTransport(config, options.fetchImpl);
+  const { send, maxQuestions } = jevTransport(config, options.fetchImpl);
 
   return {
+    maxQuestions,
     async evaluate<const Q extends Questions>(input: JevInput<Q>, opts: CallOptions = {}) {
       const timeout = Math.min(config.timeoutMs, opts.timeoutMs ?? config.timeoutMs);
       if (!Number.isSafeInteger(timeout) || timeout < 1) throw new JevError('JEV_INPUT_INVALID');
@@ -37,13 +40,15 @@ export function createJevClient(config: JevConfig,
       let attempts = 0;
       const report = (outcome: string, fields?: Partial<JevObservation>) => {
         try {
-          options.observe?.({ model: config.model, outcome, durationMs: performance.now() - started, attempts, ...fields });
+          options.observe?.({ provider: config.provider ?? 'typesafe', model: config.model, outcome,
+            durationMs: performance.now() - started, attempts, ...fields });
         } catch { /* Telemetry cannot change the result. */ }
       };
 
       try {
         signal.throwIfAborted();
         const { body, questions } = prepare(input, config.model);
+        if (Object.keys(questions).length > maxQuestions) throw new JevError('JEV_INPUT_INVALID');
         if (opts.authorize) await waitForAbort(opts.authorize(budget), signal);
         signal.throwIfAborted();
         const remaining = budget.remainingMs();

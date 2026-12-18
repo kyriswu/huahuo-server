@@ -28,6 +28,15 @@ describe('bounded redacted error diagnostics',()=>{
   const body=JSON.stringify(result);expect(body).toContain('[REDACTED]');
   for(const value of [secret,encodeURIComponent(secret),nodeToken,cfg.appTokenSecret!])expect(body).not.toContain(value);
  });
+ it('redacts each JevModel pool key even when diagnostics contain only one credential',()=>{
+  const cfg=config(),apiKeys=['fixture-jev-key-one','fixture-jev-key-two'];
+  cfg.jev={provider:'jevmodel',apiKeys,model:'jev-1.16.0',timeoutMs:10000};
+  const envKey='fixture-env-jev-key';
+  const serializer=createErrorSerializer(cfg,{JEVMODEL_API_KEYS:'fixture-env-other-key,'+envKey});
+  const body=JSON.stringify(serializer(new Error(apiKeys.join(' ')+' '+envKey)));
+  for(const key of [...apiKeys,envKey])expect(body).not.toContain(key);
+  expect(body).toContain('[REDACTED]');
+ });
  it('redacts connection credentials, signed URL values, auth headers and personal contact details',()=>{
   const message='connect postgresql://user:short@db.test/app failed\nfetch https://oss.test/file?OSSAccessKeyId=secret-id&Signature=secret-signature#private-fragment\nAuthorization: Bearer bearer-private-token\nCookie: session=private-cookie\npassword="quoted password"\napi_key=private-key\ncontact person@example.com +8613812345678';
   const body=JSON.stringify(createErrorSerializer(config(),{})(new Error(message)));
