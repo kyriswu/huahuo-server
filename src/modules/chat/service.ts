@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { idempotent } from '../../lib/idempotency.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import { maxInterpretationImageBytes } from '../image-interpretations/service.js';
-import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
+import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
@@ -44,17 +44,26 @@ export class ChatService {
     });
   }
 
+  private lockConversation(tx: pg.PoolClient, id: string) {
+    return lock(tx, 'chat-conversation:' + id.toLowerCase());
+  }
+
+  private async markDeleted(tx: pg.PoolClient, scope: Scope, id: string) {
+    const { rows: [row] } = await tx.query('SELECT deleted_at FROM chat_conversations WHERE id=$1 AND user_id=$2 FOR UPDATE', [id, scope.userId]);
+    if (row && !row.deleted_at) {
+      await tx.query("UPDATE chat_conversations SET deleted_at=now(),title='' WHERE id=$1", [id]);
+      await tx.query('INSERT INTO chat_conversation_deletions(id,user_id,session_id,auth_method) VALUES($1,$2,$3,$4)',
+        [id,scope.userId,scope.sessionId,scope.authMethod ?? 'bearer']);
+      return false;
+    }
+    const {rows:[receipt]} = await tx.query('SELECT cleaned_at FROM chat_conversation_deletions WHERE id=$1 AND user_id=$2',[id,scope.userId]);
+    return receipt ? Boolean(receipt.cleaned_at) : undefined;
+  }
+
   async remove(scope: Scope, id: string) {
     const pending = await this.authorized(scope, async tx => {
-      const { rows: [row] } = await tx.query('SELECT deleted_at FROM chat_conversations WHERE id=$1 AND user_id=$2 FOR UPDATE', [id, scope.userId]);
-      if (row && !row.deleted_at) {
-        await tx.query("UPDATE chat_conversations SET deleted_at=now(),title='' WHERE id=$1", [id]);
-        await tx.query('INSERT INTO chat_conversation_deletions(id,user_id,session_id,auth_method) VALUES($1,$2,$3,$4)',
-          [id,scope.userId,scope.sessionId,scope.authMethod ?? 'bearer']);
-        return false;
-      }
-      const {rows:[receipt]} = await tx.query('SELECT cleaned_at FROM chat_conversation_deletions WHERE id=$1 AND user_id=$2',[id,scope.userId]);
-      return receipt ? Boolean(receipt.cleaned_at) : undefined;
+      await this.lockConversation(tx, id);
+      return this.markDeleted(tx, scope, id);
     });
     if (pending !== undefined) return pending;
     if (!this.agentOrigin) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
@@ -63,6 +72,10 @@ export class ChatService {
     });
     if (!owned) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
     return this.authorized(scope, async tx => {
+      // Registration may have created the row during the remote ownership check.
+      await this.lockConversation(tx, id);
+      const pending = await this.markDeleted(tx, scope, id);
+      if (pending !== undefined) return pending;
       await this.claims.lockAccount(tx, scope);
       await tx.query(`INSERT INTO chat_conversation_deletions(id,user_id,session_id,auth_method)
         VALUES($1,$2,$3,$4) ON CONFLICT(id) DO NOTHING`, [id, scope.userId, scope.sessionId, scope.authMethod ?? 'bearer']);
@@ -70,6 +83,28 @@ export class ChatService {
         WHERE id=$1 AND user_id=$2`, [id, scope.userId]);
       if (!receipt) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return Boolean(receipt.cleaned_at);
+    });
+  }
+
+  /** Register a saved user message from a trusted HuoX parent thread. */
+  recordHuoxMessage(scope: Scope, input: { conversationId: string; title: string; messageAt: string }) {
+    const { conversationId, messageAt } = input;
+    const title = input.title.trim() || '新聊天';
+    if ([...title].length > 48 || title.includes('\0') || !Number.isFinite(Date.parse(messageAt))) {
+      throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
+    }
+    return this.authorized(scope, async tx => {
+      await this.lockConversation(tx, conversationId);
+      if ((await tx.query('SELECT 1 FROM chat_conversation_deletions WHERE id=$1', [conversationId])).rowCount) {
+        throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+      }
+      const recorded = await tx.query(`INSERT INTO chat_conversations(id,user_id,title,updated_at,agent_contacted)
+        VALUES($1,$2,$3,$4,true) ON CONFLICT(id) DO UPDATE
+        SET updated_at=greatest(chat_conversations.updated_at,excluded.updated_at),agent_contacted=true
+        WHERE chat_conversations.user_id=excluded.user_id AND chat_conversations.deleted_at IS NULL
+        RETURNING id`, [conversationId, scope.userId, title, messageAt]);
+      if (!recorded.rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+      return { conversationId };
     });
   }
 

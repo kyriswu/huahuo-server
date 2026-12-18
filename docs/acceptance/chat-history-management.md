@@ -29,3 +29,11 @@ API 在同一事务设置会话删除时间并写入唯一清理回执。Schedul
 - 0036 升级至 0037、0038 后重复执行迁移，确认无重复应用，业务 schema 物理外键为零。Node 26.11.0 下 `pnpm typecheck`、`pnpm lint` 通过。定向集成回归通过 34 项。另有独立的原生 Mastra 检查。[聊天回归](../../tests/integration/chat.test.ts) · [PDF 回调回归](../../tests/integration/document-extraction.test.ts)
 
 复验时运行 `node scripts/.chat-verification.mjs --mastra-fixture=/absolute/path/to/fixture`。fixture 目录需安装 `@mastra/server@1.87.0`、`@mastra/core@1.87.0`、`@mastra/memory@1.42.0` 和 `@mastra/pg@1.39.0`。脚本创建本次专属的临时数据库和 Redis，结束后回收。
+
+## 2026-12-18 原生 HuoX 会话列表
+
+App 的花火历史列表改用现有 `GET /api/v1/chat/conversations`，按 `nextCursor` 分页。选中行的 `conversationId` 直接用于 Mastra 的原生消息详情接口。
+
+Agent 在 Mastra 持久化 App 父线程的用户消息后，通过私网登记接口上报同一 ID、首条消息标题及已保存的消息时间。API 按会话 ID 串行处理登记与删除，首次插入，后续推进活跃时间，保留手动标题，并使用已删除回执阻止迟到登记。登记同时设置 `agent_contacted`，复用既有 Worker 线程清理。使用原表和历史索引，无新增迁移。
+
+本地隔离联调由 Flutter 聊天页实际发送两轮，Server 与 Agent 使用各自的临时 PostgreSQL 数据库，Server 同时使用隔离 Redis，模型使用本地 HTTP 替身。两轮发送后分别读取 Server 列表，均只有同一个父线程 ID，第二轮活跃时间推进。App 点开列表行，通过 Mastra 原生消息接口展示两条用户消息及两条助手回复。集成回归还验证重复登记、迟到时间、跨账号、手动标题、删除后重试和现有时间/ID 游标。
