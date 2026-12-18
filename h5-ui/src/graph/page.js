@@ -70,7 +70,10 @@ export async function renderGraph() {
       if (event.persisted) location.reload();
     });
     mock?.bindNavigation(navigation.setVisible, ui.simulationButton);
-    void navigation.setVisible(false);
+    // 网页返回键在样式加载后可用，再交接 App 原生顶栏。
+    void ui.ready.then(ready => {
+      if (ready && !disposed) void navigation.setVisible(false);
+    });
     navigation.setTitle('知识图谱');
     await session.refresh();
   } catch (error) {

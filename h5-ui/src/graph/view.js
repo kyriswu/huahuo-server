@@ -53,6 +53,8 @@ export function createAssetGraphView(container, {
   const openLabel = appNavigation ? '打开原件' : onAssetOpen ? '打开资产' : '查看详情';
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
   let tooltipTimer, noticeTimer, destroyed = false;
+  let resolveReady;
+  const ready = new Promise(resolve => { resolveReady = resolve; });
 
   back.hidden = !appNavigation && !onBack;
   const simulationButton = element('simulation');
@@ -62,9 +64,10 @@ export function createAssetGraphView(container, {
 
   function showContent() {
     root.hidden = false;
-    view?.resize();
     stylesheet.removeEventListener('load', showContent);
     stylesheet.removeEventListener('error', showContent);
+    resolveReady(true);
+    view?.resize();
   }
 
   function setOverlay(visible) {
@@ -315,6 +318,7 @@ export function createAssetGraphView(container, {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    resolveReady(false);
     clearTimeout(noticeTimer);
     clearTimeout(tooltipTimer);
     stylesheet.removeEventListener('load', showContent);
@@ -333,5 +337,5 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { present, snapshot, busy, waiting, notice, error, destroy, backButton: back, simulationButton };
+  return { present, snapshot, busy, waiting, notice, error, destroy, ready, backButton: back, simulationButton };
 }
