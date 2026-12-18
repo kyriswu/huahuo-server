@@ -183,6 +183,29 @@ class ReleaseStateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(True)
 
+    def test_shared_file_documents_require_exact_drained_maintenance_plan(self):
+        candidate = plan(SERVICES[:-1], migrations=["0065_shared_file_documents.sql"])
+        candidate["id"] = "20261219-shared-file-documents"
+        candidate["database"]["preflightSql"] = "scripts/release/changes/20261219-shared-file-documents/preflight-db.sql"
+        candidate["rollout"] = {"mode": "maintenance"}
+        candidate["compatibility"] = {"database": False, "api": False, "tasks": False, "configuration": True}
+
+        def prepare(current, maintenance=True):
+            return release.prepare(current, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True,
+                                   maintenance=maintenance)
+
+        with self.assertRaises(ValueError):
+            prepare(candidate, False)
+        self.assertEqual(prepare(candidate)["maintenanceMigrations"], [65])
+        for key in candidate["compatibility"]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                modified = copy.deepcopy(candidate)
+                modified["compatibility"][key] = not modified["compatibility"][key]
+                prepare(modified)
+        candidate["database"].pop("preflightSql")
+        with self.assertRaises(ValueError):
+            prepare(candidate)
+
     def test_active_configuration_changes_cannot_target_an_unselected_service(self):
         for operation in ("add", "change", "remove"):
             with self.subTest(operation=operation):
