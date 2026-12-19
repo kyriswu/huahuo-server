@@ -6,7 +6,7 @@ import { ManticoreFileDocuments } from '../../integrations/search-index/file-doc
 import { DomainError, type TaskScope } from '../identity/store.js';
 import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { enqueueIntent, event, fileDocumentParseKind, newTaskMaxAttempts, terminal, type TaskState } from '../tasks/model.js';
-import { planFileContent, shortFileMaxChars, type FileContentPlan } from './content.js';
+import { planFileContent, type FileContentPlan } from './content.js';
 
 
 export interface FileDocument {
@@ -161,10 +161,7 @@ export async function saveEditedFileDocument(tx: pg.PoolClient, config: AppConfi
 }
 
 export async function fullFileBody(config: AppConfig | undefined, row: ReadyFileDocument, signal?: AbortSignal) {
-  const store = fileDocumentStore(config);
-  const text = row.char_count <= shortFileMaxChars
-    ? await store.shortBody(row,row.content_sha256,signal)
-    : await store.range(row,0,row.source_length,signal);
+  const text = await fileDocumentStore(config).range(row,0,row.source_length,signal);
   if (text.length !== row.source_length || digest(text) !== row.content_sha256) throw new DomainError(503,'FILE_DOCUMENT_BODY_CHANGED');
   return text;
 }

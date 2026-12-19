@@ -2,7 +2,7 @@ import { Type, type Static, type TObject } from '@sinclair/typebox';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError } from '../identity/store.js';
 import { shortFileMaxChars } from './content.js';
-import { fileDocumentStore, type ReadyFileDocument } from './repository.js';
+import { fileDocumentStore, fullFileBody, type ReadyFileDocument } from './repository.js';
 import type { StoredFileChunk } from '../../integrations/search-index/file-documents.js';
 
 export const FileReadProperties = {
@@ -22,7 +22,6 @@ interface FileReaderSource {
   totalChars: number;
   sourceLength: number;
   chunkCount: number;
-  shortBody(): Promise<string>;
   range(start: number,end: number): Promise<string>;
   search(query: string,limit: number): Promise<Array<Pick<StoredFileChunk,'id'|'start'|'end'|'content'|'score'>>>;
 }
@@ -64,12 +63,9 @@ async function readIntent(source: FileReaderSource, request: FileReadRequest) {
     }));
     return {...base,matches,text:matches.map(hit=>'['+hit.startOffset+', '+hit.endOffset+')\n'+hit.text).join('\n\n'),truncated:true};
   }
-  if (mode === 'full' && !request.startOffset && source.totalChars <= shortFileMaxChars) {
-    return {...base,text:await source.shortBody(),startOffset:0,endOffset:source.sourceLength,nextOffset:null,truncated:false};
-  }
-
   const start = request.startOffset ?? 0, requestedEnd = mode==='range' ? request.endOffset! : source.sourceLength;
-  let end = Math.min(requestedEnd,start+shortFileMaxChars);
+  const singlePage = mode === 'full' && start === 0 && source.totalChars <= shortFileMaxChars;
+  let end = singlePage ? requestedEnd : Math.min(requestedEnd,start+shortFileMaxChars);
   const probeStart = start>0 ? start-1 : start, probeEnd = Math.min(source.sourceLength,end+1);
   const probe = await source.range(probeStart,probeEnd);
   // Readers and callers use UTF-16 positions. A page boundary may never split a surrogate.
@@ -88,8 +84,8 @@ export async function readFileIntent(config: AppConfig | undefined, document: Re
   return readIntent({
     documentId:document.id,contentHash:document.content_sha256,summary:document.summary_markdown,
     totalChars:document.char_count,sourceLength:document.source_length,chunkCount:document.chunk_count,
-    shortBody:()=>fileDocumentStore(config).shortBody(document,document.content_sha256),
-    range:(start,end)=>fileDocumentStore(config).range(document,start,end),
+    range:(start,end)=>start===0 && end===document.source_length
+      ? fullFileBody(config,document) : fileDocumentStore(config).range(document,start,end),
     search:(query,limit)=>fileDocumentStore(config).search(document.user_id,[document.id],query,limit),
   },request);
 }
