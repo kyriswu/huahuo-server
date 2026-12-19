@@ -16,7 +16,7 @@
     "verifySql": "scripts/release/changes/20261219-graph-semantic-slots/verify-db.sql",
     "dataChange": {
       "mode": "inline",
-      "reason": "移除旧的图谱词项与片段派生数据，为来源分配索引代次。保留资产和推荐，不回算历史。"
+      "reason": "test 未上线，清除旧图谱的派生来源、词项、片段、推荐和历史建图状态，直接建立最新版索引结构；保留全部业务资产、纲要、内容事件。"
     }
   },
   "configuration": {
@@ -47,9 +47,9 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "旧 Worker 使用已移除的图谱表，图谱抽取的内部响应也发生变化。Flutter 读图接口继续读取现有推荐。",
+    "impact": "旧 Worker 使用已移除的图谱表，抽取内部响应变化。Flutter 读图接口保持一致，旧图谱连线清空，真实资产继续可见。",
     "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。 本次维护须先由环境负责人确认图谱表和 Worker 权限、旧建图暂停且 Agent 新契约就绪。",
-    "recovery": "迁移前可恢复旧消费者。迁移后保持建图暂停，使用匹配新契约和表结构的版本向前修复。"
+    "recovery": "迁移前可恢复旧消费者。迁移已清空派生图谱数据，切换后使用匹配新契约的版本向前修复。"
   },
   "smoke": "authenticated"
 }

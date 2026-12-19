@@ -4,7 +4,7 @@ Flutter 入口为「我的 → 知识图谱」。当前可见的合格资产可�
 
 ## 发布与恢复
 
-PostgreSQL 迁移 0066 保留已发布的主动选择。语义表达、原文证据和索引代次保存在 PostgreSQL，Manticore 仅负责建图时的候选查询。历史资产按原有关系展示，未来采用的来源走新链路。
+PostgreSQL 迁移 0066 在 test 维护窗口直接清空旧派生图谱，包括已发布的主动选择和历史建图状态。语义表达、原文证据和索引代次保存在 PostgreSQL，Manticore 仅负责建图时的候选查询。历史资产显示为孤立节点，未来采用的来源走新链路，不补算历史。
 
 1. 先在现有 Manticore 执行 `infra/manticore/asset-graph-v1.sql`，给现有 `asset_worker` 账号授予 `huahuo_asset_graph_slots_v1` 表的 read 和 write。核对 Worker 的 Manticore 地址、令牌及现有 DashScope Embedding 凭据。切换期间暂停并排空旧建图 Worker，再按标准流程应用 0066，换用同一抽取契约的 Agent 和 Server，随后恢复消费。Agent 与 Server 的发布清单标记了旧抽取响应不兼容，已有自动滚动入口不能直接用于这次切换。旧 Worker 依赖的词项和片段表在此迁移中删除。
 2. 使用 `ASSET_GRAPH_ENABLED=true`、`ASSET_GRAPH_COMPUTE=true` 开启登记和消费。确认 Worker 只有一个定期调度任务，已有待办正常续跑。
