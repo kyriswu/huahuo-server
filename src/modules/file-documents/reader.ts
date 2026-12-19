@@ -1,9 +1,10 @@
 import { Type, type Static, type TObject } from '@sinclair/typebox';
 import type { AppConfig } from '../../config/config.js';
 import { DomainError } from '../identity/store.js';
-import { shortFileMaxChars } from './content.js';
 import { fileDocumentStore, fullFileBody, type ReadyFileDocument } from './repository.js';
 import type { StoredFileChunk } from '../../integrations/search-index/file-documents.js';
+
+const fileReadPageLimit = 20_000;
 
 export const FileReadProperties = {
   mode: Type.Optional(Type.Union([Type.Literal('summary'),Type.Literal('full'),Type.Literal('range'),Type.Literal('search')])),
@@ -64,8 +65,9 @@ async function readIntent(source: FileReaderSource, request: FileReadRequest) {
     return {...base,matches,text:matches.map(hit=>'['+hit.startOffset+', '+hit.endOffset+')\n'+hit.text).join('\n\n'),truncated:true};
   }
   const start = request.startOffset ?? 0, requestedEnd = mode==='range' ? request.endOffset! : source.sourceLength;
-  const singlePage = mode === 'full' && start === 0 && source.totalChars <= shortFileMaxChars;
-  let end = singlePage ? requestedEnd : Math.min(requestedEnd,start+shortFileMaxChars);
+  // Preserve the complete first-page response for documents of up to 20,000 code points.
+  const singlePage = mode === 'full' && start === 0 && source.totalChars <= fileReadPageLimit;
+  let end = singlePage ? requestedEnd : Math.min(requestedEnd,start+fileReadPageLimit);
   const probeStart = start>0 ? start-1 : start, probeEnd = Math.min(source.sourceLength,end+1);
   const probe = await source.range(probeStart,probeEnd);
   // Readers and callers use UTF-16 positions. A page boundary may never split a surrogate.

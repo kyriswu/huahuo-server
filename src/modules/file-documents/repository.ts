@@ -132,7 +132,7 @@ export async function publishParsedFileDocument(tx: pg.PoolClient, config: AppCo
   }
 
   const plan = await planFileContent(text);
-  await fileDocumentStore(config).replace(row,text,plan,signal);
+  await fileDocumentStore(config).replace(row,plan,signal);
   await verifyLease?.();
   const saved = (await tx.query<ReadyFileDocument>(`UPDATE file_documents SET
     summary_markdown=$2,content_sha256=$3,source_length=$4,char_count=$5,word_count=$6,chunk_count=$7,page_count=$8,updated_at=now()
@@ -154,7 +154,7 @@ export async function saveEditedFileDocument(tx: pg.PoolClient, config: AppConfi
   const prior = await findFileDocument(tx,userId,id);
   if (isReadyFileDocument(prior)) return prior;
   const plan = await planFileContent(text);
-  await fileDocumentStore(config).replace({id,user_id:userId},text,plan);
+  await fileDocumentStore(config).replace({id,user_id:userId},plan);
   return (await tx.query<ReadyFileDocument>(`INSERT INTO file_documents
     (id,user_id,summary_markdown,content_sha256,source_length,char_count,word_count,chunk_count,page_count)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[id,userId,...planValues(plan)])).rows[0]!;
