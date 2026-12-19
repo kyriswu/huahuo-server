@@ -5,7 +5,6 @@ import { contentAssetWordCount } from '../content-assets/content-asset-word-coun
 import { DomainError } from '../identity/store.js';
 
 export const fileChunkMaxChars = 2_000;
-export const shortFileMaxChars = 20_000;
 const overlapChars = 50;
 const summaryExcerptChars = 180;
 

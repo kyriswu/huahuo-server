@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { loadConfig } from '../../src/config/config.js';
-import { ManticoreFileDocuments, fileChunkTable, shortFileTable } from '../../src/integrations/search-index/file-documents.js';
-import { planFileContent, fileChunkMaxChars, shortFileMaxChars } from '../../src/modules/file-documents/content.js';
+import { ManticoreFileDocuments, fileChunkTable } from '../../src/integrations/search-index/file-documents.js';
+import { planFileContent, fileChunkMaxChars } from '../../src/modules/file-documents/content.js';
 import { digest } from '../../src/lib/crypto.js';
 import { env } from '../helpers.js';
 
@@ -40,11 +40,10 @@ it('preserves the source, semantic boundaries, whitespace and UTF-16 offsets at 
   expect(plan.summary).toContain('尾款测试');
 });
 
-it('only writes a complete body row at or below the short-document threshold',async()=>{
-  const calls:Array<{table:string;created:number}>=[], requests:object[][]=[];
+it('writes and removes only the ordered chunks for documents of every length',async()=>{
+  const calls:Array<{table:string;created:number}>=[];
   const send=vi.fn(async(_url:string,init:RequestInit)=>{
     const entries=String(init.body).trim().split('\n').map(line=>JSON.parse(line));
-    requests.push(entries);
     const table=entries[0].delete?.table??entries[0].insert?.table;
     const created=entries.filter(entry=>entry.insert).length;
     calls.push({table,created});
@@ -52,14 +51,14 @@ it('only writes a complete body row at or below the short-document threshold',as
   });
   vi.stubGlobal('fetch',send);
   const index=new ManticoreFileDocuments({url,token});
-  const text='甲'.repeat(shortFileMaxChars);
-  await index.replace(document,text,await planFileContent(text));
-  expect(calls.some(call=>call.table===shortFileTable&&call.created===1)).toBe(true);
-  expect(calls.filter(call=>call.table===fileChunkTable).reduce((sum,call)=>sum+call.created,0)).toBeGreaterThan(1);
-  calls.length=0;
-  const long=text+'乙';
-  await index.replace(document,long,await planFileContent(long));
-  expect(calls.some(call=>call.table===shortFileTable&&call.created>0)).toBe(false);
+  for (const length of [20,20_000,20_001]) {
+    calls.length=0;
+    const plan=await planFileContent('甲'.repeat(length));
+    await index.replace(document,plan);
+    expect(calls[0]).toEqual({table:fileChunkTable,created:0});
+    expect(calls.every(call=>call.table===fileChunkTable)).toBe(true);
+    expect(calls.slice(1).reduce((sum,call)=>sum+call.created,0)).toBe(plan.chunks.length);
+  }
   expect(new Headers(send.mock.calls[0]![1].headers).get('authorization')).toBe('Bearer '+token);
 });
 
@@ -70,6 +69,6 @@ it('rejects incomplete acknowledgements before any subsequent publication',async
   {bulk:{status:200,table:fileChunkTable,created:1}},
  ]}));
  vi.stubGlobal('fetch',sender);
- await expect(index.replace(document,text,await planFileContent(text))).rejects.toThrow('FILE_DOCUMENT_STORE_RESPONSE_INVALID');
+ await expect(index.replace(document,await planFileContent(text))).rejects.toThrow('FILE_DOCUMENT_STORE_RESPONSE_INVALID');
  expect(sender).toHaveBeenCalledTimes(1);
 });

@@ -1,11 +1,10 @@
 import type { AppConfig } from '../../config/config.js';
 import { digest } from '../../lib/crypto.js';
 import { SearchIndexError } from '../../lib/search-index/types.js';
-import { fileChunkId, shortFileMaxChars, type FileChunk, type FileContentPlan } from '../../modules/file-documents/content.js';
+import { fileChunkId, type FileChunk, type FileContentPlan } from '../../modules/file-documents/content.js';
 import { ServiceHttpClient, readJsonResponse } from '../http-client.js';
 
 export const fileChunkTable = 'huahuo_file_document_chunks_v1';
-export const shortFileTable = 'huahuo_file_document_short_v1';
 
 interface DocumentIdentity { id: string; user_id: string }
 export interface StoredFileChunk extends FileChunk {
@@ -37,11 +36,11 @@ export class ManticoreFileDocuments {
     });
   }
 
-  private async write(table: string, lines: object[], created: number, signal?: AbortSignal) {
+  private async write(lines: object[], created: number, signal?: AbortSignal) {
     const result = await this.post('bulk', lines.map(line => JSON.stringify(line)).join('\n') + '\n', signal) as BulkAck;
     const ack = result?.items?.[0]?.bulk;
     if (!ack || result.errors !== false || result.error || result.skipped_lines !== 0 ||
-        result.items?.length !== 1 || ack.table !== table || ![200,201].includes(ack.status) || ack.created !== created) throw invalid();
+        result.items?.length !== 1 || ack.table !== fileChunkTable || ![200,201].includes(ack.status) || ack.created !== created) throw invalid();
   }
 
   private condition(document: DocumentIdentity) {
@@ -50,31 +49,25 @@ export class ManticoreFileDocuments {
 
   /** Only the owner of an unpublished document calls replace. Stable keys and a fresh
    * deletion also make a retry after a partial write safe. */
-  async replace(document: DocumentIdentity, text: string, plan: FileContentPlan, signal?: AbortSignal) {
+  async replace(document: DocumentIdentity, plan: FileContentPlan, signal?: AbortSignal) {
     await this.remove(document, signal);
     for (let at = 0; at < plan.chunks.length; at += batchSize) {
       signal?.throwIfAborted();
       const page = plan.chunks.slice(at, at + batchSize);
-      await this.write(fileChunkTable, page.map(chunk => ({ insert: { table: fileChunkTable, doc: {
+      await this.write(page.map(chunk => ({ insert: { table: fileChunkTable, doc: {
         chunk_id: fileChunkId(document.id, chunk), document_id: document.id, user_id: document.user_id,
         ordinal: chunk.ordinal, source_start: chunk.start, source_end: chunk.end,
         core_start: chunk.coreStart, core_end: chunk.coreEnd, content_hash: chunk.contentHash, body: chunk.content,
       } } })), page.length, signal);
     }
-    if (plan.charCount <= shortFileMaxChars) {
-      await this.write(shortFileTable, [{ insert: { table: shortFileTable, doc: {
-        document_id: document.id, user_id: document.user_id, content_hash: plan.contentHash, body: text,
-      } } }], 1, signal);
-    }
   }
 
   async remove(document: DocumentIdentity, signal?: AbortSignal) {
-    for (const table of [fileChunkTable, shortFileTable])
-      await this.write(table, [{ delete: { table, query: this.condition(document) } }], 0, signal);
+    await this.write([{ delete: { table: fileChunkTable, query: this.condition(document) } }], 0, signal);
   }
 
-  private async hits(table: string, query: object, limit: number, fields: string[], sort?: object[], signal?: AbortSignal) {
-    const result = await this.post('search', JSON.stringify({ table, query, _source: fields, limit, ...(sort && { sort }) }), signal) as SearchAck;
+  private async hits(query: object, limit: number, fields: string[], sort?: object[], signal?: AbortSignal) {
+    const result = await this.post('search', JSON.stringify({ table: fileChunkTable, query, _source: fields, limit, ...(sort && { sort }) }), signal) as SearchAck;
     const hits = result?.hits?.hits;
     if (!Array.isArray(hits) || hits.length > limit || result.error || result.timed_out) throw invalid();
     return hits.map(hit => {
@@ -84,7 +77,7 @@ export class ManticoreFileDocuments {
   }
 
   private async chunks(query: object, userId: string, limit: number, sort?: object[], signal?: AbortSignal) {
-    const hits = await this.hits(fileChunkTable, query, limit, [
+    const hits = await this.hits(query, limit, [
       'chunk_id','document_id','user_id','ordinal','source_start','source_end','core_start','core_end','content_hash','body',
     ], sort, signal);
     return hits.map(({source, score}): StoredFileChunk => {
