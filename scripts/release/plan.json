@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261219-graph-semantic-slots",
-  "baseRevision": "94b9928824b68712916b31c0b9cd7a2dc748875d",
+  "baseRevision": "174f0fe1a6e73449050cbbac4dfd0d5fe533b22c",
   "services": [
     "api-server",
     "worker",
@@ -47,7 +47,7 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "旧 Worker 使用已移除的图谱表，图谱抽取的内部响应也发生变化。Flutter 读图接口继续读取现有推荐。 同时包含 #371 的文件正文分片单表读取与写入。",
+    "impact": "旧 Worker 使用已移除的图谱表，图谱抽取的内部响应也发生变化。Flutter 读图接口继续读取现有推荐。",
     "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。 本次维护须先由环境负责人确认图谱表和 Worker 权限、旧建图暂停且 Agent 新契约就绪。",
     "recovery": "迁移前可恢复旧消费者。迁移后保持建图暂停，使用匹配新契约和表结构的版本向前修复。"
   },
