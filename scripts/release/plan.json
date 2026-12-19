@@ -1,28 +1,38 @@
 {
   "version": 1,
-  "id": "20261219-file-chunks-only",
-  "baseRevision": "94b9928824b68712916b31c0b9cd7a2dc748875d",
+  "id": "20261219-graph-semantic-slots",
+  "baseRevision": "174f0fe1a6e73449050cbbac4dfd0d5fe533b22c",
   "services": [
+    "api-server",
     "worker",
-    "api-server"
+    "scheduler",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261219-file-chunks-only/verify-db.sql",
+    "migrations": [
+      "0066_asset_graph_semantics.sql"
+    ],
+    "preflightSql": "scripts/release/changes/20261219-graph-semantic-slots/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261219-graph-semantic-slots/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "所有文件正文均由已有的分片表覆盖，PG 元数据和引用结构无需改动。"
+      "mode": "inline",
+      "reason": "test 未上线，清除旧图谱的派生来源、词项、片段、推荐和历史建图状态，直接建立最新版索引结构；保留全部业务资产、纲要、内容事件。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/integrations/embedding.ts",
+      "src/modules/asset-graph/vector-index.ts",
+      "infra/manticore/asset-graph-v1.sql"
+    ],
+    "verifyFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-config.mjs"
   },
   "dependencies": [
     {
       "name": "manticore",
-      "checkFile": "scripts/release/changes/20261219-file-chunks-only/verify-external.mjs"
+      "checkFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-external.mjs"
     }
   ],
   "backfill": {
@@ -30,16 +40,16 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": true,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "继分片读取发布之后，API、Worker 去除全文重复写入与清理，使用唯一的文档分片表。",
-    "steps": "在上一版本全文读取已经迁移至分片后滚动更新 Worker、API，确认旧的写入实例退出。由测试环境维护人核实冗余表为空后撤销其专用权限并删除，使用合成文件核对正文与检索。",
-    "recovery": "沿用分片读取和唯一分片表向前修复。"
+    "mode": "maintenance",
+    "impact": "旧 Worker 使用已移除的图谱表，抽取内部响应变化。Flutter 读图接口保持一致，旧图谱连线清空，真实资产继续可见。",
+    "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。 本次维护须先由环境负责人确认图谱表和 Worker 权限、旧建图暂停且 Agent 新契约就绪。",
+    "recovery": "迁移前可恢复旧消费者。迁移已清空派生图谱数据，切换后使用匹配新契约的版本向前修复。"
   },
   "smoke": "authenticated"
 }

@@ -2,7 +2,7 @@ import type { AppConfig } from '../../config/config.js';
 import { digest } from '../../lib/crypto.js';
 import { SearchIndexError } from '../../lib/search-index/types.js';
 import { fileChunkId, type FileChunk, type FileContentPlan } from '../../modules/file-documents/content.js';
-import { ServiceHttpClient, readJsonResponse } from '../http-client.js';
+import { ManticoreClient } from './manticore.js';
 
 export const fileChunkTable = 'huahuo_file_document_chunks_v1';
 
@@ -16,32 +16,12 @@ export interface StoredFileChunk extends FileChunk {
 const hex = /^[a-f0-9]{64}$/u;
 const invalid = () => new SearchIndexError('FILE_DOCUMENT_STORE_RESPONSE_INVALID', true);
 type JsonRow = Record<string, unknown>;
-type BulkAck = { errors?: boolean; error?: unknown; skipped_lines?: number; items?: Array<{bulk?:{table:string;status:number;created:number}}> };
 type SearchAck = { error?: unknown; timed_out?: boolean; hits?: { hits?: Array<{_source?:JsonRow;_score?:number}> } };
 const batchSize = 64;
 
 export class ManticoreFileDocuments {
-  private readonly http = new ServiceHttpClient({ dependency: 'manticore' });
-  constructor(private readonly config: NonNullable<AppConfig['manticore']>) {}
-
-  private post(operation: 'bulk' | 'search', body: string, signal?: AbortSignal) {
-    return this.http.request(this.config.url + '/' + operation, {
-      method: 'POST', body, signal, headers: {
-        authorization: 'Bearer ' + this.config.token,
-        'content-type': operation === 'bulk' ? 'application/x-ndjson' : 'application/json',
-      },
-    }, { timeoutMs: 10_000, operation }, async response => {
-      if (!response.ok) throw new SearchIndexError('FILE_DOCUMENT_STORE_UNAVAILABLE', response.status >= 500 || response.status === 429);
-      return readJsonResponse(response, 4 * 1024 * 1024);
-    });
-  }
-
-  private async write(lines: object[], created: number, signal?: AbortSignal) {
-    const result = await this.post('bulk', lines.map(line => JSON.stringify(line)).join('\n') + '\n', signal) as BulkAck;
-    const ack = result?.items?.[0]?.bulk;
-    if (!ack || result.errors !== false || result.error || result.skipped_lines !== 0 ||
-        result.items?.length !== 1 || ack.table !== fileChunkTable || ![200,201].includes(ack.status) || ack.created !== created) throw invalid();
-  }
+  private readonly client: ManticoreClient;
+  constructor(config: NonNullable<AppConfig['manticore']>) { this.client = new ManticoreClient(config, 'FILE_DOCUMENT'); }
 
   private condition(document: DocumentIdentity) {
     return { bool: { must: [{ equals: { user_id: document.user_id } }, { equals: { document_id: document.id } }] } };
@@ -54,7 +34,7 @@ export class ManticoreFileDocuments {
     for (let at = 0; at < plan.chunks.length; at += batchSize) {
       signal?.throwIfAborted();
       const page = plan.chunks.slice(at, at + batchSize);
-      await this.write(page.map(chunk => ({ insert: { table: fileChunkTable, doc: {
+      await this.client.write(fileChunkTable, page.map(chunk => ({ insert: { table: fileChunkTable, doc: {
         chunk_id: fileChunkId(document.id, chunk), document_id: document.id, user_id: document.user_id,
         ordinal: chunk.ordinal, source_start: chunk.start, source_end: chunk.end,
         core_start: chunk.coreStart, core_end: chunk.coreEnd, content_hash: chunk.contentHash, body: chunk.content,
@@ -63,11 +43,11 @@ export class ManticoreFileDocuments {
   }
 
   async remove(document: DocumentIdentity, signal?: AbortSignal) {
-    await this.write([{ delete: { table: fileChunkTable, query: this.condition(document) } }], 0, signal);
+    await this.client.write(fileChunkTable, [{ delete: { table: fileChunkTable, query: this.condition(document) } }], 0, signal);
   }
 
   private async hits(query: object, limit: number, fields: string[], sort?: object[], signal?: AbortSignal) {
-    const result = await this.post('search', JSON.stringify({ table: fileChunkTable, query, _source: fields, limit, ...(sort && { sort }) }), signal) as SearchAck;
+    const result = await this.client.post('search', JSON.stringify({ table: fileChunkTable, query, _source: fields, limit, ...(sort && { sort }) }), signal) as SearchAck;
     const hits = result?.hits?.hits;
     if (!Array.isArray(hits) || hits.length > limit || result.error || result.timed_out) throw invalid();
     return hits.map(hit => {

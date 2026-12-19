@@ -16,8 +16,8 @@ const samples = [
   ['自由', '自由意志探讨人的选择是否自主。', '持证人员可自由出入。'],
   ['苹果', '苹果公司公布新产品。', '果园今年苹果产量增加。'],
 ] as const;
-const candidates: GraphMatch[] = samples.map(([match_key, source, excerpt], index) => ({
-  asset_id: 'private-asset-' + index, kind: index === 7 ? 'entity' : 'concept', match_key, source, excerpt,
+const candidates: GraphMatch[] = samples.map(([, source, excerpt], index) => ({
+  asset_id: 'private-asset-' + index, generation: String(index+1), source, excerpt,
 }));
 
 function context() {

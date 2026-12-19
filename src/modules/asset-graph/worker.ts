@@ -9,6 +9,7 @@ import { createConfiguredJevClient } from '../jev/service.js';
 import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from '../tasks/periodic.js';
 import { createGraphReviewer } from './jev-selector.js';
 import { graphGenerator } from './matcher.js';
+import type { GraphVectorIndex } from './vector-index.js';
 import { GraphProcessor } from './processor.js';
 
 const RECONCILE_INTERVAL_MS = 10_000;
@@ -16,7 +17,7 @@ const RECONCILE_MAX_AGE_MS = 25_000;
 const queueName = 'asset-graph';
 
 // Redis delivers bounded wakeups. Committed receipts in PostgreSQL survive lost deliveries.
-export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger, metrics?: TaskMetrics, jev?: JevClient) {
+export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger, metrics?: TaskMetrics, jev?: JevClient, index?: GraphVectorIndex) {
   if (!config.assetGraphEnabled || !config.assetGraphCompute || !config.workerQueues.includes('generation'))
     return;
   const client = config.assetGraphReviewProvider === 'jev' ? jev ?? createConfiguredJevClient(config, logger) : undefined;
@@ -28,7 +29,7 @@ export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: Fasti
   const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null, connectTimeout: 1500 });
   const control = queueControlConnection(config.redisQueueUrl);
   const generate = graphGenerator(config, logger);
-  const processor = new GraphProcessor(pool, config, generate, createGraphReviewer(config.assetGraphReviewProvider, generate, client), logger, metrics);
+  const processor = new GraphProcessor(pool, config, generate, createGraphReviewer(config.assetGraphReviewProvider, generate, client), logger, metrics, index);
   const queue = new Queue(queueName, { connection: control, prefix: config.queuePrefix });
   let draining = false;
   let active = 0;
@@ -88,6 +89,8 @@ export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: Fasti
     // Retire the second fixed wakeup from the previous implementation.
     if (await queue.getJobScheduler('b')) await queue.removeJobScheduler('b');
     if (draining) return;
+    await processor.cleanup(AbortSignal.timeout(12_000)).catch(() =>
+      logger.warn({event:'asset_graph.index_cleanup_deferred'}, 'Graph index cleanup deferred'));
     await ensurePeriodicJob(queue, 'a', 2500, 'dispatch', { removeOnComplete: true, removeOnFail: 20 });
     if (draining) return;
     verifiedAt = performance.now();

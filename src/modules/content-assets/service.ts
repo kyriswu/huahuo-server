@@ -1022,6 +1022,9 @@ export class ContentAssetService {
    await tx.query("INSERT INTO tasks(id,user_id,kind,queue,input_id,state,trace_id,max_attempts) VALUES($1,$2,'kb.content-asset-cleanup','indexing',$3,'queued',$4,$5)",[taskId,scope.userId,inputId,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
    await enqueueIntent(tx,taskId);await event(tx,taskId);
   }
+  if (!restore) await tx.query(
+   "UPDATE asset_graph_sources SET retire_at=now()+interval '3 minutes' WHERE user_id=$1 AND asset_id=$2 AND retire_at IS NULL",
+   [scope.userId,id]);
   return advanceContentCursor(tx,scope.userId,'content_asset',id,restore?'restored':'deleted',!restore,revisionId,version,asset.content_asset_revision_id,Number(asset.content_asset_revision));
  }
  async deleteContentAsset(scope:Scope,id:string,ifMatch:string,key:string,restore=false){

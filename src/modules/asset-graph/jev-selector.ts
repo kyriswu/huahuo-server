@@ -55,7 +55,7 @@ export function createGraphReviewer(provider: AppConfig['assetGraphReviewProvide
         signal: context.signal, authorize: context.authorize,
       });
       // Noul is the probability of a Yes answer. Multiple passing dimensions
-      // take priority, with the original PostgreSQL ranking breaking ties.
+      // take priority, with the original candidate ranking breaking ties.
       for (const [offset, pair] of batch.entries()) {
         let passed = 0;
         for (const criterion of criteria) {

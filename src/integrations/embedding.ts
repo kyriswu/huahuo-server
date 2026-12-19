@@ -5,9 +5,9 @@ export class EmbeddingError extends Error {
   constructor(readonly code:string, message:string, readonly retryable=true, options?:{cause?:unknown}) { super(message,options); this.name='EmbeddingError'; }
 }
 export interface EmbeddingAttempt { attempt:number; durationMs:number; firstByteMs?:number; status?:number; succeeded:boolean; }
-export interface EmbeddingRequestOptions { signal?:AbortSignal; textType?:'query'|'document'; onAttempt?: (attempt:EmbeddingAttempt)=>void; }
+export interface EmbeddingRequestOptions { signal?:AbortSignal; textType?:'query'|'document'; onAttempt?: (attempt:EmbeddingAttempt)=>void; onUsage?: (totalTokens:number)=>void; }
 export interface EmbeddingClient { embed(texts:string[], options?:EmbeddingRequestOptions):Promise<number[][]>; model:string; dimensions:number; }
-export interface EmbeddingOptions { baseUrl:string; apiKey:string; model:string; dimensions:number; timeoutMs:number; maxRetries:number; fetchImpl?:typeof fetch; }
+export interface EmbeddingOptions { baseUrl:string; apiKey:string; model:string; dimensions:number; requestDimensions?:boolean; timeoutMs:number; maxRetries:number; fetchImpl?:typeof fetch; }
 function retryableStatus(status:number){return status===408||status===425||status===429||status>=500;}
 function sleep(ms:number){return new Promise<void>(resolve=>setTimeout(resolve,ms));}
 function vectors(data:unknown,count:number,dimensions:number):number[][]{
@@ -33,8 +33,8 @@ export class BailianEmbeddingClient implements EmbeddingClient {
     return result;
   }
   private async embedBatch(texts:string[],requestOptions?:EmbeddingRequestOptions):Promise<number[][]>{
-    // Flash returns native 1024 dimensions. No truncation, projection or padding.
-    const body={model:this.options.model,input:{texts},parameters:{text_type:requestOptions?.textType??'document'}};
+    // Omit dimension for existing profiles using the provider default.
+    const body={model:this.options.model,input:{texts},parameters:{text_type:requestOptions?.textType??'document',...(this.options.requestDimensions && {dimension:this.dimensions})}};
     let last:unknown;
     for(let attempt=0;attempt<=this.options.maxRetries;attempt++){
       requestOptions?.signal?.throwIfAborted();
@@ -50,6 +50,10 @@ export class BailianEmbeddingClient implements EmbeddingClient {
           let payload:unknown;
           try{payload=await readJsonResponse(response,8*1024*1024);}catch(error){if(error instanceof Error&&['AbortError','TimeoutError'].includes(error.name))throw error;throw new EmbeddingError('EMBEDDING_RESPONSE_INVALID','Embedding provider returned invalid JSON',false,{cause:error});}
           const result=vectors((payload as {output?:{embeddings?:unknown}}|null)?.output?.embeddings,texts.length,this.options.dimensions);
+          const totalTokens = (payload as {usage?:{total_tokens?:unknown}}|null)?.usage?.total_tokens;
+          if (typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0) {
+            try { requestOptions?.onUsage?.(totalTokens); } catch { /* Usage observation cannot change the result. */ }
+          }
           observation.succeeded=true;
           return result;
         });
