@@ -36,5 +36,12 @@
     "migrations": [
       "0065_shared_file_documents.sql"
     ]
+  },
+  "20261219-graph-semantic-slots": {
+    "apiCompatible": true,
+    "tasksCompatible": false,
+    "migrations": [
+      "0066_asset_graph_semantics.sql"
+    ]
   }
 }
