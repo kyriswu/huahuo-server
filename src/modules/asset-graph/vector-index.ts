@@ -17,7 +17,7 @@ const invalid = () => new GraphVectorError('GRAPH_VECTOR_RESPONSE_INVALID');
 export type IndexSource = {userId: string; assetId: string; version: string; generation: string};
 export type VectorHit = {assetId: string; version: string; generation: string; slot: number; distance: number};
 export interface GraphVectorIndex {
-  embed(items: SemanticItem[], signal: AbortSignal): Promise<number[][]>;
+  embed(items: SemanticItem[], signal: AbortSignal, onUsage?: (totalTokens: number) => void): Promise<number[][]>;
   write(source: IndexSource, vectors: number[][], signal: AbortSignal): Promise<void>;
   read(source: IndexSource, size: number, signal: AbortSignal): Promise<number[][]>;
   nearest(source: IndexSource, vector: number[], signal: AbortSignal): Promise<VectorHit[]>;
@@ -46,11 +46,11 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
     return result.hits.hits;
   };
   return {
-    async embed(items, signal) {
+    async embed(items, signal, onUsage) {
       const {embeddingBaseUrl:baseUrl, embeddingApiKey:apiKey, embeddingTimeoutMs:timeoutMs} = config.rag;
       if (!baseUrl || !apiKey) throw new GraphVectorError('GRAPH_EMBEDDING_NOT_CONFIGURED');
       return new BailianEmbeddingClient({baseUrl, apiKey, model: CONTENT_ASSET_EMBEDDING_MODEL,
-        dimensions, requestDimensions: true, timeoutMs, maxRetries: 0}).embed(items.map(item => item.text), {signal});
+        dimensions, requestDimensions: true, timeoutMs, maxRetries: 0}).embed(items.map(item => item.text), {signal, onUsage});
     },
     async write(source, vectors, signal) {
       const keys = ids(source.generation);

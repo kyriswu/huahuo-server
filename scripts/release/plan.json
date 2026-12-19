@@ -48,11 +48,8 @@
   "rollout": {
     "mode": "maintenance",
     "impact": "旧 Worker 使用已移除的图谱表，图谱抽取的内部响应也发生变化。Flutter 读图接口继续读取现有推荐。 同时包含 #371 的文件正文分片单表读取与写入。",
-    "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。",
-    "recovery": "迁移前可恢复旧消费者。迁移后保持建图暂停，使用匹配新契约和表结构的版本向前修复。",
-    "pendingPrerequisites": [
-      "在目标环境确认图谱表及 Worker 读写授权，并准备受审的 0066 维护发布入口和 Agent 协同切换窗口。"
-    ]
+    "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。 本次维护须先由环境负责人确认图谱表和 Worker 权限、旧建图暂停且 Agent 新契约就绪。",
+    "recovery": "迁移前可恢复旧消费者。迁移后保持建图暂停，使用匹配新契约和表结构的版本向前修复。"
   },
   "smoke": "authenticated"
 }

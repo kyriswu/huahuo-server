@@ -305,7 +305,9 @@ export class GraphProcessor {
     // A lost write acknowledgement can leave complete vectors under this exact generation.
     let vectors = source.semantics ? await this.index.read(key, items.length, signal) : [];
     if (!vectors.length) {
-      vectors = await this.index.embed(items, signal);
+      vectors = await this.index.embed(items, signal, totalTokens => {
+        this.logger?.info({event: 'asset_graph.embedding_usage', traceId:r.event_id, assetId:r.object_id, totalTokens}, 'Asset graph embedding usage');
+      });
       await this.authorize(r, signal);
       await this.index.write(key, vectors, signal);
     }
