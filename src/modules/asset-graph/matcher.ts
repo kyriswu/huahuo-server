@@ -6,21 +6,11 @@ import { traceHeaders } from '../../lib/trace.js';
 import { kbImages } from '../../lib/kb-images.js';
 import type { GraphMatch } from './candidates.js';
 
-export type MentionKind = 'entity' | 'concept';
-export type GraphMention = {
-  kind: MentionKind;
-  match_key: string;
-  group_key: string;
-  excerpt: string;
-};
-
-export type GraphExtraction = {mentions: GraphMention[]; evidence: string | null};
+export type SemanticItem = {text: string; evidence: string};
 
 export const graphSourceMaxChars = 50_000;
 const extractInputBytes = 3_200;
 const selectInputBytes = 3_200;
-const maxTerms = 8;
-const maxDerivedTerms = 2;
 const maxExcerptChars = 120;
 
 export function excerpt(value: string, bytes: number) {
@@ -41,7 +31,7 @@ export class GraphAgentRequestError extends Error {
   }
 }
 export class GraphInvalidExtractionError extends Error {
-  constructor(readonly reason: 'agent_invalid_output' | 'invalid_schema' | 'no_valid_terms') {
+  constructor(readonly reason: 'agent_invalid_output' | 'invalid_schema' | 'no_valid_evidence') {
     super('ASSET_GRAPH_INVALID_EXTRACTION');
   }
 }
@@ -89,12 +79,6 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     return result;
   };
 }
-function matchKey(term: string) {
-  return term.normalize('NFC')
-    .replace(/[\uFF01-\uFF5E]/gu, char => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
-    .replace(/\s+/gu, ' ').trim();
-}
-
 // Preserve source offsets while leaving embedded resource metadata out of model input.
 function maskImages(value: string) {
   let images: ReturnType<typeof kbImages>;
@@ -137,122 +121,25 @@ function samples(value: string) {
   return sections;
 }
 
-type ExtractedMention = {kind: MentionKind; term: string; anchor?: unknown; aliases?: unknown};
-function validTerm(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 48
-    && /[\p{L}\p{N}]/u.test(value);
-}
-function validMention(value: unknown): value is ExtractedMention {
-  if (!value || typeof value !== 'object') return false;
-  const item = value as Partial<ExtractedMention>;
-  return (item.kind === 'entity' || item.kind === 'concept') && validTerm(item.term);
-}
-
-// Select evidence from the sampled source itself. The optional model anchor only
-// helps locate the most meaningful occurrence; a mistyped anchor cannot lose a term.
-function sourceExcerpt(value: string, sections: readonly string[], term: string, hint: unknown) {
-  if (sections.length === 1 && sections[0]!.length <= maxExcerptChars
-    && Array.from(sections[0]!).length >= 2 && sections[0]!.includes(term) && value.includes(sections[0]!)) return sections[0]!;
-  const anchor = typeof hint === 'string' && hint.length <= maxExcerptChars && hint.includes(term)
-    && sections.some(section => section.includes(hint)) ? hint : '';
-  let best: {text: string; score: number} | undefined;
-  for (const section of sections) {
-    // Resource tags were masked with spaces; evidence must not cross a masked tag.
-    for (const text of section.split(/ {8,}/u)) {
-      const boundaries = [...text.matchAll(/[。！？.!?；;\n]/gu)].map(match => match.index + match[0].length);
-      for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, at + term.length)) {
-        const wordEnd = at + term.length;
-        const lineStart = text.lastIndexOf('\n', at - 1) + 1;
-        const heading = /^ {0,3}#{1,6}\s/u.test(text.slice(lineStart));
-        const sentenceStart = boundaries.findLast(end => end <= at) ?? 0;
-        const sentenceEnd = boundaries.find(end => end >= wordEnd) ?? text.length;
-        let start = heading ? lineStart : sentenceStart;
-        if (sentenceEnd - start > maxExcerptChars)
-          start = Math.max(start, at - 40);
-        // Avoid splitting a surrogate pair at either end of a bounded excerpt.
-        if (start > 0 && /[\uDC00-\uDFFF]/u.test(text.charAt(start))) start--;
-        const limit = Math.min(text.length, start + maxExcerptChars);
-        let end = Math.min(sentenceEnd, limit);
-        // A title alone or a short sentence may lack the event, stance or mechanism.
-        // Include the next complete sentence when it fits, especially under a heading.
-        if (heading || end - start < 55) {
-          const following = boundaries.find(candidate => candidate > sentenceEnd && text.slice(sentenceEnd, candidate).trim().length >= 2);
-          if (following !== undefined && following <= limit) end = following;
-          else if (heading) end = limit;
-        }
-        const evidence = text.slice(start, end).replace(/[\uD800-\uDBFF]$/u, '').trim();
-        if (Array.from(evidence).length < 2 || !evidence.includes(term) || !value.includes(evidence)) continue;
-        // Prefer an actual body occurrence, then a verified anchor within it.
-        const score = (heading ? 0 : 2) + Number(!!anchor && evidence.includes(anchor));
-        if (!best || score > best.score) best = {text: evidence, score};
-        if (score === 3 || (!anchor && score === 2)) return evidence;
-      }
-    }
-  }
-  return best?.text;
-}
-
-export async function extractMentions(value: string, generate: Generate, scope: Scope, signal: AbortSignal,
-  essentialOnly = false): Promise<GraphExtraction> {
+export async function extractSemantics(value: string, generate: Generate, scope: Scope, signal: AbortSignal,
+  essentialOnly = false): Promise<SemanticItem[]> {
   const sections = samples(value);
-  if (!sections.length) return {mentions: [], evidence: null};
+  if (!sections.length) return [];
   const input = {step: 'extract', text: sections.join('\n\n')};
   const result = essentialOnly ? await generate(input, scope, signal, true) : await generate(input, scope, signal);
-  if (!Array.isArray(result.mentions))
-    throw new GraphInvalidExtractionError('invalid_schema');
-  const limit = essentialOnly ? 3 : maxTerms;
-  const mentions = new Map<string, GraphMention>();
-  const aliasGroups: {mention: GraphMention; aliases: unknown[]}[] = [];
-  for (const item of result.mentions) {
-    if (mentions.size >= limit) break;
-    if (!validMention(item)) continue;
-    const term = item.term.trim();
-    const group = matchKey(term);
-    const id = item.kind + '\0' + group;
-    if (!group || mentions.has(id)) continue;
-    const evidence = sourceExcerpt(value, sections, term, item.anchor);
-    if (!evidence) continue;
-    const mention = {kind: item.kind, match_key: group, group_key: group, excerpt: evidence};
-    mentions.set(id, mention);
-    if (Array.isArray(item.aliases)) aliasGroups.push({mention, aliases: item.aliases});
+  if (!Array.isArray(result.items)) throw new GraphInvalidExtractionError('invalid_schema');
+  const items: SemanticItem[] = [];
+  for (const raw of result.items) {
+    if (!raw || typeof raw.text !== 'string' || typeof raw.evidence !== 'string') continue;
+    const text = raw.text.trim(), evidence = raw.evidence.trim();
+    if (!/[\p{L}\p{N}]/u.test(text) || text.length > 256 || !/[\p{L}\p{N}]/u.test(evidence)
+      || Array.from(evidence).length > maxExcerptChars || !value.includes(evidence)
+      || !sections.some(section => section.includes(evidence)) || items.some(item => item.text === text)) continue;
+    items.push({text, evidence});
+    if (items.length === 3) break;
   }
-  if (result.mentions.length && !mentions.size)
-    throw new GraphInvalidExtractionError('no_valid_terms');
-  const originals = [...mentions.values()];
-  // Primary terms take priority over aliases sharing the same record budget.
-  for (const {mention, aliases} of aliasGroups) {
-    let accepted = 0;
-    for (const raw of aliases) {
-      if (mentions.size >= limit || accepted >= 3) break;
-      if (!validTerm(raw) || !mention.excerpt.includes(raw.trim())) continue;
-      const key = matchKey(raw.trim()), id = mention.kind + '\0' + key;
-      if (!key || mentions.has(id)) continue;
-      mentions.set(id, {...mention, match_key: key});
-      accepted++;
-    }
-  }
-  // A tiny concept-only expansion improves recall without broad substring queries.
-  // These keys share their original group and always require contextual review.
-  let derived = 0;
-  for (const mention of originals) {
-    if (derived >= maxDerivedTerms) break;
-    if (mention.kind !== 'concept') continue;
-    const key = mention.match_key.replace(/(?:机制|理论|现象|概念)$/u, '');
-    const id = mention.kind + '\0' + key;
-    if (key === mention.match_key || !/^\p{Script=Han}{3,}$/u.test(key) || mentions.has(id)) continue;
-    mentions.set(id, {...mention, match_key: key});
-    derived++;
-  }
-  let evidence: string | null = null;
-  if (mentions.size) {
-    const short = sections.length === 1 && sections[0]!.length <= maxExcerptChars
-      && value.includes(sections[0]!) ? sections[0]! : null;
-    const hint = typeof result.evidence === 'string' ? result.evidence.trim() : '';
-    const grounded = Array.from(hint).length >= 2 && hint.length <= maxExcerptChars && /[\p{L}\p{N}]/u.test(hint)
-      && sections.some(section => section.includes(hint)) && value.includes(hint);
-    evidence = short ?? (grounded ? hint : originals[0]!.excerpt);
-  }
-  return {mentions: [...mentions.values()], evidence};
+  if (!items.length && result.items.length) throw new GraphInvalidExtractionError('no_valid_evidence');
+  return items;
 }
 
 export async function selectCandidates(candidates: readonly GraphMatch[], generate: Generate, scope: Scope, signal: AbortSignal) {

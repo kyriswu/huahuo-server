@@ -7,7 +7,7 @@ export class EmbeddingError extends Error {
 export interface EmbeddingAttempt { attempt:number; durationMs:number; firstByteMs?:number; status?:number; succeeded:boolean; }
 export interface EmbeddingRequestOptions { signal?:AbortSignal; textType?:'query'|'document'; onAttempt?: (attempt:EmbeddingAttempt)=>void; }
 export interface EmbeddingClient { embed(texts:string[], options?:EmbeddingRequestOptions):Promise<number[][]>; model:string; dimensions:number; }
-export interface EmbeddingOptions { baseUrl:string; apiKey:string; model:string; dimensions:number; timeoutMs:number; maxRetries:number; fetchImpl?:typeof fetch; }
+export interface EmbeddingOptions { baseUrl:string; apiKey:string; model:string; dimensions:number; requestDimensions?:boolean; timeoutMs:number; maxRetries:number; fetchImpl?:typeof fetch; }
 function retryableStatus(status:number){return status===408||status===425||status===429||status>=500;}
 function sleep(ms:number){return new Promise<void>(resolve=>setTimeout(resolve,ms));}
 function vectors(data:unknown,count:number,dimensions:number):number[][]{
@@ -33,8 +33,8 @@ export class BailianEmbeddingClient implements EmbeddingClient {
     return result;
   }
   private async embedBatch(texts:string[],requestOptions?:EmbeddingRequestOptions):Promise<number[][]>{
-    // Flash returns native 1024 dimensions. No truncation, projection or padding.
-    const body={model:this.options.model,input:{texts},parameters:{text_type:requestOptions?.textType??'document'}};
+    // Omit dimension for existing profiles using the provider default.
+    const body={model:this.options.model,input:{texts},parameters:{text_type:requestOptions?.textType??'document',...(this.options.requestDimensions && {dimension:this.dimensions})}};
     let last:unknown;
     for(let attempt=0;attempt<=this.options.maxRetries;attempt++){
       requestOptions?.signal?.throwIfAborted();

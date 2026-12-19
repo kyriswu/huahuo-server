@@ -1,28 +1,38 @@
 {
   "version": 1,
-  "id": "20261219-file-chunks-only",
+  "id": "20261219-graph-semantic-slots",
   "baseRevision": "94b9928824b68712916b31c0b9cd7a2dc748875d",
   "services": [
+    "api-server",
     "worker",
-    "api-server"
+    "scheduler",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": "scripts/release/changes/20261219-file-chunks-only/verify-db.sql",
+    "migrations": [
+      "0066_asset_graph_semantics.sql"
+    ],
+    "preflightSql": "scripts/release/changes/20261219-graph-semantic-slots/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261219-graph-semantic-slots/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "所有文件正文均由已有的分片表覆盖，PG 元数据和引用结构无需改动。"
+      "mode": "inline",
+      "reason": "移除旧的图谱词项与片段派生数据，为来源分配索引代次。保留资产和推荐，不回算历史。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/integrations/embedding.ts",
+      "src/modules/asset-graph/vector-index.ts",
+      "infra/manticore/asset-graph-v1.sql"
+    ],
+    "verifyFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-config.mjs"
   },
   "dependencies": [
     {
       "name": "manticore",
-      "checkFile": "scripts/release/changes/20261219-file-chunks-only/verify-external.mjs"
+      "checkFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-external.mjs"
     }
   ],
   "backfill": {
@@ -30,16 +40,19 @@
     "reference": null
   },
   "compatibility": {
-    "database": true,
+    "database": false,
     "api": true,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "继分片读取发布之后，API、Worker 去除全文重复写入与清理，使用唯一的文档分片表。",
-    "steps": "在上一版本全文读取已经迁移至分片后滚动更新 Worker、API，确认旧的写入实例退出。由测试环境维护人核实冗余表为空后撤销其专用权限并删除，使用合成文件核对正文与检索。",
-    "recovery": "沿用分片读取和唯一分片表向前修复。"
+    "mode": "maintenance",
+    "impact": "旧 Worker 使用已移除的图谱表，图谱抽取的内部响应也发生变化。Flutter 读图接口继续读取现有推荐。 同时包含 #371 的文件正文分片单表读取与写入。",
+    "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。",
+    "recovery": "迁移前可恢复旧消费者。迁移后保持建图暂停，使用匹配新契约和表结构的版本向前修复。",
+    "pendingPrerequisites": [
+      "在目标环境确认图谱表及 Worker 读写授权，并准备受审的 0066 维护发布入口和 Agent 协同切换窗口。"
+    ]
   },
   "smoke": "authenticated"
 }
