@@ -107,7 +107,7 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
       if (!terms.length) return [];
       // Phrase matching also preserves contiguous CJK words in the n-gram
       // index. The terms come from the server's bounded word segmentation.
-      const query = terms.map(term => '"' + term + '"').join(' | ');
+      const query = '@search_text (' + terms.map(term => '"' + term + '"').join(' | ') + ')';
       const rows = await search({
         query: {bool: {must: [{equals: {user_id: source.userId}}, {equals: {slot: 0}}, {query_string: query}],
           must_not: [{equals: {asset_id: source.assetId}}]}},
