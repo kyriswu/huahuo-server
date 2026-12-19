@@ -1,55 +1,45 @@
 {
   "version": 1,
-  "id": "20261219-graph-semantic-slots",
-  "baseRevision": "174f0fe1a6e73449050cbbac4dfd0d5fe533b22c",
+  "id": "20261219-graph-hybrid-search",
+  "baseRevision": "502142dfc1070c8581dbdd40ec4ff6a698a0e7c6",
   "services": [
-    "api-server",
-    "worker",
-    "scheduler",
-    "admin"
+    "worker"
   ],
   "database": {
-    "migrations": [
-      "0066_asset_graph_semantics.sql"
-    ],
-    "preflightSql": "scripts/release/changes/20261219-graph-semantic-slots/preflight-db.sql",
-    "verifySql": "scripts/release/changes/20261219-graph-semantic-slots/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "test 未上线，清除旧图谱的派生来源、词项、片段、推荐和历史建图状态，直接建立最新版索引结构；保留全部业务资产、纲要、内容事件。"
+      "mode": "none",
+      "reason": "PostgreSQL 资产、图谱边和任务结构保持原样。Manticore 仅新增全文字段，旧向量仍可检索。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
     "reviewedFiles": [
-      "src/integrations/embedding.ts",
+      "src/modules/asset-graph/keyword.ts",
       "src/modules/asset-graph/vector-index.ts",
-      "infra/manticore/asset-graph-v1.sql"
-    ],
-    "verifyFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-config.mjs"
+      "src/modules/asset-graph/processor.ts",
+      "infra/manticore/asset-graph-v1.sql",
+      "infra/manticore/asset-graph-keyword.sql"
+    ]
   },
-  "dependencies": [
-    {
-      "name": "manticore",
-      "checkFile": "scripts/release/changes/20261219-graph-semantic-slots/verify-external.mjs"
-    }
-  ],
+  "dependencies": [],
   "backfill": {
     "required": false,
     "reference": null
   },
   "compatibility": {
-    "database": false,
+    "database": true,
     "api": true,
-    "tasks": false,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "旧 Worker 使用已移除的图谱表，抽取内部响应变化。Flutter 读图接口保持一致，旧图谱连线清空，真实资产继续可见。",
-    "steps": "准备 Manticore 图谱表及 Worker 读写权限，排空旧图谱消费者，协调 Agent 与 Server 切换并应用 0066，再恢复消费。 本次维护须先由环境负责人确认图谱表和 Worker 权限、旧建图暂停且 Agent 新契约就绪。",
-    "recovery": "迁移前可恢复旧消费者。迁移已清空派生图谱数据，切换后使用匹配新契约的版本向前修复。"
+    "mode": "automatic",
+    "impact": "仅 Worker 建图候选与复判上下文改变，读图与其他服务沿用当前版本。",
+    "steps": "发布前在 test Manticore 执行已审的 asset-graph-keyword.sql，确认 search_text 与 CJK 分词存在。原测试向量可继续使用。正常滚动更新 Worker，旧待办可继续。",
+    "recovery": "可回退上一成功 Worker 摘要。新增全文字段不影响旧向量检索或旧写入。"
   },
   "smoke": "authenticated"
 }

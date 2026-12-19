@@ -791,12 +791,17 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
       [s.scope.userId,a.contentAssetId,version,JSON.stringify([{text:'first',evidence:'first'},{text:'second',evidence:'second'}])]);
     groups.push({assetId:a.contentAssetId,version,generation:stored.index_generation,slot:1,distance:i/100});
    }
-   const items=[{text:'primary',evidence:'primary evidence'},{text:'secondary',evidence:'secondary evidence'}];
+   const items=[{text:'primary first',evidence:'primary first evidence'},{text:'secondary',evidence:'secondary evidence'}];
    const secondary={...groups[5]!,distance:0.8};
-   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]]);
+   const candidateSource={title:'Source title',terms:['first']};
+   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource,[]);
    expect(matches).toHaveLength(6);
    expect(matches[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
-   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]])).toEqual([]);
+   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource,[])).toEqual([]);
+   const hybrid=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[]],
+    candidateSource,[groups[0]!,{...secondary,slot:0}]);
+   expect(hybrid).toHaveLength(6);
+   expect(hybrid.at(-1)).toMatchObject({asset_id:secondary.assetId,channel:'keyword',excerpt:'first'});
   }finally{await s.close();}
  });
  it('publishes incremental graph links using PostgreSQL and an isolated Agent fixture',async()=>{
@@ -957,13 +962,13 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const {rows:[live]}=await root.query(`SELECT index_generation,source_version FROM asset_graph_sources
     WHERE user_id=$1 AND asset_id=$2 AND retire_at IS NULL`,[s.scope.userId,d.contentAssetId]);
    const deletedGeneration={userId:s.scope.userId,assetId:d.contentAssetId,version:live.source_version,generation:live.index_generation};
-   expect(await vectorIndex.read(deletedGeneration,1,signal)).toHaveLength(1);
+   expect((await vectorIndex.read(deletedGeneration,1,signal)).vectors).toHaveLength(1);
    const removed=await assets.getContentAsset(s.scope,d.contentAssetId);
    await assets.deleteContentAsset(s.scope,d.contentAssetId,removed.etag,randomUUID());
    expect((await graph()).nodes.some((node:{assetId:string})=>node.assetId===d.contentAssetId)).toBe(false);
    await root.query(`UPDATE asset_graph_sources SET retire_at=now() WHERE index_generation=$1 AND retire_at IS NOT NULL`,[deletedGeneration.generation]);
    await processor.cleanup(signal);
-   expect(await vectorIndex.read(deletedGeneration,1,signal)).toEqual([]);
+   expect((await vectorIndex.read(deletedGeneration,1,signal)).vectors).toEqual([]);
   }finally{await closeWorker?.();await new Promise<void>(resolve=>model.close(()=>resolve()));await files.close();await s.close();}
  },75_000);
  it.runIf(process.env.TEST_MILVUS_MODE==='local')('indexes imported documents for RAG while excluding them from graph candidates',async()=>{
@@ -1044,7 +1049,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     WHERE user_id=$1 AND content_asset_id=$2 RETURNING source_version,index_generation`,
     [s.scope.userId,legacy.contentAssetId,JSON.stringify([{text:phrase,evidence:archivedOutline}])]);
    await vectorIndex.write({userId:s.scope.userId,assetId:legacy.contentAssetId,version:legacySource.source_version,
-     generation:legacySource.index_generation},[[1]],AbortSignal.timeout(1000));
+     generation:legacySource.index_generation},[[1]],[{text:phrase,evidence:archivedOutline}],AbortSignal.timeout(1000));
    expect(await runGraph()).toBe(false);
    expect(generate).not.toHaveBeenCalled();
 

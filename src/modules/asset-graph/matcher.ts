@@ -6,7 +6,11 @@ import { traceHeaders } from '../../lib/trace.js';
 import { kbImages } from '../../lib/kb-images.js';
 import type { GraphMatch } from './candidates.js';
 
-export type SemanticItem = {text: string; evidence: string};
+export type SemanticItem = {text: string; evidence: string; extraEvidence?: string[]};
+
+export function evidenceSnippets(item: SemanticItem): string[] {
+  return [item.evidence, ...(item.extraEvidence ?? [])];
+}
 
 export const graphSourceMaxChars = 50_000;
 const extractInputBytes = 3_200;
@@ -74,7 +78,7 @@ export function graphGenerator(config: AppConfig, logger?: FastifyBaseLogger): G
     const usage = result.usage as { input?: number; output?: number } | undefined;
     if (logger && usage && typeof usage.input === 'number' && typeof usage.output === 'number'
       && Number.isSafeInteger(usage.input) && Number.isSafeInteger(usage.output) && usage.input > 0 && usage.output >= 0) {
-      logger.info({ event: 'asset_graph.model_usage', step, inputTokens: usage.input, outputTokens: usage.output }, 'Asset graph usage');
+      logger.info({ event: 'asset_graph.model_usage', step, traceId: scope.traceId, inputTokens: usage.input, outputTokens: usage.output }, 'Asset graph usage');
     }
     return result;
   };
@@ -128,16 +132,35 @@ export async function extractSemantics(value: string, generate: Generate, scope:
   const input = {step: 'extract', text: sections.join('\n\n')};
   const result = essentialOnly ? await generate(input, scope, signal, true) : await generate(input, scope, signal);
   if (!Array.isArray(result.items)) throw new GraphInvalidExtractionError('invalid_schema');
-  const items: SemanticItem[] = [];
+  const grounded = (raw: unknown) => {
+    if (typeof raw !== 'string') return undefined;
+    const evidence = raw.trim();
+    return /[\p{L}\p{N}]/u.test(evidence) && Array.from(evidence).length <= maxExcerptChars
+      && value.includes(evidence) && sections.some(section => section.includes(evidence)) ? evidence : undefined;
+  };
+  const entries: {item: SemanticItem; extras: unknown[]}[] = [];
   for (const raw of result.items) {
-    if (!raw || typeof raw.text !== 'string' || typeof raw.evidence !== 'string') continue;
-    const text = raw.text.trim(), evidence = raw.evidence.trim();
-    if (!/[\p{L}\p{N}]/u.test(text) || text.length > 256 || !/[\p{L}\p{N}]/u.test(evidence)
-      || Array.from(evidence).length > maxExcerptChars || !value.includes(evidence)
-      || !sections.some(section => section.includes(evidence)) || items.some(item => item.text === text)) continue;
-    items.push({text, evidence});
-    if (items.length === 3) break;
+    if (!raw || typeof raw.text !== 'string') continue;
+    const text = raw.text.trim(), evidence = grounded(raw.evidence);
+    if (!/[\p{L}\p{N}]/u.test(text) || text.length > 256 || !evidence
+      || entries.some(entry => entry.item.text === text)) continue;
+    entries.push({item: {text, evidence}, extras: Array.isArray(raw.extraEvidence) ? raw.extraEvidence : []});
+    if (entries.length === 3) break;
   }
+  const seen = new Set(entries.map(entry => entry.item.evidence));
+  let remaining = 5 - entries.length;
+  const items = entries.map(({item, extras}) => {
+    const extraEvidence: string[] = [];
+    for (const raw of extras) {
+      if (!remaining) break;
+      const evidence = grounded(raw);
+      if (!evidence || seen.has(evidence)) continue;
+      seen.add(evidence);
+      extraEvidence.push(evidence);
+      remaining -= 1;
+    }
+    return {...item, ...(extraEvidence.length ? {extraEvidence} : {})};
+  });
   if (!items.length && result.items.length) throw new GraphInvalidExtractionError('no_valid_evidence');
   return items;
 }
