@@ -652,7 +652,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await recall()).results).toEqual([]);
 
    // Both entry points arriving before parsing share the pending task too.
-   const shortText='# 合同\n付款条件：验收合格。\n';
+   // Short by code points, but more than 20,000 UTF-16 units and 64 indexed slices.
+   const shortText='# 合同\n付款条件：验收合格。\n' +
+    Array.from({length:70},(_,n)=>'\n## 条款 '+(n+1)+'\n'+ '😀'.repeat(150)+'\n').join('');
    const shortResource=await upload('agreement.txt',Buffer.from(shortText));
    const draft2={threadId:randomUUID(),messageId:randomUUID(),resourceId:shortResource};
    const [file,pending]=await Promise.all([
@@ -662,7 +664,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await versionTasks()).rows).toHaveLength(2);
    expect(await s.run(await s.attempt(pending.taskId!),engine)).toBeUndefined();
    await chat.commit(s.scope,{...draft2,attachments:[{resourceId:shortResource}]});
-   expect(await chat.read(s.scope,{...draft2,mode:'full'})).toMatchObject({text:shortText,truncated:false});
+   expect(await chat.read(s.scope,{...draft2,mode:'full'})).toMatchObject({
+    text:shortText,startOffset:0,endOffset:shortText.length,nextOffset:null,truncated:false,
+   });
    const saved=await assets.getContentAsset(s.scope,file.contentAssetId);
    expect(saved.contentStatus).toBe('ready');
    expect(saved.parts.raw?.contentMarkdown).toBe(shortText);

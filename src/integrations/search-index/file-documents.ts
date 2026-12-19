@@ -101,15 +101,6 @@ export class ManticoreFileDocuments {
     });
   }
 
-  async shortBody(document: DocumentIdentity, expectedHash: string, signal?: AbortSignal) {
-    const results = await this.hits(shortFileTable, this.condition(document), 2,
-      ['document_id','user_id','content_hash','body'], undefined, signal);
-    const row = results[0]?.source;
-    if (results.length !== 1 || row?.document_id !== document.id || row.user_id !== document.user_id
-      || row.content_hash !== expectedHash || typeof row.body !== 'string' || digest(row.body) !== expectedHash) throw invalid();
-    return row.body;
-  }
-
   async range(document: DocumentIdentity, start: number, end: number, signal?: AbortSignal) {
     const pieces: string[] = [];
     let cursor = start, after = -1;

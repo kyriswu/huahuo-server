@@ -499,8 +499,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
      ON d.id=p.file_document_id WHERE p.content_asset_id=$1 AND p.part='raw'`,[id])).rows[0];
    expect(document.content_markdown).toBe('');
    expect(document.summary_markdown).toContain('原文位置');
-   expect(await store.shortBody(document,document.content_sha256)).toBe(raw);
    expect(await store.range(document,0,raw.length)).toBe(raw);
+   expect(await service.readForChat(scope,id,{mode:'full'})).toMatchObject({
+    text:raw,startOffset:0,endOffset:raw.length,nextOffset:null,truncated:false,
+   });
    expect((await root.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[id])).rowCount).toBe(0);
    const receipt=(await root.query('SELECT response_cipher FROM api_idempotency WHERE scope=$1 AND key=$2',[scope.userId,key])).rows[0];
    const cached=unseal<{parts:{raw:{contentMarkdown:string}};fileDocumentReceipt:string}>(receipt.response_cipher,fileConfig.appTokenSecret!);

@@ -1,80 +1,40 @@
 {
   "version": 1,
-  "id": "20261219-shared-file-documents",
-  "baseRevision": "83847bfd935265b6010a1cd979cac7c9187e5794",
+  "id": "20261219-file-chunk-reads",
+  "baseRevision": "da77567addd54d784fde3b05668419b245e35798",
   "services": [
     "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
-    "migrations": [
-      "0065_shared_file_documents.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261219-shared-file-documents/verify-db.sql",
+    "migrations": [],
+    "verifySql": "scripts/release/changes/20261219-file-chunk-reads/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "新增共享文档元数据和引用列，用户确认本次基于新上传文件验收，无历史数据回填。"
-    },
-    "compatibilityEvidence": {
-      "test": "tests/integration/document-extraction.test.ts"
-    },
-    "preflightSql": "scripts/release/changes/20261219-shared-file-documents/preflight-db.sql"
+      "reason": "文件全文改为从已有的分片核心范围重建。PG 元数据及 Manticore 表结构未发生变化。"
+    }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "MANTICORE_URL",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      },
-      {
-        "key": "MANTICORE_TOKEN",
-        "operation": "add",
-        "roles": [
-          "api-server",
-          "worker"
-        ],
-        "required": true,
-        "hasDefault": false
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "src/config/config.ts",
-      "deploy/k8s/config/api.env.example",
-      "deploy/k8s/config/worker.env.example"
-    ],
-    "verifyFile": "scripts/release/changes/20261219-shared-file-documents/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
-  "dependencies": [
-    {
-      "name": "manticore",
-      "checkFile": "scripts/release/changes/20261219-shared-file-documents/verify-external.mjs"
-    }
-  ],
+  "dependencies": [],
   "backfill": {
     "required": false,
     "reference": null
   },
   "compatibility": {
-    "database": false,
-    "api": false,
-    "tasks": false,
+    "database": true,
+    "api": true,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "文件资产和文档附件统一经 file-document.parse 任务解析及写入 Manticore。新正文引用、新任务类型和内部读取回执需要协调 Agent 与 Server 更新。旧资产数据不纳入本次验证。",
-    "steps": "先发布向后兼容的 Agent。测试环境完成 Manticore 两张表及 API、Worker 表级读写令牌配置，确认独立写入暂停及旧业务任务结束。执行标准维护发布，更新四个数据库角色。使用合成文件验证一次解析、多处引用、摘要、全文分页和关键词召回。",
-    "recovery": "PG 迁移保留。Manticore 已确认正文作为文件版本内容，故恢复使用支持该版本的新代码及配置。优先向前修复，避免旧版将外部正文视为空文本。"
+    "mode": "automatic",
+    "impact": "API 与 Worker 的文件详情、聊天读取及正文处理统一从现有分片恢复原文。旧读写实例在本期滚动过程中仍可用现有短文表。",
+    "steps": "先更新 Worker、API，验证跨语义边界、重叠、UTF-16 和多批次的完整原文恢复。所有读取实例退出旧镜像后再停止短文重复写入。",
+    "recovery": "本期仍保留短文写入权限及兼容写入，可以按标准流程向前修复。"
   },
   "smoke": "authenticated"
 }
