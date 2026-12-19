@@ -29,7 +29,7 @@ export const settings:SettingDefinition[]=[
  {key:'rag.embeddingMaxRetries',category:'rag',label:'Embedding 索引重试次数',description:'单批索引的额外尝试上限；查询保持现有不自动重试约定。',type:'number',min:0,max:5,default:2,effect:'新索引构建快照'},
  {key:'rag.rerankTimeoutMs',category:'rag',label:'重排请求超时（毫秒）',description:'已配置重排服务时使用的 HTTP 执行时限。',type:'number',min:1000,max:600000,default:30000,effect:'后续查询'},
  {key:'rag.contentAssetRerankBudgetMs',category:'rag',label:'资产重排等待预算（毫秒）',description:'超出预算沿用已授权召回顺序，不把等待预算当作服务调用超时。',type:'number',min:1,max:30000,default:200,effect:'后续资产查询'},
- {key:'rag.plainTextMaxChars',category:'rag',label:'手动正文字符上限',description:'手动文本和资产正文索引的字符数上限。',type:'number',min:1,max:5000000,default:50000,effect:'新执行批次'},
+ {key:'rag.plainTextMaxChars',category:'rag',label:'手动正文字符上限',description:'手动文本和常规资产正文索引的字符数上限，导入文档按资产正文技术上限入库。',type:'number',min:1,max:5000000,default:50000,effect:'新执行批次'},
  {key:'tasks.maxAttempts',category:'tasks',label:'自动执行次数上限',description:'包含首次执行；只应用到新建任务。',type:'number',min:1,max:9,default:3,effect:'新建任务'},
  {key:'tasks.retryBaseMs',category:'tasks',label:'重试基础间隔（毫秒）',description:'指数退避并保留抖动，未知外部结果不自动重提交。',type:'number',min:100,max:60000,default:1000,effect:'新执行批次'},
  {key:'tasks.retryMaxMs',category:'tasks',label:'重试最大间隔（毫秒）',description:'必须不小于基础间隔。',type:'number',min:100,max:3600000,default:60000,effect:'新执行批次'},

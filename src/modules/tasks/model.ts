@@ -44,12 +44,13 @@ export const linkExtractionKind = 'content-asset.link-extract';
 export const initialOutlineKind = 'content-asset.initial-outline';
 export const initialOutlineReference = (assetId: string, rawRevision: string) => `initial-outline:${assetId}:${rawRevision}`;
 export const extractOriginalKind = 'content-asset.extract-original';
+export const fileDocumentParseKind = 'file-document.parse';
 export const linkOutlineKind = 'content-asset.link-outline';
 export const linkOutlineReference = (assetId: string, rawRevision: string) => `link-outline:${assetId}:${rawRevision}`;
 export const insightKind = 'content-asset.insight';
 export const positioningKind = 'basic-positioning.analyze';
 // Keep retired tag jobs visible in their owner’s task history.
-export const accountAssetTaskKinds = [positioningKind,enrollmentKind,initialOutlineKind,extractOriginalKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
+export const accountAssetTaskKinds = [positioningKind,enrollmentKind,initialOutlineKind,extractOriginalKind,fileDocumentParseKind,insightKind,linkOutlineKind,linkExtractionKind,'content-asset.tag-extract','kb.content-asset-index','kb.content-asset-cleanup',funAsrTaskKind,videoPreparationKind,'content-asset.recording-outline'];
 export function taskDto(t:TaskRow) {
  return {taskId:t.id,taskType:t.kind,state:t.state,...(accountAssetTaskKinds.includes(t.kind)?{}:{workspaceId:t.workspace_id}),version:t.version,
   attempt:t.attempt_no-t.resume_count,resultId:t.result_id,createdAt:t.created_at.toISOString(),updatedAt:t.updated_at.toISOString(),

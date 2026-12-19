@@ -22,16 +22,16 @@ function lastStartMs(queueMs: readonly number[], slotsMs: number[]): number {
 
 export function elasticNodeDecision(input: {
   queueMs: readonly number[];
-  primarySlotsMs: readonly number[];
+  currentSlotsMs: readonly number[];
   concurrency: number;
   startupEstimateMs: number;
   minimumSavingsMs: number;
-  // Time the oldest waiting document has spent behind a ready, full primary.
+  // Time the oldest waiting document has spent behind the ready, full pool.
   oldestWaitMs: number;
 }) {
-  const withoutNodeMs = lastStartMs(input.queueMs, [...input.primarySlotsMs]);
+  const withoutNodeMs = lastStartMs(input.queueMs, [...input.currentSlotsMs]);
   const withNodeMs = lastStartMs(input.queueMs, [
-    ...input.primarySlotsMs, ...Array<number>(input.concurrency).fill(input.startupEstimateMs),
+    ...input.currentSlotsMs, ...Array<number>(input.concurrency).fill(input.startupEstimateMs),
   ]);
   const savingsMs = withoutNodeMs - withNodeMs;
   const waited = input.oldestWaitMs >= input.startupEstimateMs;

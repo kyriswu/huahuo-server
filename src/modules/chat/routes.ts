@@ -107,3 +107,21 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
       .header('X-Accel-Buffering','no').send(Readable.from(events(service,scope,id,Number(after),signal)));
   });
 }
+
+const recordHuoxBody = Type.Object({
+  conversationId:Id, title:Type.String({maxLength:48}), messageAt:Type.String({format:'date-time'}),
+}, Strict);
+
+export function registerInternalChatConversationRoutes(app: FastifyInstance, service: Pick<ChatService, 'recordHuoxMessage'>) {
+  app.post<{Body:Static<typeof recordHuoxBody>}>('/chat/conversations/record', {
+    config:{internalApi:{auth:'trusted-scope',runtimeSettings:true}},
+    preValidation:async req=>{
+      if (typeof req.body?.title !== 'string' || typeof req.body?.messageAt !== 'string')
+        throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
+    },
+    schema:{body:recordHuoxBody,response:{200:envelope({conversationId:Id}),...errors}},
+  },async req=>{
+    if (!req.authScope) throw new DomainError(401, 'UNAUTHORIZED');
+    return success(await service.recordHuoxMessage(req.authScope,req.body),req.id);
+  });
+}

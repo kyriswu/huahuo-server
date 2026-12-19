@@ -1,0 +1,2 @@
+# Test ACK Zilliz gRPC endpoint.
+in01-563c09ae1c6e719.ali-cn-beijing.vectordb.zilliz.com.cn 19530

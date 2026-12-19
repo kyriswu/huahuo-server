@@ -19,7 +19,7 @@ import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
-import { registerContentAssetRoutes } from '../modules/content-assets/routes.js';
+import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
 import { InsightExecutor } from '../modules/content-assets/insight-executor.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
@@ -32,6 +32,7 @@ import { RagImageLinks } from '../modules/rag/image-links.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {DocumentCallbacks} from '../modules/ingestion/document-callbacks.js';
 import { registerInternalRoutes } from '../http/internal-routes.js';
+import { ChatAttachments } from '../modules/chat/attachments.js';
 import { registerPublicApi } from '../http/public-api.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
@@ -72,6 +73,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
+   // Graph admission happens before checkout and uses only startup settings.
+   // The route still validates the current account and session in PostgreSQL.
+   if (path === assetGraphPath) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -115,7 +119,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
- registerChatRoutes(app, new ChatService(pool,options.config.appTokenSecret!,resourceClaims));
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
+ registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
  const imageLinks=new RagImageLinks(pool,options.config,storageService);
  const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
@@ -137,10 +142,11 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    options.config.storageDriver === 'aliyun-oss' ? voiceprint?.consentVersion : undefined,
    voiceprint?.asrEnabled ? voice?.matching : undefined));
  if (voice) app.addHook('onClose', async () => voice.store.close());
- const jev=createJevService(pool,options.config,dependencies,app.log,options.jevFetch);
+ const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
- registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,
-  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled), secret: funAsr.callbackSecret } } : {}),
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
+  chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
+  ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
@@ -148,12 +154,12 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
    app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
  app.addHook('onClose',async()=>insight.drain());
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool), agent);
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
  const appConfigs = new AppConfigs(pool, options.config);
  registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, appConfigs));
  registerAuthenticatedConfig(app, appConfigs.templates);
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);return app;
 }

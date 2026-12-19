@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { migrate } from '../../src/db/migrate.js';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
@@ -17,41 +17,42 @@ import { loadTestConfig } from '../sms-fixture.js';
 import { MockOssStorageAdapter, testOssConfig } from '../support/oss-upload.js';
 import { insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
-const database = process.env.TEST_DATABASE_MIGRATION_URL;
-if (!database || !new URL(database).pathname.startsWith('/huahuo_test_')) throw new Error('ISOLATED_TEST_DB_REQUIRED');
+const databases=isolatedDatabaseFixture('video');
+let database:ReturnType<typeof databases.open>;
 const env = { ...process.env, ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent',
   APP_TOKEN_SECRET:'video-preparation-test-fixture-secret', APP_PUBLIC_BASE_URL:'http://127.0.0.1:3000',
   STORAGE_DRIVER:'aliyun-oss', STORAGE_ALIYUN_OSS_BUCKET:testOssConfig.bucket, STORAGE_ALIYUN_OSS_ENDPOINT:testOssConfig.endpoint,
   FUNASR_COMPUTE_PROVIDER:'fixed', FUNASR_COMPUTE_FIXED_BASE_URL:'http://127.0.0.1:12090',
   BILLING_MODE:'development', FUNASR_TASK_CREDITS:'1',
   FUNASR_API_TOKEN:'test-token', FUNASR_COMPUTE_CALLBACK_ORIGIN:'http://127.0.0.1:3000', FUNASR_CALLBACK_SECRET:'video-callback-fixture-'.repeat(2) };
-const migrateConfig = loadTestConfig('migrate',{...env,DATABASE_URL:database});
-const apiConfig = loadTestConfig('api-server',{...env,DATABASE_URL:process.env.TEST_DATABASE_API_URL});
-const config = loadTestConfig('worker',{...env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,DATABASE_POOL_MAX:'1'});
-const root = poolFor(migrateConfig), api = poolFor(apiConfig), worker = poolFor(config);
-const scheduling = poolFor(loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL}));
-const scheduler = createTaskScheduler(scheduling,{ publish: async () => {} });
-const assets = new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
-const tasks = new TaskService(api,env.APP_TOKEN_SECRET);
-const createdAssetIds: string[] = [];
-let directory: string, storage: MockOssStorageAdapter;
-beforeAll(async () => {
-  await migrate(migrateConfig);
-  directory = await mkdtemp(join(tmpdir(),'video-preparation-test-'));
-  storage = new MockOssStorageAdapter(directory);
-});
-afterAll(async () => {
-  try {
-    // These fixtures stop after creating their ASR child. Keep the shared test queue clean.
-    if (createdAssetIds.length) await root.query(`WITH cancelled AS (
-      UPDATE tasks t SET state='cancelled',cancel_requested_at=now() FROM funasr_jobs j
-      WHERE t.id=j.task_id AND t.state='queued' AND j.asset_id=ANY($1::uuid[]) RETURNING t.id
-    ) UPDATE funasr_jobs j SET finished_at=now() FROM cancelled WHERE j.task_id=cancelled.id`,[createdAssetIds]);
-  } finally {
-    await Promise.all([root.end(),api.end(),worker.end(),scheduling.end()]);
-    if (directory) await rm(directory,{recursive:true,force:true});
+let config:ReturnType<typeof loadTestConfig>;
+let root:ReturnType<typeof poolFor>,api:ReturnType<typeof poolFor>,worker:ReturnType<typeof poolFor>,scheduling:ReturnType<typeof poolFor>;
+let scheduler:ReturnType<typeof createTaskScheduler>,assets:ContentAssetService,tasks:TaskService;
+let directory:string|undefined,storage:MockOssStorageAdapter;
+beforeAll(()=>databases.prepare(),30_000);
+beforeEach(async()=>{
+  database=databases.open();
+  const apiConfig=loadTestConfig('api-server',{...env,DATABASE_URL:database.url('API')});
+  config=loadTestConfig('worker',{...env,DATABASE_URL:database.url('WORKER'),DATABASE_POOL_MAX:'1'});
+  root=poolFor(loadTestConfig('migrate',{DATABASE_URL:database.url('MIGRATION')}));
+  api=poolFor(apiConfig);
+  worker=poolFor(config);
+  scheduling=poolFor(loadTestConfig('scheduler',{...env,DATABASE_URL:database.url('SCHEDULER')}));
+  scheduler=createTaskScheduler(scheduling,{publish:async()=>{}});
+  assets=new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig);
+  tasks=new TaskService(api,env.APP_TOKEN_SECRET);
+  directory=await mkdtemp(join(tmpdir(),'video-preparation-test-'));
+  storage=new MockOssStorageAdapter(directory);
+},15_000);
+afterEach(async()=>{
+  try{
+    await Promise.all([root?.end(),api?.end(),worker?.end(),scheduling?.end()]);
+  }finally{
+    try{if(directory)await rm(directory,{recursive:true,force:true});}
+    finally{directory=undefined;database?.close();}
   }
-});
+},20_000);
+afterAll(()=>databases.close(),15_000);
 
 async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config.storageQuotaBytes, leaseMs = 60000) {
   const userId = await insertFixtureUser(root), scope = {userId,sessionId:randomUUID(),traceId:randomUUID()};
@@ -62,12 +63,15 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,'sample.mp4','video/mp4',5,$1,$3,'aliyun-oss',$4,'ready')`,[id,userId,source.version,testOssConfig.bucket]);
   const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{videoResourceId:id},randomUUID());
-  createdAssetIds.push(contentAssetId);
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
   const engine = createTestTaskEngine(worker, leaseMs, { video: video });
-  const claim = async () => (await engine.claim(taskId,randomUUID()))!;
-  const expire = () => root.query("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=$1",[taskId]);
+  const claim = () => vi.waitFor(async()=>{
+    const attempt=await engine.claim(taskId,randomUUID());
+    expect(attempt).not.toBeNull();
+    return attempt!;
+  },{timeout:5000,interval:50});
+  const expire = () => root.query("UPDATE tasks SET lease_until='1900-01-01' WHERE id=$1",[taskId]);
   const task = async () => (await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[taskId])).rows[0];
   const asr = async () => (await root.query('SELECT resource_id FROM funasr_jobs WHERE asset_id=$1',[contentAssetId])).rows;
   return {scope,contentAssetId,taskId,output,video,engine,claim,expire,task,asr};
@@ -84,7 +88,7 @@ function barrier() {
 }
 
 it('renews during a long WAV PUT with a single worker database connection', async () => {
-  const f = await fixture(prepareAudio,config.storageQuotaBytes,1000);
+  const f = await fixture(prepareAudio,config.storageQuotaBytes,9000);
   const started = barrier(), resume = barrier();
   const write = storage.putFile.bind(storage);
   const put = vi.spyOn(storage,'putFile').mockImplementationOnce(async (...args) => {
@@ -95,8 +99,8 @@ it('renews during a long WAV PUT with a single worker database connection', asyn
   const attempt = await f.claim(), execution = f.engine.execute(attempt);
   try {
     await started.wait;
-    for (let beat = 0; beat < 4; beat++) {
-      await delay(350);
+    for (let beat = 0; beat < 5; beat++) {
+      await delay(2000);
       expect(await f.engine.heartbeat(attempt)).toBe(true);
     }
   } finally {
@@ -105,7 +109,7 @@ it('renews during a long WAV PUT with a single worker database connection', asyn
   }
   expect(await execution).toBe(true);
   expect(await f.asr()).toEqual([{resource_id:f.output}]);
-});
+},20_000);
 
 it('atomically records permanent extractor failure without a generated file or ASR task', async () => {
   const f = await fixture(async () => { throw new Error('AUDIO_EXTRACTION_FAILED'); });
@@ -156,7 +160,7 @@ it('rolls back registration at quota exhaustion and only deletes the verified or
   expect(await f.video.cleanUnregisteredAudio(10)).toContain(f.taskId);
   expect((await storage.head(f.output)).version).toBe(own.version);
   storage.setHeadMetadata(f.output,{uploadSessionId:own.uploadSessionId});
-  await root.query('UPDATE video_transcription_jobs SET cleanup_after=now() WHERE task_id=$1',[f.taskId]);
+  await root.query("UPDATE video_transcription_jobs SET cleanup_after='1900-01-01' WHERE task_id=$1",[f.taskId]);
   expect(await f.video.cleanUnregisteredAudio(10)).toEqual([]);
   await expect(storage.head(f.output)).rejects.toMatchObject({code:'NoSuchKey'});
 });
@@ -171,7 +175,7 @@ it('rechecks an uncertain PUT for seven days and retires the missing object with
     expect((await root.query('SELECT cleanup_after>now() AS scheduled FROM video_transcription_jobs WHERE task_id=$1',
       [f.taskId])).rows[0].scheduled).toBe(true);
     await root.query("UPDATE tasks SET updated_at=now()-interval '8 days' WHERE id=$1",[f.taskId]);
-    await root.query('UPDATE video_transcription_jobs SET cleanup_after=now() WHERE task_id=$1',[f.taskId]);
+    await root.query("UPDATE video_transcription_jobs SET cleanup_after='1900-01-01' WHERE task_id=$1",[f.taskId]);
     expect(await f.video.cleanUnregisteredAudio(10)).toEqual([]);
     expect((await root.query('SELECT cleanup_after FROM video_transcription_jobs WHERE task_id=$1',[f.taskId])).rows[0].cleanup_after).toBeNull();
     expect(remove).not.toHaveBeenCalled();

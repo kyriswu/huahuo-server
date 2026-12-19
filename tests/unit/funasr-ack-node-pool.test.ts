@@ -94,6 +94,20 @@ describe('ACK CPU node pool control', () => {
     expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
   });
 
+  it('allows the configured document pool to reach five nodes without relaxing the default audio cap', async () => {
+    const { url, requests } = await mockAck(request => request.method === 'GET'
+      ? { body: pool(4, 4) }
+      : { body: { nodepool_id: nodePoolId } });
+    const document = new AliyunAckNodePool({ ...connection, maxNodes: 5 }, url);
+    await expect(document.describe()).resolves.toMatchObject({ desiredSize: 4, totalNodes: 4 });
+    await expect(document.setDesiredSize(5)).resolves.toBeUndefined();
+    await expect(document.setDesiredSize(6 as AckNodePoolSize)).rejects.toMatchObject({ code: 'FUNASR_ACK_SIZE_INVALID' });
+    const audio = new AliyunAckNodePool(connection, url);
+    await expect(audio.setDesiredSize(5)).rejects.toMatchObject({ code: 'FUNASR_ACK_SIZE_INVALID' });
+    expect(requests.filter(request => request.method === 'PUT').map(request => request.body))
+      .toEqual([{ scaling_group: { desired_size: 5 } }]);
+  });
+
   it.each([200, 202, 204])('accepts an empty successful resize response (HTTP %s)', async status => {
     const { url, requests } = await mockAck(request => request.method === 'GET' ? { body: pool() }
       : { status, body: undefined });

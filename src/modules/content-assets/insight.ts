@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
 import type pg from 'pg';
+import type { AppConfig } from '../../config/config.js';
+import { filePartBody } from '../file-documents/repository.js';
 import { kbImages } from '../../lib/kb-images.js';
 import { resolveTraceId } from '../../lib/trace.js';
 import { MaxSourceChars } from '../ai-templates/model.js';
@@ -60,7 +62,7 @@ async function lockedAsset(tx: pg.PoolClient, userId: string, id: string) {
   return asset;
 }
 
-async function source(tx: pg.PoolClient, userId: string, id: string, asset: Awaited<ReturnType<typeof lockedAsset>>) {
+async function source(tx: pg.PoolClient, userId: string, id: string, asset: Awaited<ReturnType<typeof lockedAsset>>,config?:AppConfig) {
   if (asset.processing_status !== 'ready') throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
   const target = (await tx.query<{ part_revision_id: string; content_markdown: string }>(
     "SELECT part_revision_id,content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
@@ -75,11 +77,11 @@ async function source(tx: pg.PoolClient, userId: string, id: string, asset: Awai
     sourceRevision = ref.transcriptionId;
     ({ text, contentRevision } = await readAudioTranscriptText(tx, ref));
   } else {
-    const raw = (await tx.query<{ part_revision_id: string; content_markdown: string }>(
-      "SELECT part_revision_id,content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0];
+    const raw = (await tx.query<{ part_revision_id:string; content_markdown:string;file_document_id:string|null }>(
+      "SELECT part_revision_id,content_markdown,file_document_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0];
     if (!raw) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
     sourceRevision = raw.part_revision_id;
-    text = readableText(raw.content_markdown);
+    text = readableText(await filePartBody(tx,config,userId,raw));
   }
   if (text.length > MaxSourceChars || !/[\p{L}\p{N}]/u.test(text)) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
   const input: InsightInput = { assetId: id, title: asset.title, sourceRevision, contentRevision, targetRevision: target?.part_revision_id ?? null };
@@ -90,9 +92,9 @@ function sameSource(a: InsightInput, b: InsightInput) {
   return a.sourceRevision === b.sourceRevision && a.contentRevision === b.contentRevision;
 }
 
-export async function checkInsightInput(tx: pg.PoolClient, userId: string, input: InsightInput) {
+export async function checkInsightInput(tx: pg.PoolClient, userId: string, input: InsightInput,config?:AppConfig) {
   const asset = await lockedAsset(tx, userId, input.assetId);
-  const current = await source(tx, userId, input.assetId, asset);
+  const current = await source(tx, userId, input.assetId, asset,config);
   if (!sameSource(current.input, input)) throw new DomainError(409, 'AI_TEMPLATE_SOURCE_CHANGED');
   if (current.input.targetRevision !== input.targetRevision) throw new DomainError(409, 'INSIGHT_TARGET_CHANGED');
   return current.text;
@@ -123,9 +125,9 @@ export async function readInsightInput(tx: pg.PoolClient, userId: string, taskId
   return JSON.parse(row.body) as InsightInput;
 }
 
-export async function assertInsightRetry(tx: pg.PoolClient, task: TaskRow) {
+export async function assertInsightRetry(tx: pg.PoolClient, task: TaskRow,config?:AppConfig) {
   const input = await readInsightInput(tx, task.user_id!, task.id);
-  await checkInsightInput(tx, task.user_id!, input);
+  await checkInsightInput(tx, task.user_id!, input,config);
   const { result } = await readInsightStatus(tx, task.user_id!, input.assetId, false);
   if (result.insightStatus !== 'failed' || result.taskId !== task.id) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
 }
@@ -151,7 +153,7 @@ export async function canRetryUnknownInsight(tx: pg.PoolClient, task: TaskRow) {
   return Boolean(eligible);
 }
 
-export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string, executor: InsightExecutor): Promise<InsightStatus> {
+export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string, executor: InsightExecutor,config?:AppConfig): Promise<InsightStatus> {
   const asset = await lockedAsset(tx, scope.userId, id);
   const target = (await tx.query<{ content_markdown: string }>(
     "SELECT content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
@@ -159,7 +161,7 @@ export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string
   if (result.insightStatus === 'succeeded' || result.insightStatus === 'processing') return result;
   // Recover a potentially dispatched request only via an explicit retry of its task.
   if (row?.error_code === insightOutcomeUnknown) return result;
-  const { input } = await source(tx, scope.userId, id, asset);
+  const { input } = await source(tx, scope.userId, id, asset,config);
   if (row?.id && row.state === 'failed' && (row.retryable || row.attempt_no >= 9)) {
     const previous = await readInsightInput(tx, scope.userId, row.id);
     if (sameSource(previous, input) && previous.targetRevision === input.targetRevision) return result;

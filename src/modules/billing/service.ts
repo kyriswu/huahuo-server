@@ -2,7 +2,7 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../../config/config.js';
 import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
-import { lockCreditReservationTx, releaseCreditReservationTx } from './reservations.js';
+import { lockCreditReservationTx, releaseCreditReservationTx, reservationLotsTx, type TaskOwner } from './reservations.js';
 import { type AccountMembership, lockMembershipTx, membershipRow, requireMembershipUser } from '../membership/account.js';
 import { funAsrTaskKind, linkExtractionKind } from '../tasks/model.js';
 
@@ -11,7 +11,6 @@ const asBig = (v: unknown) => BigInt(String(v ?? 0));
 const asJson = (v: bigint) => { if (v > MAX_SAFE) throw new DomainError(409, 'BILLING_AMOUNT_TOO_LARGE'); return Number(v); };
 const iso = (v: Date | string | null | undefined) => v ? new Date(v).toISOString() : null;
 const dateIso = (v: Date | string) => v instanceof Date ? v.toISOString() : new Date(`${v}T00:00:00.000Z`).toISOString();
-const monthStart = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 const dateOnly = (d: Date) => d.toISOString().slice(0, 10);
 const nextMonth = (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1));
 
@@ -32,6 +31,9 @@ export class BillingService {
    if(!task)throw new DomainError(404,'TASK_NOT_FOUND');
    if(task.workspace_id===null && !(await tx.query(`SELECT 1 FROM funasr_jobs j WHERE j.task_id=$1 AND (
      EXISTS (SELECT 1 FROM content_assets a WHERE a.content_asset_id=j.asset_id AND a.user_id=$2 AND a.state='active')
+     OR EXISTS (SELECT 1 FROM chat_attachment_contents c JOIN resources r USING(user_id,resource_id,object_version)
+       WHERE j.chat_media_kind IS NOT NULL AND c.task_id=j.task_id AND c.resource_id=j.resource_id
+         AND c.user_id=$2 AND r.status='ready' AND r.reference_count>0)
      OR EXISTS (SELECT 1 FROM link_media_parts p JOIN tasks parent ON parent.id=p.link_task_id
        WHERE p.asr_task_id=j.task_id AND p.link_task_id=j.link_task_id AND p.resource_id=j.resource_id
          AND parent.user_id=$2 AND parent.kind=$3 AND parent.cancel_requested_at IS NULL
@@ -52,19 +54,21 @@ export class BillingService {
   }
  }
  private async policy(tx: pg.PoolClient) {
-  const r = await tx.query('SELECT policy_version,mode,monthly_credit_limit,currency FROM billing_policies WHERE policy_version=$1', [this.config.billingPolicyVersion]);
+  const r = await tx.query(`SELECT policy_version,mode,monthly_credit_limit,currency,
+    to_char(now() AT TIME ZONE 'UTC','YYYY-MM-01') AS period_start
+    FROM billing_policies WHERE policy_version=$1`, [this.config.billingPolicyVersion]);
   if (!r.rows[0] || (this.config.billingMode === 'live' && r.rows[0].mode !== 'live') || (this.config.billingMode === 'development' && r.rows[0].mode !== 'development')) throw new DomainError(503, 'BILLING_POLICY_UNAVAILABLE');
-  return r.rows[0] as {policy_version:string; mode:string; monthly_credit_limit:string; currency:string};
+  return r.rows[0] as {policy_version:string; mode:string; monthly_credit_limit:string; currency:string; period_start:string};
  }
  async ensureAccountTx(tx: pg.PoolClient, userId: string) {
   await requireMembershipUser(tx,userId);
   const policy = await this.policy(tx);
   await lockMembershipTx(tx,userId,policy.policy_version);
-  const start = monthStart(), end = nextMonth(start), key = `${userId}:${policy.policy_version}:${dateOnly(start)}`;
+  const start = new Date(policy.period_start + 'T00:00:00Z'), end = nextMonth(start), key = `${userId}:${policy.policy_version}:${dateOnly(start)}`;
   // The account row serializes grants. A policy switch must not grant the same month twice.
   const granted=await tx.query("SELECT lot_id FROM credit_lots WHERE user_id=$1 AND lot_kind='monthly' AND period_start=$2 LIMIT 1",[userId,dateOnly(start)]);
   if(!granted.rowCount)await tx.query(`INSERT INTO credit_lots(lot_id,user_id,lot_kind,policy_version,period_start,period_end,expires_at,granted_credits,available_credits,source,grant_key)
-   VALUES($1,$2,'monthly',$3,$4,$5,$5::date,$6,$6,'development_fixture',$7) ON CONFLICT(grant_key) DO NOTHING`, [randomUUID(), userId, policy.policy_version, dateOnly(start), dateOnly(end), asBig(policy.monthly_credit_limit), key]);
+   VALUES($1,$2,'monthly',$3,$4,$5,($5::date::timestamp AT TIME ZONE 'UTC'),$6,$6,'development_fixture',$7) ON CONFLICT(grant_key) DO NOTHING`, [randomUUID(), userId, policy.policy_version, dateOnly(start), dateOnly(end), asBig(policy.monthly_credit_limit), key]);
   await tx.query(`INSERT INTO usage_periods(user_id,period_start,period_end,credit_limit) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,period_start) DO NOTHING`, [userId, dateOnly(start), dateOnly(end), asBig(policy.monthly_credit_limit)]);
   return policy;
  }
@@ -81,9 +85,9 @@ export class BillingService {
     VALUES($1,$2,$3,$4,$5,$6,$7,now()) ON CONFLICT(user_id) DO UPDATE SET level_code=EXCLUDED.level_code,status=EXCLUDED.status,policy_version=EXCLUDED.policy_version,source=EXCLUDED.source,expires_at=EXCLUDED.expires_at,updated_at=now()`,
     [randomUUID(), input.userId, level, status, policy.policy_version, input.source, input.expiresAt ?? null]);
    if (input.monthlyCredits !== undefined) {
-    const start = monthStart(), end = nextMonth(start);
+    const start = new Date(policy.period_start + 'T00:00:00Z'), end = nextMonth(start);
     await tx.query(`INSERT INTO credit_lots(lot_id,user_id,lot_kind,policy_version,period_start,period_end,expires_at,granted_credits,available_credits,source,grant_key)
-     VALUES($1,$2,'monthly',$3,$4,$5,$5::date,$6,$6,$7,$8) ON CONFLICT(grant_key) DO NOTHING`, [randomUUID(),input.userId,policy.policy_version,dateOnly(start),dateOnly(end),input.monthlyCredits,input.source,input.grantKey]);
+     VALUES($1,$2,'monthly',$3,$4,$5,($5::date::timestamp AT TIME ZONE 'UTC'),$6,$6,$7,$8) ON CONFLICT(grant_key) DO NOTHING`, [randomUUID(),input.userId,policy.policy_version,dateOnly(start),dateOnly(end),input.monthlyCredits,input.source,input.grantKey]);
    }
    const r = await tx.query('SELECT * FROM account_memberships WHERE user_id=$1', [input.userId]); return membershipRow(r.rows[0]);
   });
@@ -100,7 +104,7 @@ export class BillingService {
  async creditSummary(scope: Scope) { this.checkMode(); return transaction(this.pool, async tx => {
   await assertScope(tx,scope);
   const p=await this.ensureAccountTx(tx,scope.userId), m=(await tx.query('SELECT * FROM account_memberships WHERE user_id=$1',[scope.userId])).rows[0];
-  const start=dateOnly(monthStart()); const monthly=(await tx.query('SELECT * FROM credit_lots WHERE user_id=$1 AND lot_kind=\'monthly\' AND period_start=$2',[scope.userId,start])).rows[0];
+  const start=p.period_start; const monthly=(await tx.query('SELECT * FROM credit_lots WHERE user_id=$1 AND lot_kind=\'monthly\' AND period_start=$2',[scope.userId,start])).rows[0];
   const permanent=(await tx.query("SELECT coalesce(sum(available_credits),0)::text available,coalesce(sum(reserved_credits),0)::text reserved FROM credit_lots WHERE user_id=$1 AND lot_kind='permanent' AND (expires_at IS NULL OR expires_at>now())",[scope.userId])).rows[0];
   const uncovered=(await tx.query('SELECT coalesce(sum(uncovered_credits),0)::text n FROM usage_periods WHERE user_id=$1',[scope.userId])).rows[0].n;
   const monthlyCredit={policyVersion:p.policy_version,quotaCredits:asJson(asBig(p.monthly_credit_limit)),periodStart:dateIso(monthly.period_start),periodEnd:dateIso(monthly.period_end),availableCredits:asJson(asBig(monthly.available_credits)),reservedCredits:asJson(asBig(monthly.reserved_credits)),settledCredits:asJson(asBig(monthly.settled_credits)),expiresAt:iso(monthly.expires_at)};
@@ -109,16 +113,19 @@ export class BillingService {
  }); }
  async quotaSummary(scope: Scope) { this.checkMode(); return transaction(this.pool, async tx => {
   await assertScope(tx,scope);
-  await this.ensureAccountTx(tx,scope.userId); const b=await tx.query(`SELECT coalesce(sum(granted_credits),0)::text granted,coalesce(sum(settled_credits),0)::text settled,coalesce(sum(reserved_credits),0)::text reserved FROM credit_lots WHERE user_id=$1`,[scope.userId]); const row=b.rows[0];
+  const p=await this.ensureAccountTx(tx,scope.userId); const b=await tx.query(`SELECT coalesce(sum(granted_credits),0)::text granted,coalesce(sum(settled_credits),0)::text settled,coalesce(sum(reserved_credits),0)::text reserved FROM credit_lots WHERE user_id=$1`,[scope.userId]); const row=b.rows[0];
   const u=await tx.query("SELECT coalesce(sum(uncovered_credits),0)::text uncovered FROM usage_periods WHERE user_id=$1",[scope.userId]);
-  return {items:[{quotaType:'credits',limitAmount:asJson(asBig(row.granted)),usedAmount:asJson(asBig(row.settled)),reservedAmount:asJson(asBig(row.reserved)),adjustedAmount:0,remainingAmount:asJson(asBig(row.granted)-asBig(row.settled)-asBig(row.reserved)),uncoveredAmount:asJson(asBig(u.rows[0].uncovered)),periodStart:new Date(monthStart()).toISOString(),periodEnd:new Date(nextMonth(monthStart())).toISOString()}]};
+  return {items:[{quotaType:'credits',limitAmount:asJson(asBig(row.granted)),usedAmount:asJson(asBig(row.settled)),reservedAmount:asJson(asBig(row.reserved)),adjustedAmount:0,remainingAmount:asJson(asBig(row.granted)-asBig(row.settled)-asBig(row.reserved)),uncoveredAmount:asJson(asBig(u.rows[0].uncovered)),periodStart:new Date(p.period_start+'T00:00:00Z').toISOString(),periodEnd:nextMonth(new Date(p.period_start+'T00:00:00Z')).toISOString()}]};
  }); }
- async reserveCredits(input: ReserveInput) { this.checkMode(); return transaction(this.pool,async tx=>this.reserveCreditsTx(tx,input)); }
- async reserveCreditsTx(tx: pg.PoolClient, input: ReserveInput) { if(input.requestedCredits<=0n)throw new DomainError(400,'BILLING_AMOUNT_INVALID');
+ async reserveCredits(input: ReserveInput) { return transaction(this.pool,async tx=>this.reserveCreditsTx(tx,input)); }
+ async reserveCreditsTx(tx: pg.PoolClient, input: ReserveInput) { this.checkMode(); if(input.requestedCredits<=0n)throw new DomainError(400,'BILLING_AMOUNT_INVALID');
   const p=await this.ensureAccountTx(tx,input.userId); await this.requireReferences(tx,input.userId,input); const found=await tx.query('SELECT * FROM credit_reservations WHERE user_id=$1 AND reservation_key=$2 FOR UPDATE',[input.userId,input.reservationKey]);
   if(found.rows[0]) { const x=found.rows[0]; if(asBig(x.requested_credits)!==input.requestedCredits||x.task_id!==(input.taskId??null)||x.run_id!==(input.runId??null)) throw new DomainError(409,'RESERVATION_CONFLICT'); return this.reservationDto(x); }
   const uncovered=await tx.query('SELECT coalesce(sum(uncovered_credits),0)::text n FROM usage_periods WHERE user_id=$1',[input.userId]); if(asBig(uncovered.rows[0].n)>0n) throw new DomainError(409,'BILLING_UNCOVERED_CREDIT');
-  const lots=await tx.query(`SELECT * FROM credit_lots WHERE user_id=$1 AND available_credits>0 AND (expires_at IS NULL OR expires_at>now()) ORDER BY CASE lot_kind WHEN 'monthly' THEN 0 ELSE 1 END,created_at FOR UPDATE`,[input.userId]);
+  const lots=await tx.query(`WITH locked AS MATERIALIZED (
+    SELECT * FROM credit_lots WHERE user_id=$1 AND available_credits>0 AND (expires_at IS NULL OR expires_at>now())
+    ORDER BY lot_id FOR UPDATE
+   ) SELECT * FROM locked ORDER BY CASE lot_kind WHEN 'monthly' THEN 0 ELSE 1 END,created_at,lot_id`,[input.userId]);
   let left=input.requestedCredits; const allocations:{lot:Record<string, unknown>;credits:bigint}[]=[]; for(const lot of lots.rows as Record<string, unknown>[]){if(left<=0n)break;const n=asBig(lot.available_credits)<left?asBig(lot.available_credits):left;allocations.push({lot,credits:n});left-=n;}
   if(left>0n) throw new DomainError(409,'INSUFFICIENT_CREDITS');
   const rid=randomUUID(); const ttl=input.ttlMs??3600000; await tx.query(`INSERT INTO credit_reservations(reservation_id,user_id,task_id,run_id,reservation_key,policy_version,requested_credits,reserved_credits,status,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7,'reserved',now()+$8*interval '1 millisecond')`,[rid,input.userId,input.taskId??null,input.runId??null,input.reservationKey,p.policy_version,input.requestedCredits,ttl]);
@@ -136,11 +143,53 @@ export class BillingService {
   });
  }
  async commitReservation(id:string) { return transaction(this.pool,tx=>this.commitReservationTx(tx,id)); }
- async commitReservationTx(tx:pg.PoolClient,id:string) { const r=await tx.query('SELECT * FROM credit_reservations WHERE reservation_id=$1 FOR UPDATE',[id]);if(!r.rows[0])throw new DomainError(404,'RESERVATION_NOT_FOUND');const x=r.rows[0];if(x.status==='committed')return this.reservationDto(x);if(x.status!=='reserved')throw new DomainError(409,'RESERVATION_NOT_ACTIVE');const lots=await tx.query('SELECT * FROM credit_reservation_lots WHERE reservation_id=$1',[id]);for(const l of lots.rows){await tx.query('UPDATE credit_lots SET reserved_credits=reserved_credits-$1,settled_credits=settled_credits+$1 WHERE lot_id=$2',[l.credits,l.lot_id]);await tx.query("INSERT INTO credit_ledger_entries(entry_id,user_id,reservation_id,lot_id,entry_type,credits) VALUES($1,$2,$3,$4,'commit',$5)",[randomUUID(),x.user_id,id,l.lot_id,l.credits]);}await tx.query("UPDATE credit_reservations SET status='committed',updated_at=now() WHERE reservation_id=$1",[id]);await tx.query('UPDATE usage_periods SET settled_credits=settled_credits+$1 WHERE user_id=$2 AND period_start=date_trunc(\'month\',now())::date',[x.reserved_credits,x.user_id]);return {reservationId:id,status:'committed',reservedCredits:asJson(asBig(x.reserved_credits))}; }
+ async commitReservationTx(tx:pg.PoolClient,id:string,expectedTask?:TaskOwner) {
+  const x=await lockCreditReservationTx(tx,id,expectedTask);
+  if(x.status==='committed')return this.reservationDto(x);
+  if(x.status!=='reserved')throw new DomainError(409,'RESERVATION_NOT_ACTIVE');
+  const lots=await reservationLotsTx(tx,x);
+  // Take the usage-period lock before updating lots, as admission does. All lot locks use lot_id order.
+  const period = "date_trunc('month',now() AT TIME ZONE 'UTC')::date";
+  const usage = await tx.query(`UPDATE usage_periods SET settled_credits=settled_credits+$1
+    WHERE user_id=$2 AND period_start=${period}`,[x.reserved_credits,x.user_id]);
+  if(!usage.rowCount){
+   // A reservation may settle after the month has changed, before any new admission.
+   // Record usage with the current period's policy; granting credits remains an admission responsibility.
+   const inserted = await tx.query(`INSERT INTO usage_periods(user_id,period_start,period_end,credit_limit,settled_credits)
+     SELECT $1,p.period_start,(p.period_start+interval '1 month')::date,b.monthly_credit_limit,$2
+     FROM billing_policies b CROSS JOIN (SELECT ${period} AS period_start) p
+     WHERE b.policy_version=$3
+     ON CONFLICT(user_id,period_start) DO UPDATE SET settled_credits=usage_periods.settled_credits+excluded.settled_credits`,
+   [x.user_id,x.reserved_credits,this.config.billingPolicyVersion]);
+   if(inserted.rowCount!==1)throw new DomainError(503,'BILLING_POLICY_UNAVAILABLE');
+  }
+  for(const lot of lots){
+   const updated=await tx.query(`UPDATE credit_lots
+    SET reserved_credits=reserved_credits-$1,settled_credits=settled_credits+$1
+    WHERE lot_id=$2 AND user_id=$3 AND reserved_credits>=$1`,[lot.credits,lot.lot_id,x.user_id]);
+   if(updated.rowCount!==1)throw new DomainError(409,'RESERVATION_LOT_CONFLICT');
+   await tx.query("INSERT INTO credit_ledger_entries(entry_id,user_id,reservation_id,lot_id,entry_type,credits) VALUES($1,$2,$3,$4,'commit',$5)",
+    [randomUUID(),x.user_id,id,lot.lot_id,lot.credits]);
+  }
+  await tx.query("UPDATE credit_reservations SET status='committed',updated_at=now() WHERE reservation_id=$1",[id]);
+  return this.reservationDto({...x,status:'committed'});
+ }
  async releaseReservation(id:string) { return transaction(this.pool,tx=>this.releaseReservationTx(tx,id)); }
  async releaseExpiredReservations(limit = 100) {
-  const ids = await this.pool.query<{reservation_id:string}>("SELECT reservation_id FROM credit_reservations WHERE status='reserved' AND expires_at<=now() ORDER BY expires_at LIMIT $1", [limit]);
-  let released=0; for (const row of ids.rows) { try { const result=await this.releaseReservation(row.reservation_id); if(result.status==='released') released++; } catch (error) { if (!(error instanceof DomainError && error.code==='RESERVATION_NOT_ACTIVE')) throw error; } }
+  // A task may still be waiting for an external result after its reservation expires.
+  const ids = await this.pool.query<{reservation_id:string}>(`SELECT reservation_id FROM credit_reservations
+    WHERE status='reserved' AND task_id IS NULL AND expires_at<=now() ORDER BY expires_at,reservation_id LIMIT $1`,[limit]);
+  let released=0;
+  for(const {reservation_id:id} of ids.rows){
+   const changed=await transaction(this.pool,async tx=>{
+    const row=await tx.query(`SELECT reservation_id FROM credit_reservations
+      WHERE reservation_id=$1 AND status='reserved' AND task_id IS NULL AND expires_at<=now() FOR UPDATE SKIP LOCKED`,[id]);
+    if(!row.rowCount)return false;
+    await releaseCreditReservationTx(tx,id);
+    return true;
+   });
+   if(changed)released++;
+  }
   return {released};
  }
  async releaseReservationTx(tx:pg.PoolClient,id:string) { return this.reservationDto(await releaseCreditReservationTx(tx,id)); }

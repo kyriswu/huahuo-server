@@ -10,8 +10,8 @@ import { enrollmentKind, voiceprintMatchKind } from './model.js';
 export const voiceprintBacklog: NonNullable<SchedulerDeliveryPolicy['dedicatedBacklog']> = {
  kinds: [enrollmentKind, voiceprintMatchKind],
  sql: `SELECT kind AS queue,count(*)::int AS "pendingCount",
-   greatest(0,extract(epoch FROM now()-min(created_at)))::double precision AS "oldestWaitingSeconds"
-   FROM tasks WHERE kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND external_state='none'
+   greatest(0,extract(epoch FROM now()-min(available_at)))::double precision AS "oldestWaitingSeconds"
+   FROM tasks WHERE kind IN ('voiceprint.enroll','voiceprint.match-transcript') AND external_state='none' AND available_at<=now()
      AND (state IN ('queued','retry_scheduled') OR (state='waiting_external' AND kind='voiceprint.match-transcript'))
    GROUP BY kind`,
 };

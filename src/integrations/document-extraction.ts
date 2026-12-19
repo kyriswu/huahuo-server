@@ -29,6 +29,41 @@ export class DocumentExtractionError extends ParserExecutionError {
 }
 export const validUuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const object = (value: unknown): Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const structuredDocumentFailures = new Map<string, readonly [string, boolean]>([
+  ['DOCUMENT_EXTRACTION_INPUT_INVALID', ['input', false]],
+  ['DOCUMENT_EXTRACTION_LIMIT_EXCEEDED', ['limit', false]],
+  ['DOCUMENT_EXTRACTION_CONVERSION_FAILED', ['conversion', true]],
+  ['DOCUMENT_EXTRACTION_STORAGE_FAILED', ['storage', true]],
+  ['DOCUMENT_EXTRACTION_RESOURCE_INTEGRITY_FAILED', ['storage', false]],
+  ['DOCUMENT_EXTRACTION_WORKER_EXITED', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_WORKER_TIMEOUT', ['worker', true]],
+  ['DOCUMENT_EXTRACTION_IO_FAILED', ['conversion', true]],
+]);
+
+/** Stable diagnostics from the parser wire contract. Unknown provider errors
+ * retain the retry budget; arbitrary provider text never becomes a task code. */
+export function documentFileFailure(response: ExtractionResponse): DocumentExtractionError {
+  const { error, message, code, stage, retryable } = object(response.errors[0]);
+  if (code !== undefined) {
+    // Only the agreed code/stage/retry triple can end a retry budget. Older
+    // providers have no code and keep their existing classification.
+    const known = typeof code === 'string' ? structuredDocumentFailures.get(code) : undefined;
+    if (known && typeof code === 'string' && stage === known[0] && retryable === known[1])
+      return new DocumentExtractionError(code, 'settled', known[1]);
+    return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
+  }
+  switch (error) {
+    case 'WorkerProcessExited': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_EXITED', 'settled', true);
+    case 'TimeoutError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_WORKER_TIMEOUT', 'settled', true);
+    case 'OSError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_IO_FAILED', 'settled', true);
+    case 'RuntimeError': return new DocumentExtractionError('DOCUMENT_EXTRACTION_PROVIDER_FAILED', 'settled', true);
+    case 'ValueError':
+      if (message === 'page_range is supported only for PDF inputs' || message === "page_range exceeds the input's page count")
+        return new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
+  }
+  return new DocumentExtractionError('DOCUMENT_EXTRACTION_FAILED', 'settled', true);
+}
+
 function resultImages(content: string): InputImage[] {
   try { return inputImages(content); } catch { return protocol(); }
 }
@@ -53,7 +88,13 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
   if (!Array.isArray(errors) || !Array.isArray(results) || summary.inputs !== contexts.length) protocol();
   if (summary.results !== results.length || summary.errors!==errors.length) protocol();
   const covered=new Set<number>();
-  for(const rawError of errors){const error=object(rawError);if(typeof error.index!=='number'||!Number.isInteger(error.index)||error.index<0||error.index>=contexts.length)protocol();covered.add(error.index);}
+  for (const rawError of errors) {
+    const error = object(rawError);
+    if (error.input_index !== undefined && error.index !== undefined && error.input_index !== error.index) protocol();
+    const index = error.input_index === undefined ? error.index : error.input_index;
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= contexts.length || covered.has(index)) protocol();
+    covered.add(index);
+  }
   let rewritten: ExtractionResponse | undefined;
   results.forEach((raw: unknown, position: number) => {
     const doc = object(raw),i=doc.input_index;
@@ -104,13 +145,18 @@ export function validateExtractionResponse(value: unknown, contexts: readonly (F
   return rewritten ?? value as ExtractionResponse;
 }
 
-// Docling accepts the original as a multipart file. Stream it from pinned storage
-// and send the per-request options to enable OCR for standalone images only.
-function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,headers:Headers,exportImages:boolean) {
+// Docling accepts the original as a multipart file streamed from pinned storage.
+export interface NativeDocumentOptions { ocrEnabled?: boolean; nativeFastPath?: boolean; }
+
+function nativeFileBody(stream:Readable,file:ExtractionFile,contexts:(FileContext|null)[],callbackUrl:string|undefined,
+  headers:Headers,exportImages:boolean,options?:NativeDocumentOptions) {
   const boundary='huahuo-'+randomUUID();
   headers.set('Content-Type','multipart/form-data; boundary='+boundary);
   const fields: Record<string,string> = {
-    file_contexts:JSON.stringify(contexts),config:JSON.stringify({ocr_enabled:file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages}),
+    file_contexts:JSON.stringify(contexts),config:JSON.stringify({
+      ocr_enabled:options?.ocrEnabled ?? file.mimeType.toLowerCase().startsWith('image/'),export_images:exportImages,
+      ...(options?.nativeFastPath ? {native_fast_path:true} : {}),
+    }),
   };
   if (callbackUrl) fields.callback_url=callbackUrl;
   const name=file.fileName.replace(/[^a-z0-9._-]/giu,'_');
@@ -155,7 +201,7 @@ export class DocumentExtractionClient {
     }
   }
 
-  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
+  async extract(files: readonly ExtractionFile[], context: ParserContext, hooks: { openOriginal?:()=>Promise<Readable>; exportImages?:true; nativeOptions?:NativeDocumentOptions; beforeSubmit: () => Promise<void>; submitted: (jobId: string) => Promise<void>;cancellation?:()=>Promise<'send'|'wait'|false>;callbackUrl?:string;singleStep?:boolean;deadlineAt?:number;received?:(jobId:string,response:ExtractionResponse)=>Promise<void> }, resumeJobId?: string): Promise<ExtractionResponse> {
     if (!files.length || files.length > 16) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID', 'settled');
     const contexts:Array<FileContext|null>=[];
     for (const file of files) {
@@ -190,7 +236,7 @@ export class DocumentExtractionClient {
           if (files.length!==1) throw new DocumentExtractionError('DOCUMENT_EXTRACTION_INPUT_INVALID','settled');
           try { stream=await hooks.openOriginal(); }
           catch { throw new DocumentExtractionError('DOCUMENT_SOURCE_RESOURCE_UNAVAILABLE','settled',true); }
-          encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true);
+          encoded=nativeFileBody(stream,files[0]!,contexts,hooks.callbackUrl,headers,hooks.exportImages === true,hooks.nativeOptions);
           init.body=Readable.toWeb(encoded) as unknown as ReadableStream<Uint8Array>;
           init.duplex='half';
         } else init.body=JSON.stringify(payload);

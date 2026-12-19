@@ -8,6 +8,7 @@ import { DocumentParserEciFallback, type ParserEciProvider } from './eci-fallbac
 import { ParserMachineRedis, ParserMachineError, type MachinePhase } from './redis.js';
 import { ParserMachineIdleMonitor, type MonitorEvents } from './monitor.js';
 import {currentTraceId} from '../trace.js';
+import { COMPUTE_READINESS_POLL_MS } from '../compute-readiness.js';
 import { ServiceHttpClient } from '../../integrations/http-client.js';
 
 export { ParserMachineError, ParserMachineRedis } from './redis.js';
@@ -48,7 +49,7 @@ export class ParserExecutionDeferred extends Error {
     this.name='ParserExecutionDeferred';
   }
   static waitingFor(reason: 'startup' | 'capacity' | 'queue-full', timeoutMs: number) {
-    const delay = reason === 'startup' ? 15_000 : reason === 'queue-full' ? 10_000 : 3_000;
+    const delay = reason === 'queue-full' ? 10_000 : COMPUTE_READINESS_POLL_MS;
     return new ParserExecutionDeferred('admitting',delay,{reason:reason==='queue-full'?'capacity':reason,timeoutMs});
   }
 }
@@ -232,7 +233,7 @@ export class DocumentParserMachine {
       if(input.step&&input.resume){/* A persisted job is queried on its original service; never restart it to resume. */}
       else if(input.step){
         if(!await this.online(id,owner,input.readiness!=='instance')||(input.readiness!=='instance'&&!await this.healthy(await this.context(admissionSignal)))){
-          if(input.readiness==='instance')throw new ParserExecutionDeferred('admitting',3000);
+          if(input.readiness==='instance')throw new ParserExecutionDeferred('admitting',COMPUTE_READINESS_POLL_MS);
           throw ParserExecutionDeferred.waitingFor('startup',this.config.startupTimeoutMs);
         }
       }else await this.ready(id, owner, admissionSignal,input.readiness==='instance');

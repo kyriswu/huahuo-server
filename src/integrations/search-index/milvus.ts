@@ -23,13 +23,13 @@ function typeId(value: unknown): number { return typeof value === 'number' ? val
 function incompatible(message: string): never { throw new MilvusError('MILVUS_SCHEMA_INCOMPATIBLE', message, false); }
 function quote(value: string): string { return JSON.stringify(value); }
 
-export function milvusScopeFilter(scope:RecallScope,filter?:RecallFilter):string {
+export function milvusScopeFilter(scope:RecallScope,filter?:RecallFilter,accountScope=false):string {
  validateSearch({scope,filter,limit:1});
- if(scope.accountWide||filter?.assetKinds||filter?.time)throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
+ if((scope.accountWide&&!accountScope)||filter?.assetKinds||filter?.time)throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
  const conditions = [`user_id == ${quote(scope.userId)}`, 'index_status == "ready"'];
  if (scope.workspaceIds !== undefined) {
    conditions.push(`workspace_id in [${scope.workspaceIds.map(quote).join(',')}]`);
- } else {
+ } else if (!scope.accountWide) {
    if (scope.workspaceId !== undefined) conditions.push(`workspace_id == ${quote(scope.workspaceId)}`);
    conditions.push(`id in [${scope.pointIds.map(quote).join(',')}]`);
  }
@@ -92,6 +92,23 @@ export function createMilvusClient(config: MilvusConfig): MilvusClient {
   void client.connectPromise.catch(() => undefined);
   return client;
 }
+/** Check the metadata access used by the index without altering the collection. */
+export async function hasReadableMilvusCollection(config: MilvusConfig, collectionName: string): Promise<boolean> {
+  const client = createMilvusClient(config);
+  try {
+    await client.connectPromise;
+    const request = { collection_name: collectionName, timeout: 5_000 };
+    const exists = await client.hasCollection(request);
+    ok(exists, 'hasCollection');
+    if (exists.value === false) return false;
+    if (exists.value !== true) incompatible('Collection existence could not be determined');
+    ok(await client.describeCollection(request), 'describeCollection');
+    return true;
+  } finally {
+    await client.closeConnection().catch(() => undefined);
+  }
+}
+
 export interface MilvusIndexConfig extends MilvusConfig {
  collection:string;
  operationGate?:WorkGate;
@@ -245,7 +262,7 @@ class MilvusIndexDriver {
     const hasWorkspace = options.scope.workspaceId !== undefined || options.scope.workspaceIds !== undefined;
     if (this.config.accountScope ? hasWorkspace : !hasWorkspace)
       throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
-    return milvusScopeFilter(options.scope,options.filter);
+    return milvusScopeFilter(options.scope,options.filter,this.config.accountScope);
   }
   async upsert(points:readonly IndexPoint[],options?:OperationOptions):Promise<void>{
     options?.signal?.throwIfAborted();
@@ -372,6 +389,15 @@ class MilvusIndexDriver {
     }
     return [...unique.values()].sort((a,b)=>b.score-a.score);
   }
+  async deleteAssetPoints(userId:string,assetId:string,options?:OperationOptions):Promise<void>{
+    options?.signal?.throwIfAborted();
+    if(!this.config.accountScope||!userId||!assetId)throw new SearchIndexError('SEARCH_INDEX_SCOPE_REQUIRED');
+    await this.ensureReady();
+    await this.operation('delete asset',async client=>{
+      const expr=`user_id == ${quote(userId)} && source_id == ${quote(assetId)}`;
+      ok(await client.deleteEntities({collection_name:this.collection,expr}), 'delete asset');
+    },options?.signal);
+  }
   async deletePoints(ids:readonly string[],options?:OperationOptions):Promise<void>{
     options?.signal?.throwIfAborted();
     for(let offset=0;offset<ids.length;offset+=128){options?.signal?.throwIfAborted();const batch=ids.slice(offset,offset+128);if(batch.some(id=>!id))incompatible('Empty deletion ID');
@@ -411,6 +437,7 @@ export function createMilvusHybridIndex(config:MilvusIndexConfig,clientFactory?:
   search:(vector,options)=>driver.search(vector,options),
   ...(config.assetMetadata?{updateAssetMetadata:(ids,metadata,options)=>driver.updateAssetMetadata(ids,metadata,options)}:{}),
   hybridSearch:(vector,query,options)=>driver.hybridSearch(vector,query,options),
+  ...(config.accountScope?{deleteAssetPoints:(userId,assetId,options)=>driver.deleteAssetPoints(userId,assetId,options)}:{}),
   deletePoints:(ids,options)=>driver.deletePoints(ids,options),close:()=>driver.close(),
  };
 }

@@ -1,6 +1,9 @@
 """Stateless, CPU-only speaker embeddings from short, single-speaker recordings."""
 
 from dataclasses import dataclass
+import json
+import logging
+import math
 from pathlib import Path
 import subprocess
 
@@ -15,9 +18,13 @@ SAMPLE_RATE = 16_000
 MAX_SAMPLES = 30 * SAMPLE_RATE
 VAD_FRAME = SAMPLE_RATE * 20 // 1000
 MIN_WINDOW = SAMPLE_RATE * 5 // 2
+MIN_NOISE_SAMPLES = SAMPLE_RATE // 2
+APP_MAX_ENROLLMENT_MS = 15_000
 # Conservative veto for clearly dissimilar windows, independent of the identity threshold.
 MIN_WINDOW_COSINE = 0.20
 MODEL_ID = f"campplus-zh-cn:{MODEL_SHA256}:webrtc20-pool-v1"
+# Uvicorn configures this logger at INFO in the inference container.
+quality_logger = logging.getLogger("uvicorn.error")
 
 
 class AudioError(ValueError):
@@ -62,17 +69,43 @@ def decode(audio: bytes) -> np.ndarray:
     return pcm
 
 
-def voiced_samples(pcm: np.ndarray) -> np.ndarray:
+def split_speech_frames(pcm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     # The WebRTC detector is stateful across frames, so each clip uses a fresh instance.
     vad = webrtcvad.Vad(2)
     speech = []
+    non_speech = []
     for start in range(0, pcm.size - VAD_FRAME + 1, VAD_FRAME):
         frame = pcm[start:start + VAD_FRAME]
-        if vad.is_speech(frame.tobytes(), SAMPLE_RATE):
-            speech.append(frame)
-    if not speech:
-        raise AudioError("insufficient_audio")
-    return np.concatenate(speech)
+        frames = speech if vad.is_speech(frame.tobytes(), SAMPLE_RATE) else non_speech
+        frames.append(frame)
+    empty = np.empty(0, dtype=pcm.dtype)
+    return (np.concatenate(speech) if speech else empty,
+            np.concatenate(non_speech) if non_speech else empty)
+
+
+def log_enrollment_quality(duration_ms: int, speech: np.ndarray, non_speech: np.ndarray,
+                           app_sample: bool, trace_id: str | None) -> None:
+    # Estimate the noise floor from VAD-negative frames; it can be unreliable for
+    # continuous speech, so require at least half a second of background samples.
+    rms_dbfs = snr_db = None
+    if speech.size:
+        speech_power = float(np.mean(speech.astype(np.float64) ** 2))
+        # A one-LSB power floor keeps silence and digital noise suppression finite.
+        rms_dbfs = round(10 * math.log10(max(1.0, speech_power) / 32768 ** 2), 2)
+        if non_speech.size >= MIN_NOISE_SAMPLES:
+            noise_power = float(np.mean(non_speech.astype(np.float64) ** 2))
+            signal_power = max(1.0, speech_power - noise_power)
+            snr_db = round(10 * math.log10(signal_power / max(1.0, noise_power)), 2)
+    quality_logger.info("%s", json.dumps({
+        "event": "voiceprint.enrollment.quality",
+        "traceId": trace_id,
+        "appSample": app_sample,
+        "durationMs": duration_ms,
+        "speechMs": speech.size * 1000 // SAMPLE_RATE,
+        "nonSpeechMs": non_speech.size * 1000 // SAMPLE_RATE,
+        "snrDb": snr_db,
+        "speechRmsDbfs": rms_dbfs,
+    }, allow_nan=False))
 
 
 def unit_vector(vector: np.ndarray, dimension: int) -> np.ndarray:
@@ -111,12 +144,21 @@ class Engine:
         vector = np.asarray(self.extractor.compute(stream), dtype=np.float32)
         return unit_vector(vector, self.dimension)
 
-    def extract(self, audio: bytes, enrollment: bool = False) -> Embedding:
+    def extract(self, audio: bytes, enrollment: bool = False, *, app_sample: bool = False,
+                trace_id: str | None = None) -> Embedding:
         pcm = decode(audio)
         duration_ms = len(pcm) * 1000 // SAMPLE_RATE
+        speech, non_speech = split_speech_frames(pcm)
+        if enrollment:
+            try:
+                log_enrollment_quality(duration_ms, speech, non_speech, app_sample, trace_id)
+            except Exception:
+                # Keep enrollment eligibility independent of telemetry failures.
+                pass
         if enrollment and duration_ms < 10_000:
-            raise AudioError("insufficient_audio")
-        speech = voiced_samples(pcm)
+            raise AudioError("invalid_duration" if app_sample else "insufficient_audio")
+        if enrollment and app_sample and duration_ms > APP_MAX_ENROLLMENT_MS:
+            raise AudioError("invalid_duration")
         speech_ms = len(speech) * 1000 // SAMPLE_RATE
         if speech_ms < (5_000 if enrollment else 3_000):
             raise AudioError("insufficient_audio")

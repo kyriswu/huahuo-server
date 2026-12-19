@@ -1,27 +1,29 @@
-import { maxTokenBudget } from '../../config/jev.js';
 import { isProxy } from 'node:util/types';
 import { Type } from '@sinclair/typebox';
 import { TypeCompiler } from '@sinclair/typebox/compiler';
 
 const errors = {
-  JEV_INPUT_INVALID: 400, JEV_INPUT_TOO_LARGE: 413, JEV_REQUEST_OVER_BUDGET: 413,
-  JEV_QUEUE_BUSY: 429, JEV_RATE_LIMITED: 429, JEV_CANCELLED: 499,
+  JEV_INPUT_INVALID: 400, JEV_INPUT_TOO_LARGE: 413,
+  JEV_RATE_LIMITED: 429, JEV_CANCELLED: 499,
   JEV_RESPONSE_INVALID: 502, JEV_PROVIDER_ERROR: 502, JEV_NETWORK_ERROR: 502,
-  JEV_LIMITER_UNAVAILABLE: 503, JEV_OVERLOADED: 503, JEV_NOT_CONFIGURED: 503,
-  JEV_PROVIDER_AUTH_FAILED: 503, JEV_TIMEOUT: 504,
+  JEV_OVERLOADED: 503, JEV_NOT_CONFIGURED: 503,
+  JEV_PROVIDER_AUTH_FAILED: 503, JEV_PROVIDER_PAYMENT_REQUIRED: 503,
+  JEV_UPSTREAM_UNAVAILABLE: 502, JEV_TIMEOUT: 504,
 };
 export class JevError extends Error {
   readonly statusCode: number;
+  readonly retryable: boolean;
   constructor(readonly code: keyof typeof errors, readonly retryAfterMs?: number) {
     super(code);
     this.name = 'JevError';
     this.statusCode = errors[code];
+    this.retryable = code === 'JEV_RATE_LIMITED' || code === 'JEV_OVERLOADED' || code === 'JEV_UPSTREAM_UNAVAILABLE';
   }
 }
 
 type Json = string | number | boolean | null | readonly Json[] | { readonly [key: string]: Json };
 type Question = { instructions: string } & (
-  | { type: 'noul' }
+  | { type: 'noul'; criteria?: Readonly<{ true: string; false: string }> }
   | { type: 'choice'; criteria: Readonly<Record<string, string>> }
   | { type: 'score'; criteria: readonly string[] }
 );
@@ -35,7 +37,7 @@ type AnswerFor<T extends Question> =
   T extends { type: 'choice'; criteria: infer C }
     ? Distribution<keyof C & string> & { type: 'choice'; choice: keyof C & string }
     : T extends { type: 'score' }
-      ? Distribution<string> & { type: 'score'; score: number; legend: Record<string, string> }
+      ? { type: 'score'; score: number; confidence: number; legend: Record<string, string>; probabilities?: Record<string, number> }
       : { type: 'noul'; noul: number };
 export interface JevResult<Q extends Questions = Questions> {
   model: string;
@@ -44,11 +46,13 @@ export interface JevResult<Q extends Questions = Questions> {
 }
 export interface JevOptions { signal?: AbortSignal; timeoutMs?: number }
 export const requestLimit = 256 * 1024;
+export const questionLimit = 32;
 const strict = { additionalProperties: false };
 const name = Type.String({ pattern: '^(?!constructor$|prototype$|__proto__$)[a-zA-Z][a-zA-Z0-9_-]{0,63}$' });
 const text = Type.String({ pattern: '\\S' });
 const question = Type.Union([
-  Type.Object({ type: Type.Literal('noul'), instructions: text }, strict),
+  Type.Object({ type: Type.Literal('noul'), instructions: text,
+    criteria: Type.Optional(Type.Object({ true: text, false: text }, strict)) }, strict),
   Type.Object({ type: Type.Literal('choice'), instructions: text,
     criteria: Type.Record(name, text, { ...strict, minProperties: 2, maxProperties: 255 }) }, strict),
   Type.Object({ type: Type.Literal('score'), instructions: text,
@@ -56,7 +60,7 @@ const question = Type.Union([
 ]);
 export const jevBody = Type.Object({
   state: Type.Union([text, Type.Array(Type.Unknown()), Type.Record(Type.String(), Type.Unknown())]),
-  questions: Type.Record(name, question, { ...strict, minProperties: 1, maxProperties: 32 }),
+  questions: Type.Record(name, question, { ...strict, minProperties: 1, maxProperties: questionLimit }),
 }, strict);
 const validator = TypeCompiler.Compile(jevBody);
 export const validBody = (value: unknown) => validator.Check(value);
@@ -94,13 +98,7 @@ export function prepare(input: unknown, model: string) {
   if (!validator.Check(snapshot)) throw new JevError('JEV_INPUT_INVALID');
   const body = JSON.stringify({ model, state: snapshot.state, questions: snapshot.questions });
   if (Buffer.byteLength(body) > requestLimit) throw new JevError('JEV_INPUT_TOO_LARGE');
-  // Budget includes framing, question overhead and output distributions. Calibrate with actual usage.
-  const questions = snapshot.questions as Questions;
-  let tokens = Buffer.byteLength(body) + 64;
-  for (const q of Object.values(questions)) {
-    tokens += 64 + (q.type === 'noul' ? 0 : Buffer.byteLength(JSON.stringify(q.criteria)) + Object.keys(q.criteria).length * 16);
-  }
-  return { body, questions, tokens };
+  return { body, questions: snapshot.questions as Questions };
 }
 
 type Dict = Record<string, unknown>;
@@ -119,35 +117,45 @@ function count(value: unknown): number {
   check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
   return value;
 }
-function answer(q: Question, raw: unknown): AnswerFor<Question> {
-  const a = record(raw);
-  check(a.type === q.type);
-  if (q.type === 'noul') return { type: 'noul', noul: probability(a.noul) };
-  const dist = record(a.probabilities), keys = Object.keys(q.criteria);
+function distribution(raw: unknown, keys: string[]) {
+  const dist = record(raw);
   check(keys.length === Object.keys(dist).length);
   const probabilities = Object.fromEntries(keys.map(k => [k, probability(dist[k])]));
   check(Math.abs(Object.values(probabilities).reduce((sum, p) => sum + p, 0) - 1) <= 0.001);
+  return probabilities;
+}
+function answer(q: Question, raw: unknown, allowCompactScore: boolean): AnswerFor<Question> {
+  const a = record(raw);
+  check(a.type === q.type);
+  if (q.type === 'noul') return { type: 'noul', noul: probability(a.noul) };
+  const keys = Object.keys(q.criteria);
   const confidence = probability(a.confidence);
   if (q.type === 'choice') {
+    const probabilities = distribution(a.probabilities, keys);
     check(typeof a.choice === 'string' && Object.hasOwn(q.criteria, a.choice));
     check(probabilities[a.choice] === Math.max(...Object.values(probabilities)));
     return { type: 'choice', choice: a.choice, confidence, probabilities };
   }
-  const legend = record(a.legend);
   check(typeof a.score === 'number' && a.score >= 0 && a.score <= keys.length - 1);
-  check(Object.keys(legend).length === keys.length && q.criteria.every((label, i) => legend[i] === label));
-  return { type: 'score', score: a.score, confidence, probabilities, legend: Object.fromEntries(q.criteria.entries()) };
+  if (!allowCompactScore || a.legend !== undefined) {
+    const legend = record(a.legend);
+    check(Object.keys(legend).length === keys.length && q.criteria.every((label, i) => legend[i] === label));
+  }
+  const probabilities = allowCompactScore && a.probabilities === undefined ? undefined : distribution(a.probabilities, keys);
+  // JevModel documents score responses containing only score and confidence.
+  // The supplied criteria determine the legend; a missing distribution cannot be reconstructed.
+  return { type: 'score', score: a.score, confidence, legend: Object.fromEntries(q.criteria.entries()),
+    ...(probabilities ? { probabilities } : {}) };
 }
 
-export function parseResult(raw: unknown, questions: Questions, model: string): JevResult {
+export function parseResult(raw: unknown, questions: Questions, model: string, allowCompactScore = false): JevResult {
   const data = record(raw), answers = record(data.answers), usage = record(data.usage);
   const inputTokens = count(usage.input_tokens), outputTokens = count(usage.output_tokens);
-  // Match the largest supported one-second budget. Keep aggregate debt exact in Redis Lua.
-  check(inputTokens + outputTokens <= maxTokenBudget);
+  check(Number.isSafeInteger(inputTokens + outputTokens));
   check(data.model === model && Object.keys(questions).length === Object.keys(answers).length);
   return {
     model,
-    answers: Object.fromEntries(Object.entries(questions).map(([key, q]) => [key, answer(q, answers[key])])),
+    answers: Object.fromEntries(Object.entries(questions).map(([key, q]) => [key, answer(q, answers[key], allowCompactScore)])),
     usage: { inputTokens, outputTokens },
   };
 }

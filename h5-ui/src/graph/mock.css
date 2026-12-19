@@ -1,0 +1,27 @@
+#mock-home { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 20px; }
+#mock-home h2 { margin: 0; font-size: 20px; font-weight: 550; }
+#mock-home button {
+  background: #eee; color: #191919; border-radius: 24px; border: none;
+  cursor: pointer; padding: 0 24px; min-height: 44px; font-size: 15px;
+}
+#mock-original {
+  width: min(90%, 390px); box-sizing: border-box; border: 1px solid #434343;
+  padding: 24px 24px 10px; border-radius: 24px; color: #f3f3f3; background: #252525;
+  font: 15px/1.5 -apple-system, "PingFang SC", system-ui, sans-serif;
+}
+#mock-original::backdrop { background: rgb(0 0 0 / .68); }
+#mock-original h2 { margin: 4px 0 10px; font-size: 22px; }
+#mock-original p { margin: 0 0 20px; color: #d8d8d8; white-space: pre-line; }
+#mock-original small, #mock-original label { color: #aaa; font-size: 13px; }
+#mock-original input {
+  box-sizing: border-box; width: 100%; background: #1c1c1c; padding: 12px; font-size: 16px;
+  border: 1px solid #444; border-radius: 12px; margin: 6px 0 20px; color: #fff;
+}
+#mock-original div { display: flex; gap: 10px; }
+#mock-original button {
+  flex: 1; border-radius: 24px; background: #373737; color: inherit; min-height: 44px;
+  cursor: pointer; font: inherit; border: none;
+}
+#mock-original button[value=save] { color: #191919; background: #eee; }
+#mock-original button:disabled { opacity: .4; }
+#mock-original button[value=delete] { background: transparent; width: 100%; color: #f1a49f; font-size: 13px; }

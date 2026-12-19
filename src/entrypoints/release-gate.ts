@@ -1,5 +1,7 @@
 import { isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
+import { isDocumentPoolTestMaintenance } from '../release/document-pool-maintenance.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
+import { isSharedFileTestMaintenance } from '../release/shared-file-maintenance.js';
 import { isTestQueueMaintenance } from '../release/queue-maintenance.js';
 import { reviewReleaseConfiguration, checkReleaseConfigurationAssertions, checkReleaseExternal, checkReleaseHistory, checkReleaseRuntime, runDatabaseAssertions, verifyReleaseDatabase } from '../release/gates.js';
 import type { Role } from '../config/config.js';
@@ -14,13 +16,16 @@ try {
   // enforce compatibility before any migration or replacement of running roles.
   const config = reviewReleaseConfiguration(plan, role);
   let result: unknown = {};
-  if (mode === 'config') result = await checkReleaseConfigurationAssertions(plan, role);
-  else if (mode === 'db-preflight') {
+  if (mode === 'config') {
+    const { checkCount } = await checkReleaseConfigurationAssertions(plan, role);
+    result = { checkCount };
+  } else if (mode === 'db-preflight') {
     if (role !== 'migrate') throw new Error('RELEASE_MIGRATOR_REQUIRED');
     result = await checkReleaseHistory(config, plan);
   } else if (mode === 'maintenance-baseline') {
     const membership = plan.id === '20261210-independent-membership-redemption' && plan.rollout?.mode === 'maintenance';
-    const hasPlanBaseline = isRagTestMaintenance(plan) || isTestQueueMaintenance(plan);
+    const hasPlanBaseline = isRagTestMaintenance(plan) || isTestQueueMaintenance(plan) || isDocumentPoolTestMaintenance(plan)
+      || isSharedFileTestMaintenance(plan);
     if (role !== 'migrate' || config.appEnv !== 'test' || (!membership && !hasPlanBaseline)) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
     result = await checkReleaseHistory(config, plan, undefined, false);
     const baseline = hasPlanBaseline ? await readDatabasePreflight(plan) : `SELECT 'membership_baseline' AS check_name, to_regclass('public.member') IS NOT NULL

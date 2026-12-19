@@ -188,7 +188,7 @@ describe('ACS FunASR compute', () => {
         spec: { activeDeadlineSeconds: 3600, ttlSecondsAfterFinished: 60, backoffLimit: 0, podReplacementPolicy: 'Failed',
           template: { spec: { restartPolicy: 'Never', automountServiceAccountToken: false,
             imagePullSecrets: [{ name: 'funasr-acr' }],
-            containers: [{ image: options.image, resources: {
+            containers: [{ image: options.image, readinessProbe: { httpGet: { path: '/readyz', port: 8000 }, periodSeconds: 1, timeoutSeconds: 3 }, resources: {
               requests: { cpu: '4', memory: '15Gi', 'nvidia.com/gpu': '1' },
               limits: { cpu: '4', memory: '15Gi', 'nvidia.com/gpu': '1' },
             } }],
@@ -196,6 +196,31 @@ describe('ACS FunASR compute', () => {
         },
       });
     }
+  });
+
+  it('starts recovery at the default batch, keeps the persisted claim across restarts, and retains CPU fallback', async () => {
+    const config = defaultAcsOptions({ FUNASR_COMPUTE_MAX_PODS: '1',
+      FUNASR_COMPUTE_CPU_IMAGE: 'registry.example/funasr-cpu@sha256:' + 'b'.repeat(64) });
+    const cluster = new FakeCluster();
+    const probe = async () => 1;
+    const id = 'recovered-allocation';
+    const compute = new AcsFunAsrCompute(config, cluster.request, probe);
+    await compute.start(id, undefined, { preferDefault: true });
+    expect(cluster.jobs()).toHaveLength(7);
+    expect(cluster.jobs().map(job => job.spec?.template.metadata.labels['alibabacloud.com/compute-qos']))
+      .toEqual(Array(7).fill('default'));
+    const restarted = new AcsFunAsrCompute(config, cluster.request, probe);
+    await restarted.start(id);
+    expect(cluster.jobSubmissions()).toHaveLength(7);
+    cluster.failJobs();
+    await restarted.status(id);
+    await restarted.status(id);
+    expect(cluster.jobSubmissions()).toHaveLength(8);
+    expect(cluster.jobs()).toHaveLength(1);
+    expect(cluster.jobs()[0]!.spec?.template.metadata.labels['alibabacloud.com/compute-class']).toBe('general-purpose');
+    await compute.start('ordinary-allocation');
+    expect(cluster.jobSubmissions().slice(-7).every(job =>
+      (job.body as Resource).spec?.template.metadata.labels['alibabacloud.com/compute-qos'] === 'best-effort')).toBe(true);
   });
 
   it('drains the BestEffort batch before concurrent observers launch the same hardware as default', async () => {
@@ -293,7 +318,7 @@ describe('ACS FunASR compute', () => {
     const cpuJob = cluster.jobSubmissions().at(-1)!.body;
     expect(cpuJob).toMatchObject({ spec: { template: {
       metadata: { labels: { 'alibabacloud.com/compute-class': 'general-purpose', 'alibabacloud.com/compute-qos': 'default' } },
-      spec: { containers: [{ image: cpuImage, resources: { requests: { cpu: '4', memory: '16Gi' } },
+      spec: { containers: [{ image: cpuImage, readinessProbe: { periodSeconds: 1 }, resources: { requests: { cpu: '4', memory: '16Gi' } },
         env: expect.arrayContaining([{ name: 'DEVICE', value: 'cpu' }]) }] },
     } } });
     expect(cpuJob).not.toHaveProperty(['spec', 'template', 'spec', 'containers', '0', 'resources', 'requests', 'nvidia.com/gpu']);

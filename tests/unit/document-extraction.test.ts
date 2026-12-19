@@ -1,7 +1,7 @@
 import {extractionConfig} from '../support/extraction-config.js';
 import {Readable} from 'node:stream';
 import {describe,it,expect,vi} from 'vitest';
-import {DocumentExtractionClient,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
+import {DocumentExtractionClient,documentFileFailure,validateExtractionResponse,type ExtractionFile} from '../../src/integrations/document-extraction.js';
 import {assertCompleteExtractionConfig,createDocumentExtractionConfig,type EnabledDocumentExtractionConfig} from '../../src/config/document-extraction.js';
 import {inputImages} from '../../src/lib/markdown-images.js';
 import {sampleContext,sampleExtraction,sampleImage} from '../support/document-extraction.js';
@@ -13,7 +13,35 @@ function configuration(mode:'sync'|'async'='sync'):EnabledDocumentExtractionConf
 }
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
 describe('document extraction protocol; fetch is mocked, no private-network calls',()=>{
- it.each(['![image](asset://'+sampleImage+')','<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
+ it.each([
+  ['RuntimeError','arbitrary provider text','DOCUMENT_EXTRACTION_PROVIDER_FAILED',true],
+  ['WorkerProcessExited','worker exited','DOCUMENT_EXTRACTION_WORKER_EXITED',true],
+  ['TimeoutError','worker timeout','DOCUMENT_EXTRACTION_WORKER_TIMEOUT',true],
+  ['OSError','I/O failure','DOCUMENT_EXTRACTION_IO_FAILED',true],
+  ['ValueError',"page_range exceeds the input's page count",'DOCUMENT_EXTRACTION_INPUT_INVALID',false],
+  ['ValueError','Document conversion did not complete','DOCUMENT_EXTRACTION_FAILED',true],
+  ['NEW_PROVIDER_ERROR','unknown failure','DOCUMENT_EXTRACTION_FAILED',true],
+ ] as const)('classifies a %s file error with a stable task code', (error,message,code,retryable)=>{
+  const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error,message}]},[sampleContext]);
+  expect(documentFileFailure(response)).toMatchObject({code,retryable,outcome:'settled'});
+ });
+ it.each([
+  ['DOCUMENT_EXTRACTION_INPUT_INVALID','input',false],
+  ['DOCUMENT_EXTRACTION_LIMIT_EXCEEDED','limit',false],
+  ['DOCUMENT_EXTRACTION_CONVERSION_FAILED','conversion',true],
+  ['DOCUMENT_EXTRACTION_STORAGE_FAILED','storage',true],
+  ['DOCUMENT_EXTRACTION_RESOURCE_INTEGRITY_FAILED','storage',false],
+ ] as const)('honors the structured parser code %s', (code,stage,retryable)=>{
+  const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error:'RuntimeError',message:'Safe diagnostic',code,stage,retryable}]},[sampleContext]);
+  expect(documentFileFailure(response)).toMatchObject({code,retryable,outcome:'settled'});
+ });
+ it('does not stop retrying for a contradictory or unrecognized parser code',()=>{
+  for(const code of ['DOCUMENT_EXTRACTION_INPUT_INVALID','UNRECOGNIZED']){
+   const response=validateExtractionResponse({summary:{inputs:1,results:0,errors:1},results:[],errors:[{input_index:0,error:'RuntimeError',message:'Safe diagnostic',code,stage:'input',retryable:true}]},[sampleContext]);
+   expect(documentFileFailure(response)).toMatchObject({retryable:true,outcome:'settled'});
+  }
+ });
+ it.each(['![image](asset://'+sampleImage+')' ,'<img src="asset://'+sampleImage+'">'])('rejects noncanonical image markup in a parser result: %s',markup=>{
   const result=sampleExtraction();result.results[0]!.content+='\n\n'+markup;
   expect(()=>validateExtractionResponse(result,[sampleContext])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
  });
@@ -78,6 +106,19 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   });
   expect(inputImages(result.results[0]!.content).map(image=>image.kind)).toEqual(['kbimage']);
  });
+ it('enables regional OCR and the page preflight for a PDF sent to ACK Docling',async()=>{
+  const fetch=vi.fn<typeof globalThis.fetch>(async(input,init)=>{
+   const form=await new Request(input,init).formData();
+   expect(JSON.parse(String(form.get('config')))).toEqual({
+    ocr_enabled:true,export_images:false,native_fast_path:true,
+   });
+   return json(sampleExtraction());
+  });
+  await new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,{
+   ...hooks(),openOriginal:async()=>Readable.from(['%PDF-fixture']),nativeOptions:{ocrEnabled:true,nativeFastPath:true},
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+ });
  it('omits config when using the parser service defaults',async()=>{
   const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(sampleExtraction()));
   await new DocumentExtractionClient(createDocumentExtractionConfig('sync',null),fetch).extract(files,ctx,hooks());
@@ -129,6 +170,24 @@ describe('document extraction protocol; fetch is mocked, no private-network call
   const body={summary:{inputs:3,results:2,errors:1},results:[sampleExtraction(sampleContext).results[0],sampleExtraction(third,2).results[0]],errors:[{index:1,error:'unreadable'}]};
   expect(validateExtractionResponse(body,[sampleContext,second,third])).toEqual(body);
   expect(()=>validateExtractionResponse(body,[sampleContext,third,second])).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
+ it.each([{index:0},{input_index:0},{index:0,input_index:0}])('accepts a file error without rewriting its receipt (%j)',async indexes=>{
+  const body={summary:{inputs:1,results:0,errors:1},results:[],errors:[{...indexes,error:'ValueError',message:'Conversion failed'}]};
+  expect(validateExtractionResponse(body,[sampleContext],true)).toBe(body);
+  const fetch=vi.fn<typeof globalThis.fetch>(async()=>json(body));
+  await expect(new DocumentExtractionClient(configuration(),fetch).extract(files,ctx,hooks())).resolves.toEqual(body);
+ });
+ it.each([
+  [{input_index:0,index:1}], [{input_index:1}], [{input_index:null,index:0}],
+  [{input_index:-1}], [{input_index:.5}], [{error:'missing index'}], [{input_index:0},{index:0}],
+ ])('rejects invalid or repeated failure indexes (%j)',(...errors)=>{
+  const body={summary:{inputs:1,results:0,errors:errors.length},results:[],errors};
+  expect(()=>validateExtractionResponse(body,[sampleContext],true)).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
+ });
+ it('rejects a successful result and an error for the same input',()=>{
+  const body=sampleExtraction();
+  body.summary.errors=1;body.errors=[{input_index:0,error:'WorkerProcessExited'}];
+  expect(()=>validateExtractionResponse(body,[sampleContext],true)).toThrow('DOCUMENT_EXTRACTION_RESPONSE_INVALID');
  });
  it('keeps independent image OCR null-context behavior in a mixed URL request',async()=>{
   const image:ExtractionFile={url:'https://files.example/image.png',fileName:'image.png',mimeType:'image/png'};

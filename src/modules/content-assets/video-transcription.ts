@@ -7,7 +7,6 @@ import { enqueueIntent, event, newTaskMaxAttempts, videoPreparationKind } from '
 import type { ContentAssetResourceRef } from './content-asset-images.js';
 import { advanceContentCursor } from './content-cursor.js';
 
-export const videoSourceKind = 'video';
 export interface VideoTranscriptionInput { videoResourceId: string; title?: string; folderId?: string | null }
 
 export function videoAssetTitle(explicit: string | undefined, fileName: string) {
@@ -42,8 +41,9 @@ export async function requireVideoResource(tx: pg.PoolClient, userId: string, re
 export async function enqueueVideoPreparation(tx: pg.PoolClient, scope: Scope, assetId: string, rawRevisionId: string,
   sourceId: string, sourceVersion: string, credits: number) {
   const taskId = randomUUID();
-  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,created_at)
-    VALUES($1,$2,$3,'transcription','queued',$4,$5,clock_timestamp())`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
+  await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[taskId,scope.userId,JSON.stringify({waitForVoiceprint:true})]);
+  await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,max_attempts,created_at,input_id)
+    VALUES($1,$2,$3,'transcription','queued',$4,$5,clock_timestamp(),$1)`, [taskId,scope.userId,videoPreparationKind,resolveTraceId(scope.traceId),newTaskMaxAttempts()]);
   await tx.query(`INSERT INTO video_transcription_jobs(task_id,asset_id,source_resource_id,source_version,raw_revision_id,audio_resource_id,asr_credits)
     VALUES($1,$2,$3,$4,$5,$6,$7)`, [taskId,assetId,sourceId,sourceVersion,rawRevisionId,randomUUID(),credits]);
   await enqueueIntent(tx,taskId);
@@ -74,7 +74,8 @@ export async function touchVideoAsset(tx: pg.PoolClient, userId: string, assetId
   const previous = (await tx.query<{content_asset_revision_id: string; content_asset_revision: string}>(`
     WITH previous AS MATERIALIZED (
       SELECT content_asset_revision_id,content_asset_revision FROM content_assets
-      WHERE content_asset_id=$1 AND user_id=$2 AND state='active' AND source_kind='video' FOR UPDATE
+      WHERE content_asset_id=$1 AND user_id=$2 AND state='active' AND asset_kind='audio'
+        AND EXISTS (SELECT 1 FROM video_transcription_jobs j WHERE j.asset_id=content_assets.content_asset_id AND j.source_resource_id::text=content_assets.source_id) FOR UPDATE
     ) UPDATE content_assets a SET processing_status=$3,content_asset_revision_id=$4,updated_at=now(),
       content_asset_revision=previous.content_asset_revision+1,
       etag=format('"content-asset-%s-%s"',a.content_asset_id,previous.content_asset_revision+1)

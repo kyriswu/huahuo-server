@@ -136,7 +136,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const scope = await readOutlineScope(tx,task,snapshot);
       const {rows:[source]} = await tx.query<{raw:string}>(`SELECT p.content_markdown AS raw FROM content_assets a
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
-        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.source_kind='link'`,[assetId,scope.userId,revision]);
+        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (a.asset_kind='link' OR a.source_kind='link')`,[assetId,scope.userId,revision]);
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
       return {snapshot,scope,raw:source.raw};
     });
@@ -181,7 +181,8 @@ export class RecordingOutlineJobs implements TaskExecutor {
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (
-          CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file','image') ELSE a.source_kind=$5 END)
+          CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file','image')
+          WHEN $5='link' THEN (a.asset_kind='link' OR a.source_kind='link') ELSE a.source_kind=$5 END)
         FOR SHARE OF a`, [assetId,task.user_id,revision,task.kind===initialOutlineKind,isLink?'link':'recorder_card'])).rows[0];
       if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
       // Drain image outlines queued by older writers without making another AI call.

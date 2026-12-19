@@ -37,14 +37,22 @@
 - 断开 SSE 后 Worker 继续工作。HuoX 返回明确结束标记时才保存最终回答。已发送的请求遇到断流或结果不明时，运行进入 `reconciling`，同一会话暂停新发送，直至结果核对。原生 stream 缺少按 Server 运行 ID 查询结果的回执，本轮保留待核对状态。
 - Agent 源码将聊天历史绑定到 thread，并将用户主动维护的语言风格档案放在账号级 working memory。新会话使用新的 thread，验收时应分别核对历史消息隔离和账号资料的复用行为。[HuoX 配置](https://github.com/kyriswu/huahuo-agent/blob/test/src/mastra/agents/huox.ts)
 
+## 合并 test 后的迁移顺序（2026-12-19）
+
+保留 `test@174f0fe` 的 0001 至 0065。将 `liuyucheng@5def358` 的两份聊天迁移从 0056、0057 顺延到 [0066 附件提问](../../migrations/0066_chat_attachment_questions.sql) 和 [0067 步骤快照](../../migrations/0067_chat_execution_steps.sql)，SQL 内容不变。已使用开发分支旧编号的库须保留对应代码和账本，不能改写已执行的迁移记录。
+
+用[升级验证脚本](../../scripts/.chat-verification.mjs)在隔离 PostgreSQL、Redis 上从 0065 升级，仅应用 0066、0067，重放无新增迁移。核对聊天索引 11 个，public schema 物理外键为 0。聊天、解析回调与任务投递定向测试通过 70 项，另有 74 项未匹配筛选条件。外部服务使用本地替身。
+
+通过 CodeGraph 和源码复核聊天路由、Worker 与任务失败处理。任务保留上游重试等待时间，聊天在租约内核对外部调用标识后处理明确拒绝，断流仍进入待核对状态。只读核对同级 App `535fcb2`，未找到上述会话和运行接口的直接调用，真机联调待验证。
+
 ## 合并 test 的迁移顺序（2026-12-16）
 
 本次合并保留 `test@9c2a18e` 的 0001 至 0055。将 `liuyucheng@5594ecb` 的两份聊天迁移顺延，SQL 内容不变。
 
 | 功能 | 合并前 | 合并后 |
 | --- | --- | --- |
-| 附件提问 | 0052 | [0056](../../migrations/0056_chat_attachment_questions.sql) |
-| 步骤快照 | 0053 | [0057](../../migrations/0057_chat_execution_steps.sql) |
+| 附件提问 | 0052 | 0056 |
+| 步骤快照 | 0053 | 0057 |
 
 2026-12-16 在隔离 PostgreSQL 和 Redis 上从 0055 升级，首次仅应用 0056 和 0057，重放无新增迁移。核对聊天索引 11 个，public schema 物理外键为 0。聊天、解析回调及任务投递定向测试通过 59 项，另有 55 项未执行。FunASR 组通过 48 项。外部服务使用本地替身。Node 26.11.0 下类型检查、冲突文件 ESLint、构建和 1,673 项单元及契约测试通过。
 
@@ -67,7 +75,7 @@
 
 App 源码核对基于同级仓库提交 `535fcb2`，`lib/features/chat/data` 和 `domain` 当前只有占位文件。联调时首轮可发一个临时代号，第二轮询问该代号，再用新会话重复提问。图片和 PDF 分别选取带独特日期的材料，验收默认摘要、日期追问及断线后重进。[聊天集成测试](../../tests/integration/chat.test.ts) · [PDF 回调测试](../../tests/integration/document-extraction.test.ts) · [增量迁移](../../migrations/0037_chat_conversations.sql)
 
-附件提问在原开发分支使用编号 0037，上次合并为 0052，本次顺延至 0056。隔离 PostgreSQL、Redis 及本地 Agent/解析服务替身下，聊天和文档解析相关测试通过 54 项，环境相关用例跳过 2 项。覆盖图文同条直传、TXT/PDF 提问、历史回读和幂等重发。目标环境还需验证部署的视觉模型以及同一 thread 在原图签名过期后的追问表现。
+附件提问在原开发分支使用编号 0037，后续合并顺延至 0052，2026-12-16 顺延至 0056。隔离 PostgreSQL、Redis 及本地 Agent/解析服务替身下，聊天和文档解析相关测试通过 54 项，环境相关用例跳过 2 项。覆盖图文同条直传、TXT/PDF 提问、历史回读和幂等重发。目标环境还需验证部署的视觉模型以及同一 thread 在原图签名过期后的追问表现。
 
 ## 执行步骤、续读与 Agent 联调
 
@@ -102,7 +110,7 @@ data: {"stepId":"tool:call_search_01","kind":"tool","agentId":"huox","agentName"
 | 时间、详情和失败原因 | 产生事件时的 `startedAt/endedAt`、状态、安全的 `summary` 及可展示 `errorCode`。结束事件应能与开始事件配对，并在原生续读后保持同一 ID |
 | 回答实际引用的资产 | 如需显示“本回答引用”，请在输出阶段给出已采用的 `contentAssetId` 及所属步骤。Server 可按当前可见性补标题 |
 
-本轮聊天与文档解析集成测试共 56 项通过、2 项依赖特定环境的用例跳过。覆盖活动 SSE 断开后单次派发、同游标续读、工具并行与重复帧、上游中断、历史快照、跨账号与已删除资产过滤。测试使用真实隔离 PostgreSQL / Redis 和回环 Agent 替身，public schema 外键数为 0。原开发分支的步骤快照迁移编号为 0038，上次合并为 0053，本次顺延至 0057。
+本轮聊天与文档解析集成测试共 56 项通过、2 项依赖特定环境的用例跳过。覆盖活动 SSE 断开后单次派发、同游标续读、工具并行与重复帧、上游中断、历史快照、跨账号与已删除资产过滤。测试使用真实隔离 PostgreSQL / Redis 和回环 Agent 替身，public schema 外键数为 0。原开发分支的步骤快照迁移编号为 0038，后续合并顺延至 0053，2026-12-16 顺延至 0057。
 
 ## 历史会话管理验收
 

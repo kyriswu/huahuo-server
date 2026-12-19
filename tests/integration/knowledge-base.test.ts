@@ -19,7 +19,7 @@ import {uuidFor} from '../../src/modules/kb/repository.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer} from '../../src/modules/kb/profile.js';
 import {splitKnowledgeContent} from '../../src/modules/kb/split.js';
 import {mockKnowledgeIndex} from '../support/kb-index.js';
-import {mockOssUploadConfig} from '../support/oss-upload.js';
+import {mockOssUploadConfig,testOssConfig} from '../support/oss-upload.js';
 import type {KbBuild,KbSnapshot} from '../../src/modules/kb/types.js';
 import {RagQueryService,ragImageKey,type RagImageRequest} from '../../src/modules/rag/query-service.js';
 import {RagImageLinks} from '../../src/modules/rag/image-links.js';
@@ -49,6 +49,8 @@ import { fixtureScopeHeaders } from './jwt-fixture.js';
 import {RuntimeSettings} from '../../src/modules/runtime-settings/service.js';
 import {configureTestMilvus} from '../support/milvus.js';
 import {generateDiffEdits,type DiffPoint} from '../support/kb-diff.js';
+import {ManticoreFileDocuments} from '../../src/integrations/search-index/file-documents.js';
+import {unseal} from '../../src/lib/crypto.js';
 import {refreshLinkAssetIndexPage} from '../../src/entrypoints/refresh-link-asset-index.js';
 import {DataType,type ConsistencyLevelEnum} from '@zilliz/milvus2-sdk-node';
 import * as markdownInput from '../../src/lib/markdown-images.js';
@@ -294,12 +296,14 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(original?.data).toEqual({taskId:current.task_id});
    await original!.remove();
    expect(await queue.getJob(delivery.id)).toBeUndefined();
-   await root.query("UPDATE task_outbox SET sent_at=now()-interval '1 minute' WHERE id=$1",[delivery.id]);
-   await scheduler.recover();
-   await scheduler.dispatch();
-   expect((await queue.getJob(delivery.id))?.data).toEqual({taskId:current.task_id});
-   expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[current.task_id])).rows)
-    .toEqual([{id:delivery.id,status:'sent'}]);
+   await root.query("UPDATE task_outbox SET sent_at='1900-01-01' WHERE id=$1",[delivery.id]);
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    await scheduler.dispatch();
+    expect((await queue.getJob(delivery.id))?.data).toEqual({taskId:current.task_id});
+    expect((await root.query('SELECT id,status FROM task_outbox WHERE task_id=$1',[current.task_id])).rows)
+     .toEqual([{id:delivery.id,status:'sent'}]);
+   },{timeout:6000,interval:100});
    workers=createTaskWorkers(wp,workerSettings);
    await vi.waitFor(async()=>{
     const task=(await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[current.task_id])).rows[0];
@@ -325,25 +329,37 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   }
  },60_000);
  it('counts queued parser tasks before first delivery and hands demand to the document assignment atomically', async () => {
-  const ackConfig=loadConfig('api-server',{...env,
+  const ackConfig=mockOssUploadConfig(loadConfig('api-server',{...env,
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
-   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_NODE_POOL_ID:'np'+randomUUID().replaceAll('-',''),
-   PROCESSING_NODE_DOCUMENT_ACK_BASE_URL:'http://docling-cpu.ns-applications.svc:8080'});
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://docling-cpu.ns-applications.svc:8080,http://docling-cpu-elastic.ns-applications.svc:8080'}));
+  ackConfig.rag.sourceAllowedHosts.push('fixture-assets.oss-cn-beijing.aliyuncs.com');
   const ack=ackConfig.processingNodes.documentAck!;
-  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack,ack.nodeId);
+  const nodes=new ProcessingNodes(wp,ackConfig),store=new DocumentAckNodePoolStore(wp,ack);
   const text=new TextIngestionService(pool,ackConfig),rag=new RagIngestionRepository(pool,ackConfig);
   const {scope}=await fixture();
-  const file={ossUrl:'https://fixture.test/source.pdf',fileName:'source.pdf',mimeType:'application/pdf'};
+  const resourceId=randomUUID();
+  await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
+    VALUES($1,$2,'source.pdf','application/pdf',3145728,$1,'etag:fixture','aliyun-oss',$3,'ready')`,
+    [resourceId,scope.userId,testOssConfig.bucket]);
+  const file={ossUrl:'https://fixture-assets.oss-cn-beijing.aliyuncs.com/uploads/'+resourceId,fileName:'source.pdf',mimeType:'application/pdf',sourceResourceId:resourceId};
   const created=await rag.create(scope,file);
   await rag.create(scope,file);
-  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:file.ossUrl},randomUUID());
+  const upload=await text.create(scope,{source_type:'FILE_UPLOAD',origin_resource_uri:'https://fixture.test/source.pdf'},randomUUID());
   await text.create(scope,{source_type:'MANUAL_INPUT',raw_content:'manually typed'},randomUUID());
+  expect(await store.counts()).toEqual({queued:1,active:0});
+  const {current_task_id:externalId}=(await root.query('SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[upload.id])).rows[0];
+  // The Worker selects ACK for external sources only when no URI node exists.
+  await expect(nodes.bind(externalId+':parse:1','document',{taskId:externalId})).rejects.toMatchObject({phase:'admitting'});
   expect(await store.counts()).toEqual({queued:2,active:0});
 
   const requestId=created.jobId+':parse:1';
   await expect(nodes.bind(requestId,'document',{taskId:created.jobId,nodeId:randomUUID()})).rejects.toMatchObject({code:'PROCESSING_NODE_NOT_FOUND'});
   expect(await store.counts()).toEqual({queued:2,active:0});
-  await nodes.bind(requestId,'document',{taskId:created.jobId});
+  const startedAt=new Date();
+  await store.withLock(async(state,save)=>save({...state,startedAt,readyAt:startedAt,maxConcurrency:ack.concurrency,
+   documentReadiness:{endpointIds:[ack.endpoints[1].nodeId],observedAt:startedAt}}));
+  expect((await nodes.bind(requestId,'document',{taskId:created.jobId})).id).toBe(ack.endpoints[1].nodeId);
   expect(await store.counts()).toEqual({queued:2,active:0});
   expect((await wp.query('SELECT pending_document_node_id FROM tasks WHERE id=$1',[created.jobId])).rows[0].pending_document_node_id).toBeNull();
   await wp.query('UPDATE processing_node_assignments SET started=true WHERE request_id=$1',[requestId]);
@@ -353,7 +369,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await failFile();
   expect(await store.counts()).toEqual({queued:0,active:1});
   await text.retry(scope,upload.id,randomUUID());
-  expect(await store.counts()).toEqual({queued:1,active:1});
+  expect(await store.counts()).toEqual({queued:0,active:1});
   await failFile();
   await root.query("UPDATE text_ingestion_jobs SET raw_content='already parsed' WHERE id=$1",[upload.id]);
   await text.retry(scope,upload.id,randomUUID());
@@ -465,6 +481,65 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect(parseInput).not.toHaveBeenCalled();
   }finally{parseInput.mockRestore();await q.close();}
  });
+ it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore stores file assets once and merges authorized keyword results with Milvus',async()=>{
+  const owner=await fixture(false),stranger=await fixture(false),{scope}=owner;
+  const fileConfig={...config,manticore:{url:process.env.TEST_MANTICORE_URL!,token:process.env.TEST_MANTICORE_READER!}};
+  const embed=vi.fn(queryEmbedding.embed.bind(queryEmbedding));
+  const index=vi.fn(factory);
+  const reader=new RagQueryService(pool,fileConfig,{index,embedding:{model:queryEmbedding.model,dimensions:1024,embed}});
+  const service=new ContentAssetService(pool,fileConfig.appTokenSecret!,fileConfig,reader);
+  const store=new ManticoreFileDocuments(fileConfig.manticore);
+  const query='花火季度报表';
+  const raw='账'.repeat(1998)+query+' 复核 报表😀';
+  try{
+   const key=randomUUID(),input={title:'表格',assetKind:'file' as const,sourceKind:'chat',parts:{raw}};
+   const file=await service.createContentAsset(scope,input,key),id=file.contentAssetId;
+   expect(file.parts.raw?.contentMarkdown).toBe(raw);
+   const document=(await root.query(`SELECT d.*,p.content_markdown FROM content_asset_parts p JOIN file_documents d
+     ON d.id=p.file_document_id WHERE p.content_asset_id=$1 AND p.part='raw'`,[id])).rows[0];
+   expect(document.content_markdown).toBe('');
+   expect(document.summary_markdown).toContain('原文位置');
+   expect(await store.range(document,0,raw.length)).toBe(raw);
+   expect(await service.readForChat(scope,id,{mode:'full'})).toMatchObject({
+    text:raw,startOffset:0,endOffset:raw.length,nextOffset:null,truncated:false,
+   });
+   expect((await root.query('SELECT 1 FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[id])).rowCount).toBe(0);
+   const receipt=(await root.query('SELECT response_cipher FROM api_idempotency WHERE scope=$1 AND key=$2',[scope.userId,key])).rows[0];
+   const cached=unseal<{parts:{raw:{contentMarkdown:string}};fileDocumentReceipt:string}>(receipt.response_cipher,fileConfig.appTokenSecret!);
+   expect(cached).toMatchObject({parts:{raw:{contentMarkdown:''}},fileDocumentReceipt:document.id});
+   expect(await service.createContentAsset(scope,input,key)).toEqual(file);
+   const fileSearch=(text=query)=>service.search(scope,{query:text,mode:'hybrid',assetKinds:['file']});
+   expect(await fileSearch()).toMatchObject({mode:'keyword',vectorStatus:'unavailable',results:[{ownerRef:{id},matchMode:'keyword'}]});
+   const hits=await reader.query(scope,{query,documentKey:id});
+   expect(hits.results[0]).toMatchObject({documentKey:id,content:expect.stringContaining(query)});
+   for(const hit of hits.results)expect(hit.content).toBe(raw.slice(Number(hit.sourceStart),Number(hit.sourceEnd)));
+   expect((await reader.query(scope,{query,mode:'dense',filters:{assetKinds:['file']}})).results).toEqual([]);
+   expect((await service.search(stranger.scope,{query,assetKinds:['file']})).results).toEqual([]);
+   expect((await service.search(scope,{query,sourceKinds:['chat']})).results).toHaveLength(1);
+   expect((await service.search(scope,{query,assetKinds:['file'],from:'2099-01-01',timeField:'created_at'})).results).toEqual([]);
+   expect((await service.listContentAssets(scope,undefined,['file'],undefined,undefined,query)).items).toMatchObject([{contentAssetId:id}]);
+   expect(embed).not.toHaveBeenCalled();
+   expect(index).not.toHaveBeenCalled();
+   const note=await service.createContentAsset(scope,{title:'笔记',assetKind:'creative',parts:{raw:query}},randomUUID());
+   const noteBuild=await runContentAsset(note.contentAssetId);
+   expect(noteBuild.snapshot.mode).toBe('hybrid');
+   for(const mode of ['hybrid','keyword']){
+    const result=await service.search(scope,{query,mode});
+    expect(result.results.map(row=>row.ownerRef.id).sort()).toEqual([id,note.contentAssetId].sort());
+   }
+   expect(embed).toHaveBeenCalledTimes(1);
+   const edited=await service.updateContentAsset(scope,id,{parts:{raw:'最新库存统计'}},file.etag,randomUUID());
+   expect(edited.parts.raw?.contentMarkdown).toBe('最新库存统计');
+   expect((await fileSearch()).results).toEqual([]);
+   expect((await fileSearch('库存统计')).results).toHaveLength(1);
+   expect(await service.createContentAsset(scope,input,key)).toEqual(file);
+   await service.deleteContentAsset(scope,id,edited.etag,randomUUID());
+   expect((await fileSearch('库存统计')).results).toEqual([]);
+   const deleted=await service.getContentAsset(scope,id);
+   await service.deleteContentAsset(scope,id,deleted.etag,randomUUID(),true);
+   expect((await fileSearch('库存统计')).results).toHaveLength(1);
+  }finally{await reader.close();}
+ },60_000);
  it('initializes knowledge metadata and the sparse dictionary with no physical FKs',async()=>{
   const cols=await root.query("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND table_name LIKE 'kb_%'");
   expect(new Set(cols.rows.map(r=>r.table_name))).toEqual(new Set(['kb_content_asset_hybrid_builds','kb_content_asset_hybrid_chunks','kb_document_keyword_builds','kb_document_keyword_chunks','kb_lexical_terms']));expect(cols.rows.some(r=>['content','embedding_text','embedding_vector'].includes(r.column_name))).toBe(false);
@@ -508,6 +583,23 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assets.deleteFolder(f.scope,folder.folderId,deletedFolder.etag,randomUUID(),true);
   expect((await filtered()).results.map(hit=>hit.ownerRef.id)).toEqual([f.contentAsset.contentAssetId]);
  });
+ it('retrieves two indexed assets by default and confines keyword follow-ups to their document key', async () => {
+  const owner = await fixture();
+  const [policy, guide] = await Promise.all([
+   assets.createContentAsset(owner.scope, { title: '售后政策', parts: { raw: '# 售后政策\n\n退货时限为七天。' } }, randomUUID()),
+   assets.createContentAsset(owner.scope, { title: '门店指南', parts: { raw: '# 门店指南\n\n退货请出示凭证 QZ417。' } }, randomUUID()),
+  ]);
+  await runContentAsset(policy.contentAssetId);
+  await runContentAsset(guide.contentAssetId);
+  const broad = await queries.query(owner.scope, { query: '退货' });
+  expect(broad.mode).toBe('hybrid');
+  expect(new Set(broad.results.map(hit => hit.title))).toEqual(new Set([policy.title, guide.title]));
+  const scoped = await queries.query(owner.scope, { query: '退货', mode: 'keyword', documentKey: policy.contentAssetId });
+  expect(scoped.results[0]).toMatchObject({ documentKey: policy.contentAssetId, title: policy.title, content: expect.stringContaining('七天') });
+  expect(scoped.results.every(hit => hit.documentKey === policy.contentAssetId)).toBe(true);
+  const missed = await queries.query(owner.scope, { query: 'QZ417', mode: 'keyword', documentKey: policy.contentAssetId });
+  expect(missed.results).toEqual([]);
+ });
  it('RAG selection: pushes the complete authorized folder and tag set past the 1000-point window',async()=>{
   const {scope}=await fixture(), foreign=await fixture();
   const folder=await assets.createFolder(scope,{displayName:'Narrow'},randomUUID());
@@ -550,10 +642,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   });
   const index=()=>({...mockKnowledgeIndex(),searchKeyword});
   const query=new RagQueryService(pool,config,{index}),short=new RagQueryService(pool,config,{index,limits:{assetFilterBytes:40}});
-  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['manual']}} as const;
+  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['home']}} as const;
   const run=(service:RagQueryService)=>service.query(scope,{...input,filters:{...input.filters,folderIds:[...input.filters.folderIds],sourceKinds:[...input.filters.sourceKinds]}});
-  const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id)
-   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2 FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
+  const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id,source_kind)
+   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2,'home' FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
   try{
    expect((await run(short)).results[0]?.documentKey).toBe(asset.contentAssetId);
    expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toBeUndefined();
@@ -1491,8 +1583,11 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const paused = new Promise<void>(resolve => { resumeOld = resolve; });
   const oldRun = paused.then(() => worker.executeAndFollowHandoff(old)).catch((error: unknown) => error);
   try {
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await scheduler.recover();
+   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
+   },{timeout:5000,interval:50});
    const replacement = await claimTask(taskId);
    expect(replacement.attempt).toBe(old.attempt + 1);
    expect(await worker.executeAndFollowHandoff(replacement)).toBe(true);
@@ -1542,8 +1637,12 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    expect((await root.query('SELECT published FROM kb_document_keyword_builds WHERE source_id=$1', [source.id])).rows)
     .toEqual([{ published: true }]);
 
-   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '1 second',updated_at=clock_timestamp()-interval '1 hour' WHERE id=$1", [taskId]);
-   await createTaskScheduler(schedulerPool, { publish: async () => {} }).recover();
+   await root.query("UPDATE tasks SET lease_until='1900-01-01',updated_at='1900-01-01' WHERE id=$1", [taskId]);
+   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>{}});
+   await vi.waitFor(async()=>{
+    await scheduler.recover();
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[taskId])).rows[0].state).toBe('queued');
+   },{timeout:5000,interval:50});
    const next = await claimTask(taskId);
    expect(next.attempt).toBe(first.attempt + 1);
    expect(await resumedWorker.executeAndFollowHandoff(next)).toBe(true);

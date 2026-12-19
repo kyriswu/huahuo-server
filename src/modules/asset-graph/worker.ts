@@ -3,57 +3,146 @@ import { Redis } from 'ioredis';
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
-import { graphSearch } from './matcher.js';
+import type { JevClient } from '../../lib/jev/index.js';
+import { observeTaskMetrics, withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
+import { createConfiguredJevClient } from '../jev/service.js';
+import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from '../tasks/periodic.js';
+import { createGraphReviewer } from './jev-selector.js';
+import { graphGenerator } from './matcher.js';
 import { GraphProcessor } from './processor.js';
-import { budgetedGenerator } from './budget.js';
+
+const RECONCILE_INTERVAL_MS = 10_000;
+const RECONCILE_MAX_AGE_MS = 25_000;
+const queueName = 'asset-graph';
+
 // Redis delivers bounded wakeups. Committed receipts in PostgreSQL survive lost deliveries.
-export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger) {
+export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: FastifyBaseLogger, metrics?: TaskMetrics, jev?: JevClient) {
   if (!config.assetGraphEnabled || !config.assetGraphCompute || !config.workerQueues.includes('generation'))
     return;
-  const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null });
-  const options = { connection: redis, prefix: config.queuePrefix };
-  const index = graphSearch(config, pool), processor = new GraphProcessor(pool, config, index, budgetedGenerator(redis, config, logger));
-  const stop = new AbortController();
-  const queue = new Queue('asset-graph', options);
-  const worker = new Worker('asset-graph', async () => {
-    for (let n = 0; n < 8 && !stop.signal.aborted; n++) {
-      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(95000)]);
-      if (!await processor.run(signal))
-        break;
+  const client = config.assetGraphReviewProvider === 'jev' ? jev ?? createConfiguredJevClient(config, logger) : undefined;
+  if (config.assetGraphReviewProvider === 'jev' && !client) {
+    logger.warn({event: 'asset_graph.jev_not_configured', reason: 'JEV_NOT_CONFIGURED'}, 'Graph receipts remain pending until Jev is configured');
+    return;
+  }
+  const concurrency = config.assetGraphConcurrency;
+  const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null, connectTimeout: 1500 });
+  const control = queueControlConnection(config.redisQueueUrl);
+  const generate = graphGenerator(config, logger);
+  const processor = new GraphProcessor(pool, config, generate, createGraphReviewer(config.assetGraphReviewProvider, generate, client), logger, metrics);
+  const queue = new Queue(queueName, { connection: control, prefix: config.queuePrefix });
+  let draining = false;
+  let active = 0;
+  observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(queueName, concurrency));
+
+  // A single periodic dispatcher fills actual free slots, even when the configured
+  // ceiling is hundreds. Fixed wakeup IDs bound duplicate dispatch across replicas.
+  const refill = async () => {
+    if (draining) return;
+    assertQueueControlReady(control);
+    const counts = await queue.getJobCounts('active', 'waiting');
+    // The dispatcher itself will release its BullMQ slot when it returns.
+    const outstanding = Math.max(0, (counts.active ?? 0) + (counts.waiting ?? 0) - 1);
+    const needed = await processor.availableAccounts(concurrency - outstanding);
+    if (!needed || draining) return;
+    const jobs = await queue.getJobs(['active', 'waiting'], 0, concurrency + 1);
+    const occupied = new Set(jobs.map(job => job.id));
+    const additions = [];
+    for (let i = 1; i <= concurrency && additions.length < needed; i++) {
+      const jobId = 'graph-slot-' + i;
+      if (!occupied.has(jobId))
+        additions.push({name: 'consume', data: {}, opts: {jobId, removeOnComplete: true, removeOnFail: true}});
     }
-  }, { ...options, concurrency: 2, autorun: false });
+    if (additions.length && !draining) await queue.addBulk(additions);
+  };
+  const worker = new Worker(queueName, async job => {
+    if (job.name === 'dispatch') {
+      await refill();
+      return;
+    }
+    for (let n = 0; n < 8 && !draining; n++) {
+      const signal = AbortSignal.timeout(95_000);
+      active++;
+      observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(queueName, 1));
+      try {
+        if (!await withApplicationMetrics(metrics, () => processor.run(signal, () => !draining))) break;
+      } finally {
+        active--;
+        observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(queueName, -1));
+      }
+    }
+  }, { connection: redis, prefix: config.queuePrefix, concurrency, autorun: false });
   const warn = () => logger.warn({ event: 'asset_graph.deferred' }, 'Asset graph work deferred');
   worker.on('error', warn);
   worker.on('failed', warn);
   redis.on('error', warn);
   queue.on('error', warn);
-  let started = false;
+
+  let configuring: Promise<void> | undefined;
+  let verifiedAt: number | undefined;
+  let running: Promise<void> | undefined;
   const configure = async () => {
-    await queue.setGlobalConcurrency(2);
-    for (const lane of ['a', 'b'])
-      await queue.upsertJobScheduler(lane, { every: 2500 }, { name: 'consume', opts: { removeOnComplete: true, removeOnFail: 20 } });
-    if (!started && !stop.signal.aborted) {
-      started = true;
-      void worker.run().catch(warn).finally(() => { started = false; });
+    // Avoid waiting forever for an initial Redis connection during drain.
+    assertQueueControlReady(control);
+    if (await queue.getGlobalConcurrency() !== concurrency) await queue.setGlobalConcurrency(concurrency);
+    if (draining) return;
+    // Retire the second fixed wakeup from the previous implementation.
+    if (await queue.getJobScheduler('b')) await queue.removeJobScheduler('b');
+    if (draining) return;
+    await ensurePeriodicJob(queue, 'a', 2500, 'dispatch', { removeOnComplete: true, removeOnFail: 20 });
+    if (draining) return;
+    verifiedAt = performance.now();
+    if (!running) running = worker.run().catch(warn).finally(() => {
+      running = undefined;
+    });
+    if (config.metrics.enabled && metrics?.observeTaskBacklog) {
+      try {
+        const backlog = await processor.backlog();
+        observeTaskMetrics(metrics, m => m.observeTaskBacklog?.(queueName, backlog));
+      } catch { logger.warn({ event: 'asset_graph.backlog_unavailable' }, 'Asset graph backlog unavailable'); }
     }
   };
-  let configuring = false;
-  const retry = () => {
-    if (started || configuring || stop.signal.aborted) return;
-    configuring = true;
-    void configure().catch(warn).finally(() => { configuring = false; });
+  const reconcile = () => {
+    if (configuring || draining) return;
+    configuring = configure().catch(() => { verifiedAt = undefined; warn(); })
+      .finally(() => { configuring = undefined; });
   };
-  retry();
-  const timer = setInterval(retry, 15000);
+  // Reconcile immediately after the producer connection returns as well as periodically.
+  control.on('ready', reconcile);
+  reconcile();
+  const timer = setInterval(reconcile, RECONCILE_INTERVAL_MS);
   timer.unref();
-  return async () => {
+
+  let paused: Promise<void> | undefined;
+  const drain = () => {
+    if (paused) return paused;
+    draining = true;
     clearInterval(timer);
-    stop.abort();
-    try {
-      await worker.close();
-    } finally {
-      await Promise.allSettled([queue.close(), index.close()]);
-      redis.disconnect();
-    }
+    control.off('ready', reconcile);
+    paused = worker.pause(true);
+    return paused;
+  };
+  let closing: Promise<void> | undefined;
+  return {
+    drain,
+    healthy: () => !draining && worker.isRunning() && verifiedAt !== undefined &&
+      performance.now() - verifiedAt < RECONCILE_MAX_AGE_MS,
+    activeJobs: () => active,
+    close() {
+      closing ??= (async () => {
+        const paused = drain();
+        // Reconciliation uses its own bounded connection, so closing it cannot
+        // interrupt a worker's existing BullMQ lock renewal.
+        control.disconnect();
+        try {
+          await Promise.all([paused, configuring]);
+          // Active jobs have their own request deadlines. Let them settle on
+          // graceful shutdown instead of cancelling an already sent Jev call.
+          await worker.close();
+        } finally {
+          await queue.close().finally(() => redis.disconnect());
+        }
+      })();
+      return closing;
+    },
   };
 }

@@ -19,6 +19,8 @@ import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './cont
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
+import { createGraphReadGate } from '../asset-graph/query.js';
+import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
@@ -28,7 +30,7 @@ const folder=Type.Object({folderId:Id,parentFolderId:Type.Union([Id,Type.Null()]
 const contentAsset=Type.Any();
 const createContentAssetBody = Type.Object({
  title: Text(240),
- sourceKind: Type.Optional(Text(32)),
+ sourceKind: Type.Optional(Type.String({ minLength: 1, maxLength: 32, pattern: '\\S', description: '资产产生来源：home 或 chat；recorder_card 由录音卡归档接口写入。兼容旧版来源值。' })),
  assetKind: Type.Optional(AssetKindSchema),
  sourceId: Type.Optional(Text(255)),
  folderId: Type.Optional(Type.Union([Id, Type.Null()])),
@@ -54,9 +56,9 @@ const insightStatus = Type.Union([
  Type.Literal('idle'), Type.Literal('processing'), Type.Literal('succeeded'), Type.Literal('failed'),
 ], { description: '一次性深度洞察状态。已有正文或曾成功保存均为 succeeded。' });
 const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional(Id)},Strict));
+export const assetGraphPath = '/api/v1/asset-graph';
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
-  snapshotVersion: Type.String(),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
   edges: Type.Array(Type.Object({sourceId:Id,targetId:Id},Strict),{maxItems:200}),
   hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),
@@ -138,9 +140,25 @@ const partView = Type.Union([
 ]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
- app.get('/api/v1/asset-graph',{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
+ const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
+ app.get(assetGraphPath,{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
   cursor:Type.Optional(Type.String({maxLength:512}))},Strict),response:{200:assetGraphResponse,...errors}}},
-  async req=>success(await contentAssets.assetGraph(scope(req),req.query as {focusAssetId?:string;cursor?:string}),req.id));
+  async (req,reply)=>withRequestCancellation(reply,async signal=>{
+   const input=req.query as {focusAssetId?:string;cursor?:string},caller=scope(req);
+   const view=input.focusAssetId?'focus':'overview',started=performance.now();
+   let outcome:GraphReadOutcome='success';
+   try{
+    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,input,signal,
+     seconds=>app.metrics?.recordGraphConnectionWait(view,seconds)));
+    return success(result,req.id);
+   }catch(error){
+    outcome=signal.aborted?'cancelled':error instanceof DomainError&&error.code==='ASSET_GRAPH_BUSY'?'busy':'failure';
+    if(error instanceof DomainError&&error.statusCode===503)reply.header('Retry-After','1');
+    throw error;
+   }finally{
+    try{app.metrics?.recordGraphRead(view,outcome,(performance.now()-started)/1000);}catch{/* Diagnostics must not affect the response. */}
+   }
+  }));
  registerRecorderSyncRoutes(app,contentAssets);
  app.post<{Body:VideoTranscriptionInput}>('/api/v1/video-transcriptions',{
   preHandler:guard,
@@ -186,10 +204,18 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.get('/api/v1/folders/:folderId',{preHandler:guard,schema:{params:fp,querystring:empty,response:{200:Envelope(folder),...errors}}},async req=>success(await contentAssets.getFolder(scope(req),(req.params as {folderId:string}).folderId),req.id));
  for(const op of ['update','move'] as const){const url=op==='update'?'/api/v1/folders/:folderId':'/api/v1/folders/:folderId/move';app[op==='update'?'patch':'post'](url,{preHandler:guard,schema:{params:fp,body:op==='update'?Type.Object({displayName:Text(120)},Strict):Type.Object({parentFolderId:Type.Union([Id,Type.Null()])},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};const b=req.body as {displayName?:string;parentFolderId?:string|null};const etag=String(req.headers['if-match']??'');return success(op==='update'?await contentAssets.updateFolder(scope(req),p.folderId,b.displayName!,etag,idempotencyKey(req,'required')!):await contentAssets.moveFolder(scope(req),p.folderId,b.parentFolderId??null,etag,idempotencyKey(req,'required')!),req.id);});}
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
- app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; bindingId?:string}}>('/api/v1/content-assets', {
+ app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; bindingId?:string; name?:string; keyword?:string}}>('/api/v1/content-assets', {
   preHandler: guard,
   schema: {
-   querystring: Type.Object({bindingId:Type.Optional(Id),cursor: Type.Optional(Type.String({minLength: 1, maxLength: 512})), assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: assetKinds.length, description: '多选时重复传 assetKind，例如 assetKind=image&assetKind=audio。'}))}, Strict),
+   querystring: Type.Object({
+    bindingId: Type.Optional(Id),
+    cursor: Type.Optional(Type.String({minLength: 1, maxLength: 512})),
+    assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: assetKinds.length,
+     description: '多选时重复传 assetKind，例如 assetKind=image&assetKind=audio。'})),
+    name: Type.Optional(Text(100)),
+    keyword: Type.Optional(Type.String({minLength: 1, maxLength: 100, pattern: '^(?=[^\\u0000]*$)\\s*\\S',
+     description: '不区分大小写，按字面匹配资产标题、原文件名、正文或关联标签名称。'})),
+   }, Strict),
    response: {200: Envelope(Type.Object({
     items: Type.Array(contentAssetListItem, {maxItems: CONTENT_ASSET_PAGE_SIZE}),
     nextCursor: Type.Union([Type.String(), Type.Null()]),
@@ -198,7 +224,9 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   },
  }, async req => {
   const owner = scope(req);
-  const page = await contentAssets.listContentAssets(owner, req.query.cursor, req.query.assetKind, req.query.bindingId);
+  const {cursor, assetKind, bindingId, name, keyword} = req.query;
+  if (name !== undefined && keyword !== undefined) throw new DomainError(400, 'BAD_REQUEST');
+  const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword);
   return success({
    ...page,
    items: await contentAssetListImageViews(storage, owner, page.items),

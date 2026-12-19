@@ -1,0 +1,163 @@
+import { expect, it, vi } from 'vitest';
+import { createGraphSession } from '../src/graph/session.js';
+
+const [a, b, c] = [1, 2, 3].map(n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0'));
+
+function page(ids, nextCursor = null, focus = null) {
+  const edges = focus ? ids.filter(id => id !== focus).map(id => {
+    const [sourceId, targetId] = [focus, id].sort();
+    return { sourceId, targetId };
+  }) : [];
+  return {
+    scope: focus ? 'focus' : 'overview', nodes: ids.map(assetId => ({ assetId })), edges,
+    hasMore: nextCursor !== null, nextCursor,
+  };
+}
+
+async function setup(first = page([a, b], 'overview+/=')) {
+  const api = { load: vi.fn().mockResolvedValueOnce(first), clear: vi.fn() };
+  const bridge = { callApp: vi.fn(), cancelOpen: vi.fn(), dispose: vi.fn() };
+  const ui = {
+    present: vi.fn(), notice: vi.fn(), error: vi.fn(), busy: vi.fn(), waiting: vi.fn(),
+    snapshot: vi.fn(() => ({ scale: 1.7, cx: 23, cy: 19 })),
+  };
+  const session = createGraphSession(api, bridge, ui);
+  await session.refresh();
+  expect(api.load).toHaveBeenCalledOnce();
+  return { api, bridge, ui, session };
+}
+
+it('翻页失败保留概览，重试替换本页，刷新沿用请求游标', async () => {
+  const { api, ui, session } = await setup();
+  const second = page([c], 'next');
+  api.load.mockRejectedValueOnce(new Error('GRAPH_TIMEOUT')).mockResolvedValue(second);
+  await session.more();
+  expect(ui.present).toHaveBeenCalledOnce();
+  expect(ui.error).not.toHaveBeenCalled();
+  const retry = ui.notice.mock.lastCall[1];
+  await retry();
+  expect(ui.present.mock.lastCall[0]).toEqual(second);
+  await session.refresh();
+  expect(api.load.mock.calls.map(([q]) => q.cursor)).toEqual([null, 'overview+/=', 'overview+/=', 'overview+/=']);
+});
+
+it('关联追加去重，换中心清空游标，返回恢复概览和视角', async () => {
+  const overview = page([a, b]);
+  const { api, bridge, ui, session } = await setup(overview);
+  const camera = { scale: 2, cx: 45, cy: 18 };
+  ui.snapshot.mockReturnValueOnce(camera);
+  api.load.mockResolvedValueOnce(page([a, b], 'more', a))
+    .mockResolvedValueOnce(page([a, b, c], 'next', a))
+    .mockResolvedValueOnce(page([b, c], null, b));
+  await session.focus(a);
+  await session.focus(a);
+  await session.more();
+  expect(ui.present.mock.lastCall[0]).toEqual(page([a, b, c], 'next', a));
+  await session.focus(b);
+  await session.back();
+  expect(bridge.callApp).not.toHaveBeenCalled();
+  expect(api.load.mock.calls.map(([q]) => [q.focusAssetId, q.cursor])).toEqual([
+    [null, null], [a, null], [a, 'more'], [b, null],
+  ]);
+  expect(ui.present).toHaveBeenLastCalledWith(overview, null, camera);
+});
+
+it('快速切换中心及退出会取消请求，迟到的成功和失败都不能改变界面', async () => {
+  const { api, bridge, ui, session } = await setup();
+  const stale = Promise.withResolvers(), closed = Promise.withResolvers();
+  const focusB = page([a, b], null, b);
+  api.load.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(focusB).mockReturnValueOnce(closed.promise);
+  const first = session.focus(a);
+  await session.focus(b);
+  expect(api.load.mock.calls[1][0].signal.aborted).toBe(true);
+  stale.resolve(page([a], null, a));
+  await first;
+  expect(ui.present.mock.lastCall[0]).toEqual(focusB);
+  const last = session.refresh();
+  session.dispose();
+  expect(api.load.mock.lastCall[0].signal.aborted).toBe(true);
+  closed.reject(new Error('AUTH_REQUIRED'));
+  await last;
+  expect(ui.error).not.toHaveBeenCalled();
+  expect(ui.present).toHaveBeenCalledTimes(2);
+  expect(bridge.dispose).toHaveBeenCalledOnce();
+  expect(api.clear).toHaveBeenCalledOnce();
+});
+
+it('打开原件只传资产 ID，连点不重复，失败解锁，未修改不刷新', async () => {
+  const { bridge, api, ui, session } = await setup();
+  bridge.callApp.mockRejectedValueOnce(new Error('OPEN_FAILED')).mockResolvedValue({ refresh: false });
+  await session.open(c);
+  await Promise.all([session.open(a), session.open(a), session.open(b)]);
+  expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: a }]]);
+  expect(ui.notice).toHaveBeenCalledWith('资产暂时无法打开');
+  expect(ui.waiting).toHaveBeenLastCalledWith(false);
+  await session.open(b);
+  expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: a }], [10, { assetId: b }]]);
+  expect(api.load).toHaveBeenCalledOnce();
+});
+
+it('原件修改后从当前中心第一页刷新，返回概览也重新读取', async () => {
+  const { bridge, api, ui, session } = await setup();
+  const updated = page([a], null, a);
+  api.load.mockResolvedValueOnce(page([a, b], 'more', a)).mockResolvedValueOnce(page([a, c], null, a))
+    .mockResolvedValueOnce(updated).mockResolvedValueOnce(page([a]));
+  await session.focus(a);
+  await session.more();
+  const camera = { scale: 2.4, cx: 0, cy: 20 };
+  ui.snapshot.mockReturnValueOnce(camera);
+  bridge.callApp.mockResolvedValue({ refresh: true });
+  await session.open(b);
+  expect(api.load.mock.lastCall[0]).toMatchObject({ focusAssetId: a, cursor: null });
+  expect(ui.present).toHaveBeenLastCalledWith(updated, a, camera);
+  await session.back();
+  expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: b }]]);
+  expect(api.load.mock.lastCall[0]).toMatchObject({ focusAssetId: null, cursor: null });
+  expect(ui.present.mock.lastCall[0]).toEqual(page([a]));
+});
+
+it('手动刷新解除原件等待，旧回调不会重发或干扰新请求', async () => {
+  const { bridge, api, session } = await setup();
+  const late = Promise.withResolvers();
+  api.load.mockResolvedValue(page([a]));
+  bridge.callApp.mockReturnValueOnce(late.promise).mockResolvedValue({ refresh: false });
+  const first = session.open(a);
+  await session.refresh();
+  expect(bridge.cancelOpen).toHaveBeenCalledOnce();
+  await session.open(a);
+  late.resolve({ refresh: true });
+  await first;
+  expect(bridge.callApp).toHaveBeenCalledTimes(2);
+  expect(api.load).toHaveBeenCalledTimes(2);
+});
+
+it('中心被删除后提示并允许刷新原概览页', async () => {
+  const { api, ui, session } = await setup();
+  api.load.mockResolvedValueOnce(page([c])).mockResolvedValueOnce(page([c], null, c))
+    .mockRejectedValueOnce(new Error('CONTENT_ASSET_NOT_FOUND')).mockResolvedValueOnce(page([]));
+  await session.more();
+  await session.focus(c);
+  await session.refresh();
+  const [message, back] = ui.error.mock.lastCall;
+  expect(message).toBe('资产已不可见');
+  await back();
+  expect(api.load.mock.lastCall[0]).toMatchObject({ focusAssetId: null, cursor: 'overview+/=' });
+  expect(ui.present.mock.lastCall[0].nodes).toHaveLength(0);
+});
+
+it.each([
+  ['AUTH_SESSION_REPLACED', '账号已在其他设备登录，请返回 App 重新登录'],
+  ['AUTH_REQUIRED', '请返回 App 确认登录'],
+  ['FORBIDDEN', '暂无权限'],
+  ['ASSET_GRAPH_DISABLED', '知识图谱暂未开放'],
+  ['NO_BRIDGE', '请在花火 App 内打开'],
+])('%s 终止原图展示，不保留可操作的旧资产', async (code, message) => {
+  const { api, bridge, ui, session } = await setup();
+  api.load.mockRejectedValueOnce(new Error(code));
+  await session.more();
+  expect(ui.error).toHaveBeenCalledWith(message);
+  expect(api.clear).toHaveBeenCalledOnce();
+  await session.open(a);
+  expect(bridge.callApp).not.toHaveBeenCalled();
+  expect(api.load).toHaveBeenCalledTimes(2);
+});

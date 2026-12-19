@@ -11,14 +11,15 @@ export type TerminalOutcome =
 
 /** Recheck the live lease after obtaining the row lock, using database wall time. */
 export async function lockOwnedAttemptTx(tx: Pick<pg.Client,'query'>, attempt: {
-  task: { id: string }; version: number; attempt: number; owner: string;
+  task: { id: string }; version: number; attempt: number; owner: string; signal?: AbortSignal;
 }) {
+  if (attempt.signal?.aborted) return;
   const result = await tx.query<TaskRow>(`WITH locked AS MATERIALIZED (
     SELECT * FROM tasks WHERE id=$1 FOR UPDATE
   ) SELECT * FROM locked WHERE state='running' AND version=$2 AND attempt_no=$3
     AND lease_owner=$4 AND lease_until>clock_timestamp()`,
   [attempt.task.id, attempt.version, attempt.attempt, attempt.owner]);
-  return result.rows[0];
+  return attempt.signal?.aborted ? undefined : result.rows[0];
 }
 
 /**
@@ -26,7 +27,7 @@ export async function lockOwnedAttemptTx(tx: Pick<pg.Client,'query'>, attempt: {
  * transaction. The next claim uses the same retry budget, result and reservation.
  */
 export async function handoffTaskTx(tx: pg.PoolClient, attempt: {
-  task: Pick<TaskRow, 'id' | 'queue'>; owner: string; version: number; attempt: number;
+  task: Pick<TaskRow, 'id' | 'queue'>; owner: string; version: number; attempt: number; signal?: AbortSignal;
 }, nextQueue: QueueName) {
   if (attempt.task.queue === nextQueue) throw new DomainError(409, 'TASK_QUEUE_UNCHANGED');
   const task = await lockOwnedAttemptTx(tx, attempt);

@@ -1,3 +1,4 @@
+import { AssetSourceKindSchema } from '../../contracts/asset-source-kind.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { Type, type Static } from '@sinclair/typebox';
@@ -13,7 +14,7 @@ const resource=Type.Object({resourceId:Id,fileName:Type.String(),mimeType:Type.S
 export function registerStorageRoutes(app:FastifyInstance,storage:StorageService){
  const auth=async(req:FastifyRequest)=>{req.authScope=readTrustedScope(req.headers,req.id);};
  const scope=(req:FastifyRequest)=>{if(!req.authScope)throw new DomainError(401,'UNAUTHORIZED');return req.authScope;};
- const body=Type.Object({deviceId:Type.Optional(Text(128)),recordingKey:Type.Optional(Type.String({minLength:1,maxLength:256})),fileName:Type.String({minLength:1,maxLength:120}),mimeType:Type.String({minLength:3,maxLength:128}),sizeBytes:Type.Integer({minimum:1,maximum:storage.config.uploadHardMaxBytes}),workspaceId:Type.Optional(Id)},Strict);
+ const body=Type.Object({sourceKind:Type.Optional(AssetSourceKindSchema),deviceId:Type.Optional(Text(128)),recordingKey:Type.Optional(Type.String({minLength:1,maxLength:256})),fileName:Type.String({minLength:1,maxLength:120}),mimeType:Type.String({minLength:3,maxLength:128}),sizeBytes:Type.Integer({minimum:1,maximum:storage.config.uploadHardMaxBytes}),workspaceId:Type.Optional(Id)},Strict);
  app.post<{Body: Static<typeof body>}>('/api/v1/media/upload-token',{
   preValidation: async req => { if (req.body?.deviceId !== undefined) checkDeviceId(req.body.deviceId); },
   preHandler:auth,schema:{body,querystring:empty,response:{200:Envelope(Type.Object({uploadId:Id,resourceId:Id,uploadRequired:Type.Boolean(),uploadUrl:Type.Union([Type.String(),Type.Null()]),method:Type.Union([Type.Literal('PUT'),Type.Null()]),headers:Type.Record(Type.String(),Type.String()),expiresAt:Type.Union([Type.String(),Type.Null()]),retentionExpiresAt:Type.Union([Type.String(),Type.Null()]),resource:Type.Optional(resource)})),...errors}}},async (req,reply)=>{reply.header('Cache-Control','no-store');const b=req.body;return success(await storage.createUpload(scope(req),{...b,sizeBytes:BigInt(b.sizeBytes)},idempotencyKey(req,'required')!),req.id);});

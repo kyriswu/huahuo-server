@@ -54,14 +54,15 @@ export interface AppConfig {
   agentBaseUrl?: string;
   assetGraphEnabled?: boolean;
   assetGraphCompute?: boolean;
-  assetGraphDailyTokens?: number;
-  assetGraphUserDailyTokens?: number;
+  assetGraphConcurrency: number;
+  assetGraphReviewProvider: 'jev' | 'deepseek';
   imageInterpretationPrompt?: string;
   asrComputePolicy?: 'gpu-first' | 'ack-cpu';
   storageQuotaBytes:number;
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };
   storageAliyunOss?: { endpoint:string; publicEndpoint?:string; region:string; bucket:string; accessKeyId:string; accessKeySecret:string; secure:boolean; timeoutMs:number; keyPrefix?:string; maxBytes:number };
   milvus: MilvusConfig;
+  manticore?: { url: string; token: string };
   rag: RagConfig;
   kb: { contentAssetEnabled: boolean; contentAssetCollection: string; documentCollection: string; indexLayout: 'bm25' | 'sparse-v1' };
 }
@@ -221,6 +222,16 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const documentIndexName=kb.documentCollection+(indexLayout==='sparse-v1'?'_sparse_v1':'');
   if(kb.contentAssetCollection===documentIndexName||documentIndexName.length>255)fail('KB_COLLECTIONS');
   if(indexLayout==='sparse-v1'&&kb.documentCollection.endsWith('_sparse_v1'))fail('KB_COLLECTIONS');
+  let manticore: AppConfig['manticore'];
+  const endpoint = env.MANTICORE_URL?.trim(), token = env.MANTICORE_TOKEN?.trim();
+  if (endpoint || token) {
+    if (!endpoint || !token || !/^[a-f0-9]{64}$/u.test(token)) return fail('MANTICORE_CONFIG');
+    const url = URL.parse(endpoint);
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password
+      || url.pathname !== '/' || url.search || url.hash)
+      return fail('MANTICORE_URL');
+    manticore = { url: url.origin, token };
+  }
   const milvusTls = bool('MILVUS_TLS', true);
   const milvusToken = env.MILVUS_TOKEN?.trim();
   if (milvusToken && (!milvusTls || !/^[!-~]+$/u.test(milvusToken))) fail('MILVUS_TOKEN');
@@ -249,28 +260,17 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
-  if (documentAck?.elastic && ackAudio && documentAck.elastic.node.nodePoolId === ackAudio.nodePoolId)
-    fail('PROCESSING_NODE_DOCUMENT_ACK_ELASTIC_NODE_POOL_ID');
-  if (documentAck && funAsr?.role === 'worker' && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId) {
-    if (documentAck.regionId !== ackAudio.regionId) fail('PROCESSING_NODE_DOCUMENT_ACK_REGION_ID');
-    if (documentAck.clusterId !== ackAudio.clusterId) fail('PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID');
-    if (documentAck.baseUrl === ackAudio.baseUrl) fail('PROCESSING_NODE_DOCUMENT_ACK_BASE_URL');
-    if (!processingNodes.cloudControlEnabled) fail('PROCESSING_NODES_CLOUD_CONTROL_ENABLED');
-    const sharedIdleMs = documentAck.idleSeconds * 1000;
-    if (funAsr.compute.provider === 'ack-cpu') {
-      if (env.FUNASR_IDLE_MS?.trim() && funAsr.idleMs !== sharedIdleMs) fail('FUNASR_IDLE_MS');
-      funAsr.idleMs = sharedIdleMs;
-    } else {
-      funAsr.ackFallbackIdleMs = sharedIdleMs;
-    }
-  }
+  if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
+    fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
+  const graphReviewProvider = env.ASSET_GRAPH_REVIEW_PROVIDER ?? 'jev';
+  if (graphReviewProvider !== 'jev' && graphReviewProvider !== 'deepseek') fail('ASSET_GRAPH_REVIEW_PROVIDER');
   return scopedConfig({
     apiServiceBaseUrl: loadApiServiceBaseUrl(env),
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
-    assetGraphDailyTokens: integer('ASSET_GRAPH_DAILY_TOKENS',2_000_000,6528,1_000_000_000),
-    assetGraphUserDailyTokens: integer('ASSET_GRAPH_USER_DAILY_TOKENS',120_000,6528,1_000_000_000),
+    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',2,1,500),
+    assetGraphReviewProvider: graphReviewProvider === 'deepseek' ? 'deepseek' : 'jev',
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
     jev: role === 'api-server' || role === 'worker' ? loadJevConfig(env) : undefined,
@@ -314,6 +314,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
+    manticore,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

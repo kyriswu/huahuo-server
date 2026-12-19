@@ -1,0 +1,87 @@
+import './page.css';
+import { createAppBridge } from '../app-bridge.js';
+import { createGraphApi } from './api.js';
+import { createGraphSession } from './session.js';
+import { createGraphNavigation } from './navigation.js';
+import { chronologicalNodes } from './model.js';
+import { createAssetGraphView } from './view.js';
+
+const { document, location } = globalThis;
+
+export async function renderGraph() {
+  let mock, initialLayout, bridge, session, navigation, ui;
+  let disposed = false;
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    globalThis.removeEventListener('pagehide', dispose);
+    navigation?.dispose();
+    if (session) session.dispose();
+    else bridge?.dispose();
+    mock?.dispose();
+    ui?.destroy();
+    document.body.replaceChildren();
+  }
+
+  try {
+    if (import.meta.env.DEV) {
+      const mode = new globalThis.URLSearchParams(location.search).get('mock');
+      if (mode && mode !== '0' && mode !== 'false') {
+        const [{ installMock }, { default: layouts }] = await Promise.all([
+          import('./mock.js'),
+          import('virtual:asset-graph-demo-layout'),
+        ]);
+        initialLayout = layouts[mode === 'sample' ? 'sample' : '1'];
+        mock = installMock(mode, () => {
+          dispose();
+          mock.showHome();
+        });
+      }
+    }
+
+    const container = document.createElement('div');
+    container.id = 'graph-page';
+    document.body.replaceChildren(container);
+    bridge = createAppBridge();
+    const api = createGraphApi({ callApp: bridge.callApp, fetch: mock?.fetch });
+    ui = createAssetGraphView(container, {
+      modal: true,
+      appNavigation: true,
+      simulation: Boolean(mock),
+      initialLayout,
+      onFocus: assetId => session.focus(assetId),
+      onOverview: () => session.back(),
+      onMore: () => session.more(),
+      onRefresh: () => session.refresh(),
+      onAssetOpen: assetId => session.open(assetId),
+      onTitleChange: title => navigation?.setTitle(title),
+    });
+    navigation = createGraphNavigation(bridge, ui.backButton, ui.notice, safeArea => {
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        container.style.setProperty('--graph-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
+      }
+    });
+    session = createGraphSession(api, bridge, {
+      ...ui,
+      present(page, focusAssetId, saved) {
+        ui.present({ ...page, nodes: chronologicalNodes(page.nodes) }, focusAssetId, saved);
+      },
+    });
+    globalThis.addEventListener('pagehide', dispose, { once: true });
+    // 从浏览器往返缓存恢复也应重新核对当前账号。
+    globalThis.addEventListener('pageshow', event => {
+      if (event.persisted) location.reload();
+    });
+    mock?.bindNavigation(navigation.setVisible, ui.simulationButton);
+    // 网页返回键在样式加载后可用，再交接 App 原生顶栏。
+    void ui.ready.then(ready => {
+      if (ready && !disposed) void navigation.setVisible(false);
+    });
+    navigation.setTitle('知识图谱');
+    await session.refresh();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}

@@ -1,6 +1,7 @@
 import type { MilvusClient } from '@zilliz/milvus2-sdk-node';
 import { describe, expect, it, vi } from 'vitest';
 import { loadVoiceprintConfig } from '../../src/config/voiceprint.js';
+import { VoiceprintClient } from '../../src/integrations/voiceprint/client.js';
 import { voiceprintConnection } from '../../src/integrations/voiceprint/connection.js';
 import { MilvusVoiceprints } from '../../src/integrations/voiceprint/store.js';
 import { speakerClips } from '../../src/modules/voiceprint/audio-clips.js';
@@ -56,5 +57,51 @@ describe('voiceprint configuration and ASR clips', () => {
     await store.put('user', 'template', { personId: 'person', modelId: 'fixture', vector: [1, ...Array<number>(191).fill(0)] },
       performance.now() + 1000);
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ timeout: 8000 }));
+  });
+});
+
+describe('voiceprint enrollment audio errors', () => {
+  const audio = new Blob(['fixture'], { type: 'audio/wav' });
+
+  it.each([
+    ['invalid_duration', 'VOICEPRINT_DURATION_INVALID'],
+    ['audio_too_long', 'VOICEPRINT_DURATION_INVALID'],
+    ['insufficient_audio', 'VOICEPRINT_SPEECH_SHORT'],
+    ['clipped_audio', 'VOICEPRINT_CLIPPED'],
+    ['inconsistent_speaker', 'VOICEPRINT_INCONSISTENT'],
+    ['invalid_audio', 'VOICEPRINT_AUDIO_INVALID'],
+    ['unexpected', 'VOICEPRINT_AUDIO_INVALID'],
+  ])('maps %s for App recording and preserves internal matching behavior', async (providerCode, code) => {
+    const headers: Array<string | null> = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      headers.push(new Headers(init?.headers).get('X-Voiceprint-App-Sample'));
+      return Response.json({ code: providerCode }, { status: 422 });
+    };
+    const client = new VoiceprintClient('http://voiceprint.test', 'fixture', fetchImpl);
+    await expect(client.embed(audio, true)).rejects.toMatchObject({ statusCode: 422, code });
+    await expect(client.embed(audio)).rejects.toMatchObject({ statusCode: 422, code: 'VOICEPRINT_AUDIO_REJECTED' });
+    await expect(client.recognize(audio, 'fixture', [], { threshold: 0.5, margin: 0.05 }))
+      .rejects.toMatchObject({ statusCode: 422, code: 'VOICEPRINT_AUDIO_REJECTED' });
+    expect(headers).toEqual(['true', null, null]);
+  });
+
+  it('uses the generic audio failure for an old or malformed 422 response', async () => {
+    const client = new VoiceprintClient('http://voiceprint.test', 'fixture', async () => new Response(null, { status: 422 }));
+    await expect(client.embed(audio, true)).rejects.toMatchObject({ statusCode: 422, code: 'VOICEPRINT_AUDIO_INVALID' });
+  });
+
+  it.each([
+    [9999, 5000, 'VOICEPRINT_DURATION_INVALID'],
+    [15_001, 5000, 'VOICEPRINT_DURATION_INVALID'],
+    [12_000, 4999, 'VOICEPRINT_SPEECH_SHORT'],
+    [10_000, 5000, null],
+    [15_000, 5000, null],
+  ] as const)('enforces decoded duration %d and speech %d even on older inference servers', async (durationMs, speechMs, code) => {
+    const vector = [1, ...Array<number>(191).fill(0)];
+    const client = new VoiceprintClient('http://voiceprint.test', 'fixture', async () => Response.json({
+      modelId: 'fixture', dimension: 192, vector, durationMs, speechMs,
+    }));
+    if (code) await expect(client.embed(audio, true)).rejects.toMatchObject({ statusCode: 422, code });
+    else await expect(client.embed(audio, true)).resolves.toEqual({ modelId: 'fixture', vector });
   });
 });

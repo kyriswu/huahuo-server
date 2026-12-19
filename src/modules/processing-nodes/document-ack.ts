@@ -1,15 +1,15 @@
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
-import type { DocumentAckConfig, DocumentAckNodeConfig } from '../../config/document-ack.js';
+import type { DocumentAckConfig, DocumentAckEndpoint } from '../../config/document-ack.js';
+import type { Dependencies } from '../../plugins/dependencies.js';
 import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index.js';
 import { ServiceHttpClient } from '../../integrations/http-client.js';
-import type { Dependencies } from '../../plugins/dependencies.js';
-import { transaction } from '../identity/store.js';
 import { ackComputeStatus, ComputeStatusCache } from './compute-status.js';
 import type { AckPoolWorkload } from './ack-pool-coordinator.js';
-import { AckNodePoolStore, type AckPoolIdentity } from './ack-pool-store.js';
+import { AckNodePoolStore, type AckNodePoolState } from './ack-pool-store.js';
 import { elasticNodeDecision, estimateDocumentSeconds } from './document-node-scaling.js';
 import { documentAckNode } from './model.js';
+import type { AckNodePoolSize } from '../../integrations/funasr-compute/ack-node-pool.js';
 
 const pendingDocuments = `pending_document_node_id=$1 AND cancel_requested_at IS NULL
   AND state NOT IN ('succeeded', 'failed', 'cancelled', 'cancel_requested')`;
@@ -21,18 +21,15 @@ interface WaitingDocument {
 }
 
 export class DocumentAckNodePoolStore extends AckNodePoolStore {
-  constructor(pool: pg.Pool, identity: AckPoolIdentity, private readonly nodeId: string,
-    private readonly sharedQueue = true) {
-    super(pool, identity, 'document');
-  }
+  constructor(pool: pg.Pool, readonly config: DocumentAckConfig) { super(pool, config); }
 
   async counts(client: Pick<pg.PoolClient, 'query'> = this.pool): Promise<{ queued: number; active: number }> {
-    const result = await client.query<{ queued: number; active: number }>(`SELECT
-      (count(*) FILTER (WHERE NOT started) + (SELECT count(*) FROM public.tasks
-        WHERE $2 AND ${pendingDocuments}))::int AS queued,
+    const { rows } = await client.query<{ queued: number; active: number }>(`SELECT
+      (count(*) FILTER (WHERE NOT started) + (SELECT count(*) FROM public.tasks WHERE ${pendingDocuments}))::int AS queued,
       count(*) FILTER (WHERE started)::int AS active
-      FROM processing_node_assignments WHERE node_id=$1 AND NOT settled`, [this.nodeId, this.sharedQueue]);
-    return result.rows[0]!;
+      FROM public.processing_node_assignments WHERE node_id=ANY($2::uuid[]) AND NOT settled`,
+    [this.config.queueId, this.config.endpoints.map(endpoint => endpoint.nodeId)]);
+    return rows[0]!;
   }
 
   async waiting(client: pg.PoolClient, limit: number): Promise<WaitingDocument[]> {
@@ -54,106 +51,101 @@ export class DocumentAckNodePoolStore extends AckNodePoolStore {
       CASE WHEN pg_input_is_valid(s.file_resource,'uuid') THEN s.file_resource::uuid END)
     LEFT JOIN public.rag_ingestion_versions v ON s.kind='rag.document-ingest' AND v.user_id=s.user_id
       AND v.workspace_id=s.workspace_id AND v.id=CASE WHEN pg_input_is_valid(s.rag_version,'uuid') THEN s.rag_version::uuid END
-    ORDER BY s.created_at, s.id`, [this.nodeId, limit]);
+    ORDER BY s.created_at, s.id`, [this.config.queueId, limit]);
     return rows;
   }
 
-  async reserved(client: pg.PoolClient, limit: number) {
-    const { rows } = await client.query<{ createdAt: Date; estimateSeconds: string | null }>(`
-      SELECT created_at AS "createdAt", snapshot->>'estimateSeconds' AS "estimateSeconds"
-      FROM public.processing_node_assignments WHERE node_id=$1 AND NOT settled
-      ORDER BY started DESC, created_at LIMIT $2`, [this.nodeId, limit]);
+  async reserved(client: pg.PoolClient, nodeId: string, excludeRequestId?: string) {
+    const { rows } = await client.query<{ createdAt: Date; estimateSeconds: string | null }>(`SELECT
+      created_at AS "createdAt", snapshot->>'estimateSeconds' AS "estimateSeconds"
+      FROM public.processing_node_assignments WHERE node_id=$1 AND NOT settled AND request_id IS DISTINCT FROM $3
+      ORDER BY started DESC, created_at LIMIT $2`, [nodeId, this.config.concurrency, excludeRequestId ?? null]);
     return rows;
   }
 
-  // The assignment already exists. Once it has seen a ready pool under the same
-  // lock as scale-down, its unfinished receipt will keep that pool alive.
-  async admission(): Promise<'ready' | 'starting' | 'contended'> {
-    return transaction(this.pool, async client => {
-      if (!await this.tryLockTransaction(client)) return 'contended';
-      const state = await this.read(client);
-      if (!state.readyAt || state.desiredOperation !== null) return 'starting';
-      if (state.idleSince) await this.markBusy(client);
-      return 'ready';
-    });
+  readyEndpoints(state: AckNodePoolState, now = Date.now()) {
+    const readiness = state.documentReadiness;
+    if (!readiness || state.desiredOperation === 0 || now - readiness.observedAt.getTime() > 30_000) return [];
+    return this.config.endpoints.filter(endpoint => readiness.endpointIds.includes(endpoint.nodeId));
   }
-  async available() { return await this.admission() === 'ready'; }
 }
 
-/** Keep unsubmitted work in one queue. The assignment transaction also holds the selected pool's idle lock. */
-export async function reserveReadyDocumentNode(pool: pg.Pool, tx: pg.PoolClient, ack: DocumentAckConfig, taskId: string) {
-  const elastic = ack.elastic!;
-  const primary = new DocumentAckNodePoolStore(pool, ack, ack.nodeId);
-  let ready = false;
+export async function reserveReadyDocumentNode(store: DocumentAckNodePoolStore, tx: pg.PoolClient, taskId: string) {
+  const ack = store.config;
+  const shortWait = ParserExecutionDeferred.waitingFor('capacity', documentAckNode(ack).queueSeconds * 1000);
+  if (!await store.tryLockTransaction(tx)) throw shortWait;
+  const endpoints = store.readyEndpoints(await store.read(tx));
+  if (!endpoints.length) throw ParserExecutionDeferred.waitingFor('startup', ack.startupSeconds * 1000);
+
   let free = 0;
-  let selected: { node: ReturnType<typeof documentAckNode>; store: DocumentAckNodePoolStore } | undefined;
-  const targets = elastic.maxNodes === 2 ? [ack, elastic.node] : [ack];
-  for (const target of targets) {
-    const store = target === ack ? primary : new DocumentAckNodePoolStore(pool, target, target.nodeId, false);
-    const state = await store.read(tx);
-    if (!state.readyAt || state.desiredOperation !== null) continue;
-    ready = true;
-    if (!await store.tryLockTransaction(tx)) continue;
-    const locked = await store.read(tx);
-    if (!locked.readyAt || !locked.maxConcurrency || locked.desiredOperation !== null) continue;
-    const capacity = Math.min(target.concurrency, locked.maxConcurrency);
-    const remaining = capacity - (await store.reserved(tx, capacity)).length;
+  let selected: DocumentAckEndpoint | undefined;
+  for (const endpoint of endpoints) {
+    const remaining = ack.concurrency - (await store.reserved(tx, endpoint.nodeId)).length;
     if (remaining <= 0) continue;
     free += remaining;
-    selected ??= { node: documentAckNode(target), store };
+    selected ??= endpoint;
   }
   if (selected) {
-    const document = (await primary.waiting(tx, free)).find(entry => entry.id === taskId);
+    const document = (await store.waiting(tx, free)).find(entry => entry.id === taskId);
     if (document) {
-      await selected.store.markBusy(tx);
-      return { node: selected.node, estimateSeconds: estimateDocumentSeconds(document.sizeBytes) };
+      await store.markBusy(tx);
+      return { node: documentAckNode(ack, selected), estimateSeconds: estimateDocumentSeconds(document.sizeBytes) };
     }
   }
-  throw ready
-    ? ParserExecutionDeferred.waitingFor('capacity', documentAckNode(ack).queueSeconds * 1000)
-    : ParserExecutionDeferred.waitingFor('startup', ack.startupSeconds * 1000);
+  throw shortWait;
 }
 
-export async function forecastElasticDocumentNode(primary: DocumentAckNodePoolStore, tx: pg.PoolClient,
-  ack: DocumentAckConfig, queueLimit: number, now: number) {
-  const elastic = ack.elastic!;
-  const state = await primary.read(tx);
-  if (!state.startedAt || state.desiredOperation === 0) return;
-  const waiting = await primary.waiting(tx, queueLimit);
-  if (!waiting.length) return;
-  const reservations = await primary.reserved(tx, ack.concurrency);
-  const warming = state.readyAt ? 0 : Math.max(5000, elastic.startupEstimateMs - (now - state.startedAt.getTime()));
-  const primarySlotsMs = Array.from({ length: ack.concurrency }, (_, index) => {
-    const reservation = reservations[index];
-    if (!reservation) return warming;
+export async function forecastElasticDocumentNode(store: DocumentAckNodePoolStore, tx: pg.PoolClient,
+  state: AckNodePoolState, queueLimit: number, now: number, desiredNodes: AckNodePoolSize) {
+  const startedAt = state.startedAt;
+  if (!startedAt || desiredNodes === 0) return false;
+  const { startupEstimateMs, concurrency, minimumSavingsMs } = store.config;
+  const waiting = await store.waiting(tx, queueLimit);
+  if (!waiting.length) return false;
+  const endpoints = store.readyEndpoints(state, now).slice(0, desiredNodes);
+  const reservations = await Promise.all(endpoints.map(endpoint => store.reserved(tx, endpoint.nodeId)));
+  const currentSlotsMs = reservations.flatMap(active => Array.from({ length: concurrency }, (_, index) => {
+    const reservation = active[index];
+    if (!reservation) return 0;
     const durationMs = (Number(reservation.estimateSeconds) || estimateDocumentSeconds()) * 1000;
-    return Math.max(warming, 5000, durationMs - (now - reservation.createdAt.getTime()));
-  });
-  const oldestWaitMs = state.readyAt && reservations.length === ack.concurrency
+    return Math.max(5000, durationMs - (now - reservation.createdAt.getTime()));
+  }));
+  // Requested nodes that are still starting contribute their estimated future slots.
+  for (let node = endpoints.length; node < desiredNodes; node++) {
+    const warming = node === 0 ? Math.max(5000, startupEstimateMs - (now - startedAt.getTime())) : startupEstimateMs;
+    currentSlotsMs.push(...Array<number>(concurrency).fill(warming));
+  }
+  const full = endpoints.length === desiredNodes && reservations.every(active => active.length >= concurrency);
+  const oldestWaitMs = full && state.readyAt
     ? now - Math.max(state.readyAt.getTime(), waiting[0]!.createdAt.getTime()) : 0;
-  return elasticNodeDecision({
-    queueMs: waiting.map(item => estimateDocumentSeconds(item.sizeBytes) * 1000),
-    primarySlotsMs, concurrency: elastic.node.concurrency,
-    startupEstimateMs: elastic.startupEstimateMs, minimumSavingsMs: elastic.minimumSavingsMs, oldestWaitMs,
-  });
+  return elasticNodeDecision({ queueMs: waiting.map(item => estimateDocumentSeconds(item.sizeBytes) * 1000),
+    currentSlotsMs, concurrency, startupEstimateMs, minimumSavingsMs, oldestWaitMs }).scale;
 }
 
-export function documentAckWorkload(pool: pg.Pool, config: AppConfig, ack: DocumentAckNodeConfig,
-  dependencies?: { cache?: Dependencies['cache']; documentFetch?: typeof fetch }, elastic = false): AckPoolWorkload {
+export function documentAckWorkload(pool: pg.Pool, config: AppConfig, ack: DocumentAckConfig,
+  dependencies?: { cache?: Dependencies['cache']; documentFetch?: typeof fetch }): AckPoolWorkload {
   const { regionId, clusterId, nodePoolId } = ack;
+  const store = new DocumentAckNodePoolStore(pool, ack);
   const status = new ComputeStatusCache(config.queuePrefix, dependencies?.cache, 'document-parser');
   const target = { kind: 'ack-node-pool', device: 'cpu', regionId, clusterId, nodePoolId } as const;
   const http = new ServiceHttpClient({ fetchImpl: dependencies?.documentFetch, dependency: 'processing_node', operation: 'health' });
   const coordination = { idleMs: ack.idleSeconds * 1000, startupTimeoutMs: ack.startupSeconds * 1000 };
   return {
-    name: 'document', store: new DocumentAckNodePoolStore(pool, ack, ack.nodeId, !elastic),
-    startupTimeoutMs: coordination.startupTimeoutMs,
-    readCapacity: async signal => {
-      try {
-        return await http.request(new URL('/ready', ack.baseUrl), { method: 'GET', signal }, { timeoutMs: 3000 },
-          async response => response.status === 200 ? ack.concurrency : null);
-      } catch { signal?.throwIfAborted(); return null; }
+    name: 'document', store, startupTimeoutMs: coordination.startupTimeoutMs,
+    expansion: {
+      maxNodes: ack.maxNodes,
+      retryMs: ack.startupEstimateMs,
+      needed: (client, state, now, desiredNodes) => forecastElasticDocumentNode(store, client, state, config.processingNodes.coordination.maxPending, now, desiredNodes),
     },
-    report: elastic ? undefined : observation => status.publish(ackComputeStatus(target, observation, coordination)),
+    readCapacity: async signal => {
+      const checks = await Promise.all(ack.endpoints.map(async endpoint => {
+        try {
+          return await http.request(new URL('/ready', endpoint.baseUrl), { method: 'GET', signal }, { timeoutMs: 3000 },
+            async response => response.status === 200 ? endpoint.nodeId : null);
+        } catch { signal?.throwIfAborted(); return null; }
+      }));
+      return { slotsPerEndpoint: ack.concurrency, endpointIds: checks.filter(id => id !== null) };
+    },
+    report: observation => status.publish(ackComputeStatus(target, observation, coordination)),
   };
 }

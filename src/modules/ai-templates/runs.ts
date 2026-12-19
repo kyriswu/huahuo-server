@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import type { AppConfig } from '../../config/config.js';
+import { filePartBody } from '../file-documents/repository.js';
 
 import { canonical, digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
@@ -14,24 +16,25 @@ type RunRow = {
   content_asset_id: string | null; source_revision: string | null; request_hash: string; expired: boolean;
   state: 'running' | 'succeeded' | 'failed'; result_text: string | null; error_code: string | null; error_status: number | null;
 };
-type Source = { title: string; source_kind: string; content_markdown: string; part_revision_id: string };
+type Source = { title: string; source_kind: string; asset_kind: string; content_markdown: string; part_revision_id: string };
 const fields = `id, scene_key, item_key, template_version, content_asset_id, source_revision, request_hash,
   state, result_text, error_code, error_status, deadline_at <= clock_timestamp() AS expired`;
 
 export const RunTimeoutMs = 90_000;
 
-async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: string, includeContent = false) {
+async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: string, includeContent = false, config?:AppConfig) {
   // Lock the content asset before reading its parts, matching the write path.
-  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'source_kind'>>(
-    `SELECT asset.title, asset.source_kind FROM content_assets asset
+  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'source_kind' | 'asset_kind'>>(
+    `SELECT asset.title, asset.source_kind, asset.asset_kind FROM content_assets asset
      WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND asset.state='active' FOR SHARE OF asset`, [contentAssetId, userId],
   );
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
-  const { rows: [part] } = await tx.query<Pick<Source, 'content_markdown' | 'part_revision_id'>>(
-    `SELECT CASE WHEN $2 THEN content_markdown ELSE '' END AS content_markdown, part_revision_id
+  const { rows: [part] } = await tx.query<Pick<Source, 'content_markdown' | 'part_revision_id'>&{file_document_id:string|null}>(
+    `SELECT CASE WHEN $2 THEN content_markdown ELSE '' END AS content_markdown, part_revision_id,file_document_id
      FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'`, [contentAssetId, includeContent],
   );
   if (!part) throw new DomainError(404, 'CONTENT_ASSET_PART_NOT_FOUND');
+  if (includeContent && part.file_document_id) part.content_markdown=await filePartBody(tx,config,userId,part);
   return { ...contentAsset, ...part };
 }
 
@@ -40,7 +43,7 @@ function assertSourceRevision(source: Source, revision: string) {
 }
 
 async function readOutlineText(tx: pg.PoolClient, userId: string, contentAssetId: string, source: Source) {
-  if (source.source_kind !== 'link') return source.content_markdown;
+  if (source.asset_kind !== 'link' && source.source_kind !== 'link') return source.content_markdown;
 
   // The import job identifies the asset, while the outline reference pins its raw revision.
   const { rows: [snapshot] } = await tx.query<{ body: string }>(
@@ -88,7 +91,7 @@ export function runData(row: RunRow) {
 }
 
 export class AiTemplateRuns {
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly config?:AppConfig) {}
 
   list(scene: PublicSceneKey, parentKey: string | undefined, scope: Scope) {
     return transaction(this.pool, async tx => {
@@ -127,7 +130,7 @@ export class AiTemplateRuns {
       let sourceTitle = '';
       let text: string;
       if (request.sceneKey === 'content_asset_outline') {
-        const source = await readSource(tx, scope.userId, request.input.contentAssetId, true);
+        const source = await readSource(tx, scope.userId, request.input.contentAssetId, true,this.config);
         assertSourceRevision(source, request.input.sourceRevision);
         contentAssetId = request.input.contentAssetId;
         sourceRevision = source.part_revision_id;

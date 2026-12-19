@@ -683,6 +683,8 @@
 }
 .asr-log-id code { font-size: var(--font-caption); }
 .asr-log-id .inline-data-feedback { grid-column: 1 / -1; }
+.pod-resource { display: grid; }
+.pod-resource small { color: var(--text-secondary); font-size: var(--font-caption); }
 .surface-toolbar {
   display: flex;
   justify-content: end;

@@ -11,6 +11,7 @@ import { AdminService } from '../../src/modules/admin/service.js';
 import { hashPassword, mac } from '../../src/modules/identity/crypto.js';
 import * as identityCrypto from '../../src/modules/identity/crypto.js';
 import { IdentityService } from '../../src/modules/identity/service.js';
+import { BearerCache } from '../../src/modules/identity/bearer-cache.js';
 import { fixtureAccessToken, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 import { SendSmsResponse, SendSmsResponseBody } from '@alicloud/dysmsapi20170525';
 import { AliyunSmsService, type AliyunSmsSdk } from '../../src/integrations/aliyun-sms.js';
@@ -87,20 +88,26 @@ describe('P02 real PG identity and scope',()=>{
   const key = webBearerKey(session.accessToken);
   expect(await redis.get(key)).toBeNull();
   const query = vi.spyOn(dependencies.pool!, 'query');
+  const remember=vi.spyOn(BearerCache.prototype,'remember');
   try {
    const first = await admit(session), repeated = await admit(session);
    expect([first.statusCode, repeated.statusCode]).toEqual([204, 204]);
    expect(first.headers['x-trace-id']).not.toEqual(repeated.headers['x-trace-id']);
+   expect(remember).toHaveBeenCalledTimes(1);
+   const [, , checkedAt, sessionExpiresAt]=remember.mock.calls[0]!;
+   const expiresAt=Math.min(checkedAt+15_000,sessionExpiresAt);
    expect(JSON.parse((await redis.get(key))!)).toEqual({
-    userId: session.user.userId, sessionId: first.headers['x-huahuo-session-id'], expiresAt: expect.any(Number),
+    userId: session.user.userId, sessionId: first.headers['x-huahuo-session-id'], expiresAt,
    });
+   // The admission and Redis PXAT share an absolute timestamp. Redis PTTL may
+   // briefly exceed 15 seconds when the Redis and application wall clocks differ.
+   expect(await redis.pexpiretime(key)).toBe(expiresAt);
    expect(await redis.pttl(key)).toBeGreaterThan(0);
-   expect(await redis.pttl(key)).toBeLessThanOrEqual(15_000);
    expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(1);
    await redis.del(key);
    expect((await admit(session)).statusCode).toBe(204);
    expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(2);
-  } finally { query.mockRestore(); }
+  } finally { remember.mockRestore();query.mockRestore(); }
  });
  it('replaces the cache on refresh and invalidates it before logout completes', async () => {
   const session = await login({...loginBody(await ticket()), clientType:'web'}), redis = dependencies.bearerCache!;

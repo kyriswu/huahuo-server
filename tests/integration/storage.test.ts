@@ -1,3 +1,4 @@
+import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
@@ -111,6 +112,20 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await rm(directory, { recursive: true, force: true }); vi.restoreAllMocks();
   });
 
+  it('retains the upload origin when the file is claimed and reused', async () => {
+    const user = await fixture();
+    const info = {fileName:'attachment.pdf',mimeType:'application/pdf',sizeBytes:BigInt(bytes.length),sourceKind:'chat' as const};
+    const key = randomUUID();
+    const upload = await storage.createUpload(user.scope,info,key);
+    expect((await uploads.get(upload.uploadId))?.sourceKind).toBe('chat');
+    await expect(storage.createUpload(user.scope,{...info,sourceKind:'home'},key)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+    await adapter.uploadPart(upload.uploadUrl,bytes);
+    await storage.complete(user.scope,upload.uploadId,randomUUID());
+    await claim(user,upload.uploadId);
+    await claim(user,upload.uploadId);
+    expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1',[upload.uploadId])).rows[0]).toEqual({meta:{sourceKind:'chat'}});
+  });
+
   it('archives one asset per recorder source, preserves deletion and fences old upload receipts', async () => {
     const user = await fixture(), stranger = await fixture();
     const assets = new ContentAssetService(pool, config.appTokenSecret!, config, undefined, claims);
@@ -139,12 +154,14 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const [first,second] = await Promise.all([originalRequestKey, randomUUID()]
       .map(key => assets.archiveRecording(user.scope,deviceId,input,key)));
     expect(first).toMatchObject({status:'synced',resourceId:upload.uploadId,processing:{stage:'pending'}});
+    if (!first) throw new Error('Recording archive did not return an asset');
+    expect((await root.query('SELECT source_kind FROM content_assets WHERE content_asset_id=$1',[first.contentAssetId])).rows[0]).toEqual({source_kind:'recorder_card'});
     expect(second).toEqual(first);
     expect(await uploads.get(upload.uploadId)).toBeUndefined();
     expect(await assets.archiveRecording(user.scope,deviceId,input,originalRequestKey)).toEqual(first);
     expect(await databaseCounts(user.userId)).toMatchObject({resources:1,reservations:1,tasks:0});
     expect((await root.query('SELECT size_bytes::text, meta FROM resources WHERE resource_id=$1', [upload.uploadId])).rows[0])
-      .toEqual({size_bytes: String(bytes.byteLength), meta: {durationMs: 83500}});
+      .toEqual({size_bytes: String(bytes.byteLength), meta: {durationMs: 83500, sourceKind:'recorder_card'}});
     await expect(root.query("UPDATE resources SET meta='[]'::jsonb WHERE resource_id=$1", [upload.uploadId]))
       .rejects.toMatchObject({code: '23514', constraint: 'resources_meta_object'});
     await expect(root.query('UPDATE resources SET meta=NULL WHERE resource_id=$1', [upload.uploadId]))
@@ -170,7 +187,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const late = await storage.createUpload(user.scope,{...info,recordingKey:'late'},tokenKey);
     await adapter.uploadPart(late.uploadUrl,bytes);
     await storage.complete(user.scope,late.uploadId,randomUUID());
-    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+    await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,bindingId,randomUUID());
     await expect(storage.playback(user.scope,late.uploadId)).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
     await expect(storage.recover(user.scope,late.uploadId)).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
@@ -202,7 +219,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const restored = await assets.getContentAsset(user.scope,id);
     expect(await assets.listRecordings(user.scope,deviceId)).toEqual({items: [{...synced, etag: restored.etag}]});
     expect((await storage.playback(user.scope,upload.uploadId)).resourceId).toBe(upload.uploadId);
-    await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1', [next]);
+    await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,next,randomUUID());
     await bind(stranger.userId);
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
@@ -226,7 +243,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     try {
       const pending=storage.complete(user.scope,upload.uploadId,randomUUID());
       await entered.promise;
-      await root.query('UPDATE recorder_bindings SET unbound_at=now() WHERE binding_id=$1',[bindingId]);
+      await new RecorderBindingService(pool,config.appTokenSecret!).unbind(user.scope,bindingId,randomUUID());
       resume.resolve();
       await expect(pending).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
       expect((await uploads.get(upload.uploadId))?.status).toBe('initiated');
@@ -275,7 +292,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       const listed = await app.inject({method:'GET',url:base,query:{deviceId},headers});
       expect(listed.statusCode,listed.body).toBe(200);
       expect((await root.query('SELECT meta FROM resources WHERE resource_id=$1', [upload.resourceId])).rows[0])
-        .toEqual({meta:{}});
+        .toEqual({meta:{sourceKind:'recorder_card'}});
       const page = await app.inject({method:'GET',url:'/api/v1/content-assets?bindingId='+bindingId,headers});
       expect(page.statusCode,page.body).toBe(200);
       expect(page.json().data.items).toMatchObject([{contentAssetId:confirmed.json().data.contentAssetId,originalResourceId:upload.resourceId,processing:{stage:'failed'}}]);

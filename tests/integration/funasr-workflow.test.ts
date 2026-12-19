@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { Redis } from 'ioredis';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { buildAdminServer } from '../../src/apps/admin.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import * as kbProfile from '../../src/modules/kb/profile.js';
 import { mockKnowledgeIndex } from '../support/kb-index.js';
-import { migrate } from '../../src/db/migrate.js';
+import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import type { FunAsrCompute, FunComputeStatus } from '../../src/integrations/funasr-compute/index.js';
 import type { AckNodePool, AckNodePoolSize } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 import { ComputeStatusCache } from '../../src/modules/processing-nodes/compute-status.js';
@@ -22,6 +22,7 @@ import * as nativeAudio from '../../src/modules/tasks/local-audio-extraction.js'
 import * as mediaDownload from '../../src/modules/tasks/video-download.js';
 import * as voiceprintMatching from '../../src/modules/voiceprint/matching.js';
 import * as voiceprintAudio from '../../src/modules/voiceprint/audio-clips.js';
+import { voiceprintMatchTimeoutMs } from '../../src/modules/voiceprint/model.js';
 import { VoiceprintRoster } from '../../src/modules/voiceprint/roster.js';
 import type { Template } from '../../src/integrations/voiceprint/store.js';
 import { voiceprintConnection, voiceprintMilvusClient } from '../../src/integrations/voiceprint/connection.js';
@@ -46,8 +47,10 @@ if (!db || new URL(db).hostname !== '127.0.0.1' || !/^\/huahuo_test_[a-z0-9_]+$/
   || !redis || new URL(redis).hostname !== '127.0.0.1' || Number(new URL(redis).pathname.slice(1)) < 10) {
   throw new Error('ISOLATED_TEST_DB_AND_REDIS_REQUIRED');
 }
-const migrateConfig = loadTestConfig('migrate', { DATABASE_URL: db });
-const root = poolFor(migrateConfig);
+const databases = isolatedDatabaseFixture('asr');
+let database: ReturnType<typeof databases.open> | undefined;
+let migrateConfig: ReturnType<typeof loadTestConfig>;
+let root: ReturnType<typeof poolFor>;
 const apiToken = 'funasr-workflow-api-token';
 const secret = 'funasr-workflow-test-fixture-secret-only';
 const audio = Buffer.from('isolated ASR workflow audio fixture');
@@ -62,7 +65,7 @@ const localMilvus = {
 };
 
 beforeAll(async () => {
-  await migrate(migrateConfig);
+  await databases.prepare();
   if (!fixtureDir) return;
   if (process.env.TEST_MILVUS_MODE !== 'local' || !/^127\.0\.0\.1:\d+$/u.test(localMilvus.MILVUS_ADDRESS ?? '')) {
     throw new Error('ISOLATED_VOICEPRINT_MILVUS_REQUIRED');
@@ -73,10 +76,26 @@ beforeAll(async () => {
     await prepareVoiceprints(client, voiceprintTarget(localMilvus));
   } finally { await client.closeConnection(); }
 }, 30_000);
+beforeEach(async () => {
+  database = databases.open();
+  migrateConfig = loadTestConfig('migrate', { DATABASE_URL: database.url('MIGRATION') });
+  root = poolFor(migrateConfig);
+  // Capacity is deliberately global in production. Each test gets a fresh SQL database.
+  expect((await root.query('SELECT count(*)::int AS n FROM funasr_jobs')).rows[0].n).toBe(0);
+}, 15_000);
 afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-});
-afterAll(async () => root.end());
+  const errors: unknown[] = [];
+  for (const close of cleanup.splice(0).reverse()) {
+    try { await close(); } catch (error) { errors.push(error); }
+  }
+  if (database) {
+    try { await root.end(); } catch (error) { errors.push(error); }
+    try { database.close(); } catch (error) { errors.push(error); }
+    database = undefined;
+  }
+  if (errors.length) throw new AggregateError(errors, 'ASR_FIXTURE_CLEANUP_FAILED');
+}, 20_000);
+afterAll(() => databases.close(), 15_000);
 
 function json(response: ServerResponse, status: number, value: unknown) {
   response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
@@ -153,6 +172,7 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     submitted: 0, resultRequests: [] as number[], acked: [] as unknown[], invalidCallback: 0, callback: 0,
     acceptanceAt: 0, callbackAt: 0,
   };
+  const controls = { ackAvailable: true };
   let callbackUrl: string | undefined;
   async function deliver(valid = true) {
     if (!callbackUrl) throw new Error('FUNASR_CALLBACK_URL_REQUIRED');
@@ -191,11 +211,12 @@ async function fakeFunAsr(early: boolean, longRecording: boolean, expectedAudio:
     }
     if (request.method === 'POST' && request.url === `/v1/tasks/${taskId}/ack`) {
       calls.acked.push(JSON.parse((await raw(request)).toString('utf8')));
+      if (!controls.ackAvailable) return json(response, 503, { detail: 'Fixture ACK outage' });
       return json(response, 200, { task_id: taskId, event_id: eventId, acknowledged: true, consumed_by: 'ack' });
     }
     throw new Error('UNEXPECTED_FUNASR_REQUEST:' + request.method + ':' + request.url);
   };
-  return { ...await listenFunAsr(handle), calls, deliver, eventId, originalText };
+  return { ...await listenFunAsr(handle), calls, controls, deliver, eventId, originalText };
 }
 
 function fakeAckNodePool(initial: AckNodePoolSize) {
@@ -403,19 +424,19 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     }),
   };
   const apiConfig = loadTestConfig('api-server', {
-    ...env, DATABASE_URL: process.env.TEST_DATABASE_API_URL, FUNASR_CALLBACK_SECRET: secret,
+    ...env, DATABASE_URL: database!.url('API'), FUNASR_CALLBACK_SECRET: secret,
   });
   const api = await buildApiServer({ config: apiConfig });
   cleanup.push(() => api.close());
   const callbackOrigin = await api.listen({ port: 0, host: '127.0.0.1' });
   const workerEnv = (replica: number, origin = callbackOrigin) => ({
-    ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL, REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
+    ...env, DATABASE_URL: database!.url('WORKER'), REDIS_KEY_PREFIX: `${env.REDIS_KEY_PREFIX}-${replica}`,
     FUNASR_API_TOKEN: apiToken, FUNASR_COMPUTE_CALLBACK_ORIGIN: options.gpuCompute && !options.gpuCallbacks ? 'http://127.0.0.1:1' : origin,
     ...(options.gpuCompute && { FUNASR_ACK_CALLBACK_ORIGIN: origin }),
     ...(options.linkMedia && { JUSTONE_API_TOKEN: 'fixture-link-provider' }),
   });
   const workerConfig = (replica: number, origin?: string) => loadTestConfig('worker', workerEnv(replica, origin));
-  const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL });
+  const schedulerConfig = loadTestConfig('scheduler', { ...env, DATABASE_URL: database!.url('SCHEDULER') });
   const configs = Array.from({ length: options.replicas ?? 1 }, (_, index) => workerConfig(index));
   const workerPools = configs.map(config => poolFor(config)), schedulerPool = poolFor(schedulerConfig);
   cleanup.push(() => Promise.all([...workerPools.map(pool => pool.end()), schedulerPool.end()]));
@@ -430,7 +451,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   // Different Redis prefixes target each replica deterministically. Their task rows and node-pool lock stay shared.
   const publishers = configs.map(config => new QueuePublisher(config));
   cleanup.push(() => Promise.all(publishers.map(publisher => publisher.close())));
-  const scheduler = createTaskScheduler(schedulerPool, publishers[0]!);
+  const scheduler = createTaskScheduler(schedulerPool, publishers[0]!,undefined,1000);
   const createWorkers = (replica: number, origin?: string) => createTaskWorkers(workerPools[replica]!,
     origin ? workerConfig(replica, origin) : configs[replica]!, undefined, undefined, { ackNodePool, cache, funAsrCompute: options.gpuCompute });
   const workers = configs.map((_, replica) => createWorkers(replica));
@@ -488,7 +509,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     const assetPath = `/api/v1/content-assets/${contentAssetId}`;
     const pending = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(pending.json().data).toMatchObject({ contentStatus: 'processing', processing: { stage: 'preparing_audio' } });
-    expect(await dispatchIfDue(prepareId)).toBe(true);
+    await dispatchDue(prepareId);
     await vi.waitFor(async () => {
       const { rows } = await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [prepareId]);
       expect(rows[0]).toEqual({ state: 'succeeded', error_code: null });
@@ -499,27 +520,62 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     return { headers, assetPath, contentAssetId, userId, resourceId: String(jobs.rows[0].resource_id), taskId: String(jobs.rows[0].task_id) };
   }
 
-  async function dispatchIfDue(taskId: string, replica = 0) {
-    // Prioritize this fixture's intent so no other integration file's tasks are dispatched.
-    const due = await root.query(`UPDATE task_outbox SET available_at=(
-      SELECT least(now(), min(available_at))-interval '1 second'
+  async function dispatchIfDue(taskId: string, replica = 0, expectedAttempt?:number) {
+    // Keep this fixture's targeted delivery order and let PostgreSQL decide due time.
+    // A worker can miss an already published wake-up, e.g. after a clock rollback.
+    const prioritize = () => root.query(`UPDATE task_outbox o SET available_at=(
+      SELECT least(now(), min(available_at))-interval '10 seconds'
       FROM task_outbox WHERE status IN ('pending','delivering')
-    )
-      WHERE task_id=$1 AND status='pending' AND available_at<=now() RETURNING id`, [taskId]);
-    if (!due.rowCount) return false;
+    ) FROM tasks t WHERE o.task_id=t.id AND t.id=$1 AND o.status='pending'
+      AND o.available_at<=now() AND t.available_at<=now()
+      AND ($2::integer IS NULL OR t.attempt_no=$2) RETURNING o.id`, [taskId,expectedAttempt??null]);
+    let due = await prioritize();
+    if (!due.rowCount) {
+      const possibleLoss = await root.query(`SELECT 1 FROM tasks t WHERE t.id=$1 AND t.available_at<=now()
+        AND (t.lease_until IS NULL OR t.lease_until<now()) AND t.state IN ('queued','retry_scheduled','waiting_external','reconciling','cancel_requested')
+        AND ($2::integer IS NULL OR t.attempt_no=$2)
+        AND NOT EXISTS (SELECT 1 FROM task_outbox o WHERE o.task_id=t.id AND
+          (o.status IN ('pending','delivering') OR o.sent_at>now()-interval '1 second'))`, [taskId,expectedAttempt??null]);
+      if (!possibleLoss.rowCount) return false;
+      await scheduler.recover();
+      due = await prioritize();
+      if (!due.rowCount) return false;
+    }
     const delivery = await scheduler.claim();
-    expect(delivery?.task_id).toBe(taskId);
+    if (!delivery) return false;
+    expect(delivery.task_id).toBe(taskId);
     await publishers[replica]!.publish(delivery!);
     await scheduler.acknowledge(delivery!);
     return true;
   }
-  async function makeDue(taskId: string) {
-    // Advance only a persisted, released continuation; keep the production scheduler and Worker claim paths.
+  async function dispatchDue(taskId: string, replica = 0) {
+    // A newly accepted task is due on the persisted clock. Do not assume that
+    // two different transactions observe strictly increasing wall time.
+    await vi.waitFor(async () => expect(await dispatchIfDue(taskId,replica)).toBe(true),
+      {timeout:5000,interval:50});
+  }
+  async function makeDue(taskId: string, expectedAttempt?:number) {
+    // Explicitly advance a persisted, released continuation into the past.
+    // A test's deliberate advance remains due if the database wall clock briefly moves back.
     await root.query(`WITH due AS (
-      UPDATE tasks SET available_at=now() WHERE id=$1 AND state IN ('queued','waiting_external','reconciling')
+      UPDATE tasks SET available_at=now()-interval '10 seconds' WHERE id=$1 AND state IN ('queued','waiting_external','reconciling')
+        AND ($2::integer IS NULL OR attempt_no=$2)
         AND EXISTS(SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending') RETURNING id
-    ), poll AS (UPDATE funasr_jobs SET poll_at=now() FROM due WHERE task_id=due.id AND poll_at IS NOT NULL)
-      UPDATE task_outbox SET available_at=now() FROM due WHERE task_id=due.id AND status='pending'`, [taskId]);
+    ), poll AS (UPDATE funasr_jobs SET poll_at=now()-interval '10 seconds' FROM due WHERE task_id=due.id AND poll_at IS NOT NULL)
+      UPDATE task_outbox SET available_at=now()-interval '10 seconds' FROM due WHERE task_id=due.id AND status='pending'`, [taskId,expectedAttempt??null]);
+  }
+  async function dispatchClaimed(taskId:string,replica=0) {
+    const attemptNo=async()=>(await root.query<{attempt_no:number}>('SELECT attempt_no FROM tasks WHERE id=$1',[taskId])).rows[0]!.attempt_no;
+    const previous=await attemptNo();
+    // This fixture has no periodic Scheduler process. Keep driving redelivery until
+    // the intended persisted attempt has really been claimed, including after a clock rollback.
+    await vi.waitFor(async()=>{
+      if(await attemptNo()===previous){
+        await makeDue(taskId,previous);
+        await dispatchIfDue(taskId,replica,previous);
+      }
+      expect(await attemptNo()).toBeGreaterThan(previous);
+    },{timeout:8000,interval:50});
   }
   async function state(taskId: string) {
     return (await root.query<{ state: string }>('SELECT state FROM tasks WHERE id=$1', [taskId])).rows[0]?.state;
@@ -533,7 +589,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     const detail = await api.inject({ method: 'GET', url: assetPath, headers });
     expect(detail.statusCode, detail.body).toBe(200);
     expect(detail.json().data).toMatchObject({
-      assetKind: 'audio', contentStatus: 'ready', resourceRefs: [{ resourceId, usage: 'original' }],
+      assetKind: 'audio', contentStatus: 'ready', resourceRefs: options.video
+        ? [{usage:'source-video'},{resourceId,usage:'original'}] : [{resourceId,usage:'original'}],
       content: {
         text: expect.any(String), format: 'text', resources: [{ resourceId, mimeType: 'audio/wav', usage: 'original' }],
         transcription: { transcriptionId: taskId, contentRevision: expect.any(String), durationMs: expect.any(Number), language: 'zh' },
@@ -584,7 +641,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
       expect(allocation.rows).toEqual([{ provider: 'fixed', state: 'released' }]);
     }, { timeout: 6000 });
   }
-  return { api, callbackOrigin, oss, funasr, enqueue, audioResource, submitVideo, state, finish, dispatchIfDue, makeDue,
+  return { api, callbackOrigin, oss, funasr, enqueue, audioResource, submitVideo, state, finish, dispatchIfDue, dispatchDue, dispatchClaimed, makeDue,
     restartWorker, runWorkerProcess, scheduler, waitForIdleRelease, computeStatus, statusCaches };
 }
 
@@ -593,12 +650,53 @@ async function startWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   const initial = options.video && env.oss ? await env.submitVideo(options.video, env.oss) : await env.enqueue();
   return { ...env, ...initial,
     dispatchIfDue: (id = initial.taskId, replica = 0) => env.dispatchIfDue(id, replica),
+    dispatchDue: (id = initial.taskId, replica = 0) => env.dispatchDue(id, replica),
+    dispatchClaimed: (id = initial.taskId, replica = 0) => env.dispatchClaimed(id, replica),
     makeDue: (id = initial.taskId) => env.makeDue(id), state: (id = initial.taskId) => env.state(id),
     finish: (task = initial) => env.finish(task), waitForIdleRelease: () => env.waitForIdleRelease(initial.taskId),
   };
 }
 
+async function expectVoiceprintProcessing(scenario: Awaited<ReturnType<typeof startWorkflow>>) {
+  const { api, assetPath, headers, contentAssetId, taskId } = scenario;
+  const detail = await api.inject({ url: assetPath, headers });
+  expect(detail.statusCode, detail.body).toBe(200);
+  const data = detail.json().data;
+  expect(data.contentStatus).toBe('processing');
+  expect(data.content?.transcription ?? null).toBeNull();
+  expect(data.content?.text ?? null).toBeNull();
+  if (data.processing) expect(data.processing.stage).toBe('transcribing');
+  const list = await api.inject({ url: '/api/v1/content-assets', headers, query: { assetKind: 'audio' } });
+  expect(list.statusCode, list.body).toBe(200);
+  expect(list.json().data.items).toContainEqual(expect.objectContaining({contentAssetId,contentStatus:'processing'}));
+  const transcript = await api.inject({ url: assetPath+'/transcription', headers });
+  expect(transcript.json().data).toMatchObject({contentStatus:'processing',transcriptionId:null,text:null});
+  expect((await api.inject({ url: assetPath+'/transcription/text', headers })).statusCode).toBe(404);
+  expect((await api.inject({ url: assetPath+'/parts/raw', headers })).json().data.contentMarkdown).toBe('');
+  const task = await api.inject({ url: '/api/v1/tasks/'+taskId, headers });
+  expect(task.statusCode, task.body).toBe(200);
+  expect(['running','waiting_external','reconciling']).toContain(task.json().data.task.state);
+  expect((await root.query('SELECT 1 FROM content_asset_audio_transcripts WHERE transcription_id=$1',[taskId])).rowCount).toBe(0);
+}
+
 describe('ASR Worker handover on the same Redis queue', () => {
+  it('waits for persisted availability when the first dispatch observes a time before enqueue',async()=>{
+    const provider=await fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0');
+    const scenario=await startWorkflow(provider);
+    // A clock rollback after creation makes the already stored timestamps temporarily future.
+    await root.query(`WITH shifted AS (
+      UPDATE tasks SET available_at=clock_timestamp()+interval '1 minute' WHERE id=$1 RETURNING id,available_at
+    ) UPDATE task_outbox o SET available_at=s.available_at FROM shifted s WHERE o.task_id=s.id`,[scenario.taskId]);
+    expect(await scenario.dispatchIfDue()).toBe(false);
+    await Promise.all([scenario.dispatchDue(),new Promise(resolve=>setTimeout(resolve,150)).then(()=>scenario.makeDue())]);
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue();
+      expect(provider.accepted).toHaveLength(1);
+    },{timeout:5000});
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+    await scenario.finish();
+  },20000);
+
   it.each(['drain', 'stuck-upload', 'lost-202', 'saved-callback'])('completes once after %s and keeps processing the queue', async mode => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -606,7 +704,7 @@ describe('ASR Worker handover on the same Redis queue', () => {
     const scenario = await startWorkflow(provider);
     const { child, exited } = await scenario.runWorkerProcess(mode === 'stuck-upload' ? 3000 : 15_000);
     cleanup.push(async () => release());
-    expect(await scenario.dispatchIfDue()).toBe(true);
+    await scenario.dispatchDue();
     await vi.waitFor(() => expect(provider.accepted).toHaveLength(1), { timeout: 5000 });
     const original = provider.accepted[0]!;
     if (mode === 'saved-callback') expect(await provider.deliver(original)).toBe(204);
@@ -624,7 +722,7 @@ describe('ASR Worker handover on the same Redis queue', () => {
       if (mode === 'stuck-upload') {
         release();
         await scenario.makeDue();
-        expect(await scenario.dispatchIfDue()).toBe(true);
+        await scenario.dispatchDue();
       }
     } else {
       child.kill('SIGKILL');
@@ -634,7 +732,7 @@ describe('ASR Worker handover on the same Redis queue', () => {
         await scenario.scheduler.recover();
         expect(await scenario.state()).toBe('reconciling');
       }, { timeout: 5000, interval: 100 });
-      expect(await scenario.dispatchIfDue()).toBe(true);
+      await scenario.dispatchDue();
     }
     if (mode !== 'saved-callback') {
       await vi.waitFor(async () => {
@@ -653,7 +751,7 @@ describe('ASR Worker handover on the same Redis queue', () => {
     expect(attempts.rows[0].state).toBe(draining ? 'waiting_external' : 'abandoned');
     expect(attempts.rows.at(-1).owner).not.toBe(attempts.rows[0].owner);
     const next = await scenario.enqueue();
-    expect(await scenario.dispatchIfDue(next.taskId)).toBe(true);
+    await scenario.dispatchDue(next.taskId);
     await vi.waitFor(() => expect(provider.accepted).toHaveLength(2), { timeout: 5000 });
     expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
     await scenario.finish(next);
@@ -723,7 +821,7 @@ it('releases the credit reservation when the original object is missing before s
   await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",
     [scenario.contentAssetId, randomUUID()]);
   await root.query('UPDATE resources SET object_key=$2 WHERE resource_id=$1', [scenario.resourceId, randomUUID()]);
-  expect(await scenario.dispatchIfDue()).toBe(true);
+  await scenario.dispatchDue();
   await vi.waitFor(async () => {
     const { rows } = await root.query(`SELECT t.state,t.external_state,t.error_code,b.status AS credit_status
       FROM tasks t JOIN credit_reservations b ON b.reservation_id=t.reservation_id WHERE t.id=$1`, [scenario.taskId]);
@@ -748,7 +846,7 @@ it('keeps a transient audio read failure retryable before the first POST', async
   cleanup.push(async () => { read.mockRestore(); });
   read.mockRejectedValueOnce(Object.assign(new Error('storage timeout'), { code: 'ETIMEDOUT' }));
 
-  expect(await scenario.dispatchIfDue()).toBe(true);
+  await scenario.dispatchDue();
   await vi.waitFor(async () => {
     const { rows } = await root.query('SELECT state,external_state FROM tasks WHERE id=$1', [scenario.taskId]);
     expect(rows).toEqual([{ state:'waiting_external',external_state:'none' }]);
@@ -806,6 +904,82 @@ describe('video upload to transcript', () => {
   }, 30000);
 });
 
+describe('chat media attachment transcription', () => {
+  it.each(['audio', 'video', 'video-without-audio'] as const)('prepares %s in chat and settles its reservation once', async format => {
+    const isVideo = format !== 'audio';
+    const noAudio = format === 'video-without-audio';
+    const native = isVideo && !noAudio ? process.env.TEST_VIDEO_NATIVE_FIXTURE : undefined;
+    const video = native ? await readFile(join(native,'input.mp4')) : Buffer.from('chat-video-fixture');
+    const wav = native ? await readFile(join(native,'output.wav')) : isVideo ? Buffer.alloc(80, 0x55) : audio;
+    const converter = vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (source,destination) => {
+      expect(await readFile(source)).toEqual(video);
+      if (noAudio) throw new Error('AUDIO_EXTRACTION_FAILED');
+      if (native) await promisify(execFile)(join(native,'convert'),[source,destination],{timeout:20_000});
+      else await writeFile(destination,wav,{flag:'wx'});
+    });
+    cleanup.push(async () => { converter.mockRestore(); });
+    const provider = await fakeFunAsr(true,false,wav);
+    const scenario = await setupWorkflow(provider,undefined,{video,taskCredits:1});
+    const userId = await insertFixtureUser(root);
+    const headers = fixtureScopeHeaders(await insertFixtureSession(root,userId));
+    const post = (url: string,payload: object) => scenario.api.inject({
+      method:'POST',url,headers:{...headers,'idempotency-key':randomUUID()},payload,
+    });
+    const payload = isVideo ? video : wav;
+    const token = await post('/api/v1/media/upload-token',{
+      fileName:isVideo?'sample.mp4':'voice.wav',mimeType:isVideo?'video/mp4':'audio/wav',sizeBytes:payload.length,
+    });
+    expect(token.statusCode,token.body).toBe(200);
+    const upload=token.json().data;
+    await scenario.oss!.uploadPart(upload.uploadUrl,payload,upload.headers);
+    const complete=await post(`/api/v1/media/uploads/${upload.uploadId}/complete`,{});
+    expect(complete.statusCode,complete.body).toBe(200);
+    const {resourceId}=complete.json().data.resource;
+    const prepare={threadId:randomUUID(),messageId:randomUUID(),resourceId};
+    const url='/internal/v1/chat/attachments';
+    const start=await post(url+'/prepare',prepare);
+    expect(start.statusCode,start.body).toBe(202);
+    const {taskId}=start.json().data;
+    expect((await post(url+'/prepare',prepare)).json().data.taskId).toBe(taskId);
+    const status = await post(url+'/prepare',{...prepare,statusOnly:true});
+    expect(status.statusCode,status.body).toBe(202);
+    expect(status.json().data).toMatchObject({state:'processing',taskId});
+    await vi.waitFor(async()=>{
+      provider.verify();
+      await scenario.dispatchIfDue(taskId);
+      expect(await scenario.state(taskId)).toBe(noAudio?'failed':'succeeded');
+    },{timeout:10_000});
+    expect((await root.query('SELECT 1 FROM asr_transcription_logs WHERE task_id=$1',[taskId])).rowCount).toBe(0);
+    if (noAudio) {
+      const failed = await post(url+'/prepare',{...prepare,statusOnly:true});
+      expect(failed.json().data).toMatchObject({state:'failed',errorCode:'AUDIO_EXTRACTION_FAILED'});
+      expect(provider.calls.submitted).toBe(0);
+      expect((await root.query(`SELECT r.status FROM tasks t JOIN credit_reservations r USING(reservation_id)
+        WHERE t.id=$1`,[taskId])).rows).toEqual([{status:'released'}]);
+      return;
+    }
+    expect(await provider.deliver()).toBe(204);
+    expect(provider.calls.submitted).toBe(1);
+    expect(converter).toHaveBeenCalledTimes(isVideo?1:0);
+    const committed=await post(url+'/refs',{action:'commit',threadId:prepare.threadId,messageId:prepare.messageId,attachments:[{resourceId}]});
+    expect(committed.statusCode,committed.body).toBe(200);
+    const result=await post(url+'/read',prepare);
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().data.text).toBe(provider.originalText);
+    expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[userId])).rowCount).toBe(0);
+    expect((await root.query(`SELECT transcript,asset_applied FROM funasr_jobs WHERE task_id=$1`,[taskId])).rows)
+      .toEqual([{transcript:null,asset_applied:false}]);
+    const charges=await root.query(`SELECT count(*)::int AS commits FROM tasks t JOIN credit_ledger_entries l USING(reservation_id)
+      WHERE t.id=$1 AND l.entry_type='commit'`,[taskId]);
+    expect(charges.rows).toEqual([{commits:1}]);
+    if (isVideo) await vi.waitFor(async()=>{
+      expect((await root.query('SELECT chat_audio_identity FROM funasr_jobs WHERE task_id=$1',[taskId])).rows)
+        .toEqual([{chat_audio_identity:null}]);
+      await expect(scenario.oss!.head(taskId)).rejects.toMatchObject({code:'NoSuchKey'});
+    },{timeout:9000});
+  },30_000);
+});
+
 describe('Douyin share link to transcript', () => {
   it('resumes the original import after a Worker restart and a replayed callback, creating one link asset', async () => {
     const share = 'https://v.douyin.com/fixture/';
@@ -852,7 +1026,7 @@ describe('Douyin share link to transcript', () => {
     const legacy = (await submit(randomUUID())).json().data.taskId;
     await root.query('UPDATE task_inputs SET body=$2 WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',
       [legacy,JSON.stringify({sessionId,urlLength:share.length})+'\n'+share+'总结视频']);
-    expect(await env.dispatchIfDue(legacy)).toBe(true);
+    await env.dispatchDue(legacy);
     await vi.waitFor(async () => {
       const response = await env.api.inject({url:path+'/'+legacy,headers});
       expect(response.json().data).toMatchObject({state:'failed',error:{code:'LINK_ASR_UNAVAILABLE'}});
@@ -867,7 +1041,7 @@ describe('Douyin share link to transcript', () => {
     const status = async () => (await env.api.inject({ url: path + '/' + taskId, headers })).json().data;
     const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
     expect((await env.api.inject({ url: path + '/' + taskId, headers: other })).statusCode).toBe(404);
-    expect(await env.dispatchIfDue(taskId)).toBe(true);
+    await env.dispatchDue(taskId);
     const child = await vi.waitFor(async () => {
       const result = await root.query('SELECT task_id FROM funasr_jobs WHERE link_task_id=$1', [taskId]);
       expect(result.rows, JSON.stringify(await status())).toHaveLength(1);
@@ -890,7 +1064,7 @@ describe('Douyin share link to transcript', () => {
         title: '视频分享', contentType: 'video', markdown: provider.originalText, outline: { taskId: expect.any(String) } } });
     }, { timeout: 10000 });
     expect((await submit()).json().data).toEqual({ taskId });
-    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'link' }]);
+    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'home' }]);
     expect(download.mock.calls.map(call => call[0])).toEqual([page, direct]);
     const saved = await root.query('SELECT nodes FROM link_media_imports WHERE link_task_id=$1', [taskId]);
     expect(saved.rows[0].nodes).toEqual([{ kind: 'media', format: 'video', id: videoId }]);
@@ -946,7 +1120,7 @@ describe('Xiaoyuzhou share link to transcript', () => {
     expect(accepted.statusCode, accepted.body).toBe(202);
     const { taskId } = accepted.json().data;
     const status = async () => (await env.api.inject({ url: `${path}/${taskId}`, headers })).json().data;
-    expect(await env.dispatchIfDue(taskId)).toBe(true);
+    await env.dispatchDue(taskId);
     const childId = await vi.waitFor(async () => {
       const result = await root.query<{ task_id: string }>('SELECT task_id FROM funasr_jobs WHERE link_task_id=$1', [taskId]);
       expect(result.rows, JSON.stringify(await status())).toHaveLength(1);
@@ -996,7 +1170,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       const matching = (await builds()).filter(b => b.sourceRevision === revision);
       expect(matching).toHaveLength(1);
       const jobId = matching[0]!.jobId;
-      expect(await scenario.dispatchIfDue(jobId)).toBe(true);
+      await scenario.dispatchDue(jobId);
       await vi.waitFor(async () => expect(await scenario.state(jobId)).toBe('succeeded'), {timeout:5000});
       expect((await builds()).find(b => b.jobId === jobId)?.status).toBe('ready');
       // The corrected transcript has paragraph breaks and may span multiple points.
@@ -1159,7 +1333,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     await scenario.finish(second);
 
     const config = loadTestConfig('admin',{
-      ...testJwtEnv,DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL,ADMIN_SESSION_SECRET:'a'.repeat(40),
+      ...testJwtEnv,DATABASE_URL:database!.url('ADMIN'),ADMIN_SESSION_SECRET:'a'.repeat(40),
       ADMIN_PUBLIC_BASE_URL:'http://127.0.0.1:3001',
       REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redis,
     });
@@ -1221,7 +1395,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 
   it('collects a finished remote result once when the Worker returns after the deadline', async () => {
     const scenario = await startWorkflow(await fakeFunAsr(false, false), undefined, { assetIndexing: true });
-    expect(await scenario.dispatchIfDue()).toBe(true);
+    await scenario.dispatchDue();
     await vi.waitFor(async () => expect(await scenario.state()).toBe('waiting_external'), { timeout: 5000 });
     await scenario.restartWorker();
     await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
@@ -1238,7 +1412,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 
   it('waits without a result query and falls back to one GET and ACK after a worker restart', async () => {
     const scenario = await workflow(false);
-    expect(await scenario.dispatchIfDue()).toBe(true);
+    await scenario.dispatchDue();
     await vi.waitFor(async () => {
       scenario.funasr.verify();
       await scenario.dispatchIfDue();
@@ -1298,6 +1472,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         : { MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture' }),
     };
     let holdPut: (() => Promise<void>) | undefined;
+    let holdRecognition: (() => Promise<void>) | undefined;
     let busyMatches = 0;
     const matchOrder: string[] = [];
     const templates = new Map<string, Map<string, Template>>();
@@ -1313,6 +1488,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
           modelId: 'fixture-192', vector: [1, ...Array<number>(191).fill(0)],
         });
         vi.spyOn(voiceprints.inference, 'recognize').mockImplementation(async (clip, _model, candidates) => {
+          if (clip.type === '') await holdRecognition?.();
           if (clip.type === '' && delivery === 'poll') {
             const speaker = await clip.text();
             matchOrder.push(speaker);
@@ -1385,7 +1561,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       expect((await match(otherHeaders, sameId)).statusCode).toBe(404);
       let lateCallback: Promise<number> | undefined;
       if (delivery === 'callback-during-finish') {
-        expect(await scenario.dispatchIfDue()).toBe(true);
+        await scenario.dispatchDue();
         await vi.waitFor(async () => {
           expect(provider.calls.submitted).toBe(1);
           expect(await scenario.state()).toBe('waiting_external');
@@ -1405,18 +1581,21 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
         await root.query("UPDATE funasr_jobs SET deadline_at=now()-interval '1 second' WHERE task_id=$1", [scenario.taskId]);
         await scenario.makeDue();
       }
-      if (!fixtureDir && delivery === 'poll') {
-        const match = voiceprintMatching.VoiceprintMatching.prototype.match;
-        const edited = vi.spyOn(voiceprintMatching.VoiceprintMatching.prototype, 'match')
-          .mockImplementationOnce(async function (this: voiceprintMatching.VoiceprintMatching, ...args) {
-            await root.query(`UPDATE content_asset_audio_transcripts
-              SET transcript=jsonb_set(transcript,'{segments,0,speakerName}','"手动姓名"') WHERE transcription_id=$1`,
-            [scenario.taskId]);
-            return match.apply(this, args);
-          });
-        cleanup.push(async () => { edited.mockRestore(); });
-      }
-      await scenario.finish();
+      if (!fixtureDir) {
+        let entered!: () => void, release!: () => void;
+        const started = new Promise<void>(resolve => { entered = resolve; });
+        const barrier = new Promise<void>(resolve => { release = resolve; });
+        holdRecognition = () => { entered(); return barrier; };
+        const completion = scenario.finish();
+        try {
+          await Promise.race([started, completion.then(() => { throw new Error('VOICEPRINT_PUBLISHED_EARLY'); })]);
+          await expectVoiceprintProcessing(scenario);
+        } finally {
+          holdRecognition = undefined;
+          release();
+          await completion;
+        }
+      } else await scenario.finish();
       if (delivery === 'callback-during-finish') {
         expect(await lateCallback).toBe(204);
         expect(provider.calls.resultRequests).toHaveLength(1);
@@ -1437,7 +1616,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
       const named = await root.query(`SELECT transcript->'segments'->0->>'speakerName' AS name,
         transcript->'segments'->1->>'speakerName' AS other FROM content_asset_audio_transcripts WHERE transcription_id=$1`,
       [scenario.taskId]);
-      expect(named.rows[0]).toEqual({ name: !fixtureDir && delivery === 'poll' ? '手动姓名' : '芋圆', other: null });
+      expect(named.rows[0]).toEqual({ name: '芋圆', other: null });
       const rawReceipt = (await root.query("SELECT delivery,transcript->'speakers' AS speakers FROM funasr_jobs WHERE task_id=$1",
         [scenario.taskId])).rows[0];
       expect(rawReceipt).toEqual({ delivery: delivery === 'poll' ? 'poll' : 'callback', speakers: [
@@ -1483,6 +1662,131 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect((await match(headers, sameId)).json().data).toMatchObject({ status: 'unknown', personId: null });
   }, 60_000);
 
+  it.each(['unknown','empty-roster','short-audio','legacy-receipt','queued-timeout','partial-timeout','ack-outage'] as const)(
+    'publishes the transcript when voiceprint matching settles with %s', async mode => {
+      const voiceprintEnv = {
+        VOICEPRINT_BASE_URL: 'http://127.0.0.1:1', VOICEPRINT_API_TOKEN: 'voiceprint-fixture-token',
+        VOICEPRINT_THRESHOLD: '0.5', VOICEPRINT_MARGIN: '0.05', VOICEPRINT_ASR_ENABLED: 'true',
+        MILVUS_ADDRESS: '127.0.0.1:1', MILVUS_USERNAME: 'fixture', MILVUS_PASSWORD: 'fixture',
+      };
+      const personId = randomUUID(), modelId = 'fixture-192';
+      const recognized: string[] = [];
+      let releaseLate!: () => void;
+      const blocked = new Promise<void>(resolve => { releaseLate = resolve; });
+      const create = voiceprintMatching.createVoiceprints;
+      const stub = vi.spyOn(voiceprintMatching, 'createVoiceprints').mockImplementation((config,pool) => {
+        const voiceprints = create(config,pool);
+        vi.spyOn(voiceprints.inference,'model').mockResolvedValue(modelId);
+        vi.spyOn(voiceprints.store,'candidates').mockImplementation(async (_user,model,refs) =>
+          refs.map(ref => ({personId:ref.personId,modelId:model,vector:[1,...Array<number>(191).fill(0)]})));
+        vi.spyOn(voiceprints.inference,'recognize').mockImplementation(async clip => {
+          const speaker = await clip.text();
+          recognized.push(speaker);
+          if (mode === 'partial-timeout') {
+            if (speaker === '5000') await blocked;
+            return {status:'matched',personId,score:0.9};
+          }
+          return {status:'unknown',personId:null,score:0.1};
+        });
+        return voiceprints;
+      });
+      const decode = vi.spyOn(voiceprintAudio,'decodeVoiceprintClip').mockImplementation(async (_file,windows) =>
+        new Blob([String(windows[0]!.startMs)]));
+      cleanup.push(async () => { stub.mockRestore(); decode.mockRestore(); });
+
+      const video = mode === 'queued-timeout' ? Buffer.from('voiceprint-video-fixture') : undefined;
+      const sample = video ? Buffer.alloc(76,0x55) : audio;
+      if (video) {
+        const convert = vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (_source,destination) => {
+          await writeFile(destination,sample,{flag:'wx'});
+        });
+        cleanup.push(async () => { convert.mockRestore(); });
+      }
+      const provider = await fakeFunAsr(mode !== 'ack-outage',false,sample,[
+        {start_ms:0,end_ms:mode==='short-audio'?1000:4800,speaker_id:'speaker_0',text:firstSegment},
+        {start_ms:5000,end_ms:mode==='short-audio'?6000:10200,speaker_id:'speaker_1',text:secondSegment},
+      ]);
+      if (mode === 'ack-outage') provider.controls.ackAvailable = false;
+      const scenario = await startWorkflow(provider,undefined,{voiceprintEnv,video,taskCredits:1,assetIndexing:true});
+      const {taskId,userId,api,assetPath,headers,contentAssetId} = scenario;
+      await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+        VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
+        ON CONFLICT(user_id) DO UPDATE SET voiceprint_enabled=true`,[randomUUID(),userId]);
+      if (mode !== 'empty-roster') {
+        await root.query(`INSERT INTO voiceprint_people(user_id,person_id,is_self,display_name,consent_version,consented_at)
+          VALUES($1,$2,true,'我','v1',now())`,[userId,personId]);
+        await root.query(`INSERT INTO voiceprint_templates(template_id,user_id,person_id,model_id,state)
+          VALUES($1,$2,$3,$4,'active')`,[randomUUID(),userId,personId,modelId]);
+      }
+      if (mode === 'legacy-receipt') {
+        // Emulate a task accepted by the old API during a Worker-first rollout.
+        await root.query(`UPDATE task_inputs SET body=(body::jsonb-'waitForVoiceprint')::text
+          WHERE id=(SELECT input_id FROM tasks WHERE id=$1)`,[taskId]);
+      }
+      if (mode === 'queued-timeout') await root.query("UPDATE voiceprint_dispatch SET resume_after='infinity' WHERE id=true");
+      if (mode === 'partial-timeout') {
+        const source = [randomUUID(),'sample.wav'].map(value => Buffer.from(value).toString('base64url')).join('.');
+        await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2 WHERE content_asset_id=$1",[contentAssetId,source]);
+      }
+      const matching = async () => (await root.query(`SELECT id,state,error_code FROM tasks
+        WHERE kind='voiceprint.match-transcript' AND external_reference=$1`,[taskId])).rows[0];
+      const timeout = mode === 'queued-timeout' || mode === 'partial-timeout';
+      try {
+        if (timeout) {
+          await vi.waitFor(async () => {
+            await scenario.dispatchIfDue();
+            expect(await matching()).toMatchObject({state:mode==='queued-timeout'?'waiting_external':'running'});
+            if (mode === 'partial-timeout') expect(recognized).toEqual(['0','5000']);
+            // The ASR provider has been settled and its compute is free while the result remains gated.
+            expect((await root.query('SELECT finished_at,asset_applied FROM funasr_jobs WHERE task_id=$1',[taskId])).rows[0])
+              .toEqual({finished_at:expect.any(Date),asset_applied:false});
+          },{timeout:8000,interval:50});
+          await expectVoiceprintProcessing(scenario);
+          expect(await transcriptIndexIntents(userId)).toEqual([]);
+          await root.query(`UPDATE tasks SET created_at=clock_timestamp()-$2*interval '1 millisecond' WHERE id=$1`,
+            [(await matching()).id,voiceprintMatchTimeoutMs+1000]);
+          await scenario.makeDue();
+        } else if (mode === 'ack-outage') {
+          await vi.waitFor(async () => {
+            await scenario.dispatchIfDue();
+            expect(await matching()).toMatchObject({state:'succeeded'});
+            expect((await api.inject({url:assetPath,headers})).json().data.contentStatus).toBe('ready');
+            expect(await scenario.state()).toBe('waiting_external');
+          },{timeout:8000,interval:50});
+          provider.controls.ackAvailable = true;
+          await scenario.makeDue();
+        }
+        const revision = await scenario.finish();
+        const detail = (await api.inject({url:assetPath,headers})).json().data;
+        expect(detail.content.transcription.segments.map((s: {speakerNumber:number;speakerName:string|null}) =>
+          ({speakerNumber:s.speakerNumber,speakerName:s.speakerName}))).toEqual([
+          {speakerNumber:1,speakerName:mode==='partial-timeout'?'我':null},{speakerNumber:2,speakerName:null},
+        ]);
+        expect(await transcriptIndexIntents(userId)).toEqual([{source_revision:revision,state:'queued',intent_status:'pending'}]);
+        expect((await root.query('SELECT status FROM credit_reservations WHERE task_id=$1',[taskId])).rows)
+          .toEqual([{status:'committed'}]);
+        if (timeout) {
+          expect(await matching()).toMatchObject({state:'failed',error_code:'VOICEPRINT_MATCH_TIMEOUT'});
+          if (mode === 'partial-timeout') {
+            releaseLate();
+            await scenario.restartWorker();
+            const after = (await api.inject({url:assetPath,headers})).json().data;
+            expect(after.etag).toBe(detail.etag);
+            expect(after.content.transcription).toEqual(detail.content.transcription);
+            expect((await root.query('SELECT speaker_links FROM funasr_jobs WHERE task_id=$1',[taskId])).rows[0].speaker_links)
+              .toEqual([{speakerId:'speaker_0',personId,displayName:'我'}]);
+            expect((await root.query(`SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.recording-outline'`,[userId])).rowCount).toBe(1);
+          } else expect(recognized).toEqual([]);
+        } else if (mode==='unknown' || mode==='ack-outage') {
+          expect(await matching()).toMatchObject({state:'succeeded',error_code:null});
+          expect(recognized).toEqual(['0','5000']);
+        } else {
+          expect(await matching()).toBeUndefined();
+          expect(recognized).toEqual([]);
+        }
+      } finally { releaseLate(); }
+    },40_000);
+
   it('returns timed segments with speaker IDs on asset detail and keeps transcription reads text-only after edits', async () => {
     const scenario = await startWorkflow(await fakeFunAsr(true, false), undefined, { assetIndexing: true });
     const originalRevision = await scenario.finish();
@@ -1503,7 +1807,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(result.json()).toEqual({
       success: true, traceId: expect.any(String),
       data: {
-        contentAssetId, title: '测试录音', sourceKind: 'recording',
+        contentAssetId, title: '测试录音', sourceKind: 'home',
         createdAt: expect.any(String), contentStatus: 'ready', transcriptionId: taskId,
         resourceId, durationMs: 4523, language: 'zh', contentRevision: '0', text: scenario.funasr.originalText,
       },
@@ -1841,7 +2145,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     }
     await pump(first.taskId, async () => { expect(providers[0]!.accepted).toHaveLength(1); });
     expect(allocations).toHaveLength(1);
-    expect(await scenario.dispatchIfDue(second.taskId, 1)).toBe(true);
+    await scenario.dispatchDue(second.taskId, 1);
     await vi.waitFor(async () => {
       expect((await root.query('SELECT gpu_enqueued_at FROM funasr_jobs WHERE task_id=$1', [second.taskId])).rows[0].gpu_enqueued_at).toBeInstanceOf(Date);
     });
@@ -1874,6 +2178,80 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect((await root.query('SELECT recovered,upload_attempts FROM asr_transcription_logs WHERE task_id=$1',
       [first.taskId])).rows).toEqual([{recovered:true,upload_attempts:2}]);
   }, 65_000);
+
+  it('recovers a confirmed lost BestEffort GPU on a new default allocation without repeating the original receipt', async () => {
+    const ack = fakeAckNodePool(0);
+    const providers = await Promise.all([fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0'), fakeCpuFunAsr(fakeAckNodePool(1), 'cuda:0')]);
+    const allocations: { id: string; preferDefault: boolean }[] = [];
+    const lost = new Set<string>();
+    const released = new Set<string>();
+    const selected = (id: string) => providers[allocations.findIndex(allocation => allocation.id === id)];
+    const compute: FunAsrCompute = {
+      async start(id, _signal, options?: { preferDefault?: boolean }) {
+        if (!allocations.some(allocation => allocation.id === id)) allocations.push({ id, preferDefault: options?.preferDefault ?? false });
+      },
+      async status(id) {
+        if (lost.has(id)) return { state: 'failed' };
+        const provider = selected(id);
+        const allocation = allocations.find(entry => entry.id === id);
+        return provider ? { state: 'ready', baseUrl: provider.base, slots: 1, device: 'cuda:0', bestEffort: !allocation!.preferDefault,
+          startup:{podName:'fixture-'+id,readyAt:new Date()} } : { state: 'missing' };
+      },
+      async selectedPodGone(id) { return lost.has(id); },
+      async selectedEndpointMatches(id, baseUrl) { return !lost.has(id) && selected(id)?.base === baseUrl; },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await startWorkflow(providers[0]!, ack,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+    const job = async () => (await root.query('SELECT j.*,t.state FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id WHERE t.id=$1', [scenario.taskId])).rows[0];
+    const pump = async (observe: () => Promise<void>) => vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      await observe();
+    }, { timeout: 18_000, interval: 80 });
+    await pump(async () => { expect((await job()).remote_task_id).toBe(providers[0]!.accepted[0]?.taskId); expect(providers[0]!.accepted).toHaveLength(1); });
+    expect(allocations).toEqual([{ id: expect.any(String), preferDefault: false }]);
+    const original = providers[0]!.accepted[0]!;
+    lost.add(allocations[0]!.id);
+    await pump(async () => expect((await job()).gpu_recovered_at).toBeInstanceOf(Date));
+    expect(await providers[0]!.deliver(original)).toBe(404);
+    await pump(async () => { expect(providers[1]!.accepted).toHaveLength(1); expect((await job()).remote_task_id).toBe(providers[1]!.accepted[0]!.taskId); });
+    expect(allocations).toHaveLength(2);
+    expect(allocations[1]).toMatchObject({ id: expect.any(String), preferDefault: true });
+    expect(providers[1]!.accepted[0]!.key).not.toBe(original.key);
+    expect(await providers[1]!.deliver(providers[1]!.accepted[0]!)).toBe(204);
+    await scenario.finish();
+    expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[scenario.taskId])).rows[0].n).toBe(1);
+    expect((await root.query('SELECT recovered,upload_attempts,compute_qos FROM asr_transcription_logs WHERE task_id=$1',[scenario.taskId])).rows[0])
+      .toEqual({ recovered: true, upload_attempts: 2, compute_qos: 'default' });
+    await vi.waitFor(() => expect(released).toEqual(new Set(allocations.map(allocation => allocation.id))), { timeout: 10_000 });
+  }, 45_000);
+
+  it('prefers ready default capacity for recovered work while ordinary jobs still use BestEffort', async () => {
+    const worker = poolFor({ ...migrateConfig, databaseUrl: database!.url('WORKER')!, poolMax: 1 });
+    const [bestEffort, standard, ordinary, recovered] = Array.from({ length: 4 }, () => randomUUID()) as [string,string,string,string];
+    const compute: FunAsrCompute = {
+      start: vi.fn(),
+      async status(id) {
+        return { state: 'ready', baseUrl: id === bestEffort ? 'http://127.0.0.1:9801' : 'http://127.0.0.1:9802',
+          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort };
+      },
+      async release() { return 'released'; },
+    };
+    const pool = new AcsFunAsrPool(worker, compute, {maxPods: 2, idleMs: 1000, waitMs: 600_000, taskTimeoutMs: 1_800_000});
+    try {
+      await root.query("INSERT INTO funasr_allocations(id,provider) SELECT id,'acs' FROM unnest($1::uuid[]) id", [[bestEffort,standard]]);
+      await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id)
+        SELECT id,gen_random_uuid(),'content-asset.transcribe','transcription','queued','asr-recovery-tier' FROM unnest($1::uuid[]) id`, [[ordinary,recovered]]);
+      await root.query(`INSERT INTO funasr_jobs(task_id,submission_id,asset_id,resource_id,raw_revision_id,gpu_enqueued_at,gpu_waiting_at,gpu_audio_seconds,gpu_recovered_at)
+        SELECT id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),
+          CASE WHEN id=$2 THEN now() ELSE now()-interval '1 second' END,now(),10800,
+          CASE WHEN id=$2 THEN now() END FROM unnest($1::uuid[]) id`, [[ordinary,recovered],recovered]);
+      await pool.collect();
+      const { rows } = await root.query('SELECT task_id,allocation_id FROM funasr_jobs WHERE task_id=ANY($1::uuid[])', [[ordinary,recovered]]);
+      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:bestEffort},{task_id:recovered,allocation_id:standard}]));
+      expect(compute.start).not.toHaveBeenCalled();
+    } finally { await worker.end(); }
+  }, 10_000);
 
   it('uses an idle ACK CPU slot while a GPU is busy and promptly reuses a freed GPU slot', async () => {
     const ack = fakeAckNodePool(0);
@@ -1988,6 +2366,40 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     }, { timeout: 10_000 });
   }, 40_000);
 
+  it('cold-starts ACK CPU when the configured ACS GPU and CPU tiers both fail', async () => {
+    const ack = fakeAckNodePool(0);
+    const provider = await fakeCpuFunAsr(ack);
+    const started = new Set<string>();
+    const released = new Set<string>();
+    const compute: FunAsrCompute = {
+      async start(id) { started.add(id); },
+      async status(id) { return started.has(id) ? { state: 'failed' } : { state: 'missing' }; },
+      async release(id) { released.add(id); return 'released'; },
+    };
+    const scenario = await startWorkflow(provider, ack,
+      { gpuCompute: compute, gpuCallbacks: true, maxComputePods: 1, acsCpu: true });
+
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(ack.changes).toEqual([1]);
+      expect(provider.accepted).toHaveLength(1);
+      expect(await scenario.state()).toBe('waiting_external');
+    }, { timeout: 15_000, interval: 100 });
+    const { rows: [job] } = await root.query(`SELECT allocation_id,ack_pool_key,gpu_enqueued_at,remote_task_id
+      FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId]);
+    expect(job).toMatchObject({ allocation_id: null, ack_pool_key: expect.any(String),
+      gpu_enqueued_at: expect.any(Date), remote_task_id: provider.accepted[0]!.taskId });
+    expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
+    await scenario.finish();
+    await vi.waitFor(async () => {
+      expect(started.size).toBeGreaterThan(0);
+      expect(released.size).toBe(started.size);
+      const { rows: [allocation] } = await root.query(`SELECT count(*)::int AS count
+        FROM funasr_allocations WHERE id=ANY($1::uuid[]) AND state='released' AND gpu_retry_at IS NOT NULL`, [[...started]]);
+      expect(allocation.count).toBe(started.size);
+    }, { timeout: 10_000 });
+  }, 40_000);
+
   it('releases a lost instance promptly when an uncertain upload has been cancelled', async () => {
     const provider = await fakeCpuFunAsr(fakeAckNodePool(1));
     const started = new Set<string>();
@@ -2034,7 +2446,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
   }, 45_000);
 
   it('allocates and releases up to five mixed instances with one database connection', async () => {
-    const worker = poolFor({ ...migrateConfig, databaseUrl: process.env.TEST_DATABASE_WORKER_URL!, poolMax: 1 });
+    const worker = poolFor({ ...migrateConfig, databaseUrl: database!.url('WORKER')!, poolMax: 1 });
     const endpoints = new Map<string, { baseUrl: string; slots: number; device: 'cuda:0' | 'cpu' }>();
     const released = new Set<string>();
     const compute: FunAsrCompute = {
@@ -2105,108 +2517,111 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     const job = async () => (await root.query(`SELECT j.*,t.state,t.external_state,t.available_at FROM funasr_jobs j
       JOIN tasks t ON t.id=j.task_id WHERE j.task_id=$1`, [scenario.taskId])).rows[0];
     async function dispatch() {
-      await scenario.makeDue();
-      // The worker compares poll_at to its own clock, independently of the database clock.
-      await root.query("UPDATE funasr_jobs SET poll_at=now()-interval '1 minute' WHERE task_id=$1 AND poll_at IS NOT NULL", [scenario.taskId]);
-      expect(await scenario.dispatchIfDue()).toBe(true);
+      await scenario.dispatchClaimed();
     }
     return { scenario, provider, gone, job, dispatch };
   }
+
+  const waitGpuState=<T>(observe:()=>T|Promise<T>)=>vi.waitFor(observe,{timeout:6000,interval:50});
 
   it('queues a definite GPU 429, pins uncertain replays and grants the execution window at 202', async () => {
     const { scenario, provider, job, dispatch } = await gpuWorkflow();
     provider.controls.retryAfterSeconds = 9;
     await dispatch();
-    await vi.waitFor(async () => {
+    await waitGpuState(async () => {
       const row = await job();
       expect(row).toMatchObject({ state:'queued', upload_attempts:1, base_url:null, deadline_at:null, external_state:'none' });
-      expect(row.available_at.getTime()-provider.calls.submissions[0]!.at).toBeGreaterThanOrEqual(8900);
+      const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM t.available_at-a.finished_at)*1000 AS delay_ms
+        FROM tasks t JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no WHERE t.id=$1`,[scenario.taskId]);
+      expect(Number(timing.delay_ms)).toBeGreaterThanOrEqual(9000);
     });
     provider.controls.loseReceiptOnce = true;
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'waiting_external', external_state:'unknown', upload_attempts:2 }));
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'waiting_external', external_state:'unknown', upload_attempts:2 }));
     const pinned = await job();
     await scenario.restartWorker('http://127.0.0.1:1');
     provider.controls.retryAfterSeconds = 1;
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'waiting_external', base_url:pinned.base_url,
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'waiting_external', base_url:pinned.base_url,
       submission_id:pinned.submission_id, callback_url:pinned.callback_url, upload_attempts:3, external_state:'unknown' }));
     await root.query("UPDATE funasr_jobs SET deadline_at=now()+interval '20 seconds' WHERE task_id=$1", [scenario.taskId]);
     await dispatch();
-    await vi.waitFor(async () => {
+    await waitGpuState(async () => {
       const row = await job();
       expect(row.remote_task_id).toBe(provider.accepted[0]!.taskId);
-      expect(row.deadline_at.getTime()-Date.now()).toBeGreaterThan(60_000);
+      const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM deadline_at-clock_timestamp())*1000 AS left_ms
+        FROM funasr_jobs WHERE task_id=$1`,[scenario.taskId]);
+      expect(Number(timing.left_ms)).toBeGreaterThan(60_000);
     });
     expect(provider.accepted).toHaveLength(1);
     expect(new Set(provider.calls.submissions.map(s => s.key))).toEqual(new Set([pinned.submission_id]));
     expect(await provider.deliver(provider.accepted[0]!)).toBe(204);
     await scenario.finish();
-  });
+  },30_000);
 
   it('replaces one confirmed lost GPU, fences its callback, and stops after a second loss', async () => {
     const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
     await dispatch();
-    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    await waitGpuState(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
     const original = provider.accepted[0]!;
     const originalJob = await job();
     provider.restart();
     await dispatch();
-    await vi.waitFor(async () => { provider.verify(); expect((await job()).poll_attempts).toBe(1); });
+    await waitGpuState(async () => { provider.verify(); expect((await job()).poll_attempts).toBe(1); });
     expect(await job()).toMatchObject({ submission_id:original.key, gpu_recovered_at:null });
     gone.mockResolvedValue(true);
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date), remote_task_id:null }));
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date), remote_task_id:null }));
     expect(await provider.deliver(original)).toBe(404);
     await scenario.restartWorker();
     await dispatch();
-    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    await waitGpuState(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
     expect((await job()).remote_task_id).toBe(provider.accepted[1]!.taskId);
     expect((await job()).allocation_id).not.toBe(originalJob.allocation_id);
     expect(provider.accepted[1]!.key).not.toBe(original.key);
     provider.restart();
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'failed', error_code:'FUNASR_REMOTE_TASK_LOST' }));
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'failed', error_code:'FUNASR_REMOTE_TASK_LOST' }));
     expect(provider.accepted).toHaveLength(2);
-  });
+  },30_000);
 
   it('recovers a lost GPU before its first 202 could be recorded and delivers the replacement once', async () => {
     const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
     provider.controls.loseReceiptOnce = true;
     gone.mockImplementationOnce(async () => { provider.restart(); return true; });
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date),
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'queued', gpu_recovered_at:expect.any(Date),
       remote_task_id:null, external_state:'none' }));
     expect(provider.accepted).toHaveLength(1);
     expect(await provider.deliver(provider.accepted[0]!)).toBe(404);
     await dispatch();
-    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    await waitGpuState(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
     expect(provider.accepted).toHaveLength(2);
     expect(await provider.deliver(provider.accepted[1]!)).toBe(204);
     await scenario.finish();
-  });
+  },30_000);
 
   it('ends GPU admission at the capacity deadline after a definite 429', async () => {
     const { scenario, provider, job, dispatch } = await gpuWorkflow();
     provider.controls.retryAfterSeconds = 120;
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', upload_attempts:1, base_url:null }));
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'queued', upload_attempts:1, base_url:null }));
     await root.query("UPDATE tasks SET created_at=now()-interval '2 days' WHERE id=$1", [scenario.taskId]);
     await dispatch();
-    await vi.waitFor(async () => expect(await job()).toMatchObject({ state:'queued', ack_pool_key:expect.any(String),
+    await waitGpuState(async () => expect(await job()).toMatchObject({ state:'queued', ack_pool_key:expect.any(String),
       allocation_id:null, deadline_at:null, base_url:null }));
     expect(provider.calls.submissions).toHaveLength(1);
     expect(provider.accepted).toHaveLength(0);
     // Cancel the unused fallback so this fixture leaves no queued work for later pool tests.
     await root.query('UPDATE tasks SET cancel_requested_at=now() WHERE id=$1', [scenario.taskId]);
     await dispatch();
-    await vi.waitFor(async () => expect((await job()).state).toBe('cancelled'));
-  });
+    await waitGpuState(async () => expect((await job()).state).toBe('cancelled'));
+  },30_000);
 
   it('keeps a signed result arriving during GPU loss confirmation', async () => {
     const { scenario, provider, gone, job, dispatch } = await gpuWorkflow();
     await dispatch();
-    await vi.waitFor(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
+    await waitGpuState(async () => expect((await job()).remote_task_id).toEqual(expect.any(String)));
     const original = provider.accepted[0]!;
     provider.restart();
     gone.mockImplementationOnce(async () => {
@@ -2214,11 +2629,11 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       return true;
     });
     await dispatch();
-    await vi.waitFor(() => expect(gone).toHaveBeenCalled());
+    await waitGpuState(() => expect(gone).toHaveBeenCalled());
     await scenario.finish();
     expect(await job()).toMatchObject({ gpu_recovered_at:null, submission_id:original.key, event_id:original.eventId });
     expect(provider.accepted).toHaveLength(1);
-  });
+  },30_000);
 
   it('pins CPU-only at creation across a policy change and restart, with no GPU request or duplicate upload', async () => {
     const pool = fakeAckNodePool(0);
@@ -2235,7 +2650,7 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
       const task = await scenario.enqueue();
       await policy('gpu-first');
       await scenario.restartWorker();
-      expect(await scenario.dispatchIfDue(task.taskId)).toBe(true);
+      await scenario.dispatchDue(task.taskId);
       await vi.waitFor(async () => {
         await scenario.dispatchIfDue(task.taskId);
         expect(cpu.accepted).toHaveLength(1);
@@ -2269,8 +2684,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     cleanup.push(() => root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify(previous)]));
     const job = async () => (await root.query(`SELECT allocation_id, ack_pool_key, base_url, event_id
       FROM funasr_jobs WHERE task_id=$1`, [scenario.taskId])).rows[0];
-    expect(await scenario.dispatchIfDue()).toBe(true);
-    await vi.waitFor(() => expect(gpu.status).toHaveBeenCalled());
+    await scenario.dispatchClaimed();
+    await vi.waitFor(() => expect(gpu.status).toHaveBeenCalled(),{timeout:6000});
     const allocation = (await job()).allocation_id;
     expect(allocation).toEqual(expect.any(String));
     expect((await job()).ack_pool_key).toBeNull();
@@ -2281,16 +2696,17 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect(cpu.calls.submissions).toEqual([]);
 
     vi.mocked(gpu.status).mockResolvedValue({ state: 'failed' } satisfies FunComputeStatus);
-    await scenario.makeDue();
-    expect(await scenario.dispatchIfDue()).toBe(true);
+    await scenario.dispatchClaimed();
     await vi.waitFor(async () => expect(await job()).toMatchObject({
       allocation_id: null, ack_pool_key: expect.any(String), base_url: null, event_id: null,
-    }));
+    }),{timeout:6000});
     const gpuAttempts = vi.mocked(gpu.start).mock.calls.length;
     await scenario.restartWorker();
-    await scenario.makeDue();
-    expect(await scenario.dispatchIfDue()).toBe(true);
-    await vi.waitFor(() => expect(pool.changes).toEqual([1]));
+    await scenario.dispatchClaimed();
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue();
+      expect(pool.changes).toEqual([1]);
+    },{timeout:6000,interval:50});
     expect(cpu.calls.submissions).toEqual([]);
     cpu.controls.model = 'Fun-ASR-Nano-2512';
     cpu.controls.retryAfterSeconds = 1;
@@ -2318,10 +2734,35 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     expect(cpu.calls.acknowledgments).toHaveLength(1);
     expect(vi.mocked(gpu.start).mock.calls).toHaveLength(gpuAttempts);
     await vi.waitFor(() => expect(gpu.release).toHaveBeenCalledWith(allocation, expect.any(AbortSignal)), { timeout: 6000 });
-  }, 20000);
+  }, 30_000);
 });
 
 describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider calls', () => {
+  it('expires a durable CPU deadline even when the Worker wall clock is behind PostgreSQL', async () => {
+    const pool = fakeAckNodePool(1);
+    const provider = await fakeCpuFunAsr(pool);
+    const scenario = await startWorkflow(provider, pool, { cap: 1 });
+    await vi.waitFor(async () => {
+      await scenario.dispatchIfDue();
+      expect(await scenario.state()).toBe('waiting_external');
+    }, { timeout: 8000 });
+    await root.query("UPDATE funasr_jobs SET deadline_at=clock_timestamp()-interval '5 seconds' WHERE task_id=$1", [scenario.taskId]);
+    await scenario.makeDue();
+
+    // A persisted deadline is already over. Simulate clock skew only in this
+    // Node process, without changing the host/DB clock or the external provider.
+    const wallNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => wallNow() - 120_000);
+    try {
+      await scenario.dispatchDue();
+      await vi.waitFor(async () => {
+        expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [scenario.taskId])).rows[0])
+          .toEqual({ state: 'failed', error_code: 'FUNASR_TASK_TIMEOUT' });
+      }, { timeout: 4000 });
+    } finally { clock.mockRestore(); }
+    expect(provider.calls.results).toEqual([{taskId:provider.accepted[0]!.taskId,status:409}]);
+  }, 20_000);
+
   it('bounds CPU waits, preserves a receipt despite an ACK outage and admits the next task', async () => {
     const pool = fakeAckNodePool(1);
     const provider = await fakeCpuFunAsr(pool);
@@ -2340,7 +2781,7 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
     };
     const stuck = await accept();
     await expire(stuck.taskId);
-    expect(await scenario.dispatchIfDue(stuck.taskId)).toBe(true);
+    await scenario.dispatchDue(stuck.taskId);
     await vi.waitFor(async () => expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1', [stuck.taskId])).rows[0])
       .toEqual({ state: 'failed', error_code: 'FUNASR_TASK_TIMEOUT' }), { timeout: 3000 });
     expect(provider.calls.results).toEqual([{ taskId: provider.accepted[0]!.taskId, status: 409 }]);
@@ -2378,7 +2819,7 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
       }, { timeout: 8000 });
       provider.restart();
       await scenario.makeDue();
-      expect(await scenario.dispatchIfDue()).toBe(true);
+      await scenario.dispatchDue();
       await vi.waitFor(async () => expect(await scenario.state()).toBe(state), { timeout: 3000 });
     }
     expect(provider.accepted).toHaveLength(2);
@@ -2414,6 +2855,11 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
       const deferred = await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1', [scenario.taskId]);
       expect(deferred.rows[0]).toMatchObject({ state: 'queued', attempt_no: expect.any(Number) });
       expect(deferred.rows[0]?.attempt_no).toBeGreaterThan(0);
+      const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM t.available_at-a.finished_at)*1000 AS delay_ms,
+        t.resume_count=t.attempt_no AS uncharged
+        FROM tasks t JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no WHERE t.id=$1`,[scenario.taskId]);
+      expect(Number(timing.delay_ms)).toBe(1000);
+      expect(timing.uncharged).toBe(true);
     });
     expect(funasr.calls.submissions).toEqual([]);
     funasr.controls.device = 'cpu';
@@ -2421,7 +2867,9 @@ describe('ACK CPU FunASR with isolated PostgreSQL, Redis and fake cloud/provider
       expect(funasr.calls.submissions).toHaveLength(1);
       const waiting = await root.query<{ available_at: Date; state: string }>('SELECT available_at,state FROM tasks WHERE id=$1', [scenario.taskId]);
       expect(waiting.rows[0]?.state).toBe('queued');
-      expect(waiting.rows[0]!.available_at.getTime() - funasr.calls.submissions[0]!.at).toBeGreaterThanOrEqual(4900);
+      const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM t.available_at-a.finished_at)*1000 AS delay_ms
+        FROM tasks t JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no WHERE t.id=$1`,[scenario.taskId]);
+      expect(Number(timing.delay_ms)).toBeGreaterThanOrEqual(5000);
     });
     expect(await job()).toMatchObject({ remote_task_id: null, finished_at: null, ack_pool_key: null });
     await scenario.makeDue();

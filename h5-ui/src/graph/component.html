@@ -1,0 +1,62 @@
+<section id="atlas" aria-label="知识图谱">
+  <header>
+    <div class="toolbar">
+      <button id="back" aria-label="返回"><i class="arrow"></i></button>
+      <button id="all" aria-label="返回概览" hidden>概览</button>
+      <button id="simulation" hidden>本地模拟</button>
+      <h1>知识图谱</h1>
+      <button id="search" aria-label="搜索当前图谱" hidden><i class="lens"></i></button>
+      <button id="play" aria-label="播放生长动画" hidden><i class="triangle"></i></button>
+    </div>
+    <div class="summary" hidden>
+      <span id="scope">概览</span><span id="stats"></span><span id="partial" hidden>局部</span>
+      <button id="more" hidden></button>
+    </div>
+  </header>
+  <section id="stage" aria-label="资产关系图">
+    <canvas id="graph" aria-label="拖动节点或平移画布，双指缩放。可通过搜索查找资产。"></canvas>
+    <div id="status" role="status">
+      <span id="message">正在加载图谱…</span>
+      <button id="retry" hidden>重试</button>
+    </div>
+    <div id="notice" role="status" hidden>
+      <span id="note"></span><button id="again" hidden>重试</button>
+    </div>
+  </section>
+  <div id="selection" hidden>
+    <div class="selected-title">
+      <strong id="inspect"></strong>
+      <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
+    </div>
+    <div class="actions">
+      <button id="focus">查看直接关联</button>
+      <button id="open">打开原件</button>
+    </div>
+  </div>
+  <footer hidden>
+    <button id="refresh" aria-label="刷新图谱"><i class="refresh"></i></button>
+    <output id="percent" for="zoom" hidden></output>
+    <div class="zoom-bar">
+      <button id="minus" aria-label="缩小"><i class="minus"></i></button>
+      <input id="zoom" type="range" min="0" max="100" step="0.01" aria-label="缩放图谱">
+      <button id="plus" aria-label="放大"><i class="plus"></i></button>
+    </div>
+    <button id="fit" aria-label="居中显示全部"><i class="target"></i></button>
+  </footer>
+  <div id="overlay" hidden></div>
+  <dialog id="finder" aria-label="搜索当前图谱">
+    <div class="query">
+      <label><i class="lens"></i><input id="query" type="search" placeholder="搜索当前图谱的资产标题" aria-label="搜索资产标题" autocomplete="off" enterkeyhint="search"></label>
+      <button id="cancel">取消</button>
+    </div>
+    <div id="matches" role="status"></div>
+    <div id="results" class="list"></div>
+  </dialog>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <span id="sheet-title">选择关联资产</span>
+      <button id="close" aria-label="关闭"><i class="cross"></i></button>
+    </div>
+    <div id="details"></div>
+  </dialog>
+</section>

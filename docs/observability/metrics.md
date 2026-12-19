@@ -47,14 +47,17 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 | task_recovery_failures_total | 无 | 单任务恢复失败次数，覆盖锁等待超时和任务状态异常。同一任务可能跨轮计数 |
 | task_terminal_total | kind, state | 已提交的 succeeded/failed/cancelled 终态变更，各终态一次 |
 | task_terminal_duration_seconds | kind, state | 数据库时钟计算任务创建至终态耗时，包含排队与重试 |
-| task_pending | queue | 到期可调度的 queued/retry_scheduled 数；不含运行中、外部等待、未来重试 |
-| task_oldest_waiting_seconds | queue | 上述任务中最早 available_at 至今的等待；重试从本次可执行时间算起；空队列为零 |
+| task_pending | queue | 到期且可领取的普通任务和外部续跑，以及声纹、图谱的到期工作，不含正在占有有效执行权或未来重试的记录 |
+| task_oldest_waiting_seconds | queue | 上述任务最早 available_at 至今的等待，图谱使用 graph_due_at。空队列为零 |
 | task_backlog_observed_timestamp_seconds | queue | 最近一次成功数据库快照的 Unix 时间；没有成功快照时无序列 |
 | task_outbox_due | 无 | 当前可领取的 Outbox 数量，包含已到期的待投递和租约过期的投递 |
 | task_outbox_oldest_due_seconds | 无 | 最早可领取的 Outbox 等待时间。待投递从可执行时间计算，过期投递从租约到期计算。空队列为零 |
 | task_outbox_dispatch_total | queue, result | 每次投递尝试记录 `success`、`publish_failed`、`confirm_failed` 或 `confirm_stale`。Redis 投递异常计入 `publish_failed`，PG 确认异常计入 `confirm_failed`，确认更新零行计入 `confirm_stale`。Worker 已领取或投递权已换手都可能导致迟到确认 |
 | task_stage_duration_seconds | queue, stage | `outbox` 为到期至 Scheduler 领取，`redis_wait` 为首次入队至 BullMQ 开始处理，`execution` 为实际领取的 Worker 尝试及收尾 |
 | task_worker_slots | queue, state | 各 Worker 上正在处理的 BullMQ 工作数 `active` 和已校验的并发配置 `capacity` |
+| asset_graph_read_duration_seconds | view, outcome | 图谱概览和一跳的读请求耗时，包含准入等待与数据库连接等待 |
+| asset_graph_connection_wait_seconds | view | 准入后取得 API 数据库连接的等待时间 |
+| asset_graph_jobs_total / asset_graph_job_duration_seconds | outcome | 图谱处理尝试及耗时，按完成、空结果、退避、永久失败、来源过期、授权失效及租约结果分别统计 |
 | rag_stage_duration_seconds | stage | auth/admission/pg_scope/index_ready/embedding/index_search/pg_hydrate/rerank/images 各实际阶段。并发或重复执行的步骤可能累计超过请求时长 |
 | rag_operations_total | operation, outcome | 查询入口使用 `content_asset_query` 或 `file_query`，模型尝试使用 `embedding_attempt`，结果为 `success` 或 `failure`。文档查询覆盖文件及独立文本。 |
 | rag_operation_duration_seconds | operation, outcome | 对应查询/嵌入尝试耗时；不能把查询和内部嵌入次数相加当作用户检索次数 |
@@ -67,7 +70,7 @@ agent/provider/model/tool 均按启动时的已知定义归一，未知项 other
 
 Task 延后继续、回滚、未知外部结果不伪造处理完成；重试尝试可以先失败、最终成功。终态分布的时间窗不是同一批创建任务的成功率。kind/queue 为代码中的受控枚举。队列 Gauge 为共享 PG 快照，多 Scheduler 用 max；Counter 才按副本 sum(rate(...))。快照最多每 10 秒刷新，结合抓取周期存在正常延迟。
 
-Outbox 的两项 Gauge 与任务积压共用同一快照，按环境和服务取 max。Worker 执行槽按实例求和。Redis 排队只统计首次消费且成功领取的任务，跨节点时钟倒序的样本跳过。声纹的 PostgreSQL 直领路径记录执行耗时。
+Outbox 的两项 Gauge 与任务积压共用同一快照，按环境和服务取 max。Worker 活跃执行槽按实例求和。图谱 `capacity` 是同环境的统一全局配置，按环境取 max；图谱到期待办快照最多读取 50,001 条。Redis 排队只统计首次消费且成功领取的任务，跨节点时钟倒序的样本跳过。声纹的 PostgreSQL 直领路径记录执行耗时。
 
 资产任务按 `kind="kb.content-asset-index"`、`kind="kb.content-asset-cleanup"` 和 `kind="content-asset.tag-extract"` 查询。RAG 查询日志使用 `event="rag.query.finished"`，按 `sourceType` 区分资产和资料。资产列表入口加 `entry="content_asset_search"`，同样记录状态码、分阶段耗时、重排降级、已读回源字节和限制原因。日志中的 `recall` 记录索引范围、轮次、累计请求的候选位和停止原因。累计候选位包含扩窗请求的重复前缀。Prometheus 标签使用有限业务类型，资产 ID 不进入标签。
 

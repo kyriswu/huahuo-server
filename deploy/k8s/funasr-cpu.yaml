@@ -1,4 +1,4 @@
-# 测试环境使用按需启停的 FunASR 专用节点池 nodepool-funasr-cpu。
+# 测试环境使用按需启停的 FunASR 专用节点池 nodepool-funasr-elastic。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,14 +70,14 @@ spec:
             httpGet:
               path: /readyz
               port: http
-            periodSeconds: 10
-            failureThreshold: 60
+            periodSeconds: 1
+            failureThreshold: 600
             timeoutSeconds: 3
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-            periodSeconds: 5
+            periodSeconds: 1
             timeoutSeconds: 3
 ---
 apiVersion: v1

@@ -36,15 +36,17 @@ export async function contentAssetDetailView(
 ) {
   const isLink = asset.assetKind === 'link';
   const hideContent = asset.sourceKind !== 'recorder_card' && (asset.contentStatus === 'processing' || asset.contentStatus === 'failed');
-  if (asset.state !== 'active' || (hideContent && !isLink)) return { content: null };
+  const keepOriginal = hideContent && asset.assetKind === 'file' && asset.resourceRefs.some(ref => ref.usage === 'original');
+  if (asset.state !== 'active' || (hideContent && !isLink && !keepOriginal)) return { content: null };
   const raw = asset.parts.raw?.contentMarkdown ?? '';
-  const text = transcript?.text ?? (asset.assetKind === 'creative' || raw.trim() ? raw : null);
+  const text = keepOriginal ? null : transcript?.text ?? (asset.assetKind === 'creative' || raw.trim() ? raw : null);
   const format = transcript ? 'text' : text === null ? null : 'markdown';
   const hasSourceUrl = isLink || asset.assetKind === 'file' || asset.assetKind === 'image';
   const sourceUrl = hasSourceUrl ? contentAssetSourceUrl(asset.sourceRef?.id)
     ?? (isLink ? contentAssetSourceUrl(legacyLinkMarkdownUrl.exec(raw)?.[1]) : undefined) : undefined;
   const channelIcon = isLink ? linkChannelIconUrl(linkPlatform, sourceUrl) : undefined;
   const refs = asset.resourceRefs.filter(ref => {
+    if (keepOriginal) return ref.usage === 'original';
     if (hideContent) return !channelIcon && ref.usage === 'icon' && ref.mimeType.toLowerCase().startsWith('image/');
     if (ref.usage === 'inline-image') return false;
     if (asset.assetKind === 'audio') return ref.usage === 'original' && ref.mimeType.startsWith('audio/');
@@ -71,7 +73,7 @@ export async function contentAssetDetailView(
   }));
   const iconUrl = isLink ? channelIcon ?? resources.find(ref => ref.usage === 'icon'
     && ref.mimeType.toLowerCase().startsWith('image/') && ref.url?.startsWith('https://'))?.url : undefined;
-  const content = hideContent || (text === null && !sourceUrl && !resources.length) ? null : {
+  const content = (hideContent && !keepOriginal) || (text === null && !sourceUrl && !resources.length) ? null : {
     text, format,
     resources,
     ...(sourceUrl ? { sourceUrl } : {}),

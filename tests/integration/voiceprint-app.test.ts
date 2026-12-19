@@ -68,6 +68,7 @@ const provider = createServer((request, response) => {
     }
     const audio = body.includes('fixture-sample');
     if (request.url !== '/v1/embeddings' || request.headers.authorization !== 'Bearer fixture-voiceprint-token'
+      || request.headers['x-voiceprint-app-sample'] !== 'true'
       || !body.includes('name="audio"') || !audio) {
       response.writeHead(400).end();
     } else if (body.includes('busy-fixture-sample') && busyResponses++ < 4) {
@@ -76,6 +77,8 @@ const provider = createServer((request, response) => {
       response.writeHead(503).end();
     } else if (body.includes('bad-fixture-sample')) {
       response.writeHead(422).end();
+    } else if (body.includes('clipped-fixture-sample')) {
+      response.writeHead(422, { 'content-type': 'application/json' }).end(JSON.stringify({ code: 'clipped_audio' }));
     } else {
       const axis = body.includes('second-fixture-sample') ? 1 : 0;
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
@@ -221,9 +224,17 @@ it('voiceprint claims a private sample, publishes a Milvus template, and replace
   expect((await write(user, 'PATCH', base + '/settings', { enabled: true })).json().data.effective).toBe(true);
   const tooLong = await submit(user, await upload(user, 'long-fixture-sample'), { id: personId, version });
   await result(user, tooLong, 'failed');
+  expect((await api.inject({ method: 'GET', url: '/api/v1/tasks/' + tooLong, headers: user.headers })).json().data.task.error)
+    .toMatchObject({ code: 'VOICEPRINT_DURATION_INVALID', retryable: false });
   expect(await dbTemplate()).toBe(old);
   const bad = await submit(user, await upload(user, 'bad-fixture-sample'), { id: personId, version });
   await result(user, bad, 'failed');
+  expect((await api.inject({ method: 'GET', url: '/api/v1/tasks/' + bad, headers: user.headers })).json().data.task.error)
+    .toMatchObject({ code: 'VOICEPRINT_AUDIO_INVALID', retryable: false });
+  const clipped = await submit(user, await upload(user, 'clipped-fixture-sample'), { id: personId, version });
+  await result(user, clipped, 'failed');
+  expect((await api.inject({ method: 'GET', url: '/api/v1/tasks/' + clipped, headers: user.headers })).json().data.task.error)
+    .toMatchObject({ code: 'VOICEPRINT_CLIPPED', retryable: false });
   expect(await dbTemplate()).toEqual(old);
   const next = await submit(user, await upload(user, 'second-fixture-sample upper-fixture-sample'), { id: personId, version });
   await result(user, next, 'succeeded');
@@ -461,7 +472,7 @@ it('voiceprint staged rollout leaves samples unclaimed and queues no new work fo
 });
 
 
-it('keeps one enrollment receipt through more busy responses than its error retry budget', async () => {
+it('voiceprint keeps one enrollment receipt through more busy responses than its error retry budget', async () => {
   const user = await account();
   const task = await submit(user, await upload(user, 'busy-fixture-sample'));
   await result(user, task, 'succeeded');
@@ -471,7 +482,7 @@ it('keeps one enrollment receipt through more busy responses than its error retr
   expect(await list(user)).toMatchObject({ count: 1 });
 }, 12_000);
 
-it('keeps the accepted sample and original task across four consecutive provider outages', async () => {
+it('voiceprint keeps the accepted sample and original task across four consecutive provider outages', async () => {
   const user = await account();
   const taskId = await submit(user, await upload(user, 'outage-fixture-sample'));
   await result(user, taskId, 'succeeded', 24_000);
@@ -480,33 +491,53 @@ it('keeps the accepted sample and original task across four consecutive provider
   expect((await list(user)).count).toBe(1);
 }, 28_000);
 
-it('shares the 4:1 dispatch order across Worker leases and drains a lone class continuously', async () => {
+it('voiceprint shares the 4:1 dispatch order across Worker leases and drains a lone class continuously', async () => {
   await workers.close();
   const userId = await insertFixtureUser(root);
-  await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now(),probe_after=now()+interval '15 seconds' WHERE id=true");
-  const enroll = await insert('voiceprint.enroll', 6, 'voiceprint');
-  const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
-  const owners = [randomUUID(), randomUUID()];
-  const engines = owners.map(() => createTestTaskEngine(workerPool));
-  const claimed: string[] = [];
-  for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
-    const worker = index % engines.length;
-    const engine = engines[worker]!;
-    const attempt = await claimVoiceprint(engine, owners[worker]!, 4, 2, { enroll: true, match: true });
-    expect(attempt?.task.id).toBe(expected);
-    expect(attempt?.task.queue).toBe('voiceprint');
-    claimed.push(attempt!.task.id);
-    await engine.finish(attempt!, 'dispatch-fixture', 0);
+  const { rows: [previous] } = await root.query<{
+    enrollments_since_match: number; inflight_limit: number; resume_after: Date; probe_after: Date;
+  }>('SELECT enrollments_since_match,inflight_limit,resume_after,probe_after FROM voiceprint_dispatch WHERE id=true');
+  try {
+    await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now(),probe_after=now()+interval '15 seconds' WHERE id=true");
+    const enroll = await insert('voiceprint.enroll', 6, 'voiceprint');
+    const match = await insert('voiceprint.match-transcript', 2, 'voiceprint');
+    const owners = [randomUUID(), randomUUID()];
+    const engines = owners.map(() => createTestTaskEngine(workerPool));
+    const claimed: string[] = [];
+    for (const [index, expected] of [...enroll.slice(0, 4), match[0], ...enroll.slice(4), match[1]].entries()) {
+      const worker = index % engines.length;
+      const engine = engines[worker]!;
+      const attempt = await claimVoiceprint(engine, owners[worker]!, 4, 2, { enroll: true, match: true });
+      expect(attempt?.task.id).toBe(expected);
+      expect(attempt?.task.queue).toBe('voiceprint');
+      claimed.push(attempt!.task.id);
+      await engine.finish(attempt!, 'dispatch-fixture', 0);
+    }
+    expect(new Set(claimed).size).toBe(8);
+    const lone = await insert('voiceprint.match-transcript', 4, 'voiceprint');
+    expect(await claimVoiceprint(engines[0]!, owners[0]!, 4, 2, { enroll: true, match: false })).toBeNull();
+    const parallel = await Promise.all(owners.flatMap((owner, index) =>
+      [claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true }), claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true })]));
+    const active = parallel.filter(attempt => attempt !== null);
+    expect(active.map(attempt => attempt.task.id).sort()).toEqual(lone.slice(0, 2).sort());
+    await yieldVoiceprint(engines[0]!, active[0]!, 1000, undefined, 'VOICEPRINT_SERVICE_BUSY');
+    expect((await root.query('SELECT inflight_limit FROM voiceprint_dispatch')).rows[0]?.inflight_limit).toBe(1);
+  } finally {
+    // This suite shares an isolated database with the FunASR workflows. Its
+    // synthetic leased tasks and dispatch cursor must be restored before they run.
+    await transaction(root, async tx => {
+      const { rows } = await tx.query<{ id: string }>(
+        "SELECT id FROM tasks WHERE user_id=$1 AND trace_id='dispatch-fixture'", [userId]);
+      const ids = rows.map(row => row.id);
+      for (const table of ['task_attempts', 'task_events', 'task_results', 'task_outbox']) {
+        await tx.query(`DELETE FROM ${table} WHERE task_id=ANY($1::uuid[])`, [ids]);
+      }
+      await tx.query('DELETE FROM tasks WHERE user_id=$1 AND id=ANY($2::uuid[])', [userId, ids]);
+      await tx.query(`UPDATE voiceprint_dispatch SET enrollments_since_match=$1,inflight_limit=$2,
+        resume_after=$3,probe_after=$4 WHERE id=true`,
+      [previous!.enrollments_since_match, previous!.inflight_limit, previous!.resume_after, previous!.probe_after]);
+    });
   }
-  expect(new Set(claimed).size).toBe(8);
-  const lone = await insert('voiceprint.match-transcript', 4, 'voiceprint');
-  expect(await claimVoiceprint(engines[0]!, owners[0]!, 4, 2, { enroll: true, match: false })).toBeNull();
-  const parallel = await Promise.all(owners.flatMap((owner, index) =>
-    [claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true }), claimVoiceprint(engines[index]!, owner, 4, 2, { enroll: true, match: true })]));
-  const active = parallel.filter(attempt => attempt !== null);
-  expect(active.map(attempt => attempt.task.id).sort()).toEqual(lone.slice(0, 2).sort());
-  await yieldVoiceprint(engines[0]!, active[0]!, 1000, undefined, 'VOICEPRINT_SERVICE_BUSY');
-  expect((await root.query('SELECT inflight_limit FROM voiceprint_dispatch')).rows[0]?.inflight_limit).toBe(1);
 
   async function insert(kind: string, count: number, queue: string) {
     const ids: string[] = Array.from({ length: count }, () => randomUUID());

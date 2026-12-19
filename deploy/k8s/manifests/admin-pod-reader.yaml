@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sa-huahuo-admin-pod-reader
+  namespace: ns-applications
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: huahuo-admin-pod-reader
+  namespace: ns-applications
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: huahuo-admin-pod-reader
+  namespace: ns-applications
+subjects:
+  - kind: ServiceAccount
+    name: sa-huahuo-admin-pod-reader
+    namespace: ns-applications
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: huahuo-admin-pod-reader

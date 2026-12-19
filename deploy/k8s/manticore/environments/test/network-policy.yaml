@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: huahuo-manticore
+  namespace: ns-applications
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: huahuo-manticore
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              huahuo.io/manticore-client: "true"
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [huahuo-server, huahuo-server-verifier]
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [api, worker]
+      ports:
+        - protocol: TCP
+          port: 9308
+  egress: []

@@ -40,6 +40,7 @@ export class StorageJobs {
    const changed=await tx.query(`DELETE FROM resources r WHERE resource_id=$1 AND user_id=$2 AND status='deleting' AND reference_count=0
     AND NOT EXISTS(SELECT 1 FROM resource_refs rr WHERE rr.resource_id=r.resource_id) RETURNING resource_id`,[s.resource_id,s.user_id]);
    if(changed.rowCount!==1)throw new Error('RESOURCE_REFERENCE_COUNT_INCONSISTENT');
+    await tx.query('DELETE FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2',[s.user_id,s.resource_id]);
     const released=await tx.query<{confirmed_bytes:string}>("UPDATE storage_reservations SET status='released',updated_at=now() WHERE user_id=$1 AND resource_key=$2 AND status='confirmed' RETURNING confirmed_bytes",[s.user_id,`resource:${s.resource_id}`]);
     if(released.rowCount!==1)throw new Error('STORAGE_USAGE_INCONSISTENT');
     const counted=await tx.query('UPDATE users SET storage_used_bytes=storage_used_bytes-$2::bigint WHERE id=$1 AND storage_used_bytes>=$2::bigint RETURNING id',[s.user_id,released.rows[0]!.confirmed_bytes]);

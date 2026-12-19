@@ -9,7 +9,7 @@
 | 文件与录音原件 | `Resource`，表为 `resources`，API 使用 `resourceId`。`content_asset_resource_refs` 建立资产与原文件的引用。 |
 | 可见范围与整理 | 按登录账号读取资产。`content_assets.folder_id` 保存唯一的可空文件夹位置。文件夹软删后，API 的 `folderId` 显示为空；恢复文件夹后重新显示原位置。 |
 | 标签与关系 | `content_asset_tags` 建立资产与标签的关联。`content_asset_relations` 保存资产间的显式关系。「我的标签」是 App 本机的最近使用记录。 |
-| 来源 | 资产的 `sourceKind`、`sourceRef` 描述来源。索引的 `source_type` 指定原始记录类别，取值为 `content_asset`、`file`、`text`。 |
+| 来源 | `sourceKind` 记录资产首次产生入口，值为 `home`、`chat`、`recorder_card`。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
 
 ## 写入入口
 
@@ -29,7 +29,7 @@
 | `link` | `sourceUrl` 为有效的 HTTP(S) 链接，并可附带已保存的正文。 |
 | `image` | 已保存的说明以及关联图片资源，也可返回外部图片的来源地址。 |
 
-通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。正文保留上传的图片，服务端另按上传顺序保存 `original` 引用供轮播使用。全部解读成功后，正文在每张图下方展示对应的解读文字。直接上传纯图片不自动生成纲要，用户仍可手动生成。[链接导入](acceptance/link-extraction.md)沿用原有流程。
+通过图片入口新建笔记时，正文仅含 1 到 9 张已上传图片会触发后台「图片解读」。Worker 将每张原图和后台配置的提示词提交给 Agent，由模板决定提取文字、描述场景或兼顾两者。正文保留上传的图片，服务端另按上传顺序保存 `original` 引用供轮播使用。全部解读成功后，正文在每张图下方展示对应的解读文字。直接上传纯图片默认只写回解读正文，用户仍可手动生成纲要。开启图谱时，以解读正文登记关联。[链接导入](acceptance/link-extraction.md)沿用原有流程。
 
 新写入的图片解读保留 Markdown 标题、强调、列表、引用、表格、代码和普通链接。模型生成的额外图片、原始 HTML 和不安全链接按文本处理。若前一张图的解读没有闭合代码块，导致下一段被吞入，Worker 保留原图并将解读标为失败。旧单图 OCR 在原图下方追加识别文字。
 
@@ -98,12 +98,13 @@
 | --- | --- |
 | 手写笔记 | 创建时带有正文，或空草稿首次保存可读正文。 |
 | 直接上传的音频 | 成功转写并将全文写入资产。创建时已带转写文本的音频直接使用该文本。 |
-| 直接上传的 PDF、DOCX、XLSX、PPTX | 创建后由现有 Docling 异步解析原件，将提取的文字写入正文。默认跳过智能纲要，解析期间和完成后纲要均可保持空闲。 |
-| 其他支持解析的文件 | 需要时解析原件，再用正文生成首次智能纲要。导入时已携带正文的文件沿用该正文。 |
+| 直接上传的 PDF、DOCX、XLSX、PPTX、Markdown、TXT、CSV、HTML、HTM | 由共享文档任务异步处理原件，已解析版本直接复用。配置 Manticore 时，正文分片存入 Manticore，PG 保存共享引用与摘要。默认跳过智能纲要。 |
+| 首页导入的纯图片 | 图片解读完成后写回正文。默认纲要保持空闲。 |
+| 其他文件 | 保留原件。导入时已携带正文的文件沿用该正文生成首次智能纲要。 |
 
 自动任务使用已发布的 `smart_outline`。生成后，如果原文版本仍然相同且纲要从未被用户编辑或选定，服务端自动采用结果。App 下次读取详情时，纲要 Tab 随已采用的模板显示「智能纲要」。用户在生成期间另存纲要时，保留其选择，自动生成的结果仍可在当前原文的已整理列表中查询。
 
-只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。PDF、DOCX、XLSX、PPTX 及支持的文本格式使用原生文字解析，关闭 OCR 和图片导出。扫描件无可提取文字或提取结果超过资产正文的 500,000 字符存储上限时，只保留原件。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
+只有新版创建流程显式启用首次处理。再次编辑历史草稿或完成历史音频的转写都不会补跑。智能纲要沿用 50,000 个 UTF-16 代码单元的输入上限。小型 PDF 和符合条件的文本先走轻量解析。提交到解析节点时仅 PDF 开启 OCR，关闭图片导出。共享文件解析沿用解析产物 16 MiB 上限。无可提取文字或超出解析上限时，保留原件并报告解析失败。其它资产沿用既有正文上限。旧版二进制 Office 文件（DOC、XLS、PPT）也只保留原件。解析返回前若原件被替换、正文已被用户编辑或资产已删除，后台会丢弃过时结果。
 
 App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后台写回正文及采用纲要都会推进资产版本。App 分别读取正文详情和纲要。当前详情页仅在 `contentStatus=processing` 时轮询，已经打开的笔记或文件页面可能需要重新进入才能看到新结果。 [首次保存与采用用例](../tests/integration/recording-processing.test.ts) · [音频转写用例](../tests/integration/content-asset-asr.test.ts) · [文件解析用例](../tests/integration/document-extraction.test.ts)
 
@@ -153,9 +154,21 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 `GET /api/v1/content-assets/{contentAssetId}/transcription/text` 返回同一版本的纯全文 `text`、`transcriptionId` 和 `contentRevision`。内容版本以十进制字符串返回，每次成功校对保存推进一次。
 
-首次转写成功即可读取正文。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。索引进度与转写进度独立，详见[资产正文入库](runbooks/document-ingestion.md)。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
+首次转写成功后发布正文。开启自动声纹且需要匹配时，待整轮匹配结算（60 秒预算，包含排队和重试）再发布逐字稿与已确认姓名。未命中的说话人保留原编号。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
+
+## 资产列表关键字搜索
+
+`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。原有 `name` 仍限于标题和原文件名，保留旧游标。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
+
+标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签的显示名称任一处包含搜索词即可命中。匹配不区分大小写，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
+
+可叠加 `assetKind` 和 `bindingId`。先筛选再按更新时间倒序分页，仍返回原有的列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
+
+已核对 App 的 `cd_content_asset_repository.dart`，当前列表请求仅发送游标、类型和录音卡绑定 ID。接入搜索时增加 `keyword` 即可。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
 
 ## 资产分类
+
+资产来源统一使用 `content_assets.source_kind` 和 API `sourceKind`。首页上传、录音、创作、链接导入使用 `home`，AI 聊天附件及新生成资产使用 `chat`，录音卡归档使用 `recorder_card`。旧来源值根据可确认的来源兼容读取、筛选；历史 `manual` 创作来源无法区分时保留原值。上传时可传相同的 `sourceKind`，首次认领后保存在资源现有 `meta.sourceKind`。链接、文档、音轨提取和录音处理分别使用资产类型及已有任务或原件关系决定流程。Milvus 集合结构沿用现有设计。
 
 `AssetKind` 是代码中定义的全局资产分类，创建、列表、详情、搜索 Schema 和索引元数据共用同一个枚举。资产行直接保存 `content_assets.asset_kind`，PostgreSQL 通过 `CHECK` 约束校验，Milvus 使用同名字符串字段。类型的来源是公共契约中的 `assetKinds`。 [公共契约](../src/contracts/asset-kind.ts)
 
@@ -172,15 +185,15 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 | `ready` | 资产所需的内容已就绪。 |
 | `failed` | 后台任务处理资产内容失败。 |
 
-保存非空原文或成功导入纯文本／Markdown 后进入 `ready`。启用 FunASR 时，创建类型为 `audio`、原文为空且只关联一份 `usage: "original"` 原始音频 Resource 的资产会同时创建转写任务并进入 `processing`。未提交转写的空白资产为 `draft`。排队、等待 GPU、转写和结果查询兜底期间保持 `processing`。转写成功时原文与 `ready` 在同一事务保存，任务最终失败时写入 `failed`。 [回调与查询兜底](runbooks/funasr-compute.md#异步转写接口与长音频)
+保存非空原文或成功导入纯文本／Markdown 后进入 `ready`。启用 FunASR 时，创建类型为 `audio`、原文为空且只关联一份 `usage: "original"` 原始音频 Resource 的资产会同时创建转写任务并进入 `processing`。未提交转写的空白资产为 `draft`。排队、等待 GPU、转写、结果查询兜底和声纹匹配期间保持 `processing`。转写可发布时原文与 `ready` 在同一事务保存，声纹未命中或超时仍可发布，转写最终失败时写入 `failed`。 [回调与查询兜底](runbooks/funasr-compute.md#异步转写接口与长音频)
 
 仅修改标题或移动文件夹会保留正在进行的转写。手动保存原文、更换原始音频或软删除会使待写回的转写失效，避免迟到结果覆盖现有内容。搜索索引独立管理任务状态。 [接口对照](contract-compatibility.md#p06-个人资产文件夹检索与图谱)
 
 ## 搜索与观测
 
-*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。当前资产原文使用 `hybrid` 索引，独立文件和文本记录使用 `keyword` 索引。 [索引与查询](runbooks/milvus.md)
+*Hybrid search* 对应 `hybrid`，支持关键词和向量召回。*Keyword search* 对应 `keyword`，使用关键词召回。业务来源决定表与集合，搜索模式决定索引能力。启用[文件资产关键词索引](runbooks/manticore-file-assets.md)后，`asset_kind=file` 的解析版本的概要由 PostgreSQL 保存，正文分片由 Manticore 保存并做关键词召回，聊天附件可引用同一版本。音频、图片、自由创作、链接继续使用 Milvus 的 `hybrid` 索引。独立文件和文本导入记录使用单独的 Milvus `keyword` 索引。 [索引与查询](runbooks/milvus.md)
 
-资产查询入口为 `/api/v1/kb/content-assets/query`。资产查询的指标标签为 `operation="content_asset_query"`，结构化日志使用 `sourceType="content_asset"`，任务按 `kb.content-asset-index`、`kb.content-asset-cleanup` 和 `content-asset.tag-extract` 观测。 [指标说明](observability/metrics.md)
+资产搜索入口为 `POST /api/v1/content-assets/search`，按资产返回结果。查询正文片段用 `POST /api/v1/kb/content-assets/query`。资产查询的指标标签为 `operation="content_asset_query"`，结构化日志使用 `sourceType="content_asset"`，任务按 `kb.content-asset-index`、`kb.content-asset-cleanup` 和 `content-asset.tag-extract` 观测。 [指标说明](observability/metrics.md)
 
 ## 正文编辑与索引复用
 
@@ -194,8 +207,8 @@ Server 的 `sparse-v1` 集合保存向量、稳定分块 ID 和筛选字段。�
 
 ### 资产搜索集合
 
-资产使用 `KB_CONTENT_ASSET_HYBRID_COLLECTION` 指定的完整集合名，默认是 `huahuo_kb_content_asset_hybrid_chunks`。集合保留 `chunk_id` 主键、`source_id`、`user_id`、`asset_kind`、`created_at`、`updated_at`、`build_id`、`sparse_vector` 和 FP16/1024 的 `dense_vector`。`build_id` 记录写入批次。正文由 PostgreSQL 按命中的 `chunk_id` 回读。Milvus 先按账号、可选资产类型和时间筛选，PostgreSQL 再校验账号、当前正文和其余条件。时间以资产的 UTC 毫秒时间戳存储。
+使用混合索引的资产由 `KB_CONTENT_ASSET_HYBRID_COLLECTION` 指定完整的集合名，默认是 `huahuo_kb_content_asset_hybrid_chunks`。集合保留 `chunk_id` 主键、`source_id`、`user_id`、`asset_kind`、`created_at`、`updated_at`、`build_id`、`sparse_vector` 和 FP16/1024 的 `dense_vector`。`build_id` 记录写入批次。正文由 PostgreSQL 按命中的 `chunk_id` 回读。Milvus 先按账号、可选资产类型和时间筛选，PostgreSQL 再校验账号、当前正文和其余条件。时间以资产的 UTC 毫秒时间戳存储。
 
-创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，索引 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。独立文件和文本的关键词索引继续使用 `KB_INDEX_LAYOUT`。
+创建资产、读取列表和详情、搜索筛选共用 `audio`、`image`、`file`、`creative`、`link` 五个分类值。服务端把 `assetKind` 存为 PostgreSQL 的 `asset_kind`，使用混合索引时 Worker 将该值同步到 Milvus 同名字段。搜索可传 `assetKinds`、`from`、`to` 和 `timeField`。时间范围含端点，`timeField` 默认是 `updated_at`，也可指定 `created_at`。RAG 查询通过 `filters` 传递这些字段。独立文件和文本的关键词索引继续使用 `KB_INDEX_LAYOUT`。
 
 切换前需在目标 Milvus 预建和加载新集合，并核实支持部分更新。0025 遇到遗留资产索引或未结束索引任务会停止。测试／开发共享库已核对无旧资产，维护时排空旧写入方后再次确认。

@@ -80,7 +80,11 @@ export class VideoTranscriptionJobs {
           WHERE content_asset_id=$1 HAVING count(*)<1000`,[job.asset_id,output.objectKey]);
         if (!ref.rowCount) throw new DomainError(409,'CONTENT_ASSET_RESOURCE_REFS_INVALID');
         await attachResource(tx,userId,output.objectKey,'content_asset',job.asset_id);
-        const asr = this.config.funAsr?.role === 'worker' ? transcriptionQueue(job.asr_credits,new BillingService(this.pool,this.config)) : undefined;
+        const parentInput = task.input_id ? (await tx.query<{body:string}>(
+          'SELECT body FROM task_inputs WHERE id=$1 AND user_id=$2 AND workspace_id IS NULL',[task.input_id,userId])).rows[0] : undefined;
+        const waitForVoiceprint = parentInput !== undefined && JSON.parse(parentInput.body).waitForVoiceprint === true;
+        const asr = this.config.funAsr?.role === 'worker'
+          ? transcriptionQueue(job.asr_credits,new BillingService(this.pool,this.config),waitForVoiceprint) : undefined;
         const status = await enqueueRecordingTranscription(tx,{userId,traceId:task.trace_id},
           {assetId:job.asset_id,rawRevisionId:job.raw_revision_id,resourceId:output.objectKey,language:'auto'},asr);
         await touchVideoAsset(tx,userId,job.asset_id,status);

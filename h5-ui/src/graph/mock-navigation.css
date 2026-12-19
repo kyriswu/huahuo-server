@@ -1,0 +1,12 @@
+#atlas #mock-nav {
+  display: grid; grid-template-columns: 80px minmax(0, 1fr) 80px;
+  align-items: center; text-align: center; background: #292929;
+  border-bottom: 1px solid #383838; flex: none;
+}
+#mock-nav strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 550; }
+#mock-nav small { color: #bbb; font-size: 12px; }
+#atlas #mock-nav button { gap: 5px; font-size: 14px; }
+#mock-nav button::before {
+  content: ''; width: 9px; height: 9px; transform: rotate(45deg);
+  border: solid currentColor; border-width: 0 0 1.5px 1.5px;
+}

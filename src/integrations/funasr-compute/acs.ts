@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
+import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import { readNanoCapacity } from './health.js';
 import { KubernetesApiError, type KubernetesRequest, type KubernetesTransport } from './kubernetes.js';
 import { defaultAcsGpuHostResources, FunAsrComputeError, maxAcsGpuHardwareCandidates, validateAllocationId,
@@ -201,16 +202,20 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     }
   }
 
-  async start(id: string, signal?: AbortSignal): Promise<void> {
+  async start(id: string, signal?: AbortSignal, options?: { preferDefault?: boolean }): Promise<void> {
     const name = allocationName(id);
     signal?.throwIfAborted();
     const previous = await this.getAllocation(name, signal);
     if (previous) { this.batchPlan(previous); return; }
     const attempt = randomUUID();
     const startupDeadline = Date.now() + this.options.startupTimeoutSeconds * 1000;
+    // A replacement can start at the existing default batch. Keep the original
+    // fingerprint and persist the offset before creating any candidate Jobs.
+    const batchOffset = options?.preferDefault
+      ? Math.max(0, this.plan.candidates.findIndex(candidate => 'cpuImage' in candidate || candidate.qos !== 'best-effort')) : 0;
     const data = { fingerprint: this.fingerprint, attempt, startupDeadline: String(startupDeadline),
       phase: 'submitting', submissionComplete: 'false', candidateCount: String(this.plan.candidates.length),
-      batchOffset: '0', jobUids: '[]' };
+      batchOffset: String(batchOffset), jobUids: '[]' };
     let claimed: Allocation;
     try {
       claimed = allocation(await this.request({ method: 'POST', path: this.configMaps,
@@ -428,7 +433,7 @@ export class AcsFunAsrCompute implements FunAsrCompute {
             ports: [{ name: 'http', containerPort: port }],
             env,
             resources: { requests: resources, limits: resources },
-            readinessProbe: { httpGet: { path: '/readyz', port }, periodSeconds: 5, timeoutSeconds: 3 },
+            readinessProbe: { httpGet: { path: '/readyz', port }, periodSeconds: COMPUTE_READINESS_POLL_MS / 1000, timeoutSeconds: 3 },
           }],
         } },
       },

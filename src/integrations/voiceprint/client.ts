@@ -26,18 +26,35 @@ function retryAfter(header: string | null) {
   if (Number.isSafeInteger(delay)) return Math.min(300_000, delay);
 }
 
+async function enrollmentRejection(response: Response) {
+  const data = await readJsonResponse(response, 4096).catch(() => undefined);
+  const code = data && typeof data === 'object' && 'code' in data ? data.code : undefined;
+  switch (code) {
+    case 'invalid_duration':
+    case 'audio_too_long': return 'VOICEPRINT_DURATION_INVALID';
+    case 'insufficient_audio': return 'VOICEPRINT_SPEECH_SHORT';
+    case 'clipped_audio': return 'VOICEPRINT_CLIPPED';
+    case 'inconsistent_speaker': return 'VOICEPRINT_INCONSISTENT';
+    default: return 'VOICEPRINT_AUDIO_INVALID';
+  }
+}
+
 export class VoiceprintClient {
   private readonly http: ServiceHttpClient;
   constructor(private readonly url: string, private readonly token: string, fetchImpl?: typeof fetch) {
     this.http = new ServiceHttpClient({ dependency: 'voiceprint', fetchImpl });
   }
 
-  private async call(path: string, operation: string, body?: FormData, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  private async call(path: string, operation: string, body?: FormData, signal?: AbortSignal, appSample = false): Promise<Record<string, unknown>> {
     try {
       return await this.http.request(new URL(path, this.url), {
-        method: body ? 'POST' : 'GET', body, headers: { authorization: `Bearer ${this.token}` }, signal,
+        method: body ? 'POST' : 'GET', body,
+        headers: { authorization: `Bearer ${this.token}`, ...(appSample && { 'X-Voiceprint-App-Sample': 'true' }) }, signal,
       }, { timeoutMs: 25_000, operation }, async response => {
-        if (response.status === 422) throw new DomainError(422, 'VOICEPRINT_AUDIO_REJECTED');
+        if (response.status === 422) {
+          const code = appSample ? await enrollmentRejection(response) : 'VOICEPRINT_AUDIO_REJECTED';
+          throw new DomainError(422, code);
+        }
         if (response.status === 413) throw new DomainError(413, 'VOICEPRINT_AUDIO_TOO_LARGE');
         if (response.status === 409) throw new DomainError(409, 'VOICEPRINT_MODEL_MISMATCH');
         if (response.status === 429) throw new VoiceprintBusy(retryAfter(response.headers.get('retry-after')));
@@ -69,15 +86,16 @@ export class VoiceprintClient {
   }
 
   async embed(audio: Blob, appSample = false, signal?: AbortSignal) {
-    const data = await this.call('/v1/embeddings', 'embed', this.form(audio), signal);
+    const data = await this.call('/v1/embeddings', 'embed', this.form(audio), signal, appSample);
     if (data?.dimension !== dimension || !validModel(data.modelId) || !validVector(data.vector)) {
       throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
     }
     if (appSample) {
       const { durationMs, speechMs } = data;
-      if (typeof durationMs !== 'number' || !Number.isInteger(durationMs) || typeof speechMs !== 'number'
-        || !Number.isInteger(speechMs) || speechMs > durationMs) throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
-      if (durationMs < 10_000 || durationMs > 15_000 || speechMs < 5000) throw new DomainError(422, 'VOICEPRINT_AUDIO_INVALID');
+      if (typeof durationMs !== 'number' || !Number.isInteger(durationMs) || durationMs < 0 || typeof speechMs !== 'number'
+        || !Number.isInteger(speechMs) || speechMs < 0 || speechMs > durationMs) throw new DomainError(502, 'VOICEPRINT_EMBEDDING_INVALID');
+      if (durationMs < 10_000 || durationMs > 15_000) throw new DomainError(422, 'VOICEPRINT_DURATION_INVALID');
+      if (speechMs < 5000) throw new DomainError(422, 'VOICEPRINT_SPEECH_SHORT');
     }
     return { modelId: data.modelId, vector: data.vector };
   }

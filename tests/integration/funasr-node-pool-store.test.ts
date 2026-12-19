@@ -3,7 +3,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate } from '../../src/db/migrate.js';
 import { FunAsrNodePoolStore, type FunAsrNodePoolState } from '../../src/modules/funasr/node-pool-store.js';
-import { DocumentAckNodePoolStore } from '../../src/modules/processing-nodes/document-ack.js';
+import { AckNodePoolStore } from '../../src/modules/processing-nodes/ack-pool-store.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
@@ -75,39 +75,46 @@ describe('FunASR node pool coordination', () => {
     await expect(first.withLock(async () => undefined)).resolves.toBe(true);
   });
 
-  it('shares one physical lock and idle window across workloads while persisting separate capacities', async () => {
-    const poolTarget = target();
-    const asr = new FunAsrNodePoolStore(worker, poolTarget);
-    const document = new DocumentAckNodePoolStore(replica, poolTarget, randomUUID());
-    const adminDocument = new DocumentAckNodePoolStore(admin, poolTarget, randomUUID());
-    const startedAt = new Date('2026-12-01T08:00:00Z');
-    const idleSince = new Date('2026-12-01T08:01:00Z');
-    await asr.withLock(async (initial, save, client) => {
-      expect(await document.withLock(async () => { throw new Error('competing coordinator'); })).toBe(false);
-      expect(await transaction(replica, tx => document.tryLockTransaction(tx))).toBe(false);
+  it('keeps independent pool locks and allows Admin to change only the Docling idle window', async () => {
+    const documentTarget = target();
+    const asr = new FunAsrNodePoolStore(worker, target());
+    const document = new AckNodePoolStore(replica, documentTarget);
+    const adminDocument = new AckNodePoolStore(admin, documentTarget);
+    const startedAt = new Date();
+    const idleSince = new Date();
+    const endpointIds = [randomUUID()];
+    await asr.withLock(async (initial, save) => {
       await save({ ...initial, startedAt, readyAt: startedAt, maxConcurrency: 2, idleSince });
-      await expect(document.read(client)).resolves.toMatchObject({ startedAt, idleSince, readyAt: null, maxConcurrency: null });
-      await save({ ...initial, startedAt, readyAt: startedAt, maxConcurrency: 2, idleSince },
-        { readyAt: idleSince, maxConcurrency: 6, startupTimedOut: true });
+      await expect(document.withLock(async (state, persist) => {
+        await persist({ ...state, startedAt, readyAt: startedAt, maxConcurrency: 2, idleSince,
+          documentReadiness: { endpointIds, observedAt: startedAt } });
+      })).resolves.toBe(true);
     });
-    await expect(asr.read()).resolves.toMatchObject({ readyAt: startedAt, maxConcurrency: 2, startupTimedOut: false });
-    await expect(document.read()).resolves.toMatchObject({ readyAt: idleSince, maxConcurrency: 6, startupTimedOut: true });
+    await expect(adminDocument.read()).resolves.toMatchObject({ documentReadiness: { endpointIds, observedAt: startedAt } });
     await transaction(admin, async tx => {
       expect(await adminDocument.tryLockTransaction(tx)).toBe(true);
-      expect((await adminDocument.read(tx)).idleSince).toEqual(idleSince);
       await adminDocument.markBusy(tx);
     });
-    expect((await asr.read()).idleSince).toBeNull();
-    await expect(admin.query('UPDATE public.funasr_ack_node_pools SET desired_operation=NULL WHERE pool_key=$1',
-      [asr.key])).rejects.toMatchObject({ code: '42501' });
+    expect((await document.read()).idleSince).toBeNull();
+    expect((await asr.read()).idleSince).toEqual(idleSince);
+    await expect(admin.query('UPDATE public.funasr_ack_node_pools SET desired_operation=2 WHERE pool_key=$1',
+      [document.key])).rejects.toMatchObject({ code: '42501' });
 
-    await asr.withLock(async (state, save) => {
-      // Invalidate both gates before a resize, even if the response is then lost.
-      await save({ ...state, readyAt: null, maxConcurrency: null, desiredOperation: 0, operationAt: idleSince });
+    await document.withLock(async (state, save) => {
+      await save({ ...state, desiredOperation: 2, operationAt: startedAt });
     });
-    for (const store of [asr, document]) {
-      await expect(store.read()).resolves.toMatchObject({ desiredOperation: 0, readyAt: null, maxConcurrency: null });
-    }
+    await expect(document.read()).resolves.toMatchObject({ desiredOperation: 2, maxConcurrency: 2 });
+    const fiveEndpoints = Array.from({ length: 5 }, () => randomUUID());
+    await document.withLock(async (state, save) => {
+      await save({ ...state, desiredOperation: 5, operationAt: startedAt, maxConcurrency: 10,
+        documentReadiness: { endpointIds: fiveEndpoints, observedAt: startedAt } });
+    });
+    await expect(document.read()).resolves.toMatchObject({ desiredOperation: 5, maxConcurrency: 10,
+      documentReadiness: { endpointIds: fiveEndpoints, observedAt: startedAt } });
+    await expect(replica.query('UPDATE public.funasr_ack_node_pools SET desired_operation=6 WHERE pool_key=$1',
+      [document.key])).rejects.toMatchObject({ code: '23514' });
+    await expect(replica.query('UPDATE public.funasr_ack_node_pools SET document_ready_endpoints=$2 WHERE pool_key=$1',
+      [document.key, [...fiveEndpoints, randomUUID()]])).rejects.toMatchObject({ code: '23514' });
   });
 
   it('counts only eligible queued jobs and unfinished slots belonging to the configured pool', async () => {

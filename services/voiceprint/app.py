@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -91,8 +92,8 @@ async def read_input(request: Request, recognition: bool):
         await form.close()
 
 
-def infer(engine, audio, options, recognition):
-    sample = engine.extract(audio, enrollment=not recognition)
+def infer(engine, audio, options, recognition, app_sample, trace_id):
+    sample = engine.extract(audio, enrollment=not recognition, app_sample=app_sample, trace_id=trace_id)
     metadata = {"modelId": engine.model_id, "durationMs": sample.duration_ms, "speechMs": sample.speech_ms}
     if not recognition:
         return {**metadata, "dimension": engine.dimension, "vector": sample.vector}
@@ -116,10 +117,14 @@ async def process(request: Request, recognition: bool):
         return response({"code": "busy"}, 429, **{"Retry-After": "1"})
     try:
         audio, options = await read_input(request, recognition)
+        app_sample = not recognition and request.headers.get("x-voiceprint-app-sample") == "true"
+        trace_id = request.headers.get("x-trace-id", "")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{6,96}", trace_id):
+            trace_id = None
         state.inference_started = time.monotonic()
         watchdog = asyncio.get_running_loop().call_later(INFERENCE_RESTART_SECONDS, restart_stalled_worker)
         try:
-            result = await anyio.to_thread.run_sync(infer, state.engine, audio, options, recognition)
+            result = await anyio.to_thread.run_sync(infer, state.engine, audio, options, recognition, app_sample, trace_id)
         finally:
             watchdog.cancel()
             state.inference_started = None

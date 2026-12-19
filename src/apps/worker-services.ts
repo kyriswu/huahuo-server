@@ -9,6 +9,8 @@ import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { BillingService } from '../modules/billing/service.js';
 import { PositioningJobs } from '../modules/basic-positioning/jobs.js';
 import { cleanDeletedChats } from '../modules/chat/cleanup.js';
+import { cleanUnreferencedFileDocuments } from '../modules/file-documents/cleanup.js';
+import { ChatAttachmentJobs } from '../modules/chat/attachment-jobs.js';
 import { ChatJobs } from '../modules/chat/jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
 import { LinkImageInterpretations } from '../modules/content-assets/link-image-interpretation.js';
@@ -69,6 +71,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const links = new LinkExtractionJobs(assets,createLinkExtractor(config,providerStatus.record),
     asr && config.funAsr?.role === 'worker' ? linkMedia : undefined);
   const chat = new ChatJobs(pool,new StorageService(pool,config,storage,uploads));
+  const chatAttachments = extraction ? new ChatAttachmentJobs(pool,config,storage) : undefined;
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
   const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
     ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
@@ -78,7 +81,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
     storage:new StorageJobs(pool,storage,config),rag,contentAssetIndex:new ContentAssetIndexJobs(pool,config),
     textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
-    positioning:new PositioningJobs(pool,agent),chat,
+    positioning:new PositioningJobs(pool,agent),chat,chatAttachments,
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
@@ -125,9 +128,11 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
       if (!signal.aborted && audio.status === 'rejected') logger?.warn({code:'FUNASR_ALLOCATION_CLEANUP_DEFERRED'},'FunASR allocation cleanup deferred');
       if (!signal.aborted && document.status === 'rejected') logger?.warn({code:'DOCUMENT_ACK_RECONCILIATION_DEFERRED'},'Document ACK reconciliation deferred');
     } : undefined,
-    cleanup: maintenance && (voiceprints || cleaner) ? {
+    cleanup: maintenance && (voiceprints || cleaner || config.manticore) ? {
       stop: () => cleaner?.stop(),
       async run() {
+        if(config.manticore)await cleanUnreferencedFileDocuments(pool,config).catch(()=>
+          logger?.warn({code:'FILE_DOCUMENT_CLEANUP_DEFERRED'},'File document cleanup deferred'));
         await voiceprints?.cleanup().catch(() => logger?.warn({code:'VOICEPRINT_CLEANUP_DEFERRED'},'Voiceprint cleanup deferred'));
         if (!cleaner || !video || !linkMedia) return;
         for (const taskId of await video.cleanUnregisteredAudio(10))
@@ -141,7 +146,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     } : undefined,
     async close() {
       const results = await Promise.allSettled([
-        uploads.close(),voiceprints?.close(),rag.close(),textIngestion.close(),fileExtraction.close(),chat.close(),node.close(),
+        uploads.close(),voiceprints?.close(),rag.close(),textIngestion.close(),fileExtraction.close(),chat.close(),chatAttachments?.close(),node.close(),
       ]);
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length) throw new AggregateError(failures,'WORKER_DEPENDENCY_CLOSE_FAILED');

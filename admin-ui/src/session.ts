@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 export interface AdminIdentity {
   username: string;
   role: 'operator' | 'superadmin';
@@ -51,4 +53,23 @@ export function logout(csrfToken: string) {
     method: 'POST',
     headers: { 'X-CSRF-Token': csrfToken },
   });
+}
+
+export function useAdminRead<T>(path: string | null, revision: number, onSessionExpired: () => void, keepDataDuringRefresh = false) {
+  const [state,setState] = useState<{path?:string;data?:T;error?:string;loading?:boolean}>({});
+  useEffect(() => {
+    if (!path) { setState({}); return; }
+    const controller = new AbortController();
+    setState(current => ({ path, loading: true, data: keepDataDuringRefresh && path === current.path ? current.data : undefined }));
+    void adminRequest<T>(path,{signal:controller.signal}).then(data => {
+      if (!controller.signal.aborted) setState({path,data});
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof AdminApiError && error.status === 401) onSessionExpired();
+      else setState({path,error:error instanceof AdminApiError && error.status === 400
+        ? '请检查查询条件和日期范围。' : '暂时无法读取记录。'});
+    });
+    return () => controller.abort();
+  },[path,revision,onSessionExpired,keepDataDuringRefresh]);
+  return state;
 }

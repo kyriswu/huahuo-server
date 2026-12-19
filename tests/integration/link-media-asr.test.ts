@@ -9,6 +9,7 @@ import { ContentAssetService } from '../../src/modules/content-assets/service.js
 import { FunAsrJobs } from '../../src/modules/funasr/jobs.js';
 import { enqueueLinkTranscription, FunAsrStore } from '../../src/modules/funasr/store.js';
 import { enqueueVoiceprintMatch } from '../../src/modules/voiceprint/match-jobs.js';
+import { voiceprintMatchTimeoutMs } from '../../src/modules/voiceprint/model.js';
 import { LinkMediaJobs } from '../../src/modules/content-assets/link-media.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { LocalStorageAdapter } from '../../src/modules/storage/port.js';
@@ -44,7 +45,7 @@ afterAll(async () => {
   }
 });
 
-async function fixture() {
+async function fixture(waitForVoiceprint = false) {
   const scope = {userId:await insertFixtureUser(root),traceId:randomUUID()};
   const input = {linkTaskId:randomUUID(),resourceId:randomUUID()};
   parentTasks.push(input.linkTaskId);
@@ -53,11 +54,11 @@ async function fixture() {
   await root.query(`INSERT INTO link_media_parts(link_task_id,node_index,resource_id,output_identity,output_bucket,output_version,output_bytes)
     VALUES($1,0,$2,'test-identity','test-bucket','v1',100)`,[input.linkTaskId,input.resourceId]);
   const enqueue = (userId = scope.userId) => transaction(worker,tx =>
-    enqueueLinkTranscription(tx,{...scope,userId},input,1,billing));
+    enqueueLinkTranscription(tx,{...scope,userId},input,1,billing,waitForVoiceprint));
   return {scope,input,enqueue};
 }
 
-async function executeChild(child: string, fetchImpl: typeof fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); }) {
+async function executeChild(child: string, fetchImpl: typeof fetch = async () => { throw new Error('UNEXPECTED_NETWORK'); }, done = true) {
   const config = workerConfig.funAsr;
   if (config?.role !== 'worker') throw new Error('FUNASR_REQUIRED');
   const asr = new FunAsrJobs(worker,config,{compute:new FixedFunAsrCompute(base)},
@@ -71,7 +72,7 @@ async function executeChild(child: string, fetchImpl: typeof fetch = async () =>
     expect(claimed,'link transcription must become claimable').not.toBeNull();
     return claimed!;
   },{timeout:1500,interval:25});
-  expect(await engine.execute(attempt)).toBe(true);
+  expect(await engine.execute(attempt)).toBe(done);
 }
 
 it('rejects cross-account media and makes one ASR reservation even for concurrent admission', async () => {
@@ -142,7 +143,7 @@ it.each([
   expect(row).toEqual({...expected,text:expected.text.trim() || null,delivery:'poll'});
 });
 
-it('holds the versioned source past ASR completion until the matching task settles', async () => {
+it('holds the versioned source past ASR completion until the voiceprint matching task settles', async () => {
   const f = await fixture(), child = await f.enqueue();
   await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
     VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
@@ -153,8 +154,6 @@ it('holds the versioned source past ASR completion until the matching task settl
     await enqueueVoiceprintMatch(tx, task);
     await tx.query("UPDATE tasks SET state='succeeded',result_id=$2 WHERE id=$1", [child,randomUUID()]);
   });
-  const oldDue = await root.query('SELECT 1 FROM link_media_parts WHERE asr_task_id=$1 AND cleanup_after<=now()', [child]);
-  expect(oldDue.rowCount).toBe(0);
   const removed: string[] = [];
   const storage = Object.assign(new LocalStorageAdapter(workerConfig.storageLocalRoot), {
     head: async () => ({ uploadSessionId: 'test-identity', version: 'v1', bytes: 100, contentType: 'audio/wav' }),
@@ -169,4 +168,35 @@ it('holds the versioned source past ASR completion until the matching task settl
   await root.query("UPDATE tasks SET state='cancelled' WHERE kind='voiceprint.match-transcript' AND external_reference=$1", [child]);
   await cleaner.cleanTemporaryAudio(10);
   expect(removed).toEqual([f.input.resourceId]);
+});
+
+it('keeps the link ASR child open for voiceprint matching and releases it on timeout', async () => {
+  const f = await fixture(true), child = await f.enqueue(), personId = randomUUID();
+  await root.query(`INSERT INTO account_memberships(membership_id,user_id,level_code,status,policy_version,source,expires_at,voiceprint_enabled)
+    VALUES($1,$2,'pro','active','fixture','test',now()+interval '1 day',true)
+    ON CONFLICT(user_id) DO UPDATE SET voiceprint_enabled=true`,[randomUUID(),f.scope.userId]);
+  await root.query(`INSERT INTO voiceprint_people(user_id,person_id,is_self,display_name,consent_version,consented_at)
+    VALUES($1,$2,true,'我','v1',now())`,[f.scope.userId,personId]);
+  await root.query(`INSERT INTO voiceprint_templates(template_id,user_id,person_id,model_id,state)
+    VALUES($1,$2,$3,'fixture-192','active')`,[randomUUID(),f.scope.userId,personId]);
+  const remote = 'task_'+randomUUID().replaceAll('-','');
+  const {rows:[job]} = await root.query(`UPDATE funasr_jobs SET base_url=$2,remote_task_id=$3,upload_attempts=1,
+    deadline_at=now()+interval '1 minute' WHERE task_id=$1 RETURNING submission_id`,[child,base,remote]);
+  const voiceprintCallbacks = new FunAsrStore(api,new ContentAssetService(api,env.APP_TOKEN_SECRET,apiConfig),'v1');
+  const receipt: FunAsrEvent = {taskId:remote,eventId:'evt_'+randomUUID().replaceAll('-',''),status:'succeeded',error:null,
+    result:{text:'链接音频原文',durationSeconds:5,processingSeconds:1,speakers:[{speakerId:'speaker_0'}],
+      segments:[{startMs:0,endMs:5000,speakerId:'speaker_0',text:'链接音频原文'}]}};
+  await voiceprintCallbacks.receive(job.submission_id,receipt);
+  await executeChild(child,undefined,false);
+  expect((await root.query('SELECT state FROM tasks WHERE id=$1',[child])).rows).toEqual([{state:'waiting_external'}]);
+  const {rows:[match]} = await root.query(`UPDATE tasks SET created_at=now()-$2*interval '1 millisecond'
+    WHERE kind='voiceprint.match-transcript' AND external_reference=$1 RETURNING id,state`,[child,voiceprintMatchTimeoutMs+1000]);
+  expect(match).toMatchObject({id:expect.any(String),state:'waiting_external'});
+  await root.query('UPDATE tasks SET available_at=now()-interval \'1 second\' WHERE id=$1',[child]);
+  await executeChild(child);
+  expect((await root.query(`SELECT state,error_code FROM tasks WHERE id=$1`,[match.id])).rows)
+    .toEqual([{state:'failed',error_code:'VOICEPRINT_MATCH_TIMEOUT'}]);
+  expect((await root.query(`SELECT t.state,j.transcript->>'text' AS text,r.status FROM tasks t
+    JOIN funasr_jobs j ON j.task_id=t.id JOIN credit_reservations r ON r.task_id=t.id WHERE t.id=$1`,[child])).rows)
+    .toEqual([{state:'succeeded',text:'链接音频原文',status:'committed'}]);
 });

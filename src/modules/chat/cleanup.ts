@@ -5,10 +5,13 @@ import { replaceResourceRefs } from '../storage/references.js';
 import { terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { removeHuoxThread } from './agent.js';
+import { cleanExpiredAttachmentDrafts, releaseThreadAttachments } from './attachments.js';
 
 export async function scheduleChatCleanup(pool: pg.Pool, wake: () => Promise<void>) {
   const due = await pool.query(`SELECT 1 FROM chat_conversation_deletions
-    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days' LIMIT 1`);
+    WHERE cleanup_after<=now() OR cleaned_at<now()-interval '7 days'
+    UNION ALL SELECT 1 FROM resource_refs WHERE ref_kind='agent_chat_draft'
+      AND created_at<now()-interval '24 hours' LIMIT 1`);
   if (due.rowCount) await wake();
 }
 
@@ -20,6 +23,7 @@ interface TurnTask extends TaskRow { message_id:string; resource_id:string|null 
 // Tombstones are the durable work queue. Competing maintenance workers claim a
 // bounded batch. A crash at any point leaves an idempotent, retryable receipt.
 export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefined) {
+  await cleanExpiredAttachmentDrafts(pool);
   await pool.query(`DELETE FROM chat_conversation_deletions WHERE id IN (
     SELECT id FROM chat_conversation_deletions WHERE cleaned_at < now()-interval '7 days' ORDER BY cleaned_at LIMIT 128)`);
   const {rows} = await pool.query<Receipt>(`WITH due AS (
@@ -58,18 +62,19 @@ export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefine
           EXISTS (SELECT 1 FROM chat_turns WHERE conversation_id=$1) AS has_turns
           FROM chat_conversations WHERE id=$1 AND deleted_at IS NOT NULL`,[id])).rows[0];
       });
-      if (!state || state.has_turns) continue;
-      if (state.agent_inflight) {
+      if (state?.has_turns) continue;
+      if (state?.agent_inflight) {
         await pool.query("UPDATE chat_conversation_deletions SET cleanup_error='CHAT_AGENT_SETTLEMENT_PENDING' WHERE id=$1 AND cleaned_at IS NULL",[id]);
         continue;
       }
-      if (state.agent_contacted) {
+      if (!state || state.agent_contacted) {
         if (!origin) throw new Error('CHAT_AGENT_UNAVAILABLE');
         await removeHuoxThread(origin,{userId,traceId:resolveTraceId(),sessionId:receipt.session_id,authMethod:receipt.auth_method},id);
       }
       await transaction(pool, async tx => {
+        await releaseThreadAttachments(tx, userId, id);
         const removed = await tx.query('DELETE FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NOT NULL AND agent_inflight IS NULL', [id,userId]);
-        if (removed.rowCount) await tx.query(`UPDATE chat_conversation_deletions SET cleaned_at=now(),cleanup_after=NULL,cleanup_error=NULL,
+        if (!state || removed.rowCount) await tx.query(`UPDATE chat_conversation_deletions SET cleaned_at=now(),cleanup_after=NULL,cleanup_error=NULL,
           session_id=NULL,auth_method=NULL WHERE id=$1`,[id]);
       });
     } catch {

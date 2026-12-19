@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
-import { Redis } from 'ioredis';
+import type { Redis } from 'ioredis';
+import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from './periodic.js';
 import type { AppConfig } from '../../config/config.js';
 import { queues, type QueueName } from './model.js';
 import type { Delivery, TaskPublisher } from './scheduler.js';
@@ -10,10 +11,7 @@ export class QueuePublisher implements TaskPublisher {
   readonly queues: Map<QueueName, Queue>;
 
   constructor(config: AppConfig) {
-    this.connection = new Redis(config.redisQueueUrl, {
-      maxRetriesPerRequest: 1, enableOfflineQueue: false, connectTimeout: 1500, commandTimeout: 2000,
-    });
-    this.connection.on('error', () => undefined);
+    this.connection = queueControlConnection(config.redisQueueUrl);
     this.queues = new Map(queues.map(name => {
       const queue = new Queue(name, { connection: this.connection, prefix: config.queuePrefix });
       queue.on('error', () => undefined);
@@ -23,6 +21,7 @@ export class QueuePublisher implements TaskPublisher {
 
   async publish(delivery: Delivery) {
     if (delivery.queue === 'voiceprint') return;
+    assertQueueControlReady(this.connection);
     const queue = this.queues.get(delivery.queue)!;
     const existing = await queue.getJob(delivery.id);
     if (existing) {
@@ -41,12 +40,14 @@ export class QueuePublisher implements TaskPublisher {
   }
 
   async scheduleLinkHealth() {
-    await this.queues.get('maintenance')!.upsertJobScheduler('link-provider-health', {every:60_000}, {
-      name:'links.health',data:{},opts:{removeOnComplete:true,removeOnFail:true},
+    assertQueueControlReady(this.connection);
+    await ensurePeriodicJob(this.queues.get('maintenance')!, 'link-provider-health', 60_000, 'links.health', {
+      removeOnComplete: true, removeOnFail: true,
     });
   }
 
   async wakeChatCleanup() {
+    assertQueueControlReady(this.connection);
     // One wake-up drains a bounded batch; PostgreSQL retains all due receipts.
     await this.queues.get('maintenance')!.add('chat.cleanup', {}, {
       jobId:'chat-cleanup',removeOnComplete:true,removeOnFail:true,
@@ -54,7 +55,10 @@ export class QueuePublisher implements TaskPublisher {
   }
 
   async close() {
-    await Promise.all([...this.queues.values()].map(queue => queue.close()));
-    this.connection.disconnect();
+    try {
+      await Promise.all([...this.queues.values()].map(queue => queue.close()));
+    } finally {
+      this.connection.disconnect();
+    }
   }
 }

@@ -22,8 +22,8 @@ class TestEngine:
     def __init__(self, path):
         self.calls = []
 
-    def extract(self, audio, enrollment):
-        self.calls.append((audio, enrollment))
+    def extract(self, audio, enrollment, *, app_sample=False, trace_id=None):
+        self.calls.append((audio, enrollment, app_sample, trace_id))
         if audio == b"silence":
             raise AudioError("insufficient_audio")
         return SimpleNamespace(vector=[1.0] + [0.0] * 191, duration_ms=12000, speech_ms=9400)
@@ -51,7 +51,7 @@ class ServiceContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.json()["personId"], "someone")
         self.assertEqual(result.json()["status"], "matched")
         self.assertNotIn("vector", result.json())
-        self.assertEqual(self.app.state.engine.calls, [(b"fixture", True), (b"fixture", False)])
+        self.assertEqual(self.app.state.engine.calls, [(b"fixture", True, False, None), (b"fixture", False, False, None)])
         template["modelId"] = "different-preprocessing"
         mismatch = await self.client.post("/v1/recognitions", files=self.audio, data={"options": json.dumps(options)})
         self.assertEqual((mismatch.status_code, mismatch.json()["code"]), (409, "incompatible_model"))
@@ -80,7 +80,15 @@ class ServiceContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(missing.status_code, 422)
         silence = await self.client.post("/v1/embeddings", files={"audio": ("silent.wav", b"silence")})
         self.assertEqual((silence.status_code, silence.json()["code"]), (422, "insufficient_audio"))
-        self.assertEqual(self.app.state.engine.calls, [(b"silence", True)])
+        self.assertEqual(self.app.state.engine.calls, [(b"silence", True, False, None)])
+
+    async def test_app_sample_and_trace_are_passed_to_the_enrollment_engine(self):
+        headers = {"X-Voiceprint-App-Sample": "true", "X-Trace-Id": "fixture-trace"}
+        enrollment = await self.client.post("/v1/embeddings", files=self.audio, headers=headers)
+        self.assertEqual(enrollment.status_code, 200)
+        self.assertEqual(self.app.state.engine.calls, [(b"fixture", True, True, "fixture-trace")])
+        await self.client.post("/v1/embeddings", files=self.audio, headers={"X-Trace-Id": "unsafe trace"})
+        self.assertEqual(self.app.state.engine.calls[-1], (b"fixture", True, False, None))
 
     async def test_stalled_inference_degrades_probes_and_triggers_worker_replacement(self):
         release = threading.Event()
