@@ -40,7 +40,7 @@ describe('asset graph source evidence',()=>{
       item('river trail',['river bridge trail']),terms)).toEqual({source:'river bridge trail',excerpt:'river bridge trail'});
   });
 
-  it.each([8,3])('refines an eligible dual hit with %i vector candidates and keeps the original slots and order',async count=>{
+  it.each([8,3])('bounds %i vector hits to three assets, refines overlap and adds independent keyword candidates',async count=>{
     const items:SemanticItem[] = [
       {text:'other source topic',evidence:'river bridge trail storm'},
       {text:'crossing',evidence:'river',extraEvidence:['River bridge']},
@@ -58,18 +58,20 @@ describe('asset graph source evidence',()=>{
       slot:1,distance:i/100}));
     const vectorHits = hits.slice(0,count);
     const keywordHits = [{...hits[8]!,slot:0},{...hits[9]!,slot:0},
-      {...hits[0]!,slot:0,version:'stale'},{...vectorHits.at(-1)!,slot:0}];
+      {...vectorHits[2]!,slot:0},{...hits[0]!,slot:0,version:'stale'}];
     const candidateSource = {title:'Source',terms:['river','bridge','trail','storm']};
     const matches = await findGraphCandidates(db,'user','source',items,[[],vectorHits,[]],candidateSource,keywordHits);
-    const expectedIds = vectorHits.map(hit=>hit.assetId);
-    if (count < 8) expectedIds.push(hits[8]!.assetId);
+    const expectedIds = [...vectorHits.slice(0,3), hits[8]!, hits[9]!].map(hit=>hit.assetId);
     expect(matches.map(match=>match.asset_id)).toEqual(expectedIds);
-    expect(matches.slice(0,count).every(match=>match.channel==='vector')).toBe(true);
-    if (count < 8) expect(matches.at(-1)?.channel).toBe('keyword');
+    expect(matches.slice(0,3).every(match=>match.channel==='vector')).toBe(true);
+    expect(matches.slice(3).every(match=>match.channel==='keyword')).toBe(true);
     expect(matches[0]).toMatchObject({source:'river',excerpt:'river'});
-    expect(matches[count-1]).toEqual({asset_id:vectorHits.at(-1)!.assetId,generation:vectorHits.at(-1)!.generation,
-      source:'River bridge',excerpt:'river bridge',sourceTitle:'Source',targetTitle:rows[count-1]!.title,channel:'vector'});
+    expect(matches[2]).toEqual({asset_id:vectorHits[2]!.assetId,generation:vectorHits[2]!.generation,
+      source:'River bridge',excerpt:'river bridge',sourceTitle:'Source',targetTitle:rows[2]!.title,channel:'vector'});
     expect(query).toHaveBeenCalledOnce();
+    const low = {...hits[8]!,distance:0.56};
+    const independent = await findGraphCandidates(db,'user','source',items,[[low],[],[]],candidateSource,[{...low,slot:0}]);
+    expect(independent).toMatchObject([{asset_id:low.assetId,channel:'keyword'}]);
   });
 
   it('retains grounded independent points and skips invented evidence',async()=>{

@@ -13,12 +13,10 @@ const samples = [
   ['负反馈', '负反馈机制通过反向作用修正偏差。', '生理负反馈抵消体温变化。'],
   ['奥卡姆剃刀', '解释力相当时选择简单理论。', '泛化能力相当时优先选择参数较少的模型。'],
   ['飞轮', '飞轮可储存机械能。', '营销飞轮强调客户增长。'],
-  ['自由', '自由意志探讨人的选择是否自主。', '持证人员可自由出入。'],
-  ['苹果', '苹果公司公布新产品。', '果园今年苹果产量增加。'],
 ] as const;
 const candidates: GraphMatch[] = samples.map(([, source, excerpt], index) => ({
   asset_id: 'private-asset-' + index, generation: String(index+1), source, excerpt,
-  sourceTitle: '阅读记录', targetTitle: '材料摘录', channel: 'vector',
+  sourceTitle: '阅读记录', targetTitle: '材料摘录', channel: index < 3 ? 'vector' : 'keyword',
 }));
 
 function context() {
@@ -31,22 +29,23 @@ function scores(values: number[][]) {
       ['p' + index + '_q' + (dimension + 1), {type: 'noul', noul}])))});
 }
 
-it('batches three independent questions per pair and ranks at most five selections', async () => {
+it('batches two keyword and three vector questions and ranks at most five selections', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
   const fetchImpl = vi.fn<typeof fetch>(async () => scores([
-    [.85, .10, .10], [.10, .80, .10], [.10, .10, .90], [.90, .90, .91],
-    [.85, .80, .89], [.849, .799, .899], [.87, .10, .10], [.1, .1, .1],
+    [.85, .85, .10], [.90, .10, .95], [.90, .90, .95],
+    [.85, .85], [.85, .99], [.849, .99],
   ]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
-  expect(await review(candidates, call)).toEqual([[3,3],[0,2],[1,2],[4,2],[6,2]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledOnce();
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
   const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
   expect(body.state.pairs).toEqual(candidates.map(({source, excerpt, sourceTitle, targetTitle}, index) =>
     ({id: 'p' + index, source: sourceTitle + '\n' + source, excerpt: targetTitle + '\n' + excerpt})));
-  expect(Object.keys(body.questions)).toHaveLength(24);
+  expect(Object.keys(body.questions)).toHaveLength(15);
+  expect(Object.keys(body.questions).filter(key=>key.endsWith('_q3'))).toEqual(['p0_q3','p1_q3','p2_q3']);
   for (const [key, question] of Object.entries<{type: string; instructions: string}>(body.questions)) {
     expect(question.type).toBe('noul');
     expect(question.instructions.match(/\bp\d+\b/g)).toEqual([key.split('_')[0]]);
@@ -56,8 +55,8 @@ it('batches three independent questions per pair and ranks at most five selectio
 
 it('submits graph batches within JevModel question limits and preserves the global ranking', async () => {
   const values = [
-    [.85, .10, .10], [.10, .80, .10], [.10, .10, .90], [.90, .90, .91],
-    [.85, .80, .89], [.849, .799, .899], [.87, .10, .10], [.1, .1, .1],
+    [.85, .85, .10], [.90, .10, .95], [.90, .90, .95],
+    [.85, .85], [.85, .99], [.849, .99],
   ];
   const fetchImpl = vi.fn<typeof fetch>(async (_, init) => {
     const body = JSON.parse(String(init?.body));
@@ -73,22 +72,22 @@ it('submits graph batches within JevModel question limits and preserves the glob
     model: config.model, timeoutMs: config.timeoutMs}, {fetchImpl});
   const review = createGraphReviewer('jev', generate, client);
   const call = context();
-  expect(await review(candidates, call)).toEqual([[3,3],[0,2],[1,2],[4,2],[6,2]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
-  expect(call.authorize).toHaveBeenCalledTimes(4);
-  expect(fetchImpl).toHaveBeenCalledTimes(4);
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(call.authorize).toHaveBeenCalledTimes(3);
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
   for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
     expect(url).toBe('https://jevmodel.org/v1/systemone');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer key-' + ['a','b','c'][index % 3]);
     const body = JSON.parse(String(init?.body));
     expect(body.state.pairs.map((pair: {id: string}) => pair.id)).toEqual(['p' + index * 2, 'p' + (index * 2 + 1)]);
-    expect(Object.keys(body.questions)).toHaveLength(6);
+    expect(Object.keys(body.questions)).toHaveLength([6,5,4][index]!);
   }
   expect(generate).not.toHaveBeenCalled();
 });
 
 it('does not call Jev for an empty candidate set or fall back for legitimate low probabilities', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
-  const fetchImpl = vi.fn<typeof fetch>(async () => scores([[.84, .79, .89]]));
+  const fetchImpl = vi.fn<typeof fetch>(async () => scores([[.84, .99, .99]]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
   expect(await review([], call)).toEqual([]);
@@ -96,7 +95,7 @@ it('does not call Jev for an empty candidate set or fall back for legitimate low
   expect(fetchImpl).not.toHaveBeenCalled();
   expect(await review(candidates.slice(0, 1), call)).toEqual([]);
   expect(fetchImpl).toHaveBeenCalledOnce();
-  fetchImpl.mockResolvedValueOnce(scores([[.1, .1, .90]]));
+  fetchImpl.mockResolvedValueOnce(scores([[.90, .1, .95]]));
   expect(await review(candidates.slice(0, 1), call)).toEqual([{assetId:candidates[0]!.asset_id, displayPriority:1}]);
   expect(generate).not.toHaveBeenCalled();
 });

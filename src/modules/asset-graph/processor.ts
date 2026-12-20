@@ -342,8 +342,8 @@ export class GraphProcessor {
       const byId = new Map(candidates.map(candidate => [candidate.asset_id, candidate]));
       for (const {assetId, displayPriority} of selections) {
         const match = byId.get(assetId);
-        if (!match) continue;
-        chosen.push({...match, displayPriority});
+        if (!match || (match.channel === 'keyword' && displayPriority === 1)) continue;
+        chosen.push({...match, displayPriority: match.channel === 'keyword' ? 2 : displayPriority});
         byId.delete(assetId);
         if (chosen.length === 5) break;
       }

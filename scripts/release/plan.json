@@ -1,23 +1,43 @@
 {
   "version": 1,
-  "id": "20261220-default-content-assets",
-  "baseRevision": "ae51e83fe088645edd18ed4f6aaa3eb7f86f2318",
-  "services": ["api-server", "admin", "worker", "scheduler"],
+  "id": "20261220-graph-dual-top3",
+  "baseRevision": "60b509205ee8bcaf445c97cec8574ff73410bdfd",
+  "services": [
+    "worker"
+  ],
   "database": {
-    "migrations": ["0069_default_content_assets.sql"],
-    "verifySql": "scripts/release/changes/20261220-default-content-assets/verify-db.sql",
-    "compatibilityEvidence": { "test": "tests/integration/identity.test.ts" },
-    "dataChange": { "mode": "inline", "reason": "新增默认资产配置、不可变内容版本和共享原件、轻量资产引用，并写入一篇初始欢迎文档；无需存量账号回填。" }
+    "migrations": [],
+    "verifySql": null,
+    "dataChange": {
+      "mode": "none",
+      "reason": "仅调整资产图谱候选检索和 Jev 复判；现有语义索引、来源和推荐关系继续使用原结构。"
+    }
   },
-  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": ["src/modules/default-content-assets/files.ts"] },
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": [
+      "src/modules/asset-graph/worker.ts",
+      "src/modules/asset-graph/jev-selector.ts",
+      "src/modules/asset-graph/vector-index.ts"
+    ]
+  },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": true,
+    "tasks": true,
+    "configuration": true
+  },
   "rollout": {
     "mode": "automatic",
-    "impact": "增加配置、不可变内容及共享原件表、只读正文视图和兼容字段。API 注册时仅用 PostgreSQL 创建轻量资产，Admin 管理配置，Worker 兼容清理共享原件引用。Scheduler 随数据库版本更新。H5 无业务改动。",
-    "steps": "核对 0069 的迁移历史，已执行的迁移无需再次执行。验收表、字段、约束、业务角色显式授权和实际运行身份的有效权限，再按 Worker、Scheduler、API、Admin 顺序更新。首次注册的默认资产由同一个数据库事务发布。",
-    "recovery": "迁移新增字段有兼容默认值，可保留数据库结构。回退时已创建的默认资产原件仍需要新版 API 提供签名读取，优先向前修复；回退前需核对已产生的默认资产及原件清理任务。"
+    "impact": "Worker 执行关键词及向量各 Top3 的资产图谱召回，关键词独立候选只复判直接联系，重合候选沿用向量复判，应用实测旧 E 和原 D/U 门槛。API、Admin、Scheduler 和 H5 的公开契约及运行代码无变化。",
+    "steps": "沿用已有 PostgreSQL、Manticore 和 Jev 配置，滚动更新 Worker。新增及后续更新触发的建图任务使用新逻辑；已有图谱边继续正常展示。",
+    "recovery": "可回退前一成功 Worker 镜像；无需数据库迁移、配置修改或历史回填。"
   },
   "smoke": "authenticated"
 }
