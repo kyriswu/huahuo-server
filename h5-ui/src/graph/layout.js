@@ -1,8 +1,10 @@
 import { sliceGraph } from './model.js';
-import { computeLayout } from './layout-core.js';
+import { computeLayout, linkStrength, overviewCenterStrength } from './layout-core.js';
+
+export const naturalLayoutLimit = 2000;
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
-export function createLayout(graph, focus = null, initialPositions = null) {
+export function createLayout(graph, focus = null, initialPositions = null, onPreview) {
   const { ids, edges } = sliceGraph(graph, focus);
   const extent = 49 * Math.sqrt(ids.length);
   const local = focus !== null;
@@ -36,17 +38,17 @@ export function createLayout(graph, focus = null, initialPositions = null) {
   function step(energy, held = null) {
     for (const p of nodes) {
       const distance = Math.sqrt(p.x * p.x + p.y * p.y);
-      const center = local ? .039 : .036 + .008 * Math.max(0, p.degree - 3);
+      const center = local ? .039 : overviewCenterStrength(p.degree);
       const extra = !local && distance > extent ? .68 * (1 - extent / distance) : 0;
       p.vx -= p.x * (center + extra) * energy;
       p.vy -= p.y * (center + extra) * energy;
     }
-    for (const { a, b } of edges) {
+    for (const { a, b, displayPriority } of edges) {
       const p = points[a], q = points[b];
       const dx = q.x + q.vx - p.x - p.vx, dy = q.y + q.vy - p.y - p.vy;
       const length = Math.max(.01, Math.sqrt(dx * dx + dy * dy));
       const d = Math.min(p.degree, q.degree);
-      const stiffness = local ? 1 : d > 3 ? .9 : .33;
+      const stiffness = local ? 1 : (d > 3 ? .9 : .33) * linkStrength(displayPriority);
       const force = stiffness * energy * (length - (local ? spacing : 225)) / (length * d);
       const share = q.degree / (p.degree + q.degree);
       p.vx += dx * force * share;
@@ -84,9 +86,15 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     for (const p of nodes) {
       [p.x, p.y, p.vx, p.vy] = initialPositions[p.rank];
     }
+  } else if (!local && nodes.length <= naturalLayoutLimit) {
+    // The original overview appearance is appropriate at this bounded size.
+    for (let i = 0; i < 180; i++) {
+      step(Math.pow(.001, i / 180));
+      if (i === 29) onPreview?.(nodes);
+    }
   } else if (!local) {
     const ends=Uint32Array.from(edges.flatMap(({a,b})=>[a,b]));
-    const {xy}=computeLayout(nodes.length,ends);
+    const {xy}=computeLayout(nodes.length,ends,null,null,Uint8Array.from(edges,e=>e.displayPriority));
     for(const p of nodes){p.x=xy[p.id*2];p.y=xy[p.id*2+1];}
   }
   return { nodes, points, edges, step, focus };
@@ -96,7 +104,7 @@ export function createOverviewLayout(graph, previous) {
   // 资产顺序和连线顺序都影响布局。
   const topology = JSON.stringify([
     graph.nodes.map(node => node.assetId),
-    graph.edges.map(({ a, b }) => [a, b]),
+    graph.edges.map(({ a, b, displayPriority }) => [a, b, displayPriority ?? 2]),
   ]);
   const positions = previous?.positions;
   const reusable = previous?.topology === topology &&

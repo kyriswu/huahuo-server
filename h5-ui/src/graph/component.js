@@ -1,5 +1,5 @@
 import { createAssetGraphView } from './view.js';
-import { compactGraph } from './topology.js';
+import { compactGraph, reuseGraphLayout } from './topology.js';
 
 /** Mount the same graph component when the host supplies real assets directly. */
 export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
@@ -36,16 +36,7 @@ export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
       const nodes=next.nodes.slice(0,100),ids=new Set(nodes.map(node=>node.assetId));
       const edges=next.edges.filter(edge=>ids.has(edge.sourceId)&&ids.has(edge.targetId)).slice(0,200);
       const topology=compactGraph(next);
-      if(previous?.layout?.xy){
-        const index=new Map(previous.ids.map((id,i)=>[id,i]));
-        const seed=new Float32Array(topology.ids.length*2).fill(NaN);
-        let overlap=0;
-        topology.ids.forEach((id,i)=>{
-          const j=index.get(id);
-          if(j!==undefined){seed[i*2]=previous.layout.xy[j*2];seed[i*2+1]=previous.layout.xy[j*2+1];overlap++;}
-        });
-        if(overlap)topology.seed=seed;
-      }
+      reuseGraphLayout(topology,previous);
       overview={...next,nodes,edges,topology,metadata:new Map(next.nodes.map(node=>[node.assetId,node]))};
     }else overview=next;
     view.present(overview,null,overview.topology?.seed?saved:null);

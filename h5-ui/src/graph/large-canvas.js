@@ -1,10 +1,10 @@
 import { bindGestures } from './gestures.js';
 import { loadLayout, saveLayout } from './layout-cache.js';
-import { baseRadius, createRegionIndex, detailZoom, firstLevel, includeNeighbors, visibility } from './regions.js';
+import { baseRadius, createRegionIndex, detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
 
 const {Worker,URL,setTimeout,clearTimeout,performance}=globalThis;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-const maxScale=3.2,edgeLimit=6000;
+const maxScale=3.2;
 
 function program(gl,vertex,fragment) {
   function shader(kind,source){
@@ -57,7 +57,38 @@ void main(){
  color=vec4(vec3(mix(.46,.76,highlighted)),alpha*shown);
 }`;
 
-export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabels,onUnavailable}={}) {
+// Prepare the first frame while the local canvas is still accepting gestures.
+export function prepareLayout(topology, ready, unavailable) {
+  const {ids,ends,priorities}=topology;
+  let cancelled=false,worker,links;
+  void loadLayout(topology).then(cached=>{
+    if(cancelled)return;
+    worker=new Worker(new URL('./layout-worker.js',import.meta.url),{type:'module'});
+    worker.onmessage=({data})=>{
+      if(cancelled)return;
+      data.links??=links;
+      if(!cached?.levels)includeNeighbors(data,ends,priorities);
+      if(data.initial)links=data.links;
+      else{
+        topology.layout=data;
+        delete topology.seed;
+        worker.terminate();
+        worker=null;
+        if(!cached?.levels)void saveLayout(topology,data.xy,data.levels);
+      }
+      ready(data);
+    };
+    worker.onerror=()=>{if(!cancelled)unavailable();};
+    const copy=ends.slice(),weights=priorities.slice();
+    const transfer=[copy.buffer,weights.buffer];
+    if(cached)transfer.push(cached.xy.buffer);
+    if(cached?.levels)transfer.push(cached.levels.buffer);
+    worker.postMessage({count:ids.length,ends:copy,priorities:weights,seed:cached?.xy??topology.seed,cachedLevels:cached?.levels},transfer);
+  }).catch(()=>{if(!cancelled)unavailable();});
+  return ()=>{cancelled=true;worker?.terminate();};
+}
+
+export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata,onLabels,onUnavailable}={}) {
   const doc=canvas.ownerDocument;
   const gpu=doc.createElement('canvas');
   gpu.style.pointerEvents='none';gpu.setAttribute('aria-hidden','true');
@@ -71,18 +102,15 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
   const points=gl.createBuffer(),pointIndices=gl.createBuffer();
   const edgeBuffers=[gl.createBuffer(),gl.createBuffer()];
   const {ids,ends,priorities}=topology,count=ids.length,edgeCount=priorities.length;
-  const degrees=new Uint32Array(count);
-  for(let e=0;e<edgeCount;e++){
-    const a=ends[e*2],b=ends[e*2+1];degrees[a]++;degrees[b]++;
-  }
-  let xy,offsets,links,regions,levels,worker=null;
+  let xy,offsets,links,regions,levels;
+  const degree=i=>offsets[i+1]-offsets[i];
   const hidden=new Set();
   let width=0,height=0,density=1,cx=0,cy=0,scale=1,minScale=.001,fitted=true;
   let selected=null,hovered=null,frame=null,motionTimer=null,moving=false,disposed=false;
   let labelStarts=new Map();
   const started=performance.now();let firstPaint=true;
   let renderedIds=[],renderedEdges=[],edgeCounts=[0,0],region=null;
-  let pendingLocate=null,dragged=false,zoomDetail=0;
+  let dragged=false,zoomDetail=0;
   const labelWidths=new Map();
 
   function schedule(){if(!disposed&&!doc.hidden&&xy&&width&&height&&frame===null)frame=globalThis.requestAnimationFrame(draw);}
@@ -95,8 +123,8 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     gl.uniform1f(gl.getUniformLocation(p,'selected'),hovered??selected??-1);
   }
   function screen(i){return {x:width/2+(xy[i*2]-cx)*scale,y:height/2+(xy[i*2+1]-cy)*scale};}
-  function radiusScale(){return .6+1.55*Math.sqrt(scale);}
-  function nodeRadius(i){return baseRadius(degrees[i])*radiusScale();}
+  function radiusScale(){return (.6+1.55*Math.sqrt(scale))*clamp(.3+scale*8,.56,1);}
+  function nodeRadius(i){return baseRadius(degree(i))*radiusScale();}
   function nodeOpacity(id){
     if(id===selected)return 1;
     return visibility(levels[id],zoomDetail);
@@ -113,15 +141,21 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     const b=getBounds();minScale=Math.max(.00005,b.fit/2);
     cx=b.x;cy=b.y;scale=b.fit;fitted=true;region=null;scaleChanged();
   }
-  function setPositions(layout,final=false){
+  function setPositions(layout){
     if(disposed)return;
     const first=!xy;
+    // Keep a search result or selected node under the same screen location
+    // when a cold preview is replaced by the final coordinates.
+    if(!first&&!fitted&&selected!==null){
+      cx+=layout.xy[selected*2]-xy[selected*2];
+      cy+=layout.xy[selected*2+1]-xy[selected*2+1];
+    }
     ({xy,levels,offsets,links}=layout);
     const packed=new Float32Array(count*4);
     for(let i=0;i<count;i++){
       packed[i*4]=xy[i*2];
       packed[i*4+1]=xy[i*2+1];
-      packed[i*4+2]=baseRadius(degrees[i]);
+      packed[i*4+2]=baseRadius(degree(i));
       packed[i*4+3]=2**levels[i];
     }
     gl.bindBuffer(gl.ARRAY_BUFFER,points);gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW);
@@ -131,8 +165,6 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
       fit();
       if(first&&camera?.large){cx=camera.cx;cy=camera.cy;scale=clamp(camera.scale,minScale,maxScale);fitted=camera.fitted;scaleChanged();}
     }
-    if(pendingLocate!==null){const i=pendingLocate;pendingLocate=null;cx=xy[i*2];cy=xy[i*2+1];zoom(Math.max(scale,1.1));}
-    if(final&&topology.key)void saveLayout(topology.key,xy,levels);
     schedule();
   }
   function resize(){
@@ -169,24 +201,13 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     if(selected!==null&&!hidden.has(selected)&&!renderedIds.includes(selected))renderedIds.unshift(selected);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,pointIndices);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(renderedIds),gl.DYNAMIC_DRAW);
-    renderedEdges=offsets?regionEdges():[];
+    renderedEdges=regionEdges(renderedIds,topology,{offsets,links,levels,xy},level,width*height,selected);
     edgeCounts=updateEdges(renderedEdges,edgeBuffers);
   }
-  function regionEdges(){
-    const visible=new Set(renderedIds),direct=new Set(),deep=new Set();
-    // A hub is also reached through each visible neighbor, so never walk its
-    // entire adjacency list during a gesture.
-    for(const a of renderedIds){
-      const stop=Math.min(offsets[a]+32,offsets[a+1]);
-      for(let i=offsets[a];i<stop;i++){
-        const e=links[i],b=ends[e*2]===a?ends[e*2+1]:ends[e*2];
-        if(!visible.has(b))continue;
-        if(priorities[e]!==1)direct.add(e);
-        else if(deep.size<edgeLimit)deep.add(e);
-        if(direct.size===edgeLimit)return [...direct];
-      }
-    }
-    return [...direct,...deep].slice(0,edgeLimit);
+  function edgeLevel(e,a,b){
+    if(a===selected)return levels[b];
+    if(b===selected)return levels[a];
+    return Math.min(levels[a],levels[b],priorities[e]===1?7:Infinity);
   }
   function updateEdges(which,buffers){
     return [false,true].map((dashed,index)=>{
@@ -194,7 +215,7 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
       const vertices=new Float32Array(rows.length*12);
       for(let i=0;i<rows.length;i++){
         const e=rows[i],a=ends[e*2],b=ends[e*2+1],offset=i*12;
-        const cell=2**Math.min(a===selected?Infinity:levels[a],b===selected?Infinity:levels[b]);
+        const cell=2**edgeLevel(e,a,b);
         const x=xy[a*2],y=xy[a*2+1],u=xy[b*2],v=xy[b*2+1];
         vertices.set([x,y,0,a,b,cell,u,v,Math.hypot(u-x,v-y),a,b,cell],offset);
       }
@@ -233,6 +254,7 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     let candidates=near>0?renderedIds:[];
     if(highlighted!==null)candidates=[highlighted,...candidates.filter(i=>i!==highlighted)];
     const boxes=[],missing=[],nextStarts=new Map();
+    const labelLimit=clamp(Math.round(width*height/12000),1,moving?12:80);
     let fading=false;
     ctx.font='12px -apple-system, PingFang SC, sans-serif';ctx.textAlign='center';ctx.textBaseline='top';
     let inspected=0;
@@ -243,12 +265,12 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
       if(++inspected>(moving?32:120))break;
       if(i===highlighted){ctx.beginPath();ctx.arc(p.x,p.y,r+4,0,Math.PI*2);ctx.strokeStyle='#b3b3b3';ctx.stroke();}
       const title=metadata?.get(ids[i])?.title;
-      if(!title){if(!moving&&missing.length<60)missing.push(ids[i]);continue;}
+      if(!title){if(!moving&&missing.length<Math.min(60,labelLimit*2))missing.push(ids[i]);continue;}
       const label=Array.from(title).slice(0,15).join('');
       let w=labelWidths.get(label);if(w===undefined){w=ctx.measureText(label).width;labelWidths.set(label,w);if(labelWidths.size>600)labelWidths.delete(labelWidths.keys().next().value);}
       const x=clamp(p.x,w/2+4,width-w/2-4);
       const box={l:x-w/2-3,r:x+w/2+3,t:p.y+r+5,b:p.y+r+20};
-      if(i!==highlighted&&boxes.some(b=>box.l<b.r&&box.r>b.l&&box.t<b.b&&box.b>b.t))continue;
+      if(i!==highlighted&&(box.b>height||boxes.some(b=>box.l<b.r&&box.r>b.l&&box.t<b.b&&box.b>b.t)))continue;
       boxes.push(box);ctx.fillStyle=i===highlighted?'#fff':'#c4c4c4';ctx.lineWidth=3;ctx.strokeStyle='#1d1d1d';
       const start=labelStarts.get(i)??time;
       nextStarts.set(i,start);
@@ -258,7 +280,7 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
       if(!moving||i===highlighted)ctx.strokeText(label,x,box.t);
       ctx.fillText(label,x,box.t);
       ctx.globalAlpha=1;
-      if(boxes.length>=(moving?12:80))break;
+      if(boxes.length>=labelLimit)break;
     }
     labelStarts=nextStarts;
     if(missing.length)onLabels?.(missing);
@@ -279,7 +301,7 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     let best=null,distance=4;
     for(const e of renderedEdges){
       const a=ends[e*2],b=ends[e*2+1];
-      if(hidden.has(a)||hidden.has(b)||Math.min(nodeOpacity(a),nodeOpacity(b))<.45)continue;
+      if(hidden.has(a)||hidden.has(b)||visibility(edgeLevel(e,a,b),zoomDetail)<.45)continue;
       const p=screen(a),q=screen(b),dx=q.x-p.x,dy=q.y-p.y,t=((x-p.x)*dx+(y-p.y)*dy)/(dx*dx+dy*dy);
       if(t<=0||t>=1)continue;
       const d=Math.hypot(p.x+dx*t-x,p.y+dy*t-y);
@@ -298,40 +320,23 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
       }
       else{cx-=dx/scale;cy-=dy/scale;}
       fitted=false;motion();
-    },release(){hovered=null;if(dragged&&topology.layout){dragged=false;void saveLayout(topology.key,xy,levels);}schedule();},zoom,tap:events.tap});
+    },release(){hovered=null;if(dragged&&topology.layout){dragged=false;void saveLayout(topology,xy,levels);}schedule();},zoom,tap:events.tap});
   const observer=new globalThis.ResizeObserver(resize);observer.observe(canvas);resize();
   const onVisibilityChange=()=>{if(doc.hidden&&frame!==null){globalThis.cancelAnimationFrame(frame);frame=null;}else schedule();};
   doc.addEventListener('visibilitychange',onVisibilityChange);
   const lost=event=>{event.preventDefault();onUnavailable?.();};
   gpu.addEventListener('webglcontextlost',lost);
   events.stats({count,links:edgeCount});
-  if(topology.layout){
-    setPositions(topology.layout);
-  }else{
-    void loadLayout(topology.key,count).then(cached=>{
-      const seed=cached?.xy??topology.seed;
-      if(disposed)return;
-      worker=new Worker(new URL('./layout-worker.js',import.meta.url),{type:'module'});
-      worker.onmessage=({data})=>{
-        if(disposed)return;
-        data.links??=links;
-        if(!cached)includeNeighbors(data,ends,priorities);
-        if(!data.initial){topology.layout=data;worker.terminate();worker=null;if(import.meta.env.DEV)globalThis.console.info('Graph layout ready '+JSON.stringify({count,edgeCount,ms:performance.now()-started,heapMiB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):undefined}));}
-        setPositions(data,!data.initial&&!cached);
-      };
-      worker.onerror=()=>onUnavailable?.();
-      const copy=ends.slice();
-      const transfer=[copy.buffer];
-      if(seed)transfer.push(seed.buffer);
-      if(cached)transfer.push(cached.levels.buffer);
-      worker.postMessage({count,ends:copy,seed,cachedLevels:cached?.levels},transfer);
-    }).catch(()=>onUnavailable?.());
+  setPositions(layout);
+  if(frame!==null){
+    globalThis.cancelAnimationFrame(frame);
+    draw(performance.now());
   }
   return {
-    fit,resize,select(i,locate=false){
+    fit,resize,setPositions,select(i,locate=false){
       selected=Number.isInteger(i)?i:null;
       region=null;
-      if(selected!==null&&locate){if(xy){cx=xy[i*2];cy=xy[i*2+1];zoom(Math.max(scale,1.1));}else pendingLocate=i;}
+      if(selected!==null&&locate){cx=xy[i*2];cy=xy[i*2+1];zoom(Math.max(scale,1.1));}
       schedule();
     },
     snapshot(){return {large:true,cx,cy,scale,fitted};},
@@ -340,7 +345,7 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
     slider:value=>zoom(minScale*Math.exp(value/100*Math.log(maxScale/minScale))),
     change:factor=>zoom(scale*factor),
     destroy(){
-      if(disposed)return;disposed=true;worker?.terminate();observer.disconnect();unbind();
+      if(disposed)return;disposed=true;observer.disconnect();unbind();
       doc.removeEventListener('visibilitychange',onVisibilityChange);gpu.removeEventListener('webglcontextlost',lost);
       clearTimeout(motionTimer);if(frame!==null)globalThis.cancelAnimationFrame(frame);
       gl.deleteBuffer(points);gl.deleteBuffer(pointIndices);for(const buffer of edgeBuffers)gl.deleteBuffer(buffer);gl.deleteProgram(np);gl.deleteProgram(ep);gpu.remove();ctx.clearRect(0,0,width,height);

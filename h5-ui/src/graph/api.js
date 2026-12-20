@@ -6,6 +6,16 @@ const maxBytes = 256 * 1024;
 const expired = Symbol('AUTH_SESSION_EXPIRED');
 const edgeKey = edge => edge.sourceId + '/' + edge.targetId;
 
+// The response has already passed the API's authentication checks. Use the
+// subject only to scope reusable coordinates, never to authorize a read.
+function layoutOwner(jwt) {
+  try {
+    const payload = jwt.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+    const { sub } = JSON.parse(globalThis.atob(payload));
+    return typeof sub === 'string' && uuid.test(sub) ? sub : null;
+  } catch { return null; }
+}
+
 function parseGraph(data, focusAssetId) {
   const focus = focusAssetId !== null;
   const { scope, nodes, edges, hasMore, nextCursor, nodesTruncated, edgesTruncated } = data ?? {};
@@ -120,7 +130,8 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     const topology=decodeTopology(merged.buffer);
     if(globalThis.crypto?.subtle){
       const digest=await globalThis.crypto.subtle.digest('SHA-256',merged.buffer);
-      topology.key='layout-v4-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      topology.key='layout-v8-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      topology.owner=layoutOwner(auth.jwt);
     }
     return topology;
   }

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261220-task-closure",
-  "baseRevision": "022ab74b246eefcca41cb0e94d414c94f70f3563",
+  "baseRevision": "5547a8ec4fe869545b4af3e99e088ebff2c62c2a",
   "services": [
     "worker",
     "scheduler",
@@ -16,7 +16,8 @@
     "dataChange": {
       "mode": "none",
       "reason": "仅新增开放 Outbox 的有序部分索引。任务记录和历史数据保留原样。"
-    }
+    },
+    "preflightSql": "scripts/release/changes/20261220-task-closure/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
@@ -31,14 +32,14 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": true,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "收敛任务领取、终态、投递和续租的并发边界。新增索引构建期间会占用 Outbox 写锁，执行沿用已有迁移锁和语句超时预算。数据库字段、角色权限、HTTP 契约、任务及 Redis 载荷兼容。",
-    "steps": "按现有增量迁移执行 0070 并核对索引及历史账本。依次滚动 Worker、Scheduler、API、Admin，核对出站投递、运行中任务、就绪状态与认证冒烟。",
-    "recovery": "保持已提交迁移和任务记录。迁移失败按账本核实后重试。应用切换失败核对各角色实际版本及任务租约并向前修复，已有索引兼容旧版查询。"
+    "mode": "maintenance",
+    "impact": "Worker/Scheduler 任务领取、终态、投递、续租与八项业务恢复修复。0070 仅新增 Outbox 有序部分索引，数据库结构、API 和配置兼容。新版共享文档收尾回执采用原有字段的新语义，混合旧 Worker 会导致接管风险。测试环境维护期间短暂停止四个后端角色，已有数据保留。",
+    "steps": "核对历史异常、任务与节点租约、独立写入及当前成功镜像。维护预检须确认账本 0069 和无活跃任务/图谱租约；使用已授权的维护入口暂停四个后端角色，等待旧 Pod 全部退出，重新核对前置断言和数据库客户端。执行 0070 并验收索引、账本和权限，依次启动 Worker、Scheduler、API、Admin 至原副本数，核对对账、入口与认证冒烟。",
+    "recovery": "按现有维护执行器恢复与核对实际账本、各角色镜像及租约。迁移前失败保持原版本；0070 索引兼容旧查询。新 Worker 开始接受回执后优先向前修复，保留已提交迁移、任务和回执。"
   },
   "smoke": "authenticated"
 }

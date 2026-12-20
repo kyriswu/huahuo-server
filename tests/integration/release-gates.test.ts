@@ -430,6 +430,64 @@ describe('release database gates on real isolated PostgreSQL', () => {
     } finally { await rm(candidate, { recursive: true, force: true }); }
   }, 25000);
 
+  it.skipIf(!ownedRun)('applies the task closure index only during the approved drained 0070 maintenance', async () => {
+    const container = 'huahuo-test-postgres-' + ownedRun;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(await realpath(process.cwd()));
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const database = 'huahuo_test_' + ownedRun + '_task_closure_maint';
+    docker('exec', container, 'createdb', '--username', 'huahuo_bootstrap', database);
+    docker('exec', '--env', 'POSTGRES_DB=' + database, container, 'sh', '/docker-entrypoint-initdb.d/010-roles.sh');
+    const url = new URL(migrationUrl!);
+    url.pathname = '/' + database;
+    const config = { ...migrator, databaseUrl: url.href };
+    const candidate = await mkdtemp(join(tmpdir(), 'huahuo-task-closure-maintenance-'));
+    const baseline = join(candidate, 'baseline'), migrations = join(candidate, 'migrations');
+    const id = '20261220-task-closure';
+    const changes = 'scripts/release/changes/' + id;
+    const preflightSql = changes + '/preflight-db.sql', verifySql = changes + '/verify-db.sql';
+    const maintenance = { root: candidate, expectedPending: [70], maintenance: true };
+    try {
+      await mkdir(baseline);
+      await mkdir(migrations);
+      await mkdir(join(candidate, changes), { recursive: true });
+      for (const file of files.filter(file => file.version <= 70)) {
+        await writeFile(join(migrations, file.name), file.sql);
+        if (file.version <= 69) await writeFile(join(baseline, file.name), file.sql);
+      }
+      for (const path of [preflightSql, verifySql]) await writeFile(join(candidate, path), await readFile(path));
+      const fixturePlan: ReleasePlan = { ...plan, id,
+        database: { migrations: ['0070_task_outbox_open_order.sql'], preflightSql, verifySql,
+          dataChange: { mode: 'none', reason: 'Add an ordered index.' } },
+        compatibility: { database: true, api: true, tasks: false, configuration: true },
+        rollout: { mode: 'maintenance', impact: 'Document receipt handoff.', steps: 'Drain old Workers.', recovery: 'Inspect the ledger.' } };
+      await writeFile(join(candidate, 'scripts/release/plan.json'), JSON.stringify(fixturePlan));
+      await migrate(config, baseline);
+      await expect(migrate(config, undefined, { root: candidate, expectedPending: [70] })).rejects.toThrow('RELEASE_MIGRATIONS_CHANGED');
+      await expect(migrate(config, undefined, { ...maintenance, expectedPending: [69] })).rejects.toThrow('RELEASE_MAINTENANCE_NOT_VERIFIED');
+      const task = randomUUID();
+      const writer = poolFor(config);
+      try {
+        await writer.query(`INSERT INTO tasks(id,kind,queue,state,lease_owner,lease_until,trace_id)
+          VALUES($1,'maintenance.check','maintenance','running',$2,now()+interval '1 minute','task-closure-fixture')`, [task, randomUUID()]);
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_DB_PREFLIGHT_FAILED', failedVersion: 70, applied: [],
+        });
+        await writer.query("UPDATE tasks SET state='queued',lease_owner=NULL,lease_until=NULL WHERE id=$1", [task]);
+        await expect(migrate(config, undefined, maintenance)).rejects.toMatchObject({
+          code: 'RELEASE_MAINTENANCE_WRITERS_ACTIVE', failedVersion: 70, applied: [],
+        });
+      } finally { await writer.end(); }
+      await expect(preflightMigrations(config, migrations)).resolves.toMatchObject({ current: 69, pending: [70] });
+      await expect(migrate(config, undefined, maintenance)).resolves.toEqual({ applied: [70], current: 70 });
+      await expect(verifyReleaseDatabase(config, await readReleasePlan(candidate), candidate)).resolves.toMatchObject({ current: 70 });
+      const reader = poolFor(config);
+      try {
+        expect((await reader.query('SELECT state FROM tasks WHERE id=$1', [task])).rows).toEqual([{ state: 'queued' }]);
+      } finally { await reader.end(); }
+    } finally { await rm(candidate, { recursive: true, force: true }); }
+  }, 25000);
+
   it('drops only an empty, unreferenced table and can retry safely', async () => {
     if (!ownedRun) throw new Error('REAL_ISOLATED_TEST_DATABASE_REQUIRED: run scripts/integration.mjs');
     const container = `huahuo-test-postgres-${ownedRun}`;
