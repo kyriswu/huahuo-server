@@ -34,6 +34,24 @@ export class ProcessingNodes {
   const ack = configuredDocumentAck(this.config.processingNodes);
   return ack && documentAckNode(ack);
  }
+ async prepareDocumentAckCapacity(): Promise<void> {
+  const ack = configuredDocumentAck(this.config.processingNodes);
+  if (!ack) return;
+  await transaction(this.pool, async tx => {
+   await lock(tx, 'processing-nodes');
+   for (const endpoint of ack.endpoints) {
+    const runtime = await this.runtime(documentAckNode(ack, endpoint), false);
+    try {
+     await runtime.machine.state.status();
+    } catch (error) {
+     if (!(error instanceof ParserMachineError) || error.code !== 'DOCUMENT_PARSER_CONFIG_MISMATCH') throw error;
+     const assigned = await tx.query('SELECT 1 FROM processing_node_assignments WHERE node_id=$1 AND NOT settled LIMIT 1', [endpoint.nodeId]);
+     if (assigned.rowCount) throw new DomainError(409, 'PROCESSING_NODE_NOT_DRAINED');
+     await runtime.machine.state.reconfigureIdleCapacity();
+    }
+   }
+  });
+ }
  async list():Promise<ProcessingNode[]>{
   if(!this.config.processingNodes.enabled)return [];
   return (await this.pool.query('SELECT * FROM processing_nodes ORDER BY created_at,id')).rows.map(nodeFromRow);
