@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: huahuo-manticore
+  namespace: ns-applications
+spec:
+  replicas: 1
+  template:
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: cn-beijing.172.16.71.173
+        kubernetes.io/arch: arm64
+      imagePullSecrets:
+        - name: acr-credential-secret-aggregation
+      containers:
+        - name: manticore
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: huahuo-manticore-data
