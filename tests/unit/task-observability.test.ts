@@ -46,7 +46,7 @@ describe('durable task trace metadata',()=>{
   await withTraceContext({...parent,authorization:'private'},()=>enqueueIntent(tx,'task-id',123));
   expect(query).toHaveBeenCalledOnce();
   const [sql,values]=query.mock.calls[0] as unknown as [string,unknown[]];
-  expect(sql).toContain('WITH producer_context AS');
+  expect(sql).toContain('producer_context AS');
   expect(sql).toContain('attempt_no=0 AND trace_context IS NULL');
   expect(sql).toContain('INSERT INTO task_outbox');
   expect(values.slice(1,3)).toEqual(['task-id',123]);

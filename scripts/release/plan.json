@@ -1,16 +1,21 @@
 {
   "version": 1,
-  "id": "20261220-graph-round-overview",
-  "baseRevision": "4ac2bcaa6c7cd9084dcf5963019c12afc06d3bd3",
+  "id": "20261220-task-closure",
+  "baseRevision": "022ab74b246eefcca41cb0e94d414c94f70f3563",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0070_task_outbox_open_order.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261220-task-closure/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 H5 图谱圆形布局和交互。"
+      "reason": "仅新增开放 Outbox 的有序部分索引。任务记录和历史数据保留原样。"
     }
   },
   "configuration": {
@@ -31,9 +36,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 概览采用圆形布局，移除播放入口和回放逻辑，继续支持缩放时区域渐显和按关系数量显示节点大小。",
-    "steps": "仅滚动 H5，复用当前 API 与其余角色。核对健康、鉴权和圆形概览。",
-    "recovery": "H5 可兼容当前服务端接口；失败后核对实际 H5 镜像并向前修复。"
+    "impact": "收敛任务领取、终态、投递和续租的并发边界。新增索引构建期间会占用 Outbox 写锁，执行沿用已有迁移锁和语句超时预算。数据库字段、角色权限、HTTP 契约、任务及 Redis 载荷兼容。",
+    "steps": "按现有增量迁移执行 0070 并核对索引及历史账本。依次滚动 Worker、Scheduler、API、Admin，核对出站投递、运行中任务、就绪状态与认证冒烟。",
+    "recovery": "保持已提交迁移和任务记录。迁移失败按账本核实后重试。应用切换失败核对各角色实际版本及任务租约并向前修复，已有索引兼容旧版查询。"
   },
   "smoke": "authenticated"
 }

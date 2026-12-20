@@ -4,6 +4,7 @@ import { DomainError, transaction } from '../identity/store.js';
 import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type ExpiredTask, type SchedulerDeliveryPolicy } from './delivery-policy.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
+import { abandonRunningAttemptSql } from './lifecycle.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 type ClaimedDelivery = Delivery & { wait_seconds: number };
@@ -60,7 +61,7 @@ export class TaskScheduler {
   const recovery:ExpiredTask=special??{state:task.external_state!=='none'?'reconciling':
    task.state==='cancel_requested'?'cancelled':task.attempt_no-task.resume_count>=task.max_attempts?'failed':'queued'};
   const {state,restoreBudget,redispatch}=recovery;
-  await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[task.id,task.attempt_no]);
+  await tx.query(abandonRunningAttemptSql,[task.id,task.attempt_no]);
   if(state==='failed')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
   else if(state==='cancelled')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state});
   else{

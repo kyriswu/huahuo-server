@@ -32,12 +32,19 @@ export async function event(tx:pg.PoolClient,id:string) {
 }
 export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
  const carrier=normalizeTraceContext(captureTraceContext());
- await tx.query(`WITH producer_context AS (
+ // Serialize wake-ups with terminal transitions even when a caller has not
+ // already locked the task. A contended row is rechecked before insertion.
+ // A child settling under its own lock should pick up a parent with SKIP LOCKED.
+ // Scheduler repair covers missed parent wake-ups.
+ await tx.query(`WITH eligible AS MATERIALIZED (
+   SELECT id,queue FROM tasks WHERE id=$2 AND state NOT IN ('succeeded','failed','cancelled') FOR UPDATE
+  ), producer_context AS (
    UPDATE tasks SET trace_context=$4::jsonb
    WHERE id=$2 AND attempt_no=0 AND trace_context IS NULL AND $4::jsonb IS NOT NULL
+     AND EXISTS(SELECT 1 FROM eligible)
    RETURNING id
   ) INSERT INTO task_outbox(id,task_id,available_at)
-  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM tasks WHERE id=$2 AND queue=ANY($5::text[])
+  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM eligible WHERE queue=ANY($5::text[])
   ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null,queues]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';

@@ -9,6 +9,13 @@ export type TerminalOutcome =
   | { state: 'failed'; errorCode: string; retryable: boolean }
   | { state: 'cancelled'; errorCode?: string };
 
+// The caller holds the task row lock in both recovery and direct takeover.
+export const abandonRunningAttemptSql = `UPDATE task_attempts SET state='abandoned',finished_at=now()
+  WHERE task_id=$1 AND attempt_no=$2 AND state='running'`;
+// Superseded rows are inert. Only the Scheduler owns the delivery lease columns.
+export const supersedeOpenDeliveriesSql = `UPDATE task_outbox SET status='superseded'
+  WHERE task_id=$1 AND status IN ('pending','delivering')`;
+
 /** Recheck the live lease after obtaining the row lock, using database wall time. */
 export async function lockOwnedAttemptTx(tx: Pick<pg.Client,'query'>, attempt: {
   task: { id: string }; version: number; attempt: number; owner: string; signal?: AbortSignal;
@@ -47,11 +54,15 @@ export async function finalizeTaskTx(tx: pg.PoolClient, task: TaskRow, outcome: 
   effect?: (tx: pg.PoolClient) => Promise<unknown>) {
   if (terminal(task.state)) throw new DomainError(409, 'TASK_ALREADY_TERMINAL');
   if (outcome.state !== 'succeeded' && task.external_state !== 'none') throw new DomainError(409, 'TASK_EXTERNAL_OUTCOME_UNKNOWN');
-  const updated = await tx.query<{elapsed_seconds:number}>(`UPDATE tasks SET state=$4,version=version+1,lease_owner=NULL,lease_until=NULL,
+  const updated = await tx.query<{elapsed_seconds:number}>(`WITH finished AS (
+    UPDATE tasks SET state=$4,version=version+1,lease_owner=NULL,lease_until=NULL,
     available_at=now(),result_id=$5,error_code=$6,retryable=$7,
     cancel_requested_at=CASE WHEN $4='cancelled' THEN coalesce(cancel_requested_at,now()) ELSE cancel_requested_at END
     WHERE id=$1 AND version=$2 AND state=$3
-    RETURNING extract(epoch FROM clock_timestamp()-created_at)::double precision AS elapsed_seconds`,
+    RETURNING extract(epoch FROM clock_timestamp()-created_at)::double precision AS elapsed_seconds
+  ), superseded AS (
+    ${supersedeOpenDeliveriesSql} AND EXISTS(SELECT 1 FROM finished)
+  ) SELECT elapsed_seconds FROM finished`,
   [task.id, task.version, task.state, outcome.state, outcome.state === 'succeeded' ? outcome.resultId : null,
     outcome.state === 'succeeded' ? null : outcome.errorCode ?? null,
     outcome.state === 'failed' && outcome.retryable]);

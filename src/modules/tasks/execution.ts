@@ -9,6 +9,8 @@ export interface Attempt {
   owner: string;
   version: number;
   attempt: number;
+  /** Local monotonic time sampled before the database grants or renews the lease. */
+  leaseStartedAt?: number;
   beforeCommit?: (tx: pg.PoolClient) => Promise<void>;
   signal?: AbortSignal;
   /** An attempt holding a session during storage I/O can renew its lease on that connection. */

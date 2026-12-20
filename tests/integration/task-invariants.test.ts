@@ -476,6 +476,21 @@ it('claims due work in priority order while leaving excluded and orphaned delive
   expect((await reconcile()).open_outbox_without_task).toBe(1);
 });
 
+it('reports historical running attempts and open terminal deliveries through read-only reconciliation',async()=>{
+  const f=await create(),first=(await engine.claim(f.id,randomUUID(),'indexing'))!;
+  expect(await engine.fail(first,'RETRY_FIXTURE',true)).toBe(true);
+  await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[f.id]);
+  const second=(await engine.claim(f.id,randomUUID(),'indexing'))!;
+  expect(await engine.finish(second,hash(f.text),Buffer.byteLength(f.text))).toBe(true);
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:0,noncurrent_running_attempt:0,terminal_with_open_delivery:0});
+
+  // Model historical rows left by earlier writers, using the isolated fixture owner.
+  await root.query("UPDATE task_attempts SET state='running',finished_at=NULL WHERE task_id=$1 AND attempt_no=$2",[f.id,first.attempt]);
+  await root.query('INSERT INTO task_outbox(id,task_id) VALUES($1,$2)',[randomUUID(),f.id]);
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:1,noncurrent_running_attempt:1,terminal_with_open_delivery:1});
+  expect(await reconcile()).toMatchObject({terminal_with_running_attempt:1,noncurrent_running_attempt:1,terminal_with_open_delivery:1});
+});
+
 it('retains durable outbox work when a producer has never connected to Redis',async()=>{
   const listener=createServer(socket=>socket.destroy());
   await new Promise<void>(resolve=>listener.listen(0,'127.0.0.1',resolve));
