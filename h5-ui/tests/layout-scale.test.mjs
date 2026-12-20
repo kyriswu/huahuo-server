@@ -1,6 +1,5 @@
 import {expect,it} from 'vitest';
 import {adjacency,computeLayout} from '../src/graph/layout-core.js';
-import {playbackLabelAlpha,playbackTitles} from '../src/graph/layout.js';
 import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,visibility} from '../src/graph/regions.js';
 
 it('lays out 50k assets and 300k real edges with finite coordinates and exact adjacency',()=>{
@@ -73,12 +72,14 @@ it('keeps a direct neighbor in the overview without promoting a chain of assets'
   expect([...levels]).toEqual([12,12,5,5,5]);
 });
 
-it('picks bounded playback captions throughout the timeline and fades with their nodes',()=>{
-  const ids=Array.from({length:40},(_,i)=>i);
-  const degree=id=>id===3?20:1;
-  expect([...playbackTitles(ids,40,degree,390)]).toEqual([3,10,20,30]);
-  expect(playbackTitles(ids,40,degree,1512).size).toBe(8);
-  expect([...playbackTitles([2,4,20],40,degree,390)]).toEqual([2,20]);
-  expect([0,1200,1400,9000,9200,9400,Infinity].map(t=>playbackLabelAlpha(t,9000,1000)))
-    .toEqual([0,.5,1,1,.5,0,0]);
+it('packs a mostly isolated overview into a disk instead of a rectangle',()=>{
+  const {xy}=computeLayout(73,new Uint32Array([0,1,0,2,3,4,5,6]));
+  const xs=xy.filter((_,i)=>i%2===0),ys=xy.filter((_,i)=>i%2===1);
+  const width=Math.max(...xs)-Math.min(...xs),height=Math.max(...ys)-Math.min(...ys);
+  expect(width/height).toBeGreaterThan(.9);
+  expect(width/height).toBeLessThan(1.1);
+  const radius=Math.max(width,height)/2;
+  let maxDistance=0;
+  for(let i=0;i<xy.length;i+=2)maxDistance=Math.max(maxDistance,Math.hypot(xy[i],xy[i+1]));
+  expect(maxDistance).toBeLessThan(radius*1.12);
 });
