@@ -28,7 +28,7 @@ export function registerInternalApi(app: FastifyInstance, routes: (internal: Fas
       reply.header('Cache-Control', 'no-store');
       const policy = request.routeOptions.config.internalApi;
       if (!policy) return;
-      if (policy.auth === 'trusted-scope') request.authScope = readTrustedScope(request.headers, request.id);
+      if (policy.auth === 'trusted-scope') request.authScope = readTrustedScope(request.headers, request.id,true);
       else if (policy.auth !== 'gateway-session') await policy.authorize(request, reply);
     });
     // Gateway authorization may rotate/revoke sessions; validate its request first.

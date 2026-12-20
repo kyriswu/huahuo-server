@@ -33,6 +33,7 @@ import {RuntimeSettings} from '../modules/runtime-settings/service.js';
 import {DocumentCallbacks} from '../modules/ingestion/document-callbacks.js';
 import { registerInternalRoutes } from '../http/internal-routes.js';
 import { ChatAttachments } from '../modules/chat/attachments.js';
+import { ChatAgentTurns } from '../modules/chat/agent-turns.js';
 import { registerPublicApi } from '../http/public-api.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
@@ -144,8 +145,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  if (voice) app.addHook('onClose', async () => voice.store.close());
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
+ const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
-  chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
+  chatConversations:chat,chatAttachments,chatAgentTurns:new ChatAgentTurns(pool,chatAttachments),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,

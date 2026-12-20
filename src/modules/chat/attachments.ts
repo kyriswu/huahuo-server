@@ -31,8 +31,9 @@ interface AttachmentRead extends AttachmentMessage, FileReadRequest {
   resourceId: string;
 }
 interface AttachmentCommit extends AttachmentMessage {
-  attachments: Array<{ resourceId: string; sourceMessageId?: string }>;
+  attachments: AttachmentPointer[];
 }
+export interface AttachmentPointer { resourceId: string; sourceMessageId?: string }
 interface AttachmentRow {
   resource_id: string;
   file_name: string;
@@ -104,11 +105,7 @@ function receipt(row: AttachmentRow) {
   };
 }
 
-export class ChatAttachments {
-  constructor(private readonly pool: pg.Pool, private readonly claims: ResourceClaims,
-    private readonly storage: StorageService, private readonly config: AppConfig, private readonly billing: BillingService) {}
-
-  private async resource(tx: pg.PoolClient, userId: string, resourceId: string) {
+async function resource(tx: pg.PoolClient, userId: string, resourceId: string) {
     const { rows: [row] } = await tx.query<AttachmentRow>(`
       SELECT r.resource_id,r.file_name,r.mime_type,r.object_key,r.object_version,r.size_bytes,r.storage_driver,r.storage_bucket,
         coalesce(d.task_id,c.task_id) AS task_id,t.state AS task_state,t.error_code,
@@ -124,26 +121,63 @@ export class ChatAttachments {
         AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`, [userId, resourceId]);
     if (!row) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
     return row;
-  }
+}
 
-  private async requireRef(tx: pg.PoolClient, userId: string, resourceId: string, kind: string, key: string) {
+async function requireRef(tx: pg.PoolClient, userId: string, resourceId: string, kind: string, key: string) {
     const found = await tx.query(
       `SELECT 1 FROM resource_refs WHERE user_id=$1 AND resource_id=$2 AND ref_kind=$3 AND ref_id_external=$4`,
       [userId, resourceId, kind, key]);
     if (!found.rowCount) throw new DomainError(404, 'CHAT_ATTACHMENT_NOT_FOUND');
+}
+
+export async function committedAttachmentReceipts(tx: pg.PoolClient, userId: string, input: AttachmentCommit) {
+  const items = [];
+  for (const pointer of input.attachments) {
+    await requireRef(tx, userId, pointer.resourceId, attachmentMessage, referenceKey(input));
+    items.push({...receipt(await resource(tx, userId, pointer.resourceId)),
+      ...(pointer.sourceMessageId && {sourceMessageId:pointer.sourceMessageId})});
   }
+  return items;
+}
+
+export class ChatAttachments {
+  constructor(private readonly pool: pg.Pool, private readonly claims: ResourceClaims,
+    private readonly storage: StorageService, private readonly config: AppConfig, private readonly billing: BillingService) {}
 
   async prepare(scope: Scope, input: AttachmentPrepare) {
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       if (input.statusOnly) {
         await assertThreadOpen(tx, scope, input.threadId);
-        await this.requireRef(tx, scope.userId, input.resourceId, attachmentDraft, referenceKey(input));
-        return receipt(await this.resource(tx, scope.userId, input.resourceId));
+        await requireRef(tx, scope.userId, input.resourceId, attachmentDraft, referenceKey(input));
+        return receipt(await resource(tx, scope.userId, input.resourceId));
       }
+      return this.prepareTx(tx,scope,input,attachmentDraft);
+    });
+  }
+
+  /** A submitted message owns its references immediately, even while parsing.
+   * The caller saves the parent turn and task in this same transaction. */
+  async acceptForTurn(tx: pg.PoolClient, scope: Scope, input: AttachmentCommit) {
+    await this.claims.lockAccount(tx,scope);
+    const items = [];
+    for (const pointer of input.attachments) {
+      if (pointer.sourceMessageId) {
+        await requireRef(tx,scope.userId,pointer.resourceId,attachmentMessage,
+          referenceKey({threadId:input.threadId,messageId:pointer.sourceMessageId}));
+      }
+      const item = await this.prepareTx(tx,scope,{...input,resourceId:pointer.resourceId},attachmentMessage);
+      items.push({...item,...(pointer.sourceMessageId && {sourceMessageId:pointer.sourceMessageId})});
+    }
+    await replaceResourceRefs(tx,scope.userId,attachmentDraft,referenceKey(input),[]);
+    return items;
+  }
+
+  private async prepareTx(tx: pg.PoolClient, scope: Scope, input: AttachmentPrepare,
+    refKind: typeof attachmentDraft | typeof attachmentMessage) {
       await this.claims.ensure(tx, scope, undefined, [input.resourceId],undefined,undefined,'chat');
       await assertThreadOpen(tx, scope, input.threadId);
-      const row = await this.resource(tx, scope.userId, input.resourceId);
+      const row = await resource(tx, scope.userId, input.resourceId);
       const mediaKind = /\.(?:mp4|mov)$/iu.test(row.file_name) && videoMime.test(row.mime_type) ? 'video'
         : /\.(?:mp3|m4a|wav)$/iu.test(row.file_name) && audioMime.test(row.mime_type) ? 'audio' : undefined;
       if (isImage(row)) {
@@ -152,13 +186,15 @@ export class ChatAttachments {
         || /^(?:audio|image|video)\//iu.test(row.mime_type))) {
         throw new DomainError(400, 'CHAT_ATTACHMENT_FORMAT_UNSUPPORTED');
       }
-      await attachResource(tx, scope.userId, row.resource_id, attachmentDraft, referenceKey(input));
+      await attachResource(tx, scope.userId, row.resource_id, refKind, referenceKey(input));
       if (isImage(row)) return receipt(row);
+      const retryOf = input.retryOfTaskId ?? (refKind === attachmentMessage && receipt(row).state === 'failed'
+        ? row.task_id ?? undefined : undefined);
       if (!mediaKind && this.config.manticore) {
         const document = await prepareResourceDocument(tx,scope,{
           resourceId:row.resource_id,objectVersion:row.object_version,fileName:row.file_name,
           mimeType:row.mime_type,sizeBytes:Number(row.size_bytes),
-        },this.config,input.retryOfTaskId);
+        },this.config,retryOf);
         if (!document.task_id) throw new Error('FILE_DOCUMENT_TASK_MISSING');
         await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id,file_document_id)
           VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,resource_id) DO UPDATE SET
@@ -167,7 +203,7 @@ export class ChatAttachments {
         return receipt({...row,task_id:document.task_id,task_state:document.task_state,has_content:isReadyFileDocument(document),
           page_count:document.page_count,file_document_id:document.id});
       }
-      if (row.task_id && (receipt(row).state !== 'failed' || row.task_id !== input.retryOfTaskId)) return receipt(row);
+      if (row.task_id && (receipt(row).state !== 'failed' || row.task_id !== retryOf)) return receipt(row);
 
       const taskId = randomUUID();
       await tx.query(`INSERT INTO chat_attachment_contents(user_id,resource_id,object_version,task_id)
@@ -190,7 +226,6 @@ export class ChatAttachments {
         await event(tx, taskId);
       }
       return receipt({ ...row, task_id: taskId, task_state: 'queued', has_content: false });
-    });
   }
 
   private async checkImage(row: AttachmentRow) {
@@ -223,10 +258,10 @@ export class ChatAttachments {
         const linked = await tx.query(`SELECT 1 FROM resource_refs
           WHERE user_id=$1 AND resource_id=$2 AND ref_kind=$3 AND ref_id_external=$4`,
           [scope.userId, resourceId, attachmentMessage, key]);
-        if (!linked.rowCount) await this.requireRef(tx, scope.userId, resourceId,
+        if (!linked.rowCount) await requireRef(tx, scope.userId, resourceId,
           sourceMessageId ? attachmentMessage : attachmentDraft,
           sourceMessageId ? referenceKey({threadId: input.threadId, messageId: sourceMessageId}) : key);
-        const row = await this.resource(tx, scope.userId, resourceId);
+        const row = await resource(tx, scope.userId, resourceId);
         const item = receipt(row);
         if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
         const url = item.kind === 'image' ? await this.signImage(row) : undefined;
@@ -265,23 +300,23 @@ export class ChatAttachments {
     const item = await transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       await assertThreadOpen(tx, scope, input.threadId);
-      await this.requireRef(tx, scope.userId, input.resourceId, attachmentMessage, referenceKey(input));
-      const resource = await this.resource(tx, scope.userId, input.resourceId);
-      const item = receipt(resource);
+      await requireRef(tx, scope.userId, input.resourceId, attachmentMessage, referenceKey(input));
+      const original = await resource(tx, scope.userId, input.resourceId);
+      const item = receipt(original);
       if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
       if (item.kind === 'image') return item;
-      if (resource.file_document_id) {
-        const document=await readyFileDocument(tx,scope.userId,resource.file_document_id);
-        if (document.resource_id!==resource.resource_id || document.object_version!==resource.object_version)
+      if (original.file_document_id) {
+        const document=await readyFileDocument(tx,scope.userId,original.file_document_id);
+        if (document.resource_id!==original.resource_id || document.object_version!==original.object_version)
           throw new DomainError(409,'CHAT_ATTACHMENT_NOT_READY');
         return {...item,...await readFileIntent(this.config,document,input)};
       }
-      if (isDocumentImport(resource.file_name) && this.config.manticore)
+      if (isDocumentImport(original.file_name) && this.config.manticore)
         throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
       if (input.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
       const { rows: [row] } = await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('content_text')}
         FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2 AND object_version=$3
-          AND task_id=$4 AND content_text IS NOT NULL`, [scope.userId, input.resourceId, resource.object_version, resource.task_id]);
+          AND task_id=$4 AND content_text IS NOT NULL`, [scope.userId, input.resourceId, original.object_version, original.task_id]);
       if (!row) throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
       return { ...item, ...chatTextReceipt(row) };
     });

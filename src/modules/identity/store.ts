@@ -3,7 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { DomainError } from '../../lib/domain-error.js';
 export { DomainError } from '../../lib/domain-error.js';
 export type TaskScope = Pick<Scope, 'userId' | 'traceId'> & Partial<Pick<Scope, 'sessionId' | 'authMethod'>>;
-export interface Scope { readonly authMethod?: 'bearer' | 'cookie'; readonly userId: string; readonly sessionId: string; readonly traceId: string; }
+export interface Scope {
+  readonly authMethod?: 'bearer' | 'cookie';
+  readonly userId: string;
+  readonly sessionId: string;
+  readonly traceId: string;
+  readonly chatExecution?: { readonly runId: string; readonly dispatchId: string };
+}
 const commitCallbacks = new WeakMap<pg.PoolClient, Array<() => Promise<void>>>();
 /** Best-effort cache cleanup after the database commit; never changes its result. */
 export function afterCommit(tx: pg.PoolClient, callback: () => Promise<void>): void {
@@ -74,6 +80,23 @@ export async function audit(tx: pg.PoolClient, scope: Scope, action: string, tar
   await tx.query('INSERT INTO user_audit_events(id,user_id,session_id,action,target_id,trace_id) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(),scope.userId,scope.sessionId,action,targetId ?? null,scope.traceId]);
 }
 export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope) {
+  if (scope.chatExecution) {
+    // Only a claimed background turn can outlive its original access token.
+    // Account/session revocation, expiry, cancellation and deletion still apply.
+    const {runId,dispatchId}=scope.chatExecution;
+    const active=await tx.query(`SELECT s.id FROM user_sessions s
+      JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
+      JOIN chat_turns m ON m.session_id=s.id AND m.user_id=s.user_id AND m.run_id=$3
+      JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id AND c.deleted_at IS NULL
+      JOIN tasks t ON t.id=m.run_id AND t.user_id=m.user_id AND t.kind='chat.agent-reply'
+      WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now()
+        AND m.agent_claimed_at>now()-interval '6 minutes' AND m.auth_method=$5
+        AND t.external_state='submitted' AND t.external_reference=$4
+        AND t.state IN ('running','reconciling','waiting_external') AND t.cancel_requested_at IS NULL
+      FOR SHARE OF s`,[scope.sessionId,scope.userId,runId,'huox:'+dispatchId,scope.authMethod??'bearer']);
+    if(!active.rowCount)throw new DomainError(401,'CHAT_EXECUTION_EXPIRED');
+    return;
+  }
   const r = await tx.query("SELECT s.id FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now() FOR SHARE OF s", [scope.sessionId,scope.userId]);
   if (!r.rowCount) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
 }

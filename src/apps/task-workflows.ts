@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { finalizeBusinessFailureTx } from '../modules/tasks/business-finalization.js';
 import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
 import { linkChildSettledSql, resumesLinkImport } from '../modules/content-assets/link-task-continuation.js';
+import { chatAgentContinuationSql, resumesAgentReply } from '../modules/chat/agent-turn-continuation.js';
 import { funAsrContinuationSql, funAsrRecoverySql, resumesFunAsr } from '../modules/funasr/task-continuation.js';
 import { expiredParserIntentSql, hasBoundParserWork, parserContinuationSql, parserRequestId, usesParserCallbacks } from '../modules/ingestion/parser-task-continuation.js';
 import { hasNodeStartup, nodeStartContinuationSql, resumesNodeStart } from '../modules/processing-nodes/task-continuation.js';
@@ -12,7 +13,8 @@ import { enrollmentKind } from '../modules/voiceprint/model.js';
 import { expiredVoiceprint, voiceprintBacklog } from '../modules/voiceprint/task-dispatch.js';
 import type { TaskMetrics } from '../plugins/metrics.js';
 
-const waiting = [parserContinuationSql, expiredParserIntentSql, nodeStartContinuationSql, linkChildSettledSql, funAsrContinuationSql]
+const waiting = [parserContinuationSql, expiredParserIntentSql, nodeStartContinuationSql, linkChildSettledSql, funAsrContinuationSql,
+  chatAgentContinuationSql]
   .map(condition => `(${condition})`).join(' OR ');
 
 export function workerDeliveryPolicy(asr: boolean, standaloneVoiceprints = false): WorkerDeliveryPolicy {
@@ -24,7 +26,7 @@ export function workerDeliveryPolicy(asr: boolean, standaloneVoiceprints = false
       .map(condition => `(${condition})`).join(' OR ') },
     resumesAttempt: task => Boolean(parserRequestId(task.external_reference)) ||
       (usesParserCallbacks(task.kind) && task.external_state === 'unknown' && Boolean(task.external_reference?.startsWith('xberg-intent:'))) ||
-      resumesLinkImport(task) || resumesNodeStart(task) || resumesFunAsr(task),
+      resumesLinkImport(task) || resumesNodeStart(task) || resumesFunAsr(task) || resumesAgentReply(task),
   };
 }
 

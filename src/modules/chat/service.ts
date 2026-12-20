@@ -7,7 +7,7 @@ import { assertScope, DomainError, lock, transaction, type Scope } from '../iden
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { attachResource } from '../storage/references.js';
 import { enqueueIntent, event, terminal } from '../tasks/model.js';
-import { chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
+import { agentReplyKind, chatKind, maxChatPdfBytes, maxMaterialChars, type ChatInput } from './model.js';
 import { ownsHuoxThread } from './agent.js';
 
 // Keep the phase on failed/reconciling runs so App can distinguish extraction from generation.
@@ -127,12 +127,16 @@ export class ChatService {
       if (page && (page.length !== 2 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u.test(page[0]!) ||
         !Number.isFinite(Date.parse(page[0]!)) || new Date(page[0]!).toISOString().slice(0,19) !== page[0]!.slice(0,19) || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u.test(page[1]!)))
         throw new DomainError(400, 'CHAT_CURSOR_INVALID');
-      const { rows } = await tx.query(`SELECT id AS "conversationId",title,
-        to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "lastMessageAt"
-        FROM chat_conversations WHERE user_id=$1 AND deleted_at IS NULL AND ($2::timestamptz IS NULL OR (updated_at,id)<($2,$3::uuid))
-        ORDER BY updated_at DESC,id DESC LIMIT $4`, [scope.userId, page?.[0], page?.[1], limit + 1]);
-      const items = rows.slice(0, limit), last = items.at(-1);
-      return { items, nextCursor: rows.length > limit ? last.lastMessageAt + '|' + last.conversationId : null };
+      const { rows } = await tx.query<{conversationId:string;title:string;lastMessageAt:string;pendingRunId:string|null}>(`SELECT id AS "conversationId",title,
+        to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "lastMessageAt",
+        (SELECT m.run_id FROM chat_turns m JOIN tasks t ON t.id=m.run_id AND t.user_id=m.user_id
+          WHERE m.conversation_id=c.id AND m.user_id=c.user_id AND t.kind=$5
+            AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY m.turn_no DESC LIMIT 1) AS "pendingRunId"
+        FROM chat_conversations c WHERE user_id=$1 AND deleted_at IS NULL AND ($2::timestamptz IS NULL OR (updated_at,id)<($2,$3::uuid))
+        ORDER BY updated_at DESC,id DESC LIMIT $4`, [scope.userId, page?.[0], page?.[1], limit + 1,agentReplyKind]);
+      const items = rows.slice(0, limit).map(({pendingRunId,...item})=>({...item,...(pendingRunId && {pendingRunId})})),
+        last = items.at(-1);
+      return { items, nextCursor: rows.length > limit && last ? last.lastMessageAt + '|' + last.conversationId : null };
     });
   }
 
@@ -183,7 +187,7 @@ export class ChatService {
       if (!(await tx.query('SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE', [id, scope.userId])).rowCount)
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       const { rows } = await tx.query(`SELECT m.run_id,m.turn_no,m.message_id,m.assistant_id,m.input_type,m.input_text,m.resource_id,m.file_name,m.answer,t.state,t.error_code,${phaseSql} FROM chat_turns m JOIN tasks t ON t.id=m.run_id
-        WHERE conversation_id=$1 AND m.user_id=$2 AND ($3::int IS NULL OR turn_no<$3)
+        WHERE conversation_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL AND ($3::int IS NULL OR turn_no<$3)
         ORDER BY turn_no DESC LIMIT $4`, [id, scope.userId, before, limit + 1]);
       const turns = rows.slice(0, limit).reverse();
       return { nextCursor: rows.length > limit ? turns[0]!.turn_no : null, items: turns.flatMap(row => {
@@ -200,7 +204,7 @@ export class ChatService {
     return this.authorized(scope, async tx => {
       const { rows: [row] } = await tx.query(`SELECT m.run_id AS "runId",conversation_id AS "conversationId",
         message_id AS "messageId",assistant_id AS "assistantMessageId",answer,t.state,${phaseSql},t.error_code AS "errorCode"
-        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2`, [id, scope.userId]);
+        FROM chat_turns m JOIN tasks t ON t.id=m.run_id JOIN chat_conversations c ON c.id=m.conversation_id WHERE c.deleted_at IS NULL AND m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NULL`, [id, scope.userId]);
       if (!row) throw new DomainError(404, 'CHAT_RUN_NOT_FOUND');
       return row;
     });

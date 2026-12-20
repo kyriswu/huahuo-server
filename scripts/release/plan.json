@@ -1,27 +1,30 @@
 {
   "version": 1,
-  "id": "20261220-asset-graph-display-priority",
-  "baseRevision": "d034c39779fb417b653c6450b5f5d1a843a9cd46",
+  "id": "20261220-chat-agent-turns",
+  "baseRevision": "51a98f4b650c2136bddb931f3d20bce0358e746d",
   "services": [
-    "worker", "scheduler", "api-server", "admin", "h5"
+    "api-server",
+    "admin",
+    "worker",
+    "scheduler"
   ],
   "database": {
-    "migrations": ["0067_asset_graph_display_priority.sql"],
-    "verifySql": "scripts/release/changes/20261220-asset-graph-display-priority/verify-db.sql",
-    "compatibilityEvidence": {"test": "tests/integration/document-extraction.test.ts"},
+    "migrations": [
+      "0068_chat_agent_turns.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261220-chat-agent-turns/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "图谱推荐新增带默认值的优先级和反向检索索引。现有推荐维持实线，下一次采用纲要时更新。资产与 Manticore 数据不变。"
+      "reason": "现有聊天消息、任务和附件保持原存储；仅扩展聊天轮次元数据、查询索引和任务类型。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/document-extraction.test.ts"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/modules/asset-graph/jev-selector.ts",
-      "src/modules/asset-graph/processor.ts",
-      "src/modules/asset-graph/query.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -36,9 +39,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 按直接与深层联系保存分类。API、H5 的图谱展示增加优先级。数据库迁移要求覆盖全部数据库角色。",
-    "steps": "先部署支持分类的 Agent 候选，再按原流程执行迁移及滚动更新。旧 Worker 写入可使用字段默认值，旧 H5 可忽略响应新增字段。",
-    "recovery": "保留已经应用的迁移，应用按上一成功镜像恢复。新增字段、约束和索引兼容原写入。"
+    "impact": "API、Worker、Scheduler 和 Admin 随数据库迁移滚动更新；新增提交接口及任务类型，原调用契约继续有效。",
+    "steps": "先迁移 PostgreSQL，再滚动 Worker、Scheduler、API 和 Admin。Server 全部就绪后更新 Agent，再启用新版 App。",
+    "recovery": "新入口启用前可回退上一成功镜像；启用后需先排空 chat.agent-reply 再回退 Server 或 Agent；保留新增列。"
   },
   "smoke": "authenticated"
 }
