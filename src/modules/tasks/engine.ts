@@ -49,8 +49,8 @@ export class TaskEngine {
    await (this.options.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
    return null;
   }
-  // All writers serialize on the task row. Retire any still-running previous
-  // attempt and consume the wake-up before starting the new lease. Either
+  // The task row serializes attempt changes and enqueueing. Retire any still-running
+  // previous attempt and consume the wake-up before starting the new lease. Either
   // write can wait on a concurrent transaction.
   await tx.query(`WITH abandoned AS (
    ${abandonRunningAttemptSql} AND $2::integer>0
