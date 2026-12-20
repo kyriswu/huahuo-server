@@ -22,6 +22,7 @@ interface ContentAssetIndexRow {
  has_content?: boolean;
  document_import: boolean;
  initial_outline_pending: boolean;
+ default_asset_unedited: boolean;
  file_document_id:string|null;
  pending_file_document_id:string|null;
 }
@@ -58,7 +59,7 @@ export async function persistedPlanState(tx:Pick<pg.Client,'query'>,type:KbSourc
   ) c WHERE b.id=$1`,[id]);
  return state;
 }
-export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;documentImport?:boolean;fileDocumentId?:string;pendingFileDocumentId?:string;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
+export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,'source_type'|'source_id'|'user_id'|'workspace_id'>,lock=false,read:SourceRead='full'):Promise<{revision:string;content?:string;uri?:string;deleted:boolean;documentImport?:boolean;defaultAssetUnedited?:boolean;fileDocumentId?:string;pendingFileDocumentId?:string;format:'text'|'markdown';assetMetadata?:Omit<AssetIndexMetadata,'buildId'>}>{
  const params=[build.source_id,build.user_id,build.workspace_id];
  const statusOnly=read==='status';
  if(build.source_type==='content_asset'){
@@ -66,7 +67,7 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   const assetParams=params.slice(0,2);
   if(statusOnly)assetParams.push(sourceBodyTrimCharacters);
   const row=(await tx.query<ContentAssetIndexRow>(`SELECT asset.state,asset.processing_status,asset.asset_kind,asset.created_at,asset.updated_at,p.part_revision_id::text AS revision,${projection},
-   ${documentImportSql('asset')} AS document_import,asset.initial_outline_pending,p.file_document_id,p.pending_file_document_id
+   ${documentImportSql('asset')} AS document_import,asset.initial_outline_pending,asset.default_asset_unedited,p.file_document_id,p.pending_file_document_id
    FROM content_assets asset
    JOIN users u ON u.id=asset.user_id AND u.status='active' AND u.deleted_at IS NULL
    LEFT JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
@@ -75,8 +76,8 @@ export async function sourceState(tx:Pick<pg.Client,'query'>,build:Pick<KbBuild,
   const content=row.content??'';
   const hasContent=Boolean(row.file_document_id)||(statusOnly ? row.has_content : !!content.trim());
   return {revision:row.revision??'',...(statusOnly?{}:{content}),
-   deleted:row.state!=='active'||row.processing_status!=='ready'||!hasContent||(row.document_import===true&&row.initial_outline_pending),
-   documentImport:row.document_import,fileDocumentId:row.file_document_id??undefined,pendingFileDocumentId:row.pending_file_document_id??undefined,format:'markdown',
+   deleted:row.default_asset_unedited||row.state!=='active'||row.processing_status!=='ready'||!hasContent||(row.document_import===true&&row.initial_outline_pending),
+   documentImport:row.document_import,defaultAssetUnedited:row.default_asset_unedited,fileDocumentId:row.file_document_id??undefined,pendingFileDocumentId:row.pending_file_document_id??undefined,format:'markdown',
    assetMetadata:{assetKind:row.asset_kind,createdAt:row.created_at.getTime(),updatedAt:row.updated_at.getTime()}};
  }
  if(build.source_type==='file'){

@@ -78,7 +78,7 @@ async function source(tx: pg.PoolClient, userId: string, id: string, asset: Awai
     ({ text, contentRevision } = await readAudioTranscriptText(tx, ref));
   } else {
     const raw = (await tx.query<{ part_revision_id:string; content_markdown:string;file_document_id:string|null }>(
-      "SELECT part_revision_id,content_markdown,file_document_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0];
+      "SELECT part_revision_id,content_markdown,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part='raw'", [id])).rows[0];
     if (!raw) throw new DomainError(422, 'INSIGHT_SOURCE_INVALID');
     sourceRevision = raw.part_revision_id;
     text = readableText(await filePartBody(tx,config,userId,raw));

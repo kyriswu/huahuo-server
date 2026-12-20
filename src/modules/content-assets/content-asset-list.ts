@@ -114,7 +114,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       JOIN asset_tags tag ON tag.tag_id=membership.tag_id AND tag.user_id=asset.user_id
       WHERE membership.content_asset_id=asset.content_asset_id AND strpos(lower(tag.display_name),${term}) > 0)
     OR EXISTS (
-      SELECT 1 FROM content_asset_parts raw
+      SELECT 1 FROM content_asset_read_parts raw
       WHERE raw.content_asset_id=asset.content_asset_id AND raw.part='raw'
         AND (strpos(lower(raw.content_markdown),${term}) > 0 ${fileFilter}))` : '';
   const keywordFilter = term ? `AND (
@@ -162,7 +162,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       audio.resource_id AS original_resource_id, audio.duration_ms, audio.duration_seconds
     FROM (SELECT * FROM candidates ORDER BY updated_at DESC,content_asset_id LIMIT ${CONTENT_ASSET_PAGE_SIZE}) page
     LEFT JOIN asset_folders folder ON folder.folder_id=page.folder_id AND folder.user_id=$1 AND folder.state='active'
-    LEFT JOIN content_asset_parts part ON part.content_asset_id=page.content_asset_id AND part.part='raw'
+    LEFT JOIN content_asset_read_parts part ON part.content_asset_id=page.content_asset_id AND part.part='raw'
     LEFT JOIN file_documents doc ON doc.id=part.file_document_id AND doc.user_id=page.user_id
     LEFT JOIN file_documents pending_doc ON pending_doc.id=part.pending_file_document_id AND pending_doc.user_id=page.user_id
     LEFT JOIN tasks pending_task ON pending_task.id=pending_doc.task_id AND pending_task.user_id=page.user_id

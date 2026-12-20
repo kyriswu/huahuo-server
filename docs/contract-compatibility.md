@@ -202,7 +202,7 @@ Server内部接口统一由src/http/internal-routes.ts注册到/internal/v1，RA
 
 业务真正使用文件时，正式额度判断使用 `users.storage_used_bytes + storage_reserved_bytes + 本次新认领大小`，不计任何 Redis 临时记录，也不逐次 SUM 明细。业务认领条件递增 used，正式删除确认同事务递减 used；旧独立 storage reserve／confirm／release 方法已在历史债务清理中删除；正式用量仅由资源认领与删除任务维护，重复提交与重试不重复增减。已有 PG reserved 事实仍参与容量保护，与 Redis 临时上传无关。明细及普通索引继续用于细分统计与对账，不新增统计表、后台对账任务或 credits／扣费功能。`0008` 迁移新增两个汇总字段并以现有明细初始化；此调整不改变上传 HTTP DTO。
 
-playback 仍返回 15 分钟 OSS GET 签名；extraction/assets 保持含 `url/expiresAt/mimeType` 的 JSON，gzip 产物另含 `contentEncoding:gzip`。签名与 UUID 识别继续分离，KBIMAGE、解析产物和模型契约保持各自既有边界。临时完成但尚未认领的自有文件可在有效期内取得播放链接；正式资源已删除时不能通过旧临时回执恢复读取。
+playback 为普通资源返回 15 分钟 OSS GET 签名，为默认资产的 PostgreSQL 共享原件返回同期限的 Server 签名地址；extraction/assets 保持含 `url/expiresAt/mimeType` 的 JSON，gzip 产物另含 `contentEncoding:gzip`。签名与 UUID 识别继续分离，KBIMAGE、解析产物和模型契约保持各自既有边界。临时完成但尚未认领的自有文件可在有效期内取得播放链接；正式资源已删除时不能通过旧临时回执恢复读取。
 
 新增 `0007_generic_direct_upload.sql` 退役 PG 上传表及资源业务字段，后续 `0008` 增加用户存储汇总字段，与旧二进制不兼容；发布前必须停止旧签名受理并处理在途远端写入，SQL guard 不能证明 OSS PUT 已停止。完整对象不能配置“24 小时 OSS 自动删除”，否则会删除已认领文件；未完成分片生命周期须实际检查。Redis 灾难性丢失需要 OSS 清单对账，不承诺零残留恢复。当前实现及本轮测试范围见[通用上传验收](acceptance/generic-uploads.md)；[旧 OSS 直读验收](acceptance/oss-direct-access.md)仅保留历史证据，不代表本次迁移已通过或已发布。
 
@@ -510,7 +510,7 @@ App commit 仍为 `20f61b78887f9288d1fd3227f326e6374d516f27`，工作树 clean�
 | `POST /api/v1/media/uploads/{uploadId}/complete` | Bearer + 幂等键；body 可含 workspaceId；响应丢失可用同 uploadId 重试 | 本地候选；校验单分片和 HEAD 元数据，保存 Redis completed；返回 `resourceId/fileName/mimeType/sizeBytes/sha256:null`，不触发后续业务 |
 | `GET /api/v1/media/uploads/{uploadId}` | Bearer；返回状态、大小与临时有效期 | 本地候选；Redis 临时状态；业务已认领则从 PG 返回 `claimed` 与 `expiresAt:null` |
 | `POST /api/v1/media/uploads/{uploadId}/cancel` | Bearer + 幂等键；空 body；返回 `cancel_pending` | 本地候选；取消与业务认领互斥；已认领资源不能当临时上传取消 |
-| `GET /api/v1/media/resources/{resourceId}/playback` | Bearer；返回 `resourceId/url/mimeType/fileName/expiresAt/sizeBytes`，`sizeBytes` 为必填正整数字节数 | 正式资源使用认领时保存的字节数，仍有效的已完成上传使用完成时校验的 OSS 对象字节数；跨用户拒绝；实际 GET／Range 由 OSS 承接 |
+| `GET /api/v1/media/resources/{resourceId}/playback` | Bearer；返回 `resourceId/url/mimeType/fileName/expiresAt/sizeBytes`，`sizeBytes` 为必填正整数字节数 | 正式资源使用认领时保存的字节数，仍有效的已完成上传使用完成时校验的 OSS 对象字节数；跨用户拒绝；普通资源的 GET／Range 由 OSS 承接，默认资产共享原件由 Server 签名读取 |
 | 旧 `PUT /api/v1/media/uploads/{uploadId}/object`、`GET /api/v1/media/resources/{resourceId}/object` | 旧 Server 字节代理路径 | 已删除，不提供代理回退或兼容模式 |
 | `DELETE /api/v1/workspaces/{workspaceId}/media/resources/{resourceId}` | Bearer + 幂等；解析 `resourceId/workspaceId/status`，status 接受 `deleted` 或 `delete_pending` | CODE；引用检查后返回 `delete_pending`，Worker 异步删除，不在 API 同步删文件 |
 

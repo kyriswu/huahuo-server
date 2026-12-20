@@ -11,6 +11,16 @@
 | 标签与关系 | `content_asset_tags` 建立资产与标签的关联。`content_asset_relations` 保存资产间的显式关系。「我的标签」是 App 本机的最近使用记录。 |
 | 来源 | `sourceKind` 记录资产首次产生入口，值为 `home`、`chat`、`recorder_card`。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
 
+## 新用户默认资产
+
+管理后台「配置 → 新用户默认资产」允许产品新增、编辑和停用多条配置，查看只读历史版本。支持文档（Markdown 正文同时生成原文件）、自由创作、链接、图片和音频。初始配置为《你好，我是花火，你的 AI 创作搭档》，保留提供的欢迎文案及帮助链接。每次内容或启用状态变更使用一个新的不可变内容 ID；历史内容允许读取，禁止修改或删除。启用配置只用于首次创建账号，不回填旧账号。
+
+首次登录事务内批量写入账号自己的 `content_assets`、正文引用、资源引用和内容变更游标，正文仅记录当前 `default_content_asset_versions.id`，成功登录后的原有资产列表立即可见。`default_content_asset_files` 保存共享且不可变的 PostgreSQL 原件快照，每个账号持有自己的 `Resource`，通过已有 playback 接口获得短时签名预览地址。配置修改不覆盖已经生成的资产，旧版本原件保留供已有用户预览。共享原件不计入用户独占对象存储容量。
+
+新建时 `default_asset_unedited=true`，正文由 PostgreSQL 只读视图解析共享版本引用，跳过文档解析、自动纲要、知识图谱及 Milvus、Manticore 索引。改名或移动不会使其进入索引，用户实际修改正文、纲要等内容或资源引用后，在现有资产更新事务中物化本人正文、清除共享引用与该标记并沿用普通资产后续处理。文档正文修改在启用 Manticore 时沿用已有文档版本保存流程，其他类型沿用当前已启用的资产索引流程。普通资产列表的 PostgreSQL 关键词筛选仍可查到自己持有的默认资产。
+
+2026-12-20 隔离 PostgreSQL／Redis 演练从迁移 0068 到 0069 并重复执行无待迁移。首次注册、共享版本引用与版本只读、预览签名、用户正文编辑、索引调度、资源释放及原有资产读写共 149 项集成测试通过，Manticore 文件编辑调用使用本地方法替身验证。 [首次登录与配置回归](../tests/integration/identity.test.ts) · [原件生命周期回归](../tests/integration/storage.test.ts)
+
 ## 写入入口
 
 - `/api/v1/content-assets` 管理资产，`content-asset-imports` 导入可编辑纯文本或 Markdown 并创建资产。详情返回正文和资源引用，列表返回元信息和预览。 [接口对照](contract-compatibility.md)

@@ -35,6 +35,7 @@ import { registerInternalRoutes } from '../http/internal-routes.js';
 import { ChatAttachments } from '../modules/chat/attachments.js';
 import { ChatAgentTurns } from '../modules/chat/agent-turns.js';
 import { registerPublicApi } from '../http/public-api.js';
+import { registerDefaultAssetFileRoutes } from '../modules/default-content-assets/files.js';
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
@@ -158,7 +159,10 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
  const appConfigs = new AppConfigs(pool, options.config);
- registerPublicApi(app, publicApi => registerAppConfigRoutes(publicApi, appConfigs));
+ registerPublicApi(app, publicApi => {
+  registerAppConfigRoutes(publicApi, appConfigs);
+  registerDefaultAssetFileRoutes(publicApi,pool,options.config);
+ });
  registerAuthenticatedConfig(app, appConfigs.templates);
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));

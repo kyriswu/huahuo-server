@@ -35,7 +35,7 @@ Server 不读取文件字节，不做内容去重、病毒扫描、真实格式�
 
 ## 客户端读取契约
 
-图片、音频、普通文件、文档提取图片以及完整解析 JSON 均通过短期 OSS 签名 URL 由客户端直接读取。Server 负责身份、用户／工作区归属、删除状态及对象位置校验；获取链接的 API 返回 JSON，不转发对象字节。普通资源沿用 `/api/v1/media/resources/{resourceId}/playback`，文档提取图片使用 `/api/v1/rag/ingestions/{jobId}/assets/{resourceId}`，完整解析产物使用 `/api/v1/rag/ingestions/{jobId}/extraction`。
+图片、音频、普通文件、文档提取图片以及完整解析 JSON 均通过短期 OSS 签名 URL 由客户端直接读取。Server 负责身份、用户／工作区归属、删除状态及对象位置校验；获取链接的 API 返回 JSON，不转发对象字节。普通资源沿用 `/api/v1/media/resources/{resourceId}/playback`，文档提取图片使用 `/api/v1/rag/ingestions/{jobId}/assets/{resourceId}`，完整解析产物使用 `/api/v1/rag/ingestions/{jobId}/extraction`。 默认资产的共享 PostgreSQL 原件也沿用 playback，返回 15 分钟的签名预览地址，由 Server 读取共享原文件并支持 GET、Range；登录和列表查询只使用原件元数据。
 
 链接响应沿用业务 envelope，`data` 包含 `url`、`expiresAt`、`mimeType`；已知物理大小时提供 `sizeBytes`。解析产物仍是 `.json.gz`，返回 `mimeType: application/json`、`contentEncoding: gzip`，并将对应 OSS 响应头覆盖写入签名。浏览器按 HTTP Content-Encoding 解码后得到原始解析 JSON；Server 不再读取、解压再转发。具体示例见[文档提取接口](document-extraction.md#现有文件-api)。链接接口使用 `Cache-Control: no-store`，到期重新取得链接；URL 是短期访问凭证，不能作为持久资源身份或写回规范正文。
 

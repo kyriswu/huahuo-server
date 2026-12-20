@@ -1,42 +1,23 @@
 {
   "version": 1,
-  "id": "20261220-native-chat-delete-receipt",
-  "baseRevision": "85f46866ec953277832691f099e6a16c39532db1",
-  "services": [
-    "api-server",
-    "worker"
-  ],
+  "id": "20261220-default-content-assets",
+  "baseRevision": "ae51e83fe088645edd18ed4f6aaa3eb7f86f2318",
+  "services": ["api-server", "admin", "worker", "scheduler"],
   "database": {
-    "migrations": [],
-    "verifySql": null,
-    "dataChange": {
-      "mode": "none",
-      "reason": "仅兼容 Mastra 1.89 已删除线程的原生 404 回执；沿用现有会话删除清理。"
-    }
+    "migrations": ["0069_default_content_assets.sql"],
+    "verifySql": "scripts/release/changes/20261220-default-content-assets/verify-db.sql",
+    "compatibilityEvidence": { "test": "tests/integration/identity.test.ts" },
+    "dataChange": { "mode": "inline", "reason": "新增默认资产配置、不可变内容版本和共享原件、轻量资产引用，并写入一篇初始欢迎文档；无需存量账号回填。" }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": [
-      "src/modules/chat/agent.ts"
-    ]
-  },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": ["src/modules/default-content-assets/files.ts"] },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 的线程归属检查及 Worker 清理确认接受原生 BRANCH_NOT_FOUND。",
-    "steps": "滚动更新 API 和 Worker。已有清理回执由现有维护任务自动续办。",
-    "recovery": "可回退前一成功 API 和 Worker 镜像；不改变数据库结构。"
+    "impact": "增加配置、不可变内容及共享原件表、只读正文视图和兼容字段。API 注册时仅用 PostgreSQL 创建轻量资产，Admin 管理配置，Worker 兼容清理共享原件引用。Scheduler 随数据库版本更新。H5 无业务改动。",
+    "steps": "先执行增量 SQL 并检查表、字段、约束和权限，再按 Worker、Scheduler、API、Admin 顺序更新。首次注册的默认资产由同一个数据库事务发布。",
+    "recovery": "迁移新增字段有兼容默认值，可保留数据库结构。回退时已创建的默认资产原件仍需要新版 API 提供签名读取，优先向前修复；回退前需核对已产生的默认资产及原件清理任务。"
   },
   "smoke": "authenticated"
 }

@@ -32,6 +32,7 @@ export class ContentAssetIndexService {
  }
  private async scheduleAsset(tx:pg.PoolClient,scope:Pick<Scope,'userId'|'traceId'>,contentAssetId:string,mode:'auto'|'strict'){
   const state=await sourceState(tx,{source_type:'content_asset',source_id:contentAssetId,user_id:scope.userId},true);
+  if(state.defaultAssetUnedited)return;
   if(state.deleted||!state.revision||state.fileDocumentId||state.pendingFileDocumentId
     ||(state.assetMetadata?.assetKind==='file'&&this.config.manticore)){
    await this.scheduleCleanup(tx,scope,contentAssetId);return;
@@ -79,7 +80,7 @@ export class ContentAssetIndexService {
   if(!(await tx.query(`SELECT 1 FROM kb_content_asset_hybrid_builds b
    JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
    JOIN content_asset_parts p ON p.content_asset_id=b.source_id AND p.part='raw' AND p.part_revision_id::text=b.source_revision
-   WHERE b.source_id=$1 AND b.user_id=$2 AND (b.published OR b.status='indexing')
+   WHERE b.source_id=$1 AND b.user_id=$2 AND NOT asset.default_asset_unedited AND (b.published OR b.status='indexing')
    AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
    AND b.snapshot->>'assetMetadata'='true' LIMIT 1`,[contentAssetId,scope.userId])).rowCount)return false;
   const inputId=randomUUID();
