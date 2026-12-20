@@ -1,3 +1,5 @@
+import { reuseGraphLayout } from './topology.js';
+
 const errors = new Map([
   ['AUTH_REQUIRED', '请返回 App 确认登录'],
   ['AUTH_SESSION_REPLACED', '账号已在其他设备登录，请返回 App 重新登录'],
@@ -30,15 +32,7 @@ export function createGraphSession(api, bridge, ui) {
     void api.topology(task.signal).then(topology=>{
       if(task!==topologyRequest)return;
       if(import.meta.env.DEV)globalThis.console.info('Graph topology ready '+JSON.stringify({nodes:topology.ids.length,edges:topology.priorities.length,ms:globalThis.performance.now()-started}));
-      if(previous?.layout?.xy){
-        const positions=new Map(previous.ids.map((id,i)=>[id,i]));
-        const seed=new Float32Array(topology.ids.length*2).fill(NaN);
-        topology.ids.forEach((id,i)=>{
-          const j=positions.get(id);
-          if(j!==undefined){seed[i*2]=previous.layout.xy[j*2];seed[i*2+1]=previous.layout.xy[j*2+1];}
-        });
-        topology.seed=seed;
-      }
+      reuseGraphLayout(topology,previous);
       const metadata=new Map(page.nodes.map(node=>[node.assetId,node]));
       const full={...page,topology,metadata};
       if(current?.page===page&&!current.focusAssetId){

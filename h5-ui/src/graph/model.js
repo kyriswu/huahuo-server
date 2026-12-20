@@ -32,7 +32,7 @@ export function sliceGraph(graph, focus = null) {
   };
 }
 
-// App 的生长动画按创建时间排序，同一时间按稳定的资产 ID 排序。
+// 概览按创建时间排序，同一时间按稳定的资产 ID 排序。
 export function chronologicalNodes(nodes) {
   return [...nodes].sort((a, b) =>
     Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.assetId.localeCompare(b.assetId));

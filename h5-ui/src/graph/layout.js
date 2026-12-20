@@ -1,8 +1,10 @@
 import { sliceGraph } from './model.js';
-import { computeLayout } from './layout-core.js';
+import { computeLayout, overviewCenterStrength } from './layout-core.js';
+
+export const naturalLayoutLimit = 2000;
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
-export function createLayout(graph, focus = null, initialPositions = null) {
+export function createLayout(graph, focus = null, initialPositions = null, onPreview) {
   const { ids, edges } = sliceGraph(graph, focus);
   const extent = 49 * Math.sqrt(ids.length);
   const local = focus !== null;
@@ -36,7 +38,7 @@ export function createLayout(graph, focus = null, initialPositions = null) {
   function step(energy, held = null) {
     for (const p of nodes) {
       const distance = Math.sqrt(p.x * p.x + p.y * p.y);
-      const center = local ? .039 : .036 + .008 * Math.max(0, p.degree - 3);
+      const center = local ? .039 : overviewCenterStrength(p.degree);
       const extra = !local && distance > extent ? .68 * (1 - extent / distance) : 0;
       p.vx -= p.x * (center + extra) * energy;
       p.vy -= p.y * (center + extra) * energy;
@@ -83,6 +85,12 @@ export function createLayout(graph, focus = null, initialPositions = null) {
   if (!local && initialPositions) {
     for (const p of nodes) {
       [p.x, p.y, p.vx, p.vy] = initialPositions[p.rank];
+    }
+  } else if (!local && nodes.length <= naturalLayoutLimit) {
+    // The original overview appearance is appropriate at this bounded size.
+    for (let i = 0; i < 180; i++) {
+      step(Math.pow(.001, i / 180));
+      if (i === 29) onPreview?.(nodes);
     }
   } else if (!local) {
     const ends=Uint32Array.from(edges.flatMap(({a,b})=>[a,b]));

@@ -7,8 +7,8 @@ const examples = ['访谈笔记', '访谈提纲.pdf'];
 
 // 整个模拟会话只存在这一页。概览、关联和模拟 App 共用一份可编辑数据。
 export function createMockFixture(mode) {
-  if(mode==='scale'||mode==='scale-cold'||mode==='medium'){
-    const count=mode==='medium'?3000:50_000;
+  if(mode==='scale'||mode==='scale-cold'||mode==='medium'||mode==='regular'){
+    const count=mode==='regular'?1500:mode==='medium'?3000:50_000;
     const nodes=Array.from({length:count},(_,i)=>({title:'资产 '+String(i+1).padStart(5,'0'),excerpt:'本地容量模拟'}));
     const assets=new Map(nodes.map((node,i)=>{
       const assetId=(mode==='scale-cold'?'10000000':'00000000')+'-0000-4000-8000-'+String(i+1).padStart(12,'0');
@@ -19,7 +19,7 @@ export function createMockFixture(mode) {
       neighbors[i].push(j);
       neighbors[j].push(i);
     }
-    if(mode==='medium'){
+    if(mode==='medium'||mode==='regular'){
       // Vary component sizes and degrees, including solitary nodes.
       for(let start=0;start<count;){
         const size=Math.min(count-start,1+((start*13+23)%41));

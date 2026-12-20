@@ -316,14 +316,14 @@ export function createLargeCanvas(canvas,topology,events,{camera,metadata,onLabe
         if(disposed)return;
         data.links??=links;
         if(!cached)includeNeighbors(data,ends,priorities);
-        if(!data.initial){topology.layout=data;worker.terminate();worker=null;if(import.meta.env.DEV)globalThis.console.info('Graph layout ready '+JSON.stringify({count,edgeCount,ms:performance.now()-started,heapMiB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):undefined}));}
+        if(!data.initial){topology.layout=data;delete topology.seed;worker.terminate();worker=null;if(import.meta.env.DEV)globalThis.console.info('Graph layout ready '+JSON.stringify({count,edgeCount,ms:performance.now()-started,heapMiB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):undefined}));}
         setPositions(data,!data.initial&&!cached);
       };
       worker.onerror=()=>onUnavailable?.();
       const copy=ends.slice();
       const transfer=[copy.buffer];
-      if(seed)transfer.push(seed.buffer);
-      if(cached)transfer.push(cached.levels.buffer);
+      // Keep a refresh seed usable if navigation terminates this worker before it finishes.
+      if(cached)transfer.push(seed.buffer,cached.levels.buffer);
       worker.postMessage({count,ends:copy,seed,cachedLevels:cached?.levels},transfer);
     }).catch(()=>onUnavailable?.());
   }
