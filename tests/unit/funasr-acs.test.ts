@@ -162,6 +162,36 @@ describe('ACS FunASR compute', () => {
     }
   });
 
+  it('injects each GPU candidate inference profile and fences a changed profile', async () => {
+    const cluster = new FakeCluster();
+    const candidates = [
+      { model: 'T4', zone: 'cn-beijing-h', driver: '580.95.05-open',
+        inference: { workers: 1, cpuThreads: 4 } },
+      { model: 'L20', zone: 'cn-beijing-l', driver: '580.95.05-open',
+        resources: { cpu: 8, memoryGiB: 32 }, inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 16 } },
+    ];
+    const configured = (value: unknown) => defaultAcsOptions({
+      FUNASR_COMPUTE_GPU_WORKERS: '2',
+      FUNASR_COMPUTE_CANDIDATES_JSON: JSON.stringify(value),
+    });
+    const id = 'asr:profiled-gpu-workers';
+    await new AcsFunAsrCompute(configured(candidates), cluster.request).start(id);
+    const jobs = cluster.jobSubmissions();
+    expect(jobs).toHaveLength(2);
+    expect(jobs[0]!.body).toMatchObject({ spec: { template: { spec: { containers: [{
+      env: expect.arrayContaining([{ name: 'GPU_WORKERS', value: '1' }, { name: 'CPU_THREADS', value: '4' }]),
+    }] } } } });
+    expect(jobs[1]!.body).toMatchObject({ spec: { template: { spec: { containers: [{
+      resources: { requests: { cpu: '8', memory: '32Gi', 'nvidia.com/gpu': '1' } },
+      env: expect.arrayContaining([{ name: 'GPU_WORKERS', value: '2' }, { name: 'CPU_THREADS', value: '4' },
+        { name: 'GPU_NANO_BATCH_SIZE', value: '16' }]),
+    }] } } } });
+    await expect(new AcsFunAsrCompute(configured(candidates), cluster.request).start(id)).resolves.toBeUndefined();
+    const changed = [candidates[0], { ...candidates[1], inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 8 } }];
+    await expect(new AcsFunAsrCompute(configured(changed), cluster.request).start(id))
+      .rejects.toThrow('FUNASR_COMPUTE_CONFIGURATION_CHANGED');
+  });
+
   it('starts all seven hardware combinations as BestEffort in parallel', async () => {
     const config = defaultAcsOptions();
     expect(config.candidates).toHaveLength(14);

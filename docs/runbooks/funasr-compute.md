@@ -177,11 +177,25 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，使用测试环境的 FunASR 专用 ACK CPU 池。 |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批等待 Pod 调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限。 |
-| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
+| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）和实测 `inference`（`workers` 1–2、`cpuThreads`、可选 `nanoBatchSize` 1–32）。每路 CPU 线程乘实例数不得超过主机核数。配置了候选推理参数时覆盖全局 GPU 实例数，实际接单容量以 `/readyz` 为准。同一机型、可用区和主机规格算一个候选，最多 10 个。两档算力可分别指定参数，缺少专属配置时复用另一档。 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 旧申请的每批并行候选数，默认 3，支持 1–8。新申请每批并行尝试名单中的所有候选。 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
+
+### GPU 代表规格基准
+
+2026-12-21 在代表性显存档位比较同一组 300 秒混合公开音频，得到以下候选配置。表中的吞吐为整张卡每秒处理的音频秒数，包含异步提交、结果领取和 ACK。
+
+| GPU / 标称显存 | 主机 vCPU / 主存 | 推理实例 | 每实例 CPU 线程 | Nano 合批 | 实测吞吐 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| T4 / 16 GB | 8 / 32 GiB | 2 | 4 | 16 | 32.8 |
+| A10 / 24 GB | 6 / 24 GiB | 2 | 3 | 16 | 65.1 |
+| L20 / 48 GB | 6 / 24 GiB | 2 | 3 | 16 | 105.6 |
+
+T4 的合批比较使用 ECI 真机，A10 和 L20 使用 ACS。单卡 GPU 推理实例数继续限制为 1–2。增加到 3 个或更多实例的对照测试显示吞吐下降、显存峰值上升。6 核主机与相同卡型的 8 核主机在合批 16 时的吞吐差异约 0–2%。对于暂时未获得库存的 32 GB 档 G59，可从 A10 的 6 核、24 GiB 主存、2 实例、3 线程、合批 16 推算初始候选，实际可用容量和吞吐由该卡的就绪回执和运行数据确认。
+
+16 GB 档的长录音处理与结果交付需要更保守的时间估计。GPU 对 600 秒以内的音频仍按每秒处理约 15 秒音频估算，超过 600 秒按约 10 秒估算，同时保留既有的交付余量。该估算用于弹性扩容预测与剩余实例寿命判断。单任务实际执行期限由 Worker 的 `FUNASR_TASK_TIMEOUT_MS` 配置。
 
 ### ACS GPU 优先，ACK CPU 接管
 

@@ -31,6 +31,7 @@ export interface AcsGpuCandidate {
   driver: string;
   qos?: 'default' | 'best-effort';
   resources?: { cpu: number; memoryGiB: number };
+  inference?: { workers: number; cpuThreads: number; nanoBatchSize?: number };
 }
 
 export const defaultAcsGpuHostResources = { cpu: 4, memoryGiB: 15 } as const;
