@@ -7,6 +7,7 @@ import type { JevClient } from '../../lib/jev/index.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskMetrics } from '../../plugins/metrics.js';
 import { createConfiguredJevClient } from '../jev/service.js';
 import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from '../tasks/periodic.js';
+import { RuntimeSettings, currentRuntimeConfig } from '../runtime-settings/service.js';
 import { createGraphReviewer } from './jev-selector.js';
 import { graphGenerator } from './matcher.js';
 import type { GraphVectorIndex } from './vector-index.js';
@@ -25,7 +26,8 @@ export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: Fasti
     logger.warn({event: 'asset_graph.jev_not_configured', reason: 'JEV_NOT_CONFIGURED'}, 'Graph receipts remain pending until Jev is configured');
     return;
   }
-  const concurrency = config.assetGraphConcurrency;
+  let concurrency = config.assetGraphConcurrency;
+  const settings = new RuntimeSettings(pool, config);
   const redis = new Redis(config.redisQueueUrl, { maxRetriesPerRequest: null, connectTimeout: 1500 });
   const control = queueControlConnection(config.redisQueueUrl);
   const generate = graphGenerator(config, logger);
@@ -84,8 +86,13 @@ export function startGraphWorker(pool: pg.Pool, config: AppConfig, logger: Fasti
   const configure = async () => {
     // Avoid waiting forever for an initial Redis connection during drain.
     assertQueueControlReady(control);
-    if (await queue.getGlobalConcurrency() !== concurrency) await queue.setGlobalConcurrency(concurrency);
+    const nextConcurrency = await settings.run(async () => currentRuntimeConfig()?.assetGraphConcurrency ?? config.assetGraphConcurrency);
     if (draining) return;
+    if (await queue.getGlobalConcurrency() !== nextConcurrency) await queue.setGlobalConcurrency(nextConcurrency);
+    if (draining) return;
+    concurrency = nextConcurrency;
+    worker.concurrency = concurrency;
+    observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(queueName, concurrency));
     // Retire the second fixed wakeup from the previous implementation.
     if (await queue.getJobScheduler('b')) await queue.removeJobScheduler('b');
     if (draining) return;

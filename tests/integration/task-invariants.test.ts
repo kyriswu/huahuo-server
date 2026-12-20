@@ -136,6 +136,8 @@ async function graphAsset(userId:string,cursor:number,body:string){
 it('periodic registrations recover when Redis loses them, while owner processes remain alive',async()=>{
   const graph=new Queue('asset-graph',{connection:publisher.connection,prefix:env.REDIS_KEY_PREFIX});
   const maintenance=publisher.queues.get('maintenance')!;
+  const key='tasks.concurrency.assetGraph';
+  const {rows:[previous]}=await root.query('SELECT "values" ? $1 AS present,"values"->$1 AS value FROM runtime_configuration WHERE singleton=true',[key]);
   const proc=await start('scheduler');
   try{
     const w=await start('worker');
@@ -148,16 +150,21 @@ it('periodic registrations recover when Redis loses them, while owner processes 
       await vi.waitFor(async()=>expect(await control()).toBe('superseded'),{timeout:7500});
       expect(await graph.removeJobScheduler('a')).toBe(true);
       expect(await maintenance.removeJobScheduler('link-provider-health')).toBe(true);
+      await root.query('UPDATE runtime_configuration SET "values"=jsonb_set("values",ARRAY[$1],to_jsonb($2::int)),revision=revision+1 WHERE singleton=true',[key,4]);
       await sleep(550);
       const next=await graphEvent();
       const ordinary=await create();
       await sleep(16500);
-      const observed={counts:await counts(),graph:await next(),scheduler:await proc.ready(),worker:await w.ready(),
+      const observed={counts:await counts(),concurrency:await graph.getGlobalConcurrency(),graph:await next(),scheduler:await proc.ready(),worker:await w.ready(),
         ordinary:(await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[ordinary.id])).rows[0].status};
 
-      expect(observed).toMatchObject({counts:[1,1],graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
+      expect(observed).toMatchObject({counts:[1,1],concurrency:4,graph:'superseded',ordinary:'sent',scheduler:200,worker:200});
     }finally{await w.stop();}
-  }finally{await proc.stop();await graph.close();}
+  }finally{
+    await proc.stop();await graph.close();
+    if(previous.present)await root.query('UPDATE runtime_configuration SET "values"=jsonb_set("values",ARRAY[$1],$2::jsonb),revision=revision+1 WHERE singleton=true',[key,JSON.stringify(previous.value)]);
+    else await root.query('UPDATE runtime_configuration SET "values"="values"-$1,revision=revision+1 WHERE singleton=true',[key]);
+  }
 },57000);
 it('worker paused by SIGUSR2 must not claim a new graph event',async()=>{
   const w=await start('worker');

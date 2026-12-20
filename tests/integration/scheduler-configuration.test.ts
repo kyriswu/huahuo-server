@@ -172,7 +172,7 @@ it('wires runtime snapshots and configuration-error recovery into the actual Sch
   // The runner supplies isolated dependency URLs; never inherit model/cloud secrets.
   const childEnv: NodeJS.ProcessEnv = {};
   for (const key of ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'TZ', 'VOLTA_HOME']) if (process.env[key]) childEnv[key] = process.env[key];
-  Object.assign(childEnv, env, { DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, HOST: '127.0.0.1', PORT: String(port), SCHEDULER_INTERVAL_MS: '100' });
+  Object.assign(childEnv, env, { DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL, HOST: '127.0.0.1', PORT: String(port), SCHEDULER_INTERVAL_MS: '4000' });
   const child = spawn(process.execPath, ['--import', 'tsx', 'src/entrypoints/scheduler.ts'], { env: childEnv, stdio: 'ignore' });
   const exited = new Promise<number | null>((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
   try {
@@ -186,9 +186,14 @@ it('wires runtime snapshots and configuration-error recovery into the actual Sch
     expect(readiness.status).toBe(503); await readiness.body?.cancel();
     const outbox = async () => (await root.query('SELECT status,attempts FROM task_outbox WHERE task_id=$1', [id])).rows[0];
     expect(await outbox()).toMatchObject({ status: 'pending', attempts: 0 });
-    await policy({ 'tasks.maxAttempts': 8 });
+    await policy({ 'tasks.maxAttempts': 8, 'tasks.schedulerIntervalMs': 100 });
     await until(async () => (await outbox()).status === 'sent', child);
     expect(await outbox()).toMatchObject({ status: 'sent', attempts: 1 });
+    const next = await pendingTask();
+    // The next scan uses the valid runtime interval instead of the 4 s deployment fallback.
+    await vi.waitFor(async () => {
+      expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[next])).rows[0]?.status).toBe('sent');
+    }, { timeout: 2500, interval: 50 });
   } finally {
     child.kill('SIGTERM');
     const timer = setTimeout(() => child.kill('SIGKILL'), 5000);

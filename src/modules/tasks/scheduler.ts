@@ -6,6 +6,7 @@ import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type ExpiredTas
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
 import { abandonRunningAttemptSql } from './lifecycle.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
+import { DISPATCH_BATCH_SIZE, MAX_EXTRA_DELIVERIES, EXTRA_DISPATCH_BUDGET_MS } from './task-policy.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 type ClaimedDelivery = Delivery & { wait_seconds: number };
 export interface TaskPublisher {publish(delivery:Delivery):Promise<void>;}
@@ -13,9 +14,6 @@ export interface RecoveryFailure {taskId:string;code:string;}
 interface QueueBacklog<Queue extends string = QueueName> {queue:Queue;pendingCount:number;oldestWaitingSeconds:number;}
 interface Backlog {count:number;dueCount:number;oldestDueSeconds:number;queues:QueueBacklog[];}
 const RECOVERY_PAGE_SIZE = 50;
-const DISPATCH_BATCH_SIZE = 20;
-const MAX_EXTRA_DELIVERIES = 3 * DISPATCH_BATCH_SIZE;
-const EXTRA_DISPATCH_BUDGET_MS = 1000;
 
 export class TaskScheduler {
  private repairAfter?:{id:string;created:string};

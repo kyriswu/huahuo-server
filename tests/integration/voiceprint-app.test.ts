@@ -550,6 +550,51 @@ it('voiceprint shares the 4:1 dispatch order across Worker leases and drains a l
   }
 }, 12_000);
 
+it('raises and lowers the voiceprint dispatch ceiling without interrupting claimed tasks',async()=>{
+  await workers.close();
+  const userId=await insertFixtureUser(root);
+  const ids=Array.from({length:3},()=>randomUUID());
+  const {rows:[cursor]}=await root.query('SELECT enrollments_since_match,inflight_limit,resume_after,probe_after FROM voiceprint_dispatch WHERE id=true');
+  await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now() WHERE id=true");
+  for(const [index,id] of ids.entries())await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
+    VALUES($1,$2,'voiceprint.enroll','voiceprint','queued','concurrency-fixture',$1::uuid::text,now()-interval '1 minute'+$3*interval '1 second')`,[id,userId,index]);
+  const engine=createTestTaskEngine(workerPool),started:string[]=[];
+  const releases=new Map<string,()=>void>();
+  const report=vi.fn();
+  const dispatch=new VoiceprintDispatch(engine,randomUUID(),1,4,async attempt=>{
+    const id=attempt.task.id;
+    started.push(id);
+    await new Promise<void>(resolve=>releases.set(id,resolve));
+    await engine.finish(attempt,'dispatch-fixture',0);
+  },report,{enroll:true,match:true});
+  try{
+    await vi.waitFor(()=>expect(started).toEqual(ids.slice(0,1)),{timeout:3000});
+    dispatch.updateConcurrency(2);
+    // The second slot becomes available while the first task is still held.
+    await vi.waitFor(()=>expect(started).toEqual(ids.slice(0,2)),{timeout:3000});
+    dispatch.updateConcurrency(1);
+    releases.get(ids[0]!)!();
+    await vi.waitFor(async()=>expect((await root.query('SELECT state FROM tasks WHERE id=$1',[ids[0]])).rows[0].state).toBe('succeeded'));
+    await new Promise(resolve=>setTimeout(resolve,400));
+    expect(started).toEqual(ids.slice(0,2));
+    releases.get(ids[1]!)!();
+    await vi.waitFor(()=>expect(started).toEqual(ids),{timeout:3000});
+    releases.get(ids[2]!)!();
+    await vi.waitFor(async()=>expect((await root.query("SELECT count(*)::int n FROM tasks WHERE id=ANY($1) AND state='succeeded'",[ids])).rows[0].n).toBe(3));
+    expect(report).not.toHaveBeenCalled();
+  }finally{
+    dispatch.stop();
+    for(const release of releases.values())release();
+    await dispatch.close();
+    await transaction(root,async tx=>{
+      for(const table of ['task_attempts','task_events','task_results','task_outbox'])await tx.query(`DELETE FROM ${table} WHERE task_id=ANY($1::uuid[])`,[ids]);
+      await tx.query('DELETE FROM tasks WHERE id=ANY($1::uuid[])',[ids]);
+      await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1,inflight_limit=$2,resume_after=$3,probe_after=$4 WHERE id=true',
+        [cursor!.enrollments_since_match,cursor!.inflight_limit,cursor!.resume_after,cursor!.probe_after]);
+    });
+  }
+},15000);
+
 it.each(['before','after'] as const)('drains claims across the voiceprint cursor lock (%s claim)',async mode=>{
   await workers.close();
   const userId=await insertFixtureUser(root),id=randomUUID();

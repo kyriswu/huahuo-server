@@ -2,7 +2,9 @@ import {describe,it,expect,vi} from 'vitest';
 import type pg from 'pg';
 import {config} from '../helpers.js';
 import {gpuState} from '../../src/modules/funasr/gpu-status.js';
-import {defaults,settings,validateValues,applyValues,rejectSecrets} from '../../src/modules/runtime-settings/registry.js';
+import {defaults,settings,validateValues,applyValues,rejectSecrets,
+ GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY} from '../../src/modules/runtime-settings/registry.js';
+import {loadVoiceprintConfig} from '../../src/config/voiceprint.js';
 import {extractionConfig} from '../support/extraction-config.js';
 import {documentAckNode,nodeConfig,nodeDocumentConfig,nodeFromRow,type ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
@@ -13,6 +15,19 @@ import {indexKeywordChunks} from '../../src/lib/search-index/keyword-indexing.js
 
 const node:ProcessingNode={id:'11111111-1111-4111-8111-111111111111',name:'GPU node',capabilities:['document'],resourceClass:'gpu',mode:'ecs',regionId:'cn-beijing',instanceId:'i-unit12345678',privateIp:'172.18.102.103',baseUrl:'http://172.18.102.103:8000',healthPath:'/health',tokenEnv:null,concurrency:1,idleSeconds:60,startupSeconds:600,queueSeconds:3600,revision:1};
 describe('typed runtime registry (no database/cloud)',()=>{
+ it('inherits deployed concurrency until an explicit bounded Admin override is saved',()=>{
+  const voiceprint=loadVoiceprintConfig({VOICEPRINT_BASE_URL:'http://voiceprint.test',VOICEPRINT_API_TOKEN:'fixture-token',
+   VOICEPRINT_THRESHOLD:'0.5',VOICEPRINT_MARGIN:'0.1',VOICEPRINT_DISPATCH_CONCURRENCY:'1',
+   ZILLIZ_ENDPOINT:'https://milvus.test',ZILLIZ_TOKEN:'fixture-token'})!;
+  const base={...config('worker'),assetGraphConcurrency:7,schedulerIntervalMs:700,voiceprint};
+  expect(applyValues(base,{},1)).toMatchObject({assetGraphConcurrency:7,schedulerIntervalMs:700,voiceprint:{dispatchConcurrency:1}});
+  const overrides={[GRAPH_CONCURRENCY_KEY]:4,[VOICEPRINT_CONCURRENCY_KEY]:2,[SCHEDULER_INTERVAL_KEY]:300};
+  expect(applyValues(base,overrides,2)).toMatchObject({assetGraphConcurrency:4,schedulerIntervalMs:300,voiceprint:{dispatchConcurrency:2}});
+  expect(applyValues(base,{[GRAPH_CONCURRENCY_KEY]:null,[VOICEPRINT_CONCURRENCY_KEY]:null,[SCHEDULER_INTERVAL_KEY]:null},3))
+   .toMatchObject({assetGraphConcurrency:7,schedulerIntervalMs:700,voiceprint:{dispatchConcurrency:1}});
+  for(const values of [{[GRAPH_CONCURRENCY_KEY]:501},{[VOICEPRINT_CONCURRENCY_KEY]:0},{[SCHEDULER_INTERVAL_KEY]:99},
+   {[SCHEDULER_INTERVAL_KEY]:'300'},{'tasks.concurrency.indexing':null}])expect(()=>validateValues(values,base)).toThrow('CONFIGURATION_INVALID');
+ });
  it('uses a stable ACK document endpoint identity, checks /ready, and rejects external origins',()=>{
   const env={APP_ENV:'test',PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c0123456789',PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np0123456789',
