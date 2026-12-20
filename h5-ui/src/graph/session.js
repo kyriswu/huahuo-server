@@ -33,8 +33,11 @@ export function createGraphSession(api, bridge, ui) {
       if(task!==topologyRequest)return;
       if(import.meta.env.DEV)globalThis.console.info('Graph topology ready '+JSON.stringify({nodes:topology.ids.length,edges:topology.priorities.length,ms:globalThis.performance.now()-started}));
       reuseGraphLayout(topology,previous);
-      const metadata=new Map(page.nodes.map(node=>[node.assetId,node]));
-      const full={...page,topology,metadata};
+      // A deletion can land between the overview and the panorama.
+      const indexes=new Map(topology.ids.map((id,index)=>[id,index]));
+      const nodes=page.nodes.filter(node=>indexes.has(node.assetId));
+      const metadata=new Map(nodes.map(node=>[node.assetId,node]));
+      const full={...page,nodes,topology,metadata,indexes};
       if(current?.page===page&&!current.focusAssetId){
         const saved=ui.snapshot();
         present(full,null,current.cursor,saved?.camera?.large?saved:(camera?.camera?.large?camera:saved));

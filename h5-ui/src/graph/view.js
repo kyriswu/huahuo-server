@@ -3,7 +3,7 @@ import template from './component.html?raw';
 import { buildGraph } from './model.js';
 import { createCanvas } from './canvas.js';
 import { createOverviewLayout } from './layout.js';
-import { createLargeCanvas } from './large-canvas.js';
+import { createLargeCanvas, prepareLayout } from './large-canvas.js';
 
 const { document, clearTimeout, setTimeout } = globalThis;
 
@@ -53,6 +53,7 @@ export function createAssetGraphView(container, {
   const controls = [header, element('stage'), element('selection'), footer];
   const openLabel = appNavigation ? '打开原件' : onAssetOpen ? '打开资产' : '查看详情';
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
+  let cancelLayout;
   let tooltipTimer, noticeTimer, destroyed = false;
   let largeTopology=null,metadata=null,assetIndex=null,metadataRequest=null,searchRequest=null,searchTimer=null;
   let pending=new Set();
@@ -208,22 +209,26 @@ export function createAssetGraphView(container, {
     return { camera: view?.snapshot(), selectedId: largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId };
   }
 
-  function reset(hasGraph, local = false) {
+  function reset(hasGraph, local = false, keepSearch = false) {
     view?.destroy();
     view = null;
-    metadataRequest?.abort();searchRequest?.abort();clearTimeout(searchTimer);
+    metadataRequest?.abort();
     largeTopology=metadata=assetIndex=metadataRequest=null;pending=new Set();
     nodes = [];
     center = null;
     select(null);
     notice();
-    closeDialog(finder);
+    if (!keepSearch) {
+      searchRequest?.abort();
+      clearTimeout(searchTimer);
+      closeDialog(finder);
+      query.value = '';
+      results.replaceChildren();
+      element('matches').textContent = '';
+    }
     closeDialog(sheet);
     clearTimeout(tooltipTimer);
-    query.value = '';
-    results.replaceChildren();
     details.replaceChildren();
-    element('matches').textContent = '';
     element('scope').textContent = '概览';
     element('stats').textContent = '';
     element('legend').hidden = true;
@@ -240,6 +245,8 @@ export function createAssetGraphView(container, {
 
   function error(message, action, label = '重试') {
     if (destroyed) return;
+    cancelLayout?.();
+    cancelLayout=null;
     cachedLayout = null;
     reset(false);
     element('message').textContent = message;
@@ -250,24 +257,38 @@ export function createAssetGraphView(container, {
 
   function present(page, focusAssetId = null, saved) {
     if (destroyed) return;
+    cancelLayout?.();
+    cancelLayout=null;
     if(page.topology?.ids.length){
       const topology=page.topology;
-      reset(true);
-      largeTopology=topology;
-      metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
-      assetIndex=new Map(topology.ids.map((id,index)=>[id,index]));
-      metadataRequest=new globalThis.AbortController();
-      element('scope').textContent='概览';
-      element('legend').hidden=!topology.priorities.includes(1);
-      element('partial').hidden=true;more.hidden=true;
-      query.placeholder='搜索全部资产标题';
-      view=createLargeCanvas(canvas,topology,events,{camera:saved?.camera,metadata,
-        onLabels:ids=>void fetchMetadata(ids),onUnavailable:()=>{
-          if(largeTopology===topology)present({...page,topology:null},null);
-        }});
-      if(!view){present({...page,topology:null},null);return;}
-      const id=assetIndex.get(saved?.selectedId);
-      if(id!==undefined)select(id,!saved?.camera?.large);
+      const indexes=page.indexes??new Map(topology.ids.map((id,index)=>[id,index]));
+      // Keep only the current authorized page while the worker prepares the panorama.
+      const local=()=>present({...page,topology:null,
+        nodes:page.nodes.filter(node=>indexes.has(node.assetId))},null,saved);
+      const samePage=center===null&&!largeTopology&&nodes.length===page.nodes.length&&
+        nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId));
+      function show(layout){
+        if(largeTopology===topology){view.setPositions(layout);return;}
+        const restore=samePage&&!saved?.camera?.large?snapshot():saved;
+        reset(true,false,samePage&&finder.open);
+        largeTopology=topology;
+        metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
+        assetIndex=indexes;
+        metadataRequest=new globalThis.AbortController();
+        element('legend').hidden=!topology.priorities.includes(1);
+        element('partial').hidden=true;more.hidden=true;
+        query.placeholder='搜索全部资产标题';
+        view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
+          onLabels:ids=>void fetchMetadata(ids),onUnavailable:local});
+        if(!view){local();return;}
+        const id=indexes.get(restore?.selectedId);
+        if(id!==undefined)select(id,!restore?.camera?.large);
+      }
+      if(topology.layout)show(topology.layout);
+      else{
+        if(!samePage)local();
+        cancelLayout=prepareLayout(topology,show,local);
+      }
       return;
     }
     if (!page.nodes.length) {
@@ -402,6 +423,7 @@ export function createAssetGraphView(container, {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    cancelLayout?.();
     resolveReady(false);
     clearTimeout(noticeTimer);
     clearTimeout(tooltipTimer);

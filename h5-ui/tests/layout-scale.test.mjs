@@ -1,7 +1,8 @@
 import {expect,it} from 'vitest';
 import {reuseGraphLayout} from '../src/graph/topology.js';
-import {adjacency,computeLayout} from '../src/graph/layout-core.js';
-import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,visibility} from '../src/graph/regions.js';
+import {adjacency,computeLayout,linkStrength} from '../src/graph/layout-core.js';
+import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,regionEdges,visibility} from '../src/graph/regions.js';
+import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
 
 it('lays out 50k assets and 300k real edges with finite coordinates and exact adjacency',()=>{
   const count=50_000,ends=new Uint32Array(count*12);
@@ -99,4 +100,67 @@ it('reuses a verified layout, keeping only overlapping coordinates after a chang
   const unrelated={ids:['c']};
   reuseGraphLayout(unrelated,previous);
   expect(unrelated.seed).toBeUndefined();
+});
+
+it('reuses only positions for surviving assets after a new login, deletion and insertion',()=>{
+  const old={owner:'account-a',key:'before',ids:['a','b','c']};
+  const xy=new Float32Array([20,30,40,50,60,70]),levels=new Uint8Array([5,6,7]);
+  const row=globalThis.structuredClone(layoutRecord(old,xy,levels));
+  expect(restorePositions(old,row)).toEqual({xy,levels});
+  const current={...old,key:'after',ids:['b','c','new']};
+  const partial=restorePositions(current,row);
+  expect([...partial.xy]).toEqual([40,50,60,70,NaN,NaN]);
+  expect(partial.levels).toBeUndefined();
+  const actual=computeLayout(3,new Uint32Array([1,2]),partial.xy);
+  expect([...actual.xy.slice(0,4)]).toEqual([40,50,60,70]);
+  expect(actual.xy.every(Number.isFinite)).toBe(true);
+  expect([...actual.offsets]).toEqual([0,0,1,2]);
+  expect(restorePositions({...old,owner:'account-b'},row)).toBeNull();
+  expect(restorePositions({...current,owner:null},row)).toBeNull();
+  expect(restorePositions({...current,ids:['d','e','f']},row)).toBeNull();
+  expect(restorePositions(current,{...row,version:0})).toBeNull();
+  row.xy[0]=Infinity;
+  expect(restorePositions(old,row)).toBeNull();
+});
+
+it('inserts three assets into a graph of 15k without a full simulation or moving older assets',()=>{
+  const count=15_003,seed=new Float32Array(count*2).fill(NaN);
+  for(let i=0;i<30000;i++)seed[i]=i;
+  const ends=new Uint32Array([0,15000,0,15001,0,15002]);
+  const {xy}=computeLayout(count,ends,seed,()=>{throw Error('unexpected full simulation')});
+  expect(xy.subarray(0,30000).every((x,i)=>x===i)).toBe(true);
+  expect(xy.every(Number.isFinite)).toBe(true);
+  expect(new Set(xy.slice(-6)).size).toBe(6);
+  expect(linkStrength(1)).toBeLessThan(linkStrength(2));
+  expect(linkStrength(2)).toBe(linkStrength(3));
+});
+
+it('gives small and sparse views all direct links, bringing back deep links up close',()=>{
+  const topology={ends:new Uint32Array([0,1,0,2,2,3]),priorities:new Uint8Array([2,1,3])};
+  const layout={...adjacency(4,topology.ends),levels:new Uint8Array(4).fill(12),xy:new Float32Array(8)};
+  const visible=(level,selected=null,ids=[0,1,2,3])=>regionEdges(ids,topology,layout,level,200000,selected);
+  expect(visible(10)).toEqual([0,2]);
+  expect(visible(6)).toEqual([0,2,1]);
+  expect(visible(10,0)).toContain(1);
+  expect(visible(6,null,[1,2,3])).toEqual([2]);
+  expect(visible(10,null,[1])).toEqual([]);
+});
+
+it('reserves selected links while bounding dense hubs and varying the budget with viewport size',()=>{
+  const ids=Array.from({length:601},(_,i)=>i);
+  const ends=Uint32Array.from(ids.slice(1).flatMap(i=>[0,i,i,i%600+1]));
+  const priorities=Uint8Array.from({length:1200},(_,i)=>i%8===0?1:2);
+  const layout={...adjacency(ids.length,ends),levels:new Uint8Array(ids.length).fill(11),xy:new Float32Array(ids.length*2)};
+  const sample=(level,area,selected=null)=>regionEdges(ids,{ends,priorities},layout,level,area,selected);
+  const far=sample(10,216000);
+  expect(far.length).toBeLessThanOrEqual(100);
+  expect(far.length).toBeLessThan(sample(10,432000).length);
+  expect(far.length).toBeLessThan(sample(7,216000).length);
+  expect(sample(6,216000).length).toBeLessThan(sample(7,216000).length);
+  expect(new Set(far).size).toBe(far.length);
+  expect(far.every(e=>priorities[e]!==1)).toBe(true);
+  expect(far.filter(e=>ends[2*e]===0).length).toBeLessThanOrEqual(2);
+  const focused=sample(10,216000,0).filter(e=>ends[2*e]===0);
+  expect(focused.length).toBe(20);
+  expect(focused.filter(e=>priorities[e]===1)).toHaveLength(2);
 });

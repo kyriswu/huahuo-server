@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261220-graph-natural-layout",
-  "baseRevision": "022ab74b246eefcca41cb0e94d414c94f70f3563",
+  "id": "20261220-graph-adaptive-density",
+  "baseRevision": "72b5c75fb1c646143034b4856673df7aa4c023c7",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 H5 力导向布局、渐进渲染和浏览器布局缓存。"
+      "reason": "仅调整 H5 首屏交接、力导向布局、视野内点线和文字密度以及浏览器布局缓存。"
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 恢复自然圆形力导向，较大图使用空间近似，逐级显示可见节点和关系；复用相同拓扑的布局。",
-    "steps": "仅滚动 H5，复用当前 API 与其余角色。核对健康、鉴权、圆形首屏、节点大小和缩放，以及 test 并发读取。",
+    "impact": "H5 保留自然圆形力导向与真实关系；按可见密度逐步显示点线和标题，保留局部图直到全景可绘制，并复用同账号的有效坐标。",
+    "steps": "仅滚动 H5，复用当前 API 与其余角色。核对健康、鉴权、实际 H5 版本、圆形首屏、节点大小和双指缩放。",
     "recovery": "H5 可兼容当前已部署 API；失败后核对实际 H5 镜像并按现有流程修复。"
   },
   "smoke": "authenticated"
