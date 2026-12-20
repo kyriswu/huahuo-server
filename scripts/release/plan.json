@@ -1,46 +1,22 @@
 {
   "version": 1,
-  "id": "20261221-compute-profiles",
-  "baseRevision": "440f29db340b44d1fe76cd70238408c49d5923d7",
+  "id": "20261221-doc-ack-capacity-reconcile",
+  "baseRevision": "cf5123f24a09730dfab3263fbc9b59918009bae2",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "计算节点参数和候选推理配置沿用现有运行配置、任务归属、结果回执及调度容量字段。"
+      "reason": "复用既有 Redis 配置签名、控制锁及任务回执。Worker 启动时只对已排空的 ACK 文档端点安全同步部署容量。"
     }
   },
   "configuration": {
-    "mode": "candidate",
-    "changes": [
-      {
-        "key": "PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY",
-        "operation": "change",
-        "roles": [
-          "worker",
-          "scheduler",
-          "api-server",
-          "admin"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      "src/config/document-ack.ts",
-      "src/config/funasr.ts",
-      "src/integrations/funasr-compute/config.ts",
-      "deploy/k8s/config/common.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "deploy/k8s/docling-cpu.yaml"
-    ],
-    "verifyFile": "scripts/release/changes/20261221-compute-profiles/verify-config.mjs"
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -54,10 +30,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
-    "impact": "Docling 测试 ACK 池同时活动文档额度按 4 路每节点配置。FunASR ACS 候选支持经实测的 GPU 实例数、主机 CPU 线程和 Nano 合批参数，长录音调度估算覆盖较慢的显存档位。旧配置的解析及候选指纹兼容，实际接单容量仍由就绪探测回传。",
-    "steps": "确认文档节点池归零及在途任务结算，更新 Docling StatefulSet 并准备共享测试容量配置。按 Worker、Scheduler、API、Admin 原发布流程滚动，通过配置、数据库和认证冒烟。待旧 Worker 退出后，排空 ACS 分配并通过现有测试 Deployment 配置入口应用实际验收的候选 JSON 与固定镜像摘要，按最长录音实测核对任务期限，复查实际 Pod 就绪额度、异步任务结果及回收。",
-    "recovery": "保持现有任务表与回执不变。若配置验收失败，在相应池为空且任务已结算时恢复发布前的共享容量、Docling 模板与 Worker 的镜像摘要、候选 JSON 和任务期限配置。旧 Worker 退出后才应用新增候选字段。"
+    "mode": "automatic",
+    "impact": "Worker 启动时核对 ACK 文档端点的容量签名。容量调整只通过既有 Redis 空闲重配置操作完成，保留共享回执；存在未结算分配或非容量差异时保持协调保护。其它角色的调用协议和运行行为兼容。",
+    "steps": "确认上一轮文档解析及 ASR 测试请求已结算，按原测试发布流程仅滚动 Worker。核对 ACK 端点 4 路配置和既有 Redis 协调状态，确认新 Worker 启动、API 健康及资源回收。",
+    "recovery": "按既有发布流程回退 Worker 镜像。将来变更 ACK 并发时，先排空旧 Worker 和文档分配，同步服务额度及配置后再启动；保留任务去重回执。"
   },
   "smoke": "authenticated"
 }
