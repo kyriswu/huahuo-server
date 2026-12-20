@@ -11,6 +11,7 @@ import { constantEqual, mac, maskedPhone, normalizePhone, otpCode, token } from 
 import { loadEd25519Keys, publicJwks, signAccessToken, verifyAccessToken, type JwtSettings } from './jwt.js';
 import { DomainError, transaction, lock, audit, assertScope, type Scope, rateLimit, afterCommit } from './store.js';
 import type { BearerCache } from './bearer-cache.js';
+import { createDefaultContentAssets } from '../default-content-assets/provision.js';
 export type ClientType='app'|'web';
 export interface LoginInput { phone:string; smsRequestId:string; smsCode:string; clientType:ClientType; clientId:string; agreementAccepted:boolean; agreementVersion:string; privacyVersion:string; clientVersion:string; timeZone?:string; }
 export interface TokenPair { tokenType:'Bearer'; accessToken:string; refreshToken:string; accessTokenExpiresAt:string; expiresIn:number; rotated:boolean; }
@@ -105,6 +106,7 @@ export class IdentityService {
         await tx.query(`INSERT INTO user_sessions(id,user_id,client_id,client_type,access_jti,access_hash,access_expires_at,expires_at,last_seen_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())`,[sessionId,userId,input.clientId,input.clientType,accessJti,digest(pair.accessToken),pair.accessTokenExpiresAt,sessionExpiresAt]);
         await tx.query('INSERT INTO refresh_tokens(token_hash,session_id,expires_at,last_used_at) VALUES($1,$2,$3,now())',[digest(pair.refreshToken),sessionId,sessionExpiresAt]);
         await tx.query(`INSERT INTO user_agreement_acceptances(id,user_id,session_id,agreement_version,privacy_version,accepted_via) VALUES($1,$2,$3,$4,$5,$6)`,[randomUUID(),userId,sessionId,input.agreementVersion,input.privacyVersion,input.clientType]);
+        if(firstLogin)await createDefaultContentAssets(tx,userId);
         await audit(tx,{userId,sessionId,traceId},'auth.login',sessionId);
         const state=await status(tx,{userId,sessionId,traceId});
         return {...pair,...state,firstLogin};

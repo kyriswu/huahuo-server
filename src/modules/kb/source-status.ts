@@ -32,7 +32,7 @@ async function readSelectedSource(pool:Pick<pg.Client,'query'>, source:KbSourceS
   if((type==='content_asset')===Boolean(workspaceId))throw new DomainError(400,'KB_AUDIT_SCOPE_INVALID');
   const asset=type==='content_asset',file=type==='file';
   const sql=asset?`SELECT p.part_revision_id::text AS revision,
-    (a.state='active' AND owner.status='active' AND owner.deleted_at IS NULL) AS visible,
+    (a.state='active' AND NOT a.default_asset_unedited AND owner.status='active' AND owner.deleted_at IS NULL) AS visible,
     a.processing_status='ready' AS ready,a.processing_status='failed' AS failed,
     ${documentImportSql('a')} AS document_import,a.initial_outline_pending,a.processing_status,a.asset_kind,
     p.file_document_id,p.pending_file_document_id,

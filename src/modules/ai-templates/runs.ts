@@ -31,7 +31,7 @@ async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: str
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
   const { rows: [part] } = await tx.query<Pick<Source, 'content_markdown' | 'part_revision_id'>&{file_document_id:string|null}>(
     `SELECT CASE WHEN $2 THEN content_markdown ELSE '' END AS content_markdown, part_revision_id,file_document_id
-     FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'`, [contentAssetId, includeContent],
+     FROM content_asset_read_parts WHERE content_asset_id=$1 AND part='raw'`, [contentAssetId, includeContent],
   );
   if (!part) throw new DomainError(404, 'CONTENT_ASSET_PART_NOT_FOUND');
   if (includeContent && part.file_document_id) part.content_markdown=await filePartBody(tx,config,userId,part);

@@ -10,6 +10,7 @@ import type { AppConfig } from '../../config/config.js';
 import { storageFor, type ObjectMetadata, type StoragePort } from './port.js';
 import { RedisTemporaryUploads, type TemporaryUpload, type TemporaryUploadStore } from './temporary-uploads.js';
 import { findUploadedObject, validateUploadedObject, withUploadLock } from './upload-session.js';
+import { defaultAssetFileUrl } from '../default-content-assets/files.js';
 
 const uuid=(value:string)=>/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu.test(value);
 const dto=(r:Record<string,unknown>)=>({resourceId:String(r.resource_id),fileName:String(r.file_name),mimeType:String(r.mime_type),sizeBytes:Number(r.size_bytes),sha256:typeof r.sha256==='string'?r.sha256:null});
@@ -184,8 +185,8 @@ export class StorageService {
   const unique=[...new Set(ids)];
   if(unique.some(id=>!uuid(id))||unique.length>1000)throw new DomainError(400,'RESOURCE_IDS_INVALID');
   if(!unique.length)return [];
-  if(this.config.storageDriver!=='aliyun-oss'||!this.config.storageAliyunOss||!this.storage.signUrl)throw new DomainError(503,'DIRECT_READ_NOT_CONFIGURED');
-  const signUrl=this.storage.signUrl.bind(this.storage),bucket=this.config.storageAliyunOss.bucket;
+  const direct=this.config.storageDriver==='aliyun-oss' && this.config.storageAliyunOss && this.storage.signUrl;
+  const signUrl=direct ? this.storage.signUrl!.bind(this.storage) : undefined, bucket=direct ? this.config.storageAliyunOss!.bucket : null;
   const {rows,permanent}=await transaction(this.pool,async tx=>{
    if(claimedOnly){
     // Background jobs only need to read session state and never read temporary uploads.
@@ -193,14 +194,20 @@ export class StorageService {
       WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now()`,[scope.sessionId,scope.userId]);
     if(!session.rowCount)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
    }else await this.authorize(tx,scope,workspaceId);
-   const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version FROM resources r
-    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready' AND r.storage_driver='aliyun-oss' AND r.storage_bucket=$3
+   const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string;default_asset_file_id:string|null}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version,r.default_asset_file_id FROM resources r
+    WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready'
+      AND (r.storage_driver='postgres' OR (r.storage_driver='aliyun-oss' AND r.storage_bucket=$3))
       AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`,[unique,scope.userId,bucket])).rows;
    // A deleting/deleted resource must never become readable through an old Redis receipt.
    const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
    return {rows,permanent};
   },budget);
   budget?.signal.throwIfAborted();
+  if (!direct) {
+   // PG-backed default originals work even on an installation without OSS.
+   const defaults = new Set(rows.filter(row=>row.default_asset_file_id).map(row=>row.resource_id));
+   if (unique.some(id=>!defaults.has(id))) throw new DomainError(503,'DIRECT_READ_NOT_CONFIGURED');
+  }
   const registered=new Set(permanent);
   const reads=unique.filter(id=>!registered.has(id)).map(id=>this.uploads.get(id));
   const uploads=await (budget?drainWork(reads):Promise.all(reads));
@@ -220,14 +227,14 @@ export class StorageService {
    },budget);
    for(const row of bindings.rows)activeBindings.add(row.binding_id);
   }
-  for(const upload of pending.filter(item=>!item.bindingId || activeBindings.has(item.bindingId)))rows.push({resource_id:upload.id,mime_type:upload.mimeType,file_name:upload.fileName,size_bytes:upload.object!.bytes,object_key:upload.id,object_version:upload.object!.version});
+  for(const upload of pending.filter(item=>!item.bindingId || activeBindings.has(item.bindingId)))rows.push({resource_id:upload.id,mime_type:upload.mimeType,file_name:upload.fileName,size_bytes:upload.object!.bytes,object_key:upload.id,object_version:upload.object!.version,default_asset_file_id:null});
   const exp=Date.now()+15*60_000;
   budget?.signal.throwIfAborted();
   const signed=rows.map(async row=>{
    const sizeBytes=Number(row.size_bytes);
    // Outside OSS IMG's format and size limits, the client can still scale the signed original.
    const thumbnail=view==='thumbnail' && sizeBytes<=20*1024*1024 && /^image\/(?:jpeg|png|bmp|gif|webp|tiff|heic|avif)$/iu.test(row.mime_type);
-   const url=await signUrl(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
+   const url=row.default_asset_file_id ? defaultAssetFileUrl(this.config,row.resource_id,exp) : await signUrl!(row.object_key,900,{contentDisposition:`inline; filename="${row.file_name.replace(/[^A-Za-z0-9._-]/gu,'_')}"`,
     contentEncoding:'identity',version:row.object_version,...(thumbnail && {thumbnail:true})});
    return {resourceId:row.resource_id,url,mimeType:row.mime_type,fileName:row.file_name,sizeBytes,expiresAt:new Date(exp).toISOString()};
   });

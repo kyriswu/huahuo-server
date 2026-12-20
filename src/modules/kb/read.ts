@@ -58,7 +58,7 @@ export const documentJoins = `JOIN workspaces w ON w.id=b.workspace_id AND w.use
 export const visibleDocument = "((v.content_hash=b.source_revision AND v.status='SUCCEEDED') OR (j.content_hash=b.source_revision AND j.ingest_status='success'))";
 const maxAssetRecallIds = 256;
 const activeAssetJoin = `JOIN content_assets asset ON asset.content_asset_id=b.source_id AND asset.user_id=b.user_id
-  AND asset.state='active' AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})`;
+  AND asset.state='active' AND NOT asset.default_asset_unedited AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})`;
 const rawPartTable = "content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'";
 const rawRevisionJoin = ` JOIN ${rawPartTable} AND p.part_revision_id::text=b.source_revision`;
 export const assetJoins = `${activeAssetJoin} AND asset.processing_status='ready'${rawRevisionJoin}`;
@@ -91,7 +91,7 @@ const sharedFileAssetFrom=`FROM content_assets asset
   JOIN content_asset_parts p ON p.content_asset_id=asset.content_asset_id AND p.part='raw'
   JOIN file_documents d ON d.id=p.file_document_id AND d.user_id=asset.user_id
     AND d.content_sha256=p.content_sha256 AND d.summary_markdown IS NOT NULL`;
-const sharedFileAssetWhere=`asset.user_id=$1 AND asset.asset_kind='file' AND asset.state='active'
+const sharedFileAssetWhere=`asset.user_id=$1 AND asset.asset_kind='file' AND asset.state='active' AND NOT asset.default_asset_unedited
   AND asset.processing_status='ready' AND p.pending_file_document_id IS NULL
   AND ($2::text IS NULL OR asset.content_asset_id::text=$2)`;
 const fileRecallPageSize=128;
@@ -151,7 +151,7 @@ export async function listAssetRecallSources(pool: pg.Pool, scope: Scope, input:
     const filter = assetFilterSql(filters, values);
     budget.signal.throwIfAborted();
     const { rows } = await tx.query<{ id: string; kind:AssetKind }>(`SELECT asset.content_asset_id AS id,asset.asset_kind AS kind FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
+      WHERE asset.user_id=$1 AND asset.state='active' AND NOT asset.default_asset_unedited AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
       AND ($2::text IS NULL OR asset.content_asset_id::text=$2)
       ${filter} LIMIT $3`, values);
     if (rows.length > maxAssetRecallIds) return undefined;

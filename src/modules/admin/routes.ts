@@ -31,6 +31,7 @@ import {streamState} from '../../lib/state-stream.js';
 import { registerAsrLogAdminRoutes } from './asr-logs.js';
 import { registerDocumentParseLogAdminRoute } from './document-parse-logs.js';
 import { registerWorkloadPodAdminRoutes } from './workload-pods.js';
+import { DefaultAssetAdmin, registerDefaultAssetAdminRoutes } from '../default-content-assets/admin.js';
 declare module 'fastify' { interface FastifyRequest { adminScope?:AdminScope; } }
 export interface AdminRouteGuard {
  auth: (req: FastifyRequest) => Promise<void>;
@@ -60,6 +61,7 @@ export function registerAdminRoutes(
  const scope=(req:FastifyRequest)=>{if(!req.adminScope)throw new DomainError(401,'ADMIN_UNAUTHORIZED');return req.adminScope;};
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
+ registerDefaultAssetAdminRoutes(app,new DefaultAssetAdmin(tasks.pool),{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);

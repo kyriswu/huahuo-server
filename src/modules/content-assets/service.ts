@@ -67,6 +67,7 @@ interface OutlineSelection {
 
 interface ContentAssetRow extends ContentAssetStateRow {
  initial_outline_pending: boolean;
+ default_asset_unedited: boolean;
  selected_outline_run_id: string | null;
  folder_id: string | null;
  title: string;
@@ -181,7 +182,7 @@ export class ContentAssetService {
    [contentAsset.folder_id, scope.userId],
   )).rows[0];
   const savedParts = await tx.query<{part:string;part_revision_id:string;content_markdown:string;content_sha256:string;file_document_id:string|null}>(
-   'SELECT part,part_revision_id,content_markdown,content_sha256,file_document_id FROM content_asset_parts WHERE content_asset_id=$1 AND part=ANY($2::text[])', [contentAssetId,requestedParts],
+   'SELECT part,part_revision_id,content_markdown,content_sha256,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY($2::text[])', [contentAssetId,requestedParts],
   );
   for (const part of savedParts.rows) {
    if (part.file_document_id) part.content_markdown=await filePartBody(tx,this.config,scope.userId,part);
@@ -805,7 +806,7 @@ export class ContentAssetService {
     }
     if (input.folderId !== undefined) await this.assertActiveFolder(tx, scope.userId, input.folderId);
     const previous=(await tx.query<{part:string;part_revision_id:string;revision:number;content_markdown:string;file_document_id:string|null;pending_file_document_id:string|null}>(
-      'SELECT part,part_revision_id,revision,content_markdown,file_document_id,pending_file_document_id FROM content_asset_parts WHERE content_asset_id=$1',[id])).rows;
+      'SELECT part,part_revision_id,revision,content_markdown,file_document_id,pending_file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1',[id])).rows;
     for (const row of previous) if (row.file_document_id) row.content_markdown=await filePartBody(tx,this.config,scope.userId,row);
     if (selection) {
      if (previous.find(p => p.part === 'raw')?.part_revision_id !== selection.rawRevision)
@@ -860,8 +861,11 @@ export class ContentAssetService {
     const placementChanged = folderId !== asset.folder_id;
     if(!changed.length&&!refsChanged&&title===asset.title&&!placementChanged&&!supersedesAudio)return this.contentAssetDto(tx,scope,id);
     const v=Number(asset.content_asset_revision)+1,rid=randomUUID();
-    await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,updated_at=now() WHERE content_asset_id=$1',
-     [id,title,v,rid,etag(id,v),folderId,selectedRunId]);
+    // A real body edit or replacement of its original adopts the existing processing lifecycle.
+    const promoteDefault=asset.default_asset_unedited && (changed.length>0 || refsChanged);
+    if(promoteDefault && !changed.some(([part])=>part==='raw'))changed.push(['raw',complete.raw??'']);
+    await tx.query('UPDATE content_assets SET title=$2,content_asset_revision=$3,content_asset_revision_id=$4,etag=$5,folder_id=$6,selected_outline_run_id=$7,default_asset_unedited=CASE WHEN $8 THEN false ELSE default_asset_unedited END,updated_at=now() WHERE content_asset_id=$1',
+     [id,title,v,rid,etag(id,v),folderId,selectedRunId,promoteDefault]);
     for(const [part,text] of changed){
      const revision=Number(previous.find(p=>p.part===part)?.revision??0)+1,partRevisionId=randomUUID();
      if (part==='raw') rawRevision=partRevisionId;
@@ -870,7 +874,7 @@ export class ContentAssetService {
      await tx.query(`INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256,file_document_id)
        VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(content_asset_id,part) DO UPDATE SET part_revision_id=EXCLUDED.part_revision_id,
        revision=EXCLUDED.revision,content_markdown=EXCLUDED.content_markdown,content_sha256=EXCLUDED.content_sha256,
-       file_document_id=EXCLUDED.file_document_id,pending_file_document_id=NULL,updated_at=now()`,
+       file_document_id=EXCLUDED.file_document_id,pending_file_document_id=NULL,shared_default_version_id=NULL,updated_at=now()`,
        [partRevisionId,id,part,revision,document?'':text,sha(text),document?.id??null]);
      }
     const rawChanged=changed.some(([part])=>part==='raw');
@@ -909,11 +913,11 @@ export class ContentAssetService {
     }
     const receipt = await advanceContentCursor(tx,scope.userId,'content_asset',id,'updated',false,rid,v,asset.content_asset_revision_id,Number(asset.content_asset_revision));
     onWriteEvent?.(receipt.eventId);
-    if (selection && selection.runId !== asset.selected_outline_run_id && this.config?.assetGraphEnabled
+    if ((!asset.default_asset_unedited||promoteDefault) && selection && selection.runId !== asset.selected_outline_run_id && this.config?.assetGraphEnabled
       && acceptsGraphOutline(asset.asset_kind)) {
      await markGraphSource(tx,scope,receipt.eventId,{part:'outline',version:selection.runId});
     }
-    if(rawChanged||sharedBinding)await this.indexContentAsset(tx,scope,id);
+    if(rawChanged||sharedBinding||promoteDefault)await this.indexContentAsset(tx,scope,id);
     else if(this.config?.kb.contentAssetEnabled)await new ContentAssetIndexService(this.pool,this.config).scheduleMetadataRefresh(tx,scope,id);
     return this.contentAssetDto(tx,scope,id);
    },86400,this.receiptCodec(tx,scope.userId));
@@ -954,7 +958,7 @@ export class ContentAssetService {
    const asset = await this.findContentAsset(tx,scope,id,'FOR SHARE OF asset');
    if (!asset || asset.state !== 'active') throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
    const {rows:[row]} = await tx.query<{part_revision_id:string; content_markdown:string; content_sha256:string;file_document_id:string|null}>(
-    'SELECT part_revision_id, content_markdown, content_sha256,file_document_id FROM content_asset_parts WHERE content_asset_id=$1 AND part=$2',
+    'SELECT part_revision_id, content_markdown, content_sha256,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=$2',
     [id,part]);
    if (row?.file_document_id) row.content_markdown=await filePartBody(tx,this.config,scope.userId,row);
    if (!row && part === 'raw') throw new DomainError(404,'CONTENT_ASSET_PART_NOT_FOUND');
@@ -983,17 +987,17 @@ export class ContentAssetService {
    const file=asset.asset_kind==='file';
    const {rows: [raw]} = await tx.query<{part_revision_id:string;has_text:boolean;file_document_id:string|null}>(`
     SELECT p.part_revision_id,p.file_document_id,(p.file_document_id IS NOT NULL OR p.content_markdown ~ '[^[:space:]]') AS has_text
-    FROM content_asset_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`, [id]);
+    FROM content_asset_read_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`, [id]);
    const state = await readDocumentImportStatus(tx, scope.userId, asset, raw?.part_revision_id);
    if (state === 'processing') throw new DomainError(409, 'CONTENT_ASSET_BODY_PROCESSING');
    if (state === 'failed') throw new DomainError(409, 'CONTENT_ASSET_BODY_FAILED');
    if (!raw?.has_text) throw new DomainError(409, 'CONTENT_ASSET_BODY_UNAVAILABLE');
    const identity={contentAssetId:asset.content_asset_id,title:asset.title,partRevisionId:raw.part_revision_id};
    if (file && raw.file_document_id) return {...identity,...await readFileIntent(this.config,await readyFileDocument(tx,scope.userId,raw.file_document_id),request)};
-   if (file && this.config?.manticore) throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
+   if (file && this.config?.manticore && !asset.default_asset_unedited) throw new DomainError(409,'FILE_DOCUMENT_NOT_PUBLISHED');
    if (request.mode) throw new DomainError(400,'FILE_DOCUMENT_READ_UNSUPPORTED');
    const {rows:[prefix]}=await tx.query<ChatTextPrefix>(`SELECT ${chatTextPrefixSql('p.content_markdown')}
-     FROM content_asset_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`,[id]);
+     FROM content_asset_read_parts p WHERE p.content_asset_id=$1 AND p.part='raw'`,[id]);
    if (!prefix) throw new DomainError(409,'CONTENT_ASSET_BODY_UNAVAILABLE');
    return {...identity,...chatTextReceipt(prefix)};
   });

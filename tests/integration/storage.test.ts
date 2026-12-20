@@ -1,6 +1,7 @@
 import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { createDefaultContentAssets } from '../../src/modules/default-content-assets/provision.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { access, rm } from 'node:fs/promises';
@@ -582,6 +583,26 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect((await root.query('SELECT resource_id FROM resources WHERE resource_id=$1',[upload.resourceId])).rows).toEqual([]);
     await expect(access(`${directory}/${upload.resourceId}`)).rejects.toThrow();
     expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+  });
+
+  it('cleans up a detached default resource through the regular lifecycle without deleting the shared PG original', async()=>{
+    const user=await fixture();
+    await transaction(pool,tx=>createDefaultContentAssets(tx,user.userId));
+    const row=(await root.query(`SELECT a.content_asset_id,a.etag,r.resource_id,r.default_asset_file_id
+      FROM content_assets a JOIN content_asset_resource_refs ref ON ref.content_asset_id=a.content_asset_id
+      JOIN resources r ON r.resource_id=ref.resource_id WHERE a.user_id=$1 AND a.default_asset_unedited`,[user.userId])).rows[0];
+    const assets=new ContentAssetService(pool,config.appTokenSecret!,config);
+    await assets.updateContentAsset(user.scope,row.content_asset_id,{resourceRefs:[]},row.etag,randomUUID());
+    const task=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[row.resource_id])).rows[0];
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+      await engine.execute((await engine.claim(task.task_id,randomUUID()))!);
+      expect(remove).not.toHaveBeenCalled();
+      expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1',[row.resource_id])).rowCount).toBe(0);
+      expect((await root.query('SELECT 1 FROM default_content_asset_files WHERE id=$1',[row.default_asset_file_id])).rowCount).toBe(1);
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+    } finally {remove.mockRestore();}
   });
 
   it('retries failed zero-reference deletion and resumes after hard deletion without repeating storage or occupancy changes',async()=>{

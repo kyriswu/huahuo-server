@@ -6,6 +6,7 @@ import { AsrPodScheduling, AsrTranscriptionLogs } from './asr-logs';
 import { DocumentParseLogs } from './document-parse-logs';
 import { DocumentParsePods } from './workload-pods';
 import { AppConfigsPage } from './app-configs';
+import { DefaultContentAssetsPage } from './default-content-assets';
 import brandMark from './brand/brand-mark.svg';
 import { LinkProvidersPage } from './link-providers';
 import { ConfigurationPage } from './configuration';
@@ -22,6 +23,7 @@ const pages = {
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
   'app-configs': { label: 'App 内容配置', icon: 'phone' },
+  'default-content-assets': { label: '新用户默认资产', icon: 'template' },
   'asr-transcriptions': { label: '语音转写', icon: 'logs' },
   'asr-pods': { label: 'Pod 调度', icon: 'logs' },
   'document-parse-logs': { label: '文档解析', icon: 'logs' },
@@ -39,7 +41,7 @@ const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
-  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'link-providers', 'ai-templates'] },
+  { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'default-content-assets', 'link-providers', 'ai-templates'] },
 ] as const;
 
 const mobileCategories = [
@@ -277,6 +279,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
           csrfToken={csrfToken} onSessionExpired={onSessionExpired} onDirtyChange={setHasUnsavedTemplateChanges} />}
         {page === 'app-configs' && <AppConfigsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'default-content-assets' && <DefaultContentAssetsPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {showDocumentTabs && (
           <div id="document-parse-panel" className="min-w-0" role="tabpanel" tabIndex={0}
             aria-label={documentTabs.find(tab => tab.key === page)?.label}>

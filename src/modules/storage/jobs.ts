@@ -27,11 +27,12 @@ export class StorageJobs {
   const locked=(await tx.query('SELECT status,reference_count FROM resources WHERE resource_id=$1 FOR UPDATE',[s.resource_id])).rows[0];
   if(!locked||locked.status!=='deleting'||BigInt(locked.reference_count)!==0n||(await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1',[s.resource_id])).rowCount)throw new Error('RESOURCE_REFERENCED');
  });
+  const defaultOriginal=s.storage_driver==='postgres' && s.default_asset_file_id!==null;
   const bucket=this.config.storageDriver==='aliyun-oss'?this.config.storageAliyunOss?.bucket:this.config.storageDriver==='s3'?this.config.storageS3?.bucket:null;
-  if(s.storage_driver!==this.config.storageDriver||s.storage_bucket!==bucket)throw new Error('RESOURCE_STORAGE_MISMATCH');
+  if(!defaultOriginal&&(s.storage_driver!==this.config.storageDriver||s.storage_bucket!==bucket))throw new Error('RESOURCE_STORAGE_MISMATCH');
   // A deleting resource cannot acquire new references. No transaction or task
   // row lock is held across the object-storage request and lease heartbeats.
-  await this.storage.remove(s.object_key,s.object_version);
+  if(!defaultOriginal)await this.storage.remove(s.object_key,s.object_version);
   await transaction(this.pool,async tx=>{
    // Account before task/resource, including callers that attach billing to a task.
    await tx.query('SELECT id FROM users WHERE id=$1 FOR UPDATE',[s.user_id]);
@@ -41,10 +42,12 @@ export class StorageJobs {
     AND NOT EXISTS(SELECT 1 FROM resource_refs rr WHERE rr.resource_id=r.resource_id) RETURNING resource_id`,[s.resource_id,s.user_id]);
    if(changed.rowCount!==1)throw new Error('RESOURCE_REFERENCE_COUNT_INCONSISTENT');
     await tx.query('DELETE FROM chat_attachment_contents WHERE user_id=$1 AND resource_id=$2',[s.user_id,s.resource_id]);
-    const released=await tx.query<{confirmed_bytes:string}>("UPDATE storage_reservations SET status='released',updated_at=now() WHERE user_id=$1 AND resource_key=$2 AND status='confirmed' RETURNING confirmed_bytes",[s.user_id,`resource:${s.resource_id}`]);
-    if(released.rowCount!==1)throw new Error('STORAGE_USAGE_INCONSISTENT');
-    const counted=await tx.query('UPDATE users SET storage_used_bytes=storage_used_bytes-$2::bigint WHERE id=$1 AND storage_used_bytes>=$2::bigint RETURNING id',[s.user_id,released.rows[0]!.confirmed_bytes]);
-    if(!counted.rowCount)throw new Error('STORAGE_USAGE_INCONSISTENT');
+    if(!defaultOriginal){
+     const released=await tx.query<{confirmed_bytes:string}>("UPDATE storage_reservations SET status='released',updated_at=now() WHERE user_id=$1 AND resource_key=$2 AND status='confirmed' RETURNING confirmed_bytes",[s.user_id,`resource:${s.resource_id}`]);
+     if(released.rowCount!==1)throw new Error('STORAGE_USAGE_INCONSISTENT');
+     const counted=await tx.query('UPDATE users SET storage_used_bytes=storage_used_bytes-$2::bigint WHERE id=$1 AND storage_used_bytes>=$2::bigint RETURNING id',[s.user_id,released.rows[0]!.confirmed_bytes]);
+     if(!counted.rowCount)throw new Error('STORAGE_USAGE_INCONSISTENT');
+    }
    await tx.query('UPDATE storage_jobs SET completed_at=now() WHERE task_id=$1',[a.task.id]);
   });
  return {digest:String(j.resource_id),bytes:0};

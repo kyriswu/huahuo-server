@@ -1,5 +1,10 @@
 import { beforeAll,afterAll,describe,it,expect,vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { ContentAssetIndexService } from '../../src/modules/ingestion/service.js';
+import { ManticoreFileDocuments } from '../../src/integrations/search-index/file-documents.js';
+import { transaction } from '../../src/modules/identity/store.js';
+import type { DefaultAssetTemplate } from '../../src/modules/default-content-assets/model.js';
 import type { FastifyInstance } from 'fastify';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -22,7 +27,7 @@ import { smsEnv, recordingSms } from '../sms-fixture.js';
 const migrationUrl=process.env.TEST_DATABASE_MIGRATION_URL;
 if(!migrationUrl||!/^huahuo_test_[a-z0-9_]+$/.test(new URL(migrationUrl).pathname.slice(1)))throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
 const secret='test-app-secret-'.repeat(4),adminSecret='test-admin-secret-'.repeat(4);
-const common={...process.env,APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
+const common={...process.env,STORAGE_DRIVER:'local',APP_ENV:'test',LOG_LEVEL:'silent',APP_TOKEN_SECRET:secret,ADMIN_SESSION_SECRET:adminSecret,APP_PUBLIC_BASE_URL:'http://localhost:3000',ADMIN_PUBLIC_BASE_URL:'http://localhost:3001'};
 // Exercise live ticket isolation with an injected transport and an isolated database.
 const apiConfig={...loadConfig('api-server',{...common,...testJwtEnv,DATABASE_URL:process.env.TEST_DATABASE_API_URL,HUAHUO_STUDIO_AUTH_ENABLED:'true'}),smsAliyun:loadAliyunOtpConfig(smsEnv)};
 const adminConfig=loadConfig('admin',{...common,APP_ENV:'development',ADMIN_LAN_HOST:'192.168.1.5',DATABASE_URL:process.env.TEST_DATABASE_ADMIN_URL});
@@ -574,6 +579,152 @@ describe('independent admin identity, CSRF and RBAC',()=>{
  beforeAll(async()=>{const result=await new AdminService(adminPool,adminSecret).bootstrap('p02admin',password);adminId=result.adminId;});
  async function adminLogin(username='p02admin',pw=password){return send(admin,'/admin/api/v1/login',{username,password:pw},{origin:'http://localhost:3001'});}
  function adminHeaders(r:Awaited<ReturnType<typeof adminLogin>>){return {cookie:String(r.headers['set-cookie']).split(';')[0]!,origin:'http://localhost:3001','x-csrf-token':r.json().data.csrfToken};}
+ it('admin manages multiple default asset types and copies only enabled templates for each new user',async()=>{
+  const path='/admin/api/v1/default-content-assets';
+  const headers=adminHeaders(await adminLogin());
+  const readTemplates=async()=>{const response=await send(admin,path,undefined,headers,'GET');expect(response.statusCode).toBe(200);return response.json().data.items as DefaultAssetTemplate[];};
+  const list=async(s:Session)=>{const response=await send(api,'/api/v1/content-assets',undefined,auth(s),'GET');expect(response.statusCode).toBe(200);return response.json().data.items as Array<{contentAssetId:string;title:string;assetKind:string;contentStatus:string;etag:string}>;};
+  const created:DefaultAssetTemplate[]=[];
+  const saveVersion=async(template:DefaultAssetTemplate, changes:Partial<Pick<DefaultAssetTemplate,'title'|'contentMarkdown'|'enabled'>>)=>{
+   const response=await send(admin,`${path}/${template.id}`,{title:template.title,assetKind:template.assetKind,contentMarkdown:template.contentMarkdown,
+    ...(template.sourceUrl?{sourceUrl:template.sourceUrl}:{}),enabled:template.enabled,...changes,versionId:template.versionId},headers,'PUT');
+   expect(response.statusCode).toBe(200);
+   const saved=response.json().data as DefaultAssetTemplate;
+   const at=created.findIndex(item=>item.id===template.id);if(at>=0)created[at]=saved;
+   return saved;
+  };
+  const before=await readTemplates();
+  const welcome=before.find(item=>item.id==='6cb8fd81-fc2d-4c2c-82e0-4c97352eac3b')!;
+  expect(welcome).toMatchObject({assetKind:'file',enabled:true});
+  expect(welcome.contentMarkdown.match(/https:\/\/r1mn4zjib7v\.feishu\.cn/g)).toHaveLength(7);
+  const originalTicket=await ticket();
+  const existing=await login(loginBody(originalTicket));
+  const [firstWelcome]=await list(existing);
+  expect(firstWelcome).toMatchObject({title:welcome.title,assetKind:'file',contentStatus:'ready'});
+  const detail=await send(api,`/api/v1/content-assets/${firstWelcome!.contentAssetId}`,undefined,auth(existing),'GET');
+  expect(detail.statusCode).toBe(200);
+  const data=detail.json().data;
+  expect(data.content).toMatchObject({format:'markdown',text:welcome.contentMarkdown});
+  expect((await root.query("SELECT content_markdown,shared_default_version_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'",[firstWelcome!.contentAssetId])).rows[0]).toEqual({content_markdown:'',shared_default_version_id:welcome.versionId});
+  const resource=data.resourceRefs.find((ref:{usage:string})=>ref.usage==='original');
+  expect(resource).toMatchObject({mimeType:'text/markdown'});
+  const playback=await send(api,`/api/v1/media/resources/${resource.resourceId}/playback`,undefined,auth(existing),'GET');
+  expect(playback.statusCode).toBe(200);
+  const fileUrl=new URL(playback.json().data.url);
+  const download=await api.inject({url:fileUrl.pathname+fileUrl.search});
+  expect(download.statusCode).toBe(200);expect(download.body).toBe(welcome.contentMarkdown);
+  expect((await api.inject({url:fileUrl.pathname+fileUrl.search,headers:{range:'bytes=0-9'}})).statusCode).toBe(206);
+  fileUrl.searchParams.set('signature','0'.repeat(64));
+  expect((await api.inject({url:fileUrl.pathname+fileUrl.search})).statusCode).toBe(403);
+  expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[existing.user.userId])).rows[0].storage_used_bytes).toBe('0');
+  const add=async(input:object)=>{
+   const response=await send(admin,path,input,headers);
+   expect(response.statusCode).toBe(200);
+   const saved=response.json().data as DefaultAssetTemplate;
+   created.push(saved);return saved;
+  };
+  try {
+   expect((await send(admin,path,undefined,{},'GET')).statusCode).toBe(401);
+   expect((await send(admin,path,{title:'blocked',assetKind:'creative',contentMarkdown:'text',enabled:true},{cookie:headers.cookie,origin:headers.origin})).statusCode).toBe(403);
+   expect((await send(admin,path,{title:'bad link',assetKind:'link',contentMarkdown:'',enabled:true,sourceUrl:'javascript:alert(1)'},headers)).statusCode).toBe(400);
+   const creative=await add({title:'创作指引',assetKind:'creative',contentMarkdown:'## 创作指引',enabled:true});
+   const link=await add({title:'帮助链接',assetKind:'link',contentMarkdown:'帮助正文',sourceUrl:'https://example.com/help',enabled:true});
+   const image=await add({title:'示例图片',assetKind:'image',contentMarkdown:'图片说明',enabled:true,media:{fileName:'sample.png',mimeType:'image/png',base64:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+tm3kAAAAASUVORK5CYII='}});
+   const wav=Buffer.from('524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000','hex');
+   await add({title:'示例音频',assetKind:'audio',contentMarkdown:'录音正文',enabled:true,media:{fileName:'sample.wav',mimeType:'audio/wav',base64:wav.toString('base64')}});
+   const disabled=await add({title:'停用文档',assetKind:'file',contentMarkdown:'未启用',enabled:false});
+   // Saving metadata without a new upload keeps the current media. Stale revisions are rejected.
+   const edit={title:'新版示例图片',assetKind:'image',contentMarkdown:'图片说明',enabled:true,versionId:image.versionId};
+   const editResponse=await send(admin,`${path}/${image.id}`,edit,headers,'PUT');
+   expect(editResponse.statusCode).toBe(200);
+   const edited=editResponse.json().data as DefaultAssetTemplate;
+   expect(edited.media).toEqual(image.media);created[created.findIndex(item=>item.id===image.id)]=edited;
+   expect((await send(admin,`${path}/${image.id}`,edit,headers,'PUT')).statusCode).toBe(409);
+   expect((await readTemplates()).find(item=>item.id===disabled.id)?.enabled).toBe(false);
+   const imageHistory=await send(admin,`${path}/${image.id}/versions`,undefined,headers,'GET');
+   expect(imageHistory.json().data.items.map((item:DefaultAssetTemplate)=>item.versionId)).toEqual([edited.versionId,image.versionId]);
+   await expect(adminPool.query('DELETE FROM default_content_asset_versions WHERE id=$1',[image.versionId])).rejects.toThrow();
+   await expect(adminPool.query("UPDATE default_content_asset_versions SET title='mutated' WHERE id=$1",[image.versionId])).rejects.toThrow();
+   const newlyRegistered=await login();
+   const assets=await list(newlyRegistered);
+   expect(assets.map(item=>item.title).sort()).toEqual([welcome.title,creative.title,link.title,edited.title,'示例音频'].sort());
+   expect(assets.every(item=>item.contentStatus==='ready')).toBe(true);
+   const creativeId=assets.find(item=>item.title===creative.title)!.contentAssetId;
+   const nextCreative=await saveVersion(creative,{contentMarkdown:'## 新版创作指引'});
+   expect(nextCreative.versionId).not.toBe(creative.versionId);
+   const oldDetail=await send(api,`/api/v1/content-assets/${creativeId}`,undefined,auth(newlyRegistered),'GET');
+   expect(oldDetail.json().data.content.text).toBe(creative.contentMarkdown);
+   const later=await login();const laterAssets=await list(later);
+   const laterCreative=laterAssets.find(item=>item.title===creative.title)!;
+   const laterDetail=await send(api,`/api/v1/content-assets/${laterCreative.contentAssetId}`,undefined,auth(later),'GET');
+   expect(laterDetail.json().data.content.text).toBe(nextCreative.contentMarkdown);
+   expect((await root.query("SELECT content_markdown,shared_default_version_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'",[laterCreative.contentAssetId])).rows[0]).toEqual({content_markdown:'',shared_default_version_id:nextCreative.versionId});
+
+   expect(assets.find(item=>item.title===welcome.title)?.contentAssetId).not.toBe(firstWelcome!.contentAssetId);
+   expect((await send(api,`/api/v1/content-assets/${firstWelcome!.contentAssetId}`,undefined,auth(newlyRegistered),'GET')).statusCode).toBe(404);
+   const linked=assets.find(item=>item.title===link.title)!;
+   expect((await send(api,`/api/v1/content-assets/${linked.contentAssetId}`,undefined,auth(newlyRegistered),'GET')).json().data.content.sourceUrl).toBe('https://example.com/help');
+   const seededMedia=(await root.query(`SELECT a.asset_kind,r.resource_id,r.mime_type,r.reference_count,r.default_asset_file_id FROM content_assets a
+     JOIN content_asset_resource_refs ref ON ref.content_asset_id=a.content_asset_id AND ref.usage='original'
+     JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=a.user_id WHERE a.user_id=$1 ORDER BY a.asset_kind`,[newlyRegistered.user.userId])).rows;
+   expect(seededMedia.map(row=>row.asset_kind)).toEqual(['audio','file','image']);
+   expect(seededMedia.every(row=>row.reference_count==='1')).toBe(true);
+   const audio=seededMedia.find(row=>row.asset_kind==='audio')!;
+   expect((await root.query('SELECT file_bytes FROM default_content_asset_files WHERE id=$1',[audio.default_asset_file_id])).rows[0].file_bytes).toEqual(wav);
+   const seededFile=seededMedia.find(row=>row.asset_kind==='file')!;
+   expect(seededFile.resource_id).not.toBe(resource.resourceId);
+   expect(seededFile.default_asset_file_id).toBe((await root.query('SELECT default_asset_file_id FROM resources WHERE resource_id=$1',[resource.resourceId])).rows[0].default_asset_file_id);
+   const initialState=(await root.query(`SELECT count(*)::int AS count FROM content_assets WHERE user_id=$1 AND default_asset_unedited`,[newlyRegistered.user.userId])).rows[0];
+   expect(initialState.count).toBe(5);
+   expect((await root.query('SELECT count(*)::int AS count FROM tasks WHERE user_id=$1',[newlyRegistered.user.userId])).rows[0].count).toBe(0);
+   expect((await root.query('SELECT count(*)::int AS count FROM file_documents WHERE user_id=$1',[newlyRegistered.user.userId])).rows[0].count).toBe(0);
+   const admitted=await api.inject({url:'/internal/v1/gateway/auth',headers:auth(newlyRegistered)});
+   const scope={userId:newlyRegistered.user.userId,sessionId:String(admitted.headers['x-huahuo-session-id']),traceId:randomUUID()};
+   const indexConfig={...apiConfig,kb:{...apiConfig.kb,contentAssetEnabled:true},rag:{...apiConfig.rag,providerMode:'mock' as const}};
+   const userPool=poolFor(indexConfig);
+   try {
+    const asset=assets.find(item=>item.title===creative.title)!;
+    const index=new ContentAssetIndexService(userPool,indexConfig),service=new ContentAssetService(userPool,secret,indexConfig);
+    // Even an explicit background schedule sees an unedited default as ineligible.
+    await transaction(userPool,tx=>index.scheduleOwned(tx,scope,asset.contentAssetId));
+    expect((await root.query('SELECT count(*)::int AS count FROM kb_content_asset_hybrid_builds WHERE user_id=$1',[scope.userId])).rows[0].count).toBe(0);
+    const renamed=await service.updateContentAsset(scope,asset.contentAssetId,{title:'我的创作指引'},asset.etag,randomUUID());
+    expect((await root.query('SELECT default_asset_unedited FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].default_asset_unedited).toBe(true);
+    await service.updateContentAsset(scope,asset.contentAssetId,{parts:{raw:'我的创作内容'}},renamed.etag,randomUUID());
+    expect((await root.query('SELECT default_asset_unedited FROM content_assets WHERE content_asset_id=$1',[asset.contentAssetId])).rows[0].default_asset_unedited).toBe(false);
+    expect((await root.query("SELECT content_markdown,shared_default_version_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'",[asset.contentAssetId])).rows[0]).toEqual({content_markdown:'我的创作内容',shared_default_version_id:null});
+    expect((await root.query('SELECT count(*)::int AS count FROM kb_content_asset_hybrid_builds WHERE user_id=$1 AND source_id=$2',[scope.userId,asset.contentAssetId])).rows[0].count).toBe(1);
+    const document=assets.find(item=>item.title===welcome.title)!;
+    const text='## 我的欢迎文档\n编辑后的正文';
+    // The ordinary document-edit flow stores its raw body in Manticore only after an actual change.
+    const replace=vi.spyOn(ManticoreFileDocuments.prototype,'replace').mockResolvedValue(undefined);
+    const range=vi.spyOn(ManticoreFileDocuments.prototype,'range').mockResolvedValue(text);
+    try {
+     const files=new ContentAssetService(userPool,secret,{...indexConfig,manticore:{url:'http://127.0.0.1:1',token:'a'.repeat(64)}});
+     const unchanged=await files.getContentAsset(scope,document.contentAssetId);
+     expect(unchanged.parts.raw?.contentMarkdown).toBe(welcome.contentMarkdown);
+     expect(replace).not.toHaveBeenCalled();expect(range).not.toHaveBeenCalled();
+     const editedDocument=await files.updateContentAsset(scope,document.contentAssetId,{parts:{raw:text}},document.etag,randomUUID());
+     expect(editedDocument.parts.raw?.contentMarkdown).toBe(text);
+     expect(replace).toHaveBeenCalledTimes(1);
+     const persisted=(await root.query(`SELECT a.default_asset_unedited,p.file_document_id,p.content_markdown FROM content_assets a
+      JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' WHERE a.content_asset_id=$1`,[document.contentAssetId])).rows[0];
+     expect(persisted).toMatchObject({default_asset_unedited:false,content_markdown:''});
+     expect(persisted.file_document_id).toBeTruthy();
+    } finally {replace.mockRestore();range.mockRestore();}
+
+   } finally { await userPool.end(); }
+   const original=await login(await deviceLoginBody(originalTicket.phone,'another-device'));
+   expect((await list(original)).map(item=>item.contentAssetId)).toEqual([firstWelcome!.contentAssetId]);
+   await saveVersion(nextCreative,{enabled:false});
+   expect((await list(newlyRegistered)).some(item=>item.title==='我的创作指引')).toBe(true);
+   await send(api,`/api/v1/content-assets/${firstWelcome!.contentAssetId}`,{},{...auth(original),'if-match':firstWelcome!.etag,'x-idempotency-key':randomUUID()},'DELETE').then(response=>expect(response.statusCode).toBe(200));
+   const relogin=await login(await deviceLoginBody(originalTicket.phone,'returning-device'));
+   expect(await list(relogin)).toEqual([]);
+  } finally {
+   for(const item of created.filter(item=>item.enabled)) await saveVersion(item,{enabled:false});
+  }
+ });
  it('bootstrap is one-time; normal App token has no admin authority',async()=>{
   await expect(new AdminService(adminPool,adminSecret).bootstrap('secondadmin',password)).rejects.toMatchObject({code:'ADMIN_ALREADY_BOOTSTRAPPED'});
   const s=await login();expect((await send(admin,'/admin/api/v1/me',undefined,auth(s),'GET')).statusCode).toBe(401);
