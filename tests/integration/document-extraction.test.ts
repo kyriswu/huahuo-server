@@ -11,6 +11,8 @@ import { cleanDeletedChats } from '../../src/modules/chat/cleanup.js';
 import {ChatJobs} from '../../src/modules/chat/jobs.js';
 import {ChatAttachmentJobs} from '../../src/modules/chat/attachment-jobs.js';
 import {ChatAttachments, cleanExpiredAttachmentDrafts, releaseThreadAttachments} from '../../src/modules/chat/attachments.js';
+import {ChatAgentTurns} from '../../src/modules/chat/agent-turns.js';
+import {AgentReplyJobs} from '../../src/modules/chat/agent-reply-jobs.js';
 import {StorageJobs} from '../../src/modules/storage/jobs.js';
 import {afterAll,beforeAll,describe,it,expect,vi} from 'vitest';
 import {Readable} from 'node:stream';
@@ -562,6 +564,117 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await rag.close();await indexJobs.close();await chatJobs.close();await fileJobs.close();await s.close();
   }
  },60_000);
+ it('Manticore or legacy parsing wakes a submitted Agent turn once, even across an expired access token and draining Pod',async()=>{
+  const s=await setup('async','success',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:'http://chat-parser-primary.fixture.svc:8000,http://chat-parser-secondary.fixture.svc:8000',
+  },true);
+  const config=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  const claims=new ResourceClaims(config,s.uploads),storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,claims,storage,config,new BillingService(s.apiPool,config));
+  const turns=new ChatAgentTurns(s.apiPool,chat);
+  const files=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,new ContentAssetService(s.workerPool,'',workerConfig));
+  const legacy=new ChatAttachmentJobs(s.workerPool,workerConfig,s.storage);
+  const engine=createTestTaskEngine(s.workerPool,120_000,{fileExtraction:files,chatAttachments:legacy,
+    agentReply:new AgentReplyJobs(s.workerPool,'http://127.0.0.1:44155')});
+  const originalFetch=globalThis.fetch;
+  let dispatches=0,modelCalls=0;
+  const threadId=randomUUID(),runId=randomUUID(),prompt='Find the two original observations';
+  const headers=fixtureScopeHeaders(s.bearer);
+  const upload=async(name:string,text:string)=>{
+    const bytes=Buffer.from(text),item=await storage.createUpload(s.scope,{fileName:name,mimeType:'text/plain',sizeBytes:BigInt(bytes.length)},randomUUID());
+    await s.storage.uploadPart(item.uploadUrl,bytes);
+    await storage.complete(s.scope,item.uploadId,randomUUID());
+    return item.resourceId;
+  };
+  const post=(route:string,payload:object,extra={})=>s.api.inject({method:'POST',url:'/internal/v1/chat/'+route,headers:{...headers,...extra},payload});
+  let routing:{mockRestore():void}|undefined;
+  try {
+    const first=await upload('first.txt','The first observation is Zirconium.\n');
+    const second=await upload('second.txt','The second observation is Cobalt.\n');
+    const input={threadId,runId,prompt,attachments:[{resourceId:first},{resourceId:second}]};
+    const admitted=await turns.submit(s.scope,input);
+    expect(admitted.state).toBe('preparing');
+    expect(await turns.submit(s.scope,input)).toEqual(admitted);
+    await expect(turns.submit(s.scope,{...input,prompt:'different'})).rejects.toMatchObject({code:'CHAT_AGENT_TURN_CONFLICT'});
+    const dependencies=admitted.attachments.map(item=>item.taskId!);
+    expect(new Set(dependencies).size).toBe(2);
+    const kinds=(await root.query('SELECT DISTINCT kind FROM tasks WHERE id=ANY($1::uuid[])',[dependencies])).rows;
+    expect(kinds).toEqual([{kind:workerConfig.manticore?'file-document.parse':'chat.prepare-attachment'}]);
+    const outbox=()=>root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'",[runId]);
+    expect((await outbox()).rowCount).toBe(0);
+    expect(await engine.claim(runId,randomUUID(),'generation')).toBeNull();
+    const active=await s.api.inject({url:'/api/v1/chat/conversations',headers});
+    expect(active.json().data.items).toMatchObject([{conversationId:threadId,pendingRunId:runId}]);
+    expect(await s.run(await s.attempt(dependencies[0]!),engine)).toBeUndefined();
+    expect(await s.task(dependencies[0]!)).toMatchObject({state:'succeeded'});
+    expect((await outbox()).rowCount).toBe(0);
+    expect(await engine.claim(runId,randomUUID(),'generation')).toBeNull();
+    expect(await s.run(await s.attempt(dependencies[1]!),engine)).toBeUndefined();
+    expect(await s.task(dependencies[1]!)).toMatchObject({state:'succeeded'});
+    expect((await outbox()).rowCount).toBe(1);
+    // The existing scheduler also repairs a lost parent wakeup, without a client.
+    await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1",[runId]);
+    const schedulerPool=poolFor(loadConfig('scheduler',{APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,
+      REDIS_CACHE_URL:s.workerConfig.redisCacheUrl,REDIS_QUEUE_URL:s.workerConfig.redisQueueUrl}));
+    try {await createTaskScheduler(schedulerPool,{publish:async()=>undefined}).recover();}
+    finally {await schedulerPool.end();}
+    expect((await outbox()).rowCount).toBe(1);
+
+    await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 minute' WHERE id=$1",[s.scope.sessionId]);
+    routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(request,init)=>{
+      const wire=new Request(request,init);
+      if(new URL(wire.url).pathname!=='/api/chat/agent-turns/dispatch')return originalFetch(wire);
+      dispatches++;
+      const body=await wire.json() as {runId:string;memory:{thread:string};messages:Array<{id:string;parts:Array<{text:string}>;metadata:typeof input}>};
+      expect(body.runId).toBe(runId);
+      expect(body.memory.thread).toBe(threadId);
+      expect(body.messages[0]!.id).toBe(runId);
+      expect(body.messages[0]!.parts[0]!.text).toBe(prompt);
+      expect(body.messages[0]!.metadata.attachments).toEqual(input.attachments);
+      if(dispatches===1)return Response.json({error:{code:'AGENT_DRAINING'}},{status:503});
+      const dispatchId=wire.headers.get('x-huahuo-chat-dispatch')!;
+      const claim={threadId,runId,dispatchId,request:{prompt,attachments:input.attachments}};
+      const claims=await Promise.all([post('agent-turns/claim',claim),post('agent-turns/claim',claim)]);
+      expect(claims.map(response=>response.statusCode).sort()).toEqual([200,409]);
+      const capability={'x-huahuo-chat-run-id':runId,'x-huahuo-chat-execution':dispatchId};
+      const read={threadId,messageId:runId,resourceId:first};
+      expect((await post('attachments/read',read)).statusCode).toBe(401);
+      expect((await post('attachments/read',read,{...capability,'x-huahuo-chat-execution':randomUUID()})).statusCode).toBe(401);
+      const material=await post('attachments/read',read,capability);
+      expect(material.statusCode,material.body).toBe(200);
+      expect(material.json().data.text).toContain('Zirconium');
+      modelCalls++;
+      return new Response('data: {"type":"text-delta","payload":{"text":"Zirconium and Cobalt"}}\n\n'+
+        'data: {"type":"finish","payload":{"stepResult":{"reason":"stop"}}}\n\ndata: [DONE]\n\n',
+        {headers:{'content-type':'text/event-stream'}});
+    });
+    await engine.execute(await s.attempt(runId));
+    expect(await s.task(runId)).toMatchObject({state:'retry_scheduled',external_state:'none'});
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[runId]);
+    await engine.execute(await s.attempt(runId));
+    expect(await s.task(runId)).toMatchObject({state:'succeeded',external_state:'none'});
+    expect(modelCalls).toBe(1);
+    expect(dispatches).toBe(2);
+    expect(await engine.claim(runId,randomUUID(),'generation')).toBeNull();
+    expect((await root.query('SELECT agent_inflight FROM chat_conversations WHERE id=$1',[threadId])).rows[0].agent_inflight).toBeNull();
+    await root.query("UPDATE user_sessions SET access_expires_at=now()+interval '15 minutes' WHERE id=$1",[s.scope.sessionId]);
+    expect(await turns.submit(s.scope,input)).toMatchObject({state:'succeeded',runId});
+    expect((await post('agent-turns/claim',{threadId,runId})).statusCode).toBe(409);
+    expect((await root.query('SELECT count(*)::int AS count FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kinds[0].kind])).rows[0].count).toBe(2);
+    // Reusing either finished document needs no additional parser task.
+    const next=await turns.submit(s.scope,{...input,runId:randomUUID()});
+    expect(next.state).toBe('queued');
+    expect(await turns.cancel(s.scope,{threadId,runId:next.runId})).toEqual({cancelled:true,finished:true});
+    expect(await engine.claim(next.runId,randomUUID(),'generation')).toBeNull();
+  }finally{
+    routing?.mockRestore();
+    await files.close();await legacy.close();await s.close();
+  }
+ },20_000);
+
  it.runIf(Boolean(process.env.TEST_MANTICORE_URL))('Manticore shares one immutable document across chat and file assets and reads by intent',async()=>{
   const s=await setup('async','success',Boolean(process.env.TEST_MILVUS_ADDRESS),true,{
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',

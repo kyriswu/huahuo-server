@@ -6,6 +6,7 @@ import { terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { removeHuoxThread } from './agent.js';
 import { cleanExpiredAttachmentDrafts, releaseThreadAttachments } from './attachments.js';
+import { agentReplyKind } from './model.js';
 
 export async function scheduleChatCleanup(pool: pg.Pool, wake: () => Promise<void>) {
   const due = await pool.query(`SELECT 1 FROM chat_conversation_deletions
@@ -43,6 +44,12 @@ export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefine
         for (const turn of turns) {
           if (!terminal(turn.state)) {
             const ref = turn.external_reference ?? '';
+            // A claimed native turn may still be streaming on an Agent Pod.
+            // Keep its record until the generation worker settles it.
+            if(turn.kind===agentReplyKind && turn.external_state==='submitted') {
+              await tx.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1',[turn.id]);
+              continue;
+            }
             if (/^xberg-(bound|intent|job|cancelling):/u.test(ref)) {
               await tx.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1',[turn.id]);
               continue;

@@ -57,7 +57,7 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
   app.post(conversations, {schema:{body:empty,response:{201:envelope({conversationId:Id}),...errors}}},
     async (req,reply) => reply.code(201).send(success(await service.create(scopeOf(req),idempotencyKey(req,'required')!),req.id)));
   app.get<{Querystring:Static<typeof listQuery>}>(conversations, {schema:{querystring:listQuery,response:{200:envelope({
-    items:Type.Array(Type.Object({conversationId:Id,title:Type.String(),lastMessageAt:Type.String()})),nextCursor:nullableText}),...errors}}},
+    items:Type.Array(Type.Object({conversationId:Id,title:Type.String(),lastMessageAt:Type.String(),pendingRunId:Type.Optional(Id)})),nextCursor:nullableText}),...errors}}},
   async req => success(await service.conversations(scopeOf(req),req.query.cursor,req.query.limit ?? 30),req.id));
   app.patch<{Params:Params;Body:{title:string}}>(conversations+'/:id', {
     preValidation: async req => {
