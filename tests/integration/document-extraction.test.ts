@@ -926,15 +926,15 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     groups.push({assetId:a.contentAssetId,version,generation:stored.index_generation,slot:1,distance:i/100});
    }
    const items=[{text:'primary first',evidence:'primary first evidence'},{text:'secondary',evidence:'secondary evidence'}];
-   const secondary={...groups[5]!,distance:0.8};
+   const secondary={...groups[5]!,distance:0.5};
    const candidateSource={title:'Source title',terms:['first']};
    const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource,[]);
-   expect(matches).toHaveLength(6);
+   expect(matches).toHaveLength(3);
    expect(matches[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
    expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource,[])).toEqual([]);
    const hybrid=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[]],
     candidateSource,[groups[0]!,{...secondary,slot:0}]);
-   expect(hybrid).toHaveLength(6);
+   expect(hybrid).toHaveLength(4);
    expect(hybrid.at(-1)).toMatchObject({asset_id:secondary.assetId,channel:'keyword',excerpt:'first'});
   }finally{await s.close();}
  });

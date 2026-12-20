@@ -92,8 +92,8 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
       return rows.length === size ? {vectors, keywordsIndexed} : {vectors: [], keywordsIndexed: false};
     },
     async nearest(source, vector, signal) {
-      // Three rows per live asset. Only return up to eight distinct eligible assets downstream.
-      const limit = 24;
+      // Three rows per live asset. Allow up to three distinct eligible assets downstream.
+      const limit = 9;
       const rows = await search({knn: {field: 'embedding', query: vector, k: limit, prefilter: true, rescore: true, oversampling: 3},
         query: {bool: {must: [{equals: {user_id: source.userId}}], must_not: [{equals: {asset_id: source.assetId}}]}},
         _source: hitFields}, limit, signal);
@@ -112,7 +112,7 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
         query: {bool: {must: [{equals: {user_id: source.userId}}, {equals: {slot: 0}}, {query_string: query}],
           must_not: [{equals: {asset_id: source.assetId}}]}},
         _source: [...hitFields, 'search_text'],
-      }, 12, signal);
+      }, 3, signal);
       return rows.flatMap(row => {
         const match = hitIdentity(source, row);
         if (match.slot !== 0) throw invalid();

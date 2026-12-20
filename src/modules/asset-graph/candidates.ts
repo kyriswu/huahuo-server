@@ -37,7 +37,7 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
       if (!previous || hit.distance < previous.distance) best.set(hit.assetId, {from, slot: hit.slot, distance: hit.distance,
         match: {asset_id: hit.assetId, generation: hit.generation, source: items[from]!.evidence, excerpt: target.evidence,
           sourceTitle: source.title, targetTitle: row.title, channel: 'vector'}});
-      if (seen.size === 8) break;
+      if (seen.size === 3) break;
     }
     perDirection.push([...seen]);
   }
@@ -49,31 +49,29 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     if (first) selected.add(first);
   }
   for (const pair of ranked) selected.add(pair);
-  const vectorPairs = [...selected].slice(0, 2 + items.length * 2);
+  // Manticore returns cosine distance (1 - similarity).
+  const vectorPairs = [...selected].filter(pair => pair.distance <= 0.55).slice(0, 3);
   const candidates = vectorPairs.map(pair => pair.match);
   if (!items.length) return candidates;
-  let keywordAdded = false;
-  for (const hit of keywordHits) {
+  for (const hit of keywordHits.slice(0, 3)) {
     const row = current.get(hit.generation);
     if (!row || row.asset_id !== hit.assetId || row.source_version !== hit.version || !row.semantics.length) continue;
+    const evidence = keywordPairEvidence(items, row.semantics, source.terms);
+    if (!evidence) continue;
     const pair = vectorPairs.find(candidate => candidate.match.asset_id === hit.assetId);
     if (pair) {
       // Keyword hits represent the entire asset. Keep the original vector slots.
       if (pair.match.generation !== hit.generation) continue;
-      const evidence = refineVectorPairEvidence(items[pair.from]!, row.semantics[pair.slot]!, source.terms);
-      if (evidence) {
-        pair.match.source = evidence.source;
-        pair.match.excerpt = evidence.excerpt;
+      const refined = refineVectorPairEvidence(items[pair.from]!, row.semantics[pair.slot]!, source.terms);
+      if (refined) {
+        pair.match.source = refined.source;
+        pair.match.excerpt = refined.excerpt;
       }
       continue;
     }
-    // There may still be vector pairs to refine after the keyword slot is used.
-    if (keywordAdded || candidates.length >= 8) continue;
-    const evidence = keywordPairEvidence(items, row.semantics, source.terms);
-    if (!evidence) continue;
+    if (candidates.some(candidate => candidate.asset_id === hit.assetId)) continue;
     candidates.push({asset_id: hit.assetId, generation: hit.generation, ...evidence,
       sourceTitle: source.title, targetTitle: row.title, channel: 'keyword'});
-    keywordAdded = true;
   }
   return candidates;
 }

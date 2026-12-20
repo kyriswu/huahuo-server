@@ -16,13 +16,13 @@ export function graphVectorFixture(): GraphVectorIndex {
       return [...rows.values()].filter(({source}) => source.userId === key.userId && source.assetId !== key.assetId)
         .flatMap(({source, vectors}) => vectors.map((_,slot) => ({
           assetId:source.assetId,version:source.version,generation:source.generation,slot,distance:0,
-        }))).slice(0,24);
+        }))).slice(0,9);
     },
     async keywords(key, terms) {
       return [...rows.values()].filter(({source, items}) => source.userId === key.userId && source.assetId !== key.assetId
         && items.flatMap(evidenceSnippets).some(evidence => terms.some(term => evidence.toLowerCase().includes(term))))
         .map(({source}) => ({assetId: source.assetId, version: source.version, generation: source.generation, slot: 0}))
-        .slice(0, 12);
+        .slice(0, 3);
     },
     async remove(generations) { for (const id of generations) rows.delete(id); },
   };
