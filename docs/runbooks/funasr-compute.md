@@ -183,6 +183,18 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |
 | `FUNASR_COMPUTE_LIFETIME_SECONDS` | 候选 Job 自启动起的最长运行时间，默认 3600 秒 |
 
+### GPU 代表规格基准
+
+2026-12-21 在代表性显存档位比较同一组 300 秒混合公开音频，得到以下候选配置。表中的吞吐为整张卡每秒处理的音频秒数，包含异步提交、结果领取和 ACK。
+
+| GPU / 标称显存 | 主机 vCPU / 主存 | 推理实例 | 每实例 CPU 线程 | Nano 合批 | 实测吞吐 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| T4 / 16 GB | 8 / 32 GiB | 2 | 4 | 16 | 32.8 |
+| A10 / 24 GB | 6 / 24 GiB | 2 | 3 | 16 | 65.1 |
+| L20 / 48 GB | 6 / 24 GiB | 2 | 3 | 16 | 105.6 |
+
+T4 的合批比较使用 ECI 真机，A10 和 L20 使用 ACS。单卡 GPU 推理实例数继续限制为 1–2。增加到 3 个或更多实例的对照测试显示吞吐下降、显存峰值上升。6 核主机与相同卡型的 8 核主机在合批 16 时的吞吐差异约 0–2%。对于暂时未获得库存的 32 GB 档 G59，可从 A10 的 6 核、24 GiB 主存、2 实例、3 线程、合批 16 推算初始候选，实际可用容量和吞吐由该卡的就绪回执和运行数据确认。
+
 ### ACS GPU 优先，ACK CPU 接管
 
 GPU 镜像摘要写入 Worker 的 `FUNASR_COMPUTE_IMAGE`。同一提交构建的 AMD64 Nano CPU 镜像配置在 ACK `ns-applications` 命名空间中的 `funasr-cpu` Deployment。排空旧转写后更新镜像。CPU 初始使用 `CPU_WORKERS=1`、`CPU_THREADS=4`，通过 `/readyz` 验证模型、设备和接单容量。沿用 FunASR 专用 ACK 节点池、`FUNASR_ACK_*` 参数和集群内回调。Worker 设置 `FUNASR_COMPUTE_PROVIDER=acs`、`FUNASR_COMPUTE_FALLBACK=ack-cpu`，API 保持启用 ASR 和原签名密钥。
