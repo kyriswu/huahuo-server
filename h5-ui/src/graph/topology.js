@@ -1,0 +1,51 @@
+const hex = Array.from({length:256},(_, i) => i.toString(16).padStart(2,'0'));
+export const topologyMaxBytes = 16 + 50_000 * 16 + 300_000 * 9;
+
+export function decodeTopology(buffer) {
+  if (buffer.byteLength < 16 || buffer.byteLength > topologyMaxBytes) throw new Error('INVALID_GRAPH');
+  const header = new DataView(buffer);
+  if (header.getUint32(0, false) !== 0x48414731) throw new Error('INVALID_GRAPH');
+  const count = header.getUint32(4,true), edges = header.getUint32(8,true);
+  const start = 16 + count * 16;
+  if (count > 50_000 || edges > 300_000 || buffer.byteLength !== start + edges * 9) throw new Error('INVALID_GRAPH');
+  const bytes = new Uint8Array(buffer,16,count*16);
+  const ids = new Array(count);
+  for (let i=0;i<count;i++) {
+    let value='';
+    for (let j=0;j<16;j++) {
+      if (j===4 || j===6 || j===8 || j===10) value+='-';
+      value+=hex[bytes[i*16+j]];
+    }
+    ids[i]=value;
+  }
+  if (new Set(ids).size !== count) throw new Error('INVALID_GRAPH');
+  const ends = new Uint32Array(buffer,start,edges*2);
+  const priorities = new Uint8Array(buffer,start+edges*8,edges);
+  for (let i=0;i<edges;i++) {
+    if (ends[i*2]>=count || ends[i*2+1]>=count || ends[i*2]===ends[i*2+1] || priorities[i]<1 || priorities[i]>3)
+      throw new Error('INVALID_GRAPH');
+  }
+  return {ids,ends,priorities};
+}
+
+// Used by the public component with host-provided data.
+export function compactGraph(page) {
+  if (page.nodes.length>50_000 || page.edges.length>300_000) throw new Error('INVALID_GRAPH');
+  const ids=page.nodes.map(node=>node.assetId);
+  const indexes=new Map(ids.map((id,i)=>[id,i]));
+  const pairs=new Map(),evidence=new Map();
+  for (const edge of page.edges) {
+    const a=indexes.get(edge.sourceId), b=indexes.get(edge.targetId);
+    if (a===undefined || b===undefined || a===b) continue;
+    const low=Math.min(a,b), high=Math.max(a,b), key=low*ids.length+high;
+    pairs.set(key,(pairs.get(key)??0)|(edge.displayPriority??2));
+    if(edge.evidence?.trim())evidence.set(key,edge.evidence.trim());
+  }
+  const ends=new Uint32Array(pairs.size*2), priorities=new Uint8Array(pairs.size);
+  let index=0;
+  for (const [key,priority] of pairs) {
+    ends[index*2]=Math.floor(key/ids.length);ends[index*2+1]=key%ids.length;
+    priorities[index++]=priority;
+  }
+  return {ids,ends,priorities,evidence};
+}

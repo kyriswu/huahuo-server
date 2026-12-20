@@ -1,4 +1,5 @@
 import { sliceGraph } from './model.js';
+import { computeLayout } from './layout-core.js';
 
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
 export function createLayout(graph, focus = null, initialPositions = null) {
@@ -86,7 +87,9 @@ export function createLayout(graph, focus = null, initialPositions = null) {
       [p.x, p.y, p.vx, p.vy] = initialPositions[p.rank];
     }
   } else if (!local) {
-    for (let i = 0; i < 180; i++) step(Math.pow(.001, i / 180));
+    const ends=Uint32Array.from(edges.flatMap(({a,b})=>[a,b]));
+    const {xy}=computeLayout(nodes.length,ends);
+    for(const p of nodes){p.x=xy[p.id*2];p.y=xy[p.id*2+1];}
   }
   return { nodes, points, edges, step, focus };
 }

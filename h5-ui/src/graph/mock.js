@@ -1,7 +1,7 @@
 import './mock.css';
 import mockNavigationStyles from './mock-navigation.css?url&no-inline';
 import { parseSafeArea } from '../app-bridge.js';
-import { createMockFixture, failure, graphPage } from './mock-data.js';
+import { createMockFixture, failure, graphPage, mockTopology, mockGraphAssets } from './mock-data.js';
 
 const { Response, Headers, URL, setTimeout, clearTimeout } = globalThis;
 function openOriginal({ assets, notes }, asset, onReturn) {
@@ -222,7 +222,7 @@ export function installMock(mode, onBack) {
     showHome,
     async fetch(url, { headers, signal } = {}) {
       const { pathname, searchParams } = new URL(url, globalThis.location.origin);
-      if (pathname !== '/api/v1/asset-graph') return failure(404, 'NOT_FOUND');
+      if (!['/api/v1/asset-graph','/api/v1/asset-graph/topology','/api/v1/asset-graph/assets'].includes(pathname)) return failure(404, 'NOT_FOUND');
       await wait(mode === 'timeout' ? 20000 : mode === 'slow' ? 1200 : 100, signal);
       if (mode === 'offline') throw new TypeError('Network unavailable');
       if (new Headers(headers).get('Authorization') !== 'Bearer ' + jwt) return failure(401, 'AUTH_REQUIRED');
@@ -236,6 +236,8 @@ export function installMock(mode, onBack) {
         failedOnce = true;
         return failure(503, 'UNAVAILABLE');
       }
+      if(pathname.endsWith('/topology'))return mockTopology(data);
+      if(pathname.endsWith('/assets'))return mockGraphAssets(data,searchParams);
       return graphPage(data, searchParams);
     },
     dispose() {

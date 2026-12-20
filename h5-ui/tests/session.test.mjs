@@ -41,7 +41,7 @@ it('翻页失败保留概览，重试替换本页，刷新沿用请求游标', a
   expect(api.load.mock.calls.map(([q]) => q.cursor)).toEqual([null, 'overview+/=', 'overview+/=', 'overview+/=']);
 });
 
-it('关联追加去重，换中心清空游标，返回恢复概览和视角', async () => {
+it('关联逐页读取，换中心清空游标，返回恢复概览和视角', async () => {
   const overview = page([a, b]);
   const { api, bridge, ui, session } = await setup(overview);
   const camera = { scale: 2, cx: 45, cy: 18 };
@@ -107,11 +107,11 @@ it('原件修改后从当前中心第一页刷新，返回概览也重新读取'
   const camera = { scale: 2.4, cx: 0, cy: 20 };
   ui.snapshot.mockReturnValueOnce(camera);
   bridge.callApp.mockResolvedValue({ refresh: true });
-  await session.open(b);
+  await session.open(c);
   expect(api.load.mock.lastCall[0]).toMatchObject({ focusAssetId: a, cursor: null });
   expect(ui.present).toHaveBeenLastCalledWith(updated, a, camera);
   await session.back();
-  expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: b }]]);
+  expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: c }]]);
   expect(api.load.mock.lastCall[0]).toMatchObject({ focusAssetId: null, cursor: null });
   expect(ui.present.mock.lastCall[0]).toEqual(page([a]));
 });

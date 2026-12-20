@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createGraphApi, mergeFocus } from '../src/graph/api.js';
+import { createGraphApi } from '../src/graph/api.js';
 
 const { Response, AbortController } = globalThis;
 const asset = i => ({
@@ -176,14 +176,5 @@ describe('图谱接口 · 数据校验与分页', () => {
     await expect(load({ focusAssetId: c.assetId })).rejects.toThrow('CONTENT_ASSET_NOT_FOUND');
   });
 
-  it('概览整页替换，关联跨页去重并更新标题及游标，超过 300 个节点则保留新页', () => {
-    const old = { ...page, scope: 'focus', hasMore: true, nextCursor: 'next' };
-    const updated = { ...b, title: '更新标题' };
-    const next = { ...page, scope: 'focus', nodes: [a, updated, c], edges: [link(a, b), link(a, c)] };
-    expect(mergeFocus(page, old)).toBe(old);
-    expect(mergeFocus(old, next)).toEqual(next);
-    const full = { ...old, nodes: Array.from({ length: 300 }, (_, i) => asset(i + 1)) };
-    const overflow = { ...page, scope: 'focus', nodes: [a, asset(301)], edges: [link(a, asset(301))] };
-    expect(mergeFocus(full, overflow)).toBe(overflow);
-  });
+
 });

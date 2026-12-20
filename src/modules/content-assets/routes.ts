@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
 import { AssetProcessingSchema } from '../funasr/recording-status.js';
 import { submitLink, readLinkTask } from './link-import.js';
@@ -22,6 +24,7 @@ import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createGraphReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
+const compressGraph=promisify(gzip);
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -158,6 +161,34 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
    }finally{
     try{app.metrics?.recordGraphRead(view,outcome,(performance.now()-started)/1000);}catch{/* Diagnostics must not affect the response. */}
    }
+  }));
+ const topologyReads=createGraphReadGate(2);
+ app.get(assetGraphPath+'/topology',{preHandler:guard,schema:{querystring:empty,response:{200:Type.String({format:'binary'}),...errors}}},
+  async(req,reply)=>withRequestCancellation(reply,async signal=>{
+   const caller=scope(req);
+   return topologyReads(caller.userId,signal,async()=>{
+    const buffer=await contentAssets.assetGraphTopology(caller,signal);
+    reply.type('application/octet-stream').header('Vary','Accept-Encoding');
+    const gzipAccepted=(req.headers['accept-encoding']??'').split(',').some(value=>{
+     const [name,...parameters]=value.trim().toLowerCase().split(';');
+     const quality=parameters.find(parameter=>parameter.trim().startsWith('q='));
+     return name==='gzip'&&(!quality||Number(quality.trim().slice(2))>0);
+    });
+    if(gzipAccepted&&buffer.length>=32768){
+     const compressed=await compressGraph(buffer,{level:1});
+     signal.throwIfAborted();
+     return reply.header('Content-Encoding','gzip').send(compressed);
+    }
+    return reply.send(buffer);
+   });
+  }));
+ app.get(assetGraphPath+'/assets',{preHandler:guard,schema:{querystring:Type.Object({
+  ids:Type.Optional(Type.String({maxLength:3700})),q:Type.Optional(Type.String({maxLength:240})),
+ },Strict),response:{200:Envelope(Type.Array(Type.Object({assetId:Id,title:Type.String(),kind:AssetKindSchema,createdAt:Type.String()},Strict),{maxItems:100})),...errors}}},
+  async(req,reply)=>withRequestCancellation(reply,async signal=>{
+   const caller=scope(req);
+   const rows=await graphReads(caller.userId,signal,()=>contentAssets.assetGraphAssets(caller,req.query as {ids?:string;q?:string},signal));
+   return success(rows,req.id);
   }));
  registerRecorderSyncRoutes(app,contentAssets);
  app.post<{Body:VideoTranscriptionInput}>('/api/v1/video-transcriptions',{

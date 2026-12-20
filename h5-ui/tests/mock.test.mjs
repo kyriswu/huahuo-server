@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createAppBridge } from '../src/app-bridge.js';
-import { createGraphApi, mergeFocus } from '../src/graph/api.js';
+import { createGraphApi } from '../src/graph/api.js';
 import { installMock } from '../src/graph/mock.js';
 
 let mock, bridge;
@@ -34,7 +34,7 @@ it('只有显式开启的本机开发模拟才能安装，不覆盖真实通道'
 it('文档样例经通道和图谱 API 可读取两份资产和一条关联', async () => {
   const data = await start('sample').load();
   expect(data.nodes.map(n => n.title)).toEqual(['访谈笔记', '访谈提纲.pdf']);
-  expect(data.edges).toEqual([{ sourceId: data.nodes[0].assetId, targetId: data.nodes[1].assetId }]);
+  expect(data.edges).toEqual([{ sourceId: data.nodes[0].assetId, targetId: data.nodes[1].assetId, displayPriority: 2 }]);
   expect(data.hasMore).toBe(false);
   expect(data.nextCursor).toBeNull();
 });
@@ -51,10 +51,9 @@ it('概览和关联使用不同的游标，关联每页保留中心且连线不�
   expect(focus.nodes).toHaveLength(21);
   expect(more.nodes[0].assetId).toBe(focusAssetId);
   expect(more.nextCursor).toBeNull();
-  const merged = mergeFocus(focus, more);
-  expect(merged.edges.every(e => e.sourceId === focusAssetId)).toBe(true);
-  expect(merged.edges).toHaveLength(26);
-  expect(merged.nodes).toHaveLength(27);
+  expect([...focus.edges,...more.edges].every(e => e.sourceId === focusAssetId)).toBe(true);
+  expect(focus.edges.length+more.edges.length).toBe(26);
+  expect(more.nodes).toHaveLength(7);
 });
 
 it('凭证过期仅更新一次，翻页沿用新凭证', async () => {

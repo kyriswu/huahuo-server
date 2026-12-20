@@ -1,5 +1,3 @@
-import { mergeFocus } from './api.js';
-
 const errors = new Map([
   ['AUTH_REQUIRED', '请返回 App 确认登录'],
   ['AUTH_SESSION_REPLACED', '账号已在其他设备登录，请返回 App 重新登录'],
@@ -12,11 +10,48 @@ const errors = new Map([
 // 概览只记住当前页。切换关联中心时，始终保留最初的概览和视角。
 export function createGraphSession(api, bridge, ui) {
   let current = null, overview = null;
-  let request = null, opening = null;
+  let request = null, opening = null, topologyRequest = null;
 
   function cancelRequest() {
     request?.abort();
     request = null;
+  }
+
+  function cancelTopology(){
+    topologyRequest?.abort();
+    topologyRequest=null;
+  }
+
+  function loadTopology(page,camera,previous){
+    if(!api.topology||(!page.nodesTruncated&&!page.edgesTruncated))return;
+    cancelTopology();
+    const task=topologyRequest=new globalThis.AbortController();
+    const started=globalThis.performance.now();
+    void api.topology(task.signal).then(topology=>{
+      if(task!==topologyRequest)return;
+      if(import.meta.env.DEV)globalThis.console.info('Graph topology ready '+JSON.stringify({nodes:topology.ids.length,edges:topology.priorities.length,ms:globalThis.performance.now()-started}));
+      if(previous?.layout?.xy){
+        const positions=new Map(previous.ids.map((id,i)=>[id,i]));
+        const seed=new Float32Array(topology.ids.length*2).fill(NaN);
+        topology.ids.forEach((id,i)=>{
+          const j=positions.get(id);
+          if(j!==undefined){seed[i*2]=previous.layout.xy[j*2];seed[i*2+1]=previous.layout.xy[j*2+1];}
+        });
+        topology.seed=seed;
+      }
+      const metadata=new Map(page.nodes.map(node=>[node.assetId,node]));
+      const full={...page,topology,metadata};
+      if(current?.page===page&&!current.focusAssetId){
+        const saved=ui.snapshot();
+        present(full,null,current.cursor,saved?.camera?.large?saved:(camera?.camera?.large?camera:saved));
+      } else if(overview?.page===page)overview.page=full;
+    }).catch(error=>{
+      if(task!==topologyRequest)return;
+      if(import.meta.env.DEV)globalThis.console.warn('Graph topology:',error);
+      if(errors.has(error.message)&&error.message!=='CONTENT_ASSET_NOT_FOUND'){
+        current=overview=null;api.clear();ui.error(errors.get(error.message));
+      }
+    }).finally(()=>{if(topologyRequest===task)topologyRequest=null;});
   }
 
   function cancelOpen() {
@@ -33,7 +68,9 @@ export function createGraphSession(api, bridge, ui) {
 
   async function load({ focusAssetId = null, cursor = null, more = false, refresh = false, restore } = {}) {
     cancelRequest();
+    if(!focusAssetId)cancelTopology();
     const task = request = new globalThis.AbortController();
+    const started=globalThis.performance.now();
     ui.busy(true);
     try {
       const next = await api.load({ focusAssetId, cursor, signal: task.signal });
@@ -41,9 +78,11 @@ export function createGraphSession(api, bridge, ui) {
       if (focusAssetId && current && !current.focusAssetId) {
         overview = { ...current, snapshot: ui.snapshot() };
       }
-      const page = more && focusAssetId && current?.focusAssetId === focusAssetId
-        ? mergeFocus(current.page, next) : next;
-      present(page, focusAssetId, cursor, refresh ? ui.snapshot() : restore);
+      const saved=refresh?ui.snapshot():restore;
+      const previous=refresh&&!focusAssetId?current?.page?.topology:null;
+      present(next,focusAssetId,cursor,saved);
+      if(import.meta.env.DEV)globalThis.console.info('Graph local ready '+JSON.stringify({scope:next.scope,nodes:next.nodes.length,ms:globalThis.performance.now()-started}));
+      if(!focusAssetId&&!cursor)loadTopology(next,saved,previous);
     } catch (error) {
       if (task !== request) return;
       const code = error.message;
@@ -63,6 +102,7 @@ export function createGraphSession(api, bridge, ui) {
         ui.error(errors.get(code), () => back(true), '返回概览');
       } else {
         current = overview = null;
+        cancelTopology();
         api.clear();
         ui.error(errors.get(code));
       }
@@ -85,16 +125,18 @@ export function createGraphSession(api, bridge, ui) {
       return load({ cursor: saved?.cursor, restore: saved?.snapshot });
     }
     present(saved.page, null, saved.cursor, saved.snapshot);
+    if(!saved.page.topology&&!topologyRequest&&!saved.cursor)loadTopology(saved.page,saved.snapshot);
   }
 
   function refresh() {
     cancelOpen();
+    cancelTopology();
     if (overview) overview.dirty = true;
-    return load({ focusAssetId: current?.focusAssetId, cursor: current?.cursor, refresh: true });
+    return load({ focusAssetId: current?.focusAssetId, cursor: current?.page?.topology ? null : current?.cursor, refresh: true });
   }
 
   async function open(assetId) {
-    if (opening || !current?.page.nodes.some(node => node.assetId === assetId)) return;
+    if (opening || !current || !(current.page.nodes.some(node => node.assetId === assetId)||current.page.metadata?.has(assetId))) return;
     const task = opening = bridge.callApp(10, { assetId });
     ui.waiting(true);
     try {
@@ -127,6 +169,7 @@ export function createGraphSession(api, bridge, ui) {
     },
     dispose() {
       cancelRequest();
+      cancelTopology();
       cancelOpen();
       current = overview = null;
       api.clear();
