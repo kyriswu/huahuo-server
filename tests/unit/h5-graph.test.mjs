@@ -53,7 +53,7 @@ describe('H5 知识图谱', () => {
     let box = { width: 0, height: 0 }, resize, draw;
     const requestFrame = vi.fn(callback => { draw = callback; return 1; });
     const ctx = {
-      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), stroke: vi.fn(),
+      setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(), stroke: vi.fn(), setLineDash: vi.fn(),
     };
     const canvas = {
       getContext: () => ctx, getBoundingClientRect: () => box,
@@ -95,7 +95,7 @@ describe('H5 知识图谱', () => {
   it('连续缩放时保留文字及选中节点描边，停手后恢复并释放计时器', () => {
     const ctx = {
       setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(),
-      moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(),
+      moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(), setLineDash: vi.fn(),
       measureText: () => ({ width: 40 }), strokeText: vi.fn(), fillText: vi.fn(),
     };
     const canvas = {
@@ -255,7 +255,7 @@ describe('H5 知识图谱', () => {
       nodes,
       edges: [
         { sourceId: 'a', targetId: 'b', evidence: '共同讨论复购' },
-        { sourceId: 'b', targetId: 'a' },
+        { sourceId: 'b', targetId: 'a', displayPriority: 1 },
         { sourceId: 'a', targetId: 'b' },
         { sourceId: 'a', targetId: 'a' },
         { sourceId: 'a', targetId: 'missing' },
@@ -263,7 +263,7 @@ describe('H5 知识图谱', () => {
       ],
     });
     expect(graph.nodes).toEqual(nodes);
-    expect(graph.edges).toEqual([{ a: 0, b: 1, evidence: '共同讨论复购' }]);
+    expect(graph.edges).toEqual([{ a: 0, b: 1, evidence: '共同讨论复购', displayPriority: 3 }]);
     expect(graph.neighbors).toEqual([[1], [0], []]);
   });
 

@@ -9,6 +9,7 @@ export interface AssetGraphNode {
 export interface AssetGraphEdge {
   sourceId: string;
   targetId: string;
+  displayPriority?: 1 | 2 | 3;
   evidence?: string | null;
 }
 

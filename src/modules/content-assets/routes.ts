@@ -60,7 +60,7 @@ export const assetGraphPath = '/api/v1/asset-graph';
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
-  edges: Type.Array(Type.Object({sourceId:Id,targetId:Id},Strict),{maxItems:200}),
+  edges: Type.Array(Type.Object({sourceId:Id,targetId:Id,displayPriority:Type.Integer({minimum:1,maximum:3})},Strict),{maxItems:200}),
   hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),
   nodesTruncated: Type.Boolean(), edgesTruncated: Type.Boolean(),
 },Strict));

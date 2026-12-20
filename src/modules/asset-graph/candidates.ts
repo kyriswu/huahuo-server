@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { graphEligibleAssetSql } from '../content-assets/graph-source.js';
 import type { SemanticItem } from './matcher.js';
-import { keywordPairEvidence } from './keyword.js';
+import { keywordPairEvidence, refineVectorPairEvidence } from './keyword.js';
 import type { KeywordHit, VectorHit } from './vector-index.js';
 
 export type GraphMatch = {asset_id: string; generation: string; source: string; excerpt: string;
@@ -22,7 +22,7 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     WHERE s.user_id=$1 AND s.asset_id<>$2 AND s.index_generation=ANY($3::bigint[]) AND ${eligibleSource}`,
     [user, asset, generations]);
   const current = new Map(rows.map(row => [row.index_generation, row]));
-  type Pair = {match: GraphMatch; from: number; distance: number};
+  type Pair = {match: GraphMatch; from: number; slot: number; distance: number};
   const best = new Map<string, Pair>();
   const perDirection: string[][] = [];
   for (const [from, hits] of directions.entries()) {
@@ -34,7 +34,7 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
       if (!target) continue;
       seen.add(hit.assetId);
       const previous = best.get(hit.assetId);
-      if (!previous || hit.distance < previous.distance) best.set(hit.assetId, {from, distance: hit.distance,
+      if (!previous || hit.distance < previous.distance) best.set(hit.assetId, {from, slot: hit.slot, distance: hit.distance,
         match: {asset_id: hit.assetId, generation: hit.generation, source: items[from]!.evidence, excerpt: target.evidence,
           sourceTitle: source.title, targetTitle: row.title, channel: 'vector'}});
       if (seen.size === 8) break;
@@ -49,19 +49,31 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     if (first) selected.add(first);
   }
   for (const pair of ranked) selected.add(pair);
-  const candidates = [...selected].slice(0, 2 + items.length * 2).map(pair => pair.match);
-  // Give one additional eligible lexical hit a review slot when the existing
-  // semantic directions leave room, preserving all original vector candidates.
-  if (!items.length || candidates.length >= 8) return candidates;
+  const vectorPairs = [...selected].slice(0, 2 + items.length * 2);
+  const candidates = vectorPairs.map(pair => pair.match);
+  if (!items.length) return candidates;
+  let keywordAdded = false;
   for (const hit of keywordHits) {
-    if (candidates.some(match => match.asset_id === hit.assetId)) continue;
     const row = current.get(hit.generation);
     if (!row || row.asset_id !== hit.assetId || row.source_version !== hit.version || !row.semantics.length) continue;
+    const pair = vectorPairs.find(candidate => candidate.match.asset_id === hit.assetId);
+    if (pair) {
+      // Keyword hits represent the entire asset. Keep the original vector slots.
+      if (pair.match.generation !== hit.generation) continue;
+      const evidence = refineVectorPairEvidence(items[pair.from]!, row.semantics[pair.slot]!, source.terms);
+      if (evidence) {
+        pair.match.source = evidence.source;
+        pair.match.excerpt = evidence.excerpt;
+      }
+      continue;
+    }
+    // There may still be vector pairs to refine after the keyword slot is used.
+    if (keywordAdded || candidates.length >= 8) continue;
     const evidence = keywordPairEvidence(items, row.semantics, source.terms);
     if (!evidence) continue;
     candidates.push({asset_id: hit.assetId, generation: hit.generation, ...evidence,
       sourceTitle: source.title, targetTitle: row.title, channel: 'keyword'});
-    break;
+    keywordAdded = true;
   }
   return candidates;
 }

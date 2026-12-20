@@ -3,15 +3,20 @@ export function buildGraph({ nodes, edges: links }) {
   const index = new Map(nodes.map((node, i) => [node.assetId, i]));
   const neighbors = nodes.map(() => []);
   const edges = [];
-  const seen = new Set();
-  for (const { sourceId, targetId, evidence } of links) {
+  const seen = new Map();
+  for (const { sourceId, targetId, evidence, displayPriority = 2 } of links) {
     const a = index.get(sourceId);
     const b = index.get(targetId);
     if (a === undefined || b === undefined || a === b) continue;
     const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    edges.push({ a, b, evidence: evidence?.trim() ?? '' });
+    const existing = seen.get(key);
+    if (existing) {
+      existing.displayPriority |= displayPriority;
+      continue;
+    }
+    const edge = { a, b, evidence: evidence?.trim() ?? '', displayPriority };
+    seen.set(key, edge);
+    edges.push(edge);
     neighbors[a].push(b);
     neighbors[b].push(a);
   }

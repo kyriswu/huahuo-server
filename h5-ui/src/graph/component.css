@@ -54,6 +54,9 @@
 }
 #atlas #scope, #atlas #inspect, #atlas .copy { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #atlas #stats::before { content: '·'; margin-right: 9px; }
+#atlas #legend { display: flex; align-items: center; justify-content: center; gap: 18px; color: var(--muted); font-size: 11px; height: 20px; }
+#atlas #legend span::before { content: ''; display: inline-block; width: 19px; margin-right: 5px; vertical-align: middle; border-top: 1px solid #929292; }
+#atlas #legend span + span::before { border-top-style: dashed; }
 #atlas #more { color: #eee; flex: none; gap: 3px; padding: 0 4px; }
 #atlas #more::after { content: ""; width: 6px; height: 6px; transform: rotate(45deg); border: solid; border-width: 1px 1px 0 0; }
 #atlas #partial { font-size: 11px; background: #303030; color: #c1c1c1; padding: 2px 6px; border-radius: 5px; }
