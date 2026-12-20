@@ -57,6 +57,20 @@ describe('release database gates on real isolated PostgreSQL', () => {
     finally { await pool.end(); if (directory) await rm(directory, { recursive: true, force: true }); }
   });
 
+  it('grants the Worker the migrated session columns without exposing the access hash', async () => {
+    const databaseUrl = process.env.TEST_DATABASE_WORKER_URL;
+    const target = databaseUrl && new URL(databaseUrl);
+    const isolated = new URL(migrationUrl!);
+    if (!databaseUrl || !target || target.host !== isolated.host || target.pathname !== isolated.pathname
+      || target.username !== 'huahuo_worker') throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
+    const worker = poolFor({ ...migrator, databaseUrl });
+    try {
+      const result = await worker.query('SELECT id, user_id, revoked_at, expires_at, access_expires_at FROM public.user_sessions LIMIT 0');
+      expect(result.fields.map(field => field.name)).toHaveLength(5);
+      await expect(worker.query('SELECT access_hash FROM public.user_sessions LIMIT 0')).rejects.toMatchObject({ code: '42501' });
+    } finally { await worker.end(); }
+  });
+
   it('accepts named true assertions from one real SELECT', async () => {
     await expect(runDatabaseAssertions(migrator, "SELECT 'first_check' AS check_name,true AS ok UNION ALL SELECT 'second_check',true")).resolves.toBe(2);
   });

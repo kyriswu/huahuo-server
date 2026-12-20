@@ -80,9 +80,10 @@ export async function serve(app: FastifyInstance, config: AppConfig, shutdownOpt
   process.on('SIGUSR2', drain);
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
+  let address: string;
   try {
-    await app.listen({ host: config.host, port: config.port });
+    address = await app.listen({ host: config.host, port: config.port });
     if (config.metrics.enabled) metricsServer = await listenMetrics(app.metrics, config.metrics.host, config.metrics.port);
   } catch (error) { controller.dispose(); try { await app.close(); } finally { detachSignals(); } throw error; }
-  app.log.info({ event: 'service.started', role: config.role, version: config.telemetry.version }, 'Role started');
+  app.log.info({ event: 'service.started', address, role: config.role, version: config.telemetry.version }, 'Role started');
 }

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261221-admin-concurrency",
-  "baseRevision": "05403a4782ca8d9aa0fc966b13df8e949dda9ce3",
+  "id": "20261221-release-ci-verification",
+  "baseRevision": "440f29db340b44d1fe76cd70238408c49d5923d7",
   "services": [
     "worker",
     "scheduler",
@@ -13,15 +13,14 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有运行配置 JSON、版本与管理员审计，新增字段缺省继承部署值。发布完成后通过已有认证 Admin 接口保存经核对的本环境额度。"
+      "reason": "发布验证、CI 分组与会话签发时间修正沿用现有结构，无数据变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
     "reviewedFiles": [
-      "src/config/config.ts",
-      "src/config/voiceprint.ts"
+      "src/config/config.ts"
     ]
   },
   "dependencies": [],
@@ -37,9 +36,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Admin 集中显示现有并发与部署保护额度，新增 Scheduler 扫描间隔、图谱共享额度及声纹派发额度的运行时覆盖；缺省及清空时继承原有部署值并省略新增持久键。Worker 普通任务链路、迁移历史、队列载荷保持兼容。",
-    "steps": "依次滚动 Worker、Scheduler、API、Admin。确认旧 Pod 全部退出和四角色就绪后，在测试后台按已核对资源设置非空新增覆盖及现有队列额度；复查版本、审计、实际图谱/声纹/调度容量、入口和任务账本。",
-    "recovery": "保留原运行配置及审计记录。若调节后出现积压或容量限制，使用现有管理员版本校验，将该项恢复发布前数值或继承部署值。回退旧应用前先清除本次新增的非空覆盖，使旧版本可读取配置。"
+    "impact": "四个后端角色共用启动日志。仅本地回环测试 Worker 可使用临时端口。API 会话刷新沿用绝对过期时间；H5 仅纳入原有测试。",
+    "steps": "按已审顺序更新四个后端角色，验收就绪、任务交接及认证冒烟。",
+    "recovery": "使用各角色上一成功镜像与原配置恢复，无数据库迁移需要处理。"
   },
   "smoke": "authenticated"
 }

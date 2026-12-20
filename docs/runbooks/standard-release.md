@@ -43,7 +43,7 @@
 | `database.migrations` | 相对基准新增 SQL 的完整文件名清单；没有变化填 `[]` |
 | `database.verifySql` | 本期 `scripts/release/changes/<id>/verify-db.sql`；有 SQL 或数据库代码变化必须提供 |
 | `database.preflightSql` | 可选的 `scripts/release/changes/<id>/preflight-db.sql`，在本期第一条待执行迁移前检查旧结构和数据。条件随中间迁移失效时，用 `database.preflightThrough` 填最后适用的迁移文件名 |
-| `database.compatibilityEvidence` | 声明可滚动且 CI 发现改名、删表或删列、变更类型、默认值或新增约束等风险时，提供 `test` 指向在隔离库执行的旧版读写集成用例，或用 `retiredCallers` 引用旧调用方退出的依据 |
+| `database.compatibilityEvidence` | 声明可滚动且 CI 发现改名、删表或删列、变更类型、默认值或新增约束等风险时，用 `test` 指向隔离库集成测试文件，`caseName` 填写 Vitest 报告中的完整旧版读写用例名；该用例必须唯一且通过。历史清单只有文件名时，文件中每条用例都须通过。也可用 `retiredCallers` 引用旧调用方退出的依据 |
 | `database.dataChange` | `none`、`inline` 或 `separate`；后两种必须说明理由 |
 | `configuration` | `reuse` 或 `candidate`；变更键、角色、是否必填/有默认值和已审配置文件，无真实值 |
 | `dependencies` | 必要外部依赖及本期 `verify-external.mjs`；同一文件只运行一次 |
@@ -148,7 +148,7 @@ pnpm release:check
 
 集成运行器只创建临时 PostgreSQL 和 Redis。增量候选从计划的基准 SQL 建库并执行候选增量，空库候选直接应用新基线。两者均执行数据库断言、各角色权限检查和重复迁移，再跑业务集成。隔离结果覆盖标明的迁移路径，实际发布另行核对目标配置、数据规模、锁与外部依赖。
 
-完整 CI 在同一台运行机并行执行两组集成测试。第一组单独跑 `funasr-workflow.test.ts`，第二组自动发现其余文件，新增测试默认进入第二组。每组使用独立的临时 PostgreSQL、Redis 和凭据，单组内串行执行。发布计划指定的兼容性用例由所属组核实通过。两组均通过并完成清理后，集成检查才成功。单元测试用 Vitest 的文件清单核对两组无重复、无遗漏。
+完整 CI 在同一台运行机并行执行两组集成测试。第一组覆盖 FunASR、任务不变量、投递修复及资产用例；第二组自动发现其余文件，新增测试默认进入第二组。每组使用独立的临时 PostgreSQL、Redis 和凭据，单组内串行执行。发布计划指定的兼容性用例由所属组核实通过。两组均通过并完成清理后，集成检查才成功。单元测试用 Vitest 的文件清单核对两组无重复、无遗漏。
 
 本机仍可用 `pnpm test:integration` 串行跑全量，或追加 `--ci-group=funasr`、`--ci-group=rest` 单独排查某组。仅跑一组不能代替完整验收。
 

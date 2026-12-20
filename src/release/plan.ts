@@ -21,7 +21,7 @@ export interface ReleasePlan {
     verifySql: string | null;
     preflightSql?: string;
     preflightThrough?: string;
-    compatibilityEvidence?: { test: string } | { retiredCallers: string };
+    compatibilityEvidence?: { test: string; caseName?: string } | { retiredCallers: string };
     dataChange: { mode: 'none' | 'inline' | 'separate'; reason: string };
     bootstrap?: 'fresh-only';
   };
@@ -55,7 +55,7 @@ export interface ReleasePlanSummary {
 }
 type ErrorCode = 'RELEASE_PLAN_INVALID' | 'RELEASE_PLAN_FILE_INVALID' | 'RELEASE_PLAN_GIT_FAILED'
   | 'RELEASE_PLAN_ADMIN_REQUIRED' | 'RELEASE_PLAN_H5_REQUIRED'
-  | 'RELEASE_PLAN_BASE_INVALID' | 'RELEASE_PLAN_MIGRATION_HISTORY_CHANGED'
+  | 'RELEASE_PLAN_BASE_INVALID' | 'RELEASE_PLAN_MIGRATION_HISTORY_CHANGED' | 'RELEASE_PLAN_COMPATIBILITY_CASE_REQUIRED'
   | 'RELEASE_PLAN_MIGRATIONS_MISMATCH' | 'RELEASE_PLAN_DB_VERIFICATION_REQUIRED'
   | 'RELEASE_PLAN_CONFIG_REVIEW_REQUIRED' | 'RELEASE_PLAN_INCOMPATIBLE' | 'RELEASE_PLAN_WORKTREE_DIRTY';
 export class ReleasePlanError extends Error {
@@ -101,11 +101,13 @@ function parsePlan(input: unknown): ReleasePlan {
   if (Object.hasOwn(database, 'preflightThrough') && (!database.preflightSql
     || typeof database.preflightThrough !== 'string' || !migrations.includes(database.preflightThrough))) fail();
   if (Object.hasOwn(database, 'compatibilityEvidence')) {
-    const evidence = object(database.compatibilityEvidence, [], ['test', 'retiredCallers']);
-    if (!migrations.length || Object.keys(evidence).length !== 1
-      || ('test' in evidence
-        ? !repositoryPath(evidence.test) || !/^tests\/integration\/.+\.test\.ts$/.test(evidence.test)
-        : !releaseNote(evidence.retiredCallers, 1000))) fail();
+    const evidence = object(database.compatibilityEvidence, [], ['test', 'caseName', 'retiredCallers']);
+    if (!migrations.length) fail();
+    if ('test' in evidence) {
+      if ('retiredCallers' in evidence || !repositoryPath(evidence.test)
+        || !/^tests\/integration\/.+\.test\.ts$/.test(evidence.test)
+        || ('caseName' in evidence && !releaseNote(evidence.caseName, 512))) fail();
+    } else if ('caseName' in evidence || !releaseNote(evidence.retiredCallers, 1000)) fail();
   }
   const dataChange = object(database.dataChange, ['mode', 'reason']);
   if (!['none', 'inline', 'separate'].includes(String(dataChange.mode)) || typeof dataChange.reason !== 'string'
@@ -250,7 +252,10 @@ export async function reviewReleasePlan(input: ReleasePlan, root = process.cwd()
   if (plan.database.verifySql) await file(root, plan.database.verifySql);
   await readDatabasePreflight(plan, root);
   const evidence = plan.database.compatibilityEvidence;
-  if (evidence && 'test' in evidence) await file(root, evidence.test);
+  if (evidence && 'test' in evidence) {
+    if (!evidence.caseName) fail('RELEASE_PLAN_COMPATIBILITY_CASE_REQUIRED');
+    await file(root, evidence.test);
+  }
   for (const dependency of plan.dependencies) await file(root, dependency.checkFile);
   if (plan.backfill.reference) await file(root, plan.backfill.reference);
   return { id: plan.id, baseRevision: plan.baseRevision, revision, migrationCount: added.length,

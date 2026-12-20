@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { migrate } from '../../src/db/migrate.js';
-import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
 
 const roles = ['MIGRATION', 'API', 'ADMIN', 'WORKER', 'SCHEDULER'] as const;
@@ -74,11 +73,6 @@ export function isolatedDatabaseFixture(label: 'asr' | 'queue' | 'repair' | 'tas
       create(template);
       const config = loadTestConfig('migrate', { DATABASE_URL: url(template, 'MIGRATION'), APP_ENV: 'test' });
       await migrate(config);
-      const pool = poolFor(config);
-      try {
-        // Match the fixture grants made by scripts/integration.mjs in its main database.
-        await pool.query('GRANT SELECT (id,user_id,revoked_at,expires_at,access_expires_at) ON public.user_sessions TO huahuo_worker');
-      } finally { await pool.end(); }
     },
     open() {
       if (!owned.has(template)) throw new Error('TEST_DATABASE_TEMPLATE_REQUIRED');

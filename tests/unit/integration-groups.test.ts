@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 // @ts-expect-error Host tooling runs as plain JavaScript.
-import { integrationGroup } from '../../scripts/integration-groups.mjs';
+import { integrationGroup, compatibilityTestPassed } from '../../scripts/integration-groups.mjs';
 
 it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', () => {
   expect(integrationGroup([])).toBeUndefined();
@@ -30,3 +30,19 @@ it('covers the complete Vitest inventory exactly once and verifies evidence in t
   });
   expect(parallel.sort()).toEqual(list(all).sort());
 }, 15_000);
+
+it('requires the named compatibility case to run exactly once and pass', () => {
+  const path = '/suite/legacy.test.ts';
+  const check = (statuses: string[], caseName?: string) => compatibilityTestPassed({ testResults: [{
+    name: path, assertionResults: [
+      { fullName: 'other case', status: 'passed' },
+      ...statuses.map(status => ({ fullName: 'legacy read', status })),
+    ],
+  }] }, path, caseName);
+  expect(check(['passed'], 'legacy read')).toBe(true);
+  for (const statuses of [[], ['pending'], ['failed'], ['passed', 'passed']]) {
+    expect(check(statuses, 'legacy read')).toBe(false);
+  }
+  expect(check(['pending'])).toBe(false);
+  expect(check(['passed'])).toBe(true);
+});

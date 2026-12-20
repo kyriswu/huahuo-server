@@ -48,14 +48,15 @@ export async function signAccessToken(
   settings: JwtSettings,
   userId: string,
   sessionId: string,
+  issuedAtMs = Date.now(),
 ): Promise<{ token: string; expiresAt: string }> {
-  const expiresAt = new Date(Date.now() + settings.accessTtlSeconds * 1000);
+  const expiresAt = new Date(issuedAtMs + settings.accessTtlSeconds * 1000);
   const token = await new SignJWT({})
     .setProtectedHeader({ alg: 'EdDSA', typ: 'JWT', kid: settings.keyId })
     .setSubject(userId)
     .setIssuer(settings.issuer)
     .setAudience(settings.audience)
-    .setIssuedAt()
+    .setIssuedAt(Math.floor(issuedAtMs / 1000))
     .setJti(sessionId)
     .setExpirationTime(Math.floor(expiresAt.getTime() / 1000))
     .sign(privateKey);
