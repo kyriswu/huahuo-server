@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261220-graph-round-overview",
-  "baseRevision": "4ac2bcaa6c7cd9084dcf5963019c12afc06d3bd3",
+  "id": "20261220-graph-natural-layout",
+  "baseRevision": "022ab74b246eefcca41cb0e94d414c94f70f3563",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整 H5 图谱圆形布局和交互。"
+      "reason": "仅调整 H5 力导向布局、渐进渲染和浏览器布局缓存。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 概览采用圆形布局，移除播放入口和回放逻辑，继续支持缩放时区域渐显和按关系数量显示节点大小。",
-    "steps": "仅滚动 H5，复用当前 API 与其余角色。核对健康、鉴权和圆形概览。",
-    "recovery": "H5 可兼容当前服务端接口；失败后核对实际 H5 镜像并向前修复。"
+    "impact": "H5 恢复自然圆形力导向，较大图使用空间近似，逐级显示可见节点和关系；复用相同拓扑的布局。",
+    "steps": "仅滚动 H5，复用当前 API 与其余角色。核对健康、鉴权、圆形首屏、节点大小和缩放，以及 test 并发读取。",
+    "recovery": "H5 可兼容当前已部署 API；失败后核对实际 H5 镜像并按现有流程修复。"
   },
   "smoke": "authenticated"
 }

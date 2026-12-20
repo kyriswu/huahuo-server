@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import {reuseGraphLayout} from '../src/graph/topology.js';
 import {adjacency,computeLayout} from '../src/graph/layout-core.js';
 import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,visibility} from '../src/graph/regions.js';
 
@@ -28,7 +29,8 @@ it('keeps isolated assets and high-degree hubs representable with 32-bit offsets
   for(let i=1;i<count;i++){ends[(i-1)*2]=0;ends[(i-1)*2+1]=i;}
   const hub=computeLayout(count,ends);
   expect(hub.offsets[1]).toBe(count-1);
-  expect(hub.xy.every(Number.isFinite)).toBe(true);
+  // A single hub flying outside the layout would shrink the rest of the overview to a pixel.
+  expect(hub.xy.every(v=>Math.abs(v)<2*49*Math.sqrt(count))).toBe(true);
   const isolated=computeLayout(count,new Uint32Array());
   expect(isolated.offsets[count]).toBe(0);
   expect(isolated.xy.every(Number.isFinite)).toBe(true);
@@ -82,4 +84,19 @@ it('packs a mostly isolated overview into a disk instead of a rectangle',()=>{
   let maxDistance=0;
   for(let i=0;i<xy.length;i+=2)maxDistance=Math.max(maxDistance,Math.hypot(xy[i],xy[i+1]));
   expect(maxDistance).toBeLessThan(radius*1.12);
+});
+
+
+it('reuses a verified layout, keeping only overlapping coordinates after a change',()=>{
+  const previous={key:'old',ids:['a','b'],layout:{xy:new Float32Array([10,20,30,40])}};
+  const same={key:'old',ids:['a','b']};
+  reuseGraphLayout(same,previous);
+  expect(same.layout).toBe(previous.layout);
+  const changed={key:'new',ids:['b','c']};
+  reuseGraphLayout(changed,previous);
+  expect(changed.layout).toBeUndefined();
+  expect([...changed.seed]).toEqual([30,40,NaN,NaN]);
+  const unrelated={ids:['c']};
+  reuseGraphLayout(unrelated,previous);
+  expect(unrelated.seed).toBeUndefined();
 });

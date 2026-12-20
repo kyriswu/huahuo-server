@@ -28,6 +28,26 @@ export function decodeTopology(buffer) {
   return {ids,ends,priorities};
 }
 
+// Called only with the current topology and the previous view in this session.
+export function reuseGraphLayout(topology, previous) {
+  if (!previous?.layout?.xy) return;
+  if (topology.key && topology.key === previous.key) {
+    topology.layout = previous.layout;
+    return;
+  }
+  const indexes = new Map(previous.ids.map((id, i) => [id, i]));
+  const xy = previous.layout.xy;
+  let seed;
+  topology.ids.forEach((id, i) => {
+    const before = indexes.get(id);
+    if (before === undefined) return;
+    seed ??= new Float32Array(topology.ids.length * 2).fill(NaN);
+    seed[i * 2] = xy[before * 2];
+    seed[i * 2 + 1] = xy[before * 2 + 1];
+  });
+  if (seed) topology.seed = seed;
+}
+
 // Used by the public component with host-provided data.
 export function compactGraph(page) {
   if (page.nodes.length>50_000 || page.edges.length>300_000) throw new Error('INVALID_GRAPH');
