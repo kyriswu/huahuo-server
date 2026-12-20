@@ -152,6 +152,7 @@ jobs:
           python3 -B deploy/k8s/test_verify_candidate.py
           python3 -B deploy/k8s/test_release_state.py
           python3 -B deploy/k8s/test_selective_release_entry.py
+          python3 -B deploy/k8s/test_manticore_release.py
 
   integration:
     name: PostgreSQL and Redis integration

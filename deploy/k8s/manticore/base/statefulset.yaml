@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: huahuo-manticore
+  namespace: ns-applications
+  labels:
+    app.kubernetes.io/name: huahuo-manticore
+spec:
+  serviceName: huahuo-manticore-headless
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: huahuo-manticore
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: huahuo-manticore
+      annotations:
+        huahuo.io/config-sha: CONFIG_SHA
+    spec:
+      serviceAccountName: huahuo-manticore
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      nodeSelector:
+        kubernetes.io/os: linux
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manticore
+          image: example.invalid/manticore:replace-me
+          imagePullPolicy: IfNotPresent
+          args: [searchd, --config, /etc/huahuo-manticore/manticore.conf, --nodetach]
+          ports:
+            - name: http
+              containerPort: 9308
+          securityContext:
+            allowPrivilegeEscalation: false
+          lifecycle:
+            postStart:
+              exec:
+                command: [bash, /etc/huahuo-manticore/bootstrap-auth.sh]
+          startupProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: [bash, /etc/huahuo-manticore/admin-sql.sh, -e, "SELECT 1"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+            failureThreshold: 4
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/manticore
+            - name: config
+              mountPath: /etc/huahuo-manticore
+              readOnly: true
+            - name: auth
+              mountPath: /run/huahuo-manticore-secret
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: huahuo-manticore-config
+        - name: auth
+          secret:
+            secretName: huahuo-manticore-admin
+            defaultMode: 0400
