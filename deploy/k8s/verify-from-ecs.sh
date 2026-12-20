@@ -202,6 +202,17 @@ deployment_matches() {
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
+authenticated_smoke() {
+  [[ -f "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" && -r "$HUAHUO_TEST_ACK_SMOKE_ENV" && -s "$HUAHUO_TEST_ACK_SMOKE_ENV" ]] || {
+    printf '%s\n' 'Authenticated smoke requires a readable account configuration.' >&2
+    return 1
+  }
+  docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
+    --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
+    --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
+    "$1" node /tmp/release-smoke.mjs
+}
+
 check_maintenance_public() {
   bash "$control_dir/check-test-public.sh" api
   if [[ "$1" == true ]]; then bash "$control_dir/check-test-public.sh" h5; fi
@@ -210,6 +221,7 @@ check_maintenance_public() {
 with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
 update_h5=$with_h5
+check_h5=$with_h5
 prepared_state=
 
 if [[ -n "$rollout" ]]; then
@@ -252,6 +264,10 @@ if [[ -n "$rollout" ]]; then
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
+  smoke_mode=$(jq -er '.smoke' <<<"$prepared_state")
+  if [[ "$with_h5" == true && -z "$approval" ]]; then
+    check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
+  fi
   resume_queue_maintenance=false
   baseline_flags=()
   if ! deployment_matches "$baseline_digests"; then
@@ -275,6 +291,9 @@ if [[ -n "$rollout" ]]; then
   stage=gateway-preflight
   if [[ "$resume_queue_maintenance" == false ]]; then
     gateway_smoke
+    if [[ -z "$approval" && "$smoke_mode" == authenticated ]]; then
+      authenticated_smoke "$repository@$(jq -er '.api' <<<"$baseline_digests")"
+    fi
     if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
       check_maintenance_public "$had_h5"
     fi
@@ -347,11 +366,8 @@ if [[ -n "$rollout" ]]; then
   stage=gateway-smoke
   release_progress gateway
   gateway_smoke
-  if [[ -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
-    docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
-      --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
-      --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
-      "$image" node /tmp/release-smoke.mjs
+  if [[ -z "$approval" && ( "$smoke_mode" == authenticated || -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
+    authenticated_smoke "$image"
   fi
 fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
@@ -359,7 +375,7 @@ if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     release_progress changing h5
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
 fi
-if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
+if [[ "$check_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-smoke
     curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
       https://h5-test.hzkeyouxiang.cn/health/ready |

@@ -12,6 +12,8 @@ start_release_progress() {
 }
 
 release_progress() {
+  # Keep phase timestamps in the private host log even when notifications are disabled.
+  printf 'release_timing %s %s\n' "$(date +%s)" "$*" >&2 || true
   if [[ -n "$progress_pid" ]]; then
     printf '%s\n' "$*" >>"$HUAHUO_RELEASE_PROGRESS_FILE" || true
   fi
