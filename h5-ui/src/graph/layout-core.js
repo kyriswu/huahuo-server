@@ -18,12 +18,46 @@ export function overviewCenterStrength(degree) {
   return Math.min(1, .036 + .008 * Math.max(0, degree - 3));
 }
 
+// A deep-only link can bridge unrelated groups. Let it pull less on their positions.
+export const linkStrength = priority => priority === 1 ? .45 : 1;
+
+// Small additions only need a free spot near their neighbors. Never run a
+// full force simulation with thousands of stationary nodes for a few new ones.
+function placeAdditions(nodes, offsets, links, ends, priorities, random) {
+  const cells = new Set();
+  const cell = (x,y) => Math.floor(x / 62) + ',' + Math.floor(y / 62);
+  for (const node of nodes) if (node.fx !== undefined) cells.add(cell(node.x,node.y));
+  for (const node of nodes) {
+    if (node.fx !== undefined) continue;
+    let x = 0, y = 0, weight = 0;
+    for (let j = offsets[node.id]; j < offsets[node.id + 1]; j++) {
+      const e = links[j], a = ends[e*2], b = ends[e*2+1];
+      const other = nodes[a === node.id ? b : a];
+      if (other.fx === undefined) continue;
+      const w = linkStrength(priorities?.[e]);
+      x += w * other.x;
+      y += w * other.y;
+      weight += w;
+    }
+    const cx = weight ? x / weight : node.x, cy = weight ? y / weight : node.y;
+    const angle = random() * 2 * Math.PI;
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const radius = 84 * Math.sqrt(attempt + 1);
+      node.x = cx + Math.cos(angle + attempt * 2.4) * radius;
+      node.y = cy + Math.sin(angle + attempt * 2.4) * radius;
+      if (!cells.has(cell(node.x,node.y))) break;
+    }
+    cells.add(cell(node.x,node.y));
+    node.fx = node.x;
+    node.fy = node.y;
+  }
+}
+
 // A static force-directed layout for the larger graphs. Spatial approximation
 // is performed by d3-force, while the renderer independently handles detail.
-export function computeLayout(count, ends, seed, publish) {
+export function computeLayout(count, ends, seed, publish, priorities) {
   const { offsets, links } = adjacency(count, ends);
   const extent = 49 * Math.sqrt(count);
-  const spacing = 84;
   let randomState = 35;
   function random() {
     randomState = (1664525 * randomState + 1013904223) >>> 0;
@@ -48,27 +82,6 @@ export function computeLayout(count, ends, seed, publish) {
     return node;
   });
 
-  // A refresh retains old coordinates and starts new assets near existing neighbors.
-  if (anchored) {
-    for (const node of nodes) {
-      if (node.fx !== undefined) continue;
-      let x = 0, y = 0, neighbors = 0;
-      for (let j = offsets[node.id]; j < offsets[node.id + 1]; j++) {
-        const edge = links[j] * 2;
-        const other = nodes[ends[edge] === node.id ? ends[edge + 1] : ends[edge]];
-        if (other.fx === undefined) continue;
-        x += other.x;
-        y += other.y;
-        neighbors++;
-      }
-      if (neighbors) {
-        const angle = random() * 2 * Math.PI;
-        node.x = x / neighbors + Math.cos(angle) * spacing;
-        node.y = y / neighbors + Math.sin(angle) * spacing;
-      }
-    }
-  }
-
   function positions() {
     const xy = new Float32Array(count * 2);
     for (const node of nodes) {
@@ -76,6 +89,10 @@ export function computeLayout(count, ends, seed, publish) {
       xy[node.id * 2 + 1] = node.y;
     }
     return xy;
+  }
+  if (anchored && anchored < count && count - anchored <= Math.max(3, count * .1)) {
+    placeAdditions(nodes, offsets, links, ends, priorities, random);
+    return { xy: positions(), offsets, links };
   }
   if (anchored === count || ends.length === 0) return { xy: positions(), offsets, links };
 
@@ -92,13 +109,15 @@ export function computeLayout(count, ends, seed, publish) {
     .force('y', forceY(0).strength(centerStrength))
     .force('charge', forceManyBody().strength(-190).distanceMin(30))
     .force('collision', forceCollide(31).strength(.7))
-    .force('link', forceLink(edges).distance(225).strength(link => {
+    .force('link', forceLink(edges).distance(225).strength((link, index) => {
       const degree = Math.min(link.source.degree, link.target.degree);
-      return (degree > 3 ? .9 : .33) / Math.max(1, degree);
+      return linkStrength(priorities?.[index]) * (degree > 3 ? .9 : .33) / Math.max(1, degree);
     }));
 
   if (publish) {
-    const first = Math.min(12, iterations);
+    // A large cold start should yield the preview early, while the local
+    // graph is still usable. Keep the final number of ticks unchanged.
+    const first = count > 10_000 ? 4 : 12;
     simulation.tick(first);
     publish(positions(), offsets, links);
     simulation.tick(iterations - first);

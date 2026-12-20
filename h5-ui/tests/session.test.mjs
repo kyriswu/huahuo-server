@@ -27,6 +27,18 @@ async function setup(first = page([a, b], 'overview+/=')) {
   return { api, bridge, ui, session };
 }
 
+it.each([[[]], [[b]]])('全景只保留最新可见的首屏资产 %j', async ids => {
+  const {api,bridge,ui,session}=await setup();
+  api.load.mockResolvedValueOnce({...page([a,b]),nodesTruncated:true});
+  api.topology=vi.fn().mockResolvedValue({ids,priorities:new Uint8Array()});
+  await session.refresh();
+  const full=ui.present.mock.lastCall[0];
+  expect(full.nodes.map(node=>node.assetId)).toEqual(ids);
+  expect([...full.metadata.keys()]).toEqual(ids);
+  await session.open(a);
+  expect(bridge.callApp).not.toHaveBeenCalled();
+});
+
 it('翻页失败保留概览，重试替换本页，刷新沿用请求游标', async () => {
   const { api, ui, session } = await setup();
   const second = page([c], 'next');

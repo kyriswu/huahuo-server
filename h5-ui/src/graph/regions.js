@@ -131,8 +131,65 @@ export function createRegionIndex(xy, levels) {
 }
 
 export function detailZoom(count, width, height, scale) {
-  const spacing = Math.max(9, Math.min(32, 180 * Math.sqrt(count) / Math.min(width, height)));
+  // Fine overview dots can sit closer together. Spread out the interactive
+  // points as labels and individual links become readable.
+  const spacing = Math.max(9, Math.min(32, 13 + 140 * scale, 180 * Math.sqrt(count) / Math.min(width, height)));
   return scale / spacing;
+}
+
+// Sample real edges only when the padded viewport changes. Cover a range of
+// neighborhoods before adding more lines to already connected hubs.
+export function regionEdges(ids, { ends, priorities }, { offsets, links, levels, xy },
+                            level, area, selected) {
+  const visible = new Set(ids), seen = new Set();
+  const focus = [], focusDeep = [], direct = [], deep = [];
+  const crowding = Math.max(1, ids.length * 320 / area);
+  const capacity = Math.min(1, 2 ** (8.5 - level) / Math.sqrt(crowding));
+  // Reserve space for titles in close-up views.
+  const areaPerEdge = level <= 6 ? 2200 : 800;
+  const budget = Math.max(1, Math.min(6000, Math.round(area / areaPerEdge * capacity)));
+  for (const id of ids) {
+    // A hub is also reached through its visible neighbors.
+    const stop = Math.min(offsets[id] + 32, offsets[id + 1]);
+    for (let i = offsets[id]; i < stop; i++) {
+      const e = links[i], a = ends[e*2], b = ends[e*2+1];
+      if (seen.has(e) || !visible.has(a === id ? b : a)) continue;
+      seen.add(e);
+      if (a === selected || b === selected) (priorities[e] === 1 ? focusDeep : focus).push(e);
+      else if (priorities[e] !== 1) {
+        if (direct.length < 6000) direct.push(e);
+      } else if (level <= 7 && deep.length < 6000) deep.push(e);
+    }
+  }
+  const result = focusDeep.slice(0,2);
+  result.unshift(...focus.slice(0,20-result.length));
+  const used = new Map();
+  const perNode = priorities.length <= 200 ? Infinity : level >= 10 ? 2 : level >= 7 ? 4 : 12;
+  for (const group of [direct, deep]) {
+    if (result.length >= budget) break;
+    if (group.length > budget) {
+      // Prefer endpoints that are already prominent and shorter local spans.
+      const score = new Map();
+      for (const e of group) {
+        const a = ends[e*2], b = ends[e*2+1];
+        const distance = Math.abs(xy[a*2]-xy[b*2]) + Math.abs(xy[a*2+1]-xy[b*2+1]);
+        const rank = Math.min(levels[a],levels[b],level+2) - level;
+        const hub = Math.max(offsets[a+1]-offsets[a], offsets[b+1]-offsets[b]);
+        score.set(e, distance / (1 + rank + Math.min(4, hub / 6)));
+      }
+      group.sort((a,b) => score.get(a) - score.get(b) || a - b);
+    }
+    for (const e of group) {
+      if (result.length >= budget) return result;
+      const a = ends[e*2], b = ends[e*2+1];
+      const left = used.get(a) ?? 0, right = used.get(b) ?? 0;
+      if (left >= perNode || right >= perNode) continue;
+      used.set(a,left+1);
+      used.set(b,right+1);
+      result.push(e);
+    }
+  }
+  return result;
 }
 
 export function firstLevel(zoom) {
