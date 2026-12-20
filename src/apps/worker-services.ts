@@ -117,8 +117,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
       if (config.milvus.address && config.workerQueues.includes('indexing')) milvusOperationGate(config);
       if (extraction) void providerStatus.publishConfigured(configuredProviders(config));
     },
-    startDedicated: transcription && voice && voiceprints?.jobs ? run => new VoiceprintDispatch(engine,config.instanceId,
-      voice.dispatchConcurrency,voice.enrollmentWeight,run,
+    startDedicated: transcription && voice && voiceprints?.jobs ? (run,concurrency) => new VoiceprintDispatch(engine,config.instanceId,
+      concurrency??voice.dispatchConcurrency,voice.enrollmentWeight,run,
       () => logger?.warn({code:'VOICEPRINT_DISPATCH_UNAVAILABLE'},'Voiceprint dispatch deferred'),
       {match:voice.asrEnabled,enroll:Boolean(config.storageAliyunOss)}) : undefined,
     collect: (transcription && asr?.collect) || (extraction && documentAck) ? async signal => {

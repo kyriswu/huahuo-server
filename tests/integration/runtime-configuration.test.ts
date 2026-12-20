@@ -11,7 +11,7 @@ import {hashPassword} from '../../src/modules/identity/crypto.js';
 import {ProcessingNodes} from '../../src/modules/processing-nodes/service.js';
 import type {ProcessingNode} from '../../src/modules/processing-nodes/model.js';
 import {RuntimeSettings,currentRuntimeConfig} from '../../src/modules/runtime-settings/service.js';
-import {validateValues} from '../../src/modules/runtime-settings/registry.js';
+import {validateValues,GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY} from '../../src/modules/runtime-settings/registry.js';
 import {ParserExecutionError,DocumentParserMachine,ParserMachineRedis} from '../../src/lib/document-parser-machine/index.js';
 import {ParserMachineIdleMonitor,type MonitorEvents} from '../../src/lib/document-parser-machine/monitor.js';
 import {ProcessingNodeJobs} from '../../src/modules/processing-nodes/jobs.js';
@@ -250,8 +250,38 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   expect(JSON.stringify(view)).not.toContain('password_hash');
   // New readers provide the default without storing an unknown key for older readers.
   const persisted={...view.values};delete persisted['imageInterpretation.prompt'];delete persisted['asr.computePolicy'];
+  for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(persisted[key]===null)delete persisted[key];
   for(const source of sourceIds)delete persisted[providerKey(source)];
   expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(persisted);
+ });
+ it('exposes the actual database connection budget and audits bounded live concurrency overrides',async()=>{
+  const initial=await get();
+  expect(initial.definitions.filter((field:{capacity?:unknown})=>field.capacity)).toHaveLength(11);
+  expect(initial.capacityBoundaries.find((item:{id:string})=>item.id==='database-server')).toMatchObject({
+   value:expect.stringContaining('普通连接'),
+  });
+  const keys=[GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY];
+  expect(keys.map(key=>initial.values[key])).toEqual([null,null,null]);
+  expect((await save('tasks',{[GRAPH_CONCURRENCY_KEY]:501})).statusCode).toBe(400);
+  expect((await save('tasks',{[VOICEPRINT_CONCURRENCY_KEY]:2},undefined,
+   {cookie:operatorCookie,origin:env.ADMIN_PUBLIC_BASE_URL,'x-csrf-token':operatorCsrf})).statusCode).toBe(403);
+  const values={[GRAPH_CONCURRENCY_KEY]:4,[VOICEPRINT_CONCURRENCY_KEY]:2,[SCHEDULER_INTERVAL_KEY]:300};
+  const updated=await save('tasks',values,initial.revision);
+  expect(updated.statusCode,updated.body).toBe(200);
+  expect(updated.json().data.values).toMatchObject(values);
+  expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toMatchObject(values);
+  await new RuntimeSettings(workerPool,workerConfig).run(async()=>{
+   expect(currentRuntimeConfig()).toMatchObject({assetGraphConcurrency:4,schedulerIntervalMs:300});
+  });
+  const audit=(await root.query("SELECT reason FROM admin_audit_events WHERE action='configuration.update' AND trace_id=$1",[updated.json().traceId])).rows[0];
+  expect(JSON.parse(audit.reason)).toMatchObject({category:'tasks',after:values});
+  const reset=await save('tasks',Object.fromEntries(keys.map(key=>[key,null])));
+  expect(reset.statusCode,reset.body).toBe(200);
+  const stored=(await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values;
+  for(const key of keys)expect(stored).not.toHaveProperty([key]);
+  await new RuntimeSettings(workerPool,workerConfig).run(async()=>{
+   expect(currentRuntimeConfig()?.assetGraphConcurrency).toBe(workerConfig.assetGraphConcurrency);
+  });
  });
  it('saves one image prompt immediately through existing Admin configuration',async()=>{
   const before=await get();
@@ -283,6 +313,7 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
    expect(await app.readDrainTimeoutMs()).toBe(900000);
    const expected=validateValues({...original,'deployment.drainTimeoutMs':900000},adminConfig);
    delete expected['imageInterpretation.prompt'];delete expected['asr.computePolicy'];
+   for(const key of [GRAPH_CONCURRENCY_KEY,VOICEPRINT_CONCURRENCY_KEY,SCHEDULER_INTERVAL_KEY])if(expected[key]===null)delete expected[key];
    for(const source of sourceIds)delete expected[providerKey(source)];
    expect((await root.query('SELECT "values" FROM runtime_configuration WHERE singleton=true')).rows[0].values).toEqual(expected);
    expect((await save('deployment',{'deployment.drainTimeoutMs':599999})).statusCode).toBe(400);

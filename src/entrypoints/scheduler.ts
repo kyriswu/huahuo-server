@@ -8,7 +8,7 @@ import { buildBase } from '../apps/base.js';
 import { ParserMachineError } from '../lib/document-parser-machine/index.js';
 import {ProcessingNodes} from '../modules/processing-nodes/service.js';
 import { EcsPowerError } from '../integrations/ecs-power.js';
-import { RuntimeSettings } from '../modules/runtime-settings/service.js';
+import { RuntimeSettings, currentRuntimeConfig } from '../modules/runtime-settings/service.js';
 import { tracedOperation, currentTelemetryFields } from '../observability/telemetry.js';
 import { withApplicationMetrics } from '../plugins/metrics.js';
 const config=loadConfig('scheduler');const dependencies=createDependencies(config);
@@ -25,12 +25,14 @@ const closeMonitors=()=>{if(!monitorsClosed){closingMonitors=true;monitorsClosed
 app.lifecycle.onDrain(()=>{stopping=true;if(timer)clearTimeout(timer);return closeMonitors();});
 await parserMachine.startMonitors(error=>{app.log.warn({code:error instanceof ParserMachineError||error instanceof EcsPowerError?error.code:'PROCESSING_NODE_SCAN_FAILED'},'Processing node scan failed');});
 let nextHealthCheck=0;
+let scanIntervalMs=config.schedulerIntervalMs;
 async function tick(){
  active=true;
  let scanFields:ReturnType<typeof currentTelemetryFields>={};
  try{
   // One validated snapshot for this entire durable task scheduling round.
   const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(async()=>{
+   scanIntervalMs=currentRuntimeConfig()?.schedulerIntervalMs??config.schedulerIntervalMs;
    const result=await scheduler.tick(()=>stopping);
    if(!stopping)await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
    return result;
@@ -49,7 +51,7 @@ async function tick(){
    });
   if(backlog.oldestDueSeconds>60&&performance.now()-lastWarning>60000){app.log.warn({backlog:backlog.dueCount,oldestSeconds:backlog.oldestDueSeconds,...scanFields},'Task delivery backlog');lastWarning=performance.now();}}
  catch{app.log.warn({code:'SCHEDULER_SCAN_FAILED',...scanFields},'Task scan failed');}
- finally{active=false;if(!stopping)timer=setTimeout(()=>{inflight=tick();},config.schedulerIntervalMs);}
+ finally{active=false;if(!stopping)timer=setTimeout(()=>{inflight=tick();},scanIntervalMs);}
 }
 inflight=tick();
 app.addHook('preClose',async()=>{stopping=true;if(timer)clearTimeout(timer);await Promise.all([inflight,closeMonitors()]);await publisher.close();});

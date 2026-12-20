@@ -1,4 +1,4 @@
-import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch, Table} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
 import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
@@ -7,13 +7,15 @@ import {Icon} from './icons';
 import {TabStrip} from './navigation';
 import {CopyValue, SaveBar} from './ui';
 import {ComputeStatusPanel} from './compute-status';
+import {ConcurrencyControls} from './concurrency-controls';
+import type {SettingDefinition} from '../../src/modules/runtime-settings/registry.js';
+import type {CapacityBoundary} from '../../src/modules/runtime-settings/capacity.js';
 import './configuration.css';
 
 type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type SettingsCategory=Exclude<Category,'document'>;
 type Values=Record<string,unknown>;
-interface Definition {key:string;category:SettingsCategory | 'asr';label:string;description:string;type:'number'|'boolean'|'select'|'string'|'text';min?:number;max?:number;options?:string[];effect:string;}
-interface Configuration {revision:number;values:Values;updatedAt:string;definitions:Definition[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
+interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
 const defaultDocumentApi=():DocumentApi=>({mode:'async',parameters:null,timeoutSeconds:3120,pollMs:2000,maxResponseBytes:67108864});
 interface Node {id:string;name:string;capabilities:('document'|'audio')[];resourceClass:'cpu'|'gpu';mode:'ecs'|'always-on';regionId:string|null;instanceId:string|null;privateIp:string|null;baseUrl:string;healthPath:string;tokenEnv:string|null;concurrency:number;idleSeconds:number;startupSeconds:number;queueSeconds:number;revision:number;eciFallback?:Record<string,unknown>|null;documentApi?:DocumentApi;}
@@ -23,6 +25,7 @@ const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':
 const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
+  { key: 'concurrency', label: '并发与容量' },
   ...Object.entries(labels).map(([key, label]) => ({ key, label })),
 ];
 const optionLabels:Record<string,string>={disabled:'关闭',async:'异步解析',sync:'同步解析'};
@@ -44,47 +47,9 @@ function errorText(cause:unknown){
  return '暂时无法保存或读取配置。请重试。';
 }
 
-const serviceRows = [
- { service:'知识库检索', setting:'rag.searchConcurrency', unit:'次 Milvus 操作 / API 进程', dependency:'Milvus 检索和分词，PG 读取正文' },
- { service:'知识库入库', setting:'tasks.concurrency.indexing', unit:'个任务 / Worker', dependency:'切片、Embedding 和 Milvus 写入' },
- { service:'语音转写', setting:'tasks.concurrency.transcription', unit:'个任务 / Worker', dependency:'音频准备、转写节点和结果收尾' },
- { service:'文档解析', setting:'tasks.concurrency.extraction', unit:'个任务 / Worker', dependency:'解析节点、文件和链接提取' },
- { service:'AI 生成', setting:'tasks.concurrency.generation', unit:'个任务 / Worker', dependency:'聊天、定位、大纲及模型服务' },
- { service:'系统维护', setting:'tasks.concurrency.maintenance', unit:'个任务 / Worker', dependency:'存储清理、处理节点启动和定时作业' },
-] as const;
-
-function ServiceConcurrency({data,openRag,openNodes}:{data:Configuration;openRag:()=>void;openNodes:()=>void}) {
- const setting=(key:string)=>{
-  const value=data.values[key];
-  return typeof value==='number' ? value.toLocaleString('zh-CN') : '暂无配置';
- };
- return <section className="surface min-w-0" aria-label="服务并发">
-  <div className="surface-heading configuration-heading">
-   <h2>服务并发</h2>
-   <span className="configuration-meta">配置版本 {data.revision}</span>
-  </div>
-  <div className="configuration-body">
-   <Table rowKey="setting" pagination={false} size="small" scroll={{x:620}} dataSource={serviceRows}
-    columns={[
-     {title:'服务',dataIndex:'service'},
-     {title:'已保存上限',render:(_,row)=><>{setting(row.setting)} {row.unit}</>},
-     {title:'工作与依赖',dataIndex:'dependency'},
-    ]} />
-   <p className="configuration-help">
-    Milvus 后台操作另有每个 Worker {setting('rag.milvusWorkerConcurrency')} 次的上限。
-    转写和解析还受处理节点容量限制。实际执行数、排队数和等待时间在 Grafana 的 Worker 与 Scheduler 指标中查看。
-   </p>
-   <div className="flex flex-wrap gap-2">
-    <Button onClick={openRag}>调整 Milvus 并发</Button>
-    <Button onClick={openNodes}>查看处理节点</Button>
-   </div>
-  </div>
- </section>;
-}
-
 function SettingsEditor({data,category,editable,save}:{data:Configuration;category:SettingsCategory;editable:boolean;save:(values:Values)=>Promise<void>}){
  const [form]=Form.useForm();const [saving,setSaving]=useState(false);const [error,setError]=useState<string>();const [saved,setSaved]=useState(false);const [dirty,setDirty]=useState(false);
- const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey);
+ const fields=data.definitions.filter(d=>d.category===category&&d.key!==imageInterpretationPromptKey&&!d.capacity);
  useEffect(()=>{form.setFieldsValue(Object.fromEntries(fields.map(d=>[d.key,data.values[d.key]])));setDirty(false);},[data,category,form]);
  function reset() {
   form.resetFields();
@@ -332,6 +297,12 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
         </div>
       ),
     },
+    {
+      key: 'concurrency',
+      label: '并发与容量',
+      children: <div className="grid gap-5"><ConcurrencyControls data={data} editable={editable}
+        save={saveSettings} navigate={setTab} errorText={errorText} /></div>,
+    },
     ...Object.entries(labels).map(([key, label]) => ({
       key,
       label,
@@ -350,7 +321,7 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
         </section>
       ) : (
         <div className="grid gap-5">
-          {key === 'tasks' && <ServiceConcurrency data={data} openRag={() => setTab('rag')} openNodes={() => setTab('nodes')} />}
+          {(key === 'tasks' || key === 'rag') && <div><Button onClick={() => setTab('concurrency')}>查看和调整并发与容量</Button></div>}
           <SettingsEditor key={key} data={data} category={key as SettingsCategory} editable={editable}
             save={values => saveSettings(key as SettingsCategory, values)} />
           {key === 'deployment' && <section className="surface">

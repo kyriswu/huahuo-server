@@ -3,6 +3,7 @@ import { BailianEmbeddingClient } from '../../integrations/embedding.js';
 import { ManticoreClient } from '../../integrations/search-index/manticore.js';
 import { CONTENT_ASSET_EMBEDDING_MODEL } from '../../lib/search-index/model-profile.js';
 import { WorkGate } from '../../lib/work-gate.js';
+import { MAX_ASSET_GRAPH_CONCURRENCY } from '../tasks/task-policy.js';
 import { evidenceSnippets, type SemanticItem } from './matcher.js';
 
 const table = 'huahuo_asset_graph_slots_v1';
@@ -46,7 +47,7 @@ function hitIdentity(source: IndexSource, {_id, _source: row}: Hit): IndexHit {
 }
 
 export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
-  const gate = new WorkGate(2, Math.max(16,config.assetGraphConcurrency + 4));
+  const gate = new WorkGate(2, MAX_ASSET_GRAPH_CONCURRENCY + 4);
   const client = config.manticore && new ManticoreClient(config.manticore, 'GRAPH_VECTOR');
   const store = () => {
     if (!client) throw new GraphVectorError('GRAPH_MANTICORE_NOT_CONFIGURED');

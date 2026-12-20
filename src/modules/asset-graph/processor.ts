@@ -6,6 +6,7 @@ import { JevError } from '../../lib/jev/index.js';
 import { EmbeddingError } from '../../integrations/embedding.js';
 import { SearchIndexError } from '../../lib/search-index/types.js';
 import { WorkGate } from '../../lib/work-gate.js';
+import { MAX_ASSET_GRAPH_CONCURRENCY } from '../tasks/task-policy.js';
 import { observeTaskMetrics, type GraphJobOutcome, type TaskMetrics } from '../../plugins/metrics.js';
 import { DomainError, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
@@ -56,7 +57,9 @@ export class GraphProcessor {
     // Model concurrency can be high. Queue short DB operations outside the
     // driver and release every connection before calling a model.
     const slots = Math.min(pool.options?.max ?? config.poolMax, 4);
-    this.database = new WorkGate(slots, Math.max(16, config.assetGraphConcurrency + 4));
+    // The Worker may raise its admitted graph concurrency while running.
+    // The database operation slots remain bounded by the existing pool.
+    this.database = new WorkGate(slots, MAX_ASSET_GRAPH_CONCURRENCY + 4);
     this.select = select ?? createGraphReviewer(config.assetGraphReviewProvider, generate);
   }
 

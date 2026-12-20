@@ -1,5 +1,6 @@
 import { feishuLoginConfig, type FeishuLoginConfig } from '../integrations/feishu-login.js';
-import { defaultTaskConcurrency, queues, type QueueName } from '../modules/tasks/task-policy.js';
+import { defaultTaskConcurrency, queues, type QueueName, DEFAULT_ASSET_GRAPH_CONCURRENCY,
+  MAX_ASSET_GRAPH_CONCURRENCY, DEFAULT_SCHEDULER_INTERVAL_MS, MIN_SCHEDULER_INTERVAL_MS, MAX_SCHEDULER_INTERVAL_MS } from '../modules/tasks/task-policy.js';
 import { loadMetricsConfig, type MetricsConfig } from './metrics.js';
 import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
@@ -269,7 +270,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     agentBaseUrl: role === 'api-server' || role === 'worker' ? loadAgentBaseUrl(env) : undefined,
     assetGraphEnabled: bool('ASSET_GRAPH_ENABLED',false),
     assetGraphCompute: bool('ASSET_GRAPH_COMPUTE',true),
-    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',2,1,500),
+    assetGraphConcurrency: integer('ASSET_GRAPH_CONCURRENCY',DEFAULT_ASSET_GRAPH_CONCURRENCY,1,MAX_ASSET_GRAPH_CONCURRENCY),
     assetGraphReviewProvider: graphReviewProvider === 'deepseek' ? 'deepseek' : 'jev',
     metrics: loadMetricsConfig(role, env),
     voiceprint: role === 'api-server' || role === 'worker' ? loadVoiceprintConfig(env) : undefined,
@@ -278,7 +279,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     processingNodes, runtimeRevision:0,uploadHardMaxBytes,
     funAsr,
     taskPolicy:{maxAttempts:3,retryBaseMs:1000,retryMaxMs:60000,concurrency:{...defaultTaskConcurrency}},
-    queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',1000,100,10000),
+    queuePrefix,workerQueues,taskLeaseMs:integer('TASK_LEASE_MS',15000,1000,60000),taskRedeliveryMs:integer('TASK_REDELIVERY_MS',30000,1000,300000),schedulerIntervalMs:integer('SCHEDULER_INTERVAL_MS',DEFAULT_SCHEDULER_INTERVAL_MS,MIN_SCHEDULER_INTERVAL_MS,MAX_SCHEDULER_INTERVAL_MS),
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
     role, host: env.HOST ?? (['worker','scheduler'].includes(role) ? '127.0.0.1' : '0.0.0.0'),
     port: integer('PORT', ['worker','scheduler'].includes(role) ? 3100 : 3000, 1, 65535),

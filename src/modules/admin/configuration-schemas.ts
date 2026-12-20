@@ -9,7 +9,10 @@ export const NodeSchema=Type.Object({
  eciFallback:Type.Optional(Nullable(Type.Object({vpcId:Text(128),securityGroupId:Text(128),vSwitchIds:Type.Array(Text(128),{minItems:1,maxItems:16}),instanceTypes:Type.Array(Text(128),{minItems:1,maxItems:4}),image:Text(512),acrInstanceId:Text(128),extraStorageGiB:Type.Integer({minimum:0,maximum:1000}),bucket:Text(63),keyPrefix:Text(200)},Strict))),
 },Strict);
 export const ConfigurationResponse=Type.Object({revision:Type.Integer(),values:Type.Record(Type.String(),Type.Unknown()),updatedAt:Type.String(),
- definitions:Type.Array(Type.Object({key:Type.String(),category:Type.String(),label:Type.String(),description:Type.String(),type:Type.String(),default:Type.Unknown(),min:Type.Optional(Type.Number()),max:Type.Optional(Type.Number()),options:Type.Optional(Type.Array(Type.String())),effect:Type.String()})),
+ definitions:Type.Array(Type.Object({key:Type.String(),category:Type.String(),label:Type.String(),description:Type.String(),type:Type.String(),default:Type.Unknown(),min:Type.Optional(Type.Number()),max:Type.Optional(Type.Number()),options:Type.Optional(Type.Array(Type.String())),effect:Type.String(),
+  capacity:Type.Optional(Type.Object({scope:Type.String(),unit:Type.String(),environmentKey:Type.Optional(Type.String()),environmentDefault:Type.Optional(Type.Number())}))})),
+ capacityBoundaries:Type.Array(Type.Object({id:Type.String(),label:Type.String(),scope:Type.String(),value:Type.String(),source:Type.String(),effect:Type.String(),
+  destination:Type.Optional(Type.Union([Type.Literal('nodes'),Type.Literal('deployment')]))})),
  bootstrap:Type.Object({cloudControlEnabled:Type.Boolean(),documentAckEnabled:Type.Boolean(),billingMode:Type.String(),uploadHardMaxBytes:Type.Integer(),environmentKeys:Type.Array(Type.String())}),
  billingPolicies:Type.Array(Type.Object({policy_version:Type.String(),mode:Type.String(),monthly_credit_limit:Type.String(),currency:Type.String()})),
 });

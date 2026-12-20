@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261220-task-closure",
-  "baseRevision": "5547a8ec4fe869545b4af3e99e088ebff2c62c2a",
+  "id": "20261221-admin-concurrency",
+  "baseRevision": "05403a4782ca8d9aa0fc966b13df8e949dda9ce3",
   "services": [
     "worker",
     "scheduler",
@@ -9,20 +9,20 @@
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0070_task_outbox_open_order.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261220-task-closure/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅新增开放 Outbox 的有序部分索引。任务记录和历史数据保留原样。"
-    },
-    "preflightSql": "scripts/release/changes/20261220-task-closure/preflight-db.sql"
+      "reason": "复用现有运行配置 JSON、版本与管理员审计，新增字段缺省继承部署值。发布完成后通过已有认证 Admin 接口保存经核对的本环境额度。"
+    }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/config.ts",
+      "src/config/voiceprint.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -32,14 +32,14 @@
   "compatibility": {
     "database": true,
     "api": true,
-    "tasks": false,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "Worker/Scheduler 任务领取、终态、投递、续租与八项业务恢复修复。0070 仅新增 Outbox 有序部分索引，数据库结构、API 和配置兼容。新版共享文档收尾回执采用原有字段的新语义，混合旧 Worker 会导致接管风险。测试环境维护期间短暂停止四个后端角色，已有数据保留。",
-    "steps": "核对历史异常、任务与节点租约、独立写入及当前成功镜像。维护预检须确认账本 0069 和无活跃任务/图谱租约；使用已授权的维护入口暂停四个后端角色，等待旧 Pod 全部退出，重新核对前置断言和数据库客户端。执行 0070 并验收索引、账本和权限，依次启动 Worker、Scheduler、API、Admin 至原副本数，核对对账、入口与认证冒烟。",
-    "recovery": "按现有维护执行器恢复与核对实际账本、各角色镜像及租约。迁移前失败保持原版本；0070 索引兼容旧查询。新 Worker 开始接受回执后优先向前修复，保留已提交迁移、任务和回执。"
+    "mode": "automatic",
+    "impact": "Admin 集中显示现有并发与部署保护额度，新增 Scheduler 扫描间隔、图谱共享额度及声纹派发额度的运行时覆盖；缺省及清空时继承原有部署值并省略新增持久键。Worker 普通任务链路、迁移历史、队列载荷保持兼容。",
+    "steps": "依次滚动 Worker、Scheduler、API、Admin。确认旧 Pod 全部退出和四角色就绪后，在测试后台按已核对资源设置非空新增覆盖及现有队列额度；复查版本、审计、实际图谱/声纹/调度容量、入口和任务账本。",
+    "recovery": "保留原运行配置及审计记录。若调节后出现积压或容量限制，使用现有管理员版本校验，将该项恢复发布前数值或继承部署值。回退旧应用前先清除本次新增的非空覆盖，使旧版本可读取配置。"
   },
   "smoke": "authenticated"
 }
