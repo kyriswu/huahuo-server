@@ -58,7 +58,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
                 and isinstance(rollout, dict) and rollout.get("mode") == "maintenance"
                 and rollout.get("pendingPrerequisites", []) == []
                 and plan.get("compatibility") == {
-                    "database": False, "api": approved["apiCompatible"],
+                    "database": approved.get("databaseCompatible", False), "api": approved["apiCompatible"],
                     "tasks": approved.get("tasksCompatible", True),
                     "configuration": approved.get("configurationCompatible", True)}
                 and set(services) == set(SERVICES[:-1]) and migrations == approved["migrations"]

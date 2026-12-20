@@ -183,6 +183,26 @@ class ReleaseStateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare(True)
 
+    def test_task_closure_requires_maintenance_despite_compatible_database(self):
+        candidate = plan(SERVICES[:-1], migrations=["0070_task_outbox_open_order.sql"])
+        candidate["id"] = "20261220-task-closure"
+        candidate["database"]["preflightSql"] = "scripts/release/changes/20261220-task-closure/preflight-db.sql"
+        candidate["rollout"] = {"mode": "maintenance"}
+        candidate["compatibility"] = {"database": True, "api": True, "tasks": False, "configuration": True}
+
+        def prepare(current, maintenance=True):
+            return release.prepare(current, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True,
+                                   maintenance=maintenance)
+
+        self.assertEqual(prepare(candidate)["maintenanceMigrations"], [70])
+        with self.assertRaises(ValueError):
+            prepare(candidate, False)
+        for key in candidate["compatibility"]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                modified = copy.deepcopy(candidate)
+                modified["compatibility"][key] = not modified["compatibility"][key]
+                prepare(modified)
+
     def test_shared_file_documents_require_exact_drained_maintenance_plan(self):
         candidate = plan(SERVICES[:-1], migrations=["0065_shared_file_documents.sql"])
         candidate["id"] = "20261219-shared-file-documents"

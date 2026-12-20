@@ -200,7 +200,7 @@ export async function readTestReleaseReadiness(target, read) {
   const approved = Object.hasOwn(maintenancePlans, plan.id) ? maintenancePlans[plan.id] : undefined;
   const databaseRoles = ['worker', 'scheduler', 'api-server', 'admin'];
   const exactMaintenance = approved && mode === 'maintenance' && !pendingPrerequisites
-    && plan.compatibility.database === false && plan.compatibility.api === approved.apiCompatible
+    && plan.compatibility.database === (approved.databaseCompatible ?? false) && plan.compatibility.api === approved.apiCompatible
     && plan.compatibility.tasks === (approved.tasksCompatible ?? true)
     && plan.compatibility.configuration === (approved.configurationCompatible ?? true)
     && Array.isArray(plan.services) && plan.services.length === databaseRoles.length
