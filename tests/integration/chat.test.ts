@@ -40,7 +40,12 @@ const agent = createServer(async (req, res) => {
     const id = threadPath[1]!, key = user+'/'+id;
     if (!req.headers['x-huahuo-session-id'] || !req.headers['x-huahuo-auth-method']) { res.writeHead(401).end(); return; }
     if (refuseLookup) { res.writeHead(404).end('Route not found'); return; }
-    if (!threads.has(key)) { res.writeHead(404).end(JSON.stringify({error:'Thread not found'})); return; }
+    // Mastra 1.89 reports an absent or inaccessible native thread this way,
+    // including a follow-up lookup after a successful DELETE.
+    if (!threads.has(key)) {
+      res.writeHead(404).end(JSON.stringify({error:{code:'BRANCH_NOT_FOUND',message:'Thread branch was not found or is not accessible.'}}));
+      return;
+    }
     if (req.method === 'DELETE') { threads.delete(key); if (loseDeleteResponse) {res.destroy();return;} res.end('{"result":"Thread deleted"}'); return; }
     res.end(JSON.stringify({id,resourceId:user})); return;
   }

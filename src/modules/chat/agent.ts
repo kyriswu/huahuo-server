@@ -111,7 +111,8 @@ export async function ownsHuoxThread(origin: string, scope: Scope, thread: strin
   const body = await response.text();
   if (response.status === 403 || (response.status === 404 && body.trim() === 'Thread not found')) return false;
   const data = JSON.parse(body);
-  if (response.status === 404 && (data.message === 'Thread not found' || data.error === 'Thread not found')) return false;
+  if (response.status === 404 && (data?.message === 'Thread not found' || data?.error === 'Thread not found'
+    || data?.error?.code === 'BRANCH_NOT_FOUND')) return false;
   if (!response.ok || data.id !== thread) throw new Error('CHAT_THREAD_UNVERIFIED');
   return data.resourceId === scope.userId;
 }

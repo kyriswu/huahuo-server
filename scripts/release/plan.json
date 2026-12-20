@@ -1,30 +1,25 @@
 {
   "version": 1,
-  "id": "20261220-chat-agent-turns",
-  "baseRevision": "51a98f4b650c2136bddb931f3d20bce0358e746d",
+  "id": "20261220-native-chat-delete-receipt",
+  "baseRevision": "85f46866ec953277832691f099e6a16c39532db1",
   "services": [
     "api-server",
-    "admin",
-    "worker",
-    "scheduler"
+    "worker"
   ],
   "database": {
-    "migrations": [
-      "0068_chat_agent_turns.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261220-chat-agent-turns/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "现有聊天消息、任务和附件保持原存储；仅扩展聊天轮次元数据、查询索引和任务类型。"
-    },
-    "compatibilityEvidence": {
-      "test": "tests/integration/document-extraction.test.ts"
+      "reason": "仅兼容 Mastra 1.89 已删除线程的原生 404 回执；沿用现有会话删除清理。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/modules/chat/agent.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -39,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API、Worker、Scheduler 和 Admin 随数据库迁移滚动更新；新增提交接口及任务类型，原调用契约继续有效。",
-    "steps": "先迁移 PostgreSQL，再滚动 Worker、Scheduler、API 和 Admin。Server 全部就绪后更新 Agent，再启用新版 App。",
-    "recovery": "新入口启用前可回退上一成功镜像；启用后需先排空 chat.agent-reply 再回退 Server 或 Agent；保留新增列。"
+    "impact": "API 的线程归属检查及 Worker 清理确认接受原生 BRANCH_NOT_FOUND。",
+    "steps": "滚动更新 API 和 Worker。已有清理回执由现有维护任务自动续办。",
+    "recovery": "可回退前一成功 API 和 Worker 镜像；不改变数据库结构。"
   },
   "smoke": "authenticated"
 }
