@@ -1,4 +1,4 @@
-import { createLayout, growthFrame, playbackLabelAlpha, playbackTitles, radius } from './layout.js';
+import { createLayout, radius } from './layout.js';
 import { bindGestures } from './gestures.js';
 
 const minZoom = .045, maxZoom = 3.2;
@@ -13,10 +13,6 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   let selected = null, held = null, hot = null, energy = 0;
   let lastTime = 0, frame = null, labelAlpha = 0;
   let disposed = false, zoomTimer = null;
-  let playing = false, elapsed = Infinity;
-  let previewTitles = new Set();
-  const span = Math.min(9000, (layout.nodes.length - 1) * 180);
-  let counts = growthFrame(layout, elapsed);
   const titles = graph.nodes.map(({ title }) => {
     const chars = Array.from(title);
     return chars.length > 14 ? chars.slice(0, 13).join('') + '…' : title;
@@ -99,29 +95,11 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     scaleChanged(true);
   }
 
-  function setPlayback(play, time) {
-    playing = play;
-    elapsed = time;
-    counts = growthFrame(layout, elapsed);
-    events.play(playing, counts.done);
-    events.stats(counts);
-    schedule();
-  }
-
   function draw(time) {
     const dt = clamp(time - lastTime, 1, 34);
     lastTime = time;
     frame = null;
     if (disposed || !width || !height) return;
-    if (playing) {
-      elapsed += dt;
-      counts = growthFrame(layout, elapsed);
-      events.stats(counts);
-      if (counts.done) {
-        playing = false;
-        events.play(false, true);
-      }
-    }
     if (energy > .001) {
       layout.step(energy, held);
       if (!held) energy *= .94;
@@ -130,10 +108,9 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     ctx.clearRect(0, 0, width, height);
     const active = hot ?? selected;
     for (const p of nodes) {
-      const origin = p.origin ?? p;
-      p.sx = width / 2 + (origin.x + (p.x - origin.x) * p.alpha - cx) * scale;
-      p.sy = height / 2 + (origin.y + (p.y - origin.y) * p.alpha - cy) * scale;
-      p.r = radius(p.visibleDegree, scale);
+      p.sx = width / 2 + (p.x - cx) * scale;
+      p.sy = height / 2 + (p.y - cy) * scale;
+      p.r = radius(p.degree, scale);
       p.lit = p === active;
     }
     for (const highlight of [false, true]) {
@@ -144,7 +121,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
         for (const { a, b, displayPriority } of edges) {
           if ((displayPriority === 1) !== dashed) continue;
           const p = points[a], q = points[b];
-          if (!p.alpha || !q.alpha || (p === active || q === active) !== highlight) continue;
+          if ((p === active || q === active) !== highlight) continue;
           if (highlight) p.lit = q.lit = true;
           ctx.moveTo(p.sx, p.sy);
           ctx.lineTo(q.sx, q.sy);
@@ -158,8 +135,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     ctx.setLineDash([]);
     ctx.fillStyle = '#B3B3B3';
     for (const p of nodes) {
-      if (!p.alpha) continue;
-      ctx.globalAlpha = p.alpha * (active && !p.lit ? .38 : 1);
+      ctx.globalAlpha = active && !p.lit ? .38 : 1;
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, p.r, 0, 2 * Math.PI);
       ctx.fill();
@@ -183,17 +159,15 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     function label(p) {
       const fontSize = font + (14 - font) * p.weight;
       const y = p.sy + p.r + 5 + 4 * (p.id === layout.focus ? 1 : p.weight);
-      if (!p.alpha || y < -20 || y > height || p.sx < -24 || p.sx > width + 24) return;
+      if (y < -20 || y > height || p.sx < -24 || p.sx > width + 24) return;
       const edge = clamp(1 - Math.abs(p.sx - clamp(p.sx, 0, width)) / 24, 0, 1);
-      const preview = previewTitles.has(p.id) ?
-        playbackLabelAlpha(elapsed, span, span * p.rank / Math.max(1, nodes.length - 1)) : 0;
-      const alpha = Math.max(p.weight, Math.max(preview, labelAlpha) * (active && !p.lit ? .5 : 1));
+      const alpha = Math.max(p.weight, labelAlpha * (active && !p.lit ? .5 : 1));
       if (alpha <= 0) return;
       const title = titles[p.id];
       ctx.font = fontSize + 'px -apple-system, "PingFang SC", sans-serif';
       const margin = ctx.measureText(title).width / 2 + 5;
       const x = clamp(p.sx, margin, width - margin);
-      ctx.globalAlpha = alpha * p.alpha * edge;
+      ctx.globalAlpha = alpha * edge;
       ctx.lineWidth = 3;
       ctx.strokeStyle = '#1d1d1d';
       ctx.fillStyle = p === active ? '#fff' : '#c4c4c4';
@@ -209,7 +183,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     }
     if (active) label(active);
     ctx.globalAlpha = 1;
-    if (playing || (!held && energy > .001) || labelAlpha !== target || fading) schedule();
+    if ((!held && energy > .001) || labelAlpha !== target || fading) schedule();
   }
 
   function select(id, locate = false) {
@@ -266,7 +240,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   if (!fitted) scaleChanged(false);
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  events.stats(counts);
+  events.stats({count:layout.nodes.length,links:layout.edges.length});
   return {
     get nodes() { return layout.nodes; },
     fit, select, snapshot, resize,
@@ -281,17 +255,5 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     },
     slider: value => zoom(minZoom * Math.exp(value / 100 * zoomRatio)),
     change: factor => zoom(scale * factor),
-    toggle() {
-      // 从搜索定位或放大视图开始回放时，保证最早出现的点在视野内。
-      if (counts.done) {
-        fit();
-        if (layout.nodes.length > 16 && layout.focus === null) {
-          previewTitles = playbackTitles(layout.nodes.map(node => node.id), layout.nodes.length,
-            id => layout.points[id].degree, width);
-        }
-      }
-      setPlayback(!playing, counts.done ? 0 : elapsed);
-    },
-    finish() { if (!counts.done) setPlayback(false, Infinity); },
   };
 }

@@ -2,7 +2,6 @@
 function hitNode(layout, x, y) {
   let best = null, distance = Infinity;
   for (const p of layout.nodes) {
-    if (!p.alpha) continue;
     const d = Math.hypot(p.sx - x, p.sy - y);
     if (d < distance && d < Math.max(8, p.r + 4)) {
       best = p;
@@ -16,7 +15,6 @@ function hitEdge(layout, x, y) {
   let best = null, distance = 4;
   for (const edge of layout.edges) {
     const p = layout.points[edge.a], q = layout.points[edge.b];
-    if (!p.alpha || !q.alpha) continue;
     const dx = q.sx - p.sx, dy = q.sy - p.sy;
     const t = ((x - p.sx) * dx + (y - p.sy) * dy) / (dx * dx + dy * dy);
     if (t <= 0 || t >= 1) continue;

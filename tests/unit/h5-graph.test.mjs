@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildGraph, sliceGraph } from '../../h5-ui/src/graph/model.js';
 import { makeDemo } from '../../h5-ui/src/graph/demo.js';
-import { createLayout, createOverviewLayout, growthFrame, radius } from '../../h5-ui/src/graph/layout.js';
+import { createLayout, createOverviewLayout, radius } from '../../h5-ui/src/graph/layout.js';
 import { createCanvas } from '../../h5-ui/src/graph/canvas.js';
 
 describe('H5 知识图谱', () => {
@@ -9,7 +9,7 @@ describe('H5 知识图谱', () => {
     const graph = buildGraph({ nodes: [], edges: [] });
     const layout = createLayout(graph);
     expect(layout.nodes).toEqual([]);
-    expect(growthFrame(layout, Infinity)).toEqual({ count: 0, links: 0, done: true });
+    expect(layout.edges).toEqual([]);
   });
 
   it('释放 Canvas 实例时停止帧回调、尺寸监听和手势监听', () => {
@@ -23,7 +23,7 @@ describe('H5 知识图谱', () => {
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     };
-    const events = { zoom: vi.fn(), stats: vi.fn(), tap: vi.fn(), play: vi.fn() };
+    const events = { zoom: vi.fn(), stats: vi.fn(), tap: vi.fn() };
     let resize;
     vi.stubGlobal('requestAnimationFrame', requestFrame);
     vi.stubGlobal('cancelAnimationFrame', cancelFrame);
@@ -219,20 +219,17 @@ describe('H5 知识图谱', () => {
     expect(createOverviewLayout(replaced, seeded).snapshot).toEqual(createOverviewLayout(replaced).snapshot);
   });
 
-  it('回放按两端出现的时刻计数，两端随线长大，孤立点保留基础大小', () => {
+  it('节点半径随邻居数量增大，孤立点保留基础大小', () => {
     const graph = buildGraph(makeDemo());
     const layout = createLayout(graph, 0);
-    expect(growthFrame(layout, 100)).toEqual({ count: 1, links: 0, done: false });
-    expect(layout.points[0].visibleDegree).toBe(0);
-    expect(growthFrame(layout, 200)).toEqual({ count: 2, links: 1, done: false });
-    expect(layout.points[0].visibleDegree).toBe(1);
-    expect(layout.points[1].visibleDegree).toBe(1);
-    expect(growthFrame(layout, 1600)).toEqual({ count: 7, links: 6, done: true });
-    expect(layout.points[0].visibleDegree).toBe(6);
+    expect(layout.nodes.length).toBe(7);
+    expect(layout.edges.length).toBe(6);
+    expect(layout.points[0].degree).toBe(6);
     expect(radius(6, 1)).toBeGreaterThan(radius(5, 1));
     expect(radius(0, 1)).toBeGreaterThan(0);
     const single = createLayout(graph, 7);
-    expect(growthFrame(single, 500)).toEqual({ count: 1, links: 0, done: true });
+    expect(single.nodes.length).toBe(1);
+    expect(single.edges.length).toBe(0);
   });
 
   it('全图布局有限且接近圆形，切换到局部图独立计算连线数', () => {
@@ -242,7 +239,8 @@ describe('H5 知识图谱', () => {
     const ratio = (Math.max(...xs) - Math.min(...xs)) / (Math.max(...ys) - Math.min(...ys));
     expect(ratio).toBeGreaterThan(.9);
     expect(ratio).toBeLessThan(1.1);
-    expect(growthFrame(full, 9500)).toEqual({ count: 300, links: 540, done: true });
+    expect(full.nodes.length).toBe(300);
+    expect(full.edges.length).toBe(540);
     const local = createLayout(graph, 1);
     expect(local.points[0].degree).toBe(1);
     expect(full.points[0].degree).toBe(6);

@@ -30,8 +30,6 @@
 #atlas .arrow { width: 13px; height: 13px; transform: rotate(45deg); border: solid currentColor; border-width: 0 0 2px 2px; }
 #atlas .lens { border: 2px solid currentColor; border-radius: 50%; margin: -3px 3px 0 0; }
 #atlas .lens::after { width: 9px; height: 2px; right: -7px; bottom: -3px; transform: rotate(45deg); background: currentColor; }
-#atlas .triangle { background: currentColor; clip-path: polygon(12% 0, 100% 50%, 12% 100%); }
-#atlas .playing .triangle { clip-path: none; width: 13px; height: 16px; background: none; border-inline: 4px solid; }
 #atlas .plus::before, #atlas .minus::before, #atlas .cross::before,
 #atlas .plus::after, #atlas .cross::after { background: currentColor; height: 2px; width: 100%; top: 8px; left: 0; }
 #atlas .plus::after, #atlas .cross::after { transform: rotate(90deg); }

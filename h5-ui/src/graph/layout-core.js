@@ -11,6 +11,35 @@ export function adjacency(count, ends) {
   return {offsets,links};
 }
 
+// Map the entire packed layout onto a disk while retaining local neighborhoods.
+// Applied once per fresh position set, never during a gesture.
+function roundOverview(xy) {
+  if (xy.length < 4) {
+    xy.fill(0);
+    return xy;
+  }
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  for(let i=0;i<xy.length;i+=2){
+    left=Math.min(left,xy[i]);right=Math.max(right,xy[i]);
+    top=Math.min(top,xy[i+1]);bottom=Math.max(bottom,xy[i+1]);
+  }
+  const cx=(left+right)/2,cy=(top+bottom)/2;
+  const halfWidth=(right-left)/2,halfHeight=(bottom-top)/2;
+  // A nearly one-dimensional layout (e.g. two nodes) already fits a disk.
+  if(Math.min(halfWidth,halfHeight)<Math.max(halfWidth,halfHeight)*.08){
+    for(let i=0;i<xy.length;i+=2){xy[i]-=cx;xy[i+1]-=cy;}
+    return xy;
+  }
+  const radius=Math.sqrt(halfWidth*halfHeight);
+  for(let i=0;i<xy.length;i+=2){
+    const x=(xy[i]-cx)/Math.max(1,halfWidth);
+    const y=(xy[i+1]-cy)/Math.max(1,halfHeight);
+    xy[i]=radius*x*Math.sqrt(1-y*y/2);
+    xy[i+1]=radius*y*Math.sqrt(1-x*x/2);
+  }
+  return xy;
+}
+
 export function computeLayout(count, ends, seed, publish) {
   const {offsets,links}=adjacency(count,ends);
   const parent=Int32Array.from({length:count},(_,i)=>i);
@@ -50,15 +79,7 @@ export function computeLayout(count, ends, seed, publish) {
       const col=cell%cols,row=Math.floor(cell/cols);
       const column=row%2 ? cols-1-col : col;
       const jitterX=Math.cos(i*2.399963)*spacing*.12,jitterY=Math.sin(i*2.399963)*spacing*.12;
-      if(sizes[component]>16){
-        // Map the component's packed grid into a disk without changing its BFS order.
-        const halfX=(cols-1)/2,halfY=(rows-1)/2;
-        const nx=(column-halfX)/Math.max(1,halfX),ny=(row-halfY)/Math.max(1,halfY);
-        xy[i*2]=x+(halfX+(column-halfX)*Math.sqrt(1-ny*ny/2))*spacing+jitterX;
-        xy[i*2+1]=y+(halfY+(row-halfY)*Math.sqrt(1-nx*nx/2))*spacing+jitterY;
-      }else{
-        xy[i*2]=x+column*spacing+jitterX;xy[i*2+1]=y+row*spacing+jitterY;
-      }
+      xy[i*2]=x+column*spacing+jitterX;xy[i*2+1]=y+row*spacing+jitterY;
       for(let at=offsets[i];at<offsets[i+1];at++){
         const edge=links[at]*2,other=ends[edge]===i?ends[edge+1]:ends[edge];
         if(!seen[other]){seen[other]=1;queue[tail++]=other;}
@@ -67,9 +88,11 @@ export function computeLayout(count, ends, seed, publish) {
     x+=w;rowHeight=Math.max(rowHeight,h);
   }
   const height=y+rowHeight;
+  const hasSeed=seed?.some((value,i)=>i%2===0&&Number.isFinite(value)&&Number.isFinite(seed[i+1]));
+  if(hasSeed)roundOverview(xy);
   let anchored=0;
   for(let i=0;i<count;i++){
-    xy[i*2]-=width/2;xy[i*2+1]-=height/2;
+    if(!hasSeed){xy[i*2]-=width/2;xy[i*2+1]-=height/2;}
     if(seed && Number.isFinite(seed[i*2]) && Number.isFinite(seed[i*2+1])){
       xy[i*2]=seed[i*2];xy[i*2+1]=seed[i*2+1];anchors[i]=1;anchored++;
     }
@@ -85,7 +108,10 @@ export function computeLayout(count, ends, seed, publish) {
   }
   // The refinement loop below only needs offsets and ends. A worker may
   // transfer the adjacency links to the view as soon as the preview is ready.
-  if (anchored < count && ends.length) publish?.(xy.slice(), offsets, links);
+  if (anchored < count && ends.length && publish) {
+    const preview=xy.slice();
+    publish(anchored?preview:roundOverview(preview), offsets, links);
+  }
   // Bounded grid repulsion and edge attraction. Each iteration is O(V+E);
   // a dense cell contributes one aggregate, so hubs cannot make it quadratic.
   if(anchored<count && ends.length){
@@ -130,5 +156,6 @@ export function computeLayout(count, ends, seed, publish) {
       }
     }
   }
+  if(!anchored)roundOverview(xy);
   return {xy,offsets,links};
 }

@@ -43,7 +43,7 @@ export function createAssetGraphView(container, {
   shadow.append(stylesheet, root);
 
   const element = id => root.querySelector('#' + id);
-  const play = element('play'), slider = element('zoom'), percent = element('percent');
+  const slider = element('zoom'), percent = element('percent');
   const finder = element('finder'), query = element('query'), results = element('results');
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
@@ -138,10 +138,6 @@ export function createAssetGraphView(container, {
       const value = count + ' 份资产 · ' + links + ' 条关系';
       if (element('stats').textContent !== value) element('stats').textContent = value;
     },
-    play(playing, done) {
-      play.classList.toggle('playing', playing);
-      play.setAttribute('aria-label', playing ? '暂停播放' : done ? '播放生长动画' : '继续播放');
-    },
     zoom(value, scale, showPercent) {
       slider.value = value;
       slider.style.setProperty('--fill', value + '%');
@@ -154,7 +150,6 @@ export function createAssetGraphView(container, {
       }
     },
     async tap(point, edge) {
-      if (point || edge) view.finish();
       select(point?.id ?? null);
       if(largeTopology&&edge){
         const activeTopology=largeTopology;
@@ -232,14 +227,13 @@ export function createAssetGraphView(container, {
     element('scope').textContent = '概览';
     element('stats').textContent = '';
     element('legend').hidden = true;
-    events.play(false, true);
     element('all').hidden = !local || !onOverview;
     const title = local ? '关联资产' : '知识图谱';
     header.querySelector('h1').textContent = title;
     onTitleChange?.(title);
     header.querySelector('.summary').hidden = !hasGraph;
     footer.hidden = !hasGraph;
-    canvas.hidden = play.hidden = element('search').hidden = !hasGraph;
+    canvas.hidden = element('search').hidden = !hasGraph;
     status.hidden = hasGraph;
     retry.onclick = null;
   }
@@ -346,7 +340,6 @@ export function createAssetGraphView(container, {
   }
 
   element('search').onclick = () => {
-    view.finish();
     query.value = '';
     openDialog(finder);
     query.focus();
@@ -397,7 +390,6 @@ export function createAssetGraphView(container, {
   element('plus').onclick = () => view.change(1.3);
   element('minus').onclick = () => view.change(1 / 1.3);
   slider.oninput = () => view.slider(slider.valueAsNumber);
-  play.onclick = () => { select(null); view.toggle(); };
   element('all').onclick = onOverview ?? null;
   if (!appNavigation && onBack) {
     back.onclick = () => {

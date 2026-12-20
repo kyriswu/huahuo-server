@@ -22,7 +22,7 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     const radius = local ? (rank ? spacing * ring : 0) : extent * Math.sqrt(random());
     points[id] = {
       id, rank, x: radius * Math.cos(angle), y: radius * Math.sin(angle),
-      vx: 0, vy: 0, degree: 0, origin: null,
+      vx: 0, vy: 0, degree: 0,
     };
   }
   const nodes = ids.map(id => points[id]);
@@ -30,8 +30,6 @@ export function createLayout(graph, focus = null, initialPositions = null) {
     const p = points[a], q = points[b];
     p.degree++;
     q.degree++;
-    const [first, last] = p.rank < q.rank ? [p, q] : [q, p];
-    last.origin ??= first;
   }
 
   // 中心引力、边的拉力与点间排斥共同约束外形。松手只释放节点，不拉回初始位置。
@@ -95,7 +93,7 @@ export function createLayout(graph, focus = null, initialPositions = null) {
 }
 
 export function createOverviewLayout(graph, previous) {
-  // 资产顺序和连线顺序都影响布局，同时也决定生长动画的顺序。
+  // 资产顺序和连线顺序都影响布局。
   const topology = JSON.stringify([
     graph.nodes.map(node => node.assetId),
     graph.edges.map(({ a, b }) => [a, b]),
@@ -115,43 +113,4 @@ export function createOverviewLayout(graph, previous) {
 
 export function radius(degree, zoom) {
   return .6 + (1.3 + 24 * degree / (degree + 21)) * Math.sqrt(zoom);
-}
-
-// Pick a few titles across the timeline once, so labels arrive with their
-// own nodes and never require per-frame searches or a list of every title.
-export function playbackTitles(ids, count, degree, width) {
-  const slots = Math.min(8, Math.max(3, Math.floor(width / 90)));
-  const selected = new Array(slots);
-  for (const id of ids) {
-    const slot = Math.floor(id * slots / count);
-    const current = selected[slot];
-    if (current === undefined || degree(id) > degree(current)) selected[slot] = id;
-  }
-  return new Set(selected.filter(id => id !== undefined));
-}
-
-export function playbackLabelAlpha(elapsed, span, start) {
-  const progress = Math.min(1, Math.max(0, (elapsed - start) / 400));
-  const remaining = Math.min(1, Math.max(0, (span + 400 - elapsed) / 400));
-  return progress * remaining;
-}
-
-// 在回放中只统计已出现的线。局部图始终先出现焦点。
-export function growthFrame(layout, elapsed) {
-  const { nodes, points, edges } = layout;
-  const span = Math.min(9000, (nodes.length - 1) * 180);
-  const interval = span / Math.max(1, nodes.length - 1);
-  let count = 0, links = 0;
-  for (const p of nodes) {
-    p.alpha = 1 - (1 - Math.min(1, Math.max(0, (elapsed - interval * p.rank) / 400))) ** 3;
-    p.visibleDegree = 0;
-    if (p.alpha > 0) count++;
-  }
-  for (const { a, b } of edges) {
-    if (!points[a].alpha || !points[b].alpha) continue;
-    points[a].visibleDegree++;
-    points[b].visibleDegree++;
-    links++;
-  }
-  return { count, links, done: elapsed >= span + 400 };
 }
