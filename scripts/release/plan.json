@@ -1,27 +1,26 @@
 {
   "version": 1,
-  "id": "20261219-graph-hybrid-search",
-  "baseRevision": "502142dfc1070c8581dbdd40ec4ff6a698a0e7c6",
+  "id": "20261220-asset-graph-display-priority",
+  "baseRevision": "d034c39779fb417b653c6450b5f5d1a843a9cd46",
   "services": [
-    "worker"
+    "worker", "scheduler", "api-server", "admin", "h5"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0067_asset_graph_display_priority.sql"],
+    "verifySql": "scripts/release/changes/20261220-asset-graph-display-priority/verify-db.sql",
+    "compatibilityEvidence": {"test": "tests/integration/document-extraction.test.ts"},
     "dataChange": {
       "mode": "none",
-      "reason": "PostgreSQL 资产、图谱边和任务结构保持原样。Manticore 仅新增全文字段，旧向量仍可检索。"
+      "reason": "图谱推荐新增带默认值的优先级和反向检索索引。现有推荐维持实线，下一次采用纲要时更新。资产与 Manticore 数据不变。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
     "reviewedFiles": [
-      "src/modules/asset-graph/keyword.ts",
-      "src/modules/asset-graph/vector-index.ts",
+      "src/modules/asset-graph/jev-selector.ts",
       "src/modules/asset-graph/processor.ts",
-      "infra/manticore/asset-graph-v1.sql",
-      "infra/manticore/asset-graph-keyword.sql"
+      "src/modules/asset-graph/query.ts"
     ]
   },
   "dependencies": [],
@@ -37,9 +36,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Worker 建图候选与复判上下文改变，读图与其他服务沿用当前版本。",
-    "steps": "发布前在 test Manticore 执行已审的 asset-graph-keyword.sql，确认 search_text 与 CJK 分词存在。原测试向量可继续使用。正常滚动更新 Worker，旧待办可继续。",
-    "recovery": "可回退上一成功 Worker 摘要。新增全文字段不影响旧向量检索或旧写入。"
+    "impact": "Worker 按直接与深层联系保存分类。API、H5 的图谱展示增加优先级。数据库迁移要求覆盖全部数据库角色。",
+    "steps": "先部署支持分类的 Agent 候选，再按原流程执行迁移及滚动更新。旧 Worker 写入可使用字段默认值，旧 H5 可忽略响应新增字段。",
+    "recovery": "保留已经应用的迁移，应用按上一成功镜像恢复。新增字段、约束和索引兼容原写入。"
   },
   "smoke": "authenticated"
 }

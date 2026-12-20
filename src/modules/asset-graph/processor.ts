@@ -15,7 +15,7 @@ import { eligibleSource, findGraphCandidates, type GraphMatch } from './candidat
 import { createGraphReviewer, type GraphReviewer } from './jev-selector.js';
 import {
   evidenceSnippets, extractSemantics, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
-  graphGenerator, graphSourceMaxChars, type SemanticItem,
+  graphGenerator, graphSourceMaxChars, type SemanticItem, type DisplayPriority, type GraphSelection,
 } from './matcher.js';
 
 type Receipt = {
@@ -31,6 +31,7 @@ type Outcome = Exclude<GraphJobOutcome, 'lease_lost' | 'contended'>;
 type InvalidAttempt = 'invalidExtractionAttempts' | 'invalidSelectionAttempts';
 type Retry = {invalid?: InvalidAttempt; retryAfterMs?: number};
 type Database = Pick<pg.PoolClient, 'query'>;
+type Recommendation = GraphMatch & {displayPriority: DisplayPriority};
 const eligibleAsset = graphEligibleAssetSql('a');
 const ready = "e.graph_due_at<=now() AND e.graph_source IS NOT NULL AND NOT EXISTS(" +
   "SELECT 1 FROM asset_graph_accounts g WHERE g.user_id=e.user_id AND g.lease_until>now())";
@@ -229,35 +230,36 @@ export class GraphProcessor {
       'DELETE FROM asset_graph_sources WHERE index_generation=ANY($1::bigint[]) AND retire_at<=now()', [ids]), signal);
   }
 
-  private async replaceRecommendations(tx: pg.PoolClient, r: Claim, chosen: GraphMatch[]) {
+  private async replaceRecommendations(tx: pg.PoolClient, r: Claim, chosen: Recommendation[]): Promise<GraphSelection[]> {
     if (!chosen.length) {
       await tx.query('DELETE FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2', [r.user_id, r.object_id]);
-      return 0;
+      return [];
     }
-    const {rows: [result]} = await tx.query<{count: number}>([
-      'WITH eligible_targets AS MATERIALIZED (SELECT t.id,t.ord FROM unnest($3::uuid[],$4::bigint[]) WITH ORDINALITY t(id,gen,ord)',
+    const {rows} = await tx.query<GraphSelection>([
+      'WITH eligible_targets AS MATERIALIZED (SELECT t.id,t.priority,t.ord FROM unnest($3::uuid[],$4::bigint[],$5::smallint[]) WITH ORDINALITY t(id,gen,priority,ord)',
       ' JOIN asset_graph_sources s ON s.user_id=$1 AND s.asset_id=t.id AND s.index_generation=t.gen',
       ' JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=t.id WHERE ' + eligibleSource + ' FOR SHARE OF a,s),',
       'removed AS (DELETE FROM asset_graph_recommendations rec WHERE rec.user_id=$1 AND rec.src=$2',
       ' AND NOT EXISTS(SELECT 1 FROM eligible_targets t WHERE t.id=rec.dst)),',
-      'inserted AS (INSERT INTO asset_graph_recommendations(user_id,src,dst)',
-      ' SELECT $1,$2,id FROM eligible_targets ORDER BY ord ON CONFLICT(user_id,src,dst) DO NOTHING)',
-      'SELECT count(*)::int AS count FROM eligible_targets',
-    ].join('\n'), [r.user_id, r.object_id, chosen.map(row => row.asset_id), chosen.map(row => row.generation)]);
-    return result!.count;
+      'inserted AS (INSERT INTO asset_graph_recommendations(user_id,src,dst,display_priority)',
+      ' SELECT $1,$2,id,priority FROM eligible_targets ORDER BY ord ON CONFLICT(user_id,src,dst) DO UPDATE',
+      ' SET display_priority=EXCLUDED.display_priority WHERE asset_graph_recommendations.display_priority<>EXCLUDED.display_priority)',
+      'SELECT id AS "assetId",priority AS "displayPriority" FROM eligible_targets ORDER BY ord',
+    ].join('\n'), [r.user_id, r.object_id, chosen.map(row => row.asset_id), chosen.map(row => row.generation), chosen.map(row => row.displayPriority)]);
+    return rows;
   }
 
-  private async publish(r: Claim, generation: string, chosen: GraphMatch[]): Promise<GraphJobOutcome> {
+  private async publish(r: Claim, generation: string, chosen: Recommendation[]): Promise<{outcome: GraphJobOutcome; published: GraphSelection[]}> {
     return this.database.run(() => transaction(this.pool, async tx => {
       const guard = await this.guard(tx, r);
-      if (guard === 'lease_lost') return guard;
-      if (guard !== 'current') return this.finishClaim(tx, r, guard);
+      if (guard === 'lease_lost') return {outcome: guard, published: []};
+      if (guard !== 'current') return {outcome: await this.finishClaim(tx, r, guard), published: []};
       const current = await tx.query(`UPDATE asset_graph_sources SET recommendations_ready=true
         WHERE user_id=$1 AND asset_id=$2 AND index_generation=$3 AND retire_at IS NULL AND indexed`,
         [r.user_id, r.object_id, generation]);
-      if (!current.rowCount) return this.finishClaim(tx, r, 'retry');
-      const count = await this.replaceRecommendations(tx, r, chosen);
-      return this.finishClaim(tx, r, count ? 'completed' : 'empty');
+      if (!current.rowCount) return {outcome: await this.finishClaim(tx, r, 'retry'), published: []};
+      const published = await this.replaceRecommendations(tx, r, chosen);
+      return {outcome: await this.finishClaim(tx, r, published.length ? 'completed' : 'empty'), published};
     }));
   }
 
@@ -331,26 +333,30 @@ export class GraphProcessor {
     const semantics = items;
     const candidates = await this.database.run(() => findGraphCandidates(this.pool,r.user_id,r.object_id,semantics,hits,
       {title: source.title, terms}, keywordHits), signal);
-    const chosen: GraphMatch[] = [];
+    const chosen: Recommendation[] = [];
     if (candidates.length) {
-      const ids = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
+      const selections = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
         onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
           'Asset graph Jev usage')});
       // Honor the reviewer's priority when truncating to five choices.
       const byId = new Map(candidates.map(candidate => [candidate.asset_id, candidate]));
-      for (const id of ids) {
-        const match = byId.get(id);
+      for (const {assetId, displayPriority} of selections) {
+        const match = byId.get(assetId);
         if (!match) continue;
-        chosen.push(match);
-        byId.delete(id);
+        chosen.push({...match, displayPriority});
+        byId.delete(assetId);
         if (chosen.length === 5) break;
       }
     }
+    const {outcome, published} = await this.publish(r, generation, chosen);
     this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
       directions:items.length,excerpts:items.flatMap(evidenceSnippets).length,candidates:candidates.map(candidate => candidate.asset_id),
       keywordCandidateAssetIds:candidates.filter(candidate => candidate.channel === 'keyword').map(candidate => candidate.asset_id),
-      selectedAssetIds:chosen.map(candidate=>candidate.asset_id)}, 'Asset graph candidates reviewed');
-    return this.publish(r, generation, chosen);
+      selectedAssetIds:chosen.map(candidate=>candidate.asset_id),
+      selectedPriorities:chosen.map(candidate=>candidate.displayPriority),
+      publishedAssetIds:published.map(candidate=>candidate.assetId),
+      publishedPriorities:published.map(candidate=>candidate.displayPriority),outcome}, 'Asset graph candidates reviewed');
+    return outcome;
   }
 
   async run(signal: AbortSignal, canClaim: () => boolean = () => true): Promise<boolean> {

@@ -113,7 +113,7 @@ export function createAssetGraphView(container, {
       if (point || edge) view.finish();
       select(point?.id ?? null);
       if (edge) {
-        element('sheet-title').textContent = '选择关联资产';
+        element('sheet-title').textContent = edge.displayPriority === 1 ? '深层联系' : '直接联系';
         details.replaceChildren();
         if (edge.evidence) details.append(text('p', edge.evidence));
         details.append(...[edge.a, edge.b].map(id => assetRow(nodes[id], () => {
@@ -178,9 +178,10 @@ export function createAssetGraphView(container, {
     element('matches').textContent = '';
     element('scope').textContent = '概览';
     element('stats').textContent = '';
+    element('legend').hidden = true;
     events.play(false, true);
     element('all').hidden = !local || !onOverview;
-    const title = local ? '直接关联' : '知识图谱';
+    const title = local ? '关联资产' : '知识图谱';
     header.querySelector('h1').textContent = title;
     onTitleChange?.(title);
     header.querySelector('.summary').hidden = !hasGraph;
@@ -219,6 +220,7 @@ export function createAssetGraphView(container, {
     nodes = graph.nodes;
     center = nextCenter;
     element('scope').textContent = nodes[center]?.title ?? '概览';
+    element('legend').hidden = !graph.edges.some(edge => edge.displayPriority === 1 && (center === null || edge.a === center || edge.b === center));
     element('partial').hidden = !(page.nodesTruncated || page.edgesTruncated);
     more.hidden = !page.hasMore || !onMore;
     more.textContent = center !== null ? '更多关联' : '下一页';

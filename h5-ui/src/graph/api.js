@@ -32,13 +32,14 @@ function parseGraph(data, focusAssetId) {
 
   const pairs = new Set();
   const links = edges.map(edge => {
-    const { sourceId, targetId } = edge ?? {};
+    const { sourceId, targetId, displayPriority } = edge ?? {};
     if (!ids.has(sourceId) || !ids.has(targetId) || sourceId >= targetId ||
+        (displayPriority !== undefined && ![1, 2, 3].includes(displayPriority)) ||
         (focus && sourceId !== focusAssetId && targetId !== focusAssetId) || pairs.has(edgeKey(edge))) {
       throw new Error('INVALID_GRAPH');
     }
     pairs.add(edgeKey(edge));
-    return { sourceId, targetId };
+    return { sourceId, targetId, displayPriority: displayPriority ?? 2 };
   });
   return { scope, nodes: assets, edges: links, hasMore, nextCursor, nodesTruncated, edgesTruncated };
 }

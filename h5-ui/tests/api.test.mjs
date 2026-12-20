@@ -8,7 +8,7 @@ const asset = i => ({
   createdAt: '2026-12-01T09:00:00Z',
 });
 const a = asset(1), b = asset(2), c = asset(3);
-const link = (source, target) => ({ sourceId: source.assetId, targetId: target.assetId });
+const link = (source, target, displayPriority = 2) => ({ sourceId: source.assetId, targetId: target.assetId, displayPriority });
 const page = {
   scope: 'overview', nodes: [a, b], edges: [link(a, b)], hasMore: false, nextCursor: null,
   nodesTruncated: false, edgesTruncated: false,
@@ -158,7 +158,7 @@ describe('图谱接口 · 数据校验与分页', () => {
   it.each([
     { nodes: [a, a] }, { nodes: [a, { ...b, assetId: 'invalid' }] }, { nodes: [a, { ...b, kind: 'other' }] },
     { nodes: [a, { ...b, createdAt: 'not-a-date' }] }, { nodes: Array.from({ length: 101 }, (_, i) => asset(i)) },
-    { edges: [link(a, c)] }, { edges: [link(a, a)] }, { edges: [link(b, a)] }, { edges: [link(a, b), link(a, b)] },
+    { edges: [link(a, c)] }, { edges: [link(a, a)] }, { edges: [link(b, a)] }, { edges: [link(a, b), link(a, b)] }, { edges: [link(a,b,0)] },
     { scope: 'focus' }, { nextCursor: 'bad' }, { hasMore: true, nextCursor: 'a'.repeat(513) }, { nodesTruncated: 1 },
   ])('忽略异常图谱响应 %#', async overrides => {
     const { load, fetch } = setup();

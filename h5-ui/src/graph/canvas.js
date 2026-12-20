@@ -136,19 +136,24 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     }
     for (const highlight of [false, true]) {
       if (highlight && !active) break;
-      ctx.beginPath();
-      for (const { a, b } of edges) {
-        const p = points[a], q = points[b];
-        if (!p.alpha || !q.alpha || (p === active || q === active) !== highlight) continue;
-        if (highlight) p.lit = q.lit = true;
-        ctx.moveTo(p.sx, p.sy);
-        ctx.lineTo(q.sx, q.sy);
+      for (const dashed of [false, true]) {
+        ctx.beginPath();
+        ctx.setLineDash(dashed ? [4, 3] : []);
+        for (const { a, b, displayPriority } of edges) {
+          if ((displayPriority === 1) !== dashed) continue;
+          const p = points[a], q = points[b];
+          if (!p.alpha || !q.alpha || (p === active || q === active) !== highlight) continue;
+          if (highlight) p.lit = q.lit = true;
+          ctx.moveTo(p.sx, p.sy);
+          ctx.lineTo(q.sx, q.sy);
+        }
+        ctx.globalAlpha = active && !highlight ? .32 : 1;
+        ctx.lineWidth = highlight ? 2 : dashed ? .86 : 1.05;
+        ctx.strokeStyle = dashed ? '#777777' : '#585858';
+        ctx.stroke();
       }
-      ctx.globalAlpha = active && !highlight ? .32 : 1;
-      ctx.lineWidth = highlight ? 2 : .86;
-      ctx.strokeStyle = '#3F3F3F';
-      ctx.stroke();
     }
+    ctx.setLineDash([]);
     ctx.fillStyle = '#B3B3B3';
     for (const p of nodes) {
       if (!p.alpha) continue;

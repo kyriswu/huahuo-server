@@ -45,6 +45,35 @@ export function graphKeywordTerms(items: SemanticItem[]): string[] {
   }))];
 }
 
+export function refineVectorPairEvidence(sourceItem: SemanticItem, targetItem: SemanticItem, queryTerms: string[]) {
+  if (queryTerms.length < 2 || (!sourceItem.extraEvidence?.length && !targetItem.extraEvidence?.length)) return;
+  const query = [...new Set(queryTerms)];
+  const withTerms = (item: SemanticItem) => evidenceSnippets(item).map(evidence => ({
+    evidence, terms: new Set(words(evidence)),
+  }));
+  const sources = withTerms(sourceItem);
+  const targets = withTerms(targetItem);
+  const sharedTerms = (left: Set<string>, right: Set<string>) => query.filter(term => left.has(term) && right.has(term));
+  const primaryTerms = sharedTerms(sources[0]!.terms, targets[0]!.terms);
+  let best: {source: string; excerpt: string} | undefined;
+  let bestCount = 0;
+  let bestPrimaryCount = 0;
+  for (const [from, left] of sources.entries()) {
+    for (const [to, right] of targets.entries()) {
+      const shared = sharedTerms(left.terms, right.terms);
+      // A replacement must retain every primary match and add a distinct word.
+      if (shared.length < 2 || shared.length <= primaryTerms.length
+        || primaryTerms.some(term => !shared.includes(term))) continue;
+      const primaryCount = Number(from === 0) + Number(to === 0);
+      if (shared.length < bestCount || (shared.length === bestCount && primaryCount <= bestPrimaryCount)) continue;
+      best = {source: left.evidence, excerpt: right.evidence};
+      bestCount = shared.length;
+      bestPrimaryCount = primaryCount;
+    }
+  }
+  return best;
+}
+
 export function keywordPairEvidence(items: SemanticItem[], targetItems: SemanticItem[], queryTerms: string[]) {
   let best: { source: string; excerpt: string } | undefined;
   let bestScore = 0;

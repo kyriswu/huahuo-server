@@ -1,6 +1,8 @@
 import {describe,expect,it,vi} from 'vitest';
-import {extractSemantics,GraphInvalidSelectionError,selectCandidates,type graphGenerator} from '../../src/modules/asset-graph/matcher.js';
-import {graphKeywordTerms,keywordPairEvidence} from '../../src/modules/asset-graph/keyword.js';
+import type pg from 'pg';
+import {findGraphCandidates} from '../../src/modules/asset-graph/candidates.js';
+import {extractSemantics,GraphInvalidSelectionError,selectCandidates,type graphGenerator,type SemanticItem} from '../../src/modules/asset-graph/matcher.js';
+import {graphKeywordTerms,keywordPairEvidence,refineVectorPairEvidence} from '../../src/modules/asset-graph/keyword.js';
 
 const scope = {userId:'user',sessionId:'session',traceId:'trace'};
 const signal = new AbortController().signal;
@@ -20,6 +22,56 @@ describe('asset graph source evidence',()=>{
     expect(terms).not.toContain('摄影');
     expect(keywordPairEvidence(source,target,terms)).toEqual({source:source[1]!.evidence,excerpt:target[1]!.evidence});
   });
+
+  it('refines a vector pair only when distinct shared words expand the primary matches',()=>{
+    const item = (evidence:string, extraEvidence:string[]=[]):SemanticItem => ({text:evidence,evidence,extraEvidence});
+    const terms = ['river','bridge','trail'];
+    const target = item('river bridge trail');
+    expect(refineVectorPairEvidence(item('river',['bridge','bridge trail']),target,terms)).toBeUndefined();
+    expect(refineVectorPairEvidence(item('river',['river BRIDGE']),target,terms))
+      .toEqual({source:'river BRIDGE',excerpt:'river bridge trail'});
+    expect(refineVectorPairEvidence(item('other',['bridge bridge']),target,['bridge','bridge'])).toBeUndefined();
+    expect(refineVectorPairEvidence(item('river',['river bridges']),target,terms)).toBeUndefined();
+    expect(refineVectorPairEvidence(item('river',['river bridge','river trail']),
+      item('river trail',['river bridge']),terms)).toEqual({source:'river trail',excerpt:'river trail'});
+    expect(refineVectorPairEvidence(item('river bridge',['river bridge trail']),
+      item('river trail',['river bridge']),terms)).toEqual({source:'river bridge',excerpt:'river bridge'});
+    expect(refineVectorPairEvidence(item('river',['river bridge','river bridge trail']),
+      item('river trail',['river bridge trail']),terms)).toEqual({source:'river bridge trail',excerpt:'river bridge trail'});
+  });
+
+  it.each([8,3])('refines an eligible dual hit with %i vector candidates and keeps the original slots and order',async count=>{
+    const items:SemanticItem[] = [
+      {text:'other source topic',evidence:'river bridge trail storm'},
+      {text:'crossing',evidence:'river',extraEvidence:['River bridge']},
+      {text:'weather',evidence:'weather'},
+    ];
+    const target:SemanticItem[] = [
+      {text:'other target topic',evidence:'river bridge trail storm'},
+      {text:'crossing',evidence:'river',extraEvidence:['river bridge']},
+    ];
+    const rows = Array.from({length:10},(_,i)=>({asset_id:'asset-'+i,source_version:'v'+i,index_generation:String(i+1),
+      title:'Title '+i,semantics:target}));
+    const query = vi.fn(async()=>({rows}));
+    const db = {query} as unknown as Pick<pg.Pool,'query'>;
+    const hits = rows.map((row,i)=>({assetId:row.asset_id,version:row.source_version,generation:row.index_generation,
+      slot:1,distance:i/100}));
+    const vectorHits = hits.slice(0,count);
+    const keywordHits = [{...hits[8]!,slot:0},{...hits[9]!,slot:0},
+      {...hits[0]!,slot:0,version:'stale'},{...vectorHits.at(-1)!,slot:0}];
+    const candidateSource = {title:'Source',terms:['river','bridge','trail','storm']};
+    const matches = await findGraphCandidates(db,'user','source',items,[[],vectorHits,[]],candidateSource,keywordHits);
+    const expectedIds = vectorHits.map(hit=>hit.assetId);
+    if (count < 8) expectedIds.push(hits[8]!.assetId);
+    expect(matches.map(match=>match.asset_id)).toEqual(expectedIds);
+    expect(matches.slice(0,count).every(match=>match.channel==='vector')).toBe(true);
+    if (count < 8) expect(matches.at(-1)?.channel).toBe('keyword');
+    expect(matches[0]).toMatchObject({source:'river',excerpt:'river'});
+    expect(matches[count-1]).toEqual({asset_id:vectorHits.at(-1)!.assetId,generation:vectorHits.at(-1)!.generation,
+      source:'River bridge',excerpt:'river bridge',sourceTitle:'Source',targetTitle:rows[count-1]!.title,channel:'vector'});
+    expect(query).toHaveBeenCalledOnce();
+  });
+
   it('retains grounded independent points and skips invented evidence',async()=>{
     const text='😀《论语》讲克己复礼为仁。人工智能（AI）是一门学科。';
     const items=[{text:'仁与克己复礼',evidence:'克己复礼为仁。'},{text:'AI',evidence:'人工智能（AI）是一门学科。'}];
@@ -58,7 +110,7 @@ describe('asset graph source evidence',()=>{
   });
 
   it('lets the selection model see both sides and accepts an empty result',async()=>{
-    const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({selected:[]}));
+    const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({selected:[],displayPriorities:[]}));
     const candidates=[{asset_id:'a',generation:'1',
       sourceTitle:'',targetTitle:'',channel:'vector' as const,
       source:'康德研究义务',excerpt:'买了一本康德的书'}];
@@ -71,7 +123,7 @@ describe('asset graph source evidence',()=>{
     expect(generate).not.toHaveBeenCalled();
   });
 
-  it.each([{selected:[0,0]},{selected:[1]},{selected:'0'}])('classifies invalid selection output %#',async result=>{
+  it.each([{selected:[0,0],displayPriorities:[2,2]},{selected:[1],displayPriorities:[2]},{selected:'0'},{selected:[0],displayPriorities:[0]}])('classifies invalid selection output %#',async result=>{
     const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>result);
     await expect(selectCandidates([{asset_id:'a',generation:'1',sourceTitle:'',targetTitle:'',channel:'vector',source:'甲方观点',excerpt:'相关材料'}],generate,scope,signal))
       .rejects.toBeInstanceOf(GraphInvalidSelectionError);

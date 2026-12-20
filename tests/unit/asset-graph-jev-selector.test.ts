@@ -39,7 +39,7 @@ it('batches three independent questions per pair and ranks at most five selectio
   ]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
-  expect(await review(candidates, call)).toEqual([3, 4, 0, 1, 2].map(index => candidates[index]!.asset_id));
+  expect(await review(candidates, call)).toEqual([[3,3],[0,2],[1,2],[4,2],[6,2]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledOnce();
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
@@ -73,7 +73,7 @@ it('submits graph batches within JevModel question limits and preserves the glob
     model: config.model, timeoutMs: config.timeoutMs}, {fetchImpl});
   const review = createGraphReviewer('jev', generate, client);
   const call = context();
-  expect(await review(candidates, call)).toEqual([3, 4, 0, 1, 2].map(index => candidates[index]!.asset_id));
+  expect(await review(candidates, call)).toEqual([[3,3],[0,2],[1,2],[4,2],[6,2]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledTimes(4);
   expect(fetchImpl).toHaveBeenCalledTimes(4);
   for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
@@ -96,6 +96,8 @@ it('does not call Jev for an empty candidate set or fall back for legitimate low
   expect(fetchImpl).not.toHaveBeenCalled();
   expect(await review(candidates.slice(0, 1), call)).toEqual([]);
   expect(fetchImpl).toHaveBeenCalledOnce();
+  fetchImpl.mockResolvedValueOnce(scores([[.1, .1, .90]]));
+  expect(await review(candidates.slice(0, 1), call)).toEqual([{assetId:candidates[0]!.asset_id, displayPriority:1}]);
   expect(generate).not.toHaveBeenCalled();
 });
 
@@ -113,10 +115,10 @@ it('propagates capacity feedback and stops before transport when authorization f
 });
 
 it('supports DeepSeek as an explicit review provider', async () => {
-  const generate = vi.fn<ReturnType<typeof graphGenerator>>(async () => ({selected: [0]}));
+  const generate = vi.fn<ReturnType<typeof graphGenerator>>(async () => ({selected: [0], displayPriorities: [1]}));
   const call = context();
   const review = createGraphReviewer('deepseek', generate);
-  expect(await review(candidates.slice(0, 1), call)).toEqual([candidates[0]!.asset_id]);
+  expect(await review(candidates.slice(0, 1), call)).toEqual([{assetId:candidates[0]!.asset_id,displayPriority:1}]);
   expect(call.authorize).toHaveBeenCalledOnce();
   expect(generate).toHaveBeenCalledExactlyOnceWith({step: 'select', candidates: [{source: candidates[0]!.source,
     excerpt: candidates[0]!.excerpt}]}, scope, call.signal);

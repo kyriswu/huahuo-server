@@ -688,6 +688,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const ids=neighbors.map(row=>row.contentAssetId);
    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) SELECT $1,unnest($2::uuid[]),$3",[s.scope.userId,ids,center.contentAssetId]);
    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,center.contentAssetId,ids[0]]);
+   await root.query("UPDATE asset_graph_recommendations SET display_priority=1 WHERE user_id=$1 AND src=$2 AND dst=$3",[s.scope.userId,ids[0],center.contentAssetId]);
    const fileWithoutOriginal=await create('File without recognized extension','file');
    const excluded:string[]=[fileWithoutOriginal.contentAssetId];
    await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst) VALUES($1,$2,$3)",[s.scope.userId,fileWithoutOriginal.contentAssetId,center.contentAssetId]);
@@ -710,6 +711,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const topology=overview.json().data;
    expect(topology.nodes).toHaveLength(24);
    expect(topology.edges).toHaveLength(23);
+   expect(topology.edges[0]).toEqual({sourceId:[center.contentAssetId,ids[0]].sort()[0],targetId:[center.contentAssetId,ids[0]].sort()[1],displayPriority:3});
    expect(topology).not.toHaveProperty('snapshotVersion');
    expect(topology.nodes.every((n:{assetId:string})=>!excluded.includes(n.assetId)&&n.assetId!==alien)).toBe(true);
    const url='/api/v1/asset-graph?focusAssetId='+center.contentAssetId;
@@ -717,6 +719,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(first.statusCode,first.body).toBe(200);
    expect(first.json().data.nodes).toHaveLength(21);
    expect(first.json().data.edges).toHaveLength(20);
+   expect(first.json().data.edges[0]).toEqual(topology.edges[0]);
    const cursor=first.json().data.nextCursor;
    const other=await create('不相关的更新');
    await assets.updateContentAsset(s.scope,other.contentAssetId,{title:'改名'},other.etag,randomUUID());
@@ -732,6 +735,24 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const refreshed=(await s.api.inject({url:'/api/v1/asset-graph',headers})).json().data;
    expect(refreshed.nodes.some((n:{assetId:string})=>n.assetId===ids[0])).toBe(false);
    expect(refreshed.edges).toHaveLength(22);
+   // The deep direction survives when its direct reverse is withdrawn. It never consumes a direct slot.
+   await root.query("UPDATE content_assets SET state='active' WHERE content_asset_id=$1",[ids[0]]);
+   await root.query("DELETE FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 AND dst=$3",[s.scope.userId,center.contentAssetId,ids[0]]);
+   await root.query("UPDATE asset_graph_recommendations SET display_priority=1 WHERE user_id=$1 AND src=ANY($2::uuid[]) AND dst=$3",[s.scope.userId,ids.slice(1,3),center.contentAssetId]);
+   const isolated=await create('第二个孤立资产');
+   await root.query("INSERT INTO asset_graph_recommendations(user_id,src,dst,display_priority) VALUES($1,$2,$3,1)",[s.scope.userId,other.contentAssetId,isolated.contentAssetId]);
+   const overviewSplit=(await s.api.inject({url:'/api/v1/asset-graph',headers})).json().data;
+   expect(overviewSplit.edges.filter((edge:{displayPriority:number})=>edge.displayPriority===1)).toEqual([{
+    sourceId:[other.contentAssetId,isolated.contentAssetId].sort()[0],targetId:[other.contentAssetId,isolated.contentAssetId].sort()[1],displayPriority:1,
+   }]);
+   const focusSplit=(await s.api.inject({url,headers})).json().data;
+   expect(focusSplit.edges.filter((edge:{displayPriority:number})=>edge.displayPriority===1)).toHaveLength(2);
+   expect(focusSplit.edges).toHaveLength(20);
+   expect(focusSplit.hasMore).toBe(true);
+   const later=(await s.api.inject({url:url+'&cursor='+focusSplit.nextCursor,headers})).json().data;
+   expect(later.edges).toHaveLength(2);
+   expect(later.edges.every((edge:{displayPriority:number})=>edge.displayPriority===2)).toBe(true);
+   expect(later.hasMore).toBe(false);
   } finally {await s.close();}
  },30_000);
  it('keeps the graph window bounded with ten thousand assets and a popular node',async()=>{
@@ -818,7 +839,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
    const candidates=(body as {candidates: {source:string;excerpt:string}[]}).candidates;
    const first=candidates.findIndex(candidate=>candidate.excerpt.includes('Native body')&&candidate.source.includes('Native body'));
-   return {selected:first===-1?[]:[first]};
+   return {selected:first===-1?[]:[first],displayPriorities:first===-1?[]:[2]};
   });
   const vectorIndex=graphVectorFixture();
   if (process.env.TEST_MANTICORE_URL) {
@@ -986,7 +1007,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if('text' in body)return {items:[{text:phrase,evidence:String(body.text)}]};
    const {candidates}=body as {candidates:Array<{source:string;excerpt:string}>};
    expect(candidates).toEqual([{source:phrase,excerpt:passage}]);
-   return {selected:[0]};
+   return {selected:[0],displayPriorities:[2]};
   });
   const vectorIndex=graphVectorFixture();
   const processor=new GraphProcessor(s.workerPool,config,generate,undefined,undefined,undefined,vectorIndex);
@@ -1067,6 +1088,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(graph.json().data.edges).toEqual([{
     sourceId:[source.contentAssetId,eligible.contentAssetId].sort()[0],
     targetId:[source.contentAssetId,eligible.contentAssetId].sort()[1],
+    displayPriority:2,
    }]);
   }finally{
    extractedFixtureText=undefined;
@@ -1478,7 +1500,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      graph_due_at:expect.any(Date),
     }]);
     const graphGenerate=vi.fn<ReturnType<typeof graphGenerator>>(
-     async body=>'text' in body?{items:[{text:'公告中的原文',evidence:'公告中的原文'}]}:{selected:[0]});
+     async body=>'text' in body?{items:[{text:'公告中的原文',evidence:'公告中的原文'}]}:{selected:[0],displayPriorities:[2]});
     const graph=new GraphProcessor(s.workerPool,config,graphGenerate,undefined,undefined,undefined,graphVectorFixture());
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
@@ -1501,6 +1523,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(focus.statusCode,focus.body).toBe(200);
     expect(focus.json().data.edges).toEqual([{
      sourceId:[assetId,note.contentAssetId].sort()[0],targetId:[assetId,note.contentAssetId].sort()[1],
+     displayPriority:2,
     }]);
    }
   }finally{interpretImage=undefined;await fileJobs.close();await api.close();await s.close();}
