@@ -29,7 +29,7 @@ function scores(values: number[][]) {
       ['p' + index + '_q' + (dimension + 1), {type: 'noul', noul}])))});
 }
 
-it('batches two keyword and three vector questions and ranks at most five selections', async () => {
+it('batches two keyword and three vector questions and takes the union of three direct and two deep selections', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
   const fetchImpl = vi.fn<typeof fetch>(async () => scores([
     [.85, .85, .10], [.90, .10, .95], [.90, .90, .95],
@@ -37,7 +37,7 @@ it('batches two keyword and three vector questions and ranks at most five select
   ]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
-  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledOnce();
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ it('submits graph batches within JevModel question limits and preserves the glob
     model: config.model, timeoutMs: config.timeoutMs}, {fetchImpl});
   const review = createGraphReviewer('jev', generate, client);
   const call = context();
-  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledTimes(3);
   expect(fetchImpl).toHaveBeenCalledTimes(3);
   for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
@@ -87,7 +87,7 @@ it('submits graph batches within JevModel question limits and preserves the glob
 
 it('does not call Jev for an empty candidate set or fall back for legitimate low probabilities', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
-  const fetchImpl = vi.fn<typeof fetch>(async () => scores([[.84, .99, .99]]));
+  const fetchImpl = vi.fn<typeof fetch>(async () => scores([[.84, .969, .99]]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
   expect(await review([], call)).toEqual([]);
@@ -95,9 +95,23 @@ it('does not call Jev for an empty candidate set or fall back for legitimate low
   expect(fetchImpl).not.toHaveBeenCalled();
   expect(await review(candidates.slice(0, 1), call)).toEqual([]);
   expect(fetchImpl).toHaveBeenCalledOnce();
+  fetchImpl.mockResolvedValueOnce(scores([[.40, .97, .99]]));
+  expect(await review(candidates.slice(0, 1), call)).toEqual([{assetId:candidates[0]!.asset_id, displayPriority:2}]);
   fetchImpl.mockResolvedValueOnce(scores([[.90, .1, .95]]));
   expect(await review(candidates.slice(0, 1), call)).toEqual([{assetId:candidates[0]!.asset_id, displayPriority:1}]);
   expect(generate).not.toHaveBeenCalled();
+});
+
+it('counts a dual-qualified asset in both independent selections and emits one relation', async () => {
+  const generate = vi.fn<ReturnType<typeof graphGenerator>>();
+  const sixVectors = candidates.map(candidate => ({...candidate, channel: 'vector' as const}));
+  const fetchImpl = vi.fn<typeof fetch>(async () => scores([
+    [.95,.97,.97], [.95,.97,.97], [.95,.97,.97],
+    [.95,.97,.10], [.95,.10,.97], [.95,.10,.97],
+  ]));
+  const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
+  expect(await review(sixVectors, context())).toEqual([[0,3],[1,3],[2,2]].map(([index, displayPriority]) =>
+    ({assetId:candidates[index!]!.asset_id, displayPriority})));
 });
 
 it('propagates capacity feedback and stops before transport when authorization fails', async () => {

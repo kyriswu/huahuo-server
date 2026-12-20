@@ -71,14 +71,20 @@ export function createGraphReviewer(provider: AppConfig['assetGraphReviewProvide
           return answer.noul;
         };
         const evidence = score('q1');
-        const direct = score('q2') >= 0.85 && evidence >= 0.85;
+        const directScore = score('q2');
+        const direct = directScore >= 0.97 || (directScore >= 0.85 && evidence >= 0.85);
         const deep = candidates[start + offset]!.channel !== 'keyword'
           && score('q3') >= 0.95 && evidence >= 0.90;
         const priority = 2 * Number(direct) + Number(deep);
         if (priority) ranked.push({index: start + offset, displayPriority: priority as DisplayPriority});
       }
     }
-    return ranked.sort((a, b) => b.displayPriority - a.displayPriority || a.index - b.index)
-      .slice(0, 5).map(row => ({assetId: candidates[row.index]!.asset_id, displayPriority: row.displayPriority}));
+    ranked.sort((a, b) => b.displayPriority - a.displayPriority || a.index - b.index);
+    const direct = new Set(ranked.filter(row => row.displayPriority & 2).slice(0, 3).map(row => row.index));
+    const deep = new Set(ranked.filter(row => row.displayPriority & 1).slice(0, 2).map(row => row.index));
+    return ranked.map(row => ({index: row.index, priority: 2 * Number(direct.has(row.index)) + Number(deep.has(row.index))}))
+      .filter(row => row.priority > 0)
+      .sort((a, b) => b.priority - a.priority || a.index - b.index)
+      .map(row => ({assetId: candidates[row.index]!.asset_id, displayPriority: row.priority as DisplayPriority}));
   };
 }
