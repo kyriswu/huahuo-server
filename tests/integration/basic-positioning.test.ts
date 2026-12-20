@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
 import { migrate } from '../../src/db/migrate.js';
 import { BasicPositioning } from '../../src/modules/basic-positioning/service.js';
 import type { Snapshot } from '../../src/modules/basic-positioning/questionnaire.js';
@@ -25,6 +26,7 @@ let workers: ReturnType<typeof createTaskWorkers>;
 let workerPool: ReturnType<typeof poolFor>;
 let apiPool: ReturnType<typeof poolFor>;
 let publisher: QueuePublisher;
+let schedulerPool: ReturnType<typeof poolFor>;
 const calls: { prompt: string; stream: boolean; input: Snapshot; session?: string }[] = [];
 const reportText = [
   '# 基础定位报告', '分享装修经验。', '## 你的内容适合谁听', '装修业主',
@@ -33,11 +35,13 @@ const reportText = [
 ].join('\n');
 let responseText = reportText;
 let responseStatus = 200;
+let afterAgentDispatch:(()=>Promise<void>)|undefined;
 const agent = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(chunk);
   const { prompt, stream, text } = JSON.parse(Buffer.concat(chunks).toString());
   calls.push({ prompt, stream, input: JSON.parse(text), session: String(req.headers['x-huahuo-session-id']) });
+  await afterAgentDispatch?.();
   res.writeHead(responseStatus, { 'content-type': 'application/json' }).end(JSON.stringify({ text: responseText }));
 });
 
@@ -55,7 +59,9 @@ beforeAll(async () => {
   const worker = loadTestConfig('worker', { ...env, DATABASE_URL: process.env.TEST_DATABASE_WORKER_URL });
   workerPool = poolFor(worker);
   workers = createTaskWorkers(workerPool, worker);
-  publisher = new QueuePublisher(loadTestConfig('scheduler', { ...env, DATABASE_URL: process.env.TEST_DATABASE_SCHEDULER_URL }));
+  const schedulerConfig=loadTestConfig('scheduler',{...env,DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL});
+  publisher=new QueuePublisher(schedulerConfig);
+  schedulerPool=poolFor(schedulerConfig);
   await vi.waitFor(() => expect(workers.healthy()).toBe(true));
 }, 20000);
 
@@ -63,7 +69,7 @@ afterAll(async () => {
   await workers?.close();
   agent.closeAllConnections();
   agent.close();
-  await Promise.all([api?.close(), apiPool?.end(), workerPool?.end(), publisher?.close(), root.end()]);
+  await Promise.all([api?.close(), apiPool?.end(), workerPool?.end(), schedulerPool?.end(), publisher?.close(), root.end()]);
 });
 
 async function account(userId?: string) {
@@ -230,6 +236,7 @@ it('submits the seven-question branch and renews an expired session without losi
     await deliver(task, 'failed');
     expect(calls).toHaveLength(count);
     expect((await device.get(url)).json().data.task.error).toMatchObject({ code: 'AUTH_SESSION_EXPIRED', retryable: true });
+    expect((await device.get(url)).json().data.retryActions).toMatchObject([{action:'runtime',allowed:true}]);
     expect((await device.write(url + '/retry', {})).statusCode).toBe(200);
     responseText = reportText;
     await deliver(task, 'succeeded');
@@ -246,6 +253,28 @@ it('submits the seven-question branch and renews an expired session without losi
     responseText = reportText;
   }
 }, 15000);
+
+it('hides runtime retry after an uncertain positioning dispatch loses its last lease',async()=>{
+  await publish(7);
+  const user=await account(),response=await submit(user),id=response.json().data.taskId,count=calls.length;
+  const path='/api/v1/tasks/'+id;
+  await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[id]);
+  afterAgentDispatch=async()=>{
+    await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1",[id]);
+    expect((await createTaskScheduler(schedulerPool,{publish:async()=>{}}).recover()).failures).toEqual([]);
+  };
+  try {
+    await deliver(id,'failed');
+    expect((await root.query('SELECT provider_started_at,completed_at FROM basic_positioning_analyses WHERE task_id=$1',[id])).rows[0])
+      .toMatchObject({provider_started_at:expect.any(Date),completed_at:null});
+    expect((await user.get(path)).json().data.retryActions).toMatchObject([{action:'runtime',allowed:false}]);
+    expect((await user.write(path+'/retry',{})).statusCode).toBe(409);
+    expect(calls).toHaveLength(count+1);
+  } finally {
+    afterAgentDispatch=undefined;
+    await root.query("UPDATE ai_template_scenes SET published_revision=1 WHERE scene_key='basic_positioning'");
+  }
+});
 
 it('stores the original Markdown and reads the same report across sessions without a second generation', async () => {
   const user = await account(), otherDevice = await account(user.scope.userId);

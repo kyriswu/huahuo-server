@@ -163,9 +163,9 @@ export class ProcessingNodes {
   const row=(await tx.query('SELECT * FROM processing_nodes WHERE id=$1',[id])).rows[0];
   return row?nodeFromRow(row):undefined;
  }
- async assigned(requestId:string):Promise<ProcessingNode>{
+ async assigned(requestId:string,allowSettled=false):Promise<ProcessingNode>{
   const row=(await this.pool.query('SELECT snapshot,settled FROM processing_node_assignments WHERE request_id=$1',[requestId])).rows[0];
-  if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');if(row.settled)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');return row.snapshot as ProcessingNode;
+  if(!row)throw new DomainError(409,'PROCESSING_ASSIGNMENT_MISSING');if(row.settled&&!allowSettled)throw new DomainError(409,'PROCESSING_ASSIGNMENT_SETTLED');return row.snapshot as ProcessingNode;
  }
  async settle(requestId:string){await this.pool.query('UPDATE processing_node_assignments SET settled=true,settled_at=coalesce(settled_at,now()) WHERE request_id=$1',[requestId]);}
  async markStarted(requestId:string, db:Pick<pg.PoolClient,'query'>=this.pool){

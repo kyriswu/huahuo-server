@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import type { Attempt } from '../../src/modules/tasks/engine.js';
+import { TaskEngine, type Attempt } from '../../src/modules/tasks/engine.js';
 import type { StoragePort } from '../../src/modules/storage/port.js';
 import { attachResource } from '../../src/modules/storage/references.js';
 import { storageJob, StorageJobs } from '../../src/modules/storage/jobs.js';
@@ -49,7 +49,8 @@ describe('storage relationship guards without database foreign keys', () => {
       read: vi.fn().mockRejectedValue(new Error('UNEXPECTED_STORAGE_ACCESS')),
       remove: vi.fn().mockRejectedValue(new Error('UNEXPECTED_STORAGE_ACCESS')),
     };
-    await expect(new StorageJobs({ query } as unknown as pg.Pool, storage,config()).execute(attempt())).rejects.toThrow('STORAGE_TARGET_NOT_FOUND');
+    const pool={ query } as unknown as pg.Pool;
+    await expect(new StorageJobs(pool, storage,config()).execute(attempt(),new TaskEngine(pool))).rejects.toThrow('STORAGE_TARGET_NOT_FOUND');
     expect(storage.stat).not.toHaveBeenCalled();
     expect(storage.head).not.toHaveBeenCalled();
     expect(storage.remove).not.toHaveBeenCalled();
@@ -57,7 +58,8 @@ describe('storage relationship guards without database foreign keys', () => {
   it('rejects unsupported job operations before any object-storage action', async () => {
     const query = vi.fn().mockResolvedValueOnce({ rows: [{ operation: 'unknown', resource_id: 'resource' }] });
     const storage: StoragePort = { put: vi.fn(), stat: vi.fn(), read: vi.fn(), remove: vi.fn() };
-    await expect(new StorageJobs({ query } as unknown as pg.Pool, storage,config()).execute(attempt())).rejects.toThrow('STORAGE_OPERATION_INVALID');
+    const pool={ query } as unknown as pg.Pool;
+    await expect(new StorageJobs(pool, storage,config()).execute(attempt(),new TaskEngine(pool))).rejects.toThrow('STORAGE_OPERATION_INVALID');
     expect(query).toHaveBeenCalledTimes(1);expect(storage.remove).not.toHaveBeenCalled();expect(storage.stat).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,5 @@
 import { claimVoiceprint, yieldVoiceprint } from '../../src/modules/voiceprint/task-dispatch.js';
+import { VoiceprintDispatch } from '../../src/modules/voiceprint/dispatch.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { createVoiceprints } from '../../src/modules/voiceprint/matching.js';
 import { transaction } from '../../src/modules/identity/store.js';
@@ -548,3 +549,55 @@ it('voiceprint shares the 4:1 dispatch order across Worker leases and drains a l
     return ids;
   }
 }, 12_000);
+
+it.each(['before','after'] as const)('drains claims across the voiceprint cursor lock (%s claim)',async mode=>{
+  await workers.close();
+  const userId=await insertFixtureUser(root),id=randomUUID();
+  const {rows:[cursor]}=await root.query('SELECT enrollments_since_match,inflight_limit,resume_after,probe_after FROM voiceprint_dispatch WHERE id=true');
+  await root.query("UPDATE voiceprint_dispatch SET enrollments_since_match=0,inflight_limit=2,resume_after=now() WHERE id=true");
+  await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,external_reference,available_at)
+    VALUES($1,$2,'voiceprint.enroll','voiceprint','queued','drain-fixture',$1::uuid::text,now()-interval '1 minute')`,[id,userId]);
+  const engine=createTestTaskEngine(workerPool),lock=await root.connect(),executed:string[]=[];
+  let released=false;
+  let unlock!:()=>void;
+  const gate=new Promise<void>(resolve=>{unlock=resolve;});
+  await lock.query('BEGIN');
+  const pid=(await lock.query('SELECT pg_backend_pid() AS pid FROM voiceprint_dispatch WHERE id=true FOR UPDATE')).rows[0].pid;
+  const report=vi.fn();
+  const dispatch=new VoiceprintDispatch(engine,randomUUID(),1,4,async attempt=>{
+    executed.push(attempt.task.id);
+    await gate;
+    await engine.finish(attempt,'dispatch-fixture',0);
+  },report,{enroll:true,match:true});
+  try {
+    await vi.waitFor(async()=>expect((await lock.query('SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))',[pid])).rowCount).toBeGreaterThan(0),{timeout:3000});
+    if(mode==='before')dispatch.stop();
+    await lock.query('COMMIT');lock.release();released=true;
+    if(mode==='after'){
+      await vi.waitFor(()=>expect(executed).toEqual([id]));
+      dispatch.stop();
+    }
+    unlock();await dispatch.close();
+    const read=async()=> (await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[id])).rows[0];
+    if(mode==='before'){
+      expect(executed).toEqual([]);
+      expect(await read()).toEqual({state:'queued',attempt_no:0});
+      const next=await claimVoiceprint(engine,randomUUID(),4,2,{enroll:true,match:true});
+      expect(next?.task.id).toBe(id);
+      await engine.finish(next!,'dispatch-fixture',0);
+    }
+    expect(await read()).toEqual({state:'succeeded',attempt_no:1});
+    expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[id])).rows[0].n).toBe(1);
+    expect(report).not.toHaveBeenCalled();
+  } finally {
+    if(!released){await lock.query('ROLLBACK');lock.release();}
+    unlock();await dispatch.close();
+    await transaction(root,async tx=>{
+      for(const table of ['task_attempts','task_events','task_results','task_outbox'])
+        await tx.query(`DELETE FROM ${table} WHERE task_id=$1`,[id]);
+      await tx.query('DELETE FROM tasks WHERE id=$1',[id]);
+      await tx.query('UPDATE voiceprint_dispatch SET enrollments_since_match=$1,inflight_limit=$2,resume_after=$3,probe_after=$4 WHERE id=true',
+        [cursor.enrollments_since_match,cursor.inflight_limit,cursor.resume_after,cursor.probe_after]);
+    });
+  }
+},10000);

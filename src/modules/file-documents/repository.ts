@@ -5,6 +5,7 @@ import { digest } from '../../lib/crypto.js';
 import { ManticoreFileDocuments } from '../../integrations/search-index/file-documents.js';
 import { DomainError, type TaskScope } from '../identity/store.js';
 import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
+import { sharedDocumentReceipt } from '../ingestion/parser-task-continuation.js';
 import { enqueueIntent, event, fileDocumentParseKind, newTaskMaxAttempts, terminal, type TaskState } from '../tasks/model.js';
 import { planFileContent, type FileContentPlan } from './content.js';
 
@@ -92,13 +93,17 @@ export async function prepareResourceDocument(tx: pg.PoolClient, scope: TaskScop
     fileName:source.fileName,mimeType:source.mimeType,sizeBytes:source.sizeBytes,objectKey:resource.object_key,
     driver:resource.storage_driver,bucket:resource.storage_bucket});
 
-  const row = (await tx.query<FileDocument & { task_state: TaskState | null }>(`SELECT d.*,t.state AS task_state
+  const row = (await tx.query<FileDocument & { task_state: TaskState | null;task_kind:string|null;external_state:'none'|'submitted'|'unknown'|null;external_reference:string|null }>(`SELECT d.*,t.state AS task_state,t.kind AS task_kind,t.external_state,t.external_reference
     FROM file_documents d LEFT JOIN tasks t ON t.id=d.task_id AND t.user_id=d.user_id
     WHERE d.user_id=$1 AND d.resource_id=$2 AND d.object_version=$3 FOR UPDATE OF d`,
     [scope.userId,source.resourceId,source.objectVersion])).rows[0];
   if (row) {
     if (isReadyFileDocument(row) || !retryOf || (retryOf !== true && retryOf !== row.task_id)
       || (row.task_state && !terminal(row.task_state))) return row;
+    // A confirmed parser result awaiting settlement belongs to the original
+    // task. The existing audited recovery must finish it before another parse.
+    if(row.task_kind&&row.external_state&&sharedDocumentReceipt({kind:row.task_kind,external_state:row.external_state,
+      external_reference:row.external_reference}))return row;
     const taskId = await enqueueParse(tx,scope,parseInput(row.id),config);
     await tx.query('UPDATE file_documents SET task_id=$2,updated_at=now() WHERE id=$1',[row.id,taskId]);
     await tx.query('UPDATE chat_attachment_contents SET task_id=$2 WHERE file_document_id=$1 AND user_id=$3',

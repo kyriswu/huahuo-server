@@ -16,7 +16,7 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash, terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../tasks/business-finalization.js';
 import { FunAsrAllocations } from './allocations.js';
-import { AcsFunAsrPool } from './gpu-pool.js';
+import { AcsFunAsrPool, gpuWaitStartedAt } from './gpu-pool.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
@@ -90,7 +90,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       'SELECT gpu_recovered_at,chat_audio_ready_at,deadline_at,clock_timestamp() AS database_now FROM funasr_jobs WHERE task_id=$1', [a.task.id]);
     const now = job?.database_now ?? await this.databaseNow();
     const left = job?.deadline_at ? remaining(job.deadline_at, now)
-      : maxAge - Math.max(0, now.getTime() - (job?.gpu_recovered_at ?? job?.chat_audio_ready_at ?? a.task.created_at).getTime());
+      : maxAge - Math.max(0, now.getTime() - gpuWaitStartedAt(job,a.task.created_at).getTime());
     return retryable && left > 0 ? this.defer(a, Math.min(5000, left), true) : this.finish(a, code);
   }
 
@@ -113,7 +113,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           job.allocation_id = await this.allocations.assign(tx, task.id);
         }
       }
-      return { job, eligible, cpuOnly, needsAudioTrack, age: Math.max(0, job.database_now.getTime() - (job.gpu_recovered_at ?? job.chat_audio_ready_at ?? task.created_at).getTime()),
+      return { job, eligible, cpuOnly, needsAudioTrack, age: Math.max(0, job.database_now.getTime() - gpuWaitStartedAt(job,task.created_at).getTime()),
         cancelled: Boolean(task.cancel_requested_at),
         submissionUnknown: task.external_state === 'unknown' };
     });
@@ -367,7 +367,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           : Math.max(1000, error.retryAfterMs ?? retryMs(job.upload_attempts));
         if (prepared.replay) return this.defer(a, Math.min(delay, await this.remaining(job.deadline_at!)));
         if (job.ack_pool_key && job.gpu_enqueued_at === null) return this.requeueCompute(a, delay);
-        const admissionEnd = (job.gpu_recovered_at ?? a.task.created_at).getTime() + this.config.computeWaitMs;
+        const admissionEnd = gpuWaitStartedAt(job,a.task.created_at).getTime() + this.config.computeWaitMs;
         const now = await this.databaseNow();
         return this.requeueCompute(a, Math.min(delay, Math.max(0, admissionEnd - now.getTime())));
       }

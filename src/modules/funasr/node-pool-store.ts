@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { AckNodePoolStore, type AckPoolIdentity } from '../processing-nodes/ack-pool-store.js';
-import { acsRetryPendingSql, acsWaitingJobsSql } from './gpu-pool.js';
+import { acsRetryPendingSql, acsWaitingJobsSql, gpuWaitStartSql } from './gpu-pool.js';
 
 export type { AckNodePoolState as FunAsrNodePoolState } from '../processing-nodes/ack-pool-store.js';
 
@@ -16,7 +16,7 @@ export class FunAsrNodePoolStore extends AckNodePoolStore {
       (count(*) FILTER (WHERE base_url IS NULL AND (ack_pool_key IS NULL OR $2)))::int
         + CASE WHEN $3::int IS NOT NULL AND ${acsRetryPendingSql} THEN
           (EXISTS(SELECT 1 ${acsWaitingJobsSql}
-            AND coalesce(j.gpu_recovered_at,t.created_at)+$3*interval '1 millisecond'>now()))::int
+            AND ${gpuWaitStartSql}+$3*interval '1 millisecond'>now()))::int
           ELSE 0 END AS queued
       FROM public.funasr_jobs WHERE finished_at IS NULL
         AND (ack_pool_key=$1 OR (NOT $2 AND ack_pool_key IS NULL AND base_url IS NULL

@@ -44,8 +44,8 @@ export class DocumentCallbacks {
   return (await db.query<TimedInbox>('SELECT *, deadline_at<=clock_timestamp() AS expired FROM document_parse_callbacks WHERE request_id=$1',[requestId])).rows[0];
  }
  async receiptStatus(db: pg.PoolClient, requestId: string) {
-  type Status = Pick<CallbackInbox, 'task_id' | 'fingerprint' | 'job_id' | 'terminal_state'> & { remaining_ms: number };
-  return (await db.query<Status>(`SELECT task_id,fingerprint,job_id,terminal_state,
+  type Status = Pick<CallbackInbox, 'task_id' | 'fingerprint' | 'job_id' | 'terminal_state' | 'consumed'> & { remaining_ms: number };
+  return (await db.query<Status>(`SELECT task_id,fingerprint,job_id,terminal_state,consumed,
     (extract(epoch FROM (deadline_at-clock_timestamp()))*1000)::double precision AS remaining_ms
     FROM document_parse_callbacks WHERE request_id=$1`, [requestId])).rows[0];
  }

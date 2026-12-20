@@ -25,7 +25,7 @@ interface ParserTask extends OwnedTask {
 }
 
 export interface WorkerTaskExecutors {
-  storage?: TaskExecutor;
+  storage?: OwnedTask;
   rag?: ParserTask;
   contentAssetIndex?: TaskExecutor & { executeCleanup: TaskExecutor['execute'] };
   textIngestion?: ParserTask;

@@ -252,5 +252,19 @@ export class StorageService {
   if(!result)throw new DomainError(404,'RESOURCE_NOT_FOUND');
   return result;
  }
- async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await this.authorize(tx,scope,workspaceId);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{const r=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 FOR UPDATE",[id,scope.userId]);if(!r.rows[0])throw new DomainError(404,'RESOURCE_NOT_FOUND');if(r.rows[0].status==='deleting')return {resourceId:id,workspaceId,status:'delete_pending'};if(BigInt(r.rows[0].reference_count)>0n||(await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1 LIMIT 1',[id])).rowCount)throw new DomainError(409,'RESOURCE_REFERENCED');await tx.query("UPDATE resources SET status='deleting' WHERE resource_id=$1",[id]);await storageJob(tx,scope.userId,workspaceId,'delete',id);return {resourceId:id,workspaceId,status:'delete_pending'};});});}
+ async remove(scope:Scope,workspaceId:string,id:string,key:string){return transaction(this.pool,async tx=>{await this.authorize(tx,scope,workspaceId);return idempotent(tx,this.config.appTokenSecret!,scope.userId,'media.delete',key,{workspaceId,id},async()=>{
+  const {rows:[resource]}=await tx.query("SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2 FOR UPDATE",[id,scope.userId]);
+  if(!resource)throw new DomainError(404,'RESOURCE_NOT_FOUND');
+  if(resource.status==='deleting'){
+   const {rows:[task]}=await tx.query(`SELECT t.state,t.retryable FROM storage_jobs j JOIN tasks t ON t.id=j.task_id
+    WHERE j.resource_id=$1 AND j.operation='delete' AND t.user_id=$2`,[id,scope.userId]);
+   if(!task||['failed','cancelled','succeeded'].includes(task.state))
+    throw new DomainError(task?.state==='failed'&&task.retryable?503:409,'RESOURCE_DELETE_FAILED');
+   return {resourceId:id,workspaceId,status:'delete_pending'};
+  }
+  if(BigInt(resource.reference_count)>0n||(await tx.query('SELECT 1 FROM resource_refs WHERE resource_id=$1 LIMIT 1',[id])).rowCount)throw new DomainError(409,'RESOURCE_REFERENCED');
+  await tx.query("UPDATE resources SET status='deleting' WHERE resource_id=$1",[id]);
+  await storageJob(tx,scope.userId,workspaceId,'delete',id);
+  return {resourceId:id,workspaceId,status:'delete_pending'};
+ });});}
 }

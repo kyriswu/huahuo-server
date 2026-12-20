@@ -6,7 +6,7 @@ import { initialDocumentQueue } from '../ingestion/lightweight-document.js';
 import { transaction, type Scope } from '../identity/store.js';
 import { DomainError } from '../../lib/domain-error.js';
 import { kbImages } from '../../lib/kb-images.js';
-import { ManagedDocumentExtractor } from '../ingestion/document-extraction.js';
+import { ManagedDocumentExtractor, ManagedExtractionError } from '../ingestion/document-extraction.js';
 import { decodeDocumentReference } from '../ingestion/document-reference.js';
 import { DocumentPreparationError } from '../rag/document-preparation.js';
 import type { StoragePort } from '../storage/port.js';
@@ -156,14 +156,15 @@ export class AssetFileExtractionJobs {
   }
 
   private async executeShared(a: Attempt,userId:string,input:FileParseTaskInput) {
-    if (!this.config.manticore) throw new Error('FILE_DOCUMENT_STORE_UNAVAILABLE');
+    if (!this.config.manticore) throw new ManagedExtractionError('FILE_DOCUMENT_STORE_UNAVAILABLE',true);
     const {documentId,resourceId,objectVersion,fileName,mimeType,objectKey}=input;
-    const current = async () => (await this.pool.query<FileDocument & {
+    const current = async (db:Pick<pg.PoolClient,'query'>=this.pool) => (await db.query<FileDocument & {
       object_key:string;storage_driver:string;storage_bucket:string|null;
     }>(`SELECT d.*,r.object_key,r.storage_driver,r.storage_bucket
       FROM file_documents d JOIN resources r ON r.user_id=d.user_id AND r.resource_id=d.resource_id AND r.object_version=d.object_version
-      WHERE d.id=$1 AND d.user_id=$2 AND d.task_id=$3 AND r.status='ready' AND r.reference_count>0`,
-      [documentId,userId,a.task.id])).rows[0];
+      WHERE d.id=$1 AND d.user_id=$2 AND d.task_id=$3 AND d.resource_id=$4 AND d.object_version=$5
+        AND r.status='ready' AND r.reference_count>0`,
+      [documentId,userId,a.task.id,resourceId,objectVersion])).rows[0];
     const reference=decodeDocumentReference(a.task.external_reference??null);
     const file=await current();
     if (!file && !reference) throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
@@ -202,8 +203,12 @@ export class AssetFileExtractionJobs {
           },
         });
     }
-    if (reference || !isReadyFileDocument(file)) await this.extractor.acknowledgeCompleted(a);
+    if (reference?.phase==='complete') await this.extractor.acknowledgeCompleted(a);
+    if(a.task.cancel_requested_at)throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
     return {digest:hash(documentId),bytes:0,apply:async(tx:pg.PoolClient)=>{
+      const document=await current(tx);
+      if(!document)return;
+      if(!isReadyFileDocument(document))throw new ManagedExtractionError('FILE_DOCUMENT_NOT_PUBLISHED',true);
       await this.assets.publishFileDocumentForAssets(tx,{userId,sessionId:'',traceId:a.task.trace_id},documentId);
     }};
   }

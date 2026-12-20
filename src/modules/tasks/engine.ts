@@ -80,7 +80,9 @@ export class TaskEngine {
   a.leaseStartedAt=Math.max(a.leaseStartedAt??leaseStartedAt,leaseStartedAt);
   return true;
  }
- async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.runTransaction(async tx=>{
+ async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>,beforeLock?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.runTransaction(async tx=>{
+  // An executor with account-owned effects can acquire the account lock before the task fence.
+  if(beforeLock)await beforeLock(tx);
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return false;
   if(apply)await apply(tx);
   if(a.beforeCommit)await a.beforeCommit(tx);

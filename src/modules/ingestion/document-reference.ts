@@ -4,6 +4,8 @@ export interface DocumentParseState {
   local?:true;
   retryFrom?:string;
   startedAt?:number;timedOut?:boolean;terminalError?:string;stopError?:string;
+  /** First attempt handling a verified shared-document terminal receipt. */
+  receiptAttempt?:number;
   admissionWait?: {
     reason:'startup'|'capacity';
     startup?:number;
@@ -24,6 +26,7 @@ export function decodeDocumentReference(value:string|null):DocumentParseState|un
       ||(state.local!==undefined&&(state.local!==true||state.phase!=='complete'||state.jobId!==undefined))
       ||(state.terminalError!==undefined&&(state.phase!=='failed'||typeof state.terminalError!=='string'||!/^[A-Z][A-Z0-9_]{0,95}$/.test(state.terminalError)))
       ||(state.stopError!==undefined&&(!['intent','job','cancelling'].includes(state.phase)||typeof state.stopError!=='string'||!/^[A-Z][A-Z0-9_]{0,95}$/.test(state.stopError)))
+      ||(state.receiptAttempt!==undefined&&(!Number.isSafeInteger(state.receiptAttempt)||state.receiptAttempt<1))
       ||(wait!==undefined&&(state.phase!=='bound'||!wait||!['startup','capacity'].includes(wait.reason)
         ||!Number.isSafeInteger(wait[wait.reason])
         ||(wait.startup!==undefined&&!Number.isSafeInteger(wait.startup))

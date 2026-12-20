@@ -96,8 +96,20 @@ const remoteJobs=new Map<string,{response:ExtractionResponse;cancelled:boolean;c
 const errors:unknown[]=[];
 let chatInputs: string[] | undefined;
 let interpretImage: ((request:{imageUrl:string;prompt:string},session:unknown)=>Promise<string>)|undefined;
+let fileStoreStatuses:number[]|undefined;
+let fileStoreCalls=0;
 const server=createServer((req,res)=>{void(async()=>{
  req.url=req.url?.replace(/^\/node-[^/]+/,'');
+ if(req.url==='/bulk' && fileStoreStatuses){
+  const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+  const lines=Buffer.concat(chunks).toString().trim().split('\n').map(line=>JSON.parse(line));
+  fileStoreCalls++;
+  const status=fileStoreStatuses.shift()??200;
+  if(status!==200){res.writeHead(status).end('fixture index failure');return;}
+  res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({errors:false,skipped_lines:0,
+    items:[{bulk:{table:'huahuo_file_document_chunks_v1',status:200,created:lines.filter(line=>line.insert).length}}]}));
+  return;
+ }
  if(req.url==='/api/agents/huox/stream' && chatInputs){
   const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
   const text=JSON.parse(Buffer.concat(chunks).toString()).messages[0].content;
@@ -437,7 +449,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await transaction(s.workerPool,tx=>releaseThreadAttachments(tx,s.scope.userId,independent.threadId));
    const deletion=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[resourceId])).rows[0].task_id;
    const remove=vi.spyOn(s.storage,'remove').mockRejectedValueOnce(new Error('TEST_OBJECT_REMOVE_FAILED'));
-   expect(await s.run(await s.attempt(deletion),engine)).toMatchObject({message:'TEST_OBJECT_REMOVE_FAILED'});
+   expect(await s.run(await s.attempt(deletion),engine)).toMatchObject({code:'STORAGE_DELETE_UNAVAILABLE',retryable:true,cause:{message:'TEST_OBJECT_REMOVE_FAILED'}});
    expect(await balance()).toBe(baseline+document.length+png.length);
    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[deletion]);
    expect(await s.run(await s.attempt(deletion),engine)).toBeUndefined();
@@ -1208,6 +1220,173 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await contentAssetIndex.close();await files.close();await s.close();
   }
  },60_000);
+ async function sharedReceiptFixture(maxAttempts:number) {
+  const s=await setup('async','pending',false,true);
+  const config=mockOssUploadConfig(s.apiConfig),workerConfig=mockOssUploadConfig(s.workerConfig);
+  config.manticore=workerConfig.manticore={url:baseUrl,token:'fixture'};
+  const storage=new StorageService(s.apiPool,config,s.storage,s.uploads);
+  const chat=new ChatAttachments(s.apiPool,new ResourceClaims(config,s.uploads),storage,config,new BillingService(s.apiPool,config));
+  const jobs=new AssetFileExtractionJobs(s.workerPool,workerConfig,s.storage,new ContentAssetService(s.workerPool,'',workerConfig));
+  const engine=createTestTaskEngine(s.workerPool,120_000,{fileExtraction:jobs});
+  const scheduler=poolFor({...workerConfig,role:'scheduler',databaseUrl:process.env.TEST_DATABASE_SCHEDULER_URL!});
+  const close=async()=>{fileStoreStatuses=undefined;await jobs.close();await scheduler.end();await s.close();};
+  try{
+   const item=await storage.createUpload(s.scope,{fileName:'source.pdf',mimeType:'application/pdf',sizeBytes:BigInt(pdf.length)},randomUUID());
+   await s.storage.uploadPart(item.uploadUrl,pdf);
+   await storage.complete(s.scope,item.uploadId,randomUUID());
+   const draft={threadId:randomUUID(),messageId:randomUUID(),resourceId:item.resourceId};
+   const preparation=await chat.prepare(s.scope,draft),id=preparation.taskId!;
+   await root.query('UPDATE tasks SET max_attempts=$2 WHERE id=$1',[id,maxAttempts]);
+   expect(await engine.execute(await s.attempt(id))).toBe(false);
+   expect(await s.task(id)).toMatchObject({kind:'file-document.parse',state:'waiting_external'});
+   const [remoteId,remote]=[...remoteJobs][0]!;
+   await deliverCallback!(remote.callbackUrl,remoteId,remote.response);
+   const due=async()=>{
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
+    return s.attempt(id);
+   };
+   const recover=async()=>{
+    const report=await createTaskScheduler(scheduler,{publish:async()=>{}}).recover();
+    expect(report.failures).toEqual([]);
+   };
+   const receipt=async()=> (await root.query('SELECT terminal_state,consumed FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0];
+   const assignment=async()=> (await root.query('SELECT settled FROM processing_node_assignments WHERE request_id LIKE $1',[id+':parse:%'])).rows[0];
+   return {...s,id,engine,due,recover,receipt,assignment,close,chat,draft};
+  }catch(error){await close();throw error;}
+ }
+
+ it.each(['scheduler','delivery','cancelled'] as const)('resumes a saved shared document on the last attempt after the node acknowledgment is interrupted (%s)',async recovery=>{
+  const fixture=await sharedReceiptFixture(1);
+  fileStoreStatuses=[];fileStoreCalls=0;
+  const {id,engine}=fixture;
+  // A fault after the business receipt has committed, before the task result.
+  const completion=vi.spyOn(engine,'finish').mockImplementationOnce(async()=>{
+   // Include a pre-upgrade completed receipt whose Redis acknowledgment was
+   // recorded but whose PostgreSQL assignment was never marked settled.
+   const previous=decodeDocumentReference((await fixture.task(id)).external_reference)!;
+   await root.query('UPDATE processing_node_assignments SET settled=false,settled_at=NULL WHERE request_id=$1',[previous.requestId]);
+   if(recovery!=='delivery')await root.query('UPDATE tasks SET external_reference=$2 WHERE id=$1',
+    [id,encodeDocumentReference({...previous,receiptAttempt:undefined})]);
+   await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1",[id]);
+   if(recovery!=='delivery')await fixture.recover();
+   else await root.query("UPDATE tasks SET state='reconciling',lease_owner=NULL,lease_until=NULL,available_at=now() WHERE id=$1",[id]);
+   throw Error('INTERRUPTED_ACK');
+  });
+  try {
+   await expect(engine.execute(await fixture.due())).rejects.toThrow();
+   expect(completion).toHaveBeenCalled();
+   expect(await fixture.receipt()).toMatchObject({terminal_state:'completed',consumed:true});
+   completion.mockRestore();
+   if(recovery==='cancelled'){
+    const service=new TaskService(fixture.apiPool,fixture.apiConfig.appTokenSecret!);
+    expect((await service.mutate(fixture.scope,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');
+    await fixture.recover();
+   }
+   const next=await engine.claim(id,randomUUID(),'extraction');
+   expect(next).not.toBeNull();
+   if(recovery==='cancelled'){
+    expect(await fixture.run(next!,engine)).toMatchObject({code:'DOCUMENT_EXTRACTION_CANCELLED'});
+   }else expect(await engine.execute(next!)).toBe(true);
+   expect(await fixture.task(id)).toMatchObject({state:recovery==='cancelled'?'cancelled':'succeeded'});
+   expect(await fixture.assignment()).toEqual({settled:true});
+   expect((await root.query('SELECT count(*)::int n FROM task_results WHERE task_id=$1',[id])).rows[0].n).toBe(recovery==='cancelled'?0:1);
+   expect(postCount).toBe(1);expect(fileStoreCalls).toBe(2);
+  } finally {completion.mockRestore();await fixture.close();}
+ });
+
+ it('replays a shared terminal callback after the Redis acknowledgment committed before PostgreSQL',async()=>{
+  const fixture=await sharedReceiptFixture(1);
+  fileStoreStatuses=[];fileStoreCalls=0;
+  const acknowledge=vi.spyOn(ProcessingNodes.prototype,'acknowledgeSettled').mockImplementationOnce(async function(this:ProcessingNodes,input){
+   const node=await this.assigned(input.requestId,true),runtime=await this.runtime(node,false);
+   await runtime.machine.acknowledgeSettled(input);
+   throw new Error('INTERRUPTED_ASSIGNMENT_COMMIT');
+  });
+  try{
+   expect(await fixture.run(await fixture.due(),fixture.engine)).toMatchObject({code:'DOCUMENT_PARSER_SETTLEMENT_PENDING'});
+   expect(await fixture.assignment()).toEqual({settled:false});
+   expect(await fixture.receipt()).toMatchObject({terminal_state:'completed',consumed:false});
+   expect(fileStoreCalls).toBe(0);
+   acknowledge.mockRestore();
+   expect(await fixture.engine.execute(await fixture.due())).toBe(true);
+   expect(await fixture.assignment()).toEqual({settled:true});
+   expect(await fixture.receipt()).toMatchObject({consumed:true});
+   expect(postCount).toBe(1);expect(fileStoreCalls).toBe(2);
+  }finally{acknowledge.mockRestore();await fixture.close();}
+ });
+
+ it('bounds failed node confirmations and allows audited recovery without submitting another parser job',async()=>{
+  const fixture=await sharedReceiptFixture(1);
+  fileStoreStatuses=[];fileStoreCalls=0;
+  const acknowledge=vi.spyOn(ProcessingNodes.prototype,'acknowledgeSettled').mockRejectedValue(new Error('REDIS_UNAVAILABLE'));
+  const admin=poolFor({...fixture.workerConfig,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+  try{
+   expect(await fixture.run(await fixture.due(),fixture.engine)).toMatchObject({code:'DOCUMENT_PARSER_SETTLEMENT_PENDING'});
+   expect(await fixture.task(fixture.id)).toMatchObject({state:'waiting_external'});
+   expect(await fixture.run(await fixture.due(),fixture.engine)).toMatchObject({code:'DOCUMENT_PARSER_SETTLEMENT_PENDING'});
+   expect(await fixture.task(fixture.id)).toMatchObject({state:'failed',error_code:'DOCUMENT_PARSER_SETTLEMENT_PENDING'});
+   expect(acknowledge).toHaveBeenCalledTimes(2);
+   expect(await fixture.assignment()).toEqual({settled:false});
+   expect(await fixture.receipt()).toMatchObject({terminal_state:'completed',consumed:false});
+   expect(await fixture.engine.claim(fixture.id,randomUUID(),'extraction')).toBeNull();
+   expect((await fixture.chat.prepare(fixture.scope,{...fixture.draft,retryOfTaskId:fixture.id})).taskId).toBe(fixture.id);
+   expect((await root.query("SELECT count(*)::int n FROM tasks WHERE user_id=$1 AND kind='file-document.parse'",[fixture.scope.userId])).rows[0].n).toBe(1);
+   acknowledge.mockRestore();
+   await new TaskService(admin,'fixture-admin-secret-'.repeat(3)).adminRetry(
+    {adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin'},fixture.id,randomUUID(),'settle saved callback','trace');
+   expect(await fixture.engine.execute(await fixture.due())).toBe(true);
+   expect(await fixture.task(fixture.id)).toMatchObject({state:'succeeded'});
+   expect(await fixture.assignment()).toEqual({settled:true});
+   expect(await fixture.receipt()).toMatchObject({consumed:true});
+   expect(postCount).toBe(1);expect(fileStoreCalls).toBe(2);
+  }finally{acknowledge.mockRestore();await admin.end();await fixture.close();}
+ });
+
+ it('cancels shared index retries without sending a second parser request',async()=>{
+  const fixture=await sharedReceiptFixture(3);
+  fileStoreStatuses=[503];fileStoreCalls=0;
+  try{
+   expect(await fixture.run(await fixture.due(),fixture.engine)).toMatchObject({code:'FILE_DOCUMENT_STORE_UNAVAILABLE'});
+   expect(await fixture.task(fixture.id)).toMatchObject({state:'retry_scheduled'});
+   await new TaskService(fixture.apiPool,fixture.apiConfig.appTokenSecret!).mutate(fixture.scope,fixture.id,'cancel',randomUUID(),{});
+   await fixture.recover();
+   await fixture.run(await fixture.due(),fixture.engine);
+   expect(await fixture.task(fixture.id)).toMatchObject({state:'cancelled'});
+   expect(await fixture.assignment()).toEqual({settled:true});
+   expect(await fixture.receipt()).toMatchObject({consumed:true});
+   expect(postCount).toBe(1);expect(fileStoreCalls).toBe(1);
+   expect((await root.query('SELECT 1 FROM task_results WHERE task_id=$1',[fixture.id])).rowCount).toBe(0);
+  }finally{await fixture.close();}
+ });
+
+ it.each([
+  {statuses:[400],failed:true,failures:1},
+  {statuses:[429],failed:false,failures:1},
+  {statuses:[503],failed:false,failures:1},
+  {statuses:[503,503,503,503,503],failed:true,failures:3},
+ ])('bounds shared document index failures using the original callback ($statuses)',async ({statuses,failed,failures})=>{
+  const fixture=await sharedReceiptFixture(3);
+  fileStoreStatuses=[...statuses];fileStoreCalls=0;
+  try{
+   for(let n=0;n<failures;n++){
+    const attempt=await fixture.due();
+    const error=await fixture.run(attempt,fixture.engine);
+    expect(error).toMatchObject({code:'FILE_DOCUMENT_STORE_UNAVAILABLE',retryable:statuses[0]!==400});
+    if(n+1<failures||!failed){
+     expect(await fixture.task(fixture.id)).toMatchObject({state:'retry_scheduled'});
+     expect(await fixture.receipt()).toMatchObject({terminal_state:'completed',consumed:false});
+     await root.query("UPDATE document_parse_callbacks SET deadline_at=clock_timestamp()-interval '1 minute' WHERE task_id=$1",[fixture.id]);
+    }
+   }
+   if(!failed)expect(await fixture.engine.execute(await fixture.due())).toBe(true);
+   expect(await fixture.task(fixture.id)).toMatchObject(failed?{state:'failed',error_code:'FILE_DOCUMENT_STORE_UNAVAILABLE'}:{state:'succeeded'});
+   expect(await fixture.receipt()).toMatchObject({terminal_state:'completed',consumed:true});
+   expect(await fixture.assignment()).toEqual({settled:true});
+   expect(postCount).toBe(1);
+   expect(fileStoreCalls).toBe(failures+(failed?0:2));
+  }finally{await fixture.close();}
+ });
+
  it('commits the parsed document and indexed continuation under the same task ID', async () => {
   const fixture=await setup('async','pending');
   try {
