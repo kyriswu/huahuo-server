@@ -120,6 +120,34 @@ describe('release database gates on real isolated PostgreSQL', () => {
     }
   });
   const ownedRun = /^\/huahuo_test_([0-9a-f]{32})$/.exec(new URL(migrationUrl!).pathname)?.[1];
+  it.skipIf(!ownedRun)('checks immutable default asset grants when an RDS administrator inherits write access', async () => {
+    const sql = await readFile('scripts/release/changes/20261220-default-content-assets/verify-db.sql', 'utf8');
+    const count = await runDatabaseAssertions(migrator, sql);
+    for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
+      const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
+      const runtimeUrl = databaseUrl && new URL(databaseUrl);
+      if (!databaseUrl || !runtimeUrl || runtimeUrl.host !== new URL(migrationUrl!).host || runtimeUrl.pathname !== new URL(migrationUrl!).pathname
+        || runtimeUrl.username !== `huahuo_${role.toLowerCase()}`) throw new Error('REAL_ISOLATED_TEST_RUNTIME_ROLE_REQUIRED');
+      await expect(runDatabaseAssertions({ ...migrator, databaseUrl }, sql)).resolves.toBe(count);
+    }
+    const root = await realpath(process.cwd());
+    const container = `huahuo-test-postgres-${ownedRun}`;
+    const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', timeout: 10000 });
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.owner"}}', container).trim()).toBe(root);
+    expect(docker('inspect', '--format', '{{index .Config.Labels "huahuo.test.purpose"}}', container).trim()).toBe('integration');
+    const psql = (command: string) => docker('exec', container, 'psql', '-v', 'ON_ERROR_STOP=1',
+      '--username', 'huahuo_bootstrap', '--dbname', `huahuo_test_${ownedRun}`, '-c', command);
+    psql('GRANT pg_write_all_data TO huahuo_admin');
+    try {
+      const inherited = await pool.query("SELECT has_table_privilege('huahuo_admin','public.default_content_asset_versions','DELETE') AS ok");
+      expect(inherited.rows[0]?.ok).toBe(true);
+      await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(count);
+      await pool.query('GRANT DELETE ON public.default_content_asset_versions TO huahuo_admin');
+      try {
+        await expect(runDatabaseAssertions(applicationRole, sql)).rejects.toThrow('RELEASE_DB_ASSERTION_FAILED');
+      } finally { await pool.query('REVOKE DELETE ON public.default_content_asset_versions FROM huahuo_admin'); }
+    } finally { psql('REVOKE pg_write_all_data FROM huahuo_admin'); }
+  });
   it('preserves the grant relation, an issued record and its API ACL during the rename', async () => {
     const migration = files.find(file => file.name === '0028_rename_membership_grants.sql')!;
     const grantId = randomUUID();
