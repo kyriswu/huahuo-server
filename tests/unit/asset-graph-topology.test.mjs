@@ -24,8 +24,12 @@ it('serves compact topology through the authenticated route with optional gzip a
   const ids=Array.from({length:3000},(_,i)=>'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0'));
   const data=encodeGraphTopology(ids,[]);
   const assetGraphTopology=vi.fn(async()=>data);
-  registerContentAssetRoutes(app,{assetGraphTopology},{});
-  const url='/api/v1/asset-graph/topology';
+  const rows=[{assetId:ids[0],title:'测试资产',kind:'creative',createdAt:'2026-12-20T00:00:00Z'}];
+  const assetGraphAssets=vi.fn(async()=>rows);
+  const graph={scope:'overview',nodes:rows,edges:[],hasMore:false,nextCursor:null,nodesTruncated:false,edgesTruncated:false};
+  const assetGraph=vi.fn(async()=>graph);
+  registerContentAssetRoutes(app,{assetGraphTopology,assetGraphAssets,assetGraph},{});
+  const url='/api/v1/asset-graph?view=topology';
   const headers={'x-huahuo-user-id':'aaaaaaaa-0000-4000-8000-000000000001',
     'x-huahuo-session-id':'aaaaaaaa-0000-4000-8000-000000000002','x-huahuo-auth-method':'bearer'};
   try{
@@ -39,5 +43,12 @@ it('serves compact topology through the authenticated route with optional gzip a
     expect(compressed.headers['content-encoding']).toBe('gzip');
     expect(gunzipSync(compressed.rawPayload).equals(data)).toBe(true);
     expect(assetGraphTopology.mock.calls[0][0].userId).toBe(headers['x-huahuo-user-id']);
+    const overview=await app.inject({url:'/api/v1/asset-graph',headers});
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json().data).toEqual(graph);
+    const metadata=await app.inject({url:'/api/v1/asset-graph?view=assets&ids='+ids[0],headers});
+    expect(metadata.statusCode).toBe(200);
+    expect(metadata.json().data).toEqual(rows);
+    expect((await app.inject({url:url+'&cursor=x',headers})).statusCode).toBe(400);
   }finally{await app.close();}
 });

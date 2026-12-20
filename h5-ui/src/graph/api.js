@@ -75,6 +75,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   const params = new URLSearchParams();
   if (focusAssetId !== null) params.set('focusAssetId', focusAssetId);
   if (cursor !== null) params.set('cursor', cursor);
+  if (operation) params.set('view', operation);
   if (details?.ids) params.set('ids', details.ids.join(','));
   if (details?.q) params.set('q', details.q);
   const query = params.toString();
@@ -86,7 +87,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     if (typeof value === 'string' && value) headers[key] = value;
   }
 
-  const response = await fetchImpl('/api/v1/asset-graph' + (operation ? '/' + operation : '') + (query ? '?' + query : ''), {
+  const response = await fetchImpl('/api/v1/asset-graph' + (query ? '?' + query : ''), {
     method: 'GET', headers, signal, credentials: 'omit', redirect: 'error', cache: 'no-store',
   });
   const { status } = response;
