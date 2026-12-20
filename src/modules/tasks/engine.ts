@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { type QueueName, type TaskRow, event, enqueueIntent, retryDelay } from './model.js';
+import { type QueueName, type TaskRow, event, enqueueIntent, retryDelay, taskEventFieldsSql, taskEventSql } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type WorkerDeliveryPolicy } from './delivery-policy.js';
 import type { Attempt, TaskFailure, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
@@ -59,11 +59,13 @@ export class TaskEngine {
   ) INSERT INTO task_attempts(task_id,attempt_no,version,owner,state)
    VALUES($1,$2::integer+1,$3::integer+1,$4,'running')`,[id,t.attempt_no,t.version,owner]);
   const leaseStartedAt=performance.now();
-  const updated=await tx.query<TaskRow>(`UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,
-   version=version+1,lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond' WHERE id=$1 RETURNING *`,
+  const updated=await tx.query<TaskRow>(taskEventSql(`changed_task AS (
+   UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,
+   version=version+1,lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond',${taskEventFieldsSql}
+   WHERE id=$1 RETURNING *
+  )`),
    [id,owner,this.leaseMs,continuation?1:0]);
   const task=updated.rows[0]!;
-  await event(tx,id);
   return {task,owner,version:task.version,attempt:task.attempt_no,leaseStartedAt};
  }
  async heartbeat(a:Attempt){
@@ -82,9 +84,8 @@ export class TaskEngine {
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return false;
   if(apply)await apply(tx);
   if(a.beforeCommit)await a.beforeCommit(tx);
-  const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
-  await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
-  await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,{state:'succeeded',resultId},async()=>{
+  await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,
+   {state:'succeeded',resultId:randomUUID(),result:{digest,byteCount}},async()=>{
    if(t.reservation_id){
     if(!this.options.billing)throw new Error('BILLING_NOT_CONFIGURED');
     await this.options.billing.commitReservationTx(tx,t.reservation_id,{userId:t.user_id,taskId:t.id});

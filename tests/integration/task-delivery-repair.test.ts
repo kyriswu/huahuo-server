@@ -9,7 +9,7 @@ import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { transaction } from '../../src/modules/identity/store.js';
 import { ProcessingNodeJobs } from '../../src/modules/processing-nodes/jobs.js';
-import { enqueueIntent, funAsrTaskKind, funAsrTaskReference, linkExtractionKind, type TaskRow } from '../../src/modules/tasks/model.js';
+import { enqueueIntent, event, funAsrTaskKind, funAsrTaskReference, linkExtractionKind, type TaskRow } from '../../src/modules/tasks/model.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { type Delivery, TaskScheduler } from '../../src/modules/tasks/scheduler.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
@@ -141,6 +141,79 @@ async function linkWithRunningChild(withIntent = false) {
 }
 
 describe('delivery repair with real isolated PostgreSQL and Redis', () => {
+  it('claims an expired delivery only once and fences the previous acknowledgement for the same owner', async () => {
+    const id=await task(), first=(await scheduler.claim())!;
+    expect(first).toMatchObject({task_id:id,attempts:0});
+    await root.query("UPDATE task_outbox SET lease_until='-infinity' WHERE id=$1",[first.id]);
+    const claims=(await Promise.all([scheduler.claim(),scheduler.claim()])).filter(row=>row!==null);
+    expect(claims).toHaveLength(1);
+    expect(claims[0]).toMatchObject({id:first.id,attempts:1});
+    expect(await scheduler.acknowledge(first)).toBe(false);
+    expect(await scheduler.acknowledge(claims[0]!)).toBe(true);
+    expect(await deliveries(id)).toEqual([expect.objectContaining({status:'sent',attempts:2})]);
+  });
+
+  it('commits task and node events with the attempt and rolls them back with a failed terminal effect', async () => {
+    const id = await task(true, 'processing.node-start'), nodeId = randomUUID();
+    await root.query('UPDATE tasks SET external_reference=$2 WHERE id=$1', [id,'node-start:'+nodeId]);
+    const listener = await schedulerPool.connect();
+    const notifications: Array<{channel:string;payload:string|undefined}> = [];
+    const receive = ({channel,payload}:{channel:string;payload?:string}) => notifications.push({channel,payload});
+    const taskNotices = () => notifications.filter(n => n.channel==='task_events' && n.payload===id);
+    const nodeNotices = () => notifications.filter(n => n.channel==='processing_node_events' && n.payload===nodeId);
+    listener.on('notification',receive);
+    try {
+      await listener.query('LISTEN task_events');
+      await listener.query('LISTEN processing_node_events');
+      const missing = randomUUID();
+      await transaction(schedulerPool, async tx => {
+        await event(tx,id);
+        await event(tx,missing);
+      });
+      const attempt = (await engine.claim(id,randomUUID()))!;
+      expect(attempt.task.event_sequence).toBe(2);
+      // Each notification is a committed wake-up; duplicate notices from any
+      // later rollback must be absent as well as its event row and result.
+      await vi.waitFor(() => {
+        expect(taskNotices()).toHaveLength(2);
+        expect(nodeNotices()).toHaveLength(2);
+      });
+      await transaction(schedulerPool, tx => enqueueIntent(tx,id));
+      const resultId = randomUUID();
+      await expect(transaction(workerPool, async tx => {
+        const locked = (await lockOwnedAttemptTx(tx,attempt))!;
+        await finalizeTaskTx(tx,locked,{state:'succeeded',resultId,result:{digest:'rolled-back',byteCount:11}},async()=>{
+          throw new Error('FIXTURE_EFFECT_ROLLBACK');
+        });
+      })).rejects.toThrow('FIXTURE_EFFECT_ROLLBACK');
+      const marker = randomUUID();
+      await root.query("SELECT pg_notify('task_events',$1)",[marker]);
+      await vi.waitFor(() => expect(notifications).toContainEqual({channel:'task_events',payload:marker}));
+      expect(notifications.filter(n=>n.payload===missing)).toEqual([]);
+      expect(taskNotices()).toHaveLength(2);
+      expect(nodeNotices()).toHaveLength(2);
+      expect((await root.query('SELECT state,event_sequence,result_id FROM tasks WHERE id=$1',[id])).rows)
+        .toEqual([{state:'running',event_sequence:2,result_id:null}]);
+      expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1',[id])).rows).toEqual([{state:'running'}]);
+      expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[id])).rows).toEqual([]);
+      expect((await deliveries(id)).filter(row=>row.status==='pending')).toHaveLength(1);
+
+      expect(await engine.finish(attempt,'committed',9)).toBe(true);
+      await vi.waitFor(() => {
+        expect(taskNotices()).toHaveLength(3);
+        expect(nodeNotices()).toHaveLength(3);
+      });
+      expect((await root.query('SELECT sequence,state FROM task_events WHERE task_id=$1 ORDER BY sequence',[id])).rows)
+        .toEqual([{sequence:1,state:'queued'},{sequence:2,state:'running'},{sequence:3,state:'succeeded'}]);
+      expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1',[id])).rows).toEqual([{state:'succeeded'}]);
+      expect((await root.query('SELECT digest FROM task_results WHERE task_id=$1',[id])).rows).toEqual([{digest:'committed'}]);
+      expect((await deliveries(id)).map(row=>row.status)).toEqual(['superseded','superseded']);
+    } finally {
+      listener.off('notification',receive);
+      try { await listener.query('UNLISTEN *'); } finally { listener.release(); }
+    }
+  });
+
   it.each([false, true])('cancels a link while its child settles with existing wake-up = %s', async withIntent => {
     const { parent, child, attempt } = await linkWithRunningChild(withIntent);
     let cancellation: Promise<void> | undefined;

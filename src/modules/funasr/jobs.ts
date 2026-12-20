@@ -602,18 +602,18 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           ELSE (SELECT c.content_text FROM chat_attachment_contents c WHERE c.task_id=funasr_jobs.task_id) END AS text`, [task.id,errorCode]);
         text = result.rows[0]!.text;
       }
-      await tx.query('UPDATE task_attempts SET state=$3,error_code=$4,finished_at=now() WHERE task_id=$1 AND attempt_no=$2',
-        [task.id, a.attempt, success ? 'succeeded' : cancelled ? 'cancelled' : 'failed', errorCode]);
       if (success) {
         if (text === null) throw new Error('FUNASR_RESULT_MISSING');
-        const resultId = randomUUID();
-        await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',
-          [resultId, task.id, a.attempt, hash(text), Buffer.byteLength(text)]);
-        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId }, async () => {
+        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId: randomUUID(),
+          result: { digest: hash(text), byteCount: Buffer.byteLength(text) } }, async () => {
           if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id, { userId: task.user_id, taskId: task.id });
         });
-      } else await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
-        ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
+      } else {
+        await tx.query('UPDATE task_attempts SET state=$3,error_code=$4,finished_at=now() WHERE task_id=$1 AND attempt_no=$2',
+          [task.id, a.attempt, cancelled ? 'cancelled' : 'failed', errorCode]);
+        await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
+          ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
+      }
       return 'recorded';
     });
     a.stepOutcome = outcome;

@@ -24,11 +24,26 @@ export const isFunAsrTask = (t:TaskRow) => t.kind===funAsrTaskKind&&t.external_r
 export const newTaskMaxAttempts = () => currentRuntimeConfig()?.taskPolicy.maxAttempts ?? 3;
 export const retryDelay = (attempt:number, random=Math.random) => {const p=currentRuntimeConfig()?.taskPolicy;return Math.min(p?.retryMaxMs??60000,(p?.retryBaseMs??1000)*2**Math.min(attempt,20))*(0.75+random()*0.5);};
 export const hash = (text:string) => createHash('sha256').update(text).digest('hex');
+export const taskEventFieldsSql = 'event_sequence=event_sequence+1,updated_at=now()';
+
+// The changed_task CTE returns the updated state and sequence. Persist the
+// event and queue notifications in that same statement and transaction.
+export function taskEventSql(changes:string) {
+ return `WITH ${changes}, recorded_event AS (
+   INSERT INTO task_events(task_id,sequence,state)
+   SELECT id,event_sequence,state FROM changed_task RETURNING task_id
+  ), notified AS MATERIALIZED (
+   SELECT t.id,pg_notify('task_events',t.id::text),
+    CASE WHEN t.kind='processing.node-start' AND starts_with(t.external_reference,'node-start:')
+     THEN pg_notify('processing_node_events',substring(t.external_reference FROM length('node-start:')+1))
+    END AS node_notification
+   FROM changed_task t JOIN recorded_event r ON r.task_id=t.id
+  ) SELECT t.* FROM changed_task t JOIN notified n ON n.id=t.id`;
+}
 export async function event(tx:pg.PoolClient,id:string) {
- const r=await tx.query('UPDATE tasks SET event_sequence=event_sequence+1,updated_at=now() WHERE id=$1 RETURNING event_sequence,state,kind,external_reference',[id]);
- if(r.rows[0])await tx.query('INSERT INTO task_events(task_id,sequence,state) VALUES($1,$2,$3)',[id,r.rows[0].event_sequence,r.rows[0].state]);
- if(r.rows[0])await tx.query("SELECT pg_notify('task_events',$1)",[id]);
- if(r.rows[0]?.kind==='processing.node-start'&&r.rows[0].external_reference?.startsWith('node-start:'))await tx.query("SELECT pg_notify('processing_node_events',$1)",[r.rows[0].external_reference.slice('node-start:'.length)]);
+ await tx.query(taskEventSql(`changed_task AS (
+  UPDATE tasks SET ${taskEventFieldsSql} WHERE id=$1 RETURNING id,event_sequence,state,kind,external_reference
+ )`),[id]);
 }
 export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
  const carrier=normalizeTraceContext(captureTraceContext());

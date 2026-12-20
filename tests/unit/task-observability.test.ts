@@ -29,8 +29,7 @@ function fixture(){
   void _values;
   if(sql==='COMMIT'&&commitFails)throw Error('COMMIT_FAILED');
   if(sql.includes('WITH locked AS MATERIALIZED'))return {rowCount:live?1:0,rows:live?[row]:[]};
-  if(sql.includes('RETURNING extract(epoch'))return {rowCount:updateMatches?1:0,rows:updateMatches?[{elapsed_seconds:7.25}]:[]};
-  if(sql.startsWith('UPDATE tasks SET event_sequence'))return {rowCount:1,rows:[{event_sequence:1,state:row.state,kind:row.kind}]};
+  if(sql.includes('AS elapsed_seconds'))return {rowCount:updateMatches?1:0,rows:updateMatches?[{elapsed_seconds:7.25}]:[]};
   return {rowCount:1,rows:[]};
  });
  const release=vi.fn(),client=Object.assign(new EventEmitter(),{query,release}) as unknown as pg.PoolClient;
@@ -96,7 +95,7 @@ describe('terminal observations follow the actual committed transition',()=>{
    await finalizeTaskTx(tx,f.row,outcome);expect(f.recordTaskTerminal).not.toHaveBeenCalled();
   }));
   expect(f.recordTaskTerminal).toHaveBeenCalledExactlyOnceWith(f.row.kind,outcome.state,7.25);
-   const update=f.query.mock.calls.find(([sql])=>sql.includes('RETURNING extract(epoch'))?.[0];
+   const update=f.query.mock.calls.find(([sql])=>sql.includes('AS elapsed_seconds'))?.[0];
   expect(update).toContain('clock_timestamp()-created_at');
   expect(f.query.mock.calls.filter(([sql])=>sql.trimStart().startsWith('SELECT')&&!sql.includes('pg_notify'))).toEqual([]);
  });
