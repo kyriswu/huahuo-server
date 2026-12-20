@@ -139,6 +139,20 @@ describe('native test deployment intent (read-only API fixtures)', () => {
     expect(await readiness({ ...plan, database: { ...plan.database, migrations: ['0052_another.sql'] } }))
       .not.toHaveProperty('maintenanceTarget');
   });
+  it('requires the approved task closure maintenance even with compatible database changes', async () => {
+    const id = '20261220-task-closure';
+    const plan = { ...readyPlan(), id, services: ['worker', 'scheduler', 'api-server', 'admin'],
+      compatibility: { database: true, api: true, tasks: false, configuration: true },
+      rollout: { mode: 'maintenance', impact: 'task receipts', steps: 'pause', recovery: 'roll forward' },
+      database: { migrations: ['0070_task_outbox_open_order.sql'],
+        preflightSql: `scripts/release/changes/${id}/preflight-db.sql` } };
+    const readiness = (candidate: unknown) => readTestReleaseReadiness(target, async () => planContent(candidate));
+    await expect(readiness(plan)).resolves.toMatchObject({ maintenanceTarget: 70, automaticReleaseReady: false });
+    for (const key of ['database', 'api', 'tasks', 'configuration'] as const) {
+      const other = { ...plan, compatibility: { ...plan.compatibility, [key]: !plan.compatibility[key] } };
+      expect(await readiness(other)).not.toHaveProperty('maintenanceTarget');
+    }
+  });
   it('shows the exact incompatible areas and waits for outstanding prerequisites', async () => {
     const plan = { ...readyPlan(), rollout: { mode: 'staged', impact: 'old clients', steps: 'phase 2', recovery: 'keep phase 1',
       pendingPrerequisites: ['确认仍受支持的客户端'] } };

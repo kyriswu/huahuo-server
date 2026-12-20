@@ -43,5 +43,13 @@
     "migrations": [
       "0066_asset_graph_semantics.sql"
     ]
+  },
+  "20261220-task-closure": {
+    "databaseCompatible": true,
+    "apiCompatible": true,
+    "tasksCompatible": false,
+    "migrations": [
+      "0070_task_outbox_open_order.sql"
+    ]
   }
 }
