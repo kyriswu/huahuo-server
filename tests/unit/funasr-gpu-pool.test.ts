@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { AcsFunAsrPool } from '../../src/modules/funasr/gpu-pool.js';
-import { needsExtraCompute } from '../../src/modules/funasr/gpu-schedule.js';
+import { asrWorkSeconds, needsExtraCompute } from '../../src/modules/funasr/gpu-schedule.js';
 
 const now = Date.parse('2026-12-13T00:00:00Z');
 
@@ -9,6 +9,12 @@ describe('ACS pool decisions', () => {
   const jobs = (count: number, seconds: number | null, age = 20) => Array.from({ length: count }, (_, i) => ({
     task_id: String(i), created_at: new Date(now - age * 1000), gpu_enqueued_at: new Date(now - age * 1000), gpu_audio_seconds: seconds, gpu_recovered_at: null,
   }));
+
+  it('reserves a conservative lifetime estimate for long recordings on the slower GPU tier', () => {
+    expect(asrWorkSeconds(600, 'cuda:0')).toBe(45);
+    expect(asrWorkSeconds(21_600, 'cuda:0')).toBe(2165);
+    expect(asrWorkSeconds(21_600, 'cpu')).toBe(2705);
+  });
 
   it('uses hot slots first and adds capacity only when it substantially helps queued work', () => {
     const gpu = (...seconds: number[]) => seconds.map(availableIn => ({ device: 'cuda:0' as const, availableIn }));

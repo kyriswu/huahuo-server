@@ -13,7 +13,10 @@ export const gpuShortTargetSeconds = 120;
 
 export function asrWorkSeconds(audioSeconds: number | null, device: FunAsrDevice) {
   if (audioSeconds === null) return device === 'cpu' ? 120 : 60;
-  return 5 + audioSeconds / (device === 'cpu' ? 8 : 15);
+  // Long recordings on the 16 GB GPU tier need additional time for
+  // inference and delivery. Preserve the short-audio estimate.
+  const gpuRate = audioSeconds <= gpuShortAudioSeconds ? 15 : 10;
+  return 5 + audioSeconds / (device === 'cpu' ? 8 : gpuRate);
 }
 
 export interface AsrSlot {

@@ -55,9 +55,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "Docling 测试 ACK 池同时活动文档额度按 4 路每节点配置。FunASR ACS 候选支持经实测的 GPU 实例数、主机 CPU 线程和 Nano 合批参数。旧配置的解析及候选指纹兼容，实际接单容量仍由就绪探测回传。",
-    "steps": "确认文档节点池归零及在途任务结算，更新 Docling StatefulSet 并准备共享测试容量配置。按 Worker、Scheduler、API、Admin 原发布流程滚动，通过配置、数据库和认证冒烟。待旧 Worker 退出后，排空 ACS 分配并通过现有测试 Deployment 配置入口应用实际验收的候选 JSON 与固定镜像摘要，复查实际 Pod 就绪额度、异步任务结果及回收。",
-    "recovery": "保持现有任务表与回执不变。若配置验收失败，在相应池为空且任务已结算时恢复发布前的共享容量、Docling 模板与 Worker 的镜像摘要和候选 JSON。旧 Worker 退出后才应用新增候选字段。"
+    "impact": "Docling 测试 ACK 池同时活动文档额度按 4 路每节点配置。FunASR ACS 候选支持经实测的 GPU 实例数、主机 CPU 线程和 Nano 合批参数，长录音调度估算覆盖较慢的显存档位。旧配置的解析及候选指纹兼容，实际接单容量仍由就绪探测回传。",
+    "steps": "确认文档节点池归零及在途任务结算，更新 Docling StatefulSet 并准备共享测试容量配置。按 Worker、Scheduler、API、Admin 原发布流程滚动，通过配置、数据库和认证冒烟。待旧 Worker 退出后，排空 ACS 分配并通过现有测试 Deployment 配置入口应用实际验收的候选 JSON 与固定镜像摘要，按最长录音实测核对任务期限，复查实际 Pod 就绪额度、异步任务结果及回收。",
+    "recovery": "保持现有任务表与回执不变。若配置验收失败，在相应池为空且任务已结算时恢复发布前的共享容量、Docling 模板与 Worker 的镜像摘要、候选 JSON 和任务期限配置。旧 Worker 退出后才应用新增候选字段。"
   },
   "smoke": "authenticated"
 }
