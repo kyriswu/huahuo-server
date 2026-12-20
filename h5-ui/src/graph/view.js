@@ -273,7 +273,7 @@ export function createAssetGraphView(container, {
         }});
       if(!view){present({...page,topology:null},null);return;}
       const id=assetIndex.get(saved?.selectedId);
-      if(id!==undefined)select(id,true);
+      if(id!==undefined)select(id,!saved?.camera?.large);
       return;
     }
     if (!page.nodes.length) {

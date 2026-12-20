@@ -83,7 +83,9 @@ export function computeLayout(count, ends, seed, publish) {
     }
     if(n){const a=i*2.399963;xy[i*2]=sx/n+Math.cos(a)*spacing;xy[i*2+1]=sy/n+Math.sin(a)*spacing;}
   }
-  publish?.(xy.slice());
+  // The refinement loop below only needs offsets and ends. A worker may
+  // transfer the adjacency links to the view as soon as the preview is ready.
+  if (anchored < count && ends.length) publish?.(xy.slice(), offsets, links);
   // Bounded grid repulsion and edge attraction. Each iteration is O(V+E);
   // a dense cell contributes one aggregate, so hubs cannot make it quadratic.
   if(anchored<count && ends.length){

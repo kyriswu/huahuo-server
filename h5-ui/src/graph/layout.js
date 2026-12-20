@@ -117,6 +117,25 @@ export function radius(degree, zoom) {
   return .6 + (1.3 + 24 * degree / (degree + 21)) * Math.sqrt(zoom);
 }
 
+// Pick a few titles across the timeline once, so labels arrive with their
+// own nodes and never require per-frame searches or a list of every title.
+export function playbackTitles(ids, count, degree, width) {
+  const slots = Math.min(8, Math.max(3, Math.floor(width / 90)));
+  const selected = new Array(slots);
+  for (const id of ids) {
+    const slot = Math.floor(id * slots / count);
+    const current = selected[slot];
+    if (current === undefined || degree(id) > degree(current)) selected[slot] = id;
+  }
+  return new Set(selected.filter(id => id !== undefined));
+}
+
+export function playbackLabelAlpha(elapsed, span, start) {
+  const progress = Math.min(1, Math.max(0, (elapsed - start) / 400));
+  const remaining = Math.min(1, Math.max(0, (span + 400 - elapsed) / 400));
+  return progress * remaining;
+}
+
 // 在回放中只统计已出现的线。局部图始终先出现焦点。
 export function growthFrame(layout, elapsed) {
   const { nodes, points, edges } = layout;

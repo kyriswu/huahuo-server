@@ -7,21 +7,35 @@ const examples = ['访谈笔记', '访谈提纲.pdf'];
 
 // 整个模拟会话只存在这一页。概览、关联和模拟 App 共用一份可编辑数据。
 export function createMockFixture(mode) {
-  if(mode==='scale'||mode==='scale-cold'){
-    const count=50_000,nodes=Array.from({length:count},(_,i)=>({title:'资产 '+String(i+1).padStart(5,'0'),excerpt:'本地容量模拟'}));
+  if(mode==='scale'||mode==='scale-cold'||mode==='medium'){
+    const count=mode==='medium'?3000:50_000;
+    const nodes=Array.from({length:count},(_,i)=>({title:'资产 '+String(i+1).padStart(5,'0'),excerpt:'本地容量模拟'}));
     const assets=new Map(nodes.map((node,i)=>{
       const assetId=(mode==='scale-cold'?'10000000':'00000000')+'-0000-4000-8000-'+String(i+1).padStart(12,'0');
       return [assetId,{assetId,title:node.title,kind:'creative',createdAt:new Date(Date.UTC(2026,11,1)+i*1000).toISOString(),index:i}];
     }));
     const neighbors=nodes.map(()=>[]);
-    for(let i=0;i<count;i++)for(let d=1;d<=6;d++){
-      const j=(i+d*197)%count;
-      neighbors[i].push(j);neighbors[j].push(i);
+    function connect(i,j){
+      neighbors[i].push(j);
+      neighbors[j].push(i);
+    }
+    if(mode==='medium'){
+      // Vary component sizes and degrees, including solitary nodes.
+      for(let start=0;start<count;){
+        const size=Math.min(count-start,1+((start*13+23)%41));
+        for(let i=1;i<size;i++){
+          connect(start+i,start);
+          if(i>1&&i%3!==0)connect(start+i,start+i-1);
+        }
+        start+=size;
+      }
+    }else{
+      for(let i=0;i<count;i++)for(let d=1;d<=6;d++)connect(i,(i+d*197)%count);
     }
     return {assets,neighbors,notes:nodes,scale:true};
   }
   const { nodes, neighbors } = buildGraph(makeDemo());
-  const count = mode === 'empty' ? 0 : mode === 'sample' ? 2 : nodes.length;
+  const count = mode === 'empty' ? 0 : mode === 'sample' ? 2 : mode === 'small' ? 40 : nodes.length;
   const assets = new Map();
   for (let i = 0; i < count; i++) {
     const assetId = '00000000-0000-4000-8000-' + String(i + 1).padStart(12, '0');

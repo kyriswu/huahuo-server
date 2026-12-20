@@ -1,5 +1,7 @@
 import {expect,it} from 'vitest';
-import {computeLayout} from '../src/graph/layout-core.js';
+import {adjacency,computeLayout} from '../src/graph/layout-core.js';
+import {playbackLabelAlpha,playbackTitles} from '../src/graph/layout.js';
+import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,visibility} from '../src/graph/regions.js';
 
 it('lays out 50k assets and 300k real edges with finite coordinates and exact adjacency',()=>{
   const count=50_000,ends=new Uint32Array(count*12);
@@ -12,6 +14,14 @@ it('lays out 50k assets and 300k real edges with finite coordinates and exact ad
   expect(layout.xy.every(Number.isFinite)).toBe(true);
   expect(layout.offsets[count]).toBe(ends.length);
   expect(layout.links.length).toBe(ends.length);
+  layout.levels=detailLevels(layout.xy,layout.offsets);
+  includeNeighbors(layout,ends,new Uint8Array(ends.length/2).fill(2));
+  const zoom=detailZoom(count,1512,594,.03);
+  const visible=layout.levels.map(level=>Number(visibility(level,zoom)>.45));
+  let lines=0;
+  for(let i=0;i<ends.length;i+=2)if(visible[ends[i]]&&visible[ends[i+1]])lines++;
+  expect(lines).toBeGreaterThan(100);
+  expect(visible.reduce((a,b)=>a+b,0)).toBeLessThan(3000);
 },20000);
 
 it('keeps isolated assets and high-degree hubs representable with 32-bit offsets',()=>{
@@ -31,4 +41,44 @@ it('keeps seeded positions stable and places new assets next to their existing n
   expect([...xy.slice(0,2)]).toEqual([10,20]);
   expect([...xy.slice(4,6)]).toEqual([30,40]);
   expect(Math.hypot(xy[2]-10,xy[3]-20)).toBeLessThan(200);
+});
+
+it('reveals the most connected local asset first and restores isolated points on zoom',()=>{
+  const xy=new Float32Array([1,1,2,2,3,3,4,4]);
+  const {offsets}=adjacency(4,new Uint32Array([0,1,1,2]));
+  const levels=detailLevels(xy,offsets);
+  const index=createRegionIndex(xy,levels);
+  const box={left:0,right:8,top:0,bottom:8};
+  const query=(zoom,hidden=new Set())=>index.query(box,firstLevel(zoom),hidden);
+  expect(query(.01)).toEqual([1]);
+  expect(query(.2).sort()).toEqual([0,1,2,3]);
+  expect(query(.2,new Set([1]))).not.toContain(1);
+  index.move(1,500,0);
+  expect(query(.2)).not.toContain(1);
+  expect(index.query({...box,left:500,right:508},4,new Set())).toEqual([1]);
+  expect(visibility(4,1/16)).toBe(0);
+  expect(visibility(4,1.3/16)).toBeGreaterThan(0);
+  expect(visibility(4,1.3/16)).toBeLessThan(1);
+  expect(visibility(4,2/16)).toBe(1);
+  expect(baseRadius(0)).toBeGreaterThan(0);
+  expect(baseRadius(2)).toBeLessThan(baseRadius(12));
+  expect(baseRadius(49999)).toBeLessThan(5.25);
+});
+
+it('keeps a direct neighbor in the overview without promoting a chain of assets',()=>{
+  const ends=new Uint32Array([0,1,0,2,1,3]);
+  const xy=new Float32Array([0,0,130,0,230,0,300,0,500,0]);
+  const levels=new Uint8Array([12,5,5,5,5]);
+  includeNeighbors({xy,levels,...adjacency(5,ends)},ends,new Uint8Array([2,1,2]));
+  expect([...levels]).toEqual([12,12,5,5,5]);
+});
+
+it('picks bounded playback captions throughout the timeline and fades with their nodes',()=>{
+  const ids=Array.from({length:40},(_,i)=>i);
+  const degree=id=>id===3?20:1;
+  expect([...playbackTitles(ids,40,degree,390)]).toEqual([3,10,20,30]);
+  expect(playbackTitles(ids,40,degree,1512).size).toBe(8);
+  expect([...playbackTitles([2,4,20],40,degree,390)]).toEqual([2,20]);
+  expect([0,1200,1400,9000,9200,9400,Infinity].map(t=>playbackLabelAlpha(t,9000,1000)))
+    .toEqual([0,.5,1,1,.5,0,0]);
 });

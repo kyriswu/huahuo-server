@@ -119,7 +119,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     const topology=decodeTopology(merged.buffer);
     if(globalThis.crypto?.subtle){
       const digest=await globalThis.crypto.subtle.digest('SHA-256',merged.buffer);
-      topology.key='layout-v2-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      topology.key='layout-v3-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
     }
     return topology;
   }
