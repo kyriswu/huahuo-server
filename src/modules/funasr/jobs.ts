@@ -16,7 +16,7 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash, terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../tasks/business-finalization.js';
 import { FunAsrAllocations } from './allocations.js';
-import { AcsFunAsrPool } from './gpu-pool.js';
+import { AcsFunAsrPool, gpuWaitStartedAt } from './gpu-pool.js';
 import type { AckNodePoolCoordinator } from '../processing-nodes/ack-pool-coordinator.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
@@ -90,7 +90,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       'SELECT gpu_recovered_at,chat_audio_ready_at,deadline_at,clock_timestamp() AS database_now FROM funasr_jobs WHERE task_id=$1', [a.task.id]);
     const now = job?.database_now ?? await this.databaseNow();
     const left = job?.deadline_at ? remaining(job.deadline_at, now)
-      : maxAge - Math.max(0, now.getTime() - (job?.gpu_recovered_at ?? job?.chat_audio_ready_at ?? a.task.created_at).getTime());
+      : maxAge - Math.max(0, now.getTime() - gpuWaitStartedAt(job,a.task.created_at).getTime());
     return retryable && left > 0 ? this.defer(a, Math.min(5000, left), true) : this.finish(a, code);
   }
 
@@ -113,7 +113,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           job.allocation_id = await this.allocations.assign(tx, task.id);
         }
       }
-      return { job, eligible, cpuOnly, needsAudioTrack, age: Math.max(0, job.database_now.getTime() - (job.gpu_recovered_at ?? job.chat_audio_ready_at ?? task.created_at).getTime()),
+      return { job, eligible, cpuOnly, needsAudioTrack, age: Math.max(0, job.database_now.getTime() - gpuWaitStartedAt(job,task.created_at).getTime()),
         cancelled: Boolean(task.cancel_requested_at),
         submissionUnknown: task.external_state === 'unknown' };
     });
@@ -367,7 +367,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           : Math.max(1000, error.retryAfterMs ?? retryMs(job.upload_attempts));
         if (prepared.replay) return this.defer(a, Math.min(delay, await this.remaining(job.deadline_at!)));
         if (job.ack_pool_key && job.gpu_enqueued_at === null) return this.requeueCompute(a, delay);
-        const admissionEnd = (job.gpu_recovered_at ?? a.task.created_at).getTime() + this.config.computeWaitMs;
+        const admissionEnd = gpuWaitStartedAt(job,a.task.created_at).getTime() + this.config.computeWaitMs;
         const now = await this.databaseNow();
         return this.requeueCompute(a, Math.min(delay, Math.max(0, admissionEnd - now.getTime())));
       }
@@ -602,18 +602,18 @@ export class FunAsrJobs implements ExternalTaskExecutor {
           ELSE (SELECT c.content_text FROM chat_attachment_contents c WHERE c.task_id=funasr_jobs.task_id) END AS text`, [task.id,errorCode]);
         text = result.rows[0]!.text;
       }
-      await tx.query('UPDATE task_attempts SET state=$3,error_code=$4,finished_at=now() WHERE task_id=$1 AND attempt_no=$2',
-        [task.id, a.attempt, success ? 'succeeded' : cancelled ? 'cancelled' : 'failed', errorCode]);
       if (success) {
         if (text === null) throw new Error('FUNASR_RESULT_MISSING');
-        const resultId = randomUUID();
-        await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',
-          [resultId, task.id, a.attempt, hash(text), Buffer.byteLength(text)]);
-        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId }, async () => {
+        await finalizeBusinessSuccessTx(tx, task, { state: 'succeeded', resultId: randomUUID(),
+          result: { digest: hash(text), byteCount: Buffer.byteLength(text) } }, async () => {
           if (task.reservation_id) await this.billing.commitReservationTx(tx, task.reservation_id, { userId: task.user_id, taskId: task.id });
         });
-      } else await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
-        ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
+      } else {
+        await tx.query('UPDATE task_attempts SET state=$3,error_code=$4,finished_at=now() WHERE task_id=$1 AND attempt_no=$2',
+          [task.id, a.attempt, cancelled ? 'cancelled' : 'failed', errorCode]);
+        await finalizeBusinessFailureTx(tx, { ...task, external_state: 'none' }, cancelled
+          ? { state: 'cancelled' } : { state: 'failed', errorCode: errorCode!, retryable: false });
+      }
       return 'recorded';
     });
     a.stepOutcome = outcome;

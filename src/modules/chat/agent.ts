@@ -106,21 +106,30 @@ function huoxThreadRequest(origin: string, scope: Scope, thread: string) {
   return (method: string) => fetch(url, {method,headers,redirect:'error',signal:AbortSignal.timeout(5000)});
 }
 
-export async function ownsHuoxThread(origin: string, scope: Scope, thread: string) {
+async function huoxThreadOwnership(origin: string, scope: Scope, thread: string) {
   const response = await huoxThreadRequest(origin, scope, thread)('GET');
   const body = await response.text();
-  if (response.status === 403 || (response.status === 404 && body.trim() === 'Thread not found')) return false;
+  if (response.status === 403) return 'forbidden';
+  if (response.status === 404 && body.trim() === 'Thread not found') return 'missing';
   const data = JSON.parse(body);
   if (response.status === 404 && (data?.message === 'Thread not found' || data?.error === 'Thread not found'
-    || data?.error?.code === 'BRANCH_NOT_FOUND')) return false;
+    || data?.error?.code === 'BRANCH_NOT_FOUND')) return 'missing';
   if (!response.ok || data.id !== thread) throw new Error('CHAT_THREAD_UNVERIFIED');
-  return data.resourceId === scope.userId;
+  return data.resourceId === scope.userId ? 'owned' : 'foreign';
+}
+
+export async function ownsHuoxThread(origin: string, scope: Scope, thread: string) {
+  return await huoxThreadOwnership(origin,scope,thread) === 'owned';
 }
 
 export async function removeHuoxThread(origin: string, scope: Scope, thread: string) {
-  if (!await ownsHuoxThread(origin, scope, thread)) return;
+  const ownership = await huoxThreadOwnership(origin,scope,thread);
+  if (ownership === 'missing') return;
+  if (ownership !== 'owned') throw new Error('CHAT_THREAD_UNVERIFIED');
   const response = await huoxThreadRequest(origin, scope, thread)('DELETE');
   await response.body?.cancel();
   if (!response.ok && response.status !== 404) throw new Error('CHAT_THREAD_DELETE_FAILED');
-  if (await ownsHuoxThread(origin, scope, thread)) throw new Error('CHAT_THREAD_STILL_EXISTS');
+  const remaining = await huoxThreadOwnership(origin,scope,thread);
+  if (remaining === 'owned') throw new Error('CHAT_THREAD_STILL_EXISTS');
+  if (remaining !== 'missing') throw new Error('CHAT_THREAD_UNVERIFIED');
 }

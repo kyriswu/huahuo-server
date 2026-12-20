@@ -2,7 +2,7 @@ import { createTestTaskEngine } from '../support/task-engine.js';
 import { beforeAll,beforeEach,afterEach,afterAll,it,expect,vi } from 'vitest';
 import type {FastifyBaseLogger} from 'fastify';
 import {withTraceId,currentTraceId} from '../../src/lib/trace.js';
-import {enqueueIntent} from '../../src/modules/tasks/model.js';
+import {enqueueIntent,funAsrTaskKind,funAsrTaskReference} from '../../src/modules/tasks/model.js';
 import {transaction} from '../../src/modules/identity/store.js';
 import { randomUUID } from 'node:crypto';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
@@ -11,6 +11,7 @@ import { isolatedDatabaseFixture } from '../support/isolated-database.js';
 import { TaskService } from '../../src/modules/tasks/service.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
 import { hash } from '../../src/modules/tasks/model.js';
@@ -136,6 +137,71 @@ it('cancellation fences an active attempt and ends locally after lease; queued c
  expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');expect(await engine.execute(attempt)).toBe(false);
  await expire(id);await scheduler.recover();expect((await service.detail(a,id)).task.state).toBe('cancelled');
  const queued=await create();await service.mutate(a,queued,'cancel',randomUUID(),{});expect(await engine.claim(queued,randomUUID())).toBeNull();
+});
+it.each(['Worker','Scheduler'] as const)('abandons the expired ASR attempt when %s handles cancellation first',async first=>{
+ const id=randomUUID(),reference=funAsrTaskReference(id);
+ await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
+  VALUES($1,$2,$3,'transcription','queued',$4,'1900-01-01',$5,1)`,[id,a.userId,funAsrTaskKind,a.traceId,reference]);
+ const asr=createTestTaskEngine(workerPool,15000,{asr:{execute:async()=>true}});
+ const old=(await asr.claim(id,randomUUID()))!;
+ expect(await asr.markExternal(old,reference)).toBe(true);
+ await expire(id);
+ expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');
+ // The original submission is unconfirmed. Cancellation must still wake the external workflow.
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'pending'}]);
+ if(first==='Scheduler')expect((await scheduler.recover()).recovered).toBe(1);
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ const next=(await asr.claim(id,randomUUID()))!;
+ expect(next).toMatchObject({attempt:2,task:{external_state:'unknown',external_reference:reference,resume_count:1}});
+ expect(await asr.finish(old,hash('stale'),5)).toBe(false);
+ expect((await root.query(`SELECT owner,state,finished_at IS NOT NULL AS finished FROM task_attempts
+  WHERE task_id=$1 ORDER BY attempt_no`,[id])).rows).toEqual([
+  {owner:old.owner,state:'abandoned',finished:true},{owner:next.owner,state:'running',finished:false},
+ ]);
+ // The fixture executor has now confirmed the remote cancellation receipt.
+ expect(await asr.recordOwnedFailure(next,async(tx,task)=>{
+  await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1",[id]);
+  await tx.query("UPDATE task_attempts SET state='cancelled',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[id,next.attempt]);
+  await finalizeBusinessFailureTx(tx,{...task,external_state:'none'},{state:'cancelled'});
+ })).toBe(true);
+ expect((await service.detail(a,id)).task.state).toBe('cancelled');
+ expect((await root.query('SELECT state FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no',[id])).rows)
+  .toEqual([{state:'abandoned'},{state:'cancelled'}]);
+ expect((await root.query('SELECT id FROM task_results WHERE task_id=$1',[id])).rows).toEqual([]);
+});
+it('abandons an expired cancellation attempt even when takeover exhausts the retry budget',async()=>{
+ const id=randomUUID();
+ // A parser binding without a usable request ID is eligible for pickup but cannot resume for free.
+ await root.query(`INSERT INTO tasks(id,user_id,workspace_id,kind,queue,state,trace_id,available_at,external_reference,max_attempts)
+  VALUES($1,$2,$3,'text.ingest','extraction','queued',$4,'1900-01-01','xberg-bound:fixture',1)`,[id,a.userId,wa,a.traceId]);
+ const old=(await engine.claim(id,randomUUID()))!;
+ await expire(id);
+ expect((await service.mutate(a,id,'cancel',randomUUID(),{})).task.state).toBe('cancel_requested');
+ await root.query("UPDATE tasks SET available_at='1900-01-01' WHERE id=$1",[id]);
+ expect(await engine.claim(id,randomUUID())).toBeNull();
+ expect((await service.detail(a,id)).task).toMatchObject({state:'failed',error:{code:'ATTEMPTS_EXHAUSTED'}});
+ expect(await engine.finish(old,hash('stale'),5)).toBe(false);
+ expect((await root.query('SELECT owner,state,finished_at IS NOT NULL AS finished FROM task_attempts WHERE task_id=$1',[id])).rows)
+  .toEqual([{owner:old.owner,state:'abandoned',finished:true}]);
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'superseded'}]);
+});
+it.each(['pending','late acknowledgement','late publish failure'] as const)('terminal cancellation supersedes its outbox despite %s',async phase=>{
+ const id=await create();
+ const cancel=()=>service.mutate(a,id,'cancel',randomUUID(),{});
+ if(phase==='pending')await cancel();
+ else {
+  // The Scheduler has already committed its delivery lease when the API cancellation wins.
+  const sender=createTaskScheduler(schedulerPool,{publish:async()=>{
+   await cancel();
+   if(phase==='late publish failure')throw new Error('Lost queue response');
+  }});
+  await sender.dispatch(1);
+ }
+ expect((await service.detail(a,id)).task.state).toBe('cancelled');
+ expect((await root.query('SELECT status FROM task_outbox WHERE task_id=$1',[id])).rows).toEqual([{status:'superseded'}]);
+ await scheduler.recover();
+ expect(await scheduler.claim()).toBeNull();
+ expect(await engine.claim(id,randomUUID())).toBeNull();
 });
 it('bounded automatic retries, permanent failures and authorized manual dead-letter retry',async()=>{
  const id=await create();

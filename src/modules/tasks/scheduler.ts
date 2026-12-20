@@ -4,6 +4,7 @@ import { DomainError, transaction } from '../identity/store.js';
 import { queues, type TaskRow, type QueueName, enqueueIntent,event,retryDelay } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type ExpiredTask, type SchedulerDeliveryPolicy } from './delivery-policy.js';
 import { finalizeUnsuccessfulTaskTx } from './reservations.js';
+import { abandonRunningAttemptSql } from './lifecycle.js';
 import { observeTaskMetrics, withApplicationMetrics, type TaskDispatchResult, type TaskMetrics } from '../../plugins/metrics.js';
 export interface Delivery {id:string;task_id:string;queue:QueueName|'voiceprint';attempts:number;}
 type ClaimedDelivery = Delivery & { wait_seconds: number };
@@ -60,7 +61,7 @@ export class TaskScheduler {
   const recovery:ExpiredTask=special??{state:task.external_state!=='none'?'reconciling':
    task.state==='cancel_requested'?'cancelled':task.attempt_no-task.resume_count>=task.max_attempts?'failed':'queued'};
   const {state,restoreBudget,redispatch}=recovery;
-  await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND attempt_no=$2 AND state='running'",[task.id,task.attempt_no]);
+  await tx.query(abandonRunningAttemptSql,[task.id,task.attempt_no]);
   if(state==='failed')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state,errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
   else if(state==='cancelled')await (this.delivery?.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,task,{state});
   else{
@@ -107,21 +108,26 @@ export class TaskScheduler {
    return pending.rowCount===RECOVERY_PAGE_SIZE?pending.rows.at(-1):undefined;
   });
  }
- async claim(priority?: ReadonlySet<Delivery['queue']>,excluded?:ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{return this.transaction(async tx=>{
+ async claim(priority?: ReadonlySet<Delivery['queue']>,excluded?:ReadonlySet<Delivery['queue']>):Promise<ClaimedDelivery|null>{
   const args:unknown[]=[];
   const prefer=priority?.size ? `(t.queue=ANY($${args.push([...priority])}::text[])) DESC,` : '';
   const filter=excluded?.size ? `AND t.queue<>ALL($${args.push([...excluded])}::text[])` : '';
   // Drive the lookup from due outbox rows. Keep the task PK lookup parameterized
   // to avoid a hash join scanning every historical task for a single claim.
-  const r=await tx.query<ClaimedDelivery>(`SELECT o.id,o.task_id,t.queue,o.attempts,
+  const r=await this.pool.query<ClaimedDelivery>(`WITH candidate AS MATERIALIZED (
+   SELECT o.id,o.task_id,t.queue,o.attempts,
    (extract(epoch FROM clock_timestamp()) - extract(epoch FROM
      CASE WHEN o.status='pending' THEN o.available_at ELSE o.lease_until END))::double precision AS wait_seconds
    FROM task_outbox o
    JOIN LATERAL (SELECT queue FROM tasks WHERE id=o.task_id OFFSET 0) t ON true
    WHERE ((o.status='pending' AND o.available_at<=now()) OR (o.status='delivering' AND o.lease_until<now()))
-   ${filter} ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`,args);const d=r.rows[0];if(!d)return null;
-  await tx.query("UPDATE task_outbox SET status='delivering',lease_owner=$2,lease_until=now()+interval '10 seconds',attempts=attempts+1 WHERE id=$1",[d.id,this.owner]);return d;
- });}
+   ${filter} ORDER BY ${prefer} o.available_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+  ) UPDATE task_outbox o SET status='delivering',lease_owner=$${args.push(this.owner)},
+    lease_until=clock_timestamp()+interval '10 seconds',attempts=o.attempts+1
+  FROM candidate c WHERE o.id=c.id
+  RETURNING c.id,c.task_id,c.queue,c.attempts,c.wait_seconds`,args);
+  return r.rows[0]??null;
+ }
  async acknowledge(d:Delivery){
   const updated=await this.pool.query(`UPDATE task_outbox SET status='sent',sent_at=now(),lease_until=NULL,lease_owner=NULL,last_error=NULL
    WHERE id=$1 AND lease_owner=$2 AND status='delivering' AND attempts=$3::integer+1`,[d.id,this.owner,d.attempts]);

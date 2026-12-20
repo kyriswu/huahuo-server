@@ -1,11 +1,11 @@
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { transaction } from '../identity/store.js';
-import { queues, type QueueName, type TaskRow, event, enqueueIntent, retryDelay } from './model.js';
+import { type QueueName, type TaskRow, event, enqueueIntent, retryDelay, taskEventFieldsSql, taskEventSql } from './model.js';
 import { continuationTaskSql, releasedLeaseSql, runnableTaskSql, type WorkerDeliveryPolicy } from './delivery-policy.js';
 import type { Attempt, TaskFailure, TaskResolver, TaskStepOutcome } from './execution.js';
 import { withApplicationMetrics, type TaskMetrics, type TaskResult } from '../../plugins/metrics.js';
-import { finalizeTaskTx, lockOwnedAttemptTx } from './lifecycle.js';
+import { abandonRunningAttemptSql, finalizeTaskTx, lockOwnedAttemptTx, supersedeOpenDeliveriesSql } from './lifecycle.js';
 import { finalizeUnsuccessfulTaskTx, type FinalizeUnsuccessfulTask } from './reservations.js';
 import type { BillingService } from '../billing/service.js';
 
@@ -44,31 +44,50 @@ export class TaskEngine {
   const id=t.id;
   // An explicit failure retry spends budget even if it retains an external reference.
   const continuation=t.state!=='retry_scheduled'&&this.options.delivery?.resumesAttempt(t);
-  if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){await (this.options.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});return null;}
-  // Claiming the task consumes its outstanding wake-up, even if the Scheduler
-  // has not acknowledged it. A later retry or continuation needs its own job ID.
-  const updated=await tx.query<TaskRow>(`WITH claimed AS (
-   UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,version=version+1,
-    lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond' WHERE id=$1 RETURNING *
+  if(!continuation&&t.attempt_no-t.resume_count>=t.max_attempts){
+   await tx.query(abandonRunningAttemptSql,[id,t.attempt_no]);
+   await (this.options.finalizeFailure??finalizeUnsuccessfulTaskTx)(tx,t,{state:'failed',errorCode:'ATTEMPTS_EXHAUSTED',retryable:true});
+   return null;
+  }
+  // The task row serializes attempt changes and enqueueing. Retire any still-running
+  // previous attempt and consume the wake-up before starting the new lease. Either
+  // write can wait on a concurrent transaction.
+  await tx.query(`WITH abandoned AS (
+   ${abandonRunningAttemptSql} AND $2::integer>0
   ), consumed AS (
-   UPDATE task_outbox o SET status='superseded' FROM claimed t
-   WHERE o.task_id=t.id AND t.queue=ANY($5::text[]) AND o.status IN ('pending','delivering')
-  ) SELECT * FROM claimed`,[id,owner,this.leaseMs,continuation?1:0,queues]);
-  const task=updated.rows[0]!;await tx.query("INSERT INTO task_attempts(task_id,attempt_no,version,owner,state) VALUES($1,$2,$3,$4,'running')",[id,task.attempt_no,task.version,owner]);await event(tx,id);
-  return {task,owner,version:task.version,attempt:task.attempt_no};
+   ${supersedeOpenDeliveriesSql}
+  ) INSERT INTO task_attempts(task_id,attempt_no,version,owner,state)
+   VALUES($1,$2::integer+1,$3::integer+1,$4,'running')`,[id,t.attempt_no,t.version,owner]);
+  const leaseStartedAt=performance.now();
+  const updated=await tx.query<TaskRow>(taskEventSql(`changed_task AS (
+   UPDATE tasks SET state='running',attempt_no=attempt_no+1,resume_count=resume_count+$4,
+   version=version+1,lease_owner=$2,lease_until=clock_timestamp()+$3*interval '1 millisecond',${taskEventFieldsSql}
+   WHERE id=$1 RETURNING *
+  )`),
+   [id,owner,this.leaseMs,continuation?1:0]);
+  const task=updated.rows[0]!;
+  return {task,owner,version:task.version,attempt:task.attempt_no,leaseStartedAt};
  }
- async heartbeat(a:Attempt){if(a.signal?.aborted)return false;const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
+ async heartbeat(a:Attempt){
+  if(a.signal?.aborted)return false;
+  const leaseStartedAt=performance.now();
+  const r=await (a.heartbeatClient ?? this.pool).query(`WITH locked AS MATERIALIZED (
   SELECT id,lease_owner,version,attempt_no,state,lease_until FROM tasks WHERE id=$1 FOR UPDATE
  ) UPDATE tasks t SET lease_until=clock_timestamp()+$5*interval '1 millisecond' FROM locked l
  WHERE t.id=l.id AND l.lease_owner=$2 AND l.version=$3 AND l.attempt_no=$4
-  AND l.state='running' AND l.lease_until>clock_timestamp()`,[a.task.id,a.owner,a.version,a.attempt,this.leaseMs]);return r.rowCount===1;}
- async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.runTransaction(async tx=>{
+  AND l.state='running' AND l.lease_until>clock_timestamp()`,[a.task.id,a.owner,a.version,a.attempt,this.leaseMs]);
+  if(r.rowCount!==1)return false;
+  a.leaseStartedAt=Math.max(a.leaseStartedAt??leaseStartedAt,leaseStartedAt);
+  return true;
+ }
+ async finish(a:Attempt,digest:string,byteCount:number,apply?:(tx:pg.PoolClient)=>Promise<void>,beforeLock?:(tx:pg.PoolClient)=>Promise<void>){const applied=await this.runTransaction(async tx=>{
+  // An executor with account-owned effects can acquire the account lock before the task fence.
+  if(beforeLock)await beforeLock(tx);
   const t=await lockOwnedAttemptTx(tx,a);if(!t)return false;
   if(apply)await apply(tx);
   if(a.beforeCommit)await a.beforeCommit(tx);
-  const resultId=randomUUID();await tx.query('INSERT INTO task_results(id,task_id,attempt_no,digest,byte_count) VALUES($1,$2,$3,$4,$5)',[resultId,t.id,a.attempt,digest,byteCount]);
-  await tx.query("UPDATE task_attempts SET state='succeeded',finished_at=now() WHERE task_id=$1 AND attempt_no=$2",[t.id,a.attempt]);
-  await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,{state:'succeeded',resultId},async()=>{
+  await (this.options.finalizeSuccess??finalizeTaskTx)(tx,t,
+   {state:'succeeded',resultId:randomUUID(),result:{digest,byteCount}},async()=>{
    if(t.reservation_id){
     if(!this.options.billing)throw new Error('BILLING_NOT_CONFIGURED');
     await this.options.billing.commitReservationTx(tx,t.reservation_id,{userId:t.user_id,taskId:t.id});
@@ -156,6 +175,14 @@ export class TaskEngine {
  async execute(a:Attempt){
   a.stepOutcome=undefined;
   if(a.signal?.aborted){a.stepOutcome='stale';return false;}
+  // A slow commit or a delayed consumer can use up the newly granted lease.
+  // Fast claims need no additional database round trip.
+  if(a.leaseStartedAt!==undefined&&performance.now()-a.leaseStartedAt>=this.leaseMs/2){
+   if(!await this.heartbeat(a)||a.signal?.aborted||performance.now()-a.leaseStartedAt>=this.leaseMs){
+    a.stepOutcome='stale';
+    return false;
+   }
+  }
   const handler=this.options.resolveTask?.(a.task.kind)?.run;
   if(!handler)return this.fail(a,'TASK_KIND_UNSUPPORTED',false);
   const result=await handler(a,this);

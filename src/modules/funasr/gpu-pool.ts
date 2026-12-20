@@ -9,6 +9,7 @@ import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, type TaskRow } from '../tasks/model.js';
 import { asrWorkSeconds, gpuShortAudioSeconds, gpuShortTargetSeconds, needsExtraCompute, type WaitingAsrJob } from './gpu-schedule.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
+import type { FunAsrJob } from './store.js';
 
 interface GpuAllocation {
   id: string;
@@ -37,6 +38,11 @@ const failureBackoffMs = 60_000;
 const standbyScanMs = 60_000;
 const dispatchWindow = 128;
 const deliveryAllowanceSeconds = 60;
+/** Recovered GPU work gets a fresh window. Video work starts waiting when its audio is ready. */
+export const gpuWaitStartSql = 'coalesce(j.gpu_recovered_at,j.chat_audio_ready_at,t.created_at)';
+export function gpuWaitStartedAt(job:Pick<FunAsrJob,'gpu_recovered_at'|'chat_audio_ready_at'>|undefined,createdAt:Date) {
+  return job?.gpu_recovered_at??job?.chat_audio_ready_at??createdAt;
+}
 export const acsRetryPendingSql = "EXISTS(SELECT 1 FROM funasr_allocations WHERE provider='acs' AND gpu_retry_at>now())";
 export const acsWaitingJobsSql = `FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id WHERE j.gpu_waiting_at<=now()
   AND j.allocation_id IS NULL AND j.ack_pool_key IS NULL AND j.finished_at IS NULL
@@ -53,7 +59,7 @@ export function gpuWaitingQuery(range: 'any' | 'aged' | 'short' | 'other' | 'rec
   }[range];
   return { text: `SELECT t.id AS task_id,t.created_at,j.gpu_enqueued_at,j.gpu_audio_seconds,j.gpu_recovered_at
       ${acsWaitingJobsSql}
-        AND coalesce(j.gpu_recovered_at,t.created_at)+$1*interval '1 millisecond'>now()
+        AND ${gpuWaitStartSql}+$1*interval '1 millisecond'>now()
         ${filter}
       ORDER BY j.gpu_enqueued_at,j.task_id LIMIT $2`, values: [waitMs, limit] };
 }
@@ -299,7 +305,8 @@ export class AcsFunAsrPool {
       const current = await tx.query(`SELECT 1 FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id
         WHERE t.id=$1 AND t.state='queued' AND t.external_state='none' AND t.cancel_requested_at IS NULL
         AND j.gpu_waiting_at<=now() AND j.allocation_id IS NULL AND j.ack_pool_key IS NULL
-        AND j.finished_at IS NULL FOR UPDATE OF t,j SKIP LOCKED`, [job.task_id]);
+        AND j.finished_at IS NULL AND ${gpuWaitStartSql}+$2*interval '1 millisecond'>clock_timestamp()
+        FOR UPDATE OF t,j SKIP LOCKED`, [job.task_id,this.options.waitMs]);
       if (!current.rowCount) continue;
 
       const admitted = await tx.query(`UPDATE funasr_jobs SET allocation_id=$2,base_url=$3,

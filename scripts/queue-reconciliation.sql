@@ -32,6 +32,14 @@ WITH
      WHERE t.state IN ('succeeded','failed','cancelled')
        AND EXISTS (SELECT 1 FROM public.task_attempts a WHERE a.task_id=t.id AND a.state='running')
     UNION ALL
+    SELECT 'integrity','noncurrent_running_attempt',count(*) FROM public.task_attempts a
+      JOIN public.tasks t ON t.id=a.task_id
+     WHERE a.state='running' AND a.attempt_no<>t.attempt_no
+    UNION ALL
+    SELECT 'integrity','terminal_with_open_delivery',count(*) FROM public.task_outbox o
+      JOIN public.tasks t ON t.id=o.task_id
+     WHERE o.status IN ('pending','delivering') AND t.state IN ('succeeded','failed','cancelled')
+    UNION ALL
     SELECT 'integrity','open_outbox_without_task',count(*) FROM public.task_outbox o
      WHERE o.status IN ('pending','delivering')
        AND NOT EXISTS (SELECT 1 FROM public.tasks t WHERE t.id=o.task_id)

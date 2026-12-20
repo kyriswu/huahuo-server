@@ -4,7 +4,9 @@ import { failInsightAttempt } from '../modules/content-assets/insight-jobs.js';
 import { linkChildSettledSql, resumesLinkImport } from '../modules/content-assets/link-task-continuation.js';
 import { chatAgentContinuationSql, resumesAgentReply } from '../modules/chat/agent-turn-continuation.js';
 import { funAsrContinuationSql, funAsrRecoverySql, resumesFunAsr } from '../modules/funasr/task-continuation.js';
-import { expiredParserIntentSql, hasBoundParserWork, parserContinuationSql, parserRequestId, usesParserCallbacks } from '../modules/ingestion/parser-task-continuation.js';
+import { expiredParserIntentSql, hasBoundParserWork, parserContinuationSql, parserRequestId, sharedDocumentReceipt, sharedReceiptRecoveryExhausted, usesParserCallbacks } from '../modules/ingestion/parser-task-continuation.js';
+import { encodeDocumentReference } from '../modules/ingestion/document-reference.js';
+import { abandonRunningAttemptSql } from '../modules/tasks/lifecycle.js';
 import { hasNodeStartup, nodeStartContinuationSql, resumesNodeStart } from '../modules/processing-nodes/task-continuation.js';
 import { releasedLeaseSql, type SchedulerDeliveryPolicy, type WorkerDeliveryPolicy } from '../modules/tasks/delivery-policy.js';
 import { funAsrTaskKind, insightKind, isFunAsrTask } from '../modules/tasks/model.js';
@@ -24,7 +26,7 @@ export function workerDeliveryPolicy(asr: boolean, standaloneVoiceprints = false
     supportedKinds: provider + dedicated,
     continuations: { waiting, cancelled: [parserContinuationSql, expiredParserIntentSql, nodeStartContinuationSql, funAsrContinuationSql]
       .map(condition => `(${condition})`).join(' OR ') },
-    resumesAttempt: task => Boolean(parserRequestId(task.external_reference)) ||
+    resumesAttempt: task => Boolean(sharedDocumentReceipt(task)) || Boolean(parserRequestId(task.external_reference)) ||
       (usesParserCallbacks(task.kind) && task.external_state === 'unknown' && Boolean(task.external_reference?.startsWith('xberg-intent:'))) ||
       resumesLinkImport(task) || resumesNodeStart(task) || resumesFunAsr(task) || resumesAgentReply(task),
   };
@@ -37,6 +39,20 @@ const schedulerDeliveryPolicy: SchedulerDeliveryPolicy = {
     if (task.kind === insightKind && task.state === 'running') {
       await failInsightAttempt(tx, task, 'TASK_LEASE_LOST', true, true);
       return 'handled';
+    }
+    const receipt=sharedDocumentReceipt(task);
+    if(receipt){
+      if(sharedReceiptRecoveryExhausted(task,receipt)){
+        await tx.query(abandonRunningAttemptSql,[task.id,task.attempt_no]);
+        // The receipt stays available to an audited recovery, including when
+        // Redis could not acknowledge a terminal parser request.
+        await finalizeBusinessFailureTx(tx,task,{state:'failed',errorCode:'DOCUMENT_COMPLETION_INTERRUPTED',retryable:true});
+        return 'handled';
+      }
+      if(receipt.receiptAttempt===undefined){
+        await tx.query('UPDATE tasks SET external_reference=$2 WHERE id=$1',[task.id,encodeDocumentReference({...receipt,receiptAttempt:task.attempt_no})]);
+      }
+      return {state:'reconciling',redispatch:true};
     }
     // A bound parser or node operation can be reconciled by its owning executor.
     if (hasBoundParserWork(task.external_reference) || hasNodeStartup(task.external_reference) || isFunAsrTask(task))

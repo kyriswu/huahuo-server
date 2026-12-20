@@ -28,7 +28,7 @@ export class VoiceprintDispatch {
           await Promise.race(this.active);
           continue;
         }
-        const attempt = await claimVoiceprint(engine, owner, weight, concurrency, capabilities);
+        const attempt = await claimVoiceprint(engine, owner, weight, concurrency, capabilities,signal);
         this.failureSince = undefined;
         if (attempt) {
           idleDelay = 250;
@@ -37,6 +37,7 @@ export class VoiceprintDispatch {
           continue;
         }
       } catch {
+        if(signal.aborted)break;
         this.failureSince ??= Date.now();
         reportError();
       }

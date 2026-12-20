@@ -30,6 +30,7 @@ import { prepareVoiceprints, voiceprintTarget } from '../../src/integrations/voi
 import { DomainError } from '../../src/lib/domain-error.js';
 import { FunAsrStore } from '../../src/modules/funasr/store.js';
 import { AcsFunAsrPool, gpuWaitingQuery } from '../../src/modules/funasr/gpu-pool.js';
+import { FunAsrNodePoolStore } from '../../src/modules/funasr/node-pool-store.js';
 import { afterCommit } from '../../src/modules/identity/store.js';
 import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { MockOssStorageAdapter } from '../support/oss-upload.js';
@@ -232,7 +233,7 @@ function fakeAckNodePool(initial: AckNodePoolSize) {
   } satisfies AckNodePool & { changes: AckNodePoolSize[] };
 }
 
-async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: Promise<void>) {
+async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: Promise<void>,expectedAudio=audio) {
   const controls = { resultBarrier: undefined as Promise<void> | undefined, device, model: 'Fun-ASR-Nano-2512', capacity: 1, retryAfterSeconds: 0, loseReceiptOnce: false, callbackBeforeReceipt: false,
     proxyMissing: false, resultAvailable: false, resultConsumed: false, ackAvailable: true, failTranscription: false };
   const calls = {
@@ -273,7 +274,7 @@ async function fakeCpuFunAsr(pool: AckNodePool, device = 'cpu', firstReceipt?: P
       const multipart = await new Response(new Uint8Array(await raw(request)), {
         headers: { 'Content-Type': String(request.headers['content-type']) },
       }).formData();
-      expect(Buffer.from(await (multipart.get('file') as File).arrayBuffer())).toEqual(audio);
+      expect(Buffer.from(await (multipart.get('file') as File).arrayBuffer())).toEqual(expectedAudio);
       const key = String(request.headers['idempotency-key']);
       const callbackUrl = String(multipart.get('callback_url'));
       expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/funasr\/callbacks\/[a-f0-9-]+$/u);
@@ -2071,6 +2072,73 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
 });
 
 describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
+  it('uses the audio-ready time for GPU candidates, fallback demand and definite 429 delays',async()=>{
+    const video=Buffer.from('old-chat-video-fixture'),wav=Buffer.alloc(80,0x55);
+    const converter=vi.spyOn(nativeAudio,'extractLocalAudio').mockImplementation(async (source,destination)=>{
+      expect(await readFile(source)).toEqual(video);
+      await writeFile(destination,wav,{flag:'wx'});
+    });
+    cleanup.push(async()=>{converter.mockRestore();});
+    const provider=await fakeCpuFunAsr(fakeAckNodePool(1),'cpu',undefined,wav);
+    provider.controls.retryAfterSeconds=9;
+    let ready=false;
+    const gpu:FunAsrCompute={start:async()=>{},status:async()=>ready?{state:'ready',baseUrl:provider.base,slots:1,bestEffort:true}:{state:'starting'},
+      release:async()=> 'released'};
+    const scenario=await setupWorkflow(provider,undefined,{video,taskCredits:1,gpuCompute:gpu,gpuCallbacks:true,maxComputePods:1});
+    const userId=await insertFixtureUser(root),headers=fixtureScopeHeaders(await insertFixtureSession(root,userId));
+    const post=(url:string,payload:object)=>scenario.api.inject({method:'POST',url,headers:{...headers,'idempotency-key':randomUUID()},payload});
+    const token=await post('/api/v1/media/upload-token',{fileName:'sample.mp4',mimeType:'video/mp4',sizeBytes:video.length});
+    expect(token.statusCode,token.body).toBe(200);
+    const upload=token.json().data;
+    await scenario.oss!.uploadPart(upload.uploadUrl,video,upload.headers);
+    const complete=await post('/api/v1/media/uploads/'+upload.uploadId+'/complete',{});
+    expect(complete.statusCode,complete.body).toBe(200);
+    const prepared=await post('/internal/v1/chat/attachments/prepare',{threadId:randomUUID(),messageId:randomUUID(),resourceId:upload.resourceId});
+    expect(prepared.statusCode,prepared.body).toBe(202);
+    const id=prepared.json().data.taskId;
+    await root.query("UPDATE tasks SET created_at=now()-interval '1 day' WHERE id=$1",[id]);
+    const job=async()=> (await root.query(`SELECT j.*,t.state,t.available_at FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id WHERE t.id=$1`,[id])).rows[0];
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue(id);
+      expect(await job()).toMatchObject({state:'queued',gpu_waiting_at:expect.any(Date),chat_audio_ready_at:expect.any(Date)});
+    },{timeout:6500});
+    const client=await root.connect(),waitMs=1980_000;
+    const fallback=new FunAsrNodePoolStore(root,{regionId:'fixture',clusterId:'fixture',nodePoolId:'fixture'},true,waitMs);
+    async function checkEligibility(expected:boolean){
+      const found=(await client.query(gpuWaitingQuery('any',waitMs,128))).rows.some(row=>row.task_id===id);
+      expect(found).toBe(expected);
+      expect((await fallback.counts(client)).queued).toBe(Number(expected));
+    }
+    try{
+      await client.query('BEGIN');
+      await client.query("INSERT INTO funasr_allocations(id,provider,state,gpu_retry_at) VALUES($1,'acs','released',now()+interval '1 hour')",[randomUUID()]);
+      await checkEligibility(true);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=now()-interval '2 hours' WHERE task_id=$1",[id]);
+      await checkEligibility(false);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=now(),chat_audio_ready_at=now()-interval '2 hours' WHERE task_id=$1",[id]);
+      await checkEligibility(true);
+      await client.query("UPDATE funasr_jobs SET gpu_recovered_at=NULL,chat_audio_ready_at=now()-$2*interval '1 millisecond' WHERE task_id=$1",[id,waitMs]);
+      await checkEligibility(false);
+      await client.query("UPDATE funasr_jobs SET chat_audio_ready_at=NULL WHERE task_id=$1",[id]);
+      await checkEligibility(false);
+      await client.query('UPDATE tasks SET created_at=now() WHERE id=$1',[id]);
+      await checkEligibility(true);
+    }finally{await client.query('ROLLBACK');client.release();}
+    ready=true;
+    await vi.waitFor(async()=>{
+      await scenario.dispatchIfDue(id);
+      expect(await job()).toMatchObject({state:'queued',upload_attempts:1,base_url:null,gpu_waiting_at:expect.any(Date)});
+    },{timeout:8000});
+    const {rows:[timing]}=await root.query(`SELECT extract(epoch FROM j.gpu_waiting_at-a.finished_at)*1000 AS delay_ms
+      FROM funasr_jobs j JOIN tasks t ON t.id=j.task_id JOIN task_attempts a ON a.task_id=t.id AND a.attempt_no=t.attempt_no
+      WHERE j.task_id=$1`,[id]);
+    expect(Number(timing.delay_ms)).toBeGreaterThanOrEqual(8500);
+    expect(provider.calls.submissions).toHaveLength(1);
+    await root.query('UPDATE tasks SET cancel_requested_at=now() WHERE id=$1',[id]);
+    await scenario.dispatchClaimed(id);
+    await vi.waitFor(async()=>expect((await job()).state).toBe('cancelled'));
+  },20000);
+
   it('reads only indexed waiting jobs even with a large transcription history', async () => {
     const client = await root.connect();
     try {

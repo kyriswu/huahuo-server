@@ -1,5 +1,7 @@
 import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
+import { createTaskScheduler } from '../../src/apps/task-workflows.js';
+import { TaskService } from '../../src/modules/tasks/service.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { createDefaultContentAssets } from '../../src/modules/default-content-assets/provision.js';
 import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from 'vitest';
@@ -605,30 +607,160 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     } finally {remove.mockRestore();}
   });
 
-  it('retries failed zero-reference deletion and resumes after hard deletion without repeating storage or occupancy changes',async()=>{
+  it('retries failed zero-reference deletion and rolls back the capacity release if completion cannot commit',async()=>{
     const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
     await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
     const job=(await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId])).rows[0];
+    const {rows:[object]}=await root.query('SELECT object_key,object_version FROM resources WHERE resource_id=$1',[upload.resourceId]);
     const jobs=new StorageJobs(worker,adapter,config),engine=createTestTaskEngine(worker, 15000, { storage: jobs }),a=await engine.claim(job.task_id,randomUUID());expect(a).toBeTruthy();
     const remove=vi.spyOn(adapter,'remove').mockRejectedValueOnce(new Error('OSS_UNAVAILABLE'));
     try{
-      await expect(jobs.execute(a!)).rejects.toThrow('OSS_UNAVAILABLE');
+      await expect(jobs.execute(a!,engine)).rejects.toMatchObject({code:'STORAGE_DELETE_UNAVAILABLE',retryable:true});
       expect((await root.query('SELECT status,reference_count FROM resources WHERE resource_id=$1',[upload.resourceId])).rows[0]).toEqual({status:'deleting',reference_count:'0'});
       expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeNull();
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
       await access(`${directory}/${upload.resourceId}`);
-      // The file/usage transaction committed, but the process stopped before
-      // TaskEngine.finish. A fresh worker uses the existing job receipt.
-      const result=await jobs.execute(a!);
+      // The object removal succeeds, but the database result transaction is interrupted.
+      a!.beforeCommit=async()=>{throw new Error('INTERRUPTED_COMPLETION');};
+      await expect(jobs.execute(a!,engine)).rejects.toThrow('INTERRUPTED_COMPLETION');
+      expect((await root.query('SELECT status FROM resources WHERE resource_id=$1',[upload.resourceId])).rows[0].status).toBe('deleting');
+      expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeNull();
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+      await expect(access(`${directory}/${upload.resourceId}`)).rejects.toThrow();
+      await engine.fail(a!,'TASK_EXECUTION_FAILED',true);
+      await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[job.task_id]);
+      await engine.execute((await engine.claim(job.task_id,randomUUID()))!);
       expect((await root.query('SELECT resource_id FROM resources WHERE resource_id=$1',[upload.resourceId])).rows).toEqual([]);
       expect((await root.query('SELECT completed_at FROM storage_jobs WHERE task_id=$1',[job.task_id])).rows[0].completed_at).toBeInstanceOf(Date);
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
-      await expect(new StorageJobs(worker,adapter,config).execute(a!)).resolves.toEqual(result);
-      await engine.execute(a!);expect(remove).toHaveBeenCalledTimes(2);
+      expect(await jobs.execute(a!,engine)).toBe(false);
+      expect(remove).toHaveBeenCalledTimes(3);
+      expect(remove.mock.calls.every(([key,version])=>key===object.object_key&&version===object.object_version)).toBe(true);
       expect((await root.query('SELECT state FROM tasks WHERE id=$1',[job.task_id])).rows[0].state).toBe('succeeded');
       expect(await engine.claim(job.task_id,randomUUID())).toBeNull();
       await expect(storage.playback(user.scope,upload.resourceId)).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
     }finally{remove.mockRestore();}
+  });
+
+  it('recovers an old completed deletion receipt through the original audited task',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    // A pre-upgrade worker committed the resource transaction separately from the task.
+    const {rows:[object]}=await root.query('SELECT object_key,object_version FROM resources WHERE resource_id=$1',[upload.resourceId]);
+    await adapter.remove(object.object_key,object.object_version);
+    await transaction(root,async tx=>{
+      await tx.query('DELETE FROM resources WHERE resource_id=$1',[upload.resourceId]);
+      await tx.query("UPDATE storage_reservations SET status='released' WHERE resource_key=$1",['resource:'+upload.resourceId]);
+      await tx.query('UPDATE users SET storage_used_bytes=0 WHERE id=$1',[user.userId]);
+      await tx.query('UPDATE storage_jobs SET completed_at=now() WHERE task_id=$1',[job.task_id]);
+      await tx.query("UPDATE tasks SET state='failed',attempt_no=3,error_code='ATTEMPTS_EXHAUSTED',retryable=true WHERE id=$1",[job.task_id]);
+      await tx.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1",[job.task_id]);
+    });
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3));
+      await tasks.adminRetry({adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin'},job.task_id,randomUUID(),'recover recorded deletion','trace');
+      const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+      await engine.execute((await engine.claim(job.task_id,randomUUID()))!);
+      expect(remove).not.toHaveBeenCalled();
+      expect((await root.query('SELECT state FROM tasks WHERE id=$1',[job.task_id])).rows[0].state).toBe('succeeded');
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+    } finally {remove.mockRestore();await admin.end();}
+  });
+
+  it('commits the last deletion attempt, the capacity release and the task result together',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    await root.query('UPDATE tasks SET max_attempts=1 WHERE id=$1',[job.task_id]);
+    const jobs=new StorageJobs(worker,adapter,config),engine=createTestTaskEngine(worker,15000,{storage:jobs});
+    const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+    const scheduler=poolFor({...config,role:'scheduler',databaseUrl:process.env.TEST_DATABASE_SCHEDULER_URL!});
+    const remove=vi.spyOn(adapter,'remove');
+    try {
+      // Run the storage handler, then lose the process before it can return to the queue.
+      await jobs.execute(attempt,engine);
+      await root.query("UPDATE tasks SET lease_until=clock_timestamp()-interval '2 seconds' WHERE id=$1 AND state='running'",[job.task_id]);
+      expect((await createTaskScheduler(scheduler,{publish:async()=>{}}).recover()).failures).toEqual([]);
+      const {rows:[result]}=await root.query(`SELECT t.state,j.completed_at,u.storage_used_bytes,
+        (SELECT count(*)::int FROM task_results WHERE task_id=t.id) AS results,
+        (SELECT state FROM task_attempts WHERE task_id=t.id AND attempt_no=t.attempt_no) AS attempt_state
+        FROM tasks t JOIN storage_jobs j ON j.task_id=t.id JOIN users u ON u.id=t.user_id WHERE t.id=$1`,[job.task_id]);
+      expect(result).toMatchObject({state:'succeeded',completed_at:expect.any(Date),storage_used_bytes:'0',results:1,attempt_state:'succeeded'});
+      expect(await engine.claim(job.task_id,randomUUID())).toBeNull();
+      expect(remove).toHaveBeenCalledTimes(1);
+    } finally { remove.mockRestore(); await scheduler.end(); }
+  });
+
+  it('reports exhausted deletion and allows a bounded, audited retry of the original task',async()=>{
+    const {user,upload}=await uploaded(true),ref=await claim(user,upload.resourceId);
+    await transaction(pool,tx=>replaceResourceRefs(tx,user.userId,'message',ref,[],user.workspaceId));
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    const deleteKey=randomUUID();
+    const pending=await storage.remove(user.scope,user.workspaceId,upload.resourceId,deleteKey);
+    const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+    const remove=vi.spyOn(adapter,'remove').mockRejectedValue(new Error('OSS_UNAVAILABLE'));
+    try {
+      for(let i=0;i<3;i++){
+        await root.query("UPDATE tasks SET available_at=now() WHERE id=$1",[job.task_id]);
+        const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+        try { await engine.execute(attempt); throw new Error('EXPECTED_DELETE_FAILURE'); }
+        catch (error) {
+          const failure=error as {code?:string;retryable?:boolean};
+          expect(failure).toMatchObject({code:'STORAGE_DELETE_UNAVAILABLE',retryable:true});
+          await engine.fail(attempt,failure.code!,true);
+        }
+      }
+      expect((await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[job.task_id])).rows[0]).toEqual({state:'failed',attempt_no:3});
+      await expect(storage.remove(user.scope,user.workspaceId,upload.resourceId,deleteKey)).resolves.toEqual(pending);
+      await expect(storage.remove(user.scope,user.workspaceId,upload.resourceId,randomUUID())).rejects.toMatchObject({statusCode:503});
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+    } finally { remove.mockRestore(); }
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    try {
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3)),adminScope={adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin' as const},key=randomUUID();
+      const retry=()=>tasks.adminRetry(adminScope,job.task_id,key,'retry object deletion','trace');
+      const [accepted,replayed]=await Promise.all([retry(),retry()]);
+      expect(replayed).toEqual(accepted);
+      expect(accepted.task).toMatchObject({taskId:job.task_id,state:'queued'});
+      await expect(tasks.adminRetry(adminScope,job.task_id,randomUUID(),'duplicate','trace')).rejects.toMatchObject({code:'TASK_RETRY_NOT_ALLOWED'});
+      expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE task_id=$1 AND status IN ('pending','delivering')",[job.task_id])).rows[0].n).toBe(1);
+      expect((await root.query("SELECT count(*)::int n FROM admin_audit_events WHERE target_id=$1 AND action='task.retry'",[job.task_id])).rows[0].n).toBe(1);
+      const next=(await engine.claim(job.task_id,randomUUID()))!;
+      await engine.execute(next);
+      expect((await root.query('SELECT state,attempt_no FROM tasks WHERE id=$1',[job.task_id])).rows[0]).toEqual({state:'succeeded',attempt_no:4});
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('0');
+      expect((await root.query('SELECT count(*)::int n FROM storage_jobs WHERE resource_id=$1',[upload.resourceId])).rows[0].n).toBe(1);
+    } finally { await admin.end(); }
+  });
+
+  it.each([{status:403,attempts:1,error:'STORAGE_DELETE_REJECTED',limit:'TASK_RETRY_NOT_ALLOWED'},
+    {status:503,attempts:9,error:'STORAGE_DELETE_UNAVAILABLE',limit:'TASK_ATTEMPT_LIMIT'}])(
+    'does not re-drive a permanent deletion rejection or an exhausted lifetime budget ($status)',async ({status,attempts,error,limit})=>{
+    const {user,upload}=await uploaded(true);
+    await transaction(pool,tx=>claims.ensure(tx,user.scope,user.workspaceId,[upload.resourceId]));
+    await storage.remove(user.scope,user.workspaceId,upload.resourceId,randomUUID());
+    const {rows:[job]}=await root.query('SELECT task_id FROM storage_jobs WHERE resource_id=$1',[upload.resourceId]);
+    await expect(new TaskService(pool,config.appTokenSecret!).mutate(user.scope,job.task_id,'cancel',randomUUID(),{}))
+      .rejects.toMatchObject({code:'TASK_CANCEL_NOT_ALLOWED'});
+    await root.query('UPDATE tasks SET attempt_no=$2,max_attempts=$3 WHERE id=$1',[job.task_id,attempts-1,attempts===1?3:9]);
+    const engine=createTestTaskEngine(worker,15000,{storage:new StorageJobs(worker,adapter,config)});
+    const remove=vi.spyOn(adapter,'remove').mockRejectedValue(Object.assign(new Error('fixture refusal'),{status}));
+    const admin=poolFor({...config,role:'admin',databaseUrl:process.env.TEST_DATABASE_ADMIN_URL!});
+    try{
+      const attempt=(await engine.claim(job.task_id,randomUUID()))!;
+      await expect(engine.execute(attempt)).rejects.toMatchObject({code:error,retryable:status!==403});
+      await engine.fail(attempt,error,status!==403);
+      expect((await root.query('SELECT state,attempt_no,retryable FROM tasks WHERE id=$1',[job.task_id])).rows[0])
+        .toEqual({state:'failed',attempt_no:attempts,retryable:status!==403});
+      const tasks=new TaskService(admin,'fixture-admin-secret-'.repeat(3));
+      await expect(tasks.adminRetry({adminId:randomUUID(),sessionId:randomUUID(),username:'fixture',role:'superadmin'},job.task_id,randomUUID(),'retry deletion','trace'))
+        .rejects.toMatchObject({code:limit});
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
+    }finally{remove.mockRestore();await admin.end();}
   });
 
   it('does not deduplicate identical bytes across independent uploads by the same user',async()=>{
@@ -769,7 +901,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const remove=vi.spyOn(adapter,'remove');
     try{
       const changedBucket={...config,storageAliyunOss:{...config.storageAliyunOss!,bucket:'different-bucket'}};
-      await expect(new StorageJobs(worker,adapter,changedBucket).execute(attempt!)).rejects.toThrow('RESOURCE_STORAGE_MISMATCH');
+      await expect(new StorageJobs(worker,adapter,changedBucket).execute(attempt!,engine)).rejects.toMatchObject({code:'RESOURCE_STORAGE_MISMATCH',retryable:false});
       expect(remove).not.toHaveBeenCalled();
       expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('13');
     }finally{remove.mockRestore();}

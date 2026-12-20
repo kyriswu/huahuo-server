@@ -4,6 +4,7 @@ import { transaction } from '../identity/store.js';
 import { replaceResourceRefs } from '../storage/references.js';
 import { terminal, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
+import { abandonRunningAttemptSql } from '../tasks/lifecycle.js';
 import { removeHuoxThread } from './agent.js';
 import { cleanExpiredAttachmentDrafts, releaseThreadAttachments } from './attachments.js';
 import { agentReplyKind } from './model.js';
@@ -55,7 +56,8 @@ export async function cleanDeletedChats(pool: pg.Pool, origin: string | undefine
               continue;
             }
             if (turn.external_state === 'none') {
-              if (turn.state === 'running') await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND state='running'",[turn.id]);
+              if (turn.state === 'running'||turn.state==='cancel_requested')
+                await tx.query(abandonRunningAttemptSql,[turn.id,turn.attempt_no]);
               await finalizeUnsuccessfulTaskTx(tx,turn,{state:'cancelled',errorCode:'CHAT_CONVERSATION_DELETED'});
             } else if (!ref.startsWith('huox:') && turn.state === 'running') continue;
           }

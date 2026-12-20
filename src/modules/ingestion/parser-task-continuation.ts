@@ -1,17 +1,33 @@
 import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index.js';
 import type { Attempt, TaskHandler } from '../tasks/execution.js';
 import type { TaskEngine } from '../tasks/engine.js';
-import { extractOriginalKind, fileDocumentParseKind } from '../tasks/model.js';
+import { extractOriginalKind, fileDocumentParseKind, type TaskRow } from '../tasks/model.js';
 import { chatAttachmentKind, chatKind } from '../chat/model.js';
 import type { ManagedDocumentExtractor } from './document-extraction.js';
+import { decodeDocumentReference, type DocumentParseState } from './document-reference.js';
 
 const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, fileDocumentParseKind, chatKind, chatAttachmentKind];
 export const usesParserCallbacks = (kind: string) => parserTaskKinds.includes(kind);
 const parserKindSql = `t.kind IN (${parserTaskKinds.map(kind => `'${kind}'`).join(',')})`;
 
-export const parserContinuationSql = `${parserKindSql}
+export const sharedDocumentCompletionSql = `t.kind='${fileDocumentParseKind}' AND t.external_state='none' AND t.external_reference LIKE 'xberg-complete:%'`;
+export const parserContinuationSql = `(${parserKindSql}
   AND (t.external_reference LIKE 'xberg-bound:%' OR t.external_reference LIKE 'xberg-job:%'
-    OR t.external_reference LIKE 'xberg-cancelling:%')`;
+    OR t.external_reference LIKE 'xberg-cancelling:%')) OR (${sharedDocumentCompletionSql})`;
+
+/** A shared parse with a terminal receipt may only finish local work. Older
+ * completed references predate receiptAttempt and are eligible for recovery. */
+export function sharedDocumentReceipt(task:Pick<TaskRow,'kind'|'external_state'|'external_reference'>):DocumentParseState|undefined {
+  if(task.kind!==fileDocumentParseKind||task.external_state!=='none')return;
+  try {
+    const state=decodeDocumentReference(task.external_reference??null);
+    if(state?.phase==='complete'||(state?.receiptAttempt!==undefined&&['job','cancelling'].includes(state.phase)))return state;
+  } catch { /* No valid receipt identity. */ }
+}
+
+export function sharedReceiptRecoveryExhausted(task:TaskRow,state:DocumentParseState) {
+  return state.receiptAttempt!==undefined&&task.attempt_no-state.receiptAttempt>=task.max_attempts;
+}
 
 // A POST with no job ID can only receive a callback or be closed at its deadline.
 export const expiredParserIntentSql = `${parserKindSql}

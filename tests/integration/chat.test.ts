@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { createTaskWorkers } from '../../src/apps/worker.js';
+import { createTestTaskEngine } from '../support/task-engine.js';
 import { migrate } from '../../src/db/migrate.js';
 import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/aliyun-oss.js';
 import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploads.js';
@@ -28,6 +29,7 @@ const calls: { user: string; session: string; thread: string; text: string }[] =
 let imageCalls = 0;
 let resumeReply: (()=>void)|undefined;
 let refuseLookup = false;
+let denyLookup: 'before' | 'after' | 'foreign' | undefined;
 let loseDeleteResponse = false;
 let agentOrigin = '';
 let apiOrigin = '';
@@ -40,6 +42,10 @@ const agent = createServer(async (req, res) => {
     const id = threadPath[1]!, key = user+'/'+id;
     if (!req.headers['x-huahuo-session-id'] || !req.headers['x-huahuo-auth-method']) { res.writeHead(401).end(); return; }
     if (refuseLookup) { res.writeHead(404).end('Route not found'); return; }
+    if (denyLookup === 'before' || (denyLookup === 'after' && !threads.has(key))) {
+      res.writeHead(403).end('Forbidden'); return;
+    }
+    if (denyLookup === 'foreign') { res.end(JSON.stringify({id,resourceId:'foreign-user'})); return; }
     // Mastra 1.89 reports an absent or inaccessible native thread this way,
     // including a follow-up lookup after a successful DELETE.
     if (!threads.has(key)) {
@@ -420,5 +426,47 @@ describe('chat', () => {
     await sweep(thread);
     expect((await a.remove(thread)).statusCode).toBe(202);
     expect(threads.has(a.user+'/'+thread)).toBe(true);
+  });
+
+  it.each(['before','after','foreign'] as const)('keeps the cleanup receipt when thread ownership cannot be confirmed (%s)', async mode => {
+    const a=await account(),id=randomUUID(), key=a.user+'/'+id;
+    threads.set(key,'retained');
+    expect((await a.post('/internal/v1/chat/conversations/record',{conversationId:id,title:'Keep',messageAt:'2026-12-18T10:00:00.000Z'})).statusCode).toBe(200);
+    expect((await a.remove(id)).statusCode).toBe(202);
+    denyLookup=mode;
+    try {
+      await sweep(id);
+      expect((await a.remove(id)).statusCode).toBe(202);
+      const {rows:[receipt]}=await root.query('SELECT cleaned_at,session_id,auth_method,cleanup_error FROM chat_conversation_deletions WHERE id=$1',[id]);
+      expect(receipt).toMatchObject({cleaned_at:null,session_id:expect.any(String),auth_method:expect.any(String),cleanup_error:'CHAT_CLEANUP_RETRY'});
+      expect(threads.has(key)).toBe(mode!=='after');
+    } finally { denyLookup=undefined; }
+    await sweep(id);
+    expect((await a.remove(id)).statusCode).toBe(204);
+    expect(threads.has(key)).toBe(false);
+  });
+
+  it('closes only the current attempt when a cancelled agent turn is deleted before dispatch',async()=>{
+    const a=await account(),threadId=randomUUID(),runId=randomUUID();
+    const image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a0000000d49484452','hex'));
+    const native='/internal/v1/chat/agent-turns/';
+    expect((await a.post(native+'submit',{threadId,runId,prompt:'Read this image',attachments:[{resourceId:image}]})).statusCode).toBe(202);
+    const engine=createTestTaskEngine(pool);
+    const first=(await engine.claim(runId,randomUUID(),'generation'))!;
+    await engine.fail(first,'FIXTURE_PRE_DISPATCH_FAILURE',true);
+    await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[runId]);
+    const current=(await engine.claim(runId,randomUUID(),'generation'))!;
+    expect(current.attempt).toBe(2);
+    expect((await a.post(native+'cancel',{threadId,runId})).statusCode).toBe(200);
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[runId])).rows[0].state).toBe('cancel_requested');
+    expect(await a.remove(threadId)).toMatchObject({statusCode:202});
+    await sweep(threadId);
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[runId])).rows[0].state).toBe('cancelled');
+    expect((await root.query('SELECT state,finished_at,error_code FROM task_attempts WHERE task_id=$1 ORDER BY attempt_no',[runId])).rows)
+      .toEqual([{state:'failed',finished_at:expect.any(Date),error_code:'FIXTURE_PRE_DISPATCH_FAILURE'},
+        {state:'abandoned',finished_at:expect.any(Date),error_code:null}]);
+    expect(await engine.finish(current,'late-reply',1)).toBe(false);
+    expect((await root.query("SELECT count(*)::int n FROM task_events WHERE task_id=$1 AND state='cancelled'",[runId])).rows[0].n).toBe(1);
+    expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE task_id=$1 AND status IN ('pending','delivering')",[runId])).rows[0].n).toBe(0);
   });
 });
