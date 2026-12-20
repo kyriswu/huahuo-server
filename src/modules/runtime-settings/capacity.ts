@@ -98,8 +98,8 @@ export function capacityBoundaries(config: AppConfig, database?: DatabaseConnect
     },
     {
       id: 'asr-gpu', label: 'FunASR ACS 算力池', scope: '共享 GPU/备用算力池',
-      value: '部署可配置 1–5 个算力 Pod', source: 'FUNASR_COMPUTE_MAX_PODS',
-      effect: '与云端资源、节点就绪及费用相关，按现有部署配置和弹性调度生效。',
+      value: '部署可配置 1–5 个算力 Pod', source: 'FUNASR_COMPUTE_MAX_PODS / FUNASR_COMPUTE_CANDIDATES_JSON',
+      effect: '候选机型可配置主机资源、推理实例、CPU 线程和 Nano 合批。实际接单容量取已就绪服务上报值。',
       destination: 'nodes',
     },
     {

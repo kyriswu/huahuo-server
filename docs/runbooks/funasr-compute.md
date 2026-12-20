@@ -177,7 +177,7 @@ FunASR 的音频硬上限为六小时，`MAX_AUDIO_SECONDS` 可调低，`MAX_UPL
 | `FUNASR_COMPUTE_FALLBACK` | ACS Worker 可设为 `ack-cpu`，使用测试环境的 FunASR 专用 ACK CPU 池。 |
 | `FUNASR_ACK_CALLBACK_ORIGIN` | 启用 ACK 回退时的 CPU 私网回调 origin，沿用 ACK 集群内的 API Service |
 | `FUNASR_COMPUTE_GPU_SCHEDULE_TIMEOUT_SECONDS` | 每批等待 Pod 调度的秒数，默认取 45 秒和启动期限中的较小值。范围为 1 秒至启动期限。 |
-| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）。同一机型、可用区和主机规格算一个候选，最多 10 个。每个候选参与两批申请，可用 `qos` 为某一批指定不同驱动，省略 `qos` 的配置供默认型使用，并在没有专属配置时供 BestEffort 使用。 |
+| `FUNASR_COMPUTE_CANDIDATES_JSON` | 可选。每项指定 `model`、`zone`、`driver`，可加 `resources`（`cpu`、`memoryGiB`）和实测 `inference`（`workers` 1–2、`cpuThreads`、可选 `nanoBatchSize` 1–32）。每路 CPU 线程乘实例数不得超过主机核数。配置了候选推理参数时覆盖全局 GPU 实例数，实际接单容量以 `/readyz` 为准。同一机型、可用区和主机规格算一个候选，最多 10 个。两档算力可分别指定参数，缺少专属配置时复用另一档。 |
 | `FUNASR_COMPUTE_BATCH_SIZE` | 旧申请的每批并行候选数，默认 3，支持 1–8。新申请每批并行尝试名单中的所有候选。 |
 | `FUNASR_COMPUTE_KUBE_REQUEST_TIMEOUT_MS` | 单次 Kubernetes 请求超时，默认 10000 毫秒 |
 | `FUNASR_COMPUTE_STARTUP_TIMEOUT_SECONDS` | 每批启动期限，默认 600 秒 |

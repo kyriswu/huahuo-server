@@ -6,7 +6,7 @@
 
 测试环境的 Docling 使用一个专用节点池 `nodepool-docling-elastic`。Worker 通过 ACK 私网 API 按需申请 0–5 台。一个 StatefulSet 管理五个 Docling Pod，强制主机反亲和保证每台节点最多运行一个 Docling Pod。首个待解析任务触发第一台，排队预测达到阈值时继续申请节点。 [节点池配置](../../deploy/k8s/README.md#测试-cpu-节点池)
 
-各数据库角色使用同一组 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置。 `POOL_ID` 填写唯一 Docling 池 ID。 `ENDPOINTS` 填写 StatefulSet 五个 Pod 的固定集群内地址，用逗号分隔，地址数量即节点上限。只在 Worker 开启 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。默认每个 Pod 可解析 2 份，和 `DOCLING_MAX_ACTIVE_JOBS` 一致。 [环境示例](../../deploy/k8s/config/common.env.example)
+各数据库角色使用同一组 `PROCESSING_NODE_DOCUMENT_ACK_*` 配置。 `POOL_ID` 填写唯一 Docling 池 ID。 `ENDPOINTS` 填写 StatefulSet 五个 Pod 的固定集群内地址，用逗号分隔，地址数量即节点上限。只在 Worker 开启 `PROCESSING_NODES_CLOUD_CONTROL_ENABLED=true`。测试 ACK 节点每 Pod 同时活动 4 份文档，调度配置 `PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY=4` 与 StatefulSet 的 `DOCLING_MAX_ACTIVE_JOBS=4` 一致。五个节点全部就绪时容量为 20 份。 [环境示例](../../deploy/k8s/config/common.env.example)
 
 Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访问的 ACR 内网地址按摘要部署。
 
@@ -17,6 +17,8 @@ Docling CPU 镜像可在测试和生产复用。同一版本从各环境可访�
 | 内网 Server Worker | 调度目标使用本环境 Docling Pod 的固定 DNS 地址，回调使用本环境 Server 的私网 `API_SERVICE_BASE_URL`，主机名与 Docling 的回调白名单对齐。启用 ACK 调度时，地域、集群、节点池、并发和启停时限在 Worker 的部署配置中填写。 |
 
 文件大小、请求大小、最大页数和图片上传并发已有可选环境参数。使用现有默认值，只有业务文件限制或实际吞吐要求改变时调整。模型、字体和解析逻辑随镜像一起发布。 [运行参数模板](../../deploy/k8s/config/docling-cpu-runtime.env.example) · [部署清单](../../deploy/k8s/docling-cpu.yaml)
+
+测试节点池的 32 vCPU 代表规格使用 4 个解析进程、每进程 4 线程、4 个活动作业。相同 24 页混合文档实测约 65.8 页/分钟，相比 8 进程 × 4 线程约 55.9 页/分钟，同时降低内存峰值。启动参数按 Pod 实际可用逻辑核数计算进程数量，对 48 和 64 vCPU 规格分别推算 6 和 8 个进程，每进程最多 4 线程，每 Pod 活动作业上限仍为 4。32 核以上的进程数量为按核数推算值。
 
 Docling StatefulSet 使用 `Parallel` 创建副本，由一个 Headless Service 提供每个 Pod 的稳定 DNS。Worker 只向 `/ready` 通过的 Pod 提交任务。保留针对同命名空间 Server Worker 和 Admin 的 NetworkPolicy。App 通过原业务 API 提交任务，由内网 Worker 调度。生产 Server 当前走已登记的文档处理节点，ACK 文档调度目前在测试环境启用。
 

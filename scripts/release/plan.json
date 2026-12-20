@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261221-admin-concurrency",
-  "baseRevision": "05403a4782ca8d9aa0fc966b13df8e949dda9ce3",
+  "id": "20261221-compute-profiles",
+  "baseRevision": "440f29db340b44d1fe76cd70238408c49d5923d7",
   "services": [
     "worker",
     "scheduler",
@@ -13,16 +13,34 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用现有运行配置 JSON、版本与管理员审计，新增字段缺省继承部署值。发布完成后通过已有认证 Admin 接口保存经核对的本环境额度。"
+      "reason": "计算节点参数和候选推理配置沿用现有运行配置、任务归属、结果回执及调度容量字段。"
     }
   },
   "configuration": {
-    "mode": "reuse",
-    "changes": [],
+    "mode": "candidate",
+    "changes": [
+      {
+        "key": "PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY",
+        "operation": "change",
+        "roles": [
+          "worker",
+          "scheduler",
+          "api-server",
+          "admin"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
     "reviewedFiles": [
-      "src/config/config.ts",
-      "src/config/voiceprint.ts"
-    ]
+      "src/config/document-ack.ts",
+      "src/config/funasr.ts",
+      "src/integrations/funasr-compute/config.ts",
+      "deploy/k8s/config/common.env.example",
+      "deploy/k8s/config/worker.env.example",
+      "deploy/k8s/docling-cpu.yaml"
+    ],
+    "verifyFile": "scripts/release/changes/20261221-compute-profiles/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -36,10 +54,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Admin 集中显示现有并发与部署保护额度，新增 Scheduler 扫描间隔、图谱共享额度及声纹派发额度的运行时覆盖；缺省及清空时继承原有部署值并省略新增持久键。Worker 普通任务链路、迁移历史、队列载荷保持兼容。",
-    "steps": "依次滚动 Worker、Scheduler、API、Admin。确认旧 Pod 全部退出和四角色就绪后，在测试后台按已核对资源设置非空新增覆盖及现有队列额度；复查版本、审计、实际图谱/声纹/调度容量、入口和任务账本。",
-    "recovery": "保留原运行配置及审计记录。若调节后出现积压或容量限制，使用现有管理员版本校验，将该项恢复发布前数值或继承部署值。回退旧应用前先清除本次新增的非空覆盖，使旧版本可读取配置。"
+    "mode": "staged",
+    "impact": "Docling 测试 ACK 池同时活动文档额度按 4 路每节点配置。FunASR ACS 候选支持经实测的 GPU 实例数、主机 CPU 线程和 Nano 合批参数。旧配置的解析及候选指纹兼容，实际接单容量仍由就绪探测回传。",
+    "steps": "确认文档节点池归零及在途任务结算，更新 Docling StatefulSet 并准备共享测试容量配置。按 Worker、Scheduler、API、Admin 原发布流程滚动，通过配置、数据库和认证冒烟。待旧 Worker 退出后，排空 ACS 分配并通过现有测试 Deployment 配置入口应用实际验收的候选 JSON 与固定镜像摘要，复查实际 Pod 就绪额度、异步任务结果及回收。",
+    "recovery": "保持现有任务表与回执不变。若配置验收失败，在相应池为空且任务已结算时恢复发布前的共享容量、Docling 模板与 Worker 的镜像摘要和候选 JSON。旧 Worker 退出后才应用新增候选字段。"
   },
   "smoke": "authenticated"
 }
