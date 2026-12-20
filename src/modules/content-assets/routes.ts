@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
 import { AssetProcessingSchema } from '../funasr/recording-status.js';
 import { submitLink, readLinkTask } from './link-import.js';
@@ -22,6 +24,7 @@ import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createGraphReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
+const compressGraph=promisify(gzip);
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -141,10 +144,43 @@ const partView = Type.Union([
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
  const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
+ const topologyReads=createGraphReadGate(2);
+ const graphAssetsResponse=Envelope(Type.Array(Type.Object({
+  assetId:Id,title:Type.String(),kind:AssetKindSchema,createdAt:Type.String(),
+ },Strict),{maxItems:100}));
  app.get(assetGraphPath,{preHandler:guard,schema:{querystring:Type.Object({focusAssetId:Type.Optional(Id),
-  cursor:Type.Optional(Type.String({maxLength:512}))},Strict),response:{200:assetGraphResponse,...errors}}},
+  cursor:Type.Optional(Type.String({maxLength:512})),
+  view:Type.Optional(Type.Union([Type.Literal('topology'),Type.Literal('assets')])),
+  ids:Type.Optional(Type.String({maxLength:3700})),q:Type.Optional(Type.String({maxLength:240})),
+ },Strict),response:{200:{content:{'application/json':{schema:Type.Union([assetGraphResponse,graphAssetsResponse])},
+  'application/octet-stream':{schema:Type.String({format:'binary'})}}},...errors}}},
   async (req,reply)=>withRequestCancellation(reply,async signal=>{
-   const input=req.query as {focusAssetId?:string;cursor?:string},caller=scope(req);
+   const input=req.query as {focusAssetId?:string;cursor?:string;view?:'topology'|'assets';ids?:string;q?:string},caller=scope(req);
+   if(input.view && (input.focusAssetId!==undefined || input.cursor!==undefined))
+    throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
+   if(input.view==='topology'){
+    if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
+    return topologyReads(caller.userId,signal,async()=>{
+     const buffer=await contentAssets.assetGraphTopology(caller,signal);
+     reply.type('application/octet-stream').header('Vary','Accept-Encoding');
+     const gzipAccepted=(req.headers['accept-encoding']??'').split(',').some(value=>{
+      const [name,...parameters]=value.trim().toLowerCase().split(';');
+      const quality=parameters.find(parameter=>parameter.trim().startsWith('q='));
+      return name==='gzip'&&(!quality||Number(quality.trim().slice(2))>0);
+     });
+     if(gzipAccepted&&buffer.length>=32768){
+      const compressed=await compressGraph(buffer,{level:1});
+      signal.throwIfAborted();
+      return reply.header('Content-Encoding','gzip').send(compressed);
+     }
+     return reply.send(buffer);
+    });
+   }
+   if(input.view==='assets'){
+    const rows=await graphReads(caller.userId,signal,()=>contentAssets.assetGraphAssets(caller,input,signal));
+    return success(rows,req.id);
+   }
+   if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
    const view=input.focusAssetId?'focus':'overview',started=performance.now();
    let outcome:GraphReadOutcome='success';
    try{

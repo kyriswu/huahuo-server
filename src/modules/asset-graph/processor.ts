@@ -338,14 +338,14 @@ export class GraphProcessor {
       const selections = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
         onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
           'Asset graph Jev usage')});
-      // Honor the reviewer's priority when truncating to five choices.
+      // Honor the reviewer's priority when truncating to six choices.
       const byId = new Map(candidates.map(candidate => [candidate.asset_id, candidate]));
       for (const {assetId, displayPriority} of selections) {
         const match = byId.get(assetId);
         if (!match || (match.channel === 'keyword' && displayPriority === 1)) continue;
         chosen.push({...match, displayPriority: match.channel === 'keyword' ? 2 : displayPriority});
         byId.delete(assetId);
-        if (chosen.length === 5) break;
+        if (chosen.length === 6) break;
       }
     }
     const {outcome, published} = await this.publish(r, generation, chosen);

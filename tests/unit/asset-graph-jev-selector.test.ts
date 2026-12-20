@@ -29,7 +29,7 @@ function scores(values: number[][]) {
       ['p' + index + '_q' + (dimension + 1), {type: 'noul', noul}])))});
 }
 
-it('batches two keyword and three vector questions and takes the union of three direct and two deep selections', async () => {
+it('batches two keyword and three vector questions and takes the union of six direct and two deep selections', async () => {
   const generate = vi.fn<ReturnType<typeof graphGenerator>>();
   const fetchImpl = vi.fn<typeof fetch>(async () => scores([
     [.85, .85, .10], [.90, .10, .95], [.90, .90, .95],
@@ -37,7 +37,7 @@ it('batches two keyword and three vector questions and takes the union of three 
   ]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
   const call = context();
-  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[5,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledOnce();
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
@@ -72,7 +72,7 @@ it('submits graph batches within JevModel question limits and preserves the glob
     model: config.model, timeoutMs: config.timeoutMs}, {fetchImpl});
   const review = createGraphReviewer('jev', generate, client);
   const call = context();
-  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
+  expect(await review(candidates, call)).toEqual([[2,3],[0,2],[3,2],[4,2],[5,2],[1,1]].map(([index, displayPriority]) => ({assetId:candidates[index!]!.asset_id, displayPriority})));
   expect(call.authorize).toHaveBeenCalledTimes(3);
   expect(fetchImpl).toHaveBeenCalledTimes(3);
   for (const [index, [url, init]] of fetchImpl.mock.calls.entries()) {
@@ -110,8 +110,17 @@ it('counts a dual-qualified asset in both independent selections and emits one r
     [.95,.97,.10], [.95,.10,.97], [.95,.10,.97],
   ]));
   const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
-  expect(await review(sixVectors, context())).toEqual([[0,3],[1,3],[2,2]].map(([index, displayPriority]) =>
+  expect(await review(sixVectors, context())).toEqual([[0,3],[1,3],[2,2],[3,2]].map(([index, displayPriority]) =>
     ({assetId:candidates[index!]!.asset_id, displayPriority})));
+});
+
+it('keeps all six direct assets and at most two deep attributes even when every candidate qualifies for both', async () => {
+  const generate = vi.fn<ReturnType<typeof graphGenerator>>();
+  const sixVectors = candidates.map(candidate => ({...candidate, channel: 'vector' as const}));
+  const fetchImpl = vi.fn<typeof fetch>(async () => scores(sixVectors.map(() => [.95,.98,.99])));
+  const review = createGraphReviewer('jev', generate, createJevClient(config, {fetchImpl}));
+  expect(await review(sixVectors, context())).toEqual(sixVectors.map((candidate,index) =>
+    ({assetId:candidate.asset_id,displayPriority:index<2?3:2})));
 });
 
 it('propagates capacity feedback and stops before transport when authorization fails', async () => {

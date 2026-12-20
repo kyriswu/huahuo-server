@@ -1,3 +1,4 @@
+import { decodeTopology, topologyMaxBytes } from './topology.js';
 const { AbortController, TextDecoder, URLSearchParams } = globalThis;
 const kinds = new Set(['creative', 'audio', 'link', 'image', 'file']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -44,15 +45,6 @@ function parseGraph(data, focusAssetId) {
   return { scope, nodes: assets, edges: links, hasMore, nextCursor, nodesTruncated, edgesTruncated };
 }
 
-// 只合并同一中心的后续分页，重复节点用最新标题，游标及截断标记沿用新页。
-export function mergeFocus(previous, next) {
-  if (previous.scope !== 'focus' || next.scope !== 'focus') return next;
-  const nodes = new Map([...previous.nodes, ...next.nodes].map(node => [node.assetId, node]));
-  if (nodes.size > 300) return next;
-  const edges = new Map([...previous.edges, ...next.edges].map(edge => [edgeKey(edge), edge]));
-  return { ...next, nodes: [...nodes.values()], edges: [...edges.values()] };
-}
-
 // Content-Length 可能缺失或为压缩前后的不同长度，以实际读取到的字节数为准。
 async function readBody(response) {
   if (Number(response.headers.get('Content-Length')) > maxBytes) {
@@ -79,13 +71,16 @@ async function readBody(response) {
   }
 }
 
-async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal) {
+async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, operation, details) {
   const params = new URLSearchParams();
   if (focusAssetId !== null) params.set('focusAssetId', focusAssetId);
   if (cursor !== null) params.set('cursor', cursor);
+  if (operation) params.set('view', operation);
+  if (details?.ids) params.set('ids', details.ids.join(','));
+  if (details?.q) params.set('q', details.q);
   const query = params.toString();
   const headers = {
-    Accept: 'application/json', Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
+    Accept: operation === 'topology' ? 'application/octet-stream' : 'application/json', Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
   };
   for (const key of ['clientversion', 'timezone', 'devicename']) {
     const value = auth.clientHeaders?.[key];
@@ -102,6 +97,33 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal) {
   }
   if (status === 403) throw new Error('FORBIDDEN');
 
+  if (response.ok && operation === 'topology') {
+    if (!response.headers.get('Content-Type')?.includes('application/octet-stream')) throw new Error('INVALID_GRAPH');
+    if (Number(response.headers.get('Content-Length')) > topologyMaxBytes) {
+      await response.body?.cancel();
+      throw new Error('INVALID_GRAPH');
+    }
+    const reader=response.body?.getReader();
+    if (!reader) return decodeTopology(await response.arrayBuffer());
+    const chunks=[];
+    let length=0;
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      length+=value.byteLength;
+      if(length>topologyMaxBytes){await reader.cancel();throw new Error('INVALID_GRAPH');}
+      chunks.push(value);
+    }
+    const merged=new Uint8Array(length);
+    let offset=0;
+    for(const chunk of chunks){merged.set(chunk,offset);offset+=chunk.byteLength;}
+    const topology=decodeTopology(merged.buffer);
+    if(globalThis.crypto?.subtle){
+      const digest=await globalThis.crypto.subtle.digest('SHA-256',merged.buffer);
+      topology.key='layout-v3-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    }
+    return topology;
+  }
   const body = await readBody(response).catch(() => null);
   const code = body?.error?.code;
   if (status === 401) {
@@ -111,6 +133,11 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal) {
   }
   if (code === 'ASSET_GRAPH_DISABLED' || code === 'CONTENT_ASSET_NOT_FOUND') throw new Error(code);
   if (!response.ok || body?.success !== true) throw new Error('INVALID_GRAPH');
+  if(operation==='assets'){
+    if(!Array.isArray(body.data)||body.data.length>100)throw new Error('INVALID_GRAPH');
+    const result=parseGraph({scope:'overview',nodes:body.data,edges:[],hasMore:false,nextCursor:null,nodesTruncated:false,edgesTruncated:false},null);
+    return result.nodes;
+  }
   return parseGraph(body.data, focusAssetId);
 }
 
@@ -145,7 +172,7 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
     return pending;
   }
 
-  async function load({ focusAssetId = null, cursor = null, signal } = {}) {
+  async function load({ focusAssetId = null, cursor = null, signal, operation = '', details } = {}) {
     if (signal?.aborted) throw signal.reason;
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -159,7 +186,7 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
       if (controller.signal.aborted) throw controller.signal.reason;
       const timer = globalThis.setTimeout(() => controller.abort(new Error('GRAPH_TIMEOUT')), 15000);
       try {
-        return await Promise.race([requestGraph(fetchImpl, auth, focusAssetId, cursor, controller.signal), cancelled]);
+        return await Promise.race([requestGraph(fetchImpl, auth, focusAssetId, cursor, controller.signal,operation,details), cancelled]);
       } finally {
         globalThis.clearTimeout(timer);
       }
@@ -187,5 +214,9 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
     }
   }
 
-  return { load, clear };
+  return { load, clear,
+    topology: signal=>load({operation:'topology',signal}),
+    assets: (ids,signal)=>load({operation:'assets',details:{ids},signal}),
+    search: (q,signal)=>load({operation:'assets',details:{q},signal}),
+  };
 }

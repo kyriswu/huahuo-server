@@ -55,6 +55,8 @@ export async function renderGraph() {
       onMore: () => session.more(),
       onRefresh: () => session.refresh(),
       onAssetOpen: assetId => session.open(assetId),
+      onSearch: (query,signal)=>api.search(query,signal),
+      onMetadata: (ids,signal)=>api.assets(ids,signal),
       onTitleChange: title => navigation?.setTitle(title),
     });
     navigation = createGraphNavigation(bridge, ui.backButton, ui.notice, safeArea => {

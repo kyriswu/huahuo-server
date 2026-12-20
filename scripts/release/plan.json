@@ -1,16 +1,18 @@
 {
   "version": 1,
-  "id": "20261220-graph-independent-3-2",
-  "baseRevision": "3b94f79f9b1358735e540a981256f89730ffac01",
+  "id": "20261220-graph-viewport-playback",
+  "baseRevision": "caa0014855bc22fe1e22e8ab46c1faef8e929d22",
   "services": [
-    "worker"
+    "worker",
+    "api-server",
+    "h5"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261220-graph-viewport-playback/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "仅调整资产图谱 Jev 准入与选取名额，现有来源、索引和推荐关系继续使用原结构。"
+      "reason": "沿用现有资产和关系数据结构，增加有界读取与 H5 布局，未来正常建图调整独立选取名额。"
     }
   },
   "configuration": {
@@ -19,7 +21,10 @@
     "reviewedFiles": [
       "src/modules/asset-graph/jev-selector.ts",
       "src/modules/asset-graph/processor.ts",
-      "src/modules/asset-graph/query.ts"
+      "src/modules/asset-graph/query.ts",
+      "src/modules/asset-graph/topology.ts",
+      "src/modules/content-assets/routes.ts",
+      "src/modules/content-assets/service.ts"
     ]
   },
   "dependencies": [],
@@ -35,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 执行 Jev 高置信直接通过（D≥0.97）及独立名额（直接最多3条、深层最多2条，取并集），其余复判门槛及调用保持一致，最多5条主动关联。",
-    "steps": "沿用已有 PostgreSQL、Manticore 和 Jev 配置，滚动更新 Worker。新增及后续更新触发的建图任务使用新逻辑；已有图谱边继续正常展示。",
-    "recovery": "可回退前一成功 Worker 镜像；无需数据库迁移、配置修改或历史回填。"
+    "impact": "Worker 直接选择最多6条、深层最多2条（候选并集仍最多6条）；API 增加同账号全景与标题读取且保留原局部接口；H5 增加区域渐显、节点尺寸与回放。",
+    "steps": "按既有顺序滚动 Worker、API、H5，保持其他角色及配置。核对健康、鉴权及实际图谱入口。",
+    "recovery": "旧版 H5 继续支持原局部接口，现有推荐数据结构和图谱任务兼容。出现失败核对各角色镜像后向前修复。"
   },
   "smoke": "authenticated"
 }

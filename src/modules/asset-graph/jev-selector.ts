@@ -80,7 +80,7 @@ export function createGraphReviewer(provider: AppConfig['assetGraphReviewProvide
       }
     }
     ranked.sort((a, b) => b.displayPriority - a.displayPriority || a.index - b.index);
-    const direct = new Set(ranked.filter(row => row.displayPriority & 2).slice(0, 3).map(row => row.index));
+    const direct = new Set(ranked.filter(row => row.displayPriority & 2).slice(0, 6).map(row => row.index));
     const deep = new Set(ranked.filter(row => row.displayPriority & 1).slice(0, 2).map(row => row.index));
     return ranked.map(row => ({index: row.index, priority: 2 * Number(direct.has(row.index)) + Number(deep.has(row.index))}))
       .filter(row => row.priority > 0)

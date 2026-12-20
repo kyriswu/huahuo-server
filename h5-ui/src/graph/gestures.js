@@ -51,7 +51,7 @@ export function bindGestures(canvas, view) {
     pointers.set(event.pointerId, p);
     if (pointers.size === 1) {
       start = p;
-      node = hitNode(view.layout, p.x, p.y);
+      node = (view.hitNode ? view.hitNode(p.x,p.y) : hitNode(view.layout,p.x,p.y));
       moved = false;
       view.hover(node);
     } else {
@@ -64,7 +64,7 @@ export function bindGestures(canvas, view) {
     const p = coords(event);
     const last = pointers.get(event.pointerId);
     if (!last) {
-      if (!pointers.size && event.pointerType === 'mouse') view.hover(hitNode(view.layout, p.x, p.y));
+      if (!pointers.size && event.pointerType === 'mouse') view.hover((view.hitNode ? view.hitNode(p.x,p.y) : hitNode(view.layout,p.x,p.y)));
       return;
     }
     const before = pointers.size === 2 ? pair() : null;
@@ -85,7 +85,7 @@ export function bindGestures(canvas, view) {
     if (pointers.size) return;
     view.release();
     if (event.type === 'pointerup' && !moved) {
-      tap = { node, edge: node ? null : hitEdge(view.layout, start.x, start.y) };
+      tap = { node, edge: node ? null : (view.hitEdge ? view.hitEdge(start.x,start.y) : hitEdge(view.layout,start.x,start.y)) };
     }
   }
   canvas.onpointerup = canvas.onpointercancel = canvas.onlostpointercapture = end;

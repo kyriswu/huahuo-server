@@ -35,7 +35,7 @@ const fields = "a.content_asset_id AS \"assetId\",a.title,a.asset_kind AS kind,"
   "to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS \"createdAt\"";
 const eligible = graphEligibleAssetSql('a');
 
-// Merge the at most five outgoing choices with their reverse choices first.
+// Merge the at most six outgoing choices with their reverse choices first.
 // All remaining incoming choices already have their final priority. Seek each
 // requested group independently using the reverse priority index and an ID cursor.
 function neighbors(center: string, limit: number, priorities: readonly DisplayPriority[], after?: 2 | 3) {
@@ -150,12 +150,12 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       nodes = [...selected.values()];
     }
     // The chosen node set is already eligible in this repeatable-read transaction.
-    // Only the (at most five) outbound choices of each displayed asset are read.
+    // Only the (at most six) outbound choices of each displayed asset are read.
     const {rows} = nodes.length < 2 ? {rows: []} : await tx.query<Edge>([
       'WITH selected AS MATERIALIZED (SELECT id FROM unnest($2::uuid[]) s(id))',
       'SELECT least(r.src,r.dst) AS "sourceId",greatest(r.src,r.dst) AS "targetId",bit_or(r.display_priority)::int AS "displayPriority"',
       'FROM selected s CROSS JOIN LATERAL (SELECT src,dst,display_priority FROM asset_graph_recommendations',
-      'WHERE user_id=$1 AND src=s.id LIMIT 5) r',
+      'WHERE user_id=$1 AND src=s.id LIMIT 6) r',
       'JOIN selected d ON d.id=r.dst GROUP BY 1,2 ORDER BY 3 DESC,1,2',
     ].join('\n'), [userId, nodes.map(n => n.assetId)]);
     const covered = new Set<string>(), primary: Edge[] = [], extra: Edge[] = [];
