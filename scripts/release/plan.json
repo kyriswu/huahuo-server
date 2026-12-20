@@ -16,7 +16,7 @@
   "rollout": {
     "mode": "automatic",
     "impact": "增加配置、不可变内容及共享原件表、只读正文视图和兼容字段。API 注册时仅用 PostgreSQL 创建轻量资产，Admin 管理配置，Worker 兼容清理共享原件引用。Scheduler 随数据库版本更新。H5 无业务改动。",
-    "steps": "先执行增量 SQL 并检查表、字段、约束和权限，再按 Worker、Scheduler、API、Admin 顺序更新。首次注册的默认资产由同一个数据库事务发布。",
+    "steps": "核对 0069 的迁移历史，已执行的迁移无需再次执行。验收表、字段、约束、业务角色显式授权和实际运行身份的有效权限，再按 Worker、Scheduler、API、Admin 顺序更新。首次注册的默认资产由同一个数据库事务发布。",
     "recovery": "迁移新增字段有兼容默认值，可保留数据库结构。回退时已创建的默认资产原件仍需要新版 API 提供签名读取，优先向前修复；回退前需核对已产生的默认资产及原件清理任务。"
   },
   "smoke": "authenticated"
