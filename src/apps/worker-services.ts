@@ -26,6 +26,7 @@ import { ProcessingNodeJobs } from '../modules/processing-nodes/jobs.js';
 import { StorageJobs } from '../modules/storage/jobs.js';
 import { storageFor, type StoragePort } from '../modules/storage/port.js';
 import { StorageService } from '../modules/storage/service.js';
+import { cleanExpiredClientLogs } from '../modules/client-logs/cleanup.js';
 import { TemporaryUploadCleaner } from '../modules/storage/temporary-upload-cleaner.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { prepareAudioObject, type AudioPreparationInput } from '../modules/tasks/audio-object.js';
@@ -142,6 +143,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
           logger?.warn({taskId,code:'VIDEO_AUDIO_CLEANUP_DEFERRED'},'Video audio cleanup deferred');
         for (const resourceId of await linkMedia.cleanTemporaryAudio(10))
           logger?.warn({resourceId,code:'LINK_AUDIO_CLEANUP_DEFERRED'},'Link audio cleanup deferred');
+        for (const resourceId of await cleanExpiredClientLogs(pool,storage,config.storageAliyunOss!.bucket,uploads))
+          logger?.warn({resourceId,code:'CLIENT_LOG_CLEANUP_DEFERRED'},'Client log cleanup deferred');
         await releaseFinishedVoiceprintSamples(pool,100);
         for (const failure of (await cleaner.sweep(10)).failures)
           logger?.warn({resourceId:failure.resourceId,code:failure.code},'Temporary upload cleanup deferred');

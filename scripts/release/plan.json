@@ -1,40 +1,26 @@
 {
   "version": 1,
-  "id": "20261221-positioning-v4",
-  "baseRevision": "e4f833a44784992fda72823f6f9a5c338dd68319",
-  "services": [
-    "worker",
-    "admin"
-  ],
+  "id": "20261221-client-logs",
+  "baseRevision": "cbef1304ae3fb47b96a2acc24ecc3b424d6dc65b",
+  "services": ["worker", "scheduler", "api-server", "admin"],
   "database": {
-    "migrations": [],
-    "verifySql": null,
-    "dataChange": {
-      "mode": "none",
-      "reason": "Only Markdown validation, extraction and Admin guidance change. No schema or historical report updates."
-    }
+    "migrations": ["0074_client_logs.sql"],
+    "verifySql": "scripts/release/changes/20261221-client-logs/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/storage.test.ts",
+      "caseName": "temporary uploads: real Redis/PostgreSQL, local OSS test double registers manual client log ZIPs through HTTP, serializes retries, and isolates the upload claim"
+    },
+    "dataChange": { "mode": "none", "reason": "新增空日志表及上传所有权视图，已有后台账号的客服日志授权标记默认为 false。" }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
-  },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": true,
-    "tasks": true,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker accepts the published v4 four-section format. Admin updates template instructions. Existing JSON fields and stored report reads are unchanged. API, Scheduler and H5 retain their images.",
-    "steps": "Verify the successful baseline, role images and published v4 template. Validate candidate configuration and runtime. Roll Worker then Admin. Retry the authorized test account task and verify succeeded, Markdown and structured fields via GET.",
-    "recovery": "Preserve reports and tasks. The previous parser rejects v4, so pause new positioning generation and coordinate a matching template revision before rolling back the Worker."
+    "impact": "沿用 OSS 与临时回执配置。普通资产认领和播放沿用原语义；未指定来源的临时 ZIP 保留给日志登记，普通 ZIP 资产可通过 home 或 chat 指定来源。现有 App 没有临时 ZIP 预览调用。四个数据库角色更新迁移版本。",
+    "steps": "执行 0074 并核对表、索引和权限。依次更新 Worker、Scheduler、API、Admin 后再接入 App 的手动上传入口。",
+    "recovery": "保留已应用的迁移及 OSS 原包。若需暂停日志业务，停用客户端新入口；保留支持日志所有权的清理 Worker，对已登记包继续执行保留期。"
   },
   "smoke": "health"
 }

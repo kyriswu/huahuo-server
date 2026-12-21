@@ -27,6 +27,7 @@ export interface TemporaryUpload extends TemporaryUploadInput {
   status: 'initiated' | 'completed' | 'cancelled';
   remoteUploadId?: string;
   completionStartedAt?: number;
+  completedAt?: number;
   object?: ObjectMetadata;
   /** Internal digests only. The caller's idempotency key is never stored. */
   idempotencyHash: string;
