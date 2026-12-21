@@ -28,9 +28,10 @@ const nodeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in float radius;layout(location=2) in float cell;
 ${cameraGL}
 uniform float density;
+uniform float detailScale;
 uniform float pinned;
 uniform float radiusScale;
-uniform vec3 emphasisRadii;
+uniform vec4 emphasisRadii;
 uniform float crowding;
 out float opacity;
 out float warmth;
@@ -41,19 +42,27 @@ void main(){
   float id = float(gl_VertexID);
   gl_Position = project(position);
   float visible = id == pinned ? 1.0 : fade(cell);
+  // 比可点层更细的真实资产只画银色微点，随像素间距淡入，放大后平滑交接。
+  float detail = smoothstep(3.0, 8.8, cell * detailScale) * (1.0 - smoothstep(.19, .4, scale));
+  float front = sqrt(visible);
+  float weight = smoothstep(1.8, 2.9, radius);
   // cell 表示该点所在的层级。密集区域的光晕随点间距平滑收敛。
   float room = smoothstep(1.5, 8.0, cell * zoomDetail);
   float hub = step(emphasisRadii.z, radius);
   float warm = step(emphasisRadii.y, radius);
   float isolated = step(radius, emphasisRadii.x);
   float packing = crowding * (1.0 - smoothstep(.16, .56, scale));
-  warmth = mix(.52 * warm, 1.0, hub) * mix(1.0, room, packing);
-  lightness = .87 + .11 * smoothstep(1.0, 3.2, cell * zoomDetail) - .21 * isolated;
-  opacity = sqrt(visible) * (selected < 0.0 ? 1.0 : .24);
+  warmth = mix(.52 * warm, 1.0, hub) * mix(1.0, room, packing) * front;
+  lightness = .96 + .04 * smoothstep(1.0, 3.2, cell * zoomDetail) - .13 * isolated;
+  opacity = mix((.51 + .49 * weight) * detail, 1.0, front) * (selected < 0.0 ? 1.0 : .24);
   float base = radius * radiusScale;
-  float fine = min(base, 1.03 + .12 * room + .20 * warm);
-  coreRadius = mix(base * .78, fine, packing) + warmth * mix(.44, 1.06, packing);
-  float reach = warmth * min(13.0, 4.5 * coreRadius);
+  float fine = min(base, 1.06 + .26 * room + .22 * warm);
+  // 用这批资产实际的关联数范围拉开重点亮度。
+  float importance = smoothstep(mix(emphasisRadii.z, emphasisRadii.w, .68), emphasisRadii.w, radius);
+  coreRadius = mix(base * .78, fine, packing) + warmth * mix(.44, .40 + 1.32 * importance, packing);
+  float fineRadius = (.66 + .48 * weight) * mix(.6, 1.0, detailScale / scale);
+  coreRadius = mix(fineRadius, coreRadius, front);
+  float reach = mix(3.1 * packing, min(22.0, 7.0 * coreRadius), warmth);
   extent = coreRadius + reach + .5 / density;
   gl_PointSize = density * 2.0 * extent;
 }`;
@@ -68,16 +77,16 @@ out vec4 color;
 void main(){
   float d = length(gl_PointCoord - vec2(.5)) * 2.0 * extent;
   float edge = d - coreRadius;
-  float aa = max(fwidth(d), .02);
+  float aa = max(fwidth(d), .02) * 1.32;
   float core = 1.0 - smoothstep(-.5 * aa, .5 * aa, edge);
-  vec3 silver = lightness * vec3(1.0, .98, .95);
+  vec3 silver = lightness * vec3(1.0, .975, .94);
   vec3 amber = mix(vec3(1.0,.97,.90), vec3(1.0,.66,.28), smoothstep(.48,.98,d/coreRadius));
   vec3 ink = mix(silver, amber, min(1.0, warmth * 1.45));
   float falloff = clamp(edge / (extent - coreRadius), 0.0, 1.0);
-  float glow = .46 * warmth * pow(1.0 - falloff, 3.8);
+  float glow = mix(.09, .44, warmth) * pow(1.0 - falloff, 3.25);
   float alpha = core + glow * (1.0 - core);
   if (alpha <= 0.0) discard;
-  color = vec4(mix(vec3(1.0,.54,.19), ink, core / alpha), alpha * opacity);
+  color = vec4(mix(vec3(1.0,.61,.24), ink, core / alpha), alpha * opacity);
 }`;
 const edgeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in vec2 endpoints;layout(location=2) in float cell;
@@ -102,6 +111,7 @@ export function prepareLayout(topology, ready, unavailable) {
   let cancelled=false,worker,links;
   void loadLayout(topology).then(cached=>{
     if(cancelled)return;
+    if (cached?.moves) topology.moves = cached.moves;
     worker=new Worker(new URL('./layout-worker.js',import.meta.url),{type:'module'});
     worker.onmessage=({data})=>{
       if(cancelled)return;
@@ -141,16 +151,18 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
   const points=gl.createBuffer(),pointIndices=gl.createBuffer();
   const edgeBuffer=gl.createBuffer();
   const {ids,ends,priorities}=topology,count=ids.length,edgeCount=priorities.length;
-  let xy,offsets,links,regions,levels;
+  let xy,sourceXY,offsets,links,regions,levels;
   const emphasis=nodeEmphasis(count, edgeCount * 2);
+  const brightRadius = baseRadius(emphasis.bright);
+  let peakRadius;
   const degree=i=>offsets[i+1]-offsets[i];
   const hidden=new Set();
   let width=0,height=0,density=1,cx=0,cy=0,scale=1,minScale=.001,fitted=true;
   let selected=null,hovered=null,frame=null,motionTimer=null,moving=false,disposed=false;
   let labelStarts=new Map();
   const started=performance.now();let firstPaint=true;
-  let renderedIds=[],renderedEdges=[],edgeVertexCount=0,region=null;
-  let dragged=false,zoomDetail=0;
+  let renderedIds=[],renderedEdges=[],pointCount=0,edgeVertexCount=0,region=null;
+  let dragged=false,zoomDetail=0,detailScale=0,spacing=0;
   const labelWidths=new Map();
 
   function schedule(){if(!disposed&&!doc.hidden&&xy&&width&&height&&frame===null)frame=globalThis.requestAnimationFrame(draw);}
@@ -173,6 +185,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     if(!count)return {x:0,y:0,fit:1};
     let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
     for(let i=0;i<count;i++){const x=xy[i*2],y=xy[i*2+1];l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);}
+    spacing = Math.sqrt(Math.PI * (r - l) * (b - t) / (4 * count));
     return {x:(l+r)/2,y:(t+b)/2,fit:clamp(Math.min((width-30)/Math.max(1,r-l),(height-30)/Math.max(1,b-t)),.0001,1.45)};
   }
   function scaleChanged(show=false){events.zoom(Math.log(scale/minScale)/Math.log(maxScale/minScale)*100,Math.round(scale*100),show);schedule();}
@@ -184,18 +197,25 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
   function setPositions(layout){
     if(disposed)return;
     const first=!xy;
+    const display = layout.display ?? layout.xy;
+    if (topology.moves) {
+      for (const [id, point] of topology.moves) display.set(point, id * 2);
+    }
     // Keep a search result or selected node under the same screen location
     // when a cold preview is replaced by the final coordinates.
     if(!first&&!fitted&&selected!==null){
-      cx+=layout.xy[selected*2]-xy[selected*2];
-      cy+=layout.xy[selected*2+1]-xy[selected*2+1];
+      cx+=display[selected*2]-xy[selected*2];
+      cy+=display[selected*2+1]-xy[selected*2+1];
     }
-    ({xy,levels,offsets,links}=layout);
+    ({xy:sourceXY,levels,offsets,links}=layout);
+    xy = display;
     const packed=new Float32Array(count*4);
+    peakRadius = brightRadius + .01;
     for(let i=0;i<count;i++){
       packed[i*4]=xy[i*2];
       packed[i*4+1]=xy[i*2+1];
       packed[i*4+2]=baseRadius(degree(i));
+      peakRadius = Math.max(peakRadius, packed[i*4+2]);
       packed[i*4+3]=2**levels[i];
     }
     gl.bindBuffer(gl.ARRAY_BUFFER,points);gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW);
@@ -229,19 +249,32 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
   function updateRegion(){
     zoomDetail=detailZoom(count,width,height,scale);
     const level=firstLevel(zoomDetail);
+    // 只收敛背景微点的密度。平均点距不足约 5px 时逐步减少细节。
+    detailScale = scale * clamp(spacing * scale / 5.4, .4, 1);
+    const detailLevel = scale < .4 ? firstLevel(detailScale / 3) : level;
     const halfWidth=(width/2+40)/scale,halfHeight=(height/2+40)/scale;
-    if(region&&region.level===level&&cx-halfWidth>=region.left&&cx+halfWidth<=region.right&&
+    if(region&&region.level===level&&region.detailLevel===detailLevel&&cx-halfWidth>=region.left&&cx+halfWidth<=region.right&&
         cy-halfHeight>=region.top&&cy+halfHeight<=region.bottom)return;
     // Keep a small margin so most gesture frames change only GPU uniforms.
     region={
-      level,left:cx-halfWidth*1.25,right:cx+halfWidth*1.25,
+      level,detailLevel,left:cx-halfWidth*1.25,right:cx+halfWidth*1.25,
       top:cy-halfHeight*1.25,bottom:cy+halfHeight*1.25,
     };
     renderedIds=regions.query(region,level,hidden);
     if(selected!==null&&!hidden.has(selected)&&!renderedIds.includes(selected))renderedIds.unshift(selected);
+    // 背景点不参与命中、标签和选边。已固定的选中点只绘制一次。
+    const background = regions.query(region, detailLevel, hidden, level - 1);
+    if (selected !== null && levels[selected] < level) {
+      const index = background.indexOf(selected);
+      if (index !== -1) background.splice(index, 1);
+    }
+    pointCount = background.length + renderedIds.length;
+    const indices = new Uint32Array(pointCount);
+    indices.set(background);
+    indices.set(renderedIds, background.length);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,pointIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(renderedIds),gl.DYNAMIC_DRAW);
-    renderedEdges=regionEdges(renderedIds,topology,{offsets,links,levels,xy},level,width*height,selected);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.DYNAMIC_DRAW);
+    renderedEdges=regionEdges(renderedIds,topology,{offsets,links,levels,xy:sourceXY},level,width*height,selected);
     edgeVertexCount=updateEdges(renderedEdges);
   }
   function edgeLevel(e,a,b){
@@ -290,10 +323,11 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
     uniforms(ep);gl.uniform1f(gl.getUniformLocation(ep,'hasSelection'),Number((hovered??selected)!==null));
     // WebGL 的线宽为一个设备像素，按屏幕密度补偿覆盖率。
-    gl.uniform1f(gl.getUniformLocation(ep,'edgeOpacity'), Math.min(1, emphasis.edgeOpacity * density * .8));
+    gl.uniform1f(gl.getUniformLocation(ep,'edgeOpacity'), Math.min(1, emphasis.edgeOpacity * density * .92));
     paintEdges();
     uniforms(np);gl.uniform1f(gl.getUniformLocation(np,'density'),density);
-    gl.uniform3f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(0), baseRadius(emphasis.warm), baseRadius(emphasis.bright));
+    gl.uniform1f(gl.getUniformLocation(np,'detailScale'),detailScale);
+    gl.uniform4f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(0), baseRadius(emphasis.warm), brightRadius, peakRadius);
     gl.uniform1f(gl.getUniformLocation(np,'crowding'), emphasis.density);
     gl.uniform1f(gl.getUniformLocation(np,'radiusScale'),radiusScale());
     gl.uniform1f(gl.getUniformLocation(np,'pinned'),selected??-1);
@@ -302,7 +336,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,1,gl.FLOAT,false,16,8);
     gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.FLOAT,false,16,12);
     gl.disableVertexAttribArray(3);
-    gl.drawElements(gl.POINTS,renderedIds.length,gl.UNSIGNED_INT,0);
+    gl.drawElements(gl.POINTS,pointCount,gl.UNSIGNED_INT,0);
     ctx.clearRect(0,0,width,height);
     const highlighted=hovered??selected;
     if (highlighted !== null && !hidden.has(highlighted)) paintSelection(highlighted);
@@ -371,12 +405,16 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
       if(point&&xy){
         const i=point.id;
         regions.move(i,dx/scale,dy/scale);
+        if (xy !== sourceXY || topology.moves) {
+          topology.moves ??= new Map();
+          topology.moves.set(i, [xy[i*2], xy[i*2+1]]);
+        }
         gl.bindBuffer(gl.ARRAY_BUFFER,points);gl.bufferSubData(gl.ARRAY_BUFFER,i*16,xy.subarray(i*2,i*2+2));
         region=null;dragged=true;
       }
       else{cx-=dx/scale;cy-=dy/scale;}
       fitted=false;motion();
-    },release(){hovered=null;if(dragged&&topology.layout){dragged=false;void saveLayout(topology,xy,levels);}schedule();},zoom,tap:events.tap});
+    },release(){hovered=null;if(dragged&&topology.layout){dragged=false;void saveLayout(topology,sourceXY,levels);}schedule();},zoom,tap:events.tap});
   const observer=new globalThis.ResizeObserver(resize);observer.observe(canvas);resize();
   const onVisibilityChange=()=>{if(doc.hidden&&frame!==null){globalThis.cancelAnimationFrame(frame);frame=null;}else schedule();};
   doc.addEventListener('visibilitychange',onVisibilityChange);

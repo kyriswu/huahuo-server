@@ -1,4 +1,4 @@
-import { matchingPositions } from './topology.js';
+import { matchingMoves, matchingPositions } from './topology.js';
 
 // Non-authoritative numeric tags for aligning positions. A collision could
 // only move a point. Real IDs, degrees and edges always come from the API.
@@ -15,18 +15,27 @@ function tag(id) {
 export function restorePositions({ key, owner, ids }, row) {
   if (!key || row?.version !== 8 || !(row.xy instanceof Float32Array) || !row.xy.every(Number.isFinite)) return null;
   if (row.owner !== (owner ? tag(owner) : null)) return null;
+  const moves = row.moves;
+  if (moves !== undefined) {
+    if (!(moves instanceof Map)) return null;
+    for (const [i, point] of moves) {
+      if (!Number.isInteger(i) || i < 0 || i * 2 >= row.xy.length ||
+          !Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)) return null;
+    }
+  }
   if (row.key === key && row.xy.length === ids.length * 2 &&
       row.levels instanceof Uint8Array && row.levels.length === ids.length &&
       row.levels.every(level=>level>=4 && level<=20)) {
-    return { xy: row.xy, levels: row.levels };
+    return { xy: row.xy, levels: row.levels, moves };
   }
   if (!owner || !(row.tags instanceof Float64Array) ||
       row.xy.length !== row.tags.length * 2) return null;
   // A large import needs a new layout. A handful of surviving anchors from
   // a much smaller graph would otherwise crowd the middle.
   if (row.tags.length < ids.length * .9) return null;
-  const xy = matchingPositions(Float64Array.from(ids, tag), row.tags, row.xy);
-  return xy ? { xy } : null;
+  const tags = Float64Array.from(ids, tag);
+  const xy = matchingPositions(tags, row.tags, row.xy);
+  return xy ? { xy, moves: matchingMoves(tags, row.tags, moves) } : null;
 }
 
 function database() {
@@ -53,8 +62,8 @@ export async function loadLayout(topology) {
   } catch {return null;}
   finally {db?.close();}
 }
-export function layoutRecord({ key, owner, ids }, xy, levels) {
-  return { version: 8, key, xy, levels, owner: owner ? tag(owner) : null,
+export function layoutRecord({ key, owner, ids, moves }, xy, levels) {
+  return { version: 8, key, xy, levels, moves, owner: owner ? tag(owner) : null,
     tags: owner ? Float64Array.from(ids, tag) : null };
 }
 export async function saveLayout(topology,xy,levels) {

@@ -6,6 +6,63 @@ import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
 import { createMockFixture, graphPage } from '../src/graph/mock-data.js';
 import { buildGraph } from '../src/graph/model.js';
 import { createOverviewLayout } from '../src/graph/layout.js';
+import { overviewDisplay } from '../src/graph/overview-display.js';
+
+it('密集全景按实际点群整理外缘，保留原始布局，并能从缓存坐标复现', () => {
+  const small = new Float32Array([3, 4, 1, 9]);
+  expect(overviewDisplay(small)).toBe(small);
+  for (const count of [1000, 2000, 3000, 5000]) {
+    const {xy} = computeLayout(count, new Uint32Array());
+    // 模拟边缘参差、中心偏密的点群。
+    for (let i = 0; i < xy.length; i += 2) {
+      const factor = Math.hypot(xy[i], xy[i + 1]) / (49 * Math.sqrt(count));
+      xy[i] *= factor;
+      xy[i + 1] *= factor * .86;
+    }
+    const original = xy.slice();
+    const display = overviewDisplay(xy);
+    expect(display).toHaveLength(xy.length);
+    expect(display.every(Number.isFinite)).toBe(true);
+    expect(xy).toEqual(original);
+    expect(overviewDisplay(original)).toEqual(display);
+    const rim = new Float32Array(36);
+    for (let i = 0; i < display.length; i += 2) {
+      const x = display[i], y = display[i + 1];
+      const sector = Math.floor((Math.atan2(y, x) + Math.PI) * 18 / Math.PI) % 36;
+      rim[sector] = Math.max(rim[sector], Math.hypot(x, y));
+    }
+    expect(Math.min(...rim) / Math.max(...rim)).toBeGreaterThan(.89);
+  }
+});
+
+it('背景微点与可选节点分开查询，放大后不重复显示或带回已隐藏的资产', () => {
+  const xy = new Float32Array([1,1, 2,2, 3,3, 4,4, 5,5]);
+  const index = createRegionIndex(xy, new Uint8Array([10,9,8,7,6]));
+  const box = {left:0, right:8, top:0, bottom:8};
+  const hidden = new Set([3]);
+  expect(index.query(box,9,hidden)).toEqual([0,1]);
+  expect(index.query(box,6,hidden,8)).toEqual([2,4]);
+  expect(index.query(box,8,hidden)).toEqual([0,1,2]);
+  expect(index.query(box,6,hidden,7)).toEqual([4]);
+});
+
+it('拖动后的显示坐标跨刷新保留，资产重排后仍对应同一份资产', () => {
+  const xy = new Float32Array([0,0, 12,20, 32,18]);
+  const levels = new Uint8Array([8,7,6]);
+  const previous = {
+    key:'old', owner:'a', ids:['x','y','z'], layout:{xy,levels},
+    moves:new Map([[0,[8,9]], [2,[-2,6]]]),
+  };
+  const row = globalThis.structuredClone(layoutRecord(previous,xy,levels));
+  expect(restorePositions(previous,row)).toEqual({xy,levels,moves:previous.moves});
+  const current = {key:'new', owner:'a', ids:['w','z','y']};
+  reuseGraphLayout(current,previous);
+  expect(current.moves).toEqual(new Map([[1,[-2,6]]]));
+  expect(restorePositions(current,row).moves).toEqual(current.moves);
+  expect(restorePositions({...current,owner:'b'},row)).toBeNull();
+  row.moves.set(2,[0,NaN]);
+  expect(restorePositions(previous,row)).toBeNull();
+});
 
 it('密集概览的外缘围成一圈，载入保存的布局时保留原坐标', async () => {
   const page = await graphPage(createMockFixture('small'), new globalThis.URLSearchParams()).json();
