@@ -123,7 +123,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     await expect(runDatabaseAssertions(applicationRole, sql)).resolves.toBe(checks);
   });
   it('checks dedicated CPU pool grants for the ordinary local runtime roles', async () => {
-    const sql = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
+    const sql = await readFile('scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql', 'utf8');
     const count = await runDatabaseAssertions(migrator, sql);
     for (const role of ['API', 'ADMIN', 'WORKER', 'SCHEDULER']) {
       const databaseUrl = process.env[`TEST_DATABASE_${role}_URL`];
@@ -593,7 +593,7 @@ describe('release database gates on real isolated PostgreSQL', () => {
     expect(label('run')).toBe(ownedRun);
     expect(label('purpose')).toBe('integration');
     expect(label('owner')).toBe(await realpath(process.cwd()));
-    const source = await readFile('scripts/release/changes/20261217-docling-five-nodes/verify-db.sql', 'utf8');
+    const source = await readFile('scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql', 'utf8');
     const sql = source.trim().replace(/;$/, '');
     const appConfigs = (await readFile('scripts/release/changes/20261207-app-configs/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
     const recorderCodes = (await readFile('scripts/release/changes/20261210-independent-membership-redemption/verify-db.sql', 'utf8')).trim().replace(/;$/, '');
@@ -627,6 +627,11 @@ describe('release database gates on real isolated PostgreSQL', () => {
       GRANT SELECT(document_observed_at), UPDATE(desired_operation) ON ${table} TO huahuo_admin;
       ${checkAs('huahuo_migrator', 'extra control column')}
       REVOKE UPDATE(desired_operation) ON ${table} FROM huahuo_admin;
+      REVOKE SELECT(document_ready_bindings) ON ${table} FROM huahuo_admin;
+      ${checkAs('huahuo_normal', 'missing physical binding grant')}
+      GRANT SELECT(document_ready_bindings), UPDATE(document_removal_instances) ON ${table} TO huahuo_admin;
+      ${checkAs('huahuo_migrator', 'extra targeted removal grant')}
+      REVOKE UPDATE(document_removal_instances) ON ${table} FROM huahuo_admin;
       GRANT UPDATE(max_concurrency) ON ${table} TO PUBLIC;
       ${checkAs('huahuo_normal', 'public control column')}
       REVOKE UPDATE(max_concurrency) ON ${table} FROM PUBLIC;
@@ -658,7 +663,8 @@ describe('release database gates on real isolated PostgreSQL', () => {
       'app configs ordinary runtime|t', 'app configs platform account used as runtime|f',
       'app configs missing explicit grant|f', 'app configs excess runtime grant|f', 'app configs restored grants|t',
       'ordinary runtime|t', 'migration owner|t', 'platform account used as runtime|f',
-      'inherited read cannot replace explicit grant|f', 'extra control column|f', 'public control column|f',
+      'inherited read cannot replace explicit grant|f', 'extra control column|f',
+      'missing physical binding grant|f', 'extra targeted removal grant|f', 'public control column|f',
       'restored explicit grants|t', 'privileged runtime|f', 'runtime inherits platform permissions|f',
       'missing runtime capacity write|f',
       'redemption uses ordinary runtime|t', 'redemption platform account used as runtime|f',
