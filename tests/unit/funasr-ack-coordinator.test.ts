@@ -412,7 +412,10 @@ describe('Docling ACK pool with five Pod identities', () => {
     expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(5);
     f.tasks.active = 0;
     await coordinator.collect();
-    f.advance(300_000);
+    f.advance(59_999);
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize).toHaveBeenCalledTimes(5);
+    f.advance(1);
     await coordinator.collect();
     expect(f.pool.setDesiredSize.mock.calls.map(([size]) => size)).toEqual([1, 2, 3, 4, 5, 0]);
     expect(f.state().documentReadiness).toBeUndefined();

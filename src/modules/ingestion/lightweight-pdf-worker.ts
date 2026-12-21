@@ -20,21 +20,21 @@ async function readPdf(data: Uint8Array) {
   });
   try {
     const pdf = await loading.promise;
-    if (pdf.numPages < 1 || pdf.numPages > 12) return { reason: 'page_limit' } as const;
+    if (pdf.numPages < 1 || pdf.numPages > 12) return { reason: 'page_limit', pageCount: pdf.numPages } as const;
     const pages: string[] = [];
     for (let number = 1; number <= pdf.numPages; number++) {
       const page = await pdf.getPage(number);
-      if (page.rotate !== 0 || (await page.getAnnotations()).length) return { reason: 'pdf_layout' } as const;
+      if (page.rotate !== 0 || (await page.getAnnotations()).length) return { reason: 'pdf_layout', pageCount: pdf.numPages } as const;
       const operators = await page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
       if (operators.fnArray.length > 20_000 || operators.fnArray.some((code, index) => {
         if (textOperators.has(code)) return false;
         const args = operators.argsArray[index];
         return code !== OPS.setFillRGBColor || args?.length !== 1 || args[0] !== '#000000';
       }))
-        return { reason: 'pdf_objects' } as const;
+        return { reason: 'pdf_objects', pageCount: pdf.numPages } as const;
       const { items } = await page.getTextContent({ disableNormalization: true });
       const lines = items.flatMap(item => 'str' in item && item.str.trim() ? [item] : []);
-      if (lines.length === 0 || !lines.some(line => /\p{L}/u.test(line.str))) return { reason: 'pdf_empty' } as const;
+      if (lines.length === 0 || !lines.some(line => /\p{L}/u.test(line.str))) return { reason: 'pdf_empty', pageCount: pdf.numPages } as const;
       const [left, bottom, right, top] = page.view as [number, number, number, number];
       const first = lines[0]!;
       let previousY = top + first.height;
@@ -45,7 +45,7 @@ async function readPdf(data: Uint8Array) {
             Math.abs(x - Number(first.transform[4])) > 4 || previousY - y < first.height * .7 ||
             x < left || x + line.width > right + 1 || y < bottom || y + line.height > top + 1 ||
             /[\u2070-\u209f\u25a1\ufffd\p{Cc}\p{Co}\p{Sm}¹²³|$^]/u.test(line.str) || / {3,}/u.test(line.str))
-          return { reason: 'pdf_layout' } as const;
+          return { reason: 'pdf_layout', pageCount: pdf.numPages } as const;
         previousY = y;
       }
       pages.push(lines.map(line => line.str.trim()).join('\n\n'));

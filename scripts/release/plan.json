@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261221-doc-ack-capacity-reconcile",
-  "baseRevision": "cf5123f24a09730dfab3263fbc9b59918009bae2",
+  "id": "20261221-compute-time-scheduling",
+  "baseRevision": "15544da0edb35e55b1d84368db9ab7a65ad8a21a",
   "services": [
     "worker"
   ],
   "database": {
     "migrations": [],
-    "verifySql": null,
+    "verifySql": "scripts/release/changes/20261221-compute-time-scheduling/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "复用既有 Redis 配置签名、控制锁及任务回执。Worker 启动时只对已排空的 ACK 文档端点安全同步部署容量。"
+      "reason": "文档估时复用现有任务回执和分配快照，GPU 复用已持久化的候选计划和就绪容量，无迁移或回填。"
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 启动时核对 ACK 文档端点的容量签名。容量调整只通过既有 Redis 空闲重配置操作完成，保留共享回执；存在未结算分配或非容量差异时保持协调保护。其它角色的调用协议和运行行为兼容。",
-    "steps": "确认上一轮文档解析及 ASR 测试请求已结算，按原测试发布流程仅滚动 Worker。核对 ACK 端点 4 路配置和既有 Redis 协调状态，确认新 Worker 启动、API 健康及资源回收。",
-    "recovery": "按既有发布流程回退 Worker 镜像。将来变更 ACK 并发时，先排空旧 Worker 和文档分配，同步服务额度及配置后再启动；保留任务去重回执。"
+    "impact": "仅 Worker 使用新估时和扩缩容决策。页数是现有任务回执中的可选字段，旧版可读取；现有任务、候选指纹、数据库结构、运行配置和 HTTP 契约兼容。",
+    "steps": "核对线上成功基准和待处理任务，按原发布流程滚动 Worker 并正常排空旧实例。验证实时并发、GPU 与 ACK 状态、应用健康和新版本调度预测。",
+    "recovery": "使用既有测试发布恢复流程回退 Worker 镜像。保留任务回执、分配及节点配置，由原协调机制继续处理。"
   },
   "smoke": "authenticated"
 }
