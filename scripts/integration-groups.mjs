@@ -13,6 +13,8 @@ const dedicated = new Map([
   ]],
 ]);
 
+export const ciIntegrationGroups = [...dedicated.keys(), 'remaining'];
+
 export function integrationGroup(args) {
   const option = args.find(arg => arg.startsWith('--ci-group'));
   if (!option) return;

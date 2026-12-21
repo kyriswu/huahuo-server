@@ -23,8 +23,11 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      tree: ${{ steps.mode.outputs.tree }}
+      integration_run: ${{ steps.reuse.outputs.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +39,7 @@ jobs:
           CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
-          node --test .github/release-impact/check-ci-scope.test.mjs
+          node --test .github/release-impact/check-ci-scope.test.mjs .github/release-impact/reuse-integration.test.mjs
           node .github/release-impact/check-ci-scope.mjs
       - name: Require a checked base for short push CI
         id: mode
@@ -55,8 +58,15 @@ jobs:
             fi
             if [[ "$prior" != success ]]; then MODE=full; fi
           fi
-          printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
+          printf 'mode=%s\ntree=%s\n' "$MODE" "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           printf 'Server CI scope: %s\n' "$MODE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check integration evidence for the exact test merge
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/test' && steps.mode.outputs.mode == 'full'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.before }}
+        run: node .github/release-impact/reuse-integration.mjs
 
   code-checks:
     name: Server code checks
@@ -180,7 +190,7 @@ jobs:
   integration:
     name: PostgreSQL and Redis integration (${{ matrix.group }})
     needs: scope
-    if: needs.scope.outputs.mode == 'full'
+    if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.integration_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -192,6 +202,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: ${{ format('Integration checkout · {0} · {1}', github.event.pull_request.base.sha || github.event.before || 'manual', needs.scope.outputs.tree) }}
+        env:
+          EXPECTED_TREE: ${{ needs.scope.outputs.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '26.11.0'
@@ -227,10 +243,16 @@ jobs:
           MODE: ${{ needs.scope.outputs.mode }}
           CODE_CHECKS_RESULT: ${{ needs.code-checks.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
+          INTEGRATION_RUN: ${{ needs.scope.outputs.integration_run }}
         run: |
           case "$SCOPE_RESULT:$MODE:$CODE_CHECKS_RESULT:$INTEGRATION_RESULT" in
             success:full:success:success|success:release:success:skipped|success:docs:success:skipped)
               exit 0 ;;
+            success:full:success:skipped)
+              if [[ "$INTEGRATION_RUN" =~ ^[1-9][0-9]*$ ]]; then
+                printf 'Reused verified PR integration run %s for this merged tree.\n' "$INTEGRATION_RUN"
+                exit 0
+              fi ;;
           esac
           printf '::error::CI scope %s (%s). Code checks: %s. Integration: %s.\n' \
             "$MODE" "$SCOPE_RESULT" "$CODE_CHECKS_RESULT" "$INTEGRATION_RESULT"
