@@ -1,17 +1,17 @@
 {
   "version": 1,
-  "id": "20261221-h5-related-assets",
-  "baseRevision": "89608bc145479cd19d6fa3810982152d0d706ea7",
+  "id": "20261221-positioning-v4",
+  "baseRevision": "e4f833a44784992fda72823f6f9a5c338dd68319",
   "services": [
-    "api-server",
-    "h5"
+    "worker",
+    "admin"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261221-h5-related-assets/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "关联总数只读查询复用现有双向索引及资产可见性条件，无存量数据修改。"
+      "reason": "Only Markdown validation, extraction and Admin guidance change. No schema or historical report updates."
     }
   },
   "configuration": {
@@ -32,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "知识图谱全景和关联页 H5 视觉交互更新；API 首屏增加可选关联总数，保留既有字段、分页、筛选及权限。",
-    "steps": "验证现有关联表的双向索引和查询权限，先滚动 API，再滚动 H5，验收两个公网入口。",
-    "recovery": "根据实际镜像回执恢复受影响角色；旧 H5 忽略新增字段，新 H5 兼容旧 API 缺少总数字段。"
+    "impact": "Worker accepts the published v4 four-section format. Admin updates template instructions. Existing JSON fields and stored report reads are unchanged. API, Scheduler and H5 retain their images.",
+    "steps": "Verify the successful baseline, role images and published v4 template. Validate candidate configuration and runtime. Roll Worker then Admin. Retry the authorized test account task and verify succeeded, Markdown and structured fields via GET.",
+    "recovery": "Preserve reports and tasks. The previous parser rejects v4, so pause new positioning generation and coordinate a matching template revision before rolling back the Worker."
   },
   "smoke": "health"
 }

@@ -29,9 +29,9 @@ let publisher: QueuePublisher;
 let schedulerPool: ReturnType<typeof poolFor>;
 const calls: { prompt: string; stream: boolean; input: Snapshot; session?: string }[] = [];
 const reportText = [
-  '# 基础定位报告', '分享装修经验。', '## 你的内容适合谁听', '装修业主',
-  '## 你可以持续讲什么', '施工准备', '## 建议从哪里讲起', '开工准备：准备清单',
-  '## 还想问你一句', '最常见的问题是什么？',
+  '## 你的基础资料', '- 产品或服务：室内设计、旧房改造', '## 建议的目标受众', '装修业主',
+  '## 可以持续讲什么', '- 施工准备', '- 预算规划', '- 现场保护', '## 第一条，可以这样讲',
+  '开工准备', '今天我们一起看开工前的准备清单。',
 ].join('\n');
 let responseText = reportText;
 let responseStatus = 200;
@@ -277,11 +277,11 @@ it('stores the original Markdown and reads the same report across sessions witho
   const user = await account(), otherDevice = await account(user.scope.userId);
   const service = new BasicPositioning(apiPool, secret);
   const count = calls.length;
-  const prompt = '用五个固定标题输出 Markdown《基础定位报告》，不输出 JSON。';
+  const prompt = '只按四个二级标题输出：你的基础资料、建议的目标受众、可以持续讲什么、第一条，可以这样讲。';
   const markdown = [
-    '', '# 基础定位报告', '专注旧房翻新。', '## 你的内容适合谁听', '**准备装修的业主**',
-    '## 你可以持续讲什么', '1. 进场准备', '2. 预算规划', '## 建议从哪里讲起',
-    '开工第一天：从现场保护讲起。', '## 还想问你一句', '你最常被问到什么？', '',
+    '', '## 你的基础资料', '- 产品或服务：室内设计、旧房改造', '## 建议的目标受众', '**准备装修的业主**',
+    '## 可以持续讲什么', '- 进场准备', '- 预算规划', '- 施工验收', '## 第一条，可以这样讲',
+    '开工第一天：如何保护现场？', '准备装修的朋友，开工前先把这几个地方保护好。', '',
   ].join('\r\n');
   await publish(5, prompt);
   try {
@@ -304,8 +304,8 @@ it('stores the original Markdown and reads the same report across sessions witho
       facts: { industry: null, customerRegions: [{ value: '杭州', sourceAnswerIds: ['a1'] }],
         intendedAudiences: [{ value: '业主', sourceAnswerIds: ['a3'] }], servedAudiences: [] },
       recommendations: { targetAudiences: [{ value: '准备装修的业主' }],
-        contentDirections: [{ value: '进场准备' }, { value: '预算规划' }],
-        firstTopic: { title: '开工第一天', angle: '从现场保护讲起。' } },
+        contentDirections: [{ value: '进场准备' }, { value: '预算规划' }, { value: '施工验收' }],
+        firstTopic: { title: '开工第一天：如何保护现场？', angle: '准备装修的朋友，开工前先把这几个地方保护好。' } },
     });
     expect((await service.readProfile(user.scope, r => r.markdown))?.data).toBe(markdown);
     const { rows } = await root.query(`SELECT a.prompt_version, a.answers_snapshot, t.*,
@@ -316,7 +316,7 @@ it('stores the original Markdown and reads the same report across sessions witho
       basic_positioning_markdown: markdown, basic_positioning_source_analysis_id: report.analysisId,
       basic_positioning_version: '1', basic_positioning_result_schema_version: 'v1' });
     expect(rows[0].basic_positioning_profile).toEqual({ facts: report.facts, recommendations: report.recommendations });
-    responseText = '# 基础定位报告\n不完整的输出';
+    responseText = '## 你的基础资料\n不完整的输出';
     await deliver((await submit(user, '南京')).json().data.taskId, 'failed');
     expect((await user.get()).json().data).toMatchObject({
       report, latestTask: { error: { code: 'POSITIONING_RESULT_INVALID' } },

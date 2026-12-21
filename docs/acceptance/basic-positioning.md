@@ -2,6 +2,16 @@
 
 [题目列表完整响应 data](basic-positioning-questionnaire.json) · [路由](../../src/modules/basic-positioning/routes.ts) · [题库与迁移 0034](../../migrations/0034_basic_positioning_question_list.sql)
 
+## 模板 v4 格式修复（2026-12-21）
+
+测试环境已发布的模板 v4 要求四个二级标题，旧解析器仍要求五段，导致 `POSITIONING_RESULT_INVALID`。本次对齐四段标题和顺序，首条选题按换行提取标题及开场，标题中的冒号保留。JSON 字段及结构版本 v1 不变，历史报告按保存内容读取。Admin 同步格式说明，无数据库、配置或依赖变更。
+
+开发目录的 CodeGraph 已核对 API 路由、提交、Worker 解析和报告读取。独立发布工作树的 CodeGraph CLI 不可用，已复核当前源码调用链。候选同步已完成测试发布的图谱版本 `e4f833a4`（Actions 50790889968），以该成功基准仅更新 Worker 和 Admin。合并只在发布清单冲突，图谱功能及验收文件保留，清单改为本次实际增量。
+
+本地 Node 26.11.0 的 11 项专项单元、6 项基础定位集成、类型检查、相关 Lint 和完整构建通过。同步最新 test 后全量单元及契约 1,889 项通过。集成测试使用真实隔离 PostgreSQL、Redis、BullMQ，Agent 为 HTTP 替身，包含跨会话读取、格式错误保留旧报告和任务重试。首次全量测试因沙箱禁止监听回环端口报 EPERM，授权本机测试端口后通过。Apifox 现有查询条目的四段说明、字段及示例已同步回读。
+
+App 参照目录 `/Users/edy/code/huahuo-ai` 为干净的 `535fcb2`，未检出基础定位接口或页面。用户提供的页面截图可用于核对受众、三个内容方向、首条选题与开场的展示需求，不能代替实际 App 解析及真机渲染验收。测试账号真实 Agent 联调与页面验收尚待发布后执行。
+
 ## App 调用顺序
 
 登录后使用账号级接口，用户和工作区 ID 不放进请求体。开始或重新定位时，App 每次从第一题开始。用户点击「有业务」或「没业务」选择分支，服务端不根据自述判断。未提交的答案只保存在当前答题页面的内存中，退出或闪退后丢弃。重新填写不影响已有报告。
@@ -60,19 +70,19 @@
 
 展示 `data.report.markdown`。该字段保留 Agent 返回的完整 Markdown 字符串，包括首尾空白和换行。请按不可信文本渲染，禁用原始 HTML、危险链接和外部资源自动加载。有报告时必返原文。报告结构版本 `resultSchemaVersion` 仍为 `v1`，与题库和提示词版本独立。
 
-Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 JSON 文本传给 Agent。一次调用生成整份报告，原文和结构化字段保存在同一行数字孪生资料中。模板需依次输出一级标题「基础定位报告」及核心判断，再输出四个二级标题「你的内容适合谁听」「你可以持续讲什么」「建议从哪里讲起」「还想问你一句」。每节都需要正文。缺段、错序、空段等错误触发 `POSITIONING_RESULT_INVALID`，不会覆盖旧报告。
+Worker 使用提交时冻结的提示词，按题库顺序把问答快照作为 JSON 文本传给 Agent。一次调用生成整份报告，原文和结构化字段保存在同一行数字孪生资料中。按模板 v4，报告直接从 `## 你的基础资料` 开始，依次包含四个二级标题「你的基础资料」「建议的目标受众」「可以持续讲什么」「第一条，可以这样讲」，每节都需要正文，不加总标题、导语或其他栏目。缺段、错序、空段等错误触发 `POSITIONING_RESULT_INVALID`，不会覆盖旧报告。已保存的历史报告直接读取，不按新格式重新解析。
 
 | 字段 | Markdown 报告的取值 |
 | --- | --- |
 | `facts` | 根据稳定题号映射已提交的答案，保留对应的答案编号。期望服务的客户进入 `intendedAudiences`。行业和已服务人群没有直接问题，分别保留 `null` 和空数组。 |
 | `recommendations.targetAudiences`、`contentDirections` | 提取对应章节的段落或列表项。模板未提供逐句引用，建议的 `sourceAnswerIds` 表示本次整份答卷的来源范围。 |
-| `recommendations.firstTopic` | 从选题章节按换行或冒号区分标题与切入角度。只有标题时保留原文，结构化字段为 `null`。 |
+| `recommendations.firstTopic` | 选题章节第一行进入 `title`，后续开场进入 `angle`。标题中的中英文冒号原样保留。只有标题时保留原文，结构化字段为 `null`。 |
 
 [报告查询示例](https://app.apifox.com/project/8965877/apis/api-547439355)展示 Markdown 和结构化字段。修改固定标题前需要同步调整服务端解析和验收用例。
 
 ## 数字孪生存储
 
-API 和业务只读当前用户的数字孪生。Worker 仅将最新提交的成功报告写入数字孪生，乱序完成的任务只更新完成时间。报告必须包含五段 Markdown，纯 JSON 输出会触发 POSITIONING_RESULT_INVALID。问卷、任务、提示词版本和结果结构版本随分析记录保留。
+API 和业务只读当前用户的数字孪生。Worker 仅将最新提交的成功报告写入数字孪生，乱序完成的任务只更新完成时间。新生成的报告必须包含上述四段 Markdown，纯 JSON 输出会触发 POSITIONING_RESULT_INVALID。问卷、任务、提示词版本和结果结构版本随分析记录保留。
 
 [0048](../../migrations/0048_basic_positioning_twin.sql) 迁入当前报告。[0049](../../migrations/0049_positioning_runtime_columns.sql) 收窄共用账号的整表 INSERT 授权，临时 PostgreSQL 17 复现旧授权冲突后连续两次同步通过。测试环境 3bdc104 完成四个服务更新，5 份当前报告均有原文和来源。
 [0050](../../migrations/0050_basic_positioning_cutover.sql) 核对交接期间新增的报告，解除完成时间和结果副本的绑定。
