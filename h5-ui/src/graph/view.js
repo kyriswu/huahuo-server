@@ -6,6 +6,7 @@ import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout } from './large-canvas.js';
 
 const { document, clearTimeout, setTimeout } = globalThis;
+const numbers = new Intl.NumberFormat('zh-CN');
 
 function text(tag, value) {
   const item = document.createElement(tag);
@@ -136,8 +137,9 @@ export function createAssetGraphView(container, {
 
   const events = {
     stats({ count, links }) {
-      const value = count + ' 份资产 · ' + links + ' 条关系';
-      if (element('stats').textContent !== value) element('stats').textContent = value;
+      element('stats').replaceChildren(
+        '资产 ', text('strong', numbers.format(count)), ' 关联 ', text('strong', numbers.format(links)),
+      );
     },
     zoom(value, scale, showPercent) {
       slider.value = value;
@@ -158,7 +160,7 @@ export function createAssetGraphView(container, {
         if(activeTopology!==largeTopology||!nodeAt(edge.a)||!nodeAt(edge.b))return;
       }
       if (edge) {
-        element('sheet-title').textContent = edge.displayPriority === 1 ? '深层联系' : '直接联系';
+        element('sheet-title').textContent = '关联内容';
         details.replaceChildren();
         if (edge.evidence) details.append(text('p', edge.evidence));
         details.append(...[edge.a, edge.b].map(id => assetRow(nodeAt(id), () => {
@@ -178,6 +180,12 @@ export function createAssetGraphView(container, {
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
     focus.hidden = id === center;
+    // 局部页只能确定当前页的数量，不把它标成总数。
+    const complete = center === null && element('partial').hidden && more.hidden;
+    const count = id !== null && complete ? view?.associationCount(id) : null;
+    const total = element('total');
+    total.hidden = count == null;
+    if (count != null) total.replaceChildren('共 ', text('strong', numbers.format(count)), ' 条');
     percent.hidden = true;
   }
 
@@ -229,9 +237,8 @@ export function createAssetGraphView(container, {
     closeDialog(sheet);
     clearTimeout(tooltipTimer);
     details.replaceChildren();
-    element('scope').textContent = '概览';
+    element('scope').textContent = '';
     element('stats').textContent = '';
-    element('legend').hidden = true;
     element('all').hidden = !local || !onOverview;
     const title = local ? '关联资产' : '知识图谱';
     header.querySelector('h1').textContent = title;
@@ -275,7 +282,6 @@ export function createAssetGraphView(container, {
         metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
         assetIndex=indexes;
         metadataRequest=new globalThis.AbortController();
-        element('legend').hidden=!topology.priorities.includes(1);
         element('partial').hidden=true;more.hidden=true;
         query.placeholder='搜索全部资产标题';
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
@@ -307,8 +313,7 @@ export function createAssetGraphView(container, {
     reset(true, nextCenter !== null);
     nodes = graph.nodes;
     center = nextCenter;
-    element('scope').textContent = nodes[center]?.title ?? '概览';
-    element('legend').hidden = !graph.edges.some(edge => edge.displayPriority === 1 && (center === null || edge.a === center || edge.b === center));
+    element('scope').textContent = nodes[center]?.title ?? '';
     element('partial').hidden = !(page.nodesTruncated || page.edgesTruncated);
     more.hidden = !page.hasMore || !onMore;
     more.textContent = center !== null ? '更多关联' : '下一页';

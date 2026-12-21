@@ -96,6 +96,7 @@ describe('H5 知识图谱', () => {
     const ctx = {
       setTransform: vi.fn(), clearRect: vi.fn(), beginPath: vi.fn(),
       moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), arc: vi.fn(), fill: vi.fn(), setLineDash: vi.fn(),
+      createRadialGradient: () => ({ addColorStop: vi.fn() }), fillRect: vi.fn(),
       measureText: () => ({ width: 40 }), strokeText: vi.fn(), fillText: vi.fn(),
     };
     const canvas = {
