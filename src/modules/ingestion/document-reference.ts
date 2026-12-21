@@ -2,6 +2,7 @@ export interface DocumentParseState {
   phase:'bound'|'intent'|'job'|'cancelling'|'cancelled'|'complete'|'failed'; requestId:string; fingerprint:string;
   jobId?:string; artifactUri?:string; canonicalUri?:string; manifestUri?:string;
   local?:true;
+  pageCount?:number;
   retryFrom?:string;
   startedAt?:number;timedOut?:boolean;terminalError?:string;stopError?:string;
   /** First attempt handling a verified shared-document terminal receipt. */

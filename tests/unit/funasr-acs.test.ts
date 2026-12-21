@@ -187,6 +187,10 @@ describe('ACS FunASR compute', () => {
         { name: 'GPU_NANO_BATCH_SIZE', value: '16' }]),
     }] } } } });
     await expect(new AcsFunAsrCompute(configured(candidates), cluster.request).start(id)).resolves.toBeUndefined();
+    const restarted = new AcsFunAsrCompute(configured(candidates), cluster.request, async () => 2);
+    cluster.pods.push(cluster.pod(cluster.jobs()[1]!, '172.31.140.5'));
+    await restarted.status(id);
+    expect(await restarted.status(id)).toMatchObject({ state: 'ready', slots: 2, candidate: candidates[1] });
     const changed = [candidates[0], { ...candidates[1], inference: { workers: 2, cpuThreads: 4, nanoBatchSize: 8 } }];
     await expect(new AcsFunAsrCompute(configured(changed), cluster.request).start(id))
       .rejects.toThrow('FUNASR_COMPUTE_CONFIGURATION_CHANGED');

@@ -30,7 +30,7 @@ describe('lightweight document preflight', () => {
 
   it('rejects transparent black text even if all other operators are supported', async () => {
     const pdf=samplePdf([para,'/GS0 gs 0 g '+para],'/ExtGState << /GS0 << /Type /ExtGState /ca 0 /CA 0 >> >>');
-    expect(await probeDocument('pdf',source(pdf))).toEqual({reason:'pdf_objects'});
+    expect(await probeDocument('pdf',source(pdf))).toEqual({reason:'pdf_objects',pageCount:2});
   });
 
   it.each([
@@ -42,7 +42,7 @@ describe('lightweight document preflight', () => {
     ['equation', para.replace('A native document', 'A = B'), 'pdf_layout'],
     ['blank page', '', 'pdf_empty'],
   ])('falls back for the entire file when a page has %s', async (_, operators, reason) => {
-    expect(await probeDocument('pdf', source(samplePdf([para, operators])))).toEqual({ reason });
+    expect(await probeDocument('pdf', source(samplePdf([para, operators])))).toEqual({ reason, pageCount: 2 });
   });
 
   it('preserves UTF-8 Markdown and leaves image references for the full parser', async () => {

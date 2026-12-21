@@ -10,7 +10,7 @@ type Format = 'pdf' | 'text';
 export type DocumentProbe =
   | { reason: 'extracted'; pages: string[] }
   | { reason: 'busy' | 'size_limit' | 'content_limit' | 'page_limit' | 'pdf_layout' | 'pdf_objects' | 'pdf_empty' |
-      'pdf_read' | 'storage_read' | 'timeout' | 'text_encoding' | 'embedded_content' | 'office_invalid' | 'office_unknown' };
+      'pdf_read' | 'storage_read' | 'timeout' | 'text_encoding' | 'embedded_content' | 'office_invalid' | 'office_unknown'; pageCount?: number };
 
 const maxBytes = 2 * 1024 * 1024;
 let active = 0;
@@ -147,7 +147,7 @@ export async function probeDocument(format: Format | 'office', open: (signal: Ab
     const separatorBytes = 2 * (pages.length - 1) + 1;
     const canonicalBytes = pages.reduce((bytes, page) => bytes + Buffer.byteLength(page), separatorBytes);
     return canonicalBytes <= DOCUMENT_CANONICAL_MAX_BYTES
-      ? { reason: 'extracted', pages } : { reason: 'content_limit' };
+      ? { reason: 'extracted', pages } : { reason: 'content_limit', pageCount: pages.length };
   } catch {
     return { reason: signal.aborted ? 'timeout' : 'storage_read' };
   } finally {

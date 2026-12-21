@@ -3,7 +3,7 @@ import type { PoolClient as PgPoolClient } from 'pg';
 import {
   AckNodePoolError, type AckNodePool, type AckNodePoolMaxSize, type AckNodePoolSize, type AckNodePoolSnapshot,
 } from '../../integrations/funasr-compute/ack-node-pool.js';
-import type { AckComputeObservation } from './compute-status.js';
+import { ackIdleMs, type AckComputeObservation } from './compute-status.js';
 import type { AckNodePoolState, AckNodePoolStore, AckWorkload } from './ack-pool-store.js';
 
 const operationVisibilityMs = 15_000;
@@ -156,7 +156,7 @@ export class AckNodePoolCoordinator {
           return;
         }
         if (!state.idleSince) await update({ idleSince: new Date(this.now()) });
-        if (this.now() - state.idleSince!.getTime() >= this.config.idleMs) await resize(0);
+        if (this.now() - state.idleSince!.getTime() >= ackIdleMs(this.config.idleMs, totalNodes)) await resize(0);
       };
       await reconcile();
       if (!signal?.aborted) await this.workload.report?.({ pool: observed, coordination: state, counts, observedAt: this.now() });

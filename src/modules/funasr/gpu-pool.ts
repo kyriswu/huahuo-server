@@ -3,11 +3,11 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { FunAsrCompute, FunComputeStatus } from '../../integrations/funasr-compute/index.js';
 import type { AckCpuComputeConfig } from '../../integrations/funasr-compute/config.js';
-import type { FunAsrDevice } from '../../integrations/funasr-compute/types.js';
+import type { AcsFunAsrOptions, AcsGpuCandidate, FunAsrDevice } from '../../integrations/funasr-compute/types.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import { wakeExternalTaskTx } from '../tasks/external-continuation.js';
 import { enqueueIntent, type TaskRow } from '../tasks/model.js';
-import { asrWorkSeconds, gpuShortAudioSeconds, gpuShortTargetSeconds, needsExtraCompute, type WaitingAsrJob } from './gpu-schedule.js';
+import { asrWorkSeconds, deliveryAllowanceSeconds, gpuShortAudioSeconds, gpuShortTargetSeconds, needsExtraCompute, type WaitingAsrJob } from './gpu-schedule.js';
 import type { FunAsrNodePoolStore } from './node-pool-store.js';
 import type { FunAsrJob } from './store.js';
 
@@ -28,8 +28,8 @@ interface AssignedJob {
   gpu_audio_seconds: number | null;
   gpu_accepted_at: Date | null;
 }
-type ReadyAllocation = { row: GpuAllocation; device: FunAsrDevice };
-type Endpoint = { device: FunAsrDevice; baseUrl: string; slots: number; busy: AssignedJob[]; bestEffort: boolean }
+type ReadyAllocation = { row: GpuAllocation; device: FunAsrDevice; candidate?: AcsGpuCandidate };
+type Endpoint = { candidate?: AcsGpuCandidate; device: FunAsrDevice; baseUrl: string; slots: number; busy: AssignedJob[]; bestEffort: boolean }
   & ({ allocation: GpuAllocation; ackKey?: never } | { ackKey: string; allocation?: never });
 type AckCapacity = { store: FunAsrNodePoolStore; settings: AckCpuComputeConfig };
 
@@ -37,7 +37,6 @@ const tickLock = 'funasr-acs-pool-collection';
 const failureBackoffMs = 60_000;
 const standbyScanMs = 60_000;
 const dispatchWindow = 128;
-const deliveryAllowanceSeconds = 60;
 /** Recovered GPU work gets a fresh window. Video work starts waiting when its audio is ready. */
 export const gpuWaitStartSql = 'coalesce(j.gpu_recovered_at,j.chat_audio_ready_at,t.created_at)';
 export function gpuWaitStartedAt(job:Pick<FunAsrJob,'gpu_recovered_at'|'chat_audio_ready_at'>|undefined,createdAt:Date) {
@@ -70,7 +69,7 @@ export class AcsFunAsrPool {
   private lastDemandToken?: string | null;
 
   constructor(private readonly pool: pg.Pool, private readonly compute: FunAsrCompute,
-    private readonly options: { maxPods: number; idleMs: number; waitMs: number; taskTimeoutMs: number; ack?: AckCapacity },
+    private readonly options: { inventory?: AcsFunAsrOptions; maxPods: number; idleMs: number; waitMs: number; taskTimeoutMs: number; ack?: AckCapacity },
     private readonly logger?: FastifyBaseLogger,
     private readonly cache?: Pick<ComputeStatusCache, 'readGpuDemand' | 'publishGpuDemand'>) {}
 
@@ -198,7 +197,7 @@ export class AcsFunAsrPool {
     if (row.gpu_url === status.baseUrl && row.gpu_slots === slots &&
         row.gpu_expires_at?.getTime() === expires?.getTime() && row.gpu_best_effort === bestEffort && row.compute_device === device &&
         (row.pod_ready_at || !status.startup) && row.gpu_ready_at && Date.now() - row.gpu_ready_at.getTime() < 15_000)
-      return { row, device };
+      return { row, device, candidate: status.candidate };
     const { rows: [ready] } = await client.query<GpuAllocation>(`UPDATE funasr_allocations
       SET gpu_url=$2,gpu_slots=$3,gpu_expires_at=$4,gpu_best_effort=$5,compute_device=$6,gpu_ready_at=now(),
         pod_started_at=coalesce(pod_started_at,$7),container_started_at=coalesce(container_started_at,$8),
@@ -207,7 +206,7 @@ export class AcsFunAsrPool {
     [row.id, status.baseUrl, slots, expires, bestEffort, device,
       status.startup?.startedAt ?? null,status.startup?.containerStartedAt ?? null,
       status.startup?.readyAt ?? null,status.startup?.podName ?? null]);
-    return ready ? { row: ready, device } : null;
+    return ready ? { row: ready, device, candidate: status.candidate } : null;
   }
 
   private async retire(client: Pick<pg.Pool, 'query'>, id: string, retry = false, abnormal = false) {
@@ -284,8 +283,8 @@ export class AcsFunAsrPool {
     const idleExpired = (row: GpuAllocation) => row.gpu_idle_since && now - row.gpu_idle_since.getTime() >= this.options.idleMs;
     const waiting = needed || observed.some(({ row }) => idleExpired(row)) ? await this.waiting(tx) : [];
     const assigned = await this.assigned(tx, observed.map(({ row }) => row.id));
-    const endpoints: Endpoint[] = observed.map(({ row, device }) => ({
-      allocation: row, device, baseUrl: row.gpu_url!, slots: row.gpu_slots!,
+    const endpoints: Endpoint[] = observed.map(({ row, device, candidate }) => ({
+      allocation: row, device, candidate, baseUrl: row.gpu_url!, slots: row.gpu_slots!,
       busy: assigned.filter(job => job.allocation_id === row.id), bestEffort: row.gpu_best_effort ?? false,
     }));
     const ack = waiting.length > 0 ? await this.ackEndpoint(tx) : null;
@@ -299,7 +298,7 @@ export class AcsFunAsrPool {
     for (const job of waiting) {
       const [target] = endpoints.filter(endpoint => endpoint.busy.length < endpoint.slots && fits(endpoint, job))
         .sort((a, b) => (job.gpu_recovered_at ? Number(a.bestEffort) - Number(b.bestEffort) : 0)
-          || asrWorkSeconds(job.gpu_audio_seconds, a.device) - asrWorkSeconds(job.gpu_audio_seconds, b.device)
+          || asrWorkSeconds(job.gpu_audio_seconds, a.device, a.candidate) - asrWorkSeconds(job.gpu_audio_seconds, b.device, b.candidate)
           || b.busy.length - a.busy.length || Number(b.bestEffort) - Number(a.bestEffort));
       if (!target) { remaining.push(job); continue; }
       const current = await tx.query(`SELECT 1 FROM tasks t JOIN funasr_jobs j ON j.task_id=t.id
@@ -345,14 +344,16 @@ export class AcsFunAsrPool {
       FROM funasr_allocations WHERE provider='acs' AND state<>'released'`);
     if (totals!.count >= this.options.maxPods || totals!.starting || totals!.cooling) return;
     const slots = endpoints.flatMap(endpoint => {
-      const estimates = endpoint.busy.map(job => asrWorkSeconds(job.gpu_audio_seconds, endpoint.device)
+      const estimates = endpoint.busy.map(job => asrWorkSeconds(job.gpu_audio_seconds, endpoint.device, endpoint.candidate)
         - (job.gpu_accepted_at ? (now - job.gpu_accepted_at.getTime()) / 1000 : 0));
       if (estimates.length > endpoint.slots) estimates.sort((a, b) => b - a);
-      return Array.from({ length: endpoint.slots }, (_, i) => ({ device: endpoint.device, availableIn: estimates[i] ?? Infinity }));
+      const expires = endpoint.allocation?.gpu_expires_at;
+      return Array.from({ length: endpoint.slots }, (_, i) => ({ device: endpoint.device, candidate: endpoint.candidate,
+        expiresIn: expires ? (expires.getTime() - now) / 1000 : undefined, availableIn: estimates[i] ?? Infinity }));
     });
     const projected = slots.map(slot => ({ ...slot, availableIn: slot.availableIn === Infinity ? 0
       : slot.availableIn <= 0 ? 30 : slot.availableIn }));
-    const helps = needsExtraCompute(waiting, projected, slots.every(slot => slot.availableIn <= 0), now);
+    const helps = needsExtraCompute(waiting, projected, slots.every(slot => slot.availableIn <= 0), now, this.options.inventory);
     if (helps || (!totals!.active && !endpoints.some(endpoint => endpoint.ackKey))) {
       await tx.query("INSERT INTO funasr_allocations(id,provider) VALUES($1,'acs')", [randomUUID()]);
       this.logger?.info({ currentPods: totals!.count, waiting: waiting.length }, 'FunASR ACS allocation requested');
