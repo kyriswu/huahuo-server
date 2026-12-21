@@ -102,6 +102,15 @@
   box-shadow: inset 1px 1px 2px #ffcf9f52, -6px -6px 20px #ffb57c0d;
 }
 #atlas #stage { position: relative; flex: 1; min-height: 0; --reserve: 0px; margin-bottom: var(--reserve); }
+#atlas.catalog #stage { --reserve: 0px; }
+#atlas.catalog.local #stage { flex: 0 0 auto; }
+#atlas.catalog.local #related { --list-height: clamp(80px, 100cqh - 280px, 580px); }
+#atlas.catalog.local #catalog { height: auto; }
+#atlas.catalog.local #dock { margin-top: 8px; }
+#atlas #catalog { height: 100%; overflow: auto; overscroll-behavior: contain; padding: 0 18px 20px; }
+#atlas #catalog p { margin: 12px 0; color: var(--muted); font-size: 13px; }
+#atlas #catalog button:not(.row) { margin: auto; color: var(--highlight); }
+#atlas.catalog:not(.local) #selection { position: static; flex: none; margin: 8px auto 16px; transform: none; }
 @container (orientation: portrait) and (min-height: 540px) {
   /* 预留选中面板的位置，切换选中状态时画布不跳动。 */
   #atlas #stage { --reserve: clamp(0px, 100cqh - 100cqw - 158px, 110px); }
@@ -226,6 +235,7 @@
   max-height: 80%; overflow: hidden; padding-bottom: var(--graph-dialog-bottom, 0px);
 }
 #atlas dialog:modal { position: fixed; }
+#atlas dialog:not([open]) { display: none; }
 #atlas dialog[open] { display: flex; flex-direction: column; }
 #atlas dialog::backdrop { background: rgb(0 0 0 / .7); }
 #atlas .sheet-head, #atlas .query { display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px; }

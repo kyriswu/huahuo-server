@@ -72,7 +72,8 @@ export async function renderGraph() {
         if (focusAssetId) return ui.present(page,focusAssetId,saved);
         const nodes = chronologicalNodes(page.nodes);
         // 全图接口按创建时间、资产 ID 升序返回。以全图快照为准，避免首屏之后有新增或删除。
-        const latestAssetId = page.topology?.ids.at(-1) ?? nodes.at(-1)?.assetId;
+        const ids = page.topology?.ids;
+        const latestAssetId = ids?.[ids.length-1] ?? nodes[nodes.length-1]?.assetId;
         ui.present({ ...page, nodes, latestAssetId }, null, saved);
       },
     });

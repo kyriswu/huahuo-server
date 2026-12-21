@@ -7,8 +7,9 @@ import { detailLevels, detailZoom, firstLevel, includeNeighbors, regionEdges, vi
 import { arcPath, clamp, compose, fromTo, identity, lens, matrix, pathDistance,
   crowding, overviewOrientation, rotate, sphereLayout, sphereStyle, surface, turn } from './sphere.js';
 import { createSky } from './sphere-gl.js';
+import { createCanvasSky } from './sphere-canvas.js';
 import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
-import { entrance, flyTo, focusScale, maxFocusScale, returnFlight, enlarge } from './sphere-motion.js';
+import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
 
 const { URL, setTimeout, clearTimeout, performance } = globalThis;
@@ -59,22 +60,23 @@ export function prepareLayout(topology, ready, unavailable, {stable = false} = {
   return ()=>{cancelled=true;worker?.terminate();};
 }
 
-export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels, onUnavailable } = {}) {
+export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels } = {}) {
   const doc = canvas.ownerDocument;
   const gpu = doc.createElement('canvas');
   gpu.style.pointerEvents = 'none';
   gpu.setAttribute('aria-hidden','true');
-  const gl = gpu.getContext('webgl2',{alpha:false,antialias:false});
   const ctx = canvas.getContext('2d');
-  if (!gl || !ctx) return null;
-  let sky;
+  if (!ctx) return null;
+  let sky,gl;
   try {
-    sky = createSky(gl);
+    gl = gpu.getContext('webgl2',{alpha:false,antialias:false});
+    if (gl) sky = createSky(gl);
   } catch (error) {
     if (import.meta.env.DEV) globalThis.console.warn(error);
-    return null;
+    gl = null;
   }
-  canvas.before(gpu);
+  if (gl) canvas.before(gpu);
+  else sky = createCanvasSky(ctx);
   const stage = canvas.parentElement;
   stage.classList.add('sphere');
   const oldLabel = canvas.getAttribute('aria-label');
@@ -154,7 +156,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function animate(flight, flags) {
     lights?.pause();
-    animation = {...flight, ...flags, elapsed:0, lastFrame:null};
+    animation = {...flight, ...flags};
     if (reduced?.matches) {
       applyPose(flight.end);
       finishMotion();
@@ -163,10 +165,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function advance(time) {
     if (!animation) return;
-    // WebView 首次启动 GPU 或从后台恢复时可能长时间没有帧，不能一帧追完镜头进度。
-    animation.elapsed += clamp(time-(animation.lastFrame ?? time),0,50);
-    animation.lastFrame = time;
-    const t = Math.min(1,animation.elapsed/animation.duration);
+    const t = flightProgress(animation,time);
     const next = t===1 ? animation.end : animation.at(t);
     animation.fade = next.fade;
     applyPose(next);
@@ -210,7 +209,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       // 已经选中时，抵消这个点在两次布局间的位移，保留用户当前的旋转和倍率。
       orientation = compose(orientation,fromTo(stars[selected].normal,previous.normal));
     } else if (atHome && !animation && selected === null) orientation = panorama.orientation;
-    sky.setSurface(stars);
+    sky.setSurface?.(stars);
     mapRadius = sphere.radius;
     region = null;
     retarget();
@@ -218,7 +217,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function resize() {
     const box = canvas.getBoundingClientRect();
-    const d = Math.min(3,globalThis.devicePixelRatio || 1);
+    const d = Math.min(gl ? 3 : 2,globalThis.devicePixelRatio || 1);
     const center = stage.getBoundingClientRect().height/2;
     if (disposed || (width === box.width && height === box.height && density === d && centerY === center)) return;
     lights?.pause();
@@ -228,12 +227,12 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (selected !== null) selectionBottom = events.selectionTop();
     density = d;
     base = Math.max(1,Math.min(width*style.radiusRatio,centerY*.922));
-    for (const layer of [canvas,gpu]) {
+    for (const layer of gl ? [canvas,gpu] : [canvas]) {
       layer.width = Math.round(width*d);
       layer.height = Math.round(height*d);
     }
     ctx.setTransform(d,0,0,d,0,0);
-    gl.viewport(0,0,gpu.width,gpu.height);
+    gl?.viewport(0,0,gpu.width,gpu.height);
     region = null;
     retarget();
     schedule();
@@ -466,7 +465,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     radius = base*scale;
     updateRegion();
     // 仅标题渐显或元数据补齐时不重复投影和绘制三维纹理。
-    if (region.orientation !== orientation || region.radius !== radius || region.weight !== weight) {
+    const changed = region.orientation !== orientation || region.radius !== radius || region.weight !== weight;
+    if (changed) {
       region.dense = crowding(count,scale);
       project();
       prepareEdges();
@@ -474,12 +474,12 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       if (selected !== null && !animation?.landing && !animation?.closing) {
         events.indicate(selectionGuide(stars[selected],width,selectionBottom,centerY));
       }
-      paintStars();
       region.orientation = orientation;
       region.radius = radius;
       region.weight = weight;
     }
     ctx.clearRect(0,0,width,height);
+    if (changed || !gl) paintStars();
     paintEdges();
     paintLabels(time);
     if (visible && !animation && !moving && !touching && !reduced?.matches) {
@@ -579,8 +579,16 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   reduced?.addEventListener?.('change',onMotionPreference);
   doc.addEventListener('visibilitychange',onVisibilityChange);
-  const lost = event => { event.preventDefault(); onUnavailable?.(); };
-  gpu.addEventListener('webglcontextlost',lost);
+  function lost() {
+    // 换用同一前景画布继续绘制，保留用户正在看的资产、镜头和数据。
+    gpu.remove();
+    gl = null;
+    sky = createCanvasSky(ctx);
+    region = null;
+    resize();
+    schedule();
+  }
+  if (gl) gpu.addEventListener('webglcontextlost',lost,{once:true});
   events.stats({count,links:edgeCount});
   setPositions(layout);
   if (intro && !reduced?.matches) animate(entrance(panorama),{entering:true});
@@ -640,7 +648,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       gpu.removeEventListener('webglcontextlost',lost);
       clearTimeout(motionTimer);
       if (frame !== null) globalThis.cancelAnimationFrame(frame);
-      sky.destroy();
+      sky.destroy?.();
       gpu.remove();
       stage.classList.remove('sphere');
       ctx.clearRect(0,0,width,height);

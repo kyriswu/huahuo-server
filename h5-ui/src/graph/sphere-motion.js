@@ -7,6 +7,17 @@ function smooth(t) {
   return x*x*(3-2*x);
 }
 
+// GPU 首次绘制和后台恢复可能隔几百毫秒才有下一帧。单帧最多推进 50ms，
+// 恢复后以不超过正常速度的 1.2 倍逐渐追上，帧率正常时保持原时长。
+export function flightProgress(flight,time) {
+  flight.started ??= time;
+  const dt = Math.max(0,time-(flight.lastFrame ?? time));
+  flight.lastFrame = time;
+  const wall = Math.max(0,time-flight.started);
+  flight.elapsed = Math.min(wall,(flight.elapsed ?? 0)+Math.min(50,dt*1.2));
+  return Math.min(1,flight.elapsed/flight.duration);
+}
+
 // 只改变相机。所有终点和关闭时返回的视角都相对于当前图谱的真实姿态。
 export function entrance(end) {
   const axis = [-.22,1,.015];

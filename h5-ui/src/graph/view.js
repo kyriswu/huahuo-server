@@ -1,6 +1,5 @@
 import template from './component.html?raw';
 import { buildGraph } from './model.js';
-import { createCanvas } from './canvas.js';
 import { createFocusCanvas } from './focus-canvas.js';
 import { createRelatedList } from './related-list.js';
 import { createOverviewLayout } from './layout.js';
@@ -28,6 +27,14 @@ function assetRow(asset, open, excerpt = '') {
   return row;
 }
 
+function supportsDrawing(canvas) {
+  try {
+    return Boolean(globalThis.ResizeObserver && canvas.getContext?.('2d'));
+  } catch {
+    return false;
+  }
+}
+
 // H5 与普通网页共用展示层。加载、分页和打开资产由宿主提供。
 export function createAssetGraphView(container, {
   modal = false, appNavigation = false, simulation = false, initialLayout,
@@ -51,10 +58,13 @@ export function createAssetGraphView(container, {
   const element = id => root.querySelector('#' + id);
   const slider = element('zoom'), percent = element('percent');
   const finder = element('finder'), query = element('query'), results = element('results');
+  const nativeDialogs = modal && typeof finder.showModal === 'function';
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
   const canvas = element('graph'), status = element('status'), retry = element('retry');
   const stage = element('stage');
+  const catalog = element('catalog');
+  let canDraw = supportsDrawing(canvas);
   if (appNavigation) {
     stage.classList.add('preparing');
     canvas.hidden = true;
@@ -166,23 +176,25 @@ export function createAssetGraphView(container, {
   }
 
   function setOverlay(visible) {
-    if (modal) return;
+    if (nativeDialogs) return;
     overlay.hidden = !visible;
     for (const control of controls) control.inert = visible;
   }
 
   function openDialog(dialog) {
     showStats(false);
-    if (modal) dialog.showModal();
+    if (nativeDialogs) dialog.showModal();
     else {
-      dialog.show();
+      if (dialog.show) dialog.show();
+      else dialog.setAttribute('open','');
       setOverlay(true);
     }
   }
 
   function closeDialog(dialog) {
     setOverlay(false);
-    if (dialog.open) dialog.close();
+    if (dialog.open && dialog.close) dialog.close();
+    else dialog.removeAttribute('open');
   }
 
   const events = {
@@ -302,6 +314,9 @@ export function createAssetGraphView(container, {
 
   function reset(hasGraph, local = false, keepSearch = false) {
     stage.classList.remove('preparing', 'arriving');
+    root.classList.remove('catalog');
+    catalog.hidden = true;
+    catalog.replaceChildren();
     view?.destroy();
     view = null;
     related.reset();
@@ -360,9 +375,10 @@ export function createAssetGraphView(container, {
     if (destroyed) return;
     cancelLayout?.();
     cancelLayout=null;
-    // 一页完整的小图直接使用已授权的数据和原坐标，不再请求全图或启动 worker。
-    if (!page.topology && focusAssetId === null && page.nodes.length &&
-        !page.nodesTruncated && !page.edgesTruncated && !page.hasMore) {
+    if (focusAssetId !== null || !canDraw) return presentDetails(page,focusAssetId,saved);
+    // 首屏完整或只拿到局部数据时都沿用相同的球面、镜头和手势。
+    const partial = !page.topology && (page.nodesTruncated || page.edgesTruncated || page.hasMore);
+    if (!page.topology && page.nodes.length) {
       const overview = createOverviewLayout(buildGraph(page), cachedLayout);
       cachedLayout = overview.snapshot;
       page = { ...page, topology:smallTopology(page, overview.layout.nodes) };
@@ -370,11 +386,10 @@ export function createAssetGraphView(container, {
     if(page.topology?.ids.length){
       const topology=page.topology;
       const indexes=page.indexes??new Map(topology.ids.map((id,index)=>[id,index]));
-      // Keep only the current authorized page while the worker prepares the panorama.
+      // Worker 不可用时只计算已授权的这一页，数量明确标成局部。
       const local=()=>{
-        cancelLayout?.();
-        cancelLayout=null;
-        presentPage({...page,topology:null,nodes:page.nodes.filter(node=>indexes.has(node.assetId))},null,saved);
+        const first = page.nodes.filter(node=>indexes.has(node.assetId));
+        present({...page,topology:null,indexes:null,metadata:null,nodes:first,nodesTruncated:true},null,saved);
       };
       const samePage=stage.classList.contains('preparing') ||
         (center===null&&!largeTopology&&nodes.length===page.nodes.length&&
@@ -384,19 +399,21 @@ export function createAssetGraphView(container, {
         const restore=samePage&&!saved?.camera?.large?snapshot():saved;
         const showingStats = samePage && !stats.hidden;
         const result = samePage && offPageResult;
-        reset(true,false,samePage&&finder.open);
+        reset(true,false,samePage&&finder.hasAttribute('open'));
         largeTopology=topology;
         metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
         assetIndex=indexes;
         metadataRequest=new globalThis.AbortController();
-        element('partial').hidden=true;more.hidden=true;
+        element('partial').hidden=!partial;
+        more.hidden=!partial || !page.hasMore || !onMore;
+        more.textContent='下一页';
         query.placeholder='搜索全部资产标题';
         query.setAttribute('aria-label',query.placeholder);
         const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
           latest:indexes.get(page.latestAssetId),intro,
-          onLabels:ids=>void fetchMetadata(ids),onUnavailable:local});
-        if(!view){local();return;}
+          onLabels:ids=>void fetchMetadata(ids)});
+        if(!view){canDraw=false;presentDetails(page,null,restore);return;}
         if (intro && appNavigation) stage.classList.add('arriving');
         enteredSphere = true;
         if (showingStats) showStats(true);
@@ -411,16 +428,44 @@ export function createAssetGraphView(container, {
       }
       if(topology.layout)show(topology.layout);
       else{
-        if(!samePage)local();
+        if(!samePage){
+          reset(false);
+          stage.classList.add('preparing');
+          element('message').textContent='正在加载图谱…';
+          retry.hidden=true;
+        }
         cancelLayout=prepareLayout(topology,show,local,{stable:appNavigation});
       }
       return;
     }
-    presentPage(page,focusAssetId,saved);
+    presentDetails(page,focusAssetId,saved);
   }
 
-  // WebGL 不可用时直接进入原画布，避免回退时再次尝试创建球体。
-  function presentPage(page, focusAssetId, saved) {
+  // 只有无法绘制 Canvas 的环境才用列表，搜索、关联页和打开原件复用原回调。
+  function showCatalog(page) {
+    root.classList.add('catalog');
+    canvas.hidden = footer.hidden = true;
+    catalog.hidden = false;
+    const overview = center === null;
+    if (overview) {
+      const full = page.topology;
+      if (full) element('partial').hidden = more.hidden = true;
+      events.stats({ count:full?.ids.length ?? nodes.length, links:full?.priorities.length ?? page.edges.length });
+    }
+    catalog.append(text('p',overview ? '资产列表' : '当前资产'));
+    const add = i => catalog.append(assetRow(nodes[i], () => select(i), nodes[i].excerpt));
+    if (overview) {
+      for (let i = nodes.length-1; i>=0; i--) add(i);
+      if (page.hasMore && onMore) {
+        const next = text('button','下一页');
+        next.onclick = onMore;
+        catalog.append(next);
+      }
+    } else add(center);
+    catalog.scrollTop = 0;
+  }
+
+  function presentDetails(page, focusAssetId, saved) {
     if (destroyed) return;
     if (!page.nodes.length) {
       const nextPage = page.hasMore && onMore;
@@ -438,11 +483,9 @@ export function createAssetGraphView(container, {
         nodes.every((node,i)=>node.assetId===graph.nodes[i]?.assetId)) {
       nodes = graph.nodes;
       related.show(page,graph,center,saved.related,true);
-      view.append(graph);
+      view?.append(graph);
       return;
     }
-    const overview = nextCenter === null ? createOverviewLayout(graph, cachedLayout) : null;
-    if (overview) cachedLayout = overview.snapshot;
     reset(true, nextCenter !== null);
     nodes = graph.nodes;
     center = nextCenter;
@@ -454,13 +497,12 @@ export function createAssetGraphView(container, {
     query.placeholder = searchLabel;
     query.setAttribute('aria-label', searchLabel);
     if (center !== null) {
-      related.show(page, graph, center, saved?.related);
-      view = createFocusCanvas(canvas, graph, center, events, recenter, saved?.camera, !!page.edgesTruncated);
-    } else {
-      view = createCanvas(canvas, graph, events, null, saved?.camera?.large ? null : saved?.camera, overview.layout);
+      related.show(page, graph, center, saved?.related ?? (canDraw ? undefined : {expanded:true}));
+      if (canDraw) view = createFocusCanvas(canvas, graph, center, events, recenter, saved?.camera, !!page.edgesTruncated);
     }
+    if (!canDraw) showCatalog(page);
     const id = nodes.findIndex(node => node.assetId === saved?.selectedId);
-    if (view.nodes.some(point => point.id === id)) select(id);
+    if (id>=0 && (!view || view.nodes.some(point => point.id === id))) select(id);
   }
 
   function showResults(rows,globalSearch=false){
@@ -473,7 +515,7 @@ export function createAssetGraphView(container, {
           if(id!==undefined){rememberAsset(asset);select(id,true);return;}
         }else{
           const id=nodes.findIndex(node=>node.assetId===asset.assetId);
-          if(id>=0&&view?.nodes.some(point=>point.id===id)){select(id,true);return;}
+          if(id>=0&&(!canDraw || view?.nodes.some(point=>point.id===id))){select(id,true);return;}
         }
         // 全库搜索也可能命中当前局部图以外的资产。先展示卡片，等用户点「查看关联」。
         select(null,false,asset);
@@ -489,12 +531,12 @@ export function createAssetGraphView(container, {
     if(onSearch&&term){
       const task=searchRequest=new globalThis.AbortController();
       searchTimer=setTimeout(async()=>{
-        try{const rows=await onSearch(term,task.signal);if(!task.signal.aborted&&finder.open)showResults(rows,true);}
+        try{const rows=await onSearch(term,task.signal);if(!task.signal.aborted&&finder.hasAttribute('open'))showResults(rows,true);}
         catch(error){
           if(task.signal.aborted)return;
           if(['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message))
             showGraphError('知识图谱暂时不可用',onRefresh);
-          else if(finder.open)element('matches').textContent='搜索暂时不可用';
+          else if(finder.hasAttribute('open'))element('matches').textContent='搜索暂时不可用';
         }
       },180);
       return;
@@ -515,13 +557,13 @@ export function createAssetGraphView(container, {
   };
   element('cancel').onclick = () => closeDialog(finder);
   element('close').onclick = () => closeDialog(sheet);
-  if (!modal) {
-    overlay.onclick = () => closeDialog(sheet.open ? sheet : finder);
+  if (!nativeDialogs) {
+    overlay.onclick = () => closeDialog(sheet.hasAttribute('open') ? sheet : finder);
     root.onkeydown = e => {
-      if (e.key !== 'Escape' || (!sheet.open && !finder.open)) return;
+      if (e.key !== 'Escape' || (!sheet.hasAttribute('open') && !finder.hasAttribute('open'))) return;
       e.preventDefault();
       e.stopPropagation();
-      closeDialog(sheet.open ? sheet : finder);
+      closeDialog(sheet.hasAttribute('open') ? sheet : finder);
     };
   }
   for (const dialog of [sheet, finder]) {

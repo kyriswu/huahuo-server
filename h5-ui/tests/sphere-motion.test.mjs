@@ -1,11 +1,20 @@
 import { expect, it, vi } from 'vitest';
 import { identity, matrix, rotate, surface, turn } from '../src/graph/sphere.js';
-import { entrance, flyTo, focusScale, returnFlight } from '../src/graph/sphere-motion.js';
+import { entrance, flightProgress, flyTo, focusScale, returnFlight } from '../src/graph/sphere-motion.js';
 import { createLights } from '../src/graph/sphere-lights.js';
 
 const home = { orientation:identity, scale:1, weight:0 };
 const front = [0,0,1];
 const facing = (motion, t, point = front) => rotate(point,matrix(motion.at(t).orientation))[2];
+
+it('keeps normal timing and bounds both the first step and recovery after a stalled frame', () => {
+  const flight = {duration:1000};
+  for (let t=0;t<=100;t+=20) expect(flightProgress(flight,100+t)).toBe(t/1000);
+  expect(flightProgress(flight,560)).toBe(.15);
+  expect(flightProgress(flight,580)).toBe(.174);
+  for (let t=600;t<=1280;t+=20) flightProgress(flight,t);
+  expect(flightProgress(flight,1300)).toBe(1);
+});
 
 it('settles on the existing view after a small tilted turn without changing the home pose', () => {
   const view = { ...home, orientation:turn(identity,-.16,-.28) };

@@ -4,6 +4,32 @@ import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix
   rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
 import { chronologicalNodes } from '../src/graph/model.js';
 import { prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
+import { createCanvasSky } from '../src/graph/sphere-canvas.js';
+
+it('uses the same projected point coordinates and depth without WebGL, independent of asset count', () => {
+  const painted = [];
+  const ctx = {
+    canvas:{ownerDocument:{createElement:()=>({getContext:()=>ctx})}},
+    createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),
+    createRadialGradient:()=>({addColorStop:vi.fn()}),
+    save:vi.fn(),restore:vi.fn(),translate:vi.fn(),scale:vi.fn(),beginPath:vi.fn(),
+    arc:vi.fn(),clip:vi.fn(),fillRect:vi.fn(),putImageData:vi.fn(),
+    drawImage(image,x,y,w,h) {
+      if (w===h && image.width===32) painted.push([x+w/2,y+h/2,this.globalAlpha]);
+    },
+  };
+  const sky = createCanvasSky(ctx);
+  const points = new Float32Array([.5,-.25,.8,.6,.5,1,0,.8, -.5,.25,-.8,.6,.5,1,0,.8]);
+  for (const count of [8,10000]) {
+    painted.length=0;
+    sky.draw(points,2,{width:400,centerY:255,radius:160,style:sphereStyle(count),
+      focus:0,rotation:matrix(identity),dense:crowding(count,1),zoom:1});
+    expect(painted).toHaveLength(2);
+    near(painted[0].slice(0,2),[280,215]);
+    near(painted[1].slice(0,2),[120,295]);
+    expect(painted[0][2]).toBeGreaterThan(painted[1][2]);
+  }
+});
 
 it('keeps the first full layout for this visit even when the worker finishes later', async () => {
   const topology = {ids:['a','b'],ends:new Uint32Array([0,1]),priorities:new Uint8Array([2])};
