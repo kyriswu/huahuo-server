@@ -94,12 +94,17 @@ it.each([{parts:part},{parts:[part]},{parts:{...part,Size:'1'}}])('inspects exac
   expect(request).toHaveBeenCalledWith(expect.objectContaining({method:'GET',object:'uploads/resource-id',subres:{uploadId:'remote-upload-id'},query:{'max-parts':2}}));
 });
 
+it('recognizes an empty, complete part listing as a missing part',async()=>{
+  vi.spyOn(OSS.prototype,'request').mockResolvedValue(listed([]));
+  await expect(new AliyunOssStorageAdapter(testOssConfig).inspectUploadPart('resource-id','remote-upload-id')).rejects.toMatchObject({code:'UPLOAD_PART_MISSING'});
+});
+
 it.each([
-  [[], 'false'], [[part, {...part,PartNumber:'2'}], 'false'], [part, 'true'],
+  [[part, {...part,PartNumber:'2'}], 'false'], [part, 'true'],
   [part, ''], [{...part,PartNumber:'2'},'false'], [{...part,Size:'0'},'false'],
   [{...part,Size:'13.5'},'false'], [{...part,Size:String(5*1024*1024*1024+1)},'false'],
   [{...part,ETag:'"invalid"'},'false'], [{...part,ETag:'</ETag><PartNumber>2</PartNumber>'},'false'],
-])('rejects missing, unexpected or malformed parts: %s / truncated=%s',async(parts,truncated)=>{
+])('rejects unexpected or malformed parts: %s / truncated=%s',async(parts,truncated)=>{
   vi.spyOn(OSS.prototype,'request').mockResolvedValue(listed(parts,truncated as string));
   await expect(new AliyunOssStorageAdapter(testOssConfig).inspectUploadPart('resource-id','remote-upload-id')).rejects.toMatchObject({code:'UPLOAD_PARTS_INVALID'});
 });

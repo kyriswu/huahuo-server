@@ -1,5 +1,9 @@
 import OSS from 'ali-oss';
-import { Readable } from 'node:stream';
+import { Readable, PassThrough } from 'node:stream';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { buffer } from 'node:stream/consumers';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +12,65 @@ import { AliyunOssStorageAdapter } from '../../src/integrations/object-storage/a
 import { MockOssStorageAdapter, testOssConfig } from '../support/oss-upload.js';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each(['headers', 'body'] as const)('aborts the actual HTTP connection when an OSS read is cancelled during %s', async stage => {
+  let entered!: () => void;
+  const received = new Promise<void>(resolve => { entered = resolve; });
+  let disconnected!: () => void;
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
+  const server = createServer((_req, res) => {
+    res.once('close', disconnected);
+    if (stage === 'body') res.writeHead(206, { 'Content-Length': '12', etag: '"fixture-etag"' }).write('partial');
+    entered();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('FIXTURE_ADDRESS_REQUIRED');
+  // Keep the real SDK and urllib transport. Redirect only the test transport to loopback.
+  const urllib = new OSS(testOssConfig).urllib;
+  const original = urllib.request.bind(urllib);
+  vi.spyOn(urllib, 'request').mockImplementation((_url: unknown, options: unknown) =>
+    original('http://127.0.0.1:' + address.port + '/fixture', options));
+  const controller = new AbortController();
+  const storage = new AliyunOssStorageAdapter({ ...testOssConfig, timeoutMs: 30_000 });
+  try {
+    const read = storage.read('resource-id', { start: 0, end: 11 }, 'etag:"fixture-etag"', controller.signal)
+      .then(stream => buffer(stream));
+    const rejected = expect(read).rejects.toThrow();
+    const deadline = new AbortController();
+    const bounded = <T,>(work: Promise<T>) => Promise.race([
+      work,
+      delay(2_000, undefined, { ref: false, signal: deadline.signal }).then(() => { throw new Error('FIXTURE_HTTP_TIMEOUT'); }),
+    ]);
+    try {
+      await bounded(received);
+      controller.abort(new Error('FIXTURE_CANCELLED'));
+      await bounded(rejected);
+      await bounded(closed);
+    } finally {
+      deadline.abort();
+      controller.abort();
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+}, 10_000);
+
+it('destroys a late SDK stream even when the transport does not honour cancellation', async () => {
+  const controller = new AbortController();
+  const stream = new PassThrough();
+  let resolve!: (value: unknown) => void;
+  vi.spyOn(OSS.prototype, 'getStream').mockImplementation(() => new Promise(done => { resolve = done; }));
+  const storage = new AliyunOssStorageAdapter(testOssConfig);
+  const rejected = expect(storage.read('resource-id', undefined, undefined, controller.signal)).rejects.toThrow('FIXTURE_CANCELLED');
+  controller.abort(new Error('FIXTURE_CANCELLED'));
+  await rejected;
+  resolve({ stream, res: { headers: {} } });
+  await new Promise<void>(done => setImmediate(done));
+  expect(stream.destroyed).toBe(true);
+});
 const valid = { 'content-length': '13', 'content-type': 'text/plain; charset=utf-8', etag: '"fixture-etag"' };
 function response(headers: Record<string, string | undefined>, status = 200) {
   return vi.spyOn(OSS.prototype, 'request').mockResolvedValue({ status, headers, res: { headers } });

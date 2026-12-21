@@ -11,6 +11,7 @@ import { RedisTemporaryUploads } from '../../src/modules/storage/temporary-uploa
 import { cleanDeletedChats, scheduleChatCleanup } from '../../src/modules/chat/cleanup.js';
 import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
+import { transaction } from '../../src/modules/identity/store.js';
 import { loadTestConfig } from '../sms-fixture.js';
 import { mockOssUploadConfig, testOssConfig } from '../support/oss-upload.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
@@ -468,5 +469,45 @@ describe('chat', () => {
     expect(await engine.finish(current,'late-reply',1)).toBe(false);
     expect((await root.query("SELECT count(*)::int n FROM task_events WHERE task_id=$1 AND state='cancelled'",[runId])).rows[0].n).toBe(1);
     expect((await root.query("SELECT count(*)::int n FROM task_outbox WHERE task_id=$1 AND status IN ('pending','delivering')",[runId])).rows[0].n).toBe(0);
+  });
+
+  it('checks image bytes outside the claim transaction and fences a changed object version',async()=>{
+    const a=await account(), threadId=randomUUID(), runId=randomUUID();
+    const bytes=Buffer.from('89504e470d0a1a0a0000000d49484452','hex');
+    const image=await resource(a.user,'image/png',bytes);
+    const payload={threadId,runId,prompt:'Read this image',attachments:[{resourceId:image}]};
+    const url='/internal/v1/chat/agent-turns/submit';
+    let started!:()=>void, resume!:()=>void;
+    const entered=new Promise<void>(resolve=>{started=resolve;});
+    const gate=new Promise<void>(resolve=>{resume=resolve;});
+    const read=vi.mocked(AliyunOssStorageAdapter.prototype.read);
+    const original=read.getMockImplementation()!;
+    read.mockImplementationOnce(async()=>{started();await gate;return Readable.from([bytes.subarray(0,12)]);});
+    const pending=a.post(url,payload);
+    try {
+      await entered;
+      // If the cloud read holds the account/resource locks, these writes time out.
+      await transaction(root,async tx=>{
+        await tx.query("SET LOCAL lock_timeout='500ms'");
+        await tx.query('UPDATE users SET storage_used_bytes=storage_used_bytes WHERE id=$1',[a.user]);
+        await tx.query("UPDATE resources SET object_version='oss-version:changed' WHERE resource_id=$1",[image]);
+      });
+      resume();
+      const rejected=await pending;
+      expect(rejected.statusCode,rejected.body).toBe(409);
+      expect((await root.query('SELECT 1 FROM chat_turns WHERE run_id=$1',[runId])).rowCount).toBe(0);
+      await root.query('UPDATE resources SET object_version=$2 WHERE resource_id=$1',[image,'oss-version:'+image]);
+      const accepted=await a.post(url,payload);
+      expect(accepted.statusCode,accepted.body).toBe(202);
+      // Replaying an accepted turn must remain available during an OSS outage.
+      read.mockRejectedValueOnce(new Error('FIXTURE_OSS_UNAVAILABLE'));
+      const replay=await a.post(url,payload);
+      expect(replay.statusCode,replay.body).toBe(202);
+      expect(replay.json().data.runId).toBe(runId);
+    } finally {
+      resume();
+      await pending;
+      read.mockReset().mockImplementation(original);
+    }
   });
 });

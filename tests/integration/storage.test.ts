@@ -341,8 +341,10 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     const user = await fixture(), before = await databaseCounts(user.userId);
     const upload = await storage.createUpload(user.scope, { ...metadata, workspaceId: user.workspaceId },randomUUID());
     expect(upload.resourceId).toBe(upload.uploadId);
-    expect((await storage.recover(user.scope, upload.uploadId)).status).toBe('initiated');
+    expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated', receivedBytes:0});
     await adapter.uploadPart(upload.uploadUrl, bytes);
+    expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated', receivedBytes:bytes.length});
+    expect((await uploads.get(upload.uploadId))?.status).toBe('initiated');
     const complete = await storage.complete(user.scope, upload.uploadId, randomUUID());
     expect(complete).toEqual({ uploadId: upload.uploadId, status: 'completed', resource: {
       resourceId: upload.resourceId, fileName: metadata.fileName, mimeType: metadata.mimeType, sizeBytes: 13, sha256: null,
@@ -440,6 +442,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toThrow();
       await access(`${directory}/${upload.resourceId}`);
       expect((await uploads.get(upload.uploadId))?.completionStartedAt).toEqual(expect.any(Number));
+      expect(await storage.recover(user.scope, upload.uploadId)).toMatchObject({status:'initiated',receivedBytes:bytes.length});
       save.mockRestore();
       await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).resolves.toHaveProperty('status', 'completed');
       expect(complete).toHaveBeenCalledTimes(1);
@@ -458,9 +461,24 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     } finally { get.mockRestore(); complete.mockRestore(); }
   });
 
+  it('distinguishes an absent part from an unavailable or invalid OSS response', async () => {
+    const user=await fixture(), upload=await storage.createUpload(user.scope,metadata,randomUUID());
+    const inspect=vi.spyOn(adapter,'inspectUploadPart');
+    try {
+      expect(await storage.recover(user.scope,upload.uploadId)).toMatchObject({status:'initiated',receivedBytes:0});
+      inspect.mockRejectedValueOnce(Object.assign(new Error('fixture timeout'),{code:'ResponseTimeoutError'}));
+      await expect(storage.recover(user.scope,upload.uploadId)).rejects.toMatchObject({statusCode:503});
+      inspect.mockRejectedValueOnce(Object.assign(new Error('fixture timeout'),{code:'ResponseTimeoutError'}));
+      await expect(storage.complete(user.scope,upload.uploadId,randomUUID())).rejects.toMatchObject({statusCode:503});
+      await adapter.uploadPart(upload.uploadUrl,bytes);
+      adapter.setPartSize(new URL(upload.uploadUrl!).searchParams.get('uploadId')!,2);
+      await expect(storage.recover(user.scope,upload.uploadId)).rejects.toMatchObject({code:'UPLOAD_SIZE_MISMATCH'});
+    } finally { inspect.mockRestore(); }
+  });
+
   it('allows retrying early completion and rejects a bad part size before the cloud commit', async () => {
     const user = await fixture(), upload = await storage.createUpload(user.scope, metadata,randomUUID());
-    await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_PARTS_INVALID' });
+    await expect(storage.complete(user.scope, upload.uploadId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_PART_MISSING' });
     await adapter.uploadPart(upload.uploadUrl, bytes);
     adapter.setPartSize(new URL(upload.uploadUrl!).searchParams.get('uploadId')!, 2);
     const complete = vi.spyOn(adapter, 'completeUpload');
@@ -994,7 +1012,22 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       }
       const proxy = await app.inject({ method: 'PUT', url: `/api/v1/media/uploads/${upload.uploadId}/object`, headers: { ...fixtureScopeHeaders(user.bearer), 'content-type': 'text/plain' }, payload: bytes });
       expect(proxy.statusCode).toBe(404);
+      const get = () => app.inject({url: `/api/v1/media/uploads/${upload.uploadId}`, headers: fixtureScopeHeaders(user.bearer)});
+      const complete = () => app.inject({method:'POST',url:`/api/v1/media/uploads/${upload.uploadId}/complete`,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{}});
+      expect((await get()).json().data).toMatchObject({status:'initiated',receivedBytes:0});
+      const early = await complete();
+      expect(early.statusCode,early.body).toBe(409);
+      expect(early.json().error).toMatchObject({code:'UPLOAD_PART_MISSING',retryable:true});
+      vi.mocked(AliyunOssStorageAdapter.prototype.inspectUploadPart).mockRejectedValueOnce(new Error('fixture timeout'));
+      const unavailable = await get();
+      expect(unavailable.statusCode,unavailable.body).toBe(503);
+      expect(unavailable.json().error).toMatchObject({code:'UPLOAD_CONFIRMATION_UNAVAILABLE',retryable:true});
+      vi.mocked(AliyunOssStorageAdapter.prototype.inspectUploadPart).mockRejectedValueOnce(Object.assign(new Error('missing remote upload'),{code:'STORAGE_UPLOAD_NOT_FOUND'}));
+      const expired = await get();
+      expect(expired.statusCode,expired.body).toBe(410);
+      expect(expired.json().error).toMatchObject({code:'UPLOAD_TOKEN_EXPIRED',retryable:false});
       await adapter.uploadPart(upload.uploadUrl, bytes, upload.headers);
+      expect((await get()).json().data).toMatchObject({status:'initiated',receivedBytes:bytes.length});
       const done = await app.inject({ method: 'POST', url: `/api/v1/media/uploads/${upload.uploadId}/complete`, headers: { ...headers, 'x-idempotency-key': randomUUID() }, payload: {} });
       expect(done.statusCode, done.body).toBe(200); expect(done.json().data.resource).toEqual({ resourceId: upload.resourceId, fileName: metadata.fileName, mimeType: metadata.mimeType, sizeBytes: 13, sha256: null });
       expect(await databaseCounts(user.userId)).toEqual({ resources: 0, reservations: 0, tasks: 0, idempotency: 0 });
