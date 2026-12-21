@@ -43,6 +43,15 @@ SELECT 'collection_config', to_regclass('public.collection_topics_tag_idx') IS N
 UNION ALL
 SELECT 'removed_collection_platforms' AS check_name, to_regclass('public."collection_platforms"') IS NULL AS ok
 UNION ALL
+SELECT 'collection_bilibili_policy', (
+  SELECT count(*) = 2 FROM pg_constraint
+  WHERE (conrelid, conname) IN (
+    ('public.collection_config'::regclass, 'collection_config_platforms_check'),
+    ('public.collection_topics'::regclass, 'collection_topics_platform_check')
+  ) AND convalidated AND pg_get_constraintdef(oid) LIKE '%bilibili%'
+    AND pg_get_constraintdef(oid) NOT LIKE '%wechat%'
+)
+UNION ALL
 SELECT 'public_schema_no_foreign_keys', NOT EXISTS (
   SELECT 1 FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'
 );

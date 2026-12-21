@@ -1,6 +1,6 @@
 import type { SystemTag } from '../system-tags/plan.js';
 
-export const platformNames = {xiaohongshu: '小红书', douyin: '抖音', wechat: '微信公众号'};
+export const platformNames = {xiaohongshu: '小红书', douyin: '抖音', bilibili: 'B 站'};
 export type Platform = keyof typeof platformNames;
 export const platforms = Object.keys(platformNames) as Platform[];
 export const maxCount = 1000;

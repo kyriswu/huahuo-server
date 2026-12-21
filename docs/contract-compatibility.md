@@ -2,6 +2,8 @@
 
 ## 外部世界管理后台
 
+0073 起管理端 `/admin/api/v1/collection-config` 的平台枚举为 `xiaohongshu`、`douyin`、`bilibili`。提交旧 `wechat` 选项返回 400，刷新页面后使用新配置。客户端链接导入保持原契约。
+
 仅管理端新增系统标签更新和删除、采集配置读写。标签列表增加 revision。未改花火客户端公开 API，未新增任务载荷。[接口及验收](acceptance/system-tags.md)
 
 ## 声纹匹配结算与音频详情（2026-12-18）

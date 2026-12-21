@@ -190,7 +190,11 @@ describe('external world configuration', () => {
     const {parent,leaf,revision} = await setup();
     const initial = await settings();
     expect(initial.plan).toMatchObject({enabled:false,times:['06:00','18:00']});
-    expect(initial.plan.platforms).toHaveLength(3);
+    expect(initial.plan.platforms.map(p => p.platform)).toEqual(['xiaohongshu','douyin','bilibili']);
+    expect(initial.plan.platforms[2]).toMatchObject({enabled:false,defaultCount:20,topics:[]});
+    const legacy = structuredClone(initial.plan);
+    Object.assign(legacy.platforms[2]!, {platform:'wechat'});
+    expect((await save(initial.revision,legacy)).statusCode).toBe(400);
     expect((await app.inject({url:configPath})).statusCode).toBe(401);
     expect((await app.inject({url:configPath,method:'PUT',headers:{cookie:headers[0]!.cookie,origin:config.adminOrigin},
       payload:{revision:initial.revision,plan:initial.plan}})).statusCode).toBe(403);
@@ -227,6 +231,7 @@ describe('external world configuration', () => {
     expect(first.topics).toHaveLength(868);
     first.topics.push({tagId:leaf.id,count:50});
     plan.platforms[1]!.topics = [{tagId:leaf.id,count:null}];
+    plan.platforms[2] = {platform:'bilibili',enabled:true,defaultCount:18,topics:[{tagId:leaf.id,count:9}]};
     const results = await Promise.all([save(initial.revision,plan), save(initial.revision,plan)]);
     expect(results.map(r=>r.statusCode).sort()).toEqual([200,409]);
     const saved = await settings();
@@ -236,7 +241,8 @@ describe('external world configuration', () => {
     const stored = await configRow();
     expect(stored).toEqual({enabled:true,daily_minutes:[485,1170],updated_by:admins[0],updated_at:expect.any(Date),
       platforms:{xiaohongshu:{enabled:true,default_count:12},douyin:{enabled:false,default_count:20},
-        wechat:{enabled:false,default_count:20}}});
+        bilibili:{enabled:true,default_count:18}}});
+    expect(saved.plan.platforms[2]).toEqual(plan.platforms[2]);
     expect((await save(saved.revision,saved.plan)).statusCode).toBe(200);
     expect(await configRow()).toEqual(stored);
     expect(saved.plan.platforms[0]!.topics).toHaveLength(869);

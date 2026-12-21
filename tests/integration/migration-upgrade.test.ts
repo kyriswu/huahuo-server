@@ -37,6 +37,50 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it('moves the WeChat policy and 868 selections to Bilibili while retaining other platforms', async () => {
+    const client = await pool.connect();
+    const schema = probe();
+    const sql = (version: number) => packaged.find(file => file.version === version)!.sql;
+    await client.query('BEGIN');
+    try {
+      await client.query(`CREATE SCHEMA ${schema};
+        ALTER TABLE public.collection_config SET SCHEMA ${schema};
+        ALTER TABLE public.collection_topics SET SCHEMA ${schema}`);
+      for (const version of [70,71,72]) await client.query(sql(version));
+      const tag = randomUUID();
+      await client.query(`UPDATE collection_config SET enabled=true, daily_minutes='{21,1190}',
+        platforms=jsonb_set(platforms,'{xiaohongshu,default_count}','31');
+        UPDATE collection_config SET platforms=jsonb_set(platforms,'{douyin,enabled}','true')`);
+      await client.query(`INSERT INTO collection_topics(platform,tag_id,item_count)
+        VALUES ('xiaohongshu',$1,NULL),('douyin',$1,42)`,[tag]);
+      await client.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{wechat}',
+        '{"enabled":true,"default_count":36}');
+        INSERT INTO collection_topics(platform,tag_id,item_count)
+        SELECT 'wechat',gen_random_uuid(),CASE WHEN n%2=0 THEN n ELSE NULL END FROM generate_series(1,867) n`);
+      await client.query("INSERT INTO collection_topics(platform,tag_id,item_count) VALUES ('wechat',$1,99)",[tag]);
+      const before = (await client.query(`SELECT CASE WHEN platform='wechat' THEN 'bilibili' ELSE platform END AS platform,
+        tag_id,item_count FROM collection_topics ORDER BY 1,2`)).rows;
+      expect(before).toHaveLength(870);
+      await client.query('SAVEPOINT missing; DELETE FROM collection_config');
+      await expect(client.query(sql(73))).rejects.toThrow('COLLECTION_PLATFORM_MIGRATION_INCOMPLETE');
+      await client.query('ROLLBACK TO SAVEPOINT missing');
+      await client.query(sql(73));
+      expect((await client.query('SELECT platform,tag_id,item_count FROM collection_topics ORDER BY 1,2')).rows).toEqual(before);
+      expect((await client.query('SELECT enabled,daily_minutes,platforms FROM collection_config')).rows).toEqual([{
+        enabled:true, daily_minutes:[21,1190], platforms:{
+          xiaohongshu:{enabled:false,default_count:31}, douyin:{enabled:true,default_count:20},
+          bilibili:{enabled:true,default_count:36},
+        },
+      }]);
+      await client.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',gen_random_uuid())");
+      await expect(client.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('wechat',$1)", [tag]))
+        .rejects.toMatchObject({code:'23514'});
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('merges non-default collection policies without rewriting topics and rolls back incomplete input', async () => {
     const client = await pool.connect();
     const schema = probe();

@@ -1,5 +1,7 @@
 ## 外部世界管理后台
 
+0073 只影响采集平台。只读核对同一 App 提交的 `lib/features/home/presentation/cd_paste_asset_link_sheet.dart` 第 473 行，链接导入仍包含微信公众号和 B 站。文件 SHA-256 为 `e2c32d32dfa62e2f1c05f8a9663533ef3944f96c94f430dec4d6b8a88ed7d682`。
+
 只读复核 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，工作树干净。下述 `accountTags` 调用和文件摘要保持一致。未在 App 的 lib 中找到这两个管理页面的客户端调用。本次仅增加独立管理端能力，未修改用户标签、订阅或阅读接口。
 
 ## 系统标签录入
