@@ -22,7 +22,7 @@ export async function withUploadLock<T>(pool: pg.Pool, uploadId: string, fn: (cl
     onSession?.(client);
     const ownership = await client.query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS acquired', [key]);
     locked = ownership.rows[0]?.acquired === true;
-    if (!locked) throw new DomainError(409, 'UPLOAD_BUSY');
+    if (!locked) throw new DomainError(409, 'UPLOAD_BUSY', false, { retryable: true });
     const result = await fn(client);
     if (connectionLost) throw new DomainError(503, 'UPLOAD_COORDINATION_UNAVAILABLE');
     return result;

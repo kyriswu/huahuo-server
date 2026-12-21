@@ -92,7 +92,7 @@ export async function buildBase({ config, dependencies, backgroundHealthy, backg
       if (error.code === 'AUTH_SESSION_REPLACED' && error.statusCode === 401) {
         reply.header('WWW-Authenticate', 'Bearer error="invalid_token", reason="AUTH_SESSION_REPLACED"');
       }
-      return reply.code(error.statusCode).send(failure(error.code, error instanceof LinkError ? error.userMessage : 'Request could not be completed', req.id, error.statusCode === 503));
+      return reply.code(error.statusCode).send(failure(error.code, error instanceof LinkError ? error.userMessage : 'Request could not be completed', req.id, error.retryable));
     }
     const status = error.validation ? 400 : error.statusCode && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 500;
     if (status === 500) req.log.error({ err: error, errorCode: 'INTERNAL_ERROR', method: req.method, route: req.routeOptions.url ?? 'unmatched', statusCode: status }, 'Request failed');

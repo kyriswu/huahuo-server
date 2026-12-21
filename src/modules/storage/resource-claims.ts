@@ -20,7 +20,7 @@ export class ResourceClaims {
    throw new DomainError(410, 'UPLOAD_TOKEN_EXPIRED');
   }
   if (recording && receipt?.userId === scope.userId && receipt.status !== 'completed') {
-   throw new DomainError(409, 'UPLOAD_NOT_READY');
+   throw new DomainError(409, 'UPLOAD_NOT_READY', false, { retryable: true });
   }
   if (!receipt || receipt.id !== id || receipt.userId !== scope.userId || receipt.status !== 'completed' ||
       receipt.expiresAt <= Date.now() || !receipt.object || receipt.object.uploadSessionId !== receipt.id ||

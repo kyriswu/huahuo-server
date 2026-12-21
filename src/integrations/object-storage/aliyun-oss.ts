@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import OSS from 'ali-oss';
-import type { Readable } from 'node:stream';
+import { addAbortSignal, type Readable } from 'node:stream';
+import { waitForAbort } from '../../lib/work-gate.js';
 import { lstat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,6 +73,20 @@ export class AliyunOssStorageAdapter implements StoragePort {
   constructor(readonly config:AliyunOssConfig){
     const options={region:config.region,bucket:config.bucket,accessKeyId:config.accessKeyId,accessKeySecret:config.accessKeySecret,secure:config.secure,timeout:config.timeoutMs};
     this.client=new OSS({...options,endpoint:config.endpoint});
+    // ali-oss 6.x forwards per-request ctx and uses urllib 2.x. Its
+    // beforeRequest hook can pass the signal to Node's actual HTTP request.
+    const httpClient = this.client.urllib;
+    this.client.urllib = {
+      request: (url: string, options: { ctx?: unknown }) => {
+        const signal = options.ctx;
+        if (!(signal instanceof AbortSignal)) return httpClient.request(url, options);
+        signal.throwIfAborted();
+        return httpClient.request(url, {
+          ...options,
+          beforeRequest: (request: { signal?: AbortSignal }) => { request.signal = signal; },
+        });
+      },
+    };
     this.signer=new OSS({...options,endpoint:config.publicEndpoint??config.endpoint});
     this.controlTimeoutMs=Math.min(config.timeoutMs,10000);
   }
@@ -90,21 +105,37 @@ export class AliyunOssStorageAdapter implements StoragePort {
     if(version!==undefined&&(typeof version!=='string'||!version||version.length>1024||invalidHeader(version,true)))throw new Error('STORAGE_METADATA_INVALID');
     return {bytes:Number(length),contentType:type.split(';',1)[0]!.trim().toLowerCase(),etag,version:version&&version!=='null'?`oss-version:${version}`:`etag:${etag}`,...(session===undefined?{}:{uploadSessionId:uploadSession(session,'STORAGE_METADATA_INVALID')})};
   }
-  async read(key: string, range?: { start: number; end: number }, version?: string): Promise<Readable> {
+  async read(key: string, range?: { start: number; end: number }, version?: string, signal?: AbortSignal): Promise<Readable> {
+    signal?.throwIfAborted();
     const name = objectKey(this.config.keyPrefix, key);
     const versionId = ossVersion(version);
     // Legacy put/stat used the key itself when OSS supplied no ETag.
     const etag = version !== undefined && version !== key && !versionId ? strongEtag(version) : undefined;
-    const result = await this.client.getStream(name, {
+    const pending = this.client.getStream(name, {
       headers: { ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}), ...(etag ? { 'If-Match': etag } : {}) },
       ...(versionId ? { subres: { versionId } } : {}),
+      ...(signal ? { ctx: signal } : {}),
+    }) as Promise<{ stream: Readable; res: { headers: Record<string, string> } }>;
+    // Also dispose a late response if the SDK is between retries or has
+    // already received headers when cancellation wins the race.
+    const checked = pending.then(result => {
+      if (signal?.aborted) {
+        result.stream.destroy();
+        signal.throwIfAborted();
+      }
+      return result;
     });
+    const result = signal ? await waitForAbort(checked, signal) : await checked;
     const stream = result.stream as Readable;
     if (versionId && result.res.headers['x-oss-version-id'] !== versionId) {
       stream.destroy();
       throw new Error('STORAGE_VERSION_MISMATCH');
     }
-    return stream;
+    if (signal?.aborted) {
+      stream.destroy();
+      signal.throwIfAborted();
+    }
+    return signal ? addAbortSignal(signal, stream) : stream;
   }
   async remove(key:string,version?:string):Promise<void>{const versionId=ossVersion(version);await this.client.delete(objectKey(this.config.keyPrefix,key),{...(versionId?{versionId}:{}),timeout:this.controlTimeoutMs});}
   async deleteMulti(keys:string[]):Promise<void>{if(keys.length===0)return;for(let i=0;i<keys.length;i+=1000)await this.client.deleteMulti(keys.slice(i,i+1000).map(key=>objectKey(this.config.keyPrefix,key)),{quiet:true});}
@@ -165,7 +196,9 @@ export class AliyunOssStorageAdapter implements StoragePort {
     try{result=await this.client.listParts(objectKey(this.config.keyPrefix,key),uploadId(remoteUploadId),{'max-parts':2},{timeout:this.controlTimeoutMs});}
     catch(error){if(missingUpload(error))throw uploadError('STORAGE_UPLOAD_NOT_FOUND',error);throw error;}
     const parts=Array.isArray(result?.parts)?result.parts:result?.parts?[result.parts]:[];
-    if(result?.isTruncated!=='false'||parts.length!==1)throw uploadError('UPLOAD_PARTS_INVALID');
+    if(result?.isTruncated!=='false')throw uploadError('UPLOAD_PARTS_INVALID');
+    if(parts.length===0)throw uploadError('UPLOAD_PART_MISSING');
+    if(parts.length!==1)throw uploadError('UPLOAD_PARTS_INVALID');
     const part=parts[0],size=String(part?.Size);
     if(String(part?.PartNumber)!=='1'||!/^\d+$/u.test(size)||!Number.isSafeInteger(Number(size))||Number(size)<1||Number(size)>singlePartMaxBytes)throw uploadError('UPLOAD_PARTS_INVALID');
     // A sole part is also the last part: OSS permits it to be smaller than 100 KB.
