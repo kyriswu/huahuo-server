@@ -1,9 +1,8 @@
 {
   "version": 1,
-  "id": "20261221-knowledge-graph-mobile-performance",
-  "baseRevision": "d5bbae9dfca3027cae820561e6e671da85af6d7b",
+  "id": "20261222-knowledge-graph-keyboard-dismiss",
+  "baseRevision": "dd2d466325edb4c498133a527df5ca2efbdef76e",
   "services": [
-    "api-server",
     "h5"
   ],
   "database": {
@@ -11,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Graph reads only; bounded topology and related-assets pagination use existing tables and indexes. No stored data, matching job or schema changes."
+      "reason": "H5 search dialog and viewport lifecycle only. No database access contract or stored data changes."
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Update API to support optional sphere-profile graph reads with legacy HAG1 and existing pagination preserved for old clients. H5 accepts HAG1 and HAG2, pauses graph while searching and adapts render budget. No change to Worker, Scheduler or Admin runtime.",
-    "steps": "Verify the test baseline and role digests; run protected Server CI and release checks; roll API before H5; verify public readiness, direct graph HTML and bundled assets. Existing asset IDs, relation generation, authentication and App bridge remain compatible.",
-    "recovery": "Inspect deployment receipt and actual role readiness before retrying; use a compatible forward API or H5 fix if necessary. Preserve existing database history and unaffected role images."
+    "impact": "Preserve the opaque full-screen H5 search panel and paused graph frame while the soft keyboard enters and leaves. Resume after viewport restoration, including existing relation view and old WebView fallback. No change to the App bridge, API, data, matching or backend runtime.",
+    "steps": "Verify the actual successful test baseline and per-role images. Build and pass protected Server CI and release checks. Roll H5 only, retain all backend images, and verify readiness, direct graph HTML and bundled assets.",
+    "recovery": "Inspect the actual H5 rollout and receipt before retrying. Use a compatible forward H5 correction if needed; keep database history and backend role images."
   },
   "smoke": "health"
 }

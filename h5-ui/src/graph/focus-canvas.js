@@ -35,7 +35,7 @@ function labelsFor(ctx, points, active, graph, width, height) {
   return labels;
 }
 
-export function createFocusCanvas(canvas, graph, center, events, recenter, camera, partial) {
+export function createFocusCanvas(canvas, graph, center, events, recenter, camera, partial, initiallySuspended = false) {
   const ctx = canvas.getContext('2d');
   const terrain = focusTerrain(canvas.ownerDocument);
   const neighbors = graph.neighbors[center];
@@ -57,7 +57,7 @@ export function createFocusCanvas(canvas, graph, center, events, recenter, camer
   const offsets = camera?.offsets ?? new Map();
   let scale = camera?.scale ?? 1, dx = camera?.dx ?? 0, dy = camera?.dy ?? 0;
   let width=0, height=0, density=0, frame=null, active=null, labels=[], paths=[];
-  let suspended = false;
+  let suspended = initiallySuspended;
 
   function schedule() {
     if (!suspended && frame === null) frame = globalThis.requestAnimationFrame(draw);

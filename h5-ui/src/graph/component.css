@@ -312,7 +312,7 @@
   #atlas #all:not([hidden]) + #simulation::after { content: "模拟"; font-size: 10px; }
 }
 
-/* 键盘调整 WebView 高度时，仅合成搜索界面。 */
+/* 不透明搜索面板覆盖暂停的图谱，取消时直接露出保留的画面。 */
 @media (max-width: 650px) {
   #atlas.app-navigation #finder[open] {
     inset: 0; margin: 0; width: 100%; height: var(--finder-height,100%); max-height: none; border-radius: 0;
@@ -321,7 +321,6 @@
     padding: var(--graph-safe-top, 0px) var(--graph-safe-right, 0px)
       var(--graph-safe-bottom, 0px) var(--graph-safe-left, 0px);
   }
-  #atlas.app-navigation.searching #stage { visibility: hidden; }
   #atlas.app-navigation #finder::backdrop { background: #090a10; }
 }
 
