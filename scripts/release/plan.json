@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-graph-gateway-auth-recovery",
-  "baseRevision": "f743434804a64d0d0f5adc4195ded21e648d61d7",
+  "id": "20261222-graph-keyboard-viewport",
+  "baseRevision": "9a3f40afd13219f337c7a1ae16152e0e81515bae",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 credential recovery and graph link touch handling only; no stored data or server contract changes."
+      "reason": "Graph keyboard viewport negotiation and responsive search layout only; no stored data or API changes."
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph reads encountering the existing 401 UNAUTHORIZED or AUTH_TOKEN_INVALID response reuse the single-flight App credential renewal, retry at most once, and still reject invalid or replaced sessions. App graph link taps follow background touch behavior; asset selection and relationship navigation remain available. H5 only.",
-    "steps": "Verify the actual successful test baseline and role images, run credential, point and link gesture regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
+    "impact": "Graph H5 can negotiate page-managed keyboard viewport behavior with a supporting App through the existing safe-area bridge, fitting search to the current visible height. Older App versions keep the existing viewport handling. H5 only.",
+    "steps": "Verify the actual successful test baseline and role images, run old/new viewport and window-size regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
     "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"

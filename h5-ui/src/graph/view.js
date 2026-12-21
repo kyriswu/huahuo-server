@@ -214,18 +214,22 @@ export function createAssetGraphView(container, {
   const shouldSuspend = () => dialogOpen() || Boolean(searchViewport?.holding);
   function fitSearchToKeyboard() {
     if (!finder.hasAttribute('open')) return;
-    const height = viewport?.height ?? globalThis.innerHeight;
+    const height = searchViewport?.visibleHeight ?? viewport?.height ?? globalThis.innerHeight;
     if (searchViewport?.holding && !nativeDialogs) {
       const available = Math.min(root.clientHeight, height+(viewport?.offsetTop??0)-root.getBoundingClientRect().top);
       finder.style.setProperty('--finder-height',Math.max(1,Math.floor(available))+'px');
-    } else if (height && height < globalThis.innerHeight-2) {
-      finder.style.setProperty('--finder-height',Math.floor(height)+'px');
+    } else if (height < globalThis.innerHeight-2) {
+      finder.style.setProperty('--finder-height',Math.max(1,Math.floor(height))+'px');
     } else {
       finder.style.removeProperty('--finder-height');
     }
   }
+  function setVisibleHeight(height) {
+    searchViewport?.setVisibleHeight(height);
+    fitSearchToKeyboard();
+  }
   viewport?.addEventListener('resize',fitSearchToKeyboard);
-  if (appNavigation && !viewport) globalThis.addEventListener('resize',fitSearchToKeyboard);
+  if (appNavigation) globalThis.addEventListener('resize',fitSearchToKeyboard);
   function syncDialog() {
     if (destroyed) return;
     const searching = finder.hasAttribute('open');
@@ -691,7 +695,7 @@ export function createAssetGraphView(container, {
     if (destroyed) return;
     destroyed = true;
     viewport?.removeEventListener('resize',fitSearchToKeyboard);
-    if (appNavigation && !viewport) globalThis.removeEventListener('resize',fitSearchToKeyboard);
+    if (appNavigation) globalThis.removeEventListener('resize',fitSearchToKeyboard);
     searchViewport?.destroy();
     cancelLayout?.();
     resolveReady(false);
@@ -716,6 +720,6 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { prepareOverview, present, snapshot, busy, waiting, notice, error, destroy, ready, updateTotal: related.updateTotal, listOpen: related.listOpen,
+  return { prepareOverview, present, snapshot, busy, waiting, notice, error, destroy, ready, setVisibleHeight, updateTotal: related.updateTotal, listOpen: related.listOpen,
     searchResultId: () => offPageResult?.assetId, backButton: back, simulationButton };
 }

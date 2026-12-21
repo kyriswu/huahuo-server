@@ -68,6 +68,45 @@ describe('search viewport',()=>{
     expect(released).toHaveBeenCalledOnce();
   });
 
+  it('uses the live App window height without pinning the layout or double-counting the keyboard',()=>{
+    controller.setVisibleHeight(840);
+    controller.begin();
+    expect(host.style.height).toBe('');
+    controller.setVisibleHeight(480);
+    expect(controller.visibleHeight).toBe(480);
+    resize(840,440);
+    expect(controller.visibleHeight).toBe(440);
+    controller.end();
+    vi.advanceTimersByTime(150);
+    expect(controller.holding).toBe(true);
+    controller.setVisibleHeight(840);
+    vi.advanceTimersByTime(64);
+    expect(controller.holding).toBe(true);
+    resize(840);
+    vi.advanceTimersByTime(64);
+    expect(released).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the resized window after a change in width, height or orientation while the keyboard is open',()=>{
+    controller.setVisibleHeight(840);
+    controller.begin();
+    controller.setVisibleHeight(500);
+    win.innerWidth=840;
+    resize(390);
+    controller.setVisibleHeight(155);
+    expect(controller.visibleHeight).toBe(155);
+    expect(host.style.height).toBe('');
+    controller.end();
+    vi.advanceTimersByTime(200);
+    expect(controller.holding).toBe(true);
+    win.innerWidth=320;
+    resize(480);
+    controller.setVisibleHeight(480);
+    vi.advanceTimersByTime(64);
+    expect(controller.holding).toBe(false);
+    expect(released).toHaveBeenCalledTimes(1);
+  });
+
   it('cancels a pending release when reopening search during keyboard dismissal',()=>{
     controller.begin();
     resize(480);

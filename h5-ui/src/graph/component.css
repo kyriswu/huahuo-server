@@ -295,6 +295,8 @@
   #atlas.local header { min-height: 44px; }
   #atlas #pull { height: 50px; }
   #atlas #related { --list-height: 38cqh; }
+  #atlas.app-navigation #finder .query { padding-block: 6px; }
+  #atlas.app-navigation #finder #matches { margin-block: 2px 4px; }
 }
 @container (orientation: portrait) and (501px <= height < 620px) {
   #atlas #stage { --reserve: 88px; }
@@ -314,16 +316,14 @@
 }
 
 /* 不透明搜索面板覆盖暂停的图谱，取消时直接露出保留的画面。 */
-@media (max-width: 650px) {
-  #atlas.app-navigation #finder[open] {
-    inset: 0; margin: 0; width: 100%; height: var(--finder-height,100%); max-height: none; border-radius: 0;
-  }
-  #atlas.app-navigation #finder:modal {
-    padding: var(--graph-safe-top, 0px) var(--graph-safe-right, 0px)
-      var(--graph-safe-bottom, 0px) var(--graph-safe-left, 0px);
-  }
-  #atlas.app-navigation #finder::backdrop { background: #090a10; }
+#atlas.app-navigation #finder[open] {
+  inset: 0; margin: 0; width: 100%; height: var(--finder-height,100%); max-height: none; border-radius: 0;
 }
+#atlas.app-navigation #finder:modal {
+  padding: var(--graph-safe-top, 0px) var(--graph-safe-right, 0px)
+    var(--graph-safe-bottom, 0px) var(--graph-safe-left, 0px);
+}
+#atlas.app-navigation #finder::backdrop { background: #090a10; }
 
 #atlas .zoom-bar button { min-width: 46px; min-height: 48px; }
 
