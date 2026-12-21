@@ -55,6 +55,7 @@
 #atlas button:disabled { opacity: .45; cursor: default; }
 #atlas h1 { position: absolute; left: 50%; transform: translateX(-50%); font-size: 18px; font-weight: 600; letter-spacing: .02em; margin: 0; }
 #atlas #info { font-size: 17px; gap: 5px; letter-spacing: .35px; white-space: nowrap; }
+#atlas.app-navigation:not(.local) #title { font-size: 17px; letter-spacing: .35px; padding-right: 20px; }
 #atlas #info svg { width: 15px; height: 15px; color: #aaaab0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 #atlas #stats {
   position: absolute; top: calc(100% + 5px); inset-inline: 0; margin: auto; z-index: 1;
@@ -89,6 +90,17 @@
 }
 @keyframes graph-wait { from { opacity: 0; } to { opacity: 1; } }
 @keyframes graph-load { to { transform: rotate(360deg); } }
+#atlas #stage.preparing::after { display: none; }
+#atlas #stage.preparing #status {
+  bottom: 0; color: var(--muted); font-size: 13px; gap: 14px;
+  animation: graph-wait .2s .32s both;
+}
+/* 等待网络时只有低亮度的侧光，标题、返回和搜索保持可用。 */
+#atlas #stage.preparing #status::before {
+  content: ""; width: 56px; height: 56px; border-radius: 50%;
+  background: radial-gradient(circle at 68% 72%, #090a10 37%, #16151b 64%, #574235 85%, #ffd3af);
+  box-shadow: inset 1px 1px 2px #ffcf9f52, -6px -6px 20px #ffb57c0d;
+}
 #atlas #stage { position: relative; flex: 1; min-height: 0; --reserve: 0px; margin-bottom: var(--reserve); }
 @container (orientation: portrait) and (min-height: 540px) {
   /* 预留选中面板的位置，切换选中状态时画布不跳动。 */
@@ -245,6 +257,9 @@
 #atlas input#query::placeholder { color: var(--muted); }
 #atlas #cancel { color: var(--highlight); }
 @media (prefers-reduced-motion: no-preference) {
+  #atlas #stage.preparing #status::before { animation: graph-light 1.6s ease-in-out infinite alternate; }
+  @keyframes graph-light { from { opacity: .5; } to { opacity: 1; } }
+  #atlas #stage.arriving canvas, #atlas #stage.arriving ~ footer { animation: graph-wait .28s ease-out; }
   #atlas #stats { animation: reveal-stats .18s ease-out; }
   @keyframes reveal-stats { from { opacity: 0; transform: translateY(-3px); } }
   #atlas dialog[open] { animation: raise-sheet .22s cubic-bezier(.2,.65,.25,1); }

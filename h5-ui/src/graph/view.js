@@ -1,4 +1,3 @@
-import stylesheetUrl from './component.css?url&no-inline';
 import template from './component.html?raw';
 import { buildGraph } from './model.js';
 import { createCanvas } from './canvas.js';
@@ -7,7 +6,8 @@ import { createRelatedList } from './related-list.js';
 import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.js';
 
-const { document, clearTimeout, setTimeout } = globalThis;
+const { document, clearTimeout, setTimeout, URL } = globalThis;
+const stylesheetUrl = new URL('./component.css', import.meta.url).href;
 const numbers = new Intl.NumberFormat('zh-CN');
 
 function text(tag, value) {
@@ -54,6 +54,11 @@ export function createAssetGraphView(container, {
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
   const canvas = element('graph'), status = element('status'), retry = element('retry');
+  const stage = element('stage');
+  if (appNavigation) {
+    stage.classList.add('preparing');
+    canvas.hidden = true;
+  }
   const selection = element('selection'), fit = element('fit'), guide = element('guide');
   const overlay = element('overlay');
   const header = root.querySelector('header'), footer = root.querySelector('footer');
@@ -148,10 +153,14 @@ export function createAssetGraphView(container, {
   });
   canvas.addEventListener('wheel', () => showStats(false), {passive:true});
 
-  function showContent() {
-    root.hidden = false;
+  function showContent(event) {
     stylesheet.removeEventListener('load', showContent);
     stylesheet.removeEventListener('error', showContent);
+    if (appNavigation && event?.type === 'error') {
+      resolveReady(false);
+      return;
+    }
+    root.hidden = false;
     resolveReady(true);
     view?.resize();
   }
@@ -268,6 +277,11 @@ export function createAssetGraphView(container, {
   function busy(loading, appending = false) {
     if (destroyed) return;
     if (loading) notice();
+    if (loading && appNavigation && !view && !appending && !status.hidden) {
+      stage.classList.add('preparing');
+      element('message').textContent = '正在加载图谱…';
+      retry.hidden = true;
+    }
     element('stage').setAttribute('aria-busy', String(loading && !appending));
     element('related').setAttribute('aria-busy', String(loading && appending));
     more.disabled = loading;
@@ -287,6 +301,7 @@ export function createAssetGraphView(container, {
   }
 
   function reset(hasGraph, local = false, keepSearch = false) {
+    stage.classList.remove('preparing', 'arriving');
     view?.destroy();
     view = null;
     related.reset();
@@ -332,6 +347,15 @@ export function createAssetGraphView(container, {
     retry.onclick = action ?? null;
   }
 
+  // 首次进入时允许立即搜索，首批标题无需先构建一套二维布局。
+  function prepareOverview(firstPage) {
+    if (!stage.classList.contains('preparing')) return false;
+    nodes = firstPage;
+    element('search').hidden = !onSearch;
+    element('partial').hidden = false;
+    return true;
+  }
+
   function present(page, focusAssetId = null, saved) {
     if (destroyed) return;
     cancelLayout?.();
@@ -352,8 +376,9 @@ export function createAssetGraphView(container, {
         cancelLayout=null;
         presentPage({...page,topology:null,nodes:page.nodes.filter(node=>indexes.has(node.assetId))},null,saved);
       };
-      const samePage=center===null&&!largeTopology&&nodes.length===page.nodes.length&&
-        nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId));
+      const samePage=stage.classList.contains('preparing') ||
+        (center===null&&!largeTopology&&nodes.length===page.nodes.length&&
+          nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId)));
       function show(layout){
         if(largeTopology===topology){view.setPositions(layout);return;}
         const restore=samePage&&!saved?.camera?.large?snapshot():saved;
@@ -367,11 +392,12 @@ export function createAssetGraphView(container, {
         element('partial').hidden=true;more.hidden=true;
         query.placeholder='搜索全部资产标题';
         query.setAttribute('aria-label',query.placeholder);
+        const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
-          latest:indexes.get(page.latestAssetId),
-          intro:!enteredSphere && !restore?.selectedId && !restore?.camera?.large,
+          latest:indexes.get(page.latestAssetId),intro,
           onLabels:ids=>void fetchMetadata(ids),onUnavailable:local});
         if(!view){local();return;}
+        if (intro && appNavigation) stage.classList.add('arriving');
         enteredSphere = true;
         if (showingStats) showStats(true);
         const id=indexes.get(restore?.selectedId);
@@ -386,7 +412,7 @@ export function createAssetGraphView(container, {
       if(topology.layout)show(topology.layout);
       else{
         if(!samePage)local();
-        cancelLayout=prepareLayout(topology,show,local);
+        cancelLayout=prepareLayout(topology,show,local,{stable:appNavigation});
       }
       return;
     }
@@ -568,6 +594,6 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { present, snapshot, busy, waiting, notice, error, destroy, ready, updateTotal: related.updateTotal, listOpen: related.listOpen,
+  return { prepareOverview, present, snapshot, busy, waiting, notice, error, destroy, ready, updateTotal: related.updateTotal, listOpen: related.listOpen,
     searchResultId: () => offPageResult?.assetId, backButton: back, simulationButton };
 }

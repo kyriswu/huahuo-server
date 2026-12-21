@@ -66,6 +66,7 @@ export async function renderGraph() {
     });
     session = createGraphSession(api, bridge, {
       ...ui,
+      prepareOverview: page => ui.prepareOverview(chronologicalNodes(page.nodes)),
       present(page, focusAssetId, saved) {
         // 概览按时间布局，关联保留接口的稳定顺序，追加时旧下标不变。
         if (focusAssetId) return ui.present(page,focusAssetId,saved);
@@ -82,11 +83,13 @@ export async function renderGraph() {
     });
     mock?.bindNavigation(navigation.setVisible, ui.simulationButton);
     // 网页返回键在样式加载后可用，再交接 App 原生顶栏。
-    void ui.ready.then(ready => {
-      if (ready && !disposed) void navigation.setVisible(false);
+    const styled = ui.ready.then(ready => {
+      if (disposed) return;
+      if (!ready) throw new Error('GRAPH_STYLE_UNAVAILABLE');
+      void navigation.setVisible(false);
     });
     navigation.setTitle('知识图谱');
-    await session.refresh();
+    await Promise.all([styled,session.refresh()]);
   } catch (error) {
     dispose();
     throw error;

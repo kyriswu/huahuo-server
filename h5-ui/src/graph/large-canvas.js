@@ -11,7 +11,7 @@ import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sp
 import { entrance, flyTo, focusScale, maxFocusScale, returnFlight, enlarge } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
 
-const { Worker, URL, setTimeout, clearTimeout, performance } = globalThis;
+const { URL, setTimeout, clearTimeout, performance } = globalThis;
 const minScale = .6, maxScale = 8;
 const home = turn(identity,-.16,-.28);
 
@@ -24,8 +24,10 @@ export function smallTopology(page, nodes) {
   return topology;
 }
 
-// Prepare the first frame while the local canvas is still accepting gestures.
-export function prepareLayout(topology, ready, unavailable) {
+// 两次布局都有全量节点和邻接表。App 本次浏览固定第一套可用坐标，
+// 包括从关联页返回。精排仍按原逻辑完成，缓存供下次打开使用。
+export function prepareLayout(topology, ready, unavailable, {stable = false} = {}) {
+  const { Worker } = globalThis;
   const {ids,ends,priorities}=topology;
   let cancelled=false,worker,links;
   void loadLayout(topology).then(cached=>{
@@ -38,15 +40,16 @@ export function prepareLayout(topology, ready, unavailable) {
       if(!cached?.levels)includeNeighbors(data,ends,priorities);
       if(data.initial)links=data.links;
       else{
-        topology.layout=data;
         delete topology.seed;
         worker.terminate();
         worker=null;
         if(!cached?.levels)void saveLayout(topology,data.xy,data.levels);
       }
+      if (stable && topology.layout) return;
+      if (stable || !data.initial) topology.layout=data;
       ready(data);
     };
-    worker.onerror=()=>{if(!cancelled)unavailable();};
+    worker.onerror=()=>{if(!cancelled && !topology.layout)unavailable();};
     const copy=ends.slice(),weights=priorities.slice();
     const transfer=[copy.buffer,weights.buffer];
     if(cached)transfer.push(cached.xy.buffer);
@@ -151,7 +154,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function animate(flight, flags) {
     lights?.pause();
-    animation = {...flight, ...flags, start:null};
+    animation = {...flight, ...flags, elapsed:0, lastFrame:null};
     if (reduced?.matches) {
       applyPose(flight.end);
       finishMotion();
@@ -160,8 +163,10 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function advance(time) {
     if (!animation) return;
-    animation.start ??= time;
-    const t = clamp((time-animation.start)/animation.duration,0,1);
+    // WebView 首次启动 GPU 或从后台恢复时可能长时间没有帧，不能一帧追完镜头进度。
+    animation.elapsed += clamp(time-(animation.lastFrame ?? time),0,50);
+    animation.lastFrame = time;
+    const t = Math.min(1,animation.elapsed/animation.duration);
     const next = t===1 ? animation.end : animation.at(t);
     animation.fade = next.fade;
     applyPose(next);

@@ -3,7 +3,29 @@ import { bindGestures } from '../src/graph/gestures.js';
 import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix, overviewOrientation, pathDistance,
   rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
 import { chronologicalNodes } from '../src/graph/model.js';
-import { smallTopology } from '../src/graph/large-canvas.js';
+import { prepareLayout, smallTopology } from '../src/graph/large-canvas.js';
+
+it('keeps the first full layout for this visit even when the worker finishes later', async () => {
+  const topology = {ids:['a','b'],ends:new Uint32Array([0,1]),priorities:new Uint8Array([2])};
+  const worker = { postMessage:vi.fn(), terminate:vi.fn() };
+  vi.stubGlobal('Worker',class { constructor() { return worker; } });
+  const show = vi.fn(), fallback = vi.fn();
+  const cancel = prepareLayout(topology,show,fallback,{stable:true});
+  try {
+    await Promise.resolve();
+    const preview = { initial:true, xy:new Float32Array([0,1,2,3]), offsets:new Uint32Array([0,1,2]),
+      links:new Uint32Array([0,0]), levels:new Uint8Array([12,12]) };
+    worker.onmessage({data:preview});
+    worker.onmessage({data:{xy:new Float32Array([10,20,30,40]),levels:preview.levels.slice(),offsets:preview.offsets}});
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(topology.layout).toBe(preview);
+    expect(show).toHaveBeenCalledExactlyOnceWith(preview);
+    expect(fallback).not.toHaveBeenCalled();
+  } finally {
+    cancel();
+    vi.unstubAllGlobals();
+  }
+});
 
 function near(actual, expected) {
   expect(actual).toHaveLength(expected.length);

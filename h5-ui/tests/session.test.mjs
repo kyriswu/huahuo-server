@@ -39,6 +39,43 @@ it.each([[[]], [[b]]])('全景只保留最新可见的首屏资产 %j', async id
   expect(bridge.callApp).not.toHaveBeenCalled();
 });
 
+it('首批标题可供搜索，等待全图期间不展示局部图，保留提前选中的资产', async () => {
+  const {api,ui,session} = await setup();
+  const first = {...page([a,b]),nodesTruncated:true};
+  const pending = Promise.withResolvers();
+  api.load.mockResolvedValueOnce(first);
+  api.topology = vi.fn(() => pending.promise);
+  ui.prepareOverview = vi.fn(() => true);
+  ui.present.mockClear();
+  await session.refresh();
+  expect(ui.prepareOverview).toHaveBeenCalledWith(first);
+  expect(ui.present).not.toHaveBeenCalled();
+  ui.snapshot.mockReturnValue({selectedId:c});
+  const topology = {ids:[a,b,c],priorities:new Uint8Array()};
+  pending.resolve(topology);
+  await pending.promise;
+  expect(ui.present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({topology}),null,{selectedId:c});
+});
+
+it.each(['GRAPH_TIMEOUT','FORBIDDEN'])('全图失败后只在授权仍有效时回退到局部图 %s', async code => {
+  const {api,ui,session} = await setup();
+  const first = {...page([a,b]),edgesTruncated:true};
+  api.load.mockResolvedValueOnce(first);
+  api.topology = vi.fn().mockRejectedValue(new Error(code));
+  ui.prepareOverview = vi.fn(() => true);
+  ui.present.mockClear();
+  await session.refresh();
+  await Promise.resolve();
+  if (code === 'FORBIDDEN') {
+    expect(ui.present).not.toHaveBeenCalled();
+    expect(api.clear).toHaveBeenCalledOnce();
+    expect(ui.error).toHaveBeenCalledWith('暂无权限');
+  } else {
+    expect(ui.present).toHaveBeenCalledExactlyOnceWith(first,null,ui.snapshot());
+    expect(api.clear).not.toHaveBeenCalled();
+  }
+});
+
 it('末页没有下一页时，继续按局部图展示', async () => {
   const {api,ui,session} = await setup();
   api.load.mockResolvedValueOnce({...page([c]),nodesTruncated:false});
