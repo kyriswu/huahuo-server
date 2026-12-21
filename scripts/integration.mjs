@@ -17,7 +17,8 @@ const MILVUS_IMAGE = 'milvusdb/milvus:v2.6.26';
 const args = process.argv.slice(2);
 const group = integrationGroup(args);
 const withMilvus = args.includes('--milvus');
-const withManticore = args.includes('--manticore');
+const world = args.length === 1 && args[0] === '--external-world';
+const withManticore = world || args.includes('--manticore');
 const withCloudMilvus = process.argv.includes('--milvus-cloud');
 const ragDiff = process.argv.includes('--rag-diff');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
@@ -153,13 +154,20 @@ try {
     TEST_MILVUS_USERNAME: 'root', TEST_MILVUS_PASSWORD: 'Milvus', TEST_MILVUS_TLS: 'false', TEST_MILVUS_DATABASE: 'default',
   });
   if (manticore) {
-    const sql = ['file-documents-v1.sql','asset-graph-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
+    const sql = ['file-documents-v1.sql','asset-graph-v1.sql','external-world-v1.sql'].map(name => readFileSync(join(root,'infra/manticore',name),'utf8')).join('\n');
     // Bootstrap only the disposable container. The runner captures the two scoped tokens in memory.
     const tokens = docker(['exec', manticore.id, 'bash', '-ec', `
-      for i in {1..80}; do test -e /var/run/manticore/searchd.pid && break; sleep 0.2; done
+      for i in {1..80}; do
+        if test -s /var/run/manticore/searchd.pid && (exec 3<>/dev/tcp/127.0.0.1/9306) 2>/dev/null; then break; fi
+        sleep 0.2
+      done
       export MYSQL_PWD=$(cat /proc/sys/kernel/random/uuid)
       printf 'admin\\n%s\\n%s\\n' "$MYSQL_PWD" "$MYSQL_PWD" |
         gosu manticore searchd --config /etc/huahuo-manticore/manticore.conf --auth-non-interactive >/dev/null
+      for i in {1..30}; do
+        mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN -e "SELECT 1" >/dev/null 2>&1 && break
+        sleep 0.2
+      done
       mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN <<SQL
 ${sql}
 CREATE USER 'asset_api' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
@@ -170,6 +178,15 @@ GRANT read ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT write ON 'huahuo_file_document_chunks_v1' TO 'asset_worker';
 GRANT read ON 'huahuo_asset_graph_slots_v1' TO 'asset_worker';
 GRANT write ON 'huahuo_asset_graph_slots_v1' TO 'asset_worker';
+GRANT read ON 'world_articles_v1' TO 'asset_api';
+GRANT read ON 'world_articles_v1' TO 'asset_worker';
+GRANT write ON 'world_articles_v1' TO 'asset_worker';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_api';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT write ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_api';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_worker';
+GRANT write ON 'world_search_chunks_v1' TO 'asset_worker';
 SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t')[0]);
     if (tokens.length !== 2 || tokens.some(token => !/^[a-f0-9]{64}$/.test(token))) throw new IntegrationError('TEST_MANTICORE_ROLES_FAILED');
     testEnv.TEST_MANTICORE_URL = 'http://127.0.0.1:' + boundPort(manticore, 9308);
@@ -237,7 +254,10 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
     ? join(tempDirectory, 'compatibility-test.json') : undefined;
   if (group) console.log(`Integration group: ${group.name}${evidenceReport ? ' (verifying ' + evidenceFile + ')' : ''}`);
   const exit = await new Promise((resolve, reject) => {
-    const suite = withManticore
+    const suite = world
+      ? ['exec','vitest','run','tests/integration/world-', 'tests/integration/system-tags.test.ts', 'tests/integration/migration-upgrade.test.ts',
+        'tests/integration/no-foreign-keys.test.ts', ...(evidenceFile ? [evidenceFile] : []), '--exclude','**/.local/**']
+      : withManticore
       ? ['exec', 'vitest', 'run', 'tests/integration/knowledge-base.test.ts', 'tests/integration/document-extraction.test.ts', 'tests/integration/release-gates.test.ts',
         '-t', 'Manticore|publishes incremental graph links|indexes imported documents for RAG|applies the default document parsing and outline policy|publishes shared file metadata only']
       : args.length === 1 && args[0] === '--jev'

@@ -23,8 +23,8 @@ const candidateFailures = ['AUDIO_EXTRACTION_FAILED', 'VIDEO_DOWNLOAD_FORBIDDEN'
   'VIDEO_DOWNLOAD_TOO_LARGE', 'VIDEO_DOWNLOAD_INCOMPLETE', 'VIDEO_DOWNLOAD_TIMEOUT', 'VIDEO_DOWNLOAD_FAILED'];
 
 /** Try only provider-supplied locations for this part, under one shared budget. */
-export async function extractLinkAudio(sources: LinkMediaSource[], output: string, signal: AbortSignal, convert = extractAudio) {
-  const budget = { remaining: videoDownloadByteLimit };
+export async function extractLinkAudio(sources: LinkMediaSource[], output: string, signal: AbortSignal, convert = extractAudio,
+  budget: DownloadBudget = { remaining: videoDownloadByteLimit }) {
   const tried = new Set<string>();
   let sawNonMediaResponse = false;
   let failure: unknown = new LinkError('LINK_MEDIA_URL_UNAVAILABLE');

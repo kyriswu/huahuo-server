@@ -48,7 +48,7 @@ export function createWorkerAckPools(pool: pg.Pool, config: AppConfig, logger?: 
     const requireNano = mode?.provider === 'acs';
     // The shared ACS pool enters retry cooldown after all configured candidates fail.
     const coldAckFallback = requireNano && settings.maxComputePods !== undefined;
-    const store = new FunAsrNodePoolStore(pool, cpu, requireNano, coldAckFallback ? settings.computeWaitMs : undefined);
+    const store = new FunAsrNodePoolStore(pool, cpu, requireNano, coldAckFallback ? settings.computeWaitMs : undefined, config.worldRemote);
     const status = new ComputeStatusCache(config.queuePrefix, dependencies?.cache);
     const target = { kind: 'ack-node-pool', device: 'cpu', regionId: cpu.regionId,
       clusterId: cpu.clusterId, nodePoolId: cpu.nodePoolId } as const;
@@ -105,5 +105,6 @@ export function createTaskWorkers(pool: pg.Pool, config: AppConfig, metrics?: Ta
     },
     async close() { await Promise.all([association?.close(), voice.store.close()]); },
   };
-  return assembleTaskWorkers(pool,config,{rag,storage,billing,asr,documentAck,voiceprints,cache:dependencies?.cache},metrics,logger);
+  return assembleTaskWorkers(pool,config,{rag,storage,billing,asr,documentAck,voiceprints,cache:dependencies?.cache,
+    worldAck:pools.audio},metrics,logger);
 }

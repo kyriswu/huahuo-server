@@ -1,3 +1,4 @@
+import { advance, rewind, naturalCut } from '../../lib/document-processing/cuts.js';
 import { digest } from '../../lib/crypto.js';
 import { analyzeDocumentStructure } from '../../lib/document-processing/structure.js';
 import { type SectionRange } from '../../lib/document-processing/types.js';
@@ -25,31 +26,6 @@ export interface FileContentPlan {
   sourceLength: number;
   wordCount: number;
   contentHash: string;
-}
-
-function advance(text: string, start: number, end: number, count: number) {
-  let at = start;
-  while (at < end && count-- > 0) at += text.codePointAt(at)! > 0xffff ? 2 : 1;
-  return at;
-}
-
-function rewind(text: string, start: number, lower: number, count: number) {
-  let at = start;
-  while (at > lower && count-- > 0) {
-    at--;
-    if (at > lower && /[\uDC00-\uDFFF]/u.test(text[at]!)) at--;
-  }
-  return at;
-}
-
-/** All cuts use source positions. Even whitespace-only spans survive reconstruction. */
-function naturalCut(text: string, cursor: number, limit: number, end: number): number {
-  if (limit >= end) return end;
-  const window = text.slice(cursor, limit);
-  const paragraph = [...window.matchAll(/\r?\n[ \t]*\r?\n+/gu)].at(-1);
-  if (paragraph) return cursor + paragraph.index + paragraph[0].length;
-  const sentence = [...window.matchAll(/[。！？；]|[.!?;](?=\s|$)|\r?\n/gu)].at(-1);
-  return sentence ? cursor + sentence.index + sentence[0].length : limit;
 }
 
 function chunkRange(text: string, range: SectionRange, chunks: FileChunk[]) {

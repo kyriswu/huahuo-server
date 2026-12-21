@@ -1,4 +1,8 @@
-## 外部世界采集配置
+## 外部世界关键词采集
+
+采集配置与个人链接导入独立。三平台搜索和详情支持 JustOneAPI、TikHub。B 站默认使用 JustOneAPI 搜索、详情和已有音轨，按需使用 TikHub 备用详情和独立取流。抖音默认使用 JustOneAPI，小红书默认用 JustOneAPI 搜索、TikHub 补详情。凭据只传给 Worker。详见[采集策略、能力边界和真实验证](acceptance/external-world.md)。
+
+## 早期管理端配置阶段
 
 小红书、抖音和 B 站仅作为采集配置项保存，未发起平台请求，尚未验证各平台采集能力。开关和数量均只影响计划。链接解析仍可使用微信公众号。[验收记录](acceptance/system-tags.md)
 

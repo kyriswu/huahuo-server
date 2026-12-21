@@ -1,3 +1,4 @@
+import { scheduleWorld } from '../modules/external-world/schedule.js';
 import { loadConfig } from '../config/config.js';
 import { createDependencies } from '../plugins/dependencies.js';
 import { createTaskScheduler } from '../apps/task-workflows.js';
@@ -24,6 +25,7 @@ let monitorsClosed:Promise<void>|undefined;
 const closeMonitors=()=>{if(!monitorsClosed){closingMonitors=true;monitorsClosed=parserMachine.close().finally(()=>{closingMonitors=false;});}return monitorsClosed;};
 app.lifecycle.onDrain(()=>{stopping=true;if(timer)clearTimeout(timer);return closeMonitors();});
 await parserMachine.startMonitors(error=>{app.log.warn({code:error instanceof ParserMachineError||error instanceof EcsPowerError?error.code:'PROCESSING_NODE_SCAN_FAILED'},'Processing node scan failed');});
+let nextWorldScan=0;
 let nextHealthCheck=0;
 async function tick(){
  active=true;
@@ -33,6 +35,12 @@ async function tick(){
   const backlog=await withApplicationMetrics(app.metrics,()=>tracedOperation('scheduler.tick',{},()=>{scanFields=currentTelemetryFields();return settings.run(async()=>{
    const result=await scheduler.tick(()=>stopping);
    if(!stopping)await scheduleChatCleanup(dependencies.pool!,()=>publisher.wakeChatCleanup());
+   if(config.worldEnabled && !stopping && performance.now()>=nextWorldScan) {
+     nextWorldScan=performance.now()+5000;
+     await scheduleWorld(dependencies.pool!,Boolean(config.worldSourceFile || config.worldRemote),
+       (jobs,collection)=>publisher.wakeWorld(jobs,collection),config.worldRemote)
+       .catch(()=>app.log.warn({code:'WORLD_SCHEDULE_FAILED'},'External world scan unavailable'));
+   }
    return result;
   });}));lastScan=performance.now();
   app.metrics.recordTaskRecoveryFailures(backlog.recoveryFailures.length);

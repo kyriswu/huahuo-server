@@ -62,6 +62,7 @@ export interface AppConfig {
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };
   storageAliyunOss?: { endpoint:string; publicEndpoint?:string; region:string; bucket:string; accessKeyId:string; accessKeySecret:string; secure:boolean; timeoutMs:number; keyPrefix?:string; maxBytes:number };
   milvus: MilvusConfig;
+  worldEnabled?: boolean; worldSourceFile?: string; worldRemote?: boolean;
   manticore?: { url: string; token: string };
   rag: RagConfig;
   kb: { contentAssetEnabled: boolean; contentAssetCollection: string; documentCollection: string; indexLayout: 'bm25' | 'sparse-v1' };
@@ -232,6 +233,12 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
       return fail('MANTICORE_URL');
     manticore = { url: url.origin, token };
   }
+  const worldEnabled = (role==='scheduler' || role==='worker') && bool('WORLD_ENABLED',false);
+  const worldSourceFile = worldEnabled ? env.WORLD_SOURCE_FILE?.trim() || undefined : undefined;
+  const worldRemote = worldEnabled && bool('WORLD_REMOTE_ENABLED',false);
+  if (worldRemote && worldSourceFile) fail('WORLD_SOURCE_FILE');
+  if (worldEnabled && role==='worker' && !manticore) fail('MANTICORE_CONFIG');
+  if (worldSourceFile && !worldSourceFile.startsWith('/')) fail('WORLD_SOURCE_FILE');
   const milvusTls = bool('MILVUS_TLS', true);
   const milvusToken = env.MILVUS_TOKEN?.trim();
   if (milvusToken && (!milvusTls || !/^[!-~]+$/u.test(milvusToken))) fail('MILVUS_TOKEN');
@@ -260,6 +267,10 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
+  if (worldRemote && role==='worker' && workerQueues.includes('maintenance')) {
+    if (!env.JUSTONE_API_TOKEN?.trim() && !env.TIKHUB_API_TOKEN?.trim()) fail('WORLD_PROVIDER_NOT_CONFIGURED');
+    if (funAsr?.role!=='worker' || (funAsr.compute.provider!=='fixed' && !ackAudio)) fail('WORLD_FUNASR_ENDPOINT');
+  }
   if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
     fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
   const graphReviewProvider = env.ASSET_GRAPH_REVIEW_PROVIDER ?? 'jev';
@@ -314,7 +325,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
-    manticore,
+    manticore,worldEnabled,worldSourceFile,worldRemote,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

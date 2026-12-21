@@ -1,3 +1,15 @@
+## P11 外部世界数据层
+
+2026-12-21 再次核对下列三个文件及当前 App 工作树。此次仅变更管理端采集配置与服务端供应商适配，客户端及个人链接导入没有新增配置项。
+
+只读复核同级 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，开始和结束时工作树均干净。下列文件摘要保持一致。在 lib 中检索 `external-world`、`world-collect`、`collection-config` 和 `world.process` 均无匹配。本轮后台主题搜索、音轨转写和索引入库在 Server 内执行，个人资产与个人链接导入仍走原有入口。
+
+| App 相对路径 | 实际参照 | SHA-256 |
+| --- | --- | --- |
+| `lib/features/home/presentation/cd_home_page.dart` | StreamSubscription 为页面事件监听，未确认资讯订阅请求 | `1ba1c32ebccaa83b86e803508658f6ace3b5b6f154b0cc83938afe3ced8ee639` |
+| `lib/features/home/presentation/cd_paste_asset_link_sheet.dart` | 个人导入支持平台提示包含公众号、小宇宙与 B 站，公共库独立校验允许的来源 | `e2c32d32dfa62e2f1c05f8a9663533ef3944f96c94f430dec4d6b8a88ed7d682` |
+| `lib/features/home/data/cd_content_asset_repository.dart` | `/api/v1/asset-tags` 为个人资产标签，采集主题使用管理端系统标签 | `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481` |
+
 ## 外部世界管理后台
 
 0073 只影响采集平台。只读核对同一 App 提交的 `lib/features/home/presentation/cd_paste_asset_link_sheet.dart` 第 473 行，链接导入仍包含微信公众号和 B 站。文件 SHA-256 为 `e2c32d32dfa62e2f1c05f8a9663533ef3944f96c94f430dec4d6b8a88ed7d682`。

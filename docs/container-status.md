@@ -1,4 +1,8 @@
-## 外部世界管理后台
+## 外部世界数据层
+
+0074 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
+
+## 外部世界管理后台（截至 0073）
 
 管理页面和接口由 Admin 提供。本地独立 PostgreSQL、Redis 验证至 0073。0071 起 Admin 读写合并后的采集配置，0073 起支持 B 站采集配置。旧版 Admin 需要在迁移前停止。API、Scheduler、Worker 和 H5 没有接入采集执行。无新运行角色或环境变量，未部署。[验收记录](acceptance/system-tags.md)
 

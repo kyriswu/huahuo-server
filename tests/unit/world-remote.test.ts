@@ -1,0 +1,278 @@
+import { Readable } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import type { AppConfig } from '../../src/config/config.js';
+import { Lease } from '../../src/modules/external-world/ledger.js';
+import { WorldProviderError, type WorldItem } from '../../src/modules/external-world/provider.js';
+import { createRemoteWorldProvider, type RemoteDependencies } from '../../src/modules/external-world/remote.js';
+
+const config = {
+  queuePrefix:'fixture',justOneApiToken:'jo-fixture',tikHubApiToken:'tik-fixture',
+  funAsr:{role:'worker',apiToken:'token-fixture',compute:{provider:'fixed',baseUrl:'https://asr.invalid'}},
+} as AppConfig;
+const aid = '117822780939669', bvid = 'BV1L7SFzvEvh';
+const bili:WorldItem = {platform:'bilibili',platformItemId:aid,sourceUrl:'https://www.bilibili.com/video/av'+aid};
+const aweme = '7591234567890123456';
+const dy:WorldItem = {platform:'douyin',platformItemId:aweme,sourceUrl:'https://www.douyin.com/video/'+aweme};
+const first = {platform:dy.platform,page:1,offset:0,limit:1,path:['体育','球类','网球'],tagId:'local'};
+const tik = <T>(data:T)=>({code:200,data:{code:0,data}});
+const manifest = tik({
+  arc:{aid,bvid,title:'网球',owner:{name:'教练'},pubdate:1790000000,rights:{pay:0},state:0,videos:2},
+  pages:[{page:2,cid:222},{page:1,cid:111}],
+});
+const stream = (cid:number)=>tik({cid,bvid,dash:{audio:[
+  {baseUrl:'https://upos-sz-mirrorcos.bilivideo.com/'+cid+'.m4s',codecs:'mp4a.40.2'},
+]}});
+const alternative = {
+  bvid,cid:111,videoData:{...manifest.data.data.arc,cid:111,pages:manifest.data.data.pages},
+  dash_info:{cid:111,dash:{audio:[
+    {baseUrl:'https://upos-sz-mirrorcos.bilivideo.com/alternative.m4s',codecs:'mp4a.40.2'},
+  ]}},
+};
+const video = (origin:string)=>({
+  aweme_id:aweme,aweme_type:0,status:{is_private:false,is_delete:false},
+  desc:'发球训练',create_time:1790000000,author:{nickname:'教练'},
+  video:{play_addr_h264:{url_list:['https://v.zjcdn.com/'+origin+'.mp4?sig=private']}},
+});
+const search = {code:0,data:{business_data:[{type:1,data:{aweme_info:video('search')}}],business_config:{has_more:0}}};
+const detail = {code:0,data:{aweme_detail:video('detail')}};
+const throttle = ()=>new Response('sensitive',{status:429,headers:{'retry-after':'35'}});
+
+// Exercise the real provider parsers, cache envelope, source guard and ASR client in memory.
+function fixture(item:WorldItem,...responses:unknown[]) {
+  const steps:string[] = [], keys:(string|null)[] = [];
+  const state = {allowed:true,cacheValue:'',badDownloads:0};
+  const pool = {query:async()=>({rows:[{allowed:state.allowed}]})} as unknown as Lease['pool'];
+  const lease = new Lease(pool,{
+    article_id:'21',platform:item.platform,platform_item_id:item.platformItemId,source_url:item.sourceUrl,
+    first_seen_at:new Date(),last_seen_at:new Date(),next_action:'fetch',lease_token:'lease',attempts:0,
+    providers:item.platform==='bilibili'?{search:'tikhub',detail:'tikhub',fallback:'justone',media:'tikhub'}:undefined,
+    input_hash:null,revoked_at:null,pending_plan:null,
+  });
+  const begin = vi.spyOn(lease,'beginRemoteRound').mockResolvedValue(undefined);
+  const cache = {
+    get:async()=>state.cacheValue,
+    set:vi.fn(async(_id:string,value:string)=>{state.cacheValue=value;return 'OK';}),
+  };
+  const fetchImpl:typeof fetch = async(input,init)=>{
+    const url = new URL(String(input));
+    const cid = url.searchParams.get('cid');
+    steps.push(url.pathname.split('/').pop()! + (cid ? '-'+cid : ''));
+    if (url.hostname==='asr.invalid') keys.push(new Headers(init?.headers).get('idempotency-key'));
+    const response = responses.shift();
+    if (typeof response==='function') return response(state);
+    return response instanceof Response ? response : Response.json(response);
+  };
+  const audio:RemoteDependencies['audio'] = async(_platform,urls,_signal,consume)=>{
+    steps.push(new URL(urls[0]!).pathname);
+    if (state.badDownloads>0) {
+      state.badDownloads--;
+      throw new WorldProviderError('WORLD_MEDIA_UNAVAILABLE');
+    }
+    return consume({filename:'audio.wav',mimeType:'audio/wav',sizeBytes:1,body:Readable.from([Buffer.from('a')])});
+  };
+  const provider = createRemoteWorldProvider(config,{fetchImpl,audio,cache:cache as unknown as RemoteDependencies['cache']});
+  return {steps,keys,state,cache,lease,provider,begin,
+    list:()=>provider.list(first,lease.signal),
+    read:()=>provider.detail(item,lease.signal,lease)};
+}
+
+describe('external world remote provider with simulated vendors, cache, audio and ASR',()=>{
+  it('defaults to JustOneAPI and requests independent playback only for the missing part',async()=>{
+    const {read,steps,lease} = fixture(bili,{code:0,data:alternative},{text:'握拍'},stream(222),{text:'击球'});
+    lease.item.providers=undefined;
+    expect((await read()).parts[0]?.text).toBe('握拍\n\n击球');
+    expect(steps).toEqual(['v2','/alternative.m4s','transcriptions','fetch_video_playurl-222','/222.m4s','transcriptions']);
+  });
+
+  it('uses independent playback after a bad embedded URL without requesting the same directory twice',async()=>{
+    const single = {...alternative,videoData:{...alternative.videoData,videos:1,pages:[{page:1,cid:111}]}};
+    const {read,steps,lease,state} = fixture(bili,{code:0,data:single},stream(111),{text:'握拍'});
+    lease.item.providers=undefined;
+    state.badDownloads=1;
+    expect((await read()).parts[0]?.text).toBe('握拍');
+    expect(steps).toEqual(['v2','/alternative.m4s','fetch_video_playurl-111','/111.m4s','transcriptions']);
+  });
+
+  it('only consults the alternative detail endpoint on transient failures, never on a restricted work',async()=>{
+    const denied = fixture(bili,{code:0,data:{...alternative,is_paid:true}});
+    denied.lease.item.providers=undefined;
+    await expect(denied.read()).rejects.toMatchObject({blocked:true});
+    expect(denied.steps).toEqual(['v2']);
+    const retry = fixture(bili,new Response('',{status:503}),manifest,stream(111),{text:'握拍'},stream(222),{text:'击球'});
+    retry.lease.item.providers=undefined;
+    await expect(retry.read()).resolves.toMatchObject({title:'网球'});
+    expect(retry.steps.slice(0,3)).toEqual(['v2','fetch_one_video','fetch_video_playurl-111']);
+  });
+
+  it('never reuses encrypted media after a provider change and rejects an invalid policy before a request',async()=>{
+    const {read,list,steps,lease} = fixture(dy,search,detail,{text:'训练'});
+    await list();
+    lease.item.providers={search:'justone',detail:'justone',fallback:'justone',media:null};
+    await expect(read()).rejects.toThrow('WORLD_ROUTE_INVALID');
+    lease.item.providers={search:'tikhub',detail:'justone',fallback:null,media:null};
+    expect((await read()).parts[0]?.text).toBe('训练');
+    expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+  });
+
+  it('waits for each Bilibili transcript before fetching the next part and uses a distinct key per CID',async()=>{
+    const {read,steps,keys} = fixture(bili,manifest,stream(111),{text:'握拍'},stream(222),{text:'挥拍'});
+    expect((await read()).parts).toEqual([{part:'transcript',origin:'asr',text:'握拍\n\n挥拍'}]);
+    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions',
+      'fetch_video_playurl-222','/222.m4s','transcriptions']);
+    expect(keys).toEqual([expect.stringMatching(/^world-/u),expect.stringMatching(/^world-/u)]);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('refreshes failed P1 media once via JustOneAPI and continues with the original P2',async()=>{
+    const {state,read,steps,begin} = fixture(bili,manifest,stream(111),{code:0,data:alternative},
+      {text:'握拍'},stream(222),{text:'挥拍'});
+    state.badDownloads=1;
+    expect((await read()).parts[0]?.text).toBe('握拍\n\n挥拍');
+    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','v2','/alternative.m4s',
+      'transcriptions','fetch_video_playurl-222','/222.m4s','transcriptions']);
+    // Each outbound API call checks the same lease. The lease counts the round once.
+    expect(begin).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([
+    [{...alternative,bvid:'BV1Wrong'},'WORLD_WORK_INVALID'],
+    [{...alternative,videoData:{...alternative.videoData,aid:'123'}},'WORLD_WORK_INVALID'],
+    [{...alternative,dash_info:{...alternative.dash_info,cid:222}},'WORLD_WORK_INVALID'],
+    [{...alternative,p:2},'WORLD_WORK_INVALID'],
+    [{...alternative,dash_info:{...alternative.dash_info,is_preview:1}},'WORLD_WORK_RESTRICTED'],
+  ] as const)('rejects a mismatched or restricted detail before downloading case %#',async(data,code)=>{
+    const {state,read,steps} = fixture(bili,manifest,stream(111),{code:0,data});
+    state.badDownloads=1;
+    await expect(read()).rejects.toMatchObject({code,blocked:true});
+    expect(steps.at(-1)).toBe('v2');
+  });
+
+  it('does not use P1 as a substitute for P2 or refresh media on P1 ASR errors',async()=>{
+    const later = fixture(bili,manifest,stream(111),(state:{badDownloads:number})=>{
+      state.badDownloads=1;
+      return Response.json({text:'握拍'});
+    },stream(222));
+    await expect(later.read()).rejects.toMatchObject({code:'WORLD_MEDIA_UNAVAILABLE'});
+    expect(later.steps.at(-1)).toBe('/222.m4s');
+    const firstPart = fixture(bili,manifest,stream(111),throttle());
+    await expect(firstPart.read()).rejects.toMatchObject({code:'WORLD_ASR_FAILED'});
+    expect(firstPart.steps.at(-1)).toBe('transcriptions');
+  });
+
+  it('rechecks the source before paying for replacement media',async()=>{
+    const {read,steps} = fixture(bili,manifest,(state:{allowed:boolean,badDownloads:number})=>{
+      state.allowed=false;
+      state.badDownloads=1;
+      return Response.json(stream(111));
+    });
+    await expect(read()).rejects.toMatchObject({code:'WORLD_SOURCE_PAUSED'});
+    expect(steps).not.toContain('v2');
+  });
+
+  it('rejects the whole work on a later ASR failure, preserves backoff and reuses the manifest and keys on retry',async()=>{
+    const {read,steps,keys} = fixture(bili,manifest,stream(111),{text:'握拍'},stream(222),throttle(),
+      stream(111),{text:'握拍'},stream(222),{text:'挥拍'});
+    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_FAILED',blocked:false,retryAfterMs:35000});
+    expect((await read()).parts[0]?.text).toBe('握拍\n\n挥拍');
+    expect(steps.filter(s=>s==='fetch_one_video')).toHaveLength(1);
+    expect(keys.slice(0,2)).toEqual(keys.slice(2));
+  });
+
+  it('checks the source again before the next paid stream request',async()=>{
+    const {read,steps} = fixture(bili,manifest,stream(111),(state:{allowed:boolean})=>{
+      state.allowed=false;
+      return Response.json({text:'握拍'});
+    });
+    await expect(read()).rejects.toMatchObject({code:'WORLD_SOURCE_PAUSED'});
+    expect(steps).toEqual(['fetch_one_video','fetch_video_playurl-111','/111.m4s','transcriptions']);
+  });
+
+  it('does not download a cached search video after the topic is paused',async()=>{
+    const {list,read,steps,state,begin} = fixture(dy,search);
+    await list();
+    state.allowed=false;
+    await expect(read()).rejects.toThrow('WORLD_SOURCE_PAUSED');
+    expect(steps).toEqual(['v4']);
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('returns metadata with no invented text when every part is silent',async()=>{
+    const {read} = fixture(bili,manifest,stream(111),{text:''},stream(222),{text:' \n'});
+    await expect(read()).resolves.toMatchObject({title:'网球',mediaKind:'video',parts:[]});
+  });
+
+  it('uses the full note body without downloading media, caching playback or calling ASR',async()=>{
+    const id = '697c0eee000000000a03c308';
+    const item:WorldItem = {platform:'xiaohongshu',platformItemId:id,sourceUrl:'https://www.xiaohongshu.com/explore/'+id};
+    const {read,steps,cache} = fixture(item,tik([{note_list:[{
+      id,type:'normal',desc:'图文正文',title:'网球',user:{nickname:'教练'},timestamp:1790000000,
+    }]}]));
+    expect((await read()).parts).toEqual([{part:'body',origin:'platform',text:'图文正文'}]);
+    expect(steps).toEqual(['get_note_detail']);
+    expect(cache.set).not.toHaveBeenCalled();
+  });
+
+  it('keeps playback out of discovery records and does not pay for detail when ASR is throttled',async()=>{
+    const {list,read,steps,cache,state} = fixture(dy,search,throttle());
+    expect((await list()).items).toEqual([{platformItemId:aweme,sourceUrl:dy.sourceUrl}]);
+    expect(cache.set).toHaveBeenCalledWith(expect.any(String),expect.any(String),'EX',900);
+    expect(state.cacheValue).not.toContain('sig=private');
+    await expect(read()).rejects.toMatchObject({code:'WORLD_ASR_FAILED',blocked:false,retryAfterMs:35000});
+    expect(steps).toEqual(['v4','/search.mp4','transcriptions']);
+  });
+
+  it('does not accept encrypted playback copied to a different work',async()=>{
+    const {list,state} = fixture(dy,search);
+    await list();
+    const other = '7591234567890123457';
+    const recipient = fixture({
+      platform:'douyin',platformItemId:other,sourceUrl:'https://www.douyin.com/video/'+other,
+    },throttle());
+    expect(state.cacheValue).toBeTruthy();
+    // A cache returning data for the wrong key must trigger the usual detail path.
+    recipient.state.cacheValue=state.cacheValue;
+    await expect(recipient.read()).rejects.toMatchObject({code:'WORLD_PROVIDER_THROTTLED',retryAfterMs:35000});
+    expect(recipient.steps).toEqual(['v2']);
+  });
+
+  it.each(['corrupt','expired'])('recovers from a %s playback entry using one detail lookup',async reason=>{
+    const {list,read,steps,state} = fixture(dy,search,detail,{text:'转写'});
+    await list();
+    expect(state.cacheValue.length).toBeGreaterThan(0);
+    if (reason==='corrupt') state.cacheValue='invalid-ciphertext';
+    const now = Date.now();
+    const clock = vi.spyOn(Date,'now').mockReturnValue(now+(reason==='expired'?901000:0));
+    try {
+      expect((await read()).parts[0]?.text).toBe('转写');
+      expect(steps).toEqual(['v4','v2','/detail.mp4','transcriptions']);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each([1,2])('refreshes stale URLs once even when %i downloads fail',async failures=>{
+    const {list,read,steps,state} = fixture(dy,search,detail,{text:'转写'});
+    await list();
+    state.badDownloads=failures;
+    if (failures===1) expect((await read()).parts[0]?.text).toBe('转写');
+    else await expect(read()).rejects.toMatchObject({code:'WORLD_MEDIA_UNAVAILABLE'});
+    expect(steps).toEqual(['v4','/search.mp4','v2','/detail.mp4',...(failures===1?['transcriptions']:[])]);
+  });
+
+  it('stops before billing on an absent or unrelated lease, paused source or aborted signal',async()=>{
+    const {read,provider,steps,state,lease,begin} = fixture(dy);
+    await expect(provider.detail(dy,lease.signal)).rejects.toThrow('WORLD_LEASE_REQUIRED');
+    await expect(provider.detail(bili,lease.signal,lease)).rejects.toThrow('WORLD_LEASE_REQUIRED');
+    state.allowed=false;
+    await expect(read()).rejects.toThrow('WORLD_SOURCE_PAUSED');
+    state.allowed=true;
+    await expect(provider.detail(dy,AbortSignal.abort(new Error('stop')),lease)).rejects.toThrow('stop');
+    expect(steps).toEqual([]);
+    expect(begin).not.toHaveBeenCalled();
+  });
+
+  it('keeps the round limit terminal and does not issue a detail request after budget denial',async()=>{
+    const {read,steps,begin} = fixture(bili);
+    begin.mockRejectedValueOnce(new WorldProviderError('WORLD_REMOTE_ROUND_LIMIT',true));
+    await expect(read()).rejects.toMatchObject({code:'WORLD_REMOTE_ROUND_LIMIT',blocked:true});
+    expect(steps).toEqual([]);
+  });
+});

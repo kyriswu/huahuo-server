@@ -1,3 +1,5 @@
+import { worldHandler } from '../modules/external-world/runtime.js';
+import type { WorldAckCapacity } from '../modules/external-world/capacity.js';
 import { UnrecoverableError } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
@@ -32,6 +34,7 @@ import { finalizeBusinessFailureTx, finalizeBusinessSuccessTx } from '../modules
 import { TaskEngine } from '../modules/tasks/engine.js';
 import type { ExternalTaskExecutor } from '../modules/tasks/execution.js';
 import { TaskWorkers, type TaskWorkerOptions } from '../modules/tasks/queue.js';
+import { worldCollectionQueue } from '../modules/tasks/task-policy.js';
 import { VideoTranscriptionJobs } from '../modules/tasks/video-transcription-jobs.js';
 import { TextIngestionJobs } from '../modules/text-ingestion/jobs.js';
 import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
@@ -46,6 +49,7 @@ interface WorkerServices {
   billing?: BillingService;
   asr?: ExternalTaskExecutor & { collect?(signal?: AbortSignal): Promise<void> };
   documentAck?: { collect(signal?: AbortSignal): Promise<void> };
+  worldAck?: WorldAckCapacity;
   prepareAudio?: typeof prepareAudioObject;
   voiceprints?: { jobs?: Pick<VoiceprintJobs, 'execute'>; cleanup(): Promise<void>; close(): Promise<void> };
   cache?: Dependencies['cache'];
@@ -85,7 +89,10 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
+  const world = maintenance ? worldHandler(pool,config,{cache,ack:services.worldAck}) : undefined;
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
+    'maintenance:world.process': { run: async job => { if (world) await world(job.data,false); } },
+    [worldCollectionQueue+':world.process']: { run: async job => { if (world) await world(job.data); } },
     'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
     [audioPreparationQueue + ':' + audioPreparationJob]: { delayOnDrain: true, async run(job) {
