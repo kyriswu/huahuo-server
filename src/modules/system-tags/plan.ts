@@ -1,3 +1,5 @@
+export const maxTagImportRows = 1000;
+
 export interface SystemTag {
   id: string;
   parentId: string | null;
@@ -108,13 +110,18 @@ export function planImport(existing: SystemTag[], input: ImportRow[]) {
     }
   }
   const implicit: string[] = [];
+  const siblingCounts = new Map<string, number>();
   for (const item of [...additions.values()]) {
     const path = tagPath(item);
     for (let depth = 1; depth < path.length; depth++) {
       const prefix = path.slice(0, depth);
       const key = JSON.stringify(prefix);
       if (names.has(key) || additions.has(key)) continue;
-      additions.set(key, normalize({row: item.row, category: item.category, topic: prefix[1]}));
+      // Keep inferred parents in first-appearance order rather than sorting UUIDs.
+      const parentKey = JSON.stringify(prefix.slice(0, -1));
+      const order = (siblingCounts.get(parentKey) ?? 0) + 1;
+      siblingCounts.set(parentKey, order);
+      additions.set(key, normalize({row: item.row, category: item.category, topic: prefix[1], sortOrder: String(order)}));
       implicit.push(prefix.join(' / '));
     }
   }

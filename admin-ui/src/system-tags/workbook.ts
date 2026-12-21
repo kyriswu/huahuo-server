@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import type { ImportRow } from '../../../src/modules/system-tags/plan.js';
+import { maxTagImportRows, type ImportRow } from '../../../src/modules/system-tags/plan.js';
 
 const headers = ['一级标签', '二级标签', '三级标签', '标签编码', '排序', '说明'];
 const fields = ['category', 'topic', 'subtopic', 'code', 'sortOrder', 'description'] as const;
@@ -34,10 +34,16 @@ export async function makeTemplate() {
 
 export class WorkbookError extends Error {}
 
-function cellText(cell: ExcelJS.Cell, row: number) {
+export interface TagWorkbook {
+  sheetName: string;
+  layout: 'catalog' | 'template';
+  rows: ImportRow[];
+}
+
+function cellText(cell: ExcelJS.Cell, row: number, mergedParent = false) {
   const value = cell.value;
   if (value == null) return '';
-  if (cell.isMerged || (typeof value !== 'string' && typeof value !== 'number' &&
+  if ((cell.isMerged && !mergedParent) || (typeof value !== 'string' && typeof value !== 'number' &&
       !(typeof value === 'object' && 'richText' in value))) {
     throw new WorkbookError(`第 ${row} 行含公式、合并单元格或非文本内容，请转成普通文本后重试。`);
   }
@@ -46,13 +52,72 @@ function cellText(cell: ExcelJS.Cell, row: number) {
   return text;
 }
 
-export async function readWorkbook(bytes: ArrayBuffer): Promise<ImportRow[]> {
+function checkSize(rows: ImportRow[]) {
+  if (rows.length > maxTagImportRows) throw new WorkbookError(`单次最多导入 ${maxTagImportRows} 行，请拆分文件。`);
+}
+
+// The Feishu workbook also contains a summary and raw answers. Only the three
+// label columns in the named detail sheet are allowed to leave this worker.
+function readCatalog(sheet: ExcelJS.Worksheet): TagWorkbook | undefined {
+  const signature = ['一级标签', '二级标签', '三级标签', '行业栏记录数', '类型'];
+  let header: {row: number; column: number} | undefined;
+  sheet.eachRow((row, index) => {
+    row.eachCell((cell, column) => {
+      if (cell.text !== signature[0] || !signature.every((text, offset) =>
+        row.findCell(column + offset)?.text.trim() === text)) return;
+      if (header) throw new WorkbookError('“三级标签”中有多行表头，请只保留一张明细表。');
+      header = {row: index, column};
+    });
+  });
+  if (!header) return;
+  if (sheet.state !== 'visible') throw new WorkbookError('请先取消隐藏“三级标签”工作表。');
+  const {row: start, column} = header;
+  const rows: ImportRow[] = [];
+  const ranks = new Map<string, Map<string, number>>();
+  sheet.eachRow((row, number) => {
+    if (number <= start) return;
+    const parent = (cell: ExcelJS.Cell) => {
+      const master = cell.master;
+      if (master.fullAddress.col !== cell.fullAddress.col || master.fullAddress.row <= start) {
+        throw new WorkbookError(`第 ${number} 行的上级标签仅支持数据区内的纵向合并。`);
+      }
+      return cellText(master, number, true);
+    };
+    const category = parent(row.getCell(column));
+    const middle = row.getCell(column + 1);
+    const topic = parent(middle);
+    const subtopic = cellText(row.getCell(column + 2), number);
+    if (!category && !topic && !subtopic) return;
+    if (!category || !topic || !subtopic) {
+      throw new WorkbookError(`“三级标签”第 ${number} 行缺少标签，请填写完整三级路径。`);
+    }
+    if (middle.isMerged && parent(sheet.getRow(middle.master.fullAddress.row).getCell(column)) !== category) {
+      throw new WorkbookError(`第 ${number} 行的二级标签跨越了不同的一级标签。`);
+    }
+    const key = JSON.stringify([category, topic]);
+    const siblings = ranks.get(key) ?? new Map<string, number>();
+    ranks.set(key, siblings);
+    if (!siblings.has(subtopic)) siblings.set(subtopic, siblings.size + 1);
+    rows.push({row: number, category, topic, subtopic, sortOrder: String(siblings.get(subtopic))});
+    checkSize(rows);
+  });
+  if (!rows.length) throw new WorkbookError('“三级标签”工作表没有标签数据。');
+  return {sheetName: sheet.name, layout: 'catalog', rows};
+}
+
+export async function readWorkbook(bytes: ArrayBuffer): Promise<TagWorkbook> {
   if (!bytes.byteLength || bytes.byteLength > 1024 * 1024) throw new WorkbookError('请选择不超过 1 MB 的非空 Excel 文件。');
   const book = new ExcelJS.Workbook();
   try {
     await book.xlsx.load(bytes, {ignoreNodes: ['dataValidations', 'conditionalFormatting', 'drawing', 'picture']});
   } catch {
     throw new WorkbookError('无法读取工作簿，请使用未加密的 .xlsx 文件。');
+  }
+  const detail = book.getWorksheet('三级标签');
+  if (detail) {
+    const catalog = readCatalog(detail);
+    if (catalog) return catalog;
+    if (detail !== book.worksheets[0]) throw new WorkbookError('未识别“三级标签”明细表头，请检查导出文件或使用后台模板。');
   }
   const sheet = book.worksheets[0];
   if (!sheet || sheet.name === '填写示例' || sheet.state !== 'visible') throw new WorkbookError('请把待导入的标签放在第一张可见工作表。');
@@ -81,8 +146,8 @@ export async function readWorkbook(bytes: ArrayBuffer): Promise<ImportRow[]> {
       populated = true;
     });
     if (populated) rows.push(item);
-    if (rows.length > 500) throw new WorkbookError('单次最多导入 500 行，请拆分文件。');
+    checkSize(rows);
   });
   if (!rows.length) throw new WorkbookError('第一张工作表没有标签数据，请先填写模板。');
-  return rows;
+  return {sheetName: sheet.name, layout: 'template', rows};
 }

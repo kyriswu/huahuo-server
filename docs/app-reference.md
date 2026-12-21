@@ -1,5 +1,7 @@
 ## 系统标签录入
 
+飞书 Excel 导入适配时再次核对下述 App 源码，提交与文件摘要不变。此次扩展仅影响管理端的工作簿读取和批量行数上限，个人资产标签契约保持原样。
+
 只读核对本地 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，核对时工作树干净。`lib/features/home/data/cd_content_asset_repository.dart` 的 `accountTags` 调用 `/api/v1/asset-tags` 读取个人资产标签，文件 SHA-256 为 `40932289ac5989b3bc46cc9d2a79938e151930e2dc109b37929d97b3ba70f481`。三级系统标签只在管理端提供，未改该接口、App 或个人标签逻辑。[验收记录](acceptance/system-tags.md)
 
 ## 声纹匹配结算与音频详情（2026-12-18）

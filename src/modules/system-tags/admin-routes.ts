@@ -4,6 +4,7 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import type { AdminRouteGuard } from '../admin/routes.js';
 import { Envelope, Id, Nullable, Strict, Text } from '../identity/schemas.js';
 import type { SystemTags } from './service.js';
+import { maxTagImportRows } from './plan.js';
 
 const Tag = Type.Object({
   path: Type.Array(Type.String()), available: Type.Boolean(),
@@ -19,7 +20,7 @@ const Cell = Type.String({maxLength: 1024});
 const Rows = Type.Array(Type.Object({
   row: Type.Integer({minimum: 2, maximum: 1048576}), category: Cell, topic: Type.Optional(Cell), subtopic: Type.Optional(Cell),
   code: Type.Optional(Cell), description: Type.Optional(Cell), sortOrder: Type.Optional(Cell),
-}, Strict), {minItems: 1, maxItems: 500});
+}, Strict), {minItems: 1, maxItems: maxTagImportRows});
 const Revision = Type.String({pattern: '^[0-9a-f]{64}$'});
 const Preview = Type.Object({rows: Rows}, Strict);
 const Commit = Type.Object({rows: Rows, revision: Revision}, Strict);

@@ -106,12 +106,28 @@ describe('admin-only system tag dictionary', () => {
     const audit = await root.query("SELECT action FROM admin_audit_events WHERE admin_id=$1 AND action LIKE 'system_tag.%'",[admins[0]]);
     expect(audit.rows.map(row => row.action).sort()).toEqual(['system_tag.create','system_tag.create','system_tag.create','system_tag.import']);
   });
+  it('previews and imports a full catalog with inferred parents, retaining order on repeat', async () => {
+    const rows = Array.from({length:868}, (_,i) => ({
+      row: i+8, category: prefix+'类别'+Math.floor((i%81)*12/81), topic: prefix+'主题'+(i%81),
+      subtopic: prefix+'项目'+i, sortOrder: String(Math.floor(i/81)+1),
+    }));
+    const preview = (await post('/import/preview',{rows})).json().data;
+    expect(preview).toMatchObject({categories:12,topics:81,subtopics:868,skipped:0,errors:0});
+    expect((await post('/import',{rows,revision:preview.revision})).statusCode).toBe(200);
+    const items = await list();
+    expect(items.filter(t => t.name.startsWith(prefix+'类别')).map(t => t.sortOrder)).toEqual(
+      Array.from({length:12}, (_,i) => i+1));
+    expect(items.filter(t => t.name.startsWith(prefix+'项目'))).toHaveLength(868);
+    const again = (await post('/import/preview',{rows})).json().data;
+    expect(again).toMatchObject({categories:0,topics:0,subtopics:0,skipped:868,errors:0});
+  });
+
   it('reports invalid rows and refuses even a direct commit of a batch with errors', async () => {
     const rows=[{row:2,category:prefix+'新大类'}, {row:5,category,subtopic:prefix+'缺失'}];
     const preview = (await post('/import/preview',{rows})).json().data;
     expect(preview.lines[1]).toMatchObject({row:5,status:'error'});
     expect((await post('/import',{rows,revision:preview.revision})).statusCode).toBe(400);
     expect((await list()).some(t => t.name===prefix+'新大类')).toBe(false);
-    expect((await post('/import/preview',{rows:Array(501).fill(rows[0])})).statusCode).toBe(400);
+    expect((await post('/import/preview',{rows:Array(1001).fill(rows[0])})).statusCode).toBe(400);
   });
 });

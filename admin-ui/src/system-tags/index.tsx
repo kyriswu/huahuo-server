@@ -1,6 +1,7 @@
 import { Alert, Button, Empty, Form, Grid, Input, InputNumber, Modal, Select, Space, Table, type TableColumnsType } from 'antd';
 import { useRef, useState } from 'react';
-import type { ImportRow, SystemTag, planImport } from '../../../src/modules/system-tags/plan';
+import { maxTagImportRows, type SystemTag, type planImport } from '../../../src/modules/system-tags/plan';
+import type { TagWorkbook } from './workbook';
 import type { ManualTag } from '../../../src/modules/system-tags/service';
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest, useAdminRead } from '../session';
@@ -43,7 +44,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [file, setFile] = useState<File>();
-  const [batch, setBatch] = useState<{rows: ImportRow[]; preview: Preview}>();
+  const [batch, setBatch] = useState<TagWorkbook & {preview: Preview}>();
   const input = useRef<HTMLInputElement>(null);
   const parentId = Form.useWatch('parentId', form);
   const depth = parents.find(tag => tag.id === parentId)?.path.length ?? 0;
@@ -70,10 +71,10 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     setBatch(undefined);
     setFile(selected);
     void run(async () => {
-      let rows: ImportRow[];
-      try { rows = await parseFile(selected); }
+      let parsed: TagWorkbook;
+      try { parsed = await parseFile(selected); }
       catch (cause) { setError((cause as Error).message); return; }
-      setBatch({rows, preview: await post<Preview>('/import/preview', {rows})});
+      setBatch({...parsed, preview: await post<Preview>('/import/preview', {rows: parsed.rows})});
     });
   }
   function submit() {
@@ -110,7 +111,7 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
       </div>
       <Form.Item name="description" label="说明（选填）"><Input.TextArea rows={3} maxLength={500} placeholder="简述这个标签涵盖的内容" /></Form.Item>
     </Form> : <div className="tag-import">
-      <p>在第一张工作表中逐行填写标签路径，最多三级，中间不能留空。编码、排序和说明对应本行最末一级。缺少的上级会自动创建，已有标签保留原配置。</p>
+      <p>可直接选择飞书导出的《外部世界_三级标签》或使用后台模板。每行填写完整路径，缺少的上级会自动创建，已有标签保留原配置。</p>
       <div className="tag-drop">
         <input type="file" accept=".xlsx" ref={input} hidden aria-label="选择 Excel 文件" onChange={event => {
           const selected = event.target.files?.[0];
@@ -124,15 +125,19 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
           })}>下载模板</Button>
           {!!file && !batch && !busy && <Button type="link" onClick={() => read(file)}>重新预览</Button>}
         </Space>
-        <small>{file?.name || '支持 .xlsx，最大 1 MB，单次最多 500 行。请使用普通文本，不含公式或合并单元格。'}</small>
+        <small>{file?.name || `支持 .xlsx，最大 1 MB，单次最多 ${maxTagImportRows} 行。`}</small>
+        {batch && <small>已读取「{batch.sheetName}」{batch.rows.length} 行{batch.layout === 'catalog' && '，仅导入标签路径，按原表顺序排列'}</small>}
       </div>
       {preview && <>
         <Alert type={preview.errors ? 'error' : count ? 'info' : 'warning'} showIcon
           title={`新增 ${summary(preview)}，跳过 ${preview.skipped} 行，错误 ${preview.errors} 行`}
           description={preview.errors ? '请修正错误行后重新选择文件。本次不会写入任何标签。' : !count ? '所有标签已存在，无需导入。' : undefined} />
-        {!!preview.implicit.length && <div className="tag-implicit">将自动创建上级 {preview.implicit.join('、')}</div>}
+        {!!preview.implicit.length && <details>
+          <summary style={{cursor: 'pointer'}}>查看自动补建的 {preview.implicit.length} 个上级标签</summary>
+          <div className="tag-implicit">{preview.implicit.join('、')}</div>
+        </details>}
         <Table rowKey="row" size="small" dataSource={preview.lines} scroll={{x: 700, y: 275}}
-          pagination={false} columns={[
+          pagination={{pageSize: 30, hideOnSinglePage: true, showSizeChanger: false, size: 'small', showLessItems: true}} columns={[
             {title: '行号', dataIndex: 'row', width: 62},
             {title: '一级标签', dataIndex: 'category', width: '18%'},
             {title: '二级标签', dataIndex: 'topic', width: '18%', render: value => value || '—'},
@@ -203,8 +208,8 @@ export function SystemTagsPage(props: Props) {
         aria-label="搜索标签名称或编码" value={query} onChange={event => search(event.target.value)} />
         <Button type="text" icon={<Icon name="refresh" />} onClick={() => refresh(v => v + 1)}>刷新</Button></div>
       <Table key={revision + ':' + items.length + ':' + needle} rowKey="id" dataSource={nodes} columns={columns} loading={result.loading}
-        scroll={compact ? undefined : {x: 860}} expandable={{defaultExpandAllRows: true, indentSize: compact ? 12 : 20}}
-        pagination={{defaultPageSize: 10, hideOnSinglePage: true, showSizeChanger: false}}
+        scroll={compact ? undefined : {x: 860}} expandable={{defaultExpandAllRows: !!needle || items.length <= 100, indentSize: compact ? 12 : 20}}
+        pagination={{defaultPageSize: 20, hideOnSinglePage: true, showSizeChanger: false}}
         locale={{emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={needle ? '没有匹配的标签' : '暂无系统标签'} />}} />
     </div>
     {editor && <TagEditor {...props} editor={editor} parents={parents} close={() => edit(undefined)}
