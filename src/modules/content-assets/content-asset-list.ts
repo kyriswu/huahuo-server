@@ -151,15 +151,17 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
     ORDER BY asset.created_at DESC,asset.content_asset_id DESC LIMIT $${pageLimit}::int`;
   // A record outside the first 21 matches of its kind cannot enter the
   // combined first 21. Seek each kind independently and merge bounded pages.
-  // A generic plan that filters an account's time index by an ID array can
-  // still scan the whole account. Bound this path to one owned row per ID.
+  // Materialize the bounded primary-key lookup before filtering by owner. A
+  // generic plan must not turn a request for a few historical IDs into a
+  // scan of the owner's time index. Ownership is checked before projection.
   const candidatePage = idParam !== undefined ? `
-    SELECT matching.* FROM unnest($${idParam}::uuid[]) requested(id)
-    CROSS JOIN LATERAL (
-      SELECT asset.content_asset_id,asset.created_at FROM content_assets asset
-      WHERE asset.content_asset_id=requested.id AND ${predicate} LIMIT 1
-    ) matching
-    ORDER BY matching.created_at DESC,matching.content_asset_id DESC LIMIT $${pageLimit}::int`
+    WITH requested AS MATERIALIZED (
+      SELECT content_asset_id,user_id,state,created_at,asset_kind,source_kind,source_id,title
+      FROM content_assets WHERE content_asset_id=ANY($${idParam}::uuid[])
+    )
+    SELECT asset.content_asset_id,asset.created_at FROM requested asset
+    WHERE ${predicate}
+    ORDER BY asset.created_at DESC,asset.content_asset_id DESC LIMIT $${pageLimit}::int`
     : perKind ? `
     SELECT matching.* FROM unnest($${kindParam}::text[]) selected(kind)
     CROSS JOIN LATERAL (${candidates}) matching

@@ -259,7 +259,7 @@ it('reads only requested active owned cards and applies the selected kind withou
   const get = (query:Record<string,string|string[]>) => app.inject({url:'/api/v1/content-assets',headers:fixtureScopeHeaders(f.bearer),query});
   const settings = vi.spyOn(RuntimeSettings.prototype,'enter');
   try {
-    const result = await get({contentAssetId:[id,deleted,creative,foreign!,randomUUID(),id],assetKind:'audio'});
+    const result = await get({contentAssetId:[id,deleted,creative,foreign!,randomUUID(),id,id.toUpperCase()],assetKind:'audio'});
     expect(result.statusCode,result.body).toBe(200);
     expect(result.json().data).toMatchObject({items:[{contentAssetId:id,contentStatus:'ready'}],nextCursor:null});
     const first = (await get({})).json().data;
