@@ -68,18 +68,12 @@ const retiredAudioSource = path => path.startsWith('services/audio-extractor/');
 const retiredAudioPath = path => path === retiredAudioWorkflow || retiredAudioSource(path);
 
 // A later docs-only PR can sit on top of application changes that never updated the plan.
-export function verifyRecoveryRange(target, cwd = process.cwd(), { separateVoiceprint = false } = {}) {
+export function verifyRecoveryRange(target, cwd = process.cwd()) {
   if (!isSha(target)) fail('TEST_RELEASE_SOURCE_NOT_VERIFIED');
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd();
-  let changed;
-  try {
-    if (git('rev-parse', '--is-shallow-repository') !== 'false') fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED');
-    const reviewed = git('log', '--first-parent', '-1', '--format=%H', target, '--', 'scripts/release/plan.json');
-    if (!isSha(reviewed)) fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED');
-    changed = git('diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', reviewed, target, '--');
-  } catch { fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED'); }
-  if (changed.split('\0').some(path => path && !noApplicationChange(path)
-    && !(separateVoiceprint && voicePath(path)))) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  const git = (...args) => historyGit(cwd, ...args);
+  if (git('rev-parse', '--is-shallow-repository').trim() !== 'false') fail('TEST_RELEASE_RECOVERY_HISTORY_UNVERIFIED');
+  const reviewed = git('log', '--first-parent', '-1', '--format=%H', target, '--', planPath).trim();
+  if (runtimeSinceReview(git, reviewed, target).length) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
 }
 
 /** Read merged-PR changes, including rename sources; never run test code/artifacts. */
@@ -159,6 +153,10 @@ function changedSince(git, base, target, paths = []) {
     .split('\0').filter(Boolean);
 }
 
+function runtimeSinceReview(git, reviewed, target) {
+  return changedSince(git, reviewed, target).filter(path => !noApplicationChange(path));
+}
+
 // Only these unusual changes can touch a non-application path outside the normal allowlist.
 // Validate each original merged PR, including deletions and workflow renames.
 async function reviewedExceptions(git, base, target, paths, read) {
@@ -225,7 +223,8 @@ export async function reconcileTestRelease(context, intent, read, cwd = process.
     const latest = revisions[0];
     if (latest !== target) {
       if ((await mergedIntent(latest, read)).reason !== 'reviewed-release-plan') fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
-      verifyRecoveryRange(target, cwd, { separateVoiceprint: true });
+      const later = runtimeSinceReview(git, latest, target).filter(path => !voicePath(path));
+      if (!await reviewedExceptions(git, latest, target, later, read)) fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
     }
     const readPlan = rev => JSON.parse(git('show', rev + ':' + planPath));
     const plan = candidatePlan;
@@ -233,6 +232,7 @@ export async function reconcileTestRelease(context, intent, read, cwd = process.
       fail('TEST_RELEASE_CUMULATIVE_PLAN_REQUIRED', `请按实际部署基准 ${base} 核对累计清单。`);
     }
     for (const rev of revisions.slice(1)) {
+      if ((await mergedIntent(rev, read)).reason !== 'reviewed-release-plan') fail('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
       requireCoveredPlan(readPlan(rev), plan, rev);
     }
   }

@@ -115,6 +115,24 @@ describe('release decisions from the actual environment and first-parent Git his
     const docs = h.commit({ 'docs/a.md': 'later' });
     await expect(h.decide(docs)).rejects.toThrow('PLAN_UPDATE_REQUIRED');
   });
+  it('carries a reviewed Worker plan through a verified workflow title change and a later docs merge', async () => {
+    const h = history(), workflow = '.github/workflows/release-smoke.yml';
+    const before = h.commit({ [workflow]: 'name: Old\n' });
+    h.commit({ [planFile]: h.plan(before, ['worker'], 'worker'), 'src/worker.ts': 'one' });
+    h.commit({ [workflow]: 'name: New\n' });
+    const target = h.commit({ 'docs/notes.md': 'later' });
+    const read = async (path: string) => {
+      const response = await h.read(path);
+      if (path.includes('/files?') && Array.isArray(response)) return response.map(file =>
+        'filename' in file && file.filename === workflow
+          ? { ...file, additions: 1, deletions: 1, patch: '-name: Old\n+name: New' } : file);
+      return response;
+    };
+    const state = async () => ({ server: { lane: 'server', sha: before, verified: true },
+      voiceprint: { lane: 'voiceprint', sha: before, verified: true } });
+    await expect(reconcileTestRelease({ expectedTargetSha: target }, { deploy: false }, read, h.root, state))
+      .resolves.toMatchObject({ deploy: true, lane: 'server' });
+  });
   it('retains an earlier maintenance window, configuration change and authenticated acceptance across pending plans', async () => {
     const h = history();
     const basePlan = JSON.parse(h.plan(h.base, ['worker'], 'worker'));
