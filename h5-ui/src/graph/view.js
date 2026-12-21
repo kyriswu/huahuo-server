@@ -136,7 +136,7 @@ export function createAssetGraphView(container, {
 
   const events = {
     stats({ count, links }) {
-      const value = count + ' 份资产 · ' + links + ' 条关系';
+      const value = count + ' 份资产 · ' + links + ' 条关联';
       if (element('stats').textContent !== value) element('stats').textContent = value;
     },
     zoom(value, scale, showPercent) {
@@ -158,7 +158,7 @@ export function createAssetGraphView(container, {
         if(activeTopology!==largeTopology||!nodeAt(edge.a)||!nodeAt(edge.b))return;
       }
       if (edge) {
-        element('sheet-title').textContent = edge.displayPriority === 1 ? '深层联系' : '直接联系';
+        element('sheet-title').textContent = '关联内容';
         details.replaceChildren();
         if (edge.evidence) details.append(text('p', edge.evidence));
         details.append(...[edge.a, edge.b].map(id => assetRow(nodeAt(id), () => {
@@ -229,9 +229,8 @@ export function createAssetGraphView(container, {
     closeDialog(sheet);
     clearTimeout(tooltipTimer);
     details.replaceChildren();
-    element('scope').textContent = '概览';
+    element('scope').textContent = '';
     element('stats').textContent = '';
-    element('legend').hidden = true;
     element('all').hidden = !local || !onOverview;
     const title = local ? '关联资产' : '知识图谱';
     header.querySelector('h1').textContent = title;
@@ -275,7 +274,6 @@ export function createAssetGraphView(container, {
         metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
         assetIndex=indexes;
         metadataRequest=new globalThis.AbortController();
-        element('legend').hidden=!topology.priorities.includes(1);
         element('partial').hidden=true;more.hidden=true;
         query.placeholder='搜索全部资产标题';
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
@@ -307,8 +305,7 @@ export function createAssetGraphView(container, {
     reset(true, nextCenter !== null);
     nodes = graph.nodes;
     center = nextCenter;
-    element('scope').textContent = nodes[center]?.title ?? '概览';
-    element('legend').hidden = !graph.edges.some(edge => edge.displayPriority === 1 && (center === null || edge.a === center || edge.b === center));
+    element('scope').textContent = nodes[center]?.title ?? '';
     element('partial').hidden = !(page.nodesTruncated || page.edgesTruncated);
     more.hidden = !page.hasMore || !onMore;
     more.textContent = center !== null ? '更多关联' : '下一页';

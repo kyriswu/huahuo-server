@@ -1,4 +1,5 @@
 import { createLayout, radius } from './layout.js';
+import { nodeEmphasis } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 
 const minZoom = .045, maxZoom = 3.2;
@@ -13,6 +14,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   let selected = null, held = null, hot = null, energy = 0;
   let lastTime = 0, frame = null, labelAlpha = 0;
   let disposed = false, zoomTimer = null;
+  const emphasis = nodeEmphasis(layout.nodes.length, layout.edges.length * 2);
   const titles = graph.nodes.map(({ title }) => {
     const chars = Array.from(title);
     return chars.length > 14 ? chars.slice(0, 13).join('') + '…' : title;
@@ -115,27 +117,44 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     }
     for (const highlight of [false, true]) {
       if (highlight && !active) break;
-      for (const dashed of [false, true]) {
-        ctx.beginPath();
-        ctx.setLineDash(dashed ? [4, 3] : []);
-        for (const { a, b, displayPriority } of edges) {
-          if ((displayPriority === 1) !== dashed) continue;
-          const p = points[a], q = points[b];
-          if ((p === active || q === active) !== highlight) continue;
-          if (highlight) p.lit = q.lit = true;
-          ctx.moveTo(p.sx, p.sy);
-          ctx.lineTo(q.sx, q.sy);
-        }
-        ctx.globalAlpha = active && !highlight ? .32 : 1;
-        ctx.lineWidth = highlight ? 2 : dashed ? .86 : 1.05;
-        ctx.strokeStyle = dashed ? '#777777' : '#585858';
-        ctx.stroke();
+      ctx.beginPath();
+      for (const { a, b } of edges) {
+        const p = points[a], q = points[b];
+        if ((p === active || q === active) !== highlight) continue;
+        if (highlight) p.lit = q.lit = true;
+        ctx.moveTo(p.sx, p.sy);
+        ctx.lineTo(q.sx, q.sy);
       }
+      ctx.globalAlpha = active && !highlight ? .32 : 1;
+      ctx.lineWidth = highlight ? 1.55 : .85;
+      ctx.strokeStyle = highlight ? '#ffb478' : '#777577';
+      ctx.stroke();
     }
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#B3B3B3';
     for (const p of nodes) {
       ctx.globalAlpha = active && !p.lit ? .38 : 1;
+      const bright = p.degree >= emphasis.bright;
+      if (bright) {
+        const halo = p.r + Math.min(18, 3 * p.r);
+        const glow = ctx.createRadialGradient(p.sx, p.sy, p.r, p.sx, p.sy, halo);
+        glow.addColorStop(0, '#ff9b464d');
+        glow.addColorStop(.42, '#ff853318');
+        glow.addColorStop(1, '#ff853300');
+        ctx.fillStyle = glow;
+        ctx.fillRect(p.sx - halo, p.sy - halo, halo * 2, halo * 2);
+        ctx.beginPath();
+        ctx.arc(p.sx, p.sy, p.r + 2, 0, 2 * Math.PI);
+        ctx.lineWidth = .65;
+        ctx.strokeStyle = '#f4a356ad';
+        ctx.stroke();
+      }
+      ctx.fillStyle = p.degree >= emphasis.warm ? '#f5aa78' : '#b3b3bc';
+      if (bright) {
+        const core = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, p.r);
+        core.addColorStop(0, '#fff7df');
+        core.addColorStop(.55, '#ffe6ad');
+        core.addColorStop(1, '#ff9b37');
+        ctx.fillStyle = core;
+      }
       ctx.beginPath();
       ctx.arc(p.sx, p.sy, p.r, 0, 2 * Math.PI);
       ctx.fill();
@@ -143,7 +162,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
         ctx.beginPath();
         ctx.arc(p.sx, p.sy, p.r + 4, 0, 2 * Math.PI);
         ctx.lineWidth = 1;
-        ctx.strokeStyle = '#B3B3B3';
+        ctx.strokeStyle = '#ffdab5';
         ctx.stroke();
       }
     }
@@ -169,7 +188,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
       const x = clamp(p.sx, margin, width - margin);
       ctx.globalAlpha = alpha * edge;
       ctx.lineWidth = 3;
-      ctx.strokeStyle = '#1d1d1d';
+      ctx.strokeStyle = '#17171a';
       ctx.fillStyle = p === active ? '#fff' : '#c4c4c4';
       // 连续缩放时保留标题及选中节点描边，停手后恢复所有描边。
       if (zoomTimer === null || p === active) ctx.strokeText(title, x, y);

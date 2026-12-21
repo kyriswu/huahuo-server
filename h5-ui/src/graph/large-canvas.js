@@ -1,3 +1,4 @@
+import { nodeEmphasis } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 import { loadLayout, saveLayout } from './layout-cache.js';
 import { baseRadius, createRegionIndex, detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
@@ -27,34 +28,53 @@ const nodeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in float radius;layout(location=2) in float cell;
 ${cameraGL}
 uniform float density;uniform float pinned;uniform float radiusScale;out float opacity;out float highlighted;
+uniform vec2 emphasisRadii;
+out float tier;out float coreRadius;out float extent;
 void main(){
  float id=float(gl_VertexID);
  gl_Position=project(position);
  highlighted=id==selected?1.0:0.0;
  float visible=id==pinned?1.0:fade(cell);
  opacity=(selected<0.0||highlighted>0.0?1.0:0.48)*visible;
- gl_PointSize=density*2.0*(radius*radiusScale+highlighted*2.0);
+ tier=step(emphasisRadii.x,radius)+step(emphasisRadii.y,radius);
+ coreRadius=radius*radiusScale+highlighted*2.0;
+ extent=coreRadius+(tier>1.5?min(18.0,3.0*coreRadius):0.0);
+ gl_PointSize=density*2.0*extent;
 }`;
 const nodeFragment=`#version 300 es
 precision highp float;in float opacity;in float highlighted;out vec4 color;
-void main(){float d=length(gl_PointCoord-vec2(.5));if(d>.5)discard;color=vec4(vec3(mix(.70,.95,highlighted)),opacity*(1.0-smoothstep(.43,.5,d)));}`;
+in float tier;in float coreRadius;in float extent;
+void main(){
+ float distancePx=length(gl_PointCoord-vec2(.5))*2.0*extent;
+ float edge=distancePx-coreRadius;
+ float aa=max(fwidth(distancePx),.02);
+ float core=1.0-smoothstep(-aa,0.0,edge);
+ vec3 ink=tier>.5?vec3(.96,.67,.47):vec3(.70,.70,.74);
+ float alpha=core;
+ if(tier>1.5){
+   ink=mix(vec3(1.0,.96,.84),vec3(1.0,.61,.22),smoothstep(.4,1.0,distancePx/coreRadius));
+   float ring=.66*(1.0-smoothstep(.28,.28+aa,abs(edge-2.0)));
+   float halo=.30*pow(1.0-clamp(edge/(extent-coreRadius),0.0,1.0),3.0);
+   alpha=max(core,max(halo,ring));
+ }
+ if(alpha<=0.0)discard;
+ color=vec4(mix(ink,vec3(1.0,.96,.87),highlighted*.4),alpha*opacity);
+}`;
 const edgeVertex=`#version 300 es
-layout(location=0) in vec2 position;layout(location=1) in float distanceAlong;
-layout(location=2) in vec2 endpoints;layout(location=3) in float cell;
+layout(location=0) in vec2 position;layout(location=1) in vec2 endpoints;layout(location=2) in float cell;
 ${cameraGL}
-out float along;flat out float shown;flat out float highlighted;
+flat out float shown;flat out float highlighted;
 void main(){
  gl_Position=project(position);
- along=distanceAlong*scale;
  shown=fade(cell);
  highlighted=(selected==endpoints.x||selected==endpoints.y)?1.0:0.0;
 }`;
 const edgeFragment=`#version 300 es
-precision highp float;in float along;flat in float shown;flat in float highlighted;uniform float dashed;uniform float hasSelection;out vec4 color;
+precision highp float;flat in float shown;flat in float highlighted;uniform float hasSelection;out vec4 color;
 void main(){
- if(shown<=0.0||(dashed>.5&&mod(along,7.0)>4.0))discard;
+ if(shown<=0.0)discard;
  float alpha=hasSelection>.5&&highlighted<.5?.30:.80;
- color=vec4(vec3(mix(.46,.76,highlighted)),alpha*shown);
+ color=vec4(mix(vec3(.52,.51,.52),vec3(1.0,.71,.47),highlighted),alpha*shown);
 }`;
 
 // Prepare the first frame while the local canvas is still accepting gestures.
@@ -100,16 +120,17 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
   try{np=program(gl,nodeVertex,nodeFragment);ep=program(gl,edgeVertex,edgeFragment);}
   catch(error){if(import.meta.env.DEV)globalThis.console.warn(error);gpu.remove();return null;}
   const points=gl.createBuffer(),pointIndices=gl.createBuffer();
-  const edgeBuffers=[gl.createBuffer(),gl.createBuffer()];
+  const edgeBuffer=gl.createBuffer();
   const {ids,ends,priorities}=topology,count=ids.length,edgeCount=priorities.length;
   let xy,offsets,links,regions,levels;
+  const emphasis=nodeEmphasis(count, edgeCount * 2);
   const degree=i=>offsets[i+1]-offsets[i];
   const hidden=new Set();
   let width=0,height=0,density=1,cx=0,cy=0,scale=1,minScale=.001,fitted=true;
   let selected=null,hovered=null,frame=null,motionTimer=null,moving=false,disposed=false;
   let labelStarts=new Map();
   const started=performance.now();let firstPaint=true;
-  let renderedIds=[],renderedEdges=[],edgeCounts=[0,0],region=null;
+  let renderedIds=[],renderedEdges=[],edgeVertexCount=0,region=null;
   let dragged=false,zoomDetail=0;
   const labelWidths=new Map();
 
@@ -202,44 +223,40 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,pointIndices);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(renderedIds),gl.DYNAMIC_DRAW);
     renderedEdges=regionEdges(renderedIds,topology,{offsets,links,levels,xy},level,width*height,selected);
-    edgeCounts=updateEdges(renderedEdges,edgeBuffers);
+    edgeVertexCount=updateEdges(renderedEdges);
   }
   function edgeLevel(e,a,b){
     if(a===selected)return levels[b];
     if(b===selected)return levels[a];
     return Math.min(levels[a],levels[b],priorities[e]===1?7:Infinity);
   }
-  function updateEdges(which,buffers){
-    return [false,true].map((dashed,index)=>{
-      const rows=which.filter(e=>(priorities[e]===1)===dashed);
-      const vertices=new Float32Array(rows.length*12);
-      for(let i=0;i<rows.length;i++){
-        const e=rows[i],a=ends[e*2],b=ends[e*2+1],offset=i*12;
-        const cell=2**edgeLevel(e,a,b);
-        const x=xy[a*2],y=xy[a*2+1],u=xy[b*2],v=xy[b*2+1];
-        vertices.set([x,y,0,a,b,cell,u,v,Math.hypot(u-x,v-y),a,b,cell],offset);
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffers[index]);gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.DYNAMIC_DRAW);
-      return rows.length*2;
-    });
-  }
-  function paintEdges(buffers,counts){
-    for(const [index,buffer] of buffers.entries()){
-      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-      for(const [i,n,offset] of [[0,2,0],[1,1,8],[2,2,12],[3,1,20]]){
-        gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,n,gl.FLOAT,false,24,offset);
-      }
-      gl.uniform1f(gl.getUniformLocation(ep,'dashed'),index);
-      gl.drawArrays(gl.LINES,0,counts[index]);
+  function updateEdges(edges) {
+    const vertices = new Float32Array(edges.length * 10);
+    for (const [index, edge] of edges.entries()) {
+      const a = ends[edge * 2], b = ends[edge * 2 + 1];
+      const cell = 2 ** edgeLevel(edge, a, b);
+      vertices.set([xy[a*2], xy[a*2+1], a, b, cell, xy[b*2], xy[b*2+1], a, b, cell], index * 10);
     }
+    gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
+    return edges.length * 2;
+  }
+  function paintEdges() {
+    gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer);
+    for (const [location, components, offset] of [[0,2,0], [1,2,8], [2,1,16]]) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, components, gl.FLOAT, false, 20, offset);
+    }
+    gl.drawArrays(gl.LINES, 0, edgeVertexCount);
   }
   function draw(time){
     frame=null;if(disposed||!xy||!width||!height||doc.hidden)return;
     updateRegion();
-    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
     uniforms(ep);gl.uniform1f(gl.getUniformLocation(ep,'hasSelection'),Number((hovered??selected)!==null));
-    paintEdges(edgeBuffers,edgeCounts);
+    paintEdges();
     uniforms(np);gl.uniform1f(gl.getUniformLocation(np,'density'),density);
+    gl.uniform2f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(emphasis.warm), baseRadius(emphasis.bright));
     gl.uniform1f(gl.getUniformLocation(np,'radiusScale'),radiusScale());
     gl.uniform1f(gl.getUniformLocation(np,'pinned'),selected??-1);
     gl.bindBuffer(gl.ARRAY_BUFFER,points);
@@ -263,7 +280,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
       const p=screen(i),r=nodeRadius(i);
       if(p.x<0||p.x>width||p.y<0||p.y>height)continue;
       if(++inspected>(moving?32:120))break;
-      if(i===highlighted){ctx.beginPath();ctx.arc(p.x,p.y,r+4,0,Math.PI*2);ctx.strokeStyle='#b3b3b3';ctx.stroke();}
+      if(i===highlighted){ctx.beginPath();ctx.arc(p.x,p.y,r+4,0,Math.PI*2);ctx.strokeStyle='#ffdab5';ctx.stroke();}
       const title=metadata?.get(ids[i])?.title;
       if(!title){if(!moving&&missing.length<Math.min(60,labelLimit*2))missing.push(ids[i]);continue;}
       const label=Array.from(title).slice(0,15).join('');
@@ -271,7 +288,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
       const x=clamp(p.x,w/2+4,width-w/2-4);
       const box={l:x-w/2-3,r:x+w/2+3,t:p.y+r+5,b:p.y+r+20};
       if(i!==highlighted&&(box.b>height||boxes.some(b=>box.l<b.r&&box.r>b.l&&box.t<b.b&&box.b>b.t)))continue;
-      boxes.push(box);ctx.fillStyle=i===highlighted?'#fff':'#c4c4c4';ctx.lineWidth=3;ctx.strokeStyle='#1d1d1d';
+      boxes.push(box);ctx.fillStyle=i===highlighted?'#fff':'#c4c4c4';ctx.lineWidth=3;ctx.strokeStyle='#17171a';
       const start=labelStarts.get(i)??time;
       nextStarts.set(i,start);
       const reveal=clamp((time-start)/170,0,1);
@@ -348,7 +365,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
       if(disposed)return;disposed=true;observer.disconnect();unbind();
       doc.removeEventListener('visibilitychange',onVisibilityChange);gpu.removeEventListener('webglcontextlost',lost);
       clearTimeout(motionTimer);if(frame!==null)globalThis.cancelAnimationFrame(frame);
-      gl.deleteBuffer(points);gl.deleteBuffer(pointIndices);for(const buffer of edgeBuffers)gl.deleteBuffer(buffer);gl.deleteProgram(np);gl.deleteProgram(ep);gpu.remove();ctx.clearRect(0,0,width,height);
+      gl.deleteBuffer(points);gl.deleteBuffer(pointIndices);gl.deleteBuffer(edgeBuffer);gl.deleteProgram(np);gl.deleteProgram(ep);gpu.remove();ctx.clearRect(0,0,width,height);
     },
   };
 }
