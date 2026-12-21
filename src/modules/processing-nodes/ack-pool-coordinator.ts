@@ -79,7 +79,7 @@ export class AckNodePoolCoordinator {
         signal?.throwIfAborted();
         const requestedAt = new Date(this.now());
         // Expanding the pool leaves the existing ready endpoints admissible.
-        await update({ ...(size > 1 ? {} : cold), desiredOperation: size, operationAt: requestedAt,
+        await update({ ...(size > 1 ? { startupTimedOut: false } : cold), desiredOperation: size, operationAt: requestedAt,
           operationAccepted: false, ...(size > 0 ? { startedAt: state.startedAt ?? requestedAt } : {}) });
         try { await this.pool.setDesiredSize(size, signal); }
         catch (error) { this.logFailure(size === 0 ? 'scale_down' : 'scale_up', error, signal); return; }
@@ -118,7 +118,7 @@ export class AckNodePoolCoordinator {
         const settled = active && desiredSize === totalNodes;
         const unallocated = active && desiredSize > 0 && totalNodes === 0;
         let members: AckPoolMember[] | undefined;
-        if (scaleIn && this.pool.listNodes && (totalNodes > 0 || state.documentRemoval)) {
+        if ((scaleIn || this.workload.name === 'document') && this.pool.listNodes && (totalNodes > 0 || state.documentRemoval)) {
           try { members = await this.pool.listNodes(signal); }
           catch (error) { this.logFailure('list_nodes', error, signal); }
           signal?.throwIfAborted();
@@ -126,6 +126,7 @@ export class AckNodePoolCoordinator {
         const membershipMatches = members !== undefined && members.length === totalNodes;
         const budgetMs = Math.max(operationVisibilityMs, startupTimeoutMs);
         if ((desiredSize > 0 || totalNodes > 0) && !state.startedAt) await update({ startedAt: new Date(this.now()) });
+        const startupAt = this.startupWindowStart(state, observed, members);
         const requestedAt = state.startedAt?.getTime();
         if (expansion && totalNodes > 0 && requestedAt !== undefined && this.observedAllocation !== requestedAt) {
           this.observedAllocation = requestedAt;
@@ -144,7 +145,7 @@ export class AckNodePoolCoordinator {
               desiredSize }, 'ACK targeted removal confirmed');
             await update(noOperation);
           } else {
-            const observation = await this.readiness(state, totalNodes, signal, members);
+            const observation = await this.readiness(state, totalNodes, startupAt, signal, members);
             if (observation) await update(observation);
             const elapsed = this.now() - state.operationAt!.getTime();
             if (this.pool.removeNodes && settled && membershipMatches && remaining?.length
@@ -177,7 +178,7 @@ export class AckNodePoolCoordinator {
           // allocated, even while ACK is reporting its creation operation.
           const canUseExisting = expansion && desiredSize > 0 && totalNodes > 0 && totalNodes <= desiredSize
             && state.desiredOperation !== 0 && (!waiting || waitingForExpansion);
-          const observation = await this.readiness(state, canUseExisting ? totalNodes : 0, signal, members);
+          const observation = await this.readiness(state, canUseExisting ? totalNodes : 0, startupAt, signal, members);
           if (observation) await update(observation);
           this.checkShutdownTimeout(state);
           if (unallocated && !waiting && this.now() - state.startedAt!.getTime() >= budgetMs) {
@@ -189,7 +190,9 @@ export class AckNodePoolCoordinator {
 
         const coolingDown = state.desiredOperation !== null && state.desiredOperation > 1 && !operationMatches
           && this.now() - state.operationAt!.getTime() < (expansion?.retryMs ?? 0);
-        if (state.desiredOperation !== null && !coolingDown) await update(noOperation);
+        // Keep the request time until ACK allocates the requested document members.
+        const allocating = this.workload.name === 'document' && operationMatches && (state.desiredOperation ?? 0) > totalNodes;
+        if (state.desiredOperation !== null && !coolingDown && !allocating) await update(noOperation);
         if (settled && desiredSize === 0) {
           if (state.startedAt || state.idleSince || state.readyAt || state.startupTimedOut) {
             await update({ ...cold, startedAt: null, idleSince: null });
@@ -203,7 +206,7 @@ export class AckNodePoolCoordinator {
           else if (standby()) this.standbyObservedAt = this.now();
           return;
         }
-        const observation = await this.readiness(state, totalNodes, signal, members);
+        const observation = await this.readiness(state, totalNodes, startupAt, signal, members);
         if (observation) await update(observation);
 
         // Work can arrive while we're reading cloud and endpoint state.
@@ -239,7 +242,24 @@ export class AckNodePoolCoordinator {
     });
   }
 
-  private async readiness(state: AckNodePoolState, nodes: number, signal?: AbortSignal,
+  private startupWindowStart(state: AckNodePoolState, pool: AckNodePoolSnapshot, members?: readonly AckPoolMember[]) {
+    if (state.desiredOperation === 0 || state.documentRemoval) return undefined;
+    const requestedAt = state.startedAt?.getTime();
+    if (this.workload.name !== 'document' || !this.pool.listNodes) return requestedAt;
+    if (pool.totalNodes === 0) return state.operationAt?.getTime() ?? requestedAt;
+    // A pool-wide startup timeout means no allocated member has time left to
+    // become ready. An old instance cannot exhaust a replacement's budget.
+    if (!members || members.length !== pool.totalNodes) return undefined;
+    const latestCreatedAt = Math.max(...members.map(member => member.createdAt));
+    // Until the new instance is visible, use the current resize's request time.
+    // A partially allocated pool without that observation cannot prove a timeout.
+    if (Math.max(pool.desiredSize, state.desiredOperation ?? 0) > pool.totalNodes) {
+      return state.operationAt ? Math.max(latestCreatedAt, state.operationAt.getTime()) : undefined;
+    }
+    return latestCreatedAt;
+  }
+
+  private async readiness(state: AckNodePoolState, nodes: number, startupAt: number | undefined, signal?: AbortSignal,
     members?: readonly AckPoolMember[]): Promise<Partial<AckNodePoolState> | undefined> {
     let capacity: Awaited<ReturnType<AckPoolWorkload['readCapacity']>> = null;
     if (nodes > 0) {
@@ -256,17 +276,22 @@ export class AckNodePoolCoordinator {
     const slots = typeof capacity === 'number' ? capacity : capacity && (endpoints?.length ?? 0) * capacity.slotsPerEndpoint;
     if (slots !== null && Number.isSafeInteger(slots) && slots > 0) {
       if (!endpoints && state.readyAt && state.maxConcurrency === slots) return;
-      if (!state.readyAt) this.logger?.info({
-        event: `${this.eventPrefix}.ready`, maxConcurrency: slots,
-        requestedAt: state.startedAt!.getTime(), startupMs: Math.max(0, now - state.startedAt!.getTime()),
-      }, 'ACK CPU readiness confirmed');
+      if (!state.readyAt) {
+        const instanceId = Object.values(bindings ?? {})[0]?.instanceId;
+        const member = members?.find(candidate => candidate.instanceId === instanceId);
+        const requestedAt = state.startedAt!.getTime();
+        this.logger?.info({ event: `${this.eventPrefix}.ready`, maxConcurrency: slots, requestedAt,
+          ...(member ? { instanceId: member.instanceId, createdAt: member.createdAt } : {}),
+          startupMs: Math.max(0, now - (member?.createdAt ?? requestedAt)),
+        }, 'ACK CPU readiness confirmed');
+      }
       return { readyAt: state.readyAt ?? new Date(now), maxConcurrency: slots, startupTimedOut: false,
         documentReadiness: endpoints ? { endpointIds: endpoints, observedAt: new Date(now), ...(bindings ? { bindings } : {}) } : undefined };
     }
 
-    const elapsedMs = now - (state.startedAt?.getTime() ?? now);
-    const timedOut = state.desiredOperation !== 0 && !!state.startedAt
-      && (state.startupTimedOut || elapsedMs >= this.workload.startupTimeoutMs);
+    const elapsedMs = Math.max(0, now - (startupAt ?? now));
+    const timedOut = startupAt !== undefined && state.desiredOperation !== 0
+      && (elapsedMs >= this.workload.startupTimeoutMs || this.workload.name !== 'document' && state.startupTimedOut);
     if (timedOut && !state.startupTimedOut) this.logger?.warn({
       event: `${this.eventPrefix}.resize_failed`, code: `${this.workload.name.toUpperCase()}_ACK_STARTUP_TIMEOUT`, elapsedMs,
     }, 'ACK CPU startup exceeded its readiness budget');

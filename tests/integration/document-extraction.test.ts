@@ -2209,10 +2209,19 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(resizes).toEqual([2]);
    expect((await store.read()).documentRemoval).toBeUndefined();
 
+   // The original pool is older than its startup budget. The newly allocated
+   // member still receives a full readiness window based on its ECS creation.
+   clock+=ack.startupSeconds*1000;
    const replacement={...original[1]!,instanceId:'i-replacement',nodeName:'node-replacement',podUid:randomUUID(),createdAt:clock};
+   ready.delete(replacement.origin);
    members.push(replacement);
    actual=2;
    await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,readyAt:null});
+   clock+=1000;
+   ready.add(replacement.origin);
+   await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,maxConcurrency:1});
    await s.runDue(next);
    expect(await assignment(next)).toMatchObject({settled:false,snapshot:{ackBinding:{instanceId:'i-replacement',podUid:replacement.podUid}}});
    await s.completeRemote(next);
