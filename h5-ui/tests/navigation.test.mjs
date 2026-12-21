@@ -7,13 +7,14 @@ const landscape = { left: 50, top: 0, right: 0, bottom: 15 };
 
 function setup() {
   const button = { hidden: false, disabled: false }, notice = vi.fn(), applied = vi.fn(), sent = [];
+  const appliedHeight = vi.fn();
   const host = { HuahuoBridge: { postMessage: value => sent.push(JSON.parse(value)) } };
   const bridge = createAppBridge(host);
-  const navigation = createGraphNavigation(bridge, button, notice, applied);
+  const navigation = createGraphNavigation(bridge, button, notice, applied, appliedHeight);
   const reply = (i, code, data = {}) => host.onHuahuoMessage({
     ...sent[i], ok: !code, data, error: code ? { code } : undefined,
   });
-  return { button, notice, applied, sent, reply, bridge, navigation };
+  return { button, notice, applied, appliedHeight, sent, reply, bridge, navigation };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -68,6 +69,39 @@ it('旧 App 无安全区能力或结果无效时保留原生返回及标题', as
   expect(button.hidden).toBe(true);
   expect(applied).not.toHaveBeenCalled();
   expect(sent.map(r => r.action)).toEqual([5, 5]);
+  navigation.dispose();
+  bridge.dispose();
+});
+
+it('先协商键盘可见区域再全屏，窗口高度变化与安全区通过同一请求交付', async () => {
+  vi.useFakeTimers();
+  const { sent, reply, navigation, applied, appliedHeight, bridge } = setup();
+  const hide = navigation.setVisible(false);
+  reply(0, null, { safeArea: portrait, keyboardViewport: true, visibleHeight: 844 });
+  await Promise.resolve();
+  expect(sent[1]).toMatchObject({ action: 5, data: { keyboardViewport: true } });
+  reply(1, null, { safeArea: portrait, keyboardViewport: true, visibleHeight: 844 });
+  await Promise.resolve();
+  expect(appliedHeight).toHaveBeenLastCalledWith(844);
+  expect(sent[2]).toMatchObject({ action: 3, data: { visible: false } });
+  reply(2);
+  expect(await hide).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent[3]).toMatchObject({ action: 5, data: { after: portrait, visibleHeight: 844 } });
+  reply(3, null, { safeArea: portrait, keyboardViewport: true, visibleHeight: 540 });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(appliedHeight).toHaveBeenLastCalledWith(540);
+  expect(applied).toHaveBeenCalledTimes(1);
+  expect(sent[4]).toMatchObject({ action: 5, data: { after: portrait, visibleHeight: 540 } });
+  reply(4, null, { safeArea: landscape, keyboardViewport: true, visibleHeight: 170 });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(appliedHeight).toHaveBeenLastCalledWith(170);
+  expect(applied).toHaveBeenLastCalledWith(landscape);
+  const show = navigation.setVisible(true);
+  const last = sent.length - 1;
+  reply(last);
+  expect(await show).toBe(true);
+  expect(appliedHeight).toHaveBeenLastCalledWith(null);
   navigation.dispose();
   bridge.dispose();
 });

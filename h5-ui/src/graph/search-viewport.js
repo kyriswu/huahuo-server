@@ -4,10 +4,12 @@
 export function createSearchViewport(host, onReleased) {
   const win = host.ownerDocument.defaultView;
   const viewport = win.visualViewport;
+  let nativeHeight = null;
+  const visibleHeight = () => Math.min(viewport?.height ?? win.innerHeight, nativeHeight ?? Infinity);
   const measure = () => ({
     width: win.innerWidth,
     height: win.innerHeight,
-    visible: viewport?.height ?? win.innerHeight,
+    visible: visibleHeight(),
     top: viewport?.offsetTop ?? 0,
   });
   let before = null, closing = false, settleTimer, deadline;
@@ -28,6 +30,8 @@ export function createSearchViewport(host, onReleased) {
 
   function restored() {
     const current = measure();
+    // 支持宿主固定 WebView 的版本直接比较当前窗口和可见区域，适应横屏与分屏。
+    if (nativeHeight !== null) return current.visible >= current.height-12 && Math.abs(current.top)<=12;
     // An orientation change can leave a different full viewport. Let its
     // resize sequence settle instead of waiting for the old dimensions.
     if (Math.abs(current.width-before.width)>2) return true;
@@ -53,14 +57,21 @@ export function createSearchViewport(host, onReleased) {
 
   return {
     get holding() { return before !== null; },
+    get visibleHeight() { return visibleHeight(); },
+    setVisibleHeight(height) {
+      if (nativeHeight === height) return;
+      nativeHeight = height;
+      if (before && nativeHeight !== null) host.style.removeProperty('height');
+      resized();
+    },
     begin() {
       cancelTimers();
       closing = false;
-      if (before || win.innerWidth>650) return;
+      if (before) return;
       const height = host.getBoundingClientRect().height;
       if (!height) return;
       before = measure();
-      host.style.height = height+'px';
+      if (nativeHeight === null) host.style.height = height+'px';
     },
     end() {
       if (!before || closing) return;

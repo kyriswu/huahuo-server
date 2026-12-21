@@ -63,7 +63,7 @@ export async function renderGraph() {
       for (const side of ['top', 'right', 'bottom', 'left']) {
         container.style.setProperty('--graph-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
       }
-    });
+    }, height => ui.setVisibleHeight(height));
     session = createGraphSession(api, bridge, {
       ...ui,
       prepareOverview: page => ui.prepareOverview(chronologicalNodes(page.nodes)),
