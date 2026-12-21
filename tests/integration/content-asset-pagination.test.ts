@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
+import * as assetList from '../../src/modules/content-assets/content-asset-list.js';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { assetKinds } from '../../src/contracts/asset-kind.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -121,7 +122,7 @@ it('shares default card reads while checking each session and the committed acco
   const owner = await fixture(), other = await fixture(), app = await buildApiServer({ config });
   const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(owner.bearer);
   const get = () => app.inject({ url, headers });
-  const reads = vi.spyOn(ContentAssetService.prototype, 'listContentAssets');
+  const reads = vi.spyOn(assetList, 'listContentAssetPage');
   try {
     const results = await Promise.all([get(), get(), get()]);
     expect(results.every(response => response.statusCode === 200)).toBe(true);
@@ -685,7 +686,7 @@ it('pages the authenticated account tag dictionary independently of asset member
   } finally { await app.close(); }
 });
 
-it('reads published filter icons by exact kind on each request, including empty pages', async () => {
+it('updates published filter icons without rebuilding personal pages, including empty pages', async () => {
   const f = await fixture();
   const app = await buildApiServer({config});
   const get = async () => {
@@ -701,6 +702,7 @@ it('reads published filter icons by exact kind on each request, including empty 
   const image = 'https://assets.test/image.png', chat = 'https://assets.test/chat.png';
   const home = 'https://assets.test/home.png', card = 'https://assets.test/recorder.png';
   const keys = ['home_asset_filter', 'asset_source_filter'];
+  const pages = vi.spyOn(assetList, 'listContentAssetPage');
   try {
     await root.query(`INSERT INTO app_configs(key,value,published) VALUES ($1,$2,true),($3,$4,true)`, [
       keys[0], JSON.stringify([null, {kind: 'audio', icon_url: 12}, {kind: 'image', icon_url: image}]),
@@ -713,7 +715,9 @@ it('reads published filter icons by exact kind on each request, including empty 
     expect(await get()).toEqual({types: ['', '', '', '', ''], sources: [home, '', '', '', '', '']});
     await root.query("UPDATE app_configs SET access_scope='authenticated' WHERE key=$1", [keys[1]]);
     expect((await get()).sources).toEqual(['', '', '', '', '', '']);
+    expect(pages).toHaveBeenCalledTimes(1);
   } finally {
+    pages.mockRestore();
     await app.close();
     await root.query('DELETE FROM app_configs WHERE key=ANY($1::text[])', [keys]);
   }
@@ -781,4 +785,31 @@ it('pairs types with sources before pagination and binds cursors to whole pairs'
       expect(invalid.json().error.code).toBe('BAD_REQUEST');
     }
   } finally { await app.close(); }
+});
+
+it('reuses filtered cursor pages across API instances and reads current task status on a hit', async () => {
+  const owner = await fixture(), ids = await seed(owner, 43);
+  await root.query("UPDATE content_assets SET asset_kind='image', source_kind='home_upload' WHERE user_id=$1", [owner.scope.userId]);
+  const first = await buildApiServer({config}), second = await buildApiServer({config});
+  const reads = vi.spyOn(assetList, 'listContentAssetPage');
+  const get = (app: typeof first, cursor?: string, reverse = false) => app.inject({
+    url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer), query: {
+      assetKind: reverse ? ['file','image'] : ['image','file'],
+      sourceKind: reverse ? ['ai_chat','home_upload'] : ['home_upload','ai_chat'], ...(cursor && {cursor}),
+    },
+  });
+  try {
+    const initial = await get(first);
+    expect(initial.statusCode, initial.body).toBe(200);
+    const cursor = initial.json().data.nextCursor;
+    expect(cursor).toEqual(expect.any(String));
+    const next = await get(first, cursor);
+    expect(next.json().data.items.map((row: {contentAssetId: string}) => row.contentAssetId)).toEqual(ids.slice(20,40));
+    expect(reads).toHaveBeenCalledTimes(2);
+    await root.query("UPDATE content_assets SET processing_status='failed' WHERE content_asset_id=$1", [ids[20]]);
+    const hit = await get(second, cursor, true);
+    expect(hit.json().data.items[0]).toMatchObject({contentAssetId:ids[20], contentStatus:'failed'});
+    expect(hit.json().data.nextCursor).toBe(next.json().data.nextCursor);
+    expect(reads).toHaveBeenCalledTimes(2);
+  } finally { reads.mockRestore(); await Promise.all([first.close(),second.close()]); }
 });

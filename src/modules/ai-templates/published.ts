@@ -1,3 +1,4 @@
+import { releaseCachePrefix } from '../../lib/cache-namespace.js';
 import { Value } from '@sinclair/typebox/value';
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
@@ -21,8 +22,7 @@ export class PublishedTemplates {
     private readonly logger?: Pick<FastifyBaseLogger, 'warn'>) {}
 
   static forService(config: AppConfig, redis?: Dependencies['cache'], logger?: FastifyBaseLogger) {
-    const release = process.env.HUAHUO_IMAGE_REVISION || config.telemetry.version;
-    return new PublishedTemplates(redis, `${config.queuePrefix}:${release}`, logger);
+    return new PublishedTemplates(redis, releaseCachePrefix(config), logger);
   }
 
   private key(scene: PublicSceneKey) { return `${this.namespace}:published-template:v1:${scene}`; }

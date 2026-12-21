@@ -1,3 +1,4 @@
+import { isHomeModule, type HomeModules } from './home-modules.js';
 import { readPublicConfigs } from './read.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
@@ -18,16 +19,18 @@ export class AppConfigs {
   readonly templates: TemplateStore;
   private readonly oss?: AliyunOssStorageAdapter;
 
-  constructor(private readonly pool: pg.Pool, config: Pick<AppConfig, 'storageAliyunOss' | 'appPublicBaseUrl' | 'adminSessionSecret'>) {
+  constructor(private readonly pool: pg.Pool, config: Pick<AppConfig, 'storageAliyunOss' | 'appPublicBaseUrl' | 'adminSessionSecret'>, private readonly homeModules?: HomeModules) {
     if (config.storageAliyunOss) this.oss = new AliyunOssStorageAdapter(config.storageAliyunOss);
-    this.templates = new TemplateStore(pool, this.oss, config.appPublicBaseUrl, config.adminSessionSecret);
+    this.templates = new TemplateStore(pool, this.oss, config.appPublicBaseUrl, config.adminSessionSecret, homeModules);
   }
 
   publicView(keys?: readonly string[]) {
+    if (this.homeModules && keys && keys.every(isHomeModule)) return this.homeModules.publicValues(keys);
     return readPublicConfigs(this.pool, keys);
   }
 
   async publicByKey(key: string) {
+    if (this.homeModules && isHomeModule(key)) return this.homeModules.read(key, 'public');
     const { rows } = await this.pool.query<{ value: JsonValue }>(
       "SELECT value FROM app_configs WHERE key=$1 AND published AND access_scope='public'", [key],
     );
@@ -38,9 +41,10 @@ export class AppConfigs {
 
   async fileLocation(key: string, name: string) {
     // File access follows the published snapshot. Reading the configuration still requires its own scope.
-    const { rows: [current] } = await this.pool.query<{ value: JsonValue }>(
-      'SELECT value FROM app_configs WHERE key=$1 AND published AND deleted_at IS NULL', [key],
-    );
+    const current = this.homeModules && isHomeModule(key) ? await this.homeModules.published(key)
+      : (await this.pool.query<{ value: JsonValue }>(
+        'SELECT value FROM app_configs WHERE key=$1 AND published AND deleted_at IS NULL', [key],
+      )).rows[0];
     if (!current || !referencesConfigFile(current.value, key, name)) {
       throw new DomainError(404, 'APP_CONFIG_FILE_NOT_FOUND');
     }
@@ -66,6 +70,7 @@ export class AppConfigs {
       if (!deleted) throw new DomainError(409, 'APP_CONFIG_REVISION_CONFLICT');
       await tx.query('DELETE FROM app_config_items WHERE config_key=$1', [key]);
       await audit(tx, scope, 'app_config.delete', key, deleted.revision, traceId);
+      this.homeModules?.invalidateAfterCommit(tx, key);
       return { deleted: true };
     });
   }

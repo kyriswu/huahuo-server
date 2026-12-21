@@ -1,22 +1,46 @@
 {
   "version": 1,
-  "id": "20261221-knowledge-graph-sphere-adaptive",
-  "baseRevision": "c9faa374d5e5af1fb44c9438f76a1c81507e1eb2",
+  "id": "20261221-home-list-cache",
+  "baseRevision": "d5bbae9dfca3027cae820561e6e671da85af6d7b",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0076_home_module_notifications.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-home-list-cache/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "H5 graph drawing, gestures, loading and page entry only. The previously approved source index migration was deployed in the verified baseline."
+      "reason": "只在展示配置表注册提交通知。无需改写、扫描或回填资产行。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/app-configs.test.ts",
+      "caseName": "invalidates shared home modules after committed legacy writes and recovers after losing the listener"
     }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "HUAHUO_IMAGE_REVISION",
+        "operation": "add",
+        "required": false,
+        "hasDefault": true,
+        "roles": [
+          "api-server",
+          "admin",
+          "worker"
+        ]
+      }
+    ],
+    "reviewedFiles": [
+      "Dockerfile",
+      "deploy/k8s/build-and-push.sh"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +55,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 uses the same App bridge and API contract. Direct graph entry, spherical layout at all densities, stable first render, WebGL/Canvas/list fallbacks. All four backend roles keep their verified images.",
-    "steps": "Verify the latest successful test receipt, role images and migration history. Build the graph entry and H5 bundle, run existing H5 and server CI, roll H5, then verify public H5 health, direct graph HTML and referenced assets.",
-    "recovery": "Check the H5 rollout and exact release receipt before retrying. Restore site entry through a compatible forward H5 fix if required; preserve backend images and the existing migration history."
+    "impact": "API 按账号与游标缓存资产列表，每张卡片最多返回两张缩略图，完整图片仍可在详情读取。首页模块跨账号共享。管理端保存后更新缓存版本，Worker 复用已发布模板，Scheduler 批量检查队列。已有任务格式和 H5 接口沿用。",
+    "steps": "从已验收的测试 SHA 演练 0075 到 0076。沿用迁移器的锁等待和执行时限，验收配置表触发器。按 Worker、Scheduler、API、Admin 顺序滚动，验证专用账号和匿名首页配置。Git 归档内置业务 SHA，新镜像按版本建缓存，无需人工修改 ENV。",
+    "recovery": "若锁等待超时本次迁移回滚，可在配置写入结束后重试。保留成功迁移账本。可恢复先前服务镜像，旧代码仍可读写配置表，Redis 不可用时新服务回源 PostgreSQL。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

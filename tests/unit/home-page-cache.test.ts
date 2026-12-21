@@ -1,28 +1,36 @@
-import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
-import { HomePageCache } from '../../src/modules/content-assets/home-page-cache.js';
+import type { AppConfig } from '../../src/config/config.js';
+import type { AssetPage, LiveAssetPage } from '../../src/modules/content-assets/content-asset-list.js';
+import { AssetPageCache } from '../../src/modules/content-assets/home-page-cache.js';
 
-it('coalesces a slow fill, retries failures and expires the original snapshot', async () => {
-  const pool = { query: async () => ({ rows: [{ version: '1' }] }) } as unknown as pg.Pool;
-  const scope = { userId: 'owner', sessionId: 'session', traceId: 'trace' };
-  const cache = new HomePageCache<string>();
-  let finish!: (page: string) => void;
-  const pending = new Promise<string>(resolve => { finish = resolve; });
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
-  const load = vi.fn<() => Promise<string>>()
-    .mockRejectedValueOnce(new Error('unavailable')).mockReturnValueOnce(pending).mockResolvedValue('new');
-  try {
-    await expect(cache.read(pool, scope, load)).rejects.toThrow('unavailable');
-    const first = cache.read(pool, scope, load);
-    await Promise.resolve();
-    clock.mockReturnValue(4000);
-    const second = cache.read(pool, scope, load);
-    await Promise.resolve();
-    expect(load).toHaveBeenCalledTimes(2);
-    finish('old');
-    expect(await Promise.all([first, second])).toEqual(['old', 'old']);
-    expect(await cache.read(pool, scope, load)).toBe('new');
-    expect(await cache.read(pool, scope, load)).toBe('new');
-    expect(load).toHaveBeenCalledTimes(3);
-  } finally { clock.mockRestore(); }
+const config = {queuePrefix:'fixture',telemetry:{version:'v1'}} as AppConfig;
+const empty: AssetPage & LiveAssetPage = {items:[], nextCursor:null};
+
+it('coalesces in-flight fills by query and version and retries a failed fill', async () => {
+  const redis = {get:vi.fn(),set:vi.fn()}, cache = new AssetPageCache(config,redis);
+  const address = cache.address('owner');
+  let finish!: (result: {base: AssetPage; live: LiveAssetPage}) => void;
+  const pending = new Promise<{base: AssetPage; live: LiveAssetPage}>(resolve => {finish=resolve;});
+  const load = vi.fn().mockRejectedValueOnce(new Error('unavailable')).mockReturnValueOnce(pending);
+  await expect(cache.fill(address,'1',load)).rejects.toThrow('unavailable');
+  const first = cache.fill(address,'1',load), second = cache.fill(address,'1',load);
+  finish({base:empty,live:empty});
+  expect(await Promise.all([first,second])).toEqual([empty,empty]);
+  expect(load).toHaveBeenCalledTimes(2);
+  const [key, value, mode, ttl] = redis.set.mock.calls[0]!;
+  expect([key, mode, ttl]).toEqual([address.key,'EX',86400]);
+  redis.get.mockResolvedValue(value);
+  expect(await cache.candidate(address)).toMatchObject({version:'1',page:empty});
+  expect(await cache.candidate({...address,query:'other-query-in-same-slot'})).toBeUndefined();
+});
+
+it('deduplicates complete type/source pairs and isolates pagination, sorting inputs and accounts', () => {
+  const cache = new AssetPageCache(config,{get:vi.fn(),set:vi.fn()});
+  const pairs = cache.address('a',undefined,['image','file','image'],undefined,['home','chat','home']);
+  expect(cache.address('a',undefined,['file','image'],undefined,['chat','home'])).toEqual(pairs);
+  expect(cache.address('a',undefined,['file','image'],undefined,['home','chat']).query).not.toBe(pairs.query);
+  expect(() => cache.address('a',undefined,['file','image'],undefined,['chat'])).toThrow();
+  expect(cache.address('a','cursor').query).not.toBe(cache.address('a').query);
+  expect(cache.address('b').key).not.toBe(cache.address('a').key);
+  expect(new Set(Array.from({length:300},(_,i)=>cache.address('a','cursor-'+i).key)).size).toBeLessThanOrEqual(31);
 });

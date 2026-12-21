@@ -21,6 +21,7 @@ import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
+import { AssetPageCache } from '../modules/content-assets/home-page-cache.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerClientLogRoute } from '../modules/client-logs/registration.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
@@ -40,6 +41,7 @@ import { registerDefaultAssetFileRoutes } from '../modules/default-content-asset
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
+import { HomeModules } from '../modules/app-configs/home-modules.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { registerAuthenticatedConfig } from '../modules/app-configs/template-routes.js';
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
@@ -111,7 +113,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const identity=new IdentityService(pool,options.config,options,bearerCache);
  const eventPool = poolFor({ ...options.config, poolMax: 1 });
  eventPool.on('error', cacheWarning);
- const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events']);
+ const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events', 'home_module_changes']);
  if (bearerCache) app.addHook('onReady', async () => {
    await events.subscribe('bearer_auth_cache', null, payload => {
      if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
@@ -147,7 +149,11 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await ragQuery.close();});
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
- const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
+ const cache = dependencies.cache;
+ const homeModules = cache && new HomeModules(pool, options.config, cache, events, app.log);
+ if (homeModules) app.addHook('onReady', () => homeModules.listen());
+ const listCache = cache && homeModules && {pages: new AssetPageCache(options.config, cache, app.log), modules: homeModules};
+ const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
@@ -169,7 +175,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
   PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
- const appConfigs = new AppConfigs(pool, options.config);
+ const appConfigs = new AppConfigs(pool, options.config, homeModules);
  registerPublicApi(app, publicApi => {
   registerAppConfigRoutes(publicApi, appConfigs);
   registerDefaultAssetFileRoutes(publicApi,pool,options.config);

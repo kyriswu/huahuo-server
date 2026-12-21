@@ -1,3 +1,4 @@
+import { isHomeModule, type HomeModules } from './home-modules.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
@@ -110,7 +111,8 @@ export class TemplateStore {
     private readonly pool: pg.Pool,
     private readonly oss: AliyunOssStorageAdapter | undefined,
     private readonly base: string,
-    secret?: string
+    secret?: string,
+    private readonly homeModules?: HomeModules
   ) {
     this.uploads = new ConfigUploads(oss, base, secret);
   }
@@ -219,6 +221,7 @@ export class TemplateStore {
       if (input.expectedRevision !== undefined) {
         const revision = await this.bindExisting(tx, key, name, input, input.expectedRevision, definition);
         await audit(tx, scope, 'app_config.bind', key, revision, trace);
+        this.homeModules?.invalidateAfterCommit(tx, key);
         return { revision };
       }
       const row = (
@@ -233,6 +236,7 @@ export class TemplateStore {
       ).rows[0];
       if (!row) conflict();
       await audit(tx, scope, 'app_config.create', key, row.revision, trace);
+      this.homeModules?.invalidateAfterCommit(tx, key);
       return { revision: row.revision as number };
     });
   }
@@ -280,6 +284,10 @@ export class TemplateStore {
 
   async readAuthenticated(scope: Scope, key: string) {
     checkKey(key);
+    if (this.homeModules && !scope.chatExecution && isHomeModule(key)) {
+      await assertScope(this.pool, scope);
+      return this.homeModules.read(key, 'authenticated');
+    }
     if (scope.chatExecution) return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
       const {rows: [row]} = await tx.query<{ value: JsonValue }>(
@@ -329,6 +337,7 @@ export class TemplateStore {
         config.published = await this.replace(tx, scope, key, config, previous, update.rows);
         config.revision++;
         await audit(tx, scope, 'app_config.update', key, config.revision, trace);
+        this.homeModules?.invalidateAfterCommit(tx, key);
       }
       const rows = update?.rows ?? previous;
       for (const row of rows) {

@@ -15,7 +15,7 @@ import { checkInsightInput, enqueueInsight, type InsightInput } from './insight.
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
-import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
+import { readRecordingProcessing } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import type { AssetSource, SourceFor } from '../../contracts/asset-source.js';
 import { assetKindForCreate } from './asset-source-kind.js';
@@ -38,8 +38,11 @@ import { ContentAssetIndexService } from '../ingestion/service.js';
 import { normalizeOwnedImageParts, restoreOwnedImageParts } from '../storage/image-content.js';
 import { assertNoAddedImages, syncContentAssetRefs, type ContentAssetResourceRef } from './content-asset-images.js';
 import { EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
-import { listContentAssetPage } from './content-asset-list.js';
-import { linkChannelIconUrl, readLinkCards } from './link-card.js';
+import { assetFilterConfigKeys, type HomeModules } from '../app-configs/home-modules.js';
+import { readPublicConfigs } from '../app-configs/read.js';
+import type { AssetPageCache } from './home-page-cache.js';
+import { assetFilterOptions, listContentAssetPage, readLiveAssetPage } from './content-asset-list.js';
+import { readLinkCards } from './link-card.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
 import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
 import { readDocumentImportStatus, readGerminationStatus, readOutlineStatus } from './part-status.js';
@@ -132,7 +135,7 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
-  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
+  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue, private readonly listCache?: { pages: AssetPageCache; modules: HomeModules }){}
  private async indexContentAsset(tx: pg.PoolClient, scope: Pick<Scope, 'userId' | 'traceId'>, contentAssetId: string) {
   if (this.config?.kb.contentAssetEnabled) {
    await new ContentAssetIndexService(this.pool, this.config).scheduleOwned(tx, scope, contentAssetId);
@@ -294,24 +297,24 @@ export class ContentAssetService {
   });
  }
  async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string,selectedIds?:string[],selectedSources?:string[]){
-  return transaction(this.pool,async tx=>{
+  const load = async (tx: pg.PoolClient) => {
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
-   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds,selectedSources);
-   const processingIds=page.items.filter(item=>item.assetKind==='audio').map(item=>item.contentAssetId);
-   const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
-   const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
-   const cards=await readLinkCards(tx,scope.userId,linkIds);
-   return {...page,items:page.items.map(item => {
-    const card = cards.get(item.contentAssetId);
-    const channelIconUrl = item.assetKind === 'link' ? linkChannelIconUrl(card?.linkPlatform, item.sourceRef?.id) : undefined;
-    return {
-     ...item, channelIconUrl, subtitle: card?.subtitle ?? null,
-     ...(states.has(item.contentAssetId) && {processing:states.get(item.contentAssetId)}),
-    };
-   })};
-  });
+   return listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds,selectedSources);
+  };
+  const read = async (tx: pg.PoolClient) => readLiveAssetPage(tx, scope.userId, await load(tx));
+  const cache = this.listCache;
+  if (!cache) return transaction(this.pool, async tx => ({
+   ...await read(tx), ...assetFilterOptions(await readPublicConfigs(tx, assetFilterConfigKeys)),
+  }));
+  // Exact-card refreshes and text searches can depend on independently updated indices and filenames.
+  const usePageCache = !scope.chatExecution && !selectedIds && name === undefined && keyword === undefined;
+  const page = usePageCache ? await cache.pages.read(this.pool, scope,
+   cache.pages.address(scope.userId, cursor, selectedKinds, bindingId, selectedSources), bindingId, load)
+   : await transaction(this.pool, read);
+  return {...page, ...assetFilterOptions(await cache.modules.publicValues(assetFilterConfigKeys))};
  }
+
  async listRecordings(scope: Scope, deviceId: string) {
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);

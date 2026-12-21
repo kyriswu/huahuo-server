@@ -19,7 +19,6 @@ import type { StorageService } from '../storage/service.js';
 import { contentAssetImageViews, contentAssetListImageViews, listThumbnailLimit, contentAssetPartImageView } from './content-asset-image-view.js';
 import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
-import { HomePageCache } from './home-page-cache.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
@@ -146,7 +145,6 @@ const partView = Type.Union([
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,
  backgroundReads:WorkGate=createBackgroundReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5)){const guard=auth;
- const homePages = new HomePageCache<Awaited<ReturnType<ContentAssetService['listContentAssets']>>>();
  const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
  const topologyReads=createGraphReadGate(2);
  const graphAssetsResponse=Envelope(Type.Array(Type.Object({
@@ -276,9 +274,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   const {cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind} = req.query;
   if ((name !== undefined && keyword !== undefined) || (cursor !== undefined && contentAssetId !== undefined)) throw new DomainError(400, 'BAD_REQUEST');
   const read = async () => {
-   const load = () => contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind);
-   const defaultHome = Object.keys(req.query).length === 0;
-   const page = defaultHome ? await homePages.read(contentAssets.pool, owner, load) : await load();
+   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind);
    return success({
     ...page,
     items: await contentAssetListImageViews(storage, owner, page.items),
