@@ -249,7 +249,9 @@ export function createAssetGraphView(container, {
     const count = id !== null && complete ? view?.associationCount(id) : null;
     const total = element('total');
     total.hidden = count == null;
-    if (count != null) total.replaceChildren(text('strong', numbers.format(count)), ' 份');
+    total.textContent = count == null ? '' : numbers.format(count);
+    if (count == null) focus.removeAttribute('aria-label');
+    else focus.setAttribute('aria-label', '查看关联，共 ' + total.textContent + ' 份');
     percent.hidden = true;
   }
 

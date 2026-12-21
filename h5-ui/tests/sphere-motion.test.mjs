@@ -66,15 +66,16 @@ it('removes selection emphasis before finishing the return to the saved pose', (
   expect(facing(motion,1)).toBeCloseTo(rotate(front,matrix(before.orientation))[2]);
 });
 
-it('limits idle highlights to existing ordinary points, leaves the dark side softer and stops on pause', () => {
+it('breathes at existing warm and ordinary points, then only at the selected point until paused', () => {
   vi.useFakeTimers({toFake:['performance','setTimeout','clearTimeout']});
   try {
-    const peaks = new Map();
+    const peaks = new Map(), samples = [];
     const ctx = {
       createRadialGradient:()=>({addColorStop(){}}),fillRect(){},clearRect(){},setTransform(){},
       drawImage(_,x,y,w) {
         const center = x+w/2;
         peaks.set(center,Math.max(peaks.get(center)??0,this.globalAlpha));
+        samples.push({center,radius:w/2,alpha:this.globalAlpha});
       },
     };
     const layer = {style:{},setAttribute(){},getContext:()=>ctx,remove:vi.fn()};
@@ -88,7 +89,17 @@ it('limits idle highlights to existing ordinary points, leaves the dark side sof
     expect(peaks.get(40)).toBeCloseTo(.18,3);
     expect(peaks.get(360)).toBeLessThan(peaks.get(40));
     expect(peaks.get(50)).toBeCloseTo(.075,3);
-    expect(peaks.has(140)).toBe(false);
+    expect(peaks.get(140)).toBeCloseTo(.28,3);
+    expect(samples.filter(s=>s.center===140).every(s=>s.radius>=13 && s.radius<=30)).toBe(true);
+    samples.length = 0;
+    lights.resume(points,neighbors,400,500,2,points[1]);
+    vi.advanceTimersByTime(1824);
+    expect(samples.at(-1).alpha).toBeCloseTo(.43,3);
+    expect(samples.at(-1).radius).toBeCloseTo(50,1);
+    vi.advanceTimersByTime(1776);
+    expect(samples.at(-1).alpha).toBeCloseTo(0,3);
+    expect(samples.every(s=>s.center===360)).toBe(true);
+    expect(neighbors).toHaveBeenCalledTimes(2);
     lights.pause();
     peaks.clear();
     vi.advanceTimersByTime(1000);

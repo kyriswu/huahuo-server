@@ -442,8 +442,12 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     ctx.clearRect(0,0,width,height);
     paintEdges();
     paintLabels(time);
-    if (visible && !animation && !moving && !touching && selected===null && scale<=1.7 && !reduced?.matches) {
-      lights?.resume(drawn,visibleNeighbors,width,height,density);
+    if (visible && !animation && !moving && !touching && !reduced?.matches) {
+      if (selected === null && scale<=1.7) {
+        lights?.resume(drawn,visibleNeighbors,width,height,density);
+      } else if (selected !== null && !selectionGuide(stars[selected],width,selectionBottom,centerY)) {
+        lights?.resume(drawn,visibleNeighbors,width,height,density,stars[selected]);
+      }
     }
     if (firstPaint) {
       firstPaint = false;

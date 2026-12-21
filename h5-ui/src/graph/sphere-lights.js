@@ -20,19 +20,34 @@ export function createLights(canvas) {
   canvas.after(layer);
   const glow = sprite(doc,[[0,'#fffbdc'],[.045,'#fff7cc'],[.096,'#ffb766'],[.18,'#ff8c3d9e'],[.45,'#ff862e36'],[1,'#ff833100']]);
   const dot = sprite(doc,[[0,'#fffcf6'],[.21,'#fff2e2'],[.36,'#ffd6b487'],[.49,'#ffc18e22'],[1,'#ffb48600']]);
-  let lamps = [], timer, start;
+  // 柔光从点芯连续衰减到透明。只调节光晕，点芯、命中区域和线的端点不动。
+  const halo = sprite(doc,[[0,'#fffbe8'],[.13,'#ffdf9a'],[.24,'#ffac56d6'],[.46,'#ff8d3869'],[.72,'#ff7d241e'],[1,'#ff7d2400']]);
+  let lamps = [], warm = [], target = null, timer, start;
   function mark(image, {x,y}, radius, alpha) {
     ctx.globalAlpha = alpha;
     ctx.drawImage(image,x-radius,y-radius,2*radius,2*radius);
   }
   function tick() {
     const now = globalThis.performance.now();
-    const t = now/1000;
+    const t = (now-start)/1000;
     const fade = Math.min(1,(now-start)/400);
     ctx.clearRect(0,0,layer.width,layer.height);
-    const lanes = Math.min(4,lamps.length);
+    if (target) {
+      const wave = Math.sin(Math.PI*t/3.6)**2;
+      mark(halo,target,26+24*wave,.43*wave);
+    }
+    // 全景把两处呼吸留给本来就能看见的暖色节点，其余仍是微小的局部灯光。
+    const hubs = Math.min(2,warm.length);
+    for (let i=0; i<hubs; i++) {
+      const phase = t/(3.9+i*.79)+i*.44;
+      const choices = Math.ceil((warm.length-i)/hubs);
+      const star = warm[i+(Math.floor(phase)%choices)*hubs];
+      const wave = Math.sin(Math.PI*phase)**2;
+      mark(halo,star,13+17*wave,.28*wave*fade);
+    }
+    const lanes = Math.min(4-hubs,lamps.length);
     for (let i=0; i<lanes; i++) {
-      const phase = t/(3.9+i*.79)+.29*i;
+      const phase = t/(3.9+(i+hubs)*.79)+.29*(i+hubs);
       const cycle = Math.floor(phase);
       // 每组轮换自己的节点，避免两个周期同时点亮同一颗星。
       const choices = Math.ceil((lamps.length-i)/lanes);
@@ -45,15 +60,22 @@ export function createLights(canvas) {
     timer = globalThis.setTimeout(tick,48);
   }
   function pause() {
-    if (!lamps.length) return;
+    if (timer===undefined) return;
     globalThis.clearTimeout(timer);
+    timer = undefined;
+    target = null;
+    warm = [];
     lamps = [];
     ctx.clearRect(0,0,layer.width,layer.height);
   }
-  function resume(drawn,neighbors,width,height,density) {
-    if (lamps.length) return;
+  function collect(drawn,neighbors,width,height) {
     for (const star of drawn) {
-      if (star.hub || star.id%41 || star.view[2]<=.28 || star.x<10 || star.x>width-10 || star.y<12 || star.y>height-18) continue;
+      if (star.view[2]<=.28 || star.x<10 || star.x>width-10 || star.y<12 || star.y>height-18) continue;
+      if (star.hub) {
+        if (star.view[2]>.48) warm.push(star);
+        continue;
+      }
+      if (star.id%41) continue;
       const near = [];
       for (const other of neighbors(star.id)) {
         if (!other.hub && other.view[2]>0 && Math.hypot(other.x-star.x,other.y-star.y)<29) near.push(other);
@@ -63,7 +85,13 @@ export function createLights(canvas) {
       const gain = 1-.25*Math.max(0,.73*star.px+.684*star.py);
       lamps.push({star,near,gain});
     }
-    if (!lamps.length) return;
+  }
+  function resume(drawn,neighbors,width,height,density,selected = null) {
+    if (timer!==undefined && target===selected) return;
+    pause();
+    target = selected;
+    if (!target) collect(drawn,neighbors,width,height);
+    if (!target && !warm.length && !lamps.length) return;
     const d = Math.min(2,density);
     if (layer.width!==Math.round(width*d) || layer.height!==Math.round(height*d)) {
       layer.width = Math.round(width*d);
