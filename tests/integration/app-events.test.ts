@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { loadTestConfig } from '../sms-fixture.js';
-import { insertFixtureSession, insertFixtureUser, fixtureScopeHeaders, testJwtEnv } from './jwt-fixture.js';
+import { fixtureAccessToken, insertFixtureSession, insertFixtureUser, fixtureScopeHeaders, testJwtEnv } from './jwt-fixture.js';
 import { advanceContentCursor } from '../../src/modules/content-assets/content-cursor.js';
 import { publishAppEvent } from '../../src/modules/app-events/publish.js';
 import { finalizeBusinessFailureTx } from '../../src/modules/tasks/business-finalization.js';
@@ -107,3 +107,47 @@ it('fans out committed changes across API instances and closes only revoked sess
     await Promise.all(apps.map(app=>app.close()));
   }
 },16000);
+
+it('admits the gateway-verified access grant and releases the instance connection budget on rotation', async () => {
+  const app = await buildApiServer({config:{...config,appEventsMaxConnections:1}});
+  const clients = new AbortController();
+  const signal = AbortSignal.any([clients.signal,AbortSignal.timeout(8000)]);
+  try {
+    const base=await app.listen({port:0,host:'127.0.0.1'});
+    const url=base+'/api/v1/app-events';
+    const user=await insertFixtureUser(db), session=randomUUID();
+    const bearer=await insertFixtureSession(db,user,session);
+    const admit=async(token:string)=>{
+      const response=await fetch(base+'/internal/v1/gateway/auth',{signal,headers:{
+        authorization:'Bearer '+token,'x-forwarded-method':'GET','x-forwarded-uri':'/api/v1/app-events',
+      }});
+      expect(response.status).toBe(204);
+      return Object.fromEntries(['x-huahuo-user-id','x-huahuo-session-id','x-huahuo-access-jti','x-huahuo-auth-method'].map(key=>[key,response.headers.get(key)!]));
+    };
+    const old=await admit(bearer);
+    const {['x-huahuo-access-jti']:oldGrant,...missingGrant}=old;
+    expect(oldGrant).toBe(session);
+    expect((await fetch(url,{signal,headers:missingGrant})).status).toBe(401);
+    const connection=await fetch(url,{signal,headers:old});
+    expect(connection.status).toBe(200);
+    const reader=connection.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('event: ready');
+    const saturated=await fetch(url,{signal,headers:old});
+    expect(saturated.status).toBe(503);
+    expect(Number(saturated.headers.get('retry-after'))).toBeGreaterThanOrEqual(5);
+    await saturated.body?.cancel();
+
+    const grant=randomUUID(), rotated=await fixtureAccessToken(user,grant);
+    await db.query('UPDATE user_sessions SET access_jti=$2,access_hash=$3 WHERE id=$1',
+      [session,grant,createHash('sha256').update(rotated).digest('hex')]);
+    expect((await reader.read()).done).toBe(true);
+    // The old gateway authorization cannot register against the newer session grant.
+    expect((await fetch(url,{signal,headers:old})).status).toBe(401);
+    const current=await admit(rotated);
+    expect(current['x-huahuo-session-id']).toBe(session);
+    expect(current['x-huahuo-access-jti']).toBe(grant);
+    const reopened=await fetch(url,{signal,headers:current});
+    expect(reopened.status).toBe(200);
+    await reopened.body?.cancel();
+  } finally { clients.abort(); await app.close(); }
+},12000);

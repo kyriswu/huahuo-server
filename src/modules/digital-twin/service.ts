@@ -32,7 +32,7 @@ export class DigitalTwin {
     if (!input.markdown.trim() || !input.sourceThreadId.trim() || input.markdown.includes('\0')
         || input.sourceThreadId.includes('\0')) throw new DomainError(400, 'INVALID_TWIN_DOCUMENT');
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope, input.sourceThreadId);
+      await assertScope(tx, scope, input.sourceThreadId, true);
       // Update just one dimension under the row lock. A retry keeps the original receipt.
       const { rows } = await tx.query<Receipt>(`
         INSERT INTO user_digital_twins AS twin

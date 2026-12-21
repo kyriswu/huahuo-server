@@ -5,6 +5,7 @@ import { assetKinds } from '../../src/contracts/asset-kind.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { RuntimeSettings } from '../../src/modules/runtime-settings/service.js';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
@@ -194,7 +195,7 @@ it('matches a single keyword against the current raw body, title or owned tag be
       SELECT id,$1,'manual' FROM unnest($2::uuid[]) AS id`, [tagId, members]);
   }
   const app = await buildApiServer({config});
-  const get = (query: Record<string, string>) => app.inject({
+  const get = (query: Record<string, string|string[]>) => app.inject({
     url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer), query,
   });
   try {
@@ -214,6 +215,9 @@ it('matches a single keyword against the current raw body, title or owned tag be
     expect((await get({keyword: '第二个'})).json().data.items).toMatchObject([{contentAssetId: ids[1]}]);
     expect((await get({keyword: '标题'})).json().data.items).toMatchObject([{contentAssetId: ids[2]}]);
     expect((await get({keyword: '前文'})).json().data.items).toHaveLength(19);
+    const targeted = (await get({...filters, keyword, contentAssetId:[ids[1]!, ids[21]!, ids[22]!, foreign]})).json().data;
+    expect(targeted.items.map((row:{contentAssetId:string})=>row.contentAssetId)).toEqual([ids[1],ids[21]]);
+    expect(targeted.nextCursor).toBeNull();
     expect((await get({keyword: 'content%asset'})).json().data.items).toEqual([]);
     expect((await get({keyword, assetKind: 'image'})).json().data.items).toEqual([]);
     for (const value of ['', '   ', 'a'.repeat(101), 'a\0b']) expect((await get({keyword: value})).statusCode).toBe(400);
@@ -253,6 +257,7 @@ it('reads only requested active owned cards and applies the selected kind withou
   await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[deleted]);
   const app = await buildApiServer({config});
   const get = (query:Record<string,string|string[]>) => app.inject({url:'/api/v1/content-assets',headers:fixtureScopeHeaders(f.bearer),query});
+  const settings = vi.spyOn(RuntimeSettings.prototype,'enter');
   try {
     const result = await get({contentAssetId:[id,deleted,creative,foreign!,randomUUID(),id],assetKind:'audio'});
     expect(result.statusCode,result.body).toBe(200);
@@ -260,7 +265,9 @@ it('reads only requested active owned cards and applies the selected kind withou
     const first = (await get({})).json().data;
     expect((await get({contentAssetId:id,cursor:first.nextCursor})).statusCode).toBe(400);
     expect((await get({contentAssetId:ids.slice(0,21)})).statusCode).toBe(400);
-  } finally { await app.close(); }
+    expect((await app.inject({url:'/api/v1/tasks/running',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect(settings).not.toHaveBeenCalled();
+  } finally { settings.mockRestore(); await app.close(); }
 });
 
 it('preserves PostgreSQL microseconds when the page boundary falls within one millisecond', async () => {

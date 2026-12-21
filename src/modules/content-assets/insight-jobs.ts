@@ -4,7 +4,7 @@ import { readPublished } from '../ai-templates/catalog.js';
 import { MaxOutputChars, MaxRenderedPromptChars, visibleTemplates } from '../ai-templates/model.js';
 import { renderPrompt } from '../ai-templates/prompt-variables.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
-import { DomainError, transaction, type Scope } from '../identity/store.js';
+import { DomainError, transaction } from '../identity/store.js';
 import type { Attempt } from '../tasks/execution.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { hash, insightKind, type TaskRow } from '../tasks/model.js';
@@ -26,13 +26,13 @@ function executionError(error: unknown) {
 
 export class InsightJobs {
   constructor(private readonly pool: pg.Pool, private readonly agent: AiTemplateAgentClient,
-    private readonly assets: ContentAssetService, private readonly origin?: Scope) {}
+    private readonly assets: ContentAssetService) {}
 
   private async prepare(tx: pg.PoolClient, attempt: Attempt) {
     const task = await lockOwnedAttemptTx(tx, attempt);
     if (!task || task.cancel_requested_at) throw new InsightError('TASK_LEASE_LOST');
-    if (!task.user_id || task.kind !== insightKind || task.input_id !== task.id ||
-        (this.origin && task.user_id !== this.origin.userId)) throw new InsightError('INSIGHT_INPUT_UNAVAILABLE');
+    if (!task.user_id || task.kind !== insightKind || task.input_id !== task.id)
+      throw new InsightError('INSIGHT_INPUT_UNAVAILABLE');
     const input = await readInsightInput(tx, task.user_id, task.id);
     if (task.external_reference !== 'insight:' + input.assetId) throw new InsightError('INSIGHT_INPUT_INVALID');
     const { rows: [previous] } = await tx.query<{ state: string; error_code: string | null; request_hash: string; template_version: number }>(
@@ -52,7 +52,7 @@ export class InsightJobs {
     if (!prompt) throw new InsightError('AI_TEMPLATE_PROMPT_INVALID', true);
     const payload = { prompt, text };
     const digest = hash(JSON.stringify(payload));
-    // Waiting on an asset edit can outlive the bounded API lease.
+    // Waiting on an asset edit can outlive the worker lease.
     if (!await lockOwnedAttemptTx(tx, attempt)) throw new InsightError('TASK_LEASE_LOST');
     // Persist the remote intent before dispatch. Explicit retry must reproduce the exact payload.
     if (previous) {
@@ -66,7 +66,7 @@ export class InsightJobs {
       [task.id, task.user_id, scene, template.itemKey, publication.revision, input.assetId,
         input.sourceRevision, 'insight:' + task.id, digest, task.trace_id]);
     }
-    return { scope:templateTaskOrigin(task, this.origin), input, payload };
+    return { scope:templateTaskOrigin(task), input, payload };
   }
 
   async execute(attempt: Attempt) {
@@ -121,7 +121,7 @@ export async function failInsightRun(tx: pg.PoolClient, task: TaskRow, code: str
   return errorCode;
 }
 
-// Legacy Worker executions also have task_attempts. The API cannot access this table.
+// Preserve an earlier uncertain dispatch in the attempt history.
 export async function failInsightAttempt(tx: pg.PoolClient, task: TaskRow, code: string, retryable: boolean, abandoned = false) {
   const { rows: [prior] } = await tx.query(`SELECT 1 FROM task_attempts
     WHERE task_id=$1 AND error_code=$2 LIMIT 1`, [task.id, unknown]);

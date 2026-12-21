@@ -1,4 +1,5 @@
 import { Type } from '@sinclair/typebox';
+import { Gauge } from '@prometheus-io/client';
 import type { FastifyInstance } from 'fastify';
 import { PassThrough } from 'node:stream';
 import type pg from 'pg';
@@ -8,8 +9,9 @@ import { idempotencyKey } from '../identity/routes.js';
 import { Strict } from '../identity/schemas.js';
 import { DomainError, transaction } from '../identity/store.js';
 import { isAppEvent, type AppEvent } from './publish.js';
-import { readTrustedScope } from '../identity/trusted-scope.js';
-import { WorkGate, WorkQueueFullError } from '../../lib/work-gate.js';
+import { readTrustedAccessScope } from '../identity/trusted-scope.js';
+import type { WorkGate } from '../../lib/work-gate.js';
+import { acquireBackgroundRead, rejectBackgroundRead } from '../../http/background-reads.js';
 
 export const appEventsPath = '/api/v1/app-events';
 
@@ -20,12 +22,12 @@ interface Connection {
 }
 
 /** Only send invalidations. Every resource read goes back through normal authorization. */
-export function registerAppEvents(app: FastifyInstance, pool: pg.Pool, events: PgEvents) {
+export function registerAppEvents(app: FastifyInstance, pool: pg.Pool, events: PgEvents,
+  admissions: WorkGate, maxConnections: number) {
   const connections = new Map<string, Set<Connection>>();
-  // Only the admission transaction uses a pool slot. Keep one slot available for
-  // ordinary business traffic and bound the number of pending handshakes.
-  const admissionConcurrency = Math.max(1, (pool.options?.max ?? 5) - 1);
-  const admissions = new WorkGate(admissionConcurrency, admissionConcurrency * 8, 2, 4);
+  let active = 0;
+  new Gauge({name:'app_events_connections',help:'App event connections, including admitted handshakes.',
+    registers:[app.metrics.registry],collect(){this.set(active);}});
   function attach(key: string, client: Connection) {
     const group = connections.get(key) ?? new Set();
     group.add(client);
@@ -78,25 +80,27 @@ export function registerAppEvents(app: FastifyInstance, pool: pg.Pool, events: P
         400:ErrorSchema,401:ErrorSchema,503:ErrorSchema},
     },
   }, async (request, reply) => {
-    const scope = readTrustedScope(request.headers,request.id);
+    const scope = readTrustedAccessScope(request.headers,request.id);
     idempotencyKey(request,'forbidden');
+    if (active >= maxConnections) rejectBackgroundRead(reply,'APP_EVENTS_UNAVAILABLE');
     const admissionAbort = new AbortController();
     const abortAdmission = () => admissionAbort.abort();
     reply.raw.once('close', abortAdmission);
-    const waiting = AbortSignal.any([admissionAbort.signal, AbortSignal.timeout(250)]);
     let release: () => void;
     try {
-      release = await admissions.acquire(scope.userId, waiting);
+      release = await acquireBackgroundRead(admissions, scope.userId, admissionAbort.signal, reply, 'APP_EVENTS_UNAVAILABLE');
     } catch (error) {
       reply.raw.off('close', abortAdmission);
       if (reply.raw.destroyed) return;
-      if (waiting.aborted || error instanceof WorkQueueFullError) {
-        // Spread reconnects across a wide window, including after a fleet restart.
-        reply.header('Retry-After', String(5 + Math.floor(Math.random() * 26)));
-        throw new DomainError(503, 'APP_EVENTS_UNAVAILABLE');
-      }
       throw error;
     }
+    if (active >= maxConnections || reply.raw.destroyed) {
+      reply.raw.off('close', abortAdmission);
+      release();
+      if (reply.raw.destroyed) return;
+      rejectBackgroundRead(reply,'APP_EVENTS_UNAVAILABLE');
+    }
+    active++;
     const body = new PassThrough({highWaterMark: 8192});
     const startedAt = performance.now();
     let closed = false, ready = false, count = 0, firstEventSeconds: number | undefined;
@@ -105,6 +109,7 @@ export function registerAppEvents(app: FastifyInstance, pool: pg.Pool, events: P
     const close = (reason: Outcome) => {
       if (closed) return;
       closed = true;
+      active--;
       clearTimeout(expiry);
       clearInterval(heartbeat);
       detachUser?.();
@@ -128,17 +133,19 @@ export function registerAppEvents(app: FastifyInstance, pool: pg.Pool, events: P
       await listen();
       if (reply.raw.destroyed) return close('client_abort');
       await transaction(pool,async tx => {
-        // Register under the session lock so logout cannot commit between check and attach.
+        // Match the exact grant admitted by ingress and register while it is locked.
+        const checking = performance.now();
         const {rows:[session]} = await tx.query<{access_hash:string;ttl:number}>(`
           SELECT s.access_hash, extract(epoch FROM least(s.access_expires_at,s.expires_at)-clock_timestamp())::float8 AS ttl
           FROM user_sessions s JOIN users u ON s.user_id=u.id
-          WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL
-            AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF s,u`,[scope.sessionId,scope.userId]);
-        if (!session || !(session.ttl > 0)) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+          WHERE s.id=$1 AND s.user_id=$2 AND s.access_jti=$3 AND s.revoked_at IS NULL
+            AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF s,u`,[scope.sessionId,scope.userId,scope.accessJti]);
+        const remaining = (session?.ttl??0)*1000-(performance.now()-checking);
+        if (!session || !(remaining > 0)) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
         if (!events.listening || app.lifecycle.phase !== 'serving') throw new DomainError(503,'APP_EVENTS_UNAVAILABLE');
         detachUser = attach('user:'+scope.userId,client);
         detachAccess = attach('access:'+session.access_hash,client);
-        expiry = setTimeout(() => close('completed'),Math.min(session.ttl*1000,2147483647));
+        expiry = setTimeout(() => close('completed'),Math.min(remaining,2147483647));
         expiry.unref();
       });
       if (closed) throw new DomainError(503,'APP_EVENTS_UNAVAILABLE');

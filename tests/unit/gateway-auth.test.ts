@@ -12,7 +12,7 @@ import { config, env } from '../helpers.js';
 import { loadConfig } from '../../src/config/config.js';
 
 const userId = randomUUID(), sessionId = randomUUID();
-const scope = { userId, sessionId, traceId: 'gateway-unit' };
+const scope = { userId, sessionId, accessJti: randomUUID(), traceId: 'gateway-unit' };
 const studio = { enabled: true, origin: 'https://api.example.test', publicPath: '/agent' };
 const jwt = (seconds: number) => `e30.${Buffer.from(JSON.stringify({ sub: userId, exp: Math.floor(Date.now() / 1000) + seconds })).toString('base64url')}.signature`;
 const forwarded = { 'x-forwarded-uri': '/agent/api/agents/huox', 'x-forwarded-method': 'GET' };
@@ -51,7 +51,7 @@ describe('gateway admission and Studio refresh', () => {
     try {
       const result = await app.inject({ url: '/internal/v1/gateway/auth', headers: { authorization: `Bearer ${access}`, 'x-huahuo-user-id': randomUUID() } });
       expect(result.statusCode).toBe(204);
-      expect(result.headers).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-auth-method': 'bearer', 'cache-control': 'no-store' });
+      expect(result.headers).toMatchObject({ 'x-huahuo-user-id': userId, 'x-huahuo-session-id': sessionId, 'x-huahuo-access-jti':scope.accessJti, 'x-huahuo-auth-method': 'bearer', 'cache-control': 'no-store' });
       expect(id.authenticate).toHaveBeenCalledOnce();
     } finally { await app.close(); }
   });

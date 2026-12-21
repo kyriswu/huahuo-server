@@ -93,8 +93,10 @@ export class ChatService {
     if ([...title].length > 48 || title.includes('\0') || !Number.isFinite(Date.parse(messageAt))) {
       throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
     }
-    return this.authorized(scope, async tx => {
+    return transaction(this.pool, async tx => {
+      if (!scope.chatExecution) await assertScope(tx, scope);
       await this.lockConversation(tx, conversationId);
+      if (scope.chatExecution) await assertScope(tx, scope, conversationId, true);
       if ((await tx.query('SELECT 1 FROM chat_conversation_deletions WHERE id=$1', [conversationId])).rowCount) {
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       }
@@ -105,7 +107,7 @@ export class ChatService {
         RETURNING id`, [conversationId, scope.userId, title, messageAt]);
       if (!recorded.rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return { conversationId };
-    },conversationId);
+    });
   }
 
   create(scope: Scope, key: string) {

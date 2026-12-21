@@ -40,5 +40,5 @@ export async function insertFixtureSession(pool: pg.Pool, userId: string, sessio
 export function fixtureScopeHeaders(bearer: string): Record<string, string> {
   const claims = decodeJwt(bearer);
   if (!claims.sub || !claims.jti) throw new Error('FIXTURE_IDENTITY_REQUIRED');
-  return { 'x-huahuo-user-id': claims.sub, 'x-huahuo-session-id': claims.jti, 'x-huahuo-auth-method': 'bearer' };
+  return { 'x-huahuo-user-id': claims.sub, 'x-huahuo-session-id': claims.jti, 'x-huahuo-access-jti': claims.jti, 'x-huahuo-auth-method': 'bearer' };
 }

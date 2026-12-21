@@ -5,8 +5,24 @@ import type { PassThrough } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { expect, it, vi } from 'vitest';
+import { Registry } from '@prometheus-io/client';
+import { createBackgroundReadGate } from '../../src/http/background-reads.js';
 import type { PgEvents } from '../../src/lib/pg-events.js';
 import { registerAppEvents } from '../../src/modules/app-events/routes.js';
+
+it('keeps two of five connection-pool slots available for ordinary requests', async () => {
+  const gate = createBackgroundReadGate(5);
+  const releases = await Promise.all(['one','two','three'].map(key=>gate.acquire(key)));
+  let entered = false;
+  const fourth = gate.acquire('four').then(release=>{ entered=true; return release; });
+  await nextTurn();
+  expect(entered).toBe(false);
+  releases[0]!();
+  const releaseFourth = await fourth;
+  expect(entered).toBe(true);
+  releases.slice(1).forEach(release=>release());
+  releaseFourth();
+});
 
 it('bounds a stalled reader, keeps its sibling live, and tears down on listener loss', async () => {
   const callbacks = new Map<string,(payload: string) => void>();
@@ -26,14 +42,14 @@ it('bounds a stalled reader, keeps its sibling live, and tears down on listener 
     lifecycle: {phase:'serving',onDrain:vi.fn()},
     addHook: vi.fn(),
     get: (_path: string,_options: unknown,handler: typeof handle) => { handle = handler; },
-    metrics: {recordStream:record},
+    metrics: {recordStream:record,registry:new Registry()},
   } as unknown as FastifyInstance;
-  registerAppEvents(app,pool,bus);
+  registerAppEvents(app,pool,bus,createBackgroundReadGate(5),10000);
 
   async function connect(read: boolean) {
     const raw = Object.assign(new EventEmitter(),{destroy:vi.fn()});
     const request = {id:randomUUID(),headers:{
-      'x-huahuo-user-id':userId,'x-huahuo-session-id':randomUUID(),'x-huahuo-auth-method':'bearer',
+      'x-huahuo-user-id':userId,'x-huahuo-session-id':randomUUID(),'x-huahuo-access-jti':randomUUID(),'x-huahuo-auth-method':'bearer',
     }} as unknown as FastifyRequest;
     const seen: string[] = [];
     const reply = {
@@ -90,9 +106,9 @@ it('bounds the pending SSE handshakes and releases admission after the session t
     lifecycle: { phase: 'serving', onDrain: vi.fn() },
     addHook: vi.fn(),
     get: (_path: string, _options: unknown, handler: typeof handle) => { handle = handler; },
-    metrics: { recordStream: vi.fn() },
+    metrics: { recordStream: vi.fn(), registry:new Registry() },
   } as unknown as FastifyInstance;
-  registerAppEvents(app, pool, bus);
+  registerAppEvents(app, pool, bus, createBackgroundReadGate(2), 10000);
   const connections = Array.from({ length: 12 }, () => {
     const raw = Object.assign(new EventEmitter(), { destroyed: false, destroy: vi.fn() });
     const headers: Record<string, string> = {};
@@ -104,7 +120,7 @@ it('bounds the pending SSE handshakes and releases admission after the session t
     } as unknown as FastifyReply;
     const request = {
       id: randomUUID(),
-      headers: { 'x-huahuo-user-id': randomUUID(), 'x-huahuo-session-id': randomUUID(), 'x-huahuo-auth-method': 'bearer' },
+      headers: { 'x-huahuo-user-id': randomUUID(), 'x-huahuo-session-id': randomUUID(), 'x-huahuo-access-jti':randomUUID(), 'x-huahuo-auth-method': 'bearer' },
     } as unknown as FastifyRequest;
     return { raw, headers, work: handle(request, reply).then(() => null, error => error) };
   });

@@ -93,6 +93,8 @@ describe('P02 real PG identity and scope',()=>{
   const key = webBearerKey(session.accessToken);
   expect(await redis.get(key)).toBeNull();
   const query = vi.spyOn(dependencies.pool!, 'query');
+  const isAdmission = (sql: unknown) => typeof sql === 'object' && sql !== null &&
+    'name' in sql && sql.name === 'identity_access_admission';
   const remember=vi.spyOn(BearerCache.prototype,'remember');
   try {
    const first = await admit(session), repeated = await admit(session);
@@ -108,10 +110,10 @@ describe('P02 real PG identity and scope',()=>{
    // briefly exceed 15 seconds when the Redis and application wall clocks differ.
    expect(await redis.pexpiretime(key)).toBe(expiresAt);
    expect(await redis.pttl(key)).toBeGreaterThan(0);
-   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(1);
+   expect(query.mock.calls.filter(([sql]) => isAdmission(sql))).toHaveLength(1);
    await redis.del(key);
    expect((await admit(session)).statusCode).toBe(204);
-   expect(query.mock.calls.filter(([sql]) => typeof sql === 'string' && sql.includes('FOR NO KEY UPDATE OF candidate SKIP LOCKED'))).toHaveLength(2);
+   expect(query.mock.calls.filter(([sql]) => isAdmission(sql))).toHaveLength(2);
   } finally { remember.mockRestore();query.mockRestore(); }
  });
  it('replaces the cache on refresh and invalidates it before logout completes', async () => {

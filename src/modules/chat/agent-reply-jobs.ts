@@ -63,12 +63,29 @@ export class AgentReplyJobs {
     });
   }
 
-  private finish(a:Attempt,engine:TaskEngine,row:Turn,answer:string) {
-    if(row.deleted_at)return this.failClaimed(a,engine,row,'CHAT_CONVERSATION_DELETED',true);
-    if(!row.owner_active)return this.failClaimed(a,engine,row,'CHAT_ACCOUNT_UNAVAILABLE');
-    // The canonical reply and tool history already belong to Mastra. The
-    // existing task result needs only a digest and size.
-    return engine.finish(a,hash(answer),Buffer.byteLength(answer),tx=>this.clearDispatch(tx,row));
+  private async finish(a:Attempt,engine:TaskEngine,row:Turn,answer:string) {
+    // The upstream result is settled, but a cancellation or deletion may have
+    // committed while it was being read. Recheck under the owned task lock.
+    try {
+      return await engine.finish(a,hash(answer),Buffer.byteLength(answer),async tx=>{
+        const {rows:[current]}=await tx.query<{cancel_requested_at:Date|null;deleted_at:Date|null;owner_active:boolean}>(`
+          SELECT t.cancel_requested_at,c.deleted_at,(u.status='active' AND u.deleted_at IS NULL) AS owner_active
+          FROM tasks t JOIN chat_turns m ON m.run_id=t.id AND m.user_id=t.user_id
+          JOIN users u ON u.id=m.user_id JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id
+          WHERE t.id=$1 FOR SHARE OF u FOR NO KEY UPDATE OF c`,[a.task.id]);
+        if (!current || current.deleted_at) throw new DomainError(409,'CHAT_CONVERSATION_DELETED');
+        if (current.cancel_requested_at) throw new DomainError(409,'CHAT_AGENT_CANCELLED');
+        if (!current.owner_active) throw new DomainError(409,'CHAT_ACCOUNT_UNAVAILABLE');
+        await this.clearDispatch(tx,row);
+      });
+    } catch (error) {
+      if (error instanceof DomainError) {
+        if (error.code==='CHAT_CONVERSATION_DELETED'||error.code==='CHAT_AGENT_CANCELLED')
+          return this.failClaimed(a,engine,row,error.code,true);
+        if (error.code==='CHAT_ACCOUNT_UNAVAILABLE') return this.failClaimed(a,engine,row,error.code);
+      }
+      throw error;
+    }
   }
 
   private async reconcile(a:Attempt,engine:TaskEngine,row:Turn,scope:Scope) {

@@ -88,7 +88,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   // Seek directly to the boundary, including within equal creation timestamps.
   const boundary = after ? 'AND (asset.created_at,asset.content_asset_id) < ($2::timestamptz,$3::uuid)' : '';
   const params: (string | string[] | number)[] = after ? [userId, after.createdAt, after.contentAssetId] : [userId];
-  const idFilter = ids ? `AND asset.content_asset_id = ANY($${params.push(ids)}::uuid[])` : '';
+  const idParam = ids ? params.push(ids) : undefined;
   const kindParam = kinds === undefined ? undefined : params.push(kinds);
   const perKind = kindParam !== undefined && !ids;
   const kindFilter = perKind ? 'AND asset.asset_kind=selected.kind'
@@ -135,25 +135,38 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
   const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
-  // Reuse the default home query on each database connection. Filtered and
-  // cursor reads keep their parameter-specific plans.
-  const homePage = !ids && !after && !kinds && !binding && !query;
+  // The bounded ID reads have a fixed query shape and are frequent during
+  // recovery. Reuse their plans as well as the default home page.
+  const statement = !after && !binding && !query
+    ? ids ? (kinds ? 'content_asset_cards_by_kind' : 'content_asset_cards')
+      : !kinds ? 'content_asset_home_created_page' : undefined
+    : undefined;
   // With a literal 21 and a small estimated account, the generic plan can
   // sort the entire account. Binding the limit favors an early index stop.
   const pageLimit = params.push(CONTENT_ASSET_PAGE_SIZE + 1);
+  const predicate = `asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter}`;
   const candidates = `SELECT asset.content_asset_id,asset.created_at
     FROM content_assets asset
-    WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter} ${idFilter}
+    WHERE ${predicate}
     ORDER BY asset.created_at DESC,asset.content_asset_id DESC LIMIT $${pageLimit}::int`;
   // A record outside the first 21 matches of its kind cannot enter the
   // combined first 21. Seek each kind independently and merge bounded pages.
-  const candidatePage = perKind ? `
+  // A generic plan that filters an account's time index by an ID array can
+  // still scan the whole account. Bound this path to one owned row per ID.
+  const candidatePage = idParam !== undefined ? `
+    SELECT matching.* FROM unnest($${idParam}::uuid[]) requested(id)
+    CROSS JOIN LATERAL (
+      SELECT asset.content_asset_id,asset.created_at FROM content_assets asset
+      WHERE asset.content_asset_id=requested.id AND ${predicate} LIMIT 1
+    ) matching
+    ORDER BY matching.created_at DESC,matching.content_asset_id DESC LIMIT $${pageLimit}::int`
+    : perKind ? `
     SELECT matching.* FROM unnest($${kindParam}::text[]) selected(kind)
     CROSS JOIN LATERAL (${candidates}) matching
     ORDER BY matching.created_at DESC,matching.content_asset_id DESC LIMIT $${pageLimit}::int`
     : candidates;
   const result = await tx.query<ContentAssetListRow>({
-    ...(homePage && { name: 'content_asset_home_created_page' }),
+    name: statement,
     values: params,
     text: `WITH candidates AS MATERIALIZED (${candidatePage})
     SELECT page.content_asset_id,page.title,page.state,page.content_asset_revision_id,page.etag,

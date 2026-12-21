@@ -79,7 +79,7 @@ function status(row: Row): RecordingProcessingStatus {
 export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: string, ids: readonly string[]) {
   const result = new Map<string, RecordingProcessingStatus>();
   if (!ids.length) return result;
-  const { rows } = await tx.query<Row>(`SELECT a.content_asset_id AS id,
+  const { rows } = await tx.query<Row>({name:'recording_processing_by_asset',text:`SELECT a.content_asset_id AS id,
        a.source_kind='recorder_card' AND a.processing_status='ready' AND EXISTS (
          SELECT 1 FROM content_asset_audio_transcripts tr
          WHERE tr.content_asset_id=a.content_asset_id AND tr.content_revision>0
@@ -122,7 +122,7 @@ export async function readRecordingProcessingBatch(tx: pg.PoolClient, userId: st
     WHERE a.content_asset_id=ANY($1::uuid[]) AND a.user_id=$2 AND a.asset_kind='audio'
       AND a.state='active' AND (a.source_kind='recorder_card' OR (v.id IS NOT NULL AND (
         (v.raw_revision_id=p.part_revision_id AND a.processing_status IN ('processing','failed'))
-        OR (asr.applied AND a.processing_status='ready'))))`, [ids,userId]);
+        OR (asr.applied AND a.processing_status='ready'))))`, values:[ids,userId]});
   for (const row of rows) result.set(row.id, status(row));
   return result;
 }

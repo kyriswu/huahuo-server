@@ -24,6 +24,7 @@ import { registerDigitalTwinRoutes } from '../modules/digital-twin/routes.js';
 import type { DigitalTwin } from '../modules/digital-twin/service.js';
 import { registerJevRoutes, type VerifyJevWorkload } from '../modules/jev/internal-routes.js';
 import type { JevService } from '../modules/jev/service.js';
+import type { WorkGate } from '../lib/work-gate.js';
 
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
@@ -35,11 +36,12 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
   chatAgentTurns?: ChatAgentTurns;
   chatConversations?: Pick<ChatService, 'recordHuoxMessage'>;
   identity: IdentityService; callbacks: DocumentCallbacks; ragQuery: RagQueryService; settings: RuntimeSettings;
+  backgroundReads?: WorkGate;
   funAsr?: { store: FunAsrStore; secret: string };
   voiceprints?: VoiceprintService;
 }) {
   registerInternalApi(app, internal => {
-    registerGatewayAuthRoute(internal, services.identity);
+    registerGatewayAuthRoute(internal, services.identity, services.backgroundReads);
     registerDigitalTwinRoutes(internal, services.digitalTwin);
     registerJevRoutes(internal, services.jev, services.verifyJevWorkload);
     registerInternalRagRoutes(internal, services.ragQuery);
