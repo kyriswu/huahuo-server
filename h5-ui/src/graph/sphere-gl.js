@@ -136,12 +136,32 @@ void main(){
   soft = mix(.16, .73, 1.-front) + .51*(1.-exposure);
   power *= mix(1.,.37,focus);
   flare *= mix(1.,.23,focus);
+  // 近景只放大点间距离，避免普通节点随着缩放一起变成大片实心圆。
+  float browse = (1.-focus)*smoothstep(1.,3.75,zoom);
+  float t = .57*grain+.43*exposure;
+  float faint = .18+.70*t*t+.095*front+.105*smoothstep(.34,.86,degree);
+  float small = .75+.91*t+.62*t*t+.27*degree;
+  if (kind == 1.) {
+    small = 2.54;
+    faint = .85;
+    warmth = mix(warmth,.98,browse*front);
+    flare = mix(flare,.64*front,browse);
+  } else {
+    soft = mix(soft,.28+.39*(1.-exposure),browse);
+  }
+  core = mix(core,small,browse);
+  power = mix(power,mix(.055,faint,front),browse);
+  float quiet = focus*smoothstep(1.,3.1,zoom);
+  core = mix(core,.53+.71*grain+.21*degree,quiet);
+  power *= mix(1.,.61-.22*closeup+.18*(grain-.5),quiet);
+  flare *= 1.-quiet;
   if(kind >= 2.){
-    core = (kind == 3. ? 5.35 : 2.08) + .6*closeup;
-    flare = kind == 3. ? 1.52 : .57;
-    soft = .32;
-    warmth = 1.;
-    power = 1.;
+    float face = smoothstep(0.,.075,z);
+    core = mix(core,(kind == 3. ? 5.35 : 2.08)+.6*closeup,face);
+    flare = face*(kind == 3. ? 1.52-.17*quiet : .57-.09*quiet);
+    soft = .32+quiet*.31;
+    warmth = face;
+    power = mix(power,1.,face);
   }
   extent = core + max(1.5, 2.45*core + 25.*flare*flare + 10.*glint);
   gl_Position = vec4((p*radius+vec2(0.,centerY-viewport.y*.5))*vec2(2.,-2.)/viewport,0.,1.);

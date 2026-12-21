@@ -5,6 +5,7 @@ import { detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } fro
 import { arcPath, clamp, compose, fromTo, identity, interpolate, lens, matrix, pathDistance,
   rotate, sphereLayout, surface, turn } from './sphere.js';
 import { createSky } from './sphere-gl.js';
+import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
 
 const { Worker, URL, setTimeout, clearTimeout, performance } = globalThis;
 const minScale = .6, maxScale = 8;
@@ -76,7 +77,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let orientation = camera?.orientation ?? home;
   let motionTimer, moving = false, frame = null, animation = null;
   let data, stars, mapRadius, region, drawn = [], paths = [], tips = new Set();
-  let labelStarts = new Map(), labelBoxes = [];
+  let labelStarts = new Map(), labelBoxes = [], labelIds = [], labelsDirty = true;
+  let selectionBottom = 0;
   const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   const nodeOpacity = i => i === selected ? 1 : visibility(data.levels[i],region.zoom);
   const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
@@ -89,7 +91,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   function motion() {
     moving = true;
     clearTimeout(motionTimer);
-    motionTimer = setTimeout(() => { moving = false; schedule(); },110);
+    motionTimer = setTimeout(() => { moving = false; schedule(); },200);
     schedule();
   }
   function scaleChanged(show = false) {
@@ -145,6 +147,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     centerY = center;
     width = box.width;
     height = box.height;
+    if (selected !== null) selectionBottom = events.selectionTop();
     density = d;
     base = Math.max(1,Math.min(width*.466,centerY*.922));
     for (const layer of [canvas,gpu]) {
@@ -167,8 +170,19 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     motion();
     scaleChanged(true);
   }
-  function zoom(target, x=width/2, y=centerY) {
-    pinch({x,y},{x,y},target);
+  function zoom(target, x, y) {
+    // 滚轮和双指单独提供锚点。滑杆与加减键尽量把选中点留在屏幕原位。
+    if (x === undefined && selected !== null && stars[selected].view &&
+        !selectionGuide(stars[selected],width,selectionBottom,centerY)) {
+      const normal = rotate(stars[selected].normal,matrix(orientation));
+      const factor = base*scale*lens(normal[2]);
+      const dx = normal[0]*factor, dy = normal[1]*factor;
+      const shrink = Math.min(1,base*clamp(target,minScale,maxScale)*.98/Math.max(1,Math.hypot(dx,dy)));
+      pinch({x:width/2+dx,y:centerY+dy},{x:width/2+dx*shrink,y:centerY+dy*shrink},target);
+      return;
+    }
+    const anchor = { x:x ?? width/2, y:y ?? centerY };
+    pinch(anchor,anchor,target);
   }
 
   // 旋转不改变层级与关联排序。高密度时只收敛最细的真实背景点。
@@ -227,6 +241,17 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       paths.push({ a,b,edge,path,focus,alpha,depth });
       if (focus) tips.add(a === selected ? b : a);
     }
+    if (!tips.size) return;
+    let anchors = 0;
+    for (const i of tips) anchors += endpointWeight(stars[i],width,selectionBottom);
+    const tailPower = (1-.65*Math.min(1,anchors))/Math.sqrt(1+.19*Math.max(0,tips.size-anchors-2));
+    for (const line of paths) {
+      if (!line.focus) continue;
+      const forward = line.a === selected;
+      const tip = stars[forward ? line.b : line.a];
+      const weight = endpointWeight(tip,width,selectionBottom);
+      line.gradient = focusGradient(ctx,line.path,forward,tip.grain,weight,tailPower);
+    }
   }
   function paintStars() {
     let j = 0;
@@ -247,20 +272,12 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     ctx.save();
     ctx.translate(width/2,centerY);
     ctx.lineJoin = 'round';
-    for (const { path, focus, alpha, depth, a, b } of paths) {
+    const background = selected === null ? 1-.35*clamp((scale-1)/3,0,1) : .43*(1-.79*clamp((scale-1)/2,0,1));
+    for (const { path, focus, alpha, depth, a, b, gradient } of paths) {
       if (focus) {
-        const gradient = ctx.createLinearGradient(path[0],path[1],path.at(-2),path.at(-1));
-        const length = Math.hypot(path.at(-2)-path[0],path.at(-1)-path[1]);
-        const start = Math.min(.28,(a === selected ? 4 : 1.3)/length);
-        const end = Math.min(.28,(b === selected ? 4 : 1.3)/length);
-        gradient.addColorStop(start,'#ffe5bb00');
-        gradient.addColorStop(start+.02,'#ffe5bb');
-        gradient.addColorStop(.48,'#fca85cac');
-        gradient.addColorStop(.98-end,'#ffcd90');
-        gradient.addColorStop(1-end,'#ffcd9000');
-        ctx.lineWidth = .62;
         ctx.strokeStyle = gradient;
-        ctx.globalAlpha = .93*alpha;
+        ctx.lineWidth = Math.max(.62,.78/density);
+        ctx.globalAlpha = .805*alpha*clamp(depth/.075,0,1);
       } else {
         const p = stars[a], q = stars[b];
         const sunlight = Math.max(0, -.32*(p.px+q.px)-.385*(p.py+q.py));
@@ -269,11 +286,18 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
           + .44*Math.max(0,1-count/850);
         ctx.lineWidth = .42;
         ctx.strokeStyle = '#ffe2c6';
-        ctx.globalAlpha = Math.min(1,alpha*(selected === null ? 1 : .43)*exposure*(.74+.26*depth)/(1+distance*1.15));
+        ctx.globalAlpha = Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15));
       }
       ctx.beginPath();
       ctx.moveTo(path[0],path[1]);
       for (let i = 2; i < path.length; i += 2) ctx.lineTo(path[i],path[i+1]);
+      if (focus) {
+        ctx.save();
+        ctx.lineWidth += .84;
+        ctx.globalAlpha *= .124;
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.stroke();
     }
     ctx.restore();
@@ -284,57 +308,67 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     labelBoxes = [];
     if (!near) {
       labelStarts.clear();
+      labelIds = [];
       return;
     }
+    const bottom = selected === null ? height-34 : selectionBottom-5;
+    // 移动时沿用上次的资产 ID，文字随球面投影移动。停稳后再补位和读取标题。
+    if (labelsDirty && !moving && !animation) {
+      labelIds = localTitles(drawn,width,bottom,labelIds,nodeOpacity,selected === null ? null : tips);
+      labelsDirty = false;
+    }
     const missing = [], nextStarts = new Map();
-    const bottom = selected === null ? height-16 : 2*centerY-10;
-    const limit = clamp(Math.round(width*bottom/12000),1,moving ? 12 : 80);
-    const candidates = region.visible;
-    let inspected = 0, fading = false;
+    let fading = false;
     ctx.font = '12px -apple-system, PingFang SC, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.lineJoin = 'round';
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#0d0e14e6';
-    // 选中标题优先，不让普通标签盖住其他标签或暖色端点。
-    for (let j = selected === null ? 0 : -1; j < candidates.length; j++) {
-      const i = j < 0 ? selected : candidates[j];
-      if (j >= 0 && i === selected) continue;
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#0d0e1499';
+    for (const i of labelIds) {
       const p = stars[i];
+      if (hidden.has(i) || (selected !== null && !tips.has(i))) continue;
       if (p.view[2] <= 0 || p.x < 0 || p.x > width || p.y < 10 || p.y > bottom || nodeOpacity(i) <= 0) continue;
-      if (++inspected > (moving ? 32 : 120)) break;
       const title = metadata?.get(ids[i])?.title;
       if (!title) {
-        if (!moving && !animation && missing.length < Math.min(60,limit*2)) missing.push(ids[i]);
+        if (!moving && !animation) missing.push(ids[i]);
         continue;
       }
       const chars = Array.from(title);
-      const label = chars.length <= 15 ? title : chars.slice(0,14).join('')+'…';
+      const label = chars.length <= 12 ? title : chars.slice(0,11).join('')+'…';
       let w = labelWidths.get(label);
       if (w === undefined) {
         w = ctx.measureText(label).width;
         labelWidths.set(label,w);
         if (labelWidths.size > 600) labelWidths.delete(labelWidths.keys().next().value);
       }
-      const x = clamp(p.x,w/2+4,width-w/2-4);
-      const y = p.y+nodeRadius(i)+5;
+      const x = clamp(p.x,w/2+8,width-w/2-8);
+      const y = p.y+(selected === null ? 9 : nodeRadius(i)+5);
       const box = { id:i, l:x-w/2-4, r:x+w/2+4, t:y-2, b:y+16 };
-      if (box.b > bottom) continue;
-      if (i !== selected && labelBoxes.some(b => box.l<b.r && box.r>b.l && box.t<b.b && box.b>b.t)) continue;
-      if (i !== selected && drawn.some(s => s.id !== i && (s.hub || tips.has(s.id) || s.id === selected) &&
+      if (box.b > bottom || labelBoxes.some(b => box.l<b.r && box.r>b.l && box.t<b.b && box.b>b.t)) continue;
+      if (drawn.some(s => s.id !== i && (s.hub || tips.has(s.id) || s.id === selected || labelIds.includes(s.id)) &&
         s.view[2] > .1 && s.x > box.l-5 && s.x < box.r+5 && s.y > box.t-5 && s.y < box.b+5)) continue;
-      labelBoxes.push(box);
+
       const start = labelStarts.get(i) ?? time;
       nextStarts.set(i,start);
       const reveal = reduced?.matches ? 1 : clamp((time-start)/170,0,1);
-      if (i !== selected && reveal < 1) fading = true;
-      ctx.globalAlpha = i === selected ? 1 : nodeOpacity(i)*near*reveal;
-      ctx.fillStyle = i === selected ? '#ffdbac' : '#d2cec9';
+      if (reveal < 1) fading = true;
+      ctx.globalAlpha = nodeOpacity(i)*near*reveal;
+      if (ctx.globalAlpha > .25) labelBoxes.push(box);
+      if (selected === null && !p.hub) {
+        ctx.save();
+        ctx.fillStyle = '#ffe7d0';
+        ctx.shadowColor = '#f5ba8299';
+        ctx.shadowBlur = 4*density;
+        ctx.beginPath();
+        ctx.arc(p.x,p.y,2.6+.36*p.grain,0,Math.PI*2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = selected === null ? '#dbd7d2' : '#f3dfc8';
       ctx.strokeText(label,x,y);
       ctx.fillText(label,x,y);
       ctx.globalAlpha = 1;
-      if (labelBoxes.length >= limit) break;
     }
     labelStarts = nextStarts;
     if (missing.length) onLabels?.(missing);
@@ -350,6 +384,10 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     if (region.orientation !== orientation || region.radius !== radius) {
       project();
       prepareEdges();
+      labelsDirty = true;
+      if (selected !== null) {
+        events.indicate(selectionGuide(stars[selected],width,selectionBottom,centerY));
+      }
       paintStars();
       region.orientation = orientation;
       region.radius = radius;
@@ -380,7 +418,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     for (const s of drawn) {
       if (s.view[2] <= 0 || hidden.has(s.id)) continue;
       const d = Math.hypot(x-s.x,y-s.y);
-      if (d < lightDistance && (s.id === selected || tips.has(s.id) || (s.hub && s.view[2] > .32))) {
+      if (d < lightDistance && (s.id === selected || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
         bright = s;
         lightDistance = d;
       }
@@ -401,17 +439,16 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     hitNode, hitEdge, zoom, pinch,
     press() { animation = null; },
     move(_,dx,dy) {
-      if (selected !== null) events.tap(null);
       animation = null;
       orientation = turn(orientation,dx/radius,dy/radius);
       motion();
     },
     tap(point,edge) {
+      if (point?.id === selected) return;
       if (point?.enlarge) {
-        if (selected !== null) events.tap(null);
         aim(point.id,scale < 1.9 ? 3.5 : Math.min(maxScale,scale*2.35));
-      } else {
-        events.tap(point && point.id !== selected ? point : null,edge);
+      } else if (point || edge) {
+        events.tap(point,edge);
       }
     },
   });
@@ -441,7 +478,13 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     associationCount: id => hidden.size ? null : stars[id].degree,
     fit, resize, setPositions,
     select(i,locate=false) {
+      if (i !== selected) {
+        labelIds = [];
+        labelStarts.clear();
+        labelBoxes = [];
+      }
       selected = Number.isInteger(i) ? i : null;
+      if (selected !== null) selectionBottom = events.selectionTop();
       animation = null;
       region = null;
       if (selected !== null && (locate || restoredId !== ids[selected])) aim(selected);

@@ -49,6 +49,7 @@ export function createAssetGraphView(container, {
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
   const canvas = element('graph'), status = element('status'), retry = element('retry');
+  const selection = element('selection'), fit = element('fit'), guide = element('guide');
   const overlay = element('overlay');
   const header = root.querySelector('header'), footer = root.querySelector('footer');
   const controls = [header, element('stage'), element('selection'), footer];
@@ -136,6 +137,20 @@ export function createAssetGraphView(container, {
   }
 
   const events = {
+    selectionTop() {
+      return selection.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
+    },
+    indicate(position) {
+      const hidden = !position;
+      if (guide.hidden !== hidden) {
+        guide.hidden = hidden;
+        fit.classList.toggle('distant',!hidden);
+      }
+      if (position) {
+        const {x,y,angle} = position;
+        guide.style.transform = `translate(${x-12}px,${y-27}px) rotate(${angle}rad)`;
+      }
+    },
     stats({ count, links }) {
       element('stats').replaceChildren(
         '资产 ', text('strong', numbers.format(count)), ' 关联 ', text('strong', numbers.format(links)),
@@ -153,7 +168,7 @@ export function createAssetGraphView(container, {
       }
     },
     async tap(point, edge) {
-      select(point?.id ?? null);
+      if (!largeTopology || !edge) select(point?.id ?? null);
       if(largeTopology&&edge){
         const activeTopology=largeTopology;
         await fetchMetadata([largeTopology.ids[edge.a],largeTopology.ids[edge.b]]);
@@ -174,8 +189,10 @@ export function createAssetGraphView(container, {
 
   function select(id, locate = false) {
     selected = id;
+    selection.hidden = id === null;
+    fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
+    events.indicate(null);
     view?.select(id, locate);
-    element('selection').hidden = id === null;
     element('inspect').textContent = nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
@@ -412,7 +429,10 @@ export function createAssetGraphView(container, {
       openDialog(sheet);
     }
   };
-  element('fit').onclick = () => { select(null); view.fit(); };
+  fit.onclick = () => {
+    if (largeTopology && selected !== null) view.select(selected,true);
+    else { select(null); view.fit(); }
+  };
   element('plus').onclick = () => view.change(1.3);
   element('minus').onclick = () => view.change(1 / 1.3);
   slider.oninput = () => view.slider(slider.valueAsNumber);
