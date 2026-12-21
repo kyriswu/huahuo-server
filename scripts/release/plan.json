@@ -1,20 +1,13 @@
 {
   "version": 1,
-  "id": "20261221-document-independent-scale-in",
-  "baseRevision": "63c2b0c1f3e17024695cc15b15e1126dbeddb427",
+  "id": "20261221-document-ack-remove-query",
+  "baseRevision": "5f70d9e7aee694d24eb5b9bb1c2cba7e26436599",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "worker"
   ],
   "database": {
-    "migrations": ["0072_document_ack_independent_scale_in.sql"],
-    "verifySql": "scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/funasr-node-pool-store.test.ts",
-      "caseName": "FunASR node pool coordination keeps the old ACK coordinator SQL writable after adding the physical binding fields"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -23,7 +16,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": ["src/config/document-extraction.ts"]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -38,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 按 ECS 实例的持久化分配及空闲时长回收指定节点，并从实际节点创建时间估计补充扩容。新增协调字段与近期结算索引，旧版 SQL 可继续读写。旧 Docling 或历史任务未提供实例身份时保守保护全池。",
-    "steps": "按现有流程迁移并滚动四个数据库角色。待旧 Worker 和 Admin 退出、文档池归零后，再对测试 Docling StatefulSet 进行服务端预检并应用已固定镜像及 Downward API 身份字段。实际验证单节点失联、同池空闲实例回收、新需求补充扩容、恢复和最终归零。",
-    "recovery": "云端移除结果未知时保留精确实例集合，回读节点池及成员并按原集合重试。旧任务没有身份的分配继续保护全池。切换 Docling 镜像前保持池排空；数据库迁移保留。"
+    "impact": "修正 ACK RemoveNodePoolNodes 的请求序列化。按官方 SDK 在查询参数中发送 JSON 实例 ID 列表及排水、释放参数。沿用已发布的节点分配、部分缩容意图和数据库迁移。",
+    "steps": "以已实装的独立缩容版本为基准，完成现有 CI 后仅滚动 Worker。用真实文档和单节点持续不可达场景复验指定实例释放、补充扩容及最终归零。",
+    "recovery": "云端拒绝写入时保留任务分配，已有移除意图按成员回读收敛。保留已应用数据库迁移、Docling 镜像与其他角色。"
   },
   "smoke": "health"
 }
