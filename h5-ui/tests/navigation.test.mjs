@@ -106,6 +106,39 @@ it('先协商键盘可见区域再全屏，窗口高度变化与安全区通过�
   bridge.dispose();
 });
 
+it('从原生详情返回后重新协商可见区域，不等待被丢弃的旧长轮询', async () => {
+  vi.useFakeTimers();
+  const { sent, reply, navigation, appliedHeight, bridge } = setup();
+  const initial = { safeArea: portrait, keyboardViewport: true, visibleHeight: 844 };
+  const hide = navigation.setVisible(false);
+  reply(0, null, initial);
+  await Promise.resolve();
+  reply(1, null, initial);
+  await Promise.resolve();
+  reply(2);
+  expect(await hide).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent[3]).toMatchObject({ action: 5, data: { after: portrait, visibleHeight: 844 } });
+  const returned = navigation.refreshViewport();
+  expect(sent[4]).toMatchObject({ action: 5, data: {} });
+  reply(4, null, initial);
+  await Promise.resolve();
+  reply(5, null, initial);
+  await Promise.resolve();
+  reply(6);
+  await returned;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sent[7]).toMatchObject({ action: 5, data: { after: portrait, visibleHeight: 844 } });
+  reply(3, null, { ...initial, visibleHeight: 200 });
+  await Promise.resolve();
+  expect(appliedHeight).toHaveBeenLastCalledWith(844);
+  reply(7, null, { ...initial, visibleHeight: 510 });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(appliedHeight).toHaveBeenLastCalledWith(510);
+  navigation.dispose();
+  bridge.dispose();
+});
+
 it('过期安全区读取不会再次隐藏原生导航栏', async () => {
   const { button, sent, reply, navigation, bridge } = setup();
   const first = navigation.setVisible(false);

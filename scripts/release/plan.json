@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-graph-keyboard-viewport",
-  "baseRevision": "9a3f40afd13219f337c7a1ae16152e0e81515bae",
+  "id": "20261222-graph-viewport-resume",
+  "baseRevision": "d0a6020188d2f6e36471b3e1b066e542a84cf5f6",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Graph keyboard viewport negotiation and responsive search layout only; no stored data or API changes."
+      "reason": "H5 keyboard viewport subscription recovery only; no stored data or API changes."
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph H5 can negotiate page-managed keyboard viewport behavior with a supporting App through the existing safe-area bridge, fitting search to the current visible height. Older App versions keep the existing viewport handling. H5 only.",
-    "steps": "Verify the actual successful test baseline and role images, run old/new viewport and window-size regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
+    "impact": "Graph H5 renews the negotiated keyboard viewport subscription when returning from an original asset or becoming visible again, ignoring a pending response from an older subscription. H5 only.",
+    "steps": "Verify the actual successful test baseline and role images, run old/new viewport and return-to-page regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
     "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"
