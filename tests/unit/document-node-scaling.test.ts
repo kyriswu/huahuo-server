@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadDocumentAckConfig } from '../../src/config/document-ack.js';
-import { elasticNodeDecision, estimateDocumentSeconds } from '../../src/modules/processing-nodes/document-node-scaling.js';
+import { documentTimeFactor, elasticNodeDecision, estimateDocumentSeconds } from '../../src/modules/processing-nodes/document-node-scaling.js';
 
 describe('document CPU node scaling', () => {
   const defaults = {
@@ -12,6 +12,25 @@ describe('document CPU node scaling', () => {
     expect(estimateDocumentSeconds(1024 ** 2 + 1)).toBe(60);
     expect(estimateDocumentSeconds(10 * 1024 ** 2 + 1)).toBe(120);
     expect(estimateDocumentSeconds()).toBe(60);
+  });
+
+  it('distinguishes the two similarly sized PDFs and accounts for Docling worker count', () => {
+    expect(estimateDocumentSeconds(280603, 8)).toBe(23);
+    expect(estimateDocumentSeconds(285428, 24)).toBe(50);
+    for (let pages = 2; pages <= 25; pages++) {
+      expect(estimateDocumentSeconds(null, pages)).toBeGreaterThanOrEqual(estimateDocumentSeconds(null, pages - 1));
+    }
+    expect(estimateDocumentSeconds(285428, -1)).toBe(30);
+    expect(documentTimeFactor(6)).toBeGreaterThan(documentTimeFactor(8));
+    expect(documentTimeFactor(6)).toBeLessThan(documentTimeFactor(4));
+    const forecast = (pages: number, workers: number, count: number) => elasticNodeDecision({
+      ...defaults, concurrency: 4, currentSlotsMs: [0, 0, 0, 0], timeFactors: Array(4).fill(documentTimeFactor(workers)),
+      queueMs: Array(count).fill(estimateDocumentSeconds(280603, pages) * 1000),
+    });
+    expect(forecast(8, 8, 8).scale).toBe(false);
+    expect(forecast(24, 8, 16).scale).toBe(false);
+    expect(forecast(24, 4, 16).scale).toBe(true);
+    expect(forecast(24, 8, 40).scale).toBe(true);
   });
 
   it('keeps a short spike on the primary even with a nonempty queue', () => {

@@ -592,9 +592,14 @@ export class AcsFunAsrCompute implements FunAsrCompute {
     const latest = await this.getAllocation(record.name, signal);
     if (!latest) return { state: 'missing' };
     if (latest.phase !== 'selected' || latest.uid !== record.uid || latest.podUid !== winner.uid) return { state: 'starting' };
-    return { state: 'ready', baseUrl: url, ...(typeof capacity === 'number' && {
-      slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
-    }), ...(job.device === 'cpu' && { device: job.device }), ...(winner.startup && { startup: winner.startup }) };
+    // The persisted plan and owned Job ordinal identify the winning hardware
+    // across Worker restarts, even if a legacy batch was used.
+    const candidate = this.batchPlan(record).candidates[Number(job.name.slice(record.name.length + 1))];
+    return { state: 'ready', baseUrl: url,
+      ...(candidate && 'model' in candidate && candidate.inference && { candidate }),
+      ...(typeof capacity === 'number' && {
+        slots: capacity, ...(job.expiresAt && { expiresAt: job.expiresAt }), bestEffort: job.bestEffort ?? false,
+      }), ...(job.device === 'cpu' && { device: job.device }), ...(winner.startup && { startup: winner.startup }) };
   }
 
   private async clearJobs(current: Snapshot, keep?: string): Promise<void> {

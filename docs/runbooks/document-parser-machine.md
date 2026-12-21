@@ -53,7 +53,7 @@ API 创建需要文档解析的业务任务时，在同一事务登记到公共�
 
 ### 部署和验收 Docling 池
 
-测试 Docling 节点池使用 32–64 vCPU、64–128 GiB 的 x86 CPU 实例范围。StatefulSet 的 CPU 申请为 28 核，给 ACK 系统组件预留部分可调度 CPU。启动时将容器可用核心平均分给 8 个解析进程，每个进程最多 16 个推理线程。32、48、64 核节点分别对应 8×4、8×6、8×8 的线程预算。
+测试 Docling 节点池使用 32–64 vCPU、64–128 GiB 的 x86 CPU 实例范围。StatefulSet 的 CPU 申请为 28 核，给 ACK 系统组件预留部分可调度 CPU。启动时按容器可用核数设置进程数，每个进程最多 4 个推理线程。32、48、64 核节点分别对应 4×4、6×4、8×4 的进程和线程配置。
 
 运行 `python3 deploy/k8s/render-docling-cpu.py --node-pool <Docling 池 ID>` 生成一个 StatefulSet、一个 Headless Service 和 NetworkPolicy。对 test 做服务端 dry-run 后应用。Pod 地址为 `docling-cpu-0.docling-cpu-headless.ns-applications.svc.cluster.local` 至序号 4，查询、取消和结果领取继续使用原接单 Pod 地址。全部 Pod 通过主机级反亲和分布在不同节点。
 
@@ -65,7 +65,9 @@ API 创建需要文档解析的业务任务时，在同一事务登记到公共�
 
 查看 `document_lightweight_probe_total` 的判定原因，以及 `document_stage_duration_seconds` 的检查、节点受理、解析和发布阶段。节点申请和就绪时间仍由 ACK 协调器记录。配置线程前以目标节点 `/ready` 的架构信息和真实样本的墙钟时间为准。`pipeline_total` 累加了各页块的推理用时，各页块可以同时执行。
 
-托管 Worker 只协调这个节点池。每次新增节点预留 180 秒用于申请、拉镜像和预热，预测队尾至少提前 30 秒或已等待 180 秒且全池无空位时再申请，最多五台。现有就绪 Pod 在扩容期间继续接单。全部端点结算完且队列持续空闲 300 秒后整池归零。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
+一次轻量 PDF 检查已读到的页数随原任务回执保存。Worker 按四路 8 页约 23 秒、24 页约 50 秒的基准估时，中间页数线性插值，缺少页数时沿用文件大小分档。已有节点从原有 `/ready` 响应读取进程数，按 32 和 64 核实测吞吐修正单路时间，48 核用两者中间值。未就绪节点和无进程信息的节点按 64 核基准预测。实际派发仍需就绪确认。
+
+Worker 用当前占用、正在启动的节点和待处理队列模拟下一次扩容。默认给新节点预留 180 秒，预计队尾至少提前 30 秒或已等待 180 秒且全池无空位时再申请，最多五台。扩容期间已就绪 Pod 继续接单。只有全部端点结算且队列持续为空才整池归零。空闲窗口按配置时长除以实际节点数计算，默认单台 300 秒、五台 60 秒。新任务到达即取消本次空闲计时。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
 
 从旧 Deployment 切换时，先上线兼容旧地址的 Server 版本并确认队列与节点池归零。将新 StatefulSet 和 Headless Service 准备就绪，停旧副本，向四个数据库角色同步新地址，再启用五个新副本。确认业务使用新 Pod 地址后退役旧工作负载。更新镜像或分块参数时同样先结算任务并等池归零，将 StatefulSet 副本临时降为 0、更新模板后恢复为 5。通过 `document.ack.resize_requested`、Pod 的绑定节点、就绪状态与原接单地址验证实际容量。队列清空后核对期望和实际容量均为 0。
 

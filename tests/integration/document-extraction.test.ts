@@ -2980,7 +2980,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
   }finally{stage.mockRestore();routing.mockRestore();await text.close();await s.close();}
  });
- it.each([false,true])('routes owned OSS PDF text imports, with lightweight content=%s',async(lightweight)=>{
+ it.each(['invalid', 'native', 'long'])('routes owned OSS PDF text imports, content=%s',async(kind)=>{
+  const lightweight=kind==='native';
   const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const fetchLocal=globalThis.fetch;
   const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
@@ -3004,7 +3005,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   try{
    s.apiConfig.rag.providerMode='disabled';s.workerConfig.rag.providerMode='disabled';
    const storage=new StorageService(s.apiPool,s.apiConfig,s.storage,s.uploads);
-   const bytes=lightweight ? samplePdf(['BT /F1 12 Tf 72 720 Td (Original imported content) Tj ET']) : pdf;
+   const bytes=kind==='long' ? samplePdf(Array(24).fill('60 650 300 20 re S'))
+    : lightweight ? samplePdf(['BT /F1 12 Tf 72 720 Td (Original imported content) Tj ET']) : pdf;
+   expectedDocumentBytes=Buffer.from(bytes);
    const upload=await storage.createUpload(s.scope,{fileName:'source.pdf',mimeType:'application/pdf',sizeBytes:BigInt(bytes.length)},randomUUID());
    await s.storage.uploadPart(upload.uploadUrl,bytes);
    s.storage.setHeadMetadata(upload.resourceId,{version:'oss-version:source-version'});
@@ -3024,7 +3027,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const read=vi.spyOn(s.storage,'read');
    const engine=createTestTaskEngine(s.workerPool,120000,{textIngestion:text});
    const runText=async()=>s.run(await s.attempt(taskId),engine);
-   if(lightweight)await withColdPdfWorker(runText);else await runText();
+   if(kind==='invalid')await runText();else await withColdPdfWorker(runText);
+   if(kind==='long'){
+    const {rows}=await root.query("SELECT snapshot->'estimateSeconds' AS seconds FROM processing_node_assignments WHERE request_id LIKE $1",[taskId+':parse:%']);
+    expect(rows).toEqual([{seconds:50}]);
+   }
    expect(await s.task(taskId)).toMatchObject({state:'succeeded',error_code:null});
    if(lightweight) {
     expect(requests).toEqual([]);
