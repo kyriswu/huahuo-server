@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-home-created-order",
-  "baseRevision": "860e6405917e76e1d3880781cb2fb3f5878862cc",
+  "baseRevision": "144a9fccfac7afda590bcc98e60f5926007fcb1d",
   "services": [
     "api-server",
     "worker",
@@ -9,7 +9,9 @@
     "admin"
   ],
   "database": {
-    "migrations": ["0072_content_asset_kind_recent.sql"],
+    "migrations": [
+      "0072_content_asset_kind_recent.sql"
+    ],
     "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
     "dataChange": {
       "mode": "none",
@@ -34,9 +36,9 @@
   },
   "rollout": {
     "mode": "staged",
-    "impact": "本地候选演练沿用仓库记录的基准。新索引覆盖数据库四个角色，既有按需事件和后台任务变更影响 API、Worker、Scheduler。首页原游标失效，App 使用创建时间游标及按 ID 批量读取。",
-    "steps": "仅用于隔离数据库演练。正式发布前重新核实目标实际成功版本和表规模，评估索引构建的写锁窗口和任务升级时序，再验证 Server 与新版 App 联调。",
-    "recovery": "索引迁移失败在事务内回滚。根据实际迁移账本与运行镜像评估发布恢复。"
+    "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。新增类型索引涉及四个数据库角色。入口需同步网关新鉴权头；调用方统一使用新版契约。",
+    "steps": "隔离环境以记录的候选基准演练；实际部署前核对目标成功版本、迁移账本及索引写锁。联验文档恢复与其他任务；Worker、Scheduler、API、Admin 与入口更新后统一使用新版 App。",
+    "recovery": "迁移失败在事务内回滚。部署中断核对实际镜像、网关和文档提交回执；已受理任务继续由原任务记录约束。"
   },
   "smoke": "health"
 }
