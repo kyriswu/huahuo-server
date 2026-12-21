@@ -803,6 +803,7 @@ def main():
     runtime_checks = tuple(role for role in RUNTIME_ROLES if not args.rollout_existing or role in roles)
     verification_roles = (*runtime_checks, "migrate")
     progress = {"database": "not-started", "deployments": "not-started"}
+    preflight_started = time.monotonic()
     rollout_timeout = args.rollout_timeout or MAX_ROLLOUT_SECONDS
     try:
         workloads = {role: read_workload(args.context, role, args.image) for role in ROLES}
@@ -826,6 +827,7 @@ def main():
                                 args.rollout_deadline, progress, args.maintenance_migrations,
                                 resume_queue=args.resume_queue_maintenance)
             return 0
+        migration_started = time.monotonic()
         if args.bootstrap_empty_db:
             progress["database"] = "started"
             migrate_empty_database(args.context, workloads["migrate"], target)
@@ -841,6 +843,7 @@ def main():
                 emit("migration")
             migrate_existing_database(args.context, workloads["migrate"], target, history, progress)
             check(args.context, "migrate", "db-preflight", pods["migrate"])
+        verification_started = time.monotonic()
         emit("verification")
         for role in verification_roles:
             check(args.context, role, "db-verify", pods[role])
@@ -855,8 +858,15 @@ def main():
                 raise error
             try:
                 progress["deployments"] = "started"
+                rollout_started = time.monotonic()
                 deploy_existing(args.context, deployments, args.image, rollout_timeout, roles=roles)
                 progress["deployments"] = "complete"
+                progress["timings"] = {
+                    "preflight": round(migration_started - preflight_started),
+                    "migration": round(verification_started - migration_started),
+                    "verification": round(rollout_started - verification_started),
+                    "rollout": round(time.monotonic() - rollout_started),
+                }
             except VerificationError as error:
                 error.diagnostic = {"reason": "ROLLOUT_FAILED"}
                 raise

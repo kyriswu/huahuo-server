@@ -10,7 +10,7 @@
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
-部署回执记录实际更新的服务和部署起止时间。计时从迁移与滚动更新阶段开始，到集群镜像核对完成为止。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
+部署回执记录实际更新的服务和部署起止时间。回执中的部署起止时间从候选配置验收开始，到集群镜像核对完成为止。常规 Server 发布的 Actions 摘要额外记录实际构建推送、候选配置与依赖预检、迁移、数据库与运行时验收、后端切换、入口与 H5 检查各阶段的秒数；各段以实际控制脚本时间为准。未取得计时回执时保留原部署结果。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
 
 启用飞书实时进度时，Actions 更新发布条件、权限预检和公开入口验收。常规 Server 和 Voiceprint 发布的 K8S 阶段由 Node01 报告构建、迁移、正在更新的服务，并通过现有 Auth 更新同一张卡片。只有公网检查通过才由 Actions 发布成功终态。通知不可用时继续执行发布并由 Actions 收口。
 
@@ -110,6 +110,6 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。普通发布只有 `services` 包含 `h5` 才验证其候选配置、构建产物并创建或滚动更新 H5；仅包含 H5 源码不会使 Admin 等其他发布顺带更新 H5。首次增加 H5 必须在清单中显式选择它，移除已有 H5 仍需独立退役安排。
 
-选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 不论本次是否选中，均纳入逐角色基准核对、最终就绪和公开健康检查。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
+选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 始终纳入成功镜像基准核对。API、H5 更新、首次部署及维护窗口仍检查 H5 就绪和公开入口；普通 Worker、Scheduler 或 Admin 的发布即使遇到独立 H5 入口或就绪异常，也可以按其本次角色范围完成。H5 镜像、对象身份或后端角色的基准漂移仍使发布停止。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
 
-H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。
+公开 H5 验收在 HTTPS 健康检查后请求首页及其一个 Vite 模块入口，确认同源 JS 可读取。H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。

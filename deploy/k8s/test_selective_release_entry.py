@@ -76,7 +76,7 @@ elif command == "curl":
         argument = args[index]
         if argument in ("--silent", "--show-error", "--fail", "-fsS"):
             index += 1
-        elif argument in ("--noproxy", "--resolve", "--max-time", "-o", "-w") and index + 1 < len(args):
+        elif argument in ("--noproxy", "--resolve", "--max-time", "--max-filesize", "-o", "-w") and index + 1 < len(args):
             options[argument] = args[index + 1]
             index += 2
         elif argument.startswith("https://"):
@@ -87,11 +87,19 @@ elif command == "curl":
     if len(urls) != 1:
         fail()
     url = urls[0]
+    if url.startswith("https://h5-test.") and os.environ.get("FAKE_H5_UNREACHABLE") == "true":
+        sys.exit(1)
     if "--resolve" not in options and options.get("--max-time") == "8":
         if url == "https://h5-test.hzkeyouxiang.cn/" and "-o" in options:
             after_rollout = Path(os.environ["FAKE_RELEASE_UPDATES"]).exists()
             unhealthy = os.environ.get("FAKE_EMPTY_H5") == ("after" if after_rollout else "before")
-            Path(options["-o"]).write_text("" if unhealthy else "test page")
+            Path(options["-o"]).write_text("" if unhealthy else '<script type="module" crossorigin src="/assets/index-test.js"></script>')
+            print("200", end="")
+        elif url == "https://h5-test.hzkeyouxiang.cn/assets/index-test.js" and "-o" in options:
+            if os.environ.get("FAKE_H5_MODULE_MISSING") == "true":
+                sys.exit(1)
+            Path(options["-o"]).write_text("export {};")
+            print("200 application/javascript", end="")
         elif url in ("https://test-api.hzkeyouxiang.cn/health/ready", "https://h5-test.hzkeyouxiang.cn/health/ready"):
             service = "h5" if url.startswith("https://h5-") else "api-server"
             print(json.dumps({"success": True, "data": {"service": service, "status": "ready"}}))
@@ -186,6 +194,9 @@ if is_verifier:
         last_applied = int(os.environ.get("FAKE_LAST_APPLIED", json.loads(args.maintenance_migrations)[-1]))
         Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": last_applied,
                                                         "deployments": "complete"}))
+    else:
+        timings = {"preflight": 1, "migration": 0, "verification": 2, "rollout": 3}
+        Path(args.failure_report).write_text(json.dumps({"timings": timings}))
 else:
     selected = [] if args.check_only else ["h5"]
 cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
@@ -315,8 +326,39 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         data[H5_SHA]["plan"]["dependencies"] = [{"name": "offline-dependency"}]
         fixture.write_text(json.dumps(data))
         self.env["FAKE_EXPECT_EXTERNAL"] = "true"
+        self.env["FAKE_H5_UNREACHABLE"] = "true"
+        h5 = self.cluster / "h5.json"
+        deployment = json.loads(h5.read_text())
+        deployment["status"]["availableReplicas"] = 0
+        h5.write_text(json.dumps(deployment))
         self.release(H5_SHA, H5_DIGEST)
-        self.assertEqual(json.loads((self.state / "last-release.json").read_text())["updatedRoles"], ["worker"])
+        record = json.loads((self.state / "last-release.json").read_text())
+        self.assertEqual(record["updatedRoles"], ["worker"])
+        self.assertEqual(record["roleDigests"]["h5"], BASE_DIGEST)
+        timings = record["deployment"]["timings"]
+        self.assertEqual([timings[key] for key in ("preflight", "migration", "verification", "rollout")], [1, 0, 2, 3])
+        self.assertGreaterEqual(timings["build"], 0)
+        self.assertGreaterEqual(timings["post"], 0)
+
+    def test_public_h5_check_requires_the_page_module(self):
+        result = subprocess.run(["bash", str(self.control / "check-test-public.sh"), "h5"],
+                                env={**self.env, "FAKE_H5_MODULE_MISSING": "true"}, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        result = subprocess.run(["bash", str(self.control / "check-test-public.sh"), "h5"],
+                                env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    def test_api_release_retains_required_h5_gateway_check(self):
+        self.initial_record(legacy=False)
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        data[H5_SHA]["plan"]["services"] = ["api-server"]
+        fixture.write_text(json.dumps(data))
+        self.env["FAKE_H5_UNREACHABLE"] = "true"
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["stage"], "h5-smoke")
+        self.assertFalse((self.state / "last-release.json").exists())
 
     def test_wrong_registry_stops_before_credentials_or_build(self):
         for repository in ("fixture/server", "docker.io/fixture/server"):
