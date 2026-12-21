@@ -1,6 +1,5 @@
 import type pg from 'pg';
 import { documentImportSql } from '../content-assets/file-formats.js';
-import { legacyChatSourceKinds, legacyHomeSourceKinds } from '../../contracts/asset-source-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import { assertScope, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { tablesForSource, type KbBuild, type KbSnapshot } from './types.js';
@@ -69,15 +68,7 @@ function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
   let sql = '';
   if (folderIds?.length) sql += ` AND asset.folder_id=ANY($${values.push(folderIds)}::uuid[])
     AND EXISTS(SELECT 1 FROM asset_folders f WHERE f.folder_id=asset.folder_id AND f.user_id=asset.user_id AND f.state='active')`;
-  if (sourceKinds?.length) {
-    const home = sourceKinds.some(source => source === 'home' || legacyHomeSourceKinds.some(kind => kind === source));
-    const chat = sourceKinds.some(source => source === 'chat' || legacyChatSourceKinds.some(kind => kind === source));
-    const selected = [...sourceKinds];
-    if (home) selected.push('home', ...legacyHomeSourceKinds);
-    if (chat) selected.push('chat', ...legacyChatSourceKinds);
-    sql += ` AND (asset.source_kind=ANY($${values.push([...new Set(selected)])}::text[])${home ?
-      " OR (asset.source_kind='manual' AND asset.asset_kind<>'creative')" : ''})`;
-  }
+  if (sourceKinds?.length) sql += ` AND asset.source_kind=ANY($${values.push(sourceKinds)}::text[])`;
   if (tagIds?.length) sql += ` AND EXISTS(SELECT 1 FROM content_asset_tags membership
     JOIN asset_tags tag ON tag.tag_id=membership.tag_id AND tag.user_id=asset.user_id
     WHERE membership.content_asset_id=asset.content_asset_id AND membership.tag_id=ANY($${values.push(tagIds)}::uuid[]))`;

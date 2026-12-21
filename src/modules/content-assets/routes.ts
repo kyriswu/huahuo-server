@@ -1,3 +1,4 @@
+import { assetSources, sourceKinds, sourceKindSchema, sourcePairCount, sourcesForKind, type SourceFor } from '../../contracts/asset-source.js';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
@@ -34,7 +35,7 @@ const folder=Type.Object({folderId:Id,parentFolderId:Type.Union([Id,Type.Null()]
 const contentAsset=Type.Any();
 const createContentAssetBody = Type.Object({
  title: Text(240),
- sourceKind: Type.Optional(Type.String({ minLength: 1, maxLength: 32, pattern: '\\S', description: '资产产生来源：home 或 chat；recorder_card 由录音卡归档接口写入。兼容旧版来源值。' })),
+ sourceKind: sourceKindSchema,
  assetKind: Type.Optional(AssetKindSchema),
  sourceId: Type.Optional(Text(255)),
  folderId: Type.Optional(Type.Union([Id, Type.Null()])),
@@ -70,37 +71,28 @@ const assetGraphResponse = Envelope(Type.Object({
   nodesTruncated: Type.Boolean(), edgesTruncated: Type.Boolean(),
 },Strict));
 const imageUrl = Type.String({format:'uri',pattern:'^https://'});
-const assetKindFilterDetails: Record<AssetKind, { label: string; icon_url: string }> = {
- audio: {
-  label: '音频',
-  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_sound_icon/36f5d118-569b-4369-bbe2-38620f2d27b6.png',
- },
- image: {
-  label: '图片',
-  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_image_icon/ac815040-9c69-4f72-a58f-a21282a5c293.png',
- },
- file: {
-  label: '文件',
-  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_file_icon/a7d495d4-20c6-400a-8508-d46f355dfce2.png',
- },
- creative: {
-  label: '自由创作',
-  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
- },
- link: {
-  label: '链接',
-  icon_url: 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files/filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
- },
-};
+const filterIcon = Type.String({ description: 'AppConfig 图标地址，取不到时返回空字符串。' });
 const assetKindFilters = Type.Array(Type.Object({
  kind: AssetKindSchema,
  label: Type.String({ minLength: 1, description: '筛选项的中文显示名称。' }),
- icon_url: { ...imageUrl, description: '筛选项图标的 HTTPS 地址。' },
+ icon_url: filterIcon,
 }, Strict), {
  minItems: assetKinds.length,
  maxItems: assetKinds.length,
  uniqueItems: true,
- description: '每页返回全部资产筛选项，固定按 audio、image、file、creative、link 排列。',
+ description: '每页按 image、file、audio、link、creative 返回全部类型，图标取自 home_asset_filter。',
+});
+const sourceKindsSchema = Type.Array(Type.Object({
+ source: sourceKindSchema,
+ label: Type.String({ minLength: 1, description: '来源的中文显示名称。' }),
+ icon_url: filterIcon,
+ kind: Type.Array(AssetKindSchema, { minItems: 1, maxItems: assetKinds.length, uniqueItems: true,
+  description: '该来源支持的资产类型，供客户端排除不匹配的筛选项。' }),
+}, Strict), {
+ minItems: sourceKinds.length,
+ maxItems: sourceKinds.length,
+ uniqueItems: true,
+ description: '每页返回全部六种来源，图标取自 asset_source_filter。',
 });
 const linkSubtitle = Type.String({ minLength: 1, maxLength: 240, description: '识别链接时保存的原文卡片标题。' });
 const contentAssetDetail=Type.Object({
@@ -202,7 +194,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.post<{Body:VideoTranscriptionInput}>('/api/v1/video-transcriptions',{
   preHandler:guard,
   schema:{description:'提交已上传的视频并生成音频资产。需要幂等键，可通过资产详情查看进度。',
-   querystring:empty,body:Type.Object({videoResourceId:Id,title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()]))},Strict),
+   querystring:empty,body:Type.Object({sourceKind:Type.Literal(assetSources.home),videoResourceId:Id,title:Type.Optional(Text(240)),folderId:Type.Optional(Type.Union([Id,Type.Null()]))},Strict),
    response:{202:Envelope(Type.Object({contentAssetId:Id,taskId:Id},Strict)),413:ErrorSchema,...errors}},
  },async(req,reply)=>{
   const receipt=await contentAssets.submitVideoTranscription(scope(req),req.body,idempotencyKey(req,'required')!);
@@ -220,11 +212,11 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
    String(req.headers['if-match']??''),idempotencyKey(req,'required')!);
   return success(await contentAssetView(req,asset),req.id);
  });
- app.post<{Body:{url:string;thoughts?:string}}>('/api/v1/link-extractions',{
-  preHandler:guard,schema:{body:Type.Object({url:Type.String({minLength:1,maxLength:4096}),thoughts:Type.Optional(Type.String({maxLength:1000,description:'AI 提取要求；留空自动生成智能纲要。'}))},Strict),querystring:empty,
+ app.post<{Body:{url:string;thoughts?:string;sourceKind:SourceFor<'link'>}}>('/api/v1/link-extractions',{
+  preHandler:guard,schema:{body:Type.Object({sourceKind:Type.String({enum:sourcesForKind('link')}),url:Type.String({minLength:1,maxLength:4096}),thoughts:Type.Optional(Type.String({maxLength:1000,description:'AI 提取要求；留空自动生成智能纲要。'}))},Strict),querystring:empty,
    response:{202:Envelope(Type.Object({taskId:Id},Strict)),...errors}},
  },async(req,reply)=>{
-  const receipt=await submitLink(contentAssets,scope(req),idempotencyKey(req,'required')!,req.body.url,req.body.thoughts);
+  const receipt=await submitLink(contentAssets,scope(req),idempotencyKey(req,'required')!,req.body);
   return reply.code(202).send(success(receipt,req.id));
  });
  app.get<{Params:{taskId:string}}>('/api/v1/link-extractions/:taskId',{
@@ -243,7 +235,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.get('/api/v1/folders/:folderId',{preHandler:guard,schema:{params:fp,querystring:empty,response:{200:Envelope(folder),...errors}}},async req=>success(await contentAssets.getFolder(scope(req),(req.params as {folderId:string}).folderId),req.id));
  for(const op of ['update','move'] as const){const url=op==='update'?'/api/v1/folders/:folderId':'/api/v1/folders/:folderId/move';app[op==='update'?'patch':'post'](url,{preHandler:guard,schema:{params:fp,body:op==='update'?Type.Object({displayName:Text(120)},Strict):Type.Object({parentFolderId:Type.Union([Id,Type.Null()])},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};const b=req.body as {displayName?:string;parentFolderId?:string|null};const etag=String(req.headers['if-match']??'');return success(op==='update'?await contentAssets.updateFolder(scope(req),p.folderId,b.displayName!,etag,idempotencyKey(req,'required')!):await contentAssets.moveFolder(scope(req),p.folderId,b.parentFolderId??null,etag,idempotencyKey(req,'required')!),req.id);});}
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
- app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
+ app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; sourceKind?: string[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
   preHandler: guard,
   schema: {
    description: '按创建时间和资产 ID 倒序读取资产卡片，也可按 ID 批量更新已有卡片。',
@@ -252,8 +244,10 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     cursor: Type.Optional(Type.String({minLength: 1, maxLength: 512})),
     contentAssetId: Type.Optional(Type.Array(Id, {minItems:1,maxItems:CONTENT_ASSET_PAGE_SIZE,
      description:'重复传入待更新的资产 ID。只返回本人有效且符合筛选的资产，不能与游标同时使用。'})),
-    assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: assetKinds.length,
-     description: '多选时重复传 assetKind，例如 assetKind=image&assetKind=audio。'})),
+    assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: sourcePairCount,
+     description: '多选时重复传 assetKind。与 sourceKind 同传时按位置一一配对，保留重复类型。'})),
+    sourceKind: Type.Optional(Type.Array(sourceKindSchema, {minItems: 1, maxItems: sourcePairCount,
+     description: '单独传时匹配任一来源。与 assetKind 同传时数量须相同，匹配任一完整的类型和来源组合。'})),
     name: Type.Optional(Text(100)),
     keyword: Type.Optional(Type.String({minLength: 1, maxLength: 100, pattern: '^(?=[^\\u0000]*$)\\s*\\S',
      description: '不区分大小写，按字面匹配资产标题、原文件名、正文或关联标签名称。'})),
@@ -262,6 +256,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     items: Type.Array(contentAssetListItem, {maxItems: CONTENT_ASSET_PAGE_SIZE}),
     nextCursor: Type.Union([Type.String(), Type.Null()]),
     assetKinds: assetKindFilters,
+    sourceKinds: sourceKindsSchema,
    }, Strict)), ...errors},
   },
  }, async (req, reply) => {
@@ -269,17 +264,16 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   const {cursor, assetKind, bindingId, name, keyword, contentAssetId} = req.query;
   if ((name !== undefined && keyword !== undefined) || (cursor !== undefined && contentAssetId !== undefined)) throw new DomainError(400, 'BAD_REQUEST');
   const read = async () => {
-   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId);
+   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, req.query.sourceKind);
    return success({
     ...page,
     items: await contentAssetListImageViews(storage, owner, page.items),
-    assetKinds: page.assetKinds.map(kind => ({ kind, ...assetKindFilterDetails[kind] })),
    }, req.id);
   };
   return contentAssetId===undefined ? read()
     : withBackgroundRead(backgroundReads,owner.userId,reply,'BACKGROUND_READ_BUSY',read);
  });
- app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
+ app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({sourceKind:Type.String({enum:sourcesForKind('file')}),title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
  app.post('/api/v1/content-assets',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:createContentAssetBody,querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{return success(await contentAssetView(req,await contentAssets.createContentAsset(scope(req),req.body as Parameters<ContentAssetService['createContentAsset']>[1],idempotencyKey(req,'required')!)),req.id);});
  app.post<{Params:{contentAssetId:string}}>('/api/v1/content-assets/:contentAssetId/insight',{
   preHandler:guard, bodyLimit:1024,
@@ -316,7 +310,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  });
  app.post('/api/v1/content-assets/batch-move',{preHandler:guard,schema:{body:Type.Object({folderId:Type.Union([Id,Type.Null()]),contentAssets:Type.Array(Type.Object({contentAssetId:Id,etag:Text(200)},Strict),{minItems:1,maxItems:100})},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const b=req.body as {folderId:string|null;contentAssets:Array<{contentAssetId:string;etag:string}>};return success(await contentAssets.moveContentAssets(scope(req),b.folderId,b.contentAssets,idempotencyKey(req,'required')!),req.id);});
  app.get('/api/v1/content-assets/:contentAssetId/parts/:part',{preHandler:guard,schema:{params:Type.Object({contentAssetId:Id,part:Type.String()},Strict),querystring:empty,response:{200:Envelope(partView),...errors}}},async req=>{const p=req.params as {contentAssetId:string;part:string};return success(await contentAssetPartImageView(storage,scope(req),await contentAssets.contentAssetPart(scope(req),p.contentAssetId,p.part)),req.id);});
- app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(Text(32),{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async(req,reply)=>{
+ app.post('/api/v1/content-assets/search',{preHandler:guard,schema:{body:Type.Object({query:Text(200),mode:Type.Optional(Type.String()),tagIds:Type.Optional(Type.Array(Id,{maxItems:20})),sourceKinds:Type.Optional(Type.Array(sourceKindSchema,{maxItems:20})),assetKinds:Type.Optional(AssetKindsSchema),timeField:Type.Optional(Type.Union([Type.Literal('created_at'),Type.Literal('updated_at')])),ownerKinds:Type.Optional(Type.Array(Type.String())),contentAssetParts:Type.Optional(Type.Array(Type.String())),folderIds:Type.Optional(Type.Array(Id)),contentAssetTypeIds:Type.Optional(Type.Array(Id)),from:Type.Optional(Type.String()),to:Type.Optional(Type.String()),limit:Type.Optional(Type.Integer({minimum:1,maximum:30}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async(req,reply)=>{
   const timing=new SearchQueryTiming();
   let statusCode=200;
   try{

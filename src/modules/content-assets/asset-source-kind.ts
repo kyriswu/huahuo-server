@@ -1,11 +1,10 @@
-import { isAssetSourceKind, isLegacyChatSourceKind, isLegacyHomeSourceKind, type AssetSourceKind } from '../../contracts/asset-source-kind.js';
+import { sourcesForKind, type AssetSource } from '../../contracts/asset-source.js';
+import type { AssetKind } from '../../contracts/asset-kind.js';
 import { DomainError } from '../identity/store.js';
+import { inferAssetKind } from './asset-kind.js';
 
-/** Normalize old callers at the write boundary. Public clients cannot claim recorder origin. */
-export function assetSourceForCreate(value?: string): AssetSourceKind {
-  const source = value?.trim().toLowerCase();
-  if (source === undefined || source === 'manual' || isLegacyHomeSourceKind(source)) return 'home';
-  if (isLegacyChatSourceKind(source)) return 'chat';
-  if (isAssetSourceKind(source)) return source;
-  throw new DomainError(400, 'CONTENT_ASSET_SOURCE_INVALID');
+export function assetKindForCreate(source: AssetSource, requested?: AssetKind): AssetKind {
+  const kind = requested ?? inferAssetKind(source);
+  if (!sourcesForKind(kind).includes(source)) throw new DomainError(400, 'BAD_REQUEST');
+  return kind;
 }

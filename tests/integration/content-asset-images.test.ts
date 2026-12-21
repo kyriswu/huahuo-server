@@ -67,7 +67,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   it.each([false,true])('rejects new images in both editors and keeps the original gallery when clearing the body (legacy=%s)', async legacy => {
     const f=await fixture(), first=await image(f), second=await image(f), inserted=await image(f);
     const created=await contentAssets.createContentAsset(f.scope,{
-      assetKind:'image',title:'相册',parts:{raw:`![第一张](asset://${first})\n\n![第二张](asset://${second})`},
+      sourceKind:'home_upload',assetKind:'image',title:'相册',parts:{raw:`![第一张](asset://${first})\n\n![第二张](asset://${second})`},
     },randomUUID());
     const id=created.contentAssetId;
     expect(created.parts.raw!.contentMarkdown).toContain(first);
@@ -139,11 +139,11 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const f = await fixture(false), id = await image(f, null), key = randomUUID();
     const temporary = (await storage.playback(f.scope, id)).url;
     const markdown = `😀 标题\r\n![图](<${temporary}> "说明")\r\n`;
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: '图文', parts: { raw: markdown } }, key);
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '图文', parts: { raw: markdown } }, key);
     const canonical = `😀 标题\r\n<KBIMAGE uuid="${id}" alt="图" title="说明" />\r\n`;
     expect(contentAsset.parts.raw).toMatchObject({ contentMarkdown: canonical, contentSha256: sha(canonical) });
     expect(contentAsset.resourceRefs).toMatchObject([{ resourceId: id, usage: 'inline-image', anchor: 'raw' }]);
-    const replay = await contentAssets.createContentAsset(f.scope, { title: '图文', parts: { raw: markdown.replace(temporary, temporary.replace(/x-oss-date=[^&#>\s)]+/u, 'x-oss-date=20000101T000000Z')) } }, key);
+    const replay = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '图文', parts: { raw: markdown.replace(temporary, temporary.replace(/x-oss-date=[^&#>\s)]+/u, 'x-oss-date=20000101T000000Z')) } }, key);
     expect(replay.contentAssetId).toBe(contentAsset.contentAssetId);
     const before = await counts(contentAsset.contentAssetId, f.scope.userId);
     const same = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { parts: { raw: markdown } }, contentAsset.etag, randomUUID());
@@ -156,26 +156,26 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const f = await fixture(), id = await image(f);
     const ossConfig = { ...config, storageAliyunOss: { endpoint: 'https://oss-cn-beijing-internal.aliyuncs.com', publicEndpoint: 'https://oss-cn-beijing.aliyuncs.com', region: 'cn-beijing', bucket: 'fixture-assets', keyPrefix: 'private/dev', accessKeyId: 'fixture', accessKeySecret: 'fixture', secure: true, timeoutMs: 1000, maxBytes: 1000 } };
     const service = new ContentAssetService(pool, config.appTokenSecret!, ossConfig, undefined, claims);
-    const contentAsset = await service.createContentAsset(f.scope, { title: 'OSS', parts: { raw: `<img src="https://fixture-assets.oss-cn-beijing.aliyuncs.com/private/dev/${id}?Expires=0&amp;Signature=old">` } }, randomUUID());
+    const contentAsset = await service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'OSS', parts: { raw: `<img src="https://fixture-assets.oss-cn-beijing.aliyuncs.com/private/dev/${id}?Expires=0&amp;Signature=old">` } }, randomUUID());
     expect(contentAsset.parts.raw!.contentMarkdown).toBe(`<KBIMAGE uuid="${id}" alt="" />`);
-    await expect(service.createContentAsset(f.scope, { title: 'bad', parts: { raw: `![x](https://fixture-assets.oss-cn-beijing.aliyuncs.com/wrong/${id})` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_URL_INVALID' });
-    await expect(service.createContentAsset(f.scope, { title: 'unknown object', parts: { raw: '![x](https://fixture-assets.oss-cn-beijing.aliyuncs.com/private/dev/not-a-resource.png)' } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+    await expect(service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'bad', parts: { raw: `![x](https://fixture-assets.oss-cn-beijing.aliyuncs.com/wrong/${id})` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_URL_INVALID' });
+    await expect(service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'unknown object', parts: { raw: '![x](https://fixture-assets.oss-cn-beijing.aliyuncs.com/private/dev/not-a-resource.png)' } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
     const privateUrl = `![内网](https://fixture-assets.oss-cn-beijing-internal.aliyuncs.com/private/dev/${id})`;
-    expect((await service.createContentAsset(f.scope, { title: '内部对象', parts: { raw: privateUrl } }, randomUUID())).parts.raw!.contentMarkdown).toContain(`uuid="${id}"`);
-    await expect(service.createContentAsset(f.scope, { title: 'removed proxy', parts: { raw: `![x](https://content-assets.test/api/v1/media/resources/${id}/object)` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_UPLOAD_REQUIRED' });
+    expect((await service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '内部对象', parts: { raw: privateUrl } }, randomUUID())).parts.raw!.contentMarkdown).toContain(`uuid="${id}"`);
+    await expect(service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'removed proxy', parts: { raw: `![x](https://content-assets.test/api/v1/media/resources/${id}/object)` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_UPLOAD_REQUIRED' });
     const external = `![外链](https://other.test/${id}?Signature=external)`;
-    await expect(service.createContentAsset(f.scope, { title: '外链', parts: { raw: external } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_UPLOAD_REQUIRED' });
+    await expect(service.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '外链', parts: { raw: external } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_UPLOAD_REQUIRED' });
   });
   it('rejects foreign, missing and non-image files while allowing reuse across the owning user workspaces', async () => {
     const a = await fixture(), b = await fixture(), foreign = await image(b), document = await image(a, a.workspaceId, 'text/plain');
     const otherWorkspace = randomUUID();
     await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'Other',false,$3)", [otherWorkspace, a.scope.userId, randomUUID()]);
     const other = await image(a, otherWorkspace);
-    for (const id of [foreign, randomUUID()]) await expect(contentAssets.createContentAsset(a.scope, { title: 'bad', parts: { raw: `![x](asset://${id})` } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
-    await expect(contentAssets.createContentAsset(a.scope, { title: 'bad', parts: { raw: `![x](asset://${document})` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_RESOURCE_NOT_IMAGE' });
-    for (const target of ['data:image/png;base64,AA', 'file:///private/image.png', 'asset://not-a-uuid']) await expect(contentAssets.createContentAsset(a.scope, { title: 'bad', parts: { raw: `![x](${target})` } }, randomUUID())).rejects.toMatchObject({ statusCode: 400 });
+    for (const id of [foreign, randomUUID()]) await expect(contentAssets.createContentAsset(a.scope, { sourceKind: 'home_upload', title: 'bad', parts: { raw: `![x](asset://${id})` } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+    await expect(contentAssets.createContentAsset(a.scope, { sourceKind: 'home_upload', title: 'bad', parts: { raw: `![x](asset://${document})` } }, randomUUID())).rejects.toMatchObject({ code: 'IMAGE_RESOURCE_NOT_IMAGE' });
+    for (const target of ['data:image/png;base64,AA', 'file:///private/image.png', 'asset://not-a-uuid']) await expect(contentAssets.createContentAsset(a.scope, { sourceKind: 'home_upload', title: 'bad', parts: { raw: `![x](${target})` } }, randomUUID())).rejects.toMatchObject({ statusCode: 400 });
     expect((await root.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1', [a.scope.userId])).rows[0].n).toBe(0);
-    const shared=await contentAssets.createContentAsset(a.scope,{title:'shared',parts:{raw:`![shared](asset://${other})`}},randomUUID());
+    const shared=await contentAssets.createContentAsset(a.scope,{sourceKind:'home_upload',title:'shared',parts:{raw:`![shared](asset://${other})`}},randomUUID());
     expect(shared.resourceRefs.map(ref=>ref.resourceId)).toContain(other);
   });
   it('rejects image identities from another bucket or storage driver before writing a contentAsset', async () => {
@@ -185,14 +185,14 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     await root.query("UPDATE resources SET storage_bucket='another-fixture-bucket' WHERE resource_id=$1", [wrongBucket]);
     await root.query("UPDATE resources SET storage_driver='local' WHERE resource_id=$1", [wrongDriver]);
     for (const target of [`asset://${wrongBucket}`, bucketUrl, `asset://${wrongDriver}`, driverUrl]) {
-      await expect(contentAssets.createContentAsset(f.scope, { title: 'bad storage', parts: { raw: `![图](<${target}>)` } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+      await expect(contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'bad storage', parts: { raw: `![图](<${target}>)` } }, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
     }
     expect((await root.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1', [f.scope.userId])).rows[0].n).toBe(0);
   });
   it('requires configured OSS for images while preserving the plain-text fast path', async () => {
     const f = await fixture(), id = await image(f), local = new ContentAssetService(pool, config.appTokenSecret!, { ...config, storageDriver: 'local', storageAliyunOss: undefined });
-    await expect(local.createContentAsset(f.scope, { title: 'image', parts: { raw: `![图](asset://${id})` } }, randomUUID())).rejects.toMatchObject({ statusCode: 503, code: 'DIRECT_READ_NOT_CONFIGURED' });
-    const contentAsset = await local.createContentAsset(f.scope, { title: 'plain', parts: { raw: '普通正文' } }, randomUUID());
+    await expect(local.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'image', parts: { raw: `![图](asset://${id})` } }, randomUUID())).rejects.toMatchObject({ statusCode: 503, code: 'DIRECT_READ_NOT_CONFIGURED' });
+    const contentAsset = await local.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'plain', parts: { raw: '普通正文' } }, randomUUID());
     expect(contentAsset.parts.raw!.contentMarkdown).toBe('普通正文');
   });
   it('preserves canonical KBIMAGE OCR and code examples while deriving only genuine image references', async () => {
@@ -200,7 +200,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const block = `<KBIMAGE uuid="${id}" page="2" role="chart"><![CDATA[OCR ![fake](asset://${foreign}) <img src="https://other.test/fake.png">]]></KBIMAGE>`;
     const examples = `\n\n\`\`\`xml\n<KBIMAGE uuid="${foreign}" />\n![fake](asset://${foreign})\n\`\`\`\n\n<!-- <KBIMAGE uuid="${foreign}" /> -->`;
     const canonical = block + examples;
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: 'Canonical', parts: { raw: canonical } }, randomUUID());
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Canonical', parts: { raw: canonical } }, randomUUID());
     expect(contentAsset.parts.raw!.contentMarkdown).toBe(canonical); expect(contentAsset.parts.raw!.contentSha256).toBe(sha(canonical));
     expect(contentAsset.resourceRefs.map(ref => ref.resourceId)).toEqual([id]);
     const viewed = (await contentAssetImageViews(storage, f.scope, [contentAsset]))[0]!;
@@ -217,7 +217,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const f = await fixture(), id = await image(f);
     const content = `![图][same]\n[下载][same]\n\n[same]: <asset://${id}> "说明"`;
     const expected = content.replace('![图][same]', `<KBIMAGE uuid="${id}" alt="图" title="说明" />`);
-    const contentAsset = await contentAssets.importContentAsset(f.scope, { title: 'Reference', mimeType: 'text/markdown', content }, randomUUID());
+    const contentAsset = await contentAssets.importContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Reference', mimeType: 'text/markdown', content }, randomUUID());
     expect(contentAsset.contentAsset.parts.raw!.contentMarkdown).toBe(expected);
     expect(contentAsset.contentAsset.parts.raw!.contentSha256).toBe(sha(expected));
     expect(contentAsset.contentAsset.resourceRefs.map(ref => ref.resourceId)).toEqual([id]);
@@ -227,17 +227,17 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const temporary = (await storage.playback(f.scope, id)).url;
     const content = `![图][image]\n\n[image]: <${temporary}> "说明"\n`;
     const expected = `<KBIMAGE uuid="${id}" alt="图" title="说明" />\n\n\n`;
-    const first = await contentAssets.createContentAsset(f.scope, { title: 'Reference', parts: { raw: content } }, key);
-    const replay = await contentAssets.createContentAsset(f.scope, { title: 'Reference', parts: { raw: content.replace(/x-oss-signature=[^&#>\s)]+/u, 'x-oss-signature=refreshed') } }, key);
+    const first = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Reference', parts: { raw: content } }, key);
+    const replay = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Reference', parts: { raw: content.replace(/x-oss-signature=[^&#>\s)]+/u, 'x-oss-signature=refreshed') } }, key);
     expect(replay.contentAssetId).toBe(first.contentAssetId);
     expect(first.parts.raw).toMatchObject({ contentMarkdown: expected, contentSha256: sha(expected) });
   });
   it('rejects canonical expansion beyond each entry limit before creating or revising content', async () => {
     const f = await fixture(), id = await image(f), imageText = `![](asset://${id})`;
     const limitContent = (limit: number) => 'a'.repeat(limit - imageText.length) + imageText;
-    await expect(contentAssets.createContentAsset(f.scope, { title: 'Too large', parts: { raw: '正文', outline: limitContent(200000) } }, randomUUID())).rejects.toMatchObject({ code: 'CONTENT_ASSET_CONTENT_TOO_LARGE' });
+    await expect(contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Too large', parts: { raw: '正文', outline: limitContent(200000) } }, randomUUID())).rejects.toMatchObject({ code: 'CONTENT_ASSET_CONTENT_TOO_LARGE' });
     expect((await root.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1', [f.scope.userId])).rows[0].n).toBe(0);
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: 'Before', parts: { raw: '正文' } }, randomUUID());
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: 'Before', parts: { raw: '正文' } }, randomUUID());
     const before = await counts(contentAsset.contentAssetId, f.scope.userId);
     await expect(contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { title: 'Must roll back', parts: { raw: limitContent(500000) } }, contentAsset.etag, randomUUID())).rejects.toMatchObject({ code: 'CONTENT_ASSET_CONTENT_TOO_LARGE' });
     expect((await contentAssets.getContentAsset(f.scope, contentAsset.contentAssetId)).title).toBe('Before');
@@ -246,7 +246,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   it('allows removing existing images but rejects replacements, duplicates and moves across parts', async () => {
     const f = await fixture(), first = await image(f), next = await image(f);
     const a=`![图](asset://${first})`, b=`![另一张](asset://${next})`;
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: '历史', parts: { raw: a, outline: b } }, randomUUID());
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '历史', parts: { raw: a, outline: b } }, randomUUID());
     const invalidEdits: Record<string,string>[] = [{raw:b}, {raw:a+'\n'+a}, {raw:'',outline:a}, {outline:b+'\n'+b}];
     for (const parts of invalidEdits) {
       await expect(contentAssets.updateContentAsset(f.scope,contentAsset.contentAssetId,{parts},contentAsset.etag,randomUUID()))
@@ -265,7 +265,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   });
   it('allows an existing external link image but rejects changing the target or adding it to the outline', async () => {
     const f=await fixture(), photo='![图](https://example.invalid/photo.jpg)';
-    const asset=await contentAssets.createContentAsset(f.scope,{assetKind:'link',title:'链接',parts:{raw:photo}},randomUUID());
+    const asset=await contentAssets.createContentAsset(f.scope,{sourceKind:'home_upload',assetKind:'link',title:'链接',parts:{raw:photo}},randomUUID());
     const saved=await contentAssets.updateContentAsset(f.scope,asset.contentAssetId,{parts:{raw:'说明\n\n'+photo}},asset.etag,randomUUID());
     for (const [part,markdown] of [['raw',photo.replace('photo','new')],['outline',photo]] as const) {
       await expect(contentAssets.updateContentAsset(f.scope,asset.contentAssetId,{parts:{[part]:markdown}},saved.etag,randomUUID()))
@@ -274,7 +274,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   });
   it('applies declared attachment changes atomically with ownership checks', async () => {
     const f = await fixture(), attachment = await image(f, f.workspaceId, 'text/plain'), foreign = await image(await fixture());
-    const contentAsset = await contentAssets.createContentAsset(f.scope, { title: '附件', parts: { raw: '正文' }, resourceRefs: [{ resourceId: attachment, usage: 'original' }] }, randomUUID());
+    const contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '附件', parts: { raw: '正文' }, resourceRefs: [{ resourceId: attachment, usage: 'original' }] }, randomUUID());
     await expect(contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { title: '不能写入', resourceRefs: [{ resourceId: foreign, usage: 'original' }] }, contentAsset.etag, randomUUID())).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
     expect((await contentAssets.getContentAsset(f.scope, contentAsset.contentAssetId)).title).toBe('附件');
     const cleared = await contentAssets.updateContentAsset(f.scope, contentAsset.contentAssetId, { resourceRefs: [] }, contentAsset.etag, randomUUID());
@@ -283,7 +283,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   });
   it('allows a title update to finish while an image update waits for that same contentAsset, without reversing account/resource locks', async () => {
     const f=await fixture(), existing=await image(f), added=await image(f);
-    const contentAsset=await contentAssets.createContentAsset(f.scope,{title:'Before',parts:{raw:`![existing](asset://${existing})`}},randomUUID());
+    const contentAsset=await contentAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'Before',parts:{raw:`![existing](asset://${existing})`}},randomUUID());
     let titleLocked=false,imageWaiting=false,resumeTitle!:()=>void;
     const gate=new Promise<void>(resolve=>{resumeTitle=resolve;}),titleQueries:string[]=[];
     const titleClient=await pool.connect(),imageClient=await pool.connect();
@@ -339,10 +339,10 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     const first = await image(owner), second = await image(owner), third = await image(owner);
     const outlineImage = await image(owner), foreign = await image(other);
     await contentAssets.createContentAsset(other.scope, {
-      title: 'Foreign', assetKind: 'image', parts: { raw: `![foreign](asset://${foreign})` },
+      sourceKind: 'home_upload', title: 'Foreign', assetKind: 'image', parts: { raw: `![foreign](asset://${foreign})` },
     }, randomUUID());
     const gallery = await contentAssets.createContentAsset(owner.scope, {
-      title: 'Gallery', assetKind: 'image',
+      sourceKind: 'home_upload', title: 'Gallery', assetKind: 'image',
       parts: { raw: `![second](asset://${second})\n![third](asset://${third})`, outline: `![outline](asset://${outlineImage})` },
       resourceRefs: [{ resourceId: first, usage: 'original' }],
     }, randomUUID());
@@ -350,11 +350,11 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     await root.query(`INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,ref_order,usage)
       VALUES($1,$2,10,'original')`, [gallery.contentAssetId, foreign]);
     await contentAssets.createContentAsset(owner.scope, {
-      title: 'Empty', assetKind: 'image', parts: { raw: '' },
+      sourceKind: 'home_upload', title: 'Empty', assetKind: 'image', parts: { raw: '' },
     }, randomUUID());
     for (const assetKind of ['link', 'file'] as const) {
       await contentAssets.createContentAsset(owner.scope, {
-        title: assetKind, assetKind, parts: { raw: '正文' },
+        sourceKind: 'home_upload', title: assetKind, assetKind, parts: { raw: '正文' },
         resourceRefs: (assetKind === 'link' ? [second, third] : [second]).map(resourceId => ({ resourceId, usage: 'icon' })),
       }, randomUUID());
     }
@@ -418,7 +418,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
         method: 'POST', url: '/api/v1/content-assets',
         headers: { ...headers, 'idempotency-key': randomUUID() },
         payload: {
-          title: '会议录音', assetKind: 'audio', sourceKind: 'recording', parts: { raw: '' },
+          title: '会议录音', assetKind: 'audio', sourceKind: 'home_upload', parts: { raw: '' },
           resourceRefs: [{ resourceId, usage: 'original' }],
         },
       });
@@ -471,7 +471,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       await adapter.uploadPart(extra.uploadUrl, bytes, extra.headers);
       await storage.complete(owner.scope, extra.uploadId, randomUUID());
       const mixed = await contentAssets.createContentAsset(owner.scope, {
-        title: '多份原音', assetKind: 'audio', parts: { raw: '正文' },
+        sourceKind: 'home_upload', title: '多份原音', assetKind: 'audio', parts: { raw: '正文' },
         resourceRefs: [
           { resourceId: extra.resourceId, usage: 'original', anchor: 'outline' },
           { resourceId, usage: 'original', anchor: 'raw' },
@@ -492,7 +492,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   it('renders fresh URLs outside stored receipts and never reads image bytes to create a view', async () => {
     const f = await fixture(), id = await image(f), original = `![图](asset://${id})`, api = await buildApiServer({ config });
     try {
-      const response = await api.inject({ method: 'POST', url: `/api/v1/content-assets`, headers: { ...fixtureScopeHeaders(f.bearer), 'idempotency-key': randomUUID() }, payload: { title: '编辑视图', parts: { raw: original } } });
+      const response = await api.inject({ method: 'POST', url: `/api/v1/content-assets`, headers: { ...fixtureScopeHeaders(f.bearer), 'idempotency-key': randomUUID() }, payload: { sourceKind: 'home_upload', title: '编辑视图', parts: { raw: original } } });
       expect(response.statusCode, response.body).toBe(200);
       const contentAsset = response.json().data;
       expect(contentAsset.parts.raw.contentMarkdown).toMatch(/^!\[图\]\(<https:/u); expect(contentAsset.parts.raw.contentSha256).toBe(sha(contentAsset.parts.raw.contentMarkdown));
@@ -509,7 +509,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
   it('accepts an expired download URL on an editable Markdown round-trip and retains OCR through edits and retries', async () => {
     const f = await fixture(), id = await image(f), added = await image(f);
     const tag = `<KBIMAGE uuid="${id}" page="9" alt="原图" role="chart"><![CDATA[原始 OCR <文字>]]></KBIMAGE>`;
-    const canonical = `正文\r\n${tag}\r\n末尾`, contentAsset = await contentAssets.createContentAsset(f.scope, { title: '往返', parts: { raw: canonical } }, randomUUID());
+    const canonical = `正文\r\n${tag}\r\n末尾`, contentAsset = await contentAssets.createContentAsset(f.scope, { sourceKind: 'home_upload', title: '往返', parts: { raw: canonical } }, randomUUID());
     const api = await buildApiServer({ config }), path = `/api/v1/content-assets/${contentAsset.contentAssetId}`;
     const headers = fixtureScopeHeaders(f.bearer);
     try {

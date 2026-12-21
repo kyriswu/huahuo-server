@@ -1,9 +1,12 @@
+import { sourceKinds } from '../../contracts/asset-source.js';
+import { readPublicConfigs } from '../app-configs/read.js';
+import type { JsonValue } from '../app-configs/model.js';
 import { recorderDevicePrefix } from '../recorder-sync/source.js';
 import { photoGallerySql } from './photo-gallery.js';
 import type pg from 'pg';
 import MarkdownIt from 'markdown-it';
 import { DomainError } from '../identity/store.js';
-import { assetSourceReferenceKind, readAssetSourceKind } from '../../contracts/asset-source-kind.js';
+import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
 import { assetKinds, type AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { contentAssetSourceUrl, legacyLinkMarkdownUrl } from './source-url.js';
@@ -73,13 +76,43 @@ function listSourceRef(asset: ContentAssetListRow) {
   return id ? { kind: assetSourceReferenceKind(asset.source_kind,asset.asset_kind), id } : null;
 }
 
+const filterLabels: Record<AssetKind, string> = {
+  image: '图片', file: '文件', audio: '音频', link: '链接', creative: '文字',
+};
+
+function filterIcons(value: JsonValue | undefined) {
+  const icons = new Map<string, string>();
+  if (!Array.isArray(value)) return icons;
+  for (const row of value) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const { kind, icon_url } = row;
+    if (typeof kind === 'string' && typeof icon_url === 'string' && icon_url.trim()) {
+      icons.set(kind, icon_url);
+    }
+  }
+  return icons;
+}
+
+async function listAssetFilters(tx: pg.PoolClient) {
+  const config = await readPublicConfigs(tx, ['home_asset_filter', 'asset_source_filter']);
+  const types = filterIcons(config.home_asset_filter);
+  const sources = filterIcons(config.asset_source_filter);
+  return {
+    assetKinds: assetKinds.map(kind => ({ kind, label: filterLabels[kind], icon_url: types.get(kind) ?? '' })),
+    sourceKinds: sourceKinds.map(option => ({ ...option, icon_url: sources.get(option.source) ?? '' })),
+  };
+}
+
 /** Called after session authorization, on the same transaction connection. */
 export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cursor?: string, selectedKinds?: AssetKind[],
-  binding?:{bindingId:string;deviceId:string}, name?:string, keyword?:string, config?:AppConfig, selectedIds?:string[]) {
+  binding?:{bindingId:string;deviceId:string}, name?:string, keyword?:string, config?:AppConfig, selectedIds?:string[], sources?:string[]) {
   const kinds = selectedKinds && [...new Set(selectedKinds)].sort();
   const ids = selectedIds && [...new Set(selectedIds)].sort();
   if (ids && (cursor !== undefined || ids.length === 0 || ids.length > CONTENT_ASSET_PAGE_SIZE)) throw new DomainError(400, 'BAD_REQUEST');
-  const assetKind = kinds?.join(',');
+  if (sources && selectedKinds && selectedKinds.length !== sources.length) throw new DomainError(400, 'BAD_REQUEST');
+  // Keep existing cursors byte-compatible. Normalize complete pairs, not each column.
+  const pairs = sources?.map((source, i) => [selectedKinds?.[i], source].join(':'));
+  const assetKind = pairs ? 'source:' + digest([...new Set(pairs)].sort().join(',')) : kinds?.join(',');
   const query = (keyword ?? name)?.trim().toLowerCase();
   // A title filter and a full keyword search represent different result sets.
   const nameKey = query ? (keyword === undefined ? digest(query) : 'keyword:' + digest(query)) : undefined;
@@ -93,6 +126,11 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const perKind = kindParam !== undefined && !ids;
   const kindFilter = perKind ? 'AND asset.asset_kind=selected.kind'
     : kindParam === undefined ? '' : `AND asset.asset_kind = ANY($${kindParam}::text[])`;
+  // The existing per-kind page scan uses distinct types. Retain the original
+  // positions (including repeated types) when matching the source for each row.
+  const sourceFilter = !sources ? '' : selectedKinds
+    ? `AND (asset.asset_kind, asset.source_kind) IN (SELECT * FROM unnest($${params.push(selectedKinds)}::text[], $${params.push(sources)}::text[]))`
+    : `AND asset.source_kind=ANY($${params.push(sources)}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
   const term = query && '$' + params.push(query);
   const fileMatches: string[]=[];
@@ -137,14 +175,14 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
   // The bounded ID reads have a fixed query shape and are frequent during
   // recovery. Reuse their plans as well as the default home page.
-  const statement = !after && !binding && !query
+  const statement = !sources && !after && !binding && !query
     ? ids ? (kinds ? 'content_asset_cards_by_kind' : 'content_asset_cards')
       : !kinds ? 'content_asset_home_created_page' : undefined
     : undefined;
   // With a literal 21 and a small estimated account, the generic plan can
   // sort the entire account. Binding the limit favors an early index stop.
   const pageLimit = params.push(CONTENT_ASSET_PAGE_SIZE + 1);
-  const predicate = `asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter}`;
+  const predicate = `asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${sourceFilter} ${deviceFilter} ${keywordFilter}`;
   const candidates = `SELECT asset.content_asset_id,asset.created_at
     FROM content_assets asset
     WHERE ${predicate}
@@ -217,7 +255,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   if (counts.size) recentWordCounts.set(cacheKey, counts);
   if (recentWordCounts.size > maxCachedPages) recentWordCounts.delete(recentWordCounts.keys().next().value!);
   return {
-    assetKinds,
+    ...await listAssetFilters(tx),
     items: rows.map(asset => ({
       ...(asset.original_resource_id ? {originalResourceId:asset.original_resource_id} : {}),
       ...(asset.asset_kind === 'audio' ? { durationMs: audioDuration(asset) ?? '0' } : {}),
@@ -228,7 +266,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       contentAssetId: asset.content_asset_id, folderId: asset.active_folder_id, title: asset.title, state: asset.state,
       contentAssetRevisionId: asset.content_asset_revision_id, etag: asset.etag, contentCursor: asset.content_cursor,
       assetKind: asset.asset_kind, contentStatus: asset.shared_file_status ?? asset.processing_status,
-      sourceKind: readAssetSourceKind(asset.source_kind,asset.asset_kind), sourceRef: listSourceRef(asset),
+      sourceKind: asset.source_kind, sourceRef: listSourceRef(asset),
       createdAt: asset.cursor_created_at, updatedAt: asset.updated_at.toISOString(), preview: preview(asset.preview_markdown ?? ''),
     })),
     nextCursor: !ids && last?.has_more

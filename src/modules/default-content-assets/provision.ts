@@ -12,7 +12,7 @@ export async function createDefaultContentAssets(tx: pg.PoolClient, userId: stri
   ), assets AS (
     INSERT INTO content_assets(content_asset_id,user_id,title,source_kind,source_id,content_asset_revision_id,etag,
       asset_kind,processing_status,initial_outline_pending,default_asset_unedited)
-    SELECT asset_id,$1,title,'home',source_url,revision_id,'"content-asset-'||asset_id||'-1"',asset_kind,'ready',false,true
+    SELECT asset_id,$1,title,'home_upload',source_url,revision_id,'"content-asset-'||asset_id||'-1"',asset_kind,'ready',false,true
     FROM templates RETURNING content_asset_id
   ), parts AS (
     INSERT INTO content_asset_parts(part_revision_id,content_asset_id,part,revision,content_markdown,content_sha256,shared_default_version_id)
@@ -24,7 +24,7 @@ export async function createDefaultContentAssets(tx: pg.PoolClient, userId: stri
     INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,
       status,reference_count,meta,default_asset_file_id)
     SELECT t.resource_id,$1,t.file_name,t.mime_type,t.size_bytes,t.content_sha256,t.resource_id,t.content_sha256,'postgres',
-      'ready',1,'{"sourceKind":"home"}'::jsonb,t.file_id FROM templates t JOIN assets a ON a.content_asset_id=t.asset_id
+      'ready',1,'{"sourceKind":"home_upload"}'::jsonb,t.file_id FROM templates t JOIN assets a ON a.content_asset_id=t.asset_id
     WHERE t.file_id IS NOT NULL RETURNING resource_id
   ), asset_refs AS (
     INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,ref_order,usage)

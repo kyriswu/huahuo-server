@@ -1,3 +1,4 @@
+import { assetSources, isLinkSource, type SourceFor } from '../../contracts/asset-source.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { identifyPlatform, linkFailureMessage, LinkExtractor, LinkError } from '../../lib/link-extraction/index.js';
@@ -13,14 +14,21 @@ import { validateRunVariables } from '../ai-templates/model.js';
 import type { ContentAssetService } from './service.js';
 import type { LinkMediaJobs } from './link-media.js';
 
-export async function submitLink(assets: ContentAssetService, scope: Scope, key: string, url: string, instruction?: string) {
+export interface LinkExtractionInput {
+  sourceKind: SourceFor<'link'>;
+  url: string;
+  thoughts?: string;
+}
+
+export async function submitLink(assets: ContentAssetService, scope: Scope, key: string,
+  {sourceKind,url,thoughts:instruction}: LinkExtractionInput) {
   identifyPlatform(url, assets.config?.huahuoShareHost);
   const thoughts = instruction?.trim();
   validateRunVariables(thoughts ? {thoughts} : undefined);
-  const payload = thoughts ? {url,thoughts} : {url};
+  const payload = thoughts ? {sourceKind,url,thoughts} : {sourceKind,url};
   // The old header is a session UUID. New headers length-prefix the URL so both fields may contain newlines.
   const funAsr = assets.config?.funAsr;
-  const header = JSON.stringify({sessionId:scope.sessionId,authMethod:scope.authMethod,urlLength:url.length,
+  const header = JSON.stringify({sourceKind,sessionId:scope.sessionId,authMethod:scope.authMethod,urlLength:url.length,
     ...(funAsr?.role === 'api-server' && {asrCredits:funAsr.taskCredits,waitForVoiceprint:true})});
   return transaction(assets.pool, async tx => {
     await assertScope(tx,scope);
@@ -99,9 +107,12 @@ export class LinkExtractionJobs {
     const header = input.body.slice(0,boundary);
     // Already queued imports store only the session UUID on the first line.
     const payload = input.body.slice(boundary+1);
-    const {sessionId,authMethod,urlLength,asrCredits,waitForVoiceprint} = header.startsWith('{')
-      ? JSON.parse(header) as {sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number;waitForVoiceprint?:boolean}
-      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined,waitForVoiceprint:undefined};
+    const {sessionId,authMethod,urlLength,asrCredits,waitForVoiceprint,sourceKind: savedSource} = header.startsWith('{')
+      ? JSON.parse(header) as {sourceKind?:string;sessionId:string;authMethod?:Scope['authMethod'];urlLength:number;asrCredits?:number;waitForVoiceprint?:boolean}
+      : {sessionId:header,authMethod:undefined,urlLength:payload.length,asrCredits:undefined,waitForVoiceprint:undefined,sourceKind:undefined};
+    // Older tasks were submitted by the home link importer.
+    const sourceKind = savedSource === undefined || savedSource === 'link' ? assetSources.home : savedSource;
+    if (!isLinkSource(sourceKind)) return engine.fail(attempt,'LINK_INPUT_UNAVAILABLE',false);
     const url = payload.slice(0,urlLength);
     const thoughts = payload.slice(urlLength);
     // Provider metadata lookup has its own deadline. Conversion and remote ASR run on independent budgets.
@@ -124,7 +135,7 @@ export class LinkExtractionJobs {
       if (!body || attempt.signal?.aborted) return false;
       const scope = {userId:task.user_id,sessionId,authMethod,traceId:task.trace_id};
       return await engine.finish(attempt,hash(body.markdown),Buffer.byteLength(body.markdown),async tx => {
-        const asset = await this.assets.saveExtractedLink(tx,scope,url,body);
+        const asset = await this.assets.saveExtractedLink(tx,scope,sourceKind,url,body);
         const interpretImages = body.platform==='xiaohongshu' && body.contentType==='article' && body.imageOnly===true;
         const outlineTaskId = await enqueueLinkOutline(tx,scope,asset,thoughts,interpretImages);
         await tx.query(`INSERT INTO content_jobs

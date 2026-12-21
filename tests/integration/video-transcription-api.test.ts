@@ -35,13 +35,13 @@ async function resource(userId: string, mime = 'video/quicktime', bytes = 100, b
 
 it('serializes duplicate submissions and retries while preserving the user’s raw edit',async () => {
   const scope = await owner(), videoResourceId = await resource(scope.userId), key = randomUUID();
-  const submit = () => assets.submitVideoTranscription(scope,{videoResourceId},key);
+  const submit = () => assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId},key);
   const [receipt,replay] = await Promise.all([submit(),submit()]);
   expect(replay).toEqual(receipt);
-  await expect(assets.submitVideoTranscription(scope,{videoResourceId,title:'改标题'},key)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+  await expect(assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId,title:'改标题'},key)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
   const {contentAssetId,taskId} = receipt;
   const detail = await assets.getContentAsset(scope,contentAssetId);
-  expect(detail).toMatchObject({title:'source.mov',sourceKind:'home',contentStatus:'processing',processing:{stage:'preparing_audio',taskId},
+  expect(detail).toMatchObject({title:'source.mov',sourceKind:'home_upload',contentStatus:'processing',processing:{stage:'preparing_audio',taskId},
     resourceRefs:[{resourceId:videoResourceId,usage:'source-video'}]});
   expect((await assets.listContentAssets(scope)).items).toMatchObject([{contentAssetId,processing:{stage:'preparing_audio',taskId}}]);
   expect((await root.query('SELECT task_id FROM task_outbox WHERE task_id=$1',[taskId])).rowCount).toBe(1);
@@ -67,7 +67,7 @@ it('serializes duplicate submissions and retries while preserving the user’s r
 
 it('rejects invalid or out-of-scope input before creating assets, tasks or pins',async () => {
   const scope = await owner(), other = await owner(), valid = await resource(scope.userId);
-  const submit = (videoResourceId:string,folderId?:string) => assets.submitVideoTranscription(scope,{videoResourceId,folderId},randomUUID());
+  const submit = (videoResourceId:string,folderId?:string) => assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId,folderId},randomUUID());
   await expect(submit(await resource(other.userId))).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
   await expect(submit(await resource(scope.userId,'audio/mp4'))).rejects.toMatchObject({code:'VIDEO_TYPE_UNSUPPORTED'});
   await expect(submit(await resource(scope.userId,'video/mp4',2**31+1))).rejects.toMatchObject({code:'VIDEO_INPUT_TOO_LARGE'});
@@ -78,9 +78,9 @@ it('rejects invalid or out-of-scope input before creating assets, tasks or pins'
   expect((await root.query('SELECT 1 FROM resource_refs WHERE user_id=$1',[scope.userId])).rowCount).toBe(0);
 });
 
-it('keeps the free-form video source of a generic asset independent of video processing',async () => {
+it('keeps a home audio upload without a video job independent of video processing',async () => {
   const scope = await owner(), key = randomUUID();
-  const create = () => assets.createContentAsset(scope,{title:'已有视频笔记',sourceKind:'video',assetKind:'audio',parts:{raw:'手记'}},key);
+  const create = () => assets.createContentAsset(scope,{title:'已有视频笔记',sourceKind:'home_upload',assetKind:'audio',parts:{raw:'手记'}},key);
   const asset = await create();
   expect(await create()).toEqual(asset);
   expect((await assets.getContentAsset(scope,asset.contentAssetId)).processing).toBeUndefined();
@@ -89,7 +89,7 @@ it('keeps the free-form video source of a generic asset independent of video pro
 
 it('chooses a valid default title for blank and oversized historical filenames',async () => {
   const scope = await owner(), videoResourceId = await resource(scope.userId);
-  const create = (title?: string) => assets.submitVideoTranscription(scope,{videoResourceId,title},randomUUID());
+  const create = (title?: string) => assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId,title},randomUUID());
   await root.query("UPDATE resources SET file_name='   ' WHERE resource_id=$1",[videoResourceId]);
   const blank = await create();
   expect((await assets.getContentAsset(scope,blank.contentAssetId)).title).toBe('视频转写');
@@ -103,7 +103,7 @@ it('chooses a valid default title for blank and oversized historical filenames',
 
 it('keeps a restored asset detached from work that was interrupted by deletion',async () => {
   const scope = await owner(), videoResourceId = await resource(scope.userId);
-  const {contentAssetId} = await assets.submitVideoTranscription(scope,{videoResourceId},randomUUID());
+  const {contentAssetId} = await assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId},randomUUID());
   const detail = await assets.getContentAsset(scope,contentAssetId);
   await assets.deleteContentAsset(scope,contentAssetId,detail.etag,randomUUID());
   const deleted = await assets.getContentAsset(scope,contentAssetId);
@@ -119,7 +119,7 @@ it('keeps a restored asset detached from work that was interrupted by deletion',
 
 it('fences a missing source pin or changed version before offering a retry',async () => {
   const scope = await owner(), videoResourceId = await resource(scope.userId);
-  const {contentAssetId,taskId} = await assets.submitVideoTranscription(scope,{videoResourceId},randomUUID());
+  const {contentAssetId,taskId} = await assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId},randomUUID());
   await root.query("UPDATE tasks SET state='failed',error_code='TRANSIENT',retryable=true WHERE id=$1",[taskId]);
   await root.query("UPDATE resources SET object_version='replaced' WHERE resource_id=$1",[videoResourceId]);
   const expected = {stage:'failed',errorCode:'VIDEO_SOURCE_CHANGED',failedStage:'audio_preparation',allowedActions:[]};

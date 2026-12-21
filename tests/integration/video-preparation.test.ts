@@ -62,7 +62,7 @@ async function fixture(prepare: typeof prepareVideoResourceAudio, quota = config
   const source = await storage.head(id);
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,'sample.mp4','video/mp4',5,$1,$3,'aliyun-oss',$4,'ready')`,[id,userId,source.version,testOssConfig.bucket]);
-  const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{videoResourceId:id},randomUUID());
+  const {taskId,contentAssetId} = await assets.submitVideoTranscription(scope,{sourceKind:'home_upload',videoResourceId:id},randomUUID());
   const output = String((await root.query('SELECT audio_resource_id FROM video_transcription_jobs WHERE task_id=$1',[taskId])).rows[0].audio_resource_id);
   const video = new VideoTranscriptionJobs(worker,{...config,storageQuotaBytes:quota},storage,prepare);
   const engine = createTestTaskEngine(worker, leaseMs, { video: video });

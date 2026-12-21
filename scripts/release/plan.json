@@ -1,26 +1,45 @@
 {
   "version": 1,
-  "id": "20261221-client-logs",
-  "baseRevision": "cbef1304ae3fb47b96a2acc24ecc3b424d6dc65b",
-  "services": ["worker", "scheduler", "api-server", "admin"],
+  "id": "20261221-asset-source-filter",
+  "baseRevision": "ddea5264f833e0e97d3365c8fb14b7f21e9a2794",
+  "services": [
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
+  ],
   "database": {
-    "migrations": ["0074_client_logs.sql"],
-    "verifySql": "scripts/release/changes/20261221-client-logs/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/storage.test.ts",
-      "caseName": "temporary uploads: real Redis/PostgreSQL, local OSS test double registers manual client log ZIPs through HTTP, serializes retries, and isolates the upload claim"
-    },
-    "dataChange": { "mode": "none", "reason": "新增空日志表及上传所有权视图，已有后台账号的客服日志授权标记默认为 false。" }
+    "migrations": [
+      "0075_content_asset_source_recent.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-asset-source-filter/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261221-asset-source-filter/preflight-db.sql",
+    "dataChange": {
+      "mode": "none",
+      "reason": "仅为有效资产的来源分页建立普通索引，不更新资产行，不回填历史来源。"
+    }
   },
-  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
+  "configuration": {
+    "mode": "reuse",
+    "changes": [],
+    "reviewedFiles": []
+  },
   "dependencies": [],
-  "backfill": { "required": false, "reference": null },
-  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
+  "backfill": {
+    "required": false,
+    "reference": null
+  },
+  "compatibility": {
+    "database": true,
+    "api": false,
+    "tasks": false,
+    "configuration": true
+  },
   "rollout": {
-    "mode": "automatic",
-    "impact": "沿用 OSS 与临时回执配置。普通资产认领和播放沿用原语义；未指定来源的临时 ZIP 保留给日志登记，普通 ZIP 资产可通过 home 或 chat 指定来源。现有 App 没有临时 ZIP 预览调用。四个数据库角色更新迁移版本。",
-    "steps": "执行 0074 并核对表、索引和权限。依次更新 Worker、Scheduler、API、Admin 后再接入 App 的手动上传入口。",
-    "recovery": "保留已应用的迁移及 OSS 原包。若需暂停日志业务，停用客户端新入口；保留支持日志所有权的清理 Worker，对已登记包继续执行保留期。"
+    "mode": "maintenance",
+    "impact": "五个创建入口要求六种来源，旧客户端漏传或提交旧值会收到 400。旧 Worker 无法保留新链接来源。App 需同步切换。新增来源分页索引需在维护窗口建立索引，暂停四个数据库角色，H5 保持原版本。",
+    "steps": "负责人确认测试环境、准确候选、客户端和独立停写窗口。验证账本 0074 及索引未创建，排空四角色，锁内复查后执行 0075。沿用迁移锁和 SQL 时限，超时停止。验收索引、权限和零物理外键，按 Worker、Scheduler、API、Admin 恢复并检查入口。",
+    "recovery": "写库前失败按实际运行状态恢复原角色。迁移后保留索引，核对账本与各角色镜像，优先修复后向前发布。恢复旧版前需协调客户端，停止新写入并排空含新来源的任务，避免来源丢失。"
   },
   "smoke": "health"
 }

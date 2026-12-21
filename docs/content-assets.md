@@ -9,7 +9,7 @@
 | 文件与录音原件 | `Resource`，表为 `resources`，API 使用 `resourceId`。`content_asset_resource_refs` 建立资产与原文件的引用。 |
 | 可见范围与整理 | 按登录账号读取资产。`content_assets.folder_id` 保存唯一的可空文件夹位置。文件夹软删后，API 的 `folderId` 显示为空；恢复文件夹后重新显示原位置。 |
 | 标签与关系 | `content_asset_tags` 建立资产与标签的关联。`content_asset_relations` 保存资产间的显式关系。「我的标签」是 App 本机的最近使用记录。 |
-| 来源 | `sourceKind` 记录资产首次产生入口，值为 `home`、`chat`、`recorder_card`。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
+| 来源 | `sourceKind` 记录资产首次产生入口，值见[六种来源](#资产列表来源)。`sourceRef` 指向原文或原件。索引的 `source_type` 表示来源记录类别。 |
 
 ## 新用户默认资产
 
@@ -186,11 +186,67 @@ App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类�
 
 ## 资产分类
 
-资产来源统一使用 `content_assets.source_kind` 和 API `sourceKind`。首页上传、录音、创作、链接导入使用 `home`，AI 聊天附件及新生成资产使用 `chat`，录音卡归档使用 `recorder_card`。旧来源值根据可确认的来源兼容读取、筛选；历史 `manual` 创作来源无法区分时保留原值。上传时可传相同的 `sourceKind`，首次认领后保存在资源现有 `meta.sourceKind`。链接、文档、音轨提取和录音处理分别使用资产类型及已有任务或原件关系决定流程。Milvus 集合结构沿用现有设计。
+资产首次产生入口保存在 `content_assets.source_kind`。原件上传可选传来源，首次认领后保存在 `meta.sourceKind`。原件上传仍接受 `home`、`chat`，资产创建只接受下表中的六个来源。链接、文档、音轨提取和录音处理沿用现有任务与原件关系。`sourceRef.kind` 保留引用类型，如 `link`、`import`、`video`。
 
 `AssetKind` 是代码中定义的全局资产分类，创建、列表、详情、搜索 Schema 和索引元数据共用同一个枚举。资产行直接保存 `content_assets.asset_kind`，PostgreSQL 通过 `CHECK` 约束校验，Milvus 使用同名字符串字段。类型的来源是公共契约中的 `assetKinds`。 [公共契约](../src/contracts/asset-kind.ts)
 
 新增分类时，在公共枚举追加稳定的值，确保可存入 Milvus 现有 32 字节字段，并追加一条 PostgreSQL 迁移扩展 `CHECK`。更新已有客户端接口文档。需要给存量资产重新分类时，再评估对应的数据迁移与索引元数据刷新。隔离集成测试核对最新 PostgreSQL 约束与代码枚举。 [约束回归](../tests/integration/content-asset-pagination.test.ts) · [迁移和索引刷新](runbooks/milvus.md#0026-链接资产分类同步)
+
+## 创建资产时提交来源
+
+客户端在创建请求体中传入必填字符串 `sourceKind`。文件上传完成后仍用 `resourceId` 关联原件。编辑资产不会改变来源。
+
+25 个入口按 `assetKind` 与 `sourceKind` 去重为 12 个组合。共享组合的入口无法再靠这两个字段细分。
+
+| 上传入口 | `assetKind` | `sourceKind` |
+| --- | --- | --- |
+| 首页上传相册图片、拍照、文件中的图片 | `image` | `home_upload` |
+| 首页上传 Word、Excel、PPT、PDF、MD、TXT | `file` | `home_upload` |
+| 首页上传音频、视频文件或相册视频转音频、现场内录或外录 | `audio` | `home_upload` |
+| 首页手动粘贴或剪贴板识别链接 | `link` | `home_upload` |
+| 首页记录灵感（文字、听写） | `creative` | `home_upload` |
+| 自由创作保存稿件 | `creative` | `free_create` |
+| AI 会话保存图片 | `image` | `ai_chat` |
+| AI 会话保存文件 | `file` | `ai_chat` |
+| AI 会话保存回复 | `creative` | `ai_chat` |
+| 外部世界保存链接 | `link` | `external_world` |
+| 今日选题保存链接 | `link` | `daily_topic` |
+| 录音卡同步 | `audio` | `recorder_card` |
+
+以下 POST 路径均相对 `/api/v1`。
+
+- `/content-assets` 接收上表除录音卡以外的组合。建议显式传入 `assetKind`。省略时，`external_world` 和 `daily_topic` 推断为 `link`，其他可用来源推断为 `creative`。
+- `/content-asset-imports` 将纯文本或 Markdown 保存为 `file`，允许 `home_upload`、`ai_chat`。
+- `/link-extractions` 允许 `home_upload`、`external_world`、`daily_topic`。Worker 从任务还原来源。旧队列中缺失来源或携带旧值 `link` 的任务按首页导入处理。
+- `/video-transcriptions` 接收 `home_upload` 和原视频资源 ID。视频提取、转写、重试和原件保护按任务及资源关联判断。客户端本地提取后通过通用创建提交的音频不会触发服务端提取视频。
+- `/recorder-recordings` 只接收 `recorder_card`，并核对设备绑定、录音键和上传回执。
+
+缺失来源、未知来源或与入口、资产类型不匹配返回 400 `BAD_REQUEST`。通用创建接口传 `recorder_card` 返回 400 `CONTENT_ASSET_SOURCE_RESERVED`。同一幂等键改传其他合法来源返回 409 `IDEMPOTENCY_CONFLICT`。
+
+`POST /api/v1/content-assets/search` 的 `sourceKinds` 可选，最多 20 项，使用相同的六个来源值，匹配任一值。存量记录保留原始来源，不会因新来源筛选自动归类。[来源定义](../src/contracts/asset-source.ts) · [写入测试](../tests/integration/content-assets.test.ts)
+
+## 资产列表来源
+
+`GET /api/v1/content-assets` 每页（包括空页）均返回 `data.assetKinds` 和 `data.sourceKinds`。前者按图片、文件、音频、链接、文字排列。后者每个来源只出现一次，`kind` 数组列出该来源支持的资产类型。选中来源时只启用数组内的类型，选中类型时只启用数组包含该类型的来源。
+
+| source | label | kind |
+| --- | --- | --- |
+| `home_upload` | 首页 | `image`、`file`、`audio`、`link`、`creative` |
+| `free_create` | 自由创作 | `creative` |
+| `ai_chat` | 聊天页 | `image`、`file`、`creative` |
+| `external_world` | 外部世界 | `link` |
+| `daily_topic` | 今日选题 | `link` |
+| `recorder_card` | 录音卡 | `audio` |
+
+两组 `icon_url` 从公开、已发布的 AppConfig 读取。`home_asset_filter` 按配置项的 `kind` 匹配资产类型，`asset_source_filter` 按配置项的 `kind` 匹配 `source`。取不到图标时返回空字符串，仍保留筛选项。
+
+列表查询可单独传 `assetKind` 或 `sourceKind`，重复同名参数可匹配任一值。两者同时传时按各自出现顺序配对，匹配任一完整组合。每个参数最多传 12 个值，两个数组长度不一致或枚举值无效时返回 400 `BAD_REQUEST`。不筛选时省略两个参数。
+
+- 首页上传图片和 AI 会话文件用 `?assetKind=image&sourceKind=home_upload&assetKind=file&sourceKind=ai_chat`。
+- 外部世界和今日选题链接用 `?assetKind=link&sourceKind=external_world&assetKind=link&sourceKind=daily_topic`，须保留两个 `link`。
+- 续页允许对完整组合重新排序或去重，改动配对后沿用原游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。传入 `bindingId` 时仍只查询本人指定录音卡的资产。
+
+当前 App 的 `cd_content_asset_repository.dart` 仅发送类型集合。同时筛选类型和来源时，应把选中的有效组合展开为两组等长参数，避免分别去重。[列表回归](../tests/integration/content-asset-pagination.test.ts)
 
 ## 资产内容状态
 

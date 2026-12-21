@@ -70,7 +70,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
  const embedding=()=>({model:settings.rag.embeddingModel,dimensions:1024,embed:async(texts:string[])=>texts.map(fixtureVector)});
  async function asset(f:Awaited<ReturnType<typeof tenant>>,title:string,raw:string){
   const repo=new ContentAssetService(api,settings.appTokenSecret!,settings);
-  const saved=await repo.createContentAsset(f.scope,{title,parts:{raw}},randomUUID());
+  const saved=await repo.createContentAsset(f.scope,{sourceKind:'home_upload',title,parts:{raw}},randomUUID());
   const {task_id}=(await root.query<{task_id:string}>('SELECT task_id FROM kb_content_asset_hybrid_builds WHERE source_id=$1',[saved.contentAssetId])).rows[0]!;
   const jobs=new ContentAssetIndexJobs(work,worker,{embedding});
   try{
@@ -230,7 +230,7 @@ describe.skipIf(process.env.TEST_RAG_ACCEPTANCE!=='true')('isolated RAG release 
    },{interval:100,timeout:20_000});
   };
   const createWrite=async (word:string,replica=replicas[0]!)=>{
-   const reply=await localRequest<AssetView>(replica.url,'/api/v1/content-assets',writeHeaders(writer),{title:'RAG acceptance write',parts:{raw:word+' canonical body'}});
+   const reply=await localRequest<AssetView>(replica.url,'/api/v1/content-assets',writeHeaders(writer),{sourceKind:'home_upload',title:'RAG acceptance write',parts:{raw:word+' canonical body'}});
    expect(reply.status,reply.code).toBe(200);return reply.data!;
   };
   const samples={

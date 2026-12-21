@@ -264,7 +264,7 @@ describe('chat', () => {
     const a=await account(), b=await account(), createKey=randomUUID();
     const id=(await a.post(base,{},createKey)).json().data.conversationId, url=base+'/'+id+'/messages';
     const png=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
-    const saved=await a.post('/api/v1/content-assets',{title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
+    const saved=await a.post('/api/v1/content-assets',{sourceKind:'ai_chat',title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
     expect(saved.statusCode,saved.body).toBe(200);
     const assetId=saved.json().data.contentAssetId;
     const send=async(input:object) => (await a.post(url,{input})).json().data.runId;
@@ -327,7 +327,7 @@ describe('chat', () => {
     const image=await resource(a.user,'image/png',Buffer.from('89504e470d0a1a0a','hex'));
     const sent=await a.post(base+'/'+id+'/messages',{input:{type:'image',resourceId:image}});
     expect(sent.statusCode).toBe(202);
-    const payload={title:'并发保存',parts:{raw:'![图](asset://'+image+')'}};
+    const payload={sourceKind:'ai_chat',title:'并发保存',parts:{raw:'![图](asset://'+image+')'}};
     const [saved]=await Promise.all([a.post('/api/v1/content-assets',payload), (async()=>{
       expect((await a.remove(id)).statusCode).toBe(202);
       await sweep(id);
