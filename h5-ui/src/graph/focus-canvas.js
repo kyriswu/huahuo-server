@@ -127,6 +127,7 @@ export function createFocusCanvas(canvas, graph, center, events, recenter, camer
 
   const unbind=bindGestures(canvas,{
     get scale(){return scale;},
+    selectEdges:events.selectEdges,
     hitNode(x,y) {
       let hit=null, distance=19;
       for (const p of points) {

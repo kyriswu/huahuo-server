@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-graph-native-longpress",
-  "baseRevision": "555fe5513be113bf6f0606e2ab95c400b9dd0561",
+  "id": "20261222-graph-gateway-auth-recovery",
+  "baseRevision": "f743434804a64d0d0f5adc4195ded21e648d61d7",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 graph static text interaction and selection styles only; no data or API changes."
+      "reason": "H5 credential recovery and graph link touch handling only; no stored data or server contract changes."
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Embedded graph H5 suppresses browser context menus, text selection and WebKit touch callouts on static interface text while preserving editable search input and existing keyboard/camera behavior. H5 only; no App bridge or backend changes.",
-    "steps": "Verify the actual successful test baseline and role images, pass existing build and Server CI, roll H5 only and verify public readiness and graph bundle.",
-    "recovery": "Check the H5 deployment receipt and actual readiness before retrying. Use a compatible H5 fix if needed; preserve all backend images and database history."
+    "impact": "Graph reads encountering the existing 401 UNAUTHORIZED or AUTH_TOKEN_INVALID response reuse the single-flight App credential renewal, retry at most once, and still reject invalid or replaced sessions. App graph link taps follow background touch behavior; asset selection and relationship navigation remain available. H5 only.",
+    "steps": "Verify the actual successful test baseline and role images, run credential, point and link gesture regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
+    "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"
 }

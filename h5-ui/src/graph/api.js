@@ -145,7 +145,9 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   const code = body?.error?.code;
   if (status === 401) {
     if (code === 'AUTH_SESSION_REPLACED') throw new Error(code);
-    if (code === 'AUTH_SESSION_EXPIRED') return expired;
+    // JWT 到期或已被 App 刷新时，认证网关可能只返回通用的 UNAUTHORIZED。
+    // 交给 App 更新凭证一次，仍被拒绝时沿用现有登录失效处理。
+    if (code === 'AUTH_SESSION_EXPIRED' || code === 'AUTH_TOKEN_INVALID' || code === 'UNAUTHORIZED') return expired;
     throw new Error('AUTH_REQUIRED');
   }
   if (code === 'ASSET_GRAPH_DISABLED' || code === 'CONTENT_ASSET_NOT_FOUND') throw new Error(code);

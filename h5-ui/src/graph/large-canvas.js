@@ -61,6 +61,7 @@ export function prepareLayout(topology, ready, unavailable, {stable = false} = {
 }
 
 export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels, initiallySuspended = false } = {}) {
+  const selectEdges = events.selectEdges !== false;
   const doc = canvas.ownerDocument;
   const gpu = doc.createElement('canvas');
   gpu.style.pointerEvents = 'none';
@@ -578,14 +579,14 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       } else if (d < next) next = d;
     }
     if (bright && (scale < 1.7 || lightDistance < distance+4)) return { id:bright.id };
-    if (!best || distance > 8 || (distance > 3 && hitEdge(x,y))) return null;
+    if (!best || distance > 8 || (selectEdges && distance > 3 && hitEdge(x,y))) return null;
     const crowded = next < 10 || next-distance < 4 || best.view[2] < .24;
     return { id:best.id, enlarge:crowded && scale < maxScale-.01 };
   }
   const unbind = bindGestures(canvas,{
     get scale() { return scale; },
     dragThreshold:type => type === 'mouse' ? 4 : 8,
-    hitNode, hitEdge, zoom, pinch,
+    hitNode, hitEdge, selectEdges, zoom, pinch,
     press() { touching = true; interrupt(); },
     idle() { touching = false; schedule(); },
     move(_,dx,dy) {

@@ -218,3 +218,30 @@ it('ignores the residual finger after a pinch, including a cancelled pointer', (
   expect(view.tap).not.toHaveBeenCalled();
   detach();
 });
+
+it('装饰性连线不参与点击，节点和画布手势仍可操作', () => {
+  const {canvas,view,send,detach} = gestures();
+  view.selectEdges = false;
+  view.hitNode = x => x < 20 ? {id:3} : null;
+  view.hitEdge = vi.fn(() => ({a:3,b:4}));
+  send('pointerdown',50);
+  send('pointerup',50);
+  canvas.onclick();
+  expect(view.hitEdge).not.toHaveBeenCalled();
+  expect(view.tap).toHaveBeenLastCalledWith(null,null);
+  send('pointerdown',10);
+  send('pointerup',10);
+  canvas.onclick();
+  expect(view.tap).toHaveBeenLastCalledWith({id:3},null);
+  send('pointerdown',50);
+  send('pointermove',65);
+  send('pointerup',65);
+  canvas.onclick();
+  expect(view.move).toHaveBeenCalledWith(null,15,0);
+  view.selectEdges = true;
+  send('pointerdown',50);
+  send('pointerup',50);
+  canvas.onclick();
+  expect(view.tap).toHaveBeenLastCalledWith(null,{a:3,b:4});
+  detach();
+});

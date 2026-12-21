@@ -258,6 +258,7 @@ export function createAssetGraphView(container, {
   }
 
   const events = {
+    selectEdges: !appNavigation,
     landing(pending) {
       selection.classList.toggle('landing',pending);
     },
