@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-knowledge-graph-keyboard-dismiss",
-  "baseRevision": "dd2d466325edb4c498133a527df5ca2efbdef76e",
+  "id": "20261222-graph-native-longpress",
+  "baseRevision": "555fe5513be113bf6f0606e2ab95c400b9dd0561",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 search dialog and viewport lifecycle only. No database access contract or stored data changes."
+      "reason": "H5 graph static text interaction and selection styles only; no data or API changes."
     }
   },
   "configuration": {
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Preserve the opaque full-screen H5 search panel and paused graph frame while the soft keyboard enters and leaves. Resume after viewport restoration, including existing relation view and old WebView fallback. No change to the App bridge, API, data, matching or backend runtime.",
-    "steps": "Verify the actual successful test baseline and per-role images. Build and pass protected Server CI and release checks. Roll H5 only, retain all backend images, and verify readiness, direct graph HTML and bundled assets.",
-    "recovery": "Inspect the actual H5 rollout and receipt before retrying. Use a compatible forward H5 correction if needed; keep database history and backend role images."
+    "impact": "Embedded graph H5 suppresses browser context menus, text selection and WebKit touch callouts on static interface text while preserving editable search input and existing keyboard/camera behavior. H5 only; no App bridge or backend changes.",
+    "steps": "Verify the actual successful test baseline and role images, pass existing build and Server CI, roll H5 only and verify public readiness and graph bundle.",
+    "recovery": "Check the H5 deployment receipt and actual readiness before retrying. Use a compatible H5 fix if needed; preserve all backend images and database history."
   },
   "smoke": "health"
 }

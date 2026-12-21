@@ -59,6 +59,15 @@ export function createAssetGraphView(container, {
   const element = id => root.querySelector('#' + id);
   const slider = element('zoom'), percent = element('percent');
   const finder = element('finder'), query = element('query'), results = element('results');
+  if (appNavigation) {
+    // 页面文字属于按钮或展示信息，长按不应进入浏览器的选择和菜单模式。
+    // 搜索框保留系统输入法的选择、复制和粘贴。
+    const preventStaticMenu = event => {
+      if (event.target!==query) event.preventDefault();
+    };
+    root.addEventListener('contextmenu',preventStaticMenu);
+    root.addEventListener('selectstart',preventStaticMenu);
+  }
   const nativeDialogs = modal && typeof finder.showModal === 'function';
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
