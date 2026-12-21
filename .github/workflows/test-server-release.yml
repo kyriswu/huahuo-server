@@ -186,7 +186,11 @@ jobs:
         run: bash deploy/k8s/check-test-public.sh api
       - name: Confirm the public test H5 after deploying
         id: public_h5
-        if: needs.candidate.outputs.has_h5 == 'true'
+        if: >-
+          needs.candidate.outputs.has_h5 == 'true' &&
+          (inputs.operation == 'maintenance' || steps.deploy_ack.outputs.deployment_details == '' ||
+           contains(steps.deploy_ack.outputs.deployment_details, 'api-server') ||
+           contains(steps.deploy_ack.outputs.deployment_details, 'h5'))
         run: |
           bash deploy/k8s/check-test-public.sh h5
           printf '%s\n' '- H5: https://h5-test.hzkeyouxiang.cn' >> "$GITHUB_STEP_SUMMARY"

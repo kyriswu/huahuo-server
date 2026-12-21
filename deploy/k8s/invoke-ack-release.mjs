@@ -187,14 +187,17 @@ function readServerFailure(receipt, sha) {
 function readDeployment(deployment, lane, failureCode) {
   if (deployment === undefined) return;
   if (!deployment || typeof deployment !== 'object'
-      || Object.keys(deployment).sort().join(',') !== 'finishedAt,services,startedAt') fail(failureCode);
-  const { startedAt, finishedAt, services } = deployment;
+      || !['finishedAt,services,startedAt', 'finishedAt,services,startedAt,timings'].includes(Object.keys(deployment).sort().join(','))) fail(failureCode);
+  const { startedAt, finishedAt, services, timings } = deployment;
   const allowed = lane === 'voiceprint' ? ['voiceprint'] : ['worker', 'scheduler', 'api-server', 'admin', 'h5'];
   if (![startedAt, finishedAt].every(time => Number.isInteger(time) && time >= 1_000_000_000 && time <= 9_999_999_999)
       || startedAt > finishedAt || !Array.isArray(services) || services.length === 0
       || new Set(services).size !== services.length
       || !services.every(service => allowed.includes(service))) fail(failureCode);
-  return { startedAt, finishedAt, services };
+  if (Object.hasOwn(deployment, 'timings') && (lane === 'voiceprint' || !timings || typeof timings !== 'object'
+      || Object.keys(timings).sort().join(',') !== 'build,migration,post,preflight,rollout,verification'
+      || !Object.values(timings).every(value => Number.isSafeInteger(value) && value >= 0 && value <= 5100))) fail(failureCode);
+  return { startedAt, finishedAt, services, ...(timings && { timings }) };
 }
 
 function readSuccess(item, sha, lane, maintenanceTarget) {
@@ -330,6 +333,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       `## 测试 K8S 集群回执已核验\n\n- Test SHA \`${sha}\`\n- Image digest \`${digest}\`\n`
       + formatReleaseProgress(progress)
+      + (deployment?.timings ? [
+        '- 构建与推送 ' + deployment.timings.build + ' 秒',
+        '- 候选配置与依赖预检 ' + deployment.timings.preflight + ' 秒',
+        '- 迁移阶段 ' + deployment.timings.migration + ' 秒',
+        '- 数据库与运行时验收 ' + deployment.timings.verification + ' 秒',
+        '- 后端切换及镜像复核 ' + deployment.timings.rollout + ' 秒',
+        '- 入口检查及按需 H5 切换 ' + deployment.timings.post + ' 秒',
+      ].join('\n') + '\n' : '')
       + (process.env.TEST_RELEASE_OPERATION === 'maintenance' ? '- 维护部署已记录。业务可按需抽测，后续修复以该 SHA 为发布基准。\n' : '')
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
     if (process.env.GITHUB_OUTPUT) {

@@ -72,6 +72,13 @@ describe('ACK deployment result', () => {
   it('accepts bounded deployment metadata on Server and rejects invalid evidence', async () => {
     const deployment = { startedAt: 1796904312, finishedAt: 1796904440, services: ['admin', 'h5'] };
     await expect(releaseAckImage(env, cloudResponse('deployed', { deployment }))).resolves.toMatchObject({ deployment });
+    const timings = { build: 10, preflight: 9, migration: 0, verification: 30, rollout: 20, post: 2 };
+    await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: { ...deployment, timings } })))
+      .resolves.toMatchObject({ deployment: { ...deployment, timings } });
+    for (const invalid of [{ ...timings, build: -1 }, { ...timings, post: 5101 }, { ...timings, extra: 'private' }, null]) {
+      await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: { ...deployment, timings: invalid } })))
+        .rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    }
     for (const invalid of [{ ...deployment, services: ['admin', 'admin'] },
       { ...deployment, services: ['unknown'] }, { ...deployment, finishedAt: deployment.startedAt - 1 },
       { ...deployment, extra: 'private detail' }]) {

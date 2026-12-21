@@ -30,6 +30,7 @@ ACTIVITY = {
 
 def emit(*values):
     """Append a bounded event without joining the delivery process."""
+    print("release_timing", int(time.time()), *values, file=sys.stderr, flush=True)
     path = os.environ.get("HUAHUO_RELEASE_PROGRESS_FILE")
     if path:
         try:

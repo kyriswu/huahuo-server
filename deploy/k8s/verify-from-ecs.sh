@@ -198,6 +198,7 @@ read_release_deployments() {
 deployment_matches() {
   local expected_digests="$1"
   shift
+  if [[ "$check_h5" == false ]]; then set -- "$@" --allow-unready-h5; fi
   read_release_deployments "$expected_digests" |
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
@@ -210,6 +211,7 @@ check_maintenance_public() {
 with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
 update_h5=$with_h5
+check_h5=$with_h5
 prepared_state=
 
 if [[ -n "$rollout" ]]; then
@@ -252,6 +254,9 @@ if [[ -n "$rollout" ]]; then
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
+  if [[ "$with_h5" == true && -z "$approval" ]]; then
+    check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
+  fi
   resume_queue_maintenance=false
   baseline_flags=()
   if ! deployment_matches "$baseline_digests"; then
@@ -304,7 +309,9 @@ fi
 cd -- "$source_dir"
 stage=build
 release_progress building
+build_started=$SECONDS
 image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
+build_seconds=$((SECONDS - build_started))
 digest=${image##*@}
 if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
   printf '%s\n' 'Build did not return an immutable digest for the configured repository.'
@@ -337,6 +344,7 @@ release_progress configuration
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
+post_verify_started=$SECONDS
 if [[ -n "$approval" ]]; then
   maintenance_target=$(jq -e '.[-1]' <<<"$maintenance_migrations")
   jq -se --argjson target "$maintenance_target" \
@@ -359,7 +367,7 @@ if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     release_progress changing h5
     python3 "$control_dir/release-h5.py" --context "$context" --image "$image"
 fi
-if [[ "$with_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
+if [[ "$check_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then
     stage=h5-smoke
     curl --noproxy '*' --resolve h5-test.hzkeyouxiang.cn:443:127.0.0.1 -fsS --max-time 8 \
       https://h5-test.hzkeyouxiang.cn/health/ready |
@@ -382,9 +390,21 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5")
   fi
   deployment_matches "$(jq -c '.roleDigests' <<<"$release_record_json")"
+  # Timings are optional evidence, never a prerequisite for writing the actual release.
+  timings=null
+  if [[ -z "$approval" && -n "$rollout" ]]; then
+    timings=$(jq -ce --argjson build "$build_seconds" --argjson post "$((SECONDS - post_verify_started))" '
+      .timings | select(type == "object")
+      | select(keys == ["migration","preflight","rollout","verification"])
+      | . + {build:$build,post:$post}
+      | select(all(.[]; type=="number" and floor==. and .>=0 and .<=5100))' "$failure_report" 2>/dev/null) || timings=null
+  fi
   # Use names supported by jq 1.6. Optional card data must not block the release record.
-  if ! deployment_details=$(jq -c --argjson started_at "$deployment_started_at" --argjson finished_at "$(date +%s)" '
-    if $finished_at >= $started_at then {startedAt:$started_at,finishedAt:$finished_at,services:.updatedRoles} else null end' <<<"$release_record_json"); then
+  if ! deployment_details=$(jq -c --argjson started_at "$deployment_started_at" --argjson finished_at "$(date +%s)" --argjson timings "$timings" '
+    if $finished_at >= $started_at then
+      {startedAt:$started_at,finishedAt:$finished_at,services:.updatedRoles}
+      | if $timings == null then . else . + {timings:$timings} end
+    else null end' <<<"$release_record_json"); then
     deployment_details=null
   fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
