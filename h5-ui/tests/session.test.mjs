@@ -109,6 +109,18 @@ it('打开原件只传资产 ID，连点不重复，失败解锁，未修改不�
   expect(api.load).toHaveBeenCalledOnce();
 });
 
+it('当前图外只允许打开用户选中的搜索结果，关闭卡片即失效，也不自动查关联', async () => {
+  const { bridge, api, session, ui } = await setup(page([a]));
+  ui.searchResultId = vi.fn().mockReturnValue(b);
+  bridge.callApp.mockResolvedValue({ refresh:false });
+  await session.open(c);
+  await session.open(b);
+  ui.searchResultId.mockReturnValue(undefined);
+  await session.open(b);
+  expect(bridge.callApp.mock.calls).toEqual([[10,{assetId:b}]]);
+  expect(api.load).toHaveBeenCalledOnce();
+});
+
 it('原件修改后从当前中心第一页刷新，返回概览也重新读取', async () => {
   const { bridge, api, ui, session } = await setup();
   const updated = page([a], null, a);

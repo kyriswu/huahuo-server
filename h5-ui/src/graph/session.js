@@ -159,7 +159,9 @@ export function createGraphSession(api, bridge, ui) {
   }
 
   async function open(assetId) {
-    if (opening || !current || !(current.page.nodes.some(node => node.assetId === assetId)||current.page.metadata?.has(assetId))) return;
+    if (opening || !current || !assetId) return;
+    if (!current.page.nodes.some(node => node.assetId === assetId) && !current.page.metadata?.has(assetId) &&
+        ui.searchResultId?.() !== assetId) return;
     const task = opening = bridge.callApp(10, { assetId });
     ui.waiting(true);
     try {

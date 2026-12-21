@@ -63,6 +63,7 @@ export function createAssetGraphView(container, {
   const recenter = element('recenter');
   const openLabel = appNavigation ? '打开原件' : onAssetOpen ? '打开资产' : '查看详情';
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
+  let offPageResult = null;
   let cancelLayout, enteredSphere = false;
   let tooltipTimer, noticeTimer, destroyed = false;
   let largeTopology=null,metadata=null,assetIndex=null,metadataRequest=null,searchRequest=null,searchTimer=null;
@@ -229,19 +230,20 @@ export function createAssetGraphView(container, {
     },
   };
 
-  function select(id, locate = false) {
+  function select(id, locate = false, result = null) {
     showStats(false);
     events.landing(false);
     selected = id;
-    related.selected(id);
-    selection.hidden = id === null;
+    offPageResult = result;
+    related.selected(result?.assetId ?? id);
+    selection.hidden = id === null && !result;
     fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
     events.indicate(null);
     view?.select(id, locate);
-    element('inspect').textContent = nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
+    element('inspect').textContent = result?.title ?? nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
-    focus.hidden = id === center;
+    focus.hidden = !result && id === center;
     // 局部页只能确定当前页的数量，不把它标成总数。
     const complete = center === null && element('partial').hidden && more.hidden;
     const count = id !== null && complete ? view?.associationCount(id) : null;
@@ -279,7 +281,7 @@ export function createAssetGraphView(container, {
 
   function snapshot() {
     return { camera: view?.snapshot(), related: related.snapshot(),
-      selectedId: largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId };
+      selectedId: offPageResult?.assetId ?? (largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId) };
   }
 
   function reset(hasGraph, local = false, keepSearch = false) {
@@ -344,6 +346,7 @@ export function createAssetGraphView(container, {
         if(largeTopology===topology){view.setPositions(layout);return;}
         const restore=samePage&&!saved?.camera?.large?snapshot():saved;
         const showingStats = samePage && !stats.hidden;
+        const result = samePage && offPageResult;
         reset(true,false,samePage&&finder.open);
         largeTopology=topology;
         metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
@@ -358,7 +361,13 @@ export function createAssetGraphView(container, {
         enteredSphere = true;
         if (showingStats) showStats(true);
         const id=indexes.get(restore?.selectedId);
-        if(id!==undefined)select(id,!restore?.camera?.large);
+        if(id!==undefined) {
+          // 首屏搜索早于全景到达。原卡片留在屏上，只补定位和可核实的总数。
+          const keepCard = result && result.assetId === topology.ids[id];
+          if (keepCard) rememberAsset(result);
+          select(id,!restore?.camera?.large);
+          if (keepCard) events.landing(false);
+        }
       }
       if(topology.layout)show(topology.layout);
       else{
@@ -420,7 +429,8 @@ export function createAssetGraphView(container, {
           const id=nodes.findIndex(node=>node.assetId===asset.assetId);
           if(id>=0&&view?.nodes.some(point=>point.id===id)){select(id,true);return;}
         }
-        onFocus?.(asset.assetId);
+        // 全库搜索也可能命中当前局部图以外的资产。先展示卡片，等用户点「查看关联」。
+        select(null,false,asset);
       },asset.excerpt??''));
     }
     element('matches').textContent=rows.length?(globalSearch?'全部资产 · ':'匹配 · ')+Math.min(rows.length,30)+' 份资产':'没有匹配的资产';
@@ -482,10 +492,11 @@ export function createAssetGraphView(container, {
   element('clear').onclick = () => related.clear();
   recenter.onclick = () => view?.fit();
   focus.onclick = () => {
-    if(selected!==null){const assetId=largeTopology?largeTopology.ids[selected]:nodeAt(selected)?.assetId;if(assetId)onFocus?.(assetId);}
+    const assetId = offPageResult?.assetId ?? (largeTopology ? largeTopology.ids[selected] : nodeAt(selected)?.assetId);
+    if (assetId) onFocus?.(assetId);
   };
   open.onclick = () => {
-    const asset = nodeAt(selected);
+    const asset = offPageResult ?? nodeAt(selected);
     if (!asset) return;
     if (onAssetOpen) onAssetOpen(asset.assetId);
     else {
@@ -505,7 +516,7 @@ export function createAssetGraphView(container, {
   element('all').onclick = onOverview ?? null;
   if (!appNavigation && onBack) {
     back.onclick = () => {
-      if (selected !== null) select(null);
+      if (selected !== null || offPageResult) select(null);
       else if (center !== null) onOverview?.();
       else onBack();
     };
@@ -538,5 +549,5 @@ export function createAssetGraphView(container, {
   container.append(host);
   if (stylesheet.sheet) showContent();
   return { present, snapshot, busy, waiting, notice, error, destroy, ready, updateTotal: related.updateTotal, listOpen: related.listOpen,
-    backButton: back, simulationButton };
+    searchResultId: () => offPageResult?.assetId, backButton: back, simulationButton };
 }
