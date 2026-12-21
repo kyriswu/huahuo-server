@@ -39,6 +39,50 @@ it.each([[[]], [[b]]])('全景只保留最新可见的首屏资产 %j', async id
   expect(bridge.callApp).not.toHaveBeenCalled();
 });
 
+it('首批标题可供搜索，等待全图期间不展示局部图，保留提前选中的资产', async () => {
+  const {api,ui,session} = await setup();
+  const first = {...page([a,b]),nodesTruncated:true};
+  const pending = Promise.withResolvers();
+  api.load.mockResolvedValueOnce(first);
+  api.topology = vi.fn(() => pending.promise);
+  ui.prepareOverview = vi.fn(() => true);
+  ui.present.mockClear();
+  await session.refresh();
+  expect(ui.prepareOverview).toHaveBeenCalledWith(first);
+  expect(ui.present).not.toHaveBeenCalled();
+  ui.snapshot.mockReturnValue({selectedId:c});
+  const topology = {ids:[a,b,c],priorities:new Uint8Array()};
+  pending.resolve(topology);
+  await pending.promise;
+  expect(ui.present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({topology}),null,{selectedId:c});
+});
+
+it.each(['GRAPH_TIMEOUT','FORBIDDEN'])('全图失败后只在授权仍有效时回退到局部图 %s', async code => {
+  const {api,ui,session} = await setup();
+  const first = {...page([a,b]),edgesTruncated:true};
+  api.load.mockResolvedValueOnce(first);
+  api.topology = vi.fn().mockRejectedValue(new Error(code));
+  ui.prepareOverview = vi.fn(() => true);
+  ui.present.mockClear();
+  await session.refresh();
+  await Promise.resolve();
+  if (code === 'FORBIDDEN') {
+    expect(ui.present).not.toHaveBeenCalled();
+    expect(api.clear).toHaveBeenCalledOnce();
+    expect(ui.error).toHaveBeenCalledWith('暂无权限');
+  } else {
+    expect(ui.present).toHaveBeenCalledExactlyOnceWith(first,null,ui.snapshot());
+    expect(api.clear).not.toHaveBeenCalled();
+  }
+});
+
+it('末页没有下一页时，继续按局部图展示', async () => {
+  const {api,ui,session} = await setup();
+  api.load.mockResolvedValueOnce({...page([c]),nodesTruncated:false});
+  await session.more();
+  expect(ui.present.mock.lastCall[0]).toMatchObject({hasMore:false,nodesTruncated:true});
+});
+
 it('翻页失败保留概览，重试替换本页，刷新沿用请求游标', async () => {
   const { api, ui, session } = await setup();
   const second = page([c], 'next');
@@ -106,6 +150,18 @@ it('打开原件只传资产 ID，连点不重复，失败解锁，未修改不�
   expect(ui.waiting).toHaveBeenLastCalledWith(false);
   await session.open(b);
   expect(bridge.callApp.mock.calls).toEqual([[10, { assetId: a }], [10, { assetId: b }]]);
+  expect(api.load).toHaveBeenCalledOnce();
+});
+
+it('当前图外只允许打开用户选中的搜索结果，关闭卡片即失效，也不自动查关联', async () => {
+  const { bridge, api, session, ui } = await setup(page([a]));
+  ui.searchResultId = vi.fn().mockReturnValue(b);
+  bridge.callApp.mockResolvedValue({ refresh:false });
+  await session.open(c);
+  await session.open(b);
+  ui.searchResultId.mockReturnValue(undefined);
+  await session.open(b);
+  expect(bridge.callApp.mock.calls).toEqual([[10,{assetId:b}]]);
   expect(api.load).toHaveBeenCalledOnce();
 });
 

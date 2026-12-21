@@ -34,6 +34,9 @@ export function sliceGraph(graph, focus = null) {
 
 // 概览按创建时间排序，同一时间按稳定的资产 ID 排序。
 export function chronologicalNodes(nodes) {
+  // 服务端保留六位小数。Date.parse 只精确到毫秒，同毫秒内仍需比对微秒。
+  const micros = time => Number(/\.\d{3}(\d{3})Z$/.exec(time)?.[1] ?? 0);
   return [...nodes].sort((a, b) =>
-    Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.assetId.localeCompare(b.assetId));
+    Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+    micros(a.createdAt) - micros(b.createdAt) || a.assetId.localeCompare(b.assetId));
 }

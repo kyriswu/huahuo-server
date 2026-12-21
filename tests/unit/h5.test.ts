@@ -13,6 +13,7 @@ describe('isolated H5 container', () => {
     root = await mkdtemp(join(tmpdir(), 'huahuo-h5-'));
     await mkdir(join(root, 'assets'));
     await writeFile(join(root, 'index.html'), '<!doctype html><title>H5 fixture</title>');
+    await writeFile(join(root, 'knowledge-graph.html'), '<!doctype html><title>Graph fixture</title>');
     await writeFile(join(root, 'assets/main-test.js'), 'export const ready = true;');
     app = await buildH5Server({ root, logger: false });
   });
@@ -28,6 +29,13 @@ describe('isolated H5 container', () => {
     const response = await app.inject({ url, headers: { accept: 'text/html' } });
     expect(response.statusCode).toBe(404);
     expect(response.body).not.toContain('H5 fixture');
+  });
+  it.each(['/knowledge-graph', '/knowledge-graph/?entry=app'])('serves the standalone graph directly at %s', async url => {
+    const response = await app.inject({ url, headers: { accept:'text/html' } });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain('Graph fixture');
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['content-security-policy']).toContain("default-src 'self'");
   });
   it('rejects malformed URL encoding before routing', async () => {
     const response = await app.inject('/bad%ZZ');

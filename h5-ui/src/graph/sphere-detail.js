@@ -57,8 +57,8 @@ export function endpointWeight(point, width, bottom) {
 
 // 一条连续实线，两端柔光分别衰减。远端离开屏幕时只保留近端余光。
 export function focusGradient(ctx, path, forward, grain, weight, tailPower) {
-  const x = forward ? path[0] : path.at(-2), y = forward ? path[1] : path.at(-1);
-  const tx = forward ? path.at(-2) : path[0], ty = forward ? path.at(-1) : path[1];
+  const start = forward ? 0 : path.length-2, end = forward ? path.length-2 : 0;
+  const x = path[start], y = path[start+1], tx = path[end], ty = path[end+1];
   const dx = tx-x, dy = ty-y;
   const span = Math.max(1,Math.hypot(dx,dy));
   const ramp = ctx.createLinearGradient(x,y,tx,ty);
