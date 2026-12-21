@@ -15,4 +15,14 @@ SELECT 'client_log_role_grants',
     AND NOT has_table_privilege('huahuo_admin','public.client_logs','INSERT')
     AND has_table_privilege('huahuo_worker','public.client_logs','DELETE')
     AND has_column_privilege('huahuo_worker','public.client_logs','cleanup_after','UPDATE')
-    AND has_table_privilege('huahuo_worker','public.storage_upload_claims','SELECT');
+    AND has_table_privilege('huahuo_worker','public.storage_upload_claims','SELECT')
+UNION ALL
+SELECT 'client_log_shared_runtime_permissions',
+    CASE WHEN current_user='huahuo_normal' THEN
+        has_table_privilege(current_user,'public.client_logs','SELECT')
+        AND has_table_privilege(current_user,'public.client_logs','INSERT')
+        AND has_table_privilege(current_user,'public.client_logs','DELETE')
+        AND has_column_privilege(current_user,'public.client_logs','cleanup_after','UPDATE')
+        AND has_table_privilege(current_user,'public.storage_upload_claims','SELECT')
+        AND has_column_privilege(current_user,'public.admin_users','can_read_client_logs','SELECT')
+    ELSE true END;
