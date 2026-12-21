@@ -92,7 +92,7 @@ describe('reviewed release plan', () => {
     const preflight = `scripts/release/changes/${plan.id}/preflight-db.sql`;
     plan.database.preflightSql = preflight;
     plan.database.preflightThrough = migration;
-    plan.database.compatibilityEvidence = { test: 'tests/integration/legacy-schema.test.ts' };
+    plan.database.compatibilityEvidence = { test: 'tests/integration/legacy-schema.test.ts', caseName: 'old schema reads' };
     await put(`migrations/${migration}`, 'SELECT 1;');
     await verifyFile();
     commit();
@@ -102,6 +102,9 @@ describe('reviewed release plan', () => {
     await put(plan.database.compatibilityEvidence.test, 'export {};');
     commit();
     await expect(reviewReleasePlan(plan, root)).resolves.toMatchObject({ migrationCount: 1 });
+    delete plan.database.compatibilityEvidence.caseName;
+    await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_COMPATIBILITY_CASE_REQUIRED');
+    plan.database.compatibilityEvidence.caseName = 'old schema reads';
     plan.database.preflightThrough = '0003_unknown.sql';
     await expect(reviewReleasePlan(plan, root)).rejects.toThrow('RELEASE_PLAN_INVALID');
   });

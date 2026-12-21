@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 // @ts-expect-error Host tooling runs as plain JavaScript.
-import { integrationGroup } from '../../scripts/integration-groups.mjs';
+import { integrationGroup, compatibilityTestPassed } from '../../scripts/integration-groups.mjs';
 
 it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', () => {
   expect(integrationGroup([])).toBeUndefined();
@@ -14,8 +14,9 @@ it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', (
 
 it('covers the complete Vitest inventory exactly once and verifies evidence in the owning group', () => {
   const workflow = readFileSync('.github/workflows/release-smoke-check.yml', 'utf8');
-  const groups = [...workflow.matchAll(/^\s*pnpm test:integration (--ci-group=[\w-]+)/gm)]
-    .map(match => integrationGroup([match[1]]));
+  const matrix = /^\s+group: \[([\w,-]+(?: [\w,-]+)*)\]\s*$/m.exec(workflow);
+  expect(matrix).not.toBeNull();
+  const groups = matrix![1]!.split(',').map(name => integrationGroup(['--ci-group=' + name.trim()]));
   const list = (filters: string[]) => execFileSync(process.execPath,
     ['node_modules/vitest/vitest.mjs', 'list', '--filesOnly', ...filters], { encoding: 'utf8' })
     .trim().split(/\r?\n/).filter(Boolean);
@@ -29,4 +30,26 @@ it('covers the complete Vitest inventory exactly once and verifies evidence in t
     return files;
   });
   expect(parallel.sort()).toEqual(list(all).sort());
+  // The serial development and Milvus paths still cover the same inventory.
+  const legacy = ['funasr', 'rest'].flatMap(name => {
+    const group = integrationGroup(['--ci-group=' + name]);
+    return list(group.suite[0] === 'test:integration:inner' ? [...all, ...group.suite.slice(1)] : group.suite.slice(3));
+  });
+  expect(legacy.sort()).toEqual(parallel);
 }, 15_000);
+
+it('requires the named compatibility case to run exactly once and pass', () => {
+  const path = '/suite/legacy.test.ts';
+  const check = (statuses: string[], caseName?: string) => compatibilityTestPassed({ testResults: [{
+    name: path, assertionResults: [
+      { fullName: 'other case', status: 'passed' },
+      ...statuses.map(status => ({ fullName: 'legacy read', status })),
+    ],
+  }] }, path, caseName);
+  expect(check(['passed'], 'legacy read')).toBe(true);
+  for (const statuses of [[], ['pending'], ['failed'], ['passed', 'passed']]) {
+    expect(check(statuses, 'legacy read')).toBe(false);
+  }
+  expect(check(['pending'])).toBe(false);
+  expect(check(['passed'])).toBe(true);
+});
