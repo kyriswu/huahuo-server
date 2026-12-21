@@ -2,6 +2,27 @@
 export const identity = [0, 0, 0, 1];
 export const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
 
+// 全图的视觉参数只在数据集变化时计算。裁剪、标签和 LOD 都不改变球体的材质。
+export function sphereStyle(count) {
+  const n = Math.max(1,count);
+  function growth(start, end) {
+    const t = clamp(Math.log(n/start)/Math.log(end/start),0,1);
+    return t*t*(3-2*t);
+  }
+  const sparse = 1-growth(12,3000);
+  return {
+    radiusRatio:.37+.093*growth(3,3000),
+    sparse,
+    material:Math.min(1,sparse*1.10),
+    largePoint:Math.max(0,1-Math.log(n)/Math.log(3000)),
+  };
+}
+
+// 半径放大一倍时，屏幕单位面积上的点数约为原来的四分之一。
+export function crowding(count, zoom) {
+  return clamp(Math.log(count/(3000*zoom*zoom))/Math.log(10000/3000),0,1);
+}
+
 function unit(values) {
   const length = Math.hypot(...values);
   return values.map(v => v / length);
@@ -19,8 +40,12 @@ export function fromTo([a,b,c], [x,y,z]) {
 }
 
 export function interpolate(q, target, t) {
-  const sign = q.reduce((sum, v, i) => sum + v * target[i], 0) < 0 ? -1 : 1;
-  return unit(q.map((v, i) => v + (sign * target[i] - v) * t));
+  const dot = q.reduce((sum, v, i) => sum + v * target[i], 0);
+  const sign = dot < 0 ? -1 : 1;
+  const angle = Math.acos(Math.min(1,Math.abs(dot)));
+  if (angle < .0001) return unit(q.map((v,i) => v + (sign * target[i] - v) * t));
+  const a = Math.sin((1-t)*angle), b = sign*Math.sin(t*angle);
+  return unit(q.map((v,i) => a*v + b*target[i]));
 }
 
 export function turn(q, dx, dy) {
@@ -43,6 +68,14 @@ export function rotate([x,y,z], m, out = []) {
   out[1] = m[3]*x+m[4]*y+m[5]*z;
   out[2] = m[6]*x+m[7]*y+m[8]*z;
   return out;
+}
+
+// 全景把最新资产放在右上暗面，距球心约四成半径。用投影的逆变换
+// 补偿每个节点不同的壳层深度。只有主动选择时才将资产转到正中。
+export function overviewOrientation(latest, orientation) {
+  if (!latest) return orientation;
+  const target = surface(.34/latest.shell,-.22/latest.shell);
+  return compose(fromTo(rotate(latest.normal,matrix(orientation)),target),orientation);
 }
 
 // 正交与等面积投影之间插值，减轻轮廓堆叠。r² = (1-|z|)(1+k|z|)。
@@ -79,19 +112,28 @@ export function sphereLayout({ ids, moves }, { xy, display, offsets }, threshold
       cy += positions[2*i+1] / n;
     }
   }
+  // 小图的平面布局会把很多点排在同一圈，直接投影会挤在背面的极点。
+  // 保留角度与远近顺序，按累计面积分配球面纬度。大图已有 worker 的等面积显示坐标。
+  const ranks = display ? null : new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    radius = Math.max(radius, Math.hypot(positions[2*i]-cx, positions[2*i+1]-cy));
+    const distance = Math.hypot(positions[2*i]-cx, positions[2*i+1]-cy);
+    radius = Math.max(radius, distance);
+    if (ranks) ranks[i] = distance;
+  }
+  if (ranks) {
+    const order = Array.from(ranks.keys()).sort((a,b) => ranks[a]-ranks[b]);
+    order.forEach((id,rank) => { ranks[id] = (rank+.5)/n; });
   }
   const stars = [], candidates = [];
+  // 两三个点时避免将另一份资产推到正背面，数量增加后迅速恢复整球。
+  const discScale = 1-Math.min(.68,2.6/(n*n));
   for (let i = 0; i < n; i++) {
     const move = moves?.get(i);
     const x = ((move?.[0] ?? positions[2*i]) - cx) / radius;
     const y = ((move?.[1] ?? positions[2*i+1]) - cy) / radius;
     const r = Math.hypot(x,y);
-    // 圆盘等面积映射后，稍微展开初始视野的正面，保留背面供旋转浏览。
-    // 少量旧版手动拖动的点可能超出原盘，限制在南极附近，保持方向。
-    const disc = Math.min(.998, r * .998);
-    const d = disc * Math.sqrt(.70 / (1 - .30*disc*disc));
+    const disc = ranks && r && !move ? Math.sqrt(.9*ranks[i]+.1*r*r) : r;
+    const d = Math.min(.9995,disc*discScale);
     const factor = r ? 2*d*Math.sqrt(1-d*d) / r : 0;
     const degree = offsets[i+1]-offsets[i];
     const seed = grain(ids[i]);
@@ -101,14 +143,17 @@ export function sphereLayout({ ids, moves }, { xy, display, offsets }, threshold
     const shell = 1 - .082 * (1-exposure)**2 * 3 / (3+degree);
     const star = { id:i, normal:[x*factor,y*factor,1-2*d*d], degree, grain:seed, exposure, shell, hub:false };
     stars.push(star);
-    if (degree >= threshold) candidates.push(star);
+    if (degree > 0 && degree >= threshold) candidates.push(star);
   }
   // 只限制强光的覆盖范围。按球面弦距留白，旋转时同一颗星不会忽明忽暗。
   candidates.sort((a,b) => b.degree-a.degree || b.grain-a.grain);
   const lights = [];
+  const limit = Math.min(18,Math.ceil(Math.sqrt(n)*.28));
+  const proximity = n > 3000 ? .925 : .81;
   for (const star of candidates) {
+    if (lights.length === limit) break;
     const [x,y,z] = star.normal;
-    if (lights.some(([u,v,w]) => x*u+y*v+z*w > .81)) continue;
+    if (lights.some(([u,v,w]) => x*u+y*v+z*w > proximity)) continue;
     star.hub = true;
     lights.push(star.normal);
   }

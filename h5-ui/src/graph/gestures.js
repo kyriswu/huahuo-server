@@ -90,6 +90,7 @@ export function bindGestures(canvas, view) {
     if (!pointers.delete(event.pointerId)) return;
     if (pointers.size) return;
     view.release?.();
+    view.idle?.();
     if (event.type === 'pointerup' && !moved) {
       const edge = node ? null : (view.hitEdge ? view.hitEdge(start.x,start.y) : hitEdge(view.layout,start.x,start.y));
       tap = { node, edge };

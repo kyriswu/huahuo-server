@@ -1,22 +1,16 @@
 {
   "version": 1,
-  "id": "20261221-asset-source-filter",
-  "baseRevision": "ddea5264f833e0e97d3365c8fb14b7f21e9a2794",
+  "id": "20261221-knowledge-graph-sphere-adaptive",
+  "baseRevision": "c9faa374d5e5af1fb44c9438f76a1c81507e1eb2",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "h5"
   ],
   "database": {
-    "migrations": [
-      "0075_content_asset_source_recent.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261221-asset-source-filter/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261221-asset-source-filter/preflight-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅为有效资产的来源分页建立普通索引，不更新资产行，不回填历史来源。"
+      "reason": "H5 graph drawing, gestures, loading and page entry only. The previously approved source index migration was deployed in the verified baseline."
     }
   },
   "configuration": {
@@ -31,15 +25,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": false,
-    "tasks": false,
+    "api": true,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "五个创建入口要求六种来源，旧客户端漏传或提交旧值会收到 400。旧 Worker 无法保留新链接来源。App 需同步切换。新增来源分页索引需在维护窗口建立索引，暂停四个数据库角色，H5 保持原版本。",
-    "steps": "负责人确认测试环境、准确候选、客户端和独立停写窗口。验证账本 0074 及索引未创建，排空四角色，锁内复查后执行 0075。沿用迁移锁和 SQL 时限，超时停止。验收索引、权限和零物理外键，按 Worker、Scheduler、API、Admin 恢复并检查入口。",
-    "recovery": "写库前失败按实际运行状态恢复原角色。迁移后保留索引，核对账本与各角色镜像，优先修复后向前发布。恢复旧版前需协调客户端，停止新写入并排空含新来源的任务，避免来源丢失。"
+    "mode": "automatic",
+    "impact": "H5 uses the same App bridge and API contract. Direct graph entry, spherical layout at all densities, stable first render, WebGL/Canvas/list fallbacks. All four backend roles keep their verified images.",
+    "steps": "Verify the latest successful test receipt, role images and migration history. Build the graph entry and H5 bundle, run existing H5 and server CI, roll H5, then verify public H5 health, direct graph HTML and referenced assets.",
+    "recovery": "Check the H5 rollout and exact release receipt before retrying. Restore site entry through a compatible forward H5 fix if required; preserve backend images and the existing migration history."
   },
   "smoke": "health"
 }

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
 import { createMockFixture, graphPage } from './src/graph/mock-data.js';
 import { buildGraph, chronologicalNodes } from './src/graph/model.js';
 import { createOverviewLayout } from './src/graph/layout.js';
@@ -30,5 +31,11 @@ export default defineConfig({
     },
   }],
   server: { host: '127.0.0.1', port: 4174, strictPort: true },
-  build: { outDir: '../dist/h5-ui', emptyOutDir: true },
+  build: {
+    outDir: '../dist/h5-ui', emptyOutDir: true,
+    rollupOptions: { input: {
+      index: resolve(import.meta.dirname, 'index.html'),
+      graph: resolve(import.meta.dirname, 'knowledge-graph.html'),
+    } },
+  },
 });

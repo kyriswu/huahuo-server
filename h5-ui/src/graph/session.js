@@ -55,6 +55,10 @@ export function createGraphSession(api, bridge, ui) {
       if(import.meta.env.DEV)globalThis.console.warn('Graph topology:',error);
       if(errors.has(error.message)&&error.message!=='CONTENT_ASSET_NOT_FOUND'){
         cancelRequest();current=overview=null;api.clear();ui.error(errors.get(error.message));ui.busy(false);
+      } else if (current?.page === page && current.deferred) {
+        // 全图超时仍可操作已授权的局部图。切换页面或账号后不再恢复它。
+        current.deferred = false;
+        ui.present(page, null, ui.snapshot());
       }
     }).finally(()=>{if(topologyRequest===task)topologyRequest=null;});
   }
@@ -67,7 +71,14 @@ export function createGraphSession(api, bridge, ui) {
   }
 
   function present(page, focusAssetId, cursor, snapshot) {
+    // 最后一页没有下一页，但也不包含之前的资产，不能当作完整小图。
+    if (cursor && !focusAssetId && !page.hasMore) page = { ...page, nodesTruncated:true };
     current = { page, focusAssetId, cursor: focusAssetId ? null : cursor };
+    if (!cursor && !focusAssetId && !page.topology && api.topology &&
+        (page.nodesTruncated || page.edgesTruncated) && ui.prepareOverview?.(page)) {
+      current.deferred = true;
+      return;
+    }
     ui.present(page, focusAssetId, snapshot);
   }
 
@@ -113,7 +124,7 @@ export function createGraphSession(api, bridge, ui) {
       if (!errors.has(code)) {
         const message = code === 'BRIDGE_TIMEOUT' || code === 'AUTH_UNAVAILABLE'
           ? '暂时无法获取登录信息，请重试' : '图谱加载失败，请重试';
-        if (current) ui.notice(message, retry);
+        if (current && !(current.deferred && !topologyRequest)) ui.notice(message, retry);
         else ui.error(message, retry);
         return;
       }
@@ -159,7 +170,9 @@ export function createGraphSession(api, bridge, ui) {
   }
 
   async function open(assetId) {
-    if (opening || !current || !(current.page.nodes.some(node => node.assetId === assetId)||current.page.metadata?.has(assetId))) return;
+    if (opening || !current || !assetId) return;
+    if (!current.page.nodes.some(node => node.assetId === assetId) && !current.page.metadata?.has(assetId) &&
+        ui.searchResultId?.() !== assetId) return;
     const task = opening = bridge.callApp(10, { assetId });
     ui.waiting(true);
     try {
