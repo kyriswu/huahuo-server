@@ -181,20 +181,31 @@ export function createAssetGraphView(container, {
     for (const control of controls) control.inert = visible;
   }
 
+  function dialogOpen() {
+    return finder.hasAttribute('open') || sheet.hasAttribute('open');
+  }
+
+  function syncDialog() {
+    const open = dialogOpen();
+    setOverlay(open);
+    view?.setSuspended?.(open);
+  }
+
   function openDialog(dialog) {
     showStats(false);
+    view?.setSuspended?.(true);
     if (nativeDialogs) dialog.showModal();
     else {
       if (dialog.show) dialog.show();
       else dialog.setAttribute('open','');
-      setOverlay(true);
     }
+    syncDialog();
   }
 
   function closeDialog(dialog) {
-    setOverlay(false);
     if (dialog.open && dialog.close) dialog.close();
     else dialog.removeAttribute('open');
+    syncDialog();
   }
 
   const events = {
@@ -412,6 +423,7 @@ export function createAssetGraphView(container, {
         const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
           latest:indexes.get(page.latestAssetId),intro,
+          initiallySuspended:dialogOpen(),
           onLabels:ids=>void fetchMetadata(ids)});
         if(!view){canDraw=false;presentDetails(page,null,restore);return;}
         if (intro && appNavigation) stage.classList.add('arriving');
@@ -548,6 +560,7 @@ export function createAssetGraphView(container, {
   element('search').onclick = () => {
     query.value = '';
     openDialog(finder);
+    // 显式 focus 保留 WKWebView 在原生点击回调中唤起软键盘的行为。
     query.focus();
     find();
   };
@@ -567,7 +580,7 @@ export function createAssetGraphView(container, {
     };
   }
   for (const dialog of [sheet, finder]) {
-    dialog.onclose = () => setOverlay(sheet.open || finder.open);
+    dialog.onclose = syncDialog;
     dialog.onclick = e => {
       const box = dialog.getBoundingClientRect();
       if (e.target === dialog && (e.clientY < box.top || e.clientY > box.bottom ||

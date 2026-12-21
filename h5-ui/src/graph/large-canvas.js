@@ -60,7 +60,7 @@ export function prepareLayout(topology, ready, unavailable, {stable = false} = {
   return ()=>{cancelled=true;worker?.terminate();};
 }
 
-export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels } = {}) {
+export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels, initiallySuspended = false } = {}) {
   const doc = canvas.ownerDocument;
   const gpu = doc.createElement('canvas');
   gpu.style.pointerEvents = 'none';
@@ -96,7 +96,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let orientation = camera?.orientation ?? home;
   let panorama;
   let weight = 0, returnTo = camera?.returnTo ?? null;
-  let touching = false, visible = true;
+  let touching = false, visible = true, suspended = initiallySuspended;
   let motionTimer, moving = false, frame = null, animation = null;
   let data, stars, mapRadius, region, drawn = [], paths = [], tips = new Set();
   let labelStarts = new Map(), labelBoxes = [], labelIds = [], labelsDirty = true;
@@ -106,7 +106,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
 
   function schedule() {
-    if (!disposed && visible && !doc.hidden && stars && width && height && frame === null) {
+    if (!disposed && !suspended && visible && !doc.hidden && stars && width && height && frame === null) {
       frame = globalThis.requestAnimationFrame(draw);
     }
   }
@@ -216,6 +216,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     scaleChanged();
   }
   function resize() {
+    // 搜索框和软键盘遮挡画布时保留上一帧，避免键盘逐帧改变尺寸时重建 GPU 缓冲区。
+    if (disposed || suspended) return;
     const box = canvas.getBoundingClientRect();
     const d = Math.min(gl ? 3 : 2,globalThis.devicePixelRatio || 1);
     const center = stage.getBoundingClientRect().height/2;
@@ -460,7 +462,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   function draw(time) {
     frame = null;
-    if (disposed || !stars || !width || !height || doc.hidden) return;
+    if (disposed || suspended || !stars || !width || !height || doc.hidden) return;
     advance(time);
     radius = base*scale;
     updateRegion();
@@ -596,9 +598,21 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     globalThis.cancelAnimationFrame(frame);
     draw(performance.now());
   }
+  function setSuspended(value) {
+    if (disposed || suspended === value) return;
+    suspended = value;
+    if (suspended) {
+      lights?.pause();
+      if (frame !== null) globalThis.cancelAnimationFrame(frame);
+      frame = null;
+    } else {
+      resize();
+      schedule();
+    }
+  }
   return {
     associationCount: id => hidden.size ? null : stars[id].degree,
-    fit, resize, setPositions,
+    fit, resize, setPositions, setSuspended,
     select(i,force=false) {
       const recenter = force && i===selected && !animation?.closing && !animation?.landing;
       if (i !== selected) {

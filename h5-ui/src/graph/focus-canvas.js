@@ -57,12 +57,14 @@ export function createFocusCanvas(canvas, graph, center, events, recenter, camer
   const offsets = camera?.offsets ?? new Map();
   let scale = camera?.scale ?? 1, dx = camera?.dx ?? 0, dy = camera?.dy ?? 0;
   let width=0, height=0, density=0, frame=null, active=null, labels=[], paths=[];
+  let suspended = false;
 
   function schedule() {
-    if (frame === null) frame = globalThis.requestAnimationFrame(draw);
+    if (!suspended && frame === null) frame = globalThis.requestAnimationFrame(draw);
   }
 
   function resize() {
+    if (suspended) return;
     const w=canvas.clientWidth, h=canvas.clientHeight, d=Math.min(3,globalThis.devicePixelRatio||1);
     if (!w || !h || (width===w && height===h && density===d)) return;
     width=w; height=h; density=d;
@@ -75,7 +77,7 @@ export function createFocusCanvas(canvas, graph, center, events, recenter, camer
   function draw() {
     if (frame!==null) globalThis.cancelAnimationFrame(frame);
     frame=null;
-    if (!width || !height) return;
+    if (suspended || !width || !height) return;
     ctx.clearRect(0,0,width,height);
     ctx.drawImage(terrain,0,0,width,height);
     const w = Math.min(width,Math.max(300,height*1.25)), h = Math.min(height,width*1.32);
@@ -162,6 +164,17 @@ export function createFocusCanvas(canvas, graph, center, events, recenter, camer
   return {
     get nodes(){return graph.nodes.map((_,id)=>({id}));},
     resize,fit,
+    setSuspended(value) {
+      if (suspended === value) return;
+      suspended = value;
+      if (suspended) {
+        if (frame !== null) globalThis.cancelAnimationFrame(frame);
+        frame = null;
+      } else {
+        resize();
+        schedule();
+      }
+    },
     append:extend,
     select(id,locate) {
       points=initial;

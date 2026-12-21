@@ -273,6 +273,8 @@
   #atlas #stats { animation: reveal-stats .18s ease-out; }
   @keyframes reveal-stats { from { opacity: 0; transform: translateY(-3px); } }
   #atlas dialog[open] { animation: raise-sheet .22s cubic-bezier(.2,.65,.25,1); }
+  /* 搜索会同时触发系统键盘的动画，移动端直接展示不透明的搜索面板。 */
+  #atlas.app-navigation #finder[open] { animation: none; }
   @keyframes raise-sheet { from { opacity: .4; transform: translateY(22px); } }
 }
 @container (min-width: 650px) {
