@@ -325,6 +325,12 @@ describe('native test deployment intent (read-only API fixtures)', () => {
         .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
     }
   });
+  it('recognizes H5 test-only changes and checks the source of a rename into tests', async () => {
+    await expect(testReleaseIntent(context(), fixture([{ filename: 'h5-ui/tests/layout.test.mjs' }]).read))
+      .resolves.toEqual({ deploy: false, reason: 'no-application-change' });
+    await expect(testReleaseIntent(context(), fixture([{ filename: 'h5-ui/tests/layout.test.mjs', previous_filename: 'h5-ui/src/graph/layout.js' }]).read))
+      .rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
+  });
   it('does not hide application deletion behind a rename into docs', async () => {
     await expect(testReleaseIntent(context(), fixture([{ filename: 'docs/moved.ts', previous_filename: 'src/business.ts' }]).read)).rejects.toThrow('TEST_RELEASE_PLAN_UPDATE_REQUIRED');
   });
