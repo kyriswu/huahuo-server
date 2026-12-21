@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-graph-viewport-resume",
-  "baseRevision": "d0a6020188d2f6e36471b3e1b066e542a84cf5f6",
+  "id": "20261222-graph-pinch-focus",
+  "baseRevision": "ba26d3c7f0b7e6c41e4a18796a91b259df467edc",
   "services": [
     "h5"
   ],
@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 keyboard viewport subscription recovery only; no stored data or API changes."
+      "reason": "Graph H5 adaptive motion rendering and focus timing only; no stored data or API changes."
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph H5 renews the negotiated keyboard viewport subscription when returning from an original asset or becoming visible again, ignoring a pending response from an older subscription. H5 only.",
-    "steps": "Verify the actual successful test baseline and role images, run old/new viewport and return-to-page regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
+    "impact": "Graph H5 distinguishes sparse input from real rendering pressure, progressively reduces internal pixel density, keeps a soft-lit round-point fallback, and shortens focus and local enlargement flights. H5 only.",
+    "steps": "Verify the actual successful test baseline and role images, run rendering and gesture regressions and old/new viewport checks, pass build and Server CI, roll H5 only, and verify the public graph bundle and readiness.",
     "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"

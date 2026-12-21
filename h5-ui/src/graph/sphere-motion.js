@@ -7,6 +7,12 @@ function smooth(t) {
   return x*x*(3-2*x);
 }
 
+// 慢速触摸本身可能只产生十几次更新。只有绘制通道也持续繁忙才需要降画质。
+export function isSlowMotionFrame(interval, workload, density) {
+  const threshold = density > 1 ? 22 : 35;
+  return interval > threshold && interval < 250 && workload > threshold-6;
+}
+
 // GPU 首次绘制和后台恢复可能隔几百毫秒才有下一帧。单帧最多推进 50ms，
 // 恢复后以不超过正常速度的 1.2 倍逐渐追上，帧率正常时保持原时长。
 export function flightProgress(flight,time) {
@@ -57,7 +63,7 @@ export function flyTo(start, normal, fit, recenter = false) {
   const wide = Math.min(start.scale,1.04+.54*Math.max(0,1-angle));
   const push = angle < .35 ? .05 : .36;
   return {
-    duration:940+angle/Math.PI*890+lead*920, end,
+    duration:650+angle/Math.PI*600+lead*650, end,
     at(t) {
       const progress = clamp((t-lead)/(1-lead),0,1);
       const scale = lead ? mix(start.scale,wide,smooth(t/lead)) : start.scale;
@@ -91,7 +97,7 @@ export function enlarge(start, normal, scale) {
   const orientation = compose(fromTo(p,[0,0,1]),start.orientation);
   const end = {orientation,scale,weight:start.weight};
   return {
-    duration:430, end,
+    duration:360, end,
     at(t) {
       const v = smooth(t);
       return {orientation:interpolate(start.orientation,orientation,v),scale:mix(start.scale,scale,v),weight:start.weight};
