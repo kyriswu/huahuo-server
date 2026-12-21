@@ -20,6 +20,7 @@
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased;
 }
+#atlas.app-navigation { -webkit-touch-callout: none; }
 #atlas *, #atlas *::before, #atlas *::after { box-sizing: border-box; }
 #atlas[hidden], #atlas [hidden] { display: none !important; }
 #atlas button, #atlas input {
@@ -266,7 +267,7 @@
 #atlas .query { padding: 16px 12px 8px 16px; gap: 8px; }
 #atlas .query label { background: var(--raised); border-radius: var(--round); display: flex; gap: 12px; align-items: center; padding: 0 14px; flex: 1; min-width: 0; }
 #atlas .query .lens { color: var(--muted); transform: scale(.8); }
-#atlas input#query { width: 100%; height: 44px; outline: none; font-size: 16px; user-select: text; -webkit-user-select: text; }
+#atlas input#query { width: 100%; height: 44px; outline: none; font-size: 16px; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 #atlas input#query::placeholder { color: var(--muted); }
 #atlas #cancel { color: var(--highlight); }
 @media (prefers-reduced-motion: no-preference) {
