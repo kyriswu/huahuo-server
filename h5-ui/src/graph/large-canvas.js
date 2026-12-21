@@ -2,15 +2,17 @@ import { nodeEmphasis } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 import { loadLayout, saveLayout } from './layout-cache.js';
 import { detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
-import { arcPath, clamp, compose, fromTo, identity, interpolate, lens, matrix, pathDistance,
+import { arcPath, clamp, compose, fromTo, identity, lens, matrix, pathDistance,
   rotate, sphereLayout, surface, turn } from './sphere.js';
 import { createSky } from './sphere-gl.js';
 import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
+import { entrance, flyTo, focusScale, maxFocusScale, returnFlight, enlarge } from './sphere-motion.js';
+import { createLights } from './sphere-lights.js';
 
 const { Worker, URL, setTimeout, clearTimeout, performance } = globalThis;
 const minScale = .6, maxScale = 8;
-const focusDirection = surface(.065,.012);
 const home = turn(identity,-.16,-.28);
+const panorama = {orientation:home,scale:1,weight:0};
 
 // Prepare the first frame while the local canvas is still accepting gestures.
 export function prepareLayout(topology, ready, unavailable) {
@@ -44,7 +46,7 @@ export function prepareLayout(topology, ready, unavailable) {
   return ()=>{cancelled=true;worker?.terminate();};
 }
 
-export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, onLabels, onUnavailable } = {}) {
+export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, onLabels, onUnavailable } = {}) {
   const doc = canvas.ownerDocument;
   const gpu = doc.createElement('canvas');
   gpu.style.pointerEvents = 'none';
@@ -60,6 +62,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     return null;
   }
   canvas.before(gpu);
+  const lights = createLights(canvas);
   const stage = canvas.parentElement;
   stage.classList.add('sphere');
   const oldLabel = canvas.getAttribute('aria-label');
@@ -75,6 +78,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let restoredId = camera?.selectedId;
   let scale = camera?.large ? clamp(camera.scale,minScale,maxScale) : 1;
   let orientation = camera?.orientation ?? home;
+  let weight = 0, returnTo = camera?.returnTo ?? null;
+  let touching = false, visible = true;
   let motionTimer, moving = false, frame = null, animation = null;
   let data, stars, mapRadius, region, drawn = [], paths = [], tips = new Set();
   let labelStarts = new Map(), labelBoxes = [], labelIds = [], labelsDirty = true;
@@ -84,11 +89,12 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
 
   function schedule() {
-    if (!disposed && !doc.hidden && stars && width && height && frame === null) {
+    if (!disposed && visible && !doc.hidden && stars && width && height && frame === null) {
       frame = globalThis.requestAnimationFrame(draw);
     }
   }
   function motion() {
+    lights?.pause();
     moving = true;
     clearTimeout(motionTimer);
     motionTimer = setTimeout(() => { moving = false; schedule(); },200);
@@ -98,45 +104,79 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     events.zoom(Math.log(scale/minScale)/Math.log(maxScale/minScale)*100,Math.round(scale*100),show);
     schedule();
   }
-  function aim(i, target = scale, animate = true) {
-    const normal = rotate(stars[i].normal,matrix(orientation));
-    const next = compose(fromTo(normal, target < 2 ? focusDirection : [0,0,1]),orientation);
-    if (!animate || reduced?.matches) {
-      orientation = next;
-      scale = target;
-      animation = null;
-      scaleChanged();
-      return;
+  function* neighbors(id, minimumLevel) {
+    for (let i=data.offsets[id]; i<data.offsets[id+1]; i++) {
+      const edge = data.links[i]*2;
+      const other = ends[edge]===id ? ends[edge+1] : ends[edge];
+      if (!hidden.has(other) && data.levels[other]>=minimumLevel) yield stars[other];
     }
-    animation = { start:performance.now(), from:orientation, to:next, scale, target };
+  }
+  const visibleNeighbors = id => neighbors(id,region.background);
+  const zoomAt = r => detailZoom(count,width,2*centerY,1.25*r/mapRadius);
+  const shade = () => Math.max(weight,animation?.fade ?? 0);
+  const pose = () => ({orientation,scale,weight});
+  function applyPose(next) {
+    const changed = next.scale!==scale;
+    ({orientation,scale,weight} = next);
+    if (changed) scaleChanged();
+  }
+  function finishMotion() {
+    if (animation?.closing) {
+      selected = null;
+      region = null;
+      weight = 0;
+    } else if (animation?.landing) {
+      events.landing(false);
+      weight = 1;
+    }
+    animation = null;
+  }
+  function interrupt() {
+    lights?.pause();
+    if (!animation) return;
+    finishMotion();
+    schedule();
+  }
+  function animate(flight, flags) {
+    lights?.pause();
+    animation = {...flight, ...flags, start:null};
+    if (reduced?.matches) {
+      applyPose(flight.end);
+      finishMotion();
+    } else if (animation.landing) events.landing(true);
     schedule();
   }
   function advance(time) {
     if (!animation) return;
-    const { start, from, to, scale:initial, target } = animation;
-    const t = clamp((time-start)/430,0,1);
-    const ease = t*t*(3-2*t);
-    orientation = interpolate(from,to,ease);
-    scale = initial+(target-initial)*ease;
-    if (t === 1) animation = null;
-    if (target !== initial) scaleChanged();
-    schedule();
+    animation.start ??= time;
+    const t = clamp((time-animation.start)/animation.duration,0,1);
+    const next = t===1 ? animation.end : animation.at(t);
+    animation.fade = next.fade;
+    applyPose(next);
+    if (t===1) finishMotion();
+    else schedule();
   }
   function fit() {
-    animation = null;
-    scale = 1;
-    orientation = home;
-    scaleChanged();
+    returnTo = null;
+    animate(returnFlight(pose(),panorama),{closing:true});
+  }
+  function locate(id, recenter = false) {
+    // 连自动推近的上限都无法显示的远端，不应把镜头拉回更远处。
+    const minimumLevel = firstLevel(zoomAt(base*maxFocusScale));
+    const fitTarget = rotation => focusScale(rotation,neighbors(id,minimumLevel),{width,base,center:centerY,bottom:selectionBottom});
+    const flight = flyTo(pose(),stars[id].normal,recenter ? () => scale : fitTarget, recenter);
+    animate(flight,{landing:!recenter});
   }
   function setPositions(nextLayout) {
     if (disposed) return;
+    lights?.pause();
     data = nextLayout;
     const sphere = sphereLayout(topology,data,emphasis.bright);
     stars = sphere.stars;
     sky.setSurface(stars);
     mapRadius = sphere.radius;
     region = null;
-    if (selected !== null) aim(selected,scale,false);
+    if (animation?.landing) locate(selected);
     scaleChanged();
   }
   function resize() {
@@ -144,6 +184,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     const d = Math.min(3,globalThis.devicePixelRatio || 1);
     const center = stage.getBoundingClientRect().height/2;
     if (disposed || (width === box.width && height === box.height && density === d && centerY === center)) return;
+    lights?.pause();
     centerY = center;
     width = box.width;
     height = box.height;
@@ -157,10 +198,11 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     ctx.setTransform(d,0,0,d,0,0);
     gl.viewport(0,0,gpu.width,gpu.height);
     region = null;
+    if (animation?.landing) locate(selected);
     schedule();
   }
   function pinch(before,after,target) {
-    animation = null;
+    interrupt();
     const next = clamp(target,minScale,maxScale);
     function under(point, zoom) {
       return surface((point.x-width/2)/(base*zoom),(point.y-centerY)/(base*zoom));
@@ -187,7 +229,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
 
   // 旋转不改变层级与关联排序。高密度时只收敛最细的真实背景点。
   function updateRegion() {
-    const zoom = detailZoom(count,width,2*centerY,1.25*radius/mapRadius);
+    const zoom = zoomAt(radius);
     const level = firstLevel(zoom);
     const background = count <= 6000 ? 4 : Math.min(level,firstLevel(radius/mapRadius/3.5));
     if (region && region.level === level && region.background === background) {
@@ -263,21 +305,23 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       packed[j++] = s.grain;
       packed[j++] = s.degree/(s.degree+5);
       packed[j++] = nodeOpacity(s.id);
-      packed[j++] = s.id === selected ? 3 : tips.has(s.id) ? 2 : Number(s.hub);
+      packed[j++] = weight && s.id === selected ? 3 : weight && tips.has(s.id) ? 2 : Number(s.hub);
       packed[j++] = s.exposure;
     }
-    sky.draw(packed,drawn.length,{ width,height,centerY,radius,zoom:scale,density,selected,count:region.points.length,rotation:matrix(orientation) });
+    sky.draw(packed,drawn.length,{ width,height,centerY,radius,zoom:scale,density,focus:shade(),count:region.points.length,rotation:matrix(orientation) });
   }
   function paintEdges() {
     ctx.save();
     ctx.translate(width/2,centerY);
     ctx.lineJoin = 'round';
-    const background = selected === null ? 1-.35*clamp((scale-1)/3,0,1) : .43*(1-.79*clamp((scale-1)/2,0,1));
+    const dim = shade();
+    const background = (1-dim)*(1-.35*clamp((scale-1)/3,0,1)) + dim*.43*(1-.79*clamp((scale-1)/2,0,1));
     for (const { path, focus, alpha, depth, a, b, gradient } of paths) {
       if (focus) {
         ctx.strokeStyle = gradient;
         ctx.lineWidth = Math.max(.62,.78/density);
-        ctx.globalAlpha = .805*alpha*clamp(depth/.075,0,1);
+        // 与已点亮的端点同步，临近层级分界时仍能沿实线找到另一端。
+        ctx.globalAlpha = .805*weight*Math.max(.65,alpha)*clamp(depth/.075,0,1);
       } else {
         const p = stars[a], q = stars[b];
         const sunlight = Math.max(0, -.32*(p.px+q.px)-.385*(p.py+q.py));
@@ -304,7 +348,9 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
 
   function paintLabels(time) {
-    const near = clamp((scale-2.55)/.65,0,1);
+    // 自动定位停在 2.64 倍以内，继续手动放大时才展开关联标题。
+    const threshold = selected === null ? 2.55 : maxFocusScale;
+    const near = clamp((scale-threshold)/(3.2-threshold),0,1);
     labelBoxes = [];
     if (!near) {
       labelStarts.clear();
@@ -381,20 +427,24 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     radius = base*scale;
     updateRegion();
     // 仅标题渐显或元数据补齐时不重复投影和绘制三维纹理。
-    if (region.orientation !== orientation || region.radius !== radius) {
+    if (region.orientation !== orientation || region.radius !== radius || region.weight !== weight) {
       project();
       prepareEdges();
       labelsDirty = true;
-      if (selected !== null) {
+      if (selected !== null && !animation?.landing && !animation?.closing) {
         events.indicate(selectionGuide(stars[selected],width,selectionBottom,centerY));
       }
       paintStars();
       region.orientation = orientation;
       region.radius = radius;
+      region.weight = weight;
     }
     ctx.clearRect(0,0,width,height);
     paintEdges();
     paintLabels(time);
+    if (visible && !animation && !moving && !touching && selected===null && scale<=1.7 && !reduced?.matches) {
+      lights?.resume(drawn,visibleNeighbors,width,height,density);
+    }
     if (firstPaint) {
       firstPaint = false;
       if (import.meta.env.DEV) globalThis.console.info('Graph first GPU frame '+JSON.stringify({ count,edgeCount,ms:performance.now()-started }));
@@ -437,16 +487,16 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     get scale() { return scale; },
     dragThreshold:type => type === 'mouse' ? 4 : 8,
     hitNode, hitEdge, zoom, pinch,
-    press() { animation = null; },
+    press() { touching = true; interrupt(); },
+    idle() { touching = false; schedule(); },
     move(_,dx,dy) {
-      animation = null;
       orientation = turn(orientation,dx/radius,dy/radius);
       motion();
     },
     tap(point,edge) {
       if (point?.id === selected) return;
       if (point?.enlarge) {
-        aim(point.id,scale < 1.9 ? 3.5 : Math.min(maxScale,scale*2.35));
+        animate(enlarge(pose(),stars[point.id].normal,scale < 1.9 ? 3.5 : Math.min(maxScale,scale*2.35)));
       } else if (point || edge) {
         events.tap(point,edge);
       }
@@ -457,19 +507,38 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   observer.observe(stage);
   resize();
   const onVisibilityChange = () => {
-    if (doc.hidden && frame !== null) {
-      globalThis.cancelAnimationFrame(frame);
+    if (doc.hidden || !visible) {
+      lights?.pause();
+      if (frame !== null) globalThis.cancelAnimationFrame(frame);
       frame = null;
     } else {
       region = null;
       schedule();
     }
   };
+  const intersection = globalThis.IntersectionObserver && new globalThis.IntersectionObserver(([entry]) => {
+    if (visible===entry.isIntersecting) return;
+    visible = entry.isIntersecting;
+    onVisibilityChange();
+  });
+  intersection?.observe(stage);
+  function onMotionPreference() {
+    if (reduced.matches) {
+      lights?.pause();
+      if (animation) {
+        applyPose(animation.end);
+        finishMotion();
+      }
+    }
+    schedule();
+  }
+  reduced?.addEventListener?.('change',onMotionPreference);
   doc.addEventListener('visibilitychange',onVisibilityChange);
   const lost = event => { event.preventDefault(); onUnavailable?.(); };
   gpu.addEventListener('webglcontextlost',lost);
   events.stats({count,links:edgeCount});
   setPositions(layout);
+  if (intro && !reduced?.matches) animate(entrance(panorama));
   if (frame !== null) {
     globalThis.cancelAnimationFrame(frame);
     draw(performance.now());
@@ -477,29 +546,49 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   return {
     associationCount: id => hidden.size ? null : stars[id].degree,
     fit, resize, setPositions,
-    select(i,locate=false) {
+    select(i,force=false) {
+      const recenter = force && i===selected && !animation?.closing && !animation?.landing;
       if (i !== selected) {
         labelIds = [];
         labelStarts.clear();
         labelBoxes = [];
       }
-      selected = Number.isInteger(i) ? i : null;
-      if (selected !== null) selectionBottom = events.selectionTop();
-      animation = null;
+      if (!Number.isInteger(i)) {
+        if (selected!==null) {
+          animate(returnFlight(pose(),returnTo ?? panorama),{closing:true});
+          returnTo = null;
+        }
+        return;
+      }
+      selected = i;
+      selectionBottom = events.selectionTop();
       region = null;
-      if (selected !== null && (locate || restoredId !== ids[selected])) aim(selected);
+      if (!force && restoredId === ids[selected]) {
+        animation = null;
+        weight = 1;
+      } else {
+        returnTo ??= {...pose(),weight:0};
+        locate(selected,recenter);
+      }
       restoredId = null;
       schedule();
     },
-    snapshot() { return { large:true, selectedId:ids[selected], orientation:animation?.to ?? orientation, scale:animation?.target ?? scale }; },
+    snapshot() {
+      const target = animation?.end ?? pose();
+      return { large:true, selectedId:animation?.closing ? undefined : ids[selected],
+        orientation:target.orientation, scale:target.scale, returnTo };
+    },
     redraw:schedule,
-    remove(i) { hidden.add(i); region = null; schedule(); },
+    remove(i) { hidden.add(i); lights?.pause(); region = null; schedule(); },
     slider:value => zoom(minScale*Math.exp(value/100*Math.log(maxScale/minScale))),
     change:factor => zoom(scale*factor),
     destroy() {
       if (disposed) return;
       disposed = true;
       observer.disconnect();
+      intersection?.disconnect();
+      reduced?.removeEventListener?.('change',onMotionPreference);
+      lights?.destroy();
       unbind();
       doc.removeEventListener('visibilitychange',onVisibilityChange);
       gpu.removeEventListener('webglcontextlost',lost);

@@ -4,12 +4,19 @@
       <button id="back" aria-label="返回"><i class="arrow"></i></button>
       <button id="all" aria-label="返回概览" hidden>概览</button>
       <button id="simulation" hidden>本地模拟</button>
-      <h1>知识图谱</h1>
+      <h1>
+        <span id="title">知识图谱</span>
+        <button id="info" aria-label="知识图谱，查看全图统计" aria-expanded="false" aria-controls="stats" hidden>
+          <span>知识图谱</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.7v.15"/></svg>
+        </button>
+      </h1>
       <button id="search" aria-label="搜索资产" hidden><i class="lens"></i></button>
-    </div>
-    <div class="summary" hidden>
-      <span id="scope"></span><span id="stats"></span><span id="partial" hidden>局部</span>
-      <button id="more" hidden></button>
+      <section id="stats" aria-label="图谱统计" hidden>
+        <div><i aria-hidden="true"></i>资产<strong id="asset-count"></strong></div>
+        <div><i class="link" aria-hidden="true"></i>关联<strong id="link-count"></strong></div>
+        <div id="partial" hidden>当前局部<button id="more" hidden>下一页</button></div>
+      </section>
     </div>
   </header>
   <section id="stage" aria-label="资产关系图">

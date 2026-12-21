@@ -19,8 +19,12 @@ export function fromTo([a,b,c], [x,y,z]) {
 }
 
 export function interpolate(q, target, t) {
-  const sign = q.reduce((sum, v, i) => sum + v * target[i], 0) < 0 ? -1 : 1;
-  return unit(q.map((v, i) => v + (sign * target[i] - v) * t));
+  const dot = q.reduce((sum, v, i) => sum + v * target[i], 0);
+  const sign = dot < 0 ? -1 : 1;
+  const angle = Math.acos(Math.min(1,Math.abs(dot)));
+  if (angle < .0001) return unit(q.map((v,i) => v + (sign * target[i] - v) * t));
+  const a = Math.sin((1-t)*angle), b = sign*Math.sin(t*angle);
+  return unit(q.map((v,i) => a*v + b*target[i]));
 }
 
 export function turn(q, dx, dy) {

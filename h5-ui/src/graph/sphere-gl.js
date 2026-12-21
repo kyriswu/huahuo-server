@@ -156,11 +156,11 @@ void main(){
   power *= mix(1.,.61-.22*closeup+.18*(grain-.5),quiet);
   flare *= 1.-quiet;
   if(kind >= 2.){
-    float face = smoothstep(0.,.075,z);
+    float face = focus*smoothstep(0.,.075,z);
     core = mix(core,(kind == 3. ? 5.35 : 2.08)+.6*closeup,face);
     flare = face*(kind == 3. ? 1.52-.17*quiet : .57-.09*quiet);
-    soft = .32+quiet*.31;
-    warmth = face;
+    soft = mix(soft,.32+quiet*.31,face);
+    warmth = mix(warmth,1.,face);
     power = mix(power,1.,face);
   }
   extent = core + max(1.5, 2.45*core + 25.*flare*flare + 10.*glint);
@@ -227,7 +227,7 @@ export function createSky(gl) {
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE,gl.ONE);
 
-  function draw(packed, length, { width, height, centerY, radius, zoom, density, selected, count, rotation }) {
+  function draw(packed, length, { width, height, centerY, radius, zoom, density, focus, count, rotation }) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     const spread = clampSpread(count, radius);
     function use(p) {
@@ -235,7 +235,7 @@ export function createSky(gl) {
       gl.uniform2f(gl.getUniformLocation(p,'viewport'),width,height);
       gl.uniform1f(gl.getUniformLocation(p,'centerY'),centerY);
       gl.uniform1f(gl.getUniformLocation(p,'radius'),radius);
-      gl.uniform1f(gl.getUniformLocation(p,'focus'),selected === null ? 0 : 1);
+      gl.uniform1f(gl.getUniformLocation(p,'focus'),focus);
     }
     use(disc);
     // 行序旋转矩阵按列上传得到其逆，光源固定，纹理随节点旋转。
