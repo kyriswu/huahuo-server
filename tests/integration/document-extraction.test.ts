@@ -593,7 +593,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await rag.close();await indexJobs.close();await chatJobs.close();await fileJobs.close();await s.close();
   }
  },60_000);
- it('Manticore or legacy parsing wakes a submitted Agent turn once, even across an expired access token and draining Pod',async()=>{
+ it('Manticore or legacy parsing wakes a submitted Agent turn once, even across logout and a draining Pod',async()=>{
   const s=await setup('async','success',false,true,{
    PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
    PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
@@ -610,6 +610,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     agentReply:new AgentReplyJobs(s.workerPool,'http://127.0.0.1:44155')});
   const originalFetch=globalThis.fetch;
   let dispatches=0,modelCalls=0;
+  let completedDispatch='';
   const threadId=randomUUID(),runId=randomUUID(),prompt='Find the two original observations';
   const headers=fixtureScopeHeaders(s.bearer);
   const upload=async(name:string,text:string)=>{
@@ -652,7 +653,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     finally {await schedulerPool.end();}
     expect((await outbox()).rowCount).toBe(1);
 
-    await root.query("UPDATE user_sessions SET access_expires_at=now()-interval '1 minute' WHERE id=$1",[s.scope.sessionId]);
+    await root.query("UPDATE user_sessions SET revoked_at=now(),access_expires_at=now()-interval '1 minute' WHERE id=$1",[s.scope.sessionId]);
     routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(request,init)=>{
       const wire=new Request(request,init);
       if(new URL(wire.url).pathname!=='/api/chat/agent-turns/dispatch')return originalFetch(wire);
@@ -668,10 +669,17 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
       const claim={threadId,runId,dispatchId,request:{prompt,attachments:input.attachments}};
       const claims=await Promise.all([post('agent-turns/claim',claim),post('agent-turns/claim',claim)]);
       expect(claims.map(response=>response.statusCode).sort()).toEqual([200,409]);
+      completedDispatch=dispatchId;
       const capability={'x-huahuo-chat-run-id':runId,'x-huahuo-chat-execution':dispatchId};
       const read={threadId,messageId:runId,resourceId:first};
       expect((await post('attachments/read',read)).statusCode).toBe(401);
       expect((await post('attachments/read',read,{...capability,'x-huahuo-chat-execution':randomUUID()})).statusCode).toBe(401);
+      // The Agent re-reads committed attachments using the exact dispatch. It may
+      // not create another run or access another thread with this capability.
+      const refs={action:'commit',threadId,messageId:runId,attachments:input.attachments};
+      expect((await post('attachments/refs',refs,capability)).statusCode).toBe(200);
+      expect((await post('attachments/read',{...read,threadId:randomUUID()},capability)).statusCode).toBe(401);
+      expect((await post('agent-turns/submit',input,capability)).statusCode).toBe(401);
       const material=await post('attachments/read',read,capability);
       expect(material.statusCode,material.body).toBe(200);
       expect(material.json().data.text).toContain('Zirconium');
@@ -687,9 +695,11 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(await s.task(runId)).toMatchObject({state:'succeeded',external_state:'none'});
     expect(modelCalls).toBe(1);
     expect(dispatches).toBe(2);
+    expect((await post('attachments/read',{threadId,messageId:runId,resourceId:first},
+      {'x-huahuo-chat-run-id':runId,'x-huahuo-chat-execution':completedDispatch})).statusCode).toBe(401);
     expect(await engine.claim(runId,randomUUID(),'generation')).toBeNull();
     expect((await root.query('SELECT agent_inflight FROM chat_conversations WHERE id=$1',[threadId])).rows[0].agent_inflight).toBeNull();
-    await root.query("UPDATE user_sessions SET access_expires_at=now()+interval '15 minutes' WHERE id=$1",[s.scope.sessionId]);
+    await root.query("UPDATE user_sessions SET revoked_at=NULL,access_expires_at=now()+interval '15 minutes' WHERE id=$1",[s.scope.sessionId]);
     expect(await turns.submit(s.scope,input)).toMatchObject({state:'succeeded',runId});
     expect((await post('agent-turns/claim',{threadId,runId})).statusCode).toBe(409);
     expect((await root.query('SELECT count(*)::int AS count FROM tasks WHERE user_id=$1 AND kind=$2',[s.scope.userId,kinds[0].kind])).rows[0].count).toBe(2);
@@ -1440,9 +1450,9 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(rows).toEqual([{task_id:created.jobId}]);
   } finally { await fixture.close(); }
  });
- it.each(['success','blank-file','pending','expired-queued','expired-callback','expired-running','expired-cancel-callback','expired-cancel-timeout','expired-before-save','expired-before-job-id'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
-  const pending = state !== 'success' && state !== 'blank-file';
-  const s=await setup('async',pending ? 'pending' : state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
+ it.each(['success','logout','blank-file','pending','suspended-queued','suspended-callback','suspended-running','suspended-cancel-callback','suspended-cancel-timeout','suspended-before-save','suspended-before-job-id'] as const)('chat PDF settles the parser receipt and preserves the attachment (%s)', async state => {
+  const pending = state !== 'success' && state !== 'blank-file' && state !== 'logout';
+  const s=await setup('async',pending ? 'pending' : state==='logout'?'success':state,false,false,{HUAHUO_AGENT_BASE_URL:baseUrl});
   autoCallback=!pending;
   const workerConfig=mockOssUploadConfig(s.workerConfig);
   const chat=new ChatJobs(s.workerPool,new StorageService(s.workerPool,workerConfig,s.storage));
@@ -1463,14 +1473,14 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const sent=await post(path,{input:{type:'file',resourceId}});
    expect(sent.statusCode,sent.body).toBe(202);
    const id=sent.json().data.runId;
-   if (state === 'expired-before-job-id') {
+   if (state === 'suspended-before-job-id') {
     scenario='accepted-without-reply';
     const attempt=await s.attempt(id);
     await expect(engine.execute(attempt)).rejects.toMatchObject({code:'DOCUMENT_PARSER_EXECUTION_UNKNOWN'});
     expect(decodeDocumentReference((await s.task(id)).external_reference)).toMatchObject({phase:'intent'});
-    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
-    await engine.fail(attempt,'AUTH_SESSION_EXPIRED',false);
-    expect(decodeDocumentReference((await s.task(id)).external_reference)).toMatchObject({phase:'intent',stopError:'AUTH_SESSION_EXPIRED'});
+    await root.query("UPDATE users SET status='suspended' WHERE id=$1",[s.scope.userId]);
+    await engine.fail(attempt,'CHAT_ACCOUNT_UNAVAILABLE',false);
+    expect(decodeDocumentReference((await s.task(id)).external_reference)).toMatchObject({phase:'intent',stopError:'CHAT_ACCOUNT_UNAVAILABLE'});
     expect(await pendingDelay(id)).toBeGreaterThan(60_000);
     expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
     const [jobId,job]=[...remoteJobs][0]!;
@@ -1478,18 +1488,18 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect((await root.query('SELECT terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows)
      .toEqual([{terminal_state:'completed',result:null}]);
     await engine.execute(await s.attempt(id));
-    expect(await s.task(id)).toMatchObject({state:'failed',external_state:'none',error_code:'AUTH_SESSION_EXPIRED'});
+    expect(await s.task(id)).toMatchObject({state:'failed',external_state:'none',error_code:'CHAT_ACCOUNT_UNAVAILABLE'});
     expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
     expect(postCount).toBe(1);
     expect(deleteCount).toBe(0);
     expect(chatInputs).toEqual([]);
     return;
    }
-   if (state.startsWith('expired-')) {
+   if (state.startsWith('suspended-')) {
     await root.query("UPDATE processing_nodes SET config=jsonb_set(config,'{concurrency}','2') WHERE id=$1",[s.nodeId]);
     const first = (await s.start()).jobId;
     await s.run(await s.attempt(first));
-    const second = state === 'expired-queued' ? (await s.start()).jobId : undefined;
+    const second = state === 'suspended-queued' ? (await s.start()).jobId : undefined;
     if (second) await s.run(await s.attempt(second));
     await engine.execute(await s.attempt(id));
     const queued = await s.task(id);
@@ -1498,33 +1508,33 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(request.phase).toBe(second ? 'bound' : 'job');
     const job = request.jobId ? remoteJobs.get(request.jobId)! : undefined;
     const next = await Promise.all([s.start(),s.start()]);
-    if (state === 'expired-queued') {
+    if (state === 'suspended-queued') {
      for (let delivery=0;delivery<100;delivery++) {
       await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
       await engine.execute(await s.attempt(id));
      }
      expect(storageReads.mock.calls.filter(([key])=>key===resourceId)).toHaveLength(0);
     }
-    const revokeSession = async () => { await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]); };
-    if (state === 'expired-before-save') {
-     hold=false;
-     onGet=async()=>{onGet=undefined;await revokeSession();};
-    } else await revokeSession();
     await s.completeRemote(first);
     if (second) await s.completeRemote(second);
-    if (state === 'expired-callback') await deliverCallback!(job!.callbackUrl,request.jobId!,job!.response);
-    const cancelResponseLost = state === 'expired-cancel-callback' || state === 'expired-cancel-timeout';
+    const suspendAccount = async () => { await root.query("UPDATE users SET status='suspended' WHERE id=$1",[s.scope.userId]); };
+    if (state === 'suspended-before-save') {
+     hold=false;
+     onGet=async()=>{onGet=undefined;await suspendAccount();};
+    } else await suspendAccount();
+    if (state === 'suspended-callback') await deliverCallback!(job!.callbackUrl,request.jobId!,job!.response);
+    const cancelResponseLost = state === 'suspended-cancel-callback' || state === 'suspended-cancel-timeout';
     if (cancelResponseLost) scenario = 'cancel-error';
     await root.query('UPDATE tasks SET available_at=now() WHERE id=$1',[id]);
-    if (state === 'expired-before-save') await s.run(await s.attempt(id),engine);
+    if (state === 'suspended-before-save') await s.run(await s.attempt(id),engine);
     else await engine.execute(await s.attempt(id));
     if (cancelResponseLost) {
      const waiting = await s.task(id);
      expect(waiting.state).toBe('waiting_external');
-     expect(decodeDocumentReference(waiting.external_reference)).toMatchObject({phase:'cancelling',stopError:'AUTH_SESSION_EXPIRED'});
+     expect(decodeDocumentReference(waiting.external_reference)).toMatchObject({phase:'cancelling',stopError:'CHAT_ACCOUNT_UNAVAILABLE'});
      expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
-     await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[s.scope.sessionId]);
-     if (state === 'expired-cancel-callback') {
+     await root.query("UPDATE users SET status='active' WHERE id=$1",[s.scope.userId]);
+     if (state === 'suspended-cancel-callback') {
       await deliverCallback!(job!.callbackUrl,request.jobId!,job!.response);
       expect((await root.query('SELECT terminal_state,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows)
        .toEqual([{terminal_state:'completed',result:null}]);
@@ -1534,18 +1544,19 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      }
      await engine.execute(await s.attempt(id));
     }
-    expect(await s.task(id)).toMatchObject({state:'failed',external_state:'none',error_code:'AUTH_SESSION_EXPIRED'});
+    expect(await s.task(id)).toMatchObject({state:'failed',external_state:'none',error_code:'CHAT_ACCOUNT_UNAVAILABLE'});
     expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[request.requestId])).rows).toEqual([{settled:true}]);
     expect(await redis.zcard(s.nodePrefix+':waiting')).toBe(0);
     expect(await redis.zcard(s.nodePrefix+':active')).toBe(0);
-    expect(deleteCount).toBe(cancelResponseLost || state === 'expired-running' ? 1 : 0);
+    expect(deleteCount).toBe(cancelResponseLost || state === 'suspended-running' ? 1 : 0);
     if (job) {
      expect((await root.query('SELECT consumed,result FROM document_parse_callbacks WHERE task_id=$1',[id])).rows).toEqual([{consumed:true,result:null}]);
      await deliverCallback!(job.callbackUrl,request.jobId!,job.response);
-     expect(await s.task(id)).toMatchObject({state:'failed',error_code:'AUTH_SESSION_EXPIRED'});
+     expect(await s.task(id)).toMatchObject({state:'failed',error_code:'CHAT_ACCOUNT_UNAVAILABLE'});
     }
     expect(chatInputs).toEqual([]);
     expect((await root.query('SELECT material_text FROM chat_turns WHERE run_id=$1',[id])).rows).toEqual([{material_text:null}]);
+    await root.query("UPDATE users SET status='active' WHERE id=$1",[s.scope.userId]);
     for (const {jobId} of next) {
      await s.run(await s.attempt(jobId));
      expect(await s.task(jobId)).toMatchObject({external_state:'submitted'});
@@ -1568,16 +1579,18 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(chatInputs).toEqual([]);
     return;
    }
+   if(state==='logout')await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[s.scope.sessionId]);
    await s.run(await s.attempt(id),engine);
+   if(state==='logout')await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[s.scope.sessionId]);
    expect(errors).toEqual([]);
    const task=await s.task(id);
    expect(task,JSON.stringify({state:task.state,code:task.error_code})).toMatchObject(
-    state==='success'?{state:'succeeded'}:{state:'failed',error_code:'CHAT_FILE_UNREADABLE'});
+    state==='success'||state==='logout'?{state:'succeeded'}:{state:'failed',error_code:'CHAT_FILE_UNREADABLE'});
    expect((await root.query('SELECT consumed FROM document_parse_callbacks WHERE task_id=$1',[id])).rows[0]?.consumed).toBe(true);
    expect((await root.query('SELECT count(*) FROM resource_refs WHERE resource_id=$1',[resourceId])).rows[0].count).toBe('1');
    expect(postCount).toBe(1);
    expect(storageReads.mock.calls.filter(([key,range])=>key===resourceId&&range)).toHaveLength(1);
-   if(state==='success'){
+   if(state==='success'||state==='logout'){
     expect(chatInputs[0]).toContain('Native body');
     expect(chatInputs[0]).not.toContain('KBIMAGE');
     const follow=await post(path,{input:{type:'text',text:'表里的金额是多少？'}});
@@ -1772,10 +1785,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await root.query('SELECT initial_outline_pending FROM content_assets WHERE content_asset_id=$1',[assetId])).rows[0])
     .toEqual({initial_outline_pending:false});
    if(mode==='revoked'){
-    expect(result).toMatchObject({code:'AUTH_SESSION_EXPIRED'});
-    expect(calls).toHaveLength(0);
-    expect(await graphReceipts()).toHaveLength(0);
-    return;
+    expect((await detail()).statusCode).toBe(401);
+    await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[s.scope.sessionId]);
    }
    const data=(await detail()).json().data;
    const raw=data.content.text;
@@ -2129,6 +2140,119 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(errors).toEqual([]);
    }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
+ },25_000);
+ it('releases idle physical members while the original job is unreachable and provisions replacement capacity for new demand',async()=>{
+  const origins=Array.from({length:3},(_,index)=>`http://docling-cpu-${index}.docling-cpu-headless.ns-applications.svc.cluster.local:8000`);
+  let clock=Date.now(),desired:AckNodePoolSize=3,actual:AckNodePoolSize=3;
+  let members=origins.map((origin,index)=>({origin,instanceId:'i-original'+index,nodeName:'node-'+index,
+   podUid:randomUUID(),createdAt:clock-600_000}));
+  const original=[...members],ready=new Set(origins);
+  const resizes:AckNodePoolSize[]=[],removals:string[][]=[];
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(!origins.includes(url.origin))return fetchLocal(input,init);
+   const member=members.find(entry=>entry.origin===url.origin);
+   if(!member||!ready.has(url.origin))throw new TypeError('Fixture node unreachable');
+   if(url.pathname==='/ready')return Response.json({pod_uid:member.podUid,node_name:member.nodeName});
+   expect(new Headers(init?.headers).get('X-Docling-Pod-UID')).toBe(member.podUid);
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  const s=await setup('async','pending',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origins.join(','),
+   PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY:'1',
+  });
+  const readObject=localArtifactReader(s);
+  const ack=s.workerConfig.processingNodes.documentAck!;
+  const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+  let listUnavailable=false;
+  const cloud={
+   describe:async()=>({state:'active',desiredSize:desired,totalNodes:actual}),
+   listNodes:async()=>{if(listUnavailable)throw new Error('ACK list interrupted');return members;},
+   setDesiredSize:async(size:AckNodePoolSize)=>{resizes.push(size);desired=size;},
+   removeNodes:async(ids:string[])=>{
+    removals.push(ids);
+    expect((await store.read()).documentRemoval?.map(target=>target.instanceId)).toEqual(ids);
+    expect(store.readyEndpoints(await store.read())).toEqual([]);
+    desired=(actual-ids.length) as AckNodePoolSize;
+   },
+  };
+  const deps={documentAckNodePool:cloud,ackNow:()=>clock};
+  const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!;
+  const create=ownedAckCsv(s);
+  const assignment=async(taskId:string)=>(await root.query('SELECT snapshot,settled,settled_at FROM processing_node_assignments WHERE request_id LIKE $1',
+   [taskId+':parse:%'])).rows[0];
+  try{
+   await coordinator.collect();
+   listUnavailable=true;
+   await coordinator.collect();
+   expect(store.readyEndpoints(await store.read()).map(endpoint=>endpoint.binding?.instanceId)).toEqual(original.map(node=>node.instanceId));
+   listUnavailable=false;
+   const tasks=[];
+   for(const node of original){
+    const {jobId}=await create();
+    tasks.push(jobId);
+    await s.runDue(jobId);
+    expect(await assignment(jobId)).toMatchObject({settled:false,snapshot:{ackBinding:{instanceId:node.instanceId,nodeName:node.nodeName,podUid:node.podUid}}});
+   }
+   ready.delete(origins[0]!);
+   await s.completeRemote(tasks[1]!);
+   await s.completeRemote(tasks[2]!);
+   expect(await store.counts()).toEqual({active:1,queued:0});
+   const firstSettled=(await assignment(tasks[1]!))!.settled_at.getTime();
+   const lastSettled=(await assignment(tasks[2]!))!.settled_at.getTime();
+   clock=firstSettled+99_999;
+   await coordinator.collect();
+   expect(removals).toEqual([]);
+   clock=lastSettled+100_001;
+   await coordinator.collect();
+   expect(removals).toEqual([[original[1]!.instanceId,original[2]!.instanceId]]);
+   expect((await assignment(tasks[0]!))?.settled).toBe(false);
+
+   // Demand during the cloud operation cannot be assigned to either draining instance.
+   const {jobId:next}=await create();
+   await s.runDue(next);
+   expect(await assignment(next)).toBeUndefined();
+   expect((await s.task(next)).state).toBe('waiting_external');
+   await createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!.collect();
+   expect(resizes).toEqual([]);
+   members=[original[0]!];
+   actual=1;
+   await coordinator.collect();
+   expect(resizes).toEqual([2]);
+   expect((await store.read()).documentRemoval).toBeUndefined();
+
+   // The original pool is older than its startup budget. The newly allocated
+   // member still receives a full readiness window based on its ECS creation.
+   clock+=ack.startupSeconds*1000;
+   const replacement={...original[1]!,instanceId:'i-replacement',nodeName:'node-replacement',podUid:randomUUID(),createdAt:clock};
+   ready.delete(replacement.origin);
+   members.push(replacement);
+   actual=2;
+   await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,readyAt:null});
+   clock+=1000;
+   ready.add(replacement.origin);
+   await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,maxConcurrency:1});
+   await s.runDue(next);
+   expect(await assignment(next)).toMatchObject({settled:false,snapshot:{ackBinding:{instanceId:'i-replacement',podUid:replacement.podUid}}});
+   await s.completeRemote(next);
+   expect((await assignment(tasks[0]!))?.settled).toBe(false);
+   await s.completeRemote(tasks[0]!);
+   expect(await store.counts()).toEqual({active:0,queued:0});
+   await coordinator.collect();
+   clock+=150_001;
+   await coordinator.collect();
+   expect(resizes).toEqual([2,0]);
+   actual=0;members=[];
+   await coordinator.collect();
+   expect((await store.read()).startedAt).toBeNull();
+  }finally{readObject.mockRestore();routing.mockRestore();await s.close();}
  },25_000);
  it('expands a single pool across five StatefulSet Pod addresses and keeps the original job owner',async()=>{
   const origins=Array.from({length:5},(_,index)=>

@@ -166,15 +166,23 @@ App 源码 `535fcb2` 的文件导入会先提交原件引用和空正文。后�
 
 首次转写成功后发布正文。开启自动声纹且需要匹配时，待整轮匹配结算（60 秒预算，包含排队和重试）再发布逐字稿与已确认姓名。未命中的说话人保留原编号。启用资产索引时，符合长度上限的新正文会与索引任务一起提交，索引发布后即可搜索。首次转写和校对都使用资产 `raw` 的对应版本，任务由 Worker 异步处理。 [接口定义](../src/modules/funasr/transcript-routes.ts) · [存储与读取](../src/modules/funasr/transcript-data.ts)
 
+## 资产列表与分页
+
+`GET /api/v1/content-assets` 按当前账号的资产创建时间倒序读取，每页 20 条。相同时间按资产 ID 倒序，处理状态、正文和纲要的修改不会改变时间位置。游标保留 PostgreSQL 创建时间的微秒精度并绑定账号与筛选条件。首屏不传游标，续页原样传 `nextCursor`。旧的更新时间游标或不匹配游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`，从首屏重新查询。
+
+列表先从时间索引取最多 21 个候选 ID，再批量补充前 20 张卡片的摘要、标签、媒体与进度，最后一个候选用于判断续页。普通列表复用 `content_assets_graph_recent`。迁移 0072 增加 `content_assets_kind_recent`，以账号和类型定位时间有序的区段。多选类型时合并各类型最多 21 个候选，避免为获取少量稀有类型的资产扫描整段其他类型数据。
+
+对已知资产可重复传入 `contentAssetId`（1 至 20 个 UUID）读取最新卡片。支持同样的筛选条件，未找到、已删除或不在当前账号及筛选范围的 ID 不返回，`nextCursor` 固定为 null。与 `cursor` 同传或传入无效数量和格式返回 400 `BAD_REQUEST`。客户端可用于收到变化提示、详情编辑和断线后的处理状态核对。
+
 ## 资产列表关键字搜索
 
-`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。原有 `name` 仍限于标题和原文件名，保留旧游标。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
+`GET /api/v1/content-assets?keyword=活动复盘` 查询当前账号的有效资产。搜索只需传 `keyword`。`name` 限于标题和原文件名。同传两个参数返回 400 `BAD_REQUEST`。不搜索时省略该参数。参数最多 100 个字符，首尾空白会被忽略，空串、纯空白和含空字符的值返回 400 `BAD_REQUEST`。
 
 标题、原文件名、当前正文（`raw` 保存的 Markdown 全文）或关联标签的显示名称任一处包含搜索词即可命中。匹配不区分大小写，`%` 和 `_` 按字面处理。多处命中只返回一条资产。纲要和深度洞察不参与匹配，查询不依赖向量索引。
 
-可叠加 `assetKind` 和 `bindingId`。先筛选再按更新时间倒序分页，仍返回原有的列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
+可叠加 `assetKind` 和 `bindingId`。先筛选再按创建时间倒序分页，返回列表卡片和正文开头预览。切换搜索词或其他条件时从首页重新查询，复用不匹配的游标返回 400 `CONTENT_ASSET_CURSOR_INVALID`。
 
-已核对 App 的 `cd_content_asset_repository.dart`，当前列表请求仅发送游标、类型和录音卡绑定 ID。接入搜索时增加 `keyword` 即可。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
+App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类型和录音卡绑定 ID，通过 `readCards` 按 ID 批量读取卡片，通过独立搜索方法发送 `keyword`。[列表与标签回归](../tests/integration/content-asset-pagination.test.ts) · [原文件名回归](../tests/integration/document-extraction.test.ts)
 
 ## 资产分类
 

@@ -10,7 +10,7 @@ const document = { markdown: Type.String({ minLength: 1, maxLength: 200000 }),
 const receipt = { version: Type.Integer({ minimum: 1 }), updatedAt: Type.String({ format: 'date-time' }) };
 const read = Type.Object({ dimension }, Strict);
 const save = Type.Object({ dimension, ...document }, Strict);
-const config = { internalApi: { auth: 'trusted-scope' } } as const;
+const config = { internalApi: { auth: 'trusted-scope', chatExecution: true } } as const;
 const querystring = Type.Object({}, Strict);
 
 export function registerDigitalTwinRoutes(app: FastifyInstance, service: Pick<DigitalTwin, 'read' | 'save'>) {

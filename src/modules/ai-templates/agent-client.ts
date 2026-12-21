@@ -6,6 +6,16 @@ import { MaxOutputChars } from './model.js';
 type AgentInput = { prompt: string; text: string; stream: boolean };
 type AgentEvent = { type: 'delta' | 'result'; text: string };
 type AuthMethod = 'bearer' | 'cookie';
+// For admitted template jobs only, after the executor verifies the lease, owner and source.
+// The internal Agent protocol requires a UUID for correlation. Older tasks (and persisted
+// insights) have no login metadata. The task UUID cannot authorize an interactive request.
+export function templateTaskOrigin(task: {id:string; user_id:string | null; trace_id:string},
+  origin?: Pick<Partial<Scope>, 'sessionId' | 'authMethod'>) {
+  if (!task.user_id) throw new DomainError(409, 'AI_TEMPLATE_SOURCE_CHANGED');
+  return {userId:task.user_id,traceId:task.trace_id,sessionId:origin?.sessionId || task.id,
+    authMethod:origin?.authMethod === 'cookie' ? 'cookie' as const : 'bearer' as const};
+}
+
 const maxFrameBytes = MaxOutputChars * 6 + 512;
 
 const badResponse = () => new DomainError(502, 'AI_TEMPLATE_AGENT_RESPONSE_INVALID');

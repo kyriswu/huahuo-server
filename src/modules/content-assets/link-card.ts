@@ -19,7 +19,7 @@ export async function readLinkCards(tx: pg.PoolClient, userId: string, assetIds:
  const cards = new Map<string, { linkPlatform?: string; subtitle?: string }>();
  if (!assetIds.length) return cards;
  // The outline input captures the extracted title in the import transaction, before the asset can be renamed.
- const { rows } = await tx.query<{content_asset_id: string; platform: string | null; source_title: unknown}>(`
+ const { rows } = await tx.query<{content_asset_id: string; platform: string | null; source_title: unknown}>({name:'link_cards_by_asset',text:`
   SELECT DISTINCT ON (j.content_asset_id) j.content_asset_id,j.source_platform AS platform,
     CASE WHEN i.body IS JSON OBJECT THEN i.body::json->'title' END AS source_title
   FROM content_jobs j
@@ -28,7 +28,7 @@ export async function readLinkCards(tx: pg.PoolClient, userId: string, assetIds:
   LEFT JOIN tasks o ON o.id=j.outline_task_id AND o.user_id=t.user_id AND o.workspace_id IS NULL AND o.kind=$4
   LEFT JOIN task_inputs i ON i.id=o.input_id AND i.user_id=o.user_id AND i.workspace_id IS NULL
   WHERE j.content_asset_id=ANY($1::uuid[]) AND j.operation='import' AND t.state='succeeded'
-  ORDER BY j.content_asset_id,t.created_at DESC,t.id DESC`, [assetIds, userId, linkExtractionKind, linkOutlineKind]);
+  ORDER BY j.content_asset_id,t.created_at DESC,t.id DESC`, values:[assetIds, userId, linkExtractionKind, linkOutlineKind]});
  for (const card of rows) {
   const title = typeof card.source_title === 'string' ? card.source_title.trim() : '';
   // These adapters supply a generic title when the source has neither a title nor a description.

@@ -1,22 +1,42 @@
 {
   "version": 1,
-  "id": "20261221-h5-graph-night-overview",
-  "baseRevision": "0db13dcc2a8a95526b0dcf960aa9ce7ac7737d40",
+  "id": "20261221-home-created-order",
+  "baseRevision": "6cd1473b8213fdbbdb59a4f5adbaff32ec56adc6",
   "services": [
-    "h5"
+    "api-server",
+    "worker",
+    "scheduler",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0073_content_asset_kind_recent.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": ""
-    }
+      "reason": "新增普通索引，不修改存量资产业务行。"
+    },
+    "preflightSql": "scripts/release/changes/20261221-home-created-order/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "APP_EVENTS_MAX_CONNECTIONS",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -25,15 +45,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": true,
-    "tasks": true,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "H5 知识图谱全景的圆形显示投影、密度自适应微点、重点暖色亮度和选中面板。现有关联数据、分层选边及 API 契约保持兼容。显示坐标缓存兼容已有记录。无新增 SQL、配置或依赖。",
-    "steps": "从最近一次成功的测试发布基准构建候选，执行现有配置与迁移账本门禁，仅滚动更新 H5，核对各角色已验收镜像及 API / H5 公网入口。使用本地模拟资产验证全景、选中、缩放、拖动与长标题。",
-    "recovery": "失败时核对 H5 Deployment、已验收镜像和宿主回执；公网验收异常优先核对本次回执并恢复验证。无新增数据库迁移或回填。"
+    "mode": "maintenance",
+    "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。洞察首次生成与重试统一由 Worker 执行。新增类型索引涉及四个数据库角色。入口需覆盖并透传访问凭据 JTI，鉴权子请求需提供原方法和 URI。",
+    "steps": "确认目标账本已达 0072、旧洞察任务全部结算及入口已经覆盖并透传 JTI。暂停 API、Worker、Scheduler、Admin 并复查前置条件，执行 0073，验证索引和客户端业务，再恢复四个后端角色。App 同步使用新版契约。",
+    "recovery": "写库前失败保留或恢复原角色。迁移后根据实际账本和镜像完成候选恢复，保留已受理任务及原数据。"
   },
   "smoke": "health"
 }

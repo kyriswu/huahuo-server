@@ -223,7 +223,7 @@ it('freezes complete submissions, deduplicates by key and promotes only the newe
   }
 }, 25000);
 
-it('submits the seven-question branch and renews an expired session without losing its frozen answers', async () => {
+it('finishes the frozen seven-question analysis after logout and exposes it on another device', async () => {
   const user = await account(), device = await account(user.scope.userId);
   const answers = ['新手','家居','设计','家装','设计书籍','设计实习','室内设计'];
   await publish(4);
@@ -233,17 +233,14 @@ it('submits the seven-question branch and renews an expired session without losi
       answers: expected.no_business.map(({ id }, i) => ({ questionId: id, answer: answers[i] })) })).json().data.taskId;
     const url = '/api/v1/tasks/' + task;
     await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [user.scope.sessionId]);
-    await deliver(task, 'failed');
-    expect(calls).toHaveLength(count);
-    expect((await device.get(url)).json().data.task.error).toMatchObject({ code: 'AUTH_SESSION_EXPIRED', retryable: true });
-    expect((await device.get(url)).json().data.retryActions).toMatchObject([{action:'runtime',allowed:true}]);
-    expect((await device.write(url + '/retry', {})).statusCode).toBe(200);
+    expect((await user.get(url)).statusCode).toBe(401);
     responseText = reportText;
     await deliver(task, 'succeeded');
     const call = calls.at(-1)!;
     expect(call.input.businessMode).toBe('no_business');
     expect(call.input.answers.map(a => a.answer)).toEqual(answers);
-    expect(call.session).toBe(device.scope.sessionId);
+    expect(calls).toHaveLength(count+1);
+    expect(call.session).toBe(user.scope.sessionId);
     expect((await device.get()).json().data.report).toMatchObject({
       markdown: reportText, facts: { intendedAudiences: [{ value: '新手', sourceAnswerIds: ['a1'] }],
         educationMajor: { value: '室内设计', sourceAnswerIds: ['a7'] } },

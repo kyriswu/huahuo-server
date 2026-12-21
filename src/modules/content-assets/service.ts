@@ -11,7 +11,6 @@ import { readPhotoGallery } from './photo-gallery.js';
 import { advanceContentAssetMetadataRevision, advanceContentCursor, contentAssetEtag as etag } from './content-cursor.js';
 import { enqueueVideoPreparation, preserveVideoRefs, requireVideoResource, videoAdmission, videoAssetTitle, type VideoTranscriptionInput } from './video-transcription.js';
 import { originalAudioResource, readAudioDuration } from './original-audio.js';
-import type { InsightExecutor } from './insight-executor.js';
 import { checkInsightInput, enqueueInsight, type InsightInput } from './insight.js';
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
@@ -294,11 +293,11 @@ export class ContentAssetService {
    return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
   });
  }
- async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string){
+ async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string,selectedIds?:string[]){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
-   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config);
+   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds);
    const processingIds=page.items.filter(item=>item.assetKind==='audio').map(item=>item.contentAssetId);
    const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
    const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
@@ -734,7 +733,7 @@ export class ContentAssetService {
    return this.updateAssetInTransaction(tx,scope,id,input,ifMatch,{key});
   });
  }
- async startInsight(scope: Scope, assetId: string, key: string, executor: InsightExecutor) {
+ async startInsight(scope: Scope, assetId: string, key: string) {
   const id = assetId.toLowerCase();
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
@@ -742,7 +741,7 @@ export class ContentAssetService {
    const asset = await this.findContentAsset(tx, scope, id, 'FOR UPDATE OF asset');
    if (asset?.state !== 'active') throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
    return idempotent(tx, this.secret, scope.userId, 'content-asset.insight', key, {id},
-    () => enqueueInsight(tx, scope, id, executor,this.config));
+    () => enqueueInsight(tx, scope, id, this.config));
   });
  }
 

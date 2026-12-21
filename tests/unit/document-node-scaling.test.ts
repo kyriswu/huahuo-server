@@ -1,11 +1,32 @@
 import { describe, expect, it } from 'vitest';
+import type pg from 'pg';
 import { loadDocumentAckConfig } from '../../src/config/document-ack.js';
 import { documentTimeFactor, elasticNodeDecision, estimateDocumentSeconds } from '../../src/modules/processing-nodes/document-node-scaling.js';
+import { DocumentAckNodePoolStore, forecastElasticDocumentNode } from '../../src/modules/processing-nodes/document-ack.js';
+import type { AckNodePoolState } from '../../src/modules/processing-nodes/ack-pool-store.js';
 
 describe('document CPU node scaling', () => {
   const defaults = {
     concurrency: 2, startupEstimateMs: 180_000, minimumSavingsMs: 30_000, oldestWaitMs: 0,
   };
+
+  it('adds capacity for one document when only an old unreachable instance remains, while respecting a real startup', async () => {
+    const now = 900_000;
+    const store = Object.assign(Object.create(DocumentAckNodePoolStore.prototype) as DocumentAckNodePoolStore, {
+      config: { startupEstimateMs: 180_000, concurrency: 4, minimumSavingsMs: 30_000 },
+      timeFactors: new Map(),
+      waiting: async () => [{ id: 'waiting', createdAt: new Date(now), sizeBytes: 1000, reference: null }],
+      reserved: async () => [],
+    });
+    const state: AckNodePoolState = {
+      startedAt: new Date(now - 600_000), idleSince: null, readyAt: null, maxConcurrency: null,
+      desiredOperation: null, operationAt: null, operationAccepted: false, startupTimedOut: false,
+    };
+    const node = { instanceId: 'i-fixturea', nodeName: 'a', createdAt: now - 600_000 };
+    expect(await forecastElasticDocumentNode(store, {} as pg.PoolClient, state, 10, now, 1, [node])).toBe(true);
+    expect(await forecastElasticDocumentNode(store, {} as pg.PoolClient, state, 10, now, 1,
+      [{ ...node, createdAt: now - 20_000 }])).toBe(false);
+  });
 
   it('estimates from available metadata, including legacy jobs without a size', () => {
     expect(estimateDocumentSeconds(1024 ** 2)).toBe(30);

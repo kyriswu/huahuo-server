@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { DomainError } from '../lib/domain-error.js';
 import { readTrustedScope } from '../modules/identity/trusted-scope.js';
 import type { RuntimeSettings } from '../modules/runtime-settings/service.js';
 
 export const INTERNAL_API_PREFIX = '/internal/v1';
 type Authorize = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 export type InternalApiPolicy =
-  | { auth: 'trusted-scope'; runtimeSettings?: true }
+  | { auth: 'trusted-scope'; runtimeSettings?: true; chatExecution?: true }
   | { auth: 'gateway-session' | 'parser-capability' | 'signed-provider' | 'workload'; authorize: Authorize };
 
 declare module 'fastify' { interface FastifyContextConfig { internalApi?: InternalApiPolicy } }
@@ -28,7 +29,12 @@ export function registerInternalApi(app: FastifyInstance, routes: (internal: Fas
       reply.header('Cache-Control', 'no-store');
       const policy = request.routeOptions.config.internalApi;
       if (!policy) return;
-      if (policy.auth === 'trusted-scope') request.authScope = readTrustedScope(request.headers, request.id,true);
+      if (policy.auth === 'trusted-scope') {
+        const scope = readTrustedScope(request.headers, request.id,true);
+        // Only explicitly registered tools can run on behalf of an admitted turn.
+        if (scope.chatExecution && !policy.chatExecution) throw new DomainError(401,'CHAT_EXECUTION_EXPIRED');
+        request.authScope = scope;
+      }
       else if (policy.auth !== 'gateway-session') await policy.authorize(request, reply);
     });
     // Gateway authorization may rotate/revoke sessions; validate its request first.

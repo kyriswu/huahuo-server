@@ -19,9 +19,9 @@ export class ChatService {
   constructor(private readonly pool: pg.Pool, private readonly secret: string,
     private readonly claims: ResourceClaims, private readonly agentOrigin?: string) {}
 
-  private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>) {
+  private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>, threadId?:string) {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await assertScope(tx, scope, threadId);
       return action(tx);
     });
   }
@@ -93,8 +93,10 @@ export class ChatService {
     if ([...title].length > 48 || title.includes('\0') || !Number.isFinite(Date.parse(messageAt))) {
       throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
     }
-    return this.authorized(scope, async tx => {
+    return transaction(this.pool, async tx => {
+      if (!scope.chatExecution) await assertScope(tx, scope);
       await this.lockConversation(tx, conversationId);
+      if (scope.chatExecution) await assertScope(tx, scope, conversationId, true);
       if ((await tx.query('SELECT 1 FROM chat_conversation_deletions WHERE id=$1', [conversationId])).rowCount) {
         throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       }

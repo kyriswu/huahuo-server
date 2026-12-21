@@ -13,6 +13,17 @@ function configuration(mode:'sync'|'async'='sync'):EnabledDocumentExtractionConf
 }
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{'content-type':'application/json'}});
 describe('document extraction protocol; fetch is mocked, no private-network calls',()=>{
+ it('fences the actual parser requests to the bound Pod and retries a rejected stale submission',async()=>{
+  const podUid='12345678-1234-4321-8123-123456789012';
+  const jobId='22222222-2222-4222-8222-222222222222';
+  const submission={jobId,submitBy:Date.now()+120_000};
+  const fetch=vi.fn<typeof globalThis.fetch>(async()=>json({detail:'Docling pod changed'},412));
+  const client=new DocumentExtractionClient({...configuration('async'),expectedPodUid:podUid},fetch);
+  await expect(client.extract(files,ctx,{...hooks(),beforeSubmit:async()=>submission}))
+   .rejects.toMatchObject({code:'DOCUMENT_EXTRACTION_NODE_CHANGED',outcome:'settled',retryable:true});
+  await expect(client.submissionStatus(submission,ctx)).rejects.toMatchObject({outcome:'unknown'});
+  expect(fetch.mock.calls.map(([,init])=>new Headers(init?.headers).get('X-Docling-Pod-UID'))).toEqual([podUid,podUid]);
+ });
  it.each([
   ['RuntimeError','arbitrary provider text','DOCUMENT_EXTRACTION_PROVIDER_FAILED',true],
   ['WorkerProcessExited','worker exited','DOCUMENT_EXTRACTION_WORKER_EXITED',true],

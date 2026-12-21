@@ -37,6 +37,11 @@ const schedulerDeliveryPolicy: SchedulerDeliveryPolicy = {
   recoverable: funAsrRecoverySql,
   async recover(tx, task) {
     if (task.kind === insightKind && task.state === 'running') {
+      // The task lock also fences creation of the durable model intent. When
+      // this attempt has not registered an intent, it can be delivered again.
+      if (task.external_state === 'none' && !task.cancel_requested_at &&
+          !(await tx.query("SELECT 1 FROM ai_template_runs WHERE id=$1 AND state IN ('running','succeeded')", [task.id])).rowCount)
+        return {state:'queued', restoreBudget:true};
       await failInsightAttempt(tx, task, 'TASK_LEASE_LOST', true, true);
       return 'handled';
     }

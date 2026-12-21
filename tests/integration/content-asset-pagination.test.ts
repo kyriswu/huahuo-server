@@ -5,6 +5,7 @@ import { assetKinds } from '../../src/contracts/asset-kind.js';
 import { migrate } from '../../src/db/migrate.js';
 import { poolFor } from '../../src/plugins/dependencies.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
+import { RuntimeSettings } from '../../src/modules/runtime-settings/service.js';
 import { loadTestConfig as loadConfig } from '../sms-fixture.js';
 import { fixtureScopeHeaders, insertFixtureSession, insertFixtureUser, testJwtEnv } from './jwt-fixture.js';
 
@@ -57,15 +58,16 @@ async function fixture() {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 async function seed(f: Fixture, count: number, spacing: 'seconds' | 'same' | 'microseconds' = 'seconds') {
   const interval = spacing === 'same' ? '0 seconds' : spacing === 'microseconds' ? '1 microsecond' : '1 second';
-  const inserted = await root.query<{ content_asset_id: string }>(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,updated_at)
+  const inserted = await root.query<{ content_asset_id: string }>(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,created_at,updated_at)
     SELECT gen_random_uuid(),$1,'content-asset-'||i,gen_random_uuid(),'fixture-'||i,
-      '2026-01-01T00:00:00.999999Z'::timestamptz-i*$3::interval
+      '2026-01-01T00:00:00.999999Z'::timestamptz-i*$3::interval,
+      '2026-02-01T00:00:00.999999Z'::timestamptz+i*$3::interval
     FROM generate_series(1,$2::int)i RETURNING content_asset_id`,
   [f.scope.userId, count, interval]);
   contentAssetIds.push(...inserted.rows.map(row => row.content_asset_id));
   return (await root.query<{ content_asset_id: string }>(
     `SELECT n.content_asset_id FROM content_assets n WHERE user_id=$1
-     ORDER BY n.updated_at DESC,n.content_asset_id ASC`, [f.scope.userId],
+     ORDER BY n.created_at DESC,n.content_asset_id DESC`, [f.scope.userId],
   )).rows.map(row => row.content_asset_id);
 }
 async function pages(f: Fixture) {
@@ -117,9 +119,8 @@ it('filters before pagination, returns ordered options with labels and icons, an
   await root.query("UPDATE content_assets SET asset_kind='image' WHERE content_asset_id=ANY($1::uuid[])", [images]);
   const fileId = ids[1]!;
   await root.query("UPDATE content_assets SET asset_kind='file' WHERE content_asset_id=$1", [fileId]);
-  // UPDATE touches updated_at, so read the final ordering from the fixture.
   const expected = (await root.query<{content_asset_id: string}>(
-    "SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND asset_kind='image' ORDER BY updated_at DESC,content_asset_id",
+    "SELECT content_asset_id FROM content_assets WHERE user_id=$1 AND asset_kind='image' ORDER BY created_at DESC,content_asset_id DESC",
     [f.scope.userId],
   )).rows.map(row => row.content_asset_id);
   const app = await buildApiServer({config});
@@ -194,7 +195,7 @@ it('matches a single keyword against the current raw body, title or owned tag be
       SELECT id,$1,'manual' FROM unnest($2::uuid[]) AS id`, [tagId, members]);
   }
   const app = await buildApiServer({config});
-  const get = (query: Record<string, string>) => app.inject({
+  const get = (query: Record<string, string|string[]>) => app.inject({
     url: '/api/v1/content-assets', headers: fixtureScopeHeaders(owner.bearer), query,
   });
   try {
@@ -214,6 +215,9 @@ it('matches a single keyword against the current raw body, title or owned tag be
     expect((await get({keyword: '第二个'})).json().data.items).toMatchObject([{contentAssetId: ids[1]}]);
     expect((await get({keyword: '标题'})).json().data.items).toMatchObject([{contentAssetId: ids[2]}]);
     expect((await get({keyword: '前文'})).json().data.items).toHaveLength(19);
+    const targeted = (await get({...filters, keyword, contentAssetId:[ids[1]!, ids[21]!, ids[22]!, foreign]})).json().data;
+    expect(targeted.items.map((row:{contentAssetId:string})=>row.contentAssetId)).toEqual([ids[1],ids[21]]);
+    expect(targeted.nextCursor).toBeNull();
     expect((await get({keyword: 'content%asset'})).json().data.items).toEqual([]);
     expect((await get({keyword, assetKind: 'image'})).json().data.items).toEqual([]);
     for (const value of ['', '   ', 'a'.repeat(101), 'a\0b']) expect((await get({keyword: value})).statusCode).toBe(400);
@@ -228,11 +232,42 @@ it('matches a single keyword against the current raw body, title or owned tag be
   } finally { await app.close(); }
 });
 
-it('uses contentAsset ID to continue across equal update timestamps', async () => {
+it('uses contentAsset ID to continue across equal creation timestamps', async () => {
   const f = await fixture(), expected = await seed(f, 43, 'same');
   const result = await pages(f);
   expect(result.map(page => page.items.length)).toEqual([20, 20, 3]);
   expect(result.flatMap(page => page.items.map(item => item.contentAssetId))).toEqual(expected);
+});
+
+it('keeps a processing asset in its original position, including across page boundaries', async () => {
+  const f = await fixture(), expected = await seed(f, 45);
+  const first = await contentAssets.listContentAssets(f.scope);
+  const id = expected[25]!;
+  await root.query("UPDATE content_assets SET asset_kind='audio',processing_status='ready',updated_at=now() WHERE content_asset_id=$1", [id]);
+  const second = await contentAssets.listContentAssets(f.scope, first.nextCursor!);
+  expect(second.items.map(item=>item.contentAssetId)).toEqual(expected.slice(20,40));
+  expect(second.items.find(item=>item.contentAssetId===id)).toMatchObject({contentStatus:'ready',assetKind:'audio'});
+  expect((await contentAssets.listContentAssets(f.scope)).items.map(item=>item.contentAssetId)).toEqual(expected.slice(0,20));
+});
+
+it('reads only requested active owned cards and applies the selected kind without paging', async () => {
+  const f = await fixture(), other = await fixture(), ids = await seed(f, 45), [foreign] = await seed(other,1);
+  const id = ids[38]!, deleted = ids[39]!, creative = ids[40]!;
+  await root.query("UPDATE content_assets SET asset_kind='audio',processing_status='ready' WHERE content_asset_id=$1",[id]);
+  await root.query("UPDATE content_assets SET state='deleted' WHERE content_asset_id=$1",[deleted]);
+  const app = await buildApiServer({config});
+  const get = (query:Record<string,string|string[]>) => app.inject({url:'/api/v1/content-assets',headers:fixtureScopeHeaders(f.bearer),query});
+  const settings = vi.spyOn(RuntimeSettings.prototype,'enter');
+  try {
+    const result = await get({contentAssetId:[id,deleted,creative,foreign!,randomUUID(),id,id.toUpperCase()],assetKind:'audio'});
+    expect(result.statusCode,result.body).toBe(200);
+    expect(result.json().data).toMatchObject({items:[{contentAssetId:id,contentStatus:'ready'}],nextCursor:null});
+    const first = (await get({})).json().data;
+    expect((await get({contentAssetId:id,cursor:first.nextCursor})).statusCode).toBe(400);
+    expect((await get({contentAssetId:ids.slice(0,21)})).statusCode).toBe(400);
+    expect((await app.inject({url:'/api/v1/tasks/running',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect(settings).not.toHaveBeenCalled();
+  } finally { settings.mockRestore(); await app.close(); }
 });
 
 it('preserves PostgreSQL microseconds when the page boundary falls within one millisecond', async () => {
@@ -257,9 +292,10 @@ it('rejects malformed and cross-account cursors without exposing another user’
   const first = await contentAssets.listContentAssets(f.scope);
   for (const cursor of [
     '', 'not-a-cursor', encode(null), encode({}),
-    encode({ userId: f.scope.userId, updatedAt: 'not-a-date', contentAssetId: randomUUID() }),
-    encode({ userId: f.scope.userId, updatedAt: '2026-02-30T00:00:00.000000Z', contentAssetId: randomUUID() }),
-    encode({ userId: f.scope.userId, updatedAt: '2026-01-01T00:00:00.000000Z', contentAssetId: 'not-a-uuid' }),
+    encode({ userId: f.scope.userId, updatedAt: '2026-01-01T00:00:00.000000Z', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: 'not-a-date', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: '2026-02-30T00:00:00.000000Z', contentAssetId: randomUUID() }),
+    encode({ userId: f.scope.userId, createdAt: '2026-01-01T00:00:00.000000Z', contentAssetId: 'not-a-uuid' }),
   ]) await expect(contentAssets.listContentAssets(f.scope, cursor)).rejects.toMatchObject({ statusCode: 400, code: 'CONTENT_ASSET_CURSOR_INVALID' });
   await expect(contentAssets.listContentAssets(other.scope, first.nextCursor!)).rejects.toMatchObject({ statusCode: 400, code: 'CONTENT_ASSET_CURSOR_INVALID' });
   expect((await contentAssets.listContentAssets(other.scope)).items.map(item => item.contentAssetId)).toEqual(otherIds);

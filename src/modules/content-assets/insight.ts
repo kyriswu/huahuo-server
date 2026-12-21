@@ -9,8 +9,7 @@ import { MaxSourceChars } from '../ai-templates/model.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
 import { findAudioTranscript, readAudioTranscriptText } from '../funasr/transcript-data.js';
 import { DomainError, type Scope } from '../identity/store.js';
-import type { InsightExecutor } from './insight-executor.js';
-import { event, insightKind, terminal, type TaskRow } from '../tasks/model.js';
+import { enqueueIntent, event, insightKind, terminal, type TaskRow } from '../tasks/model.js';
 import { originalAudioResource } from './original-audio.js';
 
 export interface InsightInput {
@@ -153,7 +152,7 @@ export async function canRetryUnknownInsight(tx: pg.PoolClient, task: TaskRow) {
   return Boolean(eligible);
 }
 
-export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string, executor: InsightExecutor,config?:AppConfig): Promise<InsightStatus> {
+export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string,config?:AppConfig): Promise<InsightStatus> {
   const asset = await lockedAsset(tx, scope.userId, id);
   const target = (await tx.query<{ content_markdown: string }>(
     "SELECT content_markdown FROM content_asset_parts WHERE content_asset_id=$1 AND part='germination'", [id])).rows[0];
@@ -171,7 +170,7 @@ export async function enqueueInsight(tx: pg.PoolClient, scope: Scope, id: string
   await tx.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,max_attempts,created_at)
     VALUES($1,$2,$3,'generation','queued',$1,$4,$5,1,clock_timestamp())`,
     [taskId, scope.userId, insightKind, reference(id), resolveTraceId(scope.traceId)]);
+  await enqueueIntent(tx, taskId);
   await event(tx, taskId);
-  await executor.claim(tx, scope, taskId);
   return { insightStatus: 'processing', taskId };
 }

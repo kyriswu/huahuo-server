@@ -23,7 +23,7 @@ export function createApiRequest(baseUrl, { admissionMode = 'gateway', fetchImpl
       for (const name of ['authorization', 'cookie', 'origin', 'accept', 'x-trace-id']) if (headers[name] !== undefined) authHeaders[name] = headers[name];
       const admission = await fetchImpl(new URL('/internal/v1/gateway/auth', base), { method: 'GET', headers: authHeaders, redirect: 'manual', signal: options.signal });
       if (admission.status !== 204) return admission;
-      for (const name of ['x-huahuo-user-id', 'x-huahuo-session-id', 'x-huahuo-auth-method']) {
+      for (const name of ['x-huahuo-user-id', 'x-huahuo-session-id', 'x-huahuo-access-jti', 'x-huahuo-auth-method']) {
         const value = admission.headers.get(name);
         if (!value) throw new Error('TEST_GATEWAY_IDENTITY_MISSING');
         headers[name] = value;

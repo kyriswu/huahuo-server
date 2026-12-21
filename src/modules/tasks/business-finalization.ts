@@ -1,3 +1,4 @@
+import { publishAssetTaskChange } from '../content-assets/notifications.js';
 import { cancelLinkTranscriptionChildrenTx } from '../content-assets/link-task-continuation.js';
 import { recordFunAsrTerminalTx } from '../funasr/task-continuation.js';
 import { wakeAgentRepliesTx } from '../chat/agent-turn-continuation.js';
@@ -22,10 +23,12 @@ export const finalizeBusinessFailureTx:FinalizeUnsuccessfulTask=async(tx,task,ou
   await finalizeUnsuccessfulTaskTx(tx,task,terminal,effect?()=>effect(tx,task):undefined);
   if(isFunAsrTask(task))await recordFunAsrTerminalTx(tx,task);
   if(attachmentKinds.has(task.kind))await wakeAgentRepliesTx(tx,task);
+  await publishAssetTaskChange(tx,task);
 };
 
 export const finalizeBusinessSuccessTx:typeof finalizeTaskTx=async(tx,task,outcome,effect)=>{
   await finalizeTaskTx(tx,task,outcome,effect);
   if(isFunAsrTask(task))await recordFunAsrTerminalTx(tx,task);
   if(attachmentKinds.has(task.kind))await wakeAgentRepliesTx(tx,task);
+  await publishAssetTaskChange(tx,task);
 };

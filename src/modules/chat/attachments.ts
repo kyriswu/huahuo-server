@@ -299,14 +299,18 @@ export class ChatAttachments {
 
   async commit(scope: Scope, input: AttachmentCommit) {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      await this.claims.lockAccount(tx, scope);
+      await assertScope(tx, scope, input.threadId);
+      const execution = scope.chatExecution;
+      if (execution && input.messageId.toLowerCase() !== execution.runId) throw new DomainError(401, 'CHAT_EXECUTION_EXPIRED');
+      if (!execution) await this.claims.lockAccount(tx, scope);
       await assertThreadOpen(tx, scope, input.threadId);
       const key = referenceKey(input), results = [];
       for (const {resourceId, sourceMessageId} of input.attachments) {
         const linked = await tx.query(`SELECT 1 FROM resource_refs
           WHERE user_id=$1 AND resource_id=$2 AND ref_kind=$3 AND ref_id_external=$4`,
           [scope.userId, resourceId, attachmentMessage, key]);
+        // Background calls can fetch the already committed receipts, never add a draft.
+        if (execution && !linked.rowCount) throw new DomainError(401, 'CHAT_EXECUTION_EXPIRED');
         if (!linked.rowCount) await requireRef(tx, scope.userId, resourceId,
           sourceMessageId ? attachmentMessage : attachmentDraft,
           sourceMessageId ? referenceKey({threadId: input.threadId, messageId: sourceMessageId}) : key);
@@ -314,10 +318,10 @@ export class ChatAttachments {
         const item = receipt(row);
         if (item.state !== 'ready') throw new DomainError(409, 'CHAT_ATTACHMENT_NOT_READY');
         const url = item.kind === 'image' ? await this.signImage(row) : undefined;
-        await attachResource(tx, scope.userId, resourceId, attachmentMessage, key);
+        if (!execution) await attachResource(tx, scope.userId, resourceId, attachmentMessage, key);
         results.push({ ...item, ...(url && { url }) });
       }
-      await replaceResourceRefs(tx, scope.userId, attachmentDraft, key, []);
+      if (!execution) await replaceResourceRefs(tx, scope.userId, attachmentDraft, key, []);
       return { attachments: results };
     });
   }
@@ -347,7 +351,7 @@ export class ChatAttachments {
 
   async read(scope: Scope, input: AttachmentRead) {
     const item = await transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await assertScope(tx, scope, input.threadId);
       await assertThreadOpen(tx, scope, input.threadId);
       await requireRef(tx, scope.userId, input.resourceId, attachmentMessage, referenceKey(input));
       const original = await resource(tx, scope.userId, input.resourceId);

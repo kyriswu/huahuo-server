@@ -1,15 +1,16 @@
 import type pg from 'pg';
-import type { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { templateTaskOrigin, type AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { readPublished } from '../ai-templates/catalog.js';
 import { MaxOutputChars, MaxRenderedPromptChars, visibleTemplates } from '../ai-templates/model.js';
 import { renderPrompt } from '../ai-templates/prompt-variables.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
-import { assertScope, DomainError, transaction, type Scope } from '../identity/store.js';
+import { DomainError, transaction } from '../identity/store.js';
 import type { Attempt } from '../tasks/execution.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
-import { hash, type TaskRow } from '../tasks/model.js';
+import { hash, insightKind, type TaskRow } from '../tasks/model.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
 import { checkInsightInput, insightOutcomeUnknown as unknown, readInsightInput } from './insight.js';
+import { publishAssetTaskChange } from './notifications.js';
 import type { ContentAssetService } from './service.js';
 
 const scene = 'content_asset_insight';
@@ -20,22 +21,18 @@ class InsightError extends Error {
 
 function executionError(error: unknown) {
   return error instanceof DomainError
-    ? new InsightError(error.code, error.statusCode >= 500 || error.code === 'AUTH_SESSION_EXPIRED') : error;
+    ? new InsightError(error.code, error.statusCode >= 500) : error;
 }
 
 export class InsightJobs {
   constructor(private readonly pool: pg.Pool, private readonly agent: AiTemplateAgentClient,
-    private readonly assets: ContentAssetService, private readonly scope: Scope) {}
+    private readonly assets: ContentAssetService) {}
 
   private async prepare(tx: pg.PoolClient, attempt: Attempt) {
-    const { authMethod } = this.scope;
-    if (!this.scope.sessionId || (authMethod !== 'cookie' && authMethod !== 'bearer'))
-      throw new InsightError('AUTH_SESSION_EXPIRED', true);
-    await assertScope(tx, this.scope);
     const task = await lockOwnedAttemptTx(tx, attempt);
-    if (!task) throw new InsightError('TASK_LEASE_LOST');
-    if (task.user_id !== this.scope.userId) throw new InsightError('AUTH_SESSION_EXPIRED', true);
-    if (task.input_id !== task.id) throw new InsightError('INSIGHT_INPUT_UNAVAILABLE');
+    if (!task || task.cancel_requested_at) throw new InsightError('TASK_LEASE_LOST');
+    if (!task.user_id || task.kind !== insightKind || task.input_id !== task.id)
+      throw new InsightError('INSIGHT_INPUT_UNAVAILABLE');
     const input = await readInsightInput(tx, task.user_id, task.id);
     if (task.external_reference !== 'insight:' + input.assetId) throw new InsightError('INSIGHT_INPUT_INVALID');
     const { rows: [previous] } = await tx.query<{ state: string; error_code: string | null; request_hash: string; template_version: number }>(
@@ -55,7 +52,7 @@ export class InsightJobs {
     if (!prompt) throw new InsightError('AI_TEMPLATE_PROMPT_INVALID', true);
     const payload = { prompt, text };
     const digest = hash(JSON.stringify(payload));
-    // Waiting on an asset edit can outlive the bounded API lease.
+    // Waiting on an asset edit can outlive the worker lease.
     if (!await lockOwnedAttemptTx(tx, attempt)) throw new InsightError('TASK_LEASE_LOST');
     // Persist the remote intent before dispatch. Explicit retry must reproduce the exact payload.
     if (previous) {
@@ -69,12 +66,12 @@ export class InsightJobs {
       [task.id, task.user_id, scene, template.itemKey, publication.revision, input.assetId,
         input.sourceRevision, 'insight:' + task.id, digest, task.trace_id]);
     }
-    return { userId: task.user_id, authMethod, input, payload };
+    return { scope:templateTaskOrigin(task), input, payload };
   }
 
   async execute(attempt: Attempt) {
     if (!this.agent.available) throw new InsightError('AI_TEMPLATE_EXECUTOR_UNAVAILABLE', true);
-    const { userId, authMethod, input, payload } = await transaction(this.pool, tx => this.prepare(tx, attempt))
+    const { scope, input, payload } = await transaction(this.pool, tx => this.prepare(tx, attempt))
       .catch(error => { throw executionError(error); });
     const timeout = AbortSignal.timeout(RunTimeoutMs);
     const signal = attempt.signal ? AbortSignal.any([attempt.signal, timeout]) : timeout;
@@ -82,7 +79,7 @@ export class InsightJobs {
     let markdown = '';
     try {
       signal.throwIfAborted();
-      for await (const event of this.agent.execute({ ...payload, stream: false }, this.scope, authMethod, signal, id)) {
+      for await (const event of this.agent.execute({ ...payload, stream: false }, scope, scope.authMethod, signal, id)) {
         if (event.type === 'result') markdown = event.text;
       }
       signal.throwIfAborted();
@@ -100,12 +97,12 @@ export class InsightJobs {
 
     // The caller fences the lease and commits both writes with task completion.
     const apply = async (tx: pg.PoolClient) => {
-      await this.assets.saveInsight(tx, userId, input, markdown).catch(error => { throw executionError(error); });
+      await this.assets.saveInsight(tx, scope.userId, input, markdown).catch(error => { throw executionError(error); });
       const updated = await tx.query(`UPDATE ai_template_runs SET state='succeeded', result_text=$2, finished_at=clock_timestamp()
         WHERE id=$1 AND state='running' AND scene_key=$3`, [id, markdown, scene]);
       if (updated.rowCount !== 1) throw new InsightError(unknown);
     };
-    return { apply };
+    return { digest:hash(markdown), bytes:Buffer.byteLength(markdown), apply };
   }
 }
 
@@ -120,10 +117,11 @@ export async function failInsightRun(tx: pg.PoolClient, task: TaskRow, code: str
   await finalizeUnsuccessfulTaskTx(tx, task, {
     state: 'failed', errorCode, retryable: errorCode !== unknown && retryable && task.attempt_no < 9,
   });
+  await publishAssetTaskChange(tx,task);
   return errorCode;
 }
 
-// Legacy Worker executions also have task_attempts. The API cannot access this table.
+// Preserve an earlier uncertain dispatch in the attempt history.
 export async function failInsightAttempt(tx: pg.PoolClient, task: TaskRow, code: string, retryable: boolean, abandoned = false) {
   const { rows: [prior] } = await tx.query(`SELECT 1 FROM task_attempts
     WHERE task_id=$1 AND error_code=$2 LIMIT 1`, [task.id, unknown]);

@@ -30,21 +30,20 @@ export class AppConfigs {
     return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
   }
 
-  private async findPublicConfig(key: string) {
+  async publicByKey(key: string) {
     const { rows } = await this.pool.query<{ value: JsonValue }>(
       "SELECT value FROM app_configs WHERE key=$1 AND published AND access_scope='public'", [key],
     );
-    return rows[0];
-  }
-
-  async publicByKey(key: string) {
-    const current = await this.findPublicConfig(key);
+    const current = rows[0];
     if (!current) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
     return { [key]: current.value };
   }
 
   async fileLocation(key: string, name: string) {
-    const current = await this.findPublicConfig(key);
+    // File access follows the published snapshot. Reading the configuration still requires its own scope.
+    const { rows: [current] } = await this.pool.query<{ value: JsonValue }>(
+      'SELECT value FROM app_configs WHERE key=$1 AND published AND deleted_at IS NULL', [key],
+    );
     if (!current || !referencesConfigFile(current.value, key, name)) {
       throw new DomainError(404, 'APP_CONFIG_FILE_NOT_FOUND');
     }

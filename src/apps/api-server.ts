@@ -20,7 +20,6 @@ import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
-import { InsightExecutor } from '../modules/content-assets/insight-executor.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
 import { registerIngestionRoutes } from '../modules/ingestion/routes.js';
@@ -44,6 +43,8 @@ import { registerAuthenticatedConfig } from '../modules/app-configs/template-rou
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
+import { appEventsPath, registerAppEvents } from '../modules/app-events/routes.js';
+import { createBackgroundReadGate } from '../http/background-reads.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
@@ -71,13 +72,14 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  const dependencies=options.dependencies??createDependencies(options.config);
  const pool=dependencies.pool??poolFor(options.config);
+ const backgroundReads=createBackgroundReadGate(options.config.poolMax);
  const app=await buildBase({...options,dependencies});
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   // Graph admission happens before checkout and uses only startup settings.
-   // The route still validates the current account and session in PostgreSQL.
-   if (path === assetGraphPath) return done();
+   // These read projections need no runtime business settings.
+   if (path === assetGraphPath || path === appEventsPath ||
+     (req.method==='GET' && (path==='/api/v1/content-assets' || path==='/api/v1/tasks/running'))) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -96,17 +98,16 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const bearerCache = dependencies.bearerCache &&
   new BearerCache(dependencies.bearerCache, options.config.queuePrefix, options.config.jwt.keyId, cacheWarning);
  const identity=new IdentityService(pool,options.config,options,bearerCache);
- if (bearerCache) {
-  const eventPool = poolFor({ ...options.config, poolMax: 1 });
-  eventPool.on('error', cacheWarning);
-  const events = new PgEvents(eventPool, ['bearer_auth_cache']);
-  app.addHook('onReady', async () => {
+ const eventPool = poolFor({ ...options.config, poolMax: 1 });
+ eventPool.on('error', cacheWarning);
+ const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events']);
+ if (bearerCache) app.addHook('onReady', async () => {
    await events.subscribe('bearer_auth_cache', null, payload => {
-    if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
+     if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
    });
-  });
-  app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
- }
+ });
+ registerAppEvents(app,pool,events,backgroundReads,options.config.appEventsMaxConnections);
+ app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
  registerIdentityRoutes(app,identity,new WorkspaceService(pool,options.config.appTokenSecret!,resourceClaims));
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);
@@ -147,16 +148,13 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
  const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
- registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
+ registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,
   chatConversations:chat,chatAttachments,chatAgentTurns:new ChatAgentTurns(pool,chatAttachments),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
- const insight = new InsightExecutor(pool,agent,assets,(taskId,errorCode)=>
-   app.log.warn({event:'insight.execution.failed',taskId,errorCode},'Insight execution failed'));
- app.addHook('onClose',async()=>insight.drain());
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
  const appConfigs = new AppConfigs(pool, options.config);
  registerPublicApi(app, publicApi => {
@@ -164,8 +162,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
   registerDefaultAssetFileRoutes(publicApi,pool,options.config);
  });
  registerAuthenticatedConfig(app, appConfigs.templates);
- registerContentAssetRoutes(app,assets,storageService,insight);
+ registerContentAssetRoutes(app,assets,storageService,backgroundReads);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);return app;
 }
