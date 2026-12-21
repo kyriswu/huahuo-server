@@ -143,7 +143,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await expect(storage.createUpload(stranger.scope,info,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
     await adapter.uploadPart(upload.uploadUrl,bytes);
     await storage.complete(user.scope,upload.uploadId,randomUUID());
-    const input = {uploadId:upload.uploadId,recordingKey,durationMs:83500};
+    const input = {sourceKind:'recorder_card',uploadId:upload.uploadId,recordingKey,durationMs:83500} as const;
     expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: []});
     await expect(assets.archiveRecording(user.scope,deviceId,{...input,recordingKey:'other'},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
@@ -198,7 +198,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       .rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
     await expect(storage.complete(user.scope,late.uploadId,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
-    await expect(assets.archiveRecording(user.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+    await expect(assets.archiveRecording(user.scope,deviceId,{sourceKind:'recorder_card',uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
     await expect(assets.archiveRecording(user.scope,deviceId,{...input,uploadId:duplicate.uploadId},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
@@ -223,7 +223,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await bind(stranger.userId);
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
-    await expect(assets.archiveRecording(stranger.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+    await expect(assets.archiveRecording(stranger.scope,deviceId,{sourceKind:'recorder_card',uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
       .rejects.toMatchObject({statusCode:404});
     expect(await assets.listRecordings(stranger.scope,deviceId)).toEqual({items: []});
     expect(await databaseCounts(stranger.userId)).toMatchObject({resources:0,reservations:0,tasks:0});
@@ -277,14 +277,14 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       await adapter.uploadPart(upload.uploadUrl, bytes);
       await storage.complete(user.scope, upload.uploadId, randomUUID());
       for (const invalid of [{bindingId}, {deviceId, bindingId}, {deviceId: 123}, {deviceId: true}]) {
-        expect((await post(base, {uploadId: upload.uploadId, recordingKey, ...invalid})).statusCode).toBe(400);
+        expect((await post(base, {sourceKind:'recorder_card',uploadId: upload.uploadId, recordingKey, ...invalid})).statusCode).toBe(400);
       }
       for (const invalid of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, '83500', true, null]) {
         const response = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},
-          payload:{deviceId,uploadId:upload.uploadId,recordingKey,durationMs:invalid}});
+          payload:{sourceKind:'recorder_card',deviceId,uploadId:upload.uploadId,recordingKey,durationMs:invalid}});
         expect(response.statusCode, JSON.stringify(invalid) + ': ' + response.body).toBe(400);
       }
-      const confirmed = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{deviceId,uploadId:upload.uploadId,recordingKey}});
+      const confirmed = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{sourceKind:'recorder_card',deviceId,uploadId:upload.uploadId,recordingKey}});
       expect(confirmed.statusCode,confirmed.body).toBe(200);
       expect(confirmed.json().data).toMatchObject({status:'synced',resourceId:upload.resourceId,processing:{
         stage:'failed',failedStage:'transcription',errorCode:'RECORDING_TRANSCRIPTION_UNAVAILABLE',allowedActions:['retry'],

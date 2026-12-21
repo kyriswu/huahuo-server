@@ -82,7 +82,7 @@ async function fixture(raw = '当前材料', germination = '', audio = false) {
   const scope = { userId: await insertFixtureUser(root), sessionId: randomUUID(), traceId: randomUUID() };
   const headers = fixtureScopeHeaders(await insertFixtureSession(root, scope.userId, scope.sessionId));
   const asset = await assets.createContentAsset(scope, {
-    title: '材料', parts: { raw, germination }, ...(audio ? { assetKind: 'audio' as const } : {}),
+    sourceKind: 'home_upload', title: '材料', parts: { raw, germination }, ...(audio ? { assetKind: 'audio' as const } : {}),
   }, randomUUID());
   const id = asset.contentAssetId, path = `/api/v1/content-assets/${id}`;
   const get = (url = path) => server.inject({ url, headers });

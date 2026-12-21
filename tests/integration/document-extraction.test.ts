@@ -532,7 +532,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect((await assets.listContentAssets(s.scope)).items).toHaveLength(0);
    expect((await recall()).results).toEqual([]);
 
-   const asset=await assets.createContentAsset(s.scope,{title:'Observations',assetKind:'file',sourceKind:'import',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
+   const asset=await assets.createContentAsset(s.scope,{title:'Observations',assetKind:'file',sourceKind:'home_upload',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
    const selector={type:'content_asset' as const,id:asset.contentAssetId,userId:s.scope.userId};
    expect(await kbSourceProgress(s.apiPool,config,selector)).toMatchObject({state:'awaiting_source'});
    const {rows:[parse]}=await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId]);
@@ -628,7 +628,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(forbidden.statusCode).toBe(404);
 
    // Importing a previously read attachment as an asset reuses its parse, summary and chunks.
-   const asset=await assets.createContentAsset(s.scope,{title:'Observations',assetKind:'file',sourceKind:'chat',
+   const asset=await assets.createContentAsset(s.scope,{title:'Observations',assetKind:'file',sourceKind:'ai_chat',
     parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]},randomUUID());
    const raw=(await root.query("SELECT content_markdown,file_document_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'",[asset.contentAssetId])).rows[0];
    expect(raw).toEqual({content_markdown:'',file_document_id:document.id});
@@ -659,7 +659,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const shortResource=await upload('agreement.txt',Buffer.from(shortText));
    const draft2={threadId:randomUUID(),messageId:randomUUID(),resourceId:shortResource};
    const [file,pending]=await Promise.all([
-    assets.createContentAsset(s.scope,{title:'合同',assetKind:'file',parts:{raw:''},resourceRefs:[{resourceId:shortResource,usage:'original'}]},randomUUID()),
+    assets.createContentAsset(s.scope,{sourceKind:'home_upload',title:'合同',assetKind:'file',parts:{raw:''},resourceRefs:[{resourceId:shortResource,usage:'original'}]},randomUUID()),
     chat.prepare(s.scope,draft2),
    ]);
    expect((await versionTasks()).rows).toHaveLength(2);
@@ -681,7 +681,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   const assets=new ContentAssetService(s.apiPool,s.apiConfig.appTokenSecret!,s.apiConfig);
   const headers=fixtureScopeHeaders(s.bearer);
   try {
-   const create=(title:string,kind:'creative'|'file'='creative')=>assets.createContentAsset(s.scope,{assetKind:kind,title,parts:{raw:title}},randomUUID());
+   const create=(title:string,kind:'creative'|'file'='creative')=>assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:kind,title,parts:{raw:title}},randomUUID());
    const center=await create('中心');
    const neighbors=[];
    for(let n=0;n<23;n++)neighbors.push(await create('关联 '+n));
@@ -784,7 +784,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const source=randomUUID();
    const groups=[];
    for(let i=0;i<6;i++){
-    const a=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Candidate '+i,parts:{raw:'evidence'}},randomUUID());
+    const a=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'creative',title:'Candidate '+i,parts:{raw:'evidence'}},randomUUID());
     const version=await adoptGraphOutline(assets,s.scope,a.contentAssetId,'first and second');
     const {rows:[stored]}=await root.query(`INSERT INTO asset_graph_sources
       (user_id,asset_id,source_version,part,indexed,semantics) VALUES($1,$2,$3,'outline',true,$4) RETURNING index_generation`,
@@ -850,7 +850,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   });
   await new Promise<void>(resolve=>model.listen(0,'127.0.0.1',resolve));
   try{
-   const create=(kind:'creative'|'audio',title:string)=>assets.createContentAsset(s.scope,{assetKind:kind,title,parts:{raw:title}},randomUUID());
+   const create=(kind:'creative'|'audio',title:string)=>assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:kind,title,parts:{raw:title}},randomUUID());
    const a=await create('creative','Original text outside the outline');
    const b=await create('audio','Native body audio'),c=await create('creative','随手记');
    const aOutline='Native body notes';
@@ -923,7 +923,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await s.storage.put(key,Readable.from([pdf]),'application/pdf',pdf.length);
    await root.query("INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status) VALUES($1,$2,'source.pdf','application/pdf',100,$3,'oss-version:r1','aliyun-oss',$4,'ready')",
     [resource,s.scope.userId,key,testOssConfig.bucket]);
-   const doc=await assets.createContentAsset(s.scope,{assetKind:'file',title:'PDF',parts:{raw:''},resourceRefs:[{resourceId:resource,usage:'original'}]},randomUUID());
+   const doc=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'file',title:'PDF',parts:{raw:''},resourceRefs:[{resourceId:resource,usage:'original'}]},randomUUID());
    const job=(await root.query("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[s.scope.userId])).rows[0];
    expect(await s.run(await s.attempt(job.id),engine)).toBeUndefined();
    expect(await processor.run(signal)).toBe(false);
@@ -1014,7 +1014,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   };
   try{
    extractedFixtureText=passage;
-   const fresh=await assets.createContentAsset(s.scope,{assetKind:'file',title:'New document',parts:{raw:''},
+   const fresh=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'file',title:'New document',parts:{raw:''},
     resourceRefs:[await fileOriginal('measurements.PDF')]},randomUUID());
    await runDocument('measurements.PDF');
    expect((await assets.getContentAsset(s.scope,fresh.contentAssetId)).parts.raw?.contentMarkdown).toBe(passage);
@@ -1028,7 +1028,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }
 
    // Attaching an original hides the previous publication until parsing finishes.
-   const legacy=await assets.createContentAsset(s.scope,{assetKind:'file',title:'Already indexed',parts:{raw:passage}},randomUUID());
+   const legacy=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'file',title:'Already indexed',parts:{raw:passage}},randomUUID());
    const {rows:[build]}=await root.query(`SELECT id,task_id FROM kb_content_asset_hybrid_builds
     WHERE user_id=$1 AND source_id=$2`,[s.scope.userId,legacy.contentAssetId]);
    expect(await s.run(await s.attempt(build.task_id),engine)).toBeUndefined();
@@ -1053,8 +1053,8 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await runGraph()).toBe(false);
    expect(generate).not.toHaveBeenCalled();
 
-   const eligible=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Notes',parts:{raw:phrase}},randomUUID());
-   const source=await assets.createContentAsset(s.scope,{assetKind:'creative',title:'Follow-up',parts:{raw:phrase}},randomUUID());
+   const eligible=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'creative',title:'Notes',parts:{raw:phrase}},randomUUID());
+   const source=await assets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'creative',title:'Follow-up',parts:{raw:phrase}},randomUUID());
    await adoptGraphOutline(assets,s.scope,eligible.contentAssetId,passage);
    expect(await runGraph()).toBe(true);
    expect(await runGraph()).toBe(false);
@@ -1289,7 +1289,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,s.scope.userId,realPhotoName,mime,image.length,key,meta.version,testOssConfig.bucket]);
    const headers=fixtureScopeHeaders(s.bearer);
    const created=await api.inject({method:'POST',url:'/api/v1/content-assets',headers:{...headers,'x-idempotency-key':randomUUID()},
-    payload:{assetKind:'image',title:'单图识字验收',parts:{raw:'![图片 1](asset://'+id+')'}}});
+    payload:{sourceKind:'home_upload',assetKind:'image',title:'单图识字验收',parts:{raw:'![图片 1](asset://'+id+')'}}});
    expect(created.statusCode,created.body).toBe(200);
    const assetId=created.json().data.contentAssetId;
    const {rows:[job]}=await root.query<{id:string}>(`SELECT t.id FROM content_jobs j JOIN tasks t ON j.task_id=t.id WHERE j.content_asset_id=$1 AND t.kind='content-asset.extract-original'`,[assetId]);
@@ -1340,7 +1340,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     VALUES($1,$2,$6,$7,$3,$4,'oss-version:1','aliyun-oss',$5,'ready')`,[resourceId,s.scope.userId,photoBytes.length,key,testOssConfig.bucket,photoName,photoMime]);
    await s.storage.put(key,Readable.from([photoBytes]),photoMime,photoBytes.length);
    const raw='![图片 1](asset://'+resourceId+')';
-   const input={title:'图片笔记',assetKind:'image' as const,parts:{raw}};
+   const input={sourceKind:'home_upload' as const,title:'图片笔记',assetKind:'image' as const,parts:{raw}};
    const idem=randomUUID();
    const asset=await api.createContentAsset(s.scope,input,idem);
    expect((await api.createContentAsset(s.scope,input,idem)).contentAssetId).toBe(asset.contentAssetId);
@@ -1391,7 +1391,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await root.query('UPDATE runtime_configuration SET "values"=$1,revision=revision+1',[JSON.stringify({'imageInterpretation.prompt':'根据图片决定如何解读'})]);
    const refs=resourceIds.map((id,index)=>`![图片 ${index+1}](asset://${id})`);
    const request={method:'POST' as const,url:'/api/v1/content-assets',headers:{...fixtureScopeHeaders(s.bearer),'x-idempotency-key':randomUUID()},
-    payload:{assetKind:'image',title:'图片笔记',parts:{raw:refs.join('\n\n')}}};
+    payload:{sourceKind:'home_upload',assetKind:'image',title:'图片笔记',parts:{raw:refs.join('\n\n')}}};
    const created=await api.inject(request);
    expect(created.statusCode,created.body).toBe(200);
    const assetId=created.json().data.contentAssetId;
@@ -1501,7 +1501,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     await adoptGraphOutline(apiAssets,s.scope,assetId,'手动纲要');
     expect(await graphReceipts()).toHaveLength(1);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
-    const note=await apiAssets.createContentAsset(s.scope,{assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
+    const note=await apiAssets.createContentAsset(s.scope,{sourceKind:'home_upload',assetKind:'creative',title:'公告',parts:{raw:'公告中的原文'}},randomUUID());
     await adoptGraphOutline(apiAssets,s.scope,note.contentAssetId,'公告中的原文');
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(true);
     expect(await graph.run(AbortSignal.timeout(2000))).toBe(false);
@@ -1549,7 +1549,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,$4,$5,100,$6,'oss-version:r1','aliyun-oss',$3,'ready')`,[resourceId,s.scope.userId,testOssConfig.bucket,fileName,mimeType,objectKey]);
    const suppliedText=mode.endsWith('prefilled')?'Supplied text':'';
-   const asset=await apiAssets.createContentAsset(s.scope,{title:'文档',assetKind:'file',sourceKind:'import',parts:{raw:suppliedText},resourceRefs:mode==='attach'||mode==='legacy'?[]:[ref]},randomUUID());
+   const asset=await apiAssets.createContentAsset(s.scope,{title:'文档',assetKind:'file',sourceKind:'home_upload',parts:{raw:suppliedText},resourceRefs:mode==='attach'||mode==='legacy'?[]:[ref]},randomUUID());
    if(mode==='attach'||mode==='legacy'){
     if(mode==='legacy')await root.query('UPDATE content_assets SET initial_outline_pending=DEFAULT WHERE content_asset_id=$1',[asset.contentAssetId]);
     await apiAssets.updateContentAsset(s.scope,asset.contentAssetId,{resourceRefs:[ref]},asset.etag,randomUUID());
@@ -1631,7 +1631,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
      " VALUES($1,$2,$3,$4,$5,$1,$6,'local','ready')",[resourceId,s.scope.userId,fileName,mimeType,bytes.length,stored.version]);
    const created=await s.api.inject({method:'POST',url:'/api/v1/content-assets',
     headers:{...fixtureScopeHeaders(s.bearer),'x-idempotency-key':randomUUID()},
-    payload:{title:fileName,assetKind:'file',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]}});
+    payload:{sourceKind:'home_upload',title:fileName,assetKind:'file',parts:{raw:''},resourceRefs:[{resourceId,usage:'original'}]}});
    expect(created.statusCode,created.body).toBe(200);
    const {contentAssetId:assetId}=created.json().data as {contentAssetId:string};
    const {rows:[task]}=await root.query('SELECT id,pending_document_node_id FROM tasks WHERE user_id=$1 AND kind=$2 ORDER BY created_at DESC LIMIT 1',

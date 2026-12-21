@@ -473,7 +473,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     const resourceId = await audioResource(userId, options.sample ?? audio);
     const created = await api.inject({
       method: 'POST', url: '/api/v1/content-assets', headers: { ...headers, 'idempotency-key': randomUUID() },
-      payload: { title: '测试录音', sourceKind: 'recording', assetKind: 'audio', parts: { raw: '' }, resourceRefs: [{ resourceId, usage: 'original' }] },
+      payload: { title: '测试录音', sourceKind: 'home_upload', assetKind: 'audio', parts: { raw: '' }, resourceRefs: [{ resourceId, usage: 'original' }] },
     });
     expect(created.statusCode, created.body).toBe(200);
     const { contentAssetId } = created.json<{ data: { contentAssetId: string } }>().data;
@@ -496,7 +496,7 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     await storage.uploadPart(upload.uploadUrl, source, upload.headers);
     const receipt = await post(`/api/v1/media/uploads/${upload.uploadId}/complete`, {});
     expect(receipt.statusCode, receipt.body).toBe(200);
-    const payload = { videoResourceId: receipt.json().data.resource.resourceId, title: '视频转写' };
+    const payload = { sourceKind: 'home_upload', videoResourceId: receipt.json().data.resource.resourceId, title: '视频转写' };
     const other = fixtureScopeHeaders(await insertFixtureSession(root, await insertFixtureUser(root)));
     const denied = await api.inject({ method: 'POST', url: '/api/v1/video-transcriptions',
       headers: { ...other, 'idempotency-key': randomUUID() }, payload });
@@ -1021,7 +1021,7 @@ describe('Douyin share link to transcript', () => {
     const headers = fixtureScopeHeaders(await insertFixtureSession(root, user, sessionId));
     const key = randomUUID(), path = '/api/v1/link-extractions';
     const submit = (requestKey = key) => env.api.inject({ method: 'POST', url: path,
-      headers: { ...headers, 'x-idempotency-key': requestKey }, payload: { url: share, thoughts: '总结视频' } });
+      headers: { ...headers, 'x-idempotency-key': requestKey }, payload: { sourceKind: 'home_upload', url: share, thoughts: '总结视频' } });
     // During the Worker rollout, old API pods still produce this exact header without ASR admission.
     const legacy = (await submit(randomUUID())).json().data.taskId;
     await root.query('UPDATE task_inputs SET body=$2 WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',
@@ -1064,7 +1064,7 @@ describe('Douyin share link to transcript', () => {
         title: '视频分享', contentType: 'video', markdown: provider.originalText, outline: { taskId: expect.any(String) } } });
     }, { timeout: 10000 });
     expect((await submit()).json().data).toEqual({ taskId });
-    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'home' }]);
+    expect((await root.query('SELECT source_kind FROM content_assets WHERE user_id=$1', [user])).rows).toEqual([{ source_kind: 'home_upload' }]);
     expect(download.mock.calls.map(call => call[0])).toEqual([page, direct]);
     const saved = await root.query('SELECT nodes FROM link_media_imports WHERE link_task_id=$1', [taskId]);
     expect(saved.rows[0].nodes).toEqual([{ kind: 'media', format: 'video', id: videoId }]);
@@ -1116,7 +1116,7 @@ describe('Xiaoyuzhou share link to transcript', () => {
     const headers = fixtureScopeHeaders(await insertFixtureSession(root, user));
     const path = '/api/v1/link-extractions';
     const accepted = await env.api.inject({ method: 'POST', url: path, headers: { ...headers, 'x-idempotency-key': randomUUID() },
-      payload: { url: share + '?share=ignored' } });
+      payload: { sourceKind: 'home_upload', url: share + '?share=ignored' } });
     expect(accepted.statusCode, accepted.body).toBe(202);
     const { taskId } = accepted.json().data;
     const status = async () => (await env.api.inject({ url: `${path}/${taskId}`, headers })).json().data;
@@ -1807,7 +1807,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(result.json()).toEqual({
       success: true, traceId: expect.any(String),
       data: {
-        contentAssetId, title: '测试录音', sourceKind: 'home',
+        contentAssetId, title: '测试录音', sourceKind: 'home_upload',
         createdAt: expect.any(String), contentStatus: 'ready', transcriptionId: taskId,
         resourceId, durationMs: 4523, language: 'zh', contentRevision: '0', text: scenario.funasr.originalText,
       },

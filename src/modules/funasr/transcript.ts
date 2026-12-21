@@ -1,6 +1,5 @@
 import type pg from 'pg';
 import type { ContentAssetService } from '../content-assets/service.js';
-import { readAssetSourceKind } from '../../contracts/asset-source-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
 import { advanceContentAssetMetadataRevision } from '../content-assets/content-cursor.js';
@@ -45,7 +44,7 @@ export class FunAsrTranscripts {
     return transaction(this.pool, async tx => {
       const { asset, resourceId, ref } = await this.readAsset(tx, scope, id);
       const header = {
-        contentAssetId: id, title: asset.title, sourceKind: readAssetSourceKind(asset.source_kind,asset.asset_kind),
+        contentAssetId: id, title: asset.title, sourceKind: asset.source_kind,
         createdAt: asset.created_at.toISOString(), contentStatus: asset.processing_status,
         resourceId, transcriptionId: ref?.transcriptionId ?? null,
       };

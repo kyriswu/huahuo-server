@@ -33,7 +33,7 @@ describe('current business contracts',()=>{
   registerTaskRoutes(app,{} as TaskService,false);
   try{
    expect((await app.inject({method:'POST',url:`/api/v1/content-assets/search`,payload:{query:'text',keywordAttemptId:'old'}})).statusCode).toBe(400);
-   expect((await app.inject({method:'POST',url:'/api/v1/content-assets',payload:{title:'draft',parts:{raw:'text'},workspaceId:id}})).statusCode).toBe(400);
+   expect((await app.inject({method:'POST',url:'/api/v1/content-assets',payload:{sourceKind:'home_upload',title:'draft',parts:{raw:'text'},workspaceId:id}})).statusCode).toBe(400);
    expect((await app.inject({url:`/api/v1/workspaces/${id}/content-assets`})).statusCode).toBe(404);
    expect((await app.inject({url:'/api/v1/tags'})).statusCode).toBe(404);
    for(const payload of [{parentFolderId:null},{overrideParentFolder:true}]){

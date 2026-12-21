@@ -323,7 +323,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
     const alternative = options.items.find(item => item.itemKey === customTemplate.itemKey)!;
 
     const contentAsset = await contentAssets.createContentAsset(fixture.scope, {
-      title: '会议笔记', parts: { raw: '会议需要确认三项决定。' },
+      sourceKind: 'home_upload', title: '会议笔记', parts: { raw: '会议需要确认三项决定。' },
     }, randomUUID());
     const input = { contentAssetId: contentAsset.contentAssetId, sourceRevision: contentAsset.parts.raw!.partRevisionId };
     const payload = {
@@ -393,7 +393,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
 
   it('reopens the exact selected run and switches between saved outlines without another generation', async () => {
     const asset = await contentAssets.createContentAsset(fixture.scope, {
-      title: '会议', parts: { raw: '切换纲要样例' },
+      sourceKind: 'home_upload', title: '会议', parts: { raw: '切换纲要样例' },
     }, randomUUID());
     const input = { contentAssetId: asset.contentAssetId, sourceRevision: asset.parts.raw!.partRevisionId };
     const path = `/api/v1/content-assets/${asset.contentAssetId}`;
@@ -512,7 +512,7 @@ describe('AI template configuration against isolated PostgreSQL', () => {
   it('rejects runs from another asset, account or scene without changing the target', async () => {
     const foreign = await account();
     const create = (owner: typeof fixture) => contentAssets.createContentAsset(owner.scope,
-      { title: '笔记', parts: { raw: '同一份原文' } }, randomUUID());
+      { sourceKind: 'home_upload', title: '笔记', parts: { raw: '同一份原文' } }, randomUUID());
     const mine = await create(fixture);
     const other = await create(fixture);
     const theirs = await create(foreign);

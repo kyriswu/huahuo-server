@@ -32,11 +32,11 @@ async function fixture(){
  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'fixture',true,$3)",[workspaceId,userId,randomUUID()]);
  return {userId,workspaceId,bearer,scope:{userId,sessionId,traceId:randomUUID()}};
 }
-async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
+async function makeContentAsset(u:Awaited<ReturnType<typeof fixture>>){return contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'素材',parts:{raw:'正文 alpha'}},randomUUID());}
 describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>migrate(loadConfig('migrate',{...process.env,APP_ENV:'test',DATABASE_URL:migrationUrl})));afterAll(async()=>{await Promise.all([pool.end(),root.end(),worker.end()]);});
  it('reads only the current raw prefix of an authorized asset, counting Unicode code points', async () => {
   const account = await fixture(), other = await fixture();
-  const asset = await contentAssets.createContentAsset(account.scope, {
+  const asset = await contentAssets.createContentAsset(account.scope, {sourceKind:'home_upload',
    assetKind: 'file', title: '退货规则', parts: { raw: '📦'.repeat(50_000) + '\n请保存运单', outline: '不作为聊天正文的纲要' },
   }, randomUUID());
   const api = await buildApiServer({ config: cfg, dependencies: createDependencies(cfg) });
@@ -46,7 +46,7 @@ describe('P06 personal contentAssets, revisions and search',()=>{beforeAll(()=>m
   });
   try {
    expect((await read(other.bearer, {})).statusCode).toBe(404);
-   const pending = await contentAssets.createContentAsset(account.scope, {
+   const pending = await contentAssets.createContentAsset(account.scope, {sourceKind:'home_upload',
     assetKind: 'file', title: '待提取文档', parts: {},
    }, randomUUID());
    const unavailable = await read(account.bearer, { contentAssetId: pending.contentAssetId });
@@ -88,7 +88,7 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
  const api=await buildApiServer({config:cfg});
  const path='/api/v1/link-extractions', origin='https://mp.weixin.qq.com/s';
  const headers=fixtureScopeHeaders(f.bearer);
- const post=(url:string,key:string=randomUUID())=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url}});
+ const post=(url:string,key:string=randomUUID())=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url,sourceKind:'external_world'}});
  const get=(id:string,h=headers)=>api.inject({url:path+'/'+id,headers:h});
  const run=async(id:string)=>{
   const attempt=await engine.claim(id,randomUUID());
@@ -97,13 +97,15 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   expect(await engine.claim(id,randomUUID())).toBeNull();
  };
  try {
-  expect((await api.inject({method:'POST',url:path,payload:{url:origin}})).statusCode).toBe(401);
+  expect((await api.inject({method:'POST',url:path,payload:{url:origin,sourceKind:'home_upload'}})).statusCode).toBe(401);
   expect((await post('https://unknown.example')).statusCode).toBe(400);
   const key=randomUUID(),[first,again]=await Promise.all([post(origin,key),post(origin,key)]);
   expect(first.statusCode,first.body).toBe(202);
   expect(again.json().data).toEqual(first.json().data);
   const {taskId}=first.json().data;
   expect((await get(taskId)).json().data).toEqual({taskId,state:'queued'});
+  const input = await root.query('SELECT body FROM task_inputs WHERE id=(SELECT input_id FROM tasks WHERE id=$1)',[taskId]);
+  expect(JSON.parse(input.rows[0].body.split('\n')[0])).toMatchObject({sourceKind:'external_world'});
   expect((await post(origin+'/other',key)).statusCode).toBe(409);
   expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
   expect(resolve).not.toHaveBeenCalled();
@@ -119,6 +121,7 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   const tags=await contentAssets.contentAssetTags(f.scope,result.contentAssetId);
   expect(tags.extraction).toBeNull();
   const asset=await contentAssets.getContentAsset(f.scope,result.contentAssetId);
+  expect(asset.sourceKind).toBe('external_world');
   expect(asset.parts.raw?.contentMarkdown).toBe(raw);
   const edited=await contentAssets.updateContentAsset(f.scope,result.contentAssetId,{title:'新标题',parts:{raw:raw+' edited'}},asset.etag,randomUUID());
   expect((await get(taskId)).json().data.result).toEqual({...result,title:'新标题',markdown:raw+' edited'});
@@ -138,7 +141,7 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   expect(listed).toMatchObject({contentAssetId:result.contentAssetId,title:'新标题',
    iconUrl:detail.json().data.iconUrl,subtitle:detail.json().data.subtitle});
   expect(listed).not.toHaveProperty('linkPlatform');
-  const otherLink=await contentAssets.createContentAsset(other.scope,{title:'手动链接',assetKind:'link',
+  const otherLink=await contentAssets.createContentAsset(other.scope,{sourceKind:'home_upload',title:'手动链接',assetKind:'link',
    sourceId:origin,parts:{raw:'另一账号的正文'}},randomUUID());
   expect(await list(fixtureScopeHeaders(other.bearer))).toMatchObject([
    {contentAssetId:otherLink.contentAssetId,iconUrl:listed.iconUrl,subtitle:null},
@@ -163,7 +166,7 @@ it('uses the original URL to recover a channel icon for links saved without impo
    ['https://xhslink.com/a/example',true],
    ['https://xhslink.com.example.org/a/example',false],
   ] as const){
-   const link=await contentAssets.createContentAsset(f.scope,{title:'自己的标题',assetKind:'link',sourceKind:'link',
+   const link=await contentAssets.createContentAsset(f.scope,{title:'自己的标题',assetKind:'link',sourceKind:'home_upload',
     sourceId,parts:{raw:'正文'}},randomUUID());
    const response=await api.inject({url:'/api/v1/content-assets/'+link.contentAssetId,headers:fixtureScopeHeaders(f.bearer)});
    expect(response.statusCode,response.body).toBe(200);
@@ -189,7 +192,7 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
  const api=await buildApiServer({config:cfg});
  const headers=fixtureScopeHeaders(f.bearer), key=randomUUID(), instruction='请提取开头两句';
  const path='/api/v1/link-extractions';
- const post=(thoughts?:string)=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url,thoughts}});
+ const post=(thoughts?:string)=>api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':key},payload:{url,thoughts,sourceKind:'daily_topic'}});
  const get=async(id:string)=>(await api.inject({url:path+'/'+id,headers})).json().data;
  const generate=vi.fn(async()=> '第一句。第二句。');
  const executor=new RecordingOutlineJobs(worker,{generate},assets);
@@ -328,7 +331,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
  };
  const headers=fixtureScopeHeaders(f.bearer), path='/api/v1/link-extractions';
  try {
-  const receipt=await api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{url}});
+  const receipt=await api.inject({method:'POST',url:path,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{url,sourceKind:'external_world'}});
   expect(receipt.statusCode,receipt.body).toBe(202);
   const {taskId}=receipt.json().data;
   await runner.execute(await claim(taskId));
@@ -410,7 +413,7 @@ it.each(['images','long','retry','caption','legacy','badImage','badHost'] as con
 it('saves assets and schedules indexes without creating tag jobs',async()=>{
  const u=await fixture(),settings:typeof cfg={...cfg,kb:{...cfg.kb,contentAssetEnabled:true},rag:{...cfg.rag,providerMode:'mock'}};
  const service=new ContentAssetService(pool,cfg.appTokenSecret!,settings);
- const created=await service.createContentAsset(u.scope,{title:'original',parts:{raw:'first body'}},randomUUID());
+ const created=await service.createContentAsset(u.scope,{sourceKind:'home_upload',title:'original',parts:{raw:'first body'}},randomUUID());
  const edited=await service.updateContentAsset(u.scope,created.contentAssetId,{parts:{raw:'second body'}},created.etag,randomUUID());
  let current=await service.updateContentAsset(u.scope,created.contentAssetId,{title:'renamed'},edited.etag,randomUUID());
  expect(current).toMatchObject({title:'renamed',parts:{raw:{contentMarkdown:'second body'}}});
@@ -444,7 +447,7 @@ it('validates folder, ContentAsset and tag relationship targets within the ownin
  await expect(contentAssets.contentAssetTags(a.scope,contentAssetB.contentAssetId)).rejects.toMatchObject({code:'CONTENT_ASSET_NOT_FOUND'});
  expect((await contentAssets.listContentAssets(a.scope)).items.map(item=>item.contentAssetId)).toEqual([contentAssetA.contentAssetId]);
  await expect(contentAssets.createFolder(a.scope,{displayName:'missing parent',parentFolderId:randomUUID()},randomUUID())).rejects.toMatchObject({code:'PARENT_FOLDER_NOT_FOUND'});
- await expect(contentAssets.createContentAsset(a.scope,{title:'foreign folder',folderId:foreignFolder.folderId,parts:{raw:'body'}},randomUUID())).rejects.toMatchObject({code:'FOLDER_NOT_FOUND'});
+ await expect(contentAssets.createContentAsset(a.scope,{sourceKind:'home_upload',title:'foreign folder',folderId:foreignFolder.folderId,parts:{raw:'body'}},randomUUID())).rejects.toMatchObject({code:'FOLDER_NOT_FOUND'});
  await expect(contentAssets.createContentAssetRelation(a.scope,contentAssetA.contentAssetId,{targetContentAssetId:contentAssetB.contentAssetId,relationType:'references',rationale:'foreign'},randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_NOT_FOUND'});
  await expect(contentAssets.createContentAssetRelation(a.scope,contentAssetA.contentAssetId,{targetContentAssetId:randomUUID(),relationType:'references',rationale:'absent'},randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_NOT_FOUND'});
  const tagsB=await contentAssets.addContentAssetTag(b.scope,contentAssetB.contentAssetId,'foreign label',`"tags-${contentAssetB.contentAssetId}-0"`,randomUUID());
@@ -516,7 +519,7 @@ it('lists account folders in order with one query for the folders and cursor',as
 it('folder deletion and restoration only affect organization and leave contentAsset state and revisions intact',async()=>{
  const u=await fixture(),folder=await contentAssets.createFolder(u.scope,{displayName:'restore root'},randomUUID());
  const child=await contentAssets.createFolder(u.scope,{displayName:'independent child',parentFolderId:folder.folderId},randomUUID());
- const create=(title:string,folderId=folder.folderId)=>contentAssets.createContentAsset(u.scope,{title,folderId,parts:{raw:'retained content'}},randomUUID());
+ const create=(title:string,folderId=folder.folderId)=>contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title,folderId,parts:{raw:'retained content'}},randomUUID());
  const active=await create('active'),removed=await create('independent contentAsset'),childContentAsset=await create('child contentAsset',child.folderId);
  await contentAssets.deleteContentAsset(u.scope,removed.contentAssetId,removed.etag,randomUUID());
  await contentAssets.deleteFolder(u.scope,child.folderId,child.etag,randomUUID());
@@ -573,7 +576,7 @@ it('keeps folder and relation idempotency bound to the complete resource scope',
  await expect(contentAssets.createContentAssetRelation(u.scope,differentSource.contentAssetId,body,relationKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
 });
 it('restores a contentAsset independently and allows detaching its inactive folder link',async()=>{
- const u=await fixture(),folder=await contentAssets.createFolder(u.scope,{displayName:'parent'},randomUUID()),contentAsset=await contentAssets.createContentAsset(u.scope,{title:'child',folderId:folder.folderId,parts:{raw:'body'}},randomUUID());
+ const u=await fixture(),folder=await contentAssets.createFolder(u.scope,{displayName:'parent'},randomUUID()),contentAsset=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'child',folderId:folder.folderId,parts:{raw:'body'}},randomUUID());
  await contentAssets.deleteContentAsset(u.scope,contentAsset.contentAssetId,contentAsset.etag,randomUUID());
  await contentAssets.deleteFolder(u.scope,folder.folderId,folder.etag,randomUUID());
  const deleted=await contentAssets.getContentAsset(u.scope,contentAsset.contentAssetId);
@@ -599,26 +602,91 @@ it('overwrites the current part with ETag protection without storing previous bo
 it('imports only extracted text and rejects binary formats without creating placeholder contentAssets',async()=>{
  const u=await fixture(),content='  已提取正文 😀\n\n第二段\n';
  for(const mimeType of ['text/plain','text/markdown']){
-  const ready=await contentAssets.importContentAsset(u.scope,{title:'导入',mimeType,content},randomUUID());
+  const ready=await contentAssets.importContentAsset(u.scope,{sourceKind:'home_upload',title:'导入',mimeType,content},randomUUID());
   expect(ready.status).toBe('ready');expect(ready.contentAsset.parts.raw!.contentMarkdown).toBe(content);
  }
  for(const mimeType of ['application/pdf','application/vnd.openxmlformats-officedocument.wordprocessingml.document','text/x-markdown'])
-  await expect(contentAssets.importContentAsset(u.scope,{title:'不支持',mimeType,content},randomUUID())).rejects.toMatchObject({code:'IMPORT_CONTENT_TYPE_UNSUPPORTED'});
+  await expect(contentAssets.importContentAsset(u.scope,{sourceKind:'home_upload',title:'不支持',mimeType,content},randomUUID())).rejects.toMatchObject({code:'IMPORT_CONTENT_TYPE_UNSUPPORTED'});
  for(const invalid of ['', ' \n\t '])
-  await expect(contentAssets.importContentAsset(u.scope,{title:'空正文',mimeType:'text/plain',content:invalid},randomUUID())).rejects.toMatchObject({code:'IMPORT_CONTENT_INVALID'});
- await expect(contentAssets.importContentAsset(u.scope,{title:'超限规范正文',mimeType:'text/plain',content:'x'.repeat(500001)},randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_CONTENT_TOO_LARGE'});
+  await expect(contentAssets.importContentAsset(u.scope,{sourceKind:'home_upload',title:'空正文',mimeType:'text/plain',content:invalid},randomUUID())).rejects.toMatchObject({code:'IMPORT_CONTENT_INVALID'});
+ await expect(contentAssets.importContentAsset(u.scope,{sourceKind:'home_upload',title:'超限规范正文',mimeType:'text/plain',content:'x'.repeat(500001)},randomUUID())).rejects.toMatchObject({code:'CONTENT_ASSET_CONTENT_TOO_LARGE'});
  expect((await root.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1',[u.userId])).rows[0].n).toBe(2);
 });
+it('requires a valid client source for each creation route before accepting work',async()=>{
+ const f=await fixture(), app=await buildApiServer({config:cfg});
+ const post=(path:string,payload:object,key:string=randomUUID())=>app.inject({
+  method:'POST',url:'/api/v1/'+path,headers:{...fixtureScopeHeaders(f.bearer),'x-idempotency-key':key},payload,
+ });
+ const draft={title:'本地提取音频',assetKind:'audio',parts:{raw:'已提取的内容'}};
+ try {
+  for(const [path,input] of [
+   ['content-assets',draft],
+   ['content-asset-imports',{title:'文本',mimeType:'text/plain',content:'正文'}],
+   ['link-extractions',{url:'https://mp.weixin.qq.com/s/article'}],
+   ['video-transcriptions',{videoResourceId:randomUUID()}],
+   ['recorder-recordings',{deviceId:'test-device',recordingKey:'test-key',uploadId:randomUUID()}],
+  ] as const){
+   for(const sourceKind of [undefined,'',null,'unknown','home','chat','manual','recording','video','link','import',path==='content-assets'?'recorder_card':'free_create']){
+    const rejected=await post(path,{...input,sourceKind});
+    expect(rejected.statusCode,path+' '+sourceKind+' '+rejected.body).toBe(400);
+    expect(rejected.json().error.code).toBe(sourceKind==='recorder_card'?'CONTENT_ASSET_SOURCE_RESERVED':'BAD_REQUEST');
+   }
+  }
+  expect((await post('content-assets/search',{query:'正文',sourceKinds:['unknown']})).statusCode).toBe(400);
+  const key=randomUUID(), body={...draft,sourceKind:'home_upload'};
+  const saved=await post('content-assets',body,key);
+  expect(saved.statusCode,saved.body).toBe(200);
+  expect(saved.json().data.sourceKind).toBe('home_upload');
+  expect((await post('content-assets',body,key)).json().data).toEqual(saved.json().data);
+  expect((await post('content-assets',{...body,sourceKind:'ai_chat'},key)).statusCode).toBe(400);
+  const creative={title:'稿件',assetKind:'creative',parts:{raw:'正文'}}, creativeKey=randomUUID();
+  expect((await post('content-assets',{...creative,sourceKind:'free_create'},creativeKey)).statusCode).toBe(200);
+  expect((await post('content-assets',{...creative,sourceKind:'ai_chat'},creativeKey)).statusCode).toBe(409);
+  const page=await app.inject({url:'/api/v1/content-assets?assetKind=audio&sourceKind=home_upload',headers:fixtureScopeHeaders(f.bearer)});
+  expect(page.json().data.items).toMatchObject([{contentAssetId:saved.json().data.contentAssetId,sourceKind:'home_upload'}]);
+  expect(page.json().data.items[0]).not.toHaveProperty('processing');
+ }finally{await app.close();}
+});
+
+it('accepts the source and asset kind matrix and reserves recorder imports for device sync',async()=>{
+ const f=await fixture(), app=await buildApiServer({config:cfg});
+ const allowed:Record<string,string[]>={
+  home_upload:['image','file','audio','link','creative'],
+  free_create:['creative'],
+  ai_chat:['image','file','creative'],
+  external_world:['link'],
+  daily_topic:['link'],
+  recorder_card:[],
+ };
+ const url='/api/v1/content-assets',headers=fixtureScopeHeaders(f.bearer);
+ try {
+  for(const [sourceKind,kinds] of Object.entries(allowed)){
+   for(const assetKind of ['image','file','audio','link','creative']){
+    const title=sourceKind+' '+assetKind;
+    const response=await app.inject({method:'POST',url,headers:{...headers,'x-idempotency-key':randomUUID()},
+      payload:{title,sourceKind,assetKind,parts:{raw:'正文'}}});
+    expect(response.statusCode,title+' '+response.body).toBe(kinds.includes(assetKind)?200:400);
+    if(kinds.includes(assetKind)){
+     const detail=await app.inject({url:url+'/'+response.json().data.contentAssetId,headers});
+     expect(detail.json().data).toMatchObject({assetKind,sourceKind});
+    }
+   }
+   const page=await app.inject({url,headers,query:{sourceKind}});
+   expect(page.json().data.items.map((item:{assetKind:string})=>item.assetKind).sort()).toEqual([...kinds].sort());
+  }
+ }finally{await app.close();}
+});
+
 it('HTTP text imports reject file payloads, preserve replay and enforce account ownership',async()=>{
  const u=await fixture(),other=await fixture(),app=await buildApiServer({config:cfg});
  const url=`/api/v1/content-asset-imports`,headers={...fixtureScopeHeaders(u.bearer),'x-idempotency-key':randomUUID()};
- const payload={title:'提取结果',mimeType:'text/markdown',content:'# 外部提取结果\n\n正文 😀\n',sourceUrl:'https://fixture.test/original.pdf'};
+ const payload={sourceKind:'home_upload',title:'提取结果',mimeType:'text/markdown',content:'# 外部提取结果\n\n正文 😀\n',sourceUrl:'https://fixture.test/original.pdf'};
  try{
   for(const invalid of [
    {...payload,contentBase64:'UEsDBAoAAAAAAA=='},
    {...payload,mimeType:'application/pdf'},
    {...payload,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'},
-   {title:payload.title,mimeType:payload.mimeType,sourceUrl:payload.sourceUrl},
+   {sourceKind:'home_upload',title:payload.title,mimeType:payload.mimeType,sourceUrl:payload.sourceUrl},
    {...payload,content:' \n\t '},
   ]){
    const rejected=await app.inject({method:'POST',url,headers,payload:invalid});expect(rejected.statusCode,rejected.body).toBe(400);
@@ -631,13 +699,13 @@ it('HTTP text imports reject file payloads, preserve replay and enforce account 
   const foreign=await app.inject({url:`/api/v1/content-assets/${first.json().data.contentAsset.contentAssetId}`,headers:fixtureScopeHeaders(other.bearer)});expect(foreign.statusCode,foreign.body).toBe(404);
  }finally{await app.close();}
 });
-it('content navigation and explicit relations expose evidence-based graph edges',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const rel=await contentAssets.createContentAssetRelation(u.scope,a.contentAssetId,{targetContentAssetId:b.contentAssetId,relationType:'references',rationale:'explicit source'},randomUUID());expect(rel.origin).toBe('explicit');expect((await contentAssets.contentAssetRelations(u.scope,a.contentAssetId)).items).toHaveLength(1);expect((await contentAssets.navigation(u.scope,'graph')).nodes.length).toBeGreaterThanOrEqual(2);});
-it('uses only effective tags for graph edges and keeps other contentAssets unchanged after removal',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const c=await contentAssets.createContentAsset(u.scope,{title:'C',parts:{raw:'gamma',outline:'',germination:''}},randomUUID());const at=await contentAssets.replaceContentAssetTags(u.scope,a.contentAssetId,['AI','内容创作'],`"tags-${a.contentAssetId}-0"`,randomUUID());const bt=await contentAssets.replaceContentAssetTags(u.scope,b.contentAssetId,['内容创作','短视频'],`"tags-${b.contentAssetId}-0"`,randomUUID());await contentAssets.replaceContentAssetTags(u.scope,c.contentAssetId,['旅行'],`"tags-${c.contentAssetId}-0"`,randomUUID());let graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});const shared=edgeList(graph).find(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'));expect(shared).toBeTruthy();expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&(edge.source===a.contentAssetId&&edge.target===c.contentAssetId||edge.source===c.contentAssetId&&edge.target===a.contentAssetId))).toBe(false);const sharedTag=at.tags.find(x=>x.displayName==='内容创作')!;const after=await contentAssets.removeContentAssetTag(u.scope,a.contentAssetId,sharedTag.tagId,at.tagEtag,randomUUID());expect(after.tags.map(x=>x.displayName)).toEqual(['AI']);graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'))).toBe(false);expect((await contentAssets.contentAssetTags(u.scope,b.contentAssetId)).tags.map(x=>x.displayName)).toEqual(['内容创作','短视频']);expect(bt.tagSetVersion).toBe(1);});
+it('content navigation and explicit relations expose evidence-based graph edges',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const rel=await contentAssets.createContentAssetRelation(u.scope,a.contentAssetId,{targetContentAssetId:b.contentAssetId,relationType:'references',rationale:'explicit source'},randomUUID());expect(rel.origin).toBe('explicit');expect((await contentAssets.contentAssetRelations(u.scope,a.contentAssetId)).items).toHaveLength(1);expect((await contentAssets.navigation(u.scope,'graph')).nodes.length).toBeGreaterThanOrEqual(2);});
+it('uses only effective tags for graph edges and keeps other contentAssets unchanged after removal',async()=>{const u=await fixture();const a=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'A',parts:{raw:'alpha',outline:'',germination:''}},randomUUID());const b=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'B',parts:{raw:'beta',outline:'',germination:''}},randomUUID());const c=await contentAssets.createContentAsset(u.scope,{sourceKind:'home_upload',title:'C',parts:{raw:'gamma',outline:'',germination:''}},randomUUID());const at=await contentAssets.replaceContentAssetTags(u.scope,a.contentAssetId,['AI','内容创作'],`"tags-${a.contentAssetId}-0"`,randomUUID());const bt=await contentAssets.replaceContentAssetTags(u.scope,b.contentAssetId,['内容创作','短视频'],`"tags-${b.contentAssetId}-0"`,randomUUID());await contentAssets.replaceContentAssetTags(u.scope,c.contentAssetId,['旅行'],`"tags-${c.contentAssetId}-0"`,randomUUID());let graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});const shared=edgeList(graph).find(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'));expect(shared).toBeTruthy();expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&(edge.source===a.contentAssetId&&edge.target===c.contentAssetId||edge.source===c.contentAssetId&&edge.target===a.contentAssetId))).toBe(false);const sharedTag=at.tags.find(x=>x.displayName==='内容创作')!;const after=await contentAssets.removeContentAssetTag(u.scope,a.contentAssetId,sharedTag.tagId,at.tagEtag,randomUUID());expect(after.tags.map(x=>x.displayName)).toEqual(['AI']);graph=await contentAssets.navigation(u.scope,'graph',{maxNodes:20,maxEdges:20});expect(edgeList(graph).some(edge=>edge.relationType==='co_tagged'&&edge.evidence?.sharedTags?.some(tag=>tag.tagName==='内容创作'))).toBe(false);expect((await contentAssets.contentAssetTags(u.scope,b.contentAssetId)).tags.map(x=>x.displayName)).toEqual(['内容创作','短视频']);expect(bt.tagSetVersion).toBe(1);});
 it('HTTP tag CRUD uses tag ETags, scoped rename, replay and App navigation/search shapes',async()=>{
  const u=await fixture(),other=await fixture();const app=await buildApiServer({config:cfg});
  try{
   const base='/api/v1',auth={...fixtureScopeHeaders(u.bearer)};
-  const created=await app.inject({method:'POST',url:base+'/content-assets',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{title:'HTTP 素材',parts:{raw:'正文 keyword'}}});expect(created.statusCode,created.body).toBe(200);const n=created.json().data;
+  const created=await app.inject({method:'POST',url:base+'/content-assets',headers:{...auth,'x-idempotency-key':randomUUID()},payload:{sourceKind:'home_upload',title:'HTTP 素材',parts:{raw:'正文 keyword'}}});expect(created.statusCode,created.body).toBe(200);const n=created.json().data;
   const url=base+`/content-assets/${n.contentAssetId}/tags`;const initial=await app.inject({url,headers:auth});expect(initial.statusCode,initial.body).toBe(200);expect(initial.headers['cache-control']).toBe('no-store');
   const headers={...auth,'x-idempotency-key':randomUUID(),'if-match':initial.json().data.tagEtag};
   const add=await app.inject({method:'POST',url,headers,payload:{name:' ＡＩ '}});expect(add.statusCode,add.body).toBe(200);const tags=add.json().data;expect(tags.tags).toHaveLength(1);expect(tags.tags[0].normalizedName).toBe('ai');

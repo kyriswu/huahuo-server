@@ -45,7 +45,7 @@ function services(indexMaxChars = workerConfig.rag.plainTextMaxChars) {
 }
 
 const original = (resourceId: string) => ({ resourceId, usage: 'original' });
-const recording = (resourceId: string) => ({ title: '会议录音', sourceKind: 'recording', parts: { raw: '' }, resourceRefs: [original(resourceId)] });
+const recording = (resourceId: string) => ({ title: '会议录音', sourceKind: 'home_upload' as const, assetKind: 'audio' as const, parts: { raw: '' }, resourceRefs: [original(resourceId)] });
 
 describe('recording ContentAsset transcription with isolated PostgreSQL', () => {
   it('enqueues once during create and preserves a legitimate transcript and the original attachment', async () => {

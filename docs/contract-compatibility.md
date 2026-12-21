@@ -550,11 +550,11 @@ Flutter 正式资产图谱改用无需全账号快照版本的独立游标。`da
 
 详情 GET 的 `data.parts` 仅含 `part` 和 `title`。App 直接显示 `data.content`，用 `rawPartRevisionId` 生成纲要，按需查询 `GET /parts/outline`、`GET /parts/germination` 的 `status` 和 `contentMarkdown`。本次切换要求 App 同步更新。 [详情契约](content-assets.md#统一资产详情) · [Apifox 资产详情](https://app.apifox.com/project/8965877/apis/api-539018659)
 
-创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，旧版来源值可用于兼容推断。新建资产 `sourceKind` 为 `home` 或 `chat`，录音卡归档写入 `recorder_card`。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
+创建、列表、详情和搜索统一使用 `assetKind` 的五个值 `creative`（自由创作）、`image`（图片）、`audio`（音频）、`file`（文件）、`link`（链接）。列表在 `data.items[]` 的每一项返回，详情在 `data` 返回。创建时优先使用显式 `assetKind`，省略类型时从来源推断。[五个创建入口](content-assets.md#创建资产时提交来源)都要求客户端传入 `sourceKind`，旧来源及缺省值会返回 400。带来源网址的导入文件仍为 `file`。搜索可通过 `assetKinds` 按一个或多个类型筛选，最多五项。 [资产路由](../src/modules/content-assets/routes.ts)
 
-`GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。多选最多传五项，返回匹配任一所选类型的资产，省略时查询全部类型。翻页须保持相同类型集合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。
+`GET /api/v1/content-assets` 支持单选（`?assetKind=image`）和多选（`?assetKind=image&assetKind=audio`）。`assetKind` 和 `sourceKind` 各最多传 12 项，单独传时命中任一值。一起传时按位置配对，长度不同返回 400。翻页须保持相同筛选组合，顺序和重复值不影响游标。切换集合时省略游标重新查询。已有单选及无筛选游标继续适用。非法类型或游标与筛选条件不匹配返回 400。
 
-每页（包括空页）的 `data.assetKinds` 返回五个 `{kind, label, icon_url}` 对象，按 `audio`、`image`、`file`、`creative`、`link` 排列。`kind` 用作查询参数 `assetKind` 的值，`label` 是可直接显示的中文名称，依次为「音频」「图片」「文件」「自由创作」「链接」。`icon_url` 为测试环境应用配置中的五个公开 PNG 地址，按类型固定返回。
+每页（包括空页）的 `data.assetKinds` 按 `image`、`file`、`audio`、`link`、`creative` 返回五个 `{kind, label, icon_url}` 对象，依次显示图片、文件、音频、链接、文字。`data.sourceKinds` 返回六个 `{source, label, icon_url, kind}` 对象。`kind` 是该来源允许的类型数组，详见[对应关系](content-assets.md#资产列表来源)。两组图标分别取自公开已发布的 `home_asset_filter`、`asset_source_filter`，缺失时返回空字符串。
 
 只读核对 App `main` 的 `86b66a5`，当前解析对象的 `kind` 和 `icon_url`，也能读取旧字符串数组。App 可在筛选项解析时读取 `label` 供界面展示。 [App 筛选项解析](https://github.com/kyriswu/huahuo-ai/blob/86b66a5499fa71dea5bc79a22997f143183db742/lib/features/home/data/cd_content_asset_repository.dart#L1451-L1467)
 

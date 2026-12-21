@@ -104,7 +104,10 @@ it('returns 45 active contentAssets as 20, 20 and 5 without duplicates or missin
 
 it('returns no next cursor for an empty page or exactly 20 contentAssets', async () => {
   const f = await fixture();
-  expect(await contentAssets.listContentAssets(f.scope)).toEqual({ assetKinds, items: [], nextCursor: null });
+  const empty = await contentAssets.listContentAssets(f.scope);
+  expect(empty.assetKinds.map(option => option.kind)).toEqual(assetKinds);
+  expect(empty.sourceKinds).toHaveLength(6);
+  expect(empty).toMatchObject({ items: [], nextCursor: null });
   await seed(f, 20);
   const page = await contentAssets.listContentAssets(f.scope);
   expect(page.items).toHaveLength(20);
@@ -124,33 +127,37 @@ it('filters before pagination, returns ordered options with labels and icons, an
   )).rows.map(row => row.content_asset_id);
   const app = await buildApiServer({config});
   const get = (query: Record<string, string | string[]>) => app.inject({url: '/api/v1/content-assets', headers: fixtureScopeHeaders(f.bearer), query});
-  const filterIconBase = 'https://test-api.hzkeyouxiang.cn/api/v1/public/app-config/files';
-  const filterIconFiles = {
-    audio: 'filter_sound_icon/36f5d118-569b-4369-bbe2-38620f2d27b6.png',
-    image: 'filter_image_icon/ac815040-9c69-4f72-a58f-a21282a5c293.png',
-    file: 'filter_file_icon/a7d495d4-20c6-400a-8508-d46f355dfce2.png',
-    creative: 'filter_free_create_icon/e53e9576-91b5-40d9-a54e-ab890f6e1d35.png',
-    link: 'filter_link_icon/fbb3d483-9935-470b-ae35-65e01465edce.png',
-  };
-  const filterLabels = { audio: '音频', image: '图片', file: '文件', creative: '自由创作', link: '链接' };
-  const filterOptions = assetKinds.map(kind => ({
-    kind,
-    label: filterLabels[kind],
-    icon_url: `${filterIconBase}/${filterIconFiles[kind]}`,
-  }));
+  const filterOptions = [
+    { kind: 'image', label: '图片', icon_url: '' },
+    { kind: 'file', label: '文件', icon_url: '' },
+    { kind: 'audio', label: '音频', icon_url: '' },
+    { kind: 'link', label: '链接', icon_url: '' },
+    { kind: 'creative', label: '文字', icon_url: '' },
+  ];
+  const sourceOptions = [
+    { source: 'home_upload', label: '首页', kind: ['image', 'file', 'audio', 'link', 'creative'], icon_url: '' },
+    { source: 'free_create', label: '自由创作', kind: ['creative'], icon_url: '' },
+    { source: 'ai_chat', label: '聊天页', kind: ['image', 'file', 'creative'], icon_url: '' },
+    { source: 'external_world', label: '外部世界', kind: ['link'], icon_url: '' },
+    { source: 'daily_topic', label: '今日选题', kind: ['link'], icon_url: '' },
+    { source: 'recorder_card', label: '录音卡', kind: ['audio'], icon_url: '' },
+  ];
   try {
     const first = await get({assetKind: 'image'});
     expect(first.statusCode, first.body).toBe(200);
     const page = first.json().data;
     expect(page.assetKinds).toEqual(filterOptions);
+    expect(page.sourceKinds).toEqual(sourceOptions);
     expect(page.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(0, 20));
     const last = (await get({assetKind: 'image', cursor: page.nextCursor})).json().data;
     expect(last.assetKinds).toEqual(filterOptions);
+    expect(last.sourceKinds).toEqual(sourceOptions);
     expect(last.items.map((item: {contentAssetId: string}) => item.contentAssetId)).toEqual(expected.slice(20));
     expect(last.nextCursor).toBeNull();
-    expect((await get({assetKind: 'audio'})).json().data).toEqual({assetKinds: filterOptions, items: [], nextCursor: null});
+    expect((await get({assetKind: 'audio'})).json().data).toEqual({assetKinds: filterOptions, sourceKinds: sourceOptions, items: [], nextCursor: null});
     const all = (await get({})).json().data;
     expect(all.assetKinds).toEqual(filterOptions);
+    expect(all.sourceKinds).toEqual(sourceOptions);
     const mixed = await get({assetKind: ['image', 'file']});
     expect(mixed.statusCode, mixed.body).toBe(200);
     const mixedPage = mixed.json().data;
@@ -327,7 +334,7 @@ it('returns the persisted asset kind and content status in both list and detail 
     const list = await app.inject({ url, headers });
     expect(list.statusCode, list.body).toBe(200);
     expect(list.json().data.items).toEqual(cases.map((item, index) => expect.objectContaining({
-      contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind === 'ai_chat' ? 'chat' : item.assetKind === 'creative' ? 'manual' : 'home', contentStatus: item.contentStatus,
+      contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
       iconUrl: item.sourceId?.includes('xhslink.com') ? expect.stringContaining('xiaohongshu.com/') : null, subtitle: null,
     })));
     const audio = list.json().data.items.find((item: { assetKind: string }) => item.assetKind === 'audio');
@@ -338,7 +345,7 @@ it('returns the persisted asset kind and content status in both list and detail 
       expect(detail.statusCode, detail.body).toBe(200);
       const data = detail.json().data;
       expect(data).toMatchObject({
-        contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind === 'ai_chat' ? 'chat' : item.assetKind === 'creative' ? 'manual' : 'home', contentStatus: item.contentStatus,
+        contentAssetId: ids[index], assetKind: item.assetKind, sourceKind: item.sourceKind, contentStatus: item.contentStatus,
       });
       if (item.assetKind === 'audio') expect(data.durationMs).toBe('');
       else expect(data).not.toHaveProperty('durationMs');
@@ -358,15 +365,12 @@ it('persists link creation and returns ready content status for saved text and i
   const f = await fixture(), app = await buildApiServer({ config });
   const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
   const writes = [
-    { title: 'Saved work', assetKind: 'creative', sourceKind: 'manual', expectedKind: 'creative' },
-    { title: 'Saved AI work', assetKind: 'creative', sourceKind: 'chat', expectedKind: 'creative' },
-    { title: 'Old client writing', assetKind: 'creative', sourceKind: 'free_create', expectedKind: 'creative' },
-    { title: 'Old client AI work', assetKind: 'creative', sourceKind: 'ai_chat', expectedKind: 'creative' },
-    { title: 'Explicit link', assetKind: 'link', sourceKind: 'manual', expectedKind: 'link' },
-    { title: 'Legacy link', sourceKind: 'link', expectedKind: 'link' },
-    { title: 'Link-sourced image', assetKind: 'image', sourceKind: 'link', expectedKind: 'image' },
+    { title: 'Saved work', assetKind: 'creative', sourceKind: 'home_upload', expectedKind: 'creative' },
+    { title: 'Explicit link', assetKind: 'link', sourceKind: 'home_upload', expectedKind: 'link' },
+    { title: 'Daily link', sourceKind: 'daily_topic', expectedKind: 'link' },
+    { title: 'Chat image', assetKind: 'image', sourceKind: 'ai_chat', expectedKind: 'image' },
   ];
-  const assertSaved = async (id: string, assetKind: string, content: Record<string, unknown>, sourceKind='home') => {
+  const assertSaved = async (id: string, assetKind: string, content: Record<string, unknown>, sourceKind='home_upload') => {
     contentAssetIds.push(id);
     expect((await root.query('SELECT asset_kind,source_kind FROM content_assets WHERE content_asset_id=$1', [id])).rows)
       .toEqual([{ asset_kind: assetKind, source_kind: sourceKind }]);
@@ -383,16 +387,16 @@ it('persists link creation and returns ready content status for saved text and i
       expect(result.statusCode, result.body).toBe(200);
       await assertSaved(result.json().data.contentAssetId, expectedKind, {
         text: 'Asset body', format: 'markdown', resources: [], ...(expectedKind === 'creative' ? {} : { sourceUrl: sourceId }),
-      }, ['chat','ai_chat'].includes(input.sourceKind) ? 'chat' : 'home');
+      }, input.sourceKind);
     }
     const unsafeLink = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
-      payload: { title: 'Legacy source', assetKind: 'link', sourceId: 'javascript:alert(1)', parts: { raw: 'Already saved' } } });
+      payload: { sourceKind: 'home_upload', title: 'Legacy source', assetKind: 'link', sourceId: 'javascript:alert(1)', parts: { raw: 'Already saved' } } });
     expect(unsafeLink.statusCode, unsafeLink.body).toBe(200);
     const unsafeDetail = await assertSaved(unsafeLink.json().data.contentAssetId, 'link', { text: 'Already saved', format: 'markdown' });
     expect(unsafeDetail.content.sourceUrl ?? null).toBeNull();
     const legacyUrl = 'https://xhslink.com/a/19';
     const legacy = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
-      payload: { title: 'Legacy body link', assetKind: 'link', parts: { raw: `[打开链接](<${legacyUrl}>)\n\n想法` } } });
+      payload: { sourceKind: 'home_upload', title: 'Legacy body link', assetKind: 'link', parts: { raw: `[打开链接](<${legacyUrl}>)\n\n想法` } } });
     expect(legacy.statusCode, legacy.body).toBe(200);
     const legacyId = legacy.json().data.contentAssetId;
     contentAssetIds.push(legacyId);
@@ -409,10 +413,10 @@ it('persists link creation and returns ready content status for saved text and i
     const sourceUrl = 'https://example.invalid/original.pdf';
     const result = await app.inject({ method: 'POST', url: '/api/v1/content-asset-imports',
       headers: { ...headers, 'x-idempotency-key': randomUUID() },
-      payload: { title: 'Imported document', mimeType: 'text/markdown', content: '# Document', sourceUrl } });
+      payload: { sourceKind: 'ai_chat', title: 'Imported document', mimeType: 'text/markdown', content: '# Document', sourceUrl } });
     expect(result.statusCode, result.body).toBe(200);
     const imported = result.json().data;
-    await assertSaved(imported.contentAsset.contentAssetId, 'file', { text: '# Document', format: 'markdown', sourceUrl, resources: [] });
+    await assertSaved(imported.contentAsset.contentAssetId, 'file', { text: '# Document', format: 'markdown', sourceUrl, resources: [] }, 'ai_chat');
     expect(imported).toMatchObject({ status: 'ready', contentAsset: { sourceRef: { kind: 'import', id: sourceUrl } } });
   } finally { await app.close(); }
 });
@@ -423,7 +427,7 @@ it('edits raw and outline through one asset PATCH and preserves independent read
   const writeHeaders = (etag: string) => ({ ...headers, 'if-match': etag, 'x-idempotency-key': randomUUID() });
   try {
     const created = await app.inject({ method: 'POST', url, headers: { ...headers, 'x-idempotency-key': randomUUID() },
-      payload: { title: '会议', parts: { raw: '原文', outline: '原纲要', germination: '原洞察' } } });
+      payload: { sourceKind: 'home_upload', title: '会议', parts: { raw: '原文', outline: '原纲要', germination: '原洞察' } } });
     expect(created.statusCode, created.body).toBe(200);
     const { contentAssetId, etag } = created.json().data;
     contentAssetIds.push(contentAssetId);
@@ -456,7 +460,7 @@ it('keeps content status server-owned and updates it when ordinary writes change
   const f = await fixture(), app = await buildApiServer({ config });
   const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
   const writeHeaders = () => ({ ...headers, 'x-idempotency-key': randomUUID() });
-  const draft = { title: 'Editable asset', parts: { raw: '' } };
+  const draft = { sourceKind: 'home_upload', title: 'Editable asset', parts: { raw: '' } };
   const assertDetailStatus = async (id: string, contentStatus: string) => {
     const detail = await app.inject({ url: `${url}/${id}`, headers });
     expect(detail.statusCode, detail.body).toBe(200);
@@ -466,7 +470,7 @@ it('keeps content status server-owned and updates it when ordinary writes change
     const rejected = await app.inject({ method: 'POST', url, headers: writeHeaders(), payload: { ...draft, contentStatus: 'ready' } });
     expect(rejected.statusCode, rejected.body).toBe(400);
     const whitespace = await app.inject({ method: 'POST', url, headers: writeHeaders(),
-      payload: { title: 'Whitespace only', parts: { raw: ' \n\t ' } } });
+      payload: { sourceKind: 'home_upload', title: 'Whitespace only', parts: { raw: ' \n\t ' } } });
     expect(whitespace.statusCode, whitespace.body).toBe(200);
     const whitespaceId = whitespace.json().data.contentAssetId as string;
     contentAssetIds.push(whitespaceId);
@@ -594,5 +598,99 @@ it('pages the authenticated account tag dictionary independently of asset member
     })));
     const last = await app.inject({ url, headers, query: {cursor: page.json().data.nextCursor} });
     expect(last.json().data).toEqual({items: [{tagId: expect.any(String), normalizedName: 'tag-20', displayName: 'TAG-20'}], nextCursor: null});
+  } finally { await app.close(); }
+});
+
+it('reads published filter icons by exact kind on each request, including empty pages', async () => {
+  const f = await fixture();
+  const app = await buildApiServer({config});
+  const get = async () => {
+    const response = await app.inject({url: '/api/v1/content-assets', headers: fixtureScopeHeaders(f.bearer)});
+    expect(response.statusCode, response.body).toBe(200);
+    const data = response.json().data;
+    expect(data.items).toEqual([]);
+    return {
+      types: data.assetKinds.map((item: {icon_url: string}) => item.icon_url),
+      sources: data.sourceKinds.map((item: {icon_url: string}) => item.icon_url),
+    };
+  };
+  const image = 'https://assets.test/image.png', chat = 'https://assets.test/chat.png';
+  const home = 'https://assets.test/home.png', card = 'https://assets.test/recorder.png';
+  const keys = ['home_asset_filter', 'asset_source_filter'];
+  try {
+    await root.query(`INSERT INTO app_configs(key,value,published) VALUES ($1,$2,true),($3,$4,true)`, [
+      keys[0], JSON.stringify([null, {kind: 'audio', icon_url: 12}, {kind: 'image', icon_url: image}]),
+      keys[1], JSON.stringify([{kind: 'recorder_card', icon_url: card}, {kind: 'home', icon_url: home},
+        {kind: 'chat', icon_url: chat}, {kind: 'ai_chat', icon_url: chat}, {kind: 'free_create'}]),
+    ]);
+    expect(await get()).toEqual({types: [image, '', '', '', ''], sources: ['', '', chat, '', '', card]});
+    await root.query("UPDATE app_configs SET published=false WHERE key=$1", [keys[0]]);
+    await root.query("UPDATE app_configs SET value=$2 WHERE key=$1", [keys[1], JSON.stringify([{kind: 'home_upload', icon_url: home}])]);
+    expect(await get()).toEqual({types: ['', '', '', '', ''], sources: [home, '', '', '', '', '']});
+    await root.query("UPDATE app_configs SET access_scope='authenticated' WHERE key=$1", [keys[1]]);
+    expect((await get()).sources).toEqual(['', '', '', '', '', '']);
+  } finally {
+    await app.close();
+    await root.query('DELETE FROM app_configs WHERE key=ANY($1::text[])', [keys]);
+  }
+});
+
+it('pairs types with sources before pagination and binds cursors to whole pairs', async () => {
+  const f = await fixture(), ids = await seed(f, 24);
+  const images = ids.slice(0, 20), chatFile = ids[20]!, uploaded = ids[21]!, note = ids[22]!;
+  await root.query("UPDATE content_assets SET asset_kind='image',source_kind='home_upload' WHERE content_asset_id=ANY($1::uuid[])", [images]);
+  await root.query(`UPDATE content_assets SET asset_kind=CASE WHEN content_asset_id=$2::uuid THEN 'creative' ELSE 'file' END,
+    source_kind=CASE content_asset_id WHEN $1::uuid THEN 'ai_chat' WHEN $2::uuid THEN 'free_create' ELSE 'home_upload' END
+    WHERE content_asset_id=ANY($3::uuid[])`, [chatFile, note, [chatFile, note, uploaded]]);
+  const app = await buildApiServer({config});
+  const get = (query: Record<string, string | string[]>) => app.inject({
+    url: '/api/v1/content-assets', headers: fixtureScopeHeaders(f.bearer), query,
+  });
+  const resultIds = (data: {items: {contentAssetId: string}[]}) => data.items.map(item => item.contentAssetId).sort();
+  try {
+    const first = await get({assetKind: ['image', 'file'], sourceKind: ['home_upload', 'ai_chat']});
+    expect(first.statusCode, first.body).toBe(200);
+    const page = first.json().data, cursor = page.nextCursor;
+    expect(page.items).toHaveLength(20);
+    expect(cursor).toBeTypeOf('string');
+    const last = await get({cursor, assetKind: ['file', 'image', 'file'], sourceKind: ['ai_chat', 'home_upload', 'ai_chat']});
+    expect(last.statusCode, last.body).toBe(200);
+    expect(last.json().data.nextCursor).toBeNull();
+    expect([...resultIds(page), ...resultIds(last.json().data)].sort()).toEqual([...images, chatFile].sort());
+    const invalidCursors: Record<string, string | string[]>[] = [
+      {cursor, assetKind: ['image', 'file'], sourceKind: ['ai_chat', 'home_upload']},
+      {cursor, sourceKind: ['home_upload', 'ai_chat']},
+      {cursor, assetKind: ['image', 'file']},
+    ];
+    for (const query of invalidCursors) {
+      const invalid = await get(query);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().error.code).toBe('CONTENT_ASSET_CURSOR_INVALID');
+    }
+    expect(resultIds((await get({sourceKind: 'ai_chat'})).json().data)).toEqual([chatFile]);
+    expect(resultIds((await get({sourceKind: ['ai_chat', 'free_create']})).json().data)).toEqual([chatFile, note].sort());
+    expect(resultIds((await get({assetKind: 'file', sourceKind: 'home_upload'})).json().data)).toEqual([uploaded]);
+    expect(resultIds((await get({assetKind: ['file', 'file'], sourceKind: ['home_upload', 'ai_chat']})).json().data))
+      .toEqual([uploaded, chatFile].sort());
+    await root.query("UPDATE content_assets SET title='filter needle' WHERE content_asset_id=ANY($1::uuid[])", [[uploaded, chatFile]]);
+    for (const field of ['name','keyword']) {
+      const found = await get({[field]: 'needle', sourceKind: 'ai_chat'});
+      expect(resultIds(found.json().data)).toEqual([chatFile]);
+    }
+    const groups: {kind: string[]; source: string}[] = page.sourceKinds;
+    const options = groups.flatMap(group => group.kind.map(kind => ({ kind, source: group.source })));
+    expect(options).toHaveLength(12);
+    const all = await get({assetKind: options.map(o => o.kind), sourceKind: options.map(o => o.source)});
+    expect(all.statusCode, all.body).toBe(200);
+    const invalidFilters: Record<string, string | string[]>[] = [
+      {sourceKind: 'unknown'}, {sourceKind: ''}, {sourceKind: Array<string>(13).fill('home_upload')},
+      {assetKind: 'file', sourceKind: ['home_upload', 'ai_chat']},
+      {assetKind: ['image', 'file'], sourceKind: 'home_upload'},
+    ];
+    for (const query of invalidFilters) {
+      const invalid = await get(query);
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json().error.code).toBe('BAD_REQUEST');
+    }
   } finally { await app.close(); }
 });

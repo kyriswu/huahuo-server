@@ -1,3 +1,4 @@
+import { readPublicConfigs } from './read.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
@@ -22,12 +23,8 @@ export class AppConfigs {
     this.templates = new TemplateStore(pool, this.oss, config.appPublicBaseUrl, config.adminSessionSecret);
   }
 
-  async publicView(keys?: readonly string[]) {
-    const { rows } = await this.pool.query<{ key: string; value: JsonValue }>(
-      `SELECT key, value FROM app_configs WHERE published AND access_scope='public'
-       ${keys ? 'AND key=ANY($1::text[])' : ''} ORDER BY key`, keys ? [keys] : [],
-    );
-    return Object.fromEntries(rows.map(({ key, value }) => [key, value]));
+  publicView(keys?: readonly string[]) {
+    return readPublicConfigs(this.pool, keys);
   }
 
   async publicByKey(key: string) {
