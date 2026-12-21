@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Redis } from 'ioredis';
 import type { EnabledDocumentParserMachineConfig } from '../../config/document-parser-machine.js';
 import type { GpuAllocationCheckpoint } from '../../integrations/gpu-spot/types.js';
@@ -223,7 +223,7 @@ export class ParserMachineRedis {
   readonly keyPrefix: string;
   readonly eventsChannel: string;
   private readonly signature: string;
-  constructor(private readonly redis: Pick<Redis, 'eval'>, private readonly config: EnabledDocumentParserMachineConfig, prefix: string) {
+  constructor(private readonly redis: Pick<Redis, 'eval'>, private readonly config: EnabledDocumentParserMachineConfig, private readonly prefix: string) {
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(prefix)) throw new ParserMachineError('DOCUMENT_PARSER_PREFIX_INVALID');
     if(config.coordinationId&&!/^[a-f0-9-]{36}$/.test(config.coordinationId))throw new ParserMachineError('DOCUMENT_PARSER_PREFIX_INVALID');
     this.keyPrefix = config.coordinationId ? `${prefix}:processing-node:{${config.coordinationId}}` : `${prefix}:document-parser:{single}`;
@@ -267,6 +267,44 @@ export class ParserMachineRedis {
   }
   async configureLocked(token:string,previousMode:'ecs'|'always-on'):Promise<void>{
     const r=await this.run('configure-locked',{token,value:previousMode});if(r.code!=='OK')throw new ParserMachineError(`DOCUMENT_PARSER_${r.code}`);
+  }
+  /** Reconcile a deployment-managed ACK capacity change after its assignments have drained. */
+  async reconfigureIdleCapacity(): Promise<void> {
+    if (this.config.mode !== 'always-on' || !this.config.coordinationId)
+      throw new ParserMachineError('DOCUMENT_PARSER_CONFIG_MISMATCH');
+    try {
+      await this.status();
+      return;
+    } catch (error) {
+      if (!(error instanceof ParserMachineError) || error.code !== 'DOCUMENT_PARSER_CONFIG_MISMATCH') throw error;
+    }
+
+    // Only a previous, valid capacity with identical routing and coordination
+    // settings can match the persisted signature.
+    for (let concurrency = 1; concurrency <= 16; concurrency++) {
+      if (concurrency === this.config.concurrency) continue;
+      const previous = new ParserMachineRedis(this.redis, { ...this.config, concurrency }, this.prefix);
+      let state: MachineState | undefined;
+      try {
+        state = await previous.status();
+      } catch (error) {
+        if (error instanceof ParserMachineError && error.code === 'DOCUMENT_PARSER_CONFIG_MISMATCH') continue;
+        throw error;
+      }
+      if (!state) return;
+      if (state.phase !== 'ready' || state.active || state.queued || state.uncertain || state.eciTarget)
+        throw new ParserMachineError('DOCUMENT_PARSER_BUSY');
+
+      const token = randomUUID();
+      if (!await previous.lock(token, 'configure')) throw new ParserMachineError('DOCUMENT_PARSER_BUSY');
+      try {
+        await this.configureLocked(token, 'always-on');
+      } finally {
+        await previous.unlock(token);
+      }
+      return;
+    }
+    throw new ParserMachineError('DOCUMENT_PARSER_CONFIG_MISMATCH');
   }
   async claim(id: string, owner: string): Promise<boolean> {
     const r = await this.run('claim', { id, owner });

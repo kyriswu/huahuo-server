@@ -56,8 +56,13 @@ spec:
               import sys
               from service.config import cpu_capacity
 
-              workers = int(os.environ["DOCLING_WORKERS"])
-              threads = max(1, min(16, cpu_capacity() // workers))
+              cores = cpu_capacity()
+              max_workers = int(os.environ["DOCLING_WORKERS"])
+              # Use the measured four-thread profile at 32 vCPUs and scale
+              # the process count with the available CPU budget.
+              workers = max(1, min(max_workers, (cores + 4) // 8))
+              threads = max(1, min(4, cores // workers))
+              os.environ["DOCLING_WORKERS"] = str(workers)
               os.environ["DOCLING_THREADS"] = str(threads)
               os.execv(sys.executable, [sys.executable, "-m", "service"])
           envFrom:
@@ -95,7 +100,7 @@ spec:
             - name: DOCLING_CHUNK_PAGES
               value: "12"
             - name: DOCLING_MAX_ACTIVE_JOBS
-              value: "2"
+              value: "4"
             - name: DOCLING_WARMUP
               value: "true"
             - name: DOCLING_STARTUP_TIMEOUT_SECONDS

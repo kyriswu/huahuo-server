@@ -190,6 +190,6 @@ RAG 查询阶段包含 `admission` 和 `images`。查询日志记录累计回源
 | 7 | E 的受控对账、恢复与状态观测 | 默认只读，确认恢复结果后才逐步启用限定范围的自动修复 |
 | 8 | F 的质量对照和整体验收 | 质量无收益时不切换排序或模型。按实际瓶颈安排后续投入 |
 
-**仓库验证入口**　按改动范围选用 `pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build`、`pnpm test:integration --rag-diff`、`pnpm test:integration --milvus` 和 `pnpm test:integration --milvus --rag-acceptance`。`pnpm test:integration --ci-group=rest` 覆盖知识库与指标测试；投递修复和任务不变量由 `--ci-group=funasr` 组覆盖。`--rag-diff` 选取 RAG 差异构建用例。Worker 租约与来源锁由知识库回归覆盖。优先扩展 `tests/integration/knowledge-base.test.ts`、`document-extraction.test.ts`、`text-images.test.ts` 及现有调度、分块、召回、Milvus 单元用例。
+**仓库验证入口**　按改动范围选用 `pnpm typecheck`、`pnpm lint`、`pnpm test`、`pnpm build`、`pnpm test:integration --rag-diff`、`pnpm test:integration --milvus` 和 `pnpm test:integration --milvus --rag-acceptance`。`pnpm test:integration --ci-group=rest` 覆盖知识库、投递、任务恢复与指标测试，此参数须单独使用。`--rag-diff` 选取 RAG 差异构建用例。Worker 租约与来源锁由知识库回归覆盖。优先扩展 `tests/integration/knowledge-base.test.ts`、`document-extraction.test.ts`、`text-images.test.ts` 及现有调度、分块、召回、Milvus 单元用例。
 
 **变更约束**　仅改 huahuo-server。使用独立测试库，不清空开发库，不调用生产或付费服务。本轮 test 迁移至 0045，实施时重新核对最新序号。迁移只追加，不改历史 SQL，不新增物理外键或模拟外键的触发器。工作树中存在其他修改时先隔离。公开契约默认保持不变，若需改变先核对实际调用方与仓库文档流程。此方案不包含推送、发布或清理任何真实数据的授权。

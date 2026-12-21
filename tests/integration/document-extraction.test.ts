@@ -2204,6 +2204,64 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
   }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
  },45_000);
+ it('reconciles a drained deployment-managed ACK capacity change without losing receipts', async () => {
+  const s = await setup('async', 'success', false, true, {
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED: 'true',
+   PROCESSING_NODES_CLOUD_CONTROL_ENABLED: 'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID: 'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID: 'c' + randomUUID().replaceAll('-', ''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID: 'np' + randomUUID().replaceAll('-', ''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS: 'http://docling-cpu.ns-applications.svc.cluster.local:8000,http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000',
+   PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY: '2',
+  });
+  const ack = s.workerConfig.processingNodes.documentAck!;
+  const nextConfig = { ...s.workerConfig, processingNodes: { ...s.workerConfig.processingNodes, documentAck: { ...ack, concurrency: 4 } } };
+  const previous = new ProcessingNodes(s.workerPool, s.workerConfig);
+  const next = new ProcessingNodes(s.workerPool, nextConfig);
+  const changedIdle = new ProcessingNodes(s.workerPool, {
+   ...nextConfig, processingNodes: { ...nextConfig.processingNodes, documentAck: { ...ack, concurrency: 4, idleSeconds: ack.idleSeconds + 1 } },
+  });
+  try {
+   const oldNode = previous.ackDocumentNode()!;
+   const oldState = (await previous.runtime(oldNode, false)).machine.state;
+   const completed = 'a'.repeat(64), fingerprint = 'b'.repeat(64), owner = randomUUID();
+   await oldState.register(completed, owner, fingerprint);
+   expect(await oldState.claim(completed, owner)).toBe(true);
+   await oldState.finish(completed, owner, fingerprint, 'succeeded');
+
+   const assigned = 'trial:' + randomUUID();
+   await previous.bind(assigned, 'document', { nodeId: oldNode.id });
+   await expect(next.prepareDocumentAckCapacity()).rejects.toMatchObject({ code: 'PROCESSING_NODE_NOT_DRAINED' });
+   expect(await oldState.requestOutcome(completed)).toBe('succeeded');
+   await previous.settle(assigned);
+
+   const busyReceipt = 'c'.repeat(64);
+   await oldState.register(busyReceipt, owner, fingerprint);
+   expect(await oldState.claim(busyReceipt, owner)).toBe(true);
+   await expect(next.prepareDocumentAckCapacity()).rejects.toMatchObject({ code: 'DOCUMENT_PARSER_BUSY' });
+   await oldState.finish(busyReceipt, owner, fingerprint, 'succeeded');
+
+   await next.prepareDocumentAckCapacity();
+   const state = (await next.runtime(next.ackDocumentNode()!, false)).machine.state;
+   await expect(oldState.status()).rejects.toMatchObject({ code: 'DOCUMENT_PARSER_CONFIG_MISMATCH' });
+   expect(await state.requestOutcome(completed)).toBe('succeeded');
+
+   const ids = ['1', '2', '3', '4', '5'].map(value => value.repeat(64));
+   for (const id of ids) await state.register(id, owner, fingerprint);
+   for (const id of ids.slice(0, 4)) expect(await state.claim(id, owner)).toBe(true);
+   expect(await state.claim(ids[4]!, owner)).toBe(false);
+   await next.prepareDocumentAckCapacity(); // A matching configuration may start with live work.
+   await state.finish(ids[0]!, owner, fingerprint, 'succeeded');
+   expect(await state.claim(ids[4]!, owner)).toBe(true);
+   for (const id of ids.slice(1)) await state.finish(id, owner, fingerprint, 'succeeded');
+
+   await expect(changedIdle.prepareDocumentAckCapacity()).rejects.toMatchObject({ code: 'DOCUMENT_PARSER_CONFIG_MISMATCH' });
+   expect(await state.requestOutcome(completed)).toBe('succeeded');
+  } finally {
+   await Promise.all([previous.close(), next.close(), changedIdle.close()]);
+   await s.close();
+  }
+ });
  it('routes an Admin trial to the ready endpoint before it submits the request',async()=>{
   const first='http://docling-cpu.ns-applications.svc.cluster.local:8000';
   const second='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';

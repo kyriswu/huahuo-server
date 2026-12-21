@@ -1,19 +1,16 @@
 {
   "version": 1,
-  "id": "20261221-release-ci-verification",
-  "baseRevision": "440f29db340b44d1fe76cd70238408c49d5923d7",
+  "id": "20261221-release-ci-stability",
+  "baseRevision": "15544da0edb35e55b1d84368db9ab7a65ad8a21a",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
-    "admin"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "发布验证、CI 分组与会话签发时间修正沿用现有结构，无数据变更。"
+      "reason": "会话签发时间修正、隔离测试权限与端口验证沿用现有数据库结构，无数据变更。"
     }
   },
   "configuration": {
@@ -36,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "四个后端角色共用启动日志。仅本地回环测试 Worker 可使用临时端口。API 会话刷新沿用绝对过期时间；H5 仅纳入原有测试。",
-    "steps": "按已审顺序更新四个后端角色，验收就绪、任务交接及认证冒烟。",
-    "recovery": "使用各角色上一成功镜像与原配置恢复，无数据库迁移需要处理。"
+    "impact": "API 会话刷新使用同一个签发时刻，保持绝对会话过期时间、认证与接口字段。临时 Worker 端口仅允许 NODE_ENV=test 的回环测试进程，现有部署使用固定端口和 NODE_ENV=production；其余变更只影响 CI。",
+    "steps": "仅更新 API 并核对健康及专用账号认证冒烟，保留当前任务处理角色。",
+    "recovery": "如 API 验收失败，按运行镜像及发布记录恢复上一成功 API 镜像，无数据库迁移需要处理。"
   },
   "smoke": "authenticated"
 }

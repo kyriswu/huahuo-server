@@ -144,6 +144,11 @@ function planFingerprint(options: AcsFunAsrOptions, plan: BatchPlan): string {
     // Keep the fingerprint of allocations created with the original host size and QoS.
     if (cpu !== defaultAcsGpuHostResources.cpu || memoryGiB !== defaultAcsGpuHostResources.memoryGiB) identity.push(cpu, memoryGiB);
     if (candidate.qos === 'best-effort') identity.push('qos', candidate.qos);
+    if (candidate.inference) {
+      const { workers, cpuThreads, nanoBatchSize } = candidate.inference;
+      identity.push('inference', workers, cpuThreads);
+      if (nanoBatchSize !== undefined) identity.push('nanoBatchSize', nanoBatchSize);
+    }
     return identity;
   });
   const configuration = [options.namespace, options.image, options.apiSecretName,
@@ -402,8 +407,15 @@ export class AcsFunAsrCompute implements FunAsrCompute {
       { name: 'DEVICE', value: gpu ? 'cuda:0' : 'cpu' },
       { name: 'API_TOKEN', valueFrom: { secretKeyRef: { name: apiSecretName, key: 'API_TOKEN' } } },
     ];
-    if (gpu && gpuWorkerLimit !== undefined) {
-      env.push({ name: 'GPU_WORKERS', value: String(gpuWorkerLimit) });
+    if (gpu) {
+      const workers = gpu.inference?.workers ?? gpuWorkerLimit;
+      if (workers !== undefined) env.push({ name: 'GPU_WORKERS', value: String(workers) });
+      if (gpu.inference) {
+        env.push({ name: 'CPU_THREADS', value: String(gpu.inference.cpuThreads) });
+        if (gpu.inference.nanoBatchSize !== undefined) {
+          env.push({ name: 'GPU_NANO_BATCH_SIZE', value: String(gpu.inference.nanoBatchSize) });
+        }
+      }
     }
     if (callbackOrigin) {
       env.push(

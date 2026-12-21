@@ -283,7 +283,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     demoTasks:env.ENABLE_DEMO_TASKS==='true',testTaskDelayMs:integer('TEST_TASK_DELAY_MS',0,0,5000),
     role, host: env.HOST ?? (['worker','scheduler'].includes(role) ? '127.0.0.1' : '0.0.0.0'),
     port: integer('PORT', ['worker','scheduler'].includes(role) ? 3100 : 3000,
-      role === 'worker' && appEnv === 'test' && env.HOST === '127.0.0.1' ? 0 : 1, 65535),
+      role === 'worker' && appEnv === 'test' && env.NODE_ENV === 'test' && env.HOST === '127.0.0.1' ? 0 : 1, 65535),
     databaseUrl, poolMax: integer('DATABASE_POOL_MAX', role === 'migrate' ? 1 : 5, 1, 30),
     httpRequestTimeoutMs, httpConnectionTimeoutMs,
     httpTrustProxyHops: integer('HTTP_TRUST_PROXY_HOPS', 0, 0, 2),

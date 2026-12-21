@@ -613,13 +613,19 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     await workers[0]!.close();
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/entrypoints/worker.ts'], {
       env: { PATH: process.env.PATH, HOME: process.env.HOME, ...workerEnv(0), METRICS_ENABLED: 'false',
-        HOST: '127.0.0.1', PORT: '0', LOG_LEVEL: 'info', TASK_LEASE_MS: '1500', FUNASR_UPLOAD_TIMEOUT_MS: String(uploadMs) },
+        HOST: '127.0.0.1', PORT: '0', NODE_ENV: 'test', LOG_LEVEL: 'info', TASK_LEASE_MS: '1500', FUNASR_UPLOAD_TIMEOUT_MS: String(uploadMs) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let origin: string | undefined;
     createInterface({ input: child.stdout }).on('line', line => {
-      const event = JSON.parse(line);
-      if (event.event === 'service.started') origin = event.address;
+      // Fastify already logs the actual bound address. No second port reservation
+      // or production startup-log change is needed.
+      try {
+        const message = JSON.parse(line)?.msg;
+        if (typeof message !== 'string') return;
+        const address = /^Server listening at (http:\/\/127\.0\.0\.1:\d+)$/.exec(message)?.[1];
+        if (address) origin = address;
+      } catch { /* The readiness probe still requires the valid listening event. */ }
     });
     let failure = '';
     child.stderr.on('data', (chunk: Buffer) => { failure += chunk.toString(); });

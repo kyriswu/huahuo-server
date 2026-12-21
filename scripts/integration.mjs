@@ -215,7 +215,9 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   const rehearsalExit = await new Promise((resolve, reject) => {
     // Rehearse each isolated database, but publish the shared schema diff once.
     const env = { ...testEnv };
-    if (!group || group.name === 'rest') env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    if (process.env.GITHUB_STEP_SUMMARY && (!group || ['rest', 'remaining'].includes(group.name))) {
+      env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    }
     child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
