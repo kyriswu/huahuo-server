@@ -104,7 +104,7 @@ def success_record(prepared, sha, digest):
             "roleDigests": digests, "updatedRoles": list(prepared["services"])}
 
 
-def matches(role_digests, deployments, repository, *, paused_runtime=False):
+def matches(role_digests, deployments, repository, *, paused_runtime=False, allow_unready_h5=False):
     try:
         items = deployments["items"]
         if not isinstance(items, list) or len(items) != len(role_digests):
@@ -128,6 +128,10 @@ def matches(role_digests, deployments, repository, *, paused_runtime=False):
             status = item.get("status", {})
             if type(desired) is not int or type(generation) is not int or generation < 1:
                 return False
+            if key == "h5" and allow_unready_h5 and not paused_runtime:
+                if desired < 0:
+                    return False
+                continue
             if paused_runtime:
                 if desired < 0 or (key == "h5" and desired < 1):
                     return False
@@ -164,6 +168,7 @@ def main():
     baseline.add_argument("--digests", required=True)
     baseline.add_argument("--repository", required=True)
     baseline.add_argument("--paused-runtime", action="store_true")
+    baseline.add_argument("--allow-unready-h5", action="store_true")
     record = commands.add_parser("record")
     record.add_argument("--sha", required=True)
     record.add_argument("--digest", required=True)
@@ -184,7 +189,7 @@ def main():
                     and set(digests).issubset((*RUNTIME, "h5"))
                     and all(valid(DIGEST, value) for value in digests.values()))
             return 0 if matches(digests, read_json(sys.stdin), args.repository,
-                                paused_runtime=args.paused_runtime) else 1
+                                paused_runtime=args.paused_runtime, allow_unready_h5=args.allow_unready_h5) else 1
         elif args.command == "record":
             result = success_record(read_json(sys.stdin), args.sha, args.digest)
         else:

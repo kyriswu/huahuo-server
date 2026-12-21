@@ -62,6 +62,13 @@ class ReleaseStateTest(unittest.TestCase):
         self.assertIs(prepared["hasH5"], True)
         self.assertEqual(prepared["baseRevision"], DEPLOYED_SHA)
 
+    def test_invalid_or_missing_smoke_mode_is_rejected(self):
+        for smoke in (None, "unknown", {}):
+            candidate = plan()
+            candidate["smoke"] = smoke
+            with self.assertRaises(ValueError):
+                release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
+
     def test_empty_duplicate_and_unknown_service_selections_are_rejected(self):
         for services in ([], ["admin", "admin"], ["migrate"], ["api"], ["unknown"], [""]):
             with self.subTest(services=services):
@@ -297,6 +304,18 @@ class ReleaseStateTest(unittest.TestCase):
                     worker["status"][drift] -= 1
                 self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY))
 
+
+    def test_unselected_h5_readiness_can_be_omitted_but_digest_and_backend_health_cannot(self):
+        live = deployments(ROLE_DIGESTS)
+        h5 = live["items"][-1]
+        h5["status"]["availableReplicas"] = 0
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY))
+        self.assertTrue(release.matches(ROLE_DIGESTS, live, REPOSITORY, allow_unready_h5=True))
+        h5["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{NEW_DIGEST}"
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY, allow_unready_h5=True))
+        h5["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{ROLE_DIGESTS['h5']}"
+        live["items"][0]["status"]["availableReplicas"] = 0
+        self.assertFalse(release.matches(ROLE_DIGESTS, live, REPOSITORY, allow_unready_h5=True))
 
     def test_paused_queue_recovery_requires_every_old_digest_and_a_paused_runtime(self):
         live = deployments(ROLE_DIGESTS)

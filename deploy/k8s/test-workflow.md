@@ -10,7 +10,7 @@
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
-部署回执记录实际更新的服务和部署起止时间。计时从迁移与滚动更新阶段开始，到集群镜像核对完成为止。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
+部署回执记录实际更新的服务和部署起止时间。回执中的部署起止时间从候选配置验收开始，到集群镜像核对完成为止。常规 Server 发布的 Actions 摘要额外记录实际构建推送、候选配置与依赖预检、迁移、数据库与运行时验收、后端切换、入口与 H5 检查各阶段的秒数；各段以实际控制脚本时间为准。未取得计时回执时保留原部署结果。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
 
 启用飞书实时进度时，Actions 更新发布条件、权限预检和公开入口验收。常规 Server 和 Voiceprint 发布的 K8S 阶段由 Node01 报告构建、迁移、正在更新的服务，并通过现有 Auth 更新同一张卡片。只有公网检查通过才由 Actions 发布成功终态。通知不可用时继续执行发布并由 Actions 收口。
 
@@ -46,7 +46,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 | `HUAHUO_TEST_ACK_EXPECTED_DB_HOST` | 部署必填，预期测试 RDS 的主机名 |
 | `HUAHUO_TEST_ACK_EXPECTED_DB_PORT` | 可选，预期测试 RDS 的端口，默认 `5432` |
 | `HUAHUO_TEST_ACK_EXPECTED_DATABASE` | 部署必填，预期测试库名称 |
-| `HUAHUO_TEST_ACK_SMOKE_ENV` | 可选，宿主私有的验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区 |
+| `HUAHUO_TEST_ACK_SMOKE_ENV` | 普通发布清单声明 `smoke: authenticated` 时必填；宿主私有验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区。健康验收模式按需配置 |
 
 宿主核对 `origin/test` 仍是传入的完整 SHA，用 [build-and-push.sh](build-and-push.sh) 从 Git 归档构建并推送，取得 `仓库@sha256:…`。手动发布演练使用 `bash deploy/k8s/verify-from-ecs.sh "$TEST_SHA" --rollout`。只验收候选镜像时省略 `--rollout`。GitHub 发布只接受包含目标 SHA 和 digest 的 `deployed` 回执。构建及验收详情保存在 ECS 的私有状态目录。
 
@@ -84,13 +84,11 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 字段检查写在本期计划的 `database.verifySql`，由每个角色执行。仓库已有一个简短的例子，检查 `resources.size_bytes` 为 `bigint NOT NULL`。配置值检查写入本期 `configuration.verifyFile`，例如检查实际的搜索索引模式。这两个文件使用本期计划 ID 的目录。日志会分别记录基础数据库断言、附加断言和配置检查的数量。候选清单未声明专项脚本时，附加检查数为零。 [字段例子](../../scripts/release/changes/20261120-worktree-sync/verify-db.sql) · [配置例子](../../scripts/release/changes/20261119-milvus-textless/verify-config.mjs) · [已有门禁实现](../../src/release/gates.ts)
 
-Node01 私有发布日志中的 `release_timing <Unix秒> <阶段>` 可用于计算构建、配置、迁移验收及各角色切换的墙钟耗时。相邻标记之间包含等待时间。
-
 滚动更新以候选 `scripts/release/plan.json` 的 `services` 为准。服务名为 `worker`、`scheduler`、`api-server`、`admin`、`h5`，不从共享镜像 digest 变化推定所有角色都需重启。只对选中的角色做更新 dry-run 和实际 image patch；多个角色仍按 Worker、Scheduler、API、Admin、H5 的顺序处理，选中 Worker 时保留新 Pod 就绪与旧 Pod 退出的交接检查。未选中的角色继续保留原 Deployment、配置和镜像；原有只读配置、数据库、依赖、就绪及并发变更检查继续执行。新增 SQL 仍要求选择全部四个数据库运行角色，停用的非必需 ENV 残留不会强制重启角色。
 
 `last-release.json` 的 `roleDigests` 分别记录各角色的成功镜像，`updatedRoles` 记录该次选择的服务。旧的单 digest 记录在首次使用时按当时已部署的四个或五个角色展开，核对真实 Deployment 一致后才允许继续。已有 `roleDigests` 的记录必须完整且与实际运行状态一致，不再使用顶层 `digest` 覆盖其他角色。顶层 SHA 表示最近一次成功发布，顶层 digest 表示该候选镜像，不代表所有容器均已更新到这一镜像。发布完成前再次核对全体角色应使用的 digest 和就绪状态，再原子替换成功记录；中断时保留此前成功记录，先查实际部分更新，不盲目重跑。
 
-验收 Node01 上的 HTTPS 健康与匿名拒绝，普通发布声明 `smoke: authenticated` 时，写库和角色切换前须用当前 API 镜像验证专用账号，切换后再验证候选；任一失败即停止。健康模式配置了专用账号时仍执行发布后认证冒烟。回执包含 SHA、digest 及可确认的迁移和容器进度。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
+验收 Node01 上的 HTTPS 健康与匿名拒绝，普通发布声明 `smoke: authenticated` 或已配置认证冒烟账号时，写库和切换前用实际成功的 API 镜像验证当前网关账号，切换后以候选镜像内的已审脚本再验一次；缺少或失效凭据均停止。启用此门禁前，由环境负责人核对专用账号当前有效并能够覆盖实际发布时间。沿用现有短期 JWT 取得方式；维护窗口和空库首发仍按各自验收交接。回执包含 SHA、digest 及可确认的迁移和容器进度。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
 
 `roleDigests` 的键为 `worker`、`scheduler`、`api`、`admin` 及已部署时的 `h5`；清单中的 `api-server` 在执行器内映射为 `api`。首次选择性发布后，旧的仅支持统一 digest 的控制脚本会因基准不符而拒绝继续；回退控制代码时应保留逐角色记录的读取与校验，不能将顶层 digest 当成全体容器的镜像。
 
@@ -112,6 +110,6 @@ Node01 私有发布日志中的 `release_timing <Unix秒> <阶段>` 可用于计
 
 候选含 `src/entrypoints/h5.ts` 时，同一 Server 镜像同时提供独立 H5 容器。普通发布只有 `services` 包含 `h5` 才验证其候选配置、构建产物并创建或滚动更新 H5；仅包含 H5 源码不会使 Admin 等其他发布顺带更新 H5。首次增加 H5 必须在清单中显式选择它，移除已有 H5 仍需独立退役安排。
 
-选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 始终纳入逐角色镜像与就绪基准核对。H5 或 API 变更、首次部署、维护窗口继续检查 H5 入口；普通 Worker、Scheduler 或 Admin 单独更新可跳过 H5 入口冒烟。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
+选中 H5 时先对其 Deployment、ClusterIP Service 及 NetworkPolicy 做服务端 dry-run，原有应用验收后再切换 H5。已有 H5 始终纳入成功镜像基准核对。API、H5 更新、首次部署及维护窗口仍检查 H5 就绪和公开入口；普通 Worker、Scheduler 或 Admin 的发布即使遇到独立 H5 入口或就绪异常，也可以按其本次角色范围完成。H5 镜像、对象身份或后端角色的基准漂移仍使发布停止。`services: ["h5"]` 不会更新四个后端 Deployment；后续 Admin-only 发布也会保留 H5 已成功发布的独立 digest。
 
-H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。
+公开 H5 验收在 HTTPS 健康检查后请求首页及其一个 Vite 模块入口，确认同源 JS 可读取。H5 使用 `huahuo-h5.ns-applications.svc.cluster.local:3000`，test 公开地址为 `https://h5-test.hzkeyouxiang.cn`。首次发布前宿主入口须已配置，H5 rollout 和冒烟预留额外 6 分钟，执行器必须为其预留时间；未通过不得写成功回执。现有保存命令从 main 归档读取 `deploy/k8s`，无需新云命令、身份或凭据。现有测试发布身份的 H5 权限由 `h5-release-rbac.yaml` 提供：H5 对象的 get/patch 按名称限制；Deployment、Service、NetworkPolicy 的 create 限于 ns-applications。Kubernetes RBAC 无法用 resourceNames 限制顶层 create，请由管理员审核后在初次准备集群时应用。该清单绑定现有 huahuo-server-test-release，不新增账号、Secret、数据库或 RAM 权限。当前 test 已由用户明确授权应用并复核。

@@ -76,7 +76,7 @@ elif command == "curl":
         argument = args[index]
         if argument in ("--silent", "--show-error", "--fail", "-fsS"):
             index += 1
-        elif argument in ("--noproxy", "--resolve", "--max-time", "-o", "-w") and index + 1 < len(args):
+        elif argument in ("--noproxy", "--resolve", "--max-time", "--max-filesize", "-o", "-w") and index + 1 < len(args):
             options[argument] = args[index + 1]
             index += 2
         elif argument.startswith("https://"):
@@ -93,7 +93,13 @@ elif command == "curl":
         if url == "https://h5-test.hzkeyouxiang.cn/" and "-o" in options:
             after_rollout = Path(os.environ["FAKE_RELEASE_UPDATES"]).exists()
             unhealthy = os.environ.get("FAKE_EMPTY_H5") == ("after" if after_rollout else "before")
-            Path(options["-o"]).write_text("" if unhealthy else "test page")
+            Path(options["-o"]).write_text("" if unhealthy else '<script type="module" crossorigin src="/assets/index-test.js"></script>')
+            print("200", end="")
+        elif url == "https://h5-test.hzkeyouxiang.cn/assets/index-test.js" and "-o" in options:
+            if os.environ.get("FAKE_H5_MODULE_MISSING") == "true":
+                sys.exit(1)
+            Path(options["-o"]).write_text("export {};")
+            print("200 application/javascript", end="")
         elif url in ("https://test-api.hzkeyouxiang.cn/health/ready", "https://h5-test.hzkeyouxiang.cn/health/ready"):
             service = "h5" if url.startswith("https://h5-") else "api-server"
             print(json.dumps({"success": True, "data": {"service": service, "status": "ready"}}))
@@ -141,16 +147,17 @@ elif command == "curl":
         fail()
 elif command == "docker":
     if args[:4] == ["run", "--rm", "--network", "host"]:
-        env_file = os.environ["HUAHUO_TEST_ACK_SMOKE_ENV"]
-        if (args[4:10] != ["--add-host", "test-api.hzkeyouxiang.cn:127.0.0.1", "--env-file", env_file,
-                           "--env", "SMOKE_BASE_URL=https://test-api.hzkeyouxiang.cn"]
-                or args[10] != "--mount" or not args[11].endswith("dst=/tmp/release-smoke.mjs,readonly")
-                or args[-2:] != ["node", "/tmp/release-smoke.mjs"]):
+        prefix = ["run", "--rm", "--network", "host", "--read-only", "--cap-drop", "ALL",
+                  "--security-opt", "no-new-privileges:true", "--add-host", "test-api.hzkeyouxiang.cn:127.0.0.1",
+                  "--env-file", os.environ["HUAHUO_TEST_ACK_SMOKE_ENV"], "--env", "SMOKE_BASE_URL=https://test-api.hzkeyouxiang.cn",
+                  "--env", "SMOKE_REPORT_PATH=", "--env", "GITHUB_STEP_SUMMARY=", "--entrypoint", "node"]
+        if args[:len(prefix)] != prefix or len(args) != len(prefix) + 2 or args[-1] != "/app/scripts/release/smoke.mjs":
             fail()
+        image = args[-2]
         log = Path(os.environ["HUAHUO_TEST_ACK_STATE_DIR"]) / "auth-calls"
         with log.open("a") as stream:
-            print(args[-3], file=stream)
-        sys.exit(1 if args[-3] == os.environ.get("FAKE_FAIL_SMOKE_IMAGE") else 0)
+            print(image, file=stream)
+        sys.exit(1 if image == os.environ.get("FAKE_FAIL_SMOKE_IMAGE") else 0)
     prefix = ["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
               "--security-opt", "no-new-privileges:true", "--env", "APP_ENV=test", "--env", "SERVICE_ROLE=h5",
               "--env", "HOST=0.0.0.0", "--env", "PORT=3000", "--env", "H5_PUBLIC_BASE_URL=https://h5-test.hzkeyouxiang.cn"]
@@ -199,6 +206,9 @@ if is_verifier:
         last_applied = int(os.environ.get("FAKE_LAST_APPLIED", json.loads(args.maintenance_migrations)[-1]))
         Path(args.failure_report).write_text(json.dumps({"database": "complete", "lastApplied": last_applied,
                                                         "deployments": "complete"}))
+    else:
+        timings = {"preflight": 1, "migration": 0, "verification": 2, "rollout": 3}
+        Path(args.failure_report).write_text(json.dumps({"timings": timings}))
 else:
     selected = [] if args.check_only else ["h5"]
 cluster = Path(os.environ["FAKE_RELEASE_CLUSTER"])
@@ -320,6 +330,36 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
         self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
 
+    def test_forwards_declared_external_checks_without_changing_service_selection(self):
+        self.initial_record(legacy=False)
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        data[H5_SHA]["plan"]["services"] = ["worker"]
+        data[H5_SHA]["plan"]["dependencies"] = [{"name": "offline-dependency"}]
+        fixture.write_text(json.dumps(data))
+        self.env["FAKE_EXPECT_EXTERNAL"] = "true"
+        self.env["FAKE_H5_UNREACHABLE"] = "true"
+        h5 = self.cluster / "h5.json"
+        deployment = json.loads(h5.read_text())
+        deployment["status"]["availableReplicas"] = 0
+        h5.write_text(json.dumps(deployment))
+        self.release(H5_SHA, H5_DIGEST)
+        record = json.loads((self.state / "last-release.json").read_text())
+        self.assertEqual(record["updatedRoles"], ["worker"])
+        self.assertEqual(record["roleDigests"]["h5"], BASE_DIGEST)
+        timings = record["deployment"]["timings"]
+        self.assertEqual([timings[key] for key in ("preflight", "migration", "verification", "rollout")], [1, 0, 2, 3])
+        self.assertGreaterEqual(timings["build"], 0)
+        self.assertGreaterEqual(timings["post"], 0)
+
+    def test_public_h5_check_requires_the_page_module(self):
+        result = subprocess.run(["bash", str(self.control / "check-test-public.sh"), "h5"],
+                                env={**self.env, "FAKE_H5_MODULE_MISSING": "true"}, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        result = subprocess.run(["bash", str(self.control / "check-test-public.sh"), "h5"],
+                                env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def authenticated_plan(self):
         self.initial_record(legacy=False)
         fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
@@ -340,31 +380,58 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
                 self.env["FAKE_FAIL_SMOKE_IMAGE"] = f"{REPOSITORY}@{BASE_DIGEST}"
             result = self.run_release(H5_SHA, H5_DIGEST)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(json.loads(result.stdout)["stage"], "gateway-preflight")
+            receipt = json.loads(result.stdout)
+            self.assertEqual(receipt["stage"], "gateway-preflight")
+            self.assertEqual(receipt["reason"], "SMOKE_AUTHENTICATED_CHECK_FAILED" if configured else "SMOKE_ACCOUNT_CONFIG_REQUIRED")
             self.assertFalse(self.updates.exists())
             self.assertFalse((self.state / "last-release.json").exists())
 
+    def test_authentication_precedes_an_automatic_migration(self):
+        self.authenticated_plan()
+        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
+        data = json.loads(fixture.read_text())
+        candidate = data[H5_SHA]["plan"]
+        candidate.update(services=["worker", "scheduler", "api-server", "admin"],
+                         rollout={"mode": "automatic"},
+                         compatibility=dict.fromkeys(("database", "api", "tasks", "configuration"), True))
+        candidate["database"]["migrations"] = ["0071_fixture.sql"]
+        fixture.write_text(json.dumps(data))
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["reason"], "SMOKE_ACCOUNT_CONFIG_REQUIRED")
+        self.assertFalse(self.updates.exists())
+        self.assertFalse((self.state / "last-release.json").exists())
+
     def test_authenticated_rollout_requires_both_gateway_checks(self):
         self.authenticated_plan()
+        # A preceding selective release may have left a different successful API digest.
+        record_path = self.state / "first-release.json"
+        record = json.loads(record_path.read_text())
+        record["roleDigests"]["api"] = ADMIN_DIGEST
+        record_path.write_text(json.dumps(record))
+        api_path = self.cluster / "api.json"
+        api = json.loads(api_path.read_text())
+        api["spec"]["template"]["spec"]["containers"][0]["image"] = f"{REPOSITORY}@{ADMIN_DIGEST}"
+        api_path.write_text(json.dumps(api))
         self.configure_smoke_account()
         self.release(H5_SHA, H5_DIGEST)
-        log = next(self.state.glob("verify.*")).read_text()
-        self.assertRegex(log, r"release_timing \d+ building")
-        self.assertRegex(log, r"release_timing \d+ configuration")
         self.assertEqual((self.state / "auth-calls").read_text().splitlines(),
-                         [f"{REPOSITORY}@{BASE_DIGEST}", f"{REPOSITORY}@{H5_DIGEST}"])
+                         [f"{REPOSITORY}@{ADMIN_DIGEST}", f"{REPOSITORY}@{H5_DIGEST}"])
 
     def test_failed_candidate_authentication_retains_last_successful_baseline(self):
         self.authenticated_plan()
         self.configure_smoke_account()
         self.env["FAKE_FAIL_SMOKE_IMAGE"] = f"{REPOSITORY}@{H5_DIGEST}"
+        previous = (self.state / "first-release.json").read_bytes()
         result = self.run_release(H5_SHA, H5_DIGEST)
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(json.loads(result.stdout)["stage"], "gateway-smoke")
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["stage"], receipt["reason"]), ("gateway-smoke", "SMOKE_AUTHENTICATED_CHECK_FAILED"))
         self.assertTrue(self.updates.exists())
         self.assertFalse((self.state / "last-release.json").exists())
+        self.assertEqual((self.state / "first-release.json").read_bytes(), previous)
 
-    def test_api_release_still_checks_the_shared_h5_entry(self):
+    def test_api_release_retains_required_h5_gateway_check(self):
         self.initial_record(legacy=False)
         fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
         data = json.loads(fixture.read_text())
@@ -375,18 +442,6 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout)["stage"], "h5-smoke")
         self.assertFalse((self.state / "last-release.json").exists())
-
-    def test_forwards_declared_external_checks_without_changing_service_selection(self):
-        self.initial_record(legacy=False)
-        fixture = Path(self.env["FAKE_RELEASE_FIXTURE"])
-        data = json.loads(fixture.read_text())
-        data[H5_SHA]["plan"]["services"] = ["worker"]
-        data[H5_SHA]["plan"]["dependencies"] = [{"name": "offline-dependency"}]
-        fixture.write_text(json.dumps(data))
-        self.env["FAKE_EXPECT_EXTERNAL"] = "true"
-        self.env["FAKE_H5_UNREACHABLE"] = "true"
-        self.release(H5_SHA, H5_DIGEST)
-        self.assertEqual(json.loads((self.state / "last-release.json").read_text())["updatedRoles"], ["worker"])
 
     def test_wrong_registry_stops_before_credentials_or_build(self):
         for repository in ("fixture/server", "docker.io/fixture/server"):

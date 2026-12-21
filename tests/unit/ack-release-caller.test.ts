@@ -72,6 +72,13 @@ describe('ACK deployment result', () => {
   it('accepts bounded deployment metadata on Server and rejects invalid evidence', async () => {
     const deployment = { startedAt: 1796904312, finishedAt: 1796904440, services: ['admin', 'h5'] };
     await expect(releaseAckImage(env, cloudResponse('deployed', { deployment }))).resolves.toMatchObject({ deployment });
+    const timings = { build: 10, preflight: 9, migration: 0, verification: 30, rollout: 20, post: 2 };
+    await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: { ...deployment, timings } })))
+      .resolves.toMatchObject({ deployment: { ...deployment, timings } });
+    for (const invalid of [{ ...timings, build: -1 }, { ...timings, post: 5101 }, { ...timings, extra: 'private' }, null]) {
+      await expect(releaseAckImage(env, cloudResponse('deployed', { deployment: { ...deployment, timings: invalid } })))
+        .rejects.toThrow('TEST_ACK_OUTPUT_INVALID');
+    }
     for (const invalid of [{ ...deployment, services: ['admin', 'admin'] },
       { ...deployment, services: ['unknown'] }, { ...deployment, finishedAt: deployment.startedAt - 1 },
       { ...deployment, extra: 'private detail' }]) {
@@ -166,6 +173,16 @@ describe('ACK deployment result', () => {
       {...failure,previousBuildSha:sha}, {...failure,previousBuildSha:'untrusted',previousBuildReason:'pip'}]) {
       await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     }
+  });
+  it.each([
+    ['gateway-preflight', 'SMOKE_ACCOUNT_CONFIG_REQUIRED'],
+    ['gateway-smoke', 'SMOKE_AUTHENTICATED_CHECK_FAILED'],
+  ])('reports an authentication gate failure at %s', async (stage, reason) => {
+    const receipt = { version: 1, sha, status: 'failed', stage, reason };
+    await expect(failedInvocation(receipt, 'server')).rejects.toMatchObject({
+      message: 'TEST_ACK_SERVER_FAILED', diagnostic: { stage, reason },
+    });
+    await expect(failedInvocation({ ...receipt, stage: 'verify' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
   });
   it.each(['server', 'voiceprint'])('reports a shared credential failure before the %s lane starts', async lane => {
     const receipt = { version: 1, sha, status: 'failed', stage: 'credentials', reason: 'CREDENTIAL_TOKEN_ISSUE_FAILED' };

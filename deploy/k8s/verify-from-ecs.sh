@@ -21,6 +21,7 @@ failure_report=
 deployment_details=null
 previous_queue_code=
 queue_baseline=null
+smoke_reason=
 rollout=${2:-}
 progress_pid=
 exec 3>&1
@@ -44,9 +45,10 @@ report() {
         '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' "$failure_report"); then
       printf -v detail '{"version":1,"sha":"%s","status":"failed","stage":"%s"}' "$sha" "$stage"
     fi
-    jq -c --arg previousQueueCode "$previous_queue_code" --argjson queueBaseline "$queue_baseline" '
+    jq -c --arg previousQueueCode "$previous_queue_code" --argjson queueBaseline "$queue_baseline" --arg smokeReason "$smoke_reason" '
       (if $previousQueueCode == "" then . else . + {previousQueueCode:$previousQueueCode} end)
-      | if $queueBaseline == null then . else . + {queueBaseline:$queueBaseline} end' <<<"$detail" >&3
+      | (if $queueBaseline == null then . else . + {queueBaseline:$queueBaseline} end)
+      | if $smokeReason == "" then . else . + {reason:$smokeReason} end' <<<"$detail" >&3
   fi
   if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
@@ -198,19 +200,26 @@ read_release_deployments() {
 deployment_matches() {
   local expected_digests="$1"
   shift
+  if [[ "$check_h5" == false ]]; then set -- "$@" --allow-unready-h5; fi
   read_release_deployments "$expected_digests" |
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
 authenticated_smoke() {
-  [[ -f "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" && -r "$HUAHUO_TEST_ACK_SMOKE_ENV" && -s "$HUAHUO_TEST_ACK_SMOKE_ENV" ]] || {
+  if [[ ! -f "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" || ! -r "$HUAHUO_TEST_ACK_SMOKE_ENV" || ! -s "$HUAHUO_TEST_ACK_SMOKE_ENV" ]]; then
+    smoke_reason=SMOKE_ACCOUNT_CONFIG_REQUIRED
     printf '%s\n' 'Authenticated smoke requires a readable account configuration.' >&2
     return 1
-  }
-  docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
-    --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
-    --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
-    "$1" node /tmp/release-smoke.mjs
+  fi
+  # Both immutable Server images contain the reviewed smoke script. The protected
+  # deploy/k8s archive need not contain or mount repository files outside it.
+  if ! docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --add-host "$gateway_host:127.0.0.1" --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" \
+    --env "SMOKE_BASE_URL=$gateway" --env SMOKE_REPORT_PATH= --env GITHUB_STEP_SUMMARY= \
+    --entrypoint node "$1" /app/scripts/release/smoke.mjs; then
+    smoke_reason=SMOKE_AUTHENTICATED_CHECK_FAILED
+    return 1
+  fi
 }
 
 check_maintenance_public() {
@@ -222,6 +231,7 @@ with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
 update_h5=$with_h5
 check_h5=$with_h5
+run_authenticated_smoke=false
 prepared_state=
 
 if [[ -n "$rollout" ]]; then
@@ -265,6 +275,9 @@ if [[ -n "$rollout" ]]; then
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   smoke_mode=$(jq -er '.smoke' <<<"$prepared_state")
+  if [[ -z "$approval" && ( "$smoke_mode" == authenticated || -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
+    run_authenticated_smoke=true
+  fi
   if [[ "$with_h5" == true && -z "$approval" ]]; then
     check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
   fi
@@ -291,7 +304,7 @@ if [[ -n "$rollout" ]]; then
   stage=gateway-preflight
   if [[ "$resume_queue_maintenance" == false ]]; then
     gateway_smoke
-    if [[ -z "$approval" && "$smoke_mode" == authenticated ]]; then
+    if [[ "$run_authenticated_smoke" == true ]]; then
       authenticated_smoke "$repository@$(jq -er '.api' <<<"$baseline_digests")"
     fi
     if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
@@ -323,7 +336,9 @@ fi
 cd -- "$source_dir"
 stage=build
 release_progress building
+build_started=$SECONDS
 image=$(bash "$control_dir/build-and-push.sh" "$sha" "$repository" "${HUAHUO_TEST_BUILD_PLATFORM:-}")
+build_seconds=$((SECONDS - build_started))
 digest=${image##*@}
 if [[ "$image" != "$repository@$digest" || ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
   printf '%s\n' 'Build did not return an immutable digest for the configured repository.'
@@ -356,6 +371,7 @@ release_progress configuration
 failure_report=$(mktemp "$state_dir/verify-failure.XXXXXX")
 deployment_started_at=$(date +%s)
 python3 "$control_dir/verify-candidate.py" "${verification_args[@]}" --image "$image" --failure-report "$failure_report"
+post_verify_started=$SECONDS
 if [[ -n "$approval" ]]; then
   maintenance_target=$(jq -e '.[-1]' <<<"$maintenance_migrations")
   jq -se --argjson target "$maintenance_target" \
@@ -366,7 +382,7 @@ if [[ -n "$rollout" ]]; then
   stage=gateway-smoke
   release_progress gateway
   gateway_smoke
-  if [[ -z "$approval" && ( "$smoke_mode" == authenticated || -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
+  if [[ "$run_authenticated_smoke" == true ]]; then
     authenticated_smoke "$image"
   fi
 fi
@@ -398,9 +414,21 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     release_record_json=$(python3 -I "$control_dir/release-state.py" initial --sha "$sha" --digest "$digest" --has-h5 "$with_h5")
   fi
   deployment_matches "$(jq -c '.roleDigests' <<<"$release_record_json")"
+  # Timings are optional evidence, never a prerequisite for writing the actual release.
+  timings=null
+  if [[ -z "$approval" && -n "$rollout" ]]; then
+    timings=$(jq -ce --argjson build "$build_seconds" --argjson post "$((SECONDS - post_verify_started))" '
+      .timings | select(type == "object")
+      | select(keys == ["migration","preflight","rollout","verification"])
+      | . + {build:$build,post:$post}
+      | select(all(.[]; type=="number" and floor==. and .>=0 and .<=5100))' "$failure_report" 2>/dev/null) || timings=null
+  fi
   # Use names supported by jq 1.6. Optional card data must not block the release record.
-  if ! deployment_details=$(jq -c --argjson started_at "$deployment_started_at" --argjson finished_at "$(date +%s)" '
-    if $finished_at >= $started_at then {startedAt:$started_at,finishedAt:$finished_at,services:.updatedRoles} else null end' <<<"$release_record_json"); then
+  if ! deployment_details=$(jq -c --argjson started_at "$deployment_started_at" --argjson finished_at "$(date +%s)" --argjson timings "$timings" '
+    if $finished_at >= $started_at then
+      {startedAt:$started_at,finishedAt:$finished_at,services:.updatedRoles}
+      | if $timings == null then . else . + {timings:$timings} end
+    else null end' <<<"$release_record_json"); then
     deployment_details=null
   fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")

@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -282,11 +283,13 @@ class ExistingRolloutTest(unittest.TestCase):
                     self.assertEqual(progress["deployments"], expected)
 
     def run_rollout(self, cluster, *, services=None, block_gate=False, concurrent_change=False,
-                    automatic=False, migration_fails=False, remaining=450, check_external=False, external_fails=False):
+                    automatic=False, migration_fails=False, remaining=450, check_external=False, external_fails=False, report=None):
         arguments = ["verify-candidate.py", "--context", "test-ack", "--image", NEW, "--rollout-existing",
                      "--expected-db-host", "db.test.invalid", "--expected-database", "huahuo-test", "--rollout-timeout", "30"]
         if services is not None:
             arguments += ["--services", *services]
+        if report is not None:
+            arguments += ["--failure-report", str(report)]
         if check_external:
             arguments += ["--check-external"]
         if automatic:
@@ -412,6 +415,14 @@ class ExistingRolloutTest(unittest.TestCase):
                 else:
                     self.assertEqual(result, 0)
                     self.assertLess(cluster.events.index("gate:api/external"), cluster.events.index("patch:worker"))
+
+    def test_completed_rollout_reports_the_actual_verification_phases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.json"
+            self.assertEqual(self.run_rollout(FakeCluster(), services=("admin",), report=report), 0)
+            timings = json.loads(report.read_text())["timings"]
+            self.assertEqual(set(timings), {"preflight", "migration", "verification", "rollout"})
+            self.assertTrue(all(type(value) is int and value >= 0 for value in timings.values()))
 
     def test_admin_only_release_preserves_every_unselected_deployment(self):
         cluster = FakeCluster()
