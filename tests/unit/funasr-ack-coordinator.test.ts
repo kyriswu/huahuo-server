@@ -380,6 +380,53 @@ describe('Docling ACK pool with two endpoints', () => {
 });
 
 describe('Docling ACK pool with five Pod identities', () => {
+  it('fences exact idle instances across an ambiguous removal and admits new work after read-back', async () => {
+    const f = fixture(60_000);
+    const members = ['a', 'b', 'c'].map(id => ({
+      instanceId: `i-fixture${id}`, nodeName: id, createdAt: 0,
+    }));
+    const bindings = Object.fromEntries(members.map(member => [member.nodeName, {
+      instanceId: member.instanceId, nodeName: member.nodeName, podUid: member.nodeName,
+    }]));
+    const removes = vi.fn<(targets: string[]) => Promise<void>>(async () => { throw Error('reply lost'); });
+    Object.assign(f.pool, { listNodes: async () => [...members], removeNodes: removes });
+    Object.assign(f.snapshot, { desiredSize: 3, totalNodes: 3 });
+    f.tasks.active = 1;
+    const shrink = vi.fn(async () => ['i-fixtureb', 'i-fixturec']);
+    const workload: Partial<AckPoolWorkload> = {
+      name: 'document',
+      readCapacity: async () => ({ slotsPerEndpoint: 4, endpointIds: ['a', 'b', 'c'], bindings }),
+      expansion: { maxNodes: 5, retryMs: 180_000, needed: async () => true },
+      scaleIn: { idleInstances: shrink },
+    };
+    await f.coordinator(workload).collect();
+    expect(removes).toHaveBeenCalledTimes(1);
+    expect(removes.mock.calls[0]?.[0]).toEqual(['i-fixtureb', 'i-fixturec']);
+    expect(f.state()).toMatchObject({ desiredOperation: 1, operationAccepted: false,
+      documentRemoval: [{instanceId:'i-fixtureb',nodeName:'b'},{instanceId:'i-fixturec',nodeName:'c'}] });
+    // Restart the controller, add demand, and simulate a partial acceptance.
+    f.tasks.queued = 1;
+    const restarted = f.coordinator(workload);
+    // A reused node name is also fenced, even if a later observation maps
+    // the name to a different instance ID.
+    bindings.b!.instanceId = 'i-reused';
+    f.advance(1000);
+    await restarted.collect();
+    expect(f.state().documentReadiness?.endpointIds).toEqual(['a']);
+    expect(f.pool.setDesiredSize).not.toHaveBeenCalled();
+    expect(removes).toHaveBeenCalledTimes(1);
+    members.pop();
+    Object.assign(f.snapshot, { desiredSize: 2, totalNodes: 2 });
+    f.advance(15_000);
+    await restarted.collect();
+    expect(removes.mock.calls[1]?.[0]).toEqual(['i-fixtureb']);
+    members.pop();
+    Object.assign(f.snapshot, { desiredSize: 1, totalNodes: 1 });
+    await restarted.collect();
+    expect(f.state().documentRemoval).toBeUndefined();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[2, undefined]]);
+  });
+
   it('expands one pool to five nodes while retaining existing slots and reclaims it after the last task', async () => {
     const f = fixture(60_000);
     const endpoints: string[] = [];

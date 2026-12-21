@@ -1,13 +1,20 @@
 {
   "version": 1,
-  "id": "20261221-h5-graph-night-overview",
-  "baseRevision": "0db13dcc2a8a95526b0dcf960aa9ce7ac7737d40",
+  "id": "20261221-document-independent-scale-in",
+  "baseRevision": "63c2b0c1f3e17024695cc15b15e1126dbeddb427",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0072_document_ack_independent_scale_in.sql"],
+    "verifySql": "scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-node-pool-store.test.ts",
+      "caseName": "FunASR node pool coordination keeps the old ACK coordinator SQL writable after adding the physical binding fields"
+    },
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -16,7 +23,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/document-extraction.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +38,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 知识图谱全景的圆形显示投影、密度自适应微点、重点暖色亮度和选中面板。现有关联数据、分层选边及 API 契约保持兼容。显示坐标缓存兼容已有记录。无新增 SQL、配置或依赖。",
-    "steps": "从最近一次成功的测试发布基准构建候选，执行现有配置与迁移账本门禁，仅滚动更新 H5，核对各角色已验收镜像及 API / H5 公网入口。使用本地模拟资产验证全景、选中、缩放、拖动与长标题。",
-    "recovery": "失败时核对 H5 Deployment、已验收镜像和宿主回执；公网验收异常优先核对本次回执并恢复验证。无新增数据库迁移或回填。"
+    "impact": "Worker 按 ECS 实例的持久化分配及空闲时长回收指定节点，并从实际节点创建时间估计补充扩容。新增协调字段与近期结算索引，旧版 SQL 可继续读写。旧 Docling 或历史任务未提供实例身份时保守保护全池。",
+    "steps": "按现有流程迁移并滚动四个数据库角色。待旧 Worker 和 Admin 退出、文档池归零后，再对测试 Docling StatefulSet 进行服务端预检并应用已固定镜像及 Downward API 身份字段。实际验证单节点失联、同池空闲实例回收、新需求补充扩容、恢复和最终归零。",
+    "recovery": "云端移除结果未知时保留精确实例集合，回读节点池及成员并按原集合重试。旧任务没有身份的分配继续保护全池。切换 Docling 镜像前保持池排空；数据库迁移保留。"
   },
   "smoke": "health"
 }

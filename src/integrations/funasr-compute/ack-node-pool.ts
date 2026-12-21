@@ -13,9 +13,17 @@ export interface AckNodePoolSnapshot {
   name?: string;
 }
 
+export interface AckPoolMember {
+  instanceId: string;
+  nodeName: string;
+  createdAt: number;
+}
+
 export interface AckNodePool {
   describe(signal?: AbortSignal): Promise<AckNodePoolSnapshot>;
   setDesiredSize(size: AckNodePoolSize, signal?: AbortSignal): Promise<void>;
+  listNodes?(signal?: AbortSignal): Promise<AckPoolMember[]>;
+  removeNodes?(instanceIds: string[], signal?: AbortSignal): Promise<void>;
 }
 
 export interface AckNodePoolConnection {
@@ -34,7 +42,7 @@ export class AckNodePoolError extends Error {
   }
 }
 
-type Action = 'DescribeClusterNodePoolDetail' | 'ModifyClusterNodePool';
+type Action = 'DescribeClusterNodePoolDetail' | 'ModifyClusterNodePool' | 'DescribeClusterNodes' | 'RemoveNodePoolNodes';
 const { default: OpenApiClient } = createRequire(import.meta.url)('@alicloud/openapi-core') as typeof import('@alicloud/openapi-core');
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -42,6 +50,8 @@ const safe = (value: unknown) =>
   typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/u.test(value) && value !== 'undefined' ? value : undefined;
 const isSize = (value: unknown, maxNodes: number): value is AckNodePoolSize =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= Math.min(maxNodes, 5);
+const isInstanceId = (value: unknown): value is string =>
+  typeof value === 'string' && /^i-[a-z0-9]{1,64}$/u.test(value);
 
 export class AliyunAckNodePool implements AckNodePool {
   private readonly connection: Readonly<AckNodePoolConnection>;
@@ -69,7 +79,7 @@ export class AliyunAckNodePool implements AckNodePool {
     this.protocol = loopback ? 'HTTP' : 'HTTPS';
   }
 
-  private async call(action: Action, size: AckNodePoolSize | undefined, signal?: AbortSignal) {
+  private async call(action: Action, signal?: AbortSignal, body?: Record<string, unknown>) {
     signal?.throwIfAborted();
     const credentials = await this.connection.credentials().catch(() => {
       throw new AckNodePoolError('FUNASR_ACK_CREDENTIALS_UNAVAILABLE');
@@ -83,15 +93,23 @@ export class AliyunAckNodePool implements AckNodePool {
       ...credentials, type: credentials.securityToken ? 'sts' : 'access_key', regionId: this.connection.regionId,
       endpoint: this.endpoint, protocol: this.protocol, retryOptions: new RetryOptions({ retryable: false }),
     }));
-    const describe = size === undefined;
+    const describe = action === 'DescribeClusterNodePoolDetail' || action === 'DescribeClusterNodes';
+    const list = action === 'DescribeClusterNodes';
+    const remove = action === 'RemoveNodePoolNodes';
+    // Node's HTTP transport does not implicitly frame a body on DELETE.
+    const encodedRemoval = remove ? JSON.stringify(body) : undefined;
     let result: Record<string, unknown>;
     try {
       // An in-flight mutation might take effect after a local timeout. Its caller must reconcile before sending another.
       result = await client.callApi(new $OpenApiUtil.Params({
-        action, version: '2015-12-15', protocol: this.protocol, pathname: this.path,
-        method: describe ? 'GET' : 'PUT', authType: 'AK', style: 'ROA', reqBodyType: 'json',
+        action, version: '2015-12-15', protocol: this.protocol,
+        pathname: list ? `/clusters/${this.connection.clusterId}/nodes` : remove ? this.path + '/nodes' : this.path,
+        method: describe ? 'GET' : remove ? 'DELETE' : 'PUT', authType: 'AK', style: 'ROA', reqBodyType: 'json',
         bodyType: describe ? 'json' : 'string',
-      }), new $OpenApiUtil.OpenApiRequest(describe ? {} : { body: { scaling_group: { desired_size: size } } }),
+      }), new $OpenApiUtil.OpenApiRequest(list
+        ? { query: { nodepool_id: this.connection.nodePoolId, state: 'all', pageSize: '10', pageNumber: '1' } }
+        : describe ? {} : encodedRemoval === undefined ? { body }
+          : { body: encodedRemoval, headers: { 'content-length': String(Buffer.byteLength(encodedRemoval)) } }),
       // The SDK applies connectTimeout to the socket while waiting for response headers.
       new RuntimeOptions({ connectTimeout: describe ? 2000 : 15000, readTimeout: describe ? 8000 : 15000,
         autoretry: false, maxAttempts: 1, ignoreSSL: false }));
@@ -114,7 +132,7 @@ export class AliyunAckNodePool implements AckNodePool {
   }
 
   async describe(signal?: AbortSignal): Promise<AckNodePoolSnapshot> {
-    const result = await this.call('DescribeClusterNodePoolDetail', undefined, signal);
+    const result = await this.call('DescribeClusterNodePoolDetail', signal);
     const info = object(result.nodepool_info);
     const scaling = object(result.scaling_group);
     const { enable: autoscaling } = object(result.auto_scaling);
@@ -140,9 +158,50 @@ export class AliyunAckNodePool implements AckNodePool {
     const pool = await this.describe(signal);
     if (pool.desiredSize === size) return;
     if (pool.state !== 'active') throw new AckNodePoolError('FUNASR_ACK_POOL_BUSY');
-    const result = await this.call('ModifyClusterNodePool', size, signal);
+    const result = await this.call('ModifyClusterNodePool', signal, { scaling_group: { desired_size: size } });
     if (result.nodepool_id !== undefined && result.nodepool_id !== this.connection.nodePoolId) {
       throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
     }
+  }
+
+  async listNodes(signal?: AbortSignal): Promise<AckPoolMember[]> {
+    const result = await this.call('DescribeClusterNodes', signal);
+    const { nodes } = result;
+    const max = this.connection.maxNodes ?? 1;
+    if (!Array.isArray(nodes) || nodes.length > max || object(result.page).total_count !== nodes.length)
+      throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
+    const members: AckPoolMember[] = [];
+    for (const raw of nodes) {
+      const row = object(raw);
+      const nodeName = safe(row.node_name);
+      const createdAt = typeof row.creation_time === 'string' ? Date.parse(row.creation_time) : NaN;
+      // ACK may omit per-member billing fields. Mutations still require a
+      // freshly validated PostPaid, NoSpot pool in removeNodes/describe.
+      if (!isInstanceId(row.instance_id) || !nodeName || !Number.isFinite(createdAt)
+        || row.nodepool_id !== this.connection.nodePoolId || (row.instance_charge_type != null && row.instance_charge_type !== 'PostPaid')
+        || row.instance_role !== 'Worker' || row.is_aliyun_node !== true
+        || (row.spot_strategy != null && row.spot_strategy !== 'NoSpot'))
+        throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
+      members.push({ instanceId: row.instance_id, nodeName, createdAt });
+    }
+    if (new Set(members.map(member => member.instanceId)).size !== members.length
+      || new Set(members.map(member => member.nodeName)).size !== members.length)
+      throw new AckNodePoolError('FUNASR_ACK_RESPONSE_INVALID');
+    return members;
+  }
+
+  async removeNodes(instanceIds: string[], signal?: AbortSignal): Promise<void> {
+    if (!instanceIds.length || instanceIds.length > (this.connection.maxNodes ?? 1)
+      || !instanceIds.every(isInstanceId) || new Set(instanceIds).size !== instanceIds.length)
+      throw new AckNodePoolError('FUNASR_ACK_SIZE_INVALID');
+    const pool = await this.describe(signal);
+    if (pool.state !== 'active' || pool.desiredSize !== pool.totalNodes) throw new AckNodePoolError('FUNASR_ACK_POOL_BUSY');
+    const members = await this.listNodes(signal);
+    if (members.length !== pool.totalNodes) throw new AckNodePoolError('FUNASR_ACK_POOL_BUSY');
+    const present = instanceIds.filter(id => members.some(member => member.instanceId === id));
+    if (!present.length) return;
+    await this.call('RemoveNodePoolNodes', signal, {
+      instance_ids: present, drain_node: true, release_node: true, concurrency: true,
+    });
   }
 }

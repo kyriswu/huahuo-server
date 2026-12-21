@@ -4,7 +4,7 @@ import {DomainError} from '../identity/store.js';
 import {createDocumentExtractionConfig,defaultDocumentApi,type DocumentApiSettings} from '../../config/document-extraction.js';
 import {rejectSecrets} from '../runtime-settings/registry.js';
 import type { DocumentAckConfig } from '../../config/document-ack.js';
-import type { AckPoolIdentity } from './ack-pool-store.js';
+import type { AckPoolIdentity, DocumentAckBinding } from './ack-pool-store.js';
 export type {EciFallbackSettings as EciFallback} from '../../config/document-parser-eci.js';
 import {createDocumentParserEciConfig,type EciFallbackSettings as EciFallback} from '../../config/document-parser-eci.js';
 export type Capability='document'|'audio';
@@ -15,19 +15,22 @@ export interface ProcessingNode {
  eciFallback?:EciFallback|null;
  documentApi?:DocumentApiSettings;
  ackPool?:AckPoolIdentity;
+ ackBinding?:DocumentAckBinding;
 }
-export function documentAckNode(ack: DocumentAckConfig, endpoint = ack.endpoints[0]): ProcessingNode {
+export function documentAckNode(ack: DocumentAckConfig, endpoint = ack.endpoints[0], binding?: DocumentAckBinding): ProcessingNode {
  const { regionId, clusterId, nodePoolId, concurrency, idleSeconds, startupSeconds } = ack;
  const { nodeId, baseUrl } = endpoint;
  return { id: nodeId, name: '文档解析 · ACK CPU', capabilities: ['document'], resourceClass: 'cpu', mode: 'always-on',
   regionId: null, instanceId: null, privateIp: null, baseUrl, healthPath: '/ready', tokenEnv: null,
-  concurrency, idleSeconds, startupSeconds, queueSeconds: 3600, revision: 1, ackPool: { regionId, clusterId, nodePoolId } };
+  concurrency, idleSeconds, startupSeconds, queueSeconds: 3600, revision: 1, ackPool: { regionId, clusterId, nodePoolId },
+  ...(binding ? { ackBinding: binding } : {}) };
 }
 export function nodeDocumentConfig(node:ProcessingNode){
  const api=node.documentApi??defaultDocumentApi();
  if(api.mode!=='async')throw new DomainError(400,'PROCESSING_NODE_ASYNC_REQUIRED');
  rejectSecrets(api);
- return createDocumentExtractionConfig(api.mode,api.parameters,api.pollMs,api.maxResponseBytes,api.timeoutSeconds*1000);
+ const config=createDocumentExtractionConfig(api.mode,api.parameters,api.pollMs,api.maxResponseBytes,api.timeoutSeconds*1000);
+ return node.ackBinding ? {...config,expectedPodUid:node.ackBinding.podUid} : config;
 }
 export function nodeConfig(node:ProcessingNode,bootstrap:ProcessingNodesConfig,requireApiToken=true):EnabledDocumentParserMachineConfig{
  if(!bootstrap.enabled)throw new DomainError(503,'PROCESSING_NODE_UNAVAILABLE');

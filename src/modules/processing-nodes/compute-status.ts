@@ -63,7 +63,7 @@ type AckTarget = Omit<Extract<ComputeStatus['target'], { kind: 'ack-node-pool' }
 
 function ackState({ pool, coordination, counts, observedAt }: AckComputeObservation, startupTimeoutMs: number): ComputeStatus['state'] {
   if (!pool) return 'observation_unavailable';
-  if (coordination.desiredOperation === 0) {
+  if (coordination.desiredOperation === 0 || coordination.documentRemoval && !coordination.documentReadiness) {
     const elapsed = observedAt - coordination.operationAt!.getTime();
     return elapsed >= startupTimeoutMs ? 'release_timeout' : 'releasing';
   }
@@ -81,8 +81,8 @@ function ackState({ pool, coordination, counts, observedAt }: AckComputeObservat
   return settled && pool.totalNodes > 0 ? 'warming_up' : 'provisioning';
 }
 
-// Keep the configured idle budget in node-seconds. Reducing desired size on
-// an occupied ACK pool could evict an arbitrary endpoint, so only shrink at zero work.
+// Keep the configured idle budget in node-seconds. Partial removal uses
+// exact instance IDs, while a generic count reduction is only safe at zero work.
 export function ackIdleMs(idleMs: number, nodes: number) {
   return Math.ceil(idleMs / Math.max(1, nodes));
 }
