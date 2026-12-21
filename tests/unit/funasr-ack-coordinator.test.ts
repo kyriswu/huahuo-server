@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AckNodePoolCoordinator, type AckPoolWorkload } from '../../src/modules/processing-nodes/ack-pool-coordinator.js';
 import { ackComputeStatus, type AckComputeObservation } from '../../src/modules/processing-nodes/compute-status.js';
 import type { FunAsrNodePoolState } from '../../src/modules/funasr/node-pool-store.js';
-import type { AckNodePoolSize, AckNodePoolSnapshot } from '../../src/integrations/funasr-compute/ack-node-pool.js';
+import type { AckNodePoolSize, AckNodePoolSnapshot, AckPoolMember } from '../../src/integrations/funasr-compute/ack-node-pool.js';
 
 function fixture(startupTimeoutMs = 1000) {
   let now = 60_000;
@@ -40,7 +40,7 @@ function fixture(startupTimeoutMs = 1000) {
   const coordinator = (override: Partial<AckPoolWorkload> = {}) =>
     new AckNodePoolCoordinator(pool, { ...workload, ...override }, { idleMs: 300_000 }, logger, () => now);
   return {
-    tasks, snapshot, pool, ready, logger, coordinator, report, state: () => state,
+    tasks, snapshot, pool, ready, logger, coordinator, report, state: () => state, now: () => now,
     advance(ms: number) { now += ms; },
     finishResize() { snapshot.totalNodes = snapshot.desiredSize; snapshot.state = 'active'; },
   };
@@ -380,6 +380,123 @@ describe('Docling ACK pool with two endpoints', () => {
 });
 
 describe('Docling ACK pool with five Pod identities', () => {
+  it('uses the actual startup window of replacement members even after the pool has timed out', async () => {
+    const f = fixture(60_000);
+    const original = { instanceId: 'i-original', nodeName: 'original', createdAt: f.now() };
+    const members: AckPoolMember[] = [original];
+    let ready: AckPoolMember | undefined = original;
+    Object.assign(f.pool, { listNodes: async () => [...members] });
+    Object.assign(f.snapshot, { desiredSize: 1, totalNodes: 1 });
+    f.tasks.active = 1;
+    const workload: Partial<AckPoolWorkload> = {
+      name: 'document', scaleIn: { idleInstances: async () => [] },
+      readCapacity: async () => ({ slotsPerEndpoint: 4, endpointIds: ready ? [ready.nodeName] : [],
+        bindings: ready ? { [ready.nodeName]: { instanceId: ready.instanceId, nodeName: ready.nodeName, podUid: ready.nodeName } } : {} }),
+    };
+    const status = () => ackComputeStatus({ kind: 'ack-node-pool', device: 'cpu', regionId: 'cn-beijing',
+      clusterId: 'cfixture', nodePoolId: 'npfixture' }, f.report.mock.lastCall![0], { idleMs: 300_000, startupTimeoutMs: 60_000 });
+    const warnings = () => f.logger.warn.mock.calls.filter(([fields]) => fields.code === 'DOCUMENT_ACK_STARTUP_TIMEOUT');
+    const coordinator = f.coordinator(workload);
+    await coordinator.collect();
+    f.advance(120_000);
+    ready = undefined;
+    const replacement = { instanceId: 'i-replacement', nodeName: 'replacement', createdAt: f.now() };
+    members.push(replacement);
+    Object.assign(f.snapshot, { desiredSize: 2, totalNodes: 2 });
+    await coordinator.collect();
+    expect(status().state).toBe('warming_up');
+    expect(warnings()).toHaveLength(0);
+
+    f.advance(59_999);
+    await coordinator.collect();
+    expect(warnings()).toHaveLength(0);
+    f.advance(1);
+    await coordinator.collect();
+    expect(status().state).toBe('startup_timeout');
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0]?.[0]).toMatchObject({ elapsedMs: 60_000 });
+    await f.coordinator(workload).collect();
+    expect(warnings()).toHaveLength(1);
+
+    const next = { instanceId: 'i-next', nodeName: 'next', createdAt: f.now() };
+    members.push(next);
+    Object.assign(f.snapshot, { desiredSize: 3, totalNodes: 3 });
+    await f.coordinator(workload).collect();
+    expect(status().state).toBe('warming_up');
+    expect(warnings()).toHaveLength(1);
+    f.advance(5000);
+    ready = next;
+    await coordinator.collect();
+    expect(status()).toMatchObject({ state: 'working', submissionSlots: 4 });
+    expect(f.logger.info.mock.calls.filter(([fields]) => fields.event === 'document.ack.ready').at(-1)?.[0])
+      .toMatchObject({ instanceId: next.instanceId, startupMs: 5000 });
+  });
+
+  it('does not infer a document startup timeout from an old member while new capacity is being allocated or membership is incomplete', async () => {
+    const f = fixture(60_000);
+    const members: AckPoolMember[] = [{ instanceId: 'i-original', nodeName: 'original', createdAt: f.now() }];
+    const listNodes = vi.fn(async () => [...members]);
+    Object.assign(f.pool, { listNodes });
+    Object.assign(f.snapshot, { desiredSize: 1, totalNodes: 1 });
+    f.tasks.active = 1;
+    const coordinator = f.coordinator({ name: 'document', readCapacity: async () => null,
+      expansion: { maxNodes: 3, retryMs: 180_000, needed: async (_client, _state, _now, desired) => desired === 1 },
+      scaleIn: { idleInstances: async () => [] },
+    });
+    await coordinator.collect();
+    f.advance(59_000);
+    f.tasks.queued = 1;
+    await coordinator.collect();
+    expect(f.pool.setDesiredSize.mock.calls).toEqual([[2, undefined]]);
+
+    f.advance(2000);
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    f.snapshot.totalNodes = 0;
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    f.snapshot.totalNodes = 1;
+    f.snapshot.state = 'active';
+    await coordinator.collect();
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+
+    f.advance(58_000);
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(true);
+    expect(f.logger.warn.mock.calls.filter(([fields]) => fields.code === 'DOCUMENT_ACK_STARTUP_TIMEOUT'))
+      .toEqual([[expect.objectContaining({ elapsedMs: 60_000 }), expect.any(String)]]);
+
+    f.finishResize();
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    listNodes.mockRejectedValueOnce(new Error('member observation unavailable'));
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    members.push({ instanceId: 'i-replacement', nodeName: 'replacement', createdAt: f.now() });
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    expect(f.logger.warn.mock.calls.filter(([fields]) => fields.code === 'DOCUMENT_ACK_STARTUP_TIMEOUT')).toHaveLength(1);
+  });
+
+  it('still reports a real document startup timeout before ACK allocates the first member', async () => {
+    const f = fixture(60_000);
+    Object.assign(f.pool, { listNodes: async () => [] });
+    f.snapshot.desiredSize = 1;
+    f.tasks.queued = 1;
+    const coordinator = f.coordinator({ name: 'document', readCapacity: async () => null,
+      scaleIn: { idleInstances: async () => [] },
+    });
+    await coordinator.collect();
+    f.advance(59_999);
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(false);
+    f.advance(1);
+    await coordinator.collect();
+    expect(f.state().startupTimedOut).toBe(true);
+    expect(f.logger.warn.mock.calls.filter(([fields]) => fields.code === 'DOCUMENT_ACK_STARTUP_TIMEOUT')).toHaveLength(1);
+  });
+
   it('fences exact idle instances across an ambiguous removal and admits new work after read-back', async () => {
     const f = fixture(60_000);
     const members = ['a', 'b', 'c'].map(id => ({

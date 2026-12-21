@@ -1,10 +1,9 @@
 {
   "version": 1,
-  "id": "20261221-app-config-stable-links",
-  "baseRevision": "01bfb6eea19199d148d8a6a909e8a96eed66fb24",
+  "id": "20261221-document-ack-startup-timeout",
+  "baseRevision": "a6e5a5770e51ed732ef3c084982666b8fd57c487",
   "services": [
-    "api-server",
-    "admin"
+    "worker"
   ],
   "database": {
     "migrations": [],
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "App 内容配置的公开和登录后读取均使用已有固定文件地址。持有链接者可匿名读取当前发布快照引用的托管文件，配置本身权限不变。管理后台展示长期地址和私有 OSS 原地址。无数据库、对象存储权限、环境变量或任务变化。",
-    "steps": "按顺序滚动 API 和 Admin，复用既有配置和私有 OSS。健康检查后验证登录保护和已发布文件匿名 302 跳转。Worker、Scheduler、H5 不变。",
-    "recovery": "出现异常时暂停后续滚动，核对服务版本、配置快照和跳转响应。必要时恢复 API 和 Admin 的上一成功镜像并向前修复。无数据回退，原签名链接按各自有效期过期。"
+    "impact": "文档 ACK 启动窗口按已分配实例的实际创建时间计算。复用扩容意图的请求时间处理尚未分配的实例，全池启动状态及就绪日志使用原有机制。涉及 Worker 的 ACK 协调器，Admin 从原有缓存读取状态。",
+    "steps": "以已成功发布的 test 基准为起点，完成启动计时、独立缩容、补充扩容和普通任务数据库往返回归后滚动 Worker。核对实际镜像、健康状态及计算状态缓存。",
+    "recovery": "出现异常时核对 Worker 版本及原节点池协调状态，必要时恢复上一成功 Worker 镜像并向前修复。复用既有任务分配、数据库和配置。"
   },
   "smoke": "health"
 }
