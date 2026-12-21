@@ -59,5 +59,13 @@
     "migrations": [
       "0073_content_asset_kind_recent.sql"
     ]
+  },
+  "20261221-asset-source-filter": {
+    "databaseCompatible": true,
+    "apiCompatible": false,
+    "tasksCompatible": false,
+    "migrations": [
+      "0075_content_asset_source_recent.sql"
+    ]
   }
 }
