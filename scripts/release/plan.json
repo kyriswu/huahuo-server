@@ -1,17 +1,21 @@
 {
   "version": 1,
-  "id": "20261221-upload-reliability",
-  "baseRevision": "a7e13e0983d423c264cb03c15dd7d93314366d35",
+  "id": "20261221-admin-system-tags",
+  "baseRevision": "d4adc579b8edbe007b5855a45eb6eb18c4f37ec0",
   "services": [
     "worker",
-    "api-server"
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0071_system_tags_collection.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-admin-system-tags/verify-db.sql",
     "dataChange": {
-      "mode": "none",
-      "reason": "沿用 Redis 临时回执、OSS 单分片、现有 Resource 认领与任务状态；无数据库结构变化、数据修正或回填。"
+      "mode": "inline",
+      "reason": "只向新建的 collection_config 写入一条关闭的默认计划，三个平台均关闭。标签与主题初始为空，无存量改写或回填。"
     }
   },
   "configuration": {
@@ -32,9 +36,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 更新上传恢复、错误语义和聊天图片预校验；Worker 使用修复后的 OSS 流读取取消。原回执、业务幂等、资源归属和任务载荷兼容，新旧 App 可继续使用既有路由与响应结构。上次实际成功部署为 a7e13e0983d423c264cb03c15dd7d93314366d35（Action 50719299736），之后 #399 仅调整 CI，部署 job 跳过。",
-    "steps": "核对候选与实际成功基准、配置与账本，按 Worker → API 顺序滚动，核对现有 Deployment 镜像与健康，执行认证冒烟。发布后在测试 API 与精确测试 OSS Bucket 运行 Flutter SDK 真实上传、回读及临时对象取消验收。",
-    "recovery": "按实际部署回执与测试发布恢复流程核对失败阶段，保留现有回执、正式资源及任务状态；用修复候选恢复受影响角色。"
+    "impact": "仅 Admin 增加三级系统标签、Excel 导入和采集配置。新增三张独立表，原有表、权限、客户端 API、任务和运行配置保持不变。四个数据库角色随迁移更新，H5 保持原镜像。",
+    "steps": "核对上次成功记录、现有账本和排空预算。追加 0071，验收索引、授权和约束，按 Worker、Scheduler、API、Admin 顺序滚动，检查各角色就绪、镜像和测试入口。",
+    "recovery": "写库前失败保持原版本。写库后保留新增表、账本和已录入数据。先核对各角色实际镜像，按受控恢复流程恢复应用或向前修复。旧版不读取新表。"
   },
   "smoke": "authenticated"
 }

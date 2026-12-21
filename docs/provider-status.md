@@ -1,3 +1,7 @@
+## 外部世界管理后台（2026-12-21）
+
+采集配置只存计划，未调用小红书、抖音、B 站或模型服务。ExcelJS 4.4.0 作为构建依赖在浏览器 Web Worker 解析工作簿，无新增服务凭据。 [验收说明](acceptance/system-tags.md)
+
 ## Jev provider（2026-12-18）
 
 [模型适配器](../src/integrations/jev/client.ts)在 API 和 Worker 进程内调用选定的 TypeSafe 或 JevModel。JevModel 可按配置轮询多个密钥，每次调用发出一个请求。上游限流或过载时将错误和有效等待提示交给调用方处理。[调用接口](jev-lib-design.md)与[本地验收](acceptance/jev.md)。
