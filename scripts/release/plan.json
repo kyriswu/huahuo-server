@@ -1,16 +1,19 @@
 {
   "version": 1,
-  "id": "20261221-release-flow-acceptance",
+  "id": "20261221-home-created-order",
   "baseRevision": "860e6405917e76e1d3880781cb2fb3f5878862cc",
   "services": [
+    "api-server",
+    "worker",
+    "scheduler",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0072_content_asset_kind_recent.sql"],
+    "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": ""
+      "reason": "新增普通索引，不修改存量资产业务行。"
     }
   },
   "configuration": {
@@ -25,15 +28,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": true,
-    "tasks": true,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "验证已审发布控制的固定 SHA、宿主回执、阶段计时及公网收口。应用源码与实际成功部署版本一致，仅选择 Admin 验证滚动链路。",
-    "steps": "从实际成功版本构建候选，执行既有配置、迁移账本和运行时验收，更新 Admin，核对全体角色镜像基准及 API 健康，记录受保护控制 SHA 和运行 ID。专用账号认证验收按已确认安排另行接入。",
-    "recovery": "写入前失败保留成功基准。已更新 Admin 时核对实际镜像与宿主回执，优先重试失败的公网验收；远端结果不明先核对原调用。无新增 SQL 或数据回填。"
+    "mode": "staged",
+    "impact": "本地候选演练沿用仓库记录的基准。新索引覆盖数据库四个角色，既有按需事件和后台任务变更影响 API、Worker、Scheduler。首页原游标失效，App 使用创建时间游标及按 ID 批量读取。",
+    "steps": "仅用于隔离数据库演练。正式发布前重新核实目标实际成功版本和表规模，评估索引构建的写锁窗口和任务升级时序，再验证 Server 与新版 App 联调。",
+    "recovery": "索引迁移失败在事务内回滚。根据实际迁移账本与运行镜像评估发布恢复。"
   },
   "smoke": "health"
 }

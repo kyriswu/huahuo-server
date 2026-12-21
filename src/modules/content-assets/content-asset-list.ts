@@ -21,7 +21,7 @@ const recentWordCounts = new Map<string, ReadonlyMap<string, number>>();
 const maxCachedPages = 256;
 const markdown = new MarkdownIt({ html: true });
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu;
-interface Cursor { bindingId?: string; assetKind?: string; nameKey?: string; userId: string; updatedAt: string; contentAssetId: string }
+interface Cursor { bindingId?: string; assetKind?: string; nameKey?: string; userId: string; createdAt: string; contentAssetId: string }
 
 function decodeCursor(value: string | undefined, userId: string, assetKind?: string, bindingId?:string, nameKey?:string): Cursor | undefined {
   if (value === undefined) return;
@@ -34,10 +34,10 @@ function decodeCursor(value: string | undefined, userId: string, assetKind?: str
     const c = cursor as Record<string, unknown>;
     if (Object.keys(c).length !== (3 + Number(assetKind !== undefined) + Number(bindingId !== undefined) + Number(nameKey !== undefined))
       || c.nameKey !== nameKey || c.bindingId !== bindingId || c.assetKind !== assetKind || c.userId !== userId || typeof c.contentAssetId !== 'string' || !uuid.test(c.contentAssetId)
-      || typeof c.updatedAt !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(c.updatedAt)) throw new Error();
+      || typeof c.createdAt !== 'string' || !/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u.test(c.createdAt)) throw new Error();
     // Validate the calendar date while preserving the SQL timestamp's microseconds.
-    if (new Date(c.updatedAt).toISOString() !== `${c.updatedAt.slice(0, 23)}Z`) throw new Error();
-    return { userId, updatedAt: c.updatedAt, contentAssetId: c.contentAssetId };
+    if (new Date(c.createdAt).toISOString() !== `${c.createdAt.slice(0, 23)}Z`) throw new Error();
+    return { userId, createdAt: c.createdAt, contentAssetId: c.contentAssetId };
   } catch {
     throw new DomainError(400, 'CONTENT_ASSET_CURSOR_INVALID');
   }
@@ -60,7 +60,7 @@ function preview(source: string): string {
 interface ContentAssetListRow {
   content_asset_id: string; active_folder_id: string | null; title: string; state: string; content_asset_revision_id: string;
   etag: string; asset_kind: AssetKind; processing_status: ContentStatus; source_kind: string; source_id: string | null; created_at: Date; updated_at: Date;
-  original_resource_id: string | null; cursor_updated_at: string; content_cursor: string; preview_markdown: string | null;
+  original_resource_id: string | null; cursor_created_at: string; content_cursor: string; preview_markdown: string | null;
   tag_names: string[]; image_ids: string[]; icon_ids: string[]; duration_ms: unknown; duration_seconds: unknown;
   raw_revision: string | null; shared_file_status:ContentStatus|null; file_word_count:number|null; uncounted_markdown: string | null; legacy_link: string | null; has_more: boolean;
 }
@@ -75,19 +75,24 @@ function listSourceRef(asset: ContentAssetListRow) {
 
 /** Called after session authorization, on the same transaction connection. */
 export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cursor?: string, selectedKinds?: AssetKind[],
-  binding?:{bindingId:string;deviceId:string}, name?:string, keyword?:string, config?:AppConfig) {
+  binding?:{bindingId:string;deviceId:string}, name?:string, keyword?:string, config?:AppConfig, selectedIds?:string[]) {
   const kinds = selectedKinds && [...new Set(selectedKinds)].sort();
-  // Single selections retain the assetKind value encoded by older cursors.
+  const ids = selectedIds && [...new Set(selectedIds)].sort();
+  if (ids && (cursor !== undefined || ids.length === 0 || ids.length > CONTENT_ASSET_PAGE_SIZE)) throw new DomainError(400, 'BAD_REQUEST');
   const assetKind = kinds?.join(',');
   const query = (keyword ?? name)?.trim().toLowerCase();
-  // Preserve existing name cursors and separate full keyword searches for the same text.
+  // A title filter and a full keyword search represent different result sets.
   const nameKey = query ? (keyword === undefined ? digest(query) : 'keyword:' + digest(query)) : undefined;
   const after = decodeCursor(cursor, userId, assetKind,binding?.bindingId,nameKey);
-  // The time upper bound lets content_assets_scope start at the requested page, including
-  // deep pages. The UUID breaks timestamp ties without depending on anchor existence.
-  const boundary = after ? 'AND asset.updated_at <= $2::timestamptz AND (asset.updated_at < $2::timestamptz OR asset.content_asset_id > $3::uuid)' : '';
-  const params: (string | string[] | number)[] = after ? [userId, after.updatedAt, after.contentAssetId] : [userId];
-  const kindFilter = kinds === undefined ? '' : `AND asset.asset_kind = ANY($${params.push(kinds)}::text[])`;
+  // Both columns have the same descending order in content_assets_graph_recent.
+  // Seek directly to the boundary, including within equal creation timestamps.
+  const boundary = after ? 'AND (asset.created_at,asset.content_asset_id) < ($2::timestamptz,$3::uuid)' : '';
+  const params: (string | string[] | number)[] = after ? [userId, after.createdAt, after.contentAssetId] : [userId];
+  const idFilter = ids ? `AND asset.content_asset_id = ANY($${params.push(ids)}::uuid[])` : '';
+  const kindParam = kinds === undefined ? undefined : params.push(kinds);
+  const perKind = kindParam !== undefined && !ids;
+  const kindFilter = perKind ? 'AND asset.asset_kind=selected.kind'
+    : kindParam === undefined ? '' : `AND asset.asset_kind = ANY($${kindParam}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
   const term = query && '$' + params.push(query);
   const fileMatches: string[]=[];
@@ -126,27 +131,35 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
         AND strpos(lower(original.file_name),${term}) > 0)
     ${contentFilter}
   )` : '';
-  const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, nameKey, after?.contentAssetId]);
+  const cacheKey = JSON.stringify([userId, assetKind, binding?.bindingId, nameKey, after?.contentAssetId, ids]);
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
   const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
   // Reuse the default home query on each database connection. Filtered and
   // cursor reads keep their parameter-specific plans.
-  const homePage = !after && !kinds && !binding && !query;
+  const homePage = !ids && !after && !kinds && !binding && !query;
   // With a literal 21 and a small estimated account, the generic plan can
   // sort the entire account. Binding the limit favors an early index stop.
   const pageLimit = params.push(CONTENT_ASSET_PAGE_SIZE + 1);
+  const candidates = `SELECT asset.content_asset_id,asset.created_at
+    FROM content_assets asset
+    WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter} ${idFilter}
+    ORDER BY asset.created_at DESC,asset.content_asset_id DESC LIMIT $${pageLimit}::int`;
+  // A record outside the first 21 matches of its kind cannot enter the
+  // combined first 21. Seek each kind independently and merge bounded pages.
+  const candidatePage = perKind ? `
+    SELECT matching.* FROM unnest($${kindParam}::text[]) selected(kind)
+    CROSS JOIN LATERAL (${candidates}) matching
+    ORDER BY matching.created_at DESC,matching.content_asset_id DESC LIMIT $${pageLimit}::int`
+    : candidates;
   const result = await tx.query<ContentAssetListRow>({
-    ...(homePage && { name: 'content_asset_home_page' }),
+    ...(homePage && { name: 'content_asset_home_created_page' }),
     values: params,
-    text: `WITH candidates AS MATERIALIZED (
-      SELECT asset.user_id,asset.content_asset_id,asset.folder_id,asset.title,asset.state,asset.content_asset_revision_id,asset.etag,asset.asset_kind,asset.processing_status,asset.source_kind,asset.source_id,asset.created_at,asset.updated_at,
-        to_char(asset.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at
-      FROM content_assets asset
-      WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter}
-      ORDER BY asset.updated_at DESC,asset.content_asset_id ASC LIMIT $${pageLimit}::int
-    )
-    SELECT page.*, (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,
+    text: `WITH candidates AS MATERIALIZED (${candidatePage})
+    SELECT page.content_asset_id,page.title,page.state,page.content_asset_revision_id,page.etag,
+      page.asset_kind,page.processing_status,page.source_kind,page.source_id,page.created_at,page.updated_at,
+      to_char(page.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at,
+      (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,
       coalesce((SELECT next_cursor::text FROM account_content_state WHERE user_id=$1), '0') AS content_cursor,
       folder.folder_id AS active_folder_id,
       left(coalesce(doc.summary_markdown,part.content_markdown), ${previewSourceLength}) AS preview_markdown,
@@ -169,14 +182,15 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
         WHERE page.asset_kind IN ('link','file') AND ref.content_asset_id=page.content_asset_id
           AND ref.usage='icon' AND r.mime_type ILIKE 'image/%' ORDER BY ref.ref_order) AS icon_ids,
       audio.resource_id AS original_resource_id, audio.duration_ms, audio.duration_seconds
-    FROM (SELECT * FROM candidates ORDER BY updated_at DESC,content_asset_id LIMIT ${CONTENT_ASSET_PAGE_SIZE}) page
+    FROM (SELECT * FROM candidates ORDER BY created_at DESC,content_asset_id DESC LIMIT ${CONTENT_ASSET_PAGE_SIZE}) keys
+    JOIN content_assets page ON page.content_asset_id=keys.content_asset_id AND page.user_id=$1 AND page.state='active'
     LEFT JOIN asset_folders folder ON folder.folder_id=page.folder_id AND folder.user_id=$1 AND folder.state='active'
     LEFT JOIN content_asset_read_parts part ON part.content_asset_id=page.content_asset_id AND part.part='raw'
     LEFT JOIN file_documents doc ON doc.id=part.file_document_id AND doc.user_id=page.user_id
     LEFT JOIN file_documents pending_doc ON pending_doc.id=part.pending_file_document_id AND pending_doc.user_id=page.user_id
     LEFT JOIN tasks pending_task ON pending_task.id=pending_doc.task_id AND pending_task.user_id=page.user_id
     LEFT JOIN LATERAL (${pageAudioMetadataSql}) audio ON true
-    ORDER BY page.updated_at DESC,page.content_asset_id ASC`,
+    ORDER BY page.created_at DESC,page.content_asset_id DESC`,
   });
   const rows = result.rows;
   const last = rows.at(-1);
@@ -200,10 +214,10 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
       contentAssetRevisionId: asset.content_asset_revision_id, etag: asset.etag, contentCursor: asset.content_cursor,
       assetKind: asset.asset_kind, contentStatus: asset.shared_file_status ?? asset.processing_status,
       sourceKind: readAssetSourceKind(asset.source_kind,asset.asset_kind), sourceRef: listSourceRef(asset),
-      createdAt: asset.created_at.toISOString(), updatedAt: asset.updated_at.toISOString(), preview: preview(asset.preview_markdown ?? ''),
+      createdAt: asset.cursor_created_at, updatedAt: asset.updated_at.toISOString(), preview: preview(asset.preview_markdown ?? ''),
     })),
-    nextCursor: last?.has_more
-      ? Buffer.from(JSON.stringify({ userId, assetKind, bindingId:binding?.bindingId, nameKey, updatedAt: last.cursor_updated_at, contentAssetId: last.content_asset_id } satisfies Cursor)).toString('base64url')
+    nextCursor: !ids && last?.has_more
+      ? Buffer.from(JSON.stringify({ userId, assetKind, bindingId:binding?.bindingId, nameKey, createdAt: last.cursor_created_at, contentAssetId: last.content_asset_id } satisfies Cursor)).toString('base64url')
       : null,
   };
 }
