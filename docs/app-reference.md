@@ -1,3 +1,7 @@
+## 外部世界管理后台（2026-12-21）
+
+只读核对 App 提交 `535fcb20` 的 `lib/features/home/data/cd_content_asset_repository.dart`，`accountTags` 继续访问 `/api/v1/asset-tags`。App 的 lib 目录未调用本次新增的两个管理端路径。 [验收说明](acceptance/system-tags.md)
+
 ## 声纹匹配结算与音频详情（2026-12-18）
 
 只读核对本地 App `9788b977822bdb7d0fca5346e097a1f1b8a540a3`，工作树有聊天页面和相关测试的并行修改。

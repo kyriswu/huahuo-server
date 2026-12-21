@@ -394,7 +394,7 @@
 }
 
 @media (width >= 1024px) {
-  .console-content:is([data-category="operations"], [data-category="configuration"]) > .section-tabs { display: none; }
+  .console-content:is([data-category="operations"], [data-category="external"], [data-category="configuration"]) > .section-tabs { display: none; }
 }
 .section-tabs-scroll { height: var(--secondary-height); overflow-x: auto; scrollbar-width: none; }
 .section-tabs-scroll::-webkit-scrollbar { display: none; }
@@ -520,6 +520,7 @@
     z-index: 9;
     inset: auto 0 0;
     display: flex;
+    overflow-x: auto;
     height: var(--bottom-chrome);
     padding-bottom: var(--safe-bottom);
     border-top: 1px solid var(--divider);
@@ -527,7 +528,8 @@
   }
   .mobile-tabbar a {
     display: grid;
-    flex: 1 1 0;
+    flex: 1 0 auto;
+    padding-inline: 4px;
     place-content: center;
     justify-items: center;
     gap: var(--space-1);

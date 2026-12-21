@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界管理后台（2026-12-21）
+
+仅 Admin 增加 `/admin/api/v1/system-tags` 及其子路径和 `/admin/api/v1/collection-config`。客户端公开 API、用户资产标签、既有任务与事件契约保持不变。 [验收说明](acceptance/system-tags.md)
+
 ## 声纹匹配结算与音频详情（2026-12-18）
 
 已开启声纹且存在已授权模板和可匹配片段时，资产列表、详情和转写查询继续返回 `contentStatus=processing`，录音卡与视频的 `processing.stage=transcribing`，普通音频的 `content` 为空。原文段落在整轮匹配结束或 60 秒预算到达后发布，`speakerName` 沿用可空字段，未命中时仍有原说话人编号。ASR 任务 `content-asset.transcribe` 在匹配结算前继续等待。全部未命中或声纹超时可正常成功，`VOICEPRINT_MATCH_TIMEOUT` 仅记录在内部匹配任务。现有路由、请求、响应、鉴权和状态枚举继续使用。

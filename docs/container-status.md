@@ -1,3 +1,7 @@
+## 外部世界管理后台（2026-12-21）
+
+Admin 提供管理页面和接口。0071 随 Worker、Scheduler、API、Admin 更新。H5 保留原镜像。无新增环境变量、运行角色或外部服务。 [验收说明](acceptance/system-tags.md)
+
 ## Jev 内部调用（2026-12-18）
 
 API 和 Worker 在各自现有进程中直接调用 TypeSafe，Jev 只需密钥、固定模型和超时配置。调度沿用现有 Worker 和 Scheduler，无新增运行角色或迁移。[验收记录](acceptance/jev.md)。
