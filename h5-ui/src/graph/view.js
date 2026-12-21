@@ -6,6 +6,7 @@ import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout } from './large-canvas.js';
 
 const { document, clearTimeout, setTimeout } = globalThis;
+const numbers = new Intl.NumberFormat('zh-CN');
 
 function text(tag, value) {
   const item = document.createElement(tag);
@@ -136,11 +137,9 @@ export function createAssetGraphView(container, {
 
   const events = {
     stats({ count, links }) {
-      const value = count + ' 份资产 · ' + links + ' 条关联';
-      const stats = element('stats');
-      if (stats.textContent !== value) {
-        stats.replaceChildren(text('strong', count), ' 份资产 · ', text('strong', links), ' 条关联');
-      }
+      element('stats').replaceChildren(
+        '资产 ', text('strong', numbers.format(count)), ' 关联 ', text('strong', numbers.format(links)),
+      );
     },
     zoom(value, scale, showPercent) {
       slider.value = value;
@@ -181,6 +180,12 @@ export function createAssetGraphView(container, {
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
     focus.hidden = id === center;
+    // 局部页只能确定当前页的数量，不把它标成总数。
+    const complete = center === null && element('partial').hidden && more.hidden;
+    const count = id !== null && complete ? view?.associationCount(id) : null;
+    const total = element('total');
+    total.hidden = count == null;
+    if (count != null) total.replaceChildren('共 ', text('strong', numbers.format(count)), ' 条');
     percent.hidden = true;
   }
 

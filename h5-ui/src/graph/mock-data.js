@@ -7,9 +7,15 @@ const examples = ['访谈笔记', '访谈提纲.pdf'];
 
 // 整个模拟会话只存在这一页。概览、关联和模拟 App 共用一份可编辑数据。
 export function createMockFixture(mode) {
-  if(mode==='scale'||mode==='scale-cold'||mode==='medium'||mode==='regular'){
-    const count=mode==='regular'?1500:mode==='medium'?3000:50_000;
+  const groupedCount = new Map([
+    ['dense-1000', 1000], ['regular', 1500], ['dense-2000', 2000], ['medium', 3000], ['dense-5000', 5000],
+  ]).get(mode);
+  if (mode === 'scale' || mode === 'scale-cold' || groupedCount) {
+    const count = groupedCount ?? 50_000;
     const nodes=Array.from({length:count},(_,i)=>({title:'资产 '+String(i+1).padStart(5,'0'),excerpt:'本地容量模拟'}));
+    if (mode === 'medium') {
+      nodes[2757].title = '半程马拉松训练计划与每周恢复安排，结合最近三个月的跑步记录和心率变化，复盘长距离慢跑、节奏跑与间歇训练后的身体感受，记录睡眠时长、晨起静息心率和小腿疲劳程度，并据此调整下一阶段的训练节奏、补给时间以及周末的休息安排。';
+    }
     const assets=new Map(nodes.map((node,i)=>{
       const assetId=(mode==='scale-cold'?'10000000':'00000000')+'-0000-4000-8000-'+String(i+1).padStart(12,'0');
       return [assetId,{assetId,title:node.title,kind:'creative',createdAt:new Date(Date.UTC(2026,11,1)+i*1000).toISOString(),index:i}];
@@ -19,7 +25,7 @@ export function createMockFixture(mode) {
       neighbors[i].push(j);
       neighbors[j].push(i);
     }
-    if(mode==='medium'||mode==='regular'){
+    if (groupedCount) {
       // Vary component sizes and degrees, including solitary nodes.
       for(let start=0;start<count;){
         const size=Math.min(count-start,1+((start*13+23)%41));

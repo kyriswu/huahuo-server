@@ -1,4 +1,4 @@
-import { nodeEmphasis } from './node-emphasis.js';
+import { nodeEmphasis, paintLight } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 import { loadLayout, saveLayout } from './layout-cache.js';
 import { baseRadius, createRegionIndex, detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
@@ -27,56 +27,57 @@ vec4 project(vec2 p){return vec4((p-center)*scale*2.0/size*vec2(1.0,-1.0),0.0,1.
 const nodeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in float radius;layout(location=2) in float cell;
 ${cameraGL}
-uniform float density;uniform float pinned;uniform float radiusScale;out float opacity;out float highlighted;
+uniform float density;
+uniform float pinned;
+uniform float radiusScale;
 uniform vec3 emphasisRadii;
 uniform float crowding;
-out float isolated;out float tier;out float coreRadius;out float extent;
+out float opacity;
+out float warmth;
+out float coreRadius;
+out float extent;
+out float lightness;
 void main(){
- float id=float(gl_VertexID);
- gl_Position=project(position);
- highlighted=id==selected?1.0:0.0;
- float visible=id==pinned?1.0:fade(cell);
- opacity=(selected<0.0||highlighted>0.0?1.0:0.48)*visible;
- isolated=radius==emphasisRadii.x?1.0:0.0;
- tier=step(emphasisRadii.y,radius)+step(emphasisRadii.z,radius);
- float gain = tier > 1.5 ? 1.2 : 1.0;
- gain *= mix(1.0, .68, crowding);
- coreRadius=radius*radiusScale*gain+highlighted*2.0;
- float halo = tier > 1.5 ? mix(5.5, 2.4, crowding) : tier * 2.0;
- extent=coreRadius+min(30.0,coreRadius*halo)+.5/density;
- gl_PointSize=density*2.0*extent;
+  float id = float(gl_VertexID);
+  gl_Position = project(position);
+  float visible = id == pinned ? 1.0 : fade(cell);
+  // cell 表示该点所在的层级。密集区域的光晕随点间距平滑收敛。
+  float room = smoothstep(1.5, 8.0, cell * zoomDetail);
+  float hub = step(emphasisRadii.z, radius);
+  float warm = step(emphasisRadii.y, radius);
+  float isolated = step(radius, emphasisRadii.x);
+  float packing = crowding * (1.0 - smoothstep(.16, .56, scale));
+  warmth = mix(.52 * warm, 1.0, hub) * mix(1.0, room, packing);
+  lightness = .87 + .11 * smoothstep(1.0, 3.2, cell * zoomDetail) - .21 * isolated;
+  opacity = sqrt(visible) * (selected < 0.0 ? 1.0 : .24);
+  float base = radius * radiusScale;
+  float fine = min(base, 1.03 + .12 * room + .20 * warm);
+  coreRadius = mix(base * .78, fine, packing) + warmth * mix(.44, 1.06, packing);
+  float reach = warmth * min(13.0, 4.5 * coreRadius);
+  extent = coreRadius + reach + .5 / density;
+  gl_PointSize = density * 2.0 * extent;
 }`;
 const nodeFragment=`#version 300 es
 precision highp float;
-uniform float crowding;
-in float opacity;in float highlighted;in float isolated;in float tier;in float coreRadius;in float extent;
+in float opacity;
+in float warmth;
+in float coreRadius;
+in float extent;
+in float lightness;
 out vec4 color;
 void main(){
- float distancePx=length(gl_PointCoord-vec2(.5))*2.0*extent;
- float edge=distancePx-coreRadius;
- float aa=max(fwidth(distancePx),.02);
- float core=1.0-smoothstep(-.5*aa,.5*aa,edge);
- vec3 neutral = mix(vec3(.90,.87,.85), vec3(.68,.68,.71), crowding);
- vec3 ink = mix(neutral, vec3(.59,.59,.62), isolated);
- float alpha=core;
- if(tier>.5){
-   bool bright=tier>1.5;
-   vec3 center=bright?vec3(1.0,.97,.91):vec3(1.0,.90,.74);
-   vec3 rim=bright?vec3(1.0,.65,.08):vec3(1.0,.68,.43);
-   ink=mix(center,rim,smoothstep(.42,.88,distancePx/coreRadius));
-   float falloff=clamp(edge/(extent-coreRadius),0.0,1.0);
-   float glow = (bright ? .56 : .22) * pow(1.0 - falloff, 4.0);
-   float ring = 0.0;
-   if (bright && highlighted < .5) {
-     float offset = abs(edge - 3.0);
-     ring = .55 * (1.0 - smoothstep(.275-.5*aa, .275+.5*aa, offset));
-   }
-   vec3 light=mix(vec3(1.0,.48,.15),vec3(1.0,.69,.36),ring);
-   ink=mix(light,ink,core);
-   alpha=max(core,glow+(1.0-glow)*ring);
- }
- if(alpha<=0.0)discard;
- color=vec4(mix(ink,vec3(1.0,.96,.87),highlighted*.4),alpha*opacity);
+  float d = length(gl_PointCoord - vec2(.5)) * 2.0 * extent;
+  float edge = d - coreRadius;
+  float aa = max(fwidth(d), .02);
+  float core = 1.0 - smoothstep(-.5 * aa, .5 * aa, edge);
+  vec3 silver = lightness * vec3(1.0, .98, .95);
+  vec3 amber = mix(vec3(1.0,.97,.90), vec3(1.0,.66,.28), smoothstep(.48,.98,d/coreRadius));
+  vec3 ink = mix(silver, amber, min(1.0, warmth * 1.45));
+  float falloff = clamp(edge / (extent - coreRadius), 0.0, 1.0);
+  float glow = .46 * warmth * pow(1.0 - falloff, 3.8);
+  float alpha = core + glow * (1.0 - core);
+  if (alpha <= 0.0) discard;
+  color = vec4(mix(vec3(1.0,.54,.19), ink, core / alpha), alpha * opacity);
 }`;
 const edgeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in vec2 endpoints;layout(location=2) in float cell;
@@ -91,8 +92,8 @@ const edgeFragment=`#version 300 es
 precision highp float;flat in float shown;flat in float highlighted;uniform float hasSelection;uniform float edgeOpacity;out vec4 color;
 void main(){
  if(shown<=0.0)discard;
- float alpha = highlighted > .5 ? 1.0 : edgeOpacity * (hasSelection > .5 ? .4 : 1.0);
- color=vec4(mix(vec3(.67,.65,.64),vec3(1.0,.71,.47),highlighted),alpha*shown);
+ float alpha = highlighted > .5 ? 1.0 : edgeOpacity * (hasSelection > .5 ? .28 : 1.0);
+ color=vec4(mix(vec3(.67,.65,.64),vec3(1.0,.74,.45),highlighted),alpha*sqrt(shown));
 }`;
 
 // Prepare the first frame while the local canvas is still accepting gestures.
@@ -267,6 +268,22 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     }
     gl.drawArrays(gl.LINES, 0, edgeVertexCount);
   }
+  function paintSelection(id) {
+    // 只提亮本帧实际绘制的关联端点，和连线共用同一层级、渐隐值。
+    for (const edge of renderedEdges) {
+      const a = ends[edge * 2], b = ends[edge * 2 + 1];
+      if (a !== id && b !== id) continue;
+      const opacity = visibility(edgeLevel(edge, a, b), zoomDetail);
+      if (!opacity) continue;
+      const point = screen(a === id ? b : a);
+      ctx.globalAlpha = Math.sqrt(opacity);
+      paintLight(ctx, point.x, point.y, 2.3, 6, .36);
+    }
+    ctx.globalAlpha = 1;
+    const center = screen(id);
+    paintLight(ctx, center.x, center.y, clamp(nodeRadius(id), 3.8, 6), 18, .58);
+  }
+
   function draw(time){
     frame=null;if(disposed||!xy||!width||!height||doc.hidden)return;
     updateRegion();
@@ -288,6 +305,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     gl.drawElements(gl.POINTS,renderedIds.length,gl.UNSIGNED_INT,0);
     ctx.clearRect(0,0,width,height);
     const highlighted=hovered??selected;
+    if (highlighted !== null && !hidden.has(highlighted)) paintSelection(highlighted);
     const near=clamp((scale-.4)/.15,0,1);
     let candidates=near>0?renderedIds:[];
     if(highlighted!==null)candidates=[highlighted,...candidates.filter(i=>i!==highlighted)];
@@ -301,7 +319,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
       const p=screen(i),r=nodeRadius(i);
       if(p.x<0||p.x>width||p.y<0||p.y>height)continue;
       if(++inspected>(moving?32:120))break;
-      if(i===highlighted){ctx.beginPath();ctx.arc(p.x,p.y,r+4,0,Math.PI*2);ctx.strokeStyle='#ffdab5';ctx.stroke();}
+      if (i === selected && near === 0) continue;
       const title=metadata?.get(ids[i])?.title;
       if(!title){if(!moving&&missing.length<Math.min(60,labelLimit*2))missing.push(ids[i]);continue;}
       const label=Array.from(title).slice(0,15).join('');
@@ -371,6 +389,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     draw(performance.now());
   }
   return {
+    associationCount: id => hidden.size ? null : degree(id),
     fit,resize,setPositions,select(i,locate=false){
       selected=Number.isInteger(i)?i:null;
       region=null;
