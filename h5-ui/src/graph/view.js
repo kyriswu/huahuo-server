@@ -2,6 +2,7 @@ import template from './component.html?raw';
 import { buildGraph } from './model.js';
 import { createFocusCanvas } from './focus-canvas.js';
 import { createRelatedList } from './related-list.js';
+import { createSearchViewport } from './search-viewport.js';
 import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.js';
 
@@ -200,26 +201,38 @@ export function createAssetGraphView(container, {
   }
 
   const viewport = appNavigation ? globalThis.visualViewport : null;
+  const searchViewport = appNavigation ? createSearchViewport(host, syncDialog) : null;
+  const shouldSuspend = () => dialogOpen() || Boolean(searchViewport?.holding);
   function fitSearchToKeyboard() {
-    if (!finder.open) return;
-    const height = viewport?.height;
-    if (height && height < globalThis.innerHeight-2) {
+    if (!finder.hasAttribute('open')) return;
+    const height = viewport?.height ?? globalThis.innerHeight;
+    if (searchViewport?.holding && !nativeDialogs) {
+      const available = Math.min(root.clientHeight, height+(viewport?.offsetTop??0)-root.getBoundingClientRect().top);
+      finder.style.setProperty('--finder-height',Math.max(1,Math.floor(available))+'px');
+    } else if (height && height < globalThis.innerHeight-2) {
       finder.style.setProperty('--finder-height',Math.floor(height)+'px');
     } else {
       finder.style.removeProperty('--finder-height');
     }
   }
   viewport?.addEventListener('resize',fitSearchToKeyboard);
+  if (appNavigation && !viewport) globalThis.addEventListener('resize',fitSearchToKeyboard);
   function syncDialog() {
-    const open = dialogOpen();
-    root.classList.toggle('searching',finder.hasAttribute('open'));
+    if (destroyed) return;
+    const searching = finder.hasAttribute('open');
+    if (!searching) {
+      searchViewport?.end();
+      clearTimeout(searchTimer);
+      searchRequest?.abort();
+    }
     fitSearchToKeyboard();
-    setOverlay(open);
-    view?.setSuspended?.(open);
+    setOverlay(dialogOpen());
+    view?.setSuspended?.(shouldSuspend());
   }
 
   function openDialog(dialog) {
     showStats(false);
+    if (dialog===finder) searchViewport?.begin();
     view?.setSuspended?.(true);
     if (nativeDialogs) dialog.showModal();
     else {
@@ -454,7 +467,7 @@ export function createAssetGraphView(container, {
         const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
           latest:indexes.get(page.latestAssetId),intro,
-          initiallySuspended:dialogOpen(),
+          initiallySuspended:shouldSuspend(),
           onLabels:ids=>void fetchMetadata(ids)});
         if(!view){canDraw=false;presentDetails(page,null,restore);return;}
         if (intro && appNavigation) stage.classList.add('arriving');
@@ -541,7 +554,7 @@ export function createAssetGraphView(container, {
     query.setAttribute('aria-label', searchLabel);
     if (center !== null) {
       related.show(page, graph, center, saved?.related ?? (canDraw ? undefined : {expanded:true}));
-      if (canDraw) view = createFocusCanvas(canvas, graph, center, events, recenter, saved?.camera, !!page.edgesTruncated);
+      if (canDraw) view = createFocusCanvas(canvas, graph, center, events, recenter, saved?.camera, !!page.edgesTruncated, shouldSuspend());
     }
     if (!canDraw) showCatalog(page);
     const id = nodes.findIndex(node => node.assetId === saved?.selectedId);
@@ -668,6 +681,8 @@ export function createAssetGraphView(container, {
     if (destroyed) return;
     destroyed = true;
     viewport?.removeEventListener('resize',fitSearchToKeyboard);
+    if (appNavigation && !viewport) globalThis.removeEventListener('resize',fitSearchToKeyboard);
+    searchViewport?.destroy();
     cancelLayout?.();
     resolveReady(false);
     clearTimeout(noticeTimer);
