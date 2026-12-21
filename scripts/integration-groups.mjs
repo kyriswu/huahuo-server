@@ -7,6 +7,9 @@ const dedicated = new Map([
     'tests/integration/knowledge-base.test.ts',
     'tests/integration/task-invariants.test.ts',
     'tests/integration/voiceprint-app.test.ts',
+    'tests/integration/task-delivery-repair.test.ts',
+    'tests/integration/task-reservations.test.ts',
+    'tests/integration/release-drain.test.ts',
   ]],
 ]);
 

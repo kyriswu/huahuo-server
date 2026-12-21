@@ -148,7 +148,7 @@ pnpm release:check
 
 集成运行器只创建临时 PostgreSQL 和 Redis。增量候选从计划的基准 SQL 建库并执行候选增量，空库候选直接应用新基线。两者均执行数据库断言、各角色权限检查和重复迁移，再跑业务集成。隔离结果覆盖标明的迁移路径，实际发布另行核对目标配置、数据规模、锁与外部依赖。
 
-完整 GitHub CI 使用三个标准 runner 并行执行独立集成任务：`funasr` 组覆盖 FunASR，`workflows` 组覆盖文档提取、知识库、任务不变量和声纹，`remaining` 组自动发现其余文件。每组拥有独立的临时 PostgreSQL、Redis 和凭据，组内串行执行。单元和契约测试步骤同时运行已有 H5 测试。发布清单指定的兼容性用例由所属组核实通过。所有集成任务成功且完成清理后，`Server CI` 才成功；用 Vitest 文件清单核对矩阵覆盖无重复、无遗漏。
+完整 GitHub CI 使用三个标准 runner 并行执行独立集成任务：`funasr` 组覆盖 FunASR，`workflows` 组覆盖文档提取、知识库、声纹以及任务投递、预留、不变量和发布排空，`remaining` 组自动发现其余文件。每组拥有独立的临时 PostgreSQL、Redis 和凭据，组内串行执行。单元和契约测试步骤同时运行已有 H5 功能测试。50,000 节点的大规模布局用例在 H5 源码、测试或锁定依赖等影响其运行的文件变更时单独串行执行；完整手动检查或比较基准缺失时也执行。发布清单指定的兼容性用例由所属组核实通过。所有集成任务成功且完成清理后，`Server CI` 才成功；用 Vitest 文件清单核对矩阵覆盖无重复、无遗漏。
 
 本机仍可用 `pnpm test:integration` 串行跑全量，或使用原来的 `--ci-group=funasr`、`--ci-group=rest` 两组分别排查。GitHub 的 `--ci-group=workflows` 与 `--ci-group=remaining` 是 `rest` 的两个子集，用于现场排查指定任务；只运行一个子集不能替代完整验收。Milvus 的隔离本机入口沿用现有两组。
 
