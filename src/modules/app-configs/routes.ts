@@ -57,12 +57,12 @@ export function registerAppConfigRoutes(app: FastifyInstance, configs: AppConfig
   app.get<{ Params: { key: string; name: string } }>(configFilesPath + '/:key/:name', {
     schema: {
       summary: '读取 App 展示配置中的文件',
-      description: '使用已公开配置中保存的完整文件地址，无需登录。配置值可以是单个链接，也可以在 JSON 对象或数组的任意字段保存链接。仅当前配置引用的文件可跳转到短期 OSS 签名地址。',
+      description: '公开和登录后配置中的托管文件均可通过完整地址免登录读取。只要该键的已发布内容仍引用此文件，原地址就持续有效。每次请求返回 302，请保存原地址并跟随跳转。失去引用后返回 404。',
       params: Type.Object({
         key: Type.String({ pattern: appConfigKeyPattern }), name: Type.String({ pattern: configObjectNamePattern }),
       }, Strict),
       querystring: Type.Object({}, Strict),
-      response: { 302: Type.Null({ description: 'Location 为短期 OSS 签名下载地址。' }), 400: ErrorSchema, 404: ErrorSchema, 503: ErrorSchema },
+      response: { 302: Type.Null({ description: 'Location 为有效期 300 秒的 OSS 签名地址，响应禁止缓存。' }), 400: ErrorSchema, 404: ErrorSchema, 503: ErrorSchema },
     },
   }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
