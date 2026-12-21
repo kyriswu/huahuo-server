@@ -334,7 +334,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
     expect((await root.query('SELECT reference_count FROM resources WHERE resource_id=$1',[picture])).rows[0].reference_count).toBe('1');
     expect((await root.query("SELECT resource_id FROM resource_refs WHERE user_id=$1 AND ref_kind='avatar'",[f.scope.userId])).rows).toEqual([{resource_id:picture}]);
   });
-  it('returns every ordered homepage thumbnail and signs only owned image and icon resources', async () => {
+  it('returns the first two available ordered homepage thumbnails and signs only owned image and icon resources', async () => {
     const owner = await fixture(), other = await fixture();
     const first = await image(owner), second = await image(owner), third = await image(owner);
     const outlineImage = await image(owner), foreign = await image(other);
@@ -375,7 +375,7 @@ describe('canonical ContentAsset images with real isolated PostgreSQL and mocked
       expect(galleryItem.thumbnails.map((item: { url: string }) => {
         expect(new URL(item.url).searchParams.get('x-oss-process')).toContain('resize');
         return signedObjectId(item.url);
-      })).toEqual([first, second, third]);
+      })).toEqual([first, second]);
       expect(items.find((item: { title: string }) => item.title === 'Empty')).toMatchObject({ imageCount: '0', thumbnails: [] });
       for (const kind of ['link', 'file']) {
         const item = items.find((row: { assetKind: string }) => row.assetKind === kind);

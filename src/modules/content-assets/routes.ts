@@ -16,9 +16,10 @@ import { DomainError } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
 import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
-import { contentAssetImageViews, contentAssetListImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
+import { contentAssetImageViews, contentAssetListImageViews, listThumbnailLimit, contentAssetPartImageView } from './content-asset-image-view.js';
 import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './content-asset-detail-view.js';
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
+import { HomePageCache } from './home-page-cache.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
@@ -26,7 +27,14 @@ import type { WorkGate } from '../../lib/work-gate.js';
 import { createGraphReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
-const compressGraph=promisify(gzip);
+const compress = promisify(gzip);
+function acceptsGzip(header = '') {
+  return header.split(',').some(value => {
+    const [name, ...parameters] = value.trim().toLowerCase().split(';');
+    const quality = parameters.find(parameter => parameter.trim().startsWith('q='));
+    return name?.trim() === 'gzip' && (!quality || Number(quality.trim().slice(2)) > 0);
+  });
+}
 const errors={400:ErrorSchema,401:ErrorSchema,404:ErrorSchema,409:ErrorSchema,412:ErrorSchema,429:ErrorSchema,503:ErrorSchema};
 const empty=Type.Object({},Strict), fp=Type.Object({folderId:Id},Strict), contentAssetParams=Type.Object({contentAssetId:Id},Strict);
 const auth=async(req:FastifyRequest,reply:FastifyReply)=>{reply.header('Cache-Control','no-store');req.authScope=readTrustedScope(req.headers,req.id);idempotencyKey(req,req.method==='GET'?'forbidden':'required');};
@@ -113,7 +121,7 @@ const decimalCount = Type.String({pattern:'^(0|[1-9][0-9]*)$'});
 const contentAssetListItem=Type.Object({
  tags:Type.Array(Type.Object({displayName:Type.String()},Strict)),
  wordCount:decimalCount, imageCount:Type.Optional(decimalCount), durationMs:Type.Optional(decimalCount),
- thumbnails:Type.Array(Type.Object({url:imageUrl},Strict)),
+ thumbnails:Type.Array(Type.Object({url:imageUrl},Strict), { maxItems: listThumbnailLimit, description: '按原图顺序返回前两张可用缩略图。imageCount 为原图总数。' }),
  iconUrl:Type.Union([imageUrl, Type.Null()]), subtitle:Type.Union([linkSubtitle, Type.Null()]),
  originalResourceId:Type.Optional(Id),processing:Type.Optional(AssetProcessingSchema),contentAssetId:Id,
  folderId:Type.Union([Id,Type.Null()]),title:Type.String(),state:Type.Literal('active'),contentAssetRevisionId:Id,
@@ -138,6 +146,7 @@ const partView = Type.Union([
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,
  backgroundReads:WorkGate=createBackgroundReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5)){const guard=auth;
+ const homePages = new HomePageCache<Awaited<ReturnType<ContentAssetService['listContentAssets']>>>();
  const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
  const topologyReads=createGraphReadGate(2);
  const graphAssetsResponse=Envelope(Type.Array(Type.Object({
@@ -158,13 +167,8 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     return topologyReads(caller.userId,signal,async()=>{
      const buffer=await contentAssets.assetGraphTopology(caller,signal);
      reply.type('application/octet-stream').header('Vary','Accept-Encoding');
-     const gzipAccepted=(req.headers['accept-encoding']??'').split(',').some(value=>{
-      const [name,...parameters]=value.trim().toLowerCase().split(';');
-      const quality=parameters.find(parameter=>parameter.trim().startsWith('q='));
-      return name==='gzip'&&(!quality||Number(quality.trim().slice(2))>0);
-     });
-     if(gzipAccepted&&buffer.length>=32768){
-      const compressed=await compressGraph(buffer,{level:1});
+     if(acceptsGzip(req.headers['accept-encoding'])&&buffer.length>=32768){
+      const compressed=await compress(buffer,{level:1});
       signal.throwIfAborted();
       return reply.header('Content-Encoding','gzip').send(compressed);
      }
@@ -237,6 +241,14 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
  app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; sourceKind?: string[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
   preHandler: guard,
+  onSend: async (req, reply, payload) => {
+   if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
+   reply.header('Vary', 'Accept-Encoding');
+   if (!acceptsGzip(req.headers['accept-encoding']) || Buffer.byteLength(payload) < 2048) return payload;
+   const compressed = await compress(payload, { level: 1 });
+   reply.header('Content-Encoding', 'gzip');
+   return compressed;
+  },
   schema: {
    description: '按创建时间和资产 ID 倒序读取资产卡片，也可按 ID 批量更新已有卡片。',
    querystring: Type.Object({
@@ -261,10 +273,12 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   },
  }, async (req, reply) => {
   const owner = scope(req);
-  const {cursor, assetKind, bindingId, name, keyword, contentAssetId} = req.query;
+  const {cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind} = req.query;
   if ((name !== undefined && keyword !== undefined) || (cursor !== undefined && contentAssetId !== undefined)) throw new DomainError(400, 'BAD_REQUEST');
   const read = async () => {
-   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, req.query.sourceKind);
+   const load = () => contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId, sourceKind);
+   const defaultHome = Object.keys(req.query).length === 0;
+   const page = defaultHome ? await homePages.read(contentAssets.pool, owner, load) : await load();
    return success({
     ...page,
     items: await contentAssetListImageViews(storage, owner, page.items),

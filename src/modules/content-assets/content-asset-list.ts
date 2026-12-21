@@ -93,8 +93,10 @@ function filterIcons(value: JsonValue | undefined) {
   return icons;
 }
 
+export const assetFilterConfigKeys = ['home_asset_filter', 'asset_source_filter'] as const;
+
 async function listAssetFilters(tx: pg.PoolClient) {
-  const config = await readPublicConfigs(tx, ['home_asset_filter', 'asset_source_filter']);
+  const config = await readPublicConfigs(tx, assetFilterConfigKeys);
   const types = filterIcons(config.home_asset_filter);
   const sources = filterIcons(config.asset_source_filter);
   return {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { assetKinds } from '../../src/contracts/asset-kind.js';
 import { migrate } from '../../src/db/migrate.js';
@@ -114,6 +115,49 @@ it('returns no next cursor for an empty page or exactly 20 contentAssets', async
   const page = await contentAssets.listContentAssets(f.scope);
   expect(page.items).toHaveLength(20);
   expect(page.nextCursor).toBeNull();
+});
+
+it('shares default card reads while checking each session and the committed account cursor', async () => {
+  const owner = await fixture(), other = await fixture(), app = await buildApiServer({ config });
+  const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(owner.bearer);
+  const get = () => app.inject({ url, headers });
+  const reads = vi.spyOn(ContentAssetService.prototype, 'listContentAssets');
+  try {
+    const results = await Promise.all([get(), get(), get()]);
+    expect(results.every(response => response.statusCode === 200)).toBe(true);
+    expect(new Set(results.map(response => response.json().traceId)).size).toBe(3);
+    expect(reads).toHaveBeenCalledTimes(1);
+    const created = await contentAssets.createContentAsset(owner.scope, {
+      title: 'Home', sourceKind: 'home_upload', parts: { raw: 'Hello' },
+    }, randomUUID());
+    contentAssetIds.push(created.contentAssetId);
+    expect((await get()).json().data.items[0].contentAssetId).toBe(created.contentAssetId);
+    expect((await app.inject({ url, headers: fixtureScopeHeaders(other.bearer) })).json().data.items).toEqual([]);
+    expect((await app.inject({ url, headers, query: { contentAssetId: created.contentAssetId } })).statusCode).toBe(200);
+    expect(reads).toHaveBeenCalledTimes(4);
+    await contentAssets.deleteContentAsset(owner.scope, created.contentAssetId, created.etag, randomUUID());
+    expect((await get()).json().data.items).toEqual([]);
+    const deleted = await contentAssets.getContentAsset(owner.scope, created.contentAssetId);
+    await contentAssets.deleteContentAsset(owner.scope, created.contentAssetId, deleted.etag, randomUUID(), true);
+    expect((await get()).json().data.items).toHaveLength(1);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [owner.scope.sessionId]);
+    expect((await get()).statusCode).toBe(401);
+    expect(reads).toHaveBeenCalledTimes(6);
+  } finally { reads.mockRestore(); await app.close(); }
+});
+
+it('negotiates gzip for large lists and preserves the JSON page', async () => {
+  const f = await fixture(), app = await buildApiServer({ config });
+  await seed(f, 21);
+  const url = '/api/v1/content-assets', headers = fixtureScopeHeaders(f.bearer);
+  try {
+    const compressed = await app.inject({ url, headers: {...headers, 'accept-encoding':'gzip'} });
+    const plain = await app.inject({ url, headers: {...headers, 'accept-encoding':'gzip;q=0'} });
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(compressed.headers.vary).toContain('Accept-Encoding');
+    expect(JSON.parse(gunzipSync(compressed.rawPayload).toString()).data).toEqual(plain.json().data);
+  } finally { await app.close(); }
 });
 
 it('filters before pagination, returns ordered options with labels and icons, and binds cursors to the filter', async () => {
