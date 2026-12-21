@@ -15,11 +15,13 @@ import { RedemptionCodesPage } from './redemption-codes';
 import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
 import { SystemTagsPage } from './system-tags';
+import { CollectionConfigPage } from './collection-config';
 
 const pages = {
   users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
   'system-tags': { label: '系统标签', icon: 'tag' },
+  'collection-config': { label: '采集配置', icon: 'settings' },
   'link-providers': { label: '三方平台配置', icon: 'settings' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
@@ -39,7 +41,8 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
-  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'system-tags'] },
+  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
+  { id: 'external', label: '外部世界', icon: 'world', pages: ['system-tags', 'collection-config'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'link-providers', 'ai-templates'] },
 ] as const;
@@ -201,6 +204,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const [userCount, setUserCount] = useState<number>();
   const [requestedPage, setRequestedPage] = useState(currentPage);
   const [hasUnsavedTemplateChanges, setHasUnsavedTemplateChanges] = useState(false);
+  const [collectionDirty, setCollectionDirty] = useState(false);
   const canManageCodes = admin.role === 'superadmin';
   const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
@@ -212,12 +216,16 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
 
   useEffect(() => {
     function onHashChange() {
+      if (collectionDirty && currentPage() !== 'collection-config' && !window.confirm('采集配置还未保存，确认放弃修改并离开？')) {
+        window.history.replaceState(null, '', '#collection-config');
+        return;
+      }
       setRequestedPage(currentPage());
       window.scrollTo(0, 0);
     }
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+  }, [collectionDirty]);
 
   const groupItems = category.pages.filter(key => key !== 'ai-templates' && canOpenPage(key, canManageCodes))
     .map(key => ({ key, label: pages[key].label }));
@@ -261,7 +269,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
       </nav>
       <main id="admin-main" ref={content} tabIndex={-1} className="console-content"
         data-page={page} data-category={category.id}>
-        {(mobileCategory === 'operations' || mobileCategory === 'configuration') && groupItems.length > 1 &&
+        {(mobileCategory === 'operations' || mobileCategory === 'external' || mobileCategory === 'configuration') && groupItems.length > 1 &&
           <TabStrip label={category.label} items={groupItems} value={page}
             onChange={key => { window.location.hash = key; }} />}
         {showAsrTabs &&
@@ -275,6 +283,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'collection-config' && <CollectionConfigPage editable={admin.role === 'superadmin'} csrfToken={csrfToken}
+          onDirtyChange={setCollectionDirty} onSessionExpired={onSessionExpired} />}
         {page === 'link-providers' && <LinkProvidersPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}

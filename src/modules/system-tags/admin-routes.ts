@@ -31,7 +31,14 @@ const Planned = Type.Object({
     row: Type.Integer(), category: Type.String(), topic: Type.String(), subtopic: Type.String(), status: Type.String(), message: Type.String(),
   })),
 });
-const errors = {400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 409: ErrorSchema, 413: ErrorSchema};
+const Target = Type.Object({id: Id}, Strict);
+const Change = Type.Object({
+  revision: Revision, name: Text(80), description: Type.String({maxLength: 500}), enabled: Type.Boolean(),
+  sortOrder: Type.Integer({minimum: 0, maximum: 2147483647}),
+}, Strict);
+const Remove = Type.Object({revision: Revision}, Strict);
+const errors = {400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: ErrorSchema, 409: ErrorSchema, 413: ErrorSchema};
+const changed = {200: Envelope(Type.Object({changed: Type.Boolean()})), ...errors};
 const saved = {200: Envelope(Type.Object(Counts)), ...errors};
 
 export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemTags, guard: AdminRouteGuard) {
@@ -39,7 +46,7 @@ export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemT
   const write = {onRequest: [guard.auth, guard.csrf]};
   const batch = {...write, bodyLimit: 2 * 1024 * 1024};
   app.get(path, {
-    onRequest: guard.auth, schema: {response: {200: Envelope(Type.Object({items: Type.Array(Tag)})), ...errors}},
+    onRequest: guard.auth, schema: {response: {200: Envelope(Type.Object({items: Type.Array(Tag), revision: Revision})), ...errors}},
   }, async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
     return success(await tags.list(guard.scope(req)), req.id);
@@ -47,6 +54,12 @@ export function registerSystemTagAdminRoutes(app: FastifyInstance, tags: SystemT
   app.post<{Body: Static<typeof Manual>}>(path, {
     ...write, schema: {body: Manual, response: saved},
   }, async req => success(await tags.create(guard.scope(req), req.body, req.id), req.id));
+  app.put<{Params: Static<typeof Target>; Body: Static<typeof Change>}>(path + '/:id', {
+    ...write, schema: {params: Target, body: Change, response: changed},
+  }, async req => success(await tags.change(guard.scope(req), req.params.id, req.body.revision, req.body, req.id), req.id));
+  app.delete<{Params: Static<typeof Target>; Body: Static<typeof Remove>}>(path + '/:id', {
+    ...write, schema: {params: Target, body: Remove, response: changed},
+  }, async req => success(await tags.change(guard.scope(req), req.params.id, req.body.revision, null, req.id), req.id));
   app.post<{Body: Static<typeof Preview>}>(path + '/import/preview', {
     ...batch, schema: {body: Preview, response: {200: Envelope(Planned), ...errors}},
   }, async req => success(await tags.preview(guard.scope(req), req.body.rows), req.id));

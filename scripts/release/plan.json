@@ -12,15 +12,18 @@
     "migrations": [
       "0067_chat_attachment_questions.sql",
       "0068_chat_execution_steps.sql",
-      "0069_system_tags.sql"
+      "0069_system_tags.sql",
+      "0070_collection_config.sql",
+      "0071_merge_collection_config.sql",
+      "0072_retire_collection_platforms.sql"
     ],
     "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
     "compatibilityEvidence": {
       "test": "tests/integration/chat.test.ts"
     },
     "dataChange": {
-      "mode": "none",
-      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。新增空的系统标签表，与个人资产标签独立，无需回填。"
+      "mode": "inline",
+      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。系统标签与个人资产标签独立。0070 初始化关闭的采集计划。0071 锁定并原地改名一条计划，将三条平台策略合入 JSONB，逐条比对后移走旧记录，异常整笔回滚。0072 仅在确认旧平台表为空时移除。主题关联保持不变。"
     }
   },
   "configuration": {
@@ -41,11 +44,12 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。管理端支持系统标签录入，只有 Admin 新增系统标签读写权限。H5 不变，保留旧轮播图表及全部记录。",
-    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。只在 0066 图谱迁移基础上依次执行 0067、0068、0069，核对聊天约束、标签索引和权限。按 Worker、Scheduler、API、Admin 顺序更新，验证附件提问、步骤回放、原有会话和系统标签列表。",
-    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对在途解析请求和各角色镜像，使用兼容当前数据库和客户端的版本恢复。",
+    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。只有 Admin 获得系统标签管理和采集配置权限，未接入采集执行。H5 不变，保留旧轮播图表及全部记录。",
+    "steps": "核对基准和迁移账本，协调客户端切换并排空受影响请求。停止旧 Admin 和采集配置写入。按 0066 图谱迁移后的账本顺序执行至 0072，核对聊天约束、标签与采集配置索引、旧表退出和权限。按 Worker、Scheduler、API、Admin 顺序更新，验证附件提问、步骤回放、原有会话、系统标签和采集配置读取。",
+    "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对实际账本及在途任务。0071 提交后保留合并后的配置，仅用支持 collection_config 的 Admin。0072 受阻时先核对旧表状态及依赖，处理后按账本续跑。",
     "pendingPrerequisites": [
       "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",
+      "确认旧采集配置的调用方已退出，停止旧 Admin 和相关写入后方可改表。",
       "确认客户端已适配聊天附件和执行步骤，协调切换窗口。",
       "确认目标已包含 test 的 0066 图谱迁移和 Manticore 全文配置。使用旧聊天编号的环境保留原代码和账本。"
     ]

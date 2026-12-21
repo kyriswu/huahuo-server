@@ -19,6 +19,8 @@ import type { AppConfigs } from '../app-configs/service.js';
 import { registerRedemptionCodeAdminRoutes } from '../membership-redemption/admin-routes.js';
 import { registerSystemTagAdminRoutes } from '../system-tags/admin-routes.js';
 import { SystemTags } from '../system-tags/service.js';
+import { registerCollectionConfigRoutes } from '../collection-config/admin-routes.js';
+import { CollectionConfig } from '../collection-config/service.js';
 import type { AdminRedemptionCodes } from '../membership-redemption/admin-service.js';
 import type {ProcessingNodes} from '../processing-nodes/service.js';
 import type {ProcessingNode} from '../processing-nodes/model.js';
@@ -64,6 +66,7 @@ export function registerAdminRoutes(
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
+ registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);

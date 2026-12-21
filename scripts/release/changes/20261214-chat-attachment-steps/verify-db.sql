@@ -19,10 +19,29 @@ UNION ALL
 SELECT 'system_tag_dictionary', to_regclass('public.system_tags_parent_order_idx') IS NOT NULL
   AND has_table_privilege('huahuo_admin','public.system_tags','SELECT')
   AND has_table_privilege('huahuo_admin','public.system_tags','INSERT')
-  AND NOT has_table_privilege('huahuo_admin','public.system_tags','UPDATE,DELETE')
+  AND has_table_privilege('huahuo_admin','public.system_tags','DELETE')
+  AND has_column_privilege('huahuo_admin','public.system_tags','enabled','UPDATE')
+  AND NOT has_column_privilege('huahuo_admin','public.system_tags','code','UPDATE')
+  AND NOT has_column_privilege('huahuo_admin','public.system_tags','parent_id','UPDATE')
   AND NOT has_table_privilege('huahuo_api','public.system_tags','SELECT,INSERT,UPDATE,DELETE')
   AND EXISTS (SELECT 1 FROM pg_index WHERE indrelid='public.system_tags'::regclass
     AND indisunique AND indnullsnotdistinct AND indisvalid)
+UNION ALL
+SELECT 'collection_config', to_regclass('public.collection_topics_tag_idx') IS NOT NULL
+  AND to_regclass('public.collection_schedule') IS NULL
+  AND has_table_privilege('huahuo_admin','public.collection_config','SELECT')
+  AND has_column_privilege('huahuo_admin','public.collection_config','daily_minutes','UPDATE')
+  AND has_column_privilege('huahuo_admin','public.collection_config','platforms','UPDATE')
+  AND has_column_privilege('huahuo_admin','public.collection_config','updated_by','UPDATE')
+  AND has_column_privilege('huahuo_admin','public.collection_config','updated_at','UPDATE')
+  AND NOT has_table_privilege('huahuo_admin','public.collection_config','INSERT,DELETE')
+  AND NOT has_table_privilege('huahuo_api','public.collection_config','SELECT,INSERT,UPDATE,DELETE')
+  AND NOT has_table_privilege('huahuo_worker','public.collection_config','SELECT,INSERT,UPDATE,DELETE')
+  AND NOT has_table_privilege('huahuo_scheduler','public.collection_config','SELECT,INSERT,UPDATE,DELETE')
+  AND has_column_privilege('huahuo_admin','public.collection_topics','item_count','UPDATE')
+  AND NOT has_table_privilege('huahuo_api','public.collection_topics','SELECT,INSERT,UPDATE,DELETE')
+UNION ALL
+SELECT 'removed_collection_platforms' AS check_name, to_regclass('public."collection_platforms"') IS NULL AS ok
 UNION ALL
 SELECT 'public_schema_no_foreign_keys', NOT EXISTS (
   SELECT 1 FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'

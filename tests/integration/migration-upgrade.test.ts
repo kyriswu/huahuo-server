@@ -37,6 +37,52 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it('merges non-default collection policies without rewriting topics and rolls back incomplete input', async () => {
+    const client = await pool.connect();
+    const schema = probe();
+    const sql = (version: number) => packaged.find(file => file.version === version)!.sql;
+    await client.query('BEGIN');
+    try {
+      await client.query(`CREATE SCHEMA ${schema};
+        ALTER TABLE public.collection_config SET SCHEMA ${schema};
+        ALTER TABLE public.collection_topics SET SCHEMA ${schema}`);
+      await client.query(sql(70));
+      await client.query(`UPDATE collection_schedule SET enabled=true, daily_minutes='{0,459,1439}';
+        UPDATE collection_platforms SET enabled=(platform<>'douyin'),
+          default_count=CASE platform WHEN 'xiaohongshu' THEN 1 WHEN 'douyin' THEN 37 ELSE 1000 END`);
+      const tagId = randomUUID();
+      await client.query(`INSERT INTO collection_topics(platform,tag_id,item_count)
+        VALUES ('douyin',$1,53),('wechat',$1,NULL)`, [tagId]);
+      const topics = () => client.query('SELECT tableoid,ctid,* FROM collection_topics ORDER BY platform');
+      const before = (await topics()).rows;
+      await client.query("SAVEPOINT incomplete; DELETE FROM collection_platforms WHERE platform='douyin'");
+      await expect(client.query(sql(71))).rejects.toMatchObject({code:'23514'});
+      await client.query('ROLLBACK TO SAVEPOINT incomplete');
+      expect((await client.query('SELECT count(*)::int AS n FROM collection_platforms')).rows[0].n).toBe(3);
+      await client.query(sql(71));
+      await client.query("SAVEPOINT not_empty; INSERT INTO collection_platforms(platform) VALUES ('wechat')");
+      await expect(client.query(sql(72))).rejects.toThrow('DROP_TABLE_NOT_EMPTY');
+      await client.query('ROLLBACK TO SAVEPOINT not_empty');
+      await client.query(sql(72));
+      expect((await topics()).rows).toEqual(before);
+      const config = (await client.query('SELECT * FROM collection_config')).rows;
+      expect(config).toEqual([{
+        singleton:true, enabled:true, daily_minutes:[0,459,1439], updated_by:null, updated_at:expect.any(Date),
+        platforms:{xiaohongshu:{enabled:true,default_count:1},douyin:{enabled:false,default_count:37},
+          wechat:{enabled:true,default_count:1000}},
+      }]);
+      for (const count of [0,1.5,1001,'20',null]) {
+        await client.query('SAVEPOINT invalid');
+        await expect(client.query(`UPDATE collection_config SET platforms =
+          jsonb_set(platforms, '{douyin,default_count}', $1::jsonb)`, [JSON.stringify(count)])).rejects.toMatchObject({code:'23514'});
+        await client.query('ROLLBACK TO SAVEPOINT invalid');
+      }
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('moves only active positioning reports, preserving other dimensions and pending submissions', async () => {
     const client = await pool.connect();
     const schema = probe();

@@ -24,3 +24,8 @@
   .system-tags .ant-table-cell { padding-inline: 10px !important; }
   .system-tags .ant-table-row[data-row-key] td:first-child { overflow-wrap: anywhere; }
 }
+.tag-actions { display: flex; align-items: center; gap: 4px; }
+.tag-actions .ant-btn { padding-inline: 5px; }
+.tag-path { font-weight: 600; margin: 8px 0 14px; overflow-wrap: anywhere; }
+.system-tags .page-heading { justify-content: space-between; }
+.system-tags .ant-alert, .tag-form, .tag-import { overflow-wrap: anywhere; }

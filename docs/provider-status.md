@@ -1,3 +1,7 @@
+## 外部世界采集配置
+
+小红书、抖音和微信公众号仅作为配置项保存，未发起平台请求，尚未验证各平台采集能力。开关和数量均只影响计划。[验收记录](acceptance/system-tags.md)
+
 ## Jev provider（2026-12-18）
 
 [模型适配器](../src/integrations/jev/client.ts)在 API 和 Worker 进程内调用选定的 TypeSafe 或 JevModel。JevModel 可按配置轮询多个密钥，每次调用发出一个请求。上游限流或过载时将错误和有效等待提示交给调用方处理。[调用接口](jev-lib-design.md)与[本地验收](acceptance/jev.md)。

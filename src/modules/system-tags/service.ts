@@ -4,7 +4,10 @@ import { assertAdminSession, assertSuperadmin, type AdminScope } from '../admin/
 import { DomainError, lock, transaction } from '../identity/store.js';
 import { issue, normalize, pathsFor, planImport, tagPath, type ImportRow, type SystemTag } from './plan.js';
 
-async function dictionary(tx: pg.PoolClient) {
+// All writers of tags and their collection references must use this transaction lock.
+export const lockDictionary = (tx: pg.PoolClient) => lock(tx, 'system-tags:write');
+
+export async function dictionary(tx: pg.PoolClient) {
   return (await tx.query<SystemTag>(
     `SELECT id, parent_id AS "parentId", name, code, description, sort_order AS "sortOrder", enabled
        FROM system_tags ORDER BY parent_id NULLS FIRST, sort_order, id`,
@@ -13,7 +16,7 @@ async function dictionary(tx: pg.PoolClient) {
 
 type Plan = ReturnType<typeof planImport>;
 
-function revision(existing: SystemTag[], rows: ImportRow[]) {
+function revision(existing: SystemTag[], rows: ImportRow[] = []) {
   return createHash('sha256').update(JSON.stringify([existing, rows.map(normalize)])).digest('hex');
 }
 
@@ -48,13 +51,21 @@ export interface ManualTag {
   sortOrder?: number;
 }
 
+export interface TagChange {
+  name: string;
+  description: string;
+  sortOrder: number;
+  enabled: boolean;
+}
+
 export class SystemTags {
   constructor(private readonly pool: pg.Pool) {}
 
   list(scope: AdminScope) {
     return transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
-      return {items: pathsFor(await dictionary(tx))};
+      const tags = await dictionary(tx);
+      return {items: pathsFor(tags), revision: revision(tags)};
     });
   }
 
@@ -70,13 +81,40 @@ export class SystemTags {
     try {
       return await transaction(this.pool, async tx => {
         await assertSuperadmin(tx, scope);
-        await lock(tx, 'system-tags:write');
+        await lockDictionary(tx);
         return run(tx, await dictionary(tx));
       });
     } catch (error) {
       if ((error as pg.DatabaseError)?.code === '23505') throw new DomainError(409, 'SYSTEM_TAG_CONFLICT');
       throw error;
     }
+  }
+
+  change(scope: AdminScope, id: string, expected: string, input: TagChange | null, trace: string) {
+    return this.write(scope, async (tx, tags) => {
+      if (revision(tags) !== expected) throw new DomainError(409, 'SYSTEM_TAG_STALE');
+      const before = tags.find(tag => tag.id === id);
+      if (!before) throw new DomainError(404, 'SYSTEM_TAG_NOT_FOUND');
+      let after: SystemTag | null = null;
+      if (input) {
+        const row = normalize({row: 1, category: input.name, description: input.description, sortOrder: String(input.sortOrder)});
+        if (issue(row)) throw new DomainError(400, 'SYSTEM_TAG_INVALID');
+        after = {...before, name: row.category, description: row.description || null, sortOrder: input.sortOrder, enabled: input.enabled};
+        if (JSON.stringify(before) === JSON.stringify(after)) return {changed: false};
+        await tx.query(`UPDATE system_tags SET name=$2, description=$3, sort_order=$4, enabled=$5, updated_at=now()
+          WHERE id=$1`, [id, after.name, after.description, after.sortOrder, after.enabled]);
+      } else {
+        if (tags.some(tag => tag.parentId === id)) throw new DomainError(409, 'SYSTEM_TAG_HAS_CHILDREN');
+        if ((await tx.query('SELECT 1 FROM collection_topics WHERE tag_id=$1 LIMIT 1', [id])).rowCount) {
+          throw new DomainError(409, 'SYSTEM_TAG_IN_USE');
+        }
+        await tx.query('DELETE FROM system_tags WHERE id=$1', [id]);
+      }
+      const action = !after ? 'delete' : after.enabled === before.enabled ? 'update' : after.enabled ? 'enable' : 'disable';
+      await tx.query(`INSERT INTO admin_audit_events(id,admin_id,action,target_id,reason,trace_id)
+        VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), scope.adminId, 'system_tag.' + action, id, JSON.stringify({before, after}), trace]);
+      return {changed: true};
+    });
   }
 
   create(scope: AdminScope, input: ManualTag, trace: string) {

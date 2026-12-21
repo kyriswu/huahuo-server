@@ -1,4 +1,4 @@
-import { Alert, Button, Empty, Form, Grid, Input, InputNumber, Modal, Select, Space, Table, type TableColumnsType } from 'antd';
+import { Alert, Button, Dropdown, Empty, Form, Grid, Input, InputNumber, Modal, Select, Space, Table, type TableColumnsType } from 'antd';
 import { useRef, useState } from 'react';
 import { maxTagImportRows, type SystemTag, type planImport } from '../../../src/modules/system-tags/plan';
 import type { TagWorkbook } from './workbook';
@@ -17,13 +17,19 @@ function summary(counts: Counts) {
 }
 type Preview = ReturnType<typeof planImport>['preview'] & {revision: string};
 type Counts = Pick<Preview, 'categories' | 'topics' | 'subtopics' | 'skipped'>;
-type Editor = {kind: 'add'; parentId?: string} | {kind: 'excel'};
+type Action = 'edit' | 'toggle' | 'delete';
+type Editor = {kind: 'add'; parentId?: string} | {kind: 'excel'} |
+  {kind: Action; tag: ListedTag; revision: string; descendants: number; parentPaused: boolean};
 type Props = {editable: boolean; csrfToken: string; onSessionExpired: () => void};
 const path = 'system-tags';
 
 function errorMessage(error: unknown) {
   if (error instanceof AdminApiError) {
     switch (error.code) {
+      case 'SYSTEM_TAG_STALE':
+      case 'SYSTEM_TAG_NOT_FOUND': return '标签库已变化，请关闭弹窗并刷新列表后重试。';
+      case 'SYSTEM_TAG_HAS_CHILDREN': return '请先处理该标签下的子标签。';
+      case 'SYSTEM_TAG_IN_USE': return '该标签已用于采集配置。请先在各平台取消勾选并保存，或改为停用标签。';
       case 'SYSTEM_TAG_PREVIEW_STALE': return '标签库已变化，请重新预览文件。';
       case 'SYSTEM_TAG_CONFLICT': return '标签名称或编码冲突，请检查同级名称和编码。';
       case 'SYSTEM_TAG_PARENT_INVALID': return '上级不存在、已停用或已经是三级，请刷新后重试。';
@@ -37,17 +43,18 @@ function errorMessage(error: unknown) {
 }
 
 function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}: Omit<Props, 'editable'> & {
-  editor: Editor; parents: ListedTag[]; close: () => void; saved: (counts: Counts) => void;
+  editor: Editor; parents: ListedTag[]; close: () => void; saved: (result: Counts | string) => void;
 }) {
   const [form] = Form.useForm<ManualTag>();
   const excel = editor.kind === 'excel';
+  const tag = 'tag' in editor ? editor.tag : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [file, setFile] = useState<File>();
   const [batch, setBatch] = useState<TagWorkbook & {preview: Preview}>();
   const input = useRef<HTMLInputElement>(null);
   const parentId = Form.useWatch('parentId', form);
-  const depth = parents.find(tag => tag.id === parentId)?.path.length ?? 0;
+  const depth = tag ? tag.path.length - 1 : parents.find(tag => tag.id === parentId)?.path.length ?? 0;
   const preview = batch?.preview;
   const count = preview ? preview.categories + preview.topics + preview.subtopics : 0;
 
@@ -83,29 +90,58 @@ function TagEditor({editor, parents, csrfToken, onSessionExpired, close, saved}:
     void run(async () => saved(await post<Counts>('/import', {rows: batch.rows, revision: batch.preview.revision})));
   }
 
-  return <Modal open width={excel ? 900 : 500} title={excel ? '从 Excel 导入系统标签' : '手动添加标签'}
+  async function change(values?: ManualTag) {
+    if (!('tag' in editor)) return;
+    const {tag, revision, kind} = editor;
+    const enabled = kind === 'toggle' ? !tag.enabled : tag.enabled;
+    await adminRequest(path + '/' + tag.id, {
+      method: kind === 'delete' ? 'DELETE' : 'PUT',
+      headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken},
+      body: JSON.stringify(kind === 'delete' ? {revision} : {
+        revision, enabled, name: values?.name ?? tag.name, description: values ? values.description ?? '' : tag.description ?? '',
+        sortOrder: values ? values.sortOrder ?? 0 : tag.sortOrder,
+      }),
+    });
+    const verb = kind === 'delete' ? '删除' : kind === 'edit' ? '更新' : enabled ? '启用' : '停用';
+    saved('已' + verb + '「' + (values?.name ?? tag.name) + '」。');
+  }
+  if (editor.kind === 'toggle' || editor.kind === 'delete') {
+    const remove = editor.kind === 'delete';
+    const verb = remove ? '删除' : editor.tag.enabled ? '停用' : '启用';
+    return <Modal open title={verb + '标签'} okText={'确认' + verb} cancelText="取消" confirmLoading={busy}
+      okButtonProps={{danger: remove || editor.tag.enabled}} onCancel={() => { if (!busy) close(); }} onOk={() => void run(() => change())}>
+      <p className="tag-path">{editor.tag.path.join(' / ')}</p>
+      <p>{remove ? '删除后无法恢复。已有子标签或被采集配置引用的标签无法删除。'
+        : editor.tag.enabled ? '该标签' + (editor.descendants ? '及其下的 ' + editor.descendants + ' 个标签' : '') + '将暂停使用。保留采集配置和下级各自的启停设置。'
+        : editor.parentPaused ? '上级处于停用状态。启用本级后，仍需先启用上级才能使用。'
+        : '已保存的采集选择将恢复生效。单独停用的下级标签仍保持停用。'}</p>
+      {error && <Alert showIcon type="error" title={error} />}
+    </Modal>;
+  }
+  return <Modal open width={excel ? 900 : 500} title={excel ? '从 Excel 导入系统标签' : tag ? '编辑标签' : '手动添加标签'}
     onCancel={() => { if (!busy) close(); }} onOk={submit} confirmLoading={busy}
     closable={!busy} cancelButtonProps={{disabled: busy}} okButtonProps={{disabled: excel && (!count || !!preview?.errors)}}
     okText={excel ? (count ? `确认导入 ${count} 个标签` : '确认导入') : '保存标签'} cancelText="取消">
     {!excel ? <Form form={form} layout="vertical" disabled={busy} className="tag-form" requiredMark={false}
-      initialValues={{parentId: editor.parentId ?? '', sortOrder: 0}}
-      onFinish={values => void run(async () => saved(await post<Counts>('', {
+      initialValues={tag ? {name:tag.name, description:tag.description ?? '', sortOrder:tag.sortOrder, code:tag.code}
+        : {parentId: editor.kind === 'add' ? editor.parentId ?? '' : '', sortOrder: 0}}
+      onFinish={values => void run(async () => tag ? change(values) : saved(await post<Counts>('', {
         ...values, parentId: values.parentId || undefined, code: values.code?.trim() || undefined, sortOrder: values.sortOrder ?? 0,
       })))}>
-      <Form.Item name="parentId" label="上级标签">
+      {tag ? <p className="tag-path">{tag.path.join(' / ')}</p> : <Form.Item name="parentId" label="上级标签">
         <Select showSearch={{optionFilterProp: 'label'}} options={[
           {value: '', label: '无，创建一级标签'},
           ...parents.map(tag => ({value: tag.id, label: tag.path.join(' / ')})),
         ]} />
-      </Form.Item>
+      </Form.Item>}
       <Form.Item name="name" label={levels[depth] + '标签名称'} rules={[{required: true, whitespace: true, message: '请输入标签名称'}]}>
         <Input maxLength={80} placeholder={['如 科技数码','如 人工智能','如 大语言模型'][depth]} autoFocus />
       </Form.Item>
       <div className="tag-fields">
-        <Form.Item name="code" label="标签编码（选填）" rules={[{
+        <Form.Item name="code" label={tag ? '标签编码（不可修改）' : '标签编码（选填）'} rules={[{
           pattern: /^(?!other$)[a-z][a-z0-9_-]{0,63}$/i, message: '请用字母开头，仅限字母、数字、_ 和 -，保留 other',
         }]}>
-          <Input maxLength={64} placeholder="留空自动生成" />
+          <Input maxLength={64} readOnly={!!tag} placeholder="留空自动生成" />
         </Form.Item>
         <Form.Item name="sortOrder" label="同级排序"><InputNumber min={0} max={2147483647} precision={0} /></Form.Item>
       </div>
@@ -157,8 +193,9 @@ export function SystemTagsPage(props: Props) {
   const [query, search] = useState('');
   const [notice, setNotice] = useState('');
   const [editor, edit] = useState<Editor>();
+  const [expanded, expand] = useState<readonly React.Key[]>();
   const compact = !Grid.useBreakpoint().md;
-  const result = useAdminRead<{items: ListedTag[]}>(path, revision, props.onSessionExpired);
+  const result = useAdminRead<{items: ListedTag[]; revision: string}>(path, revision, props.onSessionExpired, true);
   const items = result.data?.items ?? [];
   const children = new Map<string | null, ListedTag[]>();
   const totals = [0, 0, 0];
@@ -177,19 +214,43 @@ export function SystemTagsPage(props: Props) {
     return match || nested.length ? [{...tag, children: nested.length ? nested : undefined}] : [];
   }
   const nodes = roots.flatMap(tag => branch(tag, !needle));
+  function descendants(id: string): number {
+    return (children.get(id) ?? []).reduce((sum, child) => sum + 1 + descendants(child.id), 0);
+  }
+  function actions(tag: TagNode) {
+    const start = (kind: Action) => edit({kind, tag, revision: result.data!.revision, descendants: descendants(tag.id),
+      parentPaused: !!tag.parentId && !items.find(t => t.id === tag.parentId)?.available});
+    const add = () => edit({kind: 'add', parentId: tag.id});
+    const canAdd = tag.path.length < 3 && tag.available;
+    const toggle = tag.enabled ? '停用' : '启用';
+    const next = '添加' + levels[tag.path.length];
+    if (compact) return <Dropdown trigger={['click']} menu={{items: [
+      {key:'edit',label:'编辑',onClick:() => start('edit')},
+      ...(canAdd ? [{key:'add',label:next,onClick:add}] : []),
+      {key:'toggle',label:toggle,onClick:() => start('toggle')},
+      {key:'delete',label:'删除',danger:true,disabled:children.has(tag.id),onClick:() => start('delete')},
+    ]}}><Button size="small">操作 ▾</Button></Dropdown>;
+    return <div className="tag-actions">
+      <Button type="link" size="small" onClick={() => start('edit')}>编辑</Button>
+      {canAdd && <Button type="link" size="small" onClick={add}>{next}</Button>}
+      <Button type="link" size="small" onClick={() => start('toggle')}>{toggle}</Button>
+      <Button type="link" size="small" danger disabled={children.has(tag.id)}
+        title={children.has(tag.id) ? '请先处理子标签' : undefined} onClick={() => start('delete')}>删除</Button>
+    </div>;
+  }
+  const state = (tag: ListedTag) => tag.available ? '启用' : tag.enabled ? '上级停用' : '停用';
   const columns: TableColumnsType<TagNode> = [
     {title: '标签名称', dataIndex: 'name', width: compact ? undefined : 240, render: (name, tag) => <>
       {tag.parentId ? <span className="tag-child">{name}</span> : <strong>{name}</strong>}
       {children.has(tag.id) && <small className="tag-n">{children.get(tag.id)?.length}</small>}
-      {compact && <small className="tag-code">{tag.available ? '' : '已停用 · '}{tag.code}</small>}
+      {compact && <small className="tag-code">{tag.available ? '' : state(tag) + ' · '}{tag.code}</small>}
     </>},
     {title: '标签编码', dataIndex: 'code', width: 180, responsive: ['md'], ellipsis: true, render: value => <code title={value}>{value}</code>},
     {title: '说明', dataIndex: 'description', responsive: ['md'], ellipsis: true, render: value => value || '—'},
     {title: '排序', dataIndex: 'sortOrder', width: 70, responsive: ['md']},
-    {title: '状态', width: 90, responsive: ['md'], render: (_, tag) => <Pill tone={tag.available ? 'success' : 'neutral'}>{tag.available ? '启用' : '停用'}</Pill>},
+    {title: '状态', width: 116, responsive: ['md'], render: (_, tag) => <Pill tone={tag.available ? 'success' : 'neutral'}>{state(tag)}</Pill>},
   ];
-  if (props.editable) columns.push({title: '操作', width: compact ? 96 : 114, render: (_, tag) => tag.path.length < 3 && tag.available &&
-    <Button type="link" size="small" onClick={() => edit({kind: 'add', parentId: tag.id})}>添加{levels[tag.path.length]}</Button>});
+  if (props.editable) columns.push({title: '操作', width: compact ? 86 : 250, render: (_, tag) => actions(tag)});
 
   return <section className="operations-page system-tags">
     <header className="page-heading">
@@ -205,16 +266,19 @@ export function SystemTagsPage(props: Props) {
     {result.error && <Alert type="error" title={result.error} action={<Button onClick={() => refresh(v => v + 1)}>重试</Button>} />}
     <div className="surface">
       <div className="surface-heading"><Input allowClear prefix={<Icon name="search" />} placeholder="搜索标签名称或编码"
-        aria-label="搜索标签名称或编码" value={query} onChange={event => search(event.target.value)} />
+        aria-label="搜索标签名称或编码" value={query} onChange={event => { search(event.target.value); expand(undefined); }} />
         <Button type="text" icon={<Icon name="refresh" />} onClick={() => refresh(v => v + 1)}>刷新</Button></div>
-      <Table key={revision + ':' + items.length + ':' + needle} rowKey="id" dataSource={nodes} columns={columns} loading={result.loading}
-        scroll={compact ? undefined : {x: 860}} expandable={{defaultExpandAllRows: !!needle || items.length <= 100, indentSize: compact ? 12 : 20}}
+      <Table rowKey="id" dataSource={nodes} columns={columns} loading={result.loading}
+        scroll={compact ? undefined : {x: 965}} expandable={{expandedRowKeys: expanded ?? (needle || items.length <= 100
+          ? items.filter(t => children.has(t.id)).map(t => t.id) : []), onExpandedRowsChange: expand, indentSize: compact ? 12 : 20}}
         pagination={{defaultPageSize: 20, hideOnSinglePage: true, showSizeChanger: false}}
         locale={{emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={needle ? '没有匹配的标签' : '暂无系统标签'} />}} />
     </div>
     {editor && <TagEditor {...props} editor={editor} parents={parents} close={() => edit(undefined)}
       saved={data => {
-        edit(undefined); search(''); refresh(v => v + 1);
+        edit(undefined); refresh(v => v + 1);
+        if (typeof data === 'string') { setNotice(data); return; }
+        search(''); expand(undefined);
         setNotice(`已新增${summary(data)}${data.skipped ? '，跳过 ' + data.skipped + ' 行' : ''}。`);
       }} />}
   </section>;

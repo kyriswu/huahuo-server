@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 const shapes = {
+  world: <><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></>,
   tag: <><path d="M3 4a1 1 0 0 1 1-1h8l9 9-9 9-9-9Z" /><circle cx="8" cy="8" r="1.3" /></>,
   users: <><circle cx="9.4" cy="7.2" r="3.1" /><path d="M3.5 20v-1.4a5.9 5.9 0 0 1 11.8 0V20M16.2 4.5a3 3 0 0 1 0 5.8m1.6 3.2a4.9 4.9 0 0 1 2.7 4.4V20" /></>,
   settings: <><path d="M4 6.5h7.5m4 0H20M4 12h3m4 0h9M4 17.5h11m4 0h1" /><circle cx="13.5" cy="6.5" r="2" /><circle cx="9" cy="12" r="2" /><circle cx="17" cy="17.5" r="2" /></>,

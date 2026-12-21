@@ -1,3 +1,7 @@
+## 外部世界管理后台
+
+管理页面和接口由 Admin 提供。本地独立 PostgreSQL、Redis 验证至 0072。0071 起 Admin 读写合并后的采集配置，旧版 Admin 需要在改表前停止。API、Scheduler、Worker 和 H5 没有接入采集执行。无新运行角色或环境变量，未部署。[验收记录](acceptance/system-tags.md)
+
 ## Jev 内部调用（2026-12-18）
 
 API 和 Worker 在各自现有进程中直接调用 TypeSafe，Jev 只需密钥、固定模型和超时配置。调度沿用现有 Worker 和 Scheduler，无新增运行角色或迁移。[验收记录](acceptance/jev.md)。
