@@ -44,9 +44,9 @@ describe('positioning Markdown report', () => {
     answers: keys.map((questionId, i) => ({ questionId, answer: answers[i]! })).reverse(),
   });
   const markdown = [
-    '# 基础定位报告', '从整理信息的经验切入。', '## 你的内容适合谁听', '刚入职的**年轻人**',
-    '## 你可以持续讲什么', '- 工作汇报', '- 会议记录', '## 建议从哪里讲起',
-    '第一次周报怎么写？', '## 还想问你一句', '你平常如何记录会议？',
+    '## 你的基础资料', '- 擅长的领域：整理信息', '## 建议的目标受众', '刚入职的**年轻人**',
+    '## 可以持续讲什么', '- 工作汇报', '- 会议记录', '- 跨部门沟通', '## 第一条，可以这样讲',
+    '第一次周报：怎么写才清楚？', '今天我们用三个问题整理一份周报。',
   ].join('\n');
   it('keeps the whole report, the declared facts and the suggested audience distinct', () => {
     const report = parseMarkdownReport(markdown, input)!;
@@ -61,9 +61,15 @@ describe('positioning Markdown report', () => {
     const sourceAnswerIds = input.answers.map(a => a.answerId);
     expect(report.recommendations).toEqual({
       targetAudiences: [{ value: '刚入职的年轻人', sourceAnswerIds }],
-      contentDirections: [{ value: '工作汇报', sourceAnswerIds }, { value: '会议记录', sourceAnswerIds }],
-      firstTopic: null,
+      contentDirections: ['工作汇报', '会议记录', '跨部门沟通'].map(value => ({ value, sourceAnswerIds })),
+      firstTopic: { title: '第一次周报：怎么写才清楚？', angle: '今天我们用三个问题整理一份周报。', sourceAnswerIds },
     });
+  });
+  it('keeps CRLF and soft breaks intact and does not invent an opening for a standalone title', () => {
+    const crlf = '\r\n' + markdown.replaceAll('\n', '\r\n') + '\r\n';
+    expect(parseMarkdownReport(crlf, input)).toEqual({ ...parseMarkdownReport(markdown, input), markdown: crlf });
+    const titleOnly = markdown.replace('\n今天我们用三个问题整理一份周报。', '');
+    expect(parseMarkdownReport(titleOnly, input)?.recommendations.firstTopic).toBeNull();
   });
   it('rejects structured JSON even when all fields match the profile', () => {
     const { facts, recommendations } = parseMarkdownReport(markdown, input)!;
@@ -71,9 +77,11 @@ describe('positioning Markdown report', () => {
     expect(Value.Check(resultSchema, { facts, recommendations })).toBe(false);
   });
   it('rejects partial, reordered, duplicate, fenced and invalid reports', () => {
-    for (const bad of [markdown.slice(0, markdown.lastIndexOf('##')), markdown.replace('从整理信息的经验切入。', ' '),
-      markdown.replace('## 你的内容适合谁听', '## 你可以持续讲什么'), markdown + '\n## 还想问你一句\n重复',
-      markdown.replace('## 你可以持续讲什么', '> ## 你可以持续讲什么'), '~~~markdown\n' + markdown + '\n~~~',
+    for (const bad of [markdown.slice(0, markdown.lastIndexOf('##')), markdown.replace('- 擅长的领域：整理信息', ' '),
+      markdown.replace('## 建议的目标受众', '## 可以持续讲什么'), markdown + '\n## 第一条，可以这样讲\n重复',
+      markdown.replace('## 可以持续讲什么', '> ## 可以持续讲什么'), '~~~markdown\n' + markdown + '\n~~~',
+      markdown.replace('## 你的基础资料', '# 你的基础资料'), '# 基础定位报告\n' + markdown,
+      markdown.replace('## 可以持续讲什么', '## 你可以持续讲什么'), markdown + '\n## 还想问你一句\n问题',
       '说明\n' + markdown, markdown + '\0', markdown + '\ud800', markdown + '长'.repeat(10000)]) {
       expect(parseMarkdownReport(bad, input)).toBeNull();
     }

@@ -4,7 +4,7 @@ import type { Snapshot } from './questionnaire.js';
 import type { PositioningResult } from './result.js';
 
 const parser = new MarkdownIt({ html: true });
-const headings = ['基础定位报告', '你的内容适合谁听', '你可以持续讲什么', '建议从哪里讲起', '还想问你一句'];
+const headings = ['你的基础资料', '建议的目标受众', '可以持续讲什么', '第一条，可以这样讲'];
 
 // Read top-level headings only. Quotes, examples and fenced code cannot supply missing sections.
 function sections(raw: string) {
@@ -14,7 +14,7 @@ function sections(raw: string) {
   for (const token of parser.parse(raw, {})) {
     if (token.type === 'heading_open' && token.level === 0) {
       index++;
-      if (index >= headings.length || token.tag !== (index === 0 ? 'h1' : 'h2')) return null;
+      if (index >= headings.length || token.tag !== 'h2') return null;
       heading = true;
       continue;
     }
@@ -65,7 +65,8 @@ export function parseMarkdownReport(markdown: string, input: Snapshot): Position
   const sourceAnswerIds = input.answers.map(item => item.answerId);
   const suggestion = (value: string) => ({ value, sourceAnswerIds });
   const topic = parts[3]!.join('\n');
-  const split = topic.search(/[\n：]|:\s/u);
+  // v4 puts the title and opening on separate lines. A colon can belong to the title.
+  const split = topic.indexOf('\n');
   const title = topic.slice(0, split).trim();
   const angle = topic.slice(split + 1).trim();
   return {

@@ -1,42 +1,23 @@
 {
   "version": 1,
-  "id": "20261221-home-created-order",
-  "baseRevision": "6cd1473b8213fdbbdb59a4f5adbaff32ec56adc6",
+  "id": "20261221-positioning-v4",
+  "baseRevision": "89608bc145479cd19d6fa3810982152d0d706ea7",
   "services": [
-    "api-server",
     "worker",
-    "scheduler",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0073_content_asset_kind_recent.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "新增普通索引，不修改存量资产业务行。"
-    },
-    "preflightSql": "scripts/release/changes/20261221-home-created-order/preflight-db.sql"
+      "reason": "Only Markdown validation, extraction and Admin guidance change. No schema or historical report updates."
+    }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "APP_EVENTS_MAX_CONNECTIONS",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts"
-    ]
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -45,15 +26,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": false,
-    "tasks": false,
+    "api": true,
+    "tasks": true,
     "configuration": true
   },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。洞察首次生成与重试统一由 Worker 执行。新增类型索引涉及四个数据库角色。入口需覆盖并透传访问凭据 JTI，鉴权子请求需提供原方法和 URI。",
-    "steps": "确认目标账本已达 0072、旧洞察任务全部结算及入口已经覆盖并透传 JTI。暂停 API、Worker、Scheduler、Admin 并复查前置条件，执行 0073，验证索引和客户端业务，再恢复四个后端角色。App 同步使用新版契约。",
-    "recovery": "写库前失败保留或恢复原角色。迁移后根据实际账本和镜像完成候选恢复，保留已受理任务及原数据。"
+    "mode": "automatic",
+    "impact": "Worker accepts the published v4 four-section format. Admin updates template instructions. Existing JSON fields and stored report reads are unchanged. API, Scheduler and H5 retain their images.",
+    "steps": "Verify the successful baseline, role images and published v4 template. Validate candidate configuration and runtime. Roll Worker then Admin. Retry the authorized test account task and verify succeeded, Markdown and structured fields via GET.",
+    "recovery": "Preserve reports and tasks. The previous parser rejects v4, so pause new positioning generation and coordinate a matching template revision before rolling back the Worker."
   },
   "smoke": "health"
 }
