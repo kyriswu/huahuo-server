@@ -130,10 +130,14 @@ describe('ACK CPU node pool control', () => {
     expect(list.searchParams.get('state')).toBe('all');
     const mutations = requests.filter(request => request.method !== 'GET');
     expect(mutations).toHaveLength(1);
-    expect(mutations[0]).toMatchObject({ method: 'DELETE', url: path + '/nodes',
-      headers: { 'x-acs-action': 'RemoveNodePoolNodes' },
-      body: { instance_ids: ['i-fixtureb', 'i-fixturec'], release_node: true, drain_node: true, concurrency: true },
+    expect(mutations[0]).toMatchObject({ method: 'DELETE', headers: { 'x-acs-action': 'RemoveNodePoolNodes' } });
+    const removal = new URL(mutations[0]!.url!, url);
+    expect(removal.pathname).toBe(path + '/nodes');
+    // The official ACK SDK sends a JSON array in the query parameter, and no DELETE body.
+    expect(Object.fromEntries(removal.searchParams)).toEqual({
+      instance_ids: JSON.stringify(['i-fixtureb', 'i-fixturec']), release_node: 'true', drain_node: 'true', concurrency: 'true',
     });
+    expect(mutations[0]!.body).toBeUndefined();
     // A response for a different pool must never authorize a mutation.
     nodes[1]!.nodepool_id = 'np-otherpool';
     await expect(client.removeNodes(['i-fixtureb'])).rejects.toMatchObject({ code: 'FUNASR_ACK_RESPONSE_INVALID' });
