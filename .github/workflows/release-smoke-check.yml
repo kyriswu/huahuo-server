@@ -176,7 +176,7 @@ jobs:
           python3 -B deploy/k8s/test_manticore_release.py
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
-        run: pnpm test h5-ui/tests --exclude h5-ui/tests/layout-scale.test.mjs
+        run: pnpm test
       - name: Large H5 graph layout when affected
         if: needs.scope.outputs.mode == 'full' && needs.scope.outputs.h5_layout != 'false'
         run: pnpm exec vitest run h5-ui/tests/layout-scale.test.mjs --maxWorkers=1 --no-file-parallelism

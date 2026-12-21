@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -610,15 +611,21 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
   }
   async function runWorkerProcess(uploadMs: number) {
     await workers[0]!.close();
-    const listener = createServer();
-    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
-    const address = listener.address();
-    if (!address || typeof address === 'string') throw new Error('LOOPBACK_REQUIRED');
-    await new Promise<void>(resolve => listener.close(() => resolve()));
     const child = spawn(process.execPath, ['--import', 'tsx', 'src/entrypoints/worker.ts'], {
       env: { PATH: process.env.PATH, HOME: process.env.HOME, ...workerEnv(0), METRICS_ENABLED: 'false',
-        HOST: '127.0.0.1', PORT: String(address.port), TASK_LEASE_MS: '1500', FUNASR_UPLOAD_TIMEOUT_MS: String(uploadMs) },
-      stdio: ['ignore', 'ignore', 'pipe'],
+        HOST: '127.0.0.1', PORT: '0', NODE_ENV: 'test', LOG_LEVEL: 'info', TASK_LEASE_MS: '1500', FUNASR_UPLOAD_TIMEOUT_MS: String(uploadMs) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let origin: string | undefined;
+    createInterface({ input: child.stdout }).on('line', line => {
+      // Fastify already logs the actual bound address. No second port reservation
+      // or production startup-log change is needed.
+      try {
+        const message = JSON.parse(line)?.msg;
+        if (typeof message !== 'string') return;
+        const address = /^Server listening at (http:\/\/127\.0\.0\.1:\d+)$/.exec(message)?.[1];
+        if (address) origin = address;
+      } catch { /* The readiness probe still requires the valid listening event. */ }
     });
     let failure = '';
     child.stderr.on('data', (chunk: Buffer) => { failure += chunk.toString(); });
@@ -629,7 +636,8 @@ async function setupWorkflow<T extends WorkflowProvider>(funasr: T, ackNodePool?
     cleanup.push(async () => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); await exited; });
     await vi.waitFor(async () => {
       expect(child.exitCode, failure.match(/(?:Error|INVALID_CONFIG): ?[\w.: -]+/u)?.[0]).toBeNull();
-      const ready = await fetch(`http://127.0.0.1:${address.port}/health/ready`, { signal: AbortSignal.timeout(1000) });
+      expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const ready = await fetch(`${origin}/health/ready`, { signal: AbortSignal.timeout(1000) });
       await ready.arrayBuffer();
       expect(ready.ok).toBe(true);
     }, { timeout: 10_000, interval: 100 });

@@ -240,9 +240,10 @@ export class IdentityService {
   }
   private async makePair(userId:string,accessJti:string,rotated:boolean,sessionExpiresAt:Date):Promise<TokenPair> {
     const keys=await this.jwtKeys;
-    const expiresIn=Math.min(this.jwtSettings.accessTtlSeconds,Math.floor((sessionExpiresAt.getTime()-Date.now())/1000));
+    const issuedAtMs = Date.now();
+    const expiresIn=Math.min(this.jwtSettings.accessTtlSeconds,Math.floor((sessionExpiresAt.getTime()-issuedAtMs)/1000));
     if(expiresIn<1)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
-    const access=await signAccessToken(keys.privateKey,{...this.jwtSettings,accessTtlSeconds:expiresIn},userId,accessJti);
+    const access=await signAccessToken(keys.privateKey,{...this.jwtSettings,accessTtlSeconds:expiresIn},userId,accessJti,issuedAtMs);
     if(new Date(access.expiresAt).getTime()>sessionExpiresAt.getTime())throw new DomainError(401,'AUTH_SESSION_EXPIRED');
     return {tokenType:'Bearer',accessToken:access.token,refreshToken:token('refresh_'),accessTokenExpiresAt:access.expiresAt,expiresIn,rotated};
   }

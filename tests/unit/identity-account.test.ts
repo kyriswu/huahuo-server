@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type pg from 'pg';
-import { describe,expect,it } from 'vitest';
+import { describe,expect,it,vi } from 'vitest';
 import { IdentityService,type LoginInput } from '../../src/modules/identity/service.js';
 import { mac,normalizePhone } from '../../src/modules/identity/crypto.js';
 import { config } from '../helpers.js';
@@ -92,9 +92,12 @@ describe('canonical users and phone identities',()=>{
   await expect(f.service.refresh(signed.refreshToken,'trace')).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
  });
  it('bounds refreshed tokens by the remaining absolute session lifetime',async()=>{
-  const f=fixture(),signed=await f.signIn();f.state.sessionExpiresAt=new Date(Date.now()+5000);
-  const rotated=await f.service.refresh(signed.refreshToken,'trace');
-  expect(rotated.expiresIn).toBeGreaterThan(0);expect(rotated.expiresIn).toBeLessThanOrEqual(5);
+  const f=fixture(),signed=await f.signIn(), issuedAt=Date.now();
+  f.state.sessionExpiresAt=new Date(issuedAt+5000);
+  // The request and its TTL calculation see the same millisecond; signing may cross into the next.
+  const clock=vi.spyOn(Date,'now').mockReturnValueOnce(issuedAt).mockReturnValueOnce(issuedAt).mockReturnValue(issuedAt+1);
+  const rotated=await f.service.refresh(signed.refreshToken,'trace').finally(()=>clock.mockRestore());
+  expect(rotated.expiresIn).toBe(5);
   expect(new Date(rotated.accessTokenExpiresAt).getTime()).toBeLessThanOrEqual(f.state.sessionExpiresAt.getTime());
   const refresh=f.calls.filter(call=>call.sql.startsWith('INSERT INTO refresh_tokens')).at(-1)!;
   expect(refresh.values[2]).toEqual(f.state.sessionExpiresAt);

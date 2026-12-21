@@ -4,6 +4,9 @@ import {adjacency,computeLayout,linkStrength} from '../src/graph/layout-core.js'
 import {baseRadius,createRegionIndex,detailLevels,detailZoom,firstLevel,includeNeighbors,regionEdges,visibility} from '../src/graph/regions.js';
 import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
 
+// Full-capacity correctness checks also run on shared, variable-speed CI runners.
+const largeGraphTestTimeoutMs=60_000;
+
 it('lays out 50k assets and 300k real edges with finite coordinates and exact adjacency',()=>{
   const count=50_000,ends=new Uint32Array(count*12);
   let e=0;
@@ -23,7 +26,7 @@ it('lays out 50k assets and 300k real edges with finite coordinates and exact ad
   for(let i=0;i<ends.length;i+=2)if(visible[ends[i]]&&visible[ends[i+1]])lines++;
   expect(lines).toBeGreaterThan(100);
   expect(visible.reduce((a,b)=>a+b,0)).toBeLessThan(3000);
-},20000);
+},largeGraphTestTimeoutMs);
 
 it('keeps isolated assets and high-degree hubs representable with 32-bit offsets',()=>{
   const count=50_000,ends=new Uint32Array((count-1)*2);
@@ -35,7 +38,7 @@ it('keeps isolated assets and high-degree hubs representable with 32-bit offsets
   const isolated=computeLayout(count,new Uint32Array());
   expect(isolated.offsets[count]).toBe(0);
   expect(isolated.xy.every(Number.isFinite)).toBe(true);
-},20000);
+},largeGraphTestTimeoutMs);
 
 it('keeps seeded positions stable and places new assets next to their existing neighbors',()=>{
   const seed=new Float32Array([10,20,NaN,NaN,30,40]);

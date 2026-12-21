@@ -74,6 +74,13 @@ describe('role configuration',()=>{
  it('does not persist endpoint credentials and rejects other embedding spaces',()=>{
   for(const patch of [{RAG_EMBEDDING_BASE_URL:'https://user:secret@example.test/v1'},{RAG_RERANK_BASE_URL:'https://example.test?token=secret'},{RAG_EMBEDDING_MODEL:'retired-model'},{RAG_EMBEDDING_PROFILE:'retired-profile'}])expect(()=>loadConfig('api-server',{...env,...patch})).toThrow(/^INVALID_CONFIG:/);
  });
+ it('permits an OS-assigned Worker port only in a loopback test process',()=>{
+  const loopback={...env,APP_ENV:'test',NODE_ENV:'test',HOST:'127.0.0.1',PORT:'0'};
+  expect(loadConfig('worker',loopback).port).toBe(0);
+  expect(()=>loadConfig('worker',{...loopback,NODE_ENV:'production'})).toThrow('INVALID_CONFIG:PORT');
+  expect(()=>loadConfig('worker',{...loopback,HOST:'0.0.0.0'})).toThrow('INVALID_CONFIG:PORT');
+  expect(()=>loadConfig('api-server',loopback)).toThrow('INVALID_CONFIG:PORT');
+ });
  it('validates roles, ports, secrets and dependencies without exposing values',()=>{
   for (const patch of [{SERVICE_ROLE:'admin'},{DATABASE_URL:'secret-invalid-url'},{PORT:'NaN'},{DATABASE_POOL_MAX:'0'},{APP_TOKEN_SECRET:'short'},{REDIS_QUEUE_URL:''}]) {
    expect(()=>loadConfig('api-server',{...env,...patch})).toThrow(/^INVALID_CONFIG:/);

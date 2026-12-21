@@ -1,22 +1,24 @@
 {
   "version": 1,
-  "id": "20261221-compute-time-scheduling",
-  "baseRevision": "15544da0edb35e55b1d84368db9ab7a65ad8a21a",
+  "id": "20261221-release-ci-stability",
+  "baseRevision": "a7e13e0983d423c264cb03c15dd7d93314366d35",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261221-compute-time-scheduling/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "文档估时复用现有任务回执和分配快照，GPU 复用已持久化的候选计划和就绪容量，无迁移或回填。"
+      "reason": "会话签发时间修正、隔离测试权限与端口验证沿用现有数据库结构，无数据变更。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Worker 使用新估时和扩缩容决策。页数是现有任务回执中的可选字段，旧版可读取；现有任务、候选指纹、数据库结构、运行配置和 HTTP 契约兼容。",
-    "steps": "核对线上成功基准和待处理任务，按原发布流程滚动 Worker 并正常排空旧实例。验证实时并发、GPU 与 ACK 状态、应用健康和新版本调度预测。",
-    "recovery": "使用既有测试发布恢复流程回退 Worker 镜像。保留任务回执、分配及节点配置，由原协调机制继续处理。"
+    "impact": "API 会话刷新使用同一个签发时刻，保持绝对会话过期时间、认证与接口字段。临时 Worker 端口仅允许 NODE_ENV=test 的回环测试进程，现有部署使用固定端口和 NODE_ENV=production；其余变更只影响 CI。",
+    "steps": "仅更新 API 并核对健康及专用账号认证冒烟，保留当前任务处理角色。",
+    "recovery": "如 API 验收失败，按运行镜像及发布记录恢复上一成功 API 镜像，无数据库迁移需要处理。"
   },
   "smoke": "authenticated"
 }

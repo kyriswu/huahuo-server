@@ -19,7 +19,7 @@
     "release:smoke": "node scripts/release/smoke.mjs",
     "release:check": "node dist/entrypoints/release-plan.js",
     "release:review": "node dist/entrypoints/release-plan.js --review",
-    "test": "vitest run tests/unit tests/contract --exclude '**/.local/**'",
+    "test": "vitest run tests/unit tests/contract h5-ui/tests --exclude '**/.local/**' --exclude h5-ui/tests/layout-scale.test.mjs",
     "test:unit": "vitest run tests/unit",
     "test:contract": "vitest run tests/contract",
     "test:integration": "node scripts/integration.mjs",
