@@ -1,15 +1,20 @@
 {
   "version": 1,
-  "id": "20261221-document-submission-recovery",
-  "baseRevision": "144a9fccfac7afda590bcc98e60f5926007fcb1d",
+  "id": "20261221-document-independent-scale-in",
+  "baseRevision": "0db13dcc2a8a95526b0dcf960aa9ce7ac7737d40",
   "services": [
     "worker",
     "scheduler",
-    "api-server"
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": ["0072_document_ack_independent_scale_in.sql"],
+    "verifySql": "scripts/release/changes/20261221-document-independent-scale-in/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/funasr-node-pool-store.test.ts",
+      "caseName": "FunASR node pool coordination keeps the old ACK coordinator SQL writable after adding the physical binding fields"
+    },
     "dataChange": {
       "mode": "none",
       "reason": ""
@@ -18,7 +23,7 @@
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": ["src/config/document-extraction.ts"]
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +38,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 在 ACK 文档提交前持久化固定任务 ID 和两分钟提交窗口，Scheduler 早期续跑可查询的提交意图，API 处理相关取消和回执。Admin 试用继续使用兼容接口，H5 无应用改动。无新增 SQL 或运行配置。",
-    "steps": "确认 Docling 测试池排空并部署兼容旧 POST 的新镜像，再从实际成功版本运行现有候选门禁，按 Worker、Scheduler、API 顺序滚动，核对所有角色镜像和健康。提交真实文档批次并验证两种提交中断、重试和缩容。",
-    "recovery": "保留同一请求的回执及分配；只在原 Docling 明确确认提交过期或已有终态时结算。后端切换中断先核对宿主回执和实际镜像，新 Docling 保留旧接口。"
+    "impact": "Worker 按 ECS 实例的持久化分配及空闲时长回收指定节点，并从实际节点创建时间估计补充扩容。新增协调字段与近期结算索引，旧版 SQL 可继续读写。旧 Docling 或历史任务未提供实例身份时保守保护全池。",
+    "steps": "按现有流程迁移并滚动四个数据库角色。待旧 Worker 和 Admin 退出、文档池归零后，再对测试 Docling StatefulSet 进行服务端预检并应用已固定镜像及 Downward API 身份字段。实际验证单节点失联、同池空闲实例回收、新需求补充扩容、恢复和最终归零。",
+    "recovery": "云端移除结果未知时保留精确实例集合，回读节点池及成员并按原集合重试。旧任务没有身份的分配继续保护全池。切换 Docling 镜像前保持池排空；数据库迁移保留。"
   },
   "smoke": "health"
 }

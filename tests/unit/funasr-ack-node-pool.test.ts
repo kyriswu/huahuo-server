@@ -108,6 +108,42 @@ describe('ACK CPU node pool control', () => {
       .toEqual([{ scaling_group: { desired_size: 5 } }]);
   });
 
+  it('lists only members of the fixed pool and removes the exact idle ECS instances in one operation', async () => {
+    const nodes = ['i-fixturea', 'i-fixtureb', 'i-fixturec'].map((instance_id, index) => ({
+      instance_id, node_name: `cn-beijing.10.0.0.${index + 1}`, nodepool_id: nodePoolId,
+      creation_time: '2026-12-21T00:00:00Z', instance_charge_type: index === 0 ? null : 'PostPaid',
+      instance_role: 'Worker', is_aliyun_node: true, spot_strategy: 'NoSpot',
+    }));
+    const { url, requests } = await mockAck(request => {
+      if (request.url?.startsWith(`/clusters/${clusterId}/nodes?`))
+        return { body: { nodes, page: { total_count: nodes.length, page_number: 1 } } };
+      if (request.method === 'GET') return { body: pool(3, 3) };
+      return { body: { task_id: 'T-fixture' } };
+    });
+    const client = new AliyunAckNodePool({ ...connection, maxNodes: 5 }, url);
+    await expect(client.listNodes()).resolves.toEqual(nodes.map(node => ({
+      instanceId: node.instance_id, nodeName: node.node_name, createdAt: Date.parse(node.creation_time),
+    })));
+    await client.removeNodes(['i-fixtureb', 'i-fixturec']);
+    const list = new URL(requests[0]!.url!, url);
+    expect(list.searchParams.get('nodepool_id')).toBe(nodePoolId);
+    expect(list.searchParams.get('state')).toBe('all');
+    const mutations = requests.filter(request => request.method !== 'GET');
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toMatchObject({ method: 'DELETE', url: path + '/nodes',
+      headers: { 'x-acs-action': 'RemoveNodePoolNodes' },
+      body: { instance_ids: ['i-fixtureb', 'i-fixturec'], release_node: true, drain_node: true, concurrency: true },
+    });
+    // A response for a different pool must never authorize a mutation.
+    nodes[1]!.nodepool_id = 'np-otherpool';
+    await expect(client.removeNodes(['i-fixtureb'])).rejects.toMatchObject({ code: 'FUNASR_ACK_RESPONSE_INVALID' });
+    expect(requests.filter(request => request.method !== 'GET')).toHaveLength(1);
+    nodes[1]!.nodepool_id = nodePoolId;
+    nodes[1]!.instance_charge_type = 'PrePaid';
+    await expect(client.removeNodes(['i-fixtureb'])).rejects.toMatchObject({ code: 'FUNASR_ACK_RESPONSE_INVALID' });
+    expect(requests.filter(request => request.method !== 'GET')).toHaveLength(1);
+  });
+
   it.each([200, 202, 204])('accepts an empty successful resize response (HTTP %s)', async status => {
     const { url, requests } = await mockAck(request => request.method === 'GET' ? { body: pool() }
       : { status, body: undefined });
