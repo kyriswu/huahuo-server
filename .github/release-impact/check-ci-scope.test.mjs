@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ciScope, h5LayoutPackageChanged, h5LayoutRequired, reviewTestChanges } from './check-ci-scope.mjs';
+import { checkedComparisonBase, ciScope, h5LayoutPackageChanged, h5LayoutRequired, reviewTestChanges } from './check-ci-scope.mjs';
 
 const plan = 'scripts/release/plan.json';
 const releaseScript = 'deploy/k8s/verify-candidate.py';
 const docs = 'docs/runbooks/test-server-release.md';
+
+test('a cancelled or unverified push base cannot hide checks inside a full run', () => {
+  const base = 'a'.repeat(40);
+  assert.equal(checkedComparisonBase(base, 'push', () => 'success'), base);
+  for (const result of ['cancelled', 'failure', '', 'skipped']) {
+    assert.equal(checkedComparisonBase(base, 'push', () => result), undefined);
+  }
+  assert.equal(checkedComparisonBase(base, 'push', () => { throw Error('unavailable'); }), undefined);
+  assert.equal(checkedComparisonBase(base, 'pull_request', () => { throw Error('unexpected lookup'); }), base);
+  assert.equal(checkedComparisonBase(undefined, 'workflow_dispatch'), undefined);
+});
 
 test('only uses the short suite for documentation and release files with a matching test', () => {
   assert.equal(ciScope([docs]), 'docs');
@@ -46,6 +57,8 @@ test('requires a fresh plan for runtime files and configuration templates', () =
     assert.doesNotThrow(() => reviewTestChanges([file, plan]));
   }
   assert.doesNotThrow(() => reviewTestChanges([docs, releaseScript, 'services/voiceprint/app.py']));
+  assert.doesNotThrow(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/tests/layout-scale.test.mjs']));
+  assert.throws(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/src/graph/layout-core.js']), /须更新/);
 });
 
 test('runs full-capacity H5 layout checks for graph behavior and relevant dependencies', () => {

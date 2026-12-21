@@ -69,7 +69,8 @@ function packageAffectsH5Layout(base) {
 }
 
 export function reviewTestChanges(paths) {
-  const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
+  const application = paths.some(path => (/^(?:admin-ui|h5-ui|migrations)\//.test(path)
+      && !/^h5-ui\/tests\/[^/]+\.test\.mjs$/.test(path))
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
     || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))
     || /^\.env(?:\.[^/]+)?\.example$/.test(path)
@@ -79,6 +80,23 @@ export function reviewTestChanges(paths) {
   if (application && !paths.includes(planPath)) {
     throw new Error('业务改动须更新 scripts/release/plan.json。');
   }
+}
+
+function previousPush(base) {
+  const workflow = 'repos/' + process.env.GITHUB_REPOSITORY + '/actions/workflows/release-smoke-check.yml/runs';
+  return execFileSync('gh', ['api', '--method', 'GET', workflow, '-f', 'branch=' + process.env.GITHUB_REF_NAME,
+    '-f', 'head_sha=' + base, '-f', 'event=push', '-F', 'per_page=1',
+    '--jq', '.workflow_runs[0] | select(.status=="completed") | .conclusion'],
+  { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+// Selective checks can also be skipped inside a full run. Its push base needs
+// the same evidence as a documentation-only run before using any path filter.
+export function checkedComparisonBase(base, event, readPrevious = previousPush) {
+  if (!/^[a-f0-9]{40}$/.test(base ?? '')) return;
+  if (event !== 'push') return base;
+  try { if (readPrevious(base) === 'success') return base; }
+  catch { /* An unavailable or expired run requires all checks. */ }
 }
 
 function changedPaths(base) {
@@ -100,8 +118,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       reviewTestChanges(paths);
     }
     const plan = JSON.parse(readFileSync(planPath, 'utf8'));
-    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths, existsSync, plan.backfill?.reference)}\n`
-      + `h5_layout=${h5LayoutRequired(paths, () => packageAffectsH5Layout(process.env.CI_DIFF_BASE))}\n`);
+    const base = paths && checkedComparisonBase(process.env.CI_DIFF_BASE, process.env.GITHUB_EVENT_NAME);
+    const selected = base ? paths : undefined;
+    const mode = ciScope(selected, existsSync, plan.backfill?.reference);
+    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${mode}\ndiff_base=${base ?? ''}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Server CI scope: ${mode}\n`);
+    const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { encoding: 'utf8' }).trim();
+    const h5Layout = h5LayoutRequired(selected, () => packageAffectsH5Layout(base));
+    appendFileSync(process.env.GITHUB_OUTPUT, `tree=${tree}\nh5_layout=${h5Layout}\n`);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `H5 full-capacity layout: ${h5Layout}\n`);
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exitCode = 1;

@@ -42,6 +42,7 @@ const controlFiles = new Set([
 const noApplicationChange = path => controlFiles.has(path) || path.startsWith('docs/') || path.startsWith('.agents/skills/')
   || path.startsWith('deploy/k8s/')
   || path.startsWith('.github/release-impact/') || /^tests\/(?:unit|contract|integration)\/.+\.test\.ts$/.test(path)
+  || /^h5-ui\/tests\/[^/]+\.test\.mjs$/.test(path)
   || ['.github/CODEOWNERS', '.gitignore', 'AGENTS.md'].includes(path);
 const voiceprintWorkflow = '.github/workflows/voiceprint-ci.yml';
 const titleOnlyWorkflows = new Set([
