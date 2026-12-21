@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { integrationGroup } from './integration-groups.mjs';
+import { integrationGroup, compatibilityTestPassed } from './integration-groups.mjs';
 import { cloudMilvusConfig, IsolatedCloudMilvus, TestMilvusError } from './integration-milvus.mjs';
 
 // Separate ephemeral dependencies; never read .env or touch the business stack.
@@ -124,7 +124,8 @@ try {
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
   // Allow only process-launch essentials. Inherited DB/model/service credentials,
   // NODE_OPTIONS preloads and dotenv settings cannot reach the test subprocess.
-  const testEnv = {};
+  // Nested fixtures must inspect the same local engine that owns this run.
+  const testEnv = { DOCKER_HOST: endpoint };
   for (const key of ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'CI', 'VOLTA_HOME', 'VOLTA_FEATURE_PNPM']) if (process.env[key] !== undefined) testEnv[key] = process.env[key];
   // Opt in explicitly to the local native fixture (input.mp4, expected output.wav and convert).
   const nativeFixture = process.argv.find(arg => arg.startsWith('--video-native-fixture='));
@@ -214,22 +215,15 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   const rehearsalExit = await new Promise((resolve, reject) => {
     // Rehearse each isolated database, but publish the shared schema diff once.
     const env = { ...testEnv };
-    if (!group || group.name === 'rest') env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    if (process.env.GITHUB_STEP_SUMMARY && (!group || ['rest', 'remaining'].includes(group.name))) {
+      env.GITHUB_STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+    }
     child = spawn('node', ['--import', 'tsx', 'src/entrypoints/release-rehearsal.ts'], { cwd: root, env, stdio: 'inherit' });
     child.once('error', () => reject(new IntegrationError('TEST_PROCESS_START_FAILED')));
     child.once('exit', code => resolve(code));
   });
   checkInterrupted();
   if (rehearsalExit !== 0) throw new IntegrationError('TEST_RELEASE_REHEARSAL_FAILED');
-
-  // The deployed runtime account can read session state. Give this disposable
-  // suite's dedicated Worker login only the columns it needs to exercise that path.
-  const fixtureOwner = new pg.Client({ connectionString: testEnv.TEST_DATABASE_MIGRATION_URL });
-  try {
-    await fixtureOwner.connect();
-    await fixtureOwner.query(`GRANT SELECT (id, user_id, revoked_at, expires_at, access_expires_at)
-      ON public.user_sessions TO huahuo_worker`);
-  } finally { await fixtureOwner.end(); }
 
   const plan = JSON.parse(readFileSync(join(root, 'scripts/release/plan.json'), 'utf8'));
   const evidenceFile = !photoFixture && !ragDiff && !ragAcceptance && plan.database.compatibilityEvidence?.test;
@@ -263,8 +257,7 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
   if (evidenceReport) {
     try {
       const report = JSON.parse(readFileSync(evidenceReport, 'utf8'));
-      if (!report.testResults.some(file => file.name === join(root, evidenceFile)
-        && file.assertionResults.some(test => test.status === 'passed'))) throw new Error();
+      if (!compatibilityTestPassed(report, join(root, evidenceFile), plan.database.compatibilityEvidence.caseName)) throw new Error();
     } catch { throw new IntegrationError('TEST_SCHEMA_COMPATIBILITY_EVIDENCE_NOT_EXECUTED'); }
   }
   console.log(`Real isolated PostgreSQL/Redis${milvus || withCloudMilvus ? '/Milvus' : ''}${manticore ? '/Manticore' : ''} integration ${group ? 'group ' + group.name : 'suite'} passed.`);
