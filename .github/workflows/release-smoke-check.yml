@@ -26,38 +26,21 @@ jobs:
       actions: read
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      diff_base: ${{ steps.mode.outputs.diff_base }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check change classification and test release scope
-        id: paths
-        env:
-          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
-        run: |
-          node --test .github/release-impact/check-ci-scope.test.mjs
-          node .github/release-impact/check-ci-scope.mjs
-      - name: Require a checked base for short push CI
+      - name: Test CI scope rules
+        run: node --test .github/release-impact/check-ci-scope.test.mjs
+      - name: Select checks using the verified comparison base
         id: mode
         env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.before }}
-          BRANCH: ${{ github.ref_name }}
-          MODE: ${{ steps.paths.outputs.mode }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == push && "$MODE" != full ]]; then
-            if ! prior=$(gh api --method GET \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/release-smoke-check.yml/runs" \
-              -f branch="$BRANCH" -f head_sha="$BASE_SHA" -f event=push -F per_page=1 \
-              --jq '.workflow_runs[0].conclusion'); then
-              prior=
-            fi
-            if [[ "$prior" != success ]]; then MODE=full; fi
-          fi
-          printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
-          printf 'Server CI scope: %s\n' "$MODE" >> "$GITHUB_STEP_SUMMARY"
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: node .github/release-impact/check-ci-scope.mjs
 
   code-checks:
     name: Server code checks
@@ -82,10 +65,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
-        if: needs.scope.outputs.mode == 'release'
+        if: needs.scope.outputs.mode == 'release' || needs.scope.outputs.mode == 'full'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
+          bash -n deploy/k8s/run-reviewed-control.sh
           python3 -B -m unittest discover -s deploy/k8s -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.scope.outputs.mode == 'full'
@@ -100,7 +84,7 @@ jobs:
       - name: Test impact rules when their implementation or workflow changes
         if: needs.scope.outputs.mode == 'full'
         env:
-          IMPACT_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          IMPACT_BASE_SHA: ${{ needs.scope.outputs.diff_base }}
         run: |
           if [[ -n "$IMPACT_BASE_SHA" ]] && git diff --quiet "$IMPACT_BASE_SHA" HEAD -- .github/release-impact .github/workflows/release-smoke-check.yml; then
             exit 0
@@ -134,25 +118,12 @@ jobs:
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
-      - name: Verify H5 release controls
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -m unittest discover -s deploy/k8s -p 'test_h5_release.py'
-          bash -n deploy/k8s/verify-from-ecs.sh
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
         run: pnpm test
       - name: Test the Node01 voiceprint release locally
         if: needs.scope.outputs.mode == 'full'
         run: python3 -B deploy/k8s/voiceprint/test_release.py
-      - name: Test the shared Node01 build and rollout locally
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -B deploy/k8s/test_build_and_push.py
-          python3 -B deploy/k8s/test_verify_candidate.py
-          python3 -B deploy/k8s/test_release_state.py
-          python3 -B deploy/k8s/test_selective_release_entry.py
-          python3 -B deploy/k8s/test_manticore_release.py
 
   integration:
     name: PostgreSQL and Redis integration

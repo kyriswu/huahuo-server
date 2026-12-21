@@ -83,7 +83,7 @@ rg -n -i -F -w --no-heading \
 
 测试 PR 创建后优先启用 GitHub 原生 Auto-merge，只有 CI、分支规则和负责人审核全部满足后才合入 test；无需自写轮询合并器。main 不自动合并，仍由 owner 审核操作。发布 Skill/CODEOWNERS 的修改仍须 owner 审核，其他 Skill 不增加专属审核要求。本地开发保持干净 test。
 
-`test` 合并提交的 push CI 成功后，受保护 `main` 上的「发布到测试环境」自动核对该次 CI、当前 `test` 头和控制 SHA。它从 GitHub 读取合并 PR 的完整变更清单，核对重命名前后的路径。业务代码、SQL 或 ENV 有变更时，自动发布和手动恢复都要求该 PR 更新 `scripts/release/plan.json`。仅同步已知文档、Skill 或发布控制文件时，自动部署跳过。需要恢复时，先核对实际迁移和镜像，再从 `main` 运行 `recover`。候选过期时停止。
+`test` 合并提交的 push CI 成功后，受保护 `main` 上的「发布到测试环境」核对该次 CI、当前 `test` 头和控制 SHA。核对原合并 PR 的完整变更清单与重命名两端，并从目标实际部署版本审查累计变更。业务代码、SQL 或 ENV 的变更须有已审发布清单。后续仅改文档或发布控制的提交可继承覆盖完整的清单，已有回执覆盖全部业务变更才跳过部署。公网验收失败和远端结果不明的恢复方式见[测试发布手册](../../../docs/runbooks/test-server-release.md#连续合并与失败恢复)。
 
 main 的 push CI 成功后自动执行「生成主分支发布摘要」，复核准确候选并生成清单摘要。生产基准仍未初始化。后续接入生产时，真实发布执行器必须经过 production 环境的 owner 审批。
 

@@ -8,6 +8,9 @@ const context = () => ({ repository: repo, eventName: 'workflow_run', ref: 'refs
   trigger: { id: 17, path: '.github/workflows/release-smoke-check.yml', head_sha: target, head_branch: 'test', event: 'push', status: 'completed', conclusion: 'success', head_repository: { full_name: repo } } });
 const readyPlan = () => ({ version: 1, id: 'fixture-release', baseRevision: 'c'.repeat(40),
   compatibility: { database: true, api: true, tasks: true, configuration: true } });
+// These source/compatibility fixtures have no Git history. The cumulative
+// decision has a separate suite with a real first-parent repository.
+const selectedIntent = (_context: unknown, intent: unknown) => intent;
 function planContent(value: unknown) {
   const bytes = Buffer.from(JSON.stringify(value));
   return { type: 'file', path: 'scripts/release/plan.json', encoding: 'base64', size: bytes.length, content: bytes.toString('base64') };
@@ -27,6 +30,9 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
     const pinned = await requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target });
     expect(pinned.expectedTargetSha).toBe(target);
+    await expect(requestedReleaseContext({ ...env, INSPECTED_RUN: '40' })).rejects.toThrow('REMOTE_RESULT_PENDING');
+    await expect(requestedReleaseContext({ ...env, REQUESTED_TEST_SHA: target, INSPECTED_RUN: '40' }))
+      .resolves.toMatchObject({ expectedTargetSha: target, inspectedRun: '40' });
     const request = async (url: string) => ({ ok: true, json: async () => url.endsWith('/main')
       ? { ref: 'refs/heads/main', object: { type: 'commit', sha: control } }
       : { ref: 'refs/heads/test', object: { type: 'commit', sha: 'c'.repeat(40) } } });
@@ -61,6 +67,13 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       expectedTargetSha: approval.sha, maintenanceRun: approval.run }, 'synthetic-token', request))
       .rejects.toThrow('TEST_RELEASE_SOURCE_NOT_VERIFIED');
   });
+  it('requires a new owner-confirmed window when resuming an inspected maintenance attempt', async () => {
+    const env = { GITHUB_REPOSITORY: repo, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_SHA: control,
+      REQUESTED_OPERATION: 'maintenance', REQUESTED_TEST_SHA: target, GITHUB_RUN_ID: '45', GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_ACTOR: 'kyriswu', GITHUB_ACTOR_ID: '5120703', REQUEST_TRIGGERING_ACTOR: 'kyriswu', INSPECTED_RUN: '44' };
+    await expect(requestedReleaseContext(env)).resolves.toMatchObject({ expectedTargetSha: target, maintenanceRun: '45', inspectedRun: '44' });
+    await expect(requestedReleaseContext({ ...env, GITHUB_ACTOR_ID: '23' })).rejects.toThrow('MAINTENANCE_NOT_AUTHORIZED');
+  });
   it.each([true, false])('reads compatibility only from the exact tested commit (ready=%s)', async ready => {
     const plan = readyPlan(); plan.compatibility.api = ready;
     const paths: string[] = [];
@@ -91,7 +104,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
             : url.includes('/contents/') ? planContent(plan)
               : f.read(url.replace('https://api.github.com/repos/' + repo, '')) };
     };
-    const result = resolveTestReleaseTrigger(c, 'synthetic-token', request);
+    const result = resolveTestReleaseTrigger(c, 'synthetic-token', request, selectedIntent);
     await expect(result).resolves.toMatchObject({ deploy: false, reason: 'release-prerequisites-required', automaticReleaseReady: false });
     expect(urls.every(url => url.startsWith('https://api.github.com/repos/' + repo + '/'))).toBe(true);
   });
@@ -172,7 +185,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
         : url.includes('/actions/workflows/') ? { workflow_runs: [c.trigger] }
           : url.includes('/contents/') ? planContent(readyPlan())
             : f.read(url.replace('https://api.github.com/repos/' + repo, '')) });
-    await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request)).resolves.toMatchObject({ deploy: true, automaticReleaseReady: true });
+    await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request, selectedIntent)).resolves.toMatchObject({ deploy: true, automaticReleaseReady: true });
   });
   it('deploys a merged PR that updates the reviewed release plan', async () => {
     await expect(testReleaseIntent(context(), fixture([{ filename: 'scripts/release/plan.json' }, { filename: 'src/business.ts' }]).read))
@@ -239,7 +252,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
       if (url.includes('/actions/runs?')) return { total_count: 1, workflow_runs: [voiceprintRun] };
       return files.read(url);
     } });
-    await expect(resolveTestReleaseTrigger(context(), 'test-token', read))
+    await expect(resolveTestReleaseTrigger(context(), 'test-token', read, selectedIntent))
       .resolves.toMatchObject({ deploy: true, lane: 'voiceprint', targetSha: target });
   });
   it('waits for the dedicated CI after Server CI finishes first', async () => {
@@ -372,7 +385,7 @@ describe('native test deployment intent (read-only API fixtures)', () => {
           : url.includes('/actions/workflows/') ? { workflow_runs: [c.trigger] }
             : f.read(url.replace('https://api.github.com/repos/' + repo, '')) };
     };
-    await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request)).resolves.toMatchObject({ deploy: false, targetSha: target });
+    await expect(resolveTestReleaseTrigger(c, 'synthetic-token', request, selectedIntent)).resolves.toMatchObject({ deploy: false, targetSha: target });
     expect(urls.every(url => url.startsWith('https://api.github.com/repos/' + repo + '/'))).toBe(true);
     expect(urls.some(url => url.includes('/actions/workflows/'))).toBe(true);
     expect(urls.some(url => url.includes('/contents/'))).toBe(false);

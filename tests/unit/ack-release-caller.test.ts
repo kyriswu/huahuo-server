@@ -31,6 +31,28 @@ function cloudResponse(status: 'passed' | 'deployed' | 'awaiting-acceptance', ex
   };
 }
 
+describe('pinned Node01 requests', () => {
+  const control = 'c'.repeat(40), run = '314';
+  const githubEnv = { ...env, GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: run, GITHUB_SHA: control };
+  it('binds the existing saved command and its receipt to the protected control and stable run', async () => {
+    const cloud = cloudResponse('deployed', { controlSha: control, runId: run });
+    const submitted: Record<string, unknown>[] = [];
+    const call = async (action: string, body: Record<string, unknown>) => {
+      if (action === 'InvokeCommand') submitted.push(body);
+      return cloud.call(action);
+    };
+    await expect(releaseAckImage(githubEnv, { call })).resolves.toMatchObject({ sha, digest });
+    await releaseAckImage({ ...githubEnv, GITHUB_RUN_ATTEMPT: '2' }, { call });
+    expect(submitted).toHaveLength(2);
+    expect(submitted[0]).toMatchObject({ Parameters: JSON.stringify({ sha: sha + '.' + run }), RepeatMode: 'Once' });
+    expect(submitted[1]?.ClientToken).toEqual(submitted[0]?.ClientToken);
+  });
+  it.each([{}, { controlSha: 'd'.repeat(40), runId: run }, { controlSha: control, runId: '315' }])(
+    'rejects a successful receipt without the requested control and run', async marker => {
+      await expect(releaseAckImage(githubEnv, cloudResponse('deployed', marker))).rejects.toThrow('TEST_ACK_RESULT_MISMATCH');
+    });
+});
+
 describe('ACK deployment result', () => {
   it('accepts the rollout receipt for the selected SHA and digest', async () => {
     await expect(releaseAckImage(env, cloudResponse('deployed'))).resolves.toEqual({ sha, digest });
@@ -105,14 +127,27 @@ describe('ACK deployment result', () => {
       .rejects.toThrow('TEST_ACK_MAINTENANCE_INVALID');
   });
   const failure = { version: 1, sha, status: 'failed', stage: 'authorization', digest };
-  function failedInvocation(marker: object, lane = 'voiceprint') {
+  function failedInvocation(marker: object, lane = 'voiceprint', workflow = {}) {
     const call = async (action: string) => {
       if (action === 'InvokeCommand') return { InvokeId: invokeId };
       return { Invocation: { InvocationResults: { InvocationResult: [{ InstanceId: instanceId, CommandId: commandId, InvokeId: invokeId,
         InvocationStatus: 'Failed', ExitCode: 1, Output: JSON.stringify(marker) }] } } };
     };
-    return releaseAckImage({ ...env, TEST_RELEASE_LANE: lane }, { call });
+    return releaseAckImage({ ...env, TEST_RELEASE_LANE: lane, ...workflow }, { call });
   }
+  it('distinguishes a confirmed pre-write stop from unbound, drifted, or partial results', async () => {
+    const control = 'c'.repeat(40), run = '314';
+    const workflow = { GITHUB_ACTIONS: 'true', GITHUB_SHA: control, GITHUB_RUN_ID: run };
+    const marker = { version: 1, sha, status: 'failed', stage: 'source', controlSha: control, runId: run };
+    await expect(failedInvocation(marker, 'server', workflow)).rejects.toMatchObject({ beforeEnvironmentWrite: true });
+    for (const receipt of [
+      { version: 1, sha, status: 'failed', stage: 'source' },
+      { ...marker, stage: 'baseline' },
+      { ...marker, stage: 'verify', database: 'partial', deployments: 'not-started', lastApplied: 28, failedVersion: 29 },
+    ]) {
+      await expect(failedInvocation(receipt, 'server', workflow)).rejects.not.toHaveProperty('beforeEnvironmentWrite');
+    }
+  });
   it('reports only the verified voiceprint failure stage and digest', async () => {
     await expect(failedInvocation(failure)).rejects.toMatchObject({ message: 'TEST_ACK_VOICEPRINT_AUTHORIZATION', digest });
   });

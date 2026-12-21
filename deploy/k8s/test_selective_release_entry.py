@@ -39,7 +39,8 @@ elif command == "git":
     elif args == ["ls-remote", "--exit-code", "origin", "refs/heads/main"]:
         print("4" * 40 + "\trefs/heads/main")
     elif args == ["rev-parse", "--verify", "FETCH_HEAD"]:
-        print(os.environ["FAKE_RELEASE_TIP"])
+        moved = Path(os.environ["HUAHUO_TEST_ACK_STATE_DIR"]) / "moved-tip"
+        print(moved.read_text() if moved.exists() else os.environ["FAKE_RELEASE_TIP"])
     elif len(args) == 2 and args[0] == "show":
         sha, separator, path = args[1].partition(":")
         if not separator or path != "scripts/release/plan.json" or sha not in fixture:
@@ -211,6 +212,8 @@ for role in selected:
         deployment["spec"]["replicas"] = 1
         deployment["status"].update(replicas=1, updatedReplicas=1, availableReplicas=1)
     path.write_text(json.dumps(deployment, sort_keys=True) + "\n")
+    if os.environ.get("MOVE_TIP_DURING_ROLLOUT"):
+        (Path(os.environ["HUAHUO_TEST_ACK_STATE_DIR"]) / "moved-tip").write_text(os.environ["MOVE_TIP_DURING_ROLLOUT"])
     with Path(os.environ["FAKE_RELEASE_UPDATES"]).open("a") as updates:
         updates.write(json.dumps({"role": role, "image": args.image}) + "\n")
 '''
@@ -246,6 +249,7 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         (self.control / "build-and-push.sh").write_text(
             '#!/usr/bin/env bash\nset -euo pipefail\n'
             '[[ $# == 3 && "$1" == "$FAKE_RELEASE_TIP" && "$2" == "$HUAHUO_TEST_ACR_REPOSITORY" ]]\n'
+            'if [[ -n "${MOVE_TIP_AT_BUILD:-}" ]]; then printf "%s" "$MOVE_TIP_AT_BUILD" >"$HUAHUO_TEST_ACK_STATE_DIR/moved-tip"; fi\n'
             'printf "%s@%s\\n" "$2" "$FAKE_RELEASE_DIGEST"\n')
         for child in ("verify-candidate.py", "release-h5.py"):
             (self.control / child).write_text(CHILD_STUB)
@@ -304,7 +308,9 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
     def run_release(self, sha, digest, *, run=None, tip=None, actor="5120703"):
         return subprocess.run(
             ["bash", str(self.control / "verify-from-ecs.sh"), f"{sha}.{run}" if run else sha, "--rollout"],
-            env={**self.env, "FAKE_RELEASE_TIP": tip or sha, "FAKE_RELEASE_DIGEST": digest, "FAKE_RELEASE_ACTOR": actor},
+            env={**self.env, "FAKE_RELEASE_TIP": tip or sha, "FAKE_RELEASE_DIGEST": digest, "FAKE_RELEASE_ACTOR": actor,
+                 # This suite exercises the inner, pinned entry. The archive handoff has its own Git fixture.
+                 "HUAHUO_TEST_CONTROL_RUN": str(run or "")},
             capture_output=True, text=True, timeout=20)
 
     def release(self, sha, digest):
@@ -317,6 +323,37 @@ class SelectiveReleaseEntryTests(unittest.TestCase):
         self.assertEqual(actual, receipt)
         self.assertLessEqual(deployment["startedAt"], deployment["finishedAt"])
         self.assertEqual(deployment["services"], json.loads((self.state / "last-release.json").read_text())["updatedRoles"])
+
+    def test_head_advance_during_build_stops_before_migrations_and_rollout(self):
+        self.initial_record(legacy=False)
+        before = self.snapshot()
+        self.env["MOVE_TIP_AT_BUILD"] = ADMIN_SHA
+        result = self.run_release(H5_SHA, H5_DIGEST)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(result.stdout)["stage"], "source")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.updates.exists())
+        self.assertFalse((self.state / "last-release.json").exists())
+
+    def test_head_advance_during_rollout_finishes_the_pinned_release_then_accepts_its_successor(self):
+        self.initial_record(legacy=False)
+        self.env["MOVE_TIP_DURING_ROLLOUT"] = ADMIN_SHA
+        self.release(H5_SHA, H5_DIGEST)
+        del self.env["MOVE_TIP_DURING_ROLLOUT"]
+        self.release(ADMIN_SHA, ADMIN_DIGEST)
+        self.assertEqual([json.loads(line)["role"] for line in self.updates.read_text().splitlines()], ["h5", "admin"])
+
+    def test_same_deployed_sha_recovers_the_actual_digest_without_rebuilding_or_replaying(self):
+        self.initial_record(legacy=False)
+        self.release(H5_SHA, H5_DIGEST)
+        record = self.state / "last-release.json"
+        before = record.read_bytes(), self.snapshot(), self.updates.read_bytes()
+        (self.control / "build-and-push.sh").write_text("exit 99\n")
+        result = self.run_release(H5_SHA, ADMIN_DIGEST)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["status"], receipt["digest"]), ("deployed", H5_DIGEST))
+        self.assertEqual((record.read_bytes(), self.snapshot(), self.updates.read_bytes()), before)
 
     def test_forwards_declared_external_checks_without_changing_service_selection(self):
         self.initial_record(legacy=False)

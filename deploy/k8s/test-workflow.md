@@ -10,6 +10,8 @@
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
+候选检查从 GitHub 的 `test` 环境部署记录定位宿主回执，分别取得 Server 和独立声纹的业务 SHA。环境记录本身的 Git SHA 属于 `main` 控制流程。第一次读取旧记录时会向前追溯。后续部署在受保护任务中携带另一项服务已验收的 SHA，纯文档运行记录引用当时最新的环境部署 ID。该 ID 变化就重新核对。缺少可信基准时停止，并保留已有记录。公网验收任务只读 GitHub 回执和公网入口。
+
 部署回执记录实际更新的服务和部署起止时间。回执中的部署起止时间从候选配置验收开始，到集群镜像核对完成为止。常规 Server 发布的 Actions 摘要额外记录实际构建推送、候选配置与依赖预检、迁移、数据库与运行时验收、后端切换、入口与 H5 检查各阶段的秒数；各段以实际控制脚本时间为准。未取得计时回执时保留原部署结果。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
 
 启用飞书实时进度时，Actions 更新发布条件、权限预检和公开入口验收。常规 Server 和 Voiceprint 发布的 K8S 阶段由 Node01 报告构建、迁移、正在更新的服务，并通过现有 Auth 更新同一张卡片。只有公网检查通过才由 Actions 发布成功终态。通知不可用时继续执行发布并由 Actions 收口。
@@ -20,7 +22,7 @@
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
 
-Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令只接收 `sha`，交给 Node01 的 `/opt/huahuo-test-ack/ops/run-release.sh`。该宿主入口负责加载受保护的控制脚本并调用 `verify-from-ecs.sh`。普通值是候选 SHA，发起维护时传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护在同一次运行中核对迁移、镜像与入口，原子更新最近部署记录并返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
+Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 保存命令并读取结果，使用 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令的唯一参数 `sha` 取值为 `<test_sha>.<run_id>`。宿主入口 `/opt/huahuo-test-ack/ops/run-release.sh` 加载受保护的控制代码。归档交接脚本核对运行、实际部署任务、业务 SHA 和当前 main 控制 SHA，再执行该控制提交中固定的 `deploy/k8s` 归档。成功回执返回业务 SHA、镜像 digest、控制 SHA 与原运行 ID。维护另行核对负责人和窗口。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。[测试发布手册](../../docs/runbooks/test-server-release.md#连续合并与失败恢复)
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
 
