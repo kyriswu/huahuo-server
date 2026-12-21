@@ -25,6 +25,14 @@ function setup() {
 }
 
 describe('图谱接口 · 凭证与请求', () => {
+  it('关联总数允许大于首屏，不接受小于已返回数量的值', async () => {
+    const { load, fetch } = setup();
+    fetch.mockResolvedValueOnce(success({scope:'focus',relatedAssetCount:32,edgesTruncated:true}));
+    expect((await load({focusAssetId:a.assetId})).relatedAssetCount).toBe(32);
+    fetch.mockResolvedValueOnce(success({scope:'focus',relatedAssetCount:0}));
+    await expect(load({focusAssetId:a.assetId})).rejects.toThrow('INVALID_GRAPH');
+  });
+
   it('首次并发只申请一次，凭证到达前不请求，之后复用并只带指定头和查询参数', async () => {
     const { load, callApp, fetch } = setup();
     let issue;

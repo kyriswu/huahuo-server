@@ -114,6 +114,7 @@ export function graphPage({ assets, neighbors, scale }, params) {
   }
   return Response.json({ success: true, data: {
     scope, nodes: page.map(({ assetId, title, kind, createdAt }) => ({ assetId, title, kind, createdAt })),
+    ...(focus && !offset ? {relatedAssetCount:list.length} : {}),
     edges: edges.slice(0, 200), hasMore, nextCursor: hasMore ? cursor(offset + limit) : null,
     nodesTruncated: hasMore, edgesTruncated: edges.length > 200,
   } });
