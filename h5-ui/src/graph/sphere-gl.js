@@ -298,31 +298,38 @@ export function createSky(gl) {
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE,gl.ONE);
 
+  function uniforms(program, names) {
+    return Object.fromEntries(names.map(name => [name, gl.getUniformLocation(program, name)]));
+  }
+  const shared = ['viewport','centerY','radius','focus','density'];
+  const discInputs = uniforms(disc, [...shared,'inverseView','strength','material']);
+  const starInputs = uniforms(stars, [...shared,'spread','sparse','largePoint','dense','zoom']);
+
   function draw(packed, length, { width, height, centerY, radius, zoom, density, focus, count, style, dense, rotation }) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     // 3,000 以上由视野密度连续衰减，避免按数量重复缩小。
     const spread = clampSpread(Math.min(count,3000), radius);
-    function use(p) {
+    function use(p, inputs) {
       gl.useProgram(p);
-      gl.uniform2f(gl.getUniformLocation(p,'viewport'),width,height);
-      gl.uniform1f(gl.getUniformLocation(p,'centerY'),centerY);
-      gl.uniform1f(gl.getUniformLocation(p,'radius'),radius);
-      gl.uniform1f(gl.getUniformLocation(p,'focus'),focus);
+      gl.uniform2f(inputs.viewport,width,height);
+      gl.uniform1f(inputs.centerY,centerY);
+      gl.uniform1f(inputs.radius,radius);
+      gl.uniform1f(inputs.focus,focus);
     }
-    use(disc);
-    gl.uniform1f(gl.getUniformLocation(disc,'density'),density);
+    use(disc, discInputs);
+    gl.uniform1f(discInputs.density,density);
     // 行序旋转矩阵按列上传得到其逆，光源固定，纹理随节点旋转。
-    gl.uniformMatrix3fv(gl.getUniformLocation(disc,'inverseView'),false,rotation);
-    gl.uniform1f(gl.getUniformLocation(disc,'strength'),Math.min(1,.60+.40*Math.sqrt(count/900)));
-    gl.uniform1f(gl.getUniformLocation(disc,'material'),style.material);
+    gl.uniformMatrix3fv(discInputs.inverseView,false,rotation);
+    gl.uniform1f(discInputs.strength,Math.min(1,.60+.40*Math.sqrt(count/900)));
+    gl.uniform1f(discInputs.material,style.material);
     gl.drawArrays(gl.TRIANGLES,0,3);
-    use(stars);
-    gl.uniform1f(gl.getUniformLocation(stars,'density'),density);
-    gl.uniform1f(gl.getUniformLocation(stars,'spread'),spread);
-    gl.uniform1f(gl.getUniformLocation(stars,'sparse'),style.sparse);
-    gl.uniform1f(gl.getUniformLocation(stars,'largePoint'),style.largePoint);
-    gl.uniform1f(gl.getUniformLocation(stars,'dense'),dense);
-    gl.uniform1f(gl.getUniformLocation(stars,'zoom'),zoom);
+    use(stars, starInputs);
+    gl.uniform1f(starInputs.density,density);
+    gl.uniform1f(starInputs.spread,spread);
+    gl.uniform1f(starInputs.sparse,style.sparse);
+    gl.uniform1f(starInputs.largePoint,style.largePoint);
+    gl.uniform1f(starInputs.dense,dense);
+    gl.uniform1f(starInputs.zoom,zoom);
     if (!length) return;
     gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,length*8);
     gl.drawArrays(gl.POINTS,0,length);

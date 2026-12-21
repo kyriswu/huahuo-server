@@ -140,7 +140,7 @@ export function detailZoom(count, width, height, scale) {
 // Sample real edges only when the padded viewport changes. Cover a range of
 // neighborhoods before adding more lines to already connected hubs.
 export function regionEdges(ids, { ends, priorities }, { offsets, links, levels, xy },
-                            level, area, selected) {
+                            level, area, selected, focusLimit = 20) {
   const visible = new Set(ids), seen = new Set();
   const focus = [], focusDeep = [], direct = [], deep = [];
   const crowding = Math.max(1, ids.length * 320 / area);
@@ -162,7 +162,7 @@ export function regionEdges(ids, { ends, priorities }, { offsets, links, levels,
     }
   }
   const result = focusDeep.slice(0,2);
-  result.unshift(...focus.slice(0,20-result.length));
+  result.unshift(...focus.slice(0,focusLimit-result.length));
   const used = new Map();
   const perNode = priorities.length <= 200 ? Infinity : level >= 10 ? 2 : level >= 7 ? 4 : 12;
   for (const group of [direct, deep]) {

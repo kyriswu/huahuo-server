@@ -52,3 +52,23 @@ it('serves compact topology through the authenticated route with optional gzip a
     expect((await app.inject({url:url+'&cursor=x',headers})).statusCode).toBe(400);
   }finally{await app.close();}
 });
+
+it('decodes a bounded overview with isolated assets and counts independent of sampled links',()=>{
+  const buffer = new ArrayBuffer(16+4*20+9);
+  const header = new DataView(buffer);
+  header.setUint32(0,0x48414732);
+  header.setUint32(4,4,true);
+  header.setUint32(8,1,true);
+  header.setUint32(12,3,true);
+  for(let i=0;i<4;i++) header.setUint8(31+i*16,i+1);
+  new Uint32Array(buffer,80,4).set([2,2,2,0]);
+  new Uint32Array(buffer,96,2).set([0,1]);
+  header.setUint8(104,3);
+  const graph=decodeTopology(buffer);
+  expect(graph.ids).toHaveLength(4);
+  expect(graph.totalEdges).toBe(3);
+  expect([...graph.degrees]).toEqual([2,2,2,0]);
+  expect([...graph.priorities]).toEqual([3]);
+  header.setUint32(12,2,true);
+  expect(()=>decodeTopology(buffer)).toThrow('INVALID_GRAPH');
+});

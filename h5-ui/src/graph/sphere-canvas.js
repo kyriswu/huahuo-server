@@ -86,3 +86,43 @@ export function createCanvasSky(ctx) {
   }
   return {draw};
 }
+
+// 拖动时复用一张无数据点的侧光纹理。资产和真实连线仍使用本帧的球面投影。
+export function createMotionSky(ctx) {
+  const disc = ctx.canvas.ownerDocument.createElement('canvas');
+  disc.width = disc.height = 256;
+  const brush = disc.getContext('2d');
+  const fill = brush.createRadialGradient(168,165,8,124,125,135);
+  fill.addColorStop(0,'#0c0d13');
+  fill.addColorStop(.65,'#141319');
+  fill.addColorStop(.91,'#302722');
+  fill.addColorStop(1,'#795f49');
+  brush.fillStyle = fill;
+  brush.beginPath();
+  brush.arc(128,128,127,0,2*Math.PI);
+  brush.fill();
+  const tones = ['#383339','#59504d','#998777','#d5c0a8','#f6e1cd'];
+  return (points,width,height,center,radius,focus,selected,tips) => {
+    ctx.fillStyle = '#090a10';
+    ctx.fillRect(0,0,width,height);
+    ctx.drawImage(disc,width/2-radius,center-radius,2*radius,2*radius);
+    const stride = Math.max(1,Math.ceil(points.length/2200));
+    ctx.globalAlpha = 1-.55*focus;
+    for (const p of points) {
+      if (p.view[2]<0 || p.id===selected || tips.has(p.id)) continue;
+      if (!p.hub && p.id%stride) continue;
+      const light = .23+.32*p.view[2]-.23*p.px-.25*p.py+.24*p.grain;
+      ctx.fillStyle = p.hub ? '#ffcb91' : tones[clamp(Math.floor(light*5),0,4)];
+      const size = p.hub ? 2.8 : 1+.65*p.grain;
+      ctx.fillRect(p.x-size/2,p.y-size/2,size,size);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#ffce93';
+    for (const p of points) {
+      if (p.view[2]<=0 || (p.id!==selected && !tips.has(p.id))) continue;
+      ctx.beginPath();
+      ctx.arc(p.x,p.y,p.id===selected ? 4 : 2,0,Math.PI*2);
+      ctx.fill();
+    }
+  };
+}

@@ -52,7 +52,7 @@ describe('图谱接口 · 凭证与请求', () => {
     ]);
     expect(fetch.mock.calls[0][1]).toEqual({
       method: 'GET', signal: expect.anything(), redirect: 'error', cache: 'no-store', credentials: 'omit',
-      headers: { Accept: 'application/json', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
+      headers: { Accept: 'application/json; profile="sphere"', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
         devicename: '%E4%B8%AD', clientversion: '1.0', timezone: 'Asia/Shanghai' },
     });
   });

@@ -88,6 +88,19 @@ export function createAssetGraphView(container, {
     if(largeTopology){const assetId=largeTopology.ids[id];return assetId===undefined?undefined:metadata.get(assetId);}
     return nodes[id];
   }
+  function renderRelatedPreview() {
+    const preview = element('related-preview');
+    if (preview.hidden || selected === null) return;
+    const buttons = [];
+    for (const neighbor of view?.previewNeighbors?.() ?? []) {
+      const asset = nodeAt(neighbor);
+      if (!asset) continue;
+      const button = text('button',asset.title);
+      button.onclick = () => select(neighbor,true);
+      buttons.push(button);
+    }
+    preview.replaceChildren(...buttons);
+  }
   function rememberAsset(asset){
     metadata.delete(asset.assetId);
     metadata.set(asset.assetId,asset);
@@ -115,6 +128,7 @@ export function createAssetGraphView(container, {
         if(selected===index)select(null);
       }
       if(selected!==null){element('inspect').textContent=nodeAt(selected)?.title??'';open.disabled=!nodeAt(selected);}
+      renderRelatedPreview();
       view?.redraw();
     }catch(error){
       if(!signal.aborted&&['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message))
@@ -185,8 +199,21 @@ export function createAssetGraphView(container, {
     return finder.hasAttribute('open') || sheet.hasAttribute('open');
   }
 
+  const viewport = appNavigation ? globalThis.visualViewport : null;
+  function fitSearchToKeyboard() {
+    if (!finder.open) return;
+    const height = viewport?.height;
+    if (height && height < globalThis.innerHeight-2) {
+      finder.style.setProperty('--finder-height',Math.floor(height)+'px');
+    } else {
+      finder.style.removeProperty('--finder-height');
+    }
+  }
+  viewport?.addEventListener('resize',fitSearchToKeyboard);
   function syncDialog() {
     const open = dialogOpen();
+    root.classList.toggle('searching',finder.hasAttribute('open'));
+    fitSearchToKeyboard();
     setOverlay(open);
     view?.setSuspended?.(open);
   }
@@ -271,9 +298,13 @@ export function createAssetGraphView(container, {
     selection.hidden = id === null && !result;
     fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
     events.indicate(null);
+    const sampled = id !== null && largeTopology?.totalEdges > largeTopology?.priorities.length;
+    element('related-preview').hidden = !sampled;
+    element('focus-label').textContent = sampled ? '查看全部' : '查看关联';
     view?.select(id, locate);
+    renderRelatedPreview();
     element('inspect').textContent = result?.title ?? nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
-    if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
+    if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id],...(sampled ? view.previewNeighbors().map(i=>largeTopology.ids[i]) : [])]);}
     else open.disabled=false;
     focus.hidden = !result && id === center;
     // 局部页只能确定当前页的数量，不把它标成总数。
@@ -462,7 +493,7 @@ export function createAssetGraphView(container, {
     if (overview) {
       const full = page.topology;
       if (full) element('partial').hidden = more.hidden = true;
-      events.stats({ count:full?.ids.length ?? nodes.length, links:full?.priorities.length ?? page.edges.length });
+      events.stats({ count:full?.ids.length ?? nodes.length, links:full?.totalEdges ?? full?.priorities.length ?? page.edges.length });
     }
     catalog.append(text('p',overview ? '资产列表' : '当前资产'));
     const add = i => catalog.append(assetRow(nodes[i], () => select(i), nodes[i].excerpt));
@@ -534,13 +565,17 @@ export function createAssetGraphView(container, {
       },asset.excerpt??''));
     }
     element('matches').textContent=rows.length?(globalSearch?'全部资产 · ':'匹配 · ')+Math.min(rows.length,30)+' 份资产':'没有匹配的资产';
-    results.replaceChildren(matches);results.scrollTop=0;
+    results.replaceChildren(matches);
+    results.hidden = false;
+    results.scrollTop = 0;
   }
 
   function find(){
     clearTimeout(searchTimer);searchRequest?.abort();
     const term=query.value.trim().toLowerCase();
     if(onSearch&&term){
+      results.hidden = true;
+      element('matches').textContent = '正在搜索…';
       const task=searchRequest=new globalThis.AbortController();
       searchTimer=setTimeout(async()=>{
         try{const rows=await onSearch(term,task.signal);if(!task.signal.aborted&&finder.hasAttribute('open'))showResults(rows,true);}
@@ -553,8 +588,14 @@ export function createAssetGraphView(container, {
       },180);
       return;
     }
-    const source=largeTopology?[...metadata.values()]:nodes;
-    showResults(source.filter(node=>node.title.toLowerCase().includes(term)||(node.excerpt??'').toLowerCase().includes(term)));
+    const rows = [];
+    for (const node of largeTopology ? metadata.values() : nodes) {
+      if (!term || node.title.toLowerCase().includes(term) || (node.excerpt ?? '').toLowerCase().includes(term)) {
+        rows.push(node);
+        if (rows.length === 30) break;
+      }
+    }
+    showResults(rows);
   }
 
   element('search').onclick = () => {
@@ -566,7 +607,7 @@ export function createAssetGraphView(container, {
   };
   query.oninput = find;
   query.onkeydown = e => {
-    if (e.key === 'Enter' && !e.isComposing) results.firstElementChild?.click();
+    if (e.key === 'Enter' && !e.isComposing && !results.hidden) results.firstElementChild?.click();
   };
   element('cancel').onclick = () => closeDialog(finder);
   element('close').onclick = () => closeDialog(sheet);
@@ -626,6 +667,7 @@ export function createAssetGraphView(container, {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    viewport?.removeEventListener('resize',fitSearchToKeyboard);
     cancelLayout?.();
     resolveReady(false);
     clearTimeout(noticeTimer);

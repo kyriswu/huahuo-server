@@ -102,7 +102,7 @@ function grain(id) {
   return ((hash ^ (hash >>> 15)) >>> 0) / 4294967296;
 }
 
-export function sphereLayout({ ids, moves }, { xy, display, offsets }, threshold) {
+export function sphereLayout({ ids, moves, degrees }, { xy, display, offsets }, threshold) {
   const positions = display ?? xy;
   const n = ids.length;
   let cx = 0, cy = 0, radius = 1;
@@ -135,7 +135,7 @@ export function sphereLayout({ ids, moves }, { xy, display, offsets }, threshold
     const disc = ranks && r && !move ? Math.sqrt(.9*ranks[i]+.1*r*r) : r;
     const d = Math.min(.9995,disc*discScale);
     const factor = r ? 2*d*Math.sqrt(1-d*d) / r : 0;
-    const degree = offsets[i+1]-offsets[i];
+    const degree = degrees?.[i] ?? offsets[i+1]-offsets[i];
     const seed = grain(ids[i]);
     // 同一深度也有细小的亮点与较柔的暗点。每份资产的明度和尺寸独立且稳定。
     const exposure = (seed * 1031.73) % 1;
