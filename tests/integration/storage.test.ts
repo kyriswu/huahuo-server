@@ -1,3 +1,7 @@
+import { registerClientLog } from '../../src/modules/client-logs/registration.js';
+import { cleanExpiredClientLogs } from '../../src/modules/client-logs/cleanup.js';
+import { buildAdminServer } from '../../src/apps/admin.js';
+import { hashPassword } from '../../src/modules/identity/crypto.js';
 import { RecorderBindingService } from '../../src/modules/recorder-bindings/service.js';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { createTaskScheduler } from '../../src/apps/task-workflows.js';
@@ -115,6 +119,149 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await rm(directory, { recursive: true, force: true }); vi.restoreAllMocks();
   });
 
+  it('registers manual client log ZIPs through HTTP, serializes retries, and isolates the upload claim', async () => {
+    const user = await fixture(), other = await fixture();
+    const app = await buildApiServer({ config: { ...config, funAsr: undefined } });
+    const read = vi.spyOn(AliyunOssStorageAdapter.prototype, 'read').mockImplementation(adapter.read.bind(adapter));
+    const sign = vi.spyOn(AliyunOssStorageAdapter.prototype, 'signUploadPart').mockImplementation(adapter.signUploadPart.bind(adapter));
+    const begin = vi.spyOn(AliyunOssStorageAdapter.prototype, 'beginUpload').mockImplementation(adapter.beginUpload.bind(adapter));
+    const logDate = '2026-12-20';
+    const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex');
+    const headers = fixtureScopeHeaders(user.bearer);
+    const post = (body: object, key: string = randomUUID(), auth = headers) => app.inject({
+      method: 'POST', url: '/api/v1/client-logs', headers: { ...auth, 'x-idempotency-key': key }, payload: body,
+    });
+    async function uploadZip(content = zip) {
+      const signed = await app.inject({ method: 'POST', url: '/api/v1/media/upload-token',
+        headers: { ...headers, 'x-idempotency-key': randomUUID() },
+        payload: { fileName: '日志.zip', mimeType: 'application/zip', sizeBytes: content.length } });
+      expect(signed.statusCode, signed.body).toBe(200);
+      const upload = signed.json().data;
+      await adapter.uploadPart(upload.uploadUrl, content);
+      return String(upload.resourceId);
+    }
+    try {
+      const resourceId = await uploadZip(), input = { resourceId, logDate };
+      expect((await post(input)).statusCode).toBe(404);
+      await storage.complete(user.scope, resourceId, randomUUID());
+      expect((await post(input, randomUUID(), fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
+      for (const body of [{ ...input, userId: other.userId }, { ...input, logDate: '2026-02-30' }])
+        expect((await post(body)).statusCode).toBe(400);
+      expect((await app.inject({ method: 'POST', url: '/api/v1/client-logs', headers, payload: input })).statusCode).toBe(400);
+      await expect(storage.playback(user.scope, resourceId)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+
+      // Simulate losing Redis cleanup after the DB commit. Even that receipt
+      // cannot reopen playback or allow assets/temporary GC to take the object.
+      const forget = vi.spyOn(RedisTemporaryUploads.prototype, 'forget').mockRejectedValue(new Error('fixture Redis failure'));
+      const key = randomUUID();
+      let first;
+      try {
+        const results = await Promise.all([post(input, key), post(input), post(input, key)]);
+        first = results[0]!.json().data;
+        for (const result of results) {
+          expect(result.statusCode, result.body).toBe(200);
+          expect(result.json().data).toEqual({ logId: first.logId });
+        }
+        expect(read).toHaveBeenCalledTimes(1);
+      } finally { forget.mockRestore(); }
+      expect((await post({ ...input, logDate: '2026-12-21' }, key)).json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+      expect((await post({ ...input, logDate: '2026-12-21' })).json().error.code).toBe('CLIENT_LOG_DATE_CONFLICT');
+      await expect(claim(user, resourceId)).rejects.toMatchObject({ code: 'UPLOAD_ALREADY_CLAIMED' });
+      await expect(storage.playback(user.scope, resourceId)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+      await expect(storage.cancel(user.scope, resourceId, randomUUID())).rejects.toMatchObject({ code: 'UPLOAD_ALREADY_CLAIMED' });
+      expect(await storage.recover(user.scope, resourceId)).toMatchObject({ status: 'claimed' });
+      await age(resourceId);
+      expect(await cleaner.sweep()).toMatchObject({ removed: 0, retained: 1 });
+      expect(await adapter.head(resourceId)).toMatchObject({ bytes: zip.length });
+
+      const second = await uploadZip();
+      await storage.complete(user.scope, second, randomUUID());
+      const supplement = await post({ resourceId: second, logDate });
+      expect(supplement.statusCode).toBe(200);
+      expect(supplement.json().data.logId).not.toBe(first.logId);
+      expect(await databaseCounts(user.userId)).toMatchObject({ resources: 0, reservations: 0, tasks: 0 });
+      expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1', [user.userId])).rows[0].storage_used_bytes).toBe('0');
+
+      const invalid = await uploadZip(Buffer.from('not a ZIP'));
+      await storage.complete(user.scope, invalid, randomUUID());
+      expect((await post({ resourceId: invalid, logDate })).json().error.code).toBe('CLIENT_LOG_ZIP_REQUIRED');
+      await claim(user, invalid);
+      expect((await post({ resourceId: invalid, logDate })).json().error.code).toBe('UPLOAD_ALREADY_CLAIMED');
+    } finally { begin.mockRestore(); sign.mockRestore(); read.mockRestore(); await app.close(); }
+  }, 20_000);
+
+  it('gates client log list and original bytes on current admin access, and retries expired object deletion', async () => {
+    const user = await fixture();
+    const adminConfig = mockOssUploadConfig(loadConfig('admin', {
+      ...process.env, APP_ENV: 'test', ADMIN_SESSION_SECRET: 'fixture-admin-secret-'.repeat(3),
+      DATABASE_URL: process.env.TEST_DATABASE_ADMIN_URL, ADMIN_PUBLIC_BASE_URL: 'http://localhost:3001',
+    }));
+    const app = await buildAdminServer({ config: adminConfig });
+    const read = vi.spyOn(AliyunOssStorageAdapter.prototype, 'read').mockImplementation(adapter.read.bind(adapter));
+    const password = 'fixture-log-access-1234', username = 'logtest-' + randomUUID();
+    const adminId = randomUUID();
+    try {
+      await root.query("INSERT INTO admin_users(id,username,password_hash,role) VALUES ($1,$2,$3,'operator')",
+        [adminId, username, await hashPassword(password)]);
+      const login = await app.inject({ method: 'POST', url: '/admin/api/v1/login', headers: { origin: adminConfig.adminOrigin },
+        payload: { username, password } });
+      expect(login.statusCode, login.body).toBe(200);
+      const headers = { cookie: String(login.headers['set-cookie']).split(';')[0]! };
+      const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex');
+      const file = await storage.createUpload(user.scope, { fileName: 'local.zip', mimeType: 'application/zip', sizeBytes: BigInt(zip.length) }, randomUUID());
+      await adapter.uploadPart(file.uploadUrl, zip);
+      await storage.complete(user.scope, file.resourceId, randomUUID());
+      const { logId } = await registerClientLog(storage, claims, user.scope, { resourceId: file.resourceId, logDate: '2026-12-19' }, randomUUID());
+      const base = '/admin/api/v1/client-logs', url = base + '/' + logId + '/download';
+      for (const route of [base, url]) {
+        expect((await app.inject({ url: route })).statusCode).toBe(401);
+        expect((await app.inject({ url: route, headers })).statusCode).toBe(403);
+      }
+      await root.query('UPDATE admin_users SET can_read_client_logs=true WHERE id=$1', [adminId]);
+      expect((await app.inject({ url: '/admin/api/v1/me', headers })).json().data.admin.canReadClientLogs).toBe(true);
+      const list = await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-19', to: '2026-12-19' } });
+      expect(list.json().data).toMatchObject({ hasMore: false, items: [{ logId, userId: user.userId, sizeBytes: zip.length, logDate: '2026-12-19' }] });
+      expect((await app.inject({ url: base, headers, query: { userId: user.userId, from: '2026-12-20' } })).json().data.items).toEqual([]);
+      // Equal timestamps must not skip or repeat packages across a cursor boundary.
+      await root.query(`INSERT INTO client_logs(resource_id,user_id,log_date,uploaded_at,file_name,size_bytes,storage_bucket,object_version,expires_at,cleanup_after)
+        SELECT gen_random_uuid(),user_id,log_date,uploaded_at,file_name,size_bytes,storage_bucket,object_version,expires_at,cleanup_after
+        FROM client_logs, generate_series(1,30) WHERE log_id=$1`, [logId]);
+      const page = (await app.inject({ url: base, headers, query: { userId: user.userId } })).json().data;
+      expect(page.items).toHaveLength(30);
+      expect(page.hasMore).toBe(true);
+      const last = page.items[29];
+      const next = (await app.inject({ url: base, headers, query: { userId: user.userId, before: last.uploadedAt, beforeId: last.logId } })).json().data;
+      expect(next.items).toHaveLength(1);
+      expect(next.hasMore).toBe(false);
+      expect(page.items.map((item: { logId: string }) => item.logId)).not.toContain(next.items[0].logId);
+      const download = await app.inject({ url, headers });
+      expect(download.statusCode, download.body).toBe(200);
+      expect(download.rawPayload).toEqual(zip);
+      expect(download.headers['cache-control']).toContain('no-store');
+      expect(download.headers['content-disposition']).toContain('attachment');
+      expect(read).toHaveBeenCalledWith(file.resourceId, undefined, expect.any(String), expect.any(AbortSignal));
+      await root.query('UPDATE admin_users SET can_read_client_logs=false WHERE id=$1', [adminId]);
+      expect((await app.inject({ url, headers })).statusCode).toBe(403);
+      await root.query('UPDATE admin_users SET can_read_client_logs=true WHERE id=$1', [adminId]);
+      await root.query("UPDATE client_logs SET expires_at=now()-interval '1 minute',cleanup_after=now() WHERE log_id=$1", [logId]);
+      expect((await app.inject({ url, headers })).statusCode).toBe(404);
+      const bucket = config.storageAliyunOss!.bucket;
+      const remove = vi.spyOn(adapter, 'remove').mockRejectedValueOnce(new Error('fixture transient OSS failure'));
+      try {
+        expect(await cleanExpiredClientLogs(worker, adapter, bucket, uploads)).toContain(file.resourceId);
+        expect((await root.query('SELECT 1 FROM client_logs WHERE log_id=$1', [logId])).rowCount).toBe(1);
+        await root.query('UPDATE client_logs SET cleanup_after=now() WHERE log_id=$1', [logId]);
+        expect(await cleanExpiredClientLogs(worker, adapter, bucket, uploads)).toEqual([]);
+        expect((await root.query('SELECT 1 FROM client_logs WHERE log_id=$1', [logId])).rowCount).toBe(0);
+        await expect(adapter.head(file.resourceId)).rejects.toBeDefined();
+      } finally { remove.mockRestore(); }
+    } finally {
+      await root.query('DELETE FROM admin_sessions WHERE admin_id=$1', [adminId]);
+      await root.query('DELETE FROM admin_users WHERE id=$1', [adminId]);
+      read.mockRestore(); await app.close();
+    }
+  }, 20_000);
+
   it('retains the upload origin when the file is claimed and reused', async () => {
     const user = await fixture();
     const info = {fileName:'attachment.pdf',mimeType:'application/pdf',sizeBytes:BigInt(bytes.length),sourceKind:'chat' as const};
@@ -146,7 +293,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await expect(storage.createUpload(stranger.scope,info,randomUUID())).rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
     await adapter.uploadPart(upload.uploadUrl,bytes);
     await storage.complete(user.scope,upload.uploadId,randomUUID());
-    const input = {uploadId:upload.uploadId,recordingKey,durationMs:83500};
+    const input = {sourceKind:'recorder_card',uploadId:upload.uploadId,recordingKey,durationMs:83500} as const;
     expect(await assets.listRecordings(user.scope, deviceId)).toEqual({items: []});
     await expect(assets.archiveRecording(user.scope,deviceId,{...input,recordingKey:'other'},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
@@ -201,7 +348,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       .rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
     await expect(storage.complete(user.scope,late.uploadId,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
-    await expect(assets.archiveRecording(user.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+    await expect(assets.archiveRecording(user.scope,deviceId,{sourceKind:'recorder_card',uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
     await expect(assets.archiveRecording(user.scope,deviceId,{...input,uploadId:duplicate.uploadId},randomUUID()))
       .rejects.toMatchObject({code:'RECORDING_UPLOAD_MISMATCH'});
@@ -226,7 +373,7 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     await bind(stranger.userId);
     await expect(assets.archiveRecording(user.scope,deviceId,input,randomUUID()))
       .rejects.toMatchObject({code:'RECORDER_BINDING_NOT_FOUND'});
-    await expect(assets.archiveRecording(stranger.scope,deviceId,{uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
+    await expect(assets.archiveRecording(stranger.scope,deviceId,{sourceKind:'recorder_card',uploadId:late.uploadId,recordingKey:'late'},randomUUID()))
       .rejects.toMatchObject({statusCode:404});
     expect(await assets.listRecordings(stranger.scope,deviceId)).toEqual({items: []});
     expect(await databaseCounts(stranger.userId)).toMatchObject({resources:0,reservations:0,tasks:0});
@@ -280,14 +427,14 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
       await adapter.uploadPart(upload.uploadUrl, bytes);
       await storage.complete(user.scope, upload.uploadId, randomUUID());
       for (const invalid of [{bindingId}, {deviceId, bindingId}, {deviceId: 123}, {deviceId: true}]) {
-        expect((await post(base, {uploadId: upload.uploadId, recordingKey, ...invalid})).statusCode).toBe(400);
+        expect((await post(base, {sourceKind:'recorder_card',uploadId: upload.uploadId, recordingKey, ...invalid})).statusCode).toBe(400);
       }
       for (const invalid of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, '83500', true, null]) {
         const response = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},
-          payload:{deviceId,uploadId:upload.uploadId,recordingKey,durationMs:invalid}});
+          payload:{sourceKind:'recorder_card',deviceId,uploadId:upload.uploadId,recordingKey,durationMs:invalid}});
         expect(response.statusCode, JSON.stringify(invalid) + ': ' + response.body).toBe(400);
       }
-      const confirmed = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{deviceId,uploadId:upload.uploadId,recordingKey}});
+      const confirmed = await app.inject({method:'POST',url:base,headers:{...headers,'x-idempotency-key':randomUUID()},payload:{sourceKind:'recorder_card',deviceId,uploadId:upload.uploadId,recordingKey}});
       expect(confirmed.statusCode,confirmed.body).toBe(200);
       expect(confirmed.json().data).toMatchObject({status:'synced',resourceId:upload.resourceId,processing:{
         stage:'failed',failedStage:'transcription',errorCode:'RECORDING_TRANSCRIPTION_UNAVAILABLE',allowedActions:['retry'],

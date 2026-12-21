@@ -1,3 +1,4 @@
+import { isClientLogUpload } from '../client-logs/archive.js';
 import type { AssetSourceKind } from '../../contracts/asset-source-kind.js';
 import { maxClipBytes } from '../../integrations/voiceprint/client.js';
 import type { RecordingUpload } from '../recorder-sync/source.js';
@@ -51,6 +52,10 @@ export class ResourceClaims {
   if(recording && existing.length)throw new DomainError(409,'RECORDING_UPLOAD_MISMATCH');
   const found=new Set(existing.map(row=>row.resource_id)),missing=ids.filter(id=>!found.has(id));if(!missing.length)return;
   const completed = await Promise.all(missing.map(id => this.requireCompletedUpload(scope, id, recording)));
+  // A log claim may have committed while Redis cleanup is pending. Both claimants hold the same upload lock.
+  const archives = completed.filter(isClientLogUpload).map(receipt => receipt.id);
+  if (archives.length && (await tx.query('SELECT 1 FROM client_logs WHERE resource_id=ANY($1::uuid[]) LIMIT 1', [archives])).rowCount)
+   throw new DomainError(409,'UPLOAD_ALREADY_CLAIMED');
   if(purpose && completed.some(receipt => !receipt.mimeType.startsWith('audio/')))throw new DomainError(400,'VOICEPRINT_AUDIO_INVALID');
   if(purpose && completed.some(receipt => receipt.sizeBytes>maxClipBytes))throw new DomainError(413,'VOICEPRINT_AUDIO_TOO_LARGE');
   const added = completed.reduce((sum, receipt) => sum + BigInt(receipt.sizeBytes), 0n);

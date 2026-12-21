@@ -17,9 +17,9 @@ import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
 import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
-import {inferAssetKind} from './asset-kind.js';
-import { assetSourceForCreate } from './asset-source-kind.js';
-import { assetSourceReferenceKind, readAssetSourceKind } from '../../contracts/asset-source-kind.js';
+import type { AssetSource, SourceFor } from '../../contracts/asset-source.js';
+import { assetKindForCreate } from './asset-source-kind.js';
+import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
 import type { ContentStatus } from '../../contracts/content-status.js';
 import { idempotent } from '../../lib/idempotency.js';
@@ -128,7 +128,7 @@ function checkContentAssetParts(values:Record<string,string>,mode:'create'|'upda
    if(++chars>limit)throw new DomainError(400,'CONTENT_ASSET_CONTENT_TOO_LARGE');
  }
 }
-type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind?:string;sourceId?:string;processingStatus?:'ready'};
+type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind:AssetSource;sourceId?:string;processingStatus?:'ready'};
 
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
@@ -211,7 +211,7 @@ export class ContentAssetService {
     resourceId: ref.resource_id, order: ref.ref_order, usage: ref.usage, anchor: ref.anchor, alt: ref.alt,
     sha256: ref.sha256, mimeType: ref.mime_type,
    })),
-   etag: contentAsset.etag, contentCursor: String(cursor?.next_cursor ?? 0), sourceKind: readAssetSourceKind(contentAsset.source_kind,contentAsset.asset_kind),
+   etag: contentAsset.etag, contentCursor: String(cursor?.next_cursor ?? 0), sourceKind: contentAsset.source_kind,
    sourceRef: contentAsset.source_id ? { kind: assetSourceReferenceKind(contentAsset.source_kind,contentAsset.asset_kind), id: contentAsset.source_id } : null,
    createdAt: contentAsset.created_at.toISOString(), updatedAt: contentAsset.updated_at.toISOString(),
   };
@@ -293,11 +293,11 @@ export class ContentAssetService {
    return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
   });
  }
- async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string,selectedIds?:string[]){
+ async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string,selectedIds?:string[],selectedSources?:string[]){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
-   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds);
+   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds,selectedSources);
    const processingIds=page.items.filter(item=>item.assetKind==='audio').map(item=>item.contentAssetId);
    const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
    const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
@@ -319,7 +319,7 @@ export class ContentAssetService {
    return {items: await listArchivedRecordings(tx, scope.userId, binding.deviceId)};
   });
  }
- async archiveRecording(scope:Scope,deviceId:string,input:{uploadId:string;recordingKey:string;title?:string;durationMs?:number},key:string){
+ async archiveRecording(scope:Scope,deviceId:string,input:{sourceKind:typeof RECORDER_SOURCE_KIND;uploadId:string;recordingKey:string;title?:string;durationMs?:number},key:string){
   assertRecordingDuration(input.durationMs);
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
@@ -344,7 +344,7 @@ export class ContentAssetService {
     await this.resourceClaims.ensure(tx, scope, undefined, [uploadId], {...receiptScope, durationMs: input.durationMs});
     const original=await tx.query<{file_name:string}>('SELECT file_name FROM resources WHERE resource_id=$1 AND user_id=$2',[uploadId,scope.userId]);
     const asset=await this.createAssetInTransaction(tx,scope,{
-     title:input.title??original.rows[0]!.file_name,assetKind:'audio',sourceKind:RECORDER_SOURCE_KIND,sourceId,
+     title:input.title??original.rows[0]!.file_name,assetKind:'audio',sourceKind:input.sourceKind,sourceId,
      resourceRefs:[{resourceId:uploadId,usage:'original'}],parts:{raw:''},
     },undefined,binding.generationMode);
     return asset.contentAssetId;
@@ -450,12 +450,12 @@ export class ContentAssetService {
  async addContentAssetTag(scope:Scope,contentAssetId:string,name:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{add:name},ifMatch,key);}
  async removeContentAssetTag(scope:Scope,contentAssetId:string,tagId:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{remove:tagId},ifMatch,key);}
  async renameContentAssetTag(scope:Scope,contentAssetId:string,tagId:string,name:string,ifMatch:string,key:string){return this.mutateTags(scope,contentAssetId,{rename:{tagId,name}},ifMatch,key);}
- async importContentAsset(scope:Scope,input:{title:string;mimeType:string;content:string;folderId?:string|null;sourceUrl?:string;resourceRefs?:Array<{resourceId:string;usage:string}>},key:string){
+ async importContentAsset(scope:Scope,input:{sourceKind:SourceFor<'file'>;title:string;mimeType:string;content:string;folderId?:string|null;sourceUrl?:string;resourceRefs?:Array<{resourceId:string;usage:string}>},key:string){
   if(!['text/plain','text/markdown'].includes(input.mimeType))throw new DomainError(400,'IMPORT_CONTENT_TYPE_UNSUPPORTED');
   if(typeof input.content!=='string'||!input.content.trim())throw new DomainError(400,'IMPORT_CONTENT_INVALID');
   checkContentAssetParts({raw:input.content},'input');
   // Retain the original processingStatus input in existing import idempotency digests.
-  const contentAsset=await this.createContentAsset(scope,{title:input.title,folderId:input.folderId,sourceKind:'import',sourceId:input.sourceUrl,resourceRefs:input.resourceRefs,processingStatus:'ready',parts:{raw:input.content,outline:'',germination:''}},key);
+  const contentAsset=await this.createContentAsset(scope,{title:input.title,folderId:input.folderId,assetKind:'file',sourceKind:input.sourceKind,sourceId:input.sourceUrl,resourceRefs:input.resourceRefs,processingStatus:'ready',parts:{raw:input.content,outline:'',germination:''}},key);
   return {status:'ready' as const,contentAsset};
  }
  private async pendingAudioAsset(tx:pg.PoolClient,userId:string,input:AudioTranscriptionInput,lock=false){
@@ -514,11 +514,11 @@ export class ContentAssetService {
   await this.indexContentAsset(tx,scope,id);
   return {etag,rawPartRevisionId};
  }
- async saveExtractedLink(tx: pg.PoolClient, scope: Scope, url: string, body: Awaited<ReturnType<LinkExtractor['extract']>>) {
+ async saveExtractedLink(tx: pg.PoolClient, scope: Scope, sourceKind: SourceFor<'link'>, url: string, body: Awaited<ReturnType<LinkExtractor['extract']>>) {
   const owner = await tx.query("SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE", [scope.userId]);
   if (!owner.rowCount) throw new DomainError(404, 'LINK_OWNER_UNAVAILABLE');
   return this.createAssetInTransaction(tx,scope,{
-   title:body.title, sourceKind:'home', assetKind:'link', sourceId:url, parts:{raw:body.markdown}
+   title:body.title, sourceKind, assetKind:'link', sourceId:url, parts:{raw:body.markdown}
   });
  }
  async submitVideoTranscription(scope: Scope, input: VideoTranscriptionInput, key: string) {
@@ -529,10 +529,10 @@ export class ContentAssetService {
    await this.lockTree(tx,scope.userId,true);
    return idempotent(tx,this.secret,scope.userId,'video-transcription.create',key,{sourceId,folderId,title:input.title},async () => {
     const {bucket,credits} = videoAdmission(this.config);
-    await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId],undefined,undefined,'home');
+    await this.resourceClaims?.ensure(tx,scope,undefined,[sourceId],undefined,undefined,input.sourceKind);
     const source = await requireVideoResource(tx,scope.userId,sourceId,bucket);
     const asset = await this.createAssetInTransaction(tx,scope,{
-     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:'home', sourceId,
+     title:videoAssetTitle(input.title,source.file_name), folderId, assetKind:'audio', sourceKind:input.sourceKind, sourceId,
      resourceRefs:[{resourceId:sourceId,usage:'source-video'}], parts:{raw:''},
     },undefined,'video');
     const taskId = await enqueueVideoPreparation(tx,scope,asset.contentAssetId,asset.parts.raw!.partRevisionId,sourceId,source.object_version,credits);
@@ -590,22 +590,22 @@ export class ContentAssetService {
  }
 
  async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
-  if(assetSourceForCreate(input.sourceKind)===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
+  if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
   return transaction(this.pool,async tx=>{await assertScope(tx,scope);return this.createAssetInTransaction(tx,scope,input,key);});
  }
  private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,processingMode?:'manual'|'auto'|'video'){
   await this.lockTree(tx,scope.userId,true);
   checkContentAssetParts(input.parts,'input');
-  const sourceKind=assetSourceForCreate(input.sourceKind);
+  const sourceKind=input.sourceKind;
+  const assetKind=assetKindForCreate(sourceKind,input.assetKind);
   if (!processingMode) await this.resourceClaims?.ensure(tx,scope,undefined,(input.resourceRefs??[]).filter(ref=>ref.usage!=='inline-image').map(ref=>ref.resourceId),undefined,undefined,sourceKind);
-  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,(input.assetKind??inferAssetKind(input.sourceKind))==='link',sourceKind);
+  const prepared=await normalizeOwnedImageParts(tx,scope,input.parts,this.config,this.resourceClaims,undefined,assetKind==='link',sourceKind);
   const normalized={...input,parts:prepared.parts,imageOrigins:prepared.imageOrigins};
   return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,normalized,async()=>{
    const canonicalParts=restoreOwnedImageParts({},prepared);
    checkContentAssetParts(canonicalParts,'create');
    await this.assertActiveFolder(tx, scope.userId, input.folderId ?? null);
    const id=randomUUID(),rid=randomUUID();
-   const assetKind=input.assetKind??inferAssetKind(input.sourceKind);
    const raw=canonicalParts.raw??'';
    const photos=assetKind==='image' ? uploadedNoteImages(raw) : [];
    const originals=assetKind==='image' ? [

@@ -1,17 +1,22 @@
 {
   "version": 1,
-  "id": "20261221-positioning-v4",
-  "baseRevision": "e4f833a44784992fda72823f6f9a5c338dd68319",
+  "id": "20261221-asset-source-filter",
+  "baseRevision": "ddea5264f833e0e97d3365c8fb14b7f21e9a2794",
   "services": [
     "worker",
+    "scheduler",
+    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0075_content_asset_source_recent.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-asset-source-filter/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261221-asset-source-filter/preflight-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "Only Markdown validation, extraction and Admin guidance change. No schema or historical report updates."
+      "reason": "仅为有效资产的来源分页建立普通索引，不更新资产行，不回填历史来源。"
     }
   },
   "configuration": {
@@ -26,15 +31,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": true,
-    "tasks": true,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "Worker accepts the published v4 four-section format. Admin updates template instructions. Existing JSON fields and stored report reads are unchanged. API, Scheduler and H5 retain their images.",
-    "steps": "Verify the successful baseline, role images and published v4 template. Validate candidate configuration and runtime. Roll Worker then Admin. Retry the authorized test account task and verify succeeded, Markdown and structured fields via GET.",
-    "recovery": "Preserve reports and tasks. The previous parser rejects v4, so pause new positioning generation and coordinate a matching template revision before rolling back the Worker."
+    "mode": "maintenance",
+    "impact": "五个创建入口要求六种来源，旧客户端漏传或提交旧值会收到 400。旧 Worker 无法保留新链接来源。App 需同步切换。新增来源分页索引需在维护窗口建立索引，暂停四个数据库角色，H5 保持原版本。",
+    "steps": "负责人确认测试环境、准确候选、客户端和独立停写窗口。验证账本 0074 及索引未创建，排空四角色，锁内复查后执行 0075。沿用迁移锁和 SQL 时限，超时停止。验收索引、权限和零物理外键，按 Worker、Scheduler、API、Admin 恢复并检查入口。",
+    "recovery": "写库前失败按实际运行状态恢复原角色。迁移后保留索引，核对账本与各角色镜像，优先修复后向前发布。恢复旧版前需协调客户端，停止新写入并排空含新来源的任务，避免来源丢失。"
   },
   "smoke": "health"
 }

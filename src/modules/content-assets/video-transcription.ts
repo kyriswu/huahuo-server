@@ -7,7 +7,7 @@ import { enqueueIntent, event, newTaskMaxAttempts, videoPreparationKind } from '
 import type { ContentAssetResourceRef } from './content-asset-images.js';
 import { advanceContentCursor } from './content-cursor.js';
 
-export interface VideoTranscriptionInput { videoResourceId: string; title?: string; folderId?: string | null }
+export interface VideoTranscriptionInput { sourceKind: 'home_upload'; videoResourceId: string; title?: string; folderId?: string | null }
 
 export function videoAssetTitle(explicit: string | undefined, fileName: string) {
   if (explicit === undefined) return [...fileName.trim()].slice(0,240).join('').trim() || '视频转写';

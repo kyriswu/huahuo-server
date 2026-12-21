@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export interface AdminIdentity {
+  canReadClientLogs?: boolean;
   username: string;
   role: 'operator' | 'superadmin';
 }

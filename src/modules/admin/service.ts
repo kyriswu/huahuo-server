@@ -4,7 +4,7 @@ import { currentBusinessRole, FeishuLoginError, type FeishuIdentity, type Feishu
 import { constantEqual, hashPassword, mac, token, verifyPassword } from '../identity/crypto.js';
 import { DomainError, lock, rateLimit, transaction } from '../identity/store.js';
 import type { AdminUserList, AdminUserQuery } from './user-schemas.js';
-export interface AdminScope { readonly adminId:string;readonly sessionId:string;readonly role:BusinessRole;readonly username:string;readonly feishuSubject?:string; }
+export interface AdminScope { readonly adminId:string;readonly sessionId:string;readonly role:BusinessRole;readonly username:string;readonly feishuSubject?:string;readonly canReadClientLogs?:boolean; }
 export async function assertAdminSession(tx:pg.PoolClient,scope:AdminScope){
  const active=await tx.query(`SELECT s.id FROM admin_sessions s JOIN admin_users a ON a.id=s.admin_id WHERE s.id=$1 AND s.admin_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT a.disabled AND ((a.feishu_subject IS NULL AND a.role=$3) OR a.feishu_subject=$4) FOR SHARE OF s,a`,[scope.sessionId,scope.adminId,scope.role,scope.feishuSubject ?? null]);
  if(!active.rowCount)throw new DomainError(401,'ADMIN_UNAUTHORIZED');
@@ -21,7 +21,7 @@ export class AdminService {
   const normalized=username.trim().toLowerCase();
   // Separate transaction: bad passwords and unknown users consume the same budgets.
   await transaction(this.pool,async tx=>{await rateLimit(tx,'ip:'+mac(this.secret,ip),30,900,true);await rateLimit(tx,'user:'+mac(this.secret,normalized),5,900,true);});
-  const found=await this.pool.query<{id:string;password_hash:string;disabled:boolean;role:'operator'|'superadmin';username:string}>('SELECT * FROM admin_users WHERE username=$1',[normalized]);
+  const found=await this.pool.query<{id:string;password_hash:string;disabled:boolean;can_read_client_logs:boolean;role:'operator'|'superadmin';username:string}>('SELECT * FROM admin_users WHERE username=$1',[normalized]);
   const user=found.rows[0];const valid=await verifyPassword(password,user?.password_hash??await this.dummy);
   if(!user||!valid||user.disabled){await this.audit(null,'admin.login_failed',null,null,traceId);throw new DomainError(401,'ADMIN_UNAUTHORIZED');}
   return transaction(this.pool, async tx => {
@@ -35,33 +35,33 @@ export class AdminService {
   const subject = identity.tenantKey + '/' + identity.openId;
   const loginKey = 'feishu:' + createHash('sha256').update(subject).digest('hex');
   return transaction(this.pool, async tx => {
-   const result = await tx.query<{ id: string; username: string; role: AdminScope['role'] }>(`
+   const result = await tx.query<{ id: string; username: string; role: AdminScope['role']; can_read_client_logs?: boolean }>(`
     INSERT INTO admin_users(id,username,password_hash,role,feishu_subject,feishu_name)
     VALUES($1,$2,'!',$5,$3,$4)
     ON CONFLICT (feishu_subject) DO UPDATE SET feishu_name=EXCLUDED.feishu_name,role=EXCLUDED.role
-    WHERE NOT admin_users.disabled RETURNING id,feishu_name AS username,role`,
+    WHERE NOT admin_users.disabled RETURNING id,feishu_name AS username,role,can_read_client_logs`,
    [randomUUID(), loginKey, subject, identity.name, identity.roleKey]);
    const user = result.rows[0];
    if (!user) throw new DomainError(403, 'ADMIN_FORBIDDEN');
    return this.issueSession(tx, user, traceId, identity);
   });
  }
- private async issueSession(tx: pg.PoolClient, user: { id: string; username: string; role: AdminScope['role'] }, traceId: string, identity?: FeishuIdentity) {
+ private async issueSession(tx: pg.PoolClient, user: { id: string; username: string; role: AdminScope['role']; can_read_client_logs?: boolean }, traceId: string, identity?: FeishuIdentity) {
   const raw = token('admin_'), id = randomUUID();
   await tx.query(`INSERT INTO admin_sessions(id,admin_id,session_hash,expires_at) VALUES($1,$2,$3,now()+interval '8 hours')`,
    [id, user.id, mac(this.secret, raw)]);
   await this.audit(user.id, identity ? 'admin.login.feishu' : 'admin.login', id, identity ? JSON.stringify(identity) : null, traceId, tx);
-  return { cookie: raw, csrfToken: this.csrf(raw), admin: { adminId: user.id, username: user.username, role: user.role } };
+  return { cookie: raw, csrfToken: this.csrf(raw), admin: { adminId: user.id, username: user.username, role: user.role, ...(user.can_read_client_logs && { canReadClientLogs: true }) } };
  }
  async authenticate(raw: string | undefined, settings?: FeishuLoginConfig): Promise<AdminScope> {
   if (!raw || !/^admin_[A-Za-z0-9_-]{43}$/.test(raw)) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
-  const result = await this.pool.query<{ id: string; admin_id: string; role: BusinessRole; username: string; feishu_subject: string | null }>(`
-   SELECT s.id,s.admin_id,a.role,COALESCE(a.feishu_name,a.username) AS username,a.feishu_subject
+  const result = await this.pool.query<{ id: string; admin_id: string; role: BusinessRole; username: string; feishu_subject: string | null; can_read_client_logs: boolean }>(`
+   SELECT s.id,s.admin_id,a.role,COALESCE(a.feishu_name,a.username) AS username,a.feishu_subject,a.can_read_client_logs
    FROM admin_sessions s JOIN admin_users a ON a.id=s.admin_id
    WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT a.disabled`, [mac(this.secret, raw)]);
   const user = result.rows[0];
   if (!user) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
-  const scope = { adminId: user.admin_id, sessionId: user.id, role: user.role, username: user.username };
+  const scope = { adminId: user.admin_id, sessionId: user.id, role: user.role, username: user.username, canReadClientLogs: user.can_read_client_logs };
   if (!user.feishu_subject) {
    if (settings) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
    return scope;
