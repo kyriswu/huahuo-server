@@ -5,7 +5,6 @@ const dedicated = new Map([
   ['workflows', [
     'tests/integration/document-extraction.test.ts',
     'tests/integration/knowledge-base.test.ts',
-    'tests/integration/task-invariants.test.ts',
     'tests/integration/voiceprint-app.test.ts',
     'tests/integration/task-delivery-repair.test.ts',
     'tests/integration/task-reservations.test.ts',
