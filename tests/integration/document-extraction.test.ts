@@ -88,6 +88,7 @@ let deliverCallback:((url:string,jobId:string,result:ExtractionResponse)=>Promis
 let onGet:(()=>Promise<void>)|undefined;
 let beforeAsyncReply:(()=>Promise<void>)|undefined;
 let replyJobId:string|undefined;
+let submissionClock:number|undefined;
 let expectedDocumentFileName = 'source.pdf';
 let expectedDocumentBytes = pdf;
 let extractedFixtureText: string | undefined;
@@ -125,10 +126,20 @@ const server=createServer((req,res)=>{void(async()=>{
   res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({text}));return;
  }
  if(req.url?.startsWith('/source.')){sourceReads++;res.writeHead(200,{'content-type':'application/pdf'});res.end(pdf);return;}
- const jobMatch=/^\/jobs\/([A-Za-z0-9_-]+)(?:\/(result|ack))?$/.exec(req.url??'');
- if(jobMatch){
+ const url=new URL(req.url??'/', 'http://fixture');
+ const jobMatch=/^\/jobs\/([A-Za-z0-9_-]+)(?:\/(result|ack))?$/.exec(url.pathname);
+ const submitBy=url.searchParams.get('submit_before');
+ const identifiedId=req.method==='PUT'&&jobMatch&&submitBy?jobMatch[1]:undefined;
+ if(jobMatch&&!identifiedId){
   if(req.method==='GET')getCount++;
-  const job=remoteJobs.get(jobMatch[1]!);if(!job){res.writeHead(404);res.end('{}');return;}
+  const job=remoteJobs.get(jobMatch[1]!);if(!job){
+   if(submitBy){
+    const expired=Number(submitBy)<=(submissionClock??Date.now());
+    res.writeHead(expired?410:404,{'content-type':'application/json'});
+    res.end(JSON.stringify({job_id:jobMatch[1],state:expired?'submission_expired':'missing'}));return;
+   }
+   res.writeHead(404);res.end('{}');return;
+  }
   if(req.method==='DELETE'){deleteCount++;job.cancelled=true;if(scenario==='cancel-error'){scenario='success';res.writeHead(503);res.end('{}');return;}}
   await onGet?.();
   if(failGet&&req.method==='GET'){failGet=false;res.writeHead(503);res.end('{}');return;}
@@ -145,7 +156,7 @@ const server=createServer((req,res)=>{void(async()=>{
   }
   res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({job_id:jobMatch[1],state,result_state:job.consumed?'consumed':state==='running'?'pending':'available'}));return;
  }
- if(req.method==='POST'&&['/extract','/extract-async'].includes(req.url??'')){
+ if(identifiedId||req.method==='POST'&&['/extract','/extract-async'].includes(req.url??'')){
   postCount++;const parts:Buffer[]=[];for await(const b of req)parts.push(Buffer.from(b));
   let contexts:(FileContext|null)[],callbackUrl:string;
   let recognized:string|undefined;
@@ -178,7 +189,10 @@ const server=createServer((req,res)=>{void(async()=>{
   if (expectedDocumentFileName && /\.(pdf|pptx)$/iu.test(expectedDocumentFileName))
    body.results[0]!.metadata={pages:{total_count:350,returned_count:350}};
   if(scenario==='blank-file')body.results[0]!.content='';
-  if(scenario==='unknown-post'){res.writeHead(503);res.end('{}');return;}
+  if(scenario==='unknown-post'){
+   if(identifiedId){res.destroy();return;}
+   res.writeHead(503);res.end('{}');return;
+  }
   if(['failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(scenario)){
    const failed=scenario==='failed-docling-file'
     ? {input_index:0,error:'ValueError',message:'Document conversion did not complete'}
@@ -189,9 +203,12 @@ const server=createServer((req,res)=>{void(async()=>{
     : {index:0,error:'temporary file failure'};
    scenario='success';body={summary:{inputs:1,results:0,errors:1},results:[],errors:[failed]};
   }
-  if(req.url==='/extract-async'){
-   const id=randomUUID();expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
-   if(scenario==='accepted-without-reply'){res.writeHead(503);res.end('{}');return;}
+  if(identifiedId||req.url==='/extract-async'){
+   const id=identifiedId??randomUUID();expect(new URL(callbackUrl).origin).toBe('http://api.internal.test');expect(new URL(callbackUrl).pathname).toMatch(/^\/internal\/v1\/document-parser\/callbacks\//);remoteJobs.set(id,{response:body,cancelled:false,callbackUrl});
+   if(scenario==='accepted-without-reply'){
+    if(identifiedId){res.destroy();return;}
+    res.writeHead(503);res.end('{}');return;
+   }
    await beforeAsyncReply?.();if(autoCallback)await deliverCallback!(callbackUrl,id,body);res.writeHead(202);res.end(JSON.stringify({job_id:replyJobId??id}));return;
   }
   res.writeHead(200);res.end(JSON.stringify(body));return;
@@ -206,7 +223,7 @@ async function setup(mode:'sync'|'async',state:Scenario='success',realKeyword=fa
  expectedDocumentFileName='source.pdf';
  expectedDocumentBytes=pdf;
  extractedFixtureText=undefined;
- scenario=state;autoCallback=['success','failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(state);getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
+ scenario=state;autoCallback=['success','failed-file','failed-docling-file','failed-office-file','rejected-file'].includes(state);getCount=0;postCount=0;sourceReads=0;deleteCount=0;failGet=state==='get-error';hold=state==='pending'||state==='cancel-error';onGet=undefined;beforeAsyncReply=undefined;replyJobId=undefined;submissionClock=undefined;requests.splice(0);errors.splice(0);remoteJobs.clear();
  const prefix='extract_'+randomUUID().replaceAll('-','');
  const env={...testJwtEnv,APP_ENV:'test',LOG_LEVEL:'silent',APP_PUBLIC_BASE_URL:'http://api.test',API_SERVICE_BASE_URL:'http://api.internal.test',ADMIN_PUBLIC_BASE_URL:'http://admin.test',APP_TOKEN_SECRET:'a'.repeat(48),ADMIN_SESSION_SECRET:'b'.repeat(48),REDIS_CACHE_URL:process.env.REDIS_CACHE_URL,REDIS_QUEUE_URL:redisUrl,REDIS_KEY_PREFIX:prefix,
   RAG_PROVIDER_MODE:'mock',ALLOW_MOCK_PROVIDERS:'true',RAG_SOURCE_ALLOWED_HOSTS:'127.0.0.1,fixture-assets.oss-cn-beijing.aliyuncs.com',STORAGE_DRIVER:'local',STORAGE_LOCAL_ROOT:join(directory,prefix),ASSET_GRAPH_REVIEW_PROVIDER:'deepseek',...extra,
@@ -1999,10 +2016,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(url.origin!==firstOrigin&&url.origin!==secondOrigin)return fetchLocal(input,init);
    if(url.pathname==='/ready')return new Response(null,{status:ready.has(url.origin)?200:503});
    const jobId=/^\/jobs\/([^/]+)/u.exec(url.pathname)?.[1];
-   if(jobId)expect(owners.get(jobId)).toBe(url.origin);
+   if(jobId&&init?.method!=='PUT')expect(owners.get(jobId)).toBe(url.origin);
    access.push({path:url.pathname,method:init?.method,origin:url.origin});
    const response=await fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
-   if(url.pathname==='/extract-async'&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
+   if((url.pathname==='/extract-async'||init?.method==='PUT')&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
    return response;
   });
   try{
@@ -2120,10 +2137,10 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    if(!origins.includes(url.origin))return fetchLocal(input,init);
    if(url.pathname==='/ready')return new Response(null,{status:ready.has(url.origin)?200:503});
    const jobId=/^\/jobs\/([^/]+)/u.exec(url.pathname)?.[1];
-   if(jobId)expect(owners.get(jobId)).toBe(url.origin);
+   if(jobId&&init?.method!=='PUT')expect(owners.get(jobId)).toBe(url.origin);
    access.push({path:url.pathname,method:init?.method,origin:url.origin});
    const response=await fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
-   if(url.pathname==='/extract-async'&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
+   if((url.pathname==='/extract-async'||init?.method==='PUT')&&response.status===202)owners.set((await response.clone().json()).job_id,url.origin);
    return response;
   });
   try{
@@ -2535,6 +2552,85 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await redis.zcard(s.nodePrefix+':active')).toBe(1);
   }finally{await s.close();}
  });
+ it.each(['accepted','missing','cancelled'] as const)('reconciles an identified ACK submission after a lost reply (%s)',async outcome=>{
+  const origin='http://docling-cpu.ns-applications.svc.cluster.local:8000';
+  const elastic='http://docling-cpu-elastic.ns-applications.svc.cluster.local:8000';
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(url.origin===elastic)return new Response(null,{status:503});
+   if(url.origin!==origin)return fetchLocal(input,init);
+   if(url.pathname==='/ready')return new Response(null,{status:200});
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  const s=await setup('async',outcome==='accepted'?'accepted-without-reply':'unknown-post',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origin+','+elastic,
+   PROCESSING_NODE_DOCUMENT_ACK_IDLE_SECONDS:'1',
+  });
+  const readObject=localArtifactReader(s);
+  const schedulerPool=poolFor(loadConfig('scheduler',{APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_SCHEDULER_URL,
+   REDIS_CACHE_URL:s.workerConfig.redisCacheUrl,REDIS_QUEUE_URL:s.workerConfig.redisQueueUrl}));
+  try{
+   let clock=Date.now();
+   const cloud={describe:async()=>({state:'active' as const,desiredSize:1 as const,totalNodes:1}),
+    setDesiredSize:vi.fn(async()=>undefined)};
+   const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,{documentAckNodePool:cloud,ackNow:()=>clock}).document!;
+   const store=new DocumentAckNodePoolStore(s.workerPool,s.workerConfig.processingNodes.documentAck!);
+   const {jobId}=await ownedAckCsv(s)();
+   await s.runDue(jobId);
+   await coordinator.collect();
+   await s.runDue(jobId);
+   const task=await s.task(jobId),intent=decodeDocumentReference(task.external_reference)!;
+   expect(task).toMatchObject({state:'waiting_external',external_state:'unknown'});
+   expect(intent).toMatchObject({phase:'intent',jobId:expect.any(String),submitBy:expect.any(Number)});
+   const receipt=(await root.query('SELECT id,job_id,deadline_at,consumed FROM document_parse_callbacks WHERE request_id=$1',[intent.requestId])).rows[0];
+   expect(receipt).toMatchObject({id:intent.jobId,job_id:intent.jobId,consumed:false});
+   expect(receipt.deadline_at.getTime()-intent.submitBy!).toBeGreaterThan(2_000_000);
+   expect(intent.submitBy!-Date.now()).toBeGreaterThan(100_000);
+   expect(await store.counts()).toMatchObject({active:1});
+   expect(postCount).toBe(1);
+   // Verify Scheduler can redispatch even if the Worker loses its queued wakeup.
+   await root.query("UPDATE task_outbox SET status='superseded' WHERE task_id=$1 AND status='pending'",[jobId]);
+   const scheduler=createTaskScheduler(schedulerPool,{publish:async()=>undefined});
+   await scheduler.recover();
+   expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'",[jobId])).rowCount).toBe(1);
+   await s.runDue(jobId);
+   if(outcome==='accepted'){
+    expect(decodeDocumentReference((await s.task(jobId)).external_reference)).toMatchObject({phase:'job',jobId:intent.jobId});
+    await s.runDue(jobId);
+    expect(await s.task(jobId)).toMatchObject({state:'succeeded'});
+    expect(postCount).toBe(1);
+   }else{
+    expect(await s.task(jobId)).toMatchObject({state:'waiting_external',external_state:'unknown'});
+    expect(await pendingDelay(jobId)).toBe(10_000);
+    expect((await s.task(jobId)).attempt_no-(await s.task(jobId)).resume_count).toBe(task.attempt_no-task.resume_count);
+    expect(await store.counts()).toMatchObject({active:1});
+    if(outcome==='cancelled')await new TaskService(s.apiPool,s.apiConfig.appTokenSecret!).mutate(s.scope,jobId,'cancel',randomUUID(),{});
+    submissionClock=intent.submitBy!+1;
+    await s.runDue(jobId);
+    expect(await s.task(jobId)).toMatchObject(outcome==='cancelled'?{state:'cancelled',external_state:'none'}:
+     {state:'retry_scheduled',external_state:'none',error_code:'DOCUMENT_EXTRACTION_SUBMISSION_TIMEOUT'});
+    expect(await store.counts()).toMatchObject({active:0});
+    expect(postCount).toBe(1);
+    if(outcome==='missing'){
+     scenario='success';autoCallback=true;submissionClock=undefined;
+     await s.runDue(jobId);
+     expect(await s.task(jobId)).toMatchObject({state:'succeeded'});
+     expect(postCount).toBe(2);
+     expect([...remoteJobs.keys()]).not.toContain(intent.jobId);
+    }
+   }
+   expect((await root.query('SELECT settled FROM processing_node_assignments WHERE request_id=$1',[intent.requestId])).rows).toEqual([{settled:true}]);
+   expect(await store.counts()).toEqual({active:0,queued:0});
+   await coordinator.collect();clock+=1100;await coordinator.collect();
+   expect(cloud.setDesiredSize).toHaveBeenCalledWith(0,undefined);
+   expect(errors).toEqual([]);
+  }finally{readObject.mockRestore();routing.mockRestore();await s.close();await schedulerPool.end();}
+ },20_000);
  it('uses the other parser slot while one submission has no job ID',async()=>{
   const s=await setup('async','accepted-without-reply');
   try{

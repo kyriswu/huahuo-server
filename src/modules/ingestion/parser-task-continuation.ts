@@ -4,7 +4,7 @@ import type { TaskEngine } from '../tasks/engine.js';
 import { extractOriginalKind, fileDocumentParseKind, type TaskRow } from '../tasks/model.js';
 import { chatAttachmentKind, chatKind } from '../chat/model.js';
 import type { ManagedDocumentExtractor } from './document-extraction.js';
-import { decodeDocumentReference, type DocumentParseState } from './document-reference.js';
+import { decodeDocumentReference, identifiedParserIntent, type DocumentParseState } from './document-reference.js';
 
 const parserTaskKinds = ['rag.document-ingest', 'text.ingest', extractOriginalKind, fileDocumentParseKind, chatKind, chatAttachmentKind];
 export const usesParserCallbacks = (kind: string) => parserTaskKinds.includes(kind);
@@ -29,16 +29,22 @@ export function sharedReceiptRecoveryExhausted(task:TaskRow,state:DocumentParseS
   return state.receiptAttempt!==undefined&&task.attempt_no-state.receiptAttempt>=task.max_attempts;
 }
 
-// A POST with no job ID can only receive a callback or be closed at its deadline.
-export const expiredParserIntentSql = `${parserKindSql}
+// Identified submissions can be queried immediately. Legacy POSTs still require a callback or deadline.
+export const recoverableParserIntentSql = `${parserKindSql}
   AND t.external_state='unknown' AND t.external_reference LIKE 'xberg-intent:%'
   AND EXISTS (SELECT 1 FROM document_parse_callbacks c WHERE c.task_id=t.id
-    AND NOT c.consumed AND c.deadline_at<=now())`;
+    AND NOT c.consumed AND (c.job_id=c.id::text OR c.deadline_at<=now()))`;
 
-export const hasBoundParserWork = (reference: string | null | undefined) => /^xberg-(?:bound|job|cancelling):/u.test(reference ?? '');
+export const hasBoundParserWork = (reference: string | null | undefined) => /^xberg-(?:bound|job|cancelling):/u.test(reference ?? '') ||
+  Boolean(reference?.startsWith('xberg-intent:') && parserRequestId(reference));
 
 export function parserRequestId(reference: unknown): string | undefined {
   if (typeof reference !== 'string') return;
+  if(reference.startsWith('xberg-intent:')){
+    try{const state=decodeDocumentReference(reference);if(identifiedParserIntent(state))return state.requestId;}
+    catch{return;}
+    return;
+  }
   const match = /^xberg-(?:bound|job|cancelling):([A-Za-z0-9_-]+)$/.exec(reference);
   try {
     const id = match ? JSON.parse(Buffer.from(match[1]!, 'base64url').toString()).requestId : undefined;
@@ -50,7 +56,7 @@ export function deferParserAttempt(engine: TaskEngine, attempt: Attempt, delayMs
   return engine.defer(attempt, delayMs, async (tx, task) => {
     const requestId = parserRequestId(task.external_reference);
     // A cancelled attempt may hand off a durable parser receipt, but cannot
-    // clear cancellation or hand off an unconfirmed POST intent.
+    // clear cancellation or hand off a legacy POST with no queryable identity.
     const cancelling = task.state === 'cancel_requested' && task.version > attempt.version &&
       Boolean(task.cancel_requested_at && requestId) && usesParserCallbacks(task.kind);
     if (!cancelling && (task.state !== 'running' || task.version !== attempt.version)) return;

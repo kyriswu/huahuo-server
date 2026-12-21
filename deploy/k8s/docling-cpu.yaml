@@ -48,7 +48,7 @@ spec:
           emptyDir: {}
       containers:
         - name: docling
-          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:33ae822d6939539421ef565814782e996c9dd20fc53213b9cbb3c482be2051f6
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:7b46d6ea62a6b1c7aa06cf20cb853bb93df5a71409a4b6dea81d80129fa6d7a7
           command: ["python", "-c"]
           args:
             - |
