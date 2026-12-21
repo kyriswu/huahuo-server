@@ -1,9 +1,10 @@
 {
   "version": 1,
-  "id": "20261221-document-ack-remove-query",
-  "baseRevision": "5f70d9e7aee694d24eb5b9bb1c2cba7e26436599",
+  "id": "20261221-app-config-stable-links",
+  "baseRevision": "01bfb6eea19199d148d8a6a909e8a96eed66fb24",
   "services": [
-    "worker"
+    "api-server",
+    "admin"
   ],
   "database": {
     "migrations": [],
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "修正 ACK RemoveNodePoolNodes 的请求序列化。按官方 SDK 在查询参数中发送 JSON 实例 ID 列表及排水、释放参数。沿用已发布的节点分配、部分缩容意图和数据库迁移。",
-    "steps": "以已实装的独立缩容版本为基准，完成现有 CI 后仅滚动 Worker。用真实文档和单节点持续不可达场景复验指定实例释放、补充扩容及最终归零。",
-    "recovery": "云端拒绝写入时保留任务分配，已有移除意图按成员回读收敛。保留已应用数据库迁移、Docling 镜像与其他角色。"
+    "impact": "App 内容配置的公开和登录后读取均使用已有固定文件地址。持有链接者可匿名读取当前发布快照引用的托管文件，配置本身权限不变。管理后台展示长期地址和私有 OSS 原地址。无数据库、对象存储权限、环境变量或任务变化。",
+    "steps": "按顺序滚动 API 和 Admin，复用既有配置和私有 OSS。健康检查后验证登录保护和已发布文件匿名 302 跳转。Worker、Scheduler、H5 不变。",
+    "recovery": "出现异常时暂停后续滚动，核对服务版本、配置快照和跳转响应。必要时恢复 API 和 Admin 的上一成功镜像并向前修复。无数据回退，原签名链接按各自有效期过期。"
   },
   "smoke": "health"
 }
