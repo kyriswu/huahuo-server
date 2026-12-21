@@ -92,6 +92,11 @@ function readConfig(env) {
   const instanceId = env.TEST_ACK_BUILDER_INSTANCE_ID;
   const commandId = env.TEST_ACK_RELEASE_COMMAND_ID;
   const sha = env.TEST_RELEASE_SHA;
+  let control;
+  if (env.GITHUB_ACTIONS === 'true') {
+    if (!SHA.test(env.GITHUB_SHA ?? '') || !/^[1-9][0-9]{0,15}$/.test(env.GITHUB_RUN_ID ?? '')) fail('TEST_ACK_TARGET_INVALID');
+    control = { sha: env.GITHUB_SHA, run: env.GITHUB_RUN_ID };
+  }
   if (instanceId !== 'i-2zeaydxol26pp3dxg1ak' || !/^c-[A-Za-z0-9]{5,80}$/.test(commandId ?? '')) fail('TEST_ACK_TARGET_INVALID');
   if (!SHA.test(sha ?? '')) fail('TEST_ACK_SHA_INVALID');
   const approval = env.TEST_MAINTENANCE_RUN;
@@ -108,7 +113,8 @@ function readConfig(env) {
   const securityToken = env.ALIBABA_CLOUD_SECURITY_TOKEN;
   if (!/^STS\.[A-Za-z0-9._-]{1,240}$/.test(accessKeyId ?? '') || !/^[\x21-\x7e]+$/.test(accessKeySecret ?? '')
     || !/^[\x21-\x7e]+$/.test(securityToken ?? '')) fail('TEST_ACK_STS_REQUIRED');
-  return { instanceId, commandId, sha, approval, maintenanceTarget: maintenanceTarget ? Number(maintenanceTarget) : undefined,
+  if (approval && control && approval !== control.run) fail('TEST_ACK_MAINTENANCE_INVALID');
+  return { instanceId, commandId, sha, approval, control, maintenanceTarget: maintenanceTarget ? Number(maintenanceTarget) : undefined,
     accessKeyId, accessKeySecret, securityToken };
 }
 
@@ -162,7 +168,7 @@ function readQueueDiagnostics(previousQueueCode, queueBaseline, errorCode) {
   return { previousQueueCode, queueBaseline };
 }
 
-function readServerFailure(receipt, sha) {
+function readServerFailure(receipt, sha, boundToRun) {
   const { version, status, sha: revision, stage, check, reason, job, database, deployments, lastApplied, failedVersion,
     previousQueueCode, queueBaseline, ...rest } = receipt;
   if (version !== 1 || status !== 'failed' || revision !== sha || Object.keys(rest).length ||
@@ -185,6 +191,8 @@ function readServerFailure(receipt, sha) {
   error.progress = readReleaseProgress({ database, deployments, lastApplied, failedVersion }, 'TEST_ACK_REMOTE_FAILED')
     ?? (['setup', 'registry', 'source', 'credentials', 'baseline', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
       ? { database: 'not-started', deployments: 'not-started' } : undefined);
+  if (boundToRun && ['source', 'credentials', 'gateway-preflight', 'build', 'h5-preflight'].includes(stage)
+    && error.progress?.database === 'not-started' && error.progress?.deployments === 'not-started') error.beforeEnvironmentWrite = true;
   throw error;
 }
 
@@ -204,7 +212,7 @@ function readDeployment(deployment, lane, failureCode) {
   return { startedAt, finishedAt, services, ...(timings && { timings }) };
 }
 
-function readSuccess(item, sha, lane, maintenanceTarget) {
+function readSuccess(item, sha, lane, maintenanceTarget, control) {
   const succeeded = item.InvocationStatus === 'Success' && item.ExitCode === 0 && !item.ErrorCode;
   const failureCode = succeeded ? 'TEST_ACK_OUTPUT_INVALID' : 'TEST_ACK_REMOTE_FAILED';
   if (!succeeded && !(item.InvocationStatus === 'Failed' && Number.isSafeInteger(item.ExitCode) && item.ExitCode !== 0)) {
@@ -214,8 +222,14 @@ function readSuccess(item, sha, lane, maintenanceTarget) {
   let parsed;
   try { parsed = JSON.parse(item.Output); } catch { fail(failureCode); }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(failureCode);
+  const boundToRun = control && parsed.controlSha === control.sha && parsed.runId === control.run;
+  if (control && (succeeded || parsed.controlSha !== undefined || parsed.runId !== undefined)) {
+    if (!boundToRun) fail('TEST_ACK_RESULT_MISMATCH');
+    delete parsed.controlSha;
+    delete parsed.runId;
+  }
   if (!succeeded && (lane !== 'voiceprint' || ['setup', 'registry', 'source', 'credentials'].includes(parsed.stage))) {
-    readServerFailure(parsed, sha);
+    readServerFailure(parsed, sha, boundToRun);
   }
   const { reason, previousBuildSha, previousBuildReason, database, deployments, lastApplied, deployment, previousQueueCode, ...marker } = parsed;
   if (previousQueueCode !== undefined && (lane === 'voiceprint' || maintenanceTarget !== 52)) fail(failureCode);
@@ -231,6 +245,7 @@ function readSuccess(item, sha, lane, maintenanceTarget) {
       database !== undefined || deployments !== undefined || lastApplied !== undefined || deployment !== undefined ||
       !(marker.digest === null || (typeof marker.digest === 'string' && DIGEST.test(marker.digest)))) fail(failureCode);
     const error = new VerificationError('TEST_ACK_VOICEPRINT_' + marker.stage.toUpperCase());
+    if (boundToRun && ['build', 'authorization', 'preflight'].includes(marker.stage)) error.beforeEnvironmentWrite = true;
     if (marker.digest) error.digest = marker.digest;
     if (reason) error.buildReason = reason;
     if (previousBuildReason) Object.assign(error, { previousBuildSha, previousBuildReason });
@@ -276,7 +291,7 @@ export function releaseFailureTitle(error) {
   return error instanceof VerificationError && error.buildReason ? `${label}（${error.buildReason}）` : label;
 }
 
-export async function releaseAckImage(env = process.env, { call, now = () => performance.now(), wait = delay } = {}) {
+export async function releaseAckImage(env = process.env, { call, now = () => performance.now(), wait = delay, onSubmitted } = {}) {
   const config = readConfig(env);
   call ??= createEcsClient(config);
   const deadline = now() + TOTAL_TIMEOUT_MS;
@@ -295,12 +310,14 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
   let submitted;
   try {
+    const run = config.control?.run ?? config.approval;
     submitted = await request('InvokeCommand', { CommandId: config.commandId, 'InstanceId.1': config.instanceId,
-      Parameters: JSON.stringify({ sha: config.approval ? `${config.sha}.${config.approval}` : config.sha }),
-      RepeatMode: 'Once', ClientToken: randomUUID() });
+      Parameters: JSON.stringify({ sha: run ? `${config.sha}.${run}` : config.sha }),
+      RepeatMode: 'Once', ClientToken: config.control ? `ack-${run}-${config.sha}` : randomUUID() });
   } catch { fail('TEST_ACK_SUBMISSION_UNKNOWN'); }
   const invokeId = submitted?.InvokeId;
   if (typeof invokeId !== 'string' || !/^t-[A-Za-z0-9]{5,80}$/.test(invokeId)) fail('TEST_ACK_SUBMISSION_UNKNOWN');
+  onSubmitted?.(invokeId);
 
   let readFailures = 0;
   try {
@@ -318,7 +335,7 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
       }
       if (remaining() <= 0) break;
       if (item && !['Pending', 'Running', 'Stopping'].includes(item.InvocationStatus)) {
-        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, config.maintenanceTarget);
+        return readSuccess(item, config.sha, env.TEST_RELEASE_LANE, config.maintenanceTarget, config.control);
       }
       await wait(Math.min(POLL_INTERVAL_MS, remaining()));
     }
@@ -331,7 +348,8 @@ export async function releaseAckImage(env = process.env, { call, now = () => per
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment, previousQueueCode } = await releaseAckImage();
+    const { sha, digest, previousBuildSha, previousBuildReason, progress, deployment, previousQueueCode } = await releaseAckImage(process.env,
+      { onSubmitted: id => console.log('Node01 云助手调用', id) });
     if (previousBuildReason) console.log('Previous failed build:', previousBuildSha, previousBuildReason);
     if (previousQueueCode) console.log('Previous queue migration:', previousQueueCode);
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
@@ -349,7 +367,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       + (previousBuildReason ? `- Previous failed build step for \`${previousBuildSha}\`: \`${previousBuildReason}\`\n` : ''));
     if (process.env.GITHUB_OUTPUT) {
       const published = deployment ? `deployment_details=${deployment.startedAt}:${deployment.finishedAt}:${deployment.services.join(',')}\n` : '';
-      await appendFile(process.env.GITHUB_OUTPUT, `release_status=deployed\n${published}`);
+      await appendFile(process.env.GITHUB_OUTPUT, `release_status=deployed\nimage_digest=${digest}\n${published}`);
     }
     console.log(JSON.stringify({ status: 'deployed', sha, digest }));
   } catch (error) {
@@ -365,7 +383,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (known.previousQueueCode) console.error('Previous queue migration:', known.previousQueueCode);
     if (known.queueBaseline) console.error('Queue maintenance baseline:', JSON.stringify(known.queueBaseline));
     process.exitCode = 1;
-    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `failure_title=${title}\n`);
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT,
+      `failure_title=${title}\nbefore_environment_write=${known.beforeEnvironmentWrite === true}\n`);
     if (process.env.GITHUB_STEP_SUMMARY) {
       const diagnostic = [code, ...details].map(value => `\`${value}\``).join(' / ');
       const status = UNCONFIRMED_RESULT.has(code) ? '发布结果待核实，请先核对原命令执行记录'

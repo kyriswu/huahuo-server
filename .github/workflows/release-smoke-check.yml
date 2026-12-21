@@ -82,10 +82,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
-        if: needs.scope.outputs.mode == 'release'
+        if: needs.scope.outputs.mode == 'release' || needs.scope.outputs.mode == 'full'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
+          bash -n deploy/k8s/run-reviewed-control.sh
           python3 -B -m unittest discover -s deploy/k8s -p 'test_*.py'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: needs.scope.outputs.mode == 'full'
@@ -134,25 +135,12 @@ jobs:
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
-      - name: Verify H5 release controls
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -m unittest discover -s deploy/k8s -p 'test_h5_release.py'
-          bash -n deploy/k8s/verify-from-ecs.sh
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
         run: pnpm test
       - name: Test the Node01 voiceprint release locally
         if: needs.scope.outputs.mode == 'full'
         run: python3 -B deploy/k8s/voiceprint/test_release.py
-      - name: Test the shared Node01 build and rollout locally
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -B deploy/k8s/test_build_and_push.py
-          python3 -B deploy/k8s/test_verify_candidate.py
-          python3 -B deploy/k8s/test_release_state.py
-          python3 -B deploy/k8s/test_selective_release_entry.py
-          python3 -B deploy/k8s/test_manticore_release.py
 
   integration:
     name: PostgreSQL and Redis integration

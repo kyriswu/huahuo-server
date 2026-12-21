@@ -13,6 +13,9 @@ approval=
 if [[ "$1" != "$sha" ]]; then
   [[ "${2:-}" == --rollout ]] || exit 2
   approval=${1#*.}
+  if [[ "${HUAHUO_TEST_CONTROL_RUN:-}" != "$approval" ]]; then
+    exec bash "$(dirname -- "${BASH_SOURCE[0]}")/run-reviewed-control.sh" "$@"
+  fi
 fi
 digest=
 result=passed
@@ -150,6 +153,12 @@ stage=source
 
 if [[ "$rollout" == --rollout ]]; then
   scope=$(python3 -I "$control_dir/test-release-scope.py" "$source_dir" "$sha")
+  if [[ -n "${HUAHUO_TEST_CONTROL_LANE:-}" && "$scope" != "$HUAHUO_TEST_CONTROL_LANE" ]]; then
+    # A voiceprint merge may also carry an older unshipped Server plan. The
+    # protected job selected it from the cumulative diff; prepare checks the live base again.
+    [[ "$scope" == voiceprint && "$HUAHUO_TEST_CONTROL_LANE" == server && -z "$approval" ]] || exit 1
+    scope=server
+  fi
   case "$scope" in
     voiceprint)
       # This script and the voiceprint entry point came from the same protected main archive.
@@ -205,12 +214,16 @@ deployment_matches() {
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
-authenticated_smoke() {
+require_smoke_account() {
   if [[ ! -f "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" || ! -r "$HUAHUO_TEST_ACK_SMOKE_ENV" || ! -s "$HUAHUO_TEST_ACK_SMOKE_ENV" ]]; then
     smoke_reason=SMOKE_ACCOUNT_CONFIG_REQUIRED
     printf '%s\n' 'Authenticated smoke requires a readable account configuration.' >&2
     return 1
   fi
+}
+
+authenticated_smoke() {
+  require_smoke_account || return 1
   # Both immutable Server images contain the reviewed smoke script. The protected
   # deploy/k8s archive need not contain or mount repository files outside it.
   if ! docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -275,7 +288,7 @@ if [[ -n "$rollout" ]]; then
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
   smoke_mode=$(jq -er '.smoke' <<<"$prepared_state")
-  if [[ -z "$approval" && ( "$smoke_mode" == authenticated || -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
+  if [[ "$smoke_mode" == authenticated || ( -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
     run_authenticated_smoke=true
   fi
   if [[ "$with_h5" == true && -z "$approval" ]]; then
@@ -302,6 +315,10 @@ if [[ -n "$rollout" ]]; then
   stage=setup
   db_target
   stage=gateway-preflight
+  if [[ "$resume_queue_maintenance" == true && "$run_authenticated_smoke" == true ]]; then
+    # The old API is already stopped. Require the account now and exercise it when the candidate is ready.
+    require_smoke_account
+  fi
   if [[ "$resume_queue_maintenance" == false ]]; then
     gateway_smoke
     if [[ "$run_authenticated_smoke" == true ]]; then
@@ -314,6 +331,13 @@ if [[ -n "$rollout" ]]; then
   if [[ "$last_release" == "$legacy_pending" ]]; then
     stage=record
     mv -- "$legacy_pending" "$state_dir/last-release.json"
+  elif [[ "$sha" == "$deployed_sha" && -z "$approval" ]]; then
+    # The live role digests and the required gateway checks just passed.
+    # Never rebuild or replay SQL to recover a missing Actions receipt.
+    digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$last_release")
+    result=deployed
+    release_progress verified
+    exit 0
   fi
   h5_reserve=0
   if [[ "$update_h5" == true ]]; then h5_reserve=360; fi
@@ -432,8 +456,10 @@ if [[ "$bootstrap" == true || -n "$rollout" ]]; then
     deployment_details=null
   fi
   release_record=$(mktemp "$state_dir/release.$sha.XXXXXX")
-  jq -c --arg run "$approval" --argjson deployment "$deployment_details" '
+  jq -c --arg run "$approval" --arg control "${HUAHUO_TEST_CONTROL_SHA:-}" --arg run_id "${HUAHUO_TEST_CONTROL_RUN:-}" \
+    --argjson deployment "$deployment_details" '
     if $deployment == null then . else . + {deployment:$deployment} end
+    | if $control=="" then . else . + {controlSha:$control,runId:$run_id} end
     | if $run=="" then . else . + {maintenanceRun:$run} end' \
     <<<"$release_record_json" >"$release_record"
   mv -- "$release_record" "$state_dir/$record_name"

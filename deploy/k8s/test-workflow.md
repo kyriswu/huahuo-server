@@ -10,6 +10,8 @@
 
 发布失败时，Actions 摘要记录失败阶段、已识别的原因及可用的 Job 名和云助手执行 ID。飞书卡片的失败阶段显示同一句简短原因，例如「Worker 配置验收失败（ACK 节点可调度 CPU 不足）」。进一步排查可用执行 ID 对应到 Node01 的私有日志。
 
+候选检查从 GitHub 的 `test` 环境部署记录定位宿主回执，分别取得 Server 和独立声纹的业务 SHA。环境记录本身的 Git SHA 属于 `main` 控制流程。第一次读取旧记录时会向前追溯。后续部署在受保护任务中携带另一项服务已验收的 SHA，纯文档运行记录引用当时最新的环境部署 ID。该 ID 变化就重新核对。缺少可信基准时停止，并保留已有记录。公网验收任务只读 GitHub 回执和公网入口。
+
 部署回执记录实际更新的服务和部署起止时间。回执中的部署起止时间从候选配置验收开始，到集群镜像核对完成为止。常规 Server 发布的 Actions 摘要额外记录实际构建推送、候选配置与依赖预检、迁移、数据库与运行时验收、后端切换、入口与 H5 检查各阶段的秒数；各段以实际控制脚本时间为准。未取得计时回执时保留原部署结果。Actions 验证公网入口后报告发布成功。通知通过候选的完整 SHA 关联同一 `test` 提交的成功 push CI。读取 Node01 回执遇到暂时故障时，Actions 只重查同一条命令。持续失联时，用摘要里的执行 ID 核实现场后再决定是否恢复。
 
 启用飞书实时进度时，Actions 更新发布条件、权限预检和公开入口验收。常规 Server 和 Voiceprint 发布的 K8S 阶段由 Node01 报告构建、迁移、正在更新的服务，并通过现有 Auth 更新同一张卡片。只有公网检查通过才由 Actions 发布成功终态。通知不可用时继续执行发布并由 Actions 收口。
@@ -20,7 +22,7 @@
 | `TEST_ACK_RELEASE_COMMAND_ID` | 受保护工作流中固定的 Server 测试发布命令 ID |
 | `TEST_ACK_AUTO_RELEASE` | 仓库级变量。设为 `false` 暂停自动触发 |
 
-Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 上的保存命令并读取结果，对应权限为 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令只接收 `sha`，交给 Node01 的 `/opt/huahuo-test-ack/ops/run-release.sh`。该宿主入口负责加载受保护的控制脚本并调用 `verify-from-ecs.sh`。普通值是候选 SHA，发起维护时传 `<sha>.<run_id>`，由宿主核对负责人和当前运行。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。维护在同一次运行中核对迁移、镜像与入口，原子更新最近部署记录并返回 `deployed`。见[测试发布手册](../../docs/runbooks/test-server-release.md#170-维护接入)。
+Server 测试发布使用专用 RAM 角色 `huahuo-server-test-ack-release` 调用固定 Node01 保存命令并读取结果，使用 `InvokeCommand` 与 `DescribeInvocationResults`。保存命令的唯一参数 `sha` 取值为 `<test_sha>.<run_id>`。宿主入口 `/opt/huahuo-test-ack/ops/run-release.sh` 加载受保护的控制代码。归档交接脚本核对运行、实际部署任务、业务 SHA 和当前 main 控制 SHA，再执行该控制提交中固定的 `deploy/k8s` 归档。成功回执返回业务 SHA、镜像 digest、控制 SHA 与原运行 ID。维护另行核对负责人和窗口。保存命令上限 85 分钟，Actions 轮询上限 87 分钟，STS 会话上限 90 分钟。剩余时间不足时，执行器在更新 Deployment 前停止。[测试发布手册](../../docs/runbooks/test-server-release.md#连续合并与失败恢复)
 
 工作流使用现有共享 OIDC Provider `github-actions`。Provider 使用签发方 `https://token.actions.githubusercontent.com` 和受众 `sts.aliyuncs.com`。Server 专用角色只信任本仓库 `environment:test` 的 OIDC subject。
 
@@ -46,7 +48,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 | `HUAHUO_TEST_ACK_EXPECTED_DB_HOST` | 部署必填，预期测试 RDS 的主机名 |
 | `HUAHUO_TEST_ACK_EXPECTED_DB_PORT` | 可选，预期测试 RDS 的端口，默认 `5432` |
 | `HUAHUO_TEST_ACK_EXPECTED_DATABASE` | 部署必填，预期测试库名称 |
-| `HUAHUO_TEST_ACK_SMOKE_ENV` | 普通发布清单声明 `smoke: authenticated` 时必填；宿主私有验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区。健康验收模式按需配置 |
+| `HUAHUO_TEST_ACK_SMOKE_ENV` | 已有环境发布清单声明 `smoke: authenticated` 时必填。宿主私有验收账号配置文件，含现有冒烟需要的有效 JWT、用户和工作区。健康验收模式按需配置 |
 
 宿主核对 `origin/test` 仍是传入的完整 SHA，用 [build-and-push.sh](build-and-push.sh) 从 Git 归档构建并推送，取得 `仓库@sha256:…`。手动发布演练使用 `bash deploy/k8s/verify-from-ecs.sh "$TEST_SHA" --rollout`。只验收候选镜像时省略 `--rollout`。GitHub 发布只接受包含目标 SHA 和 digest 的 `deployed` 回执。构建及验收详情保存在 ECS 的私有状态目录。
 
@@ -88,7 +90,7 @@ Node01 现有保存命令取受保护 `main` 的 `deploy/k8s` 归档，执行其
 
 `last-release.json` 的 `roleDigests` 分别记录各角色的成功镜像，`updatedRoles` 记录该次选择的服务。旧的单 digest 记录在首次使用时按当时已部署的四个或五个角色展开，核对真实 Deployment 一致后才允许继续。已有 `roleDigests` 的记录必须完整且与实际运行状态一致，不再使用顶层 `digest` 覆盖其他角色。顶层 SHA 表示最近一次成功发布，顶层 digest 表示该候选镜像，不代表所有容器均已更新到这一镜像。发布完成前再次核对全体角色应使用的 digest 和就绪状态，再原子替换成功记录；中断时保留此前成功记录，先查实际部分更新，不盲目重跑。
 
-验收 Node01 上的 HTTPS 健康与匿名拒绝，普通发布声明 `smoke: authenticated` 或已配置认证冒烟账号时，写库和切换前用实际成功的 API 镜像验证当前网关账号，切换后以候选镜像内的已审脚本再验一次；缺少或失效凭据均停止。启用此门禁前，由环境负责人核对专用账号当前有效并能够覆盖实际发布时间。沿用现有短期 JWT 取得方式；维护窗口和空库首发仍按各自验收交接。回执包含 SHA、digest 及可确认的迁移和容器进度。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。首次空库部署仍完整创建四个数据库角色及候选包含的 H5。
+Node01 验收 HTTPS 健康与匿名拒绝。常规或维护清单声明 `smoke: authenticated` 时，写库和切换前使用实际成功的 API 镜像验证专用账号，切换后使用候选镜像再验证一次。现有已暂停旧 API 的队列维护恢复路径先检查账号配置文件，待候选恢复后执行登录态验收。常规健康验收显式配置了该账号时也执行认证检查。启用前核实专用账号和短期 JWT 可覆盖实际发布时间。空库首发的账号按首发步骤准备。缺少回执时先核实现场，已有迁移提交时按账本确定恢复点。
 
 `roleDigests` 的键为 `worker`、`scheduler`、`api`、`admin` 及已部署时的 `h5`；清单中的 `api-server` 在执行器内映射为 `api`。首次选择性发布后，旧的仅支持统一 digest 的控制脚本会因基准不符而拒绝继续；回退控制代码时应保留逐角色记录的读取与校验，不能将顶层 digest 当成全体容器的镜像。
 
