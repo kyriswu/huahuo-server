@@ -72,9 +72,29 @@ export class ChatAgentTurns {
       ...(row.agent_request.assetReference && {assetReference:row.agent_request.assetReference})};
   }
 
+  private async existingTurn(tx:pg.PoolClient,scope:Scope,input:AgentTurnInput) {
+    const {threadId,runId,prompt,...materials}=input;
+    const {rows:[prior]}=await tx.query<AgentTurnRow>(`SELECT * FROM chat_turns WHERE run_id=$1`,[runId]);
+    if (!prior) return undefined;
+    if(prior.user_id!==scope.userId||prior.conversation_id!==threadId||prior.input_text!==prompt||
+      !prior.agent_request||canonical(prior.agent_request)!==canonical(materials))
+      throw new DomainError(409,'CHAT_AGENT_TURN_CONFLICT');
+    return this.view(tx,scope,threadId,runId);
+  }
+
   async submit(scope:Scope,raw:AgentTurnInput) {
     const input=normalize(raw);
     const {threadId,runId,prompt,...materials}=input;
+    const preflight=await transaction(this.pool,async tx=>{
+      await assertScope(tx,scope);
+      if((await tx.query('SELECT 1 FROM chat_conversation_deletions WHERE id=$1',[threadId])).rowCount)
+        throw new DomainError(404,'CHAT_CONVERSATION_NOT_FOUND');
+      const prior=await this.existingTurn(tx,scope,input);
+      if(prior)return {kind:'existing',prior} as const;
+      return {kind:'new',images:await this.attachments.imageSources(tx,scope,materials.attachments.map(item=>item.resourceId))} as const;
+    });
+    if(preflight.kind==='existing')return preflight.prior;
+    await this.attachments.checkImages(preflight.images);
     return transaction(this.pool,async tx=>{
       await assertScope(tx,scope);
       await lock(tx,'chat-conversation:'+threadId);
@@ -86,17 +106,12 @@ export class ChatAgentTurns {
       const {rows:[conversation]}=await tx.query<{next_turn:number}>(`SELECT next_turn FROM chat_conversations
         WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,[threadId,scope.userId]);
       if(!conversation)throw new DomainError(404,'CHAT_CONVERSATION_NOT_FOUND');
-      const {rows:[prior]}=await tx.query<AgentTurnRow>(`SELECT * FROM chat_turns WHERE run_id=$1`,[runId]);
-      if(prior) {
-        if(prior.user_id!==scope.userId||prior.conversation_id!==threadId||prior.input_text!==prompt||
-          !prior.agent_request||canonical(prior.agent_request)!==canonical(materials))
-          throw new DomainError(409,'CHAT_AGENT_TURN_CONFLICT');
-        return this.view(tx,scope,threadId,runId);
-      }
+      const prior=await this.existingTurn(tx,scope,input);
+      if(prior)return prior;
       if((await tx.query(`SELECT 1 FROM chat_turns m JOIN tasks t ON t.id=m.run_id AND t.user_id=m.user_id
         WHERE m.conversation_id=$1 AND m.user_id=$2 AND t.state NOT IN ('failed','succeeded','cancelled') LIMIT 1`,
         [threadId,scope.userId])).rowCount)throw new DomainError(409,'CHAT_REPLY_IN_PROGRESS');
-      const items=await this.attachments.acceptForTurn(tx,scope,{threadId,messageId:runId,attachments:materials.attachments});
+      const items=await this.attachments.acceptForTurn(tx,scope,{threadId,messageId:runId,attachments:materials.attachments},preflight.images);
       const dependencies=[...new Set(items.flatMap(item=>item.state==='processing'&&item.taskId?[item.taskId]:[]))];
       await tx.query(`INSERT INTO chat_turns(run_id,conversation_id,user_id,message_id,assistant_id,turn_no,
         session_id,auth_method,input_type,input_text,agent_request,attachment_task_ids)

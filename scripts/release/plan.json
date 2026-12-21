@@ -1,16 +1,17 @@
 {
   "version": 1,
-  "id": "20261221-compute-time-scheduling",
-  "baseRevision": "15544da0edb35e55b1d84368db9ab7a65ad8a21a",
+  "id": "20261221-upload-reliability",
+  "baseRevision": "a7e13e0983d423c264cb03c15dd7d93314366d35",
   "services": [
-    "worker"
+    "worker",
+    "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261221-compute-time-scheduling/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "文档估时复用现有任务回执和分配快照，GPU 复用已持久化的候选计划和就绪容量，无迁移或回填。"
+      "reason": "沿用 Redis 临时回执、OSS 单分片、现有 Resource 认领与任务状态；无数据库结构变化、数据修正或回填。"
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Worker 使用新估时和扩缩容决策。页数是现有任务回执中的可选字段，旧版可读取；现有任务、候选指纹、数据库结构、运行配置和 HTTP 契约兼容。",
-    "steps": "核对线上成功基准和待处理任务，按原发布流程滚动 Worker 并正常排空旧实例。验证实时并发、GPU 与 ACK 状态、应用健康和新版本调度预测。",
-    "recovery": "使用既有测试发布恢复流程回退 Worker 镜像。保留任务回执、分配及节点配置，由原协调机制继续处理。"
+    "impact": "API 更新上传恢复、错误语义和聊天图片预校验；Worker 使用修复后的 OSS 流读取取消。原回执、业务幂等、资源归属和任务载荷兼容，新旧 App 可继续使用既有路由与响应结构。上次实际成功部署为 a7e13e0983d423c264cb03c15dd7d93314366d35（Action 50719299736），之后 #399 仅调整 CI，部署 job 跳过。",
+    "steps": "核对候选与实际成功基准、配置与账本，按 Worker → API 顺序滚动，核对现有 Deployment 镜像与健康，执行认证冒烟。发布后在测试 API 与精确测试 OSS Bucket 运行 Flutter SDK 真实上传、回读及临时对象取消验收。",
+    "recovery": "按实际部署回执与测试发布恢复流程核对失败阶段，保留现有回执、正式资源及任务状态；用修复候选恢复受影响角色。"
   },
   "smoke": "authenticated"
 }
