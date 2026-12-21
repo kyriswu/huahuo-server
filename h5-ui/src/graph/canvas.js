@@ -227,6 +227,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   const unbind = bindGestures(canvas, {
     get layout() { return layout; },
     get scale() { return scale; },
+    selectEdges: events.selectEdges,
     hover(point) {
       if (hot === point) return;
       hot = point;

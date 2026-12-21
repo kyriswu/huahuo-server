@@ -10,7 +10,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 recognizes the existing authentication gateway response and renews through the existing App bridge; no stored data or server contract changes."
+      "reason": "H5 credential recovery and graph link touch handling only; no stored data or server contract changes."
     }
   },
   "configuration": {
@@ -31,8 +31,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph reads encountering the existing 401 UNAUTHORIZED or AUTH_TOKEN_INVALID response reuse the single-flight App credential renewal, retry at most once, and still reject invalid or replaced sessions. H5 only.",
-    "steps": "Verify the actual successful test baseline and role images, run credential and point-selection regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
+    "impact": "Graph reads encountering the existing 401 UNAUTHORIZED or AUTH_TOKEN_INVALID response reuse the single-flight App credential renewal, retry at most once, and still reject invalid or replaced sessions. App graph link taps follow background touch behavior; asset selection and relationship navigation remain available. H5 only.",
+    "steps": "Verify the actual successful test baseline and role images, run credential, point and link gesture regressions, pass build and Server CI, roll H5 only, and verify public readiness and graph bundle.",
     "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
   },
   "smoke": "health"
