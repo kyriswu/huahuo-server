@@ -52,7 +52,13 @@ function parseGraph(data, focusAssetId) {
     pairs.add(edgeKey(edge));
     return { sourceId, targetId, displayPriority: displayPriority ?? 2 };
   });
-  return { scope, nodes: assets, edges: links, hasMore, nextCursor, nodesTruncated, edgesTruncated };
+  const page = { scope, nodes: assets, edges: links, hasMore, nextCursor, nodesTruncated, edgesTruncated };
+  if (focus && data.relatedAssetCount !== undefined) {
+    const count = data.relatedAssetCount;
+    if (!Number.isSafeInteger(count) || count < links.length + Number(hasMore)) throw new Error('INVALID_GRAPH');
+    page.relatedAssetCount = count;
+  }
+  return page;
 }
 
 // Content-Length 可能缺失或为压缩前后的不同长度，以实际读取到的字节数为准。

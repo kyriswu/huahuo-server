@@ -51,7 +51,9 @@ Agent 的超时、429 或临时服务失败按 10、30、120 秒加少量随机�
 
 ## 接口
 
-`GET /api/v1/asset-graph` 返回当前账号的有限概览。传 `focusAssetId` 读取一跳，传上页的 `cursor` 延续同一范围。概览最多 100 点、200 线，一跳每页最多 20 个不同邻居。节点含 `assetId`、`title`、`kind`、`createdAt`，边含 `sourceId`、`targetId`、`displayPriority`，另有 `nextCursor`、`hasMore`、`nodesTruncated` 与 `edgesTruncated`。H5 展示分值 2 和 3 为实线，分值 1 为虚线。概览优先实线，只有当两端均没有可见连线时，才在预算内补一条虚线。焦点首页展示至多 2 条纯深层关系，直接关系按分值降序及资产 ID 分页。游标绑定账号和焦点，无效游标返回 400，目标资产不可见返回 404。Flutter 通过 H5 入口按 assetId 打开现有详情或原件。
+`GET /api/v1/asset-graph` 返回当前账号的有限概览。传 `focusAssetId` 读取一跳，传上页的 `cursor` 延续同一范围。概览最多 100 点、200 线，一跳每页最多 20 个不同邻居。节点含 `assetId`、`title`、`kind`、`createdAt`，边含 `sourceId`、`targetId`、`displayPriority`，另有 `nextCursor`、`hasMore`、`nodesTruncated` 与 `edgesTruncated`。H5 的关联线统一为连续实线。概览优先展示分值 2 和 3 的边，分值 1 的边只在两端都没有可见连线时补入。焦点首页展示至多 2 条分值为 1 的关系，其他关系按分值降序及资产 ID 分页。
+
+指定 `focusAssetId` 且未传 `cursor` 时，响应的 `data.relatedAssetCount` 为非负整数，表示本次查询中该中心的全部可见关联资产数。双向关系按邻居去重，不计中心、不可见资产或其他账号资产。概览和续页省略此字段。无需分页或截断时直接使用首屏行数，超出首屏时在同一 SQL 内按正反索引计数。标题列表按需加载，总数不受单页或绘图数量限制。游标绑定账号和焦点，无效游标返回 400，目标资产不可见返回 404。Flutter 通过 H5 入口按 assetId 打开现有详情或原件。
 
 接口读取使用 PostgreSQL 的局部拓扑，建图在独立的后台队列处理。每个 API 实例在借用数据库连接前分配图谱读请求并发位，默认至多使用主池一半的连接数（至少 1 个），同账号至多 2 个在途读请求。全队列至多 8 倍并发位的请求等待，同账号至多 4 个等待，等待上限 250 毫秒。客户端断开时取消尚未执行的查询；正在执行的 SQL 受数据库语句时限保护。取得并发位后数据库读取预算为 1.5 秒，超出队列或读取预算时返回可重试的 HTTP 503（`ASSET_GRAPH_BUSY` 或 `ASSET_GRAPH_UNAVAILABLE`，`Retry-After: 1`）。现有鉴权和账号内可见性过滤继续在读取事务中执行。
 

@@ -14,6 +14,8 @@
   </header>
   <section id="stage" aria-label="资产关系图">
     <canvas id="graph" aria-label="拖动节点或平移画布，双指缩放。可通过搜索查找资产。"></canvas>
+    <button id="recenter" aria-label="还原关系图" hidden><i class="target" aria-hidden="true"></i></button>
+    <span id="guide" aria-hidden="true" hidden></span>
     <div id="status" role="status">
       <span id="message">正在加载图谱…</span>
       <button id="retry" hidden>重试</button>
@@ -22,16 +24,28 @@
       <span id="note"></span><button id="again" hidden>重试</button>
     </div>
   </section>
-  <div id="selection" hidden>
-    <div class="selected-title">
-      <strong id="inspect"></strong>
-      <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
+  <div id="dock">
+    <button id="pull" hidden aria-expanded="false" aria-controls="related">
+      <span id="count" aria-live="polite"></span>
+      <span class="expand"><span id="toggle-label">展开列表</span><i aria-hidden="true"></i></span>
+    </button>
+    <div id="related" hidden>
+      <div id="relations"></div>
+      <button id="load-more" hidden>加载更多</button>
+      <p id="subtotal" hidden></p>
     </div>
-    <div class="actions">
-      <button id="focus">
-        <i class="connections" aria-hidden="true"></i>查看关联<span id="total" hidden></span>
-      </button>
-      <button id="open">打开原件</button>
+    <div id="selection" hidden>
+      <div class="selected-title">
+        <strong id="inspect"></strong>
+        <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
+      </div>
+      <div class="actions">
+        <button id="focus">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 17 14 5l5 14Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"/><circle cx="5" cy="17" r="3"/><circle cx="14" cy="5" r="3"/><circle cx="19" cy="19" r="3"/></svg>
+          查看关联<span id="total" hidden></span>
+        </button>
+        <button id="open">打开原件</button>
+      </div>
     </div>
   </div>
   <footer hidden>
@@ -55,7 +69,7 @@
   </dialog>
   <dialog id="sheet" aria-labelledby="sheet-title">
     <div class="sheet-head">
-      <span id="sheet-title">选择关联资产</span>
+      <h2 id="sheet-title">选择关联资产</h2>
       <button id="close" aria-label="关闭"><i class="cross"></i></button>
     </div>
     <div id="details"></div>

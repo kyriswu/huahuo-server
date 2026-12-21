@@ -2,6 +2,8 @@ import stylesheetUrl from './component.css?url&no-inline';
 import template from './component.html?raw';
 import { buildGraph } from './model.js';
 import { createCanvas } from './canvas.js';
+import { createFocusCanvas } from './focus-canvas.js';
+import { createRelatedList } from './related-list.js';
 import { createOverviewLayout } from './layout.js';
 import { createLargeCanvas, prepareLayout } from './large-canvas.js';
 
@@ -41,6 +43,9 @@ export function createAssetGraphView(container, {
   const root = fragment.content.firstElementChild;
   root.hidden = true;
   root.classList.toggle('app-navigation', appNavigation);
+  // dialog 自动聚焦关闭键。触屏不显示键盘焦点圈，键盘操作仍保留。
+  root.addEventListener('pointerdown', () => root.classList.add('touch'), true);
+  root.addEventListener('keydown', () => root.classList.remove('touch'), true);
   shadow.append(stylesheet, root);
 
   const element = id => root.querySelector('#' + id);
@@ -49,9 +54,12 @@ export function createAssetGraphView(container, {
   const sheet = element('sheet'), details = element('details'), more = element('more');
   const open = element('open'), focus = element('focus'), back = element('back');
   const canvas = element('graph'), status = element('status'), retry = element('retry');
+  const selection = element('selection'), fit = element('fit'), guide = element('guide');
   const overlay = element('overlay');
   const header = root.querySelector('header'), footer = root.querySelector('footer');
-  const controls = [header, element('stage'), element('selection'), footer];
+  const controls = [header, element('stage'), element('dock'), footer];
+  const related = createRelatedList(element, assetRow, select, onMore);
+  const recenter = element('recenter');
   const openLabel = appNavigation ? '打开原件' : onAssetOpen ? '打开资产' : '查看详情';
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
   let cancelLayout;
@@ -136,6 +144,20 @@ export function createAssetGraphView(container, {
   }
 
   const events = {
+    selectionTop() {
+      return selection.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
+    },
+    indicate(position) {
+      const hidden = !position;
+      if (guide.hidden !== hidden) {
+        guide.hidden = hidden;
+        fit.classList.toggle('distant',!hidden);
+      }
+      if (position) {
+        const {x,y,angle} = position;
+        guide.style.transform = `translate(${x-12}px,${y-27}px) rotate(${angle}rad)`;
+      }
+    },
     stats({ count, links }) {
       element('stats').replaceChildren(
         '资产 ', text('strong', numbers.format(count)), ' 关联 ', text('strong', numbers.format(links)),
@@ -153,7 +175,7 @@ export function createAssetGraphView(container, {
       }
     },
     async tap(point, edge) {
-      select(point?.id ?? null);
+      if (!edge || (!largeTopology && center === null)) select(point?.id ?? null);
       if(largeTopology&&edge){
         const activeTopology=largeTopology;
         await fetchMetadata([largeTopology.ids[edge.a],largeTopology.ids[edge.b]]);
@@ -174,8 +196,11 @@ export function createAssetGraphView(container, {
 
   function select(id, locate = false) {
     selected = id;
+    related.selected(id);
+    selection.hidden = id === null;
+    fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
+    events.indicate(null);
     view?.select(id, locate);
-    element('selection').hidden = id === null;
     element('inspect').textContent = nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
@@ -185,7 +210,7 @@ export function createAssetGraphView(container, {
     const count = id !== null && complete ? view?.associationCount(id) : null;
     const total = element('total');
     total.hidden = count == null;
-    if (count != null) total.replaceChildren('共 ', text('strong', numbers.format(count)), ' 条');
+    if (count != null) total.replaceChildren(text('strong', numbers.format(count)), ' 份');
     percent.hidden = true;
   }
 
@@ -199,11 +224,13 @@ export function createAssetGraphView(container, {
     if (message) noticeTimer = setTimeout(() => notice(), again ? 6000 : 3000);
   }
 
-  function busy(loading) {
+  function busy(loading, appending = false) {
     if (destroyed) return;
     if (loading) notice();
-    element('stage').setAttribute('aria-busy', String(loading));
+    element('stage').setAttribute('aria-busy', String(loading && !appending));
+    element('related').setAttribute('aria-busy', String(loading && appending));
     more.disabled = loading;
+    related.busy(loading && appending);
     retry.disabled = loading;
   }
 
@@ -214,12 +241,16 @@ export function createAssetGraphView(container, {
   }
 
   function snapshot() {
-    return { camera: view?.snapshot(), selectedId: largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId };
+    return { camera: view?.snapshot(), related: related.snapshot(),
+      selectedId: largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId };
   }
 
   function reset(hasGraph, local = false, keepSearch = false) {
     view?.destroy();
     view = null;
+    related.reset();
+    recenter.hidden = true;
+    root.classList.toggle('local', local);
     metadataRequest?.abort();
     largeTopology=metadata=assetIndex=metadataRequest=null;pending=new Set();
     nodes = [];
@@ -243,8 +274,8 @@ export function createAssetGraphView(container, {
     const title = local ? '关联资产' : '知识图谱';
     header.querySelector('h1').textContent = title;
     onTitleChange?.(title);
-    header.querySelector('.summary').hidden = !hasGraph;
-    footer.hidden = !hasGraph;
+    header.querySelector('.summary').hidden = !hasGraph || local;
+    footer.hidden = !hasGraph || local;
     canvas.hidden = element('search').hidden = !hasGraph;
     status.hidden = hasGraph;
     retry.onclick = null;
@@ -308,6 +339,14 @@ export function createAssetGraphView(container, {
       error('资产已不可见', onOverview, '返回概览');
       return;
     }
+    // 续页不销毁画布或重建已显示的行，以免打断手势、弹窗、读屏焦点或列表滚动。
+    if (saved?.append && center !== null && nextCenter === center &&
+        nodes.every((node,i)=>node.assetId===graph.nodes[i]?.assetId)) {
+      nodes = graph.nodes;
+      related.show(page,graph,center,saved.related,true);
+      view.append(graph);
+      return;
+    }
     const overview = nextCenter === null ? createOverviewLayout(graph, cachedLayout) : null;
     if (overview) cachedLayout = overview.snapshot;
     reset(true, nextCenter !== null);
@@ -321,7 +360,12 @@ export function createAssetGraphView(container, {
     const searchLabel = onSearch?'搜索全部资产标题':excerpts ? '搜索资产标题或摘录' : '搜索当前图谱的资产标题';
     query.placeholder = searchLabel;
     query.setAttribute('aria-label', searchLabel);
-    view = createCanvas(canvas, graph, events, center, saved?.camera?.large ? null : saved?.camera, overview?.layout);
+    if (center !== null) {
+      related.show(page, graph, center, saved?.related);
+      view = createFocusCanvas(canvas, graph, center, events, recenter, saved?.camera, !!page.edgesTruncated);
+    } else {
+      view = createCanvas(canvas, graph, events, null, saved?.camera?.large ? null : saved?.camera, overview.layout);
+    }
     const id = nodes.findIndex(node => node.assetId === saved?.selectedId);
     if (view.nodes.some(point => point.id === id)) select(id);
   }
@@ -397,7 +441,8 @@ export function createAssetGraphView(container, {
 
   more.onclick = onMore ?? null;
   element('refresh').onclick = onRefresh ?? null;
-  element('clear').onclick = () => select(null);
+  element('clear').onclick = () => related.clear();
+  recenter.onclick = () => view?.fit();
   focus.onclick = () => {
     if(selected!==null){const assetId=largeTopology?largeTopology.ids[selected]:nodeAt(selected)?.assetId;if(assetId)onFocus?.(assetId);}
   };
@@ -412,7 +457,10 @@ export function createAssetGraphView(container, {
       openDialog(sheet);
     }
   };
-  element('fit').onclick = () => { select(null); view.fit(); };
+  fit.onclick = () => {
+    if (largeTopology && selected !== null) view.select(selected,true);
+    else { select(null); view.fit(); }
+  };
   element('plus').onclick = () => view.change(1.3);
   element('minus').onclick = () => view.change(1 / 1.3);
   slider.oninput = () => view.slider(slider.valueAsNumber);
@@ -437,6 +485,7 @@ export function createAssetGraphView(container, {
     closeDialog(finder);
     closeDialog(sheet);
     metadataRequest?.abort();searchRequest?.abort();clearTimeout(searchTimer);
+    related.reset();
     view?.destroy();
     view = null;
     largeTopology=metadata=assetIndex=null;
@@ -450,5 +499,6 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { present, snapshot, busy, waiting, notice, error, destroy, ready, backButton: back, simulationButton };
+  return { present, snapshot, busy, waiting, notice, error, destroy, ready, updateTotal: related.updateTotal, listOpen: related.listOpen,
+    backButton: back, simulationButton };
 }
