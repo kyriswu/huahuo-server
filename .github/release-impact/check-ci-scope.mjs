@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const planPath = 'scripts/release/plan.json';
 const releaseTests = new Map([
@@ -42,6 +43,31 @@ export function ciScope(paths, exists = existsSync, backfillReference = null) {
   return 'full';
 }
 
+export function h5LayoutRequired(paths, packageChanged = () => true) {
+  if (!paths?.length) return true;
+  return paths.some(path => (path.startsWith('h5-ui/src/graph/') && !/\.(?:css|md)$/.test(path))
+    || path === 'h5-ui/tests/layout-scale.test.mjs'
+    || ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'h5-ui/package.json'].includes(path)
+    || /^(?:h5-ui\/)?(?:vite|vitest)\.config\.[^/]+$/.test(path)
+    || (path === 'package.json' && packageChanged()));
+}
+
+export function h5LayoutPackageChanged(previous, candidate) {
+  if (!previous || !candidate) return true;
+  const omitTestCommand = ({ scripts, ...rest }) => ({ ...rest, scripts: { ...scripts, test: undefined } });
+  return !isDeepStrictEqual(omitTestCommand(previous), omitTestCommand(candidate));
+}
+
+function packageAffectsH5Layout(base) {
+  try {
+    const previous = JSON.parse(execFileSync('git', ['show', `${base}:package.json`], { encoding: 'utf8' }));
+    const candidate = JSON.parse(readFileSync('package.json', 'utf8'));
+    return h5LayoutPackageChanged(previous, candidate);
+  } catch {
+    return true;
+  }
+}
+
 export function reviewTestChanges(paths) {
   const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
@@ -74,7 +100,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       reviewTestChanges(paths);
     }
     const plan = JSON.parse(readFileSync(planPath, 'utf8'));
-    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths, existsSync, plan.backfill?.reference)}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `mode=${ciScope(paths, existsSync, plan.backfill?.reference)}\n`
+      + `h5_layout=${h5LayoutRequired(paths, () => packageAffectsH5Layout(process.env.CI_DIFF_BASE))}\n`);
   } catch (error) {
     console.error(`::error::${error.message}`);
     process.exitCode = 1;

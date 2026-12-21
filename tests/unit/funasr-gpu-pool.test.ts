@@ -27,7 +27,37 @@ describe('ACS pool decisions', () => {
     expect(needsExtraCompute([], gpu(400, 400), false, now)).toBe(false);
     expect(needsExtraCompute(jobs(1, 1800, 120), gpu(30, 30), true, now)).toBe(true);
     expect(needsExtraCompute(jobs(1, 36), [...gpu(400), { device: 'cpu', availableIn: 0 }], false, now)).toBe(false);
-    expect(needsExtraCompute(jobs(1, 7200), [...gpu(450), { device: 'cpu', availableIn: 0 }], false, now)).toBe(true);
+    // A free CPU will take a job immediately, even if a GPU could finish it sooner later.
+    expect(needsExtraCompute(jobs(1, 7200), [...gpu(450), { device: 'cpu', availableIn: 0 }], false, now)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 7200), [...gpu(450), { device: 'cpu', availableIn: 120 }], false, now)).toBe(true);
+  });
+
+  const card = (model: string, cpu = 6) => ({ model, zone: 'cn-beijing-i', driver: 'test',
+    resources: { cpu, memoryGiB: cpu * 4 }, inference: { workers: 2, cpuThreads: cpu / 2, nanoBatchSize: 16 } });
+  const inventory = (...candidates: ReturnType<typeof card>[]) => ({ candidates, lifetimeSeconds: 3600, startupTimeoutSeconds: 600 });
+  const slot = (availableIn: number, candidate = card('A10')) => ({ availableIn, candidate, device: 'cuda:0' as const });
+
+  it('divides measured throughput between lanes and keeps the conservative guard for other configurations', () => {
+    expect(asrWorkSeconds(300, 'cuda:0', card('A10'))).toBeCloseTo(5 + 600 / 65.0804);
+    expect(asrWorkSeconds(21600, 'cuda:0', card('L20'))).toBeCloseTo(5 + 43200 / 85.4278);
+    expect(asrWorkSeconds(21600, 'cuda:0', card('T4', 8))).toBeCloseTo(5 + 43200 / 24.0074);
+    expect(asrWorkSeconds(21600, 'cuda:0', card('G59'))).toBe(2165);
+    expect(asrWorkSeconds(21600, 'cuda:0', card('L20', 8))).toBe(2165);
+  });
+
+  it('accounts for candidate startup, two real lanes, expiring pods and a small burst', () => {
+    const slow = inventory(card('T4', 8));
+    const mixed = inventory(card('T4', 8), card('L20'), card('A10'));
+    expect(needsExtraCompute(jobs(1, 300), [slot(160)], false, now, slow)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 300), [slot(160)], false, now, mixed)).toBe(true);
+    expect(needsExtraCompute(jobs(1, 300), [slot(160)], false, now, inventory(card('A10')))).toBe(true);
+    expect(needsExtraCompute(jobs(2, 300), [slot(120)], false, now, mixed)).toBe(true);
+    expect(needsExtraCompute(jobs(1, 300), [slot(120)], false, now, mixed)).toBe(false);
+    expect(needsExtraCompute(jobs(8, 300), [slot(5), slot(5)], false, now, mixed)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 7200), [slot(10, card('T4', 8))], false, now, mixed)).toBe(false);
+    expect(needsExtraCompute(jobs(1, 7200), [{ ...slot(10), expiresIn: 400 }], false, now, mixed)).toBe(true);
+    expect(needsExtraCompute(jobs(1, 7200), [{ ...slot(10), expiresIn: 400 }], false, now,
+      { ...mixed, lifetimeSeconds: 700 })).toBe(false);
   });
 
   it('leaves standby when a different Worker wakes the shared pool and keeps observing live capacity', async () => {

@@ -2301,14 +2301,19 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
     await vi.waitFor(() => expect(released).toEqual(new Set(allocations.map(allocation => allocation.id))), { timeout: 10_000 });
   }, 45_000);
 
-  it('prefers ready default capacity for recovered work while ordinary jobs still use BestEffort', async () => {
+  it.each(['equal', 'faster standard', 'faster best effort'])('prefers fast ready slots and protects recovered work (%s)', async speed => {
     const worker = poolFor({ ...migrateConfig, databaseUrl: database!.url('WORKER')!, poolMax: 1 });
     const [bestEffort, standard, ordinary, recovered] = Array.from({ length: 4 }, () => randomUUID()) as [string,string,string,string];
     const compute: FunAsrCompute = {
       start: vi.fn(),
       async status(id) {
         return { state: 'ready', baseUrl: id === bestEffort ? 'http://127.0.0.1:9801' : 'http://127.0.0.1:9802',
-          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort };
+          slots: 2, device: 'cuda:0', bestEffort: id === bestEffort,
+          candidate: speed === 'equal' ? undefined : {
+            model: (id === standard) === (speed === 'faster standard') ? 'L20' : 'A10',
+            zone: 'cn-beijing-i', driver: 'test', resources: { cpu: 6, memoryGiB: 24 },
+            inference: { workers: 2, cpuThreads: 3, nanoBatchSize: 16 },
+          } };
       },
       async release() { return 'released'; },
     };
@@ -2323,7 +2328,8 @@ describe('ACS GPU handoff to the existing ACK FunASR pool', () => {
           CASE WHEN id=$2 THEN now() END FROM unnest($1::uuid[]) id`, [[ordinary,recovered],recovered]);
       await pool.collect();
       const { rows } = await root.query('SELECT task_id,allocation_id FROM funasr_jobs WHERE task_id=ANY($1::uuid[])', [[ordinary,recovered]]);
-      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:bestEffort},{task_id:recovered,allocation_id:standard}]));
+      expect(rows).toEqual(expect.arrayContaining([{task_id:ordinary,allocation_id:speed==='faster standard'?standard:bestEffort},
+        {task_id:recovered,allocation_id:standard}]));
       expect(compute.start).not.toHaveBeenCalled();
     } finally { await worker.end(); }
   }, 10_000);

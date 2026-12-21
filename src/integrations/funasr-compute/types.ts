@@ -9,7 +9,7 @@ export interface FunAsrPodStartup {
 export type FunComputeStatus =
   | { state: 'missing' | 'starting' | 'failed' | 'releasing' }
   | { state: 'ready'; baseUrl: string; slots?: number; expiresAt?: Date; bestEffort?: boolean;
-      device?: FunAsrDevice; startup?: FunAsrPodStartup };
+      device?: FunAsrDevice; candidate?: AcsGpuCandidate; startup?: FunAsrPodStartup };
 export type FunAsrComputeRelease = 'released' | 'releasing';
 
 export interface FunAsrCompute {

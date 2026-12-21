@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-release-ci-stability",
-  "baseRevision": "15544da0edb35e55b1d84368db9ab7a65ad8a21a",
+  "baseRevision": "a7e13e0983d423c264cb03c15dd7d93314366d35",
   "services": [
     "api-server"
   ],

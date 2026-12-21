@@ -52,7 +52,7 @@ export class FunAsrJobs implements ExternalTaskExecutor {
       this.allocations = new FunAsrAllocations(pool, capacity.compute, config.compute.provider, config.idleMs);
       if (config.compute.provider === 'acs' && config.maxComputePods !== undefined) {
         this.gpuPool = new AcsFunAsrPool(pool, capacity.compute, {
-          maxPods: config.maxComputePods, idleMs: config.idleMs, waitMs: config.computeWaitMs,
+          inventory: config.compute.options, maxPods: config.maxComputePods, idleMs: config.idleMs, waitMs: config.computeWaitMs,
           taskTimeoutMs: config.taskTimeoutMs, ack: capacity.ackFallback,
         }, logger, capacity.gpuCache);
       }

@@ -524,6 +524,7 @@ export class ManagedDocumentExtractor {
             throw businessFailure ?? preparationFailure(error) ?? error;
           }
         }
+        if (result.pageCount) state.pageCount = result.pageCount;
         if (a.signal?.aborted) throw new ManagedExtractionError('DOCUMENT_EXTRACTION_CANCELLED');
       }
     }
