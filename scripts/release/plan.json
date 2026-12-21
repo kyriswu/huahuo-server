@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-document-independent-scale-in",
-  "baseRevision": "0db13dcc2a8a95526b0dcf960aa9ce7ac7737d40",
+  "baseRevision": "63c2b0c1f3e17024695cc15b15e1126dbeddb427",
   "services": [
     "worker",
     "scheduler",

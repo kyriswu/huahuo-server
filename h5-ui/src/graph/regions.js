@@ -106,9 +106,9 @@ export function createRegionIndex(xy, levels) {
     add(id, cell);
   }
 
-  function query(bounds, minLevel, hidden) {
+  function query(bounds, minLevel, hidden, maxLevel = coarsest) {
     const ids = [];
-    for (let level = coarsest; level >= minLevel; level--) {
+    for (let level = maxLevel; level >= minLevel; level--) {
       const layer = layers[level];
       if (!layer.size) continue;
       const size = 8 * 2 ** level;

@@ -8,7 +8,7 @@ const path = location.pathname.replace(/\/$/, '');
 if (path === '/knowledge-graph') {
   document.title = '知识图谱 · 无限花火';
   document.querySelector('meta[name="viewport"]').content = 'width=device-width, initial-scale=1, viewport-fit=cover';
-  document.querySelector('meta[name="theme-color"]').content = '#1d1d1d';
+  document.querySelector('meta[name="theme-color"]').content = '#0e0f14';
   document.documentElement.classList.add('graph-page');
   document.body.replaceChildren();
   import('./graph/page.js').then(({ renderGraph }) => renderGraph()).catch(() => {
