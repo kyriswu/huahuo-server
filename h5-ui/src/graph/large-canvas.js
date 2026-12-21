@@ -7,9 +7,9 @@ import { detailLevels, detailZoom, firstLevel, includeNeighbors, regionEdges, vi
 import { arcPath, clamp, compose, fromTo, identity, lens, matrix, pathDistance,
   crowding, overviewOrientation, rotate, sphereLayout, sphereStyle, surface, turn } from './sphere.js';
 import { createSky } from './sphere-gl.js';
-import { createCanvasSky, createMotionSky } from './sphere-canvas.js';
+import { createCanvasSky } from './sphere-canvas.js';
 import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
-import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge } from './sphere-motion.js';
+import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge, isSlowMotionFrame } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
 
 const { URL, setTimeout, clearTimeout, performance } = globalThis;
@@ -101,6 +101,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let touching = false, visible = true, suspended = initiallySuspended;
   let motionTimer, moving = false, frame = null, animation = null;
   let pixelRatioLimit = 2, lastMotionFrame = 0, slowFrames = 0;
+  let frameRequestedAt = 0, lastDrawCost = 0;
   let economicalMotion = false, motionSky, simpleFrame = false;
   let data, stars, mapRadius, region, drawn = [], paths = [], tips = new Set();
   let labelStarts = new Map(), labelBoxes = [], labelIds = [], labelsDirty = true;
@@ -132,6 +133,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
 
   function schedule() {
     if (!disposed && !suspended && visible && !doc.hidden && stars && width && height && frame === null) {
+      frameRequestedAt = performance.now();
       frame = globalThis.requestAnimationFrame(draw);
     }
   }
@@ -364,21 +366,24 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       line.gradient = focusGradient(ctx,line.path,forward,tip.grain,weight,tailPower);
     }
   }
-  function paintStars() {
+  function paintStars(renderer = sky, economical = false) {
     let j = 0;
+    const stride = economical ? Math.max(1,Math.ceil(drawn.length/2400)) : 1;
     // 每个可见资产只上传一次，-1 时间轴起点、0 普通、1 强光、2 关联端点、3 选中。
     for (const s of drawn) {
+      const kind = weight && s.id === selected ? 3 : weight && tips.has(s.id) ? 2 :
+        s.hub ? 1 : s.id === latest ? -1 : 0;
+      if (economical && kind === 0 && s.id % (s.view[2]<0 && drawn.length>1200 ? stride*2 : stride)) continue;
       packed[j++] = s.px;
       packed[j++] = s.py;
       packed[j++] = s.view[2];
       packed[j++] = s.grain;
       packed[j++] = s.degree/(s.degree+5);
       packed[j++] = nodeOpacity(s.id);
-      packed[j++] = weight && s.id === selected ? 3 : weight && tips.has(s.id) ? 2 :
-        s.hub ? 1 : s.id === latest ? -1 : 0;
+      packed[j++] = kind;
       packed[j++] = s.exposure;
     }
-    sky.draw(packed,drawn.length,{ width,height,centerY,radius,zoom:scale,density,focus:shade(),
+    renderer.draw(packed,j/8,{ width,height,centerY,radius,zoom:scale,density,focus:shade(),
       count,style,dense:region.dense,rotation:matrix(orientation) });
   }
   function paintEdges() {
@@ -494,16 +499,20 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   function draw(time) {
     frame = null;
     if (disposed || suspended || !stars || !width || !height || doc.hidden) return;
-    // 持续运动时按实测帧间隔调整画布像素数。CSS 坐标、触控范围与资产数据独立。
+    const startedDraw = performance.now();
+    // 手指事件较稀疏时，帧间隔本身不能代表渲染性能。结合等待与上一帧绘制耗时判断。
+    // 优先降低内部像素数，只有最低分辨率仍持续吃力时才使用简化运动绘制。
     if (moving || animation) {
       const interval = time - lastMotionFrame;
-      slowFrames = lastMotionFrame && interval > 22 && interval < 250 ? slowFrames + 1 : 0;
+      const workload = startedDraw-frameRequestedAt+lastDrawCost;
+      slowFrames = lastMotionFrame && isSlowMotionFrame(interval,workload,density) ? slowFrames + 1 : 0;
       lastMotionFrame = time;
-      if (slowFrames >= 5 && !economicalMotion) {
-        economicalMotion = true;
-        pixelRatioLimit = 1;
+      if (slowFrames >= (density > 1 ? 5 : 7) && !economicalMotion) {
         slowFrames = 0;
-        resize();
+        if (density > 1) {
+          pixelRatioLimit = density > 1.3 ? 1.25 : 1;
+          resize();
+        } else economicalMotion = true;
       }
     } else {
       lastMotionFrame = slowFrames = 0;
@@ -529,8 +538,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     const simple = economicalMotion && Boolean(moving || animation);
     if (simple !== simpleFrame) gpu.style.visibility = simple ? 'hidden' : '';
     if (simple) {
-      motionSky ??= createMotionSky(ctx);
-      motionSky(drawn,width,height,centerY,radius,shade(),selected,tips);
+      motionSky ??= createCanvasSky(ctx,{ motion:true });
+      paintStars(motionSky,true);
     } else if (changed || !gl || simpleFrame) {
       paintStars();
     }
@@ -548,6 +557,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       firstPaint = false;
       if (import.meta.env.DEV) globalThis.console.info('Graph first GPU frame '+JSON.stringify({ count,edgeCount,ms:performance.now()-started }));
     }
+    lastDrawCost = performance.now()-startedDraw;
   }
   function hitEdge(x,y) {
     let best = null, distance = 4;
