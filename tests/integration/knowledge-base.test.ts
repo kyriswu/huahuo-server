@@ -119,7 +119,7 @@ async function runAssetCleanup(userId:string){
  const result=await jobs.executeCleanup(attempt);
  expect(await engine.finish(attempt,result.digest,result.bytes)).toBe(true);
 }
-async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。'){const f=await fixture(false);const contentAsset=await assets.createContentAsset(f.scope,{title:'KB fixture',parts:{raw:body}},randomUUID());return {...f,contentAsset};}
+async function create(body='PostgreSQL 数据库支持 MVCC 和 B-tree 索引。'){const f=await fixture(false);const contentAsset=await assets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'KB fixture',parts:{raw:body}},randomUUID());return {...f,contentAsset};}
 async function saveParsedFile(versionId:string,body:string){
  const bytes=Buffer.from(body),uri=`phase4-${versionId}.md`;
  await storageFor(config).put(uri,Readable.from([bytes]),'text/markdown',bytes.length);
@@ -191,7 +191,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const texts=['budgetneedle '+('大'.repeat(65)),'budgetneedle small'];
   const owned:KbBuild[]=[];
   for(const body of texts){
-   const asset=await assets.createContentAsset(scope,{title:'budget fixture',parts:{raw:body}},randomUUID());
+   const asset=await assets.createContentAsset(scope,{sourceKind:'home_upload',title:'budget fixture',parts:{raw:body}},randomUUID());
    owned.push(await runContentAsset(asset.contentAssetId,writer));
   }
   const snapshot=snapshotForSource(config,'content_asset','markdown');
@@ -407,9 +407,9 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const f=await fixture(),a=randomUUID(),b=randomUUID();
   for(const id of [a,b])await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status)
    VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[id,f.scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
-  const first=await imageAssets.createContentAsset(f.scope,{title:'A',parts:{raw:`imageselect ![A](asset://${a})`}},randomUUID());
+  const first=await imageAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'A',parts:{raw:`imageselect ![A](asset://${a})`}},randomUUID());
   const inputBody=`imageselect ![B](asset://${b}) ![repeat](asset://${b})`;
-  const second=await imageAssets.createContentAsset(f.scope,{title:'B',parts:{raw:inputBody}},randomUUID());
+  const second=await imageAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'B',parts:{raw:inputBody}},randomUUID());
   const body=second.parts.raw!.contentMarkdown;
   expect(body).toContain('<KBIMAGE');expect(body).not.toContain('![');
   await runContentAsset(first.contentAssetId);await runContentAsset(second.contentAssetId);
@@ -436,7 +436,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const f=await fixture(),id=randomUUID();
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status)
    VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[id,f.scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
-  const contentAsset=await imageAssets.createContentAsset(f.scope,{title:'删除竞态',parts:{raw:`imagedelete ![图](asset://${id})`}},randomUUID());await runContentAsset(contentAsset.contentAssetId);
+  const contentAsset=await imageAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'删除竞态',parts:{raw:`imagedelete ![图](asset://${id})`}},randomUUID());await runContentAsset(contentAsset.contentAssetId);
   const signUrl=vi.fn(async()=> 'https://signed.test/image');
   const port=Object.assign(storageFor(config),{signUrl});
   const resolver=new RagImageLinks(pool,imageConfig,new StorageService(pool,imageConfig,port));
@@ -461,7 +461,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[id,f.scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
   const tag=`<KBIMAGE uuid="${id}" page="1"><![CDATA[${'crossimage '.repeat(150)}]]></KBIMAGE>`;
   const body=`正文\n\n${tag}\n\n尾部`,start=body.indexOf('<KBIMAGE'),end=start+tag.length;
-  const contentAsset=await imageAssets.createContentAsset(f.scope,{title:'OCR范围',parts:{raw:body}},randomUUID());await runContentAsset(contentAsset.contentAssetId);
+  const contentAsset=await imageAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'OCR范围',parts:{raw:body}},randomUUID());await runContentAsset(contentAsset.contentAssetId);
   const resolveImages=vi.fn(async(_scope:unknown,images:RagImageRequest[])=>new Map(images.map(image=>[ragImageKey(image),{url:`https://preview.test/${image.resourceId}`,expiresAt:'2099-01-01T00:00:00.000Z'}])));
   const q=new RagQueryService(pool,config,{index:factory,resolveImages});
   const parseInput=vi.spyOn(markdownInput,'inputImages').mockImplementation(()=>{throw new Error('QUERY_MUST_NOT_PARSE_INPUT_MARKDOWN');});
@@ -492,7 +492,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const query='花火季度报表';
   const raw='账'.repeat(1998)+query+' 复核 报表😀';
   try{
-   const key=randomUUID(),input={title:'表格',assetKind:'file' as const,sourceKind:'chat',parts:{raw}};
+   const key=randomUUID(),input={title:'表格',assetKind:'file' as const,sourceKind:'ai_chat' as const,parts:{raw}};
    const file=await service.createContentAsset(scope,input,key),id=file.contentAssetId;
    expect(file.parts.raw?.contentMarkdown).toBe(raw);
    const document=(await root.query(`SELECT d.*,p.content_markdown FROM content_asset_parts p JOIN file_documents d
@@ -515,12 +515,12 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    for(const hit of hits.results)expect(hit.content).toBe(raw.slice(Number(hit.sourceStart),Number(hit.sourceEnd)));
    expect((await reader.query(scope,{query,mode:'dense',filters:{assetKinds:['file']}})).results).toEqual([]);
    expect((await service.search(stranger.scope,{query,assetKinds:['file']})).results).toEqual([]);
-   expect((await service.search(scope,{query,sourceKinds:['chat']})).results).toHaveLength(1);
+   expect((await service.search(scope,{query,sourceKinds:['ai_chat']})).results).toHaveLength(1);
    expect((await service.search(scope,{query,assetKinds:['file'],from:'2099-01-01',timeField:'created_at'})).results).toEqual([]);
    expect((await service.listContentAssets(scope,undefined,['file'],undefined,undefined,query)).items).toMatchObject([{contentAssetId:id}]);
    expect(embed).not.toHaveBeenCalled();
    expect(index).not.toHaveBeenCalled();
-   const note=await service.createContentAsset(scope,{title:'笔记',assetKind:'creative',parts:{raw:query}},randomUUID());
+   const note=await service.createContentAsset(scope,{sourceKind:'home_upload',title:'笔记',assetKind:'creative',parts:{raw:query}},randomUUID());
    const noteBuild=await runContentAsset(note.contentAssetId);
    expect(noteBuild.snapshot.mode).toBe('hybrid');
    for(const mode of ['hybrid','keyword']){
@@ -586,8 +586,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  it('retrieves two indexed assets by default and confines keyword follow-ups to their document key', async () => {
   const owner = await fixture();
   const [policy, guide] = await Promise.all([
-   assets.createContentAsset(owner.scope, { title: '售后政策', parts: { raw: '# 售后政策\n\n退货时限为七天。' } }, randomUUID()),
-   assets.createContentAsset(owner.scope, { title: '门店指南', parts: { raw: '# 门店指南\n\n退货请出示凭证 QZ417。' } }, randomUUID()),
+   assets.createContentAsset(owner.scope, {sourceKind:'home_upload', title: '售后政策', parts: { raw: '# 售后政策\n\n退货时限为七天。' } }, randomUUID()),
+   assets.createContentAsset(owner.scope, {sourceKind:'home_upload', title: '门店指南', parts: { raw: '# 门店指南\n\n退货请出示凭证 QZ417。' } }, randomUUID()),
   ]);
   await runContentAsset(policy.contentAssetId);
   await runContentAsset(guide.contentAssetId);
@@ -604,7 +604,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const {scope}=await fixture(), foreign=await fixture();
   const folder=await assets.createFolder(scope,{displayName:'Narrow'},randomUUID());
   const raw='selectiveneedle authorized evidence';
-  const asset=await assets.createContentAsset(scope,{title:'Eligible',folderId:folder.folderId,parts:{raw}},randomUUID());
+  const asset=await assets.createContentAsset(scope,{sourceKind:'home_upload',title:'Eligible',folderId:folder.folderId,parts:{raw}},randomUUID());
   const tags=await assets.contentAssetTags(scope,asset.contentAssetId);
   const tagged=await assets.replaceContentAssetTags(scope,asset.contentAssetId,['Narrow'],tags.tagEtag,randomUUID());
   const build=await runContentAsset(asset.contentAssetId);
@@ -631,7 +631,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  it('RAG selection: uses all 256 authorized IDs and falls back on count or filter bytes without truncating',async()=>{
   const {scope}=await fixture();
   const folder=await assets.createFolder(scope,{displayName:'Bounded selection'},randomUUID());
-  const asset=await assets.createContentAsset(scope,{title:'Indexed',folderId:folder.folderId,parts:{raw:'boundneedle'}},randomUUID());
+  const asset=await assets.createContentAsset(scope,{sourceKind:'home_upload',title:'Indexed',folderId:folder.folderId,parts:{raw:'boundneedle'}},randomUUID());
   const build=await runContentAsset(asset.contentAssetId);
   const hit=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
   const milvus=process.env.TEST_MILVUS_ADDRESS?requireIndexKind(factory(build.snapshot),'hybrid'):undefined;
@@ -642,10 +642,10 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   });
   const index=()=>({...mockKnowledgeIndex(),searchKeyword});
   const query=new RagQueryService(pool,config,{index}),short=new RagQueryService(pool,config,{index,limits:{assetFilterBytes:40}});
-  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['home']}} as const;
+  const input={query:'boundneedle',mode:'keyword',filters:{folderIds:[folder.folderId],sourceKinds:['home_upload']}} as const;
   const run=(service:RagQueryService)=>service.query(scope,{...input,filters:{...input.filters,folderIds:[...input.filters.folderIds],sourceKinds:[...input.filters.sourceKinds]}});
   const insert=async (count:number)=>root.query(`INSERT INTO content_assets(content_asset_id,user_id,title,content_asset_revision_id,etag,folder_id,source_kind)
-   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2,'home' FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
+   SELECT gen_random_uuid(),$1,'Unindexed',gen_random_uuid(),'fixture',$2,'home_upload' FROM generate_series(1,$3::integer)`,[scope.userId,folder.folderId,count]);
   try{
    expect((await run(short)).results[0]?.documentKey).toBe(asset.contentAssetId);
    expect(searchKeyword.mock.lastCall?.[1].filter?.sourceIds).toBeUndefined();
@@ -663,7 +663,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const {scope}=await fixture();
   const body='distinctneedle in the canonical body';
   const sources=await Promise.all(['Long','Other','Third'].map(async title=>{
-   const asset=await assets.createContentAsset(scope,{title,parts:{raw:body}},randomUUID());
+   const asset=await assets.createContentAsset(scope,{sourceKind:'home_upload',title,parts:{raw:body}},randomUUID());
    const build=await runContentAsset(asset.contentAssetId);
    const {point_id}=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
    return {asset,build,point_id};
@@ -695,7 +695,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  it('keeps already-selected excerpts after a folder move and omits a source deleted before body lookup',async()=>{
   const {scope}=await fixture();
   const folder=await assets.createFolder(scope,{displayName:'Filter snapshot'},randomUUID());
-  const asset=await assets.createContentAsset(scope,{title:'Moving article',folderId:folder.folderId,parts:{raw:'moving evidence'}},randomUUID());
+  const asset=await assets.createContentAsset(scope,{sourceKind:'home_upload',title:'Moving article',folderId:folder.folderId,parts:{raw:'moving evidence'}},randomUUID());
   const build=await runContentAsset(asset.contentAssetId);
   const {rows:[point]}=await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id]);
   const lookup={sourceType:'content_asset' as const,input:{filters:{folderIds:[folder.folderId]}},snapshot:build.snapshot};
@@ -745,8 +745,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const {scope}=await fixture(),imageId=randomUUID();
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,sha256,object_key,object_version,storage_driver,storage_bucket,status)
     VALUES($1,$2,'fixture.png','image/png',1,$3,$1,'fixture','aliyun-oss',$4,'ready')`,[imageId,scope.userId,'a'.repeat(64),imageConfig.storageAliyunOss!.bucket]);
-  const first=await imageAssets.createContentAsset(scope,{title:'Removed',parts:{raw:`previewrefill ![图](asset://${imageId})`}},randomUUID());
-  const fallback=await assets.createContentAsset(scope,{title:'Replacement',parts:{raw:'previewrefill valid second asset'}},randomUUID());
+  const first=await imageAssets.createContentAsset(scope,{sourceKind:'home_upload',title:'Removed',parts:{raw:`previewrefill ![图](asset://${imageId})`}},randomUUID());
+  const fallback=await assets.createContentAsset(scope,{sourceKind:'home_upload',title:'Replacement',parts:{raw:'previewrefill valid second asset'}},randomUUID());
   const builds=await Promise.all([runContentAsset(first.contentAssetId),runContentAsset(fallback.contentAssetId)]);
   const hits=await Promise.all(builds.map(async (build,i)=>{
    const {point_id}=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1',[build.id])).rows[0]!;
@@ -800,7 +800,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    '# Remove\n\nretiredsection material\n\n','# Last\n\nanchoromega durable text'];
   const original=sections.join('');
   const f=await fixture();
-  const created=await assetService.createContentAsset(f.scope,{title:'Diff',parts:{raw:original}},randomUUID());
+  const created=await assetService.createContentAsset(f.scope,{sourceKind:'home_upload',title:'Diff',parts:{raw:original}},randomUUID());
   const assetId=created.contentAssetId;
   const embedded:string[]=[];
   const indexer=new ContentAssetIndexJobs(wp,workerSettings,{index:scopedFactory,embedding:snapshot=>{
@@ -1174,7 +1174,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  it('recalls owned chunks by asset kind and both timestamps, and refreshes metadata without re-embedding',async()=>{
   const f=await fixture(false),other=await fixture(false);
   const body='chronosearch exact body';
-  const make=(owner:typeof f,assetKind:'audio'|'image')=>assets.createContentAsset(owner.scope,{title:assetKind,assetKind,parts:{raw:body}},randomUUID());
+  const make=(owner:typeof f,assetKind:'audio'|'image')=>assets.createContentAsset(owner.scope,{sourceKind:'home_upload',title:assetKind,assetKind,parts:{raw:body}},randomUUID());
   const audio=await make(f,'audio'),image=await make(f,'image'),foreign=await make(other,'audio');
   const day1='2026-01-01T00:00:00.000Z',day2='2026-02-01T00:00:00.000Z';
   await root.query('UPDATE content_assets SET created_at=$1,updated_at=$2 WHERE content_asset_id=ANY($3::uuid[])',
@@ -1204,8 +1204,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
  });
  it('filters saved link kinds and refreshes migrated link metadata without re-embedding',async()=>{
   const f=await fixture(false),raw='linkclassification fixture body';
-  const legacy=await assets.createContentAsset(f.scope,{title:'Older link',assetKind:'creative',sourceKind:'link',parts:{raw}},randomUUID());
-  const current=await assets.createContentAsset(f.scope,{title:'New link',assetKind:'link',parts:{raw}},randomUUID());
+  const legacy=await assets.createContentAsset(f.scope,{title:'Older link',assetKind:'creative',sourceKind:'home_upload',parts:{raw}},randomUUID());
+  const current=await assets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'New link',assetKind:'link',parts:{raw}},randomUUID());
   await runContentAsset(legacy.contentAssetId);await runContentAsset(current.contentAssetId);
   const matches=async(assetKinds:('link'|'creative')[])=>{
    const result=await queries.query(f.scope,{query:'linkclassification',mode:'keyword',filters:{assetKinds}});
@@ -1253,7 +1253,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const settings={...config,kb:{...config.kb,contentAssetCollection:'audit_'+randomUUID().replaceAll('-','')}};
   const repo=new ContentAssetService(pool,settings.appTokenSecret!,settings),index=mockKnowledgeIndex();
   const worker=new ContentAssetIndexJobs(wp,{...workerConfig,kb:settings.kb},{...deps,index:()=>index});
-  const save=(raw:string)=>repo.createContentAsset(scope,{title:'Audit fixture',parts:{raw}},randomUUID());
+  const save=(raw:string)=>repo.createContentAsset(scope,{sourceKind:'home_upload',title:'Audit fixture',parts:{raw}},randomUUID());
   const missing=await save('audit missing'),wrong=await save('audit wrong'),pending=await save('audit in flight');
   const first=await runContentAsset(missing.contentAssetId,worker),other=await runContentAsset(wrong.contentAssetId,worker);
   const unowned=await latest(pending.contentAssetId),retired=randomUUID();
@@ -1360,8 +1360,8 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const settings={...config,kb:{...config.kb,contentAssetCollection:'audit_real_'+randomUUID().replaceAll('-','')}};
   const repo=new ContentAssetService(pool,settings.appTokenSecret!,settings);
   const worker=new ContentAssetIndexJobs(wp,{...workerConfig,kb:settings.kb},deps);
-  const content=await repo.createContentAsset(scope,{title:'repair',parts:{raw:'repairneedle canonical evidence'}},randomUUID());
-  const neighbor=await repo.createContentAsset(scope,{title:'neighbor',parts:{raw:'other canonical evidence'}},randomUUID());
+  const content=await repo.createContentAsset(scope,{sourceKind:'home_upload',title:'repair',parts:{raw:'repairneedle canonical evidence'}},randomUUID());
+  const neighbor=await repo.createContentAsset(scope,{sourceKind:'home_upload',title:'neighbor',parts:{raw:'other canonical evidence'}},randomUUID());
   const build=await runContentAsset(content.contentAssetId,worker);
   await runContentAsset(neighbor.contentAssetId,worker);
   const inspect=createMilvusInspection(config.milvus,build.snapshot),index=requireIndexKind(factory(build.snapshot),'hybrid');
@@ -2065,7 +2065,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const settings = { ...config, rag: { ...config.rag, embeddingBatchSize: 1, indexingConcurrency: 1, embeddingMaxRetries: 0 } };
   const service = new ContentAssetService(pool, settings.appTokenSecret!, settings);
   const { contentAssetId: id } = await service.createContentAsset(scope, {
-   title: 'Lock fixture', parts: { raw: 'first batch\n\nsecond batch' },
+   sourceKind: 'home_upload', title: 'Lock fixture', parts: { raw: 'first batch\n\nsecond batch' },
   }, randomUUID());
   const build = await latest(id), attempt = await claimTask(build.task_id);
   const index = mockKnowledgeIndex(), model = kbEmbedding(settings, build.snapshot);
@@ -2299,7 +2299,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    const buildJobs=new ContentAssetIndexJobs(wp,workerSettings,{embedding:()=>embedding});
    const ids=[];
    for(const body of [...samples.map(sample=>sample.body),...distractors]){
-    const asset=await sourceAssets.createContentAsset(f.scope,{title:'Search comparison',parts:{raw:body}},randomUUID());
+    const asset=await sourceAssets.createContentAsset(f.scope,{sourceKind:'home_upload',title:'Search comparison',parts:{raw:body}},randomUUID());
     await runContentAsset(asset.contentAssetId,buildJobs);
     ids.push(asset.contentAssetId);
    }

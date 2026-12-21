@@ -1,3 +1,7 @@
+## 资产来源和列表筛选（2026-12-21）
+
+只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 525–597 和 1053–1098 行。现有创建请求可能省略来源，录音、导入使用 `recording`、`import`。客户端切换时按[入口表](content-assets.md#创建资产时提交来源)提交来源。列表当前只传类型集合，增加来源筛选时读取 `sourceKinds[].kind` 数组判断可选组合。未修改或运行 App。
+
 ## 外部世界管理后台（2026-12-21）
 
 只读核对 App 提交 `535fcb20` 的 `lib/features/home/data/cd_content_asset_repository.dart`，`accountTags` 继续访问 `/api/v1/asset-tags`。App 的 lib 目录未调用本次新增的两个管理端路径。 [验收说明](acceptance/system-tags.md)
@@ -564,3 +568,5 @@ App HEAD `20f61b78887f9288d1fd3227f326e6374d516f27`，原基线差异为空；�
 | `Flutter/src/lib/features/ui_v3/data/graph_repository.dart` | 当前图谱注入与加载边界 | `f4d2353747641f895c8140123d464974ac3b4b3e2a10296787184846d6077f9d` |
 
 请求和解析器另核对 domain_clients.dart:1372/1387、contract_models.dart 的 Search/ownerRef/relative path/敏感字段白名单，后端真实 Fastify + PG 的 tags CRUD、search、navigation 测试覆盖这些数据形状；没有执行 Dart runtime 或手机联调。
+
+本地只读核对 `lib/features/home/data/cd_content_asset_repository.dart` 第 1084 行，列表仍将每个选项直接传给 `CDContentAssetKind.fromWire(value)`。联调时需要读取选项对象的 `kind`，例如 `image`。缺少图标时仍显示类型。没有修改或运行 App。

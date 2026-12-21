@@ -72,7 +72,7 @@ async function scenario(options: {parts?:number; loseFirstAck?:boolean; extracto
     }),convert));
   const links = new LinkExtractionJobs(new ContentAssetService(worker,'',config),options.extractor ?? new LinkExtractor({resolve}),media);
   const engine = createTestTaskEngine(worker, 60_000, { asr: {execute:async () => false}, links: links });
-  const {taskId} = await submitLink(assets,scope,randomUUID(),options.url ?? 'https://www.douyin.com/video/12345');
+  const {taskId} = await submitLink(assets,scope,randomUUID(),{sourceKind:'home_upload',url:options.url ?? 'https://www.douyin.com/video/12345'});
   const claim = (id: string = taskId) => engine.claim(id,randomUUID());
   const claimRequired=(id:string=taskId)=>vi.waitFor(async()=>{
     const attempt=await claim(id);

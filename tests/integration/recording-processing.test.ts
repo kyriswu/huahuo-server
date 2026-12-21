@@ -45,7 +45,7 @@ async function fixture(raw: string) {
   const userId = await insertFixtureUser(root), sessionId=randomUUID(), scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
   await insertFixtureSession(root,userId,sessionId);
   let asset = await apiAssets.createContentAsset(scope,
-    {title:'卡内录音',assetKind:'audio',parts:{raw:''}},randomUUID());
+    {sourceKind:'home_upload',title:'卡内录音',assetKind:'audio',parts:{raw:''}},randomUUID());
   recorderFixtures.push(asset.contentAssetId);
   // The recorder ingest flow has its own tests. Seed an existing owned recording here.
   await root.query("UPDATE content_assets SET source_kind='recorder_card',source_id=$2,initial_outline_pending=DEFAULT WHERE content_asset_id=$1",[asset.contentAssetId,randomUUID()]);
@@ -320,7 +320,7 @@ it.each(['created','draft','legacy','long','preexisting-outline','edited-outline
   'generates and conditionally adopts a new note’s first outline (%s)',async mode=>{
     const userId=await insertFixtureUser(root),sessionId=randomUUID(),scope={userId,sessionId,authMethod:'bearer' as const,traceId:randomUUID()};
     await insertFixtureSession(root,userId,sessionId);
-    const createKey=randomUUID(),input={title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
+    const createKey=randomUUID(),input={sourceKind:'home_upload' as const,title:'手写笔记',assetKind:'creative' as const,parts:{raw:mode==='created'?'首段正文':'',outline:mode==='preexisting-outline'?'用户保存的纲要':''}};
     const asset=await apiAssets.createContentAsset(scope,input,createKey);
     const id=asset.contentAssetId;
     const tasks=async()=>(await root.query<{id:string}>("SELECT id FROM tasks WHERE user_id=$1 AND kind='content-asset.initial-outline'",[userId])).rows;

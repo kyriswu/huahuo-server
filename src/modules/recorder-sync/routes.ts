@@ -7,14 +7,14 @@ import { readTrustedScope } from '../identity/trusted-scope.js';
 import { Id, Envelope, Strict, Text } from '../identity/schemas.js';
 import type { ContentAssetService } from '../content-assets/service.js';
 import { checkDeviceId } from '../recorder-bindings/service.js';
-import { assertRecordingDuration } from './source.js';
+import { assertRecordingDuration, RECORDER_SOURCE_KIND } from './source.js';
 
 const path = '/api/v1/recorder-recordings';
 const deviceId = Text(128);
 const recordingKey = Text(256);
 const durationMs = Type.Integer({minimum: 1, maximum: Number.MAX_SAFE_INTEGER});
 const archiveBody = Type.Object({
-  deviceId, uploadId: Id, recordingKey, title: Type.Optional(Text(240)), durationMs: Type.Optional(durationMs),
+  sourceKind: Type.Literal(RECORDER_SOURCE_KIND), deviceId, uploadId: Id, recordingKey, title: Type.Optional(Text(240)), durationMs: Type.Optional(durationMs),
 }, Strict);
 const listQuery = Type.Object({deviceId}, Strict);
 const listItem = Type.Object({
