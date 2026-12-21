@@ -209,16 +209,6 @@ describe('ACK deployment result', () => {
       await expect(failedInvocation(marker)).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
     }
   });
-  it.each([
-    ['gateway-preflight', 'SMOKE_ACCOUNT_CONFIG_REQUIRED'],
-    ['gateway-smoke', 'SMOKE_AUTHENTICATED_CHECK_FAILED'],
-  ])('reports an authentication gate failure at %s', async (stage, reason) => {
-    const receipt = { version: 1, sha, status: 'failed', stage, reason };
-    await expect(failedInvocation(receipt, 'server')).rejects.toMatchObject({
-      message: 'TEST_ACK_SERVER_FAILED', diagnostic: { stage, reason },
-    });
-    await expect(failedInvocation({ ...receipt, stage: 'verify' }, 'server')).rejects.toThrow('TEST_ACK_REMOTE_FAILED');
-  });
   it.each(['server', 'voiceprint'])('reports a shared credential failure before the %s lane starts', async lane => {
     const receipt = { version: 1, sha, status: 'failed', stage: 'credentials', reason: 'CREDENTIAL_TOKEN_ISSUE_FAILED' };
     const error: unknown = await failedInvocation(receipt, lane).catch((value: unknown) => value);

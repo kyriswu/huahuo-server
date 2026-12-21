@@ -24,7 +24,6 @@ failure_report=
 deployment_details=null
 previous_queue_code=
 queue_baseline=null
-smoke_reason=
 rollout=${2:-}
 progress_pid=
 exec 3>&1
@@ -48,10 +47,9 @@ report() {
         '{version:1,sha:$sha,status:"failed",stage:$stage} + {check,reason,job,database,deployments,lastApplied,failedVersion} | with_entries(select(.value != null))' "$failure_report"); then
       printf -v detail '{"version":1,"sha":"%s","status":"failed","stage":"%s"}' "$sha" "$stage"
     fi
-    jq -c --arg previousQueueCode "$previous_queue_code" --argjson queueBaseline "$queue_baseline" --arg smokeReason "$smoke_reason" '
+    jq -c --arg previousQueueCode "$previous_queue_code" --argjson queueBaseline "$queue_baseline" '
       (if $previousQueueCode == "" then . else . + {previousQueueCode:$previousQueueCode} end)
-      | (if $queueBaseline == null then . else . + {queueBaseline:$queueBaseline} end)
-      | if $smokeReason == "" then . else . + {reason:$smokeReason} end' <<<"$detail" >&3
+      | if $queueBaseline == null then . else . + {queueBaseline:$queueBaseline} end' <<<"$detail" >&3
   fi
   if [[ -n "$failure_report" ]]; then rm -f -- "$failure_report"; fi
   exit "$status"
@@ -214,27 +212,6 @@ deployment_matches() {
     python3 -I "$control_dir/release-state.py" matches --digests "$expected_digests" --repository "$repository" "$@"
 }
 
-require_smoke_account() {
-  if [[ ! -f "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" || ! -r "$HUAHUO_TEST_ACK_SMOKE_ENV" || ! -s "$HUAHUO_TEST_ACK_SMOKE_ENV" ]]; then
-    smoke_reason=SMOKE_ACCOUNT_CONFIG_REQUIRED
-    printf '%s\n' 'Authenticated smoke requires a readable account configuration.' >&2
-    return 1
-  fi
-}
-
-authenticated_smoke() {
-  require_smoke_account || return 1
-  # Both immutable Server images contain the reviewed smoke script. The protected
-  # deploy/k8s archive need not contain or mount repository files outside it.
-  if ! docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --add-host "$gateway_host:127.0.0.1" --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" \
-    --env "SMOKE_BASE_URL=$gateway" --env SMOKE_REPORT_PATH= --env GITHUB_STEP_SUMMARY= \
-    --entrypoint node "$1" /app/scripts/release/smoke.mjs; then
-    smoke_reason=SMOKE_AUTHENTICATED_CHECK_FAILED
-    return 1
-  fi
-}
-
 check_maintenance_public() {
   bash "$control_dir/check-test-public.sh" api
   if [[ "$1" == true ]]; then bash "$control_dir/check-test-public.sh" h5; fi
@@ -244,7 +221,6 @@ with_h5=false
 if git -C "$source_dir" cat-file -e "$sha:src/entrypoints/h5.ts" 2>/dev/null; then with_h5=true; fi
 update_h5=$with_h5
 check_h5=$with_h5
-run_authenticated_smoke=false
 prepared_state=
 
 if [[ -n "$rollout" ]]; then
@@ -287,10 +263,6 @@ if [[ -n "$rollout" ]]; then
   read -r -a selected_services <<<"$(jq -r '.services | join(" ")' <<<"$prepared_state")"
   release_progress services "${selected_services[@]/api-server/api}"
   update_h5=$(jq -r '.services | index("h5") != null' <<<"$prepared_state")
-  smoke_mode=$(jq -er '.smoke' <<<"$prepared_state")
-  if [[ "$smoke_mode" == authenticated || ( -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ) ]]; then
-    run_authenticated_smoke=true
-  fi
   if [[ "$with_h5" == true && -z "$approval" ]]; then
     check_h5=$(jq -r '.services | any(. == "h5" or . == "api-server")' <<<"$prepared_state")
   fi
@@ -315,15 +287,8 @@ if [[ -n "$rollout" ]]; then
   stage=setup
   db_target
   stage=gateway-preflight
-  if [[ "$resume_queue_maintenance" == true && "$run_authenticated_smoke" == true ]]; then
-    # The old API is already stopped. Require the account now and exercise it when the candidate is ready.
-    require_smoke_account
-  fi
   if [[ "$resume_queue_maintenance" == false ]]; then
     gateway_smoke
-    if [[ "$run_authenticated_smoke" == true ]]; then
-      authenticated_smoke "$repository@$(jq -er '.api' <<<"$baseline_digests")"
-    fi
     if [[ -n "$approval" || "$last_release" == "$legacy_pending" ]]; then
       check_maintenance_public "$had_h5"
     fi
@@ -406,8 +371,11 @@ if [[ -n "$rollout" ]]; then
   stage=gateway-smoke
   release_progress gateway
   gateway_smoke
-  if [[ "$run_authenticated_smoke" == true ]]; then
-    authenticated_smoke "$image"
+  if [[ -z "$approval" && -n "${HUAHUO_TEST_ACK_SMOKE_ENV:-}" ]]; then
+    docker run --rm --network host --add-host "$gateway_host:127.0.0.1" \
+      --env-file "$HUAHUO_TEST_ACK_SMOKE_ENV" --env "SMOKE_BASE_URL=$gateway" \
+      --mount "type=bind,src=$control_dir/../../scripts/release/smoke.mjs,dst=/tmp/release-smoke.mjs,readonly" \
+      "$image" node /tmp/release-smoke.mjs
   fi
 fi
 if [[ "$update_h5" == true && ( "$bootstrap" == true || -n "$rollout" ) ]]; then

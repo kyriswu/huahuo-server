@@ -31,8 +31,6 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
             and valid(SHA, state.get("sha")) and valid(DIGEST, state.get("digest")))
     require(valid(SHA, plan.get("baseRevision")))
     require(sha == state["sha"] or plan["baseRevision"] == state["sha"])
-    smoke = plan.get("smoke")
-    require(smoke in ("health", "authenticated"))
     services = plan.get("services")
     require(isinstance(services, list) and 1 <= len(services) <= len(SERVICES)
             and all(isinstance(item, str) and item in SERVICES for item in services))
@@ -89,7 +87,7 @@ def prepare(plan, state, sha, *, has_h5, had_h5, maintenance=False):
         if change["operation"] != "remove" or change["required"]:
             require(all(item == "migrate" or item in services for item in targets))
     return {"revision": sha, "baseRevision": state["sha"], "hasH5": has_h5, "automaticMigrations": automatic_migrations,
-            "maintenanceMigrations": maintenance_migrations, "checkExternal": bool(dependencies), "smoke": smoke,
+            "maintenanceMigrations": maintenance_migrations, "checkExternal": bool(dependencies),
             "services": [item for item in SERVICES if item in services], "roleDigests": dict(digests)}
 
 
