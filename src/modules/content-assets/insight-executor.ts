@@ -9,8 +9,8 @@ import { event, insightKind, type TaskRow } from '../tasks/model.js';
 import { failInsightRun, InsightJobs } from './insight-jobs.js';
 import type { ContentAssetService } from './service.js';
 
-// The request's verified identity stays in API memory. A durable lease covers
-// the bounded call and lets Scheduler distinguish interruption before/after dispatch.
+// The task lease owns execution after admission. Keep request metadata only for
+// Agent correlation. Scheduler can hand an unsent attempt to a Worker.
 export class InsightExecutor {
   private readonly active = new Set<Promise<void>>();
   constructor(private readonly pool: pg.Pool, private readonly agent: AiTemplateAgentClient,

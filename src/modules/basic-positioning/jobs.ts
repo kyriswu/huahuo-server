@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { templateTaskOrigin, type AiTemplateAgentClient } from '../ai-templates/agent-client.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
 import { DomainError, lock, transaction } from '../identity/store.js';
 import type { TaskFailure } from '../tasks/execution.js';
@@ -13,7 +13,7 @@ import { schemaVersion } from './result.js';
 
 type Input = {
   id: string; answers_snapshot: Snapshot; prompt: string; provider_started_at: Date | null;
-  session_id: string; auth_method: 'bearer' | 'cookie'; session_valid: boolean;
+  session_id: string; auth_method: 'bearer' | 'cookie'; owner_active: boolean;
 };
 
 export class PositioningJobs {
@@ -22,14 +22,12 @@ export class PositioningJobs {
   private prepare(attempt: Attempt) {
     return transaction(this.pool, async tx => {
       const task = await lockOwnedAttemptTx(tx, attempt);
-      if (!task) return null;
+      if (!task || task.cancel_requested_at) return null;
       const { rows: [row] } = await tx.query<Input>(
         `SELECT a.id,a.answers_snapshot,a.provider_started_at,v.catalog #>> '{items,0,prompt}' AS prompt,
            i.body::jsonb->>'sessionId' AS session_id,i.body::jsonb->>'authMethod' AS auth_method,
-           EXISTS (SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id
-             WHERE s.id=(i.body::jsonb->>'sessionId')::uuid AND s.user_id=a.user_id AND s.revoked_at IS NULL
-               AND s.expires_at>clock_timestamp() AND s.access_expires_at>clock_timestamp()
-               AND u.status='active' AND u.deleted_at IS NULL) AS session_valid
+           EXISTS (SELECT 1 FROM users u WHERE u.id=a.user_id
+             AND u.status='active' AND u.deleted_at IS NULL) AS owner_active
          FROM basic_positioning_analyses a JOIN task_inputs i ON i.id=$1 AND i.user_id=a.user_id
            AND i.body::jsonb->>'analysisId'=a.id::text
          JOIN ai_template_versions v ON v.scene_key='basic_positioning' AND v.revision=a.prompt_version::integer
@@ -37,7 +35,7 @@ export class PositioningJobs {
          FOR UPDATE OF a`, [task.input_id, task.user_id, task.id, schemaVersion]);
       if (!row?.prompt?.trim()) return { error: 'POSITIONING_INPUT_INVALID' };
       if (row.provider_started_at) return { error: 'POSITIONING_OUTCOME_UNKNOWN' };
-      if (!row.session_valid) return { error: 'AUTH_SESSION_EXPIRED' };
+      if (!row.owner_active) return { error: 'POSITIONING_ACCOUNT_UNAVAILABLE' };
       if (!this.agent.available) return { error: 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE' };
       // Commit intent before crossing the network. A redelivery must not repeat an uncertain call.
       if (!await lockOwnedAttemptTx(tx, attempt)) return null;
@@ -51,13 +49,13 @@ export class PositioningJobs {
     if (!prepared) return false;
     if (prepared.error) return engine.fail(a, prepared.error, false);
     const row = prepared.row!;
-    const scope = { userId: a.task.user_id!, sessionId: row.session_id, traceId: a.task.trace_id, authMethod: row.auth_method };
+    const scope = templateTaskOrigin(a.task, {sessionId:row.session_id,authMethod:row.auth_method});
     const timeout = AbortSignal.timeout(RunTimeoutMs);
     const signal = a.signal ? AbortSignal.any([a.signal, timeout]) : timeout;
     let raw = '';
     try {
       const input = { prompt: row.prompt, text: JSON.stringify(row.answers_snapshot), stream: false };
-      for await (const frame of this.agent.execute(input, scope, row.auth_method, signal,
+      for await (const frame of this.agent.execute(input, scope, scope.authMethod, signal,
         'positioning:' + a.task.input_id, { preserveWhitespace: true })) {
         if (frame.type === 'result') raw = frame.text;
       }
@@ -107,7 +105,7 @@ export class PositioningJobs {
 
 // Definitive failures permit an explicit new request. Never automatically regenerate paid output.
 export async function allowPositioningRetry(tx: pg.PoolClient, taskId: string, code: string) {
-  if (code === 'AUTH_SESSION_EXPIRED' || code === 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE') return true;
+  if (code === 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE') return true;
   if (code !== 'POSITIONING_AGENT_REJECTED' && code !== 'POSITIONING_RESULT_INVALID') return false;
   const cleared = await tx.query(`UPDATE basic_positioning_analyses SET provider_started_at=NULL
     WHERE task_id=$1 AND completed_at IS NULL`, [taskId]);

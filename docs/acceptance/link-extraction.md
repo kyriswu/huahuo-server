@@ -20,7 +20,7 @@ Worker 仅从小红书图片 CDN 下载图片，每张最多 20 MiB，支持 JPE
 
 本地隔离验收使用真实 Server、Worker、PostgreSQL 和 Redis，以及小红书元数据、下载、OSS 和 Agent 测试替身。覆盖原图顺序、仅话题标签、有配文、历史任务、纲要重试、无效图片和临时对象清理。单元和接口契约共 1,427 项、集成 608 项通过。[链接导入用例](../../tests/integration/content-assets.test.ts)
 
-ai 队列的 Worker 校验原会话后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。缺少原鉴权方式的纲要任务返回 AUTH_SESSION_EXPIRED，由用户登录后重试。Agent 的执行结果未知时，Worker 保留原文并停止重试。
+生成队列的 Worker 校验租约、账号和资产归属后，通过共享的 HUAHUO_AGENT_BASE_URL 调用手动纲要使用的 Agent 接口。生成固定原文版本和已发布模板，输入上限沿用现有纲要服务的 50,000 个 UTF-16 码元。写回时校验原文及初始纲要的版本，原文版本变更时任务结束为 AI_TEMPLATE_SOURCE_CHANGED。仅纲要被修改时保留成功结果和用户当前选择。旧导入任务可以继续保存原文。已受理的链接纲要在原会话失效或旧输入缺少鉴权方式时仍可继续。Agent 的执行结果未知时，Worker 保留原文并停止重试。
 
 按完整 hostname 在本地识别平台。四个来源默认使用 JustOneAPI，可在后台逐个切换到 TikHub。[供应商选型、在途请求与分 P 恢复验收](../link-resolution.md)记录了切换边界及两家供应商的差异。Worker 按路径提取作品 ID。对 xhslink.cn、xhslink.com、www.xhslink.com、v.douyin.com 和 b23.tv，只读短链首个跳转响应的 Location。同平台长链含 ID 时直接请求详情。没有取得 ID 时仅使用已选供应商支持的分享解析，TikHub 的 B 站路径要求先取得 BV 号。跨平台或未收录目标停止处理。仅 Worker 读取所选供应商的 JUSTONE_API_TOKEN 或 TIKHUB_API_TOKEN，缺少令牌时任务记录 LINK_PROVIDER_UNAVAILABLE。下表记录默认供应商的行为。设计与后续确认见[评审稿](https://r1mn4zjib7v.feishu.cn/docx/ZIL2dB2ICoSstVxv6CQcCCCCnMc)。
 

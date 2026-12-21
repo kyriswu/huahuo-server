@@ -79,21 +79,21 @@ export async function lock(tx: pg.PoolClient, value: string) { await tx.query('S
 export async function audit(tx: pg.PoolClient, scope: Scope, action: string, targetId?: string) {
   await tx.query('INSERT INTO user_audit_events(id,user_id,session_id,action,target_id,trace_id) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(),scope.userId,scope.sessionId,action,targetId ?? null,scope.traceId]);
 }
-export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope) {
+export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope, threadId?: string) {
   if (scope.chatExecution) {
-    // Only a claimed background turn can outlive its original access token.
-    // Account/session revocation, expiry, cancellation and deletion still apply.
+    // An internal dispatch authorizes only its claimed turn. The original session
+    // ID is a binding to the stored turn, never a reusable login credential.
     const {runId,dispatchId}=scope.chatExecution;
-    const active=await tx.query(`SELECT s.id FROM user_sessions s
-      JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
-      JOIN chat_turns m ON m.session_id=s.id AND m.user_id=s.user_id AND m.run_id=$3
+    const active=await tx.query(`SELECT m.run_id FROM chat_turns m
+      JOIN users u ON u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL
       JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id AND c.deleted_at IS NULL
       JOIN tasks t ON t.id=m.run_id AND t.user_id=m.user_id AND t.kind='chat.agent-reply'
-      WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now()
+      WHERE m.session_id=$1 AND m.user_id=$2 AND m.run_id=$3
+        AND ($6::text IS NULL OR m.conversation_id::text=lower($6))
         AND m.agent_claimed_at>now()-interval '6 minutes' AND m.auth_method=$5
         AND t.external_state='submitted' AND t.external_reference=$4
         AND t.state IN ('running','reconciling','waiting_external') AND t.cancel_requested_at IS NULL
-      FOR SHARE OF s`,[scope.sessionId,scope.userId,runId,'huox:'+dispatchId,scope.authMethod??'bearer']);
+      FOR SHARE OF u`,[scope.sessionId,scope.userId,runId,'huox:'+dispatchId,scope.authMethod??'bearer',threadId??null]);
     if(!active.rowCount)throw new DomainError(401,'CHAT_EXECUTION_EXPIRED');
     return;
   }

@@ -11,7 +11,7 @@ const chatAssetBody = Type.Object({ contentAssetId: Id, ...FileReadProperties },
 export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat'>) {
   app.post<{ Body: Static<typeof chatAssetBody> }>(
     '/content-assets/read',
-    { schema: { body: chatAssetBody }, config: { internalApi: { auth: 'trusted-scope' } } },
+    { schema: { body: chatAssetBody }, config: { internalApi: { auth: 'trusted-scope', chatExecution: true } } },
     async request => {
       if (!request.authScope) throw new DomainError(401, 'UNAUTHORIZED');
       const {contentAssetId,...selection}=request.body;

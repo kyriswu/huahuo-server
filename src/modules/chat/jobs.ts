@@ -16,7 +16,7 @@ import { maxMaterialChars } from './model.js';
 interface Turn {
   conversation_id: string; input_type: 'text'|'file'|'image'; input_text: string|null; material_text: string|null;
   resource_id: string; file_name: string; session_id: string; auth_method: 'cookie'|'bearer';
-  deleted_at: Date|null; material_error: string|null; session_valid: boolean; storage_driver: string; storage_bucket: string|null;
+  deleted_at: Date|null; material_error: string|null; owner_active: boolean; storage_driver: string; storage_bucket: string|null;
   object_key: string; object_version: string; mime_type: string; size_bytes: string; usable: boolean;
 }
 
@@ -38,10 +38,8 @@ export class ChatJobs {
   private async load(a: Attempt, resumeParser = false, db: Pick<pg.PoolClient,'query'> = this.pool) {
     const { rows: [turn] } = await db.query<Turn>(`SELECT m.*,c.deleted_at,r.object_key,r.object_version,r.mime_type,r.size_bytes,r.storage_driver,r.storage_bucket,
       (r.status='ready' AND NOT coalesce(r.meta->>'purpose'='voiceprint',false)) AS usable,
-      EXISTS (SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=m.session_id AND s.user_id=m.user_id
-        AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND s.access_expires_at>clock_timestamp()
-        AND u.status='active' AND u.deleted_at IS NULL) AS session_valid
-      FROM chat_turns m JOIN chat_conversations c ON c.id=m.conversation_id LEFT JOIN resources r ON r.resource_id=m.resource_id AND r.user_id=m.user_id
+      EXISTS (SELECT 1 FROM users u WHERE u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL) AS owner_active
+      FROM chat_turns m JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id LEFT JOIN resources r ON r.resource_id=m.resource_id AND r.user_id=m.user_id
       WHERE m.run_id=$1 AND m.user_id=$2`, [a.task.id, a.task.user_id]);
     if (turn?.deleted_at) {
       if (resumeParser && turn.mime_type === 'application/pdf' && await this.extractor.pending(a)) {
@@ -50,7 +48,8 @@ export class ChatJobs {
       }
       throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
     }
-    if (!turn || !turn.session_valid) throw new DomainError(401, 'AUTH_SESSION_EXPIRED');
+    if (!turn) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
+    if (!turn.owner_active) throw new DomainError(403, 'CHAT_ACCOUNT_UNAVAILABLE');
     if (turn.input_type !== 'text' && !turn.usable) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
     if (turn.input_type !== 'text' && (turn.storage_driver !== this.storage.config.storageDriver ||
         turn.storage_bucket !== (this.storage.config.storageAliyunOss?.bucket ?? this.storage.config.storageS3?.bucket ?? null)))
@@ -65,10 +64,12 @@ export class ChatJobs {
 
   private async recordIntent(a: Attempt, conversationId: string, target: 'huox'|'chat-image') {
     return transaction(this.pool, async tx => {
-      if (!await lockOwnedAttemptTx(tx, a)) return false;
+      const owned = await lockOwnedAttemptTx(tx, a);
+      if (!owned || owned.cancel_requested_at) return false;
       if (target === 'huox') {
         const admitted = await tx.query(`UPDATE chat_conversations SET agent_contacted=true,agent_inflight=$2
-          WHERE id=$1 AND deleted_at IS NULL AND agent_inflight IS NULL`,[conversationId,a.task.id]);
+          WHERE id=$1 AND deleted_at IS NULL AND agent_inflight IS NULL AND user_id=$3
+            AND EXISTS (SELECT 1 FROM users WHERE id=$3 AND status='active' AND deleted_at IS NULL)`,[conversationId,a.task.id,owned.user_id]);
         if (!admitted.rowCount) return false;
       } else if (!await this.active(tx,conversationId)) return false;
       await tx.query("UPDATE tasks SET external_state='unknown',external_reference=$2 WHERE id=$1",[a.task.id,target+':'+a.task.id]);
@@ -90,11 +91,15 @@ export class ChatJobs {
       const {rows:[task]} = await tx.query<TaskRow>('SELECT * FROM tasks WHERE id=$1 FOR UPDATE',[a.task.id]);
       const {rows:[row]} = await tx.query('UPDATE chat_conversations SET agent_inflight=NULL WHERE id=$1 AND agent_inflight=$2 RETURNING deleted_at',
         [conversationId,a.task.id]);
-      if (!row?.deleted_at) return false;
+      const disabled = !row?.deleted_at && task && !(await tx.query(
+        "SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL", [task.user_id])).rowCount;
+      if (!row?.deleted_at && !disabled) return false;
       if (task && !terminal(task.state) && task.external_reference === 'huox:'+task.id) {
         await tx.query("UPDATE tasks SET external_state='none' WHERE id=$1",[task.id]);
         await tx.query("UPDATE task_attempts SET state='abandoned',finished_at=now() WHERE task_id=$1 AND state='running'",[task.id]);
-        await finalizeUnsuccessfulTaskTx(tx,{...task,external_state:'none'},{state:'cancelled',errorCode:'CHAT_CONVERSATION_DELETED'});
+        await finalizeUnsuccessfulTaskTx(tx,{...task,external_state:'none'},disabled
+          ? {state:'failed',errorCode:'CHAT_ACCOUNT_UNAVAILABLE',retryable:false}
+          : {state:'cancelled',errorCode:'CHAT_CONVERSATION_DELETED'});
       }
       await tx.query('UPDATE chat_conversation_deletions SET cleanup_after=now() WHERE id=$1 AND cleaned_at IS NULL',[conversationId]);
       return true;
@@ -129,7 +134,7 @@ export class ChatJobs {
         : this.storage.storage.read(row.object_key, undefined, row.object_version);
       const save = async (tx: pg.PoolClient, value: string) => {
         if (!await this.active(tx,row.conversation_id)) return;
-        if (pdf) await this.load(a,false,tx);
+        await this.load(a,false,tx);
         try { prepared = material(value); }
         catch (error) {
           if (!(error instanceof DomainError)) throw error;

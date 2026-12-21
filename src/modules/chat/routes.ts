@@ -108,7 +108,7 @@ const recordHuoxBody = Type.Object({
 
 export function registerInternalChatConversationRoutes(app: FastifyInstance, service: Pick<ChatService, 'recordHuoxMessage'>) {
   app.post<{Body:Static<typeof recordHuoxBody>}>('/chat/conversations/record', {
-    config:{internalApi:{auth:'trusted-scope',runtimeSettings:true}},
+    config:{internalApi:{auth:'trusted-scope', chatExecution: true,runtimeSettings:true}},
     preValidation:async req=>{
       if (typeof req.body?.title !== 'string' || typeof req.body?.messageAt !== 'string')
         throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');

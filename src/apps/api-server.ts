@@ -44,6 +44,7 @@ import { registerAuthenticatedConfig } from '../modules/app-configs/template-rou
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
 import { BearerCache } from '../modules/identity/bearer-cache.js';
 import { PgEvents } from '../lib/pg-events.js';
+import { appEventsPath, registerAppEvents } from '../modules/app-events/routes.js';
 import { FunAsrStore, transcriptionQueue } from '../modules/funasr/store.js';
 import { registerFunAsrTranscripts } from '../modules/funasr/transcript-routes.js';
 import { FunAsrTranscripts } from '../modules/funasr/transcript.js';
@@ -75,9 +76,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   // Graph admission happens before checkout and uses only startup settings.
-   // The route still validates the current account and session in PostgreSQL.
-   if (path === assetGraphPath) return done();
+   // These routes need no runtime business settings and validate sessions in PostgreSQL.
+   if (path === assetGraphPath || path === appEventsPath) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -96,17 +96,16 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const bearerCache = dependencies.bearerCache &&
   new BearerCache(dependencies.bearerCache, options.config.queuePrefix, options.config.jwt.keyId, cacheWarning);
  const identity=new IdentityService(pool,options.config,options,bearerCache);
- if (bearerCache) {
-  const eventPool = poolFor({ ...options.config, poolMax: 1 });
-  eventPool.on('error', cacheWarning);
-  const events = new PgEvents(eventPool, ['bearer_auth_cache']);
-  app.addHook('onReady', async () => {
+ const eventPool = poolFor({ ...options.config, poolMax: 1 });
+ eventPool.on('error', cacheWarning);
+ const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events']);
+ if (bearerCache) app.addHook('onReady', async () => {
    await events.subscribe('bearer_auth_cache', null, payload => {
-    if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
+     if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
    });
-  });
-  app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
- }
+ });
+ registerAppEvents(app,pool,events);
+ app.addHook('preClose', async () => { await events.close(); await eventPool.end(); });
  registerIdentityRoutes(app,identity,new WorkspaceService(pool,options.config.appTokenSecret!,resourceClaims));
  const billing=new BillingService(pool,options.config);
  if (options.config.billingMode !== 'disabled') registerBillingRoutes(app,billing);

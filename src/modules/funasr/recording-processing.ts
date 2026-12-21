@@ -11,7 +11,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import { enqueueIntent, event } from '../tasks/model.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
-import { enqueueRecordingOutline, renewOutlineSession } from './recording-outline.js';
+import { enqueueRecordingOutline } from './recording-outline.js';
 import { AssetProcessingSchema, readRecordingProcessing, type RecordingAction } from './recording-status.js';
 export { readRecordingProcessing, readRecordingProcessingBatch } from './recording-status.js';
 
@@ -54,7 +54,6 @@ export class RecordingProcessing {
           await touchVideoAsset(tx,scope.userId,id,'processing');
         } else if (!video && raw.has_text) {
           if (before.stage === 'failed' && before.taskId) {
-            await renewOutlineSession(tx,before.taskId,scope);
             const reset = await tx.query(`UPDATE tasks SET state='queued',version=version+1,resume_count=attempt_no,
               error_code=NULL,retryable=false,cancel_requested_at=NULL,available_at=clock_timestamp()
               WHERE id=$1 AND user_id=$2 AND state IN ('failed','cancelled')`,[before.taskId,scope.userId]);

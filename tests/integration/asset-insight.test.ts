@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
+import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
+import { InsightJobs } from '../../src/modules/content-assets/insight-jobs.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { persistAudioTranscript } from '../../src/modules/funasr/transcript-data.js';
@@ -295,6 +297,62 @@ it.each(['raw', 'germination'] as const)('does not retry an unknown outcome afte
   expect(retry.json().error.code).toBe(part === 'raw' ? 'AI_TEMPLATE_SOURCE_CHANGED' : 'TASK_RETRY_NOT_ALLOWED');
   expect((await f.post()).json().data.insightStatus).toBe(part === 'raw' ? 'failed' : 'succeeded');
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
+});
+
+it('shows an accepted insight to a web session while processing and after the phone logs out', async () => {
+  const f = await fixture(), resume = holdAgent();
+  const id = await f.start();
+  await received(id);
+  await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [f.scope.sessionId]);
+  const browser = randomUUID();
+  const web = { ...fixtureScopeHeaders(await insertFixtureSession(root, f.scope.userId, browser, 'web')),
+    'x-huahuo-auth-method': 'cookie' };
+  await root.query("UPDATE user_sessions SET client_type='web' WHERE id=$1",[browser]);
+  const read = () => server.inject({url:f.path + '/parts/germination',headers:web});
+  try {
+    expect((await f.get()).statusCode).toBe(401);
+    expect((await read()).json().data).toMatchObject({status:'processing',taskId:id});
+  } finally { resume(); }
+  await settled(web,id);
+  expect((await read()).json().data).toMatchObject({status:'ready',contentMarkdown:markdown});
+  expect(calls.filter(call => call.key === id)).toHaveLength(1);
+});
+
+it.each(['queued','interrupted before dispatch'])('finishes an insight once after logout (%s)', async mode => {
+  const f = await fixture();
+  const id = randomUUID();
+  const input = { assetId: f.id, title: f.asset.title, sourceRevision: f.asset.parts.raw!.partRevisionId,
+    contentRevision: null, targetRevision: f.asset.parts.germination!.partRevisionId };
+  await root.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)', [id, f.scope.userId, JSON.stringify(input)]);
+  await root.query(`INSERT INTO tasks(id,user_id,kind,queue,state,input_id,external_reference,trace_id,max_attempts)
+    VALUES($1,$2,'content-asset.insight','generation','queued',$1,$3,$4,1)`,
+    [id, f.scope.userId, 'insight:' + f.id, f.scope.traceId]);
+  await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [f.scope.sessionId]);
+  const address = agent.address();
+  if (!address || typeof address === 'string') throw new Error('FIXTURE_AGENT_REQUIRED');
+  const jobs = new InsightJobs(worker, new AiTemplateAgentClient(`http://127.0.0.1:${address.port}`),
+    new ContentAssetService(worker, '', config));
+  const runtime = createTestTaskEngine(worker, undefined, { insight: jobs });
+  if (mode === 'interrupted before dispatch') {
+    // Simulate a process loss after accepting the request but before saving a model intent.
+    await root.query(`UPDATE tasks SET state='running',attempt_no=1,lease_owner=$2,
+      lease_until=now()-interval '1 minute' WHERE id=$1`,[id,randomUUID()]);
+    const scheduler = poolFor(loadTestConfig('scheduler', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_SCHEDULER_URL) }));
+    try {
+      await createTaskScheduler(scheduler,{publish:async()=>{}}).recover();
+    } finally { await scheduler.end(); }
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[id])).rows[0].state).toBe('queued');
+  }
+  const attempt = await runtime.claim(id,randomUUID());
+  expect(attempt).toBeTruthy();
+  await runtime.execute(attempt!);
+  expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[id])).rows[0]).toMatchObject({ state:'succeeded' });
+  expect(await runtime.claim(id,randomUUID())).toBeNull();
+  expect(calls.filter(call => call.key === id)).toHaveLength(1);
+  expect((await f.get()).statusCode).toBe(401);
+  const sessionId = randomUUID();
+  await insertFixtureSession(root, f.scope.userId, sessionId);
+  expect((await assets.getContentAsset({ ...f.scope, sessionId }, f.id)).parts.germination!.contentMarkdown).toBe(markdown);
 });
 
 it('lets only the owner retry a legacy task using the current trusted session without storing it', async () => {

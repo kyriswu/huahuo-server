@@ -86,7 +86,7 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   // The time upper bound lets content_assets_scope start at the requested page, including
   // deep pages. The UUID breaks timestamp ties without depending on anchor existence.
   const boundary = after ? 'AND asset.updated_at <= $2::timestamptz AND (asset.updated_at < $2::timestamptz OR asset.content_asset_id > $3::uuid)' : '';
-  const params: (string | string[])[] = after ? [userId, after.updatedAt, after.contentAssetId] : [userId];
+  const params: (string | string[] | number)[] = after ? [userId, after.updatedAt, after.contentAssetId] : [userId];
   const kindFilter = kinds === undefined ? '' : `AND asset.asset_kind = ANY($${params.push(kinds)}::text[])`;
   const deviceFilter=binding ? `AND asset.source_kind='recorder_card' AND split_part(asset.source_id,'.',1)=$${params.push(recorderDevicePrefix(binding.deviceId))}` : '';
   const term = query && '$' + params.push(query);
@@ -130,12 +130,21 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
   const previousCounts = recentWordCounts.get(cacheKey);
   const revisionParam = params.push(previousCounts ? [...previousCounts.keys()] : []);
   const legacyLinkParam = params.push(legacyLinkMarkdownUrl.source);
-  const result = await tx.query<ContentAssetListRow>(`WITH candidates AS MATERIALIZED (
+  // Reuse the default home query on each database connection. Filtered and
+  // cursor reads keep their parameter-specific plans.
+  const homePage = !after && !kinds && !binding && !query;
+  // With a literal 21 and a small estimated account, the generic plan can
+  // sort the entire account. Binding the limit favors an early index stop.
+  const pageLimit = params.push(CONTENT_ASSET_PAGE_SIZE + 1);
+  const result = await tx.query<ContentAssetListRow>({
+    ...(homePage && { name: 'content_asset_home_page' }),
+    values: params,
+    text: `WITH candidates AS MATERIALIZED (
       SELECT asset.user_id,asset.content_asset_id,asset.folder_id,asset.title,asset.state,asset.content_asset_revision_id,asset.etag,asset.asset_kind,asset.processing_status,asset.source_kind,asset.source_id,asset.created_at,asset.updated_at,
         to_char(asset.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at
       FROM content_assets asset
       WHERE asset.user_id=$1 AND asset.state='active' ${boundary} ${kindFilter} ${deviceFilter} ${keywordFilter}
-      ORDER BY asset.updated_at DESC,asset.content_asset_id ASC LIMIT ${CONTENT_ASSET_PAGE_SIZE + 1}
+      ORDER BY asset.updated_at DESC,asset.content_asset_id ASC LIMIT $${pageLimit}::int
     )
     SELECT page.*, (SELECT count(*) > ${CONTENT_ASSET_PAGE_SIZE} FROM candidates) AS has_more,
       coalesce((SELECT next_cursor::text FROM account_content_state WHERE user_id=$1), '0') AS content_cursor,
@@ -167,7 +176,8 @@ export async function listContentAssetPage(tx: pg.PoolClient, userId: string, cu
     LEFT JOIN file_documents pending_doc ON pending_doc.id=part.pending_file_document_id AND pending_doc.user_id=page.user_id
     LEFT JOIN tasks pending_task ON pending_task.id=pending_doc.task_id AND pending_task.user_id=page.user_id
     LEFT JOIN LATERAL (${pageAudioMetadataSql}) audio ON true
-    ORDER BY page.updated_at DESC,page.content_asset_id ASC`, params);
+    ORDER BY page.updated_at DESC,page.content_asset_id ASC`,
+  });
   const rows = result.rows;
   const last = rows.at(-1);
   const counts = new Map<string, number>();

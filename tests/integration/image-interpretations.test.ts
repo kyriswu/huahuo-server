@@ -91,10 +91,17 @@ describe('stateless image interpretation: isolated PostgreSQL/Redis, local Agent
     await uploads.save({ ...upload, status: 'completed', object: { bytes: 1024, contentType: 'image/png', version: 'etag:fixture', etag: 'fixture', uploadSessionId: upload.id } });
     await expect(interpret(upload.id)).resolves.toMatchObject({ text: '图中是日程表' });
     expect((await root.query('SELECT 1 FROM resources WHERE resource_id=$1', [upload.id])).rowCount).toBe(0);
+    const taskScope = { userId, sessionId, traceId: randomUUID() };
+    await expect(storage.playbackForTask(taskScope,upload.id)).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
     await uploads.forget(upload.id);
     await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [sessionId]);
     const before = calls.length;
-    await expect(interpret(await resource(userId))).rejects.toMatchObject({ code: 'AUTH_SESSION_EXPIRED' });
+    const permanent = await resource(userId);
+    await expect(interpret(permanent)).rejects.toMatchObject({ code: 'AUTH_SESSION_EXPIRED' });
+    await expect(storage.playbackForTask(taskScope,permanent)).resolves.toMatchObject({resourceId:permanent});
+    await expect(storage.playbackForTask(taskScope,await resource(otherId))).rejects.toMatchObject({code:'RESOURCE_NOT_FOUND'});
+    await root.query("UPDATE users SET status='suspended' WHERE id=$1",[userId]);
+    await expect(storage.playbackForTask(taskScope,permanent)).rejects.toMatchObject({code:'RESOURCE_OWNER_UNAVAILABLE'});
     expect(calls).toHaveLength(before);
   });
 });

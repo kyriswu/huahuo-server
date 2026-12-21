@@ -13,6 +13,7 @@ import { cleanUnreferencedFileDocuments } from '../modules/file-documents/cleanu
 import { ChatAttachmentJobs } from '../modules/chat/attachment-jobs.js';
 import { ChatJobs } from '../modules/chat/jobs.js';
 import { AgentReplyJobs } from '../modules/chat/agent-reply-jobs.js';
+import { InsightJobs } from '../modules/content-assets/insight-jobs.js';
 import { AssetFileExtractionJobs } from '../modules/content-assets/file-extraction.js';
 import { LinkImageInterpretations } from '../modules/content-assets/link-image-interpretation.js';
 import { LinkExtractionJobs } from '../modules/content-assets/link-import.js';
@@ -82,6 +83,7 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const binding = (services.bind ?? bindWorkerTasks)(pool,{
     storage:new StorageJobs(pool,storage,config),rag,contentAssetIndex:new ContentAssetIndexJobs(pool,config),
     textIngestion,node,asr,outline,links,video,fileExtraction,voiceprints:voiceprints?.jobs,
+    insight:new InsightJobs(pool,agent,assets),
     positioning:new PositioningJobs(pool,agent),chat,chatAttachments,agentReply:new AgentReplyJobs(pool,config.agentBaseUrl),
   });
   const engine = new TaskEngine(pool,config.taskLeaseMs,{ billing,metrics,...binding,

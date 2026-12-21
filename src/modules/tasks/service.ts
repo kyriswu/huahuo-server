@@ -8,7 +8,6 @@ import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, 
 import type { InsightExecutor } from '../content-assets/insight-executor.js';
 import { assertInsightRetry, canRetryUnknownInsight, insightOutcomeUnknown } from '../content-assets/insight.js';
 import { createPositioningInput } from '../basic-positioning/service.js';
-import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { hasBoundParserWork, sharedDocumentReceipt, usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
@@ -97,7 +96,6 @@ export class TaskService {
    const eligible = shared || (storageRecovery ? await canRecoverStorageDelete(tx,t) : runtime);
    if (!eligible) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
    if((shared?t.attempt_no-t.resume_count:t.attempt_no)>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
-   if((t.kind===linkOutlineKind || t.kind===initialOutlineKind) && scope)await renewOutlineSession(tx,t.id,scope);
    if(t.kind===positioningKind){
     if(!scope||!runtime?.positioningAnalysisId)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
     const inputId=await createPositioningInput(tx,scope,runtime.positioningAnalysisId);

@@ -32,6 +32,7 @@ export interface WorkerTaskExecutors {
   node?: TaskExecutor;
   asr?: ExternalTaskExecutor;
   outline?: TaskExecutor;
+  insight?: TaskExecutor;
   links?: OwnedTask;
   video?: OwnedTask;
   fileExtraction?: ParserTask;
@@ -69,9 +70,9 @@ export function workerTaskBindings(pool: pg.Pool, jobs: WorkerTaskExecutors = {}
       const body = String(input.body);
       return { digest: hash(body), bytes: Buffer.byteLength(body) };
     } }],
-    // Existing queued insight work has no live request scope. The owner can retry through the API.
+    // Already queued work has a durable owner and input without an API request.
     [insightKind, {
-      run: (attempt, task) => task.fail(attempt, 'AUTH_SESSION_EXPIRED', true),
+      run: jobs.insight?.execute.bind(jobs.insight) ?? unconfigured('AI_TEMPLATE_EXECUTOR_UNAVAILABLE'),
       fail: (attempt, code, retryable, task) =>
         task.recordOwnedFailure(attempt, (tx, row) => failInsightAttempt(tx, row, code, retryable)),
     }],

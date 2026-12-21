@@ -19,9 +19,9 @@ export class ChatService {
   constructor(private readonly pool: pg.Pool, private readonly secret: string,
     private readonly claims: ResourceClaims, private readonly agentOrigin?: string) {}
 
-  private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>) {
+  private authorized<T>(scope: Scope, action: (tx: pg.PoolClient) => Promise<T>, threadId?:string) {
     return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
+      await assertScope(tx, scope, threadId);
       return action(tx);
     });
   }
@@ -105,7 +105,7 @@ export class ChatService {
         RETURNING id`, [conversationId, scope.userId, title, messageAt]);
       if (!recorded.rowCount) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
       return { conversationId };
-    });
+    },conversationId);
   }
 
   create(scope: Scope, key: string) {

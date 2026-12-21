@@ -214,7 +214,7 @@ export class ApplicationMetrics implements TaskMetrics {
     this.graphJobDuration.observe({ outcome }, Math.max(0, seconds));
   }
   recordStream(kind: string, outcome: string, durationSeconds: number, firstEventSeconds?: number, eventCount = 0) {
-    const labels = { kind: known(kind, ['node_status', 'document_trial', 'state']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
+    const labels = { kind: known(kind, ['node_status', 'document_trial', 'state', 'app_events']), outcome: known(outcome, ['completed', 'client_abort', 'error', 'timeout', 'shutdown', 'backpressure', 'cancelled']) };
     this.streams.inc(labels); this.streamDuration.observe(labels, Math.max(0, durationSeconds));
     if (firstEventSeconds !== undefined) this.streamFirstEvent.observe({ kind: labels.kind }, Math.max(0, firstEventSeconds));
     this.streamEvents.inc({ kind: labels.kind }, Math.max(0, eventCount));

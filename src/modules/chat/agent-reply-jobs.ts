@@ -10,7 +10,7 @@ import { savedHuoxReply, streamHuox } from './agent.js';
 import type { AgentTurnRow } from './agent-turns.js';
 import { committedAttachmentReceipts } from './attachments.js';
 
-interface Turn extends AgentTurnRow {session_valid:boolean}
+interface Turn extends AgentTurnRow {owner_active:boolean}
 const generationTimeoutMs=250_000;
 const settlementTimeoutMs=6*60_000;
 // Nine existing task attempts span the 300-second Agent Pod termination grace.
@@ -23,8 +23,7 @@ export class AgentReplyJobs {
 
   private async load(a:Attempt) {
     const {rows:[row]}=await this.pool.query<Turn>(`SELECT m.*,c.deleted_at,
-      EXISTS (SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.id=m.session_id AND s.user_id=m.user_id
-        AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND u.status='active' AND u.deleted_at IS NULL) AS session_valid
+      EXISTS (SELECT 1 FROM users u WHERE u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL) AS owner_active
       FROM chat_turns m JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id
       WHERE m.run_id=$1 AND m.user_id=$2 AND m.agent_request IS NOT NULL`,[a.task.id,a.task.user_id]);
     return row;
@@ -66,6 +65,7 @@ export class AgentReplyJobs {
 
   private finish(a:Attempt,engine:TaskEngine,row:Turn,answer:string) {
     if(row.deleted_at)return this.failClaimed(a,engine,row,'CHAT_CONVERSATION_DELETED',true);
+    if(!row.owner_active)return this.failClaimed(a,engine,row,'CHAT_ACCOUNT_UNAVAILABLE');
     // The canonical reply and tool history already belong to Mastra. The
     // existing task result needs only a digest and size.
     return engine.finish(a,hash(answer),Buffer.byteLength(answer),tx=>this.clearDispatch(tx,row));
@@ -92,7 +92,7 @@ export class AgentReplyJobs {
     const scope:Scope={userId:row.user_id,sessionId:row.session_id,authMethod:row.auth_method,traceId:a.task.trace_id};
     if(row.agent_claimed_at)return this.reconcile(a,engine,row,scope);
     if(row.deleted_at)return engine.fail(a,'CHAT_CONVERSATION_NOT_FOUND',false);
-    if(!row.session_valid)return engine.fail(a,'AUTH_SESSION_EXPIRED',false);
+    if(!row.owner_active)return engine.fail(a,'CHAT_ACCOUNT_UNAVAILABLE',false);
     if(!this.origin)return engine.fail(a,'CHAT_AGENT_UNAVAILABLE',false);
     let dispatchId:string|undefined;
     try {dispatchId=await this.dispatchIntent(a,row);}
