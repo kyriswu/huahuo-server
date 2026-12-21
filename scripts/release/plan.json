@@ -1,21 +1,16 @@
 {
   "version": 1,
-  "id": "20261221-admin-system-tags",
-  "baseRevision": "d4adc579b8edbe007b5855a45eb6eb18c4f37ec0",
+  "id": "20261221-release-flow-acceptance",
+  "baseRevision": "860e6405917e76e1d3880781cb2fb3f5878862cc",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0071_system_tags_collection.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261221-admin-system-tags/verify-db.sql",
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "只向新建的 collection_config 写入一条关闭的默认计划，三个平台均关闭。标签与主题初始为空，无存量改写或回填。"
+      "mode": "none",
+      "reason": ""
     }
   },
   "configuration": {
@@ -36,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "仅 Admin 增加三级系统标签、Excel 导入和采集配置。新增三张独立表，原有表、权限、客户端 API、任务和运行配置保持不变。四个数据库角色随迁移更新，H5 保持原镜像。",
-    "steps": "核对上次成功记录、现有账本和排空预算。追加 0071，验收索引、授权和约束，按 Worker、Scheduler、API、Admin 顺序滚动，检查各角色就绪、镜像和测试入口。",
-    "recovery": "写库前失败保持原版本。写库后保留新增表、账本和已录入数据。先核对各角色实际镜像，按受控恢复流程恢复应用或向前修复。旧版不读取新表。"
+    "impact": "验证已审发布控制的固定 SHA、宿主回执、阶段计时及公网收口。应用源码与实际成功部署版本一致，仅选择 Admin 验证滚动链路。",
+    "steps": "从实际成功版本构建候选，执行既有配置、迁移账本和运行时验收，更新 Admin，核对全体角色镜像基准及 API 健康，记录受保护控制 SHA 和运行 ID。专用账号认证验收按已确认安排另行接入。",
+    "recovery": "写入前失败保留成功基准。已更新 Admin 时核对实际镜像与宿主回执，优先重试失败的公网验收；远端结果不明先核对原调用。无新增 SQL 或数据回填。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }
