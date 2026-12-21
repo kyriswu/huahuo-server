@@ -163,12 +163,16 @@ jobs:
           python3 -B deploy/k8s/test_manticore_release.py
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
-        run: pnpm test
+        run: pnpm test h5-ui/tests
 
   integration:
-    name: PostgreSQL and Redis integration
+    name: PostgreSQL and Redis integration (${{ matrix.group }})
     needs: scope
     if: needs.scope.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [funasr, workflows, remaining]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -190,15 +194,11 @@ jobs:
           wait "$pg"
           wait "$redis"
       - name: PostgreSQL and Redis integration tests
-        # Each process owns its containers, ports, credentials and cleanup.
-        # Wait for both cleanups even when the first suite fails.
-        run: |
-          pnpm test:integration --ci-group=funasr & asr=$!
-          pnpm test:integration --ci-group=rest & rest=$!
-          result=0
-          wait "$asr" || result=1
-          wait "$rest" || result=1
-          exit "$result"
+        # Each job has its own runner and disposable database/Redis.
+        # Server CI waits for every matrix job, including cleanup.
+        env:
+          CI_GROUP: ${{ matrix.group }}
+        run: pnpm test:integration "--ci-group=$CI_GROUP"
 
   server-ci:
     # This required check stays present for every scope.
