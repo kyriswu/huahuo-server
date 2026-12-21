@@ -46,6 +46,8 @@ test('requires a fresh plan for runtime files and configuration templates', () =
     assert.doesNotThrow(() => reviewTestChanges([file, plan]));
   }
   assert.doesNotThrow(() => reviewTestChanges([docs, releaseScript, 'services/voiceprint/app.py']));
+  assert.doesNotThrow(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/tests/layout-scale.test.mjs']));
+  assert.throws(() => reviewTestChanges(['h5-ui/tests/layout.test.mjs', 'h5-ui/src/graph/layout-core.js']), /须更新/);
 });
 
 test('runs full-capacity H5 layout checks for graph behavior and relevant dependencies', () => {

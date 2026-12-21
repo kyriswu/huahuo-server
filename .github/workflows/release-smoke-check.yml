@@ -94,7 +94,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check release shell syntax and run local release tests
-        if: needs.scope.outputs.mode == 'release'
+        if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'release'
         run: |
           bash -n deploy/k8s/build-and-push.sh
           bash -n deploy/k8s/verify-from-ecs.sh
@@ -169,11 +169,6 @@ jobs:
         if: needs.scope.outputs.mode == 'full'
         # Compatibility controls deployment, not whether an incompatible change can be tested.
         run: pnpm release:review
-      - name: Verify shared release controls
-        if: needs.scope.outputs.mode == 'full'
-        run: |
-          python3 -B deploy/k8s/test_verify_candidate.py
-          python3 -B deploy/k8s/test_manticore_release.py
       - name: Unit and contract tests
         if: needs.scope.outputs.mode == 'full'
         run: pnpm test h5-ui/tests --exclude h5-ui/tests/layout-scale.test.mjs

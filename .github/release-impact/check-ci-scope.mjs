@@ -69,7 +69,8 @@ function packageAffectsH5Layout(base) {
 }
 
 export function reviewTestChanges(paths) {
-  const application = paths.some(path => /^(?:admin-ui|h5-ui|migrations)\//.test(path)
+  const application = paths.some(path => (/^(?:admin-ui|h5-ui|migrations)\//.test(path)
+      && !/^h5-ui\/tests\/[^/]+\.test\.mjs$/.test(path))
     || (path.startsWith('src/') && path !== 'src/release/plan.ts')
     || (path.startsWith('services/') && !path.startsWith('services/voiceprint/'))
     || /^\.env(?:\.[^/]+)?\.example$/.test(path)
