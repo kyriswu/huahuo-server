@@ -59,7 +59,7 @@ export class AdminDocumentTrials {
    job.controller.signal.throwIfAborted();job.phase='parsing';this.changed(job);const parsing=performance.now();
    const target=nodeConfig(node,config.processingNodes),extraction=nodeDocumentConfig(node);
    job.nodeId=node.id;job.configHash=extraction.configHash;
-   const extract=(context:ParserContext)=>new DocumentExtractionClient(extraction,fetchTrial).extract([{
+   const extract=(context:ParserContext,assigned=node)=>new DocumentExtractionClient(nodeDocumentConfig(assigned),fetchTrial).extract([{
     ...source,source_resource_id:job.id,parse_run_id:randomUUID(),
    }],context,{
     beforeSubmit:async()=>{job.controller.signal.throwIfAborted();},submitted:async id=>{job.remoteJobId=id;},
@@ -68,7 +68,7 @@ export class AdminDocumentTrials {
    if(node.ackPool){
     job.phase='waiting_for_capacity';this.changed(job);
     job.result=await this.nodes.withNode('document',{requestId:'trial:'+job.id,fingerprint:digest(job.id),nodeId:node.id,admissionSignal:job.controller.signal},async (context,assigned)=>{
-     job.nodeId=assigned.id;job.phase='parsing';this.changed(job);return extract(context);
+     job.nodeId=assigned.id;job.phase='parsing';this.changed(job);return extract(context,assigned);
     });
    }else{
     if(target.healthPath)try{

@@ -182,9 +182,16 @@ export class DocumentExtractionClient {
   private async request(url: URL, init: RequestInit, signal: AbortSignal, submitting: boolean, additionalStatuses: readonly number[] = []): Promise<{status:number;body:unknown}> {
     let headersReceived=false;
     try {
+      if(this.config.expectedPodUid){
+        const headers=new Headers(init.headers);
+        headers.set('X-Docling-Pod-UID',this.config.expectedPodUid);
+        init={...init,headers};
+      }
       const operation=init.method==='DELETE'?'cancel':url.pathname.endsWith('/ack')?'ack':init.method==='PUT'||url.pathname.endsWith('/extract-async')?'submit':url.pathname.endsWith('/extract')?'extract':url.pathname.endsWith('/result')?'job_result':'job_status';
       return await this.http.request(url,{...init,signal},{timeoutMs:this.config.timeoutMs,operation},async response=>{
         headersReceived=true;
+        if(this.config.expectedPodUid&&submitting&&response.status===412)
+          throw new DocumentExtractionError('DOCUMENT_EXTRACTION_NODE_CHANGED','settled',true,412);
         if (response.status !== 200 && !(submitting && this.config.mode==='async' && response.status === 202)
           && !additionalStatuses.includes(response.status)) {
           const settled = submitting && response.status >= 400 && response.status < 500 && response.status !== 408;

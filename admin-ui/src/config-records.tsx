@@ -9,7 +9,7 @@ import {
   type Definition,
   type TemplateField,
 } from '../../src/modules/app-configs/template';
-import { DynamicFields, editValues, OssAddress, parseFields } from './config-fields';
+import { DynamicFields, editValues, FileAddresses, parseFields } from './config-fields';
 import { failure, mutate, saveConfigRecords, type RowFiles, type SessionProps } from './config-api';
 import { adminRequest } from './session';
 import { CopyValue } from './ui';
@@ -134,7 +134,8 @@ export function BindTemplate({
         {!legacy && (
           <span className="stacked-meta">
             创建后配置键与访问方式固定。
-            {accessScope === 'public' ? '保存上架后，任何人均可读取。' : '仅登录用户可读取。'}
+            {accessScope === 'public' ? '上架后，任何人均可读取配置。' : '仅登录用户可读取配置。'}
+            已发布的图片和文件可凭链接免登录访问。
           </span>
         )}
       </div>
@@ -391,10 +392,12 @@ export function ConfigRecords({
                           <td key={f.key}>
                             {f.component === 'image' && typeof src === 'string' && src ? (
                               <img draggable={false} className="config-thumb" src={src} alt={f.label} />
-                            ) : (
+                            ) : !ossUrl && (
                               <span className="line-clamp-2 wrap-anywhere">{display(f, v)}</span>
                             )}
-                            {ossUrl && <OssAddress url={ossUrl} compact />}
+                            {ossUrl && typeof v === 'string' && (
+                              <FileAddresses address={v} ossUrl={ossUrl} published={r.enabled && !f.hidden} compact />
+                            )}
                           </td>
                         );
                       })}

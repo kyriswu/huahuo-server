@@ -109,6 +109,7 @@
   align-items: center;
   gap: 8px;
   margin-top: 4px;
+  flex-wrap: wrap;
   width: 240px;
   font-size: var(--font-caption);
 }
@@ -120,6 +121,9 @@
   border-radius: 8px;
   background: var(--canvas);
   font-size: var(--font-caption);
+}
+.config-oss-detail > .stacked-meta:not(:first-child) {
+  margin-top: 6px;
 }
 .config-oss-detail > .inline-data {
   align-items: start;

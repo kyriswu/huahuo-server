@@ -7,9 +7,15 @@ const examples = ['访谈笔记', '访谈提纲.pdf'];
 
 // 整个模拟会话只存在这一页。概览、关联和模拟 App 共用一份可编辑数据。
 export function createMockFixture(mode) {
-  if(mode==='scale'||mode==='scale-cold'||mode==='medium'||mode==='regular'){
-    const count=mode==='regular'?1500:mode==='medium'?3000:50_000;
+  const groupedCount = new Map([
+    ['dense-1000', 1000], ['regular', 1500], ['dense-2000', 2000], ['medium', 3000], ['dense-5000', 5000],
+  ]).get(mode);
+  if (mode === 'scale' || mode === 'scale-cold' || groupedCount) {
+    const count = groupedCount ?? 50_000;
     const nodes=Array.from({length:count},(_,i)=>({title:'资产 '+String(i+1).padStart(5,'0'),excerpt:'本地容量模拟'}));
+    if (mode === 'medium') {
+      nodes[2757].title = '半程马拉松训练计划与每周恢复安排，结合最近三个月的跑步记录和心率变化，复盘长距离慢跑、节奏跑与间歇训练后的身体感受，记录睡眠时长、晨起静息心率和小腿疲劳程度，并据此调整下一阶段的训练节奏、补给时间以及周末的休息安排。';
+    }
     const assets=new Map(nodes.map((node,i)=>{
       const assetId=(mode==='scale-cold'?'10000000':'00000000')+'-0000-4000-8000-'+String(i+1).padStart(12,'0');
       return [assetId,{assetId,title:node.title,kind:'creative',createdAt:new Date(Date.UTC(2026,11,1)+i*1000).toISOString(),index:i}];
@@ -19,7 +25,7 @@ export function createMockFixture(mode) {
       neighbors[i].push(j);
       neighbors[j].push(i);
     }
-    if(mode==='medium'||mode==='regular'){
+    if (groupedCount) {
       // Vary component sizes and degrees, including solitary nodes.
       for(let start=0;start<count;){
         const size=Math.min(count-start,1+((start*13+23)%41));
@@ -35,15 +41,36 @@ export function createMockFixture(mode) {
     return {assets,neighbors,notes:nodes,scale:true};
   }
   const { nodes, neighbors } = buildGraph(makeDemo());
-  const count = mode === 'empty' ? 0 : mode === 'sample' ? 2 : mode === 'small' ? 40 : nodes.length;
+  const sizes = new Map([['empty', 0], ['sample', 2], ['small', 40], ['sparse', 201]]);
+  const count = sizes.get(mode) ?? nodes.length;
+  const prefix = mode === 'sparse' ? '20000000' : '00000000';
   const assets = new Map();
   for (let i = 0; i < count; i++) {
-    const assetId = '00000000-0000-4000-8000-' + String(i + 1).padStart(12, '0');
+    const assetId = prefix + '-0000-4000-8000-' + String(i + 1).padStart(12, '0');
     const title = examples[i] ?? nodes[i].title;
     const kind = kinds[i % kinds.length];
     const date = i === 0 ? Date.UTC(2026, 11, 1, 9) : Date.UTC(2026, 11, 2, 8 + i);
     const createdAt = new Date(date).toISOString().replace('.000Z', 'Z');
     assets.set(assetId, { assetId, title, kind, createdAt, index: i });
+  }
+  if (mode === 'sparse') {
+    // 和设计稿使用同一组 201 个节点、40 条关联，坐标由正式布局生成。
+    const links = Array.from({ length: count }, () => []);
+    const pairs = [
+      [0, 1], [1, 2], [0, 2], [0, 3], [0, 4], [3, 5], [2, 6],
+      [7, 8], [7, 9], [7, 10], [7, 11], [7, 12], [12, 14], [9, 13], [8, 10],
+      [15, 16], [15, 17], [15, 18], [15, 19], [15, 20], [16, 21], [17, 22], [18, 22], [19, 20],
+      [23, 24], [23, 25], [23, 26], [24, 25], [23, 27], [27, 28],
+      [29, 30], [29, 31], [29, 32], [30, 33],
+      [34, 35], [36, 37], [38, 39], [40, 41], [42, 43], [44, 45],
+    ];
+    // 将有关联的资产分散在两页里，覆盖从局部图切换到全景的过程。
+    for (const [left, right] of pairs) {
+      const a = left * 4, b = right * 4;
+      links[a].push(b);
+      links[b].push(a);
+    }
+    return { assets, neighbors: links, notes: nodes, scale: true };
   }
   // 「访谈笔记」有两页直接关联。第 8 个节点仍是独立资产。
   for (let i = 8; i < 28; i++) {

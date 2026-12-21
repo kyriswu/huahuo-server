@@ -42,14 +42,30 @@ export function matchingPositions(ids, oldIds, xy) {
   return seed;
 }
 
+// 手动移动使用显示坐标。增删资产时按身份对齐，不能把原下标的移动套到另一份资产上。
+export function matchingMoves(ids, oldIds, moves) {
+  if (!moves?.size) return undefined;
+  const byId = new Map();
+  for (const [i, point] of moves) byId.set(oldIds[i], point);
+  const result = new Map();
+  ids.forEach((id, i) => {
+    if (byId.has(id)) result.set(i, byId.get(id));
+  });
+  return result;
+}
+
 export function reuseGraphLayout(topology, previous) {
   if (!previous?.layout?.xy || topology.owner !== previous.owner) return;
   if (topology.key && topology.key === previous.key) {
     topology.layout = previous.layout;
+    topology.moves = previous.moves;
     return;
   }
   const seed = matchingPositions(topology.ids, previous.ids, previous.layout.xy);
-  if (seed) topology.seed = seed;
+  if (seed) {
+    topology.seed = seed;
+    topology.moves = matchingMoves(topology.ids, previous.ids, previous.moves);
+  }
 }
 
 // Used by the public component with host-provided data.

@@ -1,4 +1,4 @@
-html.graph-page:root { background: #1d1d1d; color: #eee; color-scheme: dark; }
+html.graph-page:root { background: #0e0f14; color: #eee; color-scheme: dark; }
 html.graph-page body > button:only-child { display: block; margin: 40vh auto; padding: 12px; }
 html:not(.help-page) { color: #282723; background: #f6f4ef; font-family: system-ui, sans-serif; }
 body:not(.help-page) { margin: 0; }

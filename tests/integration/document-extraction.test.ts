@@ -2135,6 +2135,119 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    }finally{readObject.mockRestore();await s.close();}
   }finally{routing.mockRestore();}
  },25_000);
+ it('releases idle physical members while the original job is unreachable and provisions replacement capacity for new demand',async()=>{
+  const origins=Array.from({length:3},(_,index)=>`http://docling-cpu-${index}.docling-cpu-headless.ns-applications.svc.cluster.local:8000`);
+  let clock=Date.now(),desired:AckNodePoolSize=3,actual:AckNodePoolSize=3;
+  let members=origins.map((origin,index)=>({origin,instanceId:'i-original'+index,nodeName:'node-'+index,
+   podUid:randomUUID(),createdAt:clock-600_000}));
+  const original=[...members],ready=new Set(origins);
+  const resizes:AckNodePoolSize[]=[],removals:string[][]=[];
+  const fetchLocal=globalThis.fetch;
+  const routing=vi.spyOn(globalThis,'fetch').mockImplementation(async(input,init)=>{
+   const url=new URL(input instanceof Request?input.url:String(input));
+   if(!origins.includes(url.origin))return fetchLocal(input,init);
+   const member=members.find(entry=>entry.origin===url.origin);
+   if(!member||!ready.has(url.origin))throw new TypeError('Fixture node unreachable');
+   if(url.pathname==='/ready')return Response.json({pod_uid:member.podUid,node_name:member.nodeName});
+   expect(new Headers(init?.headers).get('X-Docling-Pod-UID')).toBe(member.podUid);
+   return fetchLocal(new URL(url.pathname+url.search,baseUrl),init);
+  });
+  const s=await setup('async','pending',false,true,{
+   PROCESSING_NODE_DOCUMENT_ACK_ENABLED:'true',PROCESSING_NODES_CLOUD_CONTROL_ENABLED:'true',
+   PROCESSING_NODE_DOCUMENT_ACK_REGION_ID:'cn-beijing',
+   PROCESSING_NODE_DOCUMENT_ACK_CLUSTER_ID:'c'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_POOL_ID:'np'+randomUUID().replaceAll('-',''),
+   PROCESSING_NODE_DOCUMENT_ACK_ENDPOINTS:origins.join(','),
+   PROCESSING_NODE_DOCUMENT_ACK_CONCURRENCY:'1',
+  });
+  const readObject=localArtifactReader(s);
+  const ack=s.workerConfig.processingNodes.documentAck!;
+  const store=new DocumentAckNodePoolStore(s.workerPool,ack);
+  let listUnavailable=false;
+  const cloud={
+   describe:async()=>({state:'active',desiredSize:desired,totalNodes:actual}),
+   listNodes:async()=>{if(listUnavailable)throw new Error('ACK list interrupted');return members;},
+   setDesiredSize:async(size:AckNodePoolSize)=>{resizes.push(size);desired=size;},
+   removeNodes:async(ids:string[])=>{
+    removals.push(ids);
+    expect((await store.read()).documentRemoval?.map(target=>target.instanceId)).toEqual(ids);
+    expect(store.readyEndpoints(await store.read())).toEqual([]);
+    desired=(actual-ids.length) as AckNodePoolSize;
+   },
+  };
+  const deps={documentAckNodePool:cloud,ackNow:()=>clock};
+  const coordinator=createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!;
+  const create=ownedAckCsv(s);
+  const assignment=async(taskId:string)=>(await root.query('SELECT snapshot,settled,settled_at FROM processing_node_assignments WHERE request_id LIKE $1',
+   [taskId+':parse:%'])).rows[0];
+  try{
+   await coordinator.collect();
+   listUnavailable=true;
+   await coordinator.collect();
+   expect(store.readyEndpoints(await store.read()).map(endpoint=>endpoint.binding?.instanceId)).toEqual(original.map(node=>node.instanceId));
+   listUnavailable=false;
+   const tasks=[];
+   for(const node of original){
+    const {jobId}=await create();
+    tasks.push(jobId);
+    await s.runDue(jobId);
+    expect(await assignment(jobId)).toMatchObject({settled:false,snapshot:{ackBinding:{instanceId:node.instanceId,nodeName:node.nodeName,podUid:node.podUid}}});
+   }
+   ready.delete(origins[0]!);
+   await s.completeRemote(tasks[1]!);
+   await s.completeRemote(tasks[2]!);
+   expect(await store.counts()).toEqual({active:1,queued:0});
+   const firstSettled=(await assignment(tasks[1]!))!.settled_at.getTime();
+   const lastSettled=(await assignment(tasks[2]!))!.settled_at.getTime();
+   clock=firstSettled+99_999;
+   await coordinator.collect();
+   expect(removals).toEqual([]);
+   clock=lastSettled+100_001;
+   await coordinator.collect();
+   expect(removals).toEqual([[original[1]!.instanceId,original[2]!.instanceId]]);
+   expect((await assignment(tasks[0]!))?.settled).toBe(false);
+
+   // Demand during the cloud operation cannot be assigned to either draining instance.
+   const {jobId:next}=await create();
+   await s.runDue(next);
+   expect(await assignment(next)).toBeUndefined();
+   expect((await s.task(next)).state).toBe('waiting_external');
+   await createWorkerAckPools(s.workerPool,s.workerConfig,undefined,deps).document!.collect();
+   expect(resizes).toEqual([]);
+   members=[original[0]!];
+   actual=1;
+   await coordinator.collect();
+   expect(resizes).toEqual([2]);
+   expect((await store.read()).documentRemoval).toBeUndefined();
+
+   // The original pool is older than its startup budget. The newly allocated
+   // member still receives a full readiness window based on its ECS creation.
+   clock+=ack.startupSeconds*1000;
+   const replacement={...original[1]!,instanceId:'i-replacement',nodeName:'node-replacement',podUid:randomUUID(),createdAt:clock};
+   ready.delete(replacement.origin);
+   members.push(replacement);
+   actual=2;
+   await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,readyAt:null});
+   clock+=1000;
+   ready.add(replacement.origin);
+   await coordinator.collect();
+   expect(await store.read()).toMatchObject({startupTimedOut:false,maxConcurrency:1});
+   await s.runDue(next);
+   expect(await assignment(next)).toMatchObject({settled:false,snapshot:{ackBinding:{instanceId:'i-replacement',podUid:replacement.podUid}}});
+   await s.completeRemote(next);
+   expect((await assignment(tasks[0]!))?.settled).toBe(false);
+   await s.completeRemote(tasks[0]!);
+   expect(await store.counts()).toEqual({active:0,queued:0});
+   await coordinator.collect();
+   clock+=150_001;
+   await coordinator.collect();
+   expect(resizes).toEqual([2,0]);
+   actual=0;members=[];
+   await coordinator.collect();
+   expect((await store.read()).startedAt).toBeNull();
+  }finally{readObject.mockRestore();routing.mockRestore();await s.close();}
+ },25_000);
  it('expands a single pool across five StatefulSet Pod addresses and keeps the original job owner',async()=>{
   const origins=Array.from({length:5},(_,index)=>
    `http://docling-cpu-${index}.docling-cpu-headless.ns-applications.svc.cluster.local:8000`);

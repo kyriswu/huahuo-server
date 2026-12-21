@@ -69,9 +69,15 @@ ACK 提交应答丢失时，Worker 沿用原分配和回执，每 10 秒在原�
 
 一次轻量 PDF 检查已读到的页数随原任务回执保存。Worker 按四路 8 页约 23 秒、24 页约 50 秒的基准估时，中间页数线性插值，缺少页数时沿用文件大小分档。已有节点从原有 `/ready` 响应读取进程数，按 32 和 64 核实测吞吐修正单路时间，48 核用两者中间值。未就绪节点和无进程信息的节点按 64 核基准预测。实际派发仍需就绪确认。
 
-Worker 用当前占用、正在启动的节点和待处理队列模拟下一次扩容。默认给新节点预留 180 秒，预计队尾至少提前 30 秒或已等待 180 秒且全池无空位时再申请，最多五台。扩容期间已就绪 Pod 继续接单。只有全部端点结算且队列持续为空才整池归零。空闲窗口按配置时长除以实际节点数计算，默认单台 300 秒、五台 60 秒。新任务到达即取消本次空闲计时。 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)
+Worker 用当前占用、正在启动的节点和待处理队列模拟下一次扩容。默认给新节点预留 180 秒，预计队尾至少提前 30 秒或已等待 180 秒且全池无空位时再申请，最多五台。ACK 成员的创建时间用于估计尚未就绪的节点。已超过启动估时且不可达的节点不再提供预计容量。如果已有排队任务而全部有效容量耗尽，直接申请一台。扩容期间已就绪 Pod 继续接单。
 
-从旧 Deployment 切换时，先上线兼容旧地址的 Server 版本并确认队列与节点池归零。将新 StatefulSet 和 Headless Service 准备就绪，停旧副本，向四个数据库角色同步新地址，再启用五个新副本。确认业务使用新 Pod 地址后退役旧工作负载。更新镜像或分块参数时同样先结算任务并等池归零，将 StatefulSet 副本临时降为 0、更新模板后恢复为 5。通过 `document.ack.resize_requested`、Pod 的绑定节点、就绪状态与原接单地址验证实际容量。队列清空后核对期望和实际容量均为 0。
+启动超时沿用 `PROCESSING_NODE_DOCUMENT_ACK_STARTUP_SECONDS`。已分配实例以 ACK 成员的实际创建时间计算启动窗口，全池无就绪容量且每个可用候选实例都已耗尽窗口时报告启动超时。扩容请求尚有实例未分配时，沿用该请求的时间等待云端分配。成员回读不完整时等待下一次观测。就绪日志中已绑定实例的 `startupMs` 由该实例的创建时间计算。
+
+队列为空时，Worker 按 ECS 实例统计所有未结算分配和最近结算时间。空闲窗口沿用配置时长除以实际节点数，默认三台约 100 秒、五台 60 秒。解析任务占有的原实例始终受到保护。空闲实例通过 ACK `RemoveNodePoolNodes` 指定 ID 并释放，其他实例继续处理已有工作。按官方 SDK 将 `instance_ids` 序列化为查询参数中的 JSON 数组，排水和释放标记也使用查询参数。原池协调锁内先记录待移除 ID，再发起云请求。移除状态未确认时，待移除实例不接新任务。回读收敛后继续扩容或缩容，全部任务正常结束且持续无需求时整池归零。
+
+Docling 通过 Downward API 配置 `DOCLING_POD_UID`、`DOCLING_NODE_NAME`，就绪响应带上 Pod UID 和节点名。Worker 通过 `DescribeClusterNodes` 核对节点名对应的 ECS 实例，将实例 ID 和 Pod UID 写入原任务分配快照。提交和查询携带 `X-Docling-Pod-UID`，Pod 重建后拒绝旧身份请求，避免旧任务在另一台机器被误接收或误判过期。历史未携带实例身份的分配在结算后的空闲窗口结束前保护全池。Worker 的现有 RAM 身份需要测试集群的 `cs:DescribeClusterNodes` 和 `cs:RemoveNodePoolNodes` 权限。参见 [Docling 调度回归](../../tests/integration/document-extraction.test.ts)、[ACK 成员查询](https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-describeclusternodes) 和 [ACK 指定节点移除](https://help.aliyun.com/zh/ack/ack-managed-and-ack-dedicated/developer-reference/api-cs-2015-12-15-removenodepoolnodes)。
+
+从旧 Deployment 切换时，先上线兼容旧地址的 Server 版本并确认队列与节点池归零。将新 StatefulSet 和 Headless Service 准备就绪，停旧副本，向四个数据库角色同步新地址，再启用五个新副本。确认业务使用新 Pod 地址后退役旧工作负载。更新镜像或分块参数时先结算任务并等池归零，更新模板并确认五个未调度副本均使用新版本。初次启用 Pod 身份字段前须完成 Server 四个数据库角色更新和旧 Worker、Admin 退出，保证所有接新任务的调用方均可持久化并校验绑定。后续回退到不支持身份校验的解析镜像前同样先排空。通过 `document.ack.resize_requested`、`document.ack.remove_requested`、`document.ack.remove_confirmed`、Pod 的绑定节点及就绪状态验证实际容量。队列清空后核对期望和实际容量均为 0。
 
 2026-11-15 起，正式配置入口为 PostgreSQL + Admin「运行配置」。节点登记、业务参数、ENV 边界、API 与部署验收点以 [运行配置手册](runtime-configuration.md) 为准。旧 DOCUMENT_PARSER 环境项不再控制生产目标。
 

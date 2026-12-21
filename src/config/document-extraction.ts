@@ -8,6 +8,7 @@ export type ExtractionParameters = Record<string, unknown>;
 export interface EnabledDocumentExtractionConfig {
   enabled: true; mode: 'sync' | 'async'; parameters: ExtractionParameters | null;
   configHash: string; timeoutMs: number; pollMs: number; maxResponseBytes: number;
+  expectedPodUid?: string;
 }
 export interface DocumentApiSettings {
   mode: 'async'; parameters: ExtractionParameters | null;

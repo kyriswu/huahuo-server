@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-home-created-order",
-  "baseRevision": "144a9fccfac7afda590bcc98e60f5926007fcb1d",
+  "baseRevision": "6cd1473b8213fdbbdb59a4f5adbaff32ec56adc6",
   "services": [
     "api-server",
     "worker",
@@ -10,13 +10,14 @@
   ],
   "database": {
     "migrations": [
-      "0072_content_asset_kind_recent.sql"
+      "0073_content_asset_kind_recent.sql"
     ],
     "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
     "dataChange": {
       "mode": "none",
       "reason": "新增普通索引，不修改存量资产业务行。"
-    }
+    },
+    "preflightSql": "scripts/release/changes/20261221-home-created-order/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
@@ -24,12 +25,18 @@
       {
         "key": "APP_EVENTS_MAX_CONNECTIONS",
         "operation": "add",
-        "roles": ["api-server"],
+        "roles": [
+          "api-server"
+        ],
         "required": false,
         "hasDefault": true
       }
     ],
-    "reviewedFiles": [".env.example", "compose.yaml", "src/config/config.ts"]
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -43,10 +50,10 @@
     "configuration": true
   },
   "rollout": {
-    "mode": "staged",
+    "mode": "maintenance",
     "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。洞察首次生成与重试统一由 Worker 执行。新增类型索引涉及四个数据库角色。入口需覆盖并透传访问凭据 JTI，鉴权子请求需提供原方法和 URI。",
-    "steps": "隔离环境以记录的候选基准演练；实际部署前核对目标成功版本、迁移账本、索引写锁及每实例连接容量。联验文档恢复与其他任务；Worker、Scheduler、API、Admin 与入口更新后统一使用新版 App。",
-    "recovery": "迁移失败在事务内回滚。部署中断核对实际镜像、网关和文档提交回执；已受理任务继续由原任务记录约束。"
+    "steps": "确认目标账本已达 0072、旧洞察任务全部结算及入口已经覆盖并透传 JTI。暂停 API、Worker、Scheduler、Admin 并复查前置条件，执行 0073，验证索引和客户端业务，再恢复四个后端角色。App 同步使用新版契约。",
+    "recovery": "写库前失败保留或恢复原角色。迁移后根据实际账本和镜像完成候选恢复，保留已受理任务及原数据。"
   },
   "smoke": "health"
 }

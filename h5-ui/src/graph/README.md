@@ -30,7 +30,7 @@ graph.destroy();
 ```
 
 - 容器需要有明确的宽、高。组件跟随容器缩放，样式在 Shadow DOM 内部生效，同页可以挂载多个实例。
-- 数据使用 `GET /api/v1/asset-graph` 的 `nodes` 与 `edges` 结构。节点需要 `assetId`、`title`，可选 `excerpt`。关系需要 `sourceId`、`targetId`，`displayPriority` 为 1 时显示虚线，2 或 3 时显示实线，宿主未提供则沿用实线。可选 `evidence`。鉴权及请求由宿主页面处理。
+- 数据使用 `GET /api/v1/asset-graph` 的 `nodes` 与 `edges` 结构。节点需要 `assetId`、`title`，可选 `excerpt`。关系需要 `sourceId`、`targetId`，所有关联以细实线展示，点选后显示「关联内容」。可选 `evidence`。鉴权及请求由宿主页面处理。
 - 点击节点选中资产，可以按页查看当前数据中的关联或通过 `onAssetOpen(assetId)` 打开宿主提供的资产详情。配置了摘录时支持摘录搜索和查看。未接入资产详情回调时可在组件内查看标题与摘录。
 - `onBack()`、`onRefresh()` 均为可选回调。独立全屏 H5 通过 `modal: true` 使用原生模态弹层，嵌入页面默认使用组件内的搜索与详情面板。
 - `setData(data)` 重建视图，大图按稳定资产 ID 复用已知坐标，标题、摘录和关系说明使用新数据。`destroy()` 释放实例的动画帧、尺寸监听、缩放计时器和手势，并移除组件。

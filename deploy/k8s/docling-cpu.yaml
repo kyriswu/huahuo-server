@@ -48,7 +48,7 @@ spec:
           emptyDir: {}
       containers:
         - name: docling
-          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:7b46d6ea62a6b1c7aa06cf20cb853bb93df5a71409a4b6dea81d80129fa6d7a7
+          image: huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com/huahuo/huahuo-doc-parse@sha256:37e874732c74ad27bddb1f3350f1af5691c92f873d181fbce401b847d895d9ec
           command: ["python", "-c"]
           args:
             - |
@@ -71,6 +71,12 @@ spec:
           env:
             - name: DOCLING_HOST
               value: 0.0.0.0
+            - name: DOCLING_POD_UID
+              valueFrom:
+                fieldRef: {fieldPath: metadata.uid}
+            - name: DOCLING_NODE_NAME
+              valueFrom:
+                fieldRef: {fieldPath: spec.nodeName}
             - name: DOCLING_STORAGE
               value: oss
             # Require these per-environment values before the container starts.
