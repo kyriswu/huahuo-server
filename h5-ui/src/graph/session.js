@@ -1,4 +1,5 @@
 import { reuseGraphLayout } from './topology.js';
+import { appendFocusPage, reconcileFocus, supplementFocus } from './focus-pages.js';
 
 const errors = new Map([
   ['AUTH_REQUIRED', '请返回 App 确认登录'],
@@ -41,12 +42,19 @@ export function createGraphSession(api, bridge, ui) {
       if(current?.page===page&&!current.focusAssetId){
         const saved=ui.snapshot();
         present(full,null,current.cursor,saved?.camera?.large?saved:(camera?.camera?.large?camera:saved));
-      } else if(overview?.page===page)overview.page=full;
+      } else if (overview?.page === page) {
+        overview.page = full;
+        if (current?.focusAssetId && !overview.dirty && !request) {
+          current.page = reconcileFocus(current.page, current.focusAssetId, full);
+          ui.updateTotal?.(current.page);
+          if (current.page.extraIds?.length && ui.listOpen?.()) void more();
+        }
+      }
     }).catch(error=>{
       if(task!==topologyRequest)return;
       if(import.meta.env.DEV)globalThis.console.warn('Graph topology:',error);
       if(errors.has(error.message)&&error.message!=='CONTENT_ASSET_NOT_FOUND'){
-        current=overview=null;api.clear();ui.error(errors.get(error.message));
+        cancelRequest();current=overview=null;api.clear();ui.error(errors.get(error.message));ui.busy(false);
       }
     }).finally(()=>{if(topologyRequest===task)topologyRequest=null;});
   }
@@ -63,27 +71,45 @@ export function createGraphSession(api, bridge, ui) {
     ui.present(page, focusAssetId, snapshot);
   }
 
-  async function load({ focusAssetId = null, cursor = null, more = false, refresh = false, restore } = {}) {
+  function more(remaining = 4) {
+    if (request || !(current?.page.hasMore || current?.page.extraIds?.length)) return;
+    return load({ focusAssetId:current.focusAssetId, cursor:current.page.nextCursor, append:true, remaining });
+  }
+
+  async function load({ focusAssetId = null, cursor = null, append = false, refresh = false, restore, remaining = 4 } = {}) {
+    if (append && current?.focusAssetId !== focusAssetId) return;
     cancelRequest();
     if(!focusAssetId)cancelTopology();
     const task = request = new globalThis.AbortController();
     const started=globalThis.performance.now();
-    ui.busy(true);
+    ui.busy(true, Boolean(focusAssetId && append));
     try {
-      const next = await api.load({ focusAssetId, cursor, signal: task.signal });
+      const supplement = append && focusAssetId && !cursor && current.page.extraIds?.length;
+      const next = supplement
+        ? await supplementFocus(api,current.page,focusAssetId,task.signal)
+        : await api.load({ focusAssetId, cursor, signal: task.signal });
       if (task !== request) return;
       if (focusAssetId && current && !current.focusAssetId) {
         overview = { ...current, snapshot: ui.snapshot() };
       }
-      const saved=refresh?ui.snapshot():restore;
+      const saved = refresh ? ui.snapshot() : append && focusAssetId ? { append:true } : restore;
       const previous=refresh&&!focusAssetId?current?.page?.topology:null;
-      present(next,focusAssetId,cursor,saved);
+      let page = append && focusAssetId && !supplement ? appendFocusPage(current.page, next) : next;
+      if (focusAssetId && !supplement && !overview?.dirty && api.assets) {
+        page = reconcileFocus(page,focusAssetId,overview?.page);
+      }
+      present(page,focusAssetId,cursor,saved);
       if(import.meta.env.DEV)globalThis.console.info('Graph local ready '+JSON.stringify({scope:next.scope,nodes:next.nodes.length,ms:globalThis.performance.now()-started}));
       if(!focusAssetId&&!cursor)loadTopology(next,saved,previous);
+      // 只有展开列表才续读。跨多页时限制连续请求数量，保留手动加载。
+      if (append && focusAssetId && ui.listOpen?.() && remaining > 0 && (page.hasMore || page.extraIds?.length)) {
+        request = null;
+        return more(remaining - 1);
+      }
     } catch (error) {
       if (task !== request) return;
       const code = error.message;
-      const retry = () => load({ focusAssetId, cursor, more, refresh, restore });
+      const retry = () => load({ focusAssetId, cursor, append, refresh, restore, remaining });
       if (!errors.has(code)) {
         const message = code === 'BRIDGE_TIMEOUT' || code === 'AUTH_UNAVAILABLE'
           ? '暂时无法获取登录信息，请重试' : '图谱加载失败，请重试';
@@ -160,10 +186,7 @@ export function createGraphSession(api, bridge, ui) {
     focus(assetId) {
       if (assetId && current && current.focusAssetId !== assetId) return load({ focusAssetId: assetId });
     },
-    more() {
-      if (request || !current?.page.hasMore) return;
-      return load({ focusAssetId: current.focusAssetId, cursor: current.page.nextCursor, more: true });
-    },
+    more: () => more(),
     dispose() {
       cancelRequest();
       cancelTopology();

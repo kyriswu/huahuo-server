@@ -86,8 +86,9 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
   const cursorFor = (id: string, position: string | 2 | 3) =>
     Buffer.from(JSON.stringify([userId, focus, id, position])).toString('base64url');
   let nodes: Node[], edges: Edge[], nextCursor: string | null = null, edgesTruncated: boolean;
+  let relatedAssetCount: number | undefined;
   if (focus) {
-    const {rows: [window]} = await tx.query<{center: Node | null; direct: Neighbor[]; deep: Neighbor[]}>([
+    const {rows: [window]} = await tx.query<{center: Node | null; direct: Neighbor[]; deep: Neighbor[]; total: number | null}>([
       'WITH center AS MATERIALIZED (SELECT ' + fields + ' FROM content_assets a',
       'WHERE a.user_id=$1 AND a.content_asset_id=$2 AND ' + eligible + '),',
       'direct AS (SELECT ' + fields + ',near.priority FROM center c',
@@ -97,6 +98,16 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       input.cursor ? '' : 'CROSS JOIN LATERAL (' + neighbors('c."assetId"', 3, [1]) + ') near',
       input.cursor ? '' : 'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=near.id)',
       'SELECT (SELECT to_jsonb(c) FROM center c) AS center,',
+      // 小列表直接用本页长度。只有首屏装不下时才沿正反索引计数，和首屏使用同一个可见性快照。
+      input.cursor ? 'NULL AS total,' : [
+        'CASE WHEN (SELECT count(*) FROM deep)>2 OR',
+        '(SELECT count(*) FROM direct)+(SELECT count(*) FROM deep)>20 THEN (',
+        'SELECT count(*)::int FROM (',
+        'SELECT dst AS id FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2',
+        'UNION SELECT src AS id FROM asset_graph_recommendations WHERE user_id=$1 AND dst=$2',
+        ') linked JOIN content_assets neighbor ON neighbor.user_id=$1 AND neighbor.content_asset_id=linked.id',
+        'WHERE ' + graphEligibleAssetSql('neighbor') + ') END AS total,',
+      ].join(' '),
       `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.priority DESC,r."assetId") FROM direct r),'[]'::jsonb) AS direct,`,
       input.cursor ? "'[]'::jsonb AS deep" : `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r."assetId") FROM deep r),'[]'::jsonb) AS deep`,
     ].join('\n'), [userId, focus, after]);
@@ -108,6 +119,7 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       nextCursor = cursorFor(last.assetId, last.priority === 3 ? 3 : 2);
     }
     const page = [...direct, ...deep];
+    if (!input.cursor) relatedAssetCount = window.total ?? page.length;
     nodes = [window.center, ...page.map(({assetId,title,kind,createdAt}) => ({assetId,title,kind,createdAt}))];
     edges = page.map(({assetId, priority}) => ({sourceId: focus < assetId ? focus : assetId,
       targetId: focus < assetId ? assetId : focus, displayPriority: priority}));
@@ -180,6 +192,7 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
     edgesTruncated = edges.length < rows.length;
   }
   return {scope: focus ? 'focus' : 'overview',
+    ...(relatedAssetCount === undefined ? {} : {relatedAssetCount}),
     nodes,
     edges, hasMore: !!nextCursor, nextCursor, nodesTruncated: !!nextCursor, edgesTruncated: edgesTruncated || Boolean(focus && nextCursor)};
 }

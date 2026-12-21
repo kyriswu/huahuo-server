@@ -67,7 +67,8 @@ export async function renderGraph() {
     session = createGraphSession(api, bridge, {
       ...ui,
       present(page, focusAssetId, saved) {
-        ui.present({ ...page, nodes: chronologicalNodes(page.nodes) }, focusAssetId, saved);
+        // 概览按时间布局，关联保留接口的稳定顺序，追加时旧下标不变。
+        ui.present(focusAssetId ? page : { ...page, nodes: chronologicalNodes(page.nodes) }, focusAssetId, saved);
       },
     });
     globalThis.addEventListener('pagehide', dispose, { once: true });

@@ -1,5 +1,6 @@
 import { createAssetGraphView } from './view.js';
 import { compactGraph, reuseGraphLayout } from './topology.js';
+import { buildGraph } from './model.js';
 
 /** Mount the same graph component when the host supplies real assets directly. */
 export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
@@ -9,11 +10,16 @@ export function mountAssetGraph(container,data={nodes:[],edges:[]},options={}) {
     if(!center)return;
     const all=current.edges.filter(edge=>edge.sourceId===focus||edge.targetId===focus);
     all.sort((a,b)=>(b.displayPriority??2)-(a.displayPriority??2));
-    const edges=all.slice(offset,offset+20),ids=new Set([focus]);
+    const unique = buildGraph({nodes:current.nodes, edges:all}).edges.map(({a,b,evidence,displayPriority})=>({
+      sourceId:current.nodes[a].assetId,targetId:current.nodes[b].assetId,evidence,displayPriority,
+    }));
+    const edges=unique.slice(0,offset+20),ids=new Set([focus]);
     for(const edge of edges){ids.add(edge.sourceId);ids.add(edge.targetId);}
-    const nodes=current.nodes.filter(node=>ids.has(node.assetId));
-    const hasMore=offset+20<all.length;
-    view.present({nodes,edges,hasMore,edgesTruncated:hasMore,nodesTruncated:hasMore},focus);
+    const byId=new Map(current.nodes.map(node=>[node.assetId,node]));
+    const nodes=[...ids].map(id=>byId.get(id));
+    const hasMore=offset+20<unique.length;
+    view.present({nodes,edges,relatedAssetCount:unique.length,hasMore,edgesTruncated:hasMore,nodesTruncated:hasMore},
+      focus,offset ? {append:true} : null);
   }
   const view=createAssetGraphView(container,{
     ...options,

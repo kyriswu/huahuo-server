@@ -63,6 +63,7 @@ const insightResponse = Envelope(Type.Object({insightStatus,taskId:Type.Optional
 export const assetGraphPath = '/api/v1/asset-graph';
 const assetGraphResponse = Envelope(Type.Object({
   scope: Type.Union([Type.Literal('overview'), Type.Literal('focus')]),
+  relatedAssetCount: Type.Optional(Type.Integer({minimum:0,description:'关联首屏中该资产的可见关联资产总数，双向去重，不含自身。'})),
   nodes: Type.Array(Type.Object({assetId:Id, title:Type.String(), kind:AssetKindSchema, createdAt:Type.String()},Strict),{maxItems:100}),
   edges: Type.Array(Type.Object({sourceId:Id,targetId:Id,displayPriority:Type.Integer({minimum:1,maximum:3})},Strict),{maxItems:200}),
   hasMore: Type.Boolean(), nextCursor: Type.Union([Type.String(),Type.Null()]),
