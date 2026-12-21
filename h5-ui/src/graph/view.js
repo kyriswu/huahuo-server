@@ -5,7 +5,7 @@ import { createCanvas } from './canvas.js';
 import { createFocusCanvas } from './focus-canvas.js';
 import { createRelatedList } from './related-list.js';
 import { createOverviewLayout } from './layout.js';
-import { createLargeCanvas, prepareLayout } from './large-canvas.js';
+import { createLargeCanvas, prepareLayout, smallTopology } from './large-canvas.js';
 
 const { document, clearTimeout, setTimeout } = globalThis;
 const numbers = new Intl.NumberFormat('zh-CN');
@@ -336,12 +336,22 @@ export function createAssetGraphView(container, {
     if (destroyed) return;
     cancelLayout?.();
     cancelLayout=null;
+    // 一页完整的小图直接使用已授权的数据和原坐标，不再请求全图或启动 worker。
+    if (!page.topology && focusAssetId === null && page.nodes.length &&
+        !page.nodesTruncated && !page.edgesTruncated && !page.hasMore) {
+      const overview = createOverviewLayout(buildGraph(page), cachedLayout);
+      cachedLayout = overview.snapshot;
+      page = { ...page, topology:smallTopology(page, overview.layout.nodes) };
+    }
     if(page.topology?.ids.length){
       const topology=page.topology;
       const indexes=page.indexes??new Map(topology.ids.map((id,index)=>[id,index]));
       // Keep only the current authorized page while the worker prepares the panorama.
-      const local=()=>present({...page,topology:null,
-        nodes:page.nodes.filter(node=>indexes.has(node.assetId))},null,saved);
+      const local=()=>{
+        cancelLayout?.();
+        cancelLayout=null;
+        presentPage({...page,topology:null,nodes:page.nodes.filter(node=>indexes.has(node.assetId))},null,saved);
+      };
       const samePage=center===null&&!largeTopology&&nodes.length===page.nodes.length&&
         nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId));
       function show(layout){
@@ -356,7 +366,9 @@ export function createAssetGraphView(container, {
         metadataRequest=new globalThis.AbortController();
         element('partial').hidden=true;more.hidden=true;
         query.placeholder='搜索全部资产标题';
+        query.setAttribute('aria-label',query.placeholder);
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
+          latest:indexes.get(page.latestAssetId),
           intro:!enteredSphere && !restore?.selectedId && !restore?.camera?.large,
           onLabels:ids=>void fetchMetadata(ids),onUnavailable:local});
         if(!view){local();return;}
@@ -378,6 +390,12 @@ export function createAssetGraphView(container, {
       }
       return;
     }
+    presentPage(page,focusAssetId,saved);
+  }
+
+  // WebGL 不可用时直接进入原画布，避免回退时再次尝试创建球体。
+  function presentPage(page, focusAssetId, saved) {
+    if (destroyed) return;
     if (!page.nodes.length) {
       const nextPage = page.hasMore && onMore;
       error('还没有资产', nextPage ? onMore : onRefresh, nextPage ? '下一页' : '刷新');

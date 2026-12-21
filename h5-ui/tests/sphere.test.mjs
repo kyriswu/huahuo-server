@@ -1,12 +1,75 @@
 import { expect, it, vi } from 'vitest';
 import { bindGestures } from '../src/graph/gestures.js';
-import { arcPath, compose, fromTo, identity, interpolate, lens, matrix, pathDistance,
-  rotate, sphereLayout, surface, surfaceField, turn } from '../src/graph/sphere.js';
+import { arcPath, compose, crowding, fromTo, identity, interpolate, lens, matrix, overviewOrientation, pathDistance,
+  rotate, sphereLayout, sphereStyle, surface, surfaceField, turn } from '../src/graph/sphere.js';
+import { chronologicalNodes } from '../src/graph/model.js';
+import { smallTopology } from '../src/graph/large-canvas.js';
 
 function near(actual, expected) {
   expect(actual).toHaveLength(expected.length);
   expected.forEach((x,i) => expect(actual[i]).toBeCloseTo(x,6));
 }
+
+it.each([
+  [1,.740,1,0], [8,.750,1,0], [73,.822,.824,0], [300,.878,.414,0],
+  [1000,.913,.113,0], [3000,.926,0,0], [5000,.926,0,.424], [10000,.926,0,1],
+])('calibrates size and surface by full asset count %i independently of zoom', (count,diameter,material,dense) => {
+  const style = sphereStyle(count);
+  expect(style.radiusRatio*2).toBeCloseTo(diameter,3);
+  expect(style.material).toBeCloseTo(material,3);
+  expect(crowding(count,1)).toBeCloseTo(dense,3);
+  expect(crowding(count,2)).toBe(0);
+});
+
+it('frames the newest asset off center including microsecond and ID ties without fabricating hubs', () => {
+  const nodes = chronologicalNodes([
+    {assetId:'Z',createdAt:'2026-12-01T00:00:00.125110Z'},
+    {assetId:'B',createdAt:'2026-12-01T00:00:00.125112Z'},
+    {assetId:'A',createdAt:'2026-12-01T00:00:00.125112Z'},
+  ]);
+  expect(nodes.at(-1).assetId).toBe('B');
+  const topology = smallTopology({nodes,edges:[]},[{x:1,y:4},{x:0,y:-2},{x:-2,y:3}]);
+  const {stars} = sphereLayout(topology,topology.layout,0);
+  expect(stars.every(s=>s.degree===0&&!s.hub)).toBe(true);
+  const home = turn(identity,-.16,-.28);
+  for (const current of stars) {
+    const [x,y,z] = rotate(current.normal,matrix(overviewOrientation(current,home)));
+    expect(z).toBeGreaterThan(.85);
+    near([x*current.shell*lens(z),y*current.shell*lens(z)],[.34,-.22]);
+  }
+  expect(overviewOrientation(undefined,home)).toBe(home);
+  const single = smallTopology({nodes:nodes.slice(0,1),edges:[]},[{x:9,y:8}]);
+  near(sphereLayout(single,single.layout,1).stars[0].normal,[0,0,1]);
+});
+
+it('adapts all 73 isolated assets on the sphere with no added relations', () => {
+  const nodes = Array.from({length:73},(_,i)=>({assetId:String(i)}));
+  const coords = nodes.map((_,i)=>({x:100*Math.cos(i),y:100*Math.sin(i)}));
+  const topology = smallTopology({nodes,edges:[]},coords);
+  const {stars} = sphereLayout(topology,topology.layout,3);
+  expect(stars).toHaveLength(73);
+  expect(stars.some(s=>s.hub)).toBe(false);
+  expect(topology.layout.links).toHaveLength(0);
+  expect(stars.filter(s=>s.normal[2]>.1).length).toBeGreaterThan(20);
+  expect(stars.filter(s=>s.normal[2]<-.1).length).toBeGreaterThan(20);
+});
+
+it('distributes a bounded set of real, high-degree lights over a dense sphere', () => {
+  const n = 10000;
+  const ids = Array.from({length:n},(_,i)=>String(i));
+  const display = new Float32Array(n*2);
+  for (let i=0;i<n;i++) {
+    display[2*i]=Math.sqrt(i)*Math.cos(i);
+    display[2*i+1]=Math.sqrt(i)*Math.sin(i);
+  }
+  const offsets = Uint32Array.from({length:n+1},(_,i)=>5*i);
+  const {stars} = sphereLayout({ids},{display,offsets},5);
+  const hubs = stars.filter(p=>p.hub);
+  expect(hubs).toHaveLength(18);
+  for (const a of hubs) for (const b of hubs) {
+    if (a!==b) expect(a.normal.reduce((acc,u,i)=>acc+u*b.normal[i],0)).toBeLessThanOrEqual(.925);
+  }
+});
 
 it('preserves asset identities, layout coordinates and degrees when painting the sphere', () => {
   const topology = { ids:['A','B','C','D'], moves:new Map([[1,[100,2]]]) };

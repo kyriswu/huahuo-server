@@ -79,17 +79,20 @@ it('breathes at existing warm and ordinary points, then only at the selected poi
       },
     };
     const layer = {style:{},setAttribute(){},getContext:()=>ctx,remove:vi.fn()};
-    const lights = createLights({ownerDocument:{createElement:()=>layer},after(){}});
+    const lights = createLights({ownerDocument:{createElement:()=>layer},after(){}},3000,0,1);
     const star = (id,x,px) => ({id,x,y:100,view:[px,0,.6],px,py:0});
-    const points = [star(0,40,-.8),star(41,360,.8),{...star(82,140,-.3),hub:true}];
+    const points = [star(0,40,-.8),star(41,360,.8),{...star(82,140,-.3),hub:true},star(1,200,.34)];
     const neighbors = vi.fn(()=>[star(10,50,-.75),points[2]]);
     lights.resume(points,neighbors,400,500,2);
     vi.advanceTimersByTime(13000);
     expect(neighbors).toHaveBeenCalledTimes(2);
-    expect(peaks.get(40)).toBeCloseTo(.18,3);
+    expect(peaks.get(40)).toBeCloseTo(.50*1.6,3);
     expect(peaks.get(360)).toBeLessThan(peaks.get(40));
-    expect(peaks.get(50)).toBeCloseTo(.075,3);
-    expect(peaks.get(140)).toBeCloseTo(.28,3);
+    expect(peaks.get(50)).toBeCloseTo(.26*1.6,3);
+    expect(peaks.get(140)).toBeCloseTo(.28*1.6,3);
+    expect(samples[0].center).toBe(200);
+    expect(peaks.get(200)).toBeCloseTo(.28*1.6,3);
+    expect(points[3].hub).toBeUndefined();
     expect(samples.filter(s=>s.center===140).every(s=>s.radius>=13 && s.radius<=30)).toBe(true);
     samples.length = 0;
     lights.resume(points,neighbors,400,500,2,points[1]);

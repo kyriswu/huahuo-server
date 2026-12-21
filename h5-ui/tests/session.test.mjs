@@ -39,6 +39,13 @@ it.each([[[]], [[b]]])('全景只保留最新可见的首屏资产 %j', async id
   expect(bridge.callApp).not.toHaveBeenCalled();
 });
 
+it('末页没有下一页时，继续按局部图展示', async () => {
+  const {api,ui,session} = await setup();
+  api.load.mockResolvedValueOnce({...page([c]),nodesTruncated:false});
+  await session.more();
+  expect(ui.present.mock.lastCall[0]).toMatchObject({hasMore:false,nodesTruncated:true});
+});
+
 it('翻页失败保留概览，重试替换本页，刷新沿用请求游标', async () => {
   const { api, ui, session } = await setup();
   const second = page([c], 'next');

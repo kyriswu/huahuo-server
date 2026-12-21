@@ -67,6 +67,8 @@ export function createGraphSession(api, bridge, ui) {
   }
 
   function present(page, focusAssetId, cursor, snapshot) {
+    // 最后一页没有下一页，但也不包含之前的资产，不能当作完整小图。
+    if (cursor && !focusAssetId && !page.hasMore) page = { ...page, nodesTruncated:true };
     current = { page, focusAssetId, cursor: focusAssetId ? null : cursor };
     ui.present(page, focusAssetId, snapshot);
   }
