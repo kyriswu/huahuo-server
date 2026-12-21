@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-client-logs",
-  "baseRevision": "89608bc145479cd19d6fa3810982152d0d706ea7",
+  "baseRevision": "e4f833a44784992fda72823f6f9a5c338dd68319",
   "services": ["worker", "scheduler", "api-server", "admin"],
   "database": {
     "migrations": ["0074_client_logs.sql"],
