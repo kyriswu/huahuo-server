@@ -1,3 +1,4 @@
+import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { TextIngestionService } from '../modules/text-ingestion/service.js';
 import { registerTextIngestionRoutes } from '../modules/text-ingestion/routes.js';
 import { registerTaskRoutes } from '../modules/tasks/routes.js';
@@ -65,6 +66,15 @@ declare module 'fastify' { interface FastifyInstance {
  jev?: JevService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
+// These GET handlers read stored state and do not consume a runtime policy snapshot.
+const settingsIndependentReads = new Set([
+ '/api/v1/content-assets', '/api/v1/tasks/running', '/api/v1/tasks/:taskId',
+ '/api/v1/tasks/:taskId/events', '/api/v1/tasks/:taskId/result', '/api/v1/asset-tags',
+ '/api/v1/folders', '/api/v1/folders/:folderId', '/api/v1/recorder-bindings',
+ '/api/v1/recorder-bindings/status', '/api/v1/media/resources/:resourceId/playback',
+ '/api/v1/app-config/:key', '/api/v1/ai-template-scenes/:sceneKey/items',
+ '/api/v1/ai-template-runs/:runId', '/api/v1/content-assets/:contentAssetId/ai-outline-results',
+]);
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
  jevFetch?: typeof fetch;
@@ -78,9 +88,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   // These read projections need no runtime business settings.
-   if (path === assetGraphPath || path === appEventsPath ||
-     (req.method==='GET' && (path==='/api/v1/content-assets' || path==='/api/v1/tasks/running'))) return done();
+   // AI generation uses the published template, live scene constants and static Agent settings.
+   if (path === assetGraphPath || path === appEventsPath || (req.method==='POST' && path==='/api/v1/ai-template-runs') ||
+     (req.method==='GET' && path && settingsIndependentReads.has(path))) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -157,7 +167,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
+  PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
  const appConfigs = new AppConfigs(pool, options.config);
  registerPublicApi(app, publicApi => {
   registerAppConfigRoutes(publicApi, appConfigs);

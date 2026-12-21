@@ -993,6 +993,20 @@ describe('temporary uploads: real Redis/PostgreSQL, local OSS test double', () =
     expect(await uploads.get(upload.uploadId)).toBeFalsy();
   });
 
+  it('registers every distinct file and its matching reservation in one claim', async () => {
+    const {user, upload} = await uploaded(true);
+    const other = await storage.createUpload(user.scope, {...metadata, fileName: 'second.txt'}, randomUUID());
+    await adapter.uploadPart(other.uploadUrl, Buffer.from('other-storage'));
+    await storage.complete(user.scope, other.uploadId, randomUUID());
+    const ids = [other.resourceId, upload.resourceId, other.resourceId];
+    await transaction(pool, tx => claims.ensure(tx, user.scope, user.workspaceId, ids));
+    const {rows} = await root.query(`SELECT r.resource_id,r.size_bytes,s.confirmed_bytes FROM resources r
+      JOIN storage_reservations s ON s.resource_key='resource:'||r.resource_id AND s.user_id=r.user_id
+      WHERE r.user_id=$1 AND s.status='confirmed' ORDER BY r.resource_id`, [user.userId]);
+    expect(rows).toEqual([...new Set(ids)].sort().map(resource_id => ({resource_id, size_bytes:'13', confirmed_bytes:'13'})));
+    expect((await root.query('SELECT storage_used_bytes FROM users WHERE id=$1',[user.userId])).rows[0].storage_used_bytes).toBe('26');
+  });
+
   it('rolls back resource registration with a failed business mutation and keeps the temporary receipt reusable', async () => {
     const { user, upload } = await uploaded(true), before = await databaseCounts(user.userId);
     await expect(transaction(pool, async tx => {

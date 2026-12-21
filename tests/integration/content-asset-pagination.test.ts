@@ -317,6 +317,10 @@ it('reads only requested active owned cards and applies the selected kind withou
     expect((await get({contentAssetId:id,cursor:first.nextCursor})).statusCode).toBe(400);
     expect((await get({contentAssetId:ids.slice(0,21)})).statusCode).toBe(400);
     expect((await app.inject({url:'/api/v1/tasks/running',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect((await app.inject({url:'/api/v1/ai-template-scenes/editor_polish/items',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(200);
+    expect((await app.inject({method:'POST',url:'/api/v1/ai-template-runs',headers:fixtureScopeHeaders(f.bearer),payload:{}})).statusCode).toBe(400);
+    expect((await app.inject({url:'/api/v1/app-config/unknown',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(404);
+    expect((await app.inject({url:'/api/v1/tasks/'+randomUUID()+'/events',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(404);
     expect(settings).not.toHaveBeenCalled();
   } finally { settings.mockRestore(); await app.close(); }
 });
