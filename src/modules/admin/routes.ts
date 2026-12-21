@@ -32,6 +32,7 @@ import type {AdminDocumentTrials} from './document-trials.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
+import { registerClientLogAdmin } from '../client-logs/admin.js';
 import { registerAsrLogAdminRoutes } from './asr-logs.js';
 import { registerDocumentParseLogAdminRoute } from './document-parse-logs.js';
 import { registerWorkloadPodAdminRoutes } from './workload-pods.js';
@@ -69,10 +70,11 @@ export function registerAdminRoutes(
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
+ registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);
- const adminSchema=Type.Object({adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
+ const adminSchema=Type.Object({canReadClientLogs:Type.Optional(Type.Boolean()),adminId:Id,username:Type.String(),role:Type.Union([Type.Literal('operator'),Type.Literal('superadmin')])});
  const errors={400:ErrorSchema,401:ErrorSchema,403:ErrorSchema,404:ErrorSchema,409:ErrorSchema,429:ErrorSchema};
  const feishuClient = 'huahuo-admin', callbackPath = '/admin/api/v1/feishu/callback';
  app.get('/admin/api/v1/roles', async (req, reply) => {
@@ -129,7 +131,7 @@ export function registerAdminRoutes(
  const sessionResponse = { 200: Envelope(Type.Object({ admin: adminSchema, csrfToken: Type.String() })), ...errors };
  const currentSession = async (req: FastifyRequest) => {
   const s = scope(req);
-  return success({ admin: { adminId: s.adminId, username: s.username, role: s.role }, csrfToken: service.csrf(sessionCookie(req)!) }, req.id);
+  return success({ admin: { adminId: s.adminId, username: s.username, role: s.role, ...(s.canReadClientLogs && { canReadClientLogs:true }) }, csrfToken: service.csrf(sessionCookie(req)!) }, req.id);
  };
  app.get('/admin/api/v1/me', { preHandler: auth, schema: { response: sessionResponse } }, currentSession);
  app.get('/admin', { schema: { response: sessionResponse } }, async (req, reply) => {

@@ -3,6 +3,7 @@ import { version } from '../../package.json';
 import { useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
 import { AsrPodScheduling, AsrTranscriptionLogs } from './asr-logs';
+import { ClientLogs } from './client-logs';
 import { DocumentParseLogs } from './document-parse-logs';
 import { DocumentParsePods } from './workload-pods';
 import { AppConfigsPage } from './app-configs';
@@ -19,6 +20,7 @@ import { SystemTagsPage } from './system-tags';
 import { CollectionConfigPage } from './collection-config';
 
 const pages = {
+  'client-logs': { label: '用户日志', icon: 'logs' },
   users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
   'system-tags': { label: '系统标签', icon: 'tag' },
@@ -45,7 +47,7 @@ const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
   { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
   { id: 'external', label: '外部世界', icon: 'world', pages: ['system-tags', 'collection-config'] },
-  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
+  { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs', 'client-logs'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'default-content-assets', 'link-providers', 'ai-templates'] },
 ] as const;
 
@@ -53,6 +55,7 @@ const mobileCategories = [
   ...categories.map(category => category.id === 'usage'
     ? { ...category, label: pages['asr-transcriptions'].label }
     : category),
+  { id: 'client-logs', ...pages['client-logs'], pages: ['client-logs'] },
   { id: 'document-parse-logs', ...pages['document-parse-logs'], pages: ['document-parse-logs'] },
   { id: 'ai-templates', ...pages['ai-templates'], pages: ['ai-templates'] },
 ] as const;
@@ -67,7 +70,8 @@ const documentTabs = [
   { key: 'document-parse-pods', label: pages['document-parse-pods'].label },
 ] as const;
 
-function canOpenPage(page: AdminPage, canManageCodes: boolean) {
+function canOpenPage(page: AdminPage, canManageCodes: boolean, canReadLogs: boolean) {
+  if (page === 'client-logs') return canReadLogs;
   return page !== 'redemption-codes' || canManageCodes;
 }
 
@@ -88,20 +92,21 @@ export function Brand() {
   );
 }
 
-function Sidebar({ page, modulePage, canManageCodes, userCount, onPageLinkClick }: {
+function Sidebar({ page, modulePage, canManageCodes, canReadLogs, userCount, onPageLinkClick }: {
   page: AdminPage;
   modulePage: AdminPage;
   canManageCodes: boolean;
+  canReadLogs: boolean;
   userCount?: number;
   onPageLinkClick: MouseEventHandler<HTMLAnchorElement>;
 }) {
   return <>
     <div className="sidebar-brand"><Brand /></div>
     <nav aria-label="后台分类" className="console-nav">
-      {categories.filter(category => category.pages.some(key => canOpenPage(key, canManageCodes))).map(category => (
+      {categories.filter(category => category.pages.some(key => canOpenPage(key, canManageCodes, canReadLogs))).map(category => (
         <section key={category.id} aria-label={category.label}>
           <h2>{category.label}</h2>
-          {category.pages.filter(key => canOpenPage(key, canManageCodes)).map(key => (
+          {category.pages.filter(key => canOpenPage(key, canManageCodes, canReadLogs)).map(key => (
             <a key={key} href={`#${key}`} onClick={onPageLinkClick}
               aria-current={modulePage === key ? (page === key ? 'page' : 'location') : undefined}>
               <Icon name={pages[key].icon} />
@@ -208,10 +213,11 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const [hasUnsavedTemplateChanges, setHasUnsavedTemplateChanges] = useState(false);
   const [collectionDirty, setCollectionDirty] = useState(false);
   const canManageCodes = admin.role === 'superadmin';
-  const page = canOpenPage(requestedPage, canManageCodes) ? requestedPage : 'users';
+  const canReadLogs = canManageCodes || admin.canReadClientLogs === true;
+  const page = canOpenPage(requestedPage, canManageCodes, canReadLogs) ? requestedPage : 'users';
   const modulePage = pageParents[page] ?? page;
   const category = categories.find(item => item.pages.some(key => key === modulePage)) ?? categories[0];
-  const mobileCategory = modulePage === 'ai-templates' || modulePage === 'document-parse-logs' ? modulePage : category.id;
+  const mobileCategory = modulePage === 'ai-templates' || modulePage === 'document-parse-logs' || modulePage === 'client-logs' ? modulePage : category.id;
   const showAsrTabs = modulePage === 'asr-transcriptions';
   const showDocumentTabs = modulePage === 'document-parse-logs';
   const content = useRef<HTMLElement>(null);
@@ -229,14 +235,14 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [collectionDirty]);
 
-  const groupItems = category.pages.filter(key => key !== 'ai-templates' && canOpenPage(key, canManageCodes))
+  const groupItems = category.pages.filter(key => key !== 'ai-templates' && canOpenPage(key, canManageCodes, canReadLogs))
     .map(key => ({ key, label: pages[key].label }));
   const onPageLinkClick: MouseEventHandler<HTMLAnchorElement> = event => {
     if (page !== 'ai-templates' || !hasUnsavedTemplateChanges || event.currentTarget.hash === '#ai-templates') return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     if (!window.confirm('有未保存的修改。离开页面并放弃这些修改？')) event.preventDefault();
   };
-  const sidebarProps = { page, modulePage, canManageCodes, userCount, onPageLinkClick };
+  const sidebarProps = { page, modulePage, canManageCodes, canReadLogs, userCount, onPageLinkClick };
   return (
     <div className="console-shell">
       <a className="skip-link" href="#admin-main" onClick={event => {
@@ -261,7 +267,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
       </header>
       <nav className="mobile-tabbar" aria-label="后台分类">
         {mobileCategories.map(group => {
-          const target = group.pages.find(key => canOpenPage(key, canManageCodes));
+          const target = group.pages.find(key => canOpenPage(key, canManageCodes, canReadLogs));
           if (!target) return null;
           return <a key={group.id} href={`#${group.id === mobileCategory ? page : target}`}
             aria-current={group.id === mobileCategory ? 'page' : undefined} onClick={onPageLinkClick}>
@@ -282,6 +288,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
             onChange={key => { window.location.hash = key; }} />}
 
         {error && <Alert type="error" showIcon title={error} />}
+        {page === 'client-logs' && <ClientLogs onSessionExpired={onSessionExpired} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}

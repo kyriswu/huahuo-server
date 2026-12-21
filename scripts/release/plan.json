@@ -1,59 +1,26 @@
 {
   "version": 1,
-  "id": "20261221-home-created-order",
-  "baseRevision": "6cd1473b8213fdbbdb59a4f5adbaff32ec56adc6",
-  "services": [
-    "api-server",
-    "worker",
-    "scheduler",
-    "admin"
-  ],
+  "id": "20261221-client-logs",
+  "baseRevision": "89608bc145479cd19d6fa3810982152d0d706ea7",
+  "services": ["worker", "scheduler", "api-server", "admin"],
   "database": {
-    "migrations": [
-      "0073_content_asset_kind_recent.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
-    "dataChange": {
-      "mode": "none",
-      "reason": "新增普通索引，不修改存量资产业务行。"
+    "migrations": ["0074_client_logs.sql"],
+    "verifySql": "scripts/release/changes/20261221-client-logs/verify-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/storage.test.ts",
+      "caseName": "temporary uploads: real Redis/PostgreSQL, local OSS test double registers manual client log ZIPs through HTTP, serializes retries, and isolates the upload claim"
     },
-    "preflightSql": "scripts/release/changes/20261221-home-created-order/preflight-db.sql"
+    "dataChange": { "mode": "none", "reason": "新增空日志表及上传所有权视图，已有后台账号的客服日志授权标记默认为 false。" }
   },
-  "configuration": {
-    "mode": "reuse",
-    "changes": [
-      {
-        "key": "APP_EVENTS_MAX_CONNECTIONS",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
-    "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts"
-    ]
-  },
+  "configuration": { "mode": "reuse", "changes": [], "reviewedFiles": [] },
   "dependencies": [],
-  "backfill": {
-    "required": false,
-    "reference": null
-  },
-  "compatibility": {
-    "database": true,
-    "api": false,
-    "tasks": false,
-    "configuration": true
-  },
+  "backfill": { "required": false, "reference": null },
+  "compatibility": { "database": true, "api": true, "tasks": true, "configuration": true },
   "rollout": {
-    "mode": "maintenance",
-    "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。洞察首次生成与重试统一由 Worker 执行。新增类型索引涉及四个数据库角色。入口需覆盖并透传访问凭据 JTI，鉴权子请求需提供原方法和 URI。",
-    "steps": "确认目标账本已达 0072、旧洞察任务全部结算及入口已经覆盖并透传 JTI。暂停 API、Worker、Scheduler、Admin 并复查前置条件，执行 0073，验证索引和客户端业务，再恢复四个后端角色。App 同步使用新版契约。",
-    "recovery": "写库前失败保留或恢复原角色。迁移后根据实际账本和镜像完成候选恢复，保留已受理任务及原数据。"
+    "mode": "automatic",
+    "impact": "沿用 OSS 与临时回执配置。普通资产认领和播放沿用原语义；未指定来源的临时 ZIP 保留给日志登记，普通 ZIP 资产可通过 home 或 chat 指定来源。现有 App 没有临时 ZIP 预览调用。四个数据库角色更新迁移版本。",
+    "steps": "执行 0074 并核对表、索引和权限。依次更新 Worker、Scheduler、API、Admin 后再接入 App 的手动上传入口。",
+    "recovery": "保留已应用的迁移及 OSS 原包。若需暂停日志业务，停用客户端新入口；保留支持日志所有权的清理 Worker，对已登记包继续执行保留期。"
   },
   "smoke": "health"
 }

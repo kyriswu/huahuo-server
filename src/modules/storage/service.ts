@@ -10,6 +10,7 @@ import type { AppConfig } from '../../config/config.js';
 import { storageFor, type ObjectMetadata, type StoragePort } from './port.js';
 import { RedisTemporaryUploads, type TemporaryUpload, type TemporaryUploadStore } from './temporary-uploads.js';
 import { findUploadedObject, validateUploadedObject, withUploadLock } from './upload-session.js';
+import { isClientLogUpload } from '../client-logs/archive.js';
 import { defaultAssetFileUrl } from '../default-content-assets/files.js';
 
 const uuid=(value:string)=>/^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/iu.test(value);
@@ -109,7 +110,7 @@ export class StorageService {
   return withUploadLock(this.pool,admitted.id,async client=>{
    await this.authorize(client,scope,input.workspaceId);
    // A business claim may have committed and removed the receipt after admission.
-   const registered=(await client.query('SELECT * FROM resources WHERE resource_id=$1 AND user_id=$2',[admitted.id,scope.userId])).rows[0];
+   const registered=(await client.query('SELECT * FROM storage_upload_claims WHERE resource_id=$1 AND user_id=$2',[admitted.id,scope.userId])).rows[0];
    if(registered)return this.reusedResource(registered);
    const upload=await this.owned(client,scope,admitted.id);
    this.active(upload);
@@ -133,7 +134,7 @@ export class StorageService {
   if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
   return withUploadLock(this.pool,id,async client=>{
    await this.authorize(client,scope);
-   const resource=(await client.query("SELECT r.* FROM resources r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
+   const resource=(await client.query("SELECT r.* FROM storage_upload_claims r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
    if(resource)return {uploadId:id,resourceId:resource.resource_id,status:'claimed',expiresAt:null,receivedBytes:Number(resource.size_bytes),errorCode:null};
    const upload=await this.owned(client,scope,id);
    let receivedBytes=upload.object?.bytes??0;
@@ -163,7 +164,7 @@ export class StorageService {
   if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
   return withUploadLock(this.pool,id,async client=>{
    await this.authorize(client,scope,workspaceId);
-   const resource=(await client.query("SELECT r.* FROM resources r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
+   const resource=(await client.query("SELECT r.* FROM storage_upload_claims r WHERE r.resource_id=$1 AND r.user_id=$2",[id,scope.userId])).rows[0];
    if(resource){
     if(resource.status!=='ready')throw new DomainError(409,'RESOURCE_NOT_READY');
     return {uploadId:id,status:'completed' as const,resource:dto(resource)};
@@ -191,7 +192,7 @@ export class StorageService {
     await this.authorize(client,scope,workspaceId);
     if(upload.bindingId)await requireActiveRecorderBinding(client,scope.userId,upload.bindingId);
     this.active(upload);
-    upload.object=object;upload.status='completed';await this.uploads.save(upload);
+    upload.object=object;upload.completedAt=Date.now();upload.status='completed';await this.uploads.save(upload);
    }catch(error){
     uploadCheckError(upload,error);
    }
@@ -203,7 +204,7 @@ export class StorageService {
   if(!uuid(id))throw new DomainError(400,'UPLOAD_ID_INVALID');
   return withUploadLock(this.pool,id,async client=>{
    await this.authorize(client,scope);
-   if((await client.query('SELECT 1 FROM resources WHERE resource_id=$1 AND user_id=$2',[id,scope.userId])).rowCount)throw new DomainError(409,'UPLOAD_ALREADY_CLAIMED');
+   if((await client.query('SELECT 1 FROM storage_upload_claims WHERE resource_id=$1 AND user_id=$2',[id,scope.userId])).rowCount)throw new DomainError(409,'UPLOAD_ALREADY_CLAIMED');
    const upload=await this.owned(client,scope,id,false);
    upload.status='cancelled';await this.uploads.save(upload);
    return {uploadId:id,status:'cancel_pending' as const};
@@ -229,7 +230,7 @@ export class StorageService {
       AND (r.storage_driver='postgres' OR (r.storage_driver='aliyun-oss' AND r.storage_bucket=$3))
       AND r.meta->>'purpose' IS DISTINCT FROM 'voiceprint'`,[unique,scope.userId,bucket])).rows;
    // A deleting/deleted resource must never become readable through an old Redis receipt.
-   const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM resources WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
+   const permanent=claimedOnly?unique:(await tx.query<{resource_id:string}>('SELECT resource_id FROM storage_upload_claims WHERE resource_id=ANY($1::uuid[])',[unique])).rows.map(row=>row.resource_id);
    return {rows,permanent};
   },budget);
   budget?.signal.throwIfAborted();
@@ -244,7 +245,7 @@ export class StorageService {
   budget?.signal.throwIfAborted();
   const pending=uploads
    .filter((upload):upload is TemporaryUpload=>Boolean(upload&&upload.userId===scope.userId&&upload.status==='completed'&&upload.object&&upload.expiresAt>Date.now()
-    &&upload.storageDriver==='aliyun-oss'&&upload.storageBucket===bucket));
+    &&!isClientLogUpload(upload)&&upload.storageDriver==='aliyun-oss'&&upload.storageBucket===bucket));
   // A scoped receipt can preview its temporary object only during the issuing binding.
   // Permanent account-owned resources remain playable after the card is unbound.
   const bindingIds=[...new Set(pending.flatMap(upload=>upload.bindingId?[upload.bindingId]:[]))];

@@ -21,6 +21,7 @@ import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
+import { registerClientLogRoute } from '../modules/client-logs/registration.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
 import { registerIngestionRoutes } from '../modules/ingestion/routes.js';
 import { ContentAssetIndexService } from '../modules/ingestion/service.js';
@@ -122,6 +123,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  });
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
+ registerClientLogRoute(app,storageService,resourceClaims);
  const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
  registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));

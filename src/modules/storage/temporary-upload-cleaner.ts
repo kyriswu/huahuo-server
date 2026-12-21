@@ -22,7 +22,7 @@ export class TemporaryUploadCleaner {
         const removed = await withUploadLock(this.pool, id, async client => {
           // The same lock is held by ResourceClaims inside the business transaction.
           // Never inspect individual business tables or infer usage from a Redis key.
-          if ((await client.query('SELECT 1 FROM resources WHERE resource_id=$1', [id])).rowCount) {
+          if ((await client.query('SELECT 1 FROM storage_upload_claims WHERE resource_id=$1', [id])).rowCount) {
             await this.uploads.forget(id);
             return false;
           }
