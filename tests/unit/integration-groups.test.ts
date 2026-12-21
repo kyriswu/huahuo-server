@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 // @ts-expect-error Host tooling runs as plain JavaScript.
-import { integrationGroup, compatibilityTestPassed } from '../../scripts/integration-groups.mjs';
+import { integrationGroup, compatibilityTestPassed, ciIntegrationGroups } from '../../scripts/integration-groups.mjs';
 
 it('keeps serial and fixture modes intact, rejecting ambiguous CI selections', () => {
   expect(integrationGroup([])).toBeUndefined();
@@ -16,7 +16,9 @@ it('covers the complete Vitest inventory exactly once and verifies evidence in t
   const workflow = readFileSync('.github/workflows/release-smoke-check.yml', 'utf8');
   const matrix = /^\s+group: \[([\w,-]+(?: [\w,-]+)*)\]\s*$/m.exec(workflow);
   expect(matrix).not.toBeNull();
-  const groups = matrix![1]!.split(',').map(name => integrationGroup(['--ci-group=' + name.trim()]));
+  const names = matrix![1]!.split(',').map(name => name.trim());
+  expect(names.sort()).toEqual([...ciIntegrationGroups].sort());
+  const groups = names.map(name => integrationGroup(['--ci-group=' + name]));
   const list = (filters: string[]) => execFileSync(process.execPath,
     ['node_modules/vitest/vitest.mjs', 'list', '--filesOnly', ...filters], { encoding: 'utf8' })
     .trim().split(/\r?\n/).filter(Boolean);
