@@ -39,7 +39,7 @@
 
 ## 合并 test 后的迁移顺序（2026-12-19）
 
-保留 `test@174f0fe` 的 0001 至 0065。将 `liuyucheng@5def358` 的两份聊天迁移从 0056、0057 顺延到 [0066 附件提问](../../migrations/0066_chat_attachment_questions.sql) 和 [0067 步骤快照](../../migrations/0067_chat_execution_steps.sql)，SQL 内容不变。已使用开发分支旧编号的库须保留对应代码和账本，不能改写已执行的迁移记录。
+保留 `test@174f0fe` 的 0001 至 0065。将 `liuyucheng@5def358` 的两份聊天迁移从 0056、0057 顺延到 0066 附件提问 和 0067 步骤快照，SQL 内容不变。已使用开发分支旧编号的库须保留对应代码和账本，不能改写已执行的迁移记录。
 
 用[升级验证脚本](../../scripts/.chat-verification.mjs)在隔离 PostgreSQL、Redis 上从 0065 升级，仅应用 0066、0067，重放无新增迁移。核对聊天索引 11 个，public schema 物理外键为 0。聊天、解析回调与任务投递定向测试通过 70 项，另有 74 项未匹配筛选条件。外部服务使用本地替身。
 
@@ -119,3 +119,7 @@ App 从 Server 的 `data.items[].conversationId` 取得改名和删除的 ID。�
 删除事务同时隐藏会话并写入持久回执。后续历史、运行、分片和步骤均按会话可见性查询。Scheduler 唤醒 maintenance Worker，Worker 释放聊天对 Resource 的引用，并核实目标 thread 的用户归属。已发出的生成须等到终态后清理 thread；上游终态未知时保留回执待对账。独立 ContentAsset 及其 Resource 引用、其他 thread 和用户级工作记忆继续保留。
 
 会话管理在原开发分支编号为 0039，合并后使用测试环境已有的 0038。隔离 PostgreSQL 实测升级和幂等重跑，核实聊天查询索引、public 业务外键数为零。使用真实 PostgreSQL、Redis、BullMQ 配合回环 Agent 与对象存储替身，覆盖改名后首发、跨账号请求、生成中删除、迟到的文字与步骤、PDF 回调、重复清理、已存资产保留和独占 Resource 回收。另用 Mastra 原生 handler 和 PG 适配器核实仅清除目标 thread 及消息，其他 thread 和用户记忆逐项一致。[聊天用例](../../tests/integration/chat.test.ts) · [记忆保留用例](../../tests/support/mastra-chat-history.mjs)
+
+## 合入 test 的图谱迁移后
+
+保留 `test@d034c39` 的 0001 至 0066，将未发布的聊天迁移顺延为 [0067 附件提问](../../migrations/0067_chat_attachment_questions.sql) 和 [0068 步骤快照](../../migrations/0068_chat_execution_steps.sql)。SQL 字节不变。已使用旧编号的环境保留原代码和迁移账本，不直接执行新链。

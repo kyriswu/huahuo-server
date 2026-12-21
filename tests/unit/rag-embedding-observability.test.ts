@@ -7,6 +7,18 @@ const options = { baseUrl: 'https://embedding.test/v1', apiKey: 'test-only-not-a
 const vector = () => new Response(JSON.stringify({ output: { embeddings: [{ text_index: 0, embedding: [1, 2] }] } }));
 
 describe('Embedding attempt observations', () => {
+  it('requests native 512 dimensions for all graph directions in one call',async()=>{
+    const texts=['one','two','three'];
+    const fetchImpl=vi.fn<typeof fetch>(async(_url,init)=>{
+      expect(JSON.parse(String(init?.body))).toMatchObject({input:{texts},parameters:{dimension:512,text_type:'document'}});
+      return Response.json({output:{embeddings:[2,0,1].map(text_index=>({text_index,embedding:Array(512).fill(text_index)}))}});
+    });
+    const client=new BailianEmbeddingClient({...options,dimensions:512,requestDimensions:true,fetchImpl});
+    expect(await client.embed([])).toEqual([]);
+    expect((await client.embed(texts)).map(vector=>vector[0])).toEqual([0,1,2]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['text_index','index'])('uses the native Beijing route, query/document semantics, and restores %s order',async field=>{
     const fetchImpl=vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({output:{embeddings:[{[field]:1,embedding:[3,4]},{[field]:0,embedding:[1,2]}]}})));
     const client=new BailianEmbeddingClient({...options,fetchImpl});

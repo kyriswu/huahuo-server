@@ -16,8 +16,9 @@ const samples = [
   ['自由', '自由意志探讨人的选择是否自主。', '持证人员可自由出入。'],
   ['苹果', '苹果公司公布新产品。', '果园今年苹果产量增加。'],
 ] as const;
-const candidates: GraphMatch[] = samples.map(([match_key, source, excerpt], index) => ({
-  asset_id: 'private-asset-' + index, kind: index === 7 ? 'entity' : 'concept', match_key, source, excerpt,
+const candidates: GraphMatch[] = samples.map(([, source, excerpt], index) => ({
+  asset_id: 'private-asset-' + index, generation: String(index+1), source, excerpt,
+  sourceTitle: '阅读记录', targetTitle: '材料摘录', channel: 'vector',
 }));
 
 function context() {
@@ -43,8 +44,8 @@ it('batches three independent questions per pair and ranks at most five selectio
   expect(fetchImpl).toHaveBeenCalledOnce();
   expect(generate).not.toHaveBeenCalled();
   const body = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
-  expect(body.state.pairs).toEqual(candidates.map(({source, excerpt}, index) =>
-    ({id: 'p' + index, source, excerpt})));
+  expect(body.state.pairs).toEqual(candidates.map(({source, excerpt, sourceTitle, targetTitle}, index) =>
+    ({id: 'p' + index, source: sourceTitle + '\n' + source, excerpt: targetTitle + '\n' + excerpt})));
   expect(Object.keys(body.questions)).toHaveLength(24);
   for (const [key, question] of Object.entries<{type: string; instructions: string}>(body.questions)) {
     expect(question.type).toBe('noul');

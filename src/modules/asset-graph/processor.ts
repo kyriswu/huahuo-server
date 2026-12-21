@@ -3,16 +3,19 @@ import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
 import { JevError } from '../../lib/jev/index.js';
+import { EmbeddingError } from '../../integrations/embedding.js';
+import { SearchIndexError } from '../../lib/search-index/types.js';
 import { WorkGate } from '../../lib/work-gate.js';
 import { observeTaskMetrics, type GraphJobOutcome, type TaskMetrics } from '../../plugins/metrics.js';
 import { DomainError, transaction, type Scope, type TransactionBudget } from '../identity/store.js';
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
-import { evidenceFragments } from './fragments.js';
-import { findGraphCandidates, type GraphMatch } from './candidates.js';
+import { GraphVectorError, graphVectorIndex, type GraphVectorIndex, type IndexSource } from './vector-index.js';
+import { graphKeywordTerms } from './keyword.js';
+import { eligibleSource, findGraphCandidates, type GraphMatch } from './candidates.js';
 import { createGraphReviewer, type GraphReviewer } from './jev-selector.js';
 import {
-  extractMentions, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
-  graphGenerator, graphSourceMaxChars, type GraphExtraction, type GraphMention,
+  evidenceSnippets, extractSemantics, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
+  graphGenerator, graphSourceMaxChars, type SemanticItem,
 } from './matcher.js';
 
 type Receipt = {
@@ -23,7 +26,7 @@ type Receipt = {
   graph_attempts: number;
 };
 type Claim = Receipt & {lease: string};
-type Source = {text: string; prepared: boolean; recommendations_ready: boolean; evidence: string | null};
+type Source = {title: string; text: string; recommendations_ready: boolean; semantics: SemanticItem[] | null; index_generation: string | null; indexed: boolean};
 type Outcome = Exclude<GraphJobOutcome, 'lease_lost' | 'contended'>;
 type InvalidAttempt = 'invalidExtractionAttempts' | 'invalidSelectionAttempts';
 type Retry = {invalid?: InvalidAttempt; retryAfterMs?: number};
@@ -47,7 +50,8 @@ export class GraphProcessor {
 
   constructor(private pool: pg.Pool, private config: AppConfig,
     private generate = graphGenerator(config), select?: GraphReviewer,
-    private logger?: FastifyBaseLogger, private metrics?: TaskMetrics) {
+    private logger?: FastifyBaseLogger, private metrics?: TaskMetrics,
+    private index: GraphVectorIndex = graphVectorIndex(config)) {
     // Model concurrency can be high. Queue short DB operations outside the
     // driver and release every connection before calling a model.
     const slots = Math.min(pool.options?.max ?? config.poolMax, 4);
@@ -114,7 +118,7 @@ export class GraphProcessor {
     const outline = s.part === 'outline';
     const content = outline ? 'run.result_text' : 'p.content_markdown';
     const text = readText
-      ? `CASE WHEN stored.source_version IS NULL THEN left(${content},${graphSourceMaxChars}) ELSE '' END` : "''";
+      ? `CASE WHEN stored.semantics IS NULL THEN left(${content},${graphSourceMaxChars}) ELSE '' END` : "''";
     const join = outline
       ? `JOIN ai_template_runs run ON run.id=a.selected_outline_run_id AND run.id=$3
           AND run.user_id=a.user_id AND run.content_asset_id=a.content_asset_id
@@ -123,10 +127,10 @@ export class GraphProcessor {
           AND p.part='raw' AND p.part_revision_id=$3`;
     const kind = outline ? "a.asset_kind<>'image'" : "a.asset_kind='image'";
     const {rows: [row]} = await db.query<Source>([
-      `SELECT ${text} AS text,stored.source_version IS NOT NULL AS prepared,`,
-      "coalesce(stored.recommendations_ready,false) AS recommendations_ready,stored.evidence",
+      `SELECT a.title,${text} AS text,stored.semantics,stored.index_generation,stored.indexed,`,
+      "coalesce(stored.recommendations_ready,false) AS recommendations_ready",
       `FROM content_assets a ${join} LEFT JOIN asset_graph_sources stored`,
-      "ON stored.user_id=a.user_id AND stored.asset_id=a.content_asset_id AND stored.source_version=$3 AND stored.part=$4",
+      "ON stored.user_id=a.user_id AND stored.asset_id=a.content_asset_id AND stored.source_version=$3 AND stored.part=$4 AND stored.retire_at IS NULL",
       "WHERE a.user_id=$1 AND a.content_asset_id=$2 AND " + eligibleAsset + " AND " + kind,
       lock ? (outline ? "FOR SHARE OF a" : "FOR SHARE OF a,p") : "",
     ].join('\n'), [r.user_id, r.object_id, s.version, s.part]);
@@ -191,43 +195,38 @@ export class GraphProcessor {
     }
   }
 
-  private async prepare(r: Claim, extraction: GraphExtraction, signal: AbortSignal): Promise<GraphJobOutcome | 'prepared'> {
-    const result = await this.database.run(() => transaction(this.pool, async tx => {
+  private async prepare(r: Claim, items: SemanticItem[], signal: AbortSignal) {
+    return this.database.run(() => transaction(this.pool, async tx => {
       const guard = await this.guard(tx, r);
-      if (guard === 'lease_lost') return guard;
-      if (guard !== 'current') return this.finishClaim(tx, r, guard);
-      const s = r.graph_source;
-      const {mentions,evidence} = extraction;
-      await tx.query([
-        'INSERT INTO asset_graph_sources(user_id,asset_id,source_version,part,recommendations_ready,evidence)',
-        'VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,asset_id) DO UPDATE SET',
-        'source_version=excluded.source_version,part=excluded.part,recommendations_ready=excluded.recommendations_ready,evidence=excluded.evidence',
-      ].join(' '), [r.user_id, r.object_id, s.version, s.part, mentions.length === 0, evidence]);
-      await tx.query('DELETE FROM asset_graph_fragments WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
-      if (evidence) await tx.query(
-        'INSERT INTO asset_graph_fragments(user_id,asset_id,fragment) SELECT $1,$2,fragment FROM unnest($3::text[]) fragment',
-        [r.user_id,r.object_id,evidenceFragments(evidence)]);
-      await tx.query('DELETE FROM asset_graph_mentions WHERE user_id=$1 AND asset_id=$2', [r.user_id, r.object_id]);
-      if (!mentions.length) {
+      if (guard === 'lease_lost') return {outcome: guard} as const;
+      if (guard !== 'current') return {outcome: await this.finishClaim(tx, r, guard)} as const;
+      // Retain obsolete generations beyond the maximum lifetime of any in-flight write.
+      await tx.query(`UPDATE asset_graph_sources SET retire_at=now()+interval '3 minutes'
+        WHERE user_id=$1 AND asset_id=$2 AND retire_at IS NULL`, [r.user_id,r.object_id]);
+      const {rows: [stored]} = await tx.query<{index_generation: string}>(`INSERT INTO asset_graph_sources
+        (user_id,asset_id,source_version,part,semantics,recommendations_ready) VALUES($1,$2,$3,$4,$5,$6)
+        RETURNING index_generation`, [r.user_id,r.object_id,r.graph_source.version,r.graph_source.part,
+          JSON.stringify(items),items.length === 0]);
+      if (!items.length) {
         await this.replaceRecommendations(tx, r, []);
-        return this.finishClaim(tx, r, 'empty');
+        return {outcome: await this.finishClaim(tx, r, 'empty')} as const;
       }
-      await tx.query([
-        'INSERT INTO asset_graph_mentions(user_id,asset_id,kind,match_key,group_key,excerpt)',
-        'SELECT $1,$2,m.kind,m.match_key,m.group_key,m.excerpt',
-        'FROM jsonb_to_recordset($3::jsonb) AS m(kind text,match_key text,group_key text,excerpt text)',
-      ].join(' '), [r.user_id, r.object_id, JSON.stringify(mentions)]);
-      // Preserve the durable checkpoint, reset transient backoff and continue
-      // on the same live lease. A failed fence rolls back the checkpoint.
-      const checkpoint = await tx.query([
-        'UPDATE content_events SET graph_attempts=0 WHERE event_id=$1 AND EXISTS(',
-        'SELECT 1 FROM asset_graph_accounts WHERE user_id=$2 AND lease=$3 AND lease_until>clock_timestamp())',
-      ].join('\n'), [r.event_id, r.user_id, r.lease]);
-      if (checkpoint.rowCount !== 1) throw new DomainError(409, 'GRAPH_LEASE_LOST');
-      return 'prepared' as const;
+      const live = await tx.query(`UPDATE content_events SET graph_attempts=0 WHERE event_id=$1 AND EXISTS(
+        SELECT 1 FROM asset_graph_accounts WHERE user_id=$2 AND lease=$3 AND lease_until>clock_timestamp())`,
+        [r.event_id,r.user_id,r.lease]);
+      if (!live.rowCount) throw new DomainError(409, 'GRAPH_LEASE_LOST');
+      return {generation: stored!.index_generation};
     }), signal);
-    if (result === 'prepared') r.graph_attempts = 0;
-    return result;
+  }
+
+  async cleanup(signal: AbortSignal) {
+    const {rows} = await this.database.run(() => this.pool.query<{index_generation: string}>(
+      'SELECT index_generation FROM asset_graph_sources WHERE retire_at<=now() ORDER BY retire_at,index_generation LIMIT 32'), signal);
+    if (!rows.length) return;
+    const ids = rows.map(row => row.index_generation);
+    await this.index.remove(ids, signal);
+    await this.database.run(() => this.pool.query(
+      'DELETE FROM asset_graph_sources WHERE index_generation=ANY($1::bigint[]) AND retire_at<=now()', [ids]), signal);
   }
 
   private async replaceRecommendations(tx: pg.PoolClient, r: Claim, chosen: GraphMatch[]) {
@@ -236,25 +235,28 @@ export class GraphProcessor {
       return 0;
     }
     const {rows: [result]} = await tx.query<{count: number}>([
-      'WITH eligible_targets AS MATERIALIZED (SELECT t.id,t.ord FROM unnest($3::uuid[]) WITH ORDINALITY t(id,ord)',
-      ' JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=t.id WHERE ' + eligibleAsset + '),',
+      'WITH eligible_targets AS MATERIALIZED (SELECT t.id,t.ord FROM unnest($3::uuid[],$4::bigint[]) WITH ORDINALITY t(id,gen,ord)',
+      ' JOIN asset_graph_sources s ON s.user_id=$1 AND s.asset_id=t.id AND s.index_generation=t.gen',
+      ' JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=t.id WHERE ' + eligibleSource + ' FOR SHARE OF a,s),',
       'removed AS (DELETE FROM asset_graph_recommendations rec WHERE rec.user_id=$1 AND rec.src=$2',
       ' AND NOT EXISTS(SELECT 1 FROM eligible_targets t WHERE t.id=rec.dst)),',
       'inserted AS (INSERT INTO asset_graph_recommendations(user_id,src,dst)',
       ' SELECT $1,$2,id FROM eligible_targets ORDER BY ord ON CONFLICT(user_id,src,dst) DO NOTHING)',
       'SELECT count(*)::int AS count FROM eligible_targets',
-    ].join('\n'), [r.user_id, r.object_id, chosen.map(row => row.asset_id)]);
+    ].join('\n'), [r.user_id, r.object_id, chosen.map(row => row.asset_id), chosen.map(row => row.generation)]);
     return result!.count;
   }
 
-  private async publish(r: Claim, chosen: GraphMatch[]): Promise<GraphJobOutcome> {
+  private async publish(r: Claim, generation: string, chosen: GraphMatch[]): Promise<GraphJobOutcome> {
     return this.database.run(() => transaction(this.pool, async tx => {
       const guard = await this.guard(tx, r);
       if (guard === 'lease_lost') return guard;
       if (guard !== 'current') return this.finishClaim(tx, r, guard);
+      const current = await tx.query(`UPDATE asset_graph_sources SET recommendations_ready=true
+        WHERE user_id=$1 AND asset_id=$2 AND index_generation=$3 AND retire_at IS NULL AND indexed`,
+        [r.user_id, r.object_id, generation]);
+      if (!current.rowCount) return this.finishClaim(tx, r, 'retry');
       const count = await this.replaceRecommendations(tx, r, chosen);
-      await tx.query('UPDATE asset_graph_sources SET recommendations_ready=true WHERE user_id=$1 AND asset_id=$2',
-        [r.user_id, r.object_id]);
       return this.finishClaim(tx, r, count ? 'completed' : 'empty');
     }));
   }
@@ -288,28 +290,52 @@ export class GraphProcessor {
       return this.finish(r, existing.rowCount ? 'completed' : 'empty');
     }
 
-    let mentions: GraphMention[];
-    let evidence = source.evidence;
-    if (source.prepared) {
-      const {rows} = await this.database.run(() => this.pool.query<GraphMention>([
-        'SELECT kind,match_key,group_key,excerpt FROM asset_graph_mentions',
-        'WHERE user_id=$1 AND asset_id=$2 ORDER BY kind,match_key',
-      ].join(' '), [r.user_id, r.object_id]), signal);
-      mentions = rows;
-    } else {
-      signal.throwIfAborted();
-      const extraction = await extractMentions(source.text, this.generate, scope, signal,
-        (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
-      ({mentions,evidence} = extraction);
-      const prepared = await this.prepare(r, extraction, signal);
-      if (prepared !== 'prepared') return prepared;
+    let items = source.semantics;
+    let generation = source.index_generation;
+    if (!items) {
+      await this.authorize(r, signal);
+      items = await extractSemantics(source.text, this.generate, scope, signal, (r.graph_source.invalidExtractionAttempts ?? 0) > 0);
+      const result = await this.prepare(r, items, signal);
+      if (result.outcome !== undefined) return result.outcome;
+      generation = result.generation;
+      r.graph_attempts = 0;
     }
-
-    signal.throwIfAborted();
-    const candidates = await this.database.run(() => findGraphCandidates(this.pool, r.user_id, r.object_id, mentions, evidence), signal);
+    if (!generation) throw new Error('GRAPH_GENERATION_MISSING');
+    const key: IndexSource = {userId: r.user_id, assetId: r.object_id, version: r.graph_source.version, generation};
+    const terms = graphKeywordTerms(items);
+    await this.authorize(r, signal);
+    // A lost write acknowledgement can leave complete vectors under this exact generation.
+    const cached = source.semantics ? await this.index.read(key, items.length, signal) : {vectors: [], keywordsIndexed: false};
+    let vectors = cached.vectors;
+    if (!vectors.length) {
+      vectors = await this.index.embed(items, signal, totalTokens => {
+        this.logger?.info({event: 'asset_graph.embedding_usage', traceId:r.event_id, assetId:r.object_id, totalTokens}, 'Asset graph embedding usage');
+      });
+    }
+    if (!cached.keywordsIndexed) {
+      await this.authorize(r, signal);
+      await this.index.write(key, vectors, items, signal);
+    }
+    if (!source.indexed) {
+      await this.database.run(() => transaction(this.pool, async tx => {
+        const guard = await this.guard(tx, r);
+        if (guard === 'lease_lost') throw new DomainError(409, 'GRAPH_LEASE_LOST');
+        if (guard !== 'current') throw new DomainError(409, 'GRAPH_SOURCE_SUPERSEDED');
+        const current = await tx.query('UPDATE asset_graph_sources SET indexed=true WHERE index_generation=$1 AND retire_at IS NULL', [generation]);
+        if (!current.rowCount) throw new DomainError(409, 'GRAPH_SOURCE_SUPERSEDED');
+      }), signal);
+    }
+    const hits: Awaited<ReturnType<GraphVectorIndex['nearest']>>[] = [];
+    for (const vector of vectors) hits.push(await this.index.nearest(key, vector, signal));
+    const keywordHits = await this.index.keywords(key, terms, signal);
+    const semantics = items;
+    const candidates = await this.database.run(() => findGraphCandidates(this.pool,r.user_id,r.object_id,semantics,hits,
+      {title: source.title, terms}, keywordHits), signal);
     const chosen: GraphMatch[] = [];
     if (candidates.length) {
-      const ids = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget)});
+      const ids = await this.select(candidates, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
+        onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
+          'Asset graph Jev usage')});
       // Honor the reviewer's priority when truncating to five choices.
       const byId = new Map(candidates.map(candidate => [candidate.asset_id, candidate]));
       for (const id of ids) {
@@ -321,9 +347,10 @@ export class GraphProcessor {
       }
     }
     this.logger?.info({event:'asset_graph.candidates',traceId:r.event_id,assetId:r.object_id,
-      candidates:candidates.map(candidate => ({assetId:candidate.asset_id,via:candidate.via ?? 'term'})),
+      directions:items.length,excerpts:items.flatMap(evidenceSnippets).length,candidates:candidates.map(candidate => candidate.asset_id),
+      keywordCandidateAssetIds:candidates.filter(candidate => candidate.channel === 'keyword').map(candidate => candidate.asset_id),
       selectedAssetIds:chosen.map(candidate=>candidate.asset_id)}, 'Asset graph candidates reviewed');
-    return this.publish(r, chosen);
+    return this.publish(r, generation, chosen);
   }
 
   async run(signal: AbortSignal, canClaim: () => boolean = () => true): Promise<boolean> {
@@ -357,10 +384,13 @@ export class GraphProcessor {
         const permanent = error instanceof GraphAgentRequestError && !error.retryable;
         outcome = await this.finish(r, authorizationLost ? 'authorization_lost' : permanent ? 'failed' : 'retry');
         this.logger?.warn({event: 'asset_graph.job_error', traceId: r.event_id, outcome,
-          reason: signal.aborted ? 'interrupted' : error instanceof GraphAgentRequestError ? error.message : 'processing_error'},
+          reason: signal.aborted ? 'interrupted' : error instanceof GraphAgentRequestError || error instanceof GraphVectorError
+            ? error.message : error instanceof SearchIndexError || error instanceof EmbeddingError ? error.code : 'processing_error'},
         'Asset graph processing interrupted');
       }
     }
+    this.logger?.info({event: 'asset_graph.job_outcome', traceId: r.event_id, assetId: r.object_id, outcome},
+      'Asset graph job finished');
     this.record(outcome, started);
     return true;
   }

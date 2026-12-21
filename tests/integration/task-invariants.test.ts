@@ -1,3 +1,4 @@
+import { graphVectorFixture } from '../support/graph-vector-fixture.js';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -321,7 +322,7 @@ it('graph lease expiry without takeover must not classify a current source as su
     // Advance both timestamps as if the process had paused past the two-minute lease.
     await root.query("UPDATE asset_graph_accounts SET lease_until=now()-interval '10 seconds' WHERE user_id=$1",[userId]);
     await root.query("UPDATE content_events SET graph_due_at=now()-interval '10 seconds' WHERE event_id=$1",[event]);
-    return {mentions:[]};
+    return {items:[]};
   });
   expect(await processor.run(AbortSignal.timeout(6000))).toBe(true);
   expect(calls).toBe(1);
@@ -331,7 +332,7 @@ it('graph lease expiry without takeover must not classify a current source as su
 
   expect(observed).toEqual({graph_outcome:null,retry:true,current:true});
   expect((await root.query('SELECT 1 FROM asset_graph_sources WHERE user_id=$1',[userId])).rowCount).toBe(0);
-  const replacement=new GraphProcessor(worker,cfg('worker'),async()=>({mentions:[]}));
+  const replacement=new GraphProcessor(worker,cfg('worker'),async()=>({items:[]}));
   await vi.waitFor(async()=>expect(await replacement.run(AbortSignal.timeout(6000))).toBe(true),{timeout:5000});
   expect(await replacement.run(AbortSignal.timeout(6000))).toBe(false);
   expect((await root.query('SELECT graph_outcome,graph_due_at FROM content_events WHERE event_id=$1',[event])).rows[0])
@@ -339,7 +340,7 @@ it('graph lease expiry without takeover must not classify a current source as su
 });
 it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and settles unknown outcomes',async()=>{
   const userId=await insertFixtureUser(root);
-  const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({mentions:[{kind:'concept',term:'负反馈'}]}));
+  const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>({items:[{text:'负反馈',evidence:'负反馈'}]}));
   const fetchImpl=vi.fn<typeof fetch>(async(_url,init)=>{
     const input=JSON.parse(String(init?.body));
     return Response.json({model:'jev-1.16.0',usage:{input_tokens:10,output_tokens:5},
@@ -349,7 +350,7 @@ it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and 
   fetchImpl.mockResolvedValueOnce(new Response('',{status:529,headers:{'retry-after':'1'}}));
   const client=createJevClient({apiKey:'fixture-key',model:'jev-1.16.0',timeoutMs:10000},{fetchImpl});
   const config=cfg('worker');
-  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client));
+  const processor=new GraphProcessor(worker,config,generate,createGraphReviewer('jev',generate,client),undefined,undefined,graphVectorFixture());
   const run=()=>processor.run(AbortSignal.timeout(6000));
   const receipt=async(event:string)=>(await root.query(`SELECT graph_outcome,graph_attempts,
     extract(epoch FROM graph_due_at-clock_timestamp())::float8 AS delay,
@@ -403,7 +404,7 @@ it('graph work runs across accounts, serializes each account, and releases datab
   const modelReady=new Promise<void>(resolve=>{release=resolve;});
   const generate=vi.fn<ReturnType<typeof graphGenerator>>(async()=>{
     await modelReady;
-    return {mentions:[]};
+    return {items:[]};
   });
   const processor=new GraphProcessor(worker,cfg('worker'),generate);
   const run=()=>processor.run(AbortSignal.timeout(6000));

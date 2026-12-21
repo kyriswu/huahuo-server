@@ -5,6 +5,7 @@ import { poolFor } from '../plugins/dependencies.js';
 import { guardedMigrationVersions, isAutomaticReleaseReady, readDatabasePreflight, readReleasePlan } from '../release/plan.js';
 import { documentPoolMaintenanceVersion, isDocumentPoolTestMaintenance } from '../release/document-pool-maintenance.js';
 import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
+import { isGraphSemanticTestMaintenance, graphSemanticMaintenanceVersion } from '../release/graph-semantic-maintenance.js';
 import { isSharedFileTestMaintenance, sharedFileMaintenanceVersion } from '../release/shared-file-maintenance.js';
 import { isTestQueueMaintenance, queueMaintenanceVersion, resetTestWorkerQueues } from '../release/queue-maintenance.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
@@ -88,7 +89,9 @@ export async function migrate(config: AppConfig, directory?: string, options: {
         && expected === String(documentPoolMaintenanceVersion);
       const sharedFiles = isSharedFileTestMaintenance(plan) && history.rows.length === sharedFileMaintenanceVersion - 1
         && expected === String(sharedFileMaintenanceVersion);
-      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag || queues || documentPool || sharedFiles);
+      const graphSemantic = isGraphSemanticTestMaintenance(plan) && history.rows.length === graphSemanticMaintenanceVersion - 1
+        && expected === String(graphSemanticMaintenanceVersion);
+      const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight && (membership || rag || queues || documentPool || sharedFiles || graphSemantic);
       if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {
