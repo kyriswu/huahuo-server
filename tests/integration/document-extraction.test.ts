@@ -862,6 +862,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(overview.statusCode,overview.body).toBe(200);
    const topology=overview.json().data;
    expect(topology.nodes).toHaveLength(24);
+   expect(topology).not.toHaveProperty('relatedAssetCount');
    expect(topology.edges).toHaveLength(23);
    expect(topology.edges[0]).toEqual({sourceId:[center.contentAssetId,ids[0]].sort()[0],targetId:[center.contentAssetId,ids[0]].sort()[1],displayPriority:3});
    expect(topology).not.toHaveProperty('snapshotVersion');
@@ -870,6 +871,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const first=await s.api.inject({url,headers});
    expect(first.statusCode,first.body).toBe(200);
    expect(first.json().data.nodes).toHaveLength(21);
+   expect(first.json().data.relatedAssetCount).toBe(23);
    expect(first.json().data.edges).toHaveLength(20);
    expect(first.json().data.edges[0]).toEqual(topology.edges[0]);
    const cursor=first.json().data.nextCursor;
@@ -878,6 +880,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const second=await s.api.inject({url:url+'&cursor='+cursor,headers});
    expect(second.statusCode,second.body).toBe(200);
    expect(second.json().data.nodes).toHaveLength(4);
+   expect(second.json().data).not.toHaveProperty('relatedAssetCount');
    const all=[...first.json().data.nodes.slice(1),...second.json().data.nodes.slice(1)].map((n:{assetId:string})=>n.assetId);
    expect(new Set(all)).toEqual(new Set(ids));
    expect((await s.api.inject({url:'/api/v1/asset-graph?focusAssetId='+ids[0]+'&cursor='+cursor,headers})).statusCode).toBe(400);
@@ -887,6 +890,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const refreshed=(await s.api.inject({url:'/api/v1/asset-graph',headers})).json().data;
    expect(refreshed.nodes.some((n:{assetId:string})=>n.assetId===ids[0])).toBe(false);
    expect(refreshed.edges).toHaveLength(22);
+   expect((await s.api.inject({url,headers})).json().data.relatedAssetCount).toBe(22);
    // The deep direction survives when its direct reverse is withdrawn. It never consumes a direct slot.
    await root.query("UPDATE content_assets SET state='active' WHERE content_asset_id=$1",[ids[0]]);
    await root.query("DELETE FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2 AND dst=$3",[s.scope.userId,center.contentAssetId,ids[0]]);
@@ -900,6 +904,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const focusSplit=(await s.api.inject({url,headers})).json().data;
    expect(focusSplit.edges.filter((edge:{displayPriority:number})=>edge.displayPriority===1)).toHaveLength(2);
    expect(focusSplit.edges).toHaveLength(20);
+   expect(focusSplit.relatedAssetCount).toBe(23);
    expect(focusSplit.hasMore).toBe(true);
    const later=(await s.api.inject({url:url+'&cursor='+focusSplit.nextCursor,headers})).json().data;
    expect(later.edges).toHaveLength(2);
@@ -942,6 +947,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
     expect(focus.statusCode,focus.body).toBe(200);
     expect(focus.json().data).toMatchObject({hasMore:true,edgesTruncated:true});
     expect(focus.json().data.nodes).toHaveLength(21);
+    expect(focus.json().data.relatedAssetCount).toBe(5000);
     expect(focus.json().data.edges).toHaveLength(20);
    }
    console.info('Graph fixture 10,000 notes / 5,000 inbound choices, local API timing (ms)',{

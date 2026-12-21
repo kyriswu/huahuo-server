@@ -1,109 +1,16 @@
-import { nodeEmphasis, paintLight } from './node-emphasis.js';
+import { nodeEmphasis } from './node-emphasis.js';
 import { bindGestures } from './gestures.js';
 import { loadLayout, saveLayout } from './layout-cache.js';
-import { baseRadius, createRegionIndex, detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
+import { detailZoom, firstLevel, includeNeighbors, regionEdges, visibility } from './regions.js';
+import { arcPath, clamp, compose, fromTo, identity, interpolate, lens, matrix, pathDistance,
+  rotate, sphereLayout, surface, turn } from './sphere.js';
+import { createSky } from './sphere-gl.js';
+import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sphere-detail.js';
 
-const {Worker,URL,setTimeout,clearTimeout,performance}=globalThis;
-const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-const maxScale=3.2;
-
-function program(gl,vertex,fragment) {
-  function shader(kind,source){
-    const s=gl.createShader(kind);
-    gl.shaderSource(s,source);gl.compileShader(s);
-    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const reason=gl.getShaderInfoLog(s);gl.deleteShader(s);throw Error('GRAPH_SHADER '+reason);}
-    return s;
-  }
-  const vs=shader(gl.VERTEX_SHADER,vertex),fs=shader(gl.FRAGMENT_SHADER,fragment),p=gl.createProgram();
-  gl.attachShader(p,vs);gl.attachShader(p,fs);gl.linkProgram(p);
-  gl.deleteShader(vs);gl.deleteShader(fs);
-  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){const reason=gl.getProgramInfoLog(p);gl.deleteProgram(p);throw Error('GRAPH_SHADER '+reason);}
-  return p;
-}
-const cameraGL=`uniform vec2 center; uniform vec2 size; uniform float scale; uniform float selected;
-uniform float zoomDetail;
-float fade(float cell){return smoothstep(1.0,1.65,cell*zoomDetail);}
-vec4 project(vec2 p){return vec4((p-center)*scale*2.0/size*vec2(1.0,-1.0),0.0,1.0);}`;
-const nodeVertex=`#version 300 es
-layout(location=0) in vec2 position;layout(location=1) in float radius;layout(location=2) in float cell;
-${cameraGL}
-uniform float density;
-uniform float detailScale;
-uniform float pinned;
-uniform float radiusScale;
-uniform vec4 emphasisRadii;
-uniform float crowding;
-out float opacity;
-out float warmth;
-out float coreRadius;
-out float extent;
-out float lightness;
-void main(){
-  float id = float(gl_VertexID);
-  gl_Position = project(position);
-  float visible = id == pinned ? 1.0 : fade(cell);
-  // 比可点层更细的真实资产只画银色微点，随像素间距淡入，放大后平滑交接。
-  float detail = smoothstep(3.0, 8.8, cell * detailScale) * (1.0 - smoothstep(.19, .4, scale));
-  float front = sqrt(visible);
-  float weight = smoothstep(1.8, 2.9, radius);
-  // cell 表示该点所在的层级。密集区域的光晕随点间距平滑收敛。
-  float room = smoothstep(1.5, 8.0, cell * zoomDetail);
-  float hub = step(emphasisRadii.z, radius);
-  float warm = step(emphasisRadii.y, radius);
-  float isolated = step(radius, emphasisRadii.x);
-  float packing = crowding * (1.0 - smoothstep(.16, .56, scale));
-  warmth = mix(.52 * warm, 1.0, hub) * mix(1.0, room, packing) * front;
-  lightness = .96 + .04 * smoothstep(1.0, 3.2, cell * zoomDetail) - .13 * isolated;
-  opacity = mix((.51 + .49 * weight) * detail, 1.0, front) * (selected < 0.0 ? 1.0 : .24);
-  float base = radius * radiusScale;
-  float fine = min(base, 1.06 + .26 * room + .22 * warm);
-  // 用这批资产实际的关联数范围拉开重点亮度。
-  float importance = smoothstep(mix(emphasisRadii.z, emphasisRadii.w, .68), emphasisRadii.w, radius);
-  coreRadius = mix(base * .78, fine, packing) + warmth * mix(.44, .40 + 1.32 * importance, packing);
-  float fineRadius = (.66 + .48 * weight) * mix(.6, 1.0, detailScale / scale);
-  coreRadius = mix(fineRadius, coreRadius, front);
-  float reach = mix(3.1 * packing, min(22.0, 7.0 * coreRadius), warmth);
-  extent = coreRadius + reach + .5 / density;
-  gl_PointSize = density * 2.0 * extent;
-}`;
-const nodeFragment=`#version 300 es
-precision highp float;
-in float opacity;
-in float warmth;
-in float coreRadius;
-in float extent;
-in float lightness;
-out vec4 color;
-void main(){
-  float d = length(gl_PointCoord - vec2(.5)) * 2.0 * extent;
-  float edge = d - coreRadius;
-  float aa = max(fwidth(d), .02) * 1.32;
-  float core = 1.0 - smoothstep(-.5 * aa, .5 * aa, edge);
-  vec3 silver = lightness * vec3(1.0, .975, .94);
-  vec3 amber = mix(vec3(1.0,.97,.90), vec3(1.0,.66,.28), smoothstep(.48,.98,d/coreRadius));
-  vec3 ink = mix(silver, amber, min(1.0, warmth * 1.45));
-  float falloff = clamp(edge / (extent - coreRadius), 0.0, 1.0);
-  float glow = mix(.09, .44, warmth) * pow(1.0 - falloff, 3.25);
-  float alpha = core + glow * (1.0 - core);
-  if (alpha <= 0.0) discard;
-  color = vec4(mix(vec3(1.0,.61,.24), ink, core / alpha), alpha * opacity);
-}`;
-const edgeVertex=`#version 300 es
-layout(location=0) in vec2 position;layout(location=1) in vec2 endpoints;layout(location=2) in float cell;
-${cameraGL}
-flat out float shown;flat out float highlighted;
-void main(){
- gl_Position=project(position);
- shown=fade(cell);
- highlighted=(selected==endpoints.x||selected==endpoints.y)?1.0:0.0;
-}`;
-const edgeFragment=`#version 300 es
-precision highp float;flat in float shown;flat in float highlighted;uniform float hasSelection;uniform float edgeOpacity;out vec4 color;
-void main(){
- if(shown<=0.0)discard;
- float alpha = highlighted > .5 ? 1.0 : edgeOpacity * (hasSelection > .5 ? .28 : 1.0);
- color=vec4(mix(vec3(.67,.65,.64),vec3(1.0,.74,.45),highlighted),alpha*sqrt(shown));
-}`;
+const { Worker, URL, setTimeout, clearTimeout, performance } = globalThis;
+const minScale = .6, maxScale = 8;
+const focusDirection = surface(.065,.012);
+const home = turn(identity,-.16,-.28);
 
 // Prepare the first frame while the local canvas is still accepting gestures.
 export function prepareLayout(topology, ready, unavailable) {
@@ -137,313 +44,472 @@ export function prepareLayout(topology, ready, unavailable) {
   return ()=>{cancelled=true;worker?.terminate();};
 }
 
-export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata,onLabels,onUnavailable}={}) {
-  const doc=canvas.ownerDocument;
-  const gpu=doc.createElement('canvas');
-  gpu.style.pointerEvents='none';gpu.setAttribute('aria-hidden','true');
+export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, onLabels, onUnavailable } = {}) {
+  const doc = canvas.ownerDocument;
+  const gpu = doc.createElement('canvas');
+  gpu.style.pointerEvents = 'none';
+  gpu.setAttribute('aria-hidden','true');
+  const gl = gpu.getContext('webgl2',{alpha:false,antialias:false});
+  const ctx = canvas.getContext('2d');
+  if (!gl || !ctx) return null;
+  let sky;
+  try {
+    sky = createSky(gl);
+  } catch (error) {
+    if (import.meta.env.DEV) globalThis.console.warn(error);
+    return null;
+  }
   canvas.before(gpu);
-  const gl=gpu.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:false});
-  const ctx=canvas.getContext('2d');
-  if(!gl||!ctx){if(import.meta.env.DEV)globalThis.console.warn('Graph WebGL2 unavailable');gpu.remove();return null;}
-  let np,ep;
-  try{np=program(gl,nodeVertex,nodeFragment);ep=program(gl,edgeVertex,edgeFragment);}
-  catch(error){if(import.meta.env.DEV)globalThis.console.warn(error);gpu.remove();return null;}
-  const points=gl.createBuffer(),pointIndices=gl.createBuffer();
-  const edgeBuffer=gl.createBuffer();
-  const {ids,ends,priorities}=topology,count=ids.length,edgeCount=priorities.length;
-  let xy,sourceXY,offsets,links,regions,levels;
-  const emphasis=nodeEmphasis(count, edgeCount * 2);
-  const brightRadius = baseRadius(emphasis.bright);
-  let peakRadius;
-  const degree=i=>offsets[i+1]-offsets[i];
-  const hidden=new Set();
-  let width=0,height=0,density=1,cx=0,cy=0,scale=1,minScale=.001,fitted=true;
-  let selected=null,hovered=null,frame=null,motionTimer=null,moving=false,disposed=false;
-  let labelStarts=new Map();
-  const started=performance.now();let firstPaint=true;
-  let renderedIds=[],renderedEdges=[],pointCount=0,edgeVertexCount=0,region=null;
-  let dragged=false,zoomDetail=0,detailScale=0,spacing=0;
-  const labelWidths=new Map();
+  const stage = canvas.parentElement;
+  stage.classList.add('sphere');
+  const oldLabel = canvas.getAttribute('aria-label');
+  canvas.setAttribute('aria-label','拖动旋转知识图谱，轻点亮点选择资产，轻点密集区域放大，双指缩放。可通过搜索查找资产。');
+  const { ids, ends, priorities } = topology;
+  const count = ids.length, edgeCount = priorities.length;
+  const emphasis = nodeEmphasis(count,edgeCount*2);
+  const packed = new Float32Array(count*8);
+  const hidden = new Set(), labelWidths = new Map();
+  const started = performance.now();
+  let selected = null, disposed = false, firstPaint = true;
+  let width = 0, height = 0, centerY = 0, density = 1, base = 1, radius = 1;
+  let restoredId = camera?.selectedId;
+  let scale = camera?.large ? clamp(camera.scale,minScale,maxScale) : 1;
+  let orientation = camera?.orientation ?? home;
+  let motionTimer, moving = false, frame = null, animation = null;
+  let data, stars, mapRadius, region, drawn = [], paths = [], tips = new Set();
+  let labelStarts = new Map(), labelBoxes = [], labelIds = [], labelsDirty = true;
+  let selectionBottom = 0;
+  const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const nodeOpacity = i => i === selected ? 1 : visibility(data.levels[i],region.zoom);
+  const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
 
-  function schedule(){if(!disposed&&!doc.hidden&&xy&&width&&height&&frame===null)frame=globalThis.requestAnimationFrame(draw);}
-  function uniforms(p){
-    gl.useProgram(p);
-    gl.uniform2f(gl.getUniformLocation(p,'center'),cx,cy);
-    gl.uniform2f(gl.getUniformLocation(p,'size'),width,height);
-    gl.uniform1f(gl.getUniformLocation(p,'scale'),scale);
-    gl.uniform1f(gl.getUniformLocation(p,'zoomDetail'),zoomDetail);
-    gl.uniform1f(gl.getUniformLocation(p,'selected'),hovered??selected??-1);
-  }
-  function screen(i){return {x:width/2+(xy[i*2]-cx)*scale,y:height/2+(xy[i*2+1]-cy)*scale};}
-  function radiusScale(){return (.6+1.55*Math.sqrt(scale))*clamp(.3+scale*8,.56,1);}
-  function nodeRadius(i){return baseRadius(degree(i))*radiusScale();}
-  function nodeOpacity(id){
-    if(id===selected)return 1;
-    return visibility(levels[id],zoomDetail);
-  }
-  function getBounds(){
-    if(!count)return {x:0,y:0,fit:1};
-    let l=Infinity,t=Infinity,r=-Infinity,b=-Infinity;
-    for(let i=0;i<count;i++){const x=xy[i*2],y=xy[i*2+1];l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);}
-    spacing = Math.sqrt(Math.PI * (r - l) * (b - t) / (4 * count));
-    return {x:(l+r)/2,y:(t+b)/2,fit:clamp(Math.min((width-30)/Math.max(1,r-l),(height-30)/Math.max(1,b-t)),.0001,1.45)};
-  }
-  function scaleChanged(show=false){events.zoom(Math.log(scale/minScale)/Math.log(maxScale/minScale)*100,Math.round(scale*100),show);schedule();}
-  function fit(){
-    if(!xy)return;
-    const b=getBounds();minScale=Math.max(.00005,b.fit/2);
-    cx=b.x;cy=b.y;scale=b.fit;fitted=true;region=null;scaleChanged();
-  }
-  function setPositions(layout){
-    if(disposed)return;
-    const first=!xy;
-    const display = layout.display ?? layout.xy;
-    if (topology.moves) {
-      for (const [id, point] of topology.moves) display.set(point, id * 2);
+  function schedule() {
+    if (!disposed && !doc.hidden && stars && width && height && frame === null) {
+      frame = globalThis.requestAnimationFrame(draw);
     }
-    // Keep a search result or selected node under the same screen location
-    // when a cold preview is replaced by the final coordinates.
-    if(!first&&!fitted&&selected!==null){
-      cx+=display[selected*2]-xy[selected*2];
-      cy+=display[selected*2+1]-xy[selected*2+1];
-    }
-    ({xy:sourceXY,levels,offsets,links}=layout);
-    xy = display;
-    const packed=new Float32Array(count*4);
-    peakRadius = brightRadius + .01;
-    for(let i=0;i<count;i++){
-      packed[i*4]=xy[i*2];
-      packed[i*4+1]=xy[i*2+1];
-      packed[i*4+2]=baseRadius(degree(i));
-      peakRadius = Math.max(peakRadius, packed[i*4+2]);
-      packed[i*4+3]=2**levels[i];
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER,points);gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW);
-    regions=createRegionIndex(xy,levels);
-    region=null;
-    if(first||fitted){
-      fit();
-      if(first&&camera?.large){cx=camera.cx;cy=camera.cy;scale=clamp(camera.scale,minScale,maxScale);fitted=camera.fitted;scaleChanged();}
-    }
+  }
+  function motion() {
+    moving = true;
+    clearTimeout(motionTimer);
+    motionTimer = setTimeout(() => { moving = false; schedule(); },200);
     schedule();
   }
-  function resize(){
-    if(disposed)return;
-    const box=canvas.getBoundingClientRect(),d=Math.min(2,globalThis.devicePixelRatio||1);
-    if(width===box.width&&height===box.height&&density===d)return;
-    width=box.width;height=box.height;density=d;
-    for(const surface of [canvas,gpu]){surface.width=Math.round(width*d);surface.height=Math.round(height*d);}
-    ctx.setTransform(d,0,0,d,0,0);gl.viewport(0,0,gpu.width,gpu.height);
-    if(fitted)fit();else schedule();
+  function scaleChanged(show = false) {
+    events.zoom(Math.log(scale/minScale)/Math.log(maxScale/minScale)*100,Math.round(scale*100),show);
+    schedule();
   }
-  function motion(){
-    moving=true;clearTimeout(motionTimer);
-    motionTimer=setTimeout(()=>{moving=false;schedule();},110);schedule();
-  }
-  function zoom(target,x=width/2,y=height/2){
-    hovered=null;
-    const next=clamp(target,minScale,maxScale);
-    cx+=(x-width/2)*(1/scale-1/next);cy+=(y-height/2)*(1/scale-1/next);
-    scale=next;fitted=false;motion();scaleChanged(true);
-  }
-  function updateRegion(){
-    zoomDetail=detailZoom(count,width,height,scale);
-    const level=firstLevel(zoomDetail);
-    // 只收敛背景微点的密度。平均点距不足约 5px 时逐步减少细节。
-    detailScale = scale * clamp(spacing * scale / 5.4, .4, 1);
-    const detailLevel = scale < .4 ? firstLevel(detailScale / 3) : level;
-    const halfWidth=(width/2+40)/scale,halfHeight=(height/2+40)/scale;
-    if(region&&region.level===level&&region.detailLevel===detailLevel&&cx-halfWidth>=region.left&&cx+halfWidth<=region.right&&
-        cy-halfHeight>=region.top&&cy+halfHeight<=region.bottom)return;
-    // Keep a small margin so most gesture frames change only GPU uniforms.
-    region={
-      level,detailLevel,left:cx-halfWidth*1.25,right:cx+halfWidth*1.25,
-      top:cy-halfHeight*1.25,bottom:cy+halfHeight*1.25,
-    };
-    renderedIds=regions.query(region,level,hidden);
-    if(selected!==null&&!hidden.has(selected)&&!renderedIds.includes(selected))renderedIds.unshift(selected);
-    // 背景点不参与命中、标签和选边。已固定的选中点只绘制一次。
-    const background = regions.query(region, detailLevel, hidden, level - 1);
-    if (selected !== null && levels[selected] < level) {
-      const index = background.indexOf(selected);
-      if (index !== -1) background.splice(index, 1);
+  function aim(i, target = scale, animate = true) {
+    const normal = rotate(stars[i].normal,matrix(orientation));
+    const next = compose(fromTo(normal, target < 2 ? focusDirection : [0,0,1]),orientation);
+    if (!animate || reduced?.matches) {
+      orientation = next;
+      scale = target;
+      animation = null;
+      scaleChanged();
+      return;
     }
-    pointCount = background.length + renderedIds.length;
-    const indices = new Uint32Array(pointCount);
-    indices.set(background);
-    indices.set(renderedIds, background.length);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,pointIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.DYNAMIC_DRAW);
-    renderedEdges=regionEdges(renderedIds,topology,{offsets,links,levels,xy:sourceXY},level,width*height,selected);
-    edgeVertexCount=updateEdges(renderedEdges);
+    animation = { start:performance.now(), from:orientation, to:next, scale, target };
+    schedule();
   }
-  function edgeLevel(e,a,b){
-    if(a===selected)return levels[b];
-    if(b===selected)return levels[a];
-    return Math.min(levels[a],levels[b],priorities[e]===1?7:Infinity);
+  function advance(time) {
+    if (!animation) return;
+    const { start, from, to, scale:initial, target } = animation;
+    const t = clamp((time-start)/430,0,1);
+    const ease = t*t*(3-2*t);
+    orientation = interpolate(from,to,ease);
+    scale = initial+(target-initial)*ease;
+    if (t === 1) animation = null;
+    if (target !== initial) scaleChanged();
+    schedule();
   }
-  function updateEdges(edges) {
-    const vertices = new Float32Array(edges.length * 10);
-    for (const [index, edge] of edges.entries()) {
-      const a = ends[edge * 2], b = ends[edge * 2 + 1];
-      const cell = 2 ** edgeLevel(edge, a, b);
-      vertices.set([xy[a*2], xy[a*2+1], a, b, cell, xy[b*2], xy[b*2+1], a, b, cell], index * 10);
+  function fit() {
+    animation = null;
+    scale = 1;
+    orientation = home;
+    scaleChanged();
+  }
+  function setPositions(nextLayout) {
+    if (disposed) return;
+    data = nextLayout;
+    const sphere = sphereLayout(topology,data,emphasis.bright);
+    stars = sphere.stars;
+    sky.setSurface(stars);
+    mapRadius = sphere.radius;
+    region = null;
+    if (selected !== null) aim(selected,scale,false);
+    scaleChanged();
+  }
+  function resize() {
+    const box = canvas.getBoundingClientRect();
+    const d = Math.min(3,globalThis.devicePixelRatio || 1);
+    const center = stage.getBoundingClientRect().height/2;
+    if (disposed || (width === box.width && height === box.height && density === d && centerY === center)) return;
+    centerY = center;
+    width = box.width;
+    height = box.height;
+    if (selected !== null) selectionBottom = events.selectionTop();
+    density = d;
+    base = Math.max(1,Math.min(width*.466,centerY*.922));
+    for (const layer of [canvas,gpu]) {
+      layer.width = Math.round(width*d);
+      layer.height = Math.round(height*d);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
-    return edges.length * 2;
+    ctx.setTransform(d,0,0,d,0,0);
+    gl.viewport(0,0,gpu.width,gpu.height);
+    region = null;
+    schedule();
   }
-  function paintEdges() {
-    gl.bindBuffer(gl.ARRAY_BUFFER, edgeBuffer);
-    for (const [location, components, offset] of [[0,2,0], [1,2,8], [2,1,16]]) {
-      gl.enableVertexAttribArray(location);
-      gl.vertexAttribPointer(location, components, gl.FLOAT, false, 20, offset);
+  function pinch(before,after,target) {
+    animation = null;
+    const next = clamp(target,minScale,maxScale);
+    function under(point, zoom) {
+      return surface((point.x-width/2)/(base*zoom),(point.y-centerY)/(base*zoom));
     }
-    gl.drawArrays(gl.LINES, 0, edgeVertexCount);
+    orientation = compose(fromTo(under(before,scale),under(after,next)),orientation);
+    scale = next;
+    motion();
+    scaleChanged(true);
   }
-  function paintSelection(id) {
-    // 只提亮本帧实际绘制的关联端点，和连线共用同一层级、渐隐值。
-    for (const edge of renderedEdges) {
-      const a = ends[edge * 2], b = ends[edge * 2 + 1];
-      if (a !== id && b !== id) continue;
-      const opacity = visibility(edgeLevel(edge, a, b), zoomDetail);
-      if (!opacity) continue;
-      const point = screen(a === id ? b : a);
-      ctx.globalAlpha = Math.sqrt(opacity);
-      paintLight(ctx, point.x, point.y, 2.3, 6, .36);
+  function zoom(target, x, y) {
+    // 滚轮和双指单独提供锚点。滑杆与加减键尽量把选中点留在屏幕原位。
+    if (x === undefined && selected !== null && stars[selected].view &&
+        !selectionGuide(stars[selected],width,selectionBottom,centerY)) {
+      const normal = rotate(stars[selected].normal,matrix(orientation));
+      const factor = base*scale*lens(normal[2]);
+      const dx = normal[0]*factor, dy = normal[1]*factor;
+      const shrink = Math.min(1,base*clamp(target,minScale,maxScale)*.98/Math.max(1,Math.hypot(dx,dy)));
+      pinch({x:width/2+dx,y:centerY+dy},{x:width/2+dx*shrink,y:centerY+dy*shrink},target);
+      return;
     }
-    ctx.globalAlpha = 1;
-    const center = screen(id);
-    paintLight(ctx, center.x, center.y, clamp(nodeRadius(id), 3.8, 6), 18, .58);
+    const anchor = { x:x ?? width/2, y:y ?? centerY };
+    pinch(anchor,anchor,target);
   }
 
-  function draw(time){
-    frame=null;if(disposed||!xy||!width||!height||doc.hidden)return;
-    updateRegion();
-    gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-    uniforms(ep);gl.uniform1f(gl.getUniformLocation(ep,'hasSelection'),Number((hovered??selected)!==null));
-    // WebGL 的线宽为一个设备像素，按屏幕密度补偿覆盖率。
-    gl.uniform1f(gl.getUniformLocation(ep,'edgeOpacity'), Math.min(1, emphasis.edgeOpacity * density * .92));
-    paintEdges();
-    uniforms(np);gl.uniform1f(gl.getUniformLocation(np,'density'),density);
-    gl.uniform1f(gl.getUniformLocation(np,'detailScale'),detailScale);
-    gl.uniform4f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(0), baseRadius(emphasis.warm), brightRadius, peakRadius);
-    gl.uniform1f(gl.getUniformLocation(np,'crowding'), emphasis.density);
-    gl.uniform1f(gl.getUniformLocation(np,'radiusScale'),radiusScale());
-    gl.uniform1f(gl.getUniformLocation(np,'pinned'),selected??-1);
-    gl.bindBuffer(gl.ARRAY_BUFFER,points);
-    gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,16,0);
-    gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,1,gl.FLOAT,false,16,8);
-    gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.FLOAT,false,16,12);
-    gl.disableVertexAttribArray(3);
-    gl.drawElements(gl.POINTS,pointCount,gl.UNSIGNED_INT,0);
-    ctx.clearRect(0,0,width,height);
-    const highlighted=hovered??selected;
-    if (highlighted !== null && !hidden.has(highlighted)) paintSelection(highlighted);
-    const near=clamp((scale-.4)/.15,0,1);
-    let candidates=near>0?renderedIds:[];
-    if(highlighted!==null)candidates=[highlighted,...candidates.filter(i=>i!==highlighted)];
-    const boxes=[],missing=[],nextStarts=new Map();
-    const labelLimit=clamp(Math.round(width*height/12000),1,moving?12:80);
-    let fading=false;
-    ctx.font='12px -apple-system, PingFang SC, sans-serif';ctx.textAlign='center';ctx.textBaseline='top';
-    let inspected=0;
-    for(const i of candidates){
-      if(hidden.has(i)||nodeOpacity(i)<=0)continue;
-      const p=screen(i),r=nodeRadius(i);
-      if(p.x<0||p.x>width||p.y<0||p.y>height)continue;
-      if(++inspected>(moving?32:120))break;
-      if (i === selected && near === 0) continue;
-      const title=metadata?.get(ids[i])?.title;
-      if(!title){if(!moving&&missing.length<Math.min(60,labelLimit*2))missing.push(ids[i]);continue;}
-      const label=Array.from(title).slice(0,15).join('');
-      let w=labelWidths.get(label);if(w===undefined){w=ctx.measureText(label).width;labelWidths.set(label,w);if(labelWidths.size>600)labelWidths.delete(labelWidths.keys().next().value);}
-      const x=clamp(p.x,w/2+4,width-w/2-4);
-      const box={l:x-w/2-3,r:x+w/2+3,t:p.y+r+5,b:p.y+r+20};
-      if(i!==highlighted&&(box.b>height||boxes.some(b=>box.l<b.r&&box.r>b.l&&box.t<b.b&&box.b>b.t)))continue;
-      boxes.push(box);ctx.fillStyle=i===highlighted?'#fff':'#c4c4c4';ctx.lineWidth=3;ctx.strokeStyle='#17171a';
-      const start=labelStarts.get(i)??time;
-      nextStarts.set(i,start);
-      const reveal=clamp((time-start)/170,0,1);
-      if(i!==highlighted&&near>0&&reveal<1)fading=true;
-      ctx.globalAlpha=i===highlighted?1:nodeOpacity(i)*near*reveal;
-      if(!moving||i===highlighted)ctx.strokeText(label,x,box.t);
-      ctx.fillText(label,x,box.t);
-      ctx.globalAlpha=1;
-      if(boxes.length>=labelLimit)break;
+  // 旋转不改变层级与关联排序。高密度时只收敛最细的真实背景点。
+  function updateRegion() {
+    const zoom = detailZoom(count,width,2*centerY,1.25*radius/mapRadius);
+    const level = firstLevel(zoom);
+    const background = count <= 6000 ? 4 : Math.min(level,firstLevel(radius/mapRadius/3.5));
+    if (region && region.level === level && region.background === background) {
+      region.zoom = zoom;
+      return;
     }
-    labelStarts=nextStarts;
-    if(missing.length)onLabels?.(missing);
-    if(firstPaint){firstPaint=false;if(import.meta.env.DEV)globalThis.console.info('Graph first GPU frame '+JSON.stringify({count,edgeCount,ms:performance.now()-started}));}
-    if(fading)schedule();
-  }
-  function hitNode(x,y){
-    if(!xy)return null;
-    let best=null,distance=Infinity;
-    for(const i of renderedIds){
-      if(hidden.has(i)||nodeOpacity(i)<.45)continue;
-      const p=screen(i),d=Math.hypot(x-p.x,y-p.y);
-      if(d<distance&&d<Math.max(8,nodeRadius(i)+4)){best={id:i};distance=d;}
+    const visible = [], points = [];
+    for (const star of stars) {
+      const i = star.id;
+      if (hidden.has(i)) continue;
+      if (i === selected || data.levels[i] >= level) visible.push(i);
+      if (i === selected || data.levels[i] >= background) points.push(star);
     }
-    return best;
+    visible.sort((a,b) => data.levels[b]-data.levels[a]);
+    // 覆盖整个球面的关联预算，保留 regionEdges 原有的分层、优先级和选中上限。
+    const area = Math.max(width*2*centerY,4*Math.PI*base*base);
+    const edges = regionEdges(visible,topology,data,level,area,selected);
+    region = { level, background, zoom, points, visible, edges };
   }
-  function hitEdge(x,y){
-    let best=null,distance=4;
-    for(const e of renderedEdges){
-      const a=ends[e*2],b=ends[e*2+1];
-      if(hidden.has(a)||hidden.has(b)||visibility(edgeLevel(e,a,b),zoomDetail)<.45)continue;
-      const p=screen(a),q=screen(b),dx=q.x-p.x,dy=q.y-p.y,t=((x-p.x)*dx+(y-p.y)*dy)/(dx*dx+dy*dy);
-      if(t<=0||t>=1)continue;
-      const d=Math.hypot(p.x+dx*t-x,p.y+dy*t-y);
-      if(d<distance){distance=d;best={a,b,displayPriority:priorities[e],evidence:topology.evidence?.get(Math.min(a,b)*count+Math.max(a,b))};}
+
+  function project() {
+    const m = matrix(orientation);
+    drawn.length = 0;
+    for (const star of region.points) {
+      const normal = rotate(star.normal,m,star.view);
+      const z = normal[2], factor = lens(z)*star.shell;
+      star.view = normal;
+      star.px = normal[0]*factor;
+      star.py = normal[1]*factor;
+      star.x = width/2+radius*star.px;
+      star.y = centerY+radius*star.py;
+      if (star.x < -5 || star.x > width+5 || star.y < -5 || star.y > height+5) continue;
+      drawn.push(star);
     }
-    return best;
   }
-  const unbind=bindGestures(canvas,{get scale(){return scale;},hitNode,hitEdge,
-    hover(point){hovered=point?.id??null;schedule();},
-    move(point,dx,dy){
-      if(point&&xy){
-        const i=point.id;
-        regions.move(i,dx/scale,dy/scale);
-        if (xy !== sourceXY || topology.moves) {
-          topology.moves ??= new Map();
-          topology.moves.set(i, [xy[i*2], xy[i*2+1]]);
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER,points);gl.bufferSubData(gl.ARRAY_BUFFER,i*16,xy.subarray(i*2,i*2+2));
-        region=null;dragged=true;
+  function prepareEdges() {
+    tips.clear();
+    paths.length = 0;
+    for (const edge of region.edges) {
+      const a = ends[edge*2], b = ends[edge*2+1];
+      const left = stars[a], right = stars[b];
+      const depth = Math.min(left.view[2],right.view[2]);
+      if (depth <= 0) continue;
+      const focus = a === selected || b === selected;
+      const alpha = Math.sqrt(Math.min(nodeOpacity(a),nodeOpacity(b)));
+      if (!alpha) continue;
+      // 由端点方向决定弯曲方向。方位接近的两条边走向一致，避免在起点绕成交叉。
+      const phi = Math.atan2(right.py-left.py,right.px-left.px);
+      const bend = focus ? -.12*Math.cos(phi-.24) : 0;
+      const path = arcPath(left.view,right.view,radius,bend,left.shell,right.shell);
+      paths.push({ a,b,edge,path,focus,alpha,depth });
+      if (focus) tips.add(a === selected ? b : a);
+    }
+    if (!tips.size) return;
+    let anchors = 0;
+    for (const i of tips) anchors += endpointWeight(stars[i],width,selectionBottom);
+    const tailPower = (1-.65*Math.min(1,anchors))/Math.sqrt(1+.19*Math.max(0,tips.size-anchors-2));
+    for (const line of paths) {
+      if (!line.focus) continue;
+      const forward = line.a === selected;
+      const tip = stars[forward ? line.b : line.a];
+      const weight = endpointWeight(tip,width,selectionBottom);
+      line.gradient = focusGradient(ctx,line.path,forward,tip.grain,weight,tailPower);
+    }
+  }
+  function paintStars() {
+    let j = 0;
+    // 每个可见资产只上传一次，0 普通、1 强光、2 关联端点、3 选中。
+    for (const s of drawn) {
+      packed[j++] = s.px;
+      packed[j++] = s.py;
+      packed[j++] = s.view[2];
+      packed[j++] = s.grain;
+      packed[j++] = s.degree/(s.degree+5);
+      packed[j++] = nodeOpacity(s.id);
+      packed[j++] = s.id === selected ? 3 : tips.has(s.id) ? 2 : Number(s.hub);
+      packed[j++] = s.exposure;
+    }
+    sky.draw(packed,drawn.length,{ width,height,centerY,radius,zoom:scale,density,selected,count:region.points.length,rotation:matrix(orientation) });
+  }
+  function paintEdges() {
+    ctx.save();
+    ctx.translate(width/2,centerY);
+    ctx.lineJoin = 'round';
+    const background = selected === null ? 1-.35*clamp((scale-1)/3,0,1) : .43*(1-.79*clamp((scale-1)/2,0,1));
+    for (const { path, focus, alpha, depth, a, b, gradient } of paths) {
+      if (focus) {
+        ctx.strokeStyle = gradient;
+        ctx.lineWidth = Math.max(.62,.78/density);
+        ctx.globalAlpha = .805*alpha*clamp(depth/.075,0,1);
+      } else {
+        const p = stars[a], q = stars[b];
+        const sunlight = Math.max(0, -.32*(p.px+q.px)-.385*(p.py+q.py));
+        const distance = Math.hypot(p.px-q.px,p.py-q.py);
+        const exposure = .11+.26*p.exposure*q.exposure+.42*sunlight**3+.18*Number(p.hub || q.hub)
+          + .44*Math.max(0,1-count/850);
+        ctx.lineWidth = .42;
+        ctx.strokeStyle = '#ffe2c6';
+        ctx.globalAlpha = Math.min(1,alpha*background*exposure*(.74+.26*depth)/(1+distance*1.15));
       }
-      else{cx-=dx/scale;cy-=dy/scale;}
-      fitted=false;motion();
-    },release(){hovered=null;if(dragged&&topology.layout){dragged=false;void saveLayout(topology,sourceXY,levels);}schedule();},zoom,tap:events.tap});
-  const observer=new globalThis.ResizeObserver(resize);observer.observe(canvas);resize();
-  const onVisibilityChange=()=>{if(doc.hidden&&frame!==null){globalThis.cancelAnimationFrame(frame);frame=null;}else schedule();};
+      ctx.beginPath();
+      ctx.moveTo(path[0],path[1]);
+      for (let i = 2; i < path.length; i += 2) ctx.lineTo(path[i],path[i+1]);
+      if (focus) {
+        ctx.save();
+        ctx.lineWidth += .84;
+        ctx.globalAlpha *= .124;
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function paintLabels(time) {
+    const near = clamp((scale-2.55)/.65,0,1);
+    labelBoxes = [];
+    if (!near) {
+      labelStarts.clear();
+      labelIds = [];
+      return;
+    }
+    const bottom = selected === null ? height-34 : selectionBottom-5;
+    // 移动时沿用上次的资产 ID，文字随球面投影移动。停稳后再补位和读取标题。
+    if (labelsDirty && !moving && !animation) {
+      labelIds = localTitles(drawn,width,bottom,labelIds,nodeOpacity,selected === null ? null : tips);
+      labelsDirty = false;
+    }
+    const missing = [], nextStarts = new Map();
+    let fading = false;
+    ctx.font = '12px -apple-system, PingFang SC, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#0d0e1499';
+    for (const i of labelIds) {
+      const p = stars[i];
+      if (hidden.has(i) || (selected !== null && !tips.has(i))) continue;
+      if (p.view[2] <= 0 || p.x < 0 || p.x > width || p.y < 10 || p.y > bottom || nodeOpacity(i) <= 0) continue;
+      const title = metadata?.get(ids[i])?.title;
+      if (!title) {
+        if (!moving && !animation) missing.push(ids[i]);
+        continue;
+      }
+      const chars = Array.from(title);
+      const label = chars.length <= 12 ? title : chars.slice(0,11).join('')+'…';
+      let w = labelWidths.get(label);
+      if (w === undefined) {
+        w = ctx.measureText(label).width;
+        labelWidths.set(label,w);
+        if (labelWidths.size > 600) labelWidths.delete(labelWidths.keys().next().value);
+      }
+      const x = clamp(p.x,w/2+8,width-w/2-8);
+      const y = p.y+(selected === null ? 9 : nodeRadius(i)+5);
+      const box = { id:i, l:x-w/2-4, r:x+w/2+4, t:y-2, b:y+16 };
+      if (box.b > bottom || labelBoxes.some(b => box.l<b.r && box.r>b.l && box.t<b.b && box.b>b.t)) continue;
+      if (drawn.some(s => s.id !== i && (s.hub || tips.has(s.id) || s.id === selected || labelIds.includes(s.id)) &&
+        s.view[2] > .1 && s.x > box.l-5 && s.x < box.r+5 && s.y > box.t-5 && s.y < box.b+5)) continue;
+
+      const start = labelStarts.get(i) ?? time;
+      nextStarts.set(i,start);
+      const reveal = reduced?.matches ? 1 : clamp((time-start)/170,0,1);
+      if (reveal < 1) fading = true;
+      ctx.globalAlpha = nodeOpacity(i)*near*reveal;
+      if (ctx.globalAlpha > .25) labelBoxes.push(box);
+      if (selected === null && !p.hub) {
+        ctx.save();
+        ctx.fillStyle = '#ffe7d0';
+        ctx.shadowColor = '#f5ba8299';
+        ctx.shadowBlur = 4*density;
+        ctx.beginPath();
+        ctx.arc(p.x,p.y,2.6+.36*p.grain,0,Math.PI*2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = selected === null ? '#dbd7d2' : '#f3dfc8';
+      ctx.strokeText(label,x,y);
+      ctx.fillText(label,x,y);
+      ctx.globalAlpha = 1;
+    }
+    labelStarts = nextStarts;
+    if (missing.length) onLabels?.(missing);
+    if (fading) schedule();
+  }
+  function draw(time) {
+    frame = null;
+    if (disposed || !stars || !width || !height || doc.hidden) return;
+    advance(time);
+    radius = base*scale;
+    updateRegion();
+    // 仅标题渐显或元数据补齐时不重复投影和绘制三维纹理。
+    if (region.orientation !== orientation || region.radius !== radius) {
+      project();
+      prepareEdges();
+      labelsDirty = true;
+      if (selected !== null) {
+        events.indicate(selectionGuide(stars[selected],width,selectionBottom,centerY));
+      }
+      paintStars();
+      region.orientation = orientation;
+      region.radius = radius;
+    }
+    ctx.clearRect(0,0,width,height);
+    paintEdges();
+    paintLabels(time);
+    if (firstPaint) {
+      firstPaint = false;
+      if (import.meta.env.DEV) globalThis.console.info('Graph first GPU frame '+JSON.stringify({ count,edgeCount,ms:performance.now()-started }));
+    }
+  }
+  function hitEdge(x,y) {
+    let best = null, distance = 4;
+    for (const { a,b,edge,path,alpha } of paths) {
+      if (hidden.has(a) || hidden.has(b) || alpha*alpha < .45) continue;
+      const d = pathDistance(path,x-width/2,y-centerY);
+      if (d >= distance) continue;
+      distance = d;
+      best = { a,b,displayPriority:priorities[edge],evidence:topology.evidence?.get(Math.min(a,b)*count+Math.max(a,b)) };
+    }
+    return best;
+  }
+  function hitNode(x,y) {
+    const label = labelBoxes.find(box => x >= box.l && x <= box.r && y >= box.t && y <= box.b);
+    if (label && !hidden.has(label.id)) return { id:label.id };
+    let best, bright, distance = Infinity, next = Infinity, lightDistance = 12;
+    for (const s of drawn) {
+      if (s.view[2] <= 0 || hidden.has(s.id)) continue;
+      const d = Math.hypot(x-s.x,y-s.y);
+      if (d < lightDistance && (s.id === selected || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
+        bright = s;
+        lightDistance = d;
+      }
+      if (d < distance) {
+        next = distance;
+        best = s;
+        distance = d;
+      } else if (d < next) next = d;
+    }
+    if (bright && (scale < 1.7 || lightDistance < distance+4)) return { id:bright.id };
+    if (!best || distance > 8 || (distance > 3 && hitEdge(x,y))) return null;
+    const crowded = next < 10 || next-distance < 4 || best.view[2] < .24;
+    return { id:best.id, enlarge:crowded && scale < maxScale-.01 };
+  }
+  const unbind = bindGestures(canvas,{
+    get scale() { return scale; },
+    dragThreshold:type => type === 'mouse' ? 4 : 8,
+    hitNode, hitEdge, zoom, pinch,
+    press() { animation = null; },
+    move(_,dx,dy) {
+      animation = null;
+      orientation = turn(orientation,dx/radius,dy/radius);
+      motion();
+    },
+    tap(point,edge) {
+      if (point?.id === selected) return;
+      if (point?.enlarge) {
+        aim(point.id,scale < 1.9 ? 3.5 : Math.min(maxScale,scale*2.35));
+      } else if (point || edge) {
+        events.tap(point,edge);
+      }
+    },
+  });
+  const observer = new globalThis.ResizeObserver(resize);
+  observer.observe(canvas);
+  observer.observe(stage);
+  resize();
+  const onVisibilityChange = () => {
+    if (doc.hidden && frame !== null) {
+      globalThis.cancelAnimationFrame(frame);
+      frame = null;
+    } else {
+      region = null;
+      schedule();
+    }
+  };
   doc.addEventListener('visibilitychange',onVisibilityChange);
-  const lost=event=>{event.preventDefault();onUnavailable?.();};
+  const lost = event => { event.preventDefault(); onUnavailable?.(); };
   gpu.addEventListener('webglcontextlost',lost);
   events.stats({count,links:edgeCount});
   setPositions(layout);
-  if(frame!==null){
+  if (frame !== null) {
     globalThis.cancelAnimationFrame(frame);
     draw(performance.now());
   }
   return {
-    associationCount: id => hidden.size ? null : degree(id),
-    fit,resize,setPositions,select(i,locate=false){
-      selected=Number.isInteger(i)?i:null;
-      region=null;
-      if(selected!==null&&locate){cx=xy[i*2];cy=xy[i*2+1];zoom(Math.max(scale,1.1));}
+    associationCount: id => hidden.size ? null : stars[id].degree,
+    fit, resize, setPositions,
+    select(i,locate=false) {
+      if (i !== selected) {
+        labelIds = [];
+        labelStarts.clear();
+        labelBoxes = [];
+      }
+      selected = Number.isInteger(i) ? i : null;
+      if (selected !== null) selectionBottom = events.selectionTop();
+      animation = null;
+      region = null;
+      if (selected !== null && (locate || restoredId !== ids[selected])) aim(selected);
+      restoredId = null;
       schedule();
     },
-    snapshot(){return {large:true,cx,cy,scale,fitted};},
+    snapshot() { return { large:true, selectedId:ids[selected], orientation:animation?.to ?? orientation, scale:animation?.target ?? scale }; },
     redraw:schedule,
-    remove(i){hidden.add(i);region=null;schedule();},
-    slider:value=>zoom(minScale*Math.exp(value/100*Math.log(maxScale/minScale))),
-    change:factor=>zoom(scale*factor),
-    destroy(){
-      if(disposed)return;disposed=true;observer.disconnect();unbind();
-      doc.removeEventListener('visibilitychange',onVisibilityChange);gpu.removeEventListener('webglcontextlost',lost);
-      clearTimeout(motionTimer);if(frame!==null)globalThis.cancelAnimationFrame(frame);
-      gl.deleteBuffer(points);gl.deleteBuffer(pointIndices);gl.deleteBuffer(edgeBuffer);gl.deleteProgram(np);gl.deleteProgram(ep);gpu.remove();ctx.clearRect(0,0,width,height);
+    remove(i) { hidden.add(i); region = null; schedule(); },
+    slider:value => zoom(minScale*Math.exp(value/100*Math.log(maxScale/minScale))),
+    change:factor => zoom(scale*factor),
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      observer.disconnect();
+      unbind();
+      doc.removeEventListener('visibilitychange',onVisibilityChange);
+      gpu.removeEventListener('webglcontextlost',lost);
+      clearTimeout(motionTimer);
+      if (frame !== null) globalThis.cancelAnimationFrame(frame);
+      sky.destroy();
+      gpu.remove();
+      stage.classList.remove('sphere');
+      ctx.clearRect(0,0,width,height);
+      canvas.setAttribute('aria-label',oldLabel);
     },
   };
 }
