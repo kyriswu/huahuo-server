@@ -96,7 +96,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
   if (details?.q) params.set('q', details.q);
   const query = params.toString();
   const headers = {
-    Accept: operation === 'topology' ? 'application/octet-stream' : 'application/json', Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
+    Accept: (operation === 'topology' ? 'application/octet-stream' : 'application/json') + '; profile="sphere"', Authorization: 'Bearer ' + auth.jwt, clienttype: 'app', devicename: '',
   };
   for (const key of ['clientversion', 'timezone', 'devicename']) {
     const value = auth.clientHeaders?.[key];

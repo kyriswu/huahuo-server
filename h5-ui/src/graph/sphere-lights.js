@@ -58,7 +58,16 @@ export function createLights(canvas,count,sparse,latest) {
       const power = gain*fade*Math.sin(Math.PI*(phase-cycle))**3*strength;
       mark(glow,star,10+9*sparse,power*.44);
       mark(dot,star,4.1,power*.50);
-      for (const other of near) mark(dot,other,3.1,power*.26);
+      ctx.strokeStyle = '#ffd0a0';
+      ctx.lineWidth = .6;
+      for (const other of near) {
+        ctx.globalAlpha = power*.16;
+        ctx.beginPath();
+        ctx.moveTo(star.x,star.y);
+        ctx.lineTo(other.x,other.y);
+        ctx.stroke();
+        mark(dot,other,3.1,power*.26);
+      }
     }
     timer = globalThis.setTimeout(tick,48);
   }

@@ -1,8 +1,9 @@
 {
   "version": 1,
-  "id": "20261221-knowledge-graph-sphere-adaptive",
-  "baseRevision": "c9faa374d5e5af1fb44c9438f76a1c81507e1eb2",
+  "id": "20261221-knowledge-graph-mobile-performance",
+  "baseRevision": "d5bbae9dfca3027cae820561e6e671da85af6d7b",
   "services": [
+    "api-server",
     "h5"
   ],
   "database": {
@@ -10,7 +11,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "H5 graph drawing, gestures, loading and page entry only. The previously approved source index migration was deployed in the verified baseline."
+      "reason": "Graph reads only; bounded topology and related-assets pagination use existing tables and indexes. No stored data, matching job or schema changes."
     }
   },
   "configuration": {
@@ -31,9 +32,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "H5 uses the same App bridge and API contract. Direct graph entry, spherical layout at all densities, stable first render, WebGL/Canvas/list fallbacks. All four backend roles keep their verified images.",
-    "steps": "Verify the latest successful test receipt, role images and migration history. Build the graph entry and H5 bundle, run existing H5 and server CI, roll H5, then verify public H5 health, direct graph HTML and referenced assets.",
-    "recovery": "Check the H5 rollout and exact release receipt before retrying. Restore site entry through a compatible forward H5 fix if required; preserve backend images and the existing migration history."
+    "impact": "Update API to support optional sphere-profile graph reads with legacy HAG1 and existing pagination preserved for old clients. H5 accepts HAG1 and HAG2, pauses graph while searching and adapts render budget. No change to Worker, Scheduler or Admin runtime.",
+    "steps": "Verify the test baseline and role digests; run protected Server CI and release checks; roll API before H5; verify public readiness, direct graph HTML and bundled assets. Existing asset IDs, relation generation, authentication and App bridge remain compatible.",
+    "recovery": "Inspect deployment receipt and actual role readiness before retrying; use a compatible forward API or H5 fix if necessary. Preserve existing database history and unaffected role images."
   },
   "smoke": "health"
 }

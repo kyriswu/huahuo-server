@@ -81,6 +81,7 @@ it('breathes at existing warm and ordinary points, then only at the selected poi
     const peaks = new Map(), samples = [];
     const ctx = {
       createRadialGradient:()=>({addColorStop(){}}),fillRect(){},clearRect(){},setTransform(){},
+      beginPath(){},moveTo(){},lineTo:vi.fn(),stroke(){},
       drawImage(_,x,y,w) {
         const center = x+w/2;
         peaks.set(center,Math.max(peaks.get(center)??0,this.globalAlpha));
@@ -97,6 +98,7 @@ it('breathes at existing warm and ordinary points, then only at the selected poi
     expect(neighbors).toHaveBeenCalledTimes(2);
     expect(peaks.get(40)).toBeCloseTo(.50*1.6,3);
     expect(peaks.get(360)).toBeLessThan(peaks.get(40));
+    expect(ctx.lineTo).toHaveBeenCalledWith(50,100);
     expect(peaks.get(50)).toBeCloseTo(.26*1.6,3);
     expect(peaks.get(140)).toBeCloseTo(.28*1.6,3);
     expect(samples[0].center).toBe(200);

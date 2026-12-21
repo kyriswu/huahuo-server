@@ -22,6 +22,7 @@
   <section id="stage" aria-label="资产关系图">
     <div id="catalog" aria-label="资产列表" hidden></div>
     <canvas id="graph" aria-label="拖动节点或平移画布，双指缩放。可通过搜索查找资产。"></canvas>
+    <div class="sphere-fade" aria-hidden="true"></div>
     <button id="recenter" aria-label="还原关系图" hidden><i class="target" aria-hidden="true"></i></button>
     <span id="guide" aria-hidden="true" hidden></span>
     <div id="status" role="status">
@@ -47,8 +48,9 @@
         <strong id="inspect"></strong>
         <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
       </div>
+      <div id="related-preview" hidden></div>
       <div class="actions">
-        <button id="focus">查看关联<span id="total" aria-hidden="true" hidden></span></button>
+        <button id="focus"><span id="focus-label">查看关联</span><span id="total" aria-hidden="true" hidden></span></button>
         <button id="open">打开原件</button>
       </div>
     </div>
