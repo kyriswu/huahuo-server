@@ -13,7 +13,6 @@ import { ErrorSchema, success } from '../../contracts/envelope.js';
 import { Envelope, Id, Text, Strict } from '../identity/schemas.js';
 import { DomainError } from '../identity/store.js';
 import { idempotencyKey } from '../identity/routes.js';
-import type { InsightExecutor } from './insight-executor.js';
 import { ASSET_TAG_PAGE_SIZE, ContentAssetService, contentAssetPartTitles } from './service.js';
 import type { StorageService } from '../storage/service.js';
 import { contentAssetImageViews, contentAssetListImageViews, contentAssetPartImageView } from './content-asset-image-view.js';
@@ -21,6 +20,8 @@ import { ContentAssetDisplayContentSchema, contentAssetDetailView } from './cont
 import { EDITABLE_MARKDOWN_BODY_LIMIT, EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
 import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content-asset-list.js';
 import { withRequestCancellation } from '../../http/request-cancellation.js';
+import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
+import type { WorkGate } from '../../lib/work-gate.js';
 import { createGraphReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
@@ -142,7 +143,8 @@ const partView = Type.Union([
  },Strict),
 ]);
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
-export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,insight?:InsightExecutor){const guard=auth;
+export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,
+ backgroundReads:WorkGate=createBackgroundReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5)){const guard=auth;
  const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
  const topologyReads=createGraphReadGate(2);
  const graphAssetsResponse=Envelope(Type.Array(Type.Object({
@@ -240,12 +242,15 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  app.get('/api/v1/folders/:folderId',{preHandler:guard,schema:{params:fp,querystring:empty,response:{200:Envelope(folder),...errors}}},async req=>success(await contentAssets.getFolder(scope(req),(req.params as {folderId:string}).folderId),req.id));
  for(const op of ['update','move'] as const){const url=op==='update'?'/api/v1/folders/:folderId':'/api/v1/folders/:folderId/move';app[op==='update'?'patch':'post'](url,{preHandler:guard,schema:{params:fp,body:op==='update'?Type.Object({displayName:Text(120)},Strict):Type.Object({parentFolderId:Type.Union([Id,Type.Null()])},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};const b=req.body as {displayName?:string;parentFolderId?:string|null};const etag=String(req.headers['if-match']??'');return success(op==='update'?await contentAssets.updateFolder(scope(req),p.folderId,b.displayName!,etag,idempotencyKey(req,'required')!):await contentAssets.moveFolder(scope(req),p.folderId,b.parentFolderId??null,etag,idempotencyKey(req,'required')!),req.id);});}
  for(const action of ['delete','restore'] as const)app[action==='delete'?'delete':'post'](`/api/v1/folders/:folderId${action==='restore'?'/restore':''}`,{preHandler:guard,schema:{params:fp,body:empty,querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const p=req.params as {folderId:string};return success(await contentAssets.deleteFolder(scope(req),p.folderId,String(req.headers['if-match']??''),idempotencyKey(req,'required')!,action==='restore'),req.id);});
- app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; bindingId?:string; name?:string; keyword?:string}}>('/api/v1/content-assets', {
+ app.get<{Querystring: {cursor?: string; assetKind?: AssetKind[]; bindingId?:string; name?:string; keyword?:string; contentAssetId?:string[]}}>('/api/v1/content-assets', {
   preHandler: guard,
   schema: {
+   description: '按创建时间和资产 ID 倒序读取资产卡片，也可按 ID 批量更新已有卡片。',
    querystring: Type.Object({
     bindingId: Type.Optional(Id),
     cursor: Type.Optional(Type.String({minLength: 1, maxLength: 512})),
+    contentAssetId: Type.Optional(Type.Array(Id, {minItems:1,maxItems:CONTENT_ASSET_PAGE_SIZE,
+     description:'重复传入待更新的资产 ID。只返回本人有效且符合筛选的资产，不能与游标同时使用。'})),
     assetKind: Type.Optional(Type.Array(AssetKindSchema, {minItems: 1, maxItems: assetKinds.length,
      description: '多选时重复传 assetKind，例如 assetKind=image&assetKind=audio。'})),
     name: Type.Optional(Text(100)),
@@ -258,16 +263,20 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     assetKinds: assetKindFilters,
    }, Strict)), ...errors},
   },
- }, async req => {
+ }, async (req, reply) => {
   const owner = scope(req);
-  const {cursor, assetKind, bindingId, name, keyword} = req.query;
-  if (name !== undefined && keyword !== undefined) throw new DomainError(400, 'BAD_REQUEST');
-  const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword);
-  return success({
-   ...page,
-   items: await contentAssetListImageViews(storage, owner, page.items),
-   assetKinds: page.assetKinds.map(kind => ({ kind, ...assetKindFilterDetails[kind] })),
-  }, req.id);
+  const {cursor, assetKind, bindingId, name, keyword, contentAssetId} = req.query;
+  if ((name !== undefined && keyword !== undefined) || (cursor !== undefined && contentAssetId !== undefined)) throw new DomainError(400, 'BAD_REQUEST');
+  const read = async () => {
+   const page = await contentAssets.listContentAssets(owner, cursor, assetKind, bindingId, name, keyword, contentAssetId);
+   return success({
+    ...page,
+    items: await contentAssetListImageViews(storage, owner, page.items),
+    assetKinds: page.assetKinds.map(kind => ({ kind, ...assetKindFilterDetails[kind] })),
+   }, req.id);
+  };
+  return contentAssetId===undefined ? read()
+    : withBackgroundRead(backgroundReads,owner.userId,reply,'BACKGROUND_READ_BUSY',read);
  });
  app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
  app.post('/api/v1/content-assets',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:createContentAssetBody,querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{return success(await contentAssetView(req,await contentAssets.createContentAsset(scope(req),req.body as Parameters<ContentAssetService['createContentAsset']>[1],idempotencyKey(req,'required')!)),req.id);});
@@ -279,9 +288,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
  },async (req,reply)=>{
   if (req.body !== undefined && (!req.body || typeof req.body!=='object' || Array.isArray(req.body) || Object.keys(req.body).length))
    throw new DomainError(400,'INSIGHT_INPUT_INVALID');
-  if (!insight) throw new DomainError(503,'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
-  const authMethod=req.headers['x-huahuo-auth-method']==='cookie'?'cookie':'bearer';
-  const result=await contentAssets.startInsight({...scope(req),authMethod},req.params.contentAssetId,idempotencyKey(req,'required')!,insight);
+  const result=await contentAssets.startInsight(scope(req),req.params.contentAssetId,idempotencyKey(req,'required')!);
   return reply.code(result.insightStatus==='processing'?202:200).send(success(result,req.id));
  });
  app.get<{Params:{contentAssetId:string};Querystring:{revisionId?:string}}>('/api/v1/content-assets/:contentAssetId',{

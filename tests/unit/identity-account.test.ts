@@ -16,8 +16,9 @@ function fixture(existing=false){
  let otpHash='',session:SessionFixture|undefined;
  const result=(rows:unknown[]=[])=>({rows,rowCount:rows.length});
  const client=Object.assign(new EventEmitter(),{
-  async query(sql:string,values:unknown[]=[]){
-   sql=sql.trimStart();
+  async query(input:string|{text:string;values:unknown[]},values:unknown[]=[]){
+   const sql=(typeof input==='string'?input:input.text).trimStart();
+   if(typeof input!=='string')values=input.values;
    calls.push({sql,values});
    if(/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory)/.test(sql))return result();
    if(sql.startsWith('INSERT INTO auth_rate_limits'))return result([{hits:1}]);

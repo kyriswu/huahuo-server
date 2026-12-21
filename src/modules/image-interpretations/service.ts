@@ -22,7 +22,7 @@ export class ImageInterpretations {
 
   async interpret(scope: Scope, resourceId: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    // Reuse ownership, session, temporary receipt, binding and OSS bucket checks.
+    // Interactive reads require a session. Workers can read only the active owner's permanent resources.
     const image = await this.storage.playback(scope, resourceId.toLowerCase());
     const text = await this.interpretSignedImage(scope,image,signal);
     return { resourceId: image.resourceId, text };

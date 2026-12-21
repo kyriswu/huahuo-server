@@ -19,7 +19,9 @@
 
 认证接口不返回 302。API、资源文件、带无效 Bearer 的请求都不会获得登录重定向提示。HTTP 响应保持 `Cache-Control: no-store`。现有及新增环境的 Nginx 均使用原生 `auth_request` 转发鉴权子请求，由 Server 管理 Bearer 会话缓存。
 
-通过后的身份头为 `X-Huahuo-User-Id`、`X-Huahuo-Session-Id`、`X-Huahuo-Auth-Method`、`X-Trace-Id`。入口覆盖客户端同名头，并移除发送给业务上游的 Authorization、Cookie 和旧 ServiceKey。公开登录、签名资源等无需用户认证的入口也必须清除客户端自报身份。业务权限继续在所属 Service 的事务中检查。
+通过后的身份头为 `X-Huahuo-User-Id`、`X-Huahuo-Session-Id`、`X-Huahuo-Access-Jti`（本次验签的访问凭据标识）、`X-Huahuo-Auth-Method`、`X-Trace-Id`。入口覆盖客户端同名头，并移除发送给业务上游的 Authorization、Cookie 和旧 ServiceKey。公开登录、签名资源等无需用户认证的入口也必须清除客户端自报身份。业务权限继续在所属 Service 的事务中检查。SSE 接入要求该标识与当前会话行一致，入口和 API 必须同时使用此契约。
+
+SSE 与指定资产卡片读取的入口鉴权和 API 查询共享有界的后台读取准入，并行名额为数据库池上限的一半（向上取整）。入口鉴权暂时失败仍遵循 5xx 语义，业务接口过载返回 503 并携带 `Retry-After`。每实例的 SSE 活跃连接容量由 `APP_EVENTS_MAX_CONNECTIONS`（默认 10000）控制，通过 `app_events_connections` 指标观察。
 
 ## Bearer 会话缓存
 

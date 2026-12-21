@@ -220,10 +220,9 @@ export class StorageService {
   const signUrl=direct ? this.storage.signUrl!.bind(this.storage) : undefined, bucket=direct ? this.config.storageAliyunOss!.bucket : null;
   const {rows,permanent}=await transaction(this.pool,async tx=>{
    if(claimedOnly){
-    // Background jobs only need to read session state and never read temporary uploads.
-    const session=await tx.query(`SELECT 1 FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
-      WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now()`,[scope.sessionId,scope.userId]);
-    if(!session.rowCount)throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+    // Only permanent resources of an active owner are eligible for background jobs.
+    const account=await tx.query("SELECT 1 FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL",[scope.userId]);
+    if(!account.rowCount)throw new DomainError(403,'RESOURCE_OWNER_UNAVAILABLE');
    }else await this.authorize(tx,scope,workspaceId);
    const rows=(await tx.query<{resource_id:string;mime_type:string;file_name:string;size_bytes:string|number;object_key:string;object_version:string;default_asset_file_id:string|null}>(`SELECT r.resource_id,r.mime_type,r.file_name,r.size_bytes,r.object_key,r.object_version,r.default_asset_file_id FROM resources r
     WHERE r.resource_id=ANY($1::uuid[]) AND r.user_id=$2 AND r.status='ready'

@@ -219,13 +219,19 @@ it.each(['default','custom','retry','edit','legacy'])('generates the link outlin
   expect(detail).toMatchObject({contentStatus:'ready',content:{text:raw}});
   expect(await readOutline()).toMatchObject({status:'processing',taskId:outlineId,contentMarkdown:''});
   const attempt=await claim(outlineId);
-  if(mode==='retry'||mode==='legacy'){
-   if(mode==='retry') generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
-   const code=mode==='retry'?'LINK_OUTLINE_PROVIDER_REJECTED':'AUTH_SESSION_EXPIRED';
+  if(mode==='legacy'){
+   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[f.scope.sessionId]);
+   await runner.execute(attempt);
+   expect(generate).toHaveBeenCalledTimes(1);
+   expect((await api.inject({url:assetUrl,headers})).statusCode).toBe(401);
+   await root.query('UPDATE user_sessions SET revoked_at=NULL WHERE id=$1',[f.scope.sessionId]);
+  }else if(mode==='retry'){
+   generate.mockRejectedValueOnce(new OutlineError('RECORDING_OUTLINE_PROVIDER_REJECTED'));
+   const code='LINK_OUTLINE_PROVIDER_REJECTED';
    await expect(runner.execute(attempt)).rejects.toMatchObject({code});
    // Exhaust the automatic budget to exercise the same manual-retry route used by the client.
    await root.query('UPDATE tasks SET max_attempts=attempt_no WHERE id=$1',[outlineId]);
-   await runner.fail(attempt,code,mode==='retry');
+   await runner.fail(attempt,code,true);
    expect(await readOutline()).toMatchObject({status:'failed',taskId:outlineId,error:{code,retryable:true}});
    expect((await get(taskId)).result).toMatchObject({markdown:raw,outline:{state:'failed',error:{retryable:true}}});
    const retry=await api.inject({method:'POST',url:'/api/v1/tasks/'+outlineId+'/retry',headers:{...headers,'x-idempotency-key':randomUUID()},payload:{stage:'runtime'}});

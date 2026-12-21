@@ -5,6 +5,8 @@ import { createServer } from 'node:http';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { buildApiServer } from '../../src/apps/api-server.js';
 import { migrate } from '../../src/db/migrate.js';
+import { AiTemplateAgentClient } from '../../src/modules/ai-templates/agent-client.js';
+import { InsightJobs } from '../../src/modules/content-assets/insight-jobs.js';
 import { AiTemplateRuns } from '../../src/modules/ai-templates/runs.js';
 import { ContentAssetService } from '../../src/modules/content-assets/service.js';
 import { persistAudioTranscript } from '../../src/modules/funasr/transcript-data.js';
@@ -38,7 +40,11 @@ function holdAgent() {
   gate = new Promise<void>(resolve => { release = resolve; });
   return () => release?.();
 }
-afterEach(() => { release?.(); gate = undefined; release = undefined; });
+const activeAttempts = new Map<string, Promise<void>>();
+afterEach(async () => {
+  release?.(); gate = undefined; release = undefined;
+  await Promise.allSettled(activeAttempts.values());
+});
 const agent = createServer(async (request, reply) => {
   const key = request.headers['x-idempotency-key'];
   const userId = request.headers['x-huahuo-user-id'], sessionId = request.headers['x-huahuo-session-id'];
@@ -64,14 +70,16 @@ const agent = createServer(async (request, reply) => {
 });
 
 let server: Awaited<ReturnType<typeof buildApiServer>>;
-const engine = createTestTaskEngine(worker);
+let engine: ReturnType<typeof createTestTaskEngine>;
 beforeAll(async () => {
   await migrate(migrator);
   agent.listen(0, '127.0.0.1');
   await once(agent, 'listening');
   const address = agent.address();
   if (!address || typeof address === 'string') throw new Error('FIXTURE_AGENT_REQUIRED');
-  server = await buildApiServer({ config: { ...config, agentBaseUrl: `http://127.0.0.1:${address.port}` } });
+  const origin=`http://127.0.0.1:${address.port}`;
+  server = await buildApiServer({ config: { ...config, agentBaseUrl:origin } });
+  engine=createTestTaskEngine(worker,undefined,{insight:new InsightJobs(worker,new AiTemplateAgentClient(origin),new ContentAssetService(worker,'',config))});
 }, 20_000);
 afterAll(async () => {
   await Promise.all([server?.close(), root.end(), api.end(), worker.end(),
@@ -102,11 +110,30 @@ async function fixture(raw = '当前材料', germination = '', audio = false) {
   return { scope, headers, asset, id, path, get, post, start, insight };
 }
 
-const received = (id: string) => vi.waitFor(() => {
-  expect(calls.some(call => call.key === id)).toBe(true);
-}, { interval: 20, timeout: 3000 });
+async function deliver(id:string) {
+  if(activeAttempts.has(id))return;
+  const attempt=await engine.claim(id,randomUUID());
+  if(!attempt)return;
+  const work=(async()=>{
+    try { await engine.execute(attempt); }
+    catch(error) {
+      const failure=error as {code?:string;retryable?:boolean};
+      await engine.fail(attempt,failure.code??'INSIGHT_EXECUTION_FAILED',failure.retryable!==false);
+    }
+  })();
+  activeAttempts.set(id,work);
+  void work.finally(()=>activeAttempts.delete(id));
+}
+
+const received = async (id: string) => {
+  await deliver(id);
+  await vi.waitFor(() => {
+    expect(calls.some(call => call.key === id)).toBe(true);
+  }, { interval: 20, timeout: 3000 });
+};
 
 async function settled(headers: Record<string, string>, id: string, errorCode?: string) {
+  await deliver(id);
   const task = await vi.waitFor(async () => {
     const res = await server.inject({ url: '/api/v1/tasks/' + id, headers });
     expect(res.statusCode, res.body).toBe(200);
@@ -144,9 +171,11 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   expect(await f.insight()).toMatchObject({ status: 'processing', taskId, contentMarkdown: '', error: null });
   const taskCount = async () => (await root.query('SELECT id FROM tasks WHERE user_id=$1', [f.scope.userId])).rowCount;
   const count = await taskCount();
+  expect(calls.filter(call=>call.key===taskId)).toHaveLength(0);
+  expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'", [taskId])).rowCount).toBe(1);
   await received(taskId);
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
-  expect((await root.query('SELECT 1 FROM task_outbox WHERE task_id=$1', [taskId])).rowCount).toBe(0);
+  expect((await root.query("SELECT 1 FROM task_outbox WHERE task_id=$1 AND status='pending'", [taskId])).rowCount).toBe(0);
   expect((await root.query('SELECT body FROM task_inputs WHERE id=$1', [taskId])).rows[0].body).not.toContain(f.scope.sessionId);
   resume();
   const done = await settled(f.headers, taskId);
@@ -156,7 +185,7 @@ it('deduplicates concurrent requests, publishes once and preserves the selected 
   expect(await engine.claim(taskId, randomUUID())).toBeNull();
   expect(await taskCount()).toBe(count);
   expect(calls.filter(c => c.key === taskId)).toEqual([{
-    key: taskId, userId: f.scope.userId, sessionId: f.scope.sessionId, method: 'bearer', prompt: expect.any(String), text: '当前材料', stream: false,
+    key: taskId, userId: f.scope.userId, sessionId: taskId, method: 'bearer', prompt: expect.any(String), text: '当前材料', stream: false,
   }]);
   const after = (await f.get()).json().data;
   expect(after).toMatchObject({ outlineSelection: before.outlineSelection, parts: before.parts });
@@ -246,7 +275,7 @@ async function elapseUnknownInsightWait(taskId: string) {
   });
 }
 
-it('lets only the owner explicitly retry an unknown outcome after the wait, including historical failures', async () => {
+it('lets only the owner explicitly retry an unknown outcome after the wait', async () => {
   const f = await fixture(), other = await fixture();
   failOnce.set(f.scope.userId, 504);
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
@@ -279,7 +308,7 @@ it('lets only the owner explicitly retry an unknown outcome after the wait, incl
   expect((await f.post()).json().data).toMatchObject({ insightStatus: 'succeeded', taskId });
   const alreadyDone = await f.post(taskPath + '/retry', randomUUID(), {});
   expect(alreadyDone.statusCode).toBe(200);
-  expect(alreadyDone.json().data.task).toMatchObject({ taskId, state: 'succeeded', resultId: taskId });
+  expect(alreadyDone.json().data.task).toMatchObject({ taskId, state: 'succeeded', resultId: expect.any(String) });
   expect(calls.filter(c => c.key === taskId)).toHaveLength(2);
 });
 
@@ -297,10 +326,61 @@ it.each(['raw', 'germination'] as const)('does not retry an unknown outcome afte
   expect(calls.filter(c => c.key === taskId)).toHaveLength(1);
 });
 
-it('lets only the owner retry a legacy task using the current trusted session without storing it', async () => {
+it('shows an accepted insight to a web session while processing and after the phone logs out', async () => {
+  const f = await fixture(), resume = holdAgent();
+  const id = await f.start();
+  await received(id);
+  await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [f.scope.sessionId]);
+  const browser = randomUUID();
+  const web = { ...fixtureScopeHeaders(await insertFixtureSession(root, f.scope.userId, browser, 'web')),
+    'x-huahuo-auth-method': 'cookie' };
+  await root.query("UPDATE user_sessions SET client_type='web' WHERE id=$1",[browser]);
+  const read = () => server.inject({url:f.path + '/parts/germination',headers:web});
+  try {
+    expect((await f.get()).statusCode).toBe(401);
+    expect((await read()).json().data).toMatchObject({status:'processing',taskId:id});
+  } finally { resume(); }
+  await settled(web,id);
+  expect((await read()).json().data).toMatchObject({status:'ready',contentMarkdown:markdown});
+  expect(calls.filter(call => call.key === id)).toHaveLength(1);
+});
+
+it.each(['queued','interrupted before dispatch'])('finishes an insight once after logout (%s)', async mode => {
+  const f = await fixture();
+  const id = await f.start();
+  expect((await root.query('SELECT state FROM tasks WHERE id=$1',[id])).rows[0].state).toBe('queued');
+  await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [f.scope.sessionId]);
+  const address = agent.address();
+  if (!address || typeof address === 'string') throw new Error('FIXTURE_AGENT_REQUIRED');
+  const jobs = new InsightJobs(worker, new AiTemplateAgentClient(`http://127.0.0.1:${address.port}`),
+    new ContentAssetService(worker, '', config));
+  const runtime = createTestTaskEngine(worker, undefined, { insight: jobs });
+  if (mode === 'interrupted before dispatch') {
+    // Simulate a process loss after accepting the request but before saving a model intent.
+    expect(await runtime.claim(id,randomUUID())).not.toBeNull();
+    await root.query("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=$1",[id]);
+    const scheduler = poolFor(loadTestConfig('scheduler', { ...process.env, DATABASE_URL: isolated(process.env.TEST_DATABASE_SCHEDULER_URL) }));
+    try {
+      await createTaskScheduler(scheduler,{publish:async()=>{}}).recover();
+    } finally { await scheduler.end(); }
+    expect((await root.query('SELECT state FROM tasks WHERE id=$1',[id])).rows[0].state).toBe('queued');
+  }
+  const attempt = await runtime.claim(id,randomUUID());
+  expect(attempt).toBeTruthy();
+  await runtime.execute(attempt!);
+  expect((await root.query('SELECT state,error_code FROM tasks WHERE id=$1',[id])).rows[0]).toMatchObject({ state:'succeeded' });
+  expect(await runtime.claim(id,randomUUID())).toBeNull();
+  expect(calls.filter(call => call.key === id)).toHaveLength(1);
+  expect((await f.get()).statusCode).toBe(401);
+  const sessionId = randomUUID();
+  await insertFixtureSession(root, f.scope.userId, sessionId);
+  expect((await assets.getContentAsset({ ...f.scope, sessionId }, f.id)).parts.germination!.contentMarkdown).toBe(markdown);
+});
+
+it('lets only the owner retry a durable task after a device switch', async () => {
   const f = await fixture(), other = await fixture();
   const taskId = randomUUID(), retryPath = '/api/v1/tasks/' + taskId + '/retry';
-  // Pre-upgrade Worker rejected this task before sending. No AI run or session was persisted.
+  // The provider was unavailable before an external request was sent.
   await transaction(root, async tx => {
     const input = { assetId: f.id, title: f.asset.title, sourceRevision: f.asset.parts.raw!.partRevisionId,
       contentRevision: null, targetRevision: f.asset.parts.germination!.partRevisionId };
@@ -318,7 +398,7 @@ it('lets only the owner retry a legacy task using the current trusted session wi
   const retry = await server.inject({ method: 'POST', url: retryPath, headers: { ...headers, 'x-idempotency-key': randomUUID() }, payload: {} });
   expect(retry.statusCode, retry.body).toBe(200);
   await settled(headers, taskId);
-  expect(calls.filter(c => c.key === taskId)).toMatchObject([{ userId: f.scope.userId, sessionId, method: 'cookie' }]);
+  expect(calls.filter(c => c.key === taskId)).toMatchObject([{ userId: f.scope.userId, sessionId:taskId, method: 'bearer' }]);
   expect((await root.query('SELECT body FROM task_inputs WHERE id=$1', [taskId])).rows[0].body).not.toContain(sessionId);
   expect((await assets.getContentAsset({ ...f.scope, sessionId }, f.id)).parts.germination!.contentMarkdown).toBe(markdown);
 });
@@ -334,7 +414,7 @@ it('rejects expired and mismatched sessions without contacting the model or regi
   expect(calls.filter(c => c.userId === f.scope.userId)).toHaveLength(0);
 });
 
-it('fences an API attempt whose lease expired after sending and recovers without a second remote dispatch', async () => {
+it('fences a Worker attempt whose lease expired after sending and recovers without a second remote dispatch', async () => {
   const f = await fixture(), resume = holdAgent();
   const taskId = await f.start(), taskPath = '/api/v1/tasks/' + taskId;
   await received(taskId);

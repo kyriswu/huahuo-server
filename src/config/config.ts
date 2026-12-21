@@ -33,6 +33,7 @@ export interface AppConfig {
   queuePrefix:string; workerQueues:QueueName[]; taskLeaseMs:number; taskRedeliveryMs:number; schedulerIntervalMs:number; demoTasks:boolean; testTaskDelayMs:number;
   role: Role; host: string; port: number; databaseUrl: string; poolMax: number;
   httpRequestTimeoutMs: number; httpConnectionTimeoutMs: number;
+  appEventsMaxConnections: number;
   httpTrustProxyHops: number;
   ssl: false | { rejectUnauthorized: true; ca?: string };
   statementTimeout: number; redisCacheUrl: string; redisQueueUrl: string;
@@ -285,6 +286,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     port: integer('PORT', ['worker','scheduler'].includes(role) ? 3100 : 3000, 1, 65535),
     databaseUrl, poolMax: integer('DATABASE_POOL_MAX', role === 'migrate' ? 1 : 5, 1, 30),
     httpRequestTimeoutMs, httpConnectionTimeoutMs,
+    appEventsMaxConnections: integer('APP_EVENTS_MAX_CONNECTIONS',10000,1,1000000),
     httpTrustProxyHops: integer('HTTP_TRUST_PROXY_HOPS', 0, 0, 2),
     ssl: sslMode === 'verify-full' ? { rejectUnauthorized: true, ...(ca ? { ca } : {}) } : false,
     statementTimeout: integer('DATABASE_STATEMENT_TIMEOUT_MS', role === 'migrate' ? 30000 : 5000, 100, 60000),

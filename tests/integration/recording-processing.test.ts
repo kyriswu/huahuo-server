@@ -65,7 +65,7 @@ async function claimReady(engine: ReturnType<typeof createTestTaskEngine>, taskI
   }, { timeout: 2000, interval: 25 });
 }
 
-it('reuses an in-flight outline, retries only the outline and requires a fresh session after logout',async () => {
+it('reuses an in-flight outline, finishes the accepted retry after logout without a replacement session',async () => {
   const {scope,asset,service,status} = await fixture('可读的转写正文');
   const submit = (action:'start'|'retry') => service.submit(scope,asset.contentAssetId,action,randomUUID());
   const [first,second] = await Promise.all([submit('start'),submit('start')]);
@@ -81,24 +81,31 @@ it('reuses an in-flight outline, retries only the outline and requires a fresh s
   await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[scope.sessionId]);
   const generate=vi.fn().mockResolvedValue('这是纲要');
   const jobs = new RecordingOutlineJobs(worker,{generate},workerAssets);
-  const expired=await claimReady(engine, retried.taskId!);
-  await expect(jobs.execute(expired)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
-  await engine.fail(expired,'AUTH_SESSION_EXPIRED',false);
-  expect(generate).not.toHaveBeenCalled();
-  const sessionId=randomUUID();
-  await insertFixtureSession(root,scope.userId,sessionId);
-  await service.submit({...scope,sessionId},asset.contentAssetId,'retry',randomUUID());
   const attempt=await claimReady(engine, retried.taskId!);
   const result=await jobs.execute(attempt);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(true);
   expect(await engine.finish(attempt,result.digest,result.bytes,result.apply)).toBe(false);
   expect(generate).toHaveBeenCalledTimes(1);
+  await expect(apiAssets.getContentAsset(scope,asset.contentAssetId)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
+  const sessionId=randomUUID();
+  await insertFixtureSession(root,scope.userId,sessionId);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:retried.taskId});
   const reopened=await apiAssets.getContentAsset({...scope,sessionId},asset.contentAssetId);
   expect(reopened.outlineSelection).toMatchObject({runId:retried.taskId,itemKey:'smart_outline',sourceRevision:asset.parts.raw!.partRevisionId});
   expect(reopened.parts.outline!.contentMarkdown).toBe('这是纲要');
   expect((await root.query('SELECT result_text FROM ai_template_runs WHERE id=$1',[retried.taskId])).rows[0].result_text).toBe('这是纲要');
   expect((await root.query('SELECT 1 FROM funasr_jobs WHERE asset_id=$1',[asset.contentAssetId])).rowCount).toBe(0);
+});
+
+it('does not send an outline to the model for a suspended account',async()=>{
+  const {scope,asset,service}=await fixture('转写正文');
+  const queued=await service.submit(scope,asset.contentAssetId,'start',randomUUID());
+  await root.query("UPDATE users SET status='suspended' WHERE id=$1",[scope.userId]);
+  const generate=vi.fn();
+  const attempt=await claimReady(createTestTaskEngine(worker),queued.taskId!);
+  await expect(new RecordingOutlineJobs(worker,{generate},workerAssets).execute(attempt))
+    .rejects.toMatchObject({code:'AI_TEMPLATE_SOURCE_CHANGED'});
+  expect(generate).not.toHaveBeenCalled();
 });
 
 it.each(['cleared','legacy'])('preserves a blank outline without a matching queued revision: %s',async mode=>{
@@ -112,14 +119,8 @@ it.each(['cleared','legacy'])('preserves a blank outline without a matching queu
     await root.query('UPDATE tasks SET input_id=NULL WHERE id=$1',[queued.taskId]);
   }
   const engine=createTestTaskEngine(worker);
-  let attempt=await claimReady(engine, queued.taskId!);
+  const attempt=await claimReady(engine, queued.taskId!);
   const jobs=new RecordingOutlineJobs(worker,{generate:async ()=>'自动纲要'},workerAssets);
-  if (mode==='legacy') {
-    await expect(jobs.execute(attempt)).rejects.toMatchObject({code:'AUTH_SESSION_EXPIRED'});
-    await engine.fail(attempt,'AUTH_SESSION_EXPIRED',false);
-    await service.submit(scope,id,'retry',randomUUID());
-    attempt=await claimReady(engine, queued.taskId!);
-  }
   const result=await jobs.execute(attempt);
   await engine.finish(attempt,result.digest,result.bytes,result.apply);
   expect(await status()).toMatchObject({stage:'completed',outlineRunId:queued.taskId});

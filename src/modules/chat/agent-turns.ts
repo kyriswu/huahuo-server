@@ -154,10 +154,8 @@ export class ChatAgentTurns {
         task.external_reference!=='huox-intent:'+input.dispatchId||!input.request)
         throw new DomainError(409,'CHAT_AGENT_DISPATCH_STALE');
       const {prompt,...materials}=input.request;
-      if(!(await tx.query(`SELECT s.id FROM user_sessions s JOIN users u ON u.id=s.user_id
-        WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
-          AND u.status='active' AND u.deleted_at IS NULL FOR SHARE OF s`,[scope.sessionId,scope.userId])).rowCount)
-        throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+      if(!(await tx.query(`SELECT id FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR SHARE`,
+        [scope.userId])).rowCount) throw new DomainError(403,'CHAT_ACCOUNT_UNAVAILABLE');
       const claimed=await tx.query(`UPDATE chat_turns m SET agent_claimed_at=clock_timestamp()
         FROM tasks t
         WHERE m.run_id=$1 AND m.user_id=$2 AND m.conversation_id=$3 AND m.session_id=$4 AND m.auth_method=$5

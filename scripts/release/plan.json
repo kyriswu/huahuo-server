@@ -1,22 +1,42 @@
 {
   "version": 1,
-  "id": "20261221-document-ack-startup-timeout",
-  "baseRevision": "a6e5a5770e51ed732ef3c084982666b8fd57c487",
+  "id": "20261221-home-created-order",
+  "baseRevision": "6cd1473b8213fdbbdb59a4f5adbaff32ec56adc6",
   "services": [
-    "worker"
+    "api-server",
+    "worker",
+    "scheduler",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0073_content_asset_kind_recent.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-home-created-order/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": ""
-    }
+      "reason": "新增普通索引，不修改存量资产业务行。"
+    },
+    "preflightSql": "scripts/release/changes/20261221-home-created-order/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "APP_EVENTS_MAX_CONNECTIONS",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -25,15 +45,15 @@
   },
   "compatibility": {
     "database": true,
-    "api": true,
-    "tasks": true,
+    "api": false,
+    "tasks": false,
     "configuration": true
   },
   "rollout": {
-    "mode": "automatic",
-    "impact": "文档 ACK 启动窗口按已分配实例的实际创建时间计算。复用扩容意图的请求时间处理尚未分配的实例，全池启动状态及就绪日志使用原有机制。涉及 Worker 的 ACK 协调器，Admin 从原有缓存读取状态。",
-    "steps": "以已成功发布的 test 基准为起点，完成启动计时、独立缩容、补充扩容和普通任务数据库往返回归后滚动 Worker。核对实际镜像、健康状态及计算状态缓存。",
-    "recovery": "出现异常时核对 Worker 版本及原节点池协调状态，必要时恢复上一成功 Worker 镜像并向前修复。复用既有任务分配、数据库和配置。"
+    "mode": "maintenance",
+    "impact": "本地候选合并文档提交意图恢复、按需事件及后台任务授权、首页创建时间分页和指定卡片读取。洞察首次生成与重试统一由 Worker 执行。新增类型索引涉及四个数据库角色。入口需覆盖并透传访问凭据 JTI，鉴权子请求需提供原方法和 URI。",
+    "steps": "确认目标账本已达 0072、旧洞察任务全部结算及入口已经覆盖并透传 JTI。暂停 API、Worker、Scheduler、Admin 并复查前置条件，执行 0073，验证索引和客户端业务，再恢复四个后端角色。App 同步使用新版契约。",
+    "recovery": "写库前失败保留或恢复原角色。迁移后根据实际账本和镜像完成候选恢复，保留已受理任务及原数据。"
   },
   "smoke": "health"
 }

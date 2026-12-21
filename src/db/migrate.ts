@@ -8,6 +8,7 @@ import { isRagTestMaintenance } from '../release/rag-test-maintenance.js';
 import { isGraphSemanticTestMaintenance, graphSemanticMaintenanceVersion } from '../release/graph-semantic-maintenance.js';
 import { isSharedFileTestMaintenance, sharedFileMaintenanceVersion } from '../release/shared-file-maintenance.js';
 import { isTaskClosureTestMaintenance, taskClosureMaintenanceVersion } from '../release/task-closure-maintenance.js';
+import { isHomeCreatedOrderTestMaintenance, homeCreatedOrderMaintenanceVersion } from '../release/home-created-order-maintenance.js';
 import { isTestQueueMaintenance, queueMaintenanceVersion, resetTestWorkerQueues } from '../release/queue-maintenance.js';
 import { loadMigrationFiles, pendingMigrations, type MigrationHistory } from './migration-files.js';
 import { assertDatabaseConditions } from './release-assertions.js';
@@ -94,8 +95,10 @@ export async function migrate(config: AppConfig, directory?: string, options: {
         && expected === String(graphSemanticMaintenanceVersion);
       const taskClosure = isTaskClosureTestMaintenance(plan) && history.rows.length === taskClosureMaintenanceVersion - 1
         && expected === String(taskClosureMaintenanceVersion);
+      const homeCreatedOrder = isHomeCreatedOrderTestMaintenance(plan) && history.rows.length === homeCreatedOrderMaintenanceVersion - 1
+        && expected === String(homeCreatedOrderMaintenanceVersion);
       const maintenanceAllowed = maintenance && config.appEnv === 'test' && !!preflight
-        && (membership || rag || queues || documentPool || sharedFiles || graphSemantic || taskClosure);
+        && (membership || rag || queues || documentPool || sharedFiles || graphSemantic || taskClosure || homeCreatedOrder);
       if (maintenance && !maintenanceAllowed) throw new Error('RELEASE_MAINTENANCE_NOT_VERIFIED');
       if (plan?.rollout && config.appEnv !== 'development' && history.rows.length
         && pending.some(file => !declared.has(file.version))) {

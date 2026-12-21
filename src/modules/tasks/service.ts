@@ -4,11 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { transaction, assertScope, audit, DomainError, type Scope } from '../identity/store.js';
 import { idempotent } from '../../lib/idempotency.js';
 import type { AdminScope } from '../admin/service.js';
-import { type TaskRow, hash, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, positioningKind, insightKind, initialOutlineKind, linkOutlineKind, isFunAsrTask } from './model.js';
-import type { InsightExecutor } from '../content-assets/insight-executor.js';
+import { type TaskRow, event, enqueueIntent, newTaskMaxAttempts, taskDto, terminal, accountAssetTaskKinds, positioningKind, insightKind, initialOutlineKind, linkOutlineKind, isFunAsrTask } from './model.js';
 import { assertInsightRetry, canRetryUnknownInsight, insightOutcomeUnknown } from '../content-assets/insight.js';
 import { createPositioningInput } from '../basic-positioning/service.js';
-import { renewOutlineSession } from '../funasr/recording-outline.js';
 import { wakeExternalTaskTx } from './external-continuation.js';
 import type { BillingService } from '../billing/service.js';
 import { hasBoundParserWork, sharedDocumentReceipt, usesParserCallbacks } from '../ingestion/parser-task-continuation.js';
@@ -28,7 +26,7 @@ function hasUnknownInsightOutcome(task: TaskRow) {
 
 async function runtimeRetryEligibility(tx:pg.PoolClient,task:TaskRow):Promise<{positioningAnalysisId?:string}|undefined> {
  if (task.state !== 'failed' || task.external_state !== 'none' || !supportsRuntimeRetry(task)) return;
- // Historical unknown insights were stored with retryable=false.
+ // An uncertain model dispatch requires its explicit owner retry window.
  if (!(hasUnknownInsightOutcome(task) ? await canRetryUnknownInsight(tx, task) : task.retryable)) return;
  if(task.kind!==positioningKind)return {};
  const {rows:[analysis]}=await tx.query<{id:string}>(`SELECT id FROM basic_positioning_analyses
@@ -40,7 +38,7 @@ export async function canRetryRuntime(tx: pg.PoolClient, task: TaskRow) {
  return Boolean(await runtimeRetryEligibility(tx,task));
 }
 export class TaskService {
- constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService, private readonly insight?:InsightExecutor,private readonly config?:AppConfig){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
+ constructor(readonly pool:pg.Pool, private readonly secret:string, readonly billing?:BillingService,private readonly config?:AppConfig){if(!secret||secret.length<32)throw new Error('IDEMPOTENCY_SECRET_REQUIRED');}
  async authorized(tx:pg.PoolClient,scope:Scope,id:string,locking=false) {
   await assertScope(tx,scope);
   const r=await tx.query<TaskRow>(`SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.id=$1 AND t.user_id=$2 AND ((t.workspace_id IS NULL AND t.kind=ANY($3::text[])) OR w.state='ready') ${locking?'FOR UPDATE OF t':''}`,[id,scope.userId,accountAssetTaskKinds]);
@@ -72,12 +70,6 @@ export class TaskService {
  async running(scope:Scope){return transaction(this.pool,async tx=>{await assertScope(tx,scope);const r=await tx.query<TaskRow>("SELECT t.* FROM tasks t LEFT JOIN workspaces w ON w.id=t.workspace_id AND w.user_id=t.user_id WHERE t.user_id=$1 AND ((t.workspace_id IS NULL AND t.kind=ANY($2::text[])) OR w.state='ready') AND t.state NOT IN ('succeeded','failed','cancelled') ORDER BY t.created_at LIMIT 100",[scope.userId,accountAssetTaskKinds]);return {items:r.rows.map(taskDto)};});}
  async events(scope:Scope,id:string,after:number,limit:number){return transaction(this.pool,async tx=>{await this.authorized(tx,scope,id);const r=await tx.query('SELECT sequence,state,created_at FROM task_events WHERE task_id=$1 AND sequence>$2 ORDER BY sequence LIMIT $3',[id,after,limit+1]);const items=r.rows.slice(0,limit).map(e=>({sequence:e.sequence,state:e.state,createdAt:e.created_at.toISOString()}));return {taskId:id,items,nextSequence:items.at(-1)?.sequence??after,hasMore:r.rows.length>limit};});}
  async result(scope:Scope,id:string){return transaction(this.pool,async tx=>{const t=await this.authorized(tx,scope,id);if(t.state!=='succeeded')throw new DomainError(409,'TASK_RESULT_NOT_READY');
-  if(t.kind===insightKind && t.result_id===t.id){
-   const {rows:[run]}=await tx.query<{result_text:string}>(`SELECT result_text FROM ai_template_runs
-     WHERE id=$1 AND user_id=$2 AND scene_key='content_asset_insight' AND state='succeeded'`,[id,scope.userId]);
-   if(!run)throw new DomainError(409,'TASK_RESULT_NOT_READY');
-   return {taskId:id,resultId:t.id,digest:hash(run.result_text),byteCount:Buffer.byteLength(run.result_text)};
-  }
   const r=await tx.query('SELECT id,digest,byte_count FROM task_results WHERE task_id=$1 AND id=$2',[id,t.result_id]);if(!r.rows[0])throw new DomainError(409,'TASK_RESULT_NOT_READY');return {taskId:id,resultId:r.rows[0].id,digest:r.rows[0].digest,byteCount:r.rows[0].byte_count};});}
  async mutate(scope:Scope,id:string,action:'cancel'|'retry',key:string,input:unknown){return transaction(this.pool,async tx=>{
   // Serialize idempotency before the task lock, consistently across all mutations.
@@ -97,7 +89,6 @@ export class TaskService {
    const eligible = shared || (storageRecovery ? await canRecoverStorageDelete(tx,t) : runtime);
    if (!eligible) throw new DomainError(409, 'TASK_RETRY_NOT_ALLOWED');
    if((shared?t.attempt_no-t.resume_count:t.attempt_no)>=9)throw new DomainError(409,'TASK_ATTEMPT_LIMIT');
-   if((t.kind===linkOutlineKind || t.kind===initialOutlineKind) && scope)await renewOutlineSession(tx,t.id,scope);
    if(t.kind===positioningKind){
     if(!scope||!runtime?.positioningAnalysisId)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
     const inputId=await createPositioningInput(tx,scope,runtime.positioningAnalysisId);
@@ -122,12 +113,7 @@ export class TaskService {
     await tx.query("UPDATE tasks SET state='queued',version=version+1,max_attempts=LEAST(attempt_no+3,9),error_code=NULL,retryable=false,cancel_requested_at=NULL,available_at=now() WHERE id=$1 AND attempt_no<9",[t.id]);
    }
    // A bounded lifetime attempt budget prevents unlimited automated/admin retries.
-   if(t.kind===insightKind){
-    if(!scope||!this.insight)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
-    await event(tx,t.id);
-    await this.insight.claim(tx,scope,t.id);
-    return;
-   }
+   if(t.kind===insightKind&&!scope)throw new DomainError(409,'TASK_RETRY_NOT_ALLOWED');
    await enqueueIntent(tx,t.id);
   } else {
    if(terminal(t.state)||t.state==='cancel_requested'||t.cancel_requested_at)return;
