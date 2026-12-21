@@ -1,5 +1,8 @@
-// 只影响配色。用平均邻居数调高密集图的门槛，孤立点和普通节点保留银灰色。
+// 只影响绘制。图越密，背景线和光晕越克制，点选仍使用原始命中半径。
 export function nodeEmphasis(count, totalDegree) {
-  const warm = Math.max(2, Math.floor(totalDegree / Math.max(1, count)) + 1);
-  return { warm, bright: Math.max(3, warm + 1) };
+  const average = totalDegree / Math.max(1, count);
+  const warm = Math.max(2, Math.floor(average) + 1);
+  const bright = warm + 1;
+  const density = Math.max(0, Math.min(1, (average - 1) / 2));
+  return { warm, bright, density, edgeOpacity: .61 - .34 * density };
 }

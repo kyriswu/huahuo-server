@@ -3,6 +3,21 @@ import {reuseGraphLayout} from '../src/graph/topology.js';
 import {adjacency,computeLayout,linkStrength} from '../src/graph/layout-core.js';
 import {baseRadius,createRegionIndex,detailLevels,firstLevel,includeNeighbors,regionEdges,visibility} from '../src/graph/regions.js';
 import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
+import { createMockFixture, graphPage } from '../src/graph/mock-data.js';
+import { buildGraph } from '../src/graph/model.js';
+import { createOverviewLayout } from '../src/graph/layout.js';
+
+it('密集概览的外缘围成一圈，载入保存的布局时保留原坐标', async () => {
+  const page = await graphPage(createMockFixture('small'), new globalThis.URLSearchParams()).json();
+  const graph = buildGraph(page.data);
+  const { layout, snapshot } = createOverviewLayout(graph);
+  const radius = Math.max(...layout.nodes.map(p => Math.hypot(p.x, p.y)));
+  const rim = layout.nodes.filter(p => Math.hypot(p.x, p.y) > radius * .9);
+  const sectors = rim.map(p => Math.floor((Math.atan2(p.y, p.x) + Math.PI) * 6 / Math.PI) % 12);
+  expect(new Set(sectors).size).toBe(12);
+  expect(layout.edges).toEqual(graph.edges);
+  expect(createOverviewLayout(graph, snapshot).snapshot).toEqual(snapshot);
+});
 
 it('keeps seeded positions stable and places new assets next to their existing neighbors',()=>{
   const seed=new Float32Array([10,20,NaN,NaN,30,40]);

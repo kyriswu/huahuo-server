@@ -6,6 +6,14 @@ const minZoom = .045, maxZoom = 3.2;
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const zoomRatio = Math.log(maxZoom / minZoom);
 
+// 概览中的亮芯保持在 4 到 6 像素之间，放大时再随画布增长。
+function overviewRadius(degree, emphasis) {
+  if (!degree) return 1.35;
+  if (degree < emphasis.warm) return 2.05 + Math.min(degree - 1, 3) * .18;
+  if (degree < emphasis.bright) return 2.85;
+  return 4.1 + 2 * (1 - Math.exp((emphasis.bright - degree) / 4));
+}
+
 export function createCanvas(canvas, graph, events, focus = null, camera = null, layout = createLayout(graph, focus)) {
   const { requestAnimationFrame, cancelAnimationFrame, ResizeObserver, setTimeout, clearTimeout } = globalThis;
   const ctx = canvas.getContext('2d');
@@ -15,6 +23,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
   let lastTime = 0, frame = null, labelAlpha = 0;
   let disposed = false, zoomTimer = null;
   const emphasis = nodeEmphasis(layout.nodes.length, layout.edges.length * 2);
+  const limits = layout.nodes.map(node => overviewRadius(node.degree, emphasis));
   const titles = graph.nodes.map(({ title }) => {
     const chars = Array.from(title);
     return chars.length > 14 ? chars.slice(0, 13).join('') + '…' : title;
@@ -125,44 +134,45 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
         ctx.moveTo(p.sx, p.sy);
         ctx.lineTo(q.sx, q.sy);
       }
-      ctx.globalAlpha = active && !highlight ? .32 : 1;
-      ctx.lineWidth = highlight ? 1.55 : .85;
-      ctx.strokeStyle = highlight ? '#ffb478' : '#777577';
+      ctx.globalAlpha = highlight ? 1 : emphasis.edgeOpacity * (active ? .4 : 1);
+      ctx.lineWidth = highlight ? 1.45 : .8;
+      ctx.strokeStyle = highlight ? '#ffb478' : '#aaa6a4';
       ctx.stroke();
     }
+    // 最大节点的亮芯在概览中也只占数个像素，原始半径仍用于点击命中。
+    const zoomSize = clamp(Math.sqrt(scale / fitScale), .65, 2);
     for (const p of nodes) {
-      ctx.globalAlpha = active && !p.lit ? .38 : 1;
       const bright = p.degree >= emphasis.bright;
-      if (bright) {
-        const halo = p.r + Math.min(18, 3 * p.r);
-        const glow = ctx.createRadialGradient(p.sx, p.sy, p.r, p.sx, p.sy, halo);
-        glow.addColorStop(0, '#ff9b464d');
-        glow.addColorStop(.42, '#ff853318');
+      const warm = p.degree >= emphasis.warm;
+      const r = Math.min(p.r, limits[p.rank] * zoomSize);
+      p.drawRadius = r;
+      const ring = p === active || p.id === layout.focus;
+      ctx.globalAlpha = active && !p.lit ? .38 : 1;
+      if (warm) {
+        const halo = bright ? r * 6 : r * 3;
+        const glow = ctx.createRadialGradient(p.sx, p.sy, r, p.sx, p.sy, halo);
+        glow.addColorStop(0, bright ? '#ff893b94' : '#ff883838');
+        glow.addColorStop(.24, bright ? '#ff741b32' : '#ff741b14');
+        glow.addColorStop(.55, '#fc6d210c');
         glow.addColorStop(1, '#ff853300');
         ctx.fillStyle = glow;
         ctx.fillRect(p.sx - halo, p.sy - halo, halo * 2, halo * 2);
-        ctx.beginPath();
-        ctx.arc(p.sx, p.sy, p.r + 2, 0, 2 * Math.PI);
-        ctx.lineWidth = .65;
-        ctx.strokeStyle = '#f4a356ad';
-        ctx.stroke();
-      }
-      ctx.fillStyle = p.degree >= emphasis.warm ? '#f5aa78' : '#b3b3bc';
-      if (bright) {
-        const core = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, p.r);
-        core.addColorStop(0, '#fff7df');
-        core.addColorStop(.55, '#ffe6ad');
-        core.addColorStop(1, '#ff9b37');
+        const core = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, r);
+        core.addColorStop(.42, bright ? '#fff8e8' : '#ffe6be');
+        core.addColorStop(.78, bright ? '#ffba20' : '#ffb57b');
+        core.addColorStop(1, bright ? '#ff7d0b' : '#ffad6e');
         ctx.fillStyle = core;
+      } else {
+        ctx.fillStyle = p.degree ? '#d4d1d0' : '#97979f';
       }
       ctx.beginPath();
-      ctx.arc(p.sx, p.sy, p.r, 0, 2 * Math.PI);
+      ctx.arc(p.sx, p.sy, r, 0, 2 * Math.PI);
       ctx.fill();
-      if (p === active || p.id === layout.focus) {
+      if (bright || ring) {
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, p.r + 4, 0, 2 * Math.PI);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = '#ffdab5';
+        ctx.arc(p.sx, p.sy, r + (ring ? 4 : 3), 0, 2 * Math.PI);
+        ctx.lineWidth = ring ? 1 : .55;
+        ctx.strokeStyle = ring ? '#ffdab5' : '#ffb05d8c';
         ctx.stroke();
       }
     }
@@ -177,7 +187,7 @@ export function createCanvas(canvas, graph, events, focus = null, camera = null,
     const font = nodes.length <= 16 ? 12 : clamp(14 * Math.sqrt(scale / 1.5), 9, 14);
     function label(p) {
       const fontSize = font + (14 - font) * p.weight;
-      const y = p.sy + p.r + 5 + 4 * (p.id === layout.focus ? 1 : p.weight);
+      const y = p.sy + p.drawRadius + 5 + 4 * (p.id === layout.focus ? 1 : p.weight);
       if (y < -20 || y > height || p.sx < -24 || p.sx > width + 24) return;
       const edge = clamp(1 - Math.abs(p.sx - clamp(p.sx, 0, width)) / 24, 0, 1);
       const alpha = Math.max(p.weight, labelAlpha * (active && !p.lit ? .5 : 1));

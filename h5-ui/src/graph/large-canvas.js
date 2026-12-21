@@ -28,34 +28,52 @@ const nodeVertex=`#version 300 es
 layout(location=0) in vec2 position;layout(location=1) in float radius;layout(location=2) in float cell;
 ${cameraGL}
 uniform float density;uniform float pinned;uniform float radiusScale;out float opacity;out float highlighted;
-uniform vec2 emphasisRadii;
-out float tier;out float coreRadius;out float extent;
+uniform vec3 emphasisRadii;
+uniform float crowding;
+out float isolated;out float tier;out float coreRadius;out float extent;
 void main(){
  float id=float(gl_VertexID);
  gl_Position=project(position);
  highlighted=id==selected?1.0:0.0;
  float visible=id==pinned?1.0:fade(cell);
  opacity=(selected<0.0||highlighted>0.0?1.0:0.48)*visible;
- tier=step(emphasisRadii.x,radius)+step(emphasisRadii.y,radius);
- coreRadius=radius*radiusScale+highlighted*2.0;
- extent=coreRadius+(tier>1.5?min(18.0,3.0*coreRadius):0.0);
+ isolated=radius==emphasisRadii.x?1.0:0.0;
+ tier=step(emphasisRadii.y,radius)+step(emphasisRadii.z,radius);
+ float gain = tier > 1.5 ? 1.2 : 1.0;
+ gain *= mix(1.0, .68, crowding);
+ coreRadius=radius*radiusScale*gain+highlighted*2.0;
+ float halo = tier > 1.5 ? mix(5.5, 2.4, crowding) : tier * 2.0;
+ extent=coreRadius+min(30.0,coreRadius*halo)+.5/density;
  gl_PointSize=density*2.0*extent;
 }`;
 const nodeFragment=`#version 300 es
-precision highp float;in float opacity;in float highlighted;out vec4 color;
-in float tier;in float coreRadius;in float extent;
+precision highp float;
+uniform float crowding;
+in float opacity;in float highlighted;in float isolated;in float tier;in float coreRadius;in float extent;
+out vec4 color;
 void main(){
  float distancePx=length(gl_PointCoord-vec2(.5))*2.0*extent;
  float edge=distancePx-coreRadius;
  float aa=max(fwidth(distancePx),.02);
- float core=1.0-smoothstep(-aa,0.0,edge);
- vec3 ink=tier>.5?vec3(.96,.67,.47):vec3(.70,.70,.74);
+ float core=1.0-smoothstep(-.5*aa,.5*aa,edge);
+ vec3 neutral = mix(vec3(.90,.87,.85), vec3(.68,.68,.71), crowding);
+ vec3 ink = mix(neutral, vec3(.59,.59,.62), isolated);
  float alpha=core;
- if(tier>1.5){
-   ink=mix(vec3(1.0,.96,.84),vec3(1.0,.61,.22),smoothstep(.4,1.0,distancePx/coreRadius));
-   float ring=.66*(1.0-smoothstep(.28,.28+aa,abs(edge-2.0)));
-   float halo=.30*pow(1.0-clamp(edge/(extent-coreRadius),0.0,1.0),3.0);
-   alpha=max(core,max(halo,ring));
+ if(tier>.5){
+   bool bright=tier>1.5;
+   vec3 center=bright?vec3(1.0,.97,.91):vec3(1.0,.90,.74);
+   vec3 rim=bright?vec3(1.0,.65,.08):vec3(1.0,.68,.43);
+   ink=mix(center,rim,smoothstep(.42,.88,distancePx/coreRadius));
+   float falloff=clamp(edge/(extent-coreRadius),0.0,1.0);
+   float glow = (bright ? .56 : .22) * pow(1.0 - falloff, 4.0);
+   float ring = 0.0;
+   if (bright && highlighted < .5) {
+     float offset = abs(edge - 3.0);
+     ring = .55 * (1.0 - smoothstep(.275-.5*aa, .275+.5*aa, offset));
+   }
+   vec3 light=mix(vec3(1.0,.48,.15),vec3(1.0,.69,.36),ring);
+   ink=mix(light,ink,core);
+   alpha=max(core,glow+(1.0-glow)*ring);
  }
  if(alpha<=0.0)discard;
  color=vec4(mix(ink,vec3(1.0,.96,.87),highlighted*.4),alpha*opacity);
@@ -70,11 +88,11 @@ void main(){
  highlighted=(selected==endpoints.x||selected==endpoints.y)?1.0:0.0;
 }`;
 const edgeFragment=`#version 300 es
-precision highp float;flat in float shown;flat in float highlighted;uniform float hasSelection;out vec4 color;
+precision highp float;flat in float shown;flat in float highlighted;uniform float hasSelection;uniform float edgeOpacity;out vec4 color;
 void main(){
  if(shown<=0.0)discard;
- float alpha=hasSelection>.5&&highlighted<.5?.30:.80;
- color=vec4(mix(vec3(.52,.51,.52),vec3(1.0,.71,.47),highlighted),alpha*shown);
+ float alpha = highlighted > .5 ? 1.0 : edgeOpacity * (hasSelection > .5 ? .4 : 1.0);
+ color=vec4(mix(vec3(.67,.65,.64),vec3(1.0,.71,.47),highlighted),alpha*shown);
 }`;
 
 // Prepare the first frame while the local canvas is still accepting gestures.
@@ -113,7 +131,7 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
   const gpu=doc.createElement('canvas');
   gpu.style.pointerEvents='none';gpu.setAttribute('aria-hidden','true');
   canvas.before(gpu);
-  const gl=gpu.getContext('webgl2',{alpha:true,antialias:false,preserveDrawingBuffer:false});
+  const gl=gpu.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:false});
   const ctx=canvas.getContext('2d');
   if(!gl||!ctx){if(import.meta.env.DEV)globalThis.console.warn('Graph WebGL2 unavailable');gpu.remove();return null;}
   let np,ep;
@@ -254,9 +272,12 @@ export function createLargeCanvas(canvas,topology,events,{layout,camera,metadata
     updateRegion();
     gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
     uniforms(ep);gl.uniform1f(gl.getUniformLocation(ep,'hasSelection'),Number((hovered??selected)!==null));
+    // WebGL 的线宽为一个设备像素，按屏幕密度补偿覆盖率。
+    gl.uniform1f(gl.getUniformLocation(ep,'edgeOpacity'), Math.min(1, emphasis.edgeOpacity * density * .8));
     paintEdges();
     uniforms(np);gl.uniform1f(gl.getUniformLocation(np,'density'),density);
-    gl.uniform2f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(emphasis.warm), baseRadius(emphasis.bright));
+    gl.uniform3f(gl.getUniformLocation(np,'emphasisRadii'), baseRadius(0), baseRadius(emphasis.warm), baseRadius(emphasis.bright));
+    gl.uniform1f(gl.getUniformLocation(np,'crowding'), emphasis.density);
     gl.uniform1f(gl.getUniformLocation(np,'radiusScale'),radiusScale());
     gl.uniform1f(gl.getUniformLocation(np,'pinned'),selected??-1);
     gl.bindBuffer(gl.ARRAY_BUFFER,points);

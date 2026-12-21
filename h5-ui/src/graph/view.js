@@ -137,7 +137,10 @@ export function createAssetGraphView(container, {
   const events = {
     stats({ count, links }) {
       const value = count + ' 份资产 · ' + links + ' 条关联';
-      if (element('stats').textContent !== value) element('stats').textContent = value;
+      const stats = element('stats');
+      if (stats.textContent !== value) {
+        stats.replaceChildren(text('strong', count), ' 份资产 · ', text('strong', links), ' 条关联');
+      }
     },
     zoom(value, scale, showPercent) {
       slider.value = value;

@@ -3,6 +3,25 @@ import { computeLayout, linkStrength, overviewCenterStrength } from './layout-co
 
 export const naturalLayoutLimit = 2000;
 
+// 小而密的概览容易被几条长边拉出尖角。只整理初次排布的外缘，保留各点的角度顺序。
+function roundPerimeter(nodes) {
+  const ordered = nodes.map(point => ({
+    point,
+    angle: Math.atan2(point.y, point.x),
+    radius: Math.hypot(point.x, point.y),
+  })).sort((a, b) => b.radius - a.radius);
+  const count = Math.round(3 * Math.sqrt(nodes.length));
+  const rim = ordered.slice(0, count).sort((a, b) => a.angle - b.angle);
+  const spacing = 2 * Math.PI / count;
+  const origin = rim.reduce((sum, node, i) => sum + node.angle - i * spacing, 0) / count;
+  for (const [i, node] of rim.entries()) {
+    const angle = node.angle * .25 + (origin + spacing * i) * .75;
+    const radius = node.radius * .15 + ordered[0].radius * .85;
+    node.point.x = radius * Math.cos(angle);
+    node.point.y = radius * Math.sin(angle);
+  }
+}
+
 // 用资产下标定位，切入局部视图时另建坐标，保留全图拖动后的布局。
 export function createLayout(graph, focus = null, initialPositions = null, onPreview) {
   const { ids, edges } = sliceGraph(graph, focus);
@@ -91,6 +110,9 @@ export function createLayout(graph, focus = null, initialPositions = null, onPre
     for (let i = 0; i < 180; i++) {
       step(Math.pow(.001, i / 180));
       if (i === 29) onPreview?.(nodes);
+    }
+    if (nodes.length > 16 && nodes.length <= 100 && edges.length >= nodes.length) {
+      roundPerimeter(nodes);
     }
   } else if (!local) {
     const ends=Uint32Array.from(edges.flatMap(({a,b})=>[a,b]));
