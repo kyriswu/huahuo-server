@@ -1,9 +1,11 @@
 {
   "version": 1,
-  "id": "20261221-release-flow-acceptance",
-  "baseRevision": "860e6405917e76e1d3880781cb2fb3f5878862cc",
+  "id": "20261221-document-submission-recovery",
+  "baseRevision": "144a9fccfac7afda590bcc98e60f5926007fcb1d",
   "services": [
-    "admin"
+    "worker",
+    "scheduler",
+    "api-server"
   ],
   "database": {
     "migrations": [],
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "验证已审发布控制的固定 SHA、宿主回执、阶段计时及公网收口。应用源码与实际成功部署版本一致，仅选择 Admin 验证滚动链路。",
-    "steps": "从实际成功版本构建候选，执行既有配置、迁移账本和运行时验收，更新 Admin，核对全体角色镜像基准及 API 健康，记录受保护控制 SHA 和运行 ID。专用账号认证验收按已确认安排另行接入。",
-    "recovery": "写入前失败保留成功基准。已更新 Admin 时核对实际镜像与宿主回执，优先重试失败的公网验收；远端结果不明先核对原调用。无新增 SQL 或数据回填。"
+    "impact": "Worker 在 ACK 文档提交前持久化固定任务 ID 和两分钟提交窗口，Scheduler 早期续跑可查询的提交意图，API 处理相关取消和回执。Admin 试用继续使用兼容接口，H5 无应用改动。无新增 SQL 或运行配置。",
+    "steps": "确认 Docling 测试池排空并部署兼容旧 POST 的新镜像，再从实际成功版本运行现有候选门禁，按 Worker、Scheduler、API 顺序滚动，核对所有角色镜像和健康。提交真实文档批次并验证两种提交中断、重试和缩容。",
+    "recovery": "保留同一请求的回执及分配；只在原 Docling 明确确认提交过期或已有终态时结算。后端切换中断先核对宿主回执和实际镜像，新 Docling 保留旧接口。"
   },
   "smoke": "health"
 }

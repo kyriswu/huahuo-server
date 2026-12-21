@@ -49,10 +49,18 @@ export class DocumentCallbacks {
     (extract(epoch FROM (deadline_at-clock_timestamp()))*1000)::double precision AS remaining_ms
     FROM document_parse_callbacks WHERE request_id=$1`, [requestId])).rows[0];
  }
+ /** Reserve the callback UUID as the Docling job ID together with the fenced intent. */
+ async identifySubmission(tx:pg.PoolClient,requestId:string){
+  const row=(await tx.query<Pick<TimedInbox,'id'|'deadline_at'|'expired'>>(`UPDATE document_parse_callbacks SET job_id=id::text
+    WHERE request_id=$1 AND NOT consumed AND job_id IS NULL
+    RETURNING id,deadline_at,deadline_at<=clock_timestamp() AS expired`,[requestId])).rows[0];
+  if(!row)throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
+  return row;
+ }
  async bindJob(tx:pg.PoolClient,requestId:string,jobId:string){
   const row=(await tx.query<CallbackInbox>('SELECT * FROM document_parse_callbacks WHERE request_id=$1 FOR UPDATE',[requestId])).rows[0];
   if(!row||(row.job_id&&row.job_id!==jobId))throw new DomainError(409,'DOCUMENT_CALLBACK_JOB_CONFLICT');
-  await tx.query('UPDATE document_parse_callbacks SET job_id=$2 WHERE id=$1',[row.id,jobId]);
+  if(row.job_id!==jobId)await tx.query('UPDATE document_parse_callbacks SET job_id=$2 WHERE id=$1',[row.id,jobId]);
  }
  async authorize(id:string,token:string){
   const row=(await this.pool.query<CallbackInbox & {kind:string|null}>('SELECT c.*,t.kind FROM document_parse_callbacks c LEFT JOIN tasks t ON t.id=c.task_id WHERE c.id=$1',[id])).rows[0];
