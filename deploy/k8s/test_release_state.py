@@ -21,7 +21,7 @@ SERVICES = ("worker", "scheduler", "api-server", "admin", "h5")
 
 
 def plan(services=("admin",), *, base_revision=DEPLOYED_SHA, migrations=(), changes=()):
-    return {"version": 1, "id": "selection-test", "baseRevision": base_revision, "services": list(services),
+    return {"version": 1, "id": "selection-test", "baseRevision": base_revision, "smoke": "health", "services": list(services),
             "database": {"migrations": list(migrations)},
             "configuration": {"mode": "candidate", "changes": copy.deepcopy(list(changes))}}
 
@@ -61,6 +61,13 @@ class ReleaseStateTest(unittest.TestCase):
         self.assertEqual(prepared["services"], list(SERVICES))
         self.assertIs(prepared["hasH5"], True)
         self.assertEqual(prepared["baseRevision"], DEPLOYED_SHA)
+
+    def test_invalid_or_missing_smoke_mode_is_rejected(self):
+        for smoke in (None, "unknown", {}):
+            candidate = plan()
+            candidate["smoke"] = smoke
+            with self.assertRaises(ValueError):
+                release.prepare(candidate, deployed_state(), CANDIDATE_SHA, has_h5=True, had_h5=True)
 
     def test_empty_duplicate_and_unknown_service_selections_are_rejected(self):
         for services in ([], ["admin", "admin"], ["migrate"], ["api"], ["unknown"], [""]):

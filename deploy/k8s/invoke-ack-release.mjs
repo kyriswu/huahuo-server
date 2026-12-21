@@ -42,6 +42,8 @@ const SERVER_REASONS = {
   CREDENTIAL_TOKEN_INVALID: '发布令牌无效或剩余时间不足',
   CREDENTIAL_VERIFY_FAILED: '新发布身份或读取权限校验失败',
   CREDENTIAL_REFRESH_FAILED: '发布凭据刷新未完成',
+  SMOKE_ACCOUNT_CONFIG_REQUIRED: '缺少专用认证冒烟账号配置',
+  SMOKE_AUTHENTICATED_CHECK_FAILED: '专用账号认证冒烟未通过',
   INSUFFICIENT_CPU: 'K8s 节点可调度 CPU 不足',
   INSUFFICIENT_MEMORY: 'K8s 节点可调度内存不足',
   UNSCHEDULABLE: 'K8s 集群无法为验收 Pod 分配节点',
@@ -175,8 +177,10 @@ function readServerFailure(receipt, sha, boundToRun) {
       !/^(?:(api|worker|scheduler|admin|migrate)\/(config|db-preflight|db-verify|external|runtime)|migrate\/(migrate|maintenance-baseline))$/.test(check))) fail('TEST_ACK_REMOTE_FAILED');
   if (check !== undefined && stage !== 'verify') fail('TEST_ACK_REMOTE_FAILED');
   if (reason !== undefined && (typeof reason !== 'string' || !Object.hasOwn(SERVER_REASONS, reason))) fail('TEST_ACK_REMOTE_FAILED');
-  if (reason !== undefined && stage !== (reason.startsWith('CREDENTIAL_') ? 'credentials' : 'verify')) {
-    fail('TEST_ACK_REMOTE_FAILED');
+  if (reason !== undefined) {
+    const allowedStages = reason.startsWith('CREDENTIAL_') ? ['credentials']
+      : reason.startsWith('SMOKE_') ? ['gateway-preflight', 'gateway-smoke'] : ['verify'];
+    if (!allowedStages.includes(stage)) fail('TEST_ACK_REMOTE_FAILED');
   }
   const prefix = check === 'migrate/migrate' ? 'huahuo-migrate' : `huahuo-verify-${check?.replace('/', '-')}`;
   if (job !== undefined && (!check || typeof job !== 'string' ||
