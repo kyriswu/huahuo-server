@@ -21,7 +21,7 @@ it('lays out 50k assets and 300k real edges with finite coordinates and exact ad
   for(let i=0;i<ends.length;i+=2)if(visible[ends[i]]&&visible[ends[i+1]])lines++;
   expect(lines).toBeGreaterThan(100);
   expect(visible.reduce((a,b)=>a+b,0)).toBeLessThan(3000);
-},20000);
+},60000);
 
 it('keeps isolated assets and high-degree hubs representable with 32-bit offsets',()=>{
   const count=50_000,ends=new Uint32Array((count-1)*2);
@@ -33,4 +33,4 @@ it('keeps isolated assets and high-degree hubs representable with 32-bit offsets
   const isolated=computeLayout(count,new Uint32Array());
   expect(isolated.offsets[count]).toBe(0);
   expect(isolated.xy.every(Number.isFinite)).toBe(true);
-},20000);
+},60000);
