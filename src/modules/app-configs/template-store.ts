@@ -291,21 +291,7 @@ export class TemplateStore {
       if (!row) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
       return row.value;
     });
-    return { [key]: await this.signFiles(key, value) };
-  }
-
-  private signFiles(key: string, value: JsonValue) {
-    const sign = async (data: JsonValue): Promise<JsonValue> => {
-      if (Array.isArray(data)) return Promise.all(data.map(sign));
-      if (data && typeof data === 'object') {
-        return Object.fromEntries(await Promise.all(Object.entries(data).map(async ([k, v]) => [k, await sign(v)])));
-      }
-      const name = managedFile(key, data);
-      if (!name) return data;
-      if (!this.oss) throw new DomainError(503, 'APP_CONFIG_OSS_UNAVAILABLE');
-      return this.oss.signUrl(configObjectKey(key, name), 300);
-    };
-    return sign(value);
+    return { [key]: value };
   }
 
   records(scope: AdminScope, key: string, trace: string, update?: RecordUpdate) {
@@ -316,11 +302,10 @@ export class TemplateStore {
         await tx.query<{
           revision: number;
           published: boolean;
-          access_scope: string;
           definition: Definition;
           templateRevision: number;
         }>(
-          `SELECT c.revision,c.published,c.access_scope,t.definition,t.revision AS "templateRevision"
+          `SELECT c.revision,c.published,t.definition,t.revision AS "templateRevision"
            FROM app_configs c JOIN app_config_templates t ON t.id=c.template_id
            WHERE c.key=$1 AND c.deleted_at IS NULL FOR UPDATE OF c FOR SHARE OF t`,
           [key]
@@ -353,19 +338,21 @@ export class TemplateStore {
           if (!name || !this.oss) continue;
           const objectKey = configObjectKey(key, name);
           ossUrls[field.key] = configOssUrl(this.oss, objectKey);
-          previews[field.key] = await this.oss.signUrl(objectKey, 3600);
+          // Only unpublished images need an admin-only preview. Published images use the stable file route.
+          if (field.component === 'image' && (!row.enabled || field.hidden || !config.published)) {
+            previews[field.key] = await this.oss.signUrl(objectKey, 3600);
+          }
         }
         row.previews = previews;
         row.ossUrls = ossUrls;
       }
-      const value = project(definition, rows);
       return {
         rows,
         definition,
         templateRevision: config.templateRevision,
         revision: config.revision,
         published: config.published,
-        value: config.access_scope === 'authenticated' ? await this.signFiles(key, value) : value,
+        value: project(definition, rows),
       };
     });
   }

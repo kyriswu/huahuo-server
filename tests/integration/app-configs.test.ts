@@ -323,7 +323,7 @@ it('keeps an explicit smaller field cap until a bound template raises it, up to 
   expect((await start(200 * 1024 * 1024, { templateRevision: 2 })).statusCode).toBe(200);
 });
 
-it('returns unsigned OSS addresses alongside expiring previews only in admin image records', async () => {
+it('keeps authenticated image links stable while the config and unpublished previews stay protected', async () => {
   const key = 'signedImage';
   const templateId = await scalarTemplate('image');
   expect((await bind(key, templateId, { accessScope: 'authenticated' })).statusCode).toBe(200);
@@ -338,18 +338,101 @@ it('returns unsigned OSS addresses alongside expiring previews only in admin ima
     const { rows, value } = response.json().data;
     expect(rows[0].ossUrls).toEqual({ content: first });
     expect(rows[0].data).toEqual({ content: expect.stringContaining('/public/app-config/files/' + key + '/') });
-    const preview = new URL(rows[0].previews.content);
-    expect(preview.origin + preview.pathname).toBe(first);
-    expect(preview.searchParams.get('x-oss-expires')).toBe('3600');
-    expect(preview.searchParams.has('x-oss-signature')).toBe(true);
-    expect(new URL(value).searchParams.get('x-oss-expires')).toBe('300');
+    expect(rows[0].previews).toEqual({});
+    expect(value).toBe(rows[0].data.content);
+    expect(new URL(value).search).toBe('');
   }
+  const address = read.json().data.value;
+  const path = new URL(address).pathname;
+  const config = '/api/v1/app-config/' + key;
   expect((await admin.inject(url)).statusCode).toBe(401);
+  expect((await api.inject(config)).statusCode).toBe(401);
   expect((await api.inject(appPath + '/' + key)).statusCode).toBe(404);
-  const replaced = await saveValue(key, file, 2);
+  expect((await api.inject(appPath + '?keys=' + key)).json().data).toEqual({});
+  const userId = await insertFixtureUser(pool);
+  try {
+    const headers = fixtureScopeHeaders(await insertFixtureSession(pool, userId));
+    const response = await api.inject({ url: config, headers });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toEqual({ [key]: address });
+  } finally {
+    await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
+    await pool.query('DELETE FROM users WHERE id=$1', [userId]);
+  }
+  const redirect = await api.inject(path);
+  expect(redirect.statusCode).toBe(302);
+  expect(redirect.headers['cache-control']).toBe('no-store');
+  const target = new URL(redirect.headers.location!);
+  expect(target.origin + target.pathname).toBe(first);
+  expect(target.searchParams.get('x-oss-expires')).toBe('300');
+  expect(target.searchParams.has('x-oss-signature')).toBe(true);
+  const { id, data } = read.json().data.rows[0];
+  const toggle = (revision: number, enabled: boolean) => admin.inject({
+    method: 'PUT', url, headers: auth, payload: { revision, rows: [{ id, data, enabled }] },
+  });
+  const hidden = await toggle(2, false);
+  expect(hidden.statusCode).toBe(200);
+  expect(hidden.json().data.value).toBeNull();
+  expect(new URL(hidden.json().data.rows[0].previews.content).pathname).toBe(target.pathname);
+  expect((await api.inject(path)).statusCode).toBe(404);
+  expect((await toggle(3, true)).json().data.value).toBe(address);
+  expect((await api.inject(path)).statusCode).toBe(302);
+  const replaced = await saveValue(key, file, 4);
   expect(replaced.json().data.rows[0].ossUrls.content).not.toBe(first);
+  expect((await api.inject(path)).statusCode).toBe(404);
   const stored = await pool.query('SELECT data FROM app_config_items WHERE config_key=$1', [key]);
   expect(stored.rows[0].data).toEqual(replaced.json().data.rows[0].data);
+});
+
+it('only serves files still visible in the published authenticated list after sorting, unlisting and deleting', async () => {
+  const key = 'gatedFiles';
+  const template = await admin.inject({
+    method: 'PUT', headers: auth, url: '/admin/api/v1/app-config-templates/t_' + randomUUID(),
+    payload: { name: '下载列表', revision: 0, definition: {
+      mode: 'list', publishable: true, sortable: true, fields: [
+        { key: 'title', label: '标题', component: 'input' },
+        { key: 'download', label: '文件', component: 'file' },
+        { key: 'internal', label: '内部图片', component: 'image', hidden: true },
+      ],
+    } },
+  });
+  expect(template.statusCode, template.body).toBe(200);
+  const templateId = template.json().data.id;
+  templateIds.add(templateId);
+  expect((await bind(key, templateId, { accessScope: 'authenticated' })).statusCode).toBe(200);
+  vi.spyOn(OSS.prototype, 'put').mockResolvedValue({});
+  const url = adminPath + '/' + key;
+  const save = (revision: number, rows: object[]) => admin.inject({
+    method: 'PUT', headers: auth, url: url + '/records', payload: { revision, rows },
+  });
+  const uploaded = await save(1, [
+    { id: randomUUID(), enabled: true, data: {
+      title: '下载',
+      download: { filename: 'guide.pdf', fileBase64: Buffer.from('document').toString('base64') },
+      internal: { filename: 'note.jpg', fileBase64: Buffer.from('ffd8ffe00010', 'hex').toString('base64') },
+    } },
+    { id: randomUUID(), enabled: true, data: { title: '其他' } },
+  ]);
+  expect(uploaded.statusCode, uploaded.body).toBe(200);
+  const { rows, value } = uploaded.json().data;
+  const { id, data } = rows[0];
+  const file = new URL(data.download);
+  expect(file.search).toBe('');
+  expect(value[0]).toEqual({ download: file.href, title: '下载' });
+  expect((await api.inject(file.pathname)).statusCode).toBe(302);
+  expect((await api.inject(new URL(data.internal).pathname)).statusCode).toBe(404);
+  expect((await api.inject(file.pathname.replace(key, 'anotherKey'))).statusCode).toBe(404);
+  const other = { id: rows[1].id, enabled: true, data: rows[1].data };
+  const changed = { id, enabled: true, data: { ...data, title: '更新说明' } };
+  const reordered = await save(2, [other, changed]);
+  expect(reordered.json().data.value[1].download).toBe(file.href);
+  expect((await api.inject(file.pathname)).statusCode).toBe(302);
+  expect((await save(3, [other, { ...changed, enabled: false }])).json().data.value).toEqual([other.data]);
+  expect((await api.inject(file.pathname)).statusCode).toBe(404);
+  expect((await save(4, [other, changed])).statusCode).toBe(200);
+  expect((await api.inject(file.pathname)).statusCode).toBe(302);
+  expect((await admin.inject({ method: 'DELETE', url, headers: auth, payload: { expectedRevision: 5 } })).statusCode).toBe(200);
+  expect((await api.inject(file.pathname)).statusCode).toBe(404);
 });
 
 it('uploads to a private bucket and redirects anonymously only to the file selected by the current config', async () => {
