@@ -11,7 +11,8 @@
   "database": {
     "migrations": [
       "0067_chat_attachment_questions.sql",
-      "0068_chat_execution_steps.sql"
+      "0068_chat_execution_steps.sql",
+      "0069_system_tags.sql"
     ],
     "verifySql": "scripts/release/changes/20261214-chat-attachment-steps/verify-db.sql",
     "compatibilityEvidence": {
@@ -19,7 +20,7 @@
     },
     "dataChange": {
       "mode": "none",
-      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。既有聊天和文档均无需回填。"
+      "reason": "附件提问放宽聊天输入约束，执行步骤新增可空字段。新增空的系统标签表，与个人资产标签独立，无需回填。"
     }
   },
   "configuration": {
@@ -40,8 +41,8 @@
   },
   "rollout": {
     "mode": "maintenance",
-    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。两份聊天迁移覆盖四个数据库运行角色，H5 不变。沿用已部署的 App 配置模板和文件分片读取，保留旧轮播图表及全部记录。",
-    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。只在 0066 图谱迁移基础上依次执行 0067、0068，核对聊天约束、索引和列权限。按 Worker、Scheduler、API、Admin 顺序更新，验证附件提问、步骤回放及原有会话。",
+    "impact": "聊天支持附件提问、执行步骤和断线回看，API 与 Worker 共同处理新消息。管理端支持系统标签录入，只有 Admin 新增系统标签读写权限。H5 不变，保留旧轮播图表及全部记录。",
+    "steps": "核对部署基准和迁移账本，协调客户端切换并排空受影响请求。只在 0066 图谱迁移基础上依次执行 0067、0068、0069，核对聊天约束、标签索引和权限。按 Worker、Scheduler、API、Admin 顺序更新，验证附件提问、步骤回放、原有会话和系统标签列表。",
     "recovery": "暂停新附件提问，保留迁移、聊天及任务数据。核对在途解析请求和各角色镜像，使用兼容当前数据库和客户端的版本恢复。",
     "pendingPrerequisites": [
       "发布前按目标环境最近一次成功部署复核基准、各角色镜像和迁移账本。",

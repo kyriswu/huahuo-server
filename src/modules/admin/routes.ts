@@ -17,6 +17,8 @@ import type { AiTemplateCatalog } from '../ai-templates/catalog.js';
 import { registerAppConfigAdminRoutes } from '../app-configs/routes.js';
 import type { AppConfigs } from '../app-configs/service.js';
 import { registerRedemptionCodeAdminRoutes } from '../membership-redemption/admin-routes.js';
+import { registerSystemTagAdminRoutes } from '../system-tags/admin-routes.js';
+import { SystemTags } from '../system-tags/service.js';
 import type { AdminRedemptionCodes } from '../membership-redemption/admin-service.js';
 import type {ProcessingNodes} from '../processing-nodes/service.js';
 import type {ProcessingNode} from '../processing-nodes/model.js';
@@ -61,6 +63,7 @@ export function registerAdminRoutes(
  registerAiTemplateAdminRoutes(app,configuration.aiTemplates,{auth,csrf,scope});
  registerAppConfigAdminRoutes(app,configuration.appConfigs,{auth,csrf,scope});
  registerRedemptionCodeAdminRoutes(app,configuration.redemptionCodes,{auth,csrf,scope});
+ registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);

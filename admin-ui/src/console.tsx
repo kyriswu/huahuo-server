@@ -14,10 +14,12 @@ import { TabStrip } from './navigation';
 import { RedemptionCodesPage } from './redemption-codes';
 import type { AdminIdentity } from './session';
 import { UserManagement } from './users';
+import { SystemTagsPage } from './system-tags';
 
 const pages = {
   users: { label: '用户列表', icon: 'users' },
   'redemption-codes': { label: '兑换码管理', icon: 'ticket' },
+  'system-tags': { label: '系统标签', icon: 'tag' },
   'link-providers': { label: '三方平台配置', icon: 'settings' },
   configuration: { label: '运行配置', icon: 'settings' },
   'ai-templates': { label: 'AI 模板配置', icon: 'template' },
@@ -37,7 +39,7 @@ const pageParents: Partial<Record<AdminPage, AdminPage>> = {
 
 const categories = [
   { id: 'users', label: '用户', icon: 'users', pages: ['users'] },
-  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes'] },
+  { id: 'operations', label: '运营', icon: 'operations', pages: ['redemption-codes', 'system-tags'] },
   { id: 'usage', label: '用量与日志', icon: 'logs', pages: ['asr-transcriptions', 'document-parse-logs'] },
   { id: 'configuration', label: '配置', icon: 'settings', pages: ['configuration', 'app-configs', 'link-providers', 'ai-templates'] },
 ] as const;
@@ -272,6 +274,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {error && <Alert type="error" showIcon title={error} />}
         {page === 'users' && <UserManagement onSessionExpired={onSessionExpired} onUserCount={setUserCount} />}
         {page === 'redemption-codes' && <RedemptionCodesPage csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
+        {page === 'system-tags' && <SystemTagsPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'link-providers' && <LinkProvidersPage editable={admin.role === 'superadmin'} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'configuration' && <ConfigurationPage admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired} />}
         {page === 'ai-templates' && <AiTemplatesPage canEditPrompt={admin.role === 'superadmin' && !!csrfToken}
