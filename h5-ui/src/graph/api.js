@@ -120,7 +120,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
       throw new Error('INVALID_GRAPH');
     }
     const reader=response.body?.getReader();
-    if (!reader) return decodeTopology(await response.arrayBuffer());
+    if (!reader) return {...decodeTopology(await response.arrayBuffer()),owner:layoutOwner(auth.jwt)};
     const chunks=[];
     let length=0;
     while(true){
@@ -137,8 +137,8 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     if(globalThis.crypto?.subtle){
       const digest=await globalThis.crypto.subtle.digest('SHA-256',merged.buffer);
       topology.key='layout-v8-'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
-      topology.owner=layoutOwner(auth.jwt);
     }
+    topology.owner=layoutOwner(auth.jwt);
     return topology;
   }
   const body = await readBody(response).catch(() => null);
@@ -158,7 +158,10 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     const result=parseGraph({scope:'overview',nodes:body.data,edges:[],hasMore:false,nextCursor:null,nodesTruncated:false,edgesTruncated:false},null);
     return result.nodes;
   }
-  return parseGraph(body.data, focusAssetId);
+  const page = parseGraph(body.data, focusAssetId);
+  const owner = layoutOwner(auth.jwt);
+  if (owner && !focusAssetId) page.owner = owner;
+  return page;
 }
 
 export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch }) {

@@ -95,3 +95,13 @@ export function compactGraph(page) {
   }
   return {ids,ends,priorities,evidence};
 }
+
+// 二进制全景优先复用已有摘要。旧版 WebView 没有摘要时仍逐项核对。
+export function sameGraph(a,b) {
+  if (!a || !b || a.owner!==b.owner) return false;
+  if (a.key && b.key) return a.key===b.key;
+  return a.totalEdges===b.totalEdges && ['ids','ends','priorities','degrees'].every(key=>{
+    const x=a[key], y=b[key];
+    return x===y || (x && y && x.length===y.length && x.every((value,i)=>value===y[i]));
+  });
+}

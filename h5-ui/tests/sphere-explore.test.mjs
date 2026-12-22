@@ -1,16 +1,7 @@
 import { expect,it } from 'vitest';
-import { nextBrowsePosition, revealPoints, browseFlight, browsePlan } from '../src/graph/sphere-explore.js';
+import { nextBrowsePosition, browseFlight, browsePlan, paintExploreLabels } from '../src/graph/sphere-explore.js';
 import { adjacency } from '../src/graph/layout-core.js';
 import { matrix,rotate,identity,lens } from '../src/graph/sphere.js';
-
-it('显影至多三个正面资产，相互留白且不选择暗处或屏外节点',()=>{
-  const points = [[90,90,1],[250,220,.9],[130,330,.8],[94,96,.5],[150,120,-1],[-6,230,1],[200,220,.9]]
-    .map(([x,y,z],id)=>({id,x,y,view:[0,0,z],hub:id===4}));
-  const result = revealPoints(points,{width:340,centerY:210,bottom:415,radius:160},id=>id===6?.1:1);
-  expect(result).toHaveLength(3);
-  expect(result.every(id=>[0,1,2,3].includes(id))).toBe(true);
-  expect(result.filter(id=>id===0||id===3)).toHaveLength(1);
-});
 
 it('逐条浏览按资产创建顺序前进，到最早一条后回到最新，跳过已隐藏资产',()=>{
   const order=[2,0,3,1];
@@ -47,4 +38,27 @@ it('逐条浏览聚焦让同一真实关联的两端同时进入手机屏内',()
     expect(Math.abs(x*r)).toBeLessThanOrEqual(142.00001);
     expect(230+y*r).toBeLessThan(430);
   }
+});
+
+it('聚焦百字标题时省略长文，靠边时保留文字并复用文字测量结果',()=>{
+  let name='',measures=0;
+  const ctx={
+    save(){}, restore(){}, fillRect(){}, createLinearGradient:()=>({addColorStop(){}}),
+    measureText(value){ measures++; return {width:value.length*13}; },
+    fillText(text){ name=text; },
+  };
+  const asset={title:'老街夜拍路线'.repeat(25)};
+  const p={id:1,x:0,y:365,view:[0,0,1]};
+  const draw=()=>paintExploreLabels(ctx,[{p,asset,alpha:1,primary:true}],{width:320,bottom:370});
+  const [box]=draw();
+  expect(name.endsWith('…')).toBe(true);
+  expect(box.l).toBeGreaterThanOrEqual(5);
+  expect(box.b).toBeLessThan(370);
+  const before=measures;
+  p.x=315;
+  expect(draw()[0].r).toBeLessThanOrEqual(315);
+  expect(measures).toBe(before);
+  asset.title='新标题';
+  draw();
+  expect(name).toBe('新标题');
 });
