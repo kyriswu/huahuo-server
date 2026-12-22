@@ -1,4 +1,4 @@
-import { readPublicConfigs } from './read.js';
+import { publicConfigResponse } from './read.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { AliyunOssStorageAdapter } from '../../integrations/object-storage/aliyun-oss.js';
@@ -24,16 +24,13 @@ export class AppConfigs {
   }
 
   publicView(keys?: readonly string[]) {
-    return readPublicConfigs(this.pool, keys);
+    return publicConfigResponse(this.pool, keys);
   }
 
   async publicByKey(key: string) {
-    const { rows } = await this.pool.query<{ value: JsonValue }>(
-      "SELECT value FROM app_configs WHERE key=$1 AND published AND access_scope='public'", [key],
-    );
-    const current = rows[0];
-    if (!current) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
-    return { [key]: current.value };
+    const result = await publicConfigResponse(this.pool, [key]);
+    if (!Object.hasOwn(result.data, key)) throw new DomainError(404, 'APP_CONFIG_NOT_FOUND');
+    return result;
   }
 
   async fileLocation(key: string, name: string) {
@@ -60,7 +57,7 @@ export class AppConfigs {
     return transaction(this.pool, async tx => {
       await assertAdminSession(tx, scope);
       const { rows: [deleted] } = await tx.query<{ revision: number }>(`
-        UPDATE app_configs SET template_id=NULL, access_scope='public', label=NULL, value='null'::jsonb, published=false, deleted_at=now(),
+        UPDATE app_configs SET template_id=NULL, random_fields=NULL, access_scope='public', label=NULL, value='null'::jsonb, published=false, deleted_at=now(),
           revision=revision+1, updated_at=now()
         WHERE key=$1 AND revision=$2 AND deleted_at IS NULL RETURNING revision`, [key, expectedRevision]);
       if (!deleted) throw new DomainError(409, 'APP_CONFIG_REVISION_CONFLICT');

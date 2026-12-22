@@ -8,7 +8,7 @@ import { config, dependencies } from '../helpers.js';
 afterEach(() => vi.restoreAllMocks());
 
 it('serves App configuration anonymously under the public prefix without loading user settings', async () => {
-  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({ helpEmail: 'help@example.com', enabled: false });
+  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({ data: { helpEmail: 'help@example.com', enabled: false }, cacheable: true });
   const enter = vi.spyOn(RuntimeSettings.prototype, 'enter').mockImplementation(async done => done());
   const app = await buildApiServer({ config: config(), dependencies: dependencies() });
   try {
@@ -25,7 +25,7 @@ it('serves App configuration anonymously under the public prefix without loading
 });
 
 it('accepts comma-separated or repeated public keys and rejects invalid filters before reading', async () => {
-  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({ filter_icon_url: [], help: false });
+  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({ data: { filter_icon_url: [], help: false }, cacheable: true });
   const enter = vi.spyOn(RuntimeSettings.prototype, 'enter').mockImplementation(async done => done());
   const app = await buildApiServer({ config: config(), dependencies: dependencies() });
   const path = '/api/v1/public/app-config';
@@ -57,7 +57,7 @@ it('accepts comma-separated or repeated public keys and rejects invalid filters 
 
 it('reads one public key without a session, a full config read or a user settings lookup', async () => {
   const publicView = vi.spyOn(AppConfigs.prototype, 'publicView');
-  const read = vi.spyOn(AppConfigs.prototype, 'publicByKey').mockResolvedValue({ helpEmail: 'help@example.com' });
+  const read = vi.spyOn(AppConfigs.prototype, 'publicByKey').mockResolvedValue({ data: { helpEmail: 'help@example.com' }, cacheable: true });
   const enter = vi.spyOn(RuntimeSettings.prototype, 'enter').mockImplementation(async done => done());
   const app = await buildApiServer({ config: config(), dependencies: dependencies() });
   const path = '/api/v1/public/app-config/';
@@ -80,7 +80,7 @@ it('reads one public key without a session, a full config read or a user setting
 
 it('does not rewrite public URLs to protected, internal or admin handlers or keep the old configuration path', async () => {
   vi.spyOn(RuntimeSettings.prototype, 'enter').mockImplementation(async done => done());
-  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({});
+  const publicView = vi.spyOn(AppConfigs.prototype, 'publicView').mockResolvedValue({ data: {}, cacheable: true });
   const app = await buildApiServer({ config: config(), dependencies: dependencies() });
   try {
     for (const url of ['/api/v1/app-config', '/api/v1/public/me/status', '/api/v1/public/admin/api/v1/app-configs', '/api/v1/public/internal/v1/gateway/auth', '/api/v1/publicity/app-config']) {

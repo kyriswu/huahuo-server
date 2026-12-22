@@ -841,6 +841,86 @@ it('limits table privileges to the API and admin roles and retains a foreign-key
   expect(foreignKeys.rows).toEqual([]);
 });
 
+it('publishes random fields as arrays and bypasses caching only for responses containing them', async () => {
+  const options = ['audio', 'link', 'image'].map(value => ({ label: value.toUpperCase(), value }));
+  const field = { key: 'content', component: 'random', label: '推荐', options, required: true };
+  const create = (mode: string) => admin.inject({
+    method: 'PUT', url: '/admin/api/v1/app-config-templates/t_' + randomUUID(), headers: auth,
+    payload: { name: '随机推荐', revision: 0, definition: {
+      mode, publishable: true, sortable: false, fields: mode === 'scalar' ? [field] : [
+        field, { ...field, key: 'internal', hidden: true, required: false },
+      ],
+    } },
+  });
+  const scalar = await create('scalar');
+  expect(scalar.statusCode, scalar.body).toBe(200);
+  const id = scalar.json().data.id;
+  templateIds.add(id);
+  const key = 'randomPicks';
+  expect((await bind(key, id)).statusCode).toBe(200);
+  for (const value of [0, 1.5, 4, ['audio']]) {
+    expect((await saveValue(key, value, 1)).statusCode).toBe(400);
+  }
+  const saved = await saveValue(key, 2, 1);
+  expect(saved.statusCode, saved.body).toBe(200);
+  expect(saved.json().data.rows[0].data).toEqual({ content: 2 });
+  function checkPair(sample: string[]) {
+    expect(sample).toHaveLength(2);
+    expect(new Set(sample).size).toBe(2);
+    expect(sample.every(v => options.some(o => o.value === v))).toBe(true);
+  }
+  checkPair(saved.json().data.value);
+  const oldRead = await pool.query('SELECT value FROM app_configs WHERE key=$1', [key]);
+  checkPair(oldRead.rows[0].value);
+  expect((await publish('constantExample', await scalarTemplate(), false)).statusCode).toBe(200);
+  for (const suffix of ['', '/' + key, '?keys=randomPicks,constantExample']) {
+    const response = await api.inject(appPath + suffix);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    checkPair(response.json().data[key]);
+    if (!suffix.startsWith('/')) expect(response.json().data.constantExample).toBe(false);
+  }
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+  try {
+    expect((await api.inject(appPath + '/' + key)).json().data[key]).toEqual(['audio', 'link']);
+    random.mockReturnValue(0.99);
+    expect((await api.inject(appPath + '/' + key)).json().data[key]).toEqual(['image', 'audio']);
+  } finally {
+    random.mockRestore();
+  }
+  expect((await api.inject(appPath + '?keys=constantExample')).headers['cache-control']).toBe('private, max-age=60');
+  const list = await create('list');
+  const listId = list.json().data.id;
+  templateIds.add(listId);
+  const gated = 'randomList';
+  expect((await bind(gated, listId, { accessScope: 'authenticated' })).statusCode).toBe(200);
+  const rows = [1, 2, 3].map(content => ({ id: randomUUID(), data: { content, internal: 2 }, enabled: content !== 3 }));
+  const result = await admin.inject({
+    method: 'PUT', url: adminPath + '/' + gated + '/records', headers: auth, payload: { revision: 1, rows },
+  });
+  expect(result.statusCode, result.body).toBe(200);
+  expect((await api.inject(appPath + '/' + gated)).statusCode).toBe(404);
+  const url = '/api/v1/app-config/' + gated;
+  expect((await api.inject(url)).statusCode).toBe(401);
+  const userId = await insertFixtureUser(pool);
+  try {
+    const headers = fixtureScopeHeaders(await insertFixtureSession(pool, userId));
+    const response = await api.inject({ url, headers });
+    expect(response.statusCode, response.body).toBe(200);
+    const items = response.json().data[gated];
+    expect(items).toHaveLength(2);
+    expect(Object.keys(items[0])).toEqual(['content']);
+    expect(items[0].content).toHaveLength(1);
+    checkPair(items[1].content);
+  } finally {
+    await pool.query('DELETE FROM user_sessions WHERE user_id=$1', [userId]);
+    await pool.query('DELETE FROM users WHERE id=$1', [userId]);
+  }
+  const removed = await admin.inject({ method: 'DELETE', url: adminPath + '/' + key, headers: auth, payload: { expectedRevision: 2 } });
+  expect(removed.statusCode).toBe(200);
+  expect((await pool.query('SELECT random_fields FROM app_configs WHERE key=$1', [key])).rows[0].random_fields).toBeNull();
+});
+
 it('validates templates and atomically publishes only enabled, visible data in display order', async () => {
   const key = 'homeBanner',
     code = 'banner_' + randomUUID().slice(0, 8);
