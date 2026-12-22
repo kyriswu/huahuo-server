@@ -1,3 +1,5 @@
+import { InvestigationSource, SendMessage, ThreadParams, ThreadView, type SendMessage as Message, type InvestigationSource as Source } from '../../contracts/investigation.js';
+import type { InvestigationThreads } from './threads.js';
 import { Type } from '@sinclair/typebox';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppConfig } from '../../config/config.js';
@@ -14,7 +16,7 @@ const errors = { 400: ErrorSchema, 401: ErrorSchema, 403: ErrorSchema, 404: Erro
 const root = '/admin/api/v1/diagnostics';
 const canRead = (scope: AdminScope) => scope.role === 'superadmin' || scope.canReadClientLogs === true;
 
-export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRouteGuard, config: AppConfig, service?: DiagnosticService) {
+export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRouteGuard, config: AppConfig, service?: DiagnosticService, threads?:InvestigationThreads) {
   app.get(root + '/config', {
     preHandler: guard.auth,
     schema: { querystring: Type.Object({}, Strict), response: { 200: Envelope(DiagnosticConfigView), ...errors } },
@@ -31,21 +33,23 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
       const scope = guard.scope(req);
       if (!canRead(scope)) throw new DomainError(403, 'ADMIN_FORBIDDEN');
       if (!service) throw new DomainError(503, 'DIAGNOSTICS_DISABLED');
-      if (active.size >= 2 || active.has(scope.adminId)) throw new DomainError(429, 'DIAGNOSTICS_BUSY');
+      const threadWrite=Boolean(req.routeOptions.url?.includes('/threads/'));
+      if (!threadWrite && (active.size >= 2 || active.has(scope.adminId))) throw new DomainError(429, 'DIAGNOSTICS_BUSY');
       const now = Date.now();
       for (const [id, budget] of requests) if (budget.until <= now) requests.delete(id);
-      const budget = requests.get(scope.adminId) ?? { until: now + 60_000, count: 0 };
-      if (budget.count >= 20 || (requests.size >= 500 && !requests.has(scope.adminId))) throw new DomainError(429, 'DIAGNOSTICS_BUSY');
+      const budgetKey=(threadWrite?'thread/':'read/')+scope.adminId;
+      const budget = requests.get(budgetKey) ?? { until: now + 60_000, count: 0 };
+      if (budget.count >= (threadWrite?60:20) || (requests.size >= 500 && !requests.has(budgetKey))) throw new DomainError(429, 'DIAGNOSTICS_BUSY');
       budget.count++;
-      requests.set(scope.adminId, budget);
-      active.add(scope.adminId);
+      requests.set(budgetKey, budget);
+      if (!threadWrite) active.add(scope.adminId);
       const controller = new AbortController();
       let done = false;
       const release = () => {
         if (done) return;
         done = true;
         controller.abort();
-        active.delete(scope.adminId);
+        if (!threadWrite) active.delete(scope.adminId);
       };
       req.raw.once('aborted', release);
       reply.raw.once('close', release);
@@ -67,12 +71,35 @@ export function registerDiagnosticRoutes(app: FastifyInstance, guard: AdminRoute
     }, async (req, reply) => {
       const { scope, signal } = admitted.get(req)!;
       if (!Buffer.isBuffer(req.body)) throw new DomainError(400, 'DIAGNOSTICS_ARCHIVE_INVALID');
-      const result = await service!.attach(scope, req.body, signal, req.headers['x-log-format'] === 'text' ? 'text' : 'jsonl');
+      const result = req.headers['x-log-format']==='image' && service!.attachments
+        ? await service!.attachments!.image(scope,req.body)
+        : await service!.attach(scope, req.body, signal, req.headers['x-log-format'] === 'text' ? 'text' : 'jsonl');
       await recheck(req, scope);
       signal.throwIfAborted();
       req.log.info({ event: 'diagnostics.attachment.read', adminId: scope.adminId }, 'Diagnostic attachment read');
       return reply.header('Cache-Control', 'private, no-store').send(success(result, req.id));
     });
+    if(threads) {
+      const path=root+'/threads/:threadId';
+      type Params={threadId:string};
+      const response={200:Envelope(ThreadView),...errors};
+      const write={onRequest:preflight,bodyLimit:4096};
+      const deliver=async(req:FastifyRequest,reply:FastifyReply,value:Promise<ThreadView>)=>{
+        const scope=guard.scope(req),result=await value;await recheck(req,scope);
+        return reply.header('Cache-Control','private, no-store').send(success(result,req.id));
+      };
+      router.get<{Params:Params}>(path,{onRequest:guard.auth,schema:{params:ThreadParams,response}},async(req,reply)=>{
+        const scope=guard.scope(req);
+        if(!canRead(scope))throw new DomainError(403,'ADMIN_FORBIDDEN');
+        return deliver(req,reply,threads.get(scope,req.params.threadId));
+      });
+      router.post<{Params:Params;Body:Message}>(path+'/messages',{...write,bodyLimit:12_000,schema:{params:ThreadParams,body:SendMessage,response}},
+        async(req,reply)=>deliver(req,reply,threads.submit(guard.scope(req),req.params.threadId,req.body)));
+      router.post<{Params:Params;Body:Source}>(path+'/sources',{...write,schema:{params:ThreadParams,body:InvestigationSource,response}},
+        async(req,reply)=>deliver(req,reply,threads.addSource(guard.scope(req),req.params.threadId,req.body)));
+      router.post<{Params:Params;Body:{id:string}}>(path+'/stop',{...write,schema:{params:ThreadParams,body:Type.Object({id:Type.String({format:'uuid'})},Strict),response}},
+        async(req,reply)=>deliver(req,reply,threads.stop(guard.scope(req),req.params.threadId,req.body.id)));
+    }
     router.post<{ Body: DiagnosticTurn }>(root + '/turn', {
       onRequest: preflight, bodyLimit: 64 * 1024, schema: {
         querystring: Type.Object({}, Strict), body: DiagnosticTurn, response: { 200: Envelope(DiagnosticResult), ...errors },

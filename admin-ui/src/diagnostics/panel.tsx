@@ -1,8 +1,9 @@
 import { Bubble, Sender } from '@ant-design/x';
 import { Button } from 'antd';
+import MarkdownIt from 'markdown-it';
 import { useEffect, useRef, useState } from 'react';
 import type { ClientLogItem } from '../../../src/contracts/client-logs';
-import type { DiagnosticResult, DiagnosticTurn } from '../../../src/contracts/diagnostics';
+import type { InvestigationSource, ThreadView } from '../../../src/contracts/investigation';
 import { Icon } from '../icons';
 import { AdminApiError, adminRequest } from '../session';
 import './panel.css';
@@ -14,144 +15,372 @@ interface Props {
   onClose: () => void;
   onSessionExpired: () => void;
 }
-type Source = { log: ClientLogItem } | { attachmentId: string; file: File };
-interface Turn { key: number; question: string; answer?: string }
+const markdown = new MarkdownIt({ html: false, linkify: false, breaks: true }).disable(['link', 'image', 'autolink']);
+const blank: ThreadView = { sources: [], turns: [] };
 const roles = {
-  user: { placement: 'end' as const, shape: 'corner' as const,
-    styles: { content: { background: 'var(--primary-soft)', whiteSpace: 'pre-wrap' as const } } },
-  ai: { placement: 'start' as const, variant: 'borderless' as const,
-    styles: { content: { paddingInline: 0, whiteSpace: 'pre-wrap' as const } } },
+  user: {
+    placement: 'end' as const,
+    shape: 'corner' as const,
+    styles: { content: { background: 'var(--primary-soft)', whiteSpace: 'pre-wrap' as const } },
+  },
+  ai: {
+    placement: 'start' as const,
+    variant: 'borderless' as const,
+    styles: { content: { paddingInline: 0, whiteSpace: 'pre-wrap' as const } },
+  },
 };
-const extensions = '.zip,.jsonl,.ndjson,.log,.txt';
 const errors: Record<string, string> = {
-  ADMIN_FORBIDDEN: '当前账号没有日志读取权限。',
-  CLIENT_LOG_NOT_FOUND: '查不到，这份日志已失效。',
-  CLIENT_LOG_STORAGE_UNAVAILABLE: '暂时查不到，原始日志包读取失败。',
-  DIAGNOSTICS_ARCHIVE_INVALID: '读不到这份日志，文件格式或登记信息不匹配。',
-  DIAGNOSTICS_ARCHIVE_LIMIT: '读不到这份日志，文件或解压后的内容超过上限。',
-  DIAGNOSTICS_DATABASE_NOT_READ_ONLY: '暂时查不到，数据库只读校验未通过。',
-  DIAGNOSTICS_HARNESS_UNAVAILABLE: '暂时查不到，日志问答服务当前不可用。',
-  DIAGNOSTICS_BUSY: '暂时查不到，日志服务正忙。',
+  ADMIN_FORBIDDEN: '当前账号的日志读取权限已失效。',
+  DIAGNOSTICS_RUNNING: '这条消息还在调查中。',
+  DIAGNOSTICS_BUSY: '排查服务正忙，请稍后再试。',
+  DIAGNOSTICS_THREAD_LIMIT: '这次对话已添加 12 份附件。',
+  DIAGNOSTICS_ARCHIVE_INVALID: '读不到这个文件的内容。',
+  DIAGNOSTICS_ARCHIVE_LIMIT: '文件太大，暂时读不到。',
 };
-function errorText(error: unknown) {
-  return (error instanceof AdminApiError && error.code && errors[error.code]) || '暂时查不到，本次读取失败。';
+const currentKey = 'huahuo.diagnostics.thread.v3';
+function newId() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 15) | 64;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+function threadId(log?: ClientLogItem) {
+  const key = log ? currentKey + '.' + log.logId : currentKey;
+  const id = sessionStorage.getItem(key) || newId();
+  sessionStorage.setItem(key, id);
+  sessionStorage.setItem(currentKey, id);
+  return id;
+}
+async function imageBody(file: File) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const scale = Math.min(1, 2100 / Math.max(bitmap.width, bitmap.height));
+    if (scale === 1 && file.size <= 2_200_000 && ['image/png', 'image/jpeg'].includes(file.type)) return file;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw Error();
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84));
+    if (!blob || blob.size > 2_200_000) throw Error();
+    return blob;
+  } finally {
+    bitmap.close();
+  }
 }
 
 export default function DiagnosticsPanel({ initialLog, open, csrfToken, onClose, onSessionExpired }: Props) {
-  const [source, setSource] = useState<Source | undefined>(() => initialLog ? { log: initialLog } : undefined);
-  const [turns, setTurns] = useState<Turn[]>([]);
-  const [input, setInput] = useState('');
-  const [busy, setBusy] = useState<'reading' | 'uploading'>();
-  const [notice, setNotice] = useState('');
-  const [dragging, setDragging] = useState(false);
-  const controller = useRef<AbortController | null>(null);
-  const sequence = useRef(0), dragDepth = useRef(0);
-  const filePicker = useRef<HTMLInputElement>(null);
-  const title = useRef<HTMLHeadingElement>(null);
-
-  useEffect(() => () => { controller.current?.abort(); controller.current = null; }, []);
-  useEffect(() => { if (open) title.current?.focus({ preventScroll: true }); }, [open]);
-
-  function start(kind: 'reading' | 'uploading') {
-    controller.current?.abort();
-    const current = new AbortController();
-    controller.current = current;
-    setBusy(kind); setNotice('');
-    return current;
+  const [thread, setThread] = useState(() => threadId(initialLog));
+  const [data, setData] = useState<ThreadView>(blank),
+    [input, setInput] = useState(''),
+    [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false),
+    [notice, setNotice] = useState(''),
+    [drag, setDrag] = useState(false);
+  const picker = useRef<HTMLInputElement>(null),
+    title = useRef<HTMLHeadingElement>(null),
+    depth = useRef(0);
+  const lifetime = useRef(new AbortController()),
+    editing = useRef(false),
+    requestVersion = useRef(0);
+  const root = 'diagnostics/threads/' + thread,
+    running = data.turns.at(-1)?.answer === undefined && Boolean(data.turns.length);
+  const expired = useRef(onSessionExpired);
+  expired.current = onSessionExpired;
+  const initial = useRef<InvestigationSource | undefined>(
+    initialLog ? { kind: 'log', id: initialLog.logId, name: 'logs-' + initialLog.logDate + '.zip' } : undefined,
+  );
+  const request = async (path: string, body: unknown, signal: AbortSignal) =>
+    adminRequest<ThreadView>(root + path, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      body: JSON.stringify(body),
+    });
+  function failure(error: unknown) {
+    if (error instanceof AdminApiError && [401, 403].includes(error.status)) {
+      setData(blank);
+      setReady(false);
+      if (error.status === 401) expired.current();
+    }
+    setNotice((error instanceof AdminApiError && error.code && errors[error.code]) || '暂时连接不上排查助手。');
   }
-  function finish(current: AbortController) {
-    if (controller.current === current) { controller.current = null; setBusy(undefined); }
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    editing.current = false;
+    setBusy(false);
+    setReady(false);
+    setData(blank);
+    setNotice('');
+    const log = initial.current;
+    async function load() {
+      try {
+        let view = await adminRequest<ThreadView>(root, { signal: controller.signal });
+        if (log && !view.sources.some((s) => s.id === log.id))
+          view = await adminRequest<ThreadView>(root + '/sources', {
+            method: 'POST',
+            signal: controller.signal,
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+            body: JSON.stringify(log),
+          });
+        if (!controller.signal.aborted) {
+          setData(view);
+          setReady(true);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) failure(error);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [root, csrfToken]);
+  useEffect(() => {
+    if (open) title.current?.focus({ preventScroll: true });
+  }, [open]);
+  useEffect(() => {
+    if (!open || !running) return;
+    const c = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      const version = requestVersion.current;
+      try {
+        const v = await adminRequest<ThreadView>(root, { signal: c.signal });
+        if (!c.signal.aborted && version === requestVersion.current && !editing.current) {
+          setData(v);
+          setNotice('');
+        }
+      } catch (error) {
+        if (!c.signal.aborted && error instanceof AdminApiError && [401, 403].includes(error.status)) failure(error);
+      }
+      if (!c.signal.aborted) timer = setTimeout(() => void poll(), 1200);
+    }
+    void poll();
+    return () => {
+      c.abort();
+      clearTimeout(timer);
+    };
+  }, [open, running, root]);
+  async function change(fn: (s: AbortSignal) => Promise<void>) {
+    if (editing.current) return;
+    editing.current = true;
+    requestVersion.current++;
+    setBusy(true);
+    setNotice('');
+    const signal = lifetime.current.signal;
+    try {
+      await fn(signal);
+    } catch (error) {
+      if (!signal.aborted) failure(error);
+    } finally {
+      if (!signal.aborted) {
+        editing.current = false;
+        setBusy(false);
+      }
+    }
   }
-  function lostAccess(error: unknown) {
-    if (!(error instanceof AdminApiError) || ![401,403].includes(error.status)) return false;
-    setTurns([]); setSource(undefined); setNotice(errorText(error));
-    if (error.status === 401) onSessionExpired();
-    return true;
-  }
-  async function upload(file: File, signal: AbortSignal) {
-    return adminRequest<{ attachmentId: string }>('diagnostics/attachments', {
-      method: 'POST', signal, body: file, headers: { 'Content-Type': 'application/octet-stream', 'X-CSRF-Token': csrfToken,
-        'X-Log-Format': /\.(txt|log)$/i.test(file.name) ? 'text' : 'jsonl' },
+  function attach(files: File[]) {
+    if (!ready || running || !files.length) return;
+    void change(async (signal) => {
+      for (const file of files) {
+        const isImage = /\.(?:png|jpe?g|webp)$/i.test(file.name) || /^image\/(?:png|jpeg|webp)$/.test(file.type);
+        if (
+          !file.size ||
+          file.size > 64 * 1024 * 1024 ||
+          (!isImage && !/\.(zip|jsonl|ndjson|log|txt)$/i.test(file.name))
+        ) {
+          setNotice('可添加日志压缩包、文本日志或截图，单个文件上限 64 MiB。');
+          continue;
+        }
+        const body = isImage ? await imageBody(file) : file;
+        const result = await adminRequest<{ attachmentId: string }>('diagnostics/attachments', {
+          method: 'POST',
+          signal,
+          body,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-CSRF-Token': csrfToken,
+            'X-Log-Format': isImage ? 'image' : /\.(log|txt)$/i.test(file.name) ? 'text' : 'jsonl',
+          },
+        });
+        const v = await request(
+          '/sources',
+          { kind: isImage ? 'image' : 'file', id: result.attachmentId, name: file.name.slice(0, 128) || '截图' },
+          signal,
+        );
+        if (!signal.aborted) setData(v);
+      }
     });
   }
-  async function attach(file: File) {
-    if (!/\.(zip|jsonl|ndjson|log|txt)$/i.test(file.name) || !file.size || file.size > 64 * 1024 * 1024) {
-      setNotice('支持 ZIP、JSONL、NDJSON、LOG 和 TXT，文件上限 64 MiB。'); return;
-    }
-    if (busy === 'reading') stop();
-    const current = start('uploading');
-    try {
-      const attached = await upload(file, current.signal);
-      if (!current.signal.aborted) { setSource({ ...attached, file }); setTurns([]); }
-    } catch (error) {
-      if (!current.signal.aborted && !lostAccess(error)) setNotice(errorText(error));
-    } finally { finish(current); }
-  }
-  async function submit(value: string) {
+  function submit(value: string) {
     const question = value.trim();
-    if (!question || controller.current) return;
-    const key = ++sequence.current;
-    const history = turns.filter(t => t.answer).slice(-4).map(t => ({ question: t.question, answer: t.answer!.slice(0, 1500) }));
-    setTurns(items => [...items, { key, question }]); setInput('');
-    const respond = (answer: string) => setTurns(items => items.map(t => t.key === key ? { ...t, answer } : t));
-    if (!source) { respond('当前对话里没有日志，查不到。'); return; }
-    const current = start('reading');
-    const ask = (selected: Source) => {
-      const payload: DiagnosticTurn = { question, history, ...('log' in selected ? { logId: selected.log.logId } : { attachmentId: selected.attachmentId }) };
-      return adminRequest<DiagnosticResult>('diagnostics/turn', { method: 'POST', signal: current.signal,
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(payload) });
-    };
-    try {
-      let result;
-      try { result = await ask(source); }
-      catch (error) {
-        if (!(error instanceof AdminApiError) || error.code !== 'DIAGNOSTICS_ATTACHMENT_EXPIRED' || !('file' in source)) throw error;
-        const fresh = { ...await upload(source.file, current.signal), file: source.file };
-        if (current.signal.aborted) return;
-        setSource(fresh); result = await ask(fresh);
+    if (!question || running || !ready) return;
+    const id = newId();
+    void change(async (signal) => {
+      const message = { id, question, sources: [] };
+      let v: ThreadView;
+      try {
+        v = await request('/messages', message, signal);
+      } catch (error) {
+        if (signal.aborted || error instanceof AdminApiError) throw error;
+        v = await request('/messages', message, signal);
       }
-      if (!current.signal.aborted) respond(result.answer);
-    } catch (error) {
-      if (!current.signal.aborted && !lostAccess(error)) respond(errorText(error));
-    } finally { finish(current); }
+      if (!signal.aborted) {
+        setData(v);
+        setInput('');
+      }
+    });
   }
-  function stop() {
-    controller.current?.abort(); controller.current = null; setBusy(undefined);
-    setTurns(items => items.map(t => t.answer ? t : { ...t, answer: '已停止。' }));
-  }
-  const items = turns.flatMap(t => [
-    { key: 'q' + t.key, role: 'user', content: t.question },
-    { key: 'a' + t.key, role: 'ai', content: t.answer ?? '正在查日志…' },
+  const items = data.turns.flatMap((t) => [
+    { key: 'q' + t.id, role: 'user', content: t.question },
+    {
+      key: 'a' + t.id,
+      role: 'ai',
+      content: t.answer ? (
+        <div className="diagnostics-answer" dangerouslySetInnerHTML={{ __html: markdown.render(t.answer) }} />
+      ) : (
+        (t.progress ?? '正在查…')
+      ),
+    },
   ]);
-  const name = source && ('log' in source ? 'logs-' + source.log.logDate + '.zip' : source.file.name);
-  return <section className={'diagnostics-panel' + (dragging ? ' is-dragging' : '')} hidden={!open} aria-label="日志对话"
-    onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
-    onDragEnter={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); dragDepth.current++; setDragging(true); } }}
-    onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
-    onDragLeave={e => { e.preventDefault(); if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } }}
-    onDrop={e => { e.preventDefault(); dragDepth.current = 0; setDragging(false);
-      const file = e.dataTransfer.files[0]; if (file) void attach(file); }}>
-    <header className="diagnostics-header">
-      <h2 ref={title} tabIndex={-1}>排障助手</h2>
-      <Button type="text" size="small" aria-label="收起排障助手" onClick={onClose}>收起</Button>
-    </header>
-    {name && <div className="diagnostics-material"><Icon name="logs" /><span>{name}</span></div>}
-    <div className="diagnostics-history" role="log" aria-label="日志对话记录" aria-busy={busy === 'reading'}>
-      {items.length ? <Bubble.List items={items} role={roles} autoScroll styles={{ root: { height: '100%' } }} /> :
-        <div className="diagnostics-welcome">{name ? '可以直接问这份日志里的事。' :
-          <Button type="text" onClick={() => filePicker.current?.click()}><Icon name="plus" />拖入或添加日志</Button>}</div>}
-    </div>
-    <div className="diagnostics-composer">
-      {notice && <span role="alert">{notice}</span>}
-      {busy === 'uploading' && <span role="status">正在读取日志…</span>}
-      <input type="file" ref={filePicker} hidden accept={extensions} onChange={e => {
-        const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; if (file) void attach(file);
-      }} />
-      <Sender value={input} onChange={v => setInput(v.slice(0, 1500))} onSubmit={v => void submit(v)}
-        loading={busy === 'reading'} onCancel={stop} aria-label="输入问题" placeholder="输入问题" autoSize={{ minRows: 1, maxRows: 4 }}
-        prefix={<Button type="text" size="small" title="添加日志" aria-label="添加日志附件" onClick={() => filePicker.current?.click()}><Icon name="plus" /></Button>}
-        suffix={(_, { components: { SendButton, LoadingButton } }) => busy === 'reading' ?
-          <LoadingButton aria-label="停止回答" /> : <SendButton disabled={!input.trim() || Boolean(busy)} aria-label="发送问题" />} />
-    </div>
-  </section>;
+  return (
+    <section
+      className={'diagnostics-panel' + (drag ? ' is-dragging' : '')}
+      hidden={!open}
+      aria-label="排障对话"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          onClose();
+        }
+      }}
+      onPaste={(e) => {
+        const files = Array.from(e.clipboardData.files);
+        if (files.length) {
+          e.preventDefault();
+          attach(files);
+        }
+      }}
+      onDragEnter={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          depth.current++;
+          setDrag(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+      }}
+      onDragLeave={(e) => {
+        e.preventDefault();
+        if (--depth.current <= 0) {
+          depth.current = 0;
+          setDrag(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        depth.current = 0;
+        setDrag(false);
+        attach(Array.from(e.dataTransfer.files));
+      }}
+    >
+      <header className="diagnostics-header">
+        <h2 ref={title} tabIndex={-1}>
+          排障助手
+        </h2>
+        <div>
+          {(data.turns.length > 0 || data.sources.length > 0) && (
+            <Button
+              type="text"
+              size="small"
+              disabled={busy}
+              onClick={() => {
+                const id = newId();
+                initial.current = undefined;
+                sessionStorage.setItem(currentKey, id);
+                setInput('');
+                setThread(id);
+              }}
+            >
+              新对话
+            </Button>
+          )}
+          <Button type="text" size="small" onClick={onClose} aria-label="收起排障助手">
+            收起
+          </Button>
+        </div>
+      </header>
+      {data.sources.length > 0 && (
+        <div className="diagnostics-material">
+          <Icon name="logs" />
+          <span title={data.sources.map((s) => s.name).join('、')}>{data.sources.map((s) => s.name).join('、')}</span>
+        </div>
+      )}
+      <div className="diagnostics-history" role="log" aria-label="对话记录" aria-busy={running}>
+        {items.length ? (
+          <Bubble.List items={items} role={roles} autoScroll styles={{ root: { height: '100%' } }} />
+        ) : (
+          <div className="diagnostics-welcome">
+            {data.sources.length ? '想查什么，直接问。' : '可以直接提问，也可以拖入日志或截图。'}
+          </div>
+        )}
+      </div>
+      <div className="diagnostics-composer">
+        {notice && <span role="alert">{notice}</span>}
+        {busy && !running && <span role="status">正在处理…</span>}
+        <input
+          type="file"
+          multiple
+          hidden
+          ref={picker}
+          accept=".zip,.jsonl,.ndjson,.log,.txt,.png,.jpg,.jpeg,.webp"
+          onChange={(e) => {
+            const files = Array.from(e.currentTarget.files ?? []);
+            e.currentTarget.value = '';
+            attach(files);
+          }}
+        />
+        <Sender
+          value={input}
+          onChange={(v) => setInput(v.slice(0, 1500))}
+          onSubmit={submit}
+          loading={running}
+          placeholder="输入问题"
+          aria-label="输入问题"
+          onCancel={() =>
+            void change(async (signal) => {
+              const v = await request('/stop', { id: data.turns.at(-1)!.id }, signal);
+              if (!signal.aborted) setData(v);
+            })
+          }
+          autoSize={{ minRows: 1, maxRows: 4 }}
+          prefix={
+            <Button
+              type="text"
+              size="small"
+              disabled={busy || running || !ready}
+              aria-label="添加日志或截图"
+              title="添加日志或截图"
+              onClick={() => picker.current?.click()}
+            >
+              <Icon name="plus" />
+            </Button>
+          }
+          suffix={(_, { components: { SendButton, LoadingButton } }) =>
+            running ? (
+              <LoadingButton aria-label="停止调查" />
+            ) : (
+              <SendButton disabled={!input.trim() || busy || !ready} aria-label="发送问题" />
+            )
+          }
+        />
+      </div>
+    </section>
+  );
 }

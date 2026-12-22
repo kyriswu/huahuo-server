@@ -55,10 +55,17 @@ export class AdminService {
  }
  async authenticate(raw: string | undefined, settings?: FeishuLoginConfig): Promise<AdminScope> {
   if (!raw || !/^admin_[A-Za-z0-9_-]{43}$/.test(raw)) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
+  return this.activeSession({hash:mac(this.secret,raw)},settings);
+ }
+ async investigationScope(owner:Pick<AdminScope,'sessionId'|'adminId'>,settings?:FeishuLoginConfig) {
+  return this.activeSession(owner,settings);
+ }
+ private async activeSession(proof:{hash:string}|Pick<AdminScope,'sessionId'|'adminId'>,settings?:FeishuLoginConfig):Promise<AdminScope> {
+  const byHash='hash' in proof;
   const result = await this.pool.query<{ id: string; admin_id: string; role: BusinessRole; username: string; feishu_subject: string | null; can_read_client_logs: boolean }>(`
    SELECT s.id,s.admin_id,a.role,COALESCE(a.feishu_name,a.username) AS username,a.feishu_subject,a.can_read_client_logs
    FROM admin_sessions s JOIN admin_users a ON a.id=s.admin_id
-   WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT a.disabled`, [mac(this.secret, raw)]);
+   WHERE ${byHash?'s.session_hash=$1':'s.id=$1 AND s.admin_id=$2'} AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT a.disabled`, byHash?[proof.hash]:[proof.sessionId,proof.adminId]);
   const user = result.rows[0];
   if (!user) throw new DomainError(401, 'ADMIN_UNAUTHORIZED');
   const scope = { adminId: user.admin_id, sessionId: user.id, role: user.role, username: user.username, canReadClientLogs: user.can_read_client_logs };

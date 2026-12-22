@@ -28,12 +28,35 @@ export interface LokiEvidence {
 }
 type LogTarget = Pick<Candidate, 'taskId' | 'resourceId' | 'traceId' | 'at' | 'updatedAt'>;
 export interface MonitoringReader {
+  countRequests?(route:string,status:number,at:string,signal:AbortSignal):Promise<string>;
   byUserTrace(userId: string, trace: string, from: number, to: number, signal: AbortSignal): Promise<LokiEvidence>;
   related(candidate: LogTarget, signal: AbortSignal): Promise<LokiEvidence>;
 }
 
 export class LokiReader implements MonitoringReader {
   constructor(private readonly settings: DiagnosticSettings, private readonly request = fetch) {}
+
+  async countRequests(route:string,status:number,at:string,signal:AbortSignal) {
+    const time=Date.parse(at);
+    if (this.settings.environment!=='test' || !/^\/api\/v1\/[A-Za-z0-9_:/.-]{1,140}$/.test(route) ||
+      !Number.isInteger(status) || status<100 || status>599 || !/(?:Z|[+-]\d\d:\d\d)$/.test(at) ||
+      !Number.isFinite(time) || time<0 || time>Date.now()+600_000) return '没有可用的路由和带时区时间，未查询。';
+    const end=Math.min(time+600_000,Date.now()),url=new URL('/loki/api/v1/query',this.settings.lokiOrigin);
+    const selector='{env="test",service="huahuo-server",role="api-server"}';
+    const filter=' | json r="route", s="statusCode", e="event", environment="env" | __error__="" | environment="test" | e="http.server.completed" | r='+JSON.stringify(route)+' | s='+JSON.stringify(String(status));
+    url.searchParams.set('query','sum(count_over_time('+selector+filter+' [20m]))');
+    url.searchParams.set('time',String(BigInt(end)*1_000_000n));
+    const headers:Record<string,string>={Accept:'application/json'};
+    if(this.settings.lokiToken) headers.Authorization='Bearer '+this.settings.lokiToken;
+    const result=object(await readJsonResponse(await this.request(url,{method:'GET',redirect:'error',headers,
+      signal:AbortSignal.any([signal,AbortSignal.timeout(7000)])}),32768));
+    const data=object(result?.data);
+    if(result?.status!=='success' || data?.resultType!=='vector' || !Array.isArray(data.result)) throw Error('LOKI_UNAVAILABLE');
+    const row=object(data.result[0]);
+    const count=data.result.length===0?0:Number(Array.isArray(row?.value)?row.value[1]:NaN);
+    if(!Number.isSafeInteger(count)||count<0) throw Error('LOKI_INVALID');
+    return '测试 Loki 在 '+new Date(end-1_200_000).toISOString()+' 到 '+new Date(end).toISOString()+' 内记录该路由 HTTP '+status+' 共 '+count+' 次。仅为该窗口全部账号的计数。';
+  }
 
   async related(candidate: LogTarget, signal: AbortSignal): Promise<LokiEvidence> {
     const field = candidate.taskId ? 'taskId' : 'resourceId';

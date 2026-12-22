@@ -7,6 +7,7 @@ import type { StoragePort } from '../storage/port.js';
 import { downloadLogBytes, maxArchiveBytes, parseLogArchive, type LogSummary } from './archive.js';
 import type { DiagnosticSettings } from './config.js';
 import type { BusinessReader, Candidate, RegisteredLog } from './database.js';
+import type { Attachments } from './attachments.js';
 import type { MonitoringReader } from './loki.js';
 import type { DiagnosticComposer } from './remote.js';
 import { fields, redact } from './log-text.js';
@@ -42,7 +43,7 @@ function databaseEvidence(scenario: DiagnosticScenario, item: Candidate): Eviden
 }
 
 interface Cached { summary: LogSummary; expires: number; registered?: RegisteredLog }
-interface CaseMaterial {
+export interface CaseMaterial {
   summary: LogSummary; registered?: RegisteredLog;
 }
 export class DiagnosticService {
@@ -50,10 +51,11 @@ export class DiagnosticService {
   constructor(
     readonly settings: DiagnosticSettings,
     private readonly appConfig: AppConfig,
-    private readonly business: BusinessReader,
+    readonly business: BusinessReader,
     private readonly storage: Pick<StoragePort, 'read'>,
     private readonly composer: DiagnosticComposer,
-    private readonly monitor: MonitoringReader,
+    readonly monitor: MonitoringReader,
+    readonly attachments?: Attachments,
   ) {}
 
   private cacheKey(scope: AdminScope, id: string) { return scope.adminId + '/' + scope.sessionId + '/' + id; }
@@ -106,15 +108,22 @@ export class DiagnosticService {
       }
     }
     delete summary.identity;
+    if (this.attachments) return this.attachments.log(scope,summary,registered);
     const attachmentId = randomUUID();
     this.remember(this.cacheKey(scope, 'attachment/' + attachmentId), summary, registered);
     return { attachmentId };
   }
 
-  private async material(scope: AdminScope, input: DiagnosticTurn, signal: AbortSignal): Promise<CaseMaterial> {
+  async material(scope: AdminScope, input: DiagnosticTurn, signal: AbortSignal): Promise<CaseMaterial> {
     this.prune();
     if (Boolean(input.logId) === Boolean(input.attachmentId)) throw new DomainError(400, 'DIAGNOSTICS_SOURCE_REQUIRED');
     if (input.attachmentId) {
+      if (this.attachments) {
+        const value=await this.attachments.read(scope,input.attachmentId);
+        if (value.kind!=='log') throw new DomainError(400,'DIAGNOSTICS_ARCHIVE_INVALID');
+        if (value.registered) await this.recheckLog(value.registered,signal);
+        return value;
+      }
       const cached = this.summaries.get(this.cacheKey(scope, 'attachment/' + input.attachmentId));
       if (!cached) throw new DomainError(404, 'DIAGNOSTICS_ATTACHMENT_EXPIRED');
       if (cached.registered) await this.recheckLog(cached.registered, signal);
@@ -234,7 +243,7 @@ export class DiagnosticService {
     if (registered) await this.recheckLog(registered, signal);
     // Old open tabs still understand the previous response envelope during rollout.
     return { environment: this.settings.environment, answer, scenario, evidence, sources, choices: [],
-      report: { title: '日志回答', explanation: answer, customerReply: answer, nextStep: '', confidence: 'partial' } };
+      report: { title: '日志回答', explanation: answer, customerReply: '', nextStep: '', confidence: 'partial' } };
   }
 }
 
