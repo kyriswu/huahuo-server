@@ -1,3 +1,4 @@
+import { requestWindows } from '../../../src/modules/diagnostics/request-windows.js';
 import { describe, it, expect, vi } from 'vitest';
 import { readMetadata } from '../../../src/modules/diagnostics/metadata.js';
 import { redact } from '../../../src/modules/diagnostics/log-text.js';
@@ -46,4 +47,22 @@ describe('readable investigation metadata', () => {
     expect(redact('lib/features/home/data/repository.dart:42')).toBe('lib/features/home/data/repository.dart:42');
     expect(redact('本机 /Users/example/home/data/log.txt')).not.toContain('example');
   });
+});
+
+it('checks bounded Loki counts only for a timestamped error and a route seen in real source', () => {
+  const steps = [
+    { tool: 'searchFile', input: '', result: '2026-12-22 09:04 打开页面。10:18 收到 HTTP 503。11:12 返回首页。' },
+    { tool: 'readCode', input: 'server', result: "app.post('/api/v1/documents',{});" },
+  ];
+  const found = requestWindows(steps, 'POST /api/v1/documents 返回了 503。');
+  expect(found?.calls).toHaveLength(2);
+  expect(found?.note).toContain('时区');
+  expect(found?.calls[0]).toMatchObject({
+    tool: 'searchRequests',
+    args: { route: '/api/v1/documents', at: '2026-12-22T10:18:00+08:00', status: 503 },
+  });
+  expect(requestWindows(steps, '/api/v1/elsewhere 返回了 503')).toBeUndefined();
+  expect(
+    requestWindows([...steps, { tool: 'searchRequests', input: '', result: '0' }], '/api/v1/documents 503'),
+  ).toBeUndefined();
 });

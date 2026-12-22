@@ -7,6 +7,7 @@ import { retention } from './attachments.js';
 import type { InvestigationTools } from './agent-tools.js';
 import type { ReadCall, StepRecord } from './agent-protocol.js';
 import { redact } from './log-text.js';
+import { requestWindows } from './request-windows.js';
 
 type Owner = Pick<AdminScope, 'adminId' | 'sessionId'>;
 interface Job {
@@ -240,8 +241,15 @@ export class InvestigationThreads {
             signal,
           );
           if ('answer' in decision) {
-            if (finishOnly) finish(decision.answer.split('\n').map(redact).join('\n').trim() || '查不到。');
-            else {
+            const checks = job.draft ? undefined : requestWindows(job.steps, decision.answer);
+            if (checks && job.steps.length + checks.calls.length + 1 <= 26) {
+              job.draft = decision.answer;
+              job.steps.push({ tool: 'queryScope', input: '', result: checks.note });
+              job.calls = checks.calls;
+              turn.progress = '正在查服务日志…';
+            } else if (finishOnly) {
+              finish(decision.answer.split('\n').map(redact).join('\n').trim() || '查不到。');
+            } else {
               job.draft = decision.answer;
               turn.progress = '正在核对结论…';
             }
