@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261222-langchain-rag",
-  "baseRevision": "7ac9120a7a02a4adda82ad0d2e80ff8db1d1d66b",
+  "id": "20261222-h5-graph-serial-browse",
+  "baseRevision": "c0c35283d0e0eacca11ec063006193348cef121d",
   "services": [
-    "worker",
-    "api-server"
+    "h5"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261222-langchain-rag/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
-      "mode": "separate",
-      "reason": "测试环境由独立维护命令清理过期 Milvus 派生点和发布状态，再以固定合成语料重建索引并对比真实 Qwen 检索。保留业务原文和 Manticore 文件正文。"
+      "mode": "none",
+      "reason": "逐条浏览仅复用已有的全景、邻接关系和资产标题数据，无存储、写入或结构变更。"
     }
   },
   "configuration": {
@@ -21,8 +20,8 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": true,
-    "reference": "docs/runbooks/rag-langchain-cutover.md"
+    "required": false,
+    "reference": null
   },
   "compatibility": {
     "database": true,
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 的索引快照、文件正文切片、授权检索与标题匹配，Worker 的索引构建、解析和修复使用统一 LangChain.js 切片规则。任务字段及存储结构沿用现有契约，过期、未完成的切片快照明确终止。Scheduler 只交接现有任务，Admin 与 H5 没有本期调用逻辑变化。",
-    "steps": "核对测试环境旧入库任务排空情况，以固定合成材料保存旧模型检索结果，通过 Server CI，依次滚动 Worker 和 API。新代码仅发布当前切片规则生成的索引。部署后执行独立测试索引维护、重建合成语料及真实模型质量验证。",
-    "recovery": "依据实际部署回执和维护脚本的处理进度检查中断点，修正本期问题后继续完成维护。"
+    "impact": "知识图谱 H5 将回声替换为翻一翻与下一条，复用既有球面、高亮、选中详情及关联抽屉，按创建时间浏览和选择一至两条真实关联。无后端、App 桥接契约或其他常驻角色变更。",
+    "steps": "核对测试环境当前成功回执 c0c35283（run 50971964247），通过 Server CI 后仅滚动 H5，核对健康状态、知识图谱 HTML 与实际 JS/CSS 资源。",
+    "recovery": "若异常先核对实际 H5 镜像、成功回执和公网资源，必要时按原发布流程提交前端修复。"
   },
-  "smoke": "authenticated"
+  "smoke": "health"
 }

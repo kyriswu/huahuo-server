@@ -137,10 +137,10 @@
 }
 #atlas .explore-button { width: 100%; height: 46px; min-width: 0; padding: 0 8px; gap: 5px; font-size: 13px; }
 #atlas .explore-button svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.55; stroke-linecap: round; }
-#atlas #reveal[aria-pressed=true], #atlas #echo.playing {
+#atlas #reveal[aria-pressed=true], #atlas #browse.playing {
   color: #ffd4a5; background: #302722; box-shadow: inset 0 0 0 1px #d6a36858;
 }
-#atlas #echo-exit { position: absolute; right: 12px; top: -38px; padding: 0 6px; color: var(--muted); font-size: 12px; }
+#atlas #browse-exit { position: absolute; right: 12px; top: -38px; padding: 0 6px; color: var(--muted); font-size: 12px; }
 #atlas .zoom-bar { display: flex; width: 100%; align-items: center; padding: 0 2px; }
 #atlas #zoom {
   width: 100%; height: 48px; cursor: pointer; touch-action: none;
@@ -280,6 +280,8 @@
 #atlas #cancel { color: var(--highlight); }
 @media (prefers-reduced-motion: no-preference) {
   #atlas #stage.preparing #status::before { animation: graph-light 1.6s ease-in-out infinite alternate; }
+  #atlas #browse svg { transition: transform .2s ease; transform-origin: 5px 12px; }
+  #atlas #browse:active svg { transform: rotate(-9deg); }
   @keyframes graph-light { from { opacity: .5; } to { opacity: 1; } }
   #atlas #stage.arriving canvas, #atlas #stage.arriving ~ footer { animation: graph-wait .28s ease-out; }
   #atlas #stats { animation: reveal-stats .18s ease-out; }

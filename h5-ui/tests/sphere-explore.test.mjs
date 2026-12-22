@@ -1,5 +1,6 @@
 import { expect,it } from 'vitest';
-import { nextEchoEdge, revealPoints, echoFlight } from '../src/graph/sphere-explore.js';
+import { nextBrowsePosition, revealPoints, browseFlight, browsePlan } from '../src/graph/sphere-explore.js';
+import { adjacency } from '../src/graph/layout-core.js';
 import { matrix,rotate,identity,lens } from '../src/graph/sphere.js';
 
 it('显影至多三个正面资产，相互留白且不选择暗处或屏外节点',()=>{
@@ -11,18 +12,32 @@ it('显影至多三个正面资产，相互留白且不选择暗处或屏外节�
   expect(result.filter(id=>id===0||id===3)).toHaveLength(1);
 });
 
-it('回声优先较新的关联，跳过播放过的、不可见端点和无法同屏的对跖边',()=>{
-  const stars = [[0,0,1],[.8,0,.6],[-.8,0,-.6],[0,.8,.6]].map(normal=>({normal}));
-  const topology={ids:['a','b','c','d'],ends:[0,1,1,2,0,3,1,3],priorities:[2,3,1,2]};
-  expect(nextEchoEdge(topology,stars,new Set(),new Set())).toBe(2);
-  expect(nextEchoEdge(topology,stars,new Set(),new Set([2]))).toBe(3);
-  expect(nextEchoEdge(topology,stars,new Set([3]),new Set([0]))).toBe(null);
-  expect(nextEchoEdge({ids:['a'],ends:[],priorities:[]},stars,new Set(),new Set())).toBe(null);
+it('逐条浏览按资产创建顺序前进，到最早一条后回到最新，跳过已隐藏资产',()=>{
+  const order=[2,0,3,1];
+  expect(nextBrowsePosition(order,order.length,new Set())).toBe(3);
+  expect(nextBrowsePosition(order,3,new Set([3]))).toBe(1);
+  expect(nextBrowsePosition(order,0,new Set())).toBe(3);
+  expect(nextBrowsePosition([0],0,new Set())).toBe(0);
+  expect(nextBrowsePosition([0],0,new Set([0]))).toBe(-1);
 });
 
-it('回声聚焦让同一真实关联的两端同时进入手机屏内',()=>{
+it('逐条浏览优先真实高档位关联，端点分得开才补第二条，也能展示无关联资产',()=>{
+  const stars=[[0,0,1],[.8,0,.6],[0,-.6,.8],[.79,.08,Math.sqrt(1-.79**2-.08**2)],[0,0,-1],[-.6,.2,Math.sqrt(.6)]]
+    .map(normal=>({normal,shell:1}));
+  const topology={ends:[0,1,0,2,0,3,0,4,2,5],priorities:[3,2,2,3,3]};
+  const data=adjacency(stars.length,topology.ends);
+  const start={orientation:identity,scale:1,weight:0};
+  const bounds={width:390,base:180,centerY:280,bottom:585};
+  const plan=browsePlan(start,0,topology,data,stars,new Set(),bounds);
+  expect(plan.neighbors.map(item=>item.id)).toEqual([1,2]);
+  const hidden=browsePlan(start,0,topology,data,stars,new Set([2]),bounds);
+  expect(hidden.neighbors.map(item=>item.id)).toEqual([1]);
+  expect(browsePlan(start,4,topology,data,stars,new Set(),bounds).neighbors).toEqual([]);
+});
+
+it('逐条浏览聚焦让同一真实关联的两端同时进入手机屏内',()=>{
   const a={normal:[.8,0,.6],shell:1}, b={normal:[-.6,.5,Math.sqrt(.39)],shell:.97};
-  const flight=echoFlight({orientation:identity,scale:5,weight:0},a,b,{width:320,base:145,centerY:230,bottom:470});
+  const flight=browseFlight({orientation:identity,scale:5,weight:0},a,b,{width:320,base:145,centerY:230,bottom:470});
   expect(flight.at(0).scale).toBe(5);
   expect(flight.at(1).weight).toBeCloseTo(.68);
   for (const p of [a,b]) {
