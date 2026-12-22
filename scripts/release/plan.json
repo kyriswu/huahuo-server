@@ -1,17 +1,16 @@
 {
   "version": 1,
-  "id": "20261222-langchain-rag",
-  "baseRevision": "7ac9120a7a02a4adda82ad0d2e80ff8db1d1d66b",
+  "id": "20261222-langchain-rag-retire-rate",
+  "baseRevision": "c0c35283d0e0eacca11ec063006193348cef121d",
   "services": [
-    "worker",
     "api-server"
   ],
   "database": {
     "migrations": [],
-    "verifySql": "scripts/release/changes/20261222-langchain-rag/verify-db.sql",
+    "verifySql": null,
     "dataChange": {
       "mode": "separate",
-      "reason": "测试环境由独立维护命令清理过期 Milvus 派生点和发布状态，再以固定合成语料重建索引并对比真实 Qwen 检索。保留业务原文和 Manticore 文件正文。"
+      "reason": "测试环境的独立维护命令按已登记点 ID 继续清理旧派生索引。Milvus 返回 RateLimit 时有界等待并重试，逐批强一致性确认逻辑删除。"
     }
   },
   "configuration": {
@@ -32,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "API 的索引快照、文件正文切片、授权检索与标题匹配，Worker 的索引构建、解析和修复使用统一 LangChain.js 切片规则。任务字段及存储结构沿用现有契约，过期、未完成的切片快照明确终止。Scheduler 只交接现有任务，Admin 与 H5 没有本期调用逻辑变化。",
-    "steps": "核对测试环境旧入库任务排空情况，以固定合成材料保存旧模型检索结果，通过 Server CI，依次滚动 Worker 和 API。新代码仅发布当前切片规则生成的索引。部署后执行独立测试索引维护、重建合成语料及真实模型质量验证。",
-    "recovery": "依据实际部署回执和维护脚本的处理进度检查中断点，修正本期问题后继续完成维护。"
+    "impact": "本期仅修改 API 镜像内手动执行的旧索引维护脚本及维护手册。应用接口与数据结构维持既有契约。Worker、Scheduler、Admin、H5 未调用此命令。",
+    "steps": "确认上次测试发布已成功，校验当前规则的有效索引并完成独立维护。通过 Server CI 后滚动 API 并核对实际镜像及认证冒烟。",
+    "recovery": "查看旧构建清理状态，从尚未确认删除的点 ID 继续执行维护命令。"
   },
   "smoke": "authenticated"
 }
