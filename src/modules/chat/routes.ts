@@ -7,7 +7,7 @@ import { idempotencyKey } from '../identity/routes.js';
 import { Envelope, Id, Strict } from '../identity/schemas.js';
 import { readTrustedScope } from '../identity/trusted-scope.js';
 import { DomainError, type Scope } from '../identity/store.js';
-import { chatInput } from './model.js';
+import { chatInput, maxChatSummaryChars } from './model.js';
 import type { ChatService } from './service.js';
 
 const base = '/api/v1/chat';
@@ -19,6 +19,7 @@ const historyQuery = Type.Object({cursor: Type.Optional(Type.Integer({minimum:1,
 const sendBody = Type.Object({input:chatInput}, Strict);
 const envelope = (fields: Parameters<typeof Type.Object>[0]) => Envelope(Type.Object(fields));
 const nullableText = Type.Union([Type.String(),Type.Null()]);
+const conversationSummary = Type.Union([Type.String({maxLength:maxChatSummaryChars}),Type.Null()]);
 const runView = {runId:Id,conversationId:Id,messageId:Id,assistantMessageId:Id,state:Type.String(),phase:Type.String(),errorCode:nullableText,answer:nullableText};
 const historyInput = Type.Union([Type.Object({type:Type.Literal('text'),text:Type.String()}),
   Type.Object({type:Type.Literal('image'),resourceId:Id,fileName:Type.String()})]);
@@ -57,7 +58,7 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
   app.post(conversations, {schema:{body:empty,response:{201:envelope({conversationId:Id}),...errors}}},
     async (req,reply) => reply.code(201).send(success(await service.create(scopeOf(req),idempotencyKey(req,'required')!),req.id)));
   app.get<{Querystring:Static<typeof listQuery>}>(conversations, {schema:{querystring:listQuery,response:{200:envelope({
-    items:Type.Array(Type.Object({conversationId:Id,title:Type.String(),lastMessageAt:Type.String(),pendingRunId:Type.Optional(Id)})),nextCursor:nullableText}),...errors}}},
+    items:Type.Array(Type.Object({conversationId:Id,title:Type.String(),summary:conversationSummary,lastMessageAt:Type.String(),pendingRunId:Type.Optional(Id)})),nextCursor:nullableText}),...errors}}},
   async req => success(await service.conversations(scopeOf(req),req.query.cursor,req.query.limit ?? 30),req.id));
   app.patch<{Params:Params;Body:{title:string}}>(conversations+'/:id', {
     preValidation: async req => {
@@ -104,13 +105,15 @@ export function registerChatRoutes(app: FastifyInstance, service: ChatService) {
 
 const recordHuoxBody = Type.Object({
   conversationId:Id, title:Type.String({maxLength:48}), messageAt:Type.String({format:'date-time'}),
+  summary:Type.Optional(conversationSummary),
 }, Strict);
 
 export function registerInternalChatConversationRoutes(app: FastifyInstance, service: Pick<ChatService, 'recordHuoxMessage'>) {
   app.post<{Body:Static<typeof recordHuoxBody>}>('/chat/conversations/record', {
     config:{internalApi:{auth:'trusted-scope', chatExecution: true,runtimeSettings:true}},
     preValidation:async req=>{
-      if (typeof req.body?.title !== 'string' || typeof req.body?.messageAt !== 'string')
+      if (typeof req.body?.title !== 'string' || typeof req.body?.messageAt !== 'string' ||
+          (req.body.summary != null && typeof req.body.summary !== 'string'))
         throw new DomainError(400, 'CHAT_CONVERSATION_RECORD_INVALID');
     },
     schema:{body:recordHuoxBody,response:{200:envelope({conversationId:Id}),...errors}},

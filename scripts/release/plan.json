@@ -1,24 +1,32 @@
 {
   "version": 1,
-  "id": "20261222-log-chat",
-  "baseRevision": "6fd2ce000b01f54fd28f58e4c5dac813466cfac6",
+  "id": "20261222-chat-summary",
+  "baseRevision": "55dab0a09a985e7472fb9bf77e15bfae9e27fb40",
   "services": [
+    "worker",
+    "scheduler",
+    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0078_chat_conversation_summary.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261222-chat-summary/verify-db.sql",
+    "preflightSql": "scripts/release/changes/20261222-chat-summary/preflight-db.sql",
+    "compatibilityEvidence": {
+      "test": "tests/integration/chat.test.ts",
+      "caseName": "chat keeps legacy HuoX writes compatible with new conversation summaries"
+    },
     "dataChange": {
       "mode": "none",
-      "reason": "查询已存在的客户端日志、资源和任务字段，沿用测试专用只读角色。"
+      "reason": "新增可空的摘要和摘要覆盖时间，存量会话默认均为 NULL，无需回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/modules/diagnostics/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +41,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "更新管理后台对话框和诊断查询。API、Worker、Scheduler 和 H5 没有调用这些入口。",
-    "steps": "先发布兼容旧接口的 Harness 诊断进程，再滚动测试 Admin，核对签名对话、数据库只读校验和 Loki 查询。",
-    "recovery": "保留上一版 Admin 和 Harness 镜像，可独立回滚 Admin。"
+    "impact": "会话表加列并校验 CHECK，持有排他锁期间会话读写可能短暂等待。旧版登记语句仍可写入。",
+    "steps": "迁移前核对会话表和列名，按迁移锁超时执行 0078，核对列、约束、索引及权限后滚动更新四个数据库角色。待 API 更新完成后 Agent 可选传摘要。",
+    "recovery": "迁移失败先核对账本，未提交时排除锁冲突再发布。已提交则保留新列，暂停摘要上报，以兼容旧版读写的修复包恢复应用，不运行旧迁移器。"
   },
   "smoke": "authenticated"
 }
