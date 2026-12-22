@@ -183,6 +183,25 @@ it.each(['image-only','mixed'] as const)('uses the same full article for automat
   expect(persisted).toContain(first);
   expect(persisted).not.toContain('https://');
   expect((await root.query("SELECT 1 FROM tasks WHERE user_id=$1 AND kind='content-asset.extract-original'",[f.scope.userId])).rowCount).toBe(0);
+  const read = (reader: Awaited<ReturnType<typeof account>>) => api.inject({
+    method: 'POST', url: '/internal/v1/content-assets/read', headers: reader.headers,
+    payload: { contentAssetId: asset.id },
+  });
+  const chat = await read(f);
+  expect(chat.statusCode, chat.body).toBe(200);
+  expect(chat.json().data).not.toHaveProperty('sourceParts');
+  expect(chat.json().data.partRevisionId).toBe(asset.revision);
+  expect(chat.json().data.modelContent.map((part: ModelContentPart) => part.type === 'text' ? part : {
+    type: 'image', resourceId: new URL(part.imageUrl).pathname.split('/').at(-1),
+  })).toEqual(automatic);
+  for (const part of chat.json().data.modelContent as ModelContentPart[]) {
+    if (part.type === 'image') {
+      expect(new URL(part.imageUrl).hostname).toBe('fixture-assets.oss-cn-beijing.aliyuncs.com');
+      expect(new URL(part.imageUrl).searchParams.has('x-oss-signature')).toBe(true);
+      expect(part.mimeType).toBe('image/png');
+    }
+  }
+  expect((await read(await account())).statusCode).toBe(404);
 }, 15000);
 
 it('reports an unsupported original before contacting the model in either outline entry point', async () => {

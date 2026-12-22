@@ -6,10 +6,12 @@ import { DomainError } from '../identity/store.js';
 import type { ContentAssetService } from './service.js';
 import { FileReadProperties } from '../file-documents/reader.js';
 import { MessageAssetsQuery } from './chat-source.js';
+import type { AssetTemplateImages } from '../ai-templates/asset-images.js';
+import { withRequestCancellation } from '../../http/request-cancellation.js';
 
 const chatAssetBody = Type.Object({ contentAssetId: Id, ...FileReadProperties }, Strict);
 
-export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets'>) {
+export function registerInternalContentAssetRoutes(app: FastifyInstance, assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets'>, images: Pick<AssetTemplateImages, 'resolve'>) {
   app.post<{ Body: MessageAssetsQuery }>('/chat/message-assets/query', {
     config: { internalApi: { auth: 'trusted-scope' } },
     schema: { body: MessageAssetsQuery, querystring: Type.Object({}, Strict) },
@@ -24,10 +26,17 @@ export function registerInternalContentAssetRoutes(app: FastifyInstance, assets:
   app.post<{ Body: Static<typeof chatAssetBody> }>(
     '/content-assets/read',
     { schema: { body: chatAssetBody }, config: { internalApi: { auth: 'trusted-scope', chatExecution: true } } },
-    async request => {
-      if (!request.authScope) throw new DomainError(401, 'UNAUTHORIZED');
+    async (request, reply) => {
+      const scope = request.authScope;
+      if (!scope) throw new DomainError(401, 'UNAUTHORIZED');
       const {contentAssetId,...selection}=request.body;
-      return success(await assets.readForChat(request.authScope, contentAssetId,selection), request.id);
+      const result = await assets.readForChat(scope, contentAssetId,selection);
+      if (!('sourceParts' in result) || !result.sourceParts) return success(result, request.id);
+      const { sourceParts, ...receipt } = result;
+      // Creative assets contain owned original resources; no temporary external uploads.
+      const { content } = await withRequestCancellation(reply, signal => images.resolve(scope, sourceParts, signal));
+      reply.header('Cache-Control', 'no-store');
+      return success({ ...receipt, modelContent: content }, request.id);
     },
   );
 }

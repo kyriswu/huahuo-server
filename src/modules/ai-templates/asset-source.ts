@@ -16,7 +16,7 @@ export type TemplateInput = TemplateSource & { prompt: string };
 
 /** Build stable model input from the article, preserving every image position.
  * Resource URLs are resolved only when dispatching to the model. */
-export function assetTemplateSource(title: string, raw: string, link = false): TemplateSource {
+function orderedParts(raw: string, link: boolean): SourcePart[] {
   const parts: SourcePart[] = [];
   try {
     const canonical = kbImages(raw);
@@ -48,6 +48,11 @@ export function assetTemplateSource(title: string, raw: string, link = false): T
   } catch {
     throw new DomainError(400, 'AI_TEMPLATE_SOURCE_INVALID');
   }
+  return parts;
+}
+
+export function assetTemplateSource(title: string, raw: string, link = false): TemplateSource {
+  const parts = orderedParts(raw, link);
   const text = parts.filter(part => part.type === 'text').map(part => part.text).join('');
   const hasImages = parts.some(part => part.type !== 'text');
   if ((!text.trim() && !hasImages) || text.length > MaxSourceChars || text.includes('\0'))
@@ -57,4 +62,35 @@ export function assetTemplateSource(title: string, raw: string, link = false): T
   if (parts[0]?.type === 'text') parts[0].text = heading + parts[0].text;
   else parts.unshift({ type: 'text', text: heading });
   return { content: parts };
+}
+
+/** Chat already limits its text reads. Keep every original image while applying
+ * the same text budget to the visual input for a selected source. */
+export function chatImageSource(title: string, raw: string): SourcePart[] | undefined {
+  const parts = orderedParts(raw, false);
+  if (!parts.some(part => part.type !== 'text')) return;
+  let remaining = MaxSourceChars;
+  let truncated = false;
+  const content: SourcePart[] = [{ type: 'text', text: '标题：' + title + '\n\n' }];
+  for (const part of parts) {
+    if (part.type !== 'text') {
+      content.push(part);
+      continue;
+    }
+    const text = part.text.slice(0, remaining).replace(/[\uD800-\uDBFF]$/u, '');
+    if (text.length < part.text.length) truncated = true;
+    remaining -= text.length;
+    if (text) {
+      const last = content.at(-1);
+      if (last?.type === 'text') last.text += text;
+      else content.push({ type: 'text', text });
+    }
+  }
+  if (truncated) {
+    const note = '\n正文较长，文字按聊天读取限额截取。所有原图按原顺序附上。';
+    const last = content.at(-1);
+    if (last?.type === 'text') last.text += note;
+    else content.push({ type: 'text', text: note });
+  }
+  return content;
 }

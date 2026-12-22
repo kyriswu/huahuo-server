@@ -181,14 +181,16 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
  const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
+ const templateImages = options.templateImages ?? new AssetTemplateImages(storageService);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,
+  templateImages,
   worldSearch,verifyWorldWorkload:worldMtls?.verify ?? options.verifyWorldWorkload,
   chatConversations:chat,chatAttachments,chatAgentTurns:new ChatAgentTurns(pool,chatAttachments),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
- const agent = new AiTemplateAgentClient(options.config.agentBaseUrl,fetch,options.templateImages ?? new AssetTemplateImages(storageService));
+ const agent = new AiTemplateAgentClient(options.config.agentBaseUrl,fetch,templateImages);
  registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
   PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
  const appConfigs = new AppConfigs(pool, options.config, homeModules);
