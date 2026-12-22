@@ -81,6 +81,27 @@ export function createAssetGraphView(container, {
     canvas.hidden = true;
   }
   const selection = element('selection'), fit = element('fit'), guide = element('guide');
+  const reveal = element('reveal'), echoButton = element('echo'), echoExit = element('echo-exit');
+  let exploration = null, echoAvailable = false, awayFromHome = false;
+  function updateFit() {
+    const distant = !guide.hidden;
+    fit.hidden = exploration==='echo' || (selected!==null ? !distant : !awayFromHome || Boolean(offPageResult));
+    fit.classList.toggle('distant',distant);
+    const label = distant ? '回到选中点' : '回到全景';
+    fit.setAttribute('aria-label',label);
+    fit.lastElementChild.textContent=label;
+  }
+  function setExploration(mode, loading = false) {
+    exploration=mode;
+    reveal.setAttribute('aria-pressed',String(mode==='reveal'));
+    echoButton.classList.toggle('playing',mode==='echo');
+    echoButton.disabled=!echoAvailable || loading;
+    const label = loading ? '寻找中' : mode==='echo' ? '下一组' : '回声';
+    element('echo-label').textContent=label;
+    echoButton.setAttribute('aria-label',mode==='echo' && !loading ? '播放下一组回声' : label);
+    echoExit.hidden=mode!=='echo';
+    updateFit();
+  }
   const overlay = element('overlay');
   const header = root.querySelector('header'), footer = root.querySelector('footer');
   const controls = [header, element('stage'), element('dock'), footer];
@@ -95,7 +116,7 @@ export function createAssetGraphView(container, {
   let cancelLayout, enteredSphere = false;
   let tooltipTimer, noticeTimer, destroyed = false;
   let largeTopology=null,metadata=null,assetIndex=null,metadataRequest=null,searchRequest=null,searchTimer=null;
-  let pending=new Set();
+  let pending=new Map();
   function nodeAt(id){
     if(id===null||id===undefined)return undefined;
     if(largeTopology){const assetId=largeTopology.ids[id];return assetId===undefined?undefined:metadata.get(assetId);}
@@ -112,29 +133,36 @@ export function createAssetGraphView(container, {
     }
   }
   async function fetchMetadata(ids){
-    if(!largeTopology||!onMetadata)return;
+    if(!largeTopology||!onMetadata)return true;
     const topology=largeTopology, signal=metadataRequest.signal;
-    const keys=[...new Set(ids)].filter(id=>!metadata.has(id)&&!pending.has(id)).slice(0,100);
-    if(!keys.length)return;
-    keys.forEach(id=>pending.add(id));
-    try{
-      const rows=await onMetadata(keys,signal);
-      if(signal.aborted||topology!==largeTopology)return;
-      const received=new Set(rows.map(node=>node.assetId));
-      rows.forEach(rememberAsset);
-      for(const id of keys)if(!received.has(id)){
-        const index=assetIndex.get(id);
-        if(index!==undefined)view?.remove(index);
-        if(selected===index)select(null);
-      }
-      if(selected!==null){element('inspect').textContent=nodeAt(selected)?.title??'';open.disabled=!nodeAt(selected);}
-      view?.redraw();
-    }catch(error){
-      if(!signal.aborted&&['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message))
-        showGraphError('知识图谱暂时不可用',onRefresh);
-    }finally{
-      if(topology===largeTopology)keys.forEach(id=>pending.delete(id));
+    const wanted=[...new Set(ids)].filter(id=>!metadata.has(id)).slice(0,100);
+    const waits=new Set(wanted.map(id=>pending.get(id)).filter(Boolean));
+    const keys=wanted.filter(id=>!pending.has(id));
+    if(keys.length){
+      // 显影、回声和普通选点共享正在读取的元数据，避免一份资产并发请求多次。
+      const task=Promise.resolve().then(()=>onMetadata(keys,signal)).then(rows=>{
+        if(signal.aborted||topology!==largeTopology)return false;
+        const received=new Set(rows.map(node=>node.assetId));
+        rows.forEach(rememberAsset);
+        for(const id of keys)if(!received.has(id)){
+          const index=assetIndex.get(id);
+          if(index!==undefined)view?.remove(index);
+          if(selected===index)select(null);
+        }
+        if(selected!==null){element('inspect').textContent=nodeAt(selected)?.title??'';open.disabled=!nodeAt(selected);}
+        view?.redraw();
+        return true;
+      }).catch(error=>{
+        if(!signal.aborted&&['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message))
+          showGraphError('知识图谱暂时不可用',onRefresh);
+        return false;
+      }).finally(()=>{
+        if(topology===largeTopology)keys.forEach(id=>pending.delete(id));
+      });
+      keys.forEach(id=>pending.set(id,task));
+      waits.add(task);
     }
+    return (await Promise.all(waits)).every(Boolean);
   }
   function showGraphError(message,retryAction){error(message,retryAction);}
   let resolveReady;
@@ -263,12 +291,22 @@ export function createAssetGraphView(container, {
       const hidden = !position;
       if (guide.hidden !== hidden) {
         guide.hidden = hidden;
-        fit.classList.toggle('distant',!hidden);
+        updateFit();
       }
       if (position) {
         const {x,y,angle} = position;
         guide.style.transform = `translate(${x-12}px,${y-27}px) rotate(${angle}rad)`;
       }
+    },
+    exploration: setExploration,
+    exploreNotice: message => notice(message),
+    echoAvailable(value) {
+      echoAvailable=value;
+      echoButton.disabled=!value;
+    },
+    homeChanged(away) {
+      awayFromHome=away;
+      updateFit();
     },
     stats({ count, links }) {
       element('asset-count').textContent = numbers.format(count);
@@ -313,8 +351,8 @@ export function createAssetGraphView(container, {
     offPageResult = result;
     related.selected(result?.assetId ?? id);
     selection.hidden = id === null && !result;
-    fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
     events.indicate(null);
+    updateFit();
     view?.select(id, locate);
     element('inspect').textContent = result?.title ?? nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
     if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
@@ -384,11 +422,14 @@ export function createAssetGraphView(container, {
     catalog.replaceChildren();
     view?.destroy();
     view = null;
+    awayFromHome=echoAvailable=false;
+    guide.hidden=true;
+    setExploration(null);
     related.reset();
     recenter.hidden = true;
     root.classList.toggle('local', local);
     metadataRequest?.abort();
-    largeTopology=metadata=assetIndex=metadataRequest=null;pending=new Set();
+    largeTopology=metadata=assetIndex=metadataRequest=null;pending=new Map();
     nodes = [];
     center = null;
     select(null);
@@ -479,7 +520,7 @@ export function createAssetGraphView(container, {
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
           latest:indexes.get(page.latestAssetId),intro,
           initiallySuspended:shouldSuspend(),
-          onLabels:ids=>void fetchMetadata(ids)});
+          onLabels:fetchMetadata});
         if(!view){canDraw=false;presentDetails(page,null,restore);return;}
         if (intro && appNavigation) stage.classList.add('arriving');
         enteredSphere = true;
@@ -670,7 +711,18 @@ export function createAssetGraphView(container, {
   }
 
   more.onclick = () => { showStats(false); onMore?.(); };
-  element('refresh').onclick = onRefresh ?? null;
+  element('refresh').onclick = onRefresh ? () => { showStats(false); onRefresh(); } : null;
+  reveal.onclick = () => {
+    showStats(false);
+    if (selected!==null || offPageResult) select(null);
+    view?.reveal?.();
+  };
+  echoButton.onclick = () => {
+    showStats(false);
+    if (selected!==null || offPageResult) select(null);
+    void view?.nextEcho?.();
+  };
+  echoExit.onclick = () => view?.closeEcho?.();
   element('clear').onclick = () => related.clear();
   recenter.onclick = () => view?.fit();
   focus.onclick = () => {
@@ -704,8 +756,8 @@ export function createAssetGraphView(container, {
     if (count != null) setSelectionCount(count);
   }
   fit.onclick = () => {
-    if (largeTopology && selected !== null) view.select(selected,true);
-    else { select(null); view.fit(); }
+    if (largeTopology && selected !== null && !guide.hidden) view.select(selected,true);
+    else { select(null); view?.fit(); }
   };
   element('plus').onclick = () => view.change(1.3);
   element('minus').onclick = () => view.change(1 / 1.3);
