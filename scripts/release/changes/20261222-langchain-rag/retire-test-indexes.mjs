@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { loadConfig } from '../../../../dist/config/config.js';
 import { poolFor } from '../../../../dist/plugins/dependencies.js';
 import { knowledgeIndex, snapshotForSource } from '../../../../dist/modules/kb/profile.js';
@@ -16,9 +17,18 @@ const pool=poolFor(config);
 const pageSize=128,pointPageSize=2048;
 const signal=AbortSignal.timeout(15*60_000);
 const report=value=>console.log(JSON.stringify(value));
-function success(response) {
-  const status=response.status??response;
-  if(!['Success','0'].includes(String(status.error_code??'Success'))||Number(status.code??0)!==0)throw new Error('KB_RETIRE_MILVUS_FAILED');
+async function milvusRequest(operation,request) {
+  // Milvus can reject a batch while the deployment's byte-rate quota recovers.
+  // Both deleting the same point IDs and checking their absence are idempotent.
+  for(let attempt=0;attempt<=5;attempt++){
+    signal.throwIfAborted();
+    const response=await request(),status=response.status??response;
+    if(['Success','0'].includes(String(status.error_code??'Success'))&&Number(status.code??0)===0)return response;
+    if(String(status.error_code)!=='RateLimit'||attempt===5){
+      throw new Error(`KB_RETIRE_MILVUS_FAILED ${operation} ${String(status.error_code??status.code)}`);
+    }
+    await delay(Math.min(500*2**attempt,4000),undefined,{signal});
+  }
 }
 try{
   for(const sourceType of ['content_asset','file']){
@@ -72,10 +82,9 @@ try{
           // Large bounded batches avoid thousands of small deletes of test-only
           // load-test data. No collection or source-wide deletion is used.
           const expr=`${primary} in [${points.map(id=>JSON.stringify(id)).join(',')}]`;
-          success(await client.deleteEntities({collection_name:snapshot.target.collection,expr}));
-          const absent=await client.query({collection_name:snapshot.target.collection,filter:expr,
-            output_fields:[primary],limit:1,consistency_level:'Strong'});
-          success(absent);
+          await milvusRequest('delete',()=>client.deleteEntities({collection_name:snapshot.target.collection,expr}));
+          const absent=await milvusRequest('verify',()=>client.query({collection_name:snapshot.target.collection,filter:expr,
+            output_fields:[primary],limit:1,consistency_level:'Strong'}));
           if(absent.data.length)throw new Error('KB_RETIRE_POINT_REMAINS');
           retiredPointIds+=points.length;
           cursor=points.at(-1);

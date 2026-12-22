@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261222-h5-graph-serial-browse",
-  "baseRevision": "c0c35283d0e0eacca11ec063006193348cef121d",
+  "id": "20261222-langchain-rag-retire-rate",
+  "baseRevision": "1bf955759756807bc057ed1f72f7f92d19b16420",
   "services": [
-    "h5"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
-      "mode": "none",
-      "reason": "逐条浏览仅复用已有的全景、邻接关系和资产标题数据，无存储、写入或结构变更。"
+      "mode": "separate",
+      "reason": "测试环境的独立维护命令按已登记点 ID 继续清理旧派生索引。Milvus 返回 RateLimit 时有界等待并重试，逐批强一致性确认逻辑删除。"
     }
   },
   "configuration": {
@@ -20,8 +20,8 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": false,
-    "reference": null
+    "required": true,
+    "reference": "docs/runbooks/rag-langchain-cutover.md"
   },
   "compatibility": {
     "database": true,
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "知识图谱 H5 将回声替换为翻一翻与下一条，复用既有球面、高亮、选中详情及关联抽屉，按创建时间浏览和选择一至两条真实关联。无后端、App 桥接契约或其他常驻角色变更。",
-    "steps": "核对测试环境当前成功回执 c0c35283（run 50971964247），通过 Server CI 后仅滚动 H5，核对健康状态、知识图谱 HTML 与实际 JS/CSS 资源。",
-    "recovery": "若异常先核对实际 H5 镜像、成功回执和公网资源，必要时按原发布流程提交前端修复。"
+    "impact": "本期仅修改 API 镜像内手动执行的旧索引维护脚本及维护手册。应用接口与数据结构维持既有契约。Worker、Scheduler、Admin、H5 未调用此命令。",
+    "steps": "核对 H5 独立发布的成功回执 1bf95575（run 50974055713），测试当前规则的有效索引和独立维护已验收。通过 Server CI 后滚动 API 并核对实际镜像及认证冒烟。",
+    "recovery": "查看旧构建清理状态，从尚未确认删除的点 ID 继续执行维护命令。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }
