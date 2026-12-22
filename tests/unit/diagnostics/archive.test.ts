@@ -26,6 +26,13 @@ describe('private client archive', () => {
     expect(text).toContain('命中 2 行，按行内记录次数求和 4');
     expect(text).toContain('10:00:03'); expect(text).toContain('10:05:01'); expect(text).toContain('NEW_RADIO_CODE');
   });
+  it('keeps exact full-file counts for unusual event text when model search yields no literal match', async () => {
+    const lines = Array.from({length:4500},(_,i)=> i===13 ? '10:04:12 bluetooth.disconnected' :
+      i===4132 ? '12:15:46 bluetooth.disconnected' : '12:00:00 heartbeat ok');
+    const summary = await parseLogArchive(Buffer.from(lines.join('\n')),undefined,signal,'text');
+    const {facts} = await readEvidence(summary,[['蓝牙'],['断开']],new Set(),signal);
+    expect(facts.find(f=>f.startsWith('全文相同事件文本「bluetooth.disconnected」'))).toMatch(/共 2 行，记录 2 次.*10:04:12.*12:15:46/);
+  });
   it('accepts manual plain text and JSONL logs, redacting credentials and personal fields', async () => {
     const file=zip([{name:'mobile/ble.log',data:'10:00 bluetooth disconnected\nAuthorization: Bearer fixture-private'},
       {name:'events.ndjson',data:JSON.stringify({message:'connected',password:'fixture-private',email:'me@example.com'})}]);

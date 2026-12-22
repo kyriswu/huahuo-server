@@ -1,7 +1,7 @@
 import type { LogRow, LogSummary } from './archive.js';
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
-const stop = new Set(['日志','这个','那个','什么','出现','多少','几次','最后','时间','一下','为什么','有没有','具体','原因','问题','这份']);
+const stop = new Set(['分别','是什么','次数','时候','哪些','几点','日志','这个','那个','什么','出现','多少','几次','最后','时间','一下','为什么','有没有','具体','原因','问题','这份']);
 export function literalTerms(question: string): string[][] {
   const codes = question.match(/[a-z0-9][a-z0-9_.:-]{2,}/gi) ?? [];
   if (codes.length) return codes.slice(0, 4).map(word => [word]);
@@ -18,6 +18,7 @@ export async function readEvidence(summary: LogSummary, keywords: string[][], ca
   const overview = new Map<number, string>(), context = new Map<number, string>();
   const hits: { line: number; text: string; score: number }[] = [];
   const traces = new Set<string>();
+  const kinds = new Map<string, { rows: number; count: number; first: string; last: string }>();
   const direct: { trace: string; loc: string; score: number }[] = [];
   let index = 0, matches = 0, occurrences = 0, previous = '', first = '', last = '', previousHit = false;
   for (const chunk of summary.chunks) {
@@ -39,6 +40,18 @@ export async function readEvidence(summary: LogSummary, keywords: string[][], ca
       const start = message.length > 1000 && firstTerm ? Math.max(0, lower.indexOf(firstTerm) - 140) : 0;
       const excerpt = (start ? '…' : '') + message.slice(start, start + 1000) + (message.length > start + 1000 ? '…' : '');
       const text = loc + ' ' + time + ' ' + excerpt + (count > 1 ? '（本行合并 ' + count + ' 次）' : '');
+      if (large) {
+        // Independent of the query language: preserve repeated and unusual
+        // event text as well as the evenly spaced timeline. Only strip an
+        // initial timestamp, so different codes or results remain distinct.
+        const kind = message.replace(/^(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?\s+/, '');
+        let group = kinds.get(kind);
+        if (!group && kind.length <= 500 && kinds.size < 128) {
+          group = { rows: 0, count: 0, first: text, last: text };
+          kinds.set(kind, group);
+        }
+        if (group) { group.rows++; group.count += count; group.last = text; }
+      }
       if (!large || index % stride === 0 || index === summary.count - 1) overview.set(index, text);
       if (match) {
         matches++; occurrences += count;
@@ -65,6 +78,15 @@ export async function readEvidence(summary: LogSummary, keywords: string[][], ca
   if (large && groups.length) {
     facts.push('全文字面检索 ' + JSON.stringify(groups) + '（组内任一词，组间同时匹配）：命中 ' + matches +
       ' 行，按行内记录次数求和 ' + occurrences + '。这是关键词统计，需核对与所问事件的含义。');
+  }
+  // Every retained text group is counted through EOF, even when its
+  // representative rows would otherwise fall outside the excerpt window.
+  const summaries = [...kinds.entries()].sort(([a, x], [b, y]) =>
+    Number(literals.some(term => b.toLowerCase().includes(term))) - Number(literals.some(term => a.toLowerCase().includes(term))) ||
+    x.rows - y.rows);
+  for (const [kind, group] of summaries.slice(0, 8)) {
+    facts.push('全文相同事件文本「' + kind + '」共 ' + group.rows + ' 行，记录 ' + group.count +
+      ' 次。首条 ' + group.first.slice(0, 640) + (group.rows > 1 ? '。末条 ' + group.last.slice(0, 640) : ''));
   }
   const selected = new Set<string>([...(!large ? [] : [first, last, ...hits.map(item => item.text), ...context.values()]), ...overview.values()]);
   let budget = 18_000, shown = 0;
