@@ -81,11 +81,11 @@ export function createAssetGraphView(container, {
     canvas.hidden = true;
   }
   const selection = element('selection'), fit = element('fit'), guide = element('guide');
-  const reveal = element('reveal'), echoButton = element('echo'), echoExit = element('echo-exit');
-  let exploration = null, echoAvailable = false, awayFromHome = false;
+  const reveal = element('reveal'), browseButton = element('browse'), browseExit = element('browse-exit');
+  let exploration = null, browseAvailable = false, awayFromHome = false;
   function updateFit() {
     const distant = !guide.hidden;
-    fit.hidden = exploration==='echo' || (selected!==null ? !distant : !awayFromHome || Boolean(offPageResult));
+    fit.hidden = exploration==='browse' || (selected!==null ? !distant : !awayFromHome || Boolean(offPageResult));
     fit.classList.toggle('distant',distant);
     const label = distant ? '回到选中点' : '回到全景';
     fit.setAttribute('aria-label',label);
@@ -94,12 +94,12 @@ export function createAssetGraphView(container, {
   function setExploration(mode, loading = false) {
     exploration=mode;
     reveal.setAttribute('aria-pressed',String(mode==='reveal'));
-    echoButton.classList.toggle('playing',mode==='echo');
-    echoButton.disabled=!echoAvailable || loading;
-    const label = loading ? '寻找中' : mode==='echo' ? '下一组' : '回声';
-    element('echo-label').textContent=label;
-    echoButton.setAttribute('aria-label',mode==='echo' && !loading ? '播放下一组回声' : label);
-    echoExit.hidden=mode!=='echo';
+    browseButton.classList.toggle('playing',mode==='browse');
+    browseButton.disabled=!browseAvailable || loading;
+    const label = loading ? '寻找中' : mode==='browse' ? '下一条' : '翻一翻';
+    element('browse-label').textContent=label;
+    browseButton.setAttribute('aria-label',mode==='browse' && !loading ? '浏览下一条资产' : label);
+    browseExit.hidden=mode!=='browse';
     updateFit();
   }
   const overlay = element('overlay');
@@ -139,7 +139,7 @@ export function createAssetGraphView(container, {
     const waits=new Set(wanted.map(id=>pending.get(id)).filter(Boolean));
     const keys=wanted.filter(id=>!pending.has(id));
     if(keys.length){
-      // 显影、回声和普通选点共享正在读取的元数据，避免一份资产并发请求多次。
+      // 显影、逐条浏览和普通选点共享正在读取的元数据，避免一份资产并发请求多次。
       const task=Promise.resolve().then(()=>onMetadata(keys,signal)).then(rows=>{
         if(signal.aborted||topology!==largeTopology)return false;
         const received=new Set(rows.map(node=>node.assetId));
@@ -299,10 +299,10 @@ export function createAssetGraphView(container, {
       }
     },
     exploration: setExploration,
-    exploreNotice: message => notice(message),
-    echoAvailable(value) {
-      echoAvailable=value;
-      echoButton.disabled=!value;
+    exploreNotice: (message,retry) => notice(message,retry),
+    browseAvailable(value) {
+      browseAvailable=value;
+      browseButton.disabled=!value;
     },
     homeChanged(away) {
       awayFromHome=away;
@@ -422,7 +422,7 @@ export function createAssetGraphView(container, {
     catalog.replaceChildren();
     view?.destroy();
     view = null;
-    awayFromHome=echoAvailable=false;
+    awayFromHome=browseAvailable=false;
     guide.hidden=true;
     setExploration(null);
     related.reset();
@@ -525,8 +525,10 @@ export function createAssetGraphView(container, {
         if (intro && appNavigation) stage.classList.add('arriving');
         enteredSphere = true;
         if (showingStats) showStats(true);
+        const browseId=indexes.get(restore?.camera?.browseId);
         const id=indexes.get(restore?.selectedId);
-        if(id!==undefined) {
+        if(browseId!==undefined) view.nextBrowse(browseId,restore.camera.beforeBrowse);
+        else if(id!==undefined) {
           // 首屏搜索早于全景到达。原卡片留在屏上，只补定位和可核实的总数。
           const keepCard = result && result.assetId === topology.ids[id];
           if (keepCard) rememberAsset(result);
@@ -717,12 +719,13 @@ export function createAssetGraphView(container, {
     if (selected!==null || offPageResult) select(null);
     view?.reveal?.();
   };
-  echoButton.onclick = () => {
+  browseButton.onclick = () => {
     showStats(false);
     if (selected!==null || offPageResult) select(null);
-    void view?.nextEcho?.();
+    notice();
+    view?.nextBrowse?.();
   };
-  echoExit.onclick = () => view?.closeEcho?.();
+  browseExit.onclick = () => view?.closeBrowse?.();
   element('clear').onclick = () => related.clear();
   recenter.onclick = () => view?.fit();
   focus.onclick = () => {
@@ -765,7 +768,8 @@ export function createAssetGraphView(container, {
   element('all').onclick = onOverview ?? null;
   if (!appNavigation && onBack) {
     back.onclick = () => {
-      if (selected !== null || offPageResult) select(null);
+      if (exploration==='browse') view?.closeBrowse?.();
+      else if (selected !== null || offPageResult) select(null);
       else if (center !== null) onOverview?.();
       else onBack();
     };
