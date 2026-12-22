@@ -650,7 +650,7 @@ export class ContentAssetService {
   const chatReply = input.sourceKind===assetSources.chat && (input.assetKind??'creative')==='creative';
   if (chatReply && input.sourceId?.startsWith(chatSourcePrefix)) throw new DomainError(400,'CHAT_SOURCE_INVALID');
   if (input.chatSource) {
-   if (!chatReply || input.sourceId!==undefined) throw new DomainError(400,'CHAT_SOURCE_INVALID');
+   if (!chatReply || input.sourceId!==undefined || !input.parts.raw?.trim()) throw new DomainError(400,'CHAT_SOURCE_INVALID');
    const {threadId,messageId}=input.chatSource;
    await assertScope(this.pool,scope);
    await verifyHuoxReply(this.config?.agentBaseUrl,scope,threadId,messageId);

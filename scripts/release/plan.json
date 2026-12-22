@@ -1,22 +1,24 @@
 {
   "version": 1,
-  "id": "20261222-douyin-content-detection",
-  "baseRevision": "ce40c1bd69b1f074904302d17b5d9a4392af3e78",
+  "id": "20261222-huox-chat-asset",
+  "baseRevision": "0afd54934e828617a6264d2a7d0a5dbeb077d546",
   "services": [
-    "worker"
+    "api-server"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "只改变抖音作品解析分流，沿用现有资产与转写任务存储，无迁移或回填。"
+      "reason": "复用现有 chatSource、资产正文、任务及引用；无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/modules/content-assets/service.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Worker 的 JustOneAPI 与 TikHub 共用抖音作品解析。先校验权限及作品 ID，优先完整图集，否则尝试视频。接口、队列载荷及配置保持兼容。",
-    "steps": "仅滚动 Worker，核对就绪状态、镜像及现有任务处理。",
-    "recovery": "若解析异常，核对失败任务及服务日志，基于实际成功版本提交修复并重新发布 Worker。"
+    "impact": "HuoX 回复沉淀的现有创建接口校验非空正文，正常资产创建、任务载荷和旧版请求保持兼容。",
+    "steps": "仅滚动 API，核对正常创建、聊天历史回显和资产纲要任务。",
+    "recovery": "如有异常核对请求与任务回执，按实际成功版本恢复 API，保留已有资产。 "
   },
   "smoke": "authenticated"
 }
