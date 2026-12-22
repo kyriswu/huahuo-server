@@ -11,6 +11,7 @@ export interface RegisteredLog {
   logId: string; userId: string; logDate: string; resourceId: string;
   bucket: string; version: string; size: number;
 }
+export interface LogReferenceHint { idPrefix:string; date:string }
 export interface Candidate {
   id: string; taskId: string | null; assetId: string | null; resourceId: string | null;
   at: Date; updatedAt: Date; state: string | null; errorCode: string | null;
@@ -30,6 +31,7 @@ export interface BusinessReader {
   queryMetadata?(input:MetadataQuery,scope:MetadataScope|undefined,signal:AbortSignal):Promise<string>;
   metadata?(user:string,from:number,to:number,dataset:'tasks'|'assets',signal:AbortSignal):Promise<Metadata[]>;
   registeredCopies(hint: LogIdentity, size: number, signal: AbortSignal): Promise<RegisteredLog[]>;
+  registeredByHint?(hint: LogReferenceHint, signal: AbortSignal): Promise<RegisteredLog[]>;
   tasksByTrace(userId: string, from: number, to: number, traces: string[], signal: AbortSignal): Promise<TaskFact[]>;
   registeredLog(logId: string, signal: AbortSignal): Promise<RegisteredLog | undefined>;
   candidates(userId: string, from: number, to: number, scenario: Exclude<DiagnosticScenario, 'unknown'>, signal: AbortSignal):
@@ -181,6 +183,22 @@ export class PostgresBusinessReader implements BusinessReader {
         FROM public.client_logs WHERE user_id=$1 AND log_date=$2 AND size_bytes=$3 AND expires_at>now()
         ORDER BY log_id DESC LIMIT 2`, [hint.userId, hint.logDate, size]);
       return rows.map(row => ({ ...row, size: Number(row.size) }));
+    });
+  }
+
+  registeredByHint(hint: LogReferenceHint, signal: AbortSignal) {
+    const date = Date.parse(hint.date + 'T00:00:00Z');
+    if (!/^[a-f0-9]{8}[a-f0-9-]{0,28}$/i.test(hint.idPrefix) || !/^\d{4}-\d{2}-\d{2}$/.test(hint.date) ||
+        !Number.isFinite(date) || new Date(date).toISOString().slice(0,10) !== hint.date)
+      return Promise.resolve([]);
+    return this.read(signal, async client => {
+      const { rows } = await client.query<Omit<RegisteredLog, 'size'> & { size: string }>(`
+        SELECT log_id AS "logId", user_id AS "userId", log_date::text AS "logDate", resource_id AS "resourceId",
+          storage_bucket AS bucket, object_version AS version, size_bytes AS size
+        FROM public.client_logs
+        WHERE log_date=$1 AND expires_at>now() AND (log_id::text LIKE $2 OR user_id::text LIKE $2)
+        ORDER BY log_id DESC LIMIT 2`, [hint.date, hint.idPrefix.toLowerCase()+'%']);
+      return rows.map(row=>({...row,size:Number(row.size)}));
     });
   }
 

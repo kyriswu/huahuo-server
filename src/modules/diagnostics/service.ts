@@ -107,7 +107,9 @@ export class DiagnosticService {
         if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;
       }
     }
-    delete summary.identity;
+    // A locally supplied header is only a lookup hint; byte-identical registration
+    // still controls whether this attachment itself has a trusted account scope.
+    if (registered) delete summary.identity;
     if (this.attachments) return this.attachments.log(scope,summary,registered);
     const attachmentId = randomUUID();
     this.remember(this.cacheKey(scope, 'attachment/' + attachmentId), summary, registered);

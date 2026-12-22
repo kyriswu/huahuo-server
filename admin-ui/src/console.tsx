@@ -1,4 +1,4 @@
-import { Alert, Button } from 'antd';
+import { Alert } from 'antd';
 import { version } from '../../package.json';
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEventHandler } from 'react';
 import { AiTemplatesPage } from './ai-templates';
@@ -21,6 +21,7 @@ const DiagnosticsPanel = lazy(() => import('./diagnostics/panel'));
 import { UserManagement } from './users';
 import { SystemTagsPage } from './system-tags';
 import { CollectionConfigPage } from './collection-config';
+import { DiagnosticsLauncher, readDiagnosticsDock, rememberDiagnosticsDock } from './diagnostics/launcher';
 
 const pages = {
   'client-logs': { label: '用户日志', icon: 'logs' },
@@ -220,6 +221,7 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
   const diagnostics = useAdminRead<DiagnosticConfigView>(canReadLogs ? 'diagnostics/config' : null, 0, onSessionExpired).data;
   const canDiagnose = diagnostics?.enabled === true && canReadLogs;
   const [diagnostic, setDiagnostic] = useState<{ open: boolean; revision: number; log?: ClientLogItem }>();
+  const [dock, setDock] = useState(readDiagnosticsDock);
   const launcher = useRef<HTMLButtonElement>(null);
   function openDiagnostics(log?: ClientLogItem) {
     setDiagnostic(current => log ? { open: true, revision: (current?.revision ?? 0) + 1, log } :
@@ -331,11 +333,11 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         )}
       </main>
       {canDiagnose && <>
-        {!diagnostic?.open && <Button ref={launcher} type="primary" className="diagnostics-launcher"
-          onClick={() => openDiagnostics()} icon={<Icon name="logs" />} aria-expanded={false}>排障助手</Button>}
-        {diagnostic && <Suspense fallback={<div className="diagnostics-launcher" role="status">正在打开排障助手…</div>}>
+        {!diagnostic?.open && <DiagnosticsLauncher buttonRef={launcher} position={dock} onOpen={() => openDiagnostics()}
+          onPositionChange={position => { setDock(position); rememberDiagnosticsDock(position); }} />}
+        {diagnostic && <Suspense fallback={<div className="diagnostics-loading" data-edge={dock.edge} role="status">正在打开排障助手…</div>}>
           <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log}
-            csrfToken={csrfToken} open={diagnostic.open} onClose={closeDiagnostics}
+            csrfToken={csrfToken} open={diagnostic.open} edge={dock.edge} onClose={closeDiagnostics}
             onSessionExpired={onSessionExpired} />
         </Suspense>}
       </>}

@@ -92,7 +92,23 @@ export function readDecision(raw: unknown) {
   return raw;
 }
 export function parseImage(raw: unknown) {
-  const result = Type.Object({ observation: Type.String({ minLength: 1, maxLength: 2150 }) }, strict);
+  const result = Type.Object(
+    {
+      observation: Type.String({ minLength: 1, maxLength: 2150 }),
+      logHint: Type.Optional(
+        Type.Object(
+          {
+            idPrefix: Type.String({
+              pattern: '^[a-fA-F0-9]{8}[a-fA-F0-9-]{0,28}$',
+            }),
+            date: Type.String({ pattern: '^\\d{4}-\\d{2}-\\d{2}$' }),
+          },
+          strict,
+        ),
+      ),
+    },
+    strict,
+  );
   if (!Value.Check(result, raw)) throw Error('INVALID_IMAGE_OBSERVATION');
-  return raw.observation;
+  return raw;
 }

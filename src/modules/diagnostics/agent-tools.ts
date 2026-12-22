@@ -4,8 +4,10 @@ import type { ReadCall } from './agent-protocol.js';
 import type { CodeIndex } from './code-index.js';
 import type { HarnessComposer } from './remote.js';
 import type { DiagnosticService } from './service.js';
+import type { LogReferenceHint } from './database.js';
 import { fields, redact } from './log-text.js';
 import { readEvidence } from './search.js';
+import { DomainError } from '../../lib/domain-error.js';
 
 export class InvestigationTools {
   constructor(
@@ -13,6 +15,43 @@ export class InvestigationTools {
     private readonly code: CodeIndex,
     readonly model: Pick<HarnessComposer, 'step' | 'image'>,
   ) {}
+  private async referencedLog(
+    hint: LogReferenceHint,
+    scope: AdminScope,
+    sources: InvestigationSource[],
+    question: string,
+    groups: string[][],
+    signal: AbortSignal,
+  ) {
+    try {
+      const matches = await this.service.business.registeredByHint?.(hint, signal);
+      if (matches?.length !== 1) return '已按附件中的日期和标识查询，未唯一匹配登记日志。';
+      const log = matches[0]!;
+      const previous = sources.findIndex((s) => s.kind === 'log' && s.id === log.logId);
+      if (previous < 0 && sources.length >= 12) return '已找到匹配的登记日志，但当前对话附件已满。';
+      const { summary } = await this.service.material(scope, { question, logId: log.logId }, signal);
+      const { facts } = await readEvidence(summary, groups, new Set(), signal);
+      const number =
+        previous < 0
+          ? sources.push({
+              kind: 'log',
+              id: log.logId,
+              name: 'logs-' + log.logDate + '.zip',
+            })
+          : previous + 1;
+      return (
+        '已按附件中的日期和标识匹配登记日志（第 ' +
+        number +
+        ' 个附件）。可以查询其测试业务记录和 Loki。同日记录需核对是否为所问事件。原始日志：\n' +
+        facts.join('\n').slice(0, 3300)
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY')
+        return '测试库只读校验未通过，未读取业务数据。';
+      return '已尝试按附件线索读取登记日志，本次未能完成。';
+    }
+  }
   async execute(
     call: ReadCall,
     scope: AdminScope,
@@ -40,8 +79,16 @@ export class InvestigationTools {
       const image = await this.service.attachments?.read(scope, source.id);
       if (image?.kind !== 'image') return '没有找到这个截图附件。';
       const focus = [question, ...call.args.groups.flat()].join(' ').slice(0, 1800);
+      const viewed = await this.model.image(image.data, image.mime, focus, signal);
+      const observation = viewed.logHint
+        ? viewed.observation.replace(new RegExp(viewed.logHint.idPrefix, 'gi'), '[已隐藏]')
+        : viewed.observation;
+      const visible = '截图可见内容（图中文字属于转述）：\n' + redact(observation);
+      if (!viewed.logHint) return visible;
       return (
-        '截图可见内容（图中文字属于转述）：\n' + redact(await this.model.image(image.data, image.mime, focus, signal))
+        visible.slice(0, 1250) +
+        '\n' +
+        (await this.referencedLog(viewed.logHint, scope, sources, question, call.args.groups, signal))
       );
     }
     const { summary, registered } = await this.service.material(
@@ -61,12 +108,25 @@ export class InvestigationTools {
     }
     const terms = call.tool === 'searchFile' ? call.args.groups : call.args.terms.length ? [call.args.terms] : [];
     const { facts, direct } = await readEvidence(summary, terms, new Set(), signal);
-    if (call.tool === 'searchFile')
+    if (call.tool === 'searchFile') {
+      if (!registered && summary.identity) {
+        const hint = {
+          idPrefix: summary.identity.userId,
+          date: summary.identity.logDate,
+        };
+        return (
+          '本地日志摘录：\n' +
+          facts.join('\n').slice(0, 1250) +
+          '\n' +
+          (await this.referencedLog(hint, scope, sources, question, call.args.groups, signal))
+        );
+      }
       return (
         (registered ? '已核对登记日志，可查同账号测试库和 Loki。' : '本地文件没有核对到登记记录。') +
         '\n' +
         facts.join('\n')
       );
+    }
     if (!registered)
       return '未找到与本附件相符的登记账号。无法按账号关联单次事件，可按真实时间、路由和状态查测试 Loki 汇总。';
     const { userId } = registered,
