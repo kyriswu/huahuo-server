@@ -117,7 +117,7 @@ export class ManticoreFileDocuments {
   async search(userId: string, documentIds: readonly string[], query: string, limit: number, signal?: AbortSignal) {
     if (!documentIds.length || !query.trim()) return [];
     const hits = await this.chunks({ bool: { must: [
-      { equals: { user_id: userId } }, { in: { document_id: documentIds } }, { match_phrase: { body: query } },
+      { equals: { user_id: userId } }, { in: { document_id: documentIds } }, { match: { body: { query, operator: 'and' } } },
     ] } }, userId, limit, undefined, signal);
     if (hits.some(hit => !documentIds.includes(hit.documentId))) throw invalid();
     return hits;

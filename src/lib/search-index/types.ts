@@ -18,6 +18,8 @@ export interface TextPoint {
   readonly userId: string;
   readonly workspaceId?: string;
   readonly content: string;
+  /** Optional normalized text for an application-written sparse vector. */
+  readonly sparseText?: string;
   readonly assetMetadata?: AssetIndexMetadata;
 }
 export interface KeywordPoint extends TextPoint { readonly embedding?: never; }

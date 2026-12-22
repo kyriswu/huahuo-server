@@ -18,7 +18,7 @@
 - `/api/v1/rag/query` 与 `/internal/v1/rag/query` 使用同一个 RagQueryService。
 - `/api/v1/kb/content-assets/query` 查询已发布的资产正文，支持 `keyword`、`dense` 和 `hybrid`。
 - `/api/v1/kb/documents/query` 按 `keyword` 查询文件和独立文本，结果保留 `file` 或 `text` 来源。
-- `/api/v1/content-assets/search` 复用资产查询，支持 `keyword` 和 `hybrid`。
+- `/api/v1/content-assets/search` 复用资产查询，支持 `keyword` 和 `hybrid`。受相同权限及资产筛选约束的标题命中优先返回，并按资产 ID 去重。
 - 启用 Manticore 后文件资产按关键词召回，显式 `dense` 查询不包含文件。混搜时，文件关键词排名与其他资产的排名通过 RRF 合并。文件命中必须属于当前正文版本，文件分块不发往向量或重排模型。
 - 混合索引资产在 Milvus 按账号和可选条件召回，独立文档按账号及可用工作区召回。PG 按命中 ID 批查可见分片。无图手工文章直接用原生 BM25 返回的摘录，编辑过程中也可读到旧分片。带图文章、文件及仅存 ID 的稀疏索引按需读取与分片偏移对应的原文。找不到来源或可用摘录时跳过。
 - 分片查询只召回一轮。资产列表遇到同篇文章占满候选时最多再查一轮。索引命中旧正文时，列表可以返回在 PG 查到的当前文章，沿用客户端的 `staleSource` 字段表示索引正文是否落后。重排或图片预览后沿用选中的摘录，同时复核会话和工作区访问权。业务搜索使用 Eventually，混合查询由 API 在内存中用 RRF 合并两路排名。
@@ -27,7 +27,7 @@
 ## 实现与数据边界
 
 - lib/document-processing/structure 独立生成正文 TOC 与临时章节范围；临时章节不是业务实体。
-- modules/kb/split 按索引模式保留 UTF-16 原文范围。资产新构建每段最多 800 码点、目标重叠 50 码点。独立导入的资料每段最多 2000 码点、零重叠。
+- lib/document-processing/source-spans 通过 LangChain.js 递归切片保留 UTF-16 原文范围。混合索引每段最多 800 码点、最多重叠 50 码点。独立导入资料每段最多 2000 码点、零重叠。混合索引分别构建稠密、稀疏输入，并在查询时核对当前规则的发布状态。
 - lib/rag-indexing/index 与 lib/search-index/keyword-indexing 负责已准备记录的批次写入。
 - modules/kb/profile 按业务来源固定存储目标、模型与构建快照。modules/kb/jobs、ingestion、rag/jobs、text-ingestion/jobs 负责各自授权、租约、发布和清理。
 - PostgreSQL 保存正文身份、修订、构建、范围、哈希、点ID与状态；向量写 Milvus。非文件资产正文由 PostgreSQL 保存。共享文件正文由 Manticore 保存，PG 记录摘要及版本引用。原生 BM25 文档集合另存其索引文本。

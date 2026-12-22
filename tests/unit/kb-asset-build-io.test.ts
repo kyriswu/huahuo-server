@@ -109,7 +109,7 @@ async function fixture(options: {content?:string; revisionChanged?:boolean; leas
  return {run:()=>jobs.executeBuild(build.id,attempt,'content_asset'),chunks,query,embed};
 }
 
-it('resumes a plan created by the old 500-character worker',async()=>{
+it('resumes a persisted plan with a smaller limit using the same current splitter',async()=>{
  const {run,chunks,embed}=await fixture({content:'甲'.repeat(700),legacy:true});
  expect(chunks.map(chunk=>chunk.charCount)).toEqual([500,250]);
  await run();

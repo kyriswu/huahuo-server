@@ -17,9 +17,12 @@ export async function writeKnowledgePoints(build:KbBuild, source:KbSource, index
     if(build.snapshot.mode==='hybrid'){
       const hybrid=requireIndexKind(index,'hybrid');
       const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:build.id}:undefined;
-      const records=points.map(({draft,pointId})=>({id:pointId,embeddingText:draft.embeddingText,metadata:{content:draft.content}}));
+      const records=points.map(({draft,pointId})=>({id:pointId,embeddingText:draft.embeddingText,
+        metadata:{content:draft.content,sparseText:draft.sparseText}}));
       const store:BoundVectorStoreAdapter={target:build.snapshot.target,upsert:(rows,options)=>write(hybrid.upsert(rows.map(row=>({
-        ...ownership,id:row.id,content:String(row.metadata.content),embedding:row.embedding,...(assetMetadata?{assetMetadata}:{}),
+        ...ownership,id:row.id,content:String(row.metadata.content),embedding:row.embedding,
+        ...(build.snapshot.indexLayout==='sparse-v1'?{sparseText:String(row.metadata.sparseText)}:{}),
+        ...(assetMetadata?{assetMetadata}:{}),
       })),options)),delete:async(selector,options)=>{
         if(!selector.ids)throw new Error('KB_POINT_IDS_REQUIRED');
         await index.deletePoints(selector.ids,options);

@@ -51,14 +51,15 @@ it('keeps the text source row locked for status checks without selecting its bod
 
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
 const vectorFor=(text:string)=>[1,Number.parseInt(digest(text).slice(0,12),16)];
-async function realDrafts(content:string,mode:IndexMode){
+async function realPlan(content:string,mode:IndexMode){
  const actual=await vi.importActual<typeof import('../../src/modules/kb/split.js')>('../../src/modules/kb/split.js');
- return (await actual.splitKnowledgeContent(content,mode,{tokenizer})).chunks;
+ return actual.splitKnowledgeContent(content,mode,{tokenizer});
 }
+async function realDrafts(content:string,mode:IndexMode){return (await realPlan(content,mode)).chunks;}
 
 function fixture(mode:IndexMode,options:{
  count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean;
- body?:string;drafts?:KbDraft[];legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
+ body?:string;drafts?:KbDraft[];emptyReason?:'no_model_input';legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
  snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};revision?:string;
 }={}){
  const sourceType=mode==='hybrid'?'content_asset':'text';
@@ -66,8 +67,8 @@ function fixture(mode:IndexMode,options:{
  if(options.maxRetries!==undefined)settings.rag.embeddingMaxRetries=options.maxRetries;
  const snapshot=options.snapshot??snapshotForSource(settings,sourceType,'markdown');
  const drafts:KbDraft[]=options.drafts??Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
-  coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,
-  contentHash:digest(body),inputHash:digest(body),charCount:body.length,tokenCount:body.length}));
+  coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,sparseText:body,
+  contentHash:digest(body),inputHash:mode==='hybrid'?digest(JSON.stringify([body,body])):digest(body),charCount:body.length,tokenCount:body.length}));
  const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
  const build:KbBuild={id:options.revision? 'build-'+options.revision:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
   task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:options.legacyCount??drafts.length,
@@ -158,7 +159,7 @@ function fixture(mode:IndexMode,options:{
  const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
  const index=mode==='hybrid'?{...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]}:{...common,kind:'keyword' as const};
  vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:!source.content.trim(),format:'markdown'});
- vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts});
+ vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts,emptyReason:options.emptyReason});
  const embed=vi.fn(async(texts:string[])=>texts.map(vectorFor));
  const embedding=vi.fn<(snapshot:KbSnapshot)=>EmbeddingAdapter>(()=>({model:'fixture',dimensions:2,embed}));
  const jobs=new KnowledgeIndexJobs(pool,settings,{index:()=>index,tokenizer:async()=>tokenizer,embedding});
@@ -214,20 +215,25 @@ it('resumes the persisted pending ordinal and still rejects a changed plan befor
  expect(changed.upsert).not.toHaveBeenCalled();
 });
 
-it('publishes both searchable paragraphs with exact source offsets and omits a bare URL',async()=>{
+it('publishes merged searchable paragraphs with exact source offsets and removes a bare URL from index inputs',async()=>{
  const body='正文\n\nhttps://example.org/a\n\n尾段';
  const drafts=await realDrafts(body,'hybrid');
  const f=fixture('hybrid',{body,drafts,reuse:false});
  await f.run();
- expect(f.embed.mock.calls.flatMap(([inputs])=>inputs)).toEqual(['正文\n\n','尾段']);
- expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual(['正文\n\n','尾段']);
- expect(f.stored.map(row=>row.ordinal)).toEqual([0,1]);
+ const inputs=f.embed.mock.calls.flatMap(([inputs])=>inputs);
+ expect(inputs).toHaveLength(1);
+ expect(inputs[0]).toContain('正文');
+ expect(inputs[0]).toContain('尾段');
+ expect(inputs[0]).not.toContain('https://');
+ expect(f.stored.map(row=>body.slice(row.source_start,row.source_end))).toEqual([body]);
+ expect(f.stored.map(row=>row.ordinal)).toEqual([0]);
  expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,null]);
 });
 
 it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publishes a body containing only a URL without embedding or upsert (%s)',async body=>{
  const drafts=await realDrafts(body,'hybrid');
- const f=fixture('hybrid',{body,drafts,reuse:false});
+ const {emptyReason}=await realPlan(body,'hybrid');
+ const f=fixture('hybrid',{body,drafts,reuse:false,emptyReason});
  await f.run();
  expect(f.inserts).toHaveLength(0);
  expect(f.embed).not.toHaveBeenCalled();
@@ -246,7 +252,7 @@ it.each([{legacyCount:3},{invalidOrdinal:true}])('fails a stale persisted plan b
 });
 
 it.each([false,true])('only marks a partial hybrid build retryable if every failed item can retry (%s)',async retryable=>{
- const body='正文\n\n尾段';
+ const body='# 第一节\n正文\n\n# 第二节\n尾段';
  const drafts=await realDrafts(body,'hybrid');
  if(!retryable)drafts[1]!.embeddingText=' ';
  const f=fixture('hybrid',{body,drafts,reuse:false,maxRetries:0});
@@ -281,8 +287,8 @@ it.each([false,true])('reuses four sections under new indexing settings and reti
 });
 
 async function applyDiffEdit(body:string,revision:string,points:Map<string,IndexPoint>,previous?:{build:KbBuild;pointIds:string[]}){
- const drafts=await realDrafts(body,'hybrid');
- const edit=fixture('hybrid',{body,drafts,reuse:false,revision,previous});
+ const {chunks:drafts,emptyReason}=await realPlan(body,'hybrid');
+ const edit=fixture('hybrid',{body,drafts,emptyReason,reuse:false,revision,previous});
  const misses=edit.pointIds.filter(id=>!points.has(id)).length;
  if(body.trim())await edit.run();
  else await edit.cleanup();
@@ -313,12 +319,21 @@ it.each(Array.from({length:25},(_,index)=>1200+index))('matches a fresh split th
  }
 },30_000);
 
-it.each([255,256,257,513])('embeds one changed block when reordering %i blocks across write batches',async count=>{
- const paragraphs=Array.from({length:count},(_,i)=>i===0?'a'.repeat(499):i===1?'b'.repeat(500):i===2?'c'.repeat(501):'duplicate '+i%20);
+it.each([255,256,257,513])('embeds one changed section when reordering %i explicit sections across write batches',async count=>{
+ const paragraphs=Array.from({length:count},(_,i)=>'# Sample '+i%20+'\n'+(i===0?'a'.repeat(499):i===1?'b'.repeat(500):i===2?'c'.repeat(501):'duplicate '+i%20));
  const points=new Map<string,IndexPoint>();
  // Keep the final separator stable when moving repeated paragraphs.
  const first=await applyDiffEdit(paragraphs.join('\n\n')+'\n\n','one',points);
- paragraphs[128]='changed paragraph';
+ paragraphs[128]='# Sample 8\nchanged paragraph';
  const next=await applyDiffEdit(paragraphs.reverse().join('\n\n')+'\n\n','two',points,first);
  expect(next.embedded).toBe(1);
+});
+
+it('consolidates unheaded paragraphs and recomputes only the changed combined chunks on reorder',async()=>{
+ const paragraphs=Array.from({length:255},(_,i)=>'sample paragraph '+i);
+ const points=new Map<string,IndexPoint>();
+ const first=await applyDiffEdit(paragraphs.join('\n\n')+'\n\n','one',points);
+ expect(first.pointIds.length).toBeLessThan(paragraphs.length/10);
+ const next=await applyDiffEdit(paragraphs.reverse().join('\n\n')+'\n\n','two',points,first);
+ expect(next.embedded).toBeLessThan(paragraphs.length/10);
 });

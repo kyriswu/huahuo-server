@@ -9,7 +9,8 @@ import { requireIndexKind } from '../../lib/search-index/factory.js';
 import { SearchIndexError, type HybridIndex, type KeywordIndex } from '../../lib/search-index/types.js';
 import { milvusOperationGate } from '../../integrations/search-index/milvus.js';
 import { createMilvusInspection } from '../../integrations/search-index/milvus-inspection.js';
-import { embeddingText,splitKnowledgeContent } from './split.js';
+import { splitKnowledgeContent } from './split.js';
+import { CHUNK_RULE_VERSION } from '../../lib/document-processing/source-spans.js';
 import { kbTokenizer,kbEmbedding,knowledgeIndex,type IndexFactory } from './profile.js';
 import { createBuild,persistedPlanState,sameIndexTarget,sourceContent,sourceState } from './repository.js';
 import { identifyChunks,matchesStoredChunk,type StoredChunk } from './plan.js';
@@ -152,11 +153,12 @@ export class KnowledgeIndexJobs {
    };
    try{
     if(index){
+     if(build.snapshot.rules.version!==CHUNK_RULE_VERSION)throw new KbJobError('KB_PROFILE_CHANGED',false);
      const assetMetadata=build.snapshot.assetMetadata&&source.assetMetadata?{...source.assetMetadata,buildId:id}:undefined;
      const tokenizer=mode==='hybrid'?await(this.dependencies.tokenizer?.(build.snapshot)??kbTokenizer(build.snapshot)):undefined;
-     const {chunks:drafts,structure}=await splitKnowledgeContent(source.content,mode,{format:source.format,signal,rules:build.snapshot.rules,...(tokenizer?{tokenizer}:{})});
+     const {chunks:drafts,structure,emptyReason:empty}=await splitKnowledgeContent(source.content,mode,{format:source.format,assetKind:source.assetMetadata?.assetKind,signal,rules:build.snapshot.rules,...(tokenizer?{tokenizer}:{})});
      // A zero-row build needs positive evidence from the source after model input normalization.
-     const emptyReason=!drafts.length&&sourceType==='content_asset'&&!embeddingText(source.content,[]).trim()?'no_model_input':null;
+     const emptyReason=sourceType==='content_asset'?empty??null:null;
      if(!drafts.length&&!emptyReason)throw new KbJobError('KB_PLAN_INCOMPLETE',false);
      const plan=identifyChunks(build,drafts);
      const retired=build.status==='deleted'||build.cleanup_status==='ready';

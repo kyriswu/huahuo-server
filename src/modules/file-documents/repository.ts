@@ -136,7 +136,7 @@ export async function publishParsedFileDocument(tx: pg.PoolClient, config: AppCo
     return row;
   }
 
-  const plan = await planFileContent(text);
+  const plan = await planFileContent(text,signal);
   await fileDocumentStore(config).replace(row,plan,signal);
   await verifyLease?.();
   const saved = (await tx.query<ReadyFileDocument>(`UPDATE file_documents SET
