@@ -1,3 +1,7 @@
+## 外部世界公共检索 P4
+
+API 增加 `WORLD_SAG2_MAX_HOPS`，取值 0、1、2。总开关默认关闭，启用后默认最多补搜一次。现有 P3 环境若要保持单轮调用，显式设置为 0。无需新容器、迁移或重建索引，未部署。[隔离测试和回滚](acceptance/external-world-sag2.md)
+
 ## 外部世界公共检索 P3
 
 仅 API 读取 `WORLD_SAG2_ENABLED`，默认关闭，依赖 `WORLD_SEARCH_ENABLED`。复用既有 Jev 配置。未新增容器或迁移，未部署。对照评测使用本机临时只读容器和既有测试语料。[模型调用条件与验收](acceptance/external-world-jev.md)

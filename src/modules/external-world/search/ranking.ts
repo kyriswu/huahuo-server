@@ -1,6 +1,7 @@
 import type { WorldArticle, WorldChunk } from '../../../integrations/search-index/world.js';
 import type { Platform } from '../../collection-config/plan.js';
 import type { WorldEvidence, WorldSearchItem } from './contracts.js';
+import type { Activation } from './activation.js';
 import { searchBudget } from './policy.js';
 
 export interface Candidate {
@@ -8,10 +9,11 @@ export interface Candidate {
   head: WorldArticle;
   platform: Platform;
   rank: number;
+  via?: Activation[];
 }
 
-function redundant(a: WorldChunk, b: WorldChunk) {
-  if (a.part !== b.part) return false;
+export function redundant(a: WorldChunk, b: WorldChunk) {
+  if (a.article_id !== b.article_id || a.part !== b.part) return false;
   const overlap = Math.min(a.end_utf16,b.end_utf16) - Math.max(a.start_utf16,b.start_utf16);
   return overlap >= 0.8 * Math.min(a.end_utf16-a.start_utf16,b.end_utf16-b.start_utf16);
 }
@@ -41,10 +43,12 @@ export function rerank(rows: Verified[], scores: number[]): Verified[] {
 }
 
 export function firstWorks<T extends Candidate>(rows: T[], limit: number) {
-  const ids = new Set<number>();
+  const ids = new Map<number,number>();
   return rows.filter(({hit}) => {
-    if (ids.size < limit) ids.add(hit.article_id);
-    return ids.has(hit.article_id);
+    const count = ids.get(hit.article_id) ?? 0;
+    if ((!count && ids.size>=limit) || count>=searchBudget.perArticle) return false;
+    ids.set(hit.article_id,count+1);
+    return true;
   });
 }
 

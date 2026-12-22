@@ -19,7 +19,7 @@ it('rejects coercion, unknown filters, empty tokens, invalid dates and unimpleme
   for (const patch of [{query:1},{query:' '},{query:'*|()?'},{query:'如何'},{query:'甲'.repeat(513)},
     {query:'甲\u0000'},{query:'\ud800'},{platforms:[]},{platforms:['other']},{platforms:['douyin','douyin']},
     {publishedFromMs:1,publishedBeforeMs:1},{publishedFromMs:-1},{publishedBeforeMs:2**54},
-    {limit:11},{limit:'1'},{limit:1.5},{table:'other'},{mode:'hybrid'},{strategy:'unknown'}]) {
+    {limit:11},{limit:'1'},{limit:1.5},{table:'other'},{mode:'hybrid'},{strategy:'unknown'},{maxHops:2}]) {
     expect(() => planSearch(caller,{query:'x7',...patch})).toThrow('WORLD_SEARCH_INVALID');
   }
   expect(() => planSearch({...caller,workload:''},{query:'x7'})).toThrow('FORBIDDEN');

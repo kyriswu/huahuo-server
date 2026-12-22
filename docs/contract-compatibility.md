@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P4
+
+内部 `POST /internal/v1/world/search` 请求形状保持不变。选择 `strategy=sag2` 时，服务端可返回 `scoringRounds=0..3`、`expansionRounds=0..2`、`firstHop=0..2`。新增停止原因 `no_seed`、`no_term`、`no_new_hit`、`hop_limit`、`stats_unavailable`。仅服务端设置补搜上限。引用回读及客户端 API 无变化。[停止行为与回退](acceptance/external-world-sag2.md)
+
 ## 外部世界公共检索 P3
 
 内部检索 `POST /internal/v1/world/search` 新增可选 `strategy=sag2`，默认 `direct`。首轮评分成功后可见片段级 `evidenceScore`，`scoringRounds=1`、`expansionRounds=0`。模型关闭、未获外发授权或评分失败时检查 `executedStrategy`、`status` 和 `stopReason`。授权仅由可信调用方提供。客户端 API 无变化。[验收和调用边界](acceptance/external-world-jev.md)

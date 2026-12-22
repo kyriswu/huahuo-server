@@ -31,7 +31,15 @@ it('keeps the API switch independent from ingestion and file search and requires
   expect(config.manticore).toBeUndefined();
   expect(loadConfig('worker',flags).worldSearch).toBeUndefined();
   expect(config.worldSag2Enabled).toBe(false);
-  expect(loadConfig('api-server',{...flags,WORLD_SAG2_ENABLED:'true'}).worldSag2Enabled).toBe(true);
+  expect(config.worldSag2MaxHops).toBe(0);
+  const sag2={...flags,WORLD_SAG2_ENABLED:'true'};
+  expect(loadConfig('api-server',sag2)).toMatchObject({worldSag2Enabled:true,worldSag2MaxHops:1});
+  for (const hops of [0,1,2]) {
+    expect(loadConfig('api-server',{...sag2,WORLD_SAG2_MAX_HOPS:String(hops)}).worldSag2MaxHops).toBe(hops);
+  }
+  for (const value of ['-1','3','1.5']) {
+    expect(()=>loadConfig('api-server',{...sag2,WORLD_SAG2_MAX_HOPS:value})).toThrow('WORLD_SAG2_MAX_HOPS');
+  }
   expect(()=>loadConfig('api-server',{...env,WORLD_SAG2_ENABLED:'true'})).toThrow('WORLD_SEARCH_ENABLED');
   expect(loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',MANTICORE_URL:'http://manticore:9308',
     MANTICORE_TOKEN:token}).worldSearch).toEqual(config.worldSearch);

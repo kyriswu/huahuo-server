@@ -7,6 +7,8 @@ import type { WorldCitation } from '../read.js';
 import { worldSearchBody, worldCitationBody, type WorldPrincipal } from './contracts.js';
 
 export const searchBudget = { timeoutMs: 1500, sag2Ms: 8000, reserveMs: 500, pool: 16, perArticle: 2 } as const;
+export const hopBudget = { seeds:2, terms:4, shortlist:8, questionTerms:8, protected:3, lastNew:5,
+  first:12, window:24, counts:25, concurrent:4 } as const;
 const fillers = new Set(['的','了','吗','呢','如何','什么','为什么','怎么','哪些','是否','请问','怎样']);
 const invalid = () => new DomainError(400, 'WORLD_SEARCH_INVALID');
 

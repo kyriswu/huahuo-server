@@ -38,7 +38,7 @@ export interface WorldEvidence {
   text: string;
   origin: PartInfo['origin'];
   citation: WorldCitation;
-  firstHop: 0;
+  firstHop: 0 | 1 | 2;
   evidenceScore?: number;
 }
 
@@ -56,8 +56,9 @@ export interface WorldSearchResult {
   executedStrategy: 'direct' | 'sag2';
   status: 'ok' | 'empty' | 'partial' | 'degraded';
   stopReason: 'direct' | 'no_hits' | 'window_limit' | 'index_changed' |
-    'reranked' | 'disabled' | 'budget' | 'model_unavailable';
-  scoringRounds: 0 | 1;
-  expansionRounds: 0;
+    'reranked' | 'disabled' | 'budget' | 'model_unavailable' | 'stats_unavailable' |
+    'no_seed' | 'no_term' | 'no_new_hit' | 'hop_limit';
+  scoringRounds: 0 | 1 | 2 | 3;
+  expansionRounds: 0 | 1 | 2;
   items: WorldSearchItem[];
 }

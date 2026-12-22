@@ -243,3 +243,172 @@ it('reserves time for final checks and never turns failed authorization into a f
   evaluate.mockRejectedValueOnce(new DomainError(403,'FORBIDDEN'));
   await expect(search.search(authorized,input)).rejects.toMatchObject({statusCode:403});
 });
+
+const question={query:'root7',strategy:'sag2',limit:10} as const;
+function page(...keys:number[]) {
+  return {hits:keys.map((key,i)=>({chunkId:key*100,rank:i+1,weight:100-i})),hasMore:false};
+}
+function chain(maxHops=2,body='root7 x7') {
+  const f=fixture([work(1,'入口',body),work(2,'中间','x7 z9'),work(3,'终点','z9')]);
+  f.recall.search.mockResolvedValue(page(1));
+  const {judge,log,fetchImpl}=judging(1,'typesafe');
+  const index={
+    countBody:vi.fn(async (term?:string)=>term?2:100),
+    follow:vi.fn(async (_plan:unknown,term:string)=>term==='x7'?page(1,2):page(2,3)),
+  };
+  const search=new WorldSearchService(f.reader,f.recall,log,judge,{index,maxHops});
+  return {...f,judge,log,fetchImpl,index,search};
+}
+
+it.each([0,1,2])('honors the server hop limit %i, including the R0-only rollback',async maxHops=>{
+  const {search,index,log,fetchImpl}=chain(maxHops);
+  const result=await search.search(authorized,question);
+  expect(result).toMatchObject({status:'ok',scoringRounds:maxHops+1,expansionRounds:maxHops,
+    stopReason:maxHops?'hop_limit':'reranked'});
+  expect(result.items.map(i=>i.evidence[0]!.firstHop)).toEqual([0,1,2].slice(0,maxHops+1));
+  expect(fetchImpl).toHaveBeenCalledTimes(maxHops+1);
+  expect(index.follow.mock.calls.map(call=>call[1])).toEqual(['x7','z9'].slice(0,maxHops));
+  expect(index.countBody).toHaveBeenCalledTimes([0,3,4][maxHops]!);
+  expect(log.info.mock.calls[0]![0]).toMatchObject({judgments:[1,3,6][maxHops],activated:maxHops,newCandidates:maxHops});
+  expect(JSON.stringify(log.info.mock.calls)).not.toMatch(/x7|z9|root7|入口/);
+  expect(JSON.stringify(result)).not.toMatch(/via|seedId|weight|chunkId/);
+});
+
+it('stops before counting when scores are zero or only title, question and numeric noise remain',async()=>{
+  const {search,index,fetchImpl}=chain();
+  fetchImpl.mockResolvedValueOnce(Response.json({model:'jev-1.16.0',answers:{e00:{type:'noul',noul:0}},
+    usage:{input_tokens:12,output_tokens:1}}));
+  expect((await search.search(authorized,question)).stopReason).toBe('no_seed');
+  expect(index.countBody).not.toHaveBeenCalled();
+  const other=chain(2,'root7 1234。');
+  expect((await other.search.search(authorized,question)).stopReason).toBe('no_term');
+  expect(other.index.countBody).not.toHaveBeenCalled();
+});
+
+it('does not rescore old or invisible hits, and enlarges each exhausted prefix only once',async()=>{
+  const {search,index,fetchImpl,withdraw,reader}=chain();
+  withdraw(2);
+  index.follow.mockResolvedValue({...page(1,2),hasMore:true});
+  expect(await search.search(authorized,question)).toMatchObject({status:'partial',stopReason:'window_limit',
+    scoringRounds:1,items:[{articleId:'1'}]});
+  expect(index.follow).toHaveBeenCalledTimes(2);
+  expect(reader.readChunks.mock.calls.map(c=>c[0])).toEqual([[100],[200]]);
+  expect(reader.readBlocks).toHaveBeenCalledTimes(1);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it('retains the last complete scores on statistics failures but propagates access and branch errors',async()=>{
+  const {search,index,fetchImpl}=chain();
+  const unavailable=new SearchIndexError('WORLD_STORE_UNAVAILABLE',true);
+  index.countBody.mockRejectedValueOnce(unavailable);
+  expect(await search.search(authorized,question)).toMatchObject({status:'degraded',stopReason:'stats_unavailable',
+    scoringRounds:1,expansionRounds:0,items:[{articleId:'1',evidence:[{evidenceScore:0.1}]}]});
+  expect(index.follow).not.toHaveBeenCalled();
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  index.countBody.mockRejectedValueOnce(new DomainError(403,'FORBIDDEN'));
+  await expect(search.search(authorized,question)).rejects.toMatchObject({statusCode:403});
+  index.follow.mockRejectedValueOnce(unavailable);
+  await expect(search.search(authorized,question)).rejects.toMatchObject({statusCode:503});
+});
+
+it.each([1,2])('discards the entire failed expansion R%i and reports its cost separately',async failed=>{
+  const {search,fetchImpl,log}=chain();
+  const success=fetchImpl.getMockImplementation()!;
+  for (let i=0;i<failed;i++) fetchImpl.mockImplementationOnce(success);
+  fetchImpl.mockResolvedValueOnce(Response.json({answers:{e00:{type:'noul',noul:1}}}));
+  const result=await search.search(authorized,question);
+  expect(result).toMatchObject({status:'degraded',stopReason:'model_unavailable',executedStrategy:'sag2',
+    scoringRounds:failed,expansionRounds:failed-1});
+  expect(result.items.map(i=>i.articleId)).toEqual(['1','2'].slice(0,failed));
+  expect(result.items.every(i=>i.evidence[0]!.evidenceScore===0.1)).toBe(true);
+  expect(log.warn.mock.calls[0]![0]).toMatchObject({unknownUsage:1,batches:failed+1,inputTokens:913*failed});
+});
+
+it('rechecks both historical and newly added context before model dispatch and after the final call',async()=>{
+  const f=chain();
+  f.index.follow.mockImplementationOnce(async()=>{f.withdraw(1);return page(2);});
+  expect(await f.search.search(authorized,question)).toMatchObject({stopReason:'index_changed',items:[]});
+  expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+  const g=chain();
+  const ok=g.fetchImpl.getMockImplementation()!;
+  g.fetchImpl.mockImplementationOnce(ok).mockImplementationOnce(ok).mockImplementationOnce(async(...args)=>{
+    g.withdraw(2);
+    return ok(...args);
+  });
+  const result=await g.search.search(authorized,{...question,limit:1});
+  expect(g.fetchImpl).toHaveBeenCalledTimes(3);
+  expect(result).toMatchObject({status:'partial',stopReason:'index_changed',executedStrategy:'direct',
+    scoringRounds:0,expansionRounds:0,items:[{articleId:'1'}]});
+  expect(result.items[0]!.evidence[0]).not.toHaveProperty('evidenceScore');
+});
+
+it('cancels expansion without falling back, and returns R0 on a soft model timeout',async()=>{
+  const f=chain();
+  const controller=new AbortController();
+  f.index.follow.mockImplementationOnce(async()=>{controller.abort();return page(2);});
+  await expect(f.search.search(authorized,question,controller.signal)).rejects.toMatchObject({statusCode:499});
+  expect(f.fetchImpl).toHaveBeenCalledTimes(1);
+  const g=chain();
+  g.index.follow.mockImplementationOnce(async()=>{
+    vi.spyOn(g.judge,'evaluateService').mockRejectedValueOnce(new JevError('JEV_TIMEOUT'));
+    return page(2);
+  });
+  expect(await g.search.search(authorized,question)).toMatchObject({status:'partial',stopReason:'budget',
+    scoringRounds:1,expansionRounds:0,items:[{articleId:'1'}]});
+});
+
+it('bounds three full pools, interleaves branches and shares context across provider batches',async()=>{
+  const rows=Array.from({length:56},(_,i)=>work(i+1,'title'+(i+1),'root7 term'+(i+1)));
+  const {reader,recall}=fixture(rows);
+  recall.search.mockResolvedValue(page(...Array.from({length:16},(_,i)=>i+1)));
+  const {judge,log,fetchImpl}=judging();
+  const follow=vi.fn(async (_plan:unknown,term:string)=>{
+    const first=term==='term10'?17:term==='term4'?27:term==='term1'?37:47;
+    return page(1,first,...Array.from({length:10},(_,i)=>first+i+1));
+  });
+  const search=new WorldSearchService(reader,recall,log,judge,{maxHops:2,index:{
+    countBody:async term=>term?2:100,follow,
+  }});
+  expect(await search.search(authorized,question)).toMatchObject({scoringRounds:3,expansionRounds:2});
+  expect(log.info.mock.calls[0]![0]).toMatchObject({maxHops:2,judgments:48,batches:6,newCandidates:16,newByHop:[11,5]});
+  const states=fetchImpl.mock.calls.map(([,init])=>JSON.parse(String(init?.body)).state);
+  const titles=(at:number)=>Object.values<{title:string}>({...states[at].candidates,...states[at+1].candidates})
+    .map(r=>r.title);
+  expect(titles(2).slice(0,9)).toEqual([1,2,3,10,4,17,27,18,28].map(n=>'title'+n));
+  expect(titles(4)).toHaveLength(16);
+  expect(titles(4).slice(0,5)).toEqual(titles(2).slice(0,5));
+  for (const at of [2,4]) {
+    expect(states[at].context).toHaveLength(4);
+    expect(states[at].context).toEqual(states[at+1].context);
+    expect(JSON.stringify(states[at].context)).not.toContain('e-1');
+  }
+  expect(follow).toHaveBeenCalledTimes(4);
+});
+
+it('cancels sibling frequency requests and preserves the previously judged pool',async()=>{
+  const {reader,recall,judge,index}=chain();
+  const pending:AbortSignal[]=[];
+  const search=new WorldSearchService(reader,recall,undefined,judge,{maxHops:1,index:{
+    follow:index.follow,
+    countBody:async(term,signal)=>{
+      if (!term) throw new SearchIndexError('WORLD_STORE_UNAVAILABLE',true);
+      pending.push(signal);
+      return new Promise<number>((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    },
+  }});
+  expect(await search.search(authorized,question)).toMatchObject({stopReason:'stats_unavailable',scoringRounds:1});
+  expect(pending).toHaveLength(2);
+  expect(pending.every(s=>s.aborted)).toBe(true);
+  expect(index.follow).not.toHaveBeenCalled();
+});
+
+it('lets the final round overturn protected seeds and earlier high scores',async()=>{
+  const {search,fetchImpl}=chain();
+  for (const scores of [[1],[0.98,0.04],[0,0.5,0.93]]) {
+    fetchImpl.mockResolvedValueOnce(Response.json({model:'jev-1.16.0',usage:{input_tokens:123,output_tokens:20},
+      answers:Object.fromEntries(scores.map((noul,i)=>['e0'+i,{type:'noul',noul}]))}));
+  }
+  const result=await search.search(authorized,question);
+  expect(result.items.map(item=>[item.articleId,item.evidence[0]!.evidenceScore]))
+    .toEqual([['3',0.93],['2',0.5],['1',0]]);
+});

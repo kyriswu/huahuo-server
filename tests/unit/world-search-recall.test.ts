@@ -48,3 +48,35 @@ it('never sends an unrestricted query or raw operators', async () => {
   await expect(recall.search(plan,2,AbortSignal.abort())).rejects.toThrow();
   expect(post).not.toHaveBeenCalled();
 });
+
+it('only accepts exact untruncated body frequencies for single tokens and phrases',async()=>{
+  const exact={timed_out:false,hits:{total:3,total_relation:'eq',hits:[]}};
+  const post=vi.spyOn(ManticoreClient.prototype,'post').mockResolvedValue(exact);
+  for (const term of [undefined,'x7','双目 视觉']) expect(await recall.countBody(term,signal)).toBe(3);
+  const bodies=post.mock.calls.map(call=>JSON.parse(call[1]));
+  expect(bodies.map(b=>b.query)).toEqual([{match_all:{}},{match:{body_terms:'x7'}},
+    {match_phrase:{body_terms:'双目 视觉'}}]);
+  for (const body of bodies) expect(body).toMatchObject({limit:0,options:{ranker:'none',cutoff:0}});
+  for (const response of [{...exact,timed_out:true},{...exact,warning:'warn'},{...exact,error:'invalid'},
+    ...[{total:-1},{total:0.5},{total_relation:'gte'},{hits}].map(h=>({...exact,hits:{...exact.hits,...h}}))]) {
+    post.mockResolvedValueOnce(response);
+    await expect(recall.countBody('x7',signal)).rejects.toThrow('WORLD_RECALL_RESPONSE_INVALID');
+  }
+});
+
+it('requires only the active phrase and scope, with optional original terms and peers',async()=>{
+  const post=vi.spyOn(ManticoreClient.prototype,'post').mockResolvedValue(valid);
+  await recall.follow(plan,'双目 视觉',['sensor7'],2,signal);
+  const fields='title_terms,topic_terms,body_terms';
+  expect(JSON.parse(post.mock.calls[0]![1]).query.bool).toEqual({
+    must:[{match_phrase:{[fields]:'双目 视觉'}},{in:{platform:['douyin']}},{range:{published_ms:{gte:1,lt:120}}}],
+    should:[{match:{[fields]:{query:'x7 网球',operator:'or'}}},{match:{[fields]:'sensor7'}}],
+  });
+  for (const term of ['','a  b','a b c d','@*','ab|bc','x7*']) {
+    await expect(recall.follow(plan,term,[],12,signal)).rejects.toThrow('WORLD_RECALL_INPUT_INVALID');
+    await expect(recall.countBody(term,signal)).rejects.toThrow('WORLD_RECALL_INPUT_INVALID');
+  }
+  await expect(recall.follow(plan,'ok',[],25,signal)).rejects.toThrow('WORLD_RECALL_INPUT_INVALID');
+  await expect(recall.follow(plan,'ok',['a','b','c','d'],12,signal)).rejects.toThrow('WORLD_RECALL_INPUT_INVALID');
+  expect(post).toHaveBeenCalledTimes(1);
+});

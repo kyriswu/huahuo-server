@@ -75,7 +75,7 @@ it.skipIf(!url)('gates R0 by workload and discards judgment if a work is withdra
   const query = 'evidence'+base;
   const rows = [work(base,query,'设备一'),work(base+1,query,'设备二')];
   await insert(writer,rows);
-  const config = loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',
+  const config = loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',WORLD_SAG2_MAX_HOPS:'0',
     WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
     TYPESAFE_API_KEY:'test-only',JEV_MODEL:'jev-1.16.0'});
   let allowJev = false, calls = 0;
@@ -106,6 +106,57 @@ it.skipIf(!url)('gates R0 by workload and discards judgment if a work is withdra
       items:[{articleId:String(base)}]});
     expect(changed.items[0].evidence[0]).not.toHaveProperty('evidenceScore');
     expect(calls).toBe(2);
+  } finally { await app.close(); }
+});
+
+it.skipIf(!url)('joins three works over two independent required terms with frozen scope and full rejudgment', async () => {
+  const {writer,recall,reader} = connections();
+  const base=randomInt(2**42,2**43);
+  const query='start'+base, bridge='model'+base, end='sensor'+base;
+  const works=[
+    work(base,query,query+' '+bridge),
+    work(base+1,'设备',bridge+' '+end),
+    work(base+2,'原理',end+' 成像','douyin',1300,[],'transcript'),
+    work(base+3,'范围外',bridge+' '+end,'bilibili'),
+    work(base+4,'已过期',bridge+' '+end,'douyin',1199),
+    work(base+5,'边界',end+' '+bridge,'douyin',1400),
+  ];
+  await insert(writer,works);
+  const signal=new AbortController().signal;
+  const payload={query,platforms:['douyin'],publishedFromMs:1200,publishedBeforeMs:1400,strategy:'sag2'};
+  const plan=planSearch(caller,payload);
+  expect(await recall.countBody(bridge+' '+end,signal)).toBe(3);
+  expect((await recall.follow(plan,bridge+' '+end,[],12,signal)).hits.map(h=>h.chunkId)).toEqual([(base+1)*100]);
+  const config=loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',
+    WORLD_SAG2_MAX_HOPS:'2',WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
+    TYPESAFE_API_KEY:'test-only',JEV_MODEL:'jev-1.16.0'});
+  const inputs:string[]=[];
+  const app=await buildApiServer({
+    config,dependencies:dependencies(),verifyWorldWorkload:async()=>({...caller,allowJev:true}),
+    jevFetch:async (_url,init)=>{
+      inputs.push(String(init?.body));
+      const body=JSON.parse(inputs.at(-1)!);
+      const answers=Object.fromEntries(Object.keys(body.questions).map((key,i)=>[key,
+        {type:'noul',noul:[0.3,0.5,0.9][i]}]));
+      return Response.json({model:body.model,usage:{input_tokens:200,output_tokens:18},answers});
+    },
+  });
+  try {
+    const res=await app.inject({method:'POST',url:'/internal/v1/world/search',payload});
+    expect(res.statusCode).toBe(200);
+    const result=res.json().data;
+    expect(result).toMatchObject({status:'ok',stopReason:'hop_limit',scoringRounds:3,expansionRounds:2,
+      items:[2,1,0].map(i=>({articleId:String(base+i),evidence:[{firstHop:i,rank:3-i}]}))});
+    for (const {evidence:[e]} of result.items) {
+      expect((await new WorldSearchService(reader,recall).readCitation(caller,e.citation)).text).toBe(e.text);
+    }
+    const states=inputs.map(raw=>JSON.parse(raw).state);
+    expect(states.map(s=>Object.keys(s.candidates).length)).toEqual([1,2,3]);
+    expect(states[0]).not.toHaveProperty('context');
+    expect(states[1].context).toMatchObject([{key:'e00'},{key:'e01'}]);
+    expect(states[1].context[0]).not.toHaveProperty('tentativeScore');
+    expect(states[2].context).toMatchObject([{key:'e01',tentativeScore:0.5},{key:'e00',tentativeScore:0.3}]);
+    expect(inputs.join('')).not.toMatch(/范围外|已过期|边界|articleId|sourceUrl|example.org/);
   } finally { await app.close(); }
 });
 

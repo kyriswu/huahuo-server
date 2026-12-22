@@ -10,11 +10,12 @@ import { waitForAbort } from '../../../lib/work-gate.js';
 import { WorldConflict } from '../material.js';
 import { readWorldCitation, type WorldCitation, type WorldReader } from '../read.js';
 import type { WorldPrincipal, WorldSearchInput, WorldSearchResult } from './contracts.js';
-import { recallCandidates, type SearchStats } from './lexical.js';
+import { recallCandidates } from './lexical.js';
 import { allowedPlatforms, checkCitation, planSearch, searchBudget, type WorldSearchPlan } from './policy.js';
-import { judgeEvidence, instructionVersion, type DecisionStats, type EvidenceJudge } from './decision.js';
-import { hydrate, recheckEvidence } from './evidence.js';
-import { firstWorks, groupEvidence, rerank } from './ranking.js';
+import { instructionVersion, type EvidenceJudge } from './decision.js';
+import { hydrate } from './evidence.js';
+import { firstWorks, groupEvidence } from './ranking.js';
+import { runSag2, type ExpansionPolicy, type RetrievalStats } from './sag2.js';
 
 async function bounded<T>(caller: AbortSignal | undefined, operation: (signal: AbortSignal,deadline:number) => Promise<T>,
   timeoutMs:number = searchBudget.timeoutMs) {
@@ -46,11 +47,13 @@ async function bounded<T>(caller: AbortSignal | undefined, operation: (signal: A
 
 export class WorldSearchService {
   constructor(private readonly reader: WorldReader, private readonly recall: WorldRecallPort,
-    private readonly log?: Pick<FastifyBaseLogger,'info'|'warn'>, private readonly judge?:EvidenceJudge) {}
+    private readonly log?: Pick<FastifyBaseLogger,'info'|'warn'>, private readonly judge?:EvidenceJudge,
+    private readonly expansion?: ExpansionPolicy) {}
 
   async search(principal:WorldPrincipal, input:WorldSearchInput, signal?:AbortSignal):Promise<WorldSearchResult> {
     const plan = planSearch(principal,input);
-    const stats:SearchStats & DecisionStats = {queries:0,rawIds:0,missing:0,invisible:0,stale:0,incompatible:0,
+    const stats:RetrievalStats = {queries:0,rawIds:0,missing:0,invisible:0,stale:0,incompatible:0,
+      counts:0,activationMs:0,activated:0,newCandidates:0,newByHop:[0,0],
       filtered:0,changed:0,blocks:0,batches:0,judgments:0,inputTokens:0,outputTokens:0,unknownUsage:0,decisionMs:0};
     const judge = plan.strategy==='sag2' && principal.allowJev===true ? this.judge : undefined;
     const workload = principal.workload;
@@ -58,41 +61,46 @@ export class WorldSearchService {
     const result = await bounded(signal, (abort,deadline)=>this.run(plan,workload,judge,stats,abort,deadline),
       judge?.maxQuestions ? searchBudget.sag2Ms : searchBudget.timeoutMs);
     const fields = {event:'world.search',requestedStrategy:plan.strategy,instructionVersion,
+      maxHops:judge ? this.expansion?.maxHops ?? 0 : 0,
       strategy:result.executedStrategy,status:result.status,stopReason:result.stopReason,
+      scoringRounds:result.scoringRounds,expansionRounds:result.expansionRounds,
       ...stats,items:result.items.length,durationMs:Math.round(performance.now()-start)};
-    if (stats.incompatible || stats.modelFailure) this.log?.warn(fields);
+    if (stats.incompatible || stats.modelFailure || result.stopReason==='stats_unavailable') this.log?.warn(fields);
     else this.log?.info(fields);
     return result;
   }
 
-  private async run(plan:WorldSearchPlan, workload:string, judge:EvidenceJudge|undefined, stats:SearchStats & DecisionStats,
+  private async run(plan:WorldSearchPlan, workload:string, judge:EvidenceJudge|undefined, stats:RetrievalStats,
     signal:AbortSignal, deadline:number):Promise<WorldSearchResult> {
     const {candidates,limited} = await recallCandidates(this.reader,this.recall,plan,stats,signal);
     const scoring = !!judge?.maxQuestions;
     const selected = scoring ? candidates : firstWorks(candidates,plan.limit);
     let rows = await hydrate(this.reader,selected,stats,signal);
-    let fallback: 'disabled'|'model_unavailable'|'budget'|undefined;
-    let committed = false;
+    let reason:WorldSearchResult['stopReason']=rows.length ? 'direct' : 'no_hits';
+    let scoringRounds:WorldSearchResult['scoringRounds']=0;
+    let expansionRounds:WorldSearchResult['expansionRounds']=0;
     if (plan.strategy==='sag2' && rows.length && !stats.changed) {
-      if (!judge) fallback='disabled';
-      else if (!scoring) fallback='model_unavailable';
+      if (!judge) reason='disabled';
+      else if (!scoring) reason='model_unavailable';
       else {
-        const round = await judgeEvidence(judge,workload,plan.question,rows,stats,deadline,signal);
-        rows = await recheckEvidence(this.reader,rows,stats,signal);
-        if ('fallback' in round) fallback=round.fallback;
-        else if (!stats.changed) {
-          rows = rerank(rows,round.scores);
-          committed = true;
-        }
+        const result = await runSag2({reader:this.reader,judge,workload,plan,stats,deadline,signal,
+          expansion:this.expansion},rows);
+        rows=result.rows;
+        reason=result.reason;
+        scoringRounds=result.rounds;
+        expansionRounds=result.hops;
       }
     }
     signal.throwIfAborted();
     const items = groupEvidence(firstWorks(rows,plan.limit));
-    const partial = stats.changed || stats.incompatible ? 'index_changed' : limited ? 'window_limit' : undefined;
-    return {requestedStrategy:plan.strategy,executedStrategy:committed?'sag2':'direct',
-      scoringRounds:committed?1:0,expansionRounds:0,items,
-      status:partial?'partial':fallback?'degraded':items.length?'ok':'empty',
-      stopReason:partial ?? fallback ?? (committed?'reranked':items.length?'direct':'no_hits')};
+    const degraded = ['disabled','model_unavailable','stats_unavailable'].includes(reason) ||
+      (reason==='budget' && !scoringRounds);
+    if (stats.changed || stats.incompatible) reason='index_changed';
+    else if (limited && !degraded) reason='window_limit';
+    const partial = reason==='index_changed' || reason==='window_limit' || (reason==='budget' && !!scoringRounds);
+    return {requestedStrategy:plan.strategy,executedStrategy:scoringRounds?'sag2':'direct',
+      scoringRounds,expansionRounds,items,
+      status:partial?'partial':degraded?'degraded':items.length?'ok':'empty',stopReason:reason};
   }
 
   async readCitation(principal: WorldPrincipal, input: WorldCitation, signal?: AbortSignal) {
@@ -108,6 +116,7 @@ export class WorldSearchService {
 
 export function createWorldSearch(config: AppConfig, logger: FastifyBaseLogger, jev: EvidenceJudge) {
   if (!config.worldSearch) return;
-  return new WorldSearchService(new ManticoreWorldStore(config.worldSearch),new ManticoreWorldRecall(config.worldSearch),
-    logger, config.worldSag2Enabled ? jev : undefined);
+  const index = new ManticoreWorldRecall(config.worldSearch);
+  return new WorldSearchService(new ManticoreWorldStore(config.worldSearch),index,
+    logger, config.worldSag2Enabled ? jev : undefined,{index,maxHops:config.worldSag2MaxHops ?? 0});
 }

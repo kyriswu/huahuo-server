@@ -19,5 +19,12 @@ export interface WorldRecallPort {
   }>;
 }
 
+/** Only generated, normalized one-to-three-token expressions may be used as bridges. */
+export interface WorldExpansionPort {
+  countBody(term: string | undefined, signal: AbortSignal): Promise<number>;
+  follow(plan: WorldLexicalPlan, required: string, peers: readonly string[], window: number,
+    signal: AbortSignal): ReturnType<WorldRecallPort['search']>;
+}
+
 export const worldRecallLimits = { first: 40, max: 80, terms: 24 } as const;
 export const worldToken = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}]*$/u;
