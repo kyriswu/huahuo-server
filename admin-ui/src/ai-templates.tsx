@@ -358,7 +358,7 @@ export function AiTemplatesPage({ canEditPrompt, csrfToken, onSessionExpired, on
               </div>}
             </header>
             <fieldset disabled={!!pending} className="template-editor-fields">
-              {scene === 'basic_positioning' ? <p className="template-scene-help">整份问答以 JSON 发送给模型。请使用一级标题「基础定位报告」，写出核心判断，再依次使用二级标题「你的内容适合谁听」「你可以持续讲什么」「建议从哪里讲起」「还想问你一句」。新版本只用于新提交的分析。</p> : singleTemplate ? <p className="template-scene-help">用户在资产详情发起生成时使用此提示词。每份资产最多成功生成一次。发布新版本不会更新已有洞察。提示词只支持下方系统变量，请要求模型直接输出 Markdown 正文。</p> : <div className="template-fields">
+              {scene === 'basic_positioning' ? <p className="template-scene-help">整份问答以 JSON 发送给模型。请依次使用四个二级标题「你的基础资料」「建议的目标受众」「可以持续讲什么」「第一条，可以这样讲」，每节需要正文，不加总标题或其他栏目。第一条选题首行写标题，次行写开场。新版本只用于新提交的分析。</p> : singleTemplate ? <p className="template-scene-help">用户在资产详情发起生成时使用此提示词。每份资产最多成功生成一次。发布新版本不会更新已有洞察。提示词只支持下方系统变量，请要求模型直接输出 Markdown 正文。</p> : <div className="template-fields">
                 <Field label="展示标题">
                   {id => <Input id={id} maxLength={64} value={selected?.title ?? catalog.title}
                     onChange={change => selected ? updateItem({ ...selected, title: change.target.value }) : setCatalog({ ...catalog, title: change.target.value })} />}
