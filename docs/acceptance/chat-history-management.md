@@ -38,6 +38,55 @@ Agent 在 Mastra 持久化 App 父线程的用户消息后，通过私网登记�
 
 本地隔离联调由 Flutter 聊天页实际发送两轮，Server 与 Agent 使用各自的临时 PostgreSQL 数据库，Server 同时使用隔离 Redis，模型使用本地 HTTP 替身。两轮发送后分别读取 Server 列表，均只有同一个父线程 ID，第二轮活跃时间推进。App 点开列表行，通过 Mastra 原生消息接口展示两条用户消息及两条助手回复。集成回归还验证重复登记、迟到时间、跨账号、手动标题、删除后重试和现有时间/ID 游标。
 
+## 聊天回复沉淀
+
+### App 接入
+
+核对 App 远端 [保存按钮](https://github.com/kyriswu/huahuo-ai/blob/13333cd30ea883e3a13d0d0169ad9ff56b856fa7/lib/features/chat/presentation/cd_huahuo_chat_page.dart#L461-L512) 和 [创建请求](https://github.com/kyriswu/huahuo-ai/blob/13333cd30ea883e3a13d0d0169ad9ff56b856fa7/lib/features/home/data/cd_content_asset_repository.dart#L714-L746)。原实现仅在页面内存记录保存状态。Server 部署后，App 在保存回复时将下列参数传给 `POST /api/v1/content-assets`，保留登录凭证和 `X-Idempotency-Key`，重试同一请求沿用原键。
+
+```json
+{
+  "title": "短视频选题",
+  "sourceKind": "ai_chat",
+  "assetKind": "creative",
+  "parts": { "raw": "第一期讲解如何选择拍摄机位。" },
+  "chatSource": { "threadId": "thread-001", "messageId": "reply-001" }
+}
+```
+
+- 两个 ID 均取自 HuoX，使用 1～255 个字符的非空字符串。消息 ID 取已保存的 assistant 消息的 `id`。流结束后未拿到该 ID 时先刷新历史，不能用 runId、用户消息 ID 或本地临时 ID 替代。省略 `assetKind` 时默认 creative。
+- HTTP 200 后用 `data.contentAssetId` 标记已沉淀。换幂等键重复保存仍返回同一资产，原内容不覆盖。同键改参数沿用 409 `IDEMPOTENCY_CONFLICT`。
+- 400 `CHAT_SOURCE_INVALID` 或 `BAD_REQUEST` 检查字段、类型及是否误传 `sourceId`。404 `CHAT_REPLY_NOT_FOUND` 刷新历史确认回复可见。409 `CHAT_ASSET_DELETED` 引导恢复原资产。503 `CHAT_SOURCE_UNAVAILABLE` 稍后重试。
+- 旧版请求不带 `chatSource` 仍可创建，但不按消息去重。历史数据不回填，查询无关联时返回 `not_saved`，因此历史回复仍有可能另存一次。
+
+### Agent 接入
+
+Server 在数据库事务前用受信身份调用 HuoX 的 `GET /api/memory/threads/{threadId}/messages`，参数为 `agentId=huox`、`perPage=1` 和 JSON 编码的 `include=[{"id":"reply-001","threadId":"thread-001"}]`。Agent 需保持现有鉴权，原生 `messages[]` 保留 `id`、`threadId`、`role` 和归属用户的 `resourceId`。校验仅确认回复来源，资产正文取自 App 的 `parts.raw`。
+
+Agent 读取历史时通过受信身份调用内部 `POST /internal/v1/chat/message-assets/query`。请求只传 `threadId` 和 `messageIds`，每批 1～100 个。Server 只查本地资产，不再请求 Agent。请求中重复 ID 按首次出现顺序去重。
+
+```json
+{
+  "success": true,
+  "data": {
+    "threadId": "thread-001",
+    "items": [
+      {"messageId":"reply-001","assetSave":{"status":"saved","contentAssetId":"7c5373cd-78ed-4ff4-b948-078e851da949"}},
+      {"messageId":"reply-002","assetSave":{"status":"not_saved","contentAssetId":null}}
+    ]
+  },
+  "traceId": "example-trace"
+}
+```
+
+Agent 将 `assetSave` 合入对应的 assistant 消息。App 在 `saved` 时打开已有资产，`deleted` 时按原资产 ID 引导恢复，`not_saved` 时允许沉淀。Agent 查询失败时降级为 `unknown`，App 提示刷新，避免自动创建。
+
+### 验收证据
+
+测试发布分支在 `6aa5aa57` 上验证。使用独立 PostgreSQL、Redis 和 Manticore 运行 `pnpm test:integration --ci-group=remaining`、`--ci-group=workflows`、`--ci-group=funasr`，合计 977 项通过、21 项跳过。聊天 19 项和资产 37 项全部通过，覆盖不同幂等键并发、删除恢复、来源伪造、跨账号与跨线程隔离。数据库演练基准及候选均为 0079，未执行新迁移。旧版聊天专用脚本缺少 Manticore，首次有 29 项失败，上述三个标准分组已覆盖重验。
+
+API 集成测试使用 HuoX HTTP 和 OSS 替身。另用 Agent 依赖中的 Mastra 原生处理器和隔离 PostgreSQL 验证指定较早回复、拒绝错误用户或线程、删除重试。未运行完整的 Agent 进程或 App，未调用外部模型。
+
 ## 会话摘要联调
 
 App 调用 `GET /api/v1/chat/conversations`，读取 `data.items[].summary`。有摘要时显示纯文本，旧会话和暂未生成摘要的会话返回 `null`。联调期间也应兼容旧环境省略此字段。列表读取本地会话表，按最近用户消息时间和会话 ID 分页。

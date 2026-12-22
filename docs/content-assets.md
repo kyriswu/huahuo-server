@@ -233,6 +233,12 @@ App 的 `cd_content_asset_repository.dart` 通过列表请求发送游标、类�
 
 `POST /api/v1/content-assets/search` 的 `sourceKinds` 可选，最多 20 项，使用相同的六个来源值，匹配任一值。存量记录保留原始来源，不会因新来源筛选自动归类。[来源定义](../src/contracts/asset-source.ts) · [写入测试](../tests/integration/content-assets.test.ts)
 
+## AI 回复沉淀
+
+仅 `ai_chat` 的 `creative` 资产支持 `chatSource`。Server 根据原生会话和回复 ID 计算 `chat_msg:` 加 `SHA256(JSON.stringify([threadId, messageId]))` 的小写十六进制摘要，写入现有 `content_assets.source_id`。App 不传 `sourceId`，也不要从 `sourceRef.id` 反推消息 ID。其他入口保持原有来源规则。
+
+同一用户同一回复共用 PostgreSQL 事务锁。持锁后按用户、来源、类型和标识读取现有资产，包含已删除的记录。首次创建与写入来源同事务提交。没有新增唯一索引，后续写入相同来源的入口必须复用这段逻辑。详见[保存与历史联调](acceptance/chat-history-management.md#聊天回复沉淀)。
+
 ## 资产列表来源
 
 `GET /api/v1/content-assets` 每页（包括空页）均返回 `data.assetKinds` 和 `data.sourceKinds`。前者按图片、文件、音频、链接、文字排列。后者每个来源只出现一次，`kind` 数组列出该来源支持的资产类型。选中来源时只启用数组内的类型，选中类型时只启用数组包含该类型的来源。

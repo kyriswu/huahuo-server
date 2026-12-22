@@ -35,7 +35,7 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
   verifyJevWorkload?: VerifyJevWorkload;
   worldSearch?: WorldSearchService;
   verifyWorldWorkload?: VerifyWorldWorkload;
-  assets: Pick<ContentAssetService, 'readForChat'>;
+  assets: Pick<ContentAssetService, 'readForChat' | 'queryMessageAssets'>;
   chatAttachments?: ChatAttachments;
   chatAgentTurns?: ChatAgentTurns;
   chatConversations?: Pick<ChatService, 'recordHuoxMessage'>;

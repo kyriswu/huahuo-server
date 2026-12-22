@@ -16,7 +16,9 @@ import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
 import { readRecordingProcessing } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
-import type { AssetSource, SourceFor } from '../../contracts/asset-source.js';
+import { assetSources, type AssetSource, type SourceFor } from '../../contracts/asset-source.js';
+import { chatSourceId, chatSourcePrefix, type ChatSource, type MessageAssetsQuery } from './chat-source.js';
+import { verifyHuoxReply } from '../chat/agent.js';
 import { assetKindForCreate } from './asset-source-kind.js';
 import { assetSourceReferenceKind } from '../../contracts/asset-source-kind.js';
 import type { AssetKind } from '../../contracts/asset-kind.js';
@@ -28,7 +30,7 @@ import { readAssetGraph, type GraphQuery as AssetGraphQuery } from '../asset-gra
 import { readGraphTopology, readGraphAssets } from '../asset-graph/topology.js';
 import type pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
-import { DomainError, activeSessionSql, assertScope, transaction, type TaskScope, type Scope } from '../identity/store.js';
+import { DomainError, activeSessionSql, assertScope, lock, transaction, type TaskScope, type Scope } from '../identity/store.js';
 import { enqueueIntent, event, newTaskMaxAttempts } from '../tasks/model.js';
 import type { AppConfig } from '../../config/config.js';
 import { RagQueryService } from '../rag/query-service.js';
@@ -154,7 +156,7 @@ function checkContentAssetParts(values:Record<string,string>,mode:'create'|'upda
    if(++chars>limit)throw new DomainError(400,'CONTENT_ASSET_CONTENT_TOO_LARGE');
  }
 }
-type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind:AssetSource;sourceId?:string;processingStatus?:'ready'};
+type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,string>;resourceRefs?:ContentAssetResourceRef[];assetKind?:AssetKind;sourceKind:AssetSource;sourceId?:string;chatSource?:ChatSource;processingStatus?:'ready'};
 
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
@@ -645,7 +647,47 @@ export class ContentAssetService {
 
  async createContentAsset(scope:Scope,input:CreateAssetInput,key:string){
   if(input.sourceKind===RECORDER_SOURCE_KIND)throw new DomainError(400,'CONTENT_ASSET_SOURCE_RESERVED');
+  const chatReply = input.sourceKind===assetSources.chat && (input.assetKind??'creative')==='creative';
+  if (chatReply && input.sourceId?.startsWith(chatSourcePrefix)) throw new DomainError(400,'CHAT_SOURCE_INVALID');
+  if (input.chatSource) {
+   if (!chatReply || input.sourceId!==undefined) throw new DomainError(400,'CHAT_SOURCE_INVALID');
+   const {threadId,messageId}=input.chatSource;
+   await assertScope(this.pool,scope);
+   await verifyHuoxReply(this.config?.agentBaseUrl,scope,threadId,messageId);
+   const sourceId=chatSourceId(input.chatSource);
+   return transaction(this.pool,async tx=>{
+    await assertScope(tx,scope);
+    // Serialize even different request keys, then re-read in a fresh READ COMMITTED snapshot.
+    await lock(tx,`chat-asset:${scope.userId}:${sourceId}`);
+    const {rows:[saved]}=await tx.query<ContentAssetRow>(`SELECT * FROM content_assets
+      WHERE user_id=$1 AND source_kind='ai_chat' AND asset_kind='creative' AND source_id=$2 FOR SHARE`,
+     [scope.userId,sourceId]);
+    // Check before idempotency replay so a deleted asset never appears saved.
+    if(saved?.state==='deleted')throw new DomainError(409,'CHAT_ASSET_DELETED');
+    return idempotent(tx,this.secret,scope.userId,'content-asset.create',key,input,
+     ()=>saved ? this.contentAssetDto(tx,scope,saved.content_asset_id,saved)
+      : this.createAssetInTransaction(tx,scope,{...input,sourceId}),86400,this.receiptCodec(tx,scope.userId));
+   });
+  }
   return transaction(this.pool,async tx=>{await assertScope(tx,scope);return this.createAssetInTransaction(tx,scope,input,key);});
+ }
+
+ async queryMessageAssets(scope:Scope,{threadId,messageIds}:MessageAssetsQuery){
+  const sources=[...new Set(messageIds)].map(messageId=>({messageId,sourceId:chatSourceId({threadId,messageId})}));
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);
+   const {rows}=await tx.query<{source_id:string;content_asset_id:string;state:'active'|'deleted'}>(
+    `SELECT source_id,content_asset_id,state FROM content_assets
+     WHERE user_id=$1 AND source_kind='ai_chat' AND asset_kind='creative' AND source_id=ANY($2::text[])`,
+    [scope.userId,sources.map(item=>item.sourceId)]);
+   const bySource=new Map(rows.map(row=>[row.source_id,row]));
+   return {threadId,items:sources.map(({messageId,sourceId})=>{
+    const asset=bySource.get(sourceId);
+    return {messageId,assetSave:asset
+     ? {status:asset.state==='active'?'saved':'deleted',contentAssetId:asset.content_asset_id}
+     : {status:'not_saved',contentAssetId:null}};
+   })};
+  });
  }
  private async createAssetInTransaction(tx:pg.PoolClient,scope:Scope,input:CreateAssetInput,key?:string,processingMode?:'manual'|'auto'|'video'){
   await this.lockTree(tx,scope.userId,true);
