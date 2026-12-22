@@ -92,7 +92,8 @@ export function bindGestures(canvas, view) {
     view.release?.();
     view.idle?.();
     if (event.type === 'pointerup' && !moved) {
-      const edge = node ? null : (view.hitEdge ? view.hitEdge(start.x,start.y) : hitEdge(view.layout,start.x,start.y));
+      const edge = node || view.selectEdges === false ? null :
+        (view.hitEdge ? view.hitEdge(start.x,start.y) : hitEdge(view.layout,start.x,start.y));
       tap = { node, edge };
     }
   }

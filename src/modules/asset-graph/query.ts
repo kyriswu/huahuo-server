@@ -8,7 +8,7 @@ const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/iu;
 type Node = {assetId: string; title: string; kind: string; createdAt: string};
 type Edge = {sourceId: string; targetId: string; displayPriority: DisplayPriority};
 type Neighbor = Node & {priority: DisplayPriority};
-export type GraphQuery = {focusAssetId?: string; cursor?: string};
+export type GraphQuery = {focusAssetId?: string; cursor?: string; sphere?: boolean};
 
 /** Limit graph traffic before it reaches the API database pool. */
 export function createGraphReadGate(poolMax: number) {
@@ -38,7 +38,7 @@ const eligible = graphEligibleAssetSql('a');
 // Merge the at most six outgoing choices with their reverse choices first.
 // All remaining incoming choices already have their final priority. Seek each
 // requested group independently using the reverse priority index and an ID cursor.
-function neighbors(center: string, limit: number, priorities: readonly DisplayPriority[], after?: 2 | 3) {
+function neighbors(center: string, limit: number, priorities: readonly DisplayPriority[], after?: DisplayPriority) {
   const groups = priorities.filter(priority => after === undefined || priority <= after);
   const incoming = groups.map(priority => [
     '(SELECT r.src AS id,r.display_priority AS priority FROM asset_graph_recommendations r',
@@ -68,14 +68,14 @@ const timestamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/u;
 export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: GraphQuery, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const focus = input.focusAssetId?.toLowerCase() ?? null;
-  let after = first, time: string | null = null, afterPriority: 2 | 3 = 3;
+  let after = first, time: string | null = null, afterPriority: DisplayPriority = 3;
   if (input.cursor) {
     let cursor: unknown;
     try { cursor = JSON.parse(Buffer.from(input.cursor, 'base64url').toString('utf8')); }
     catch { /* validated below */ }
     if (!Array.isArray(cursor) || cursor.length !== 4 || cursor[0] !== userId || cursor[1] !== focus
       || typeof cursor[2] !== 'string' || !uuid.test(cursor[2])
-      || (focus ? cursor[3] !== 2 && cursor[3] !== 3 : typeof cursor[3] !== 'string' || !timestamp.test(cursor[3])
+      || (focus ? cursor[3] !== 2 && cursor[3] !== 3 && !(input.sphere && cursor[3] === 1) : typeof cursor[3] !== 'string' || !timestamp.test(cursor[3])
         || !Number.isFinite(Date.parse(cursor[3])))) {
       throw new DomainError(400, 'ASSET_GRAPH_CURSOR_INVALID');
     }
@@ -83,7 +83,7 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
     if (focus) afterPriority = cursor[3];
     else time = cursor[3];
   }
-  const cursorFor = (id: string, position: string | 2 | 3) =>
+  const cursorFor = (id: string, position: string | DisplayPriority) =>
     Buffer.from(JSON.stringify([userId, focus, id, position])).toString('base64url');
   let nodes: Node[], edges: Edge[], nextCursor: string | null = null, edgesTruncated: boolean;
   let relatedAssetCount: number | undefined;
@@ -92,16 +92,16 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       'WITH center AS MATERIALIZED (SELECT ' + fields + ' FROM content_assets a',
       'WHERE a.user_id=$1 AND a.content_asset_id=$2 AND ' + eligible + '),',
       'direct AS (SELECT ' + fields + ',near.priority FROM center c',
-      'CROSS JOIN LATERAL (' + neighbors('c."assetId"', 21, [3,2], afterPriority) + ') near',
+      'CROSS JOIN LATERAL (' + neighbors('c."assetId"', 21, input.sphere ? [3,2,1] : [3,2], afterPriority) + ') near',
       'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=near.id)',
-      input.cursor ? '' : ',deep AS (SELECT ' + fields + ',near.priority FROM center c',
-      input.cursor ? '' : 'CROSS JOIN LATERAL (' + neighbors('c."assetId"', 3, [1]) + ') near',
-      input.cursor ? '' : 'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=near.id)',
+      input.cursor || input.sphere ? '' : ',deep AS (SELECT ' + fields + ',near.priority FROM center c',
+      input.cursor || input.sphere ? '' : 'CROSS JOIN LATERAL (' + neighbors('c."assetId"', 3, [1]) + ') near',
+      input.cursor || input.sphere ? '' : 'JOIN content_assets a ON a.user_id=$1 AND a.content_asset_id=near.id)',
       'SELECT (SELECT to_jsonb(c) FROM center c) AS center,',
       // 小列表直接用本页长度。只有首屏装不下时才沿正反索引计数，和首屏使用同一个可见性快照。
       input.cursor ? 'NULL AS total,' : [
-        'CASE WHEN (SELECT count(*) FROM deep)>2 OR',
-        '(SELECT count(*) FROM direct)+(SELECT count(*) FROM deep)>20 THEN (',
+        input.sphere ? 'CASE WHEN' : 'CASE WHEN (SELECT count(*) FROM deep)>2 OR',
+        input.sphere ? '(SELECT count(*) FROM direct)>20 THEN (' : '(SELECT count(*) FROM direct)+(SELECT count(*) FROM deep)>20 THEN (',
         'SELECT count(*)::int FROM (',
         'SELECT dst AS id FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2',
         'UNION SELECT src AS id FROM asset_graph_recommendations WHERE user_id=$1 AND dst=$2',
@@ -109,14 +109,14 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
         'WHERE ' + graphEligibleAssetSql('neighbor') + ') END AS total,',
       ].join(' '),
       `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r.priority DESC,r."assetId") FROM direct r),'[]'::jsonb) AS direct,`,
-      input.cursor ? "'[]'::jsonb AS deep" : `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r."assetId") FROM deep r),'[]'::jsonb) AS deep`,
+      input.cursor || input.sphere ? "'[]'::jsonb AS deep" : `coalesce((SELECT jsonb_agg(to_jsonb(r) ORDER BY r."assetId") FROM deep r),'[]'::jsonb) AS deep`,
     ].join('\n'), [userId, focus, after]);
     if (!window?.center) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
     const deep = window.deep.slice(0, 2);
     const direct = window.direct.slice(0, 20 - deep.length);
     if (window.direct.length > direct.length) {
       const last = direct.at(-1)!;
-      nextCursor = cursorFor(last.assetId, last.priority === 3 ? 3 : 2);
+      nextCursor = cursorFor(last.assetId, last.priority);
     }
     const page = [...direct, ...deep];
     if (!input.cursor) relatedAssetCount = window.total ?? page.length;
@@ -167,7 +167,7 @@ export async function readAssetGraph(tx: pg.PoolClient, userId: string, input: G
       'WITH selected AS MATERIALIZED (SELECT id FROM unnest($2::uuid[]) s(id))',
       'SELECT least(r.src,r.dst) AS "sourceId",greatest(r.src,r.dst) AS "targetId",bit_or(r.display_priority)::int AS "displayPriority"',
       'FROM selected s CROSS JOIN LATERAL (SELECT src,dst,display_priority FROM asset_graph_recommendations',
-      'WHERE user_id=$1 AND src=s.id LIMIT 6) r',
+      input.sphere ? 'WHERE user_id=$1 AND src=s.id AND dst=ANY($2::uuid[])) r' : 'WHERE user_id=$1 AND src=s.id LIMIT 6) r',
       'JOIN selected d ON d.id=r.dst GROUP BY 1,2 ORDER BY 3 DESC,1,2',
     ].join('\n'), [userId, nodes.map(n => n.assetId)]);
     const covered = new Set<string>(), primary: Edge[] = [], extra: Edge[] = [];

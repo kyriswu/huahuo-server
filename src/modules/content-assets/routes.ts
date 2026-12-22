@@ -158,13 +158,14 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   'application/octet-stream':{schema:Type.String({format:'binary'})}}},...errors}}},
   async (req,reply)=>withRequestCancellation(reply,async signal=>{
    const input=req.query as {focusAssetId?:string;cursor?:string;view?:'topology'|'assets';ids?:string;q?:string},caller=scope(req);
+   const sphere = req.headers.accept?.includes('profile="sphere"') ?? false;
    if(input.view && (input.focusAssetId!==undefined || input.cursor!==undefined))
     throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
    if(input.view==='topology'){
     if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
     return topologyReads(caller.userId,signal,async()=>{
-     const buffer=await contentAssets.assetGraphTopology(caller,signal);
-     reply.type('application/octet-stream').header('Vary','Accept-Encoding');
+     const buffer=await contentAssets.assetGraphTopology(caller,signal,sphere);
+     reply.type('application/octet-stream').header('Vary','Accept, Accept-Encoding');
      if(acceptsGzip(req.headers['accept-encoding'])&&buffer.length>=32768){
       const compressed=await compress(buffer,{level:1});
       signal.throwIfAborted();
@@ -181,7 +182,7 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
    const view=input.focusAssetId?'focus':'overview',started=performance.now();
    let outcome:GraphReadOutcome='success';
    try{
-    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,input,signal,
+    const result=await graphReads(caller.userId,signal,()=>contentAssets.assetGraph(caller,sphere ? {...input,sphere} : input,signal,
      seconds=>app.metrics?.recordGraphConnectionWait(view,seconds)));
     return success(result,req.id);
    }catch(error){

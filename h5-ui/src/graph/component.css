@@ -20,6 +20,7 @@
   user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased;
 }
+#atlas.app-navigation { -webkit-touch-callout: none; }
 #atlas *, #atlas *::before, #atlas *::after { box-sizing: border-box; }
 #atlas[hidden], #atlas [hidden] { display: none !important; }
 #atlas button, #atlas input {
@@ -120,20 +121,23 @@
 /* 放大时利用面板后方的空间，球心和触点始终相对同一个舞台定位。 */
 #atlas #stage.sphere canvas {
   height: calc(100% + var(--reserve));
-  mask-image: linear-gradient(transparent, black 20px, black calc(100% - 35px), transparent);
-  -webkit-mask-image: linear-gradient(transparent, black 20px, black calc(100% - 35px), transparent);
+}
+#atlas .sphere-fade { display: none; }
+#atlas .sphere .sphere-fade {
+  display: block; position: absolute; inset: 0 0 calc(-1 * var(--reserve)); pointer-events: none;
+  background: linear-gradient(#090a10, transparent 20px, transparent calc(100% - 35px), #090a10);
 }
 #atlas footer { height: 86px; display: grid; place-items: center; position: relative; padding-bottom: 14px; }
 #atlas .zoom-bar, #atlas #fit, #atlas #refresh {
   background: var(--glass); border-radius: 30px; box-shadow: var(--inset); color: #f6f5f3;
 }
-#atlas .zoom-bar { display: flex; width: clamp(170px, 50%, 290px); align-items: center; padding: 0 2px; }
+#atlas .zoom-bar { display: flex; width: clamp(172px, 56%, 290px); align-items: center; padding: 0 2px; }
 #atlas #zoom {
-  width: 100%; height: 44px; cursor: pointer; touch-action: none;
+  width: 100%; height: 48px; cursor: pointer; touch-action: none;
   background: linear-gradient(to right, var(--accent) var(--fill), #57575c var(--fill)) center / 100% 4px no-repeat;
 }
-#atlas #zoom::-webkit-slider-thumb { appearance: none; height: 17px; width: 17px; border-radius: 50%; background: #fffaf6; }
-#atlas #zoom::-moz-range-thumb { height: 17px; width: 17px; border: none; border-radius: 50%; background: #eee; }
+#atlas #zoom::-webkit-slider-thumb { appearance: none; height: 20px; width: 20px; border-radius: 50%; background: #fffaf6; }
+#atlas #zoom::-moz-range-thumb { height: 20px; width: 20px; border: none; border-radius: 50%; background: #eee; }
 #atlas #refresh { position: absolute; left: max(clamp(12px,6%,24px), calc(50% - 218px)); top: 14px; }
 #atlas .refresh { border: 2px solid; border-right-color: transparent; border-radius: 50%; transform: rotate(1deg); width: 16px; height: 16px; }
 #atlas .refresh::after { width: 8px; height: 8px; border: solid; border-width: 0 2px 2px 0; top: -3px; right: -2px; }
@@ -263,7 +267,7 @@
 #atlas .query { padding: 16px 12px 8px 16px; gap: 8px; }
 #atlas .query label { background: var(--raised); border-radius: var(--round); display: flex; gap: 12px; align-items: center; padding: 0 14px; flex: 1; min-width: 0; }
 #atlas .query .lens { color: var(--muted); transform: scale(.8); }
-#atlas input#query { width: 100%; height: 44px; outline: none; font-size: 16px; user-select: text; -webkit-user-select: text; }
+#atlas input#query { width: 100%; height: 44px; outline: none; font-size: 16px; user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 #atlas input#query::placeholder { color: var(--muted); }
 #atlas #cancel { color: var(--highlight); }
 @media (prefers-reduced-motion: no-preference) {
@@ -273,6 +277,8 @@
   #atlas #stats { animation: reveal-stats .18s ease-out; }
   @keyframes reveal-stats { from { opacity: 0; transform: translateY(-3px); } }
   #atlas dialog[open] { animation: raise-sheet .22s cubic-bezier(.2,.65,.25,1); }
+  /* 搜索会同时触发系统键盘的动画，移动端直接展示不透明的搜索面板。 */
+  #atlas.app-navigation #finder[open] { animation: none; }
   @keyframes raise-sheet { from { opacity: .4; transform: translateY(22px); } }
 }
 @container (min-width: 650px) {
@@ -289,6 +295,8 @@
   #atlas.local header { min-height: 44px; }
   #atlas #pull { height: 50px; }
   #atlas #related { --list-height: 38cqh; }
+  #atlas.app-navigation #finder .query { padding-block: 6px; }
+  #atlas.app-navigation #finder #matches { margin-block: 2px 4px; }
 }
 @container (orientation: portrait) and (501px <= height < 620px) {
   #atlas #stage { --reserve: 88px; }
@@ -306,3 +314,19 @@
   #atlas #all:not([hidden]) + #simulation { font-size: 0; min-width: 26px; }
   #atlas #all:not([hidden]) + #simulation::after { content: "模拟"; font-size: 10px; }
 }
+
+/* 不透明搜索面板覆盖暂停的图谱，取消时直接露出保留的画面。 */
+#atlas.app-navigation #finder[open] {
+  inset: 0; margin: 0; width: 100%; height: var(--finder-height,100%); max-height: none; border-radius: 0;
+}
+#atlas.app-navigation #finder:modal {
+  padding: var(--graph-safe-top, 0px) var(--graph-safe-right, 0px)
+    var(--graph-safe-bottom, 0px) var(--graph-safe-left, 0px);
+}
+#atlas.app-navigation #finder::backdrop { background: #090a10; }
+
+#atlas .zoom-bar button { min-width: 46px; min-height: 48px; }
+
+#atlas #related-preview { display:flex; align-items:center; gap:8px; height:44px; }
+#atlas #related-preview button { display:block; min-width:0; max-width:50%; padding:0 6px; color:var(--muted);
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; font-size:13px; }

@@ -3,19 +3,35 @@ import { focusTerrain } from './focus-art.js';
 import { paintLight } from './node-emphasis.js';
 
 // 在没有 WebGL 2 的 WebView 中只替换绘制方式。投影、深度、命中、曲线和相机仍共用。
-export function createCanvasSky(ctx) {
+export function createCanvasSky(ctx, { motion = false } = {}) {
   const doc = ctx.canvas.ownerDocument;
-  const texture = focusTerrain(doc);
-  const dot = doc.createElement('canvas');
-  dot.width = dot.height = 32;
-  const brush = dot.getContext('2d');
-  const glow = brush.createRadialGradient(16,16,0,16,16,16);
-  glow.addColorStop(0,'#fff9ee');
-  glow.addColorStop(.42,'#ffedda');
-  glow.addColorStop(.61,'#ffdfc437');
-  glow.addColorStop(1,'#ffe2bb00');
-  brush.fillStyle = glow;
-  brush.fillRect(0,0,32,32);
+  const texture = motion ? null : focusTerrain(doc);
+  function dotSprite(warm) {
+    const dot = doc.createElement('canvas');
+    dot.width = dot.height = 32;
+    const brush = dot.getContext('2d');
+    const glow = brush.createRadialGradient(16,16,0,16,16,16);
+    glow.addColorStop(0, warm ? '#fff0d9' : '#fff9ee');
+    glow.addColorStop(.42, warm ? '#f4c8ab' : '#ffedda');
+    glow.addColorStop(.61,'#ffdfc437');
+    glow.addColorStop(1,'#ffe2bb00');
+    brush.fillStyle = glow;
+    brush.fillRect(0,0,32,32);
+    return dot;
+  }
+  const dot = dotSprite(false);
+  const warmDot = motion ? dotSprite(true) : dot;
+  let backdrop;
+  const lights = [[5.4,37,.68],[2.25,10,.48],[2.7,14,.48]];
+  const lightSprites = motion ? lights.map(([core,reach,intensity]) => {
+    const image = doc.createElement('canvas');
+    const size = core+reach;
+    image.width = image.height = Math.ceil(4*size);
+    const brush = image.getContext('2d');
+    brush.scale(image.width/(2*size),image.height/(2*size));
+    paintLight(brush,size,size,core,reach,intensity);
+    return image;
+  }) : null;
 
   function surface(x,y,r,material,rotation) {
     ctx.save();
@@ -50,10 +66,19 @@ export function createCanvasSky(ctx) {
     ctx.restore();
   }
 
-  function draw(points,length,{width,centerY,radius,style,dense,focus,zoom,rotation}) {
+  function draw(points,length,{width,height,centerY,radius,style,dense,focus,zoom,rotation,count}) {
     ctx.save();
+    if (motion) {
+      ctx.fillStyle = '#090a10';
+      ctx.fillRect(0,0,width,height);
+    }
     ctx.globalAlpha = 1-.36*focus;
-    surface(width/2,centerY,radius,style.material,rotation);
+    if (motion) {
+      backdrop ??= motionBackdrop(doc,style.material,count);
+      const extent = 1.4*radius;
+      ctx.drawImage(backdrop,width/2-extent,centerY-extent,2*extent,2*extent);
+      ctx.globalCompositeOperation = 'lighter';
+    } else surface(width/2,centerY,radius,style.material,rotation);
     const near = clamp((zoom-1)/2.75,0,1);
     const sparse = style.sparse*(1-near);
     const scale = .95-.23*dense;
@@ -65,9 +90,13 @@ export function createCanvasSky(ctx) {
       const active = kind>=2 && z>0;
       const warm = kind===1 ? z>.32 : kind===-1 && z>.48;
       if (active || warm) {
-        const selected = kind===3;
+        const index = kind===3 ? 0 : active ? 1 : 2;
+        const [core,reach,intensity] = lights[index];
         ctx.globalAlpha = active ? .32+.68*focus : 1-.75*focus;
-        paintLight(ctx,x,y,selected ? 5.4 : active ? 2.25 : 2.7,selected ? 37 : active ? 10 : 14,selected ? .68 : .48);
+        if (motion) {
+          const size = core+reach;
+          ctx.drawImage(lightSprites[index],x-size,y-size,2*size,2*size);
+        } else paintLight(ctx,x,y,core,reach,intensity);
         continue;
       }
       const front = clamp((z+.19)*4,0,1);
@@ -78,11 +107,52 @@ export function createCanvasSky(ctx) {
       const brightness = .6+.5*exposure+.12*degree;
       const power = distance*(1-front)+brightness*front*(.33+.67*light);
       ctx.globalAlpha = Math.min(1,power+.14*sparse)*(1-focus*(.62+.17*near))*(1-dense*(.12+.59*limb));
+      if (motion && z<0) ctx.globalAlpha *= 1-.72*near;
       const core = .48+.59*grain*grain+.42*degree+.58*near;
-      const size = 2*scale*((1-sparse)*core+sparse*(1.05+style.largePoint+.28*front)*growth);
-      ctx.drawImage(dot,x-size,y-size,2*size,2*size);
+      const size = 2*scale*((1-sparse)*core+sparse*(1.05+style.largePoint+.28*front)*growth)*(motion ? 1-.28*focus*near : 1);
+      ctx.drawImage(grain<.45 ? warmDot : dot,x-size,y-size,2*size,2*size);
     }
     ctx.restore();
   }
   return {draw};
+}
+
+// 最低性能档预烘焙侧光及柔和暗部，移动时只缩放纹理。圆形星点仍逐帧使用真实球面投影。
+function motionBackdrop(doc, material, count) {
+  const disc = doc.createElement('canvas');
+  const size = disc.width = disc.height = 288;
+  const brush = disc.getContext('2d');
+  const image = brush.createImageData(size,size);
+  const strength = Math.min(1,.60+.40*Math.sqrt(count/900));
+  for (let y=0,i=0;y<size;y++) for (let x=0;x<size;x++,i+=4) {
+    const u = (2*(x+.5)/size-1)*1.4, v = (2*(y+.5)/size-1)*1.4;
+    const r = Math.hypot(u,v), h = 1-r;
+    const key = Math.max(0,(-.61*u-.792*v)/Math.max(.001,r));
+    const side = key*key, sun = side**16;
+    const distance = Math.abs(h);
+    const glow = Math.exp(-distance*6.6)*(.065*side+.12*sun) +
+      Math.exp(-distance*17)*(.068*side+.16*sun) + Math.exp(-distance*54)*(.072*side+.10*sun);
+    const inside = clamp(h/.012,0,1);
+    const depth = Math.sqrt(Math.max(0,1-r*r));
+    const facing = Math.max(0,-.61*u-.67*v+.43*depth);
+    const veil = Math.exp(-distance*6.8)*(.17*side+.118*sun+.009);
+    const light = strength*(glow+inside*veil)+inside*(.016+.028*facing+.035*material*facing);
+    const cool = inside*(.009+.009*depth);
+    image.data[i] = 9+255*(light+.29*cool);
+    image.data[i+1] = 10+255*(.74*light+.34*cool);
+    image.data[i+2] = 16+255*(.56*light+.52*cool);
+    image.data[i+3] = 255*clamp((1.4-r)/.16,0,1);
+  }
+  brush.putImageData(image,0,0);
+  if (material) {
+    brush.save();
+    const radius = size/2.8;
+    brush.beginPath();
+    brush.arc(size/2,size/2,radius,0,Math.PI*2);
+    brush.clip();
+    brush.globalAlpha = .62*material;
+    brush.drawImage(focusTerrain(doc),0,0,size,size);
+    brush.restore();
+  }
+  return disc;
 }

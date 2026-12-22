@@ -1,12 +1,13 @@
 const hex = Array.from({length:256},(_, i) => i.toString(16).padStart(2,'0'));
-export const topologyMaxBytes = 16 + 50_000 * 16 + 300_000 * 9;
+export const topologyMaxBytes = 16 + 50_000 * 20 + 300_000 * 9;
 
 export function decodeTopology(buffer) {
   if (buffer.byteLength < 16 || buffer.byteLength > topologyMaxBytes) throw new Error('INVALID_GRAPH');
   const header = new DataView(buffer);
-  if (header.getUint32(0, false) !== 0x48414731) throw new Error('INVALID_GRAPH');
+  const sphere = header.getUint32(0,false) === 0x48414732;
+  if (!sphere && header.getUint32(0, false) !== 0x48414731) throw new Error('INVALID_GRAPH');
   const count = header.getUint32(4,true), edges = header.getUint32(8,true);
-  const start = 16 + count * 16;
+  const start = 16 + count * (sphere ? 20 : 16);
   if (count > 50_000 || edges > 300_000 || buffer.byteLength !== start + edges * 9) throw new Error('INVALID_GRAPH');
   const bytes = new Uint8Array(buffer,16,count*16);
   const ids = new Array(count);
@@ -25,7 +26,12 @@ export function decodeTopology(buffer) {
     if (ends[i*2]>=count || ends[i*2+1]>=count || ends[i*2]===ends[i*2+1] || priorities[i]<1 || priorities[i]>3)
       throw new Error('INVALID_GRAPH');
   }
-  return {ids,ends,priorities};
+  if (!sphere) return {ids,ends,priorities};
+  const degrees = new Uint32Array(buffer,16+count*16,count);
+  const totalEdges = header.getUint32(12,true);
+  if (totalEdges < edges || degrees.some(d => d >= count) ||
+      degrees.reduce((sum,d) => sum+d,0) !== 2*totalEdges) throw new Error('INVALID_GRAPH');
+  return {ids,ends,priorities,degrees,totalEdges};
 }
 
 export function matchingPositions(ids, oldIds, xy) {

@@ -22,6 +22,7 @@ export interface AudioTranscriptRef {
   transcriptionId: string;
   segmentCount: number;
   persisted: boolean;
+  cacheStamp?: string;
 }
 
 interface AudioTranscript {
@@ -31,7 +32,8 @@ interface AudioTranscript {
 
 export async function findAudioTranscript(tx: pg.PoolClient, assetId: string, userId: string, resourceId: string, includeSegmentCount: boolean) {
   const current = (await tx.query<AudioTranscriptRef>(`
-    SELECT current.transcription_id AS "transcriptionId", current.segment_count AS "segmentCount", true AS persisted
+    SELECT current.transcription_id AS "transcriptionId", current.segment_count AS "segmentCount", true AS persisted,
+      (current.transcription_id::text || ':' || current.content_revision::text || ':' || current.xmin::text) AS "cacheStamp"
     FROM content_asset_audio_transcripts current
     JOIN content_assets asset ON asset.content_asset_id=current.content_asset_id AND asset.user_id=$2
     WHERE current.content_asset_id=$1 AND current.resource_id=$3`, [assetId, userId, resourceId])).rows[0];
@@ -103,6 +105,24 @@ export async function readAudioTranscriptDetail(tx: pg.PoolClient, ref: AudioTra
       speakerName: speakerName ?? null,
     })),
   };
+}
+
+export type AudioTranscriptDetail = Awaited<ReturnType<typeof readAudioTranscriptDetail>>;
+export type AudioTranscriptText = Awaited<ReturnType<typeof readAudioTranscriptText>>;
+export function isAudioTranscriptText(value: unknown): value is AudioTranscriptText {
+  const part = value as AudioTranscriptText | null;
+  return Boolean(part && typeof part.text === 'string' && typeof part.contentRevision === 'string'
+    && typeof part.durationSeconds === 'number' && (part.language === null || typeof part.language === 'string'));
+}
+export function isAudioTranscriptDetail(value: unknown): value is AudioTranscriptDetail {
+  const detail = value as AudioTranscriptDetail | null;
+  return Boolean(detail && isAudioTranscriptText(detail) && typeof detail.transcriptionId === 'string'
+    && Array.isArray(detail.segments) && detail.segments.every(segment => segment && typeof segment.text === 'string'
+      && typeof segment.segmentId === 'string' && Number.isInteger(segment.revision)
+      && Number.isFinite(segment.startMs) && Number.isFinite(segment.endMs)
+      && (segment.speakerId === null || typeof segment.speakerId === 'string')
+      && (segment.speakerName === null || typeof segment.speakerName === 'string')
+      && (segment.speakerNumber === null || Number.isInteger(segment.speakerNumber))));
 }
 
 export async function readAudioTranscriptText(tx: pg.PoolClient, ref: AudioTranscriptRef) {

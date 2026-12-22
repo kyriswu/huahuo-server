@@ -1,3 +1,6 @@
+import pg from 'pg';
+import { Redis } from 'ioredis';
+import { releaseCachePrefix } from '../../src/lib/cache-namespace.js';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
@@ -812,4 +815,62 @@ it('reuses filtered cursor pages across API instances and reads current task sta
     expect(hit.json().data.nextCursor).toBe(next.json().data.nextCursor);
     expect(reads).toHaveBeenCalledTimes(2);
   } finally { reads.mockRestore(); await Promise.all([first.close(),second.close()]); }
+});
+
+it('reuses saved parts and both tag reads and rejects obsolete cache entries after edits', async () => {
+  const f = await fixture(), other = await fixture();
+  const created = await contentAssets.createContentAsset(f.scope, {
+    title:'Saved detail', sourceKind:'home_upload', parts:{raw:'raw before',outline:'outline before',germination:'insight before'},
+  }, randomUUID());
+  const id=created.contentAssetId, path='/api/v1/content-assets/'+id;
+  contentAssetIds.push(id);
+  const app=await buildApiServer({config});
+  const redis=new Redis(config.redisCacheUrl);
+  const prefix=releaseCachePrefix(config)+':asset-reads:v1:'+f.scope.userId+':';
+  await app.ready();
+  const query=vi.spyOn(pg.Client.prototype,'query');
+  const count=(needle: string) => query.mock.calls.filter(([sql])=>typeof sql==='string' && sql.includes(needle)).length;
+  const get=async (url: string) => {
+    const result=await app.inject({url,headers:fixtureScopeHeaders(f.bearer)});
+    expect(result.statusCode,result.body).toBe(200);
+    return result.json().data;
+  };
+  try {
+    for (const part of ['outline','germination']) {
+      const before=count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY');
+      expect((await get(path+'/parts/'+part)).contentMarkdown).toBe((part==='outline'?'outline':'insight')+' before');
+      expect((await get(path+'/parts/'+part)).status).toBe('ready');
+      expect(count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY')).toBe(before+1);
+    }
+    const cachedTags=await get(path+'/tags');
+    const memberReads=count('SELECT t.tag_id,t.display_name,t.normalized_name,membership.source');
+    expect(await get(path+'/tags')).toEqual(cachedTags);
+    expect(count('SELECT t.tag_id,t.display_name,t.normalized_name,membership.source')).toBe(memberReads);
+    expect((await get('/api/v1/asset-tags')).items).toEqual([]);
+    const dictionaryReads=count('FROM asset_tags WHERE user_id = $1 AND normalized_name > $2');
+    expect((await get('/api/v1/asset-tags')).items).toEqual([]);
+    expect(count('FROM asset_tags WHERE user_id = $1 AND normalized_name > $2')).toBe(dictionaryReads);
+
+    expect(await redis.keys(prefix+'asset-tags:*')).toHaveLength(1);
+    expect(await redis.keys(prefix+'tag-page:*')).toHaveLength(1);
+    await contentAssets.replaceContentAssetTags(f.scope,id,['会议'],cachedTags.tagEtag,randomUUID());
+    await vi.waitFor(async () => {
+      expect(await redis.keys(prefix+'asset-tags:*')).toEqual([]);
+      expect(await redis.keys(prefix+'tag-page:*')).toEqual([]);
+    });
+    expect((await get(path+'/tags')).tags.map((item: {displayName:string})=>item.displayName)).toEqual(['会议']);
+    expect((await get('/api/v1/asset-tags')).items.map((item: {displayName:string})=>item.displayName)).toEqual(['会议']);
+
+    await contentAssets.updateContentAsset(f.scope,id,{parts:{outline:'new outline',germination:'new insight'}},created.etag,randomUUID());
+    expect((await get(path+'/parts/outline')).contentMarkdown).toBe('new outline');
+    expect((await get(path+'/parts/germination')).contentMarkdown).toBe('new insight');
+    expect((await get(path)).content.text).toBe('raw before');
+    const partReads=count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY');
+    expect((await get(path)).content.text).toBe('raw before');
+    expect(count('FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY')).toBe(partReads);
+
+    expect((await app.inject({url:path+'/parts/outline',headers:fixtureScopeHeaders(other.bearer)})).statusCode).toBe(404);
+    await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1',[f.scope.sessionId]);
+    expect((await app.inject({url:path+'/tags',headers:fixtureScopeHeaders(f.bearer)})).statusCode).toBe(401);
+  } finally { query.mockRestore(); redis.disconnect(); await app.close(); }
 });

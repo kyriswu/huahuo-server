@@ -9,6 +9,10 @@ export function parseSafeArea(value) {
   return Object.fromEntries(sides.map(side => [side, value[side]]));
 }
 
+export function parseVisibleHeight(value) {
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function messageData(action, params) {
   switch (action) {
     case 1:
@@ -27,8 +31,11 @@ function messageData(action, params) {
     case 5:
       if (params && typeof params === 'object' && !Array.isArray(params)) {
         if (Object.keys(params).length === 0) return {};
+        if (Object.keys(params).length === 1 && params.keyboardViewport === true) return { keyboardViewport: true };
         const after = parseSafeArea(params.after);
         if (Object.keys(params).length === 1 && after) return { after };
+        const visibleHeight = parseVisibleHeight(params.visibleHeight);
+        if (Object.keys(params).length === 2 && after && visibleHeight !== null) return { after, visibleHeight };
       }
       break;
     case 10:

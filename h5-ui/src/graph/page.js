@@ -12,10 +12,15 @@ export async function renderGraph() {
   let mock, initialLayout, bridge, session, navigation, ui;
   let disposed = false;
 
+  function windowVisible() {
+    if (!document.hidden) void navigation?.refreshViewport();
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
     globalThis.removeEventListener('pagehide', dispose);
+    document.removeEventListener('visibilitychange', windowVisible);
     navigation?.dispose();
     if (session) session.dispose();
     else bridge?.dispose();
@@ -63,9 +68,13 @@ export async function renderGraph() {
       for (const side of ['top', 'right', 'bottom', 'left']) {
         container.style.setProperty('--graph-host-' + side, Math.ceil(safeArea?.[side] ?? 0) + 'px');
       }
-    });
+    }, height => ui.setVisibleHeight(height));
     session = createGraphSession(api, bridge, {
       ...ui,
+      waiting(pending) {
+        ui.waiting(pending);
+        if (!pending) void navigation.refreshViewport();
+      },
       prepareOverview: page => ui.prepareOverview(chronologicalNodes(page.nodes)),
       present(page, focusAssetId, saved) {
         // 概览按时间布局，关联保留接口的稳定顺序，追加时旧下标不变。
@@ -78,6 +87,7 @@ export async function renderGraph() {
       },
     });
     globalThis.addEventListener('pagehide', dispose, { once: true });
+    document.addEventListener('visibilitychange', windowVisible);
     // 从浏览器往返缓存恢复也应重新核对当前账号。
     globalThis.addEventListener('pageshow', event => {
       if (event.persisted) location.reload();

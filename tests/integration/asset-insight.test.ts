@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { createTestTaskEngine } from '../support/task-engine.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -488,4 +489,44 @@ it('uses corrected audio text and fences another segment edit while keeping the 
   const updated = (await assets.getContentAsset(f.scope, f.id)).parts.raw!;
   expect(updated.contentMarkdown).toBe('第二次校对');
   expect(updated.partRevisionId).not.toBe(f.asset.parts.raw!.partRevisionId);
+});
+
+it('reuses finished transcript text and segments and immediately reads corrections and speaker names', async () => {
+  const f = await fixture('原始录音','',true);
+  const resourceId=randomUUID(), transcriptionId=randomUUID();
+  await transaction(root, async tx => {
+    await tx.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,status)
+      VALUES($1,$2,'card.m4a','audio/mp4',10,$3,'1','local','ready')`, [resourceId,f.scope.userId,randomUUID()]);
+    await tx.query("INSERT INTO content_asset_resource_refs(content_asset_id,resource_id,usage,ref_order) VALUES($1,$2,'original',0)",[f.id,resourceId]);
+    await persistAudioTranscript(tx,{assetId:f.id,resourceId,transcriptionId,transcript:{
+      text:'原始录音',durationSeconds:1,segments:[{startMs:0,endMs:1000,speakerId:'speaker1',text:'原始录音'}],
+    }});
+  });
+  const path='/api/v1/content-assets/'+f.id;
+  const query=vi.spyOn(pg.Client.prototype,'query');
+  const count=(needle: string) => query.mock.calls.filter(([sql])=>typeof sql==='string' && sql.includes(needle)).length;
+  const get=async (url: string) => {
+    const response=await f.get(url);
+    expect(response.statusCode,response.body).toBe(200);
+    return response.json().data;
+  };
+  try {
+    const beforeText=count("SELECT transcript->>'text' AS text");
+    expect((await get(path+'/transcription')).text).toBe('原始录音');
+    expect((await get(path+'/transcription/text')).text).toBe('原始录音');
+    expect(count("SELECT transcript->>'text' AS text")).toBe(beforeText+1);
+
+    const beforeDetail=count('SELECT transcript, content_revision::text');
+    const detail=await get(path);
+    expect(detail.content.transcription.segments[0].text).toBe('原始录音');
+    expect((await get(path)).content.transcription.segments[0].text).toBe('原始录音');
+    expect(count('SELECT transcript, content_revision::text')).toBe(beforeDetail+1);
+
+    const edit = new FunAsrTranscripts(api,config.appTokenSecret!,assets);
+    const corrected=await edit.edit(f.scope,f.id,transcriptionId+':0',{text:'校对后的内容',revision:0},randomUUID());
+    expect((await get(path+'/transcription/text')).text).toBe('校对后的内容');
+    expect((await get(path)).content.transcription.segments[0].text).toBe('校对后的内容');
+    await edit.renameSpeaker(f.scope,f.id,{scope:'speaker',speakerId:'speaker1',speakerName:'同事'},corrected.etag,randomUUID());
+    expect((await get(path)).content.transcription.segments[0].speakerName).toBe('同事');
+  } finally { query.mockRestore(); }
 });

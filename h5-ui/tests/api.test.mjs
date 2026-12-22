@@ -52,7 +52,7 @@ describe('图谱接口 · 凭证与请求', () => {
     ]);
     expect(fetch.mock.calls[0][1]).toEqual({
       method: 'GET', signal: expect.anything(), redirect: 'error', cache: 'no-store', credentials: 'omit',
-      headers: { Accept: 'application/json', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
+      headers: { Accept: 'application/json; profile="sphere"', Authorization: 'Bearer ' + ticket.jwt, clienttype: 'app',
         devicename: '%E4%B8%AD', clientversion: '1.0', timezone: 'Asia/Shanghai' },
     });
   });
@@ -74,6 +74,35 @@ describe('图谱接口 · 凭证与请求', () => {
     expect(fetch.mock.calls.map(([url]) => url.slice(-1))).toEqual(['x', 'y', 'x', 'y']);
     expect(fetch.mock.calls.map(([, opts]) => opts.headers.Authorization))
       .toEqual([ticket, ticket, renewed, renewed].map(item => 'Bearer ' + item.jwt));
+  });
+
+  it.each(['UNAUTHORIZED', 'AUTH_TOKEN_INVALID'])('打开图谱后按需取标题遇到 401 %s 时，复用一次 App 凭证更新', async code => {
+    const { load, assets, fetch, callApp } = setup();
+    await load();
+    callApp.mockResolvedValueOnce(renewed);
+    fetch.mockImplementation(async (url, options) => {
+      if (options.headers.Authorization === 'Bearer ' + ticket.jwt) {
+        return Response.json({ success: false, error: { code } }, { status: 401 });
+      }
+      const id = new URL(url, 'https://example.com').searchParams.get('ids');
+      return Response.json({ success: true, data: [id === a.assetId ? a : b] });
+    });
+    await expect(Promise.all([assets([a.assetId]), assets([b.assetId])])).resolves.toEqual([[a], [b]]);
+    expect(callApp.mock.calls).toEqual([[1], [1, { reason: 'expired' }]]);
+    const requests = fetch.mock.calls.slice(1);
+    expect(requests.map(([url]) => url)).toEqual([a, b, a, b].map(node =>
+      '/api/v1/asset-graph?view=assets&ids=' + node.assetId));
+    expect(requests.map(([, options]) => options.headers.Authorization))
+      .toEqual([ticket, ticket, renewed, renewed].map(auth => 'Bearer ' + auth.jwt));
+  });
+
+  it('网关再次拒绝更新后的凭证时停止重试', async () => {
+    const { assets, fetch, callApp } = setup();
+    callApp.mockResolvedValueOnce(ticket).mockResolvedValueOnce(renewed);
+    fetch.mockImplementation(async () => Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 }));
+    await expect(assets([a.assetId])).rejects.toThrow('AUTH_REQUIRED');
+    expect(callApp.mock.calls).toEqual([[1], [1, { reason: 'expired' }]]);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it.each(['same', 'failed', 'twice'])('刷新凭证无效或重试仍过期时停止，清除旧登录信息 %s', async mode => {

@@ -68,7 +68,7 @@ describe('H5 与 App 消息通道 v1', () => {
     [2, [null, [], '', 0, { assetId }, { visible: false }]],
     [3, [undefined, null, {}, { visible: 'true' }, { visible: 'false' }, { visible: 0 }, { visible: 1 }]],
     [4, [undefined, null, {}, { title: '' }, { title: '  \t ' }, { title: 1 }]],
-    [5, [null, [], { after: null }, { after: { top: 47, bottom: 34 } }]],
+    [5, [null, [], { after: null }, { after: { top: 47, bottom: 34 } }, { keyboardViewport: false }, { visibleHeight: 300 }, { keyboardViewport: true, visibleHeight: 300 }]],
     [10, [undefined, null, {}, { assetId: 1 }, { assetId: '' }, { assetId: 'ABCDEF00-0000-4000-8000-000000000002' }]],
   ])('动作 %i 拒绝无效参数，不发送消息', async (action, inputs) => {
     const { requests, callApp } = setup();
@@ -80,6 +80,23 @@ describe('H5 与 App 消息通道 v1', () => {
     const { requests, callApp } = setup();
     await expect(callApp(6)).rejects.toThrow('UNSUPPORTED_ACTION');
     expect(requests).toHaveLength(0);
+  });
+
+  it('键盘可见高度与安全区共用原有动作，等待值变化沿用长轮询超时', async () => {
+    vi.useFakeTimers();
+    const { requests, callApp, receive, dispose } = setup();
+    const enable = callApp(5, { keyboardViewport: true });
+    expect(requests[0].data).toEqual({ keyboardViewport: true });
+    receive({ ...requests[0], ok: true, data: { keyboardViewport: true, visibleHeight: 844 } });
+    await expect(enable).resolves.toMatchObject({ visibleHeight: 844 });
+    const after = { left: 0, right: 0, top: 47, bottom: 34 };
+    await expect(callApp(5, { after, visibleHeight: -1 })).rejects.toThrow('INVALID_PARAMS');
+    const watch = callApp(5, { after, visibleHeight: 540 });
+    expect(requests[1].data).toEqual({ after, visibleHeight: 540 });
+    vi.advanceTimersByTime(15000);
+    receive({ ...requests[1], ok: true, data: { safeArea: after, visibleHeight: 844 } });
+    await expect(watch).resolves.toMatchObject({ visibleHeight: 844 });
+    dispose();
   });
 
   it.each([

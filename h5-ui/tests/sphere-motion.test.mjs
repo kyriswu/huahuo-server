@@ -1,11 +1,19 @@
 import { expect, it, vi } from 'vitest';
 import { identity, matrix, rotate, surface, turn } from '../src/graph/sphere.js';
-import { entrance, flightProgress, flyTo, focusScale, returnFlight } from '../src/graph/sphere-motion.js';
+import { entrance, enlarge, flightProgress, flyTo, focusScale, returnFlight, isSlowMotionFrame } from '../src/graph/sphere-motion.js';
 import { createLights } from '../src/graph/sphere-lights.js';
 
 const home = { orientation:identity, scale:1, weight:0 };
 const front = [0,0,1];
 const facing = (motion, t, point = front) => rotate(point,matrix(motion.at(t).orientation))[2];
+
+it('does not reduce quality for slow finger updates and allows more time at the lowest pixel density', () => {
+  expect(isSlowMotionFrame(85,8,2)).toBe(false);
+  expect(isSlowMotionFrame(33,27,2)).toBe(true);
+  expect(isSlowMotionFrame(33,27,1)).toBe(false);
+  expect(isSlowMotionFrame(48,40,1)).toBe(true);
+  expect(isSlowMotionFrame(300,300,1)).toBe(false);
+});
 
 it('keeps normal timing and bounds both the first step and recovery after a stalled frame', () => {
   const flight = {duration:1000};
@@ -32,7 +40,7 @@ it('settles on the existing view after a small tilted turn without changing the 
 it('turns the antipode forward before the close-up and eases out of the previous dimming', () => {
   const back = [0,0,-1];
   const motion = flyTo({...home,scale:3,weight:1},back,()=>2);
-  expect(motion.duration).toBeCloseTo(1830+.21*920);
+  expect(motion.duration).toBeCloseTo(1250+.21*650);
   expect(motion.at(0).fade).toBe(1);
   expect(motion.at(.21).fade).toBe(0);
   expect(motion.at(.21).scale).toBeCloseTo(1.04);
@@ -46,12 +54,23 @@ it('turns the antipode forward before the close-up and eases out of the previous
 
 it('starts pushing early for a near target, and keeps the user zoom when recentering', () => {
   const motion = flyTo(home,front,()=>2.64);
-  expect(motion.duration).toBe(940);
+  expect(motion.duration).toBe(650);
   expect(motion.at(.2).scale).toBeGreaterThan(1);
   const target = {...home,scale:4,weight:1};
   const recenter = flyTo(target,front,()=>target.scale,true);
   expect(recenter.at(.5).weight).toBe(1);
   expect(recenter.end).toEqual(target);
+});
+
+it('quickly enlarges a dense region while preserving the selected weight and smooth endpoints', () => {
+  const start = {...home,weight:1};
+  const motion = enlarge(start,[.6,0,.8],3.5);
+  expect(motion.duration).toBe(360);
+  expect(motion.at(0)).toEqual(start);
+  expect(motion.at(.5).scale).toBe(2.25);
+  expect(motion.at(1).weight).toBe(1);
+  expect(motion.end.scale).toBe(3.5);
+  expect(facing(motion,1,[.6,0,.8])).toBeCloseTo(1);
 });
 
 it('fits the same projected shell as drawing and allows for the toolbar, sides and detail card', () => {
@@ -81,6 +100,7 @@ it('breathes at existing warm and ordinary points, then only at the selected poi
     const peaks = new Map(), samples = [];
     const ctx = {
       createRadialGradient:()=>({addColorStop(){}}),fillRect(){},clearRect(){},setTransform(){},
+      beginPath(){},moveTo(){},lineTo:vi.fn(),stroke(){},
       drawImage(_,x,y,w) {
         const center = x+w/2;
         peaks.set(center,Math.max(peaks.get(center)??0,this.globalAlpha));
@@ -97,6 +117,7 @@ it('breathes at existing warm and ordinary points, then only at the selected poi
     expect(neighbors).toHaveBeenCalledTimes(2);
     expect(peaks.get(40)).toBeCloseTo(.50*1.6,3);
     expect(peaks.get(360)).toBeLessThan(peaks.get(40));
+    expect(ctx.lineTo).toHaveBeenCalledWith(50,100);
     expect(peaks.get(50)).toBeCloseTo(.26*1.6,3);
     expect(peaks.get(140)).toBeCloseTo(.28*1.6,3);
     expect(samples[0].center).toBe(200);

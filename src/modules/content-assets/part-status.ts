@@ -84,6 +84,7 @@ async function prerequisite(tx: pg.PoolClient, userId: string, asset: OutlineAss
 
 export async function readOutlineStatus(tx: pg.PoolClient, userId: string, asset: OutlineAsset, hasText: boolean) {
   const id = asset.content_asset_id;
+  if (hasText && !asset.selected_outline_run_id) return status('ready');
   const { rows: [raw] } = await tx.query<{part_revision_id:string}>(
     "SELECT part_revision_id FROM content_asset_parts WHERE content_asset_id=$1 AND part='raw'", [id]);
   const revision = raw?.part_revision_id;
