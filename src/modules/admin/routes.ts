@@ -28,7 +28,6 @@ import type { LinkProviderStatus } from '../../integrations/link-resolution/stat
 import { candidates, providerKey, providerNames, sourceIds, sources } from '../../integrations/link-resolution/catalog.js';
 import type {RuntimeSettings} from '../runtime-settings/service.js';
 import type {Category,Values} from '../runtime-settings/registry.js';
-import type {AdminDocumentTrials} from './document-trials.js';
 import type {ProcessingNodeJobs} from '../processing-nodes/jobs.js';
 import type { ComputeStatusCache } from '../processing-nodes/compute-status.js';
 import {streamState} from '../../lib/state-stream.js';
@@ -52,7 +51,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;trials:AdminDocumentTrials;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -241,25 +240,6 @@ export function registerAdminRoutes(
    try{const stopMachine=await configuration.nodes.watchStatus(nodeId,wake);return ()=>{stopMachine();stopTask();};}catch(error){stopTask();throw error;}
   },()=>false,{kind:'node_status'});
  });
- const trials=configuration.trials;
- const trialAuth=async(req:FastifyRequest)=>{await auth(req);await trials.authorize(scope(req));};
- const trialErrors={...errors,503:ErrorSchema};
- const trialResponse={200:Envelope(Type.Unknown()),202:Envelope(Type.Unknown()),...trialErrors};
- app.get('/admin/api/v1/document-trials/capabilities',{preHandler:trialAuth,schema:{response:trialResponse}},async req=>success(await trials.capabilities(),req.id));
- app.post('/admin/api/v1/document-trials',{preHandler:[trialAuth,csrf],schema:{body:Type.Object({fileUrl:Text(8192)},Strict),response:trialResponse}},async(req,reply)=>{reply.code(202);return success(await trials.start(scope(req),{url:(req.body as {fileUrl:string}).fileUrl}),req.id);});
- const trialParams=Type.Object({trialId:Id},Strict);
- app.get('/admin/api/v1/document-trials/:trialId',{preHandler:trialAuth,schema:{params:trialParams,response:trialResponse}},async req=>success(trials.status(scope(req),(req.params as {trialId:string}).trialId),req.id));
- app.get('/admin/api/v1/document-trials/:trialId/events',{preHandler:trialAuth,schema:{params:trialParams}},async(req,reply)=>{
-  const id=(req.params as {trialId:string}).trialId;
-  await streamState(reply,async()=>{
-   if (req.adminScope?.feishuSubject) await trialAuth(req);
-   return trials.status(scope(req),id);
-  },changed=>trials.watch(scope(req),id,changed),s=>s.state!=='running',{
-   kind:'document_trial',terminalOutcome:s=>s.state==='failed'?'error':s.state==='cancelled'?'cancelled':'completed',
-  });
- });
- app.get('/admin/api/v1/document-trials/:trialId/result',{preHandler:trialAuth,schema:{params:trialParams,response:trialResponse}},async req=>success(trials.result(scope(req),(req.params as {trialId:string}).trialId),req.id));
- app.delete('/admin/api/v1/document-trials/:trialId',{preHandler:[trialAuth,csrf],schema:{params:trialParams,response:trialResponse}},async req=>success(trials.cancel(scope(req),(req.params as {trialId:string}).trialId),req.id));
  // Unimplemented admin operations fail closed, including App JWT/Bearer attempts.
  app.all('/admin/*',{preHandler:auth},async()=>{throw new DomainError(404,'NOT_FOUND');});
 }

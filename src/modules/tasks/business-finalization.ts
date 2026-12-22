@@ -2,7 +2,6 @@ import { publishAssetTaskChange } from '../content-assets/notifications.js';
 import { cancelLinkTranscriptionChildrenTx } from '../content-assets/link-task-continuation.js';
 import { recordFunAsrTerminalTx } from '../funasr/task-continuation.js';
 import { wakeAgentRepliesTx } from '../chat/agent-turn-continuation.js';
-import { chatAttachmentKind } from '../chat/model.js';
 import { enrollmentKind } from '../voiceprint/model.js';
 import { fileDocumentParseKind, funAsrTaskKind, isFunAsrTask, linkExtractionKind, videoPreparationKind } from './model.js';
 import { finalizeTaskTx } from './lifecycle.js';
@@ -13,7 +12,7 @@ const failureEffects = new Map([
   [linkExtractionKind,cancelLinkTranscriptionChildrenTx],
   [videoPreparationKind,failVideoPreparationTx],
 ]);
-const attachmentKinds = new Set([fileDocumentParseKind,chatAttachmentKind,funAsrTaskKind]);
+const attachmentKinds = new Set([fileDocumentParseKind,funAsrTaskKind]);
 
 // Only the existing business entrypoints opt into these effects. Each effect
 // uses the same transaction as the transition and reservation release.

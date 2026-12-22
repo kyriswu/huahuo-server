@@ -28,7 +28,7 @@ const apiConfig = loadTestConfig('api-server',{...process.env,...testJwtEnv,APP_
 const workerConfig = loadTestConfig('worker',{...process.env,APP_ENV:'test',DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL});
 const root=poolFor(migrator),api=poolFor(apiConfig),worker=poolFor(workerConfig);
 const workerAssets = new ContentAssetService(worker,'',apiConfig);
-const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!);
+const apiAssets = new ContentAssetService(api,apiConfig.appTokenSecret!,apiConfig);
 const recorderFixtures:string[]=[];
 const recorderAcsAllocations:string[]=[];
 const fixedAllocations = new FunAsrAllocations(worker, new FixedFunAsrCompute('http://127.0.0.1:1'), 'fixed', 0);

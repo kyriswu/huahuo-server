@@ -15,7 +15,7 @@ const denseTypes = new Set([DataType.FloatVector, DataType.Float16Vector, DataTy
 /** Explicit one-off operation for an empty derived content asset index, never startup or
  * deployment automation. No record exports, SQL mutations or database drops. */
 export async function rebuildContentAssetVectors({ config, client, pool, createIndex, expectedId, discard = false }) {
-  if (!['development', 'test'].includes(config.appEnv) || config.kb.contentAssetCollection === config.kb.documentCollection) fail('CONTENT_ASSET_REBUILD_TARGET_DENIED');
+  if (!['development', 'test'].includes(config.appEnv)) fail('CONTENT_ASSET_REBUILD_TARGET_DENIED');
   const collection_name = config.kb.contentAssetCollection;
   const description = checked(await client.describeCollection({ collection_name }));
   if (!description.schema.fields.some(field => denseTypes.has(field.data_type))) fail('CONTENT_ASSET_REBUILD_DENSE_REQUIRED');
@@ -66,7 +66,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const report = await rebuildContentAssetVectors({ config, client, pool,
       expectedId: args.includes('--expected-id') ? args[args.indexOf('--expected-id') + 1] : undefined,
       discard: args.includes('--discard-without-backup'),
-      createIndex: () => createMilvusHybridIndex({ ...config.milvus, collection: config.kb.contentAssetCollection, maxContentChars: 500, dimensions: 1024, createIfMissing: true }),
+      createIndex: () => createMilvusHybridIndex({ ...config.milvus, collection: config.kb.contentAssetCollection, maxContentChars: 800, dimensions: 1024, createIfMissing: true }),
     });
     console.log(JSON.stringify(report));
   } catch (error) {

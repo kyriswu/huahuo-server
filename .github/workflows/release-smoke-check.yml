@@ -187,11 +187,13 @@ jobs:
         run: |
           docker pull postgres:17.9-bookworm & pg=$!
           docker pull redis:7.4.8-bookworm & redis=$!
+          docker pull "$(cat deploy/k8s/manticore/environments/test/image.lock)" & manticore=$!
           npm install --global pnpm@10.15.1
           pnpm install --frozen-lockfile
           wait "$pg"
           wait "$redis"
-      - name: PostgreSQL and Redis integration tests
+          wait "$manticore"
+      - name: PostgreSQL, Redis and Manticore integration tests
         # Each job has its own runner and disposable database/Redis.
         # Server CI waits for every matrix job, including cleanup.
         env:

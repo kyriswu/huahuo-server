@@ -85,6 +85,7 @@ async function enqueueParse(tx: pg.PoolClient, scope: TaskScope, source: FilePar
  * A committed result has no dependency on which user-facing reference admitted the task. */
 export async function prepareResourceDocument(tx: pg.PoolClient, scope: TaskScope, source: FileParseSource,
   config: AppConfig, retryOf?: string | true) {
+  if (!config.manticore) throw new DomainError(503,'FILE_DOCUMENT_STORE_UNAVAILABLE');
   const {rows:[resource]}=await tx.query<{object_key:string;storage_driver:string;storage_bucket:string|null}>(`SELECT
     object_key,storage_driver,storage_bucket FROM resources WHERE user_id=$1 AND resource_id=$2 AND object_version=$3
     AND status='ready' AND reference_count>0 FOR UPDATE`,[scope.userId,source.resourceId,source.objectVersion]);
@@ -152,7 +153,7 @@ function privateDocumentId(userId: string, assetId: string, content: string) {
 
 /** Direct user edits get an independent immutable document. They cannot replace a
  * resource parse which is also referenced by a chat message. */
-export async function saveEditedFileDocument(tx: pg.PoolClient, config: AppConfig, userId: string, assetId: string, text: string) {
+export async function saveEditedFileDocument(tx: pg.PoolClient, config: AppConfig | undefined, userId: string, assetId: string, text: string) {
   if (!text.trim()) return undefined;
   const id = privateDocumentId(userId,assetId,text);
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['file-document:'+id]);

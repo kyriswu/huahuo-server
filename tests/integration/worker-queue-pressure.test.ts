@@ -52,7 +52,6 @@ it('starts other service queues while one Worker has a large indexing backlog',a
   const hold=new Promise<void>(resolve=>{release=resolve;});
   const started=new Set<string>();
   const worker=assembleTaskWorkers(f.workerPool,f.workerConfig,{
-    rag:{ execute:async()=>{throw new Error('UNEXPECTED_RAG_JOB');},close:async()=>{} },
     bind(pool,jobs){
       const binding=bindWorkerTasks(pool,jobs);
       return {...binding,resolveTask(kind){

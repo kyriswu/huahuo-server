@@ -102,7 +102,7 @@ beforeAll(async () => {
   const address = agent.address();
   if (!address || typeof address === 'string') throw Error('FIXTURE_ADDRESS_REQUIRED');
   agentOrigin = 'http://127.0.0.1:' + address.port;
-  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,maintenance', REDIS_QUEUE_URL:redis,
+  const env = { ...testJwtEnv, APP_ENV:'test', LOG_LEVEL:'silent', WORKER_QUEUES:'generation,extraction,maintenance', REDIS_QUEUE_URL:redis,
     REDIS_CACHE_URL:process.env.REDIS_CACHE_URL, REDIS_KEY_PREFIX:'chat-' + randomUUID(),
     APP_TOKEN_SECRET:'chat-fixture'.repeat(4), APP_PUBLIC_BASE_URL:'http://api.test', HUAHUO_AGENT_BASE_URL:'http://127.0.0.1:' + address.port };
   api = await buildApiServer({config:mockOssUploadConfig(loadTestConfig('api-server', {...env, DATABASE_URL:process.env.TEST_DATABASE_API_URL}))});
@@ -400,7 +400,15 @@ describe('chat', () => {
     for (const [type,id,expected] of [['image',png,'图中有三颗蓝莓'],['file',txt,'测试文件正文']] as const) {
       const res = await a.post(url,{input:{type,resourceId:id}});
       expect(res.statusCode,res.body).toBe(202);
-      await deliver(res.json().data.runId,'succeeded');
+      const runId=res.json().data.runId;
+      if (type==='file') {
+        const {rows:[parent]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[runId]);
+        expect(parent.attachment_task_ids).toHaveLength(1);
+        expect((await root.query('SELECT state FROM tasks WHERE id=$1',[runId])).rows[0].state).toBe('waiting_external');
+        await deliver(parent.attachment_task_ids[0],'succeeded');
+        expect((await root.query('SELECT material_text FROM chat_turns WHERE run_id=$1',[runId])).rows[0].material_text).toBeNull();
+      }
+      await deliver(runId,'succeeded');
       expect(calls.at(-1)?.text).toContain(expected);
       expect(calls.at(-1)?.text).not.toContain('https://');
       const question = await a.post(url,{input:{type:'text',text:'这份材料中写了什么？'}});
@@ -412,7 +420,14 @@ describe('chat', () => {
     expect((await root.query('SELECT 1 FROM content_assets WHERE user_id=$1',[a.user])).rowCount).toBe(0);
     const invalid = await resource(a.user,'text/plain',Buffer.from([0xff,0xff]));
     const bad = await a.post(url,{input:{type:'file',resourceId:invalid}});
-    await deliver(bad.json().data.runId,'failed');
+    const badRun=bad.json().data.runId;
+    const {rows:[parent]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[badRun]);
+    expect(parent.attachment_task_ids).toHaveLength(1);
+    // Simulate terminal failure of the shared parse task and let the scheduler repair the handoff.
+    await root.query("UPDATE tasks SET state='failed',error_code='DOCUMENT_EXTRACTION_INPUT_INVALID' WHERE id=$1",[parent.attachment_task_ids[0]]);
+    const {createTaskScheduler}=await import('../../src/apps/task-workflows.js');
+    await createTaskScheduler(schedulerPool,publisher).recover();
+    await deliver(badRun,'failed');
     expect((await a.get('/api/v1/chat/runs/'+bad.json().data.runId)).json().data.errorCode).toBe('CHAT_FILE_UNREADABLE');
   });
   it('does not automatically repeat a dispatched turn after a truncated response', async () => {

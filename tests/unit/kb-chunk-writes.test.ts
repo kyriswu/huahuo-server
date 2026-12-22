@@ -34,21 +34,6 @@ vi.mock('../../src/modules/kb/split.js',async importOriginal=>({
 }));
 beforeEach(()=>vi.clearAllMocks());
 
-it('keeps the text source row locked for status checks without selecting its body',async()=>{
- const {sourceState:readSourceState}=await vi.importActual<typeof import('../../src/modules/kb/repository.js')>('../../src/modules/kb/repository.js');
- const query=vi.fn<(sql:string,values:unknown[])=>Promise<{rows:{revision:string;content:string}[]}>>(
-  async()=>({rows:[{revision:'saved-revision',content:'saved text'}]}));
- const tx={query} as unknown as Pick<pg.PoolClient,'query'>;
- const source={source_type:'text' as const,source_id:'source',user_id:'user',workspace_id:'workspace'};
-
- await expect(readSourceState(tx,source,true,'status')).resolves.toEqual({revision:'saved-revision',deleted:false,format:'markdown'});
- const statusSql=query.mock.lastCall?.[0];
- expect(statusSql).toContain('FOR UPDATE OF j');
- expect(statusSql).not.toContain('raw_content');
- await expect(readSourceState(tx,source)).resolves.toMatchObject({content:'saved text'});
- expect(query).toHaveBeenLastCalledWith(expect.stringContaining('j.raw_content AS content'),['source','user','workspace']);
-});
-
 const tokenizer={id:'fixture',model:'fixture',maxInputTokens:1000,count:async(text:string)=>text.length};
 const vectorFor=(text:string)=>[1,Number.parseInt(digest(text).slice(0,12),16)];
 async function realPlan(content:string,mode:IndexMode){
@@ -57,19 +42,19 @@ async function realPlan(content:string,mode:IndexMode){
 }
 async function realDrafts(content:string,mode:IndexMode){return (await realPlan(content,mode)).chunks;}
 
-function fixture(mode:IndexMode,options:{
+function fixture(_mode:IndexMode,options:{
  count?:number;failBatch?:number;leaseLost?:boolean;planned?:boolean;changedHash?:boolean;
  body?:string;drafts?:KbDraft[];emptyReason?:'no_model_input';legacyCount?:number;invalidOrdinal?:boolean;reuse?:boolean;maxRetries?:number;
  snapshot?:KbSnapshot;previous?:{build:KbBuild;pointIds:string[]};revision?:string;
 }={}){
- const sourceType=mode==='hybrid'?'content_asset':'text';
+ const sourceType='content_asset' as const;
  const settings=config(),body='Repeated paragraph.\n';
  if(options.maxRetries!==undefined)settings.rag.embeddingMaxRetries=options.maxRetries;
  const snapshot=options.snapshot??snapshotForSource(settings,sourceType,'markdown');
  const drafts:KbDraft[]=options.drafts??Array.from({length:options.count??513},(_,ordinal)=>({ordinal,start:ordinal*body.length,end:(ordinal+1)*body.length,
   coreStart:ordinal*body.length,coreEnd:(ordinal+1)*body.length,sectionId:null,headingPath:[],content:body,embeddingText:body,sparseText:body,
-  contentHash:digest(body),inputHash:mode==='hybrid'?digest(JSON.stringify([body,body])):digest(body),charCount:body.length,tokenCount:body.length}));
- const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',...(sourceType==='text'?{workspaceId:'workspace'}:{}),content:options.body??body.repeat(drafts.length),format:'markdown'};
+  contentHash:digest(body),inputHash:digest(JSON.stringify([body,body])),charCount:body.length,tokenCount:body.length}));
+ const source:KbSource={type:sourceType,id:'source',revision:options.revision??'revision',userId:'user',content:options.body??body.repeat(drafts.length),format:'markdown'};
  const build:KbBuild={id:options.revision? 'build-'+options.revision:'build',source_type:source.type,source_id:source.id,source_revision:source.revision,user_id:source.userId,...(source.workspaceId?{workspace_id:source.workspaceId??null}:{}),
   task_id:'task',content_hash:digest(source.content),config_hash:snapshot.configHash,snapshot,status:'pending',published:false,cleanup_status:'pending',chunk_count:options.legacyCount??drafts.length,
   planned:options.planned??false,toc_status:'pending',toc:null};
@@ -89,7 +74,7 @@ function fixture(mode:IndexMode,options:{
   const last=i===drafts.length-1;
   return {ordinal:last&&options.invalidOrdinal?drafts.length:draft.ordinal,point_id:pointIds[i]!,
    source_start:draft.start,source_end:draft.end,content_hash:last&&options.changedHash?'changed':draft.contentHash,
-   input_hash:mode==='hybrid'?draft.inputHash:undefined,index_status:last?'pending':'ready'};
+   input_hash:draft.inputHash,index_status:last?'pending':'ready'};
  }):[];
  const inserts:unknown[][]=[],reuses:unknown[][]=[];
  const sql=vi.fn(async(query:string,values:unknown[]=[])=>{
@@ -110,11 +95,11 @@ function fixture(mode:IndexMode,options:{
   if(query.startsWith('INSERT INTO kb_')){
    expect(query).toContain('ON CONFLICT(build_id,ordinal) DO NOTHING');inserts.push(values);
    if(inserts.length===options.failBatch)throw new Error('BATCH_WRITE_FAILED');
-   const width=mode==='hybrid'?13:8;
+   const width=13;
    for(let offset=0;offset<values.length;offset+=width){
     const row=values.slice(offset,offset+width);
     stored.push({ordinal:Number(row[1]),point_id:String(row[2]),source_start:Number(row[3]),source_end:Number(row[4]),
-     content_hash:String(row[5]),input_hash:mode==='hybrid'?String(row[11]):undefined,index_status:String(row[7])});
+     content_hash:String(row[5]),input_hash:String(row[11]),index_status:String(row[7])});
    }
    return {rows:[],rowCount:values.length/width};
   }
@@ -157,7 +142,7 @@ function fixture(mode:IndexMode,options:{
  const upsert=vi.fn<(points:readonly IndexPoint[])=>Promise<void>>(async()=>{}),close=vi.fn(async()=>{});
  const deletePoints=vi.fn<(ids:readonly string[])=>Promise<void>>(async()=>{});
  const common={ensureReady:async()=>{},upsert,deletePoints,close,searchKeyword:async()=>[]};
- const index=mode==='hybrid'?{...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]}:{...common,kind:'keyword' as const};
+ const index={...common,kind:'hybrid' as const,search:async()=>[],hybridSearch:async()=>[]};
  vi.mocked(sourceContent).mockResolvedValue(source);vi.mocked(sourceState).mockResolvedValue({revision:source.revision,content:source.content,deleted:!source.content.trim(),format:'markdown'});
  vi.mocked(splitKnowledgeContent).mockResolvedValue({chunks:drafts,emptyReason:options.emptyReason});
  const embed=vi.fn(async(texts:string[])=>texts.map(vectorFor));
@@ -187,13 +172,6 @@ it('batches repeated content asset chunks across boundaries while reusing only r
  const written=f.upsert.mock.calls.flatMap(([points])=>points.map(point=>point.id));
  expect(new Set(written)).toEqual(new Set(f.pointIds.filter(id=>!f.reusable.has(id))));
  expect(f.sql.mock.calls.some(([query])=>query.includes("SET published=true,status='ready'"))).toBe(true);
-});
-
-it('batches keyword metadata without reuse lookups or embedding calls',async()=>{
- const f=fixture('keyword');await f.run();
- expect(f.reuses).toEqual([]);expect(f.inserts.map(values=>values.length/8)).toEqual([256,256,1]);
- expect(f.stored.map(row=>row.point_id)).toEqual(f.pointIds);
- expect(f.upsert.mock.calls.flatMap(([points])=>points)).toHaveLength(513);expect(f.embed).not.toHaveBeenCalled();
 });
 
 it('does not publish a partially inserted plan when a later batch fails',async()=>{
@@ -239,7 +217,6 @@ it.each(['https://example.org/a','https://example.org/'+'x'.repeat(610)])('publi
  expect(f.embed).not.toHaveBeenCalled();
  expect(f.upsert).not.toHaveBeenCalled();
  expect(f.sql.mock.calls.find(([query])=>query.includes("SET published=true,status='ready'"))?.[1]).toEqual([f.build.id,'no_model_input']);
- expect((await realDrafts(body,'keyword')).map(draft=>draft.content).join('')).toBe(body);
 });
 
 it.each([{legacyCount:3},{invalidOrdinal:true}])('fails a stale persisted plan before writing index points (%j)',async oldPlan=>{

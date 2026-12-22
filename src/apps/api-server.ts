@@ -1,6 +1,4 @@
 import { PublishedTemplates } from '../modules/ai-templates/published.js';
-import { TextIngestionService } from '../modules/text-ingestion/service.js';
-import { registerTextIngestionRoutes } from '../modules/text-ingestion/routes.js';
 import { registerTaskRoutes } from '../modules/tasks/routes.js';
 import { TaskService } from '../modules/tasks/service.js';
 import { createDependencies, poolFor } from '../plugins/dependencies.js';
@@ -29,7 +27,6 @@ import { registerStorageRoutes } from '../modules/storage/routes.js';
 import { registerIngestionRoutes } from '../modules/ingestion/routes.js';
 import { ContentAssetIndexService } from '../modules/ingestion/service.js';
 import { registerRagRoutes } from '../modules/rag/routes.js';
-import { RagIngestionRepository } from '../modules/rag/repository.js';
 import { RagQueryService, type RagQueryDependencies } from '../modules/rag/query-service.js';
 import { RagImageLinks } from '../modules/rag/image-links.js';
 import {RuntimeSettings} from '../modules/runtime-settings/service.js';
@@ -137,12 +134,10 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await audioPreparation?.close();});
  registerStorageRoutes(app,storageService);
  registerClientLogRoute(app,storageService,resourceClaims);
- const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config.agentBaseUrl);
+ const chat = new ChatService(pool,options.config.appTokenSecret!,resourceClaims,options.config);
  registerChatRoutes(app, chat);
  registerIngestionRoutes(app,new ContentAssetIndexService(pool,options.config));
- const imageLinks=new RagImageLinks(pool,options.config,storageService);
- const textIngestion=new TextIngestionService(pool,options.config,resourceClaims);
- registerTextIngestionRoutes(app,textIngestion,storageService,imageLinks);
+ const imageLinks=new RagImageLinks(storageService);
  const ragQuery = new RagQueryService(pool,options.config,{
   ...options.ragQueryDependencies,
   resolveImages: (scope,images,budget)=>imageLinks.resolve(scope,images,budget),
@@ -190,6 +185,6 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerAuthenticatedConfig(app, appConfigs.templates);
  registerContentAssetRoutes(app,assets,storageService,backgroundReads);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets,assetReads));
- registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
+ registerRagRoutes(app,ragQuery);
  registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);return app;
 }

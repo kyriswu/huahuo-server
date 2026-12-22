@@ -1,8 +1,7 @@
-import {Alert, Button, Form, Input, InputNumber, Modal, Select, Skeleton, Switch} from 'antd';
+import {Alert, Button, Form, Input, InputNumber, Select, Skeleton, Switch} from 'antd';
 import {useCallback, useEffect, useState} from 'react';
 import {imageInterpretationPromptKey} from '../../src/modules/image-interpretations/prompt.js';
 import {AdminApiError, adminRequest, type AdminIdentity} from './session';
-import {DocumentTrial} from './document-trial';
 import {Icon} from './icons';
 import {TabStrip} from './navigation';
 import {CopyValue, SaveBar} from './ui';
@@ -12,8 +11,7 @@ import type {SettingDefinition} from '../../src/modules/runtime-settings/registr
 import type {CapacityBoundary} from '../../src/modules/runtime-settings/capacity.js';
 import './configuration.css';
 
-type Category='document'|'rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
-type SettingsCategory=Exclude<Category,'document'>;
+type SettingsCategory='rag'|'tasks'|'storage'|'billing'|'features'|'deployment';
 type Values=Record<string,unknown>;
 interface Configuration {revision:number;values:Values;updatedAt:string;definitions:SettingDefinition[];capacityBoundaries?:CapacityBoundary[];bootstrap:{cloudControlEnabled:boolean;documentAckEnabled:boolean;billingMode:string;uploadHardMaxBytes:number;environmentKeys:string[]};billingPolicies:{policy_version:string;mode:string;monthly_credit_limit:string;currency:string}[];}
 interface DocumentApi {mode:'async';parameters:Record<string,unknown>|null;timeoutSeconds:number;pollMs:number;maxResponseBytes:number;}
@@ -22,7 +20,7 @@ interface Node {id:string;name:string;capabilities:('document'|'audio')[];resour
 interface NodeStatus {state:'online'|'offline'|'starting'|'stopping'|'unknown';source:'ecs'|'eci'|'http';serviceReady:boolean|null;serviceStatus:'ready'|'unreachable'|'not_checked'|'not_running';canStart:boolean;checkedAt?:string;reason?:string;instanceStatus?:string;startup?:{taskId:string;state:string;error?:string}|null;}
 const nodeStatusLabels = { online: '在线', offline: '不在线', starting: '开机中', stopping: '停机中', unknown: '状态未知' };
 const nodeStatusDetail=(status?:NodeStatus)=>!status?'正在读取实例状态':status.state==='online'?`${status.source==='http'?'服务已运行':'实例已运行'} · ${status.serviceStatus==='ready'?'解析 API 可访问':status.serviceStatus==='not_checked'?'尚未确认解析 API 状态':'解析 API 暂不可达'}`:status.state==='starting'?'正在通过云端控制接口开机':status.state==='stopping'?'正在按空闲策略停机':status.state==='offline'?'实例或服务未运行':'无法确认实例状态，请检查查询权限和连接';
-const labels:Record<Category,string>={document:'解析与模型',rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
+const labels:Record<SettingsCategory,string>={rag:'RAG 与检索',tasks:'后台任务',storage:'上传与容量',billing:'计费策略',features:'功能开关',deployment:'部署配置'};
 const configurationTabs = [
   { key: 'nodes', label: '处理节点' },
   { key: 'concurrency', label: '并发与容量' },
@@ -243,7 +241,7 @@ function NodeEditor({node,editable,cloudEnabled,refreshKey,onSave,onStart,onStat
 }
 
 export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:AdminIdentity;csrfToken?:string;onSessionExpired?:()=>void}){
- const [data,setData]=useState<Configuration>();const [nodes,setNodes]=useState<Node[]>([]);const [selected,setSelected]=useState<Node>();const [tab,setTab]=useState('nodes');const [trialOpen,setTrialOpen]=useState(false);const [loading,setLoading]=useState(true);const [error,setError]=useState<string>();const [attempt,setAttempt]=useState(0);
+ const [data,setData]=useState<Configuration>();const [nodes,setNodes]=useState<Node[]>([]);const [selected,setSelected]=useState<Node>();const [tab,setTab]=useState('nodes');const [loading,setLoading]=useState(true);const [error,setError]=useState<string>();const [attempt,setAttempt]=useState(0);
  const editable=admin?.role==='superadmin'&&Boolean(csrfToken);
  const [nodeStatuses,setNodeStatuses]=useState<Record<string,NodeStatus>>({});
  const nodeStatusChanged=useCallback((id:string,status:NodeStatus)=>setNodeStatuses(current=>({...current,[id]:status})),[]);
@@ -306,20 +304,7 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
     ...Object.entries(labels).map(([key, label]) => ({
       key,
       label,
-      children: key === 'document' ? (
-        <section className="surface">
-          <div className="surface-heading configuration-heading">
-            <h2>{label}</h2>
-          </div>
-          <div className="configuration-body document-entry">
-            <p>{data.bootstrap.documentAckEnabled ? '文档试用按需申请 CPU 算力，并使用 Docling 服务的默认解析参数。' : '使用处理节点上已保存的调用方式和提取参数试用解析服务。'}</p>
-            <div className="flex flex-wrap gap-2">
-              <Button type="primary" disabled={!editable} onClick={() => setTrialOpen(true)}>文档解析试用</Button>
-              <Button onClick={() => setTab('nodes')}>管理处理节点</Button>
-            </div>
-          </div>
-        </section>
-      ) : (
+      children: (
         <div className="grid gap-5">
           {(key === 'tasks' || key === 'rag') && <div><Button onClick={() => setTab('concurrency')}>查看和调整并发与容量</Button></div>}
           <SettingsEditor key={key} data={data} category={key as SettingsCategory} editable={editable}
@@ -370,11 +355,6 @@ export function ConfigurationPage({admin,csrfToken,onSessionExpired}:{admin?:Adm
           </div>
         </>
       )}
-      <Modal className="document-modal" title="文档解析试用" open={trialOpen}
-        onCancel={() => setTrialOpen(false)} footer={null} width={880}>
-        <DocumentTrial open={trialOpen} admin={admin} csrfToken={csrfToken} onSessionExpired={onSessionExpired}
-          onOpenConfiguration={() => { setTrialOpen(false); setTab('nodes'); }} />
-      </Modal>
     </section>
   );
 }

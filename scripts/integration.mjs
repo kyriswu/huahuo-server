@@ -23,6 +23,7 @@ const ragDiff = process.argv.includes('--rag-diff');
 const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
+const MANTICORE_IMAGE=readFileSync(join(root,'deploy/k8s/manticore/environments/test/image.lock'),'utf8').trim();
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;
 const drainDatabase = `${database}_drain`;
@@ -100,7 +101,7 @@ try {
   if (realpathSync(process.cwd()) !== root) throw new IntegrationError('SERVER_ROOT_REQUIRED');
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], 'LOCAL_DOCKER_REQUIRED');
   if (!endpoint.startsWith('unix://') || (process.env.DOCKER_HOST && !process.env.DOCKER_HOST.startsWith('unix://'))) throw new IntegrationError('LOCAL_DOCKER_REQUIRED');
-  docker(['image', 'inspect', PG_IMAGE, REDIS_IMAGE, ...(withMilvus ? [MILVUS_IMAGE] : [])], 'TEST_LOCAL_IMAGES_REQUIRED');
+  docker(['image', 'inspect', PG_IMAGE, REDIS_IMAGE, MANTICORE_IMAGE, ...(withMilvus ? [MILVUS_IMAGE] : [])], 'TEST_LOCAL_IMAGES_REQUIRED');
   tempDirectory = mkdtempSync(join(tmpdir(), 'huahuo-integration-'));
   const credentialsPath = join(tempDirectory, 'postgres.env');
   const variables = { POSTGRES_USER: 'huahuo_bootstrap', POSTGRES_DB: database, POSTGRES_INITDB_ARGS: '--auth-host=scram-sha-256' };
@@ -115,12 +116,12 @@ try {
     '-e', 'ETCD_USE_EMBED=true',
     '-e', 'ETCD_DATA_DIR=/var/lib/milvus/etcd', '-e', 'COMMON_STORAGETYPE=local', '-e', 'DEPLOY_MODE=STANDALONE',
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
-  const manticore = withManticore ? create('manticore', [
+  const manticore = create('manticore', [
     '--memory', '1g', '--cpus', '0.5', '--tmpfs', '/var/lib/manticore:rw',
     '-v', join(root, 'deploy/k8s/manticore/environments/test/manticore.conf') + ':/etc/huahuo-manticore/manticore.conf:ro',
-    '-p', '127.0.0.1::9308', readFileSync(join(root, 'deploy/k8s/manticore/environments/test/image.lock'), 'utf8').trim(),
+    '-p', '127.0.0.1::9308', MANTICORE_IMAGE,
     'searchd', '--config', '/etc/huahuo-manticore/manticore.conf', '--nodetach',
-  ]) : undefined;
+  ]);
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
   // Allow only process-launch essentials. Inherited DB/model/service credentials,
   // NODE_OPTIONS preloads and dotenv settings cannot reach the test subprocess.

@@ -25,11 +25,9 @@ export function identifyChunks(build: KbBuild, drafts: readonly KbDraft[]) {
   });
 }
 
-export function matchesStoredChunk(
-  row: StoredChunk, expected: ReturnType<typeof identifyChunks>[number], hybrid: boolean,
-): boolean {
+export function matchesStoredChunk(row: StoredChunk, expected: ReturnType<typeof identifyChunks>[number]): boolean {
   const { draft, pointId } = expected;
   return row.ordinal === draft.ordinal && row.point_id === pointId
     && row.source_start === draft.start && row.source_end === draft.end
-    && row.content_hash === draft.contentHash && (!hybrid || row.input_hash === draft.inputHash);
+    && row.content_hash === draft.contentHash && row.input_hash === draft.inputHash;
 }

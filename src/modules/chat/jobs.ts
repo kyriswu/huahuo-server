@@ -1,11 +1,9 @@
 import type pg from 'pg';
-import { ParserExecutionDeferred } from '../../lib/document-parser-machine/index.js';
 import { DomainError, transaction, type Scope } from '../identity/store.js';
 import { createImageInterpretations } from '../image-interpretations/service.js';
-import { ManagedDocumentExtractor } from '../ingestion/document-extraction.js';
-import { DocumentPreparationError } from '../rag/document-preparation.js';
 import { StorageService } from '../storage/service.js';
-import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
+import { isReadyFileDocument, type FileDocument } from '../file-documents/repository.js';
+import { readFileIntent } from '../file-documents/reader.js';
 import type { TaskEngine, Attempt } from '../tasks/engine.js';
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import { finalizeUnsuccessfulTaskTx } from '../tasks/reservations.js';
@@ -28,26 +26,18 @@ function material(text: string) {
 
 export class ChatJobs {
   private readonly images;
-  readonly extractor: ManagedDocumentExtractor;
   constructor(private readonly pool: pg.Pool, private readonly storage: StorageService) {
     this.images = createImageInterpretations(storage, true);
-    this.extractor = new ManagedDocumentExtractor(pool, storage.config, storage.storage);
   }
-  async close() { await Promise.all([this.extractor.close(), this.storage.close()]); }
+  close() { return this.storage.close(); }
 
-  private async load(a: Attempt, resumeParser = false, db: Pick<pg.PoolClient,'query'> = this.pool) {
+  private async load(a: Attempt, db: Pick<pg.PoolClient,'query'> = this.pool) {
     const { rows: [turn] } = await db.query<Turn>(`SELECT m.*,c.deleted_at,r.object_key,r.object_version,r.mime_type,r.size_bytes,r.storage_driver,r.storage_bucket,
       (r.status='ready' AND NOT coalesce(r.meta->>'purpose'='voiceprint',false)) AS usable,
       EXISTS (SELECT 1 FROM users u WHERE u.id=m.user_id AND u.status='active' AND u.deleted_at IS NULL) AS owner_active
       FROM chat_turns m JOIN chat_conversations c ON c.id=m.conversation_id AND c.user_id=m.user_id LEFT JOIN resources r ON r.resource_id=m.resource_id AND r.user_id=m.user_id
       WHERE m.run_id=$1 AND m.user_id=$2`, [a.task.id, a.task.user_id]);
-    if (turn?.deleted_at) {
-      if (resumeParser && turn.mime_type === 'application/pdf' && await this.extractor.pending(a)) {
-        await this.pool.query('UPDATE tasks SET cancel_requested_at=coalesce(cancel_requested_at,now()) WHERE id=$1', [a.task.id]);
-        return turn;
-      }
-      throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
-    }
+    if (turn?.deleted_at) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
     if (!turn) throw new DomainError(404, 'CHAT_CONVERSATION_NOT_FOUND');
     if (!turn.owner_active) throw new DomainError(403, 'CHAT_ACCOUNT_UNAVAILABLE');
     if (turn.input_type !== 'text' && !turn.usable) throw new DomainError(404, 'RESOURCE_NOT_FOUND');
@@ -114,7 +104,6 @@ export class ChatJobs {
     const bytes = Buffer.concat(chunks);
     const ascii = bytes.toString('latin1');
     const valid = {
-      'application/pdf': ascii.startsWith('%PDF-'),
       'image/jpeg': bytes.subarray(0, 3).equals(Buffer.from('ffd8ff','hex')),
       'image/png': bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a','hex')),
       'image/webp': ascii.startsWith('RIFF') && ascii.slice(8,12) === 'WEBP',
@@ -125,75 +114,41 @@ export class ChatJobs {
 
   private async prepare(a: Attempt, row: Turn, scope: Scope) {
     if (row.input_type === 'text') return row.input_text!;
+    if (row.input_type === 'file') {
+      const document=(await this.pool.query<FileDocument>(`SELECT * FROM file_documents
+        WHERE user_id=$1 AND resource_id=$2 AND object_version=$3`,[scope.userId,row.resource_id,row.object_version])).rows[0];
+      if (!isReadyFileDocument(document)) throw new DomainError(422,'CHAT_FILE_UNREADABLE');
+      const prepared=await readFileIntent(this.storage.config,document,{mode:document.char_count<=20_000?'full':'summary'});
+      return '请概括文档的主要内容和要点。仅依据以下引用材料，用中文回答。\n' +
+        JSON.stringify({source:'文档正文',name:row.file_name,content:prepared.text});
+    }
     let prepared = row.material_text;
-    const pdf = row.mime_type === 'application/pdf';
     let preparationError = row.material_error;
     if (prepared === null && !preparationError) {
-      const open = (signal?: AbortSignal) => signal
-        ? this.storage.storage.read(row.object_key, undefined, row.object_version, signal)
-        : this.storage.storage.read(row.object_key, undefined, row.object_version);
-      const save = async (tx: pg.PoolClient, value: string) => {
-        if (!await this.active(tx,row.conversation_id)) return;
-        await this.load(a,false,tx);
-        try { prepared = material(value); }
-        catch (error) {
-          if (!(error instanceof DomainError)) throw error;
-          preparationError = error.code;
-        }
-        await tx.query('UPDATE chat_turns SET material_text=$2,material_error=$3 WHERE run_id=$1', [a.task.id, prepared, preparationError]);
-      };
-      if (pdf) {
-        const source = { url: 'urn:uuid:' + row.resource_id, fileName: row.file_name, mimeType: row.mime_type };
-        await this.extractor.parse(a, source, {sourceResourceId:row.resource_id,parseRunId:a.task.id}, {
-          validateContent: () => this.validateSignature(row),
-          sizeBytes: Number(row.size_bytes),
-          open,
-          canSubmit: async tx => {
-            if (!await this.active(tx,row.conversation_id)) return false;
-            const current = await this.load(a,false,tx);
-            if (current.object_version !== row.object_version || current.object_key !== row.object_key)
-              throw new DocumentPreparationError('DOCUMENT_EXTRACTION_SOURCE_CHANGED');
-            return true;
-          },
-          save: (tx, text) => save(tx, replaceContentAssetImages(text, '')),
-        });
-      } else {
-        let text: string;
-        if (row.input_type === 'image') {
-          await this.validateSignature(row);
-          if (!await this.recordIntent(a,row.conversation_id,'chat-image')) throw new DomainError(409, 'CHAT_STALE_ATTEMPT');
-          try { text = (await this.images.interpret(scope, row.resource_id, a.signal)).text; }
-          catch (error) {
-            // No conversation request has been sent. Finish a known preparation failure without automatic replay.
-            if (error instanceof DomainError) await this.clearIntent(a);
-            throw error;
-          }
-        } else {
-          const limit = maxMaterialChars * 4;
-          if (Number(row.size_bytes) > limit) throw new DomainError(413, 'CHAT_MATERIAL_TOO_LARGE');
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          for await (const chunk of await open()) {
-            const buffer = Buffer.from(chunk);
-            if ((bytes += buffer.length) > limit) throw new DomainError(413, 'CHAT_MATERIAL_TOO_LARGE');
-            chunks.push(buffer);
-          }
-          try { text = new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks)); }
-          catch { throw new DomainError(422, 'CHAT_FILE_UNREADABLE'); }
-        }
-        await transaction(this.pool, async tx => {
-          if (!await lockOwnedAttemptTx(tx, a)) throw new DomainError(409, 'CHAT_STALE_ATTEMPT');
-          await save(tx, text);
-          if (row.input_type === 'image') await tx.query("UPDATE tasks SET external_state='none',external_reference=NULL WHERE id=$1", [a.task.id]);
-        });
+      await this.validateSignature(row);
+      if (!await this.recordIntent(a,row.conversation_id,'chat-image')) throw new DomainError(409, 'CHAT_STALE_ATTEMPT');
+      let text: string;
+      try { text=(await this.images.interpret(scope,row.resource_id,a.signal)).text; }
+      catch(error) {
+        if (error instanceof DomainError) await this.clearIntent(a);
+        throw error;
       }
+      await transaction(this.pool,async tx=>{
+        if (!await lockOwnedAttemptTx(tx,a)) throw new DomainError(409,'CHAT_STALE_ATTEMPT');
+        if (!await this.active(tx,row.conversation_id)) return;
+        await this.load(a,tx);
+        try { prepared=material(text); }
+        catch(error) {
+          if (!(error instanceof DomainError)) throw error;
+          preparationError=error.code;
+        }
+        await tx.query('UPDATE chat_turns SET material_text=$2,material_error=$3 WHERE run_id=$1',[a.task.id,prepared,preparationError]);
+        await tx.query("UPDATE tasks SET external_state='none',external_reference=NULL WHERE id=$1",[a.task.id]);
+      });
     }
-    if (pdf) await this.extractor.acknowledgeCompleted(a);
     if (preparationError) throw new DomainError(preparationError === 'CHAT_MATERIAL_TOO_LARGE' ? 413 : 422, preparationError);
-    const kind = row.input_type === 'image' ? '图片解读' : '文档正文';
-    const instruction = row.input_type === 'image' ? '请说明图片的主要内容，描述中缺失的细节请说明无法确认。' : '请概括文档的主要内容和要点。';
-    return instruction + '仅依据以下引用材料，用中文回答。\n' +
-      JSON.stringify({ source: kind, name: row.file_name, content: prepared });
+    return '请说明图片的主要内容，描述中缺失的细节请说明无法确认。仅依据以下引用材料，用中文回答。\n' +
+      JSON.stringify({source:'图片解读',name:row.file_name,content:prepared});
   }
 
   async execute(a: Attempt, engine: Pick<TaskEngine, 'finish'|'fail'>) {
@@ -201,14 +156,13 @@ export class ChatJobs {
     if (!origin) return engine.fail(a, 'CHAT_AGENT_UNAVAILABLE', false);
     let row: Turn, scope: Scope, input: string;
     try {
-      row = await this.load(a, true);
+      row = await this.load(a);
       scope = { userId: a.task.user_id!, sessionId: row.session_id, authMethod: row.auth_method, traceId: a.task.trace_id };
       input = await this.prepare(a, row, scope);
       await this.load(a);
     }
     catch (error) {
-      if (error instanceof ParserExecutionDeferred) throw error;
-      if (error instanceof DomainError || error instanceof DocumentPreparationError) return engine.fail(a, error.code, false);
+      if (error instanceof DomainError) return engine.fail(a, error.code, false);
       throw error;
     }
     // A lost response or expired lease must never dispatch this turn a second time.

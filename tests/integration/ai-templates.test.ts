@@ -89,7 +89,7 @@ beforeAll(async () => {
   admin = await buildAdminServer({ config: adminConfig });
   const assetPool = poolFor(apiConfig);
   api.addHook('onClose', () => assetPool.end());
-  contentAssets = new ContentAssetService(assetPool, apiConfig.appTokenSecret!);
+  contentAssets = new ContentAssetService(assetPool, apiConfig.appTokenSecret!,apiConfig);
   fixture = await account();
 
   const username = 'ai-template-' + randomUUID().slice(0, 8);
