@@ -327,6 +327,20 @@
 
 #atlas .zoom-bar button { min-width: 46px; min-height: 48px; }
 
-#atlas #related-preview { display:flex; align-items:center; gap:8px; height:44px; }
-#atlas #related-preview button { display:block; min-width:0; max-width:50%; padding:0 6px; color:var(--muted);
-  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; font-size:13px; }
+#atlas #asset-drawer {
+  margin: auto auto 0; width: min(100%, 540px); border-radius: 20px 20px 0 0;
+  height: calc(88px + var(--drawer-rows-height) + var(--graph-dialog-bottom, 0px));
+  max-height: min(55%, 510px); background: var(--surface);
+  box-shadow: inset 0 1px 0 #ffffff13;
+}
+#atlas #asset-drawer::backdrop { background: rgb(0 0 0 / .46); }
+#atlas .drawer-head { position: relative; flex: none; padding: 18px 60px 12px 20px; }
+#atlas .drawer-head > div { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+#atlas #drawer-title { margin: 0; font-size: 18px; font-weight: 600; }
+#atlas #drawer-count { font-size: 13px; color: var(--highlight); font-variant-numeric: tabular-nums; }
+#atlas #drawer-source { margin: 4px 0 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--muted); font-size: 13px; }
+#atlas #drawer-close { position: absolute; right: 10px; top: 10px; }
+#atlas #drawer-list { overflow: auto; overscroll-behavior: contain; min-height: 70px; padding: 0 20px 12px; }
+#atlas #drawer-more, #atlas #drawer-retry { width: 100%; font-size: 14px; color: var(--highlight); }
+#atlas #drawer-status { text-align: center; color: var(--muted); }

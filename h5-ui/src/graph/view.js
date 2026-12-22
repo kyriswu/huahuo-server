@@ -1,6 +1,7 @@
 import template from './component.html?raw';
 import { buildGraph } from './model.js';
 import { createFocusCanvas } from './focus-canvas.js';
+import { createRelatedDrawer } from './related-drawer.js';
 import { createRelatedList } from './related-list.js';
 import { createSearchViewport } from './search-viewport.js';
 import { createOverviewLayout } from './layout.js';
@@ -85,10 +86,12 @@ export function createAssetGraphView(container, {
   const controls = [header, element('stage'), element('dock'), footer];
   const info = element('info'), stats = element('stats'), title = element('title');
   const related = createRelatedList(element, assetRow, select, onMore);
+  const drawer = element('asset-drawer');
+  const relatedDrawer = createRelatedDrawer(element, assetRow, openAsset, onMore);
   const recenter = element('recenter');
   const openLabel = appNavigation ? '打开原件' : onAssetOpen ? '打开资产' : '查看详情';
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
-  let offPageResult = null;
+  let offPageResult = null, selectedCount = null;
   let cancelLayout, enteredSphere = false;
   let tooltipTimer, noticeTimer, destroyed = false;
   let largeTopology=null,metadata=null,assetIndex=null,metadataRequest=null,searchRequest=null,searchTimer=null;
@@ -97,19 +100,6 @@ export function createAssetGraphView(container, {
     if(id===null||id===undefined)return undefined;
     if(largeTopology){const assetId=largeTopology.ids[id];return assetId===undefined?undefined:metadata.get(assetId);}
     return nodes[id];
-  }
-  function renderRelatedPreview() {
-    const preview = element('related-preview');
-    if (preview.hidden || selected === null) return;
-    const buttons = [];
-    for (const neighbor of view?.previewNeighbors?.() ?? []) {
-      const asset = nodeAt(neighbor);
-      if (!asset) continue;
-      const button = text('button',asset.title);
-      button.onclick = () => select(neighbor,true);
-      buttons.push(button);
-    }
-    preview.replaceChildren(...buttons);
   }
   function rememberAsset(asset){
     metadata.delete(asset.assetId);
@@ -138,7 +128,6 @@ export function createAssetGraphView(container, {
         if(selected===index)select(null);
       }
       if(selected!==null){element('inspect').textContent=nodeAt(selected)?.title??'';open.disabled=!nodeAt(selected);}
-      renderRelatedPreview();
       view?.redraw();
     }catch(error){
       if(!signal.aborted&&['AUTH_REQUIRED','AUTH_SESSION_REPLACED','FORBIDDEN','ASSET_GRAPH_DISABLED'].includes(error.message))
@@ -206,7 +195,7 @@ export function createAssetGraphView(container, {
   }
 
   function dialogOpen() {
-    return finder.hasAttribute('open') || sheet.hasAttribute('open');
+    return finder.hasAttribute('open') || sheet.hasAttribute('open') || drawer.hasAttribute('open');
   }
 
   const viewport = appNavigation ? globalThis.visualViewport : null;
@@ -258,6 +247,7 @@ export function createAssetGraphView(container, {
   function closeDialog(dialog) {
     if (dialog.open && dialog.close) dialog.close();
     else dialog.removeAttribute('open');
+    if (dialog === drawer) relatedDrawer.clear();
     syncDialog();
   }
 
@@ -325,29 +315,34 @@ export function createAssetGraphView(container, {
     selection.hidden = id === null && !result;
     fit.setAttribute('aria-label',largeTopology && id !== null ? '回到选中点' : '居中显示全部');
     events.indicate(null);
-    const sampled = id !== null && largeTopology?.totalEdges > largeTopology?.priorities.length;
-    element('related-preview').hidden = !sampled;
-    element('focus-label').textContent = sampled ? '查看全部' : '查看关联';
     view?.select(id, locate);
-    renderRelatedPreview();
     element('inspect').textContent = result?.title ?? nodeAt(id)?.title ?? (id!==null&&largeTopology?'加载中…':'');
-    if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id],...(sampled ? view.previewNeighbors().map(i=>largeTopology.ids[i]) : [])]);}
+    if(id!==null&&largeTopology){open.disabled=!nodeAt(id);void fetchMetadata([largeTopology.ids[id]]);}
     else open.disabled=false;
     focus.hidden = !result && id === center;
     // 局部页只能确定当前页的数量，不把它标成总数。
     const complete = center === null && element('partial').hidden && more.hidden;
     const count = id !== null && complete ? view?.associationCount(id) : null;
+    setSelectionCount(count);
+    percent.hidden = true;
+  }
+
+  function setSelectionCount(count) {
+    selectedCount = count;
     const total = element('total');
     total.hidden = count == null;
     total.textContent = count == null ? '' : numbers.format(count);
     if (count == null) focus.removeAttribute('aria-label');
-    else focus.setAttribute('aria-label', '查看关联，共 ' + total.textContent + ' 份');
-    percent.hidden = true;
+    else focus.setAttribute('aria-label', '关联资产，共 ' + total.textContent + ' 份');
   }
 
   function notice(message = '', again) {
     if (destroyed) return;
     clearTimeout(noticeTimer);
+    if (drawer.hasAttribute('open') && message) {
+      relatedDrawer.notice(message, again);
+      return;
+    }
     element('notice').hidden = !message;
     element('note').textContent = message;
     element('again').hidden = !again;
@@ -363,10 +358,11 @@ export function createAssetGraphView(container, {
       element('message').textContent = '正在加载图谱…';
       retry.hidden = true;
     }
-    element('stage').setAttribute('aria-busy', String(loading && !appending));
+    element('stage').setAttribute('aria-busy', String(loading && !appending && !drawer.hasAttribute('open')));
     element('related').setAttribute('aria-busy', String(loading && appending));
     more.disabled = loading;
     related.busy(loading && appending);
+    if (drawer.hasAttribute('open')) relatedDrawer.busy(loading);
     retry.disabled = loading;
   }
 
@@ -377,7 +373,7 @@ export function createAssetGraphView(container, {
   }
 
   function snapshot() {
-    return { camera: view?.snapshot(), related: related.snapshot(),
+    return { camera: view?.snapshot(), drawer: relatedDrawer.snapshot(), related: related.snapshot(),
       selectedId: offPageResult?.assetId ?? (largeTopology&&selected!==null?largeTopology.ids[selected]:nodeAt(selected)?.assetId) };
   }
 
@@ -424,6 +420,7 @@ export function createAssetGraphView(container, {
     cancelLayout?.();
     cancelLayout=null;
     cachedLayout = null;
+    if (drawer.hasAttribute('open')) closeDialog(drawer);
     reset(false);
     element('message').textContent = message;
     retry.hidden = !action;
@@ -638,21 +635,37 @@ export function createAssetGraphView(container, {
   };
   element('cancel').onclick = () => closeDialog(finder);
   element('close').onclick = () => closeDialog(sheet);
+  function dismissDrawer() {
+    if (!drawer.hasAttribute('open')) return;
+    closeDialog(drawer);
+    onOverview?.();
+    focus.focus({preventScroll:true});
+  }
+  element('drawer-close').onclick = dismissDrawer;
+  drawer.oncancel = event => { event.preventDefault(); dismissDrawer(); };
+  function dismissTop() {
+    if (sheet.hasAttribute('open')) closeDialog(sheet);
+    else if (drawer.hasAttribute('open')) dismissDrawer();
+    else closeDialog(finder);
+  }
   if (!nativeDialogs) {
-    overlay.onclick = () => closeDialog(sheet.hasAttribute('open') ? sheet : finder);
+    overlay.onclick = dismissTop;
     root.onkeydown = e => {
-      if (e.key !== 'Escape' || (!sheet.hasAttribute('open') && !finder.hasAttribute('open'))) return;
+      if (e.key !== 'Escape' || !dialogOpen()) return;
       e.preventDefault();
       e.stopPropagation();
-      closeDialog(sheet.hasAttribute('open') ? sheet : finder);
+      dismissTop();
     };
   }
-  for (const dialog of [sheet, finder]) {
+  for (const dialog of [sheet, finder, drawer]) {
     dialog.onclose = syncDialog;
     dialog.onclick = e => {
       const box = dialog.getBoundingClientRect();
       if (e.target === dialog && (e.clientY < box.top || e.clientY > box.bottom ||
-          e.clientX < box.left || e.clientX > box.right)) closeDialog(dialog);
+          e.clientX < box.left || e.clientX > box.right)) {
+        if (dialog === drawer) dismissDrawer();
+        else closeDialog(dialog);
+      }
     };
   }
 
@@ -662,10 +675,14 @@ export function createAssetGraphView(container, {
   recenter.onclick = () => view?.fit();
   focus.onclick = () => {
     const assetId = offPageResult?.assetId ?? (largeTopology ? largeTopology.ids[selected] : nodeAt(selected)?.assetId);
-    if (assetId) onFocus?.(assetId);
+    if (!assetId || !onFocus) return;
+    if (center === null) {
+      relatedDrawer.begin(element('inspect').textContent, selectedCount);
+      openDialog(drawer);
+    }
+    onFocus(assetId);
   };
-  open.onclick = () => {
-    const asset = offPageResult ?? nodeAt(selected);
+  function openAsset(asset) {
     if (!asset) return;
     if (onAssetOpen) onAssetOpen(asset.assetId);
     else {
@@ -674,7 +691,18 @@ export function createAssetGraphView(container, {
       if (asset.excerpt) details.append(text('p', asset.excerpt));
       openDialog(sheet);
     }
-  };
+  }
+  open.onclick = () => openAsset(offPageResult ?? nodeAt(selected));
+  function presentDrawer(page, assetId, saved) {
+    if (!drawer.hasAttribute('open') || destroyed) return;
+    const count = relatedDrawer.show(page, assetId, saved);
+    if (count != null) setSelectionCount(count);
+  }
+  function updateTotal(page) {
+    if (!drawer.hasAttribute('open')) return related.updateTotal(page);
+    const count = relatedDrawer.updateTotal(page);
+    if (count != null) setSelectionCount(count);
+  }
   fit.onclick = () => {
     if (largeTopology && selected !== null) view.select(selected,true);
     else { select(null); view.fit(); }
@@ -704,6 +732,7 @@ export function createAssetGraphView(container, {
     stylesheet.removeEventListener('load', showContent);
     stylesheet.removeEventListener('error', showContent);
     closeDialog(finder);
+    closeDialog(drawer);
     closeDialog(sheet);
     metadataRequest?.abort();searchRequest?.abort();clearTimeout(searchTimer);
     related.reset();
@@ -720,6 +749,6 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { prepareOverview, present, snapshot, busy, waiting, notice, error, destroy, ready, setVisibleHeight, updateTotal: related.updateTotal, listOpen: related.listOpen,
+  return { prepareOverview, present, presentDrawer, closeDrawer: () => closeDialog(drawer), snapshot, busy, waiting, notice, error, destroy, ready, setVisibleHeight, updateTotal,
     searchResultId: () => offPageResult?.assetId, backButton: back, simulationButton };
 }

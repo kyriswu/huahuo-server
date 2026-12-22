@@ -48,9 +48,8 @@
         <strong id="inspect"></strong>
         <button id="clear" aria-label="取消选择"><i class="cross"></i></button>
       </div>
-      <div id="related-preview" hidden></div>
       <div class="actions">
-        <button id="focus"><span id="focus-label">查看关联</span><span id="total" aria-hidden="true" hidden></span></button>
+        <button id="focus"><span id="focus-label">关联资产</span><span id="total" aria-hidden="true" hidden></span></button>
         <button id="open">打开原件</button>
       </div>
     </div>
@@ -73,6 +72,19 @@
     </div>
     <div id="matches" role="status"></div>
     <div id="results" class="list"></div>
+  </dialog>
+  <dialog id="asset-drawer" aria-modal="true" aria-labelledby="drawer-title" aria-describedby="drawer-source">
+    <header class="drawer-head">
+      <div><h2 id="drawer-title">关联资产</h2><span id="drawer-count" aria-live="polite"></span></div>
+      <button id="drawer-close" aria-label="关闭关联资产"><i class="cross" aria-hidden="true"></i></button>
+      <p id="drawer-source"></p>
+    </header>
+    <div id="drawer-list">
+      <div id="drawer-rows"></div>
+      <p id="drawer-status" role="status"></p>
+      <button id="drawer-retry" hidden>重试</button>
+      <button id="drawer-more" hidden>加载更多</button>
+    </div>
   </dialog>
   <dialog id="sheet" aria-labelledby="sheet-title">
     <div class="sheet-head">
