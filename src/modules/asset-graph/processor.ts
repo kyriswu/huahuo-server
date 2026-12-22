@@ -12,9 +12,8 @@ import { DomainError, transaction, type Scope, type TransactionBudget } from '..
 import { graphEligibleAssetSql, type GraphSource } from '../content-assets/graph-source.js';
 import { GraphVectorError, graphVectorIndex, type GraphVectorIndex, type IndexSource } from './vector-index.js';
 import { graphKeywordTerms } from './keyword.js';
-import { eligibleSource, findGraphCandidates, type GraphMatch } from './candidates.js';
+import { eligibleSource, findGraphCandidates, mergeGraphCandidates, type GraphMatch } from './candidates.js';
 import { createGraphReviewer, type GraphReviewer } from './jev-selector.js';
-import { graphDeepLimit } from './limits.js';
 import {
   evidenceSnippets, extractSemantics, GraphAgentRequestError, GraphInvalidExtractionError, GraphInvalidSelectionError,
   graphGenerator, graphSourceMaxChars, type SemanticItem, type DisplayPriority, type GraphSelection,
@@ -333,21 +332,24 @@ export class GraphProcessor {
     }
     const hits: Awaited<ReturnType<GraphVectorIndex['nearest']>>[] = [];
     for (const vector of vectors) hits.push(await this.index.nearest(key, vector, signal));
+    const keywordHits = await this.index.keywords(key, terms, signal);
     const semantics = items;
     const candidates = await this.database.run(() => findGraphCandidates(this.pool,r.user_id,r.object_id,semantics,hits,
-      {title: source.title, terms}), signal);
-    const chosen: Recommendation[] = candidates.direct.map(match => ({...match, displayPriority: 2}));
-    if (candidates.deep.length) {
-      const selections = await this.select(candidates.deep, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
+      {title: source.title, terms},keywordHits), signal);
+    const review = mergeGraphCandidates(candidates);
+    const chosen: Recommendation[] = [];
+    if (review.length) {
+      const selections = await this.select(review, {scope, signal, authorize: budget => this.authorize(r, signal, budget),
         onUsage: usage => this.logger?.info({event: 'asset_graph.jev_usage', traceId: r.event_id, assetId: r.object_id, ...usage},
           'Asset graph Jev usage')});
-      const byId = new Map(candidates.deep.map(candidate => [candidate.asset_id, candidate]));
+      const byId = new Map(review.map(candidate => [candidate.asset_id, candidate]));
       for (const {assetId, displayPriority} of selections) {
         const match = byId.get(assetId);
-        if (!match || !(displayPriority & 1)) continue;
-        chosen.push({...match, displayPriority: 1});
+        if (!match) continue;
+        const priority = displayPriority & match.reviewMask;
+        if (!priority) continue;
+        chosen.push({...match, displayPriority: priority as DisplayPriority});
         byId.delete(assetId);
-        if (chosen.length === candidates.direct.length + graphDeepLimit) break;
       }
     }
     const {outcome, published} = await this.publish(r, generation, chosen);

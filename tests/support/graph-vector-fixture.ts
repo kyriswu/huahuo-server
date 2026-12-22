@@ -18,6 +18,7 @@ export function graphVectorFixture(distance = 0): GraphVectorIndex {
           assetId:source.assetId,version:source.version,generation:source.generation,slot,distance,
         }))).slice(0,69);
     },
+    async keywords() { return []; },
     async remove(generations) { for (const id of generations) rows.delete(id); },
   };
 }

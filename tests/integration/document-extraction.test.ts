@@ -973,12 +973,12 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    const items=[{text:'primary first',evidence:'primary first evidence'},{text:'secondary',evidence:'secondary evidence'}];
    const secondary={...groups[5]!,distance:0.5};
    const candidateSource={title:'Source title',terms:['first']};
-   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource);
-   expect(matches.direct.map(match=>match.asset_id)).toEqual([groups[0]!.assetId]);
+   const matches=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[groups.slice(0,5),[secondary]],candidateSource,[]);
+   expect(matches.direct.map(match=>match.asset_id)).toEqual(groups.slice(0,3).map(group=>group.assetId));
    expect(matches.deep).toHaveLength(3);
    expect(matches.deep[1]).toMatchObject({asset_id:secondary.assetId,source:'secondary evidence',excerpt:'second'});
-   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource)).toEqual({direct:[],deep:[]});
-   const stale=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[[{...groups[0]!,version:randomUUID()}]],candidateSource);
+   expect(await findGraphCandidates(s.workerPool,randomUUID(),source,items,[groups,[]],candidateSource,[])).toEqual({direct:[],deep:[]});
+   const stale=await findGraphCandidates(s.workerPool,s.scope.userId,source,items,[[{...groups[0]!,version:randomUUID()}]],candidateSource,[]);
    expect(stale).toEqual({direct:[],deep:[]});
   }finally{await s.close();}
  });
@@ -1252,6 +1252,7 @@ describe('document workflows with isolated PostgreSQL, Redis and local storage',
    expect(await runGraph()).toBe(false);
    expect(generate.mock.calls.map(([body])=>body)).toEqual([
     {step:'extract',text:passage},{step:'extract',text:phrase},
+    {step:'select',candidates:[{source:phrase,excerpt:passage}]},
    ]);
    const graph=await s.api.inject({url:'/api/v1/asset-graph',headers});
    expect(graph.statusCode,graph.body).toBe(200);

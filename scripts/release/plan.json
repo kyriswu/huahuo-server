@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "id": "20261222-langchain-rag-retire-rate",
-  "baseRevision": "1bf955759756807bc057ed1f72f7f92d19b16420",
+  "id": "20261222-graph-top3-keyword1",
+  "baseRevision": "c947472c9607db5146668c04c73f01317b4a3e03",
   "services": [
-    "api-server"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
-      "mode": "separate",
-      "reason": "测试环境的独立维护命令按已登记点 ID 继续清理旧派生索引。Milvus 返回 RateLimit 时有界等待并重试，逐批强一致性确认逻辑删除。"
+      "mode": "none",
+      "reason": "建图任务复用现有来源、短摘、Manticore 索引和推荐存储。仅调整候选及复判，沿用原事务，不补算历史关系。"
     }
   },
   "configuration": {
@@ -20,8 +20,8 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": true,
-    "reference": "docs/runbooks/rag-langchain-cutover.md"
+    "required": false,
+    "reference": null
   },
   "compatibility": {
     "database": true,
@@ -31,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "本期仅修改 API 镜像内手动执行的旧索引维护脚本及维护手册。应用接口与数据结构维持既有契约。Worker、Scheduler、Admin、H5 未调用此命令。",
-    "steps": "核对 H5 独立发布的成功回执 1bf95575（run 50974055713），测试当前规则的有效索引和独立维护已验收。通过 Server CI 后滚动 API 并核对实际镜像及认证冒烟。",
-    "recovery": "查看旧构建清理状态，从尚未确认删除的点 ID 继续执行维护命令。"
+    "impact": "Worker 恢复短摘关键词召回并选取向量前 3 项及最多 1 项额外双路命中。深层独立最多 3 项，Jev 共享重合证据及 E 问题，D 独立通过阈值为 0.95。任务载荷、来源校验、推荐表和展示契约沿用既有格式。API、Admin、Scheduler 和 H5 无运行改动。",
+    "steps": "以已成功发布的 test 提交 c947472c 为基准，通过 Server CI 后按既有流程滚动 Worker，核对实际镜像、任务交接和认证冒烟。新的建图任务读取现有索引及来源，已有关系继续正常展示。",
+    "recovery": "发布中断时核对实际镜像和发布回执，再按现有发布路径恢复。无需数据库变更、配置修改或历史回填。"
   },
   "smoke": "authenticated"
 }
