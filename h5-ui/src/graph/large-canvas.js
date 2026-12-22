@@ -674,7 +674,6 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     }
   }
   return {
-    previewNeighbors: () => Array.from(focusNeighbors).slice(0,2),
     associationCount: id => hidden.size ? null : stars[id].degree,
     fit, resize, setPositions, setSuspended,
     select(i,force=false) {

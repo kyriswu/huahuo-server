@@ -39,22 +39,24 @@ export function createGraphSession(api, bridge, ui) {
       const nodes=page.nodes.filter(node=>indexes.has(node.assetId));
       const metadata=new Map(nodes.map(node=>[node.assetId,node]));
       const full={...page,nodes,topology,metadata,indexes};
-      if(current?.page===page&&!current.focusAssetId){
-        const saved=ui.snapshot();
-        present(full,null,current.cursor,saved?.camera?.large?saved:(camera?.camera?.large?camera:saved));
-      } else if (overview?.page === page) {
+      if (overview?.page === page) {
         overview.page = full;
+        overview.needsPresentation = true;
         if (current?.focusAssetId && !overview.dirty && !request) {
           current.page = reconcileFocus(current.page, current.focusAssetId, full);
           ui.updateTotal?.(current.page);
-          if (current.page.extraIds?.length && ui.listOpen?.()) void more();
         }
+      } else if (current?.page === page && !current.focusAssetId) {
+        const saved=ui.snapshot();
+        present(full,null,current.cursor,saved?.camera?.large?saved:(camera?.camera?.large?camera:saved));
       }
     }).catch(error=>{
       if(task!==topologyRequest)return;
       if(import.meta.env.DEV)globalThis.console.warn('Graph topology:',error);
       if(errors.has(error.message)&&error.message!=='CONTENT_ASSET_NOT_FOUND'){
         cancelRequest();current=overview=null;api.clear();ui.error(errors.get(error.message));ui.busy(false);
+      } else if (overview?.page === page && overview.deferred) {
+        overview.needsPresentation = true;
       } else if (current?.page === page && current.deferred) {
         // 全图超时仍可操作已授权的局部图。切换页面或账号后不再恢复它。
         current.deferred = false;
@@ -82,12 +84,12 @@ export function createGraphSession(api, bridge, ui) {
     ui.present(page, focusAssetId, snapshot);
   }
 
-  function more(remaining = 4) {
+  function more() {
     if (request || !(current?.page.hasMore || current?.page.extraIds?.length)) return;
-    return load({ focusAssetId:current.focusAssetId, cursor:current.page.nextCursor, append:true, remaining });
+    return load({ focusAssetId:current.focusAssetId, cursor:current.page.nextCursor, append:true });
   }
 
-  async function load({ focusAssetId = null, cursor = null, append = false, refresh = false, restore, remaining = 4 } = {}) {
+  async function load({ focusAssetId = null, cursor = null, append = false, refresh = false, restore } = {}) {
     if (append && current?.focusAssetId !== focusAssetId) return;
     cancelRequest();
     if(!focusAssetId)cancelTopology();
@@ -100,31 +102,33 @@ export function createGraphSession(api, bridge, ui) {
         ? await supplementFocus(api,current.page,focusAssetId,task.signal)
         : await api.load({ focusAssetId, cursor, signal: task.signal });
       if (task !== request) return;
-      if (focusAssetId && current && !current.focusAssetId) {
-        overview = { ...current, snapshot: ui.snapshot() };
-      }
       const saved = refresh ? ui.snapshot() : append && focusAssetId ? { append:true } : restore;
       const previous=refresh&&!focusAssetId?current?.page?.topology:null;
       let page = append && focusAssetId && !supplement ? appendFocusPage(current.page, next) : next;
       if (focusAssetId && !supplement && !overview?.dirty && api.assets) {
         page = reconcileFocus(page,focusAssetId,overview?.page);
       }
+      // 原件被编辑后重查已查看的页，一次更新列表，避免先退回顶部。
+      const restoreRows = saved?.drawer?.loaded ?? 0;
+      const visited = new Set();
+      while (refresh && focusAssetId && page.hasMore && page.edges.length < restoreRows) {
+        if (visited.has(page.nextCursor)) throw new Error('INVALID_GRAPH');
+        visited.add(page.nextCursor);
+        const next = await api.load({focusAssetId,cursor:page.nextCursor,signal:task.signal});
+        if (task !== request) return;
+        page = appendFocusPage(page,next);
+      }
       present(page,focusAssetId,cursor,saved);
       if(import.meta.env.DEV)globalThis.console.info('Graph local ready '+JSON.stringify({scope:next.scope,nodes:next.nodes.length,ms:globalThis.performance.now()-started}));
       if(!focusAssetId&&!cursor)loadTopology(next,saved,previous);
-      // 只有展开列表才续读。跨多页时限制连续请求数量，保留手动加载。
-      if (append && focusAssetId && ui.listOpen?.() && remaining > 0 && (page.hasMore || page.extraIds?.length)) {
-        request = null;
-        return more(remaining - 1);
-      }
     } catch (error) {
       if (task !== request) return;
       const code = error.message;
-      const retry = () => load({ focusAssetId, cursor, append, refresh, restore, remaining });
+      const retry = () => load({ focusAssetId, cursor, append, refresh, restore });
       if (!errors.has(code)) {
         const message = code === 'BRIDGE_TIMEOUT' || code === 'AUTH_UNAVAILABLE'
-          ? '暂时无法获取登录信息，请重试' : '图谱加载失败，请重试';
-        if (current && !(current.deferred && !topologyRequest)) ui.notice(message, retry);
+          ? '暂时无法获取登录信息，请重试' : focusAssetId ? '关联资产加载失败，请重试' : '图谱加载失败，请重试';
+        if (overview || (current && !(current.deferred && !topologyRequest))) ui.notice(message, retry);
         else ui.error(message, retry);
         return;
       }
@@ -158,8 +162,11 @@ export function createGraphSession(api, bridge, ui) {
       ui.error('正在加载图谱…');
       return load({ cursor: saved?.cursor, restore: saved?.snapshot });
     }
-    present(saved.page, null, saved.cursor, saved.snapshot);
-    if(!saved.page.topology&&!topologyRequest&&!saved.cursor)loadTopology(saved.page,saved.snapshot);
+    current = { page:saved.page, cursor:saved.cursor, focusAssetId:null, deferred:saved.deferred };
+    if (saved.needsPresentation) {
+      current.deferred = false;
+      ui.present(saved.page,null,saved.snapshot);
+    }
   }
 
   function refresh() {
@@ -197,7 +204,9 @@ export function createGraphSession(api, bridge, ui) {
   return {
     refresh, open, back,
     focus(assetId) {
-      if (assetId && current && current.focusAssetId !== assetId) return load({ focusAssetId: assetId });
+      if (!assetId || !current || current.focusAssetId === assetId) return;
+      if (!overview) overview = { ...current, snapshot:ui.snapshot() };
+      return load({focusAssetId:assetId});
     },
     more: () => more(),
     dispose() {

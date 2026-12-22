@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261221-home-list-cache",
-  "baseRevision": "03fdf9aece356ed20e23342d40691c8a0dd7a140",
+  "baseRevision": "cae447e8e83ae11c94a4ab71a0ffac408b10388c",
   "services": [
     "worker",
     "scheduler",
@@ -24,23 +24,8 @@
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "HUAHUO_IMAGE_REVISION",
-        "operation": "add",
-        "required": false,
-        "hasDefault": true,
-        "roles": [
-          "api-server",
-          "admin",
-          "worker"
-        ]
-      }
-    ],
-    "reviewedFiles": [
-      "Dockerfile",
-      "deploy/k8s/build-and-push.sh"
-    ]
+    "changes": [],
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {

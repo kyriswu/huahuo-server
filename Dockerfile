@@ -63,8 +63,7 @@ RUN --mount=type=cache,id=huahuo-server-pnpm,target=/pnpm-store,sharing=locked \
     pnpm build && pnpm prune --prod --config.store-dir=/pnpm-store
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
-ARG HUAHUO_IMAGE_REVISION
-ENV HUAHUO_IMAGE_REVISION=${HUAHUO_IMAGE_REVISION} NODE_ENV=production
+ENV NODE_ENV=production
 RUN mkdir -p /app/var/storage && chown node:node /app/var/storage
 COPY --from=audio-extractor /usr/local/bin/audio-extract /usr/local/bin/audio-extract
 COPY --from=audio-libav /opt/libav/bin/ffmpeg /usr/local/bin/ffmpeg

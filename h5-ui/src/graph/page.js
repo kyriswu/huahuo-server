@@ -78,7 +78,7 @@ export async function renderGraph() {
       prepareOverview: page => ui.prepareOverview(chronologicalNodes(page.nodes)),
       present(page, focusAssetId, saved) {
         // 概览按时间布局，关联保留接口的稳定顺序，追加时旧下标不变。
-        if (focusAssetId) return ui.present(page,focusAssetId,saved);
+        if (focusAssetId) return ui.presentDrawer(page,focusAssetId,saved);
         const nodes = chronologicalNodes(page.nodes);
         // 全图接口按创建时间、资产 ID 升序返回。以全图快照为准，避免首屏之后有新增或删除。
         const ids = page.topology?.ids;

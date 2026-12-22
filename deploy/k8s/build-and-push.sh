@@ -35,7 +35,7 @@ metadata_file=$(mktemp "${TMPDIR:-/tmp}/huahuo-image-metadata.XXXXXX") || fail '
 trap 'rm -f -- "$metadata_file"' EXIT
 
 build_args=(buildx build --progress=plain --push --metadata-file "$metadata_file"
-  --build-arg "HUAHUO_IMAGE_REVISION=$sha" --tag "$repository:$sha" --label "org.opencontainers.image.revision=$sha")
+  --tag "$repository:$sha" --label "org.opencontainers.image.revision=$sha")
 if [[ -n "$platform" ]]; then
   build_args+=(--platform "$platform")
 fi

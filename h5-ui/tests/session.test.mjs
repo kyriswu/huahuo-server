@@ -101,7 +101,7 @@ it('关联逐页读取，换中心清空游标，返回恢复概览和视角', a
   const overview = page([a, b]);
   const { api, bridge, ui, session } = await setup(overview);
   const camera = { scale: 2, cx: 45, cy: 18 };
-  ui.snapshot.mockReturnValueOnce(camera);
+  ui.snapshot.mockClear().mockReturnValueOnce(camera);
   api.load.mockResolvedValueOnce(page([a, b], 'more', a))
     .mockResolvedValueOnce(page([a, b, c], 'next', a))
     .mockResolvedValueOnce(page([b, c], null, b));
@@ -115,7 +115,8 @@ it('关联逐页读取，换中心清空游标，返回恢复概览和视角', a
   expect(api.load.mock.calls.map(([q]) => [q.focusAssetId, q.cursor])).toEqual([
     [null, null], [a, null], [a, 'more'], [b, null],
   ]);
-  expect(ui.present).toHaveBeenLastCalledWith(overview, null, camera);
+  expect(ui.present.mock.calls.filter(([, focus]) => focus === null)).toHaveLength(1);
+  expect(ui.snapshot).toHaveBeenCalledTimes(1);
 });
 
 it('快速切换中心及退出会取消请求，迟到的成功和失败都不能改变界面', async () => {
@@ -228,4 +229,58 @@ it.each([
   await session.open(a);
   expect(bridge.callApp).not.toHaveBeenCalled();
   expect(api.load).toHaveBeenCalledTimes(2);
+});
+
+
+it('首批关联尚未返回就收起抽屉，保留可操作的原球面并取消旧请求', async () => {
+  const {api,bridge,ui,session} = await setup(page([a,b]));
+  const pending = Promise.withResolvers();
+  api.load.mockReturnValueOnce(pending.promise);
+  const loading = session.focus(a);
+  await session.back();
+  expect(api.load.mock.lastCall[0].signal.aborted).toBe(true);
+  pending.resolve(page([a,b],null,a));
+  await loading;
+  expect(ui.present).toHaveBeenCalledOnce();
+  bridge.callApp.mockResolvedValue({refresh:false});
+  await session.open(b);
+  expect(bridge.callApp).toHaveBeenCalledWith(10,{assetId:b});
+});
+
+it('原件修改后按游标恢复之前浏览过的页，保留滚动位置', async () => {
+  const {api,bridge,ui,session} = await setup(page([a]));
+  const first = {...page([a,b],'next',a),relatedAssetCount:2};
+  const last = page([a,c],null,a);
+  api.load.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+  await session.focus(a);
+  await session.more();
+  ui.snapshot.mockReturnValue({drawer:{loaded:2, scrollTop:650}});
+  api.load.mockResolvedValueOnce(first).mockResolvedValueOnce(last);
+  bridge.callApp.mockResolvedValueOnce({refresh:true});
+  await session.open(c);
+  expect(bridge.callApp).toHaveBeenCalledWith(10,{assetId:c});
+  expect(ui.present.mock.lastCall).toEqual([
+    expect.objectContaining({nodes:[...first.nodes,last.nodes[1]], relatedAssetCount:2}),a,ui.snapshot(),
+  ]);
+});
+
+it('抽屉加载时全景就绪，收起才展示新全景并沿用原选点', async () => {
+  const {api,ui,session} = await setup();
+  const topology = Promise.withResolvers(), detail = Promise.withResolvers();
+  const partial = {...page([a,b]),nodesTruncated:true};
+  api.topology = vi.fn(() => topology.promise);
+  api.load.mockResolvedValueOnce(partial).mockReturnValueOnce(detail.promise);
+  ui.prepareOverview = vi.fn(() => true);
+  await session.refresh();
+  ui.present.mockClear();
+  ui.snapshot.mockReturnValue({selectedId:b});
+  const loading = session.focus(b);
+  topology.resolve({ids:[a,b,c],priorities:new Uint8Array()});
+  await topology.promise;
+  expect(ui.present).not.toHaveBeenCalled();
+  await session.back();
+  expect(ui.present).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({topology:await topology.promise}),null,{selectedId:b});
+  detail.resolve(page([b],null,b));
+  await loading;
+  expect(ui.present).toHaveBeenCalledOnce();
 });
