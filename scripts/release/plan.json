@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "20261222-retire-independent-imports",
-  "baseRevision": "521ef98a7557192c51a1ca434636385e3325e136",
+  "baseRevision": "983e2a4a228d209761dbd2d9fbbc58a98d62fdef",
   "services": [
     "api-server",
     "worker",
@@ -50,6 +50,7 @@
       ".env.compose.cloud.example",
       ".env.compose.local.example",
       "compose.yaml",
+      "deploy/k8s/diagnostics-reader-grants.sql",
       "src/config/config.ts",
       "specs/backend-plan/examples/.env.compose.cloud.example",
       "specs/backend-plan/examples/.env.compose.local.example"
@@ -68,8 +69,8 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "已核对 App 和 Agent 调用。独立导入及未使用的旧聊天单文件提交模式退役，文件资产和聊天附件统一走现有 file-document.parse 和 Agent 提交链路。Worker 移除旧任务执行器；Scheduler 移除旧解析续接；Admin 移除试用并改为读取共享文件任务日志。本期无增量 SQL。",
-    "steps": "核对测试成功基准 521ef98a（run 50981716860）和旧任务排空。CI 验证隔离库、真实 Manticore 与资产索引；按标准测试发布滚动四角色和认证冒烟。确认旧路由返回 404、共享文件及普通资产检索通过，再单独维护退役已核实的测试关键词集合。",
+    "impact": "已核对 App 和 Agent 调用。独立导入及未使用的旧聊天单文件提交模式退役，文件资产和聊天附件统一走现有 file-document.parse 和 Agent 提交链路。Worker 移除旧任务执行器；Scheduler 移除旧解析续接；Admin 移除试用并改为读取共享文件任务日志，保留新排障助手并使用共享解析任务查询。现有排障配置继续使用。本期无增量 SQL。",
+    "steps": "核对测试基准 983e2a4a（run 50987998667）成功回执和旧任务排空。CI 验证隔离库、真实 Manticore 与资产索引；按标准测试发布滚动四角色和认证冒烟。确认旧路由返回 404、共享文件及普通资产检索通过，再单独维护退役已核实的测试关键词集合。",
     "recovery": "若测试部署或集合核验失败，保留待清理集合并定位失败阶段，修复后按已审流程继续。旧导入任务已终止，用户确认历史数据无需迁移。"
   },
   "smoke": "authenticated"
