@@ -198,6 +198,27 @@ describe('link extraction', () => {
       .rejects.toMatchObject({code:'LINK_ACCESS_UNKNOWN'});
   });
 
+  it.each([61, 68, undefined])('uses playable video regardless of Douyin type %s', async aweme_type => {
+    const url = 'https://cdn.example/play.mp4';
+    const {extractor} = adapter({aweme_detail:{
+      aweme_id:'123', aweme_type, images:[], video:{play_addr_h264:{url_list:[url]}},
+    }});
+    await expect(extractor.resolve('https://www.douyin.com/video/123',signal()))
+      .resolves.toMatchObject({nodes:[{kind:'media',format:'video',url}]});
+  });
+
+  it.each([
+    [{is_paid:true},'LINK_PAID_CONTENT'], [{is_private:true},'LINK_PRIVATE'],
+    [{is_delete:1},'LINK_DELETED'], [{is_prohibited:true},'LINK_PRIVATE'],
+    [{is_preview:1},'LINK_ACCESS_UNKNOWN'], [{is_partial:true},'LINK_ACCESS_UNKNOWN'],
+  ] as const)('checks Douyin restrictions before selecting content (%j)', async (status,code) => {
+    const {extractor} = adapter({aweme_detail:{
+      aweme_id:'123', aweme_type:61, status, images:[{url_list:['https://img.example/x.jpg']}],
+      video:{play_addr:{url_list:['https://cdn.example/play.mp4']}},
+    }});
+    await expect(extractor.resolve('https://www.douyin.com/video/123',signal())).rejects.toMatchObject({code});
+  });
+
   it('takes a valid Douyin playback variant, without substituting its soundtrack or poster', async()=>{
     const url='https://cdn.example/123.mp4?expire=fixture';
     const {extractor}=adapter({aweme_detail:{aweme_type:0,aweme_id:'123',desc:'片段',video:{
