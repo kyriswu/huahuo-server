@@ -26,6 +26,7 @@ export function createLights(canvas,count,sparse,latest) {
   // 柔光从点芯连续衰减到透明。只调节光晕，点芯、命中区域和线的端点不动。
   const halo = sprite(doc,[[0,'#fffbe8'],[.13,'#ffdf9a'],[.24,'#ffac56d6'],[.46,'#ff8d3869'],[.72,'#ff7d241e'],[1,'#ff7d2400']]);
   let lamps = [], warm = [], target = null, timer, start;
+  let fresh = [], highlightedAt = 0;
   function mark(image, {x,y}, radius, alpha) {
     ctx.globalAlpha = alpha;
     ctx.drawImage(image,x-radius,y-radius,2*radius,2*radius);
@@ -35,6 +36,15 @@ export function createLights(canvas,count,sparse,latest) {
     const t = (now-start)/1000;
     const fade = Math.min(1,(now-start)/400);
     ctx.clearRect(0,0,layer.width,layer.height);
+    if (fresh.length) {
+      const u = Math.min(1,(now-highlightedAt)/3000);
+      const wave = Math.sin(2*Math.PI*u)**2;
+      for (const p of fresh) {
+        mark(halo,p,12+8*wave,.32*wave);
+        mark(dot,p,4.5,.5*wave);
+      }
+      if (u===1) fresh=[];
+    }
     if (target) {
       const wave = Math.sin(Math.PI*t/3.6)**2;
       mark(halo,target,26+24*wave,.43*wave);
@@ -69,13 +79,15 @@ export function createLights(canvas,count,sparse,latest) {
         mark(dot,other,3.1,power*.26);
       }
     }
-    timer = globalThis.setTimeout(tick,48);
+    if (fresh.length || target || warm.length || lamps.length) timer = globalThis.setTimeout(tick,48);
+    else pause();
   }
   function pause() {
     if (timer===undefined) return;
     globalThis.clearTimeout(timer);
     timer = undefined;
     target = null;
+    fresh = [];
     warm = [];
     lamps = [];
     ctx.clearRect(0,0,layer.width,layer.height);
@@ -103,12 +115,14 @@ export function createLights(canvas,count,sparse,latest) {
       lamps.push({star,near,gain});
     }
   }
-  function resume(drawn,neighbors,width,height,density,selected = null) {
+  function resume(drawn,neighbors,width,height,density,selected = null,added = [],ambient = true) {
     if (timer!==undefined && target===selected) return;
     pause();
     target = selected;
-    if (!target) collect(drawn,neighbors,width,height);
-    if (!target && !warm.length && !lamps.length) return;
+    fresh = added;
+    highlightedAt = globalThis.performance.now();
+    if (!target && ambient) collect(drawn,neighbors,width,height);
+    if (!target && !warm.length && !lamps.length && !fresh.length) return;
     const d = Math.min(2,density);
     if (layer.width!==Math.round(width*d) || layer.height!==Math.round(height*d)) {
       layer.width = Math.round(width*d);

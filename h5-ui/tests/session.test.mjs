@@ -305,3 +305,80 @@ it('抽屉加载时全景就绪，收起才展示新全景并沿用原选点', a
   await loading;
   expect(ui.present).toHaveBeenCalledOnce();
 });
+
+it('旧全图保留至新布局就绪，连点合并，按提交瞬间的视角更新，成功后冷却十秒',async()=>{
+  vi.useFakeTimers();
+  try {
+    const first={...page([a]),owner:'account',topology:{ids:[a,b],owner:'account'}};
+    const {api,ui,session}=await setup(first);
+    const data=Promise.withResolvers(),layout=Promise.withResolvers();
+    ui.prepareRefresh=vi.fn(()=>layout.promise);
+    api.load.mockResolvedValue({...page([b]),owner:'account',nodesTruncated:true});
+    api.topology=vi.fn(()=>data.promise);
+    const request=session.refresh();
+    expect(session.refresh()).toBe(request);
+    await vi.advanceTimersByTimeAsync(1300);
+    expect(ui.present).toHaveBeenCalledOnce();
+    data.resolve({ids:[b,c],priorities:new Uint8Array(),owner:'account'});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ui.prepareRefresh).toHaveBeenCalledOnce();
+    expect(ui.present).toHaveBeenCalledOnce();
+    expect(session.refresh()).toBe(request);
+    ui.snapshot.mockReturnValue({selectedId:b,camera:{scale:4.2}});
+    layout.resolve();
+    expect(await request).toEqual({ok:true,added:1});
+    expect(ui.present.mock.lastCall[2]).toMatchObject({selectedId:b,additions:new Set([c]),camera:{scale:4.2}});
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(await session.refresh()).toEqual({ok:true});
+    expect(api.topology).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await session.refresh()).toEqual({ok:true,added:0});
+    expect(api.topology).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['topology','layout'])('刷新失败保留原球，%s 失败可立即重试，原件修改也可跳过冷却',async failure=>{
+  const {api,ui,bridge,session}=await setup({...page([a,b]),owner:'one'});
+  ui.prepareRefresh=vi.fn();
+  api.load.mockResolvedValue({...page([a]),owner:'one',nodesTruncated:true});
+  api.topology=vi.fn().mockResolvedValue({ids:[a,b,c],priorities:new Uint8Array(),owner:'one'});
+  (failure==='layout'?ui.prepareRefresh:api.topology).mockRejectedValueOnce(new Error('GRAPH_TIMEOUT'));
+  expect(await session.refresh()).toEqual({ok:false});
+  expect(ui.notice).toHaveBeenCalledWith('刷新失败，请稍后重试');
+  expect(ui.present).toHaveBeenCalledOnce();
+  expect(await session.refresh()).toEqual({ok:true,added:1});
+  bridge.callApp.mockResolvedValueOnce({refresh:true});
+  await session.open(a);
+  expect(api.topology).toHaveBeenCalledTimes(3);
+});
+
+it('首批局部、无账号和不同账号均不能报新增，跨账号清空旧内容',async()=>{
+  for(const first of [{...page([a]),owner:'one',nodesTruncated:true},page([a])]){
+    const {api,ui,session}=await setup(first);
+    ui.prepareRefresh=vi.fn();
+    api.load.mockResolvedValueOnce({...page([a,b]),owner:'one'});
+    expect(await session.refresh()).toEqual({ok:true,added:0});
+    api.load.mockResolvedValueOnce({...page([c]),owner:'two'});
+    expect(await session.refresh({force:true})).toEqual({ok:false});
+    expect(api.clear).toHaveBeenCalledOnce();
+    expect(ui.error).toHaveBeenCalledWith('请返回 App 确认登录');
+  }
+});
+
+it('刷新过程中打开关联抽屉或退出，迟到布局不能替换当前内容',async()=>{
+  for(const leave of [true,false]){
+    const {api,ui,session}=await setup(page([a,b]));
+    const pending=Promise.withResolvers();
+    ui.prepareRefresh=vi.fn(()=>pending.promise);
+    api.load.mockResolvedValueOnce(page([b,c])).mockResolvedValueOnce(page([a,b],null,a));
+    const updating=session.refresh();
+    await Promise.resolve();
+    if(leave)session.dispose();
+    else await session.focus(a);
+    expect(ui.prepareRefresh.mock.calls[0][1].aborted).toBe(true);
+    pending.resolve();
+    await updating;
+    expect(ui.present.mock.calls.filter(([,focus])=>focus===null)).toHaveLength(1);
+    expect(ui.notice).not.toHaveBeenCalled();
+  }
+});

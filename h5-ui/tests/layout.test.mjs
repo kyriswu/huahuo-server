@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {reuseGraphLayout} from '../src/graph/topology.js';
+import {reuseGraphLayout,sameGraph} from '../src/graph/topology.js';
 import {adjacency,computeLayout,linkStrength} from '../src/graph/layout-core.js';
 import {baseRadius,createRegionIndex,detailLevels,firstLevel,includeNeighbors,regionEdges,visibility} from '../src/graph/regions.js';
 import {layoutRecord,restorePositions} from '../src/graph/layout-cache.js';
@@ -202,4 +202,12 @@ it('reserves selected links while bounding dense hubs and varying the budget wit
   const focused=sample(10,216000,0).filter(e=>ends[2*e]===0);
   expect(focused.length).toBe(20);
   expect(focused.filter(e=>priorities[e]===1)).toHaveLength(2);
+});
+
+it('只有同账号、同结构的图才能跳过刷新布局，无摘要时核对节点、边和完整度数',()=>{
+  const graph={owner:'a',ids:['a','b'],ends:new Uint32Array([0,1]),priorities:[1],degrees:[1,1],totalEdges:1};
+  expect(sameGraph(graph,{...graph,ids:['a','b'],ends:new Uint32Array([0,1])})).toBe(true);
+  for (const change of [{owner:'b'},{ids:['b','a']},{priorities:[3]},{ends:[1,0]},{degrees:[1,2]},{totalEdges:2}]) {
+    expect(sameGraph(graph,{...graph,...change})).toBe(false);
+  }
 });

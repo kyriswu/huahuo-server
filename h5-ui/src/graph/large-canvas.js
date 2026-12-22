@@ -12,7 +12,7 @@ import { endpointWeight, focusGradient, localTitles, selectionGuide } from './sp
 import { entrance, flightProgress, flyTo, focusScale, maxFocusScale, returnFlight, enlarge, isSlowMotionFrame } from './sphere-motion.js';
 import { createLights } from './sphere-lights.js';
 import { chronologicalNodes } from './model.js';
-import { browsePlan, nextBrowsePosition, paintBrowseCenter, paintBrowseLink, paintExploreLabels, revealPoints } from './sphere-explore.js';
+import { browsePlan, nextBrowsePosition, paintBrowseCenter, paintBrowseLink, paintExploreLabels } from './sphere-explore.js';
 
 const { URL, setTimeout, clearTimeout, performance } = globalThis;
 const minScale = .6;
@@ -62,7 +62,7 @@ export function prepareLayout(topology, ready, unavailable, {stable = false} = {
   return ()=>{cancelled=true;worker?.terminate();};
 }
 
-export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels, initiallySuspended = false } = {}) {
+export function createLargeCanvas(canvas, topology, events, { layout, camera, metadata, intro, latest, onLabels, titlesVisible = true, additions, initiallySuspended = false } = {}) {
   const selectEdges = events.selectEdges !== false;
   const doc = canvas.ownerDocument;
   const gpu = doc.createElement('canvas');
@@ -91,7 +91,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   const lights = createLights(canvas,count,style.sparse,latest);
   const emphasis = nodeEmphasis(count,(topology.totalEdges ?? edgeCount)*2);
   const packed = new Float32Array(count*8);
-  const hidden = new Set(), labelWidths = new Map();
+  const hidden = new Set();
   const started = performance.now();
   let selected = null, disposed = false, firstPaint = true;
   let width = 0, height = 0, centerY = 0, density = 1, base = 1, radius = 1;
@@ -110,15 +110,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   let selectionBottom = 0;
   const reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   let focusEdges = [], focusNeighbors = new Set();
-  let exploreMode = null, revealed = [], revealDirty = false, revealTimes = new Map();
+  let exploreMode = null, firstTitles = intro, labelTimer;
   let browse = null, beforeBrowse = null, browseRequest = 0, browseOrder;
   const bounds = () => ({ width, base, centerY, radius, bottom:height-34 });
 
   function setExploreMode(mode, loading = false) {
     exploreMode = mode;
-    revealed = [];
-    revealTimes.clear();
-    revealDirty = mode === 'reveal';
+    labelsDirty = true;
+    firstTitles = false;
+    labelStarts.clear();
     browse = null;
     browseRequest++;
     events.exploration?.(mode,loading);
@@ -134,12 +134,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     setExploreMode(null);
   }
 
-  function reveal() {
-    interrupt();
-    const next = exploreMode === 'reveal' ? null : 'reveal';
-    weight = 0;
-    beforeBrowse = null;
-    setExploreMode(next);
+  function setTitles(value) {
+    titlesVisible = value;
+    firstTitles = false;
+    if (exploreMode) return;
+    labelsDirty = true;
+    labelStarts.clear();
+    labelBoxes = [];
+    clearTimeout(labelTimer);
+    schedule();
   }
 
   function chronologicalOrder() {
@@ -158,6 +161,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
 
   function nextBrowse(restoreId, restorePose) {
+    additions=null;
     if (!count || disposed) return;
     const order=chronologicalOrder();
     const position=restoreId===undefined ? nextBrowsePosition(order,browse?.position??order.length,hidden) : order.indexOf(restoreId);
@@ -169,7 +173,8 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     const {flight,neighbors}=planBrowse(center,pose());
     browse={position,center,neighbors,clock:{duration:1050}};
     region=null;
-    animate(flight);
+    if (restoreId===undefined) animate(flight);
+    else { weight=.68; browse.finished=true; schedule(); }
     // 坐标和关联已在本地，镜头可以立即启动。仅按需合并读取当前和最多两份关联的标题。
     const request=browseRequest;
     const load=async()=>{
@@ -216,7 +221,6 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     }
   }
   const nodeOpacity = i => i === selected || focusNeighbors.has(i) || browsePoint(i) ? 1 : visibility(data.levels[i],region.zoom);
-  const nodeRadius = i => 2 + stars[i].degree/(stars[i].degree+6)*3 + scale*.4;
 
   function schedule() {
     if (!disposed && !suspended && visible && !doc.hidden && stars && width && height && frame === null) {
@@ -397,7 +401,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       const i = star.id;
       if (hidden.has(i)) continue;
       if (i === selected || data.levels[i] >= level) visible.push(i);
-      if (i === selected || focusNeighbors.has(i) || browsePoint(i) || i === latest || data.levels[i] >= background) points.push(star);
+      if (i === selected || focusNeighbors.has(i) || browsePoint(i) || i === latest || labelIds.includes(i) || data.levels[i] >= background) points.push(star);
     }
     visible.sort((a,b) => data.levels[b]-data.levels[a]);
     // 覆盖整个球面的关联预算，保留 regionEdges 原有的分层、优先级和选中上限。
@@ -513,103 +517,47 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
 
   function paintLabels(time) {
-    // 自动定位停在 2.64 倍以内，继续手动放大时才展开关联标题。
-    const threshold = selected === null ? 2.55 : maxFocusScale;
-    const near = clamp((scale-threshold)/(3.2-threshold),0,1);
     labelBoxes = [];
-    if (!near) {
-      labelStarts.clear();
-      labelIds = [];
-      return;
-    }
+    if (!titlesVisible || animation?.closing || animation?.landing) return;
     const bottom = selected === null ? height-34 : selectionBottom-5;
-    // 移动时沿用上次的资产 ID，文字随球面投影移动。停稳后再补位和读取标题。
-    if (labelsDirty && !moving && !animation) {
-      labelIds = localTitles(drawn,width,bottom,labelIds,nodeOpacity,selected === null ? null : tips);
+    // 转动时仅重投影旧标签，停稳后才选取新标题并批量补读。
+    if (labelsDirty && !animation && (selected!==null || (!moving && !touching))) {
+      labelIds = localTitles(drawn,width,bottom,labelIds,nodeOpacity,selected,scale,latest);
       labelsDirty = false;
+      const starts = new Map();
+      const missing = [];
+      for (const [index,i] of labelIds.entries()) {
+        const delay = firstTitles && !reduced?.matches ? 100+600*index : 0;
+        if (labelStarts.has(i)) starts.set(i,labelStarts.get(i));
+        else if (metadata?.has(ids[i]) || delay) starts.set(i,time+delay);
+        if (!metadata?.has(ids[i]) && selected===null) missing.push(ids[i]);
+      }
+      labelStarts = starts;
+      firstTitles = false;
+      if (missing.length) void onLabels?.(missing);
     }
-    const missing = [], nextStarts = new Map();
-    let fading = false;
-    ctx.font = '12px -apple-system, PingFang SC, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#0d0e1499';
+    if (!labelIds.length) return;
+    const entries=[];
+    let fading=false, next=Infinity;
     for (const i of labelIds) {
-      const p = stars[i];
-      if (hidden.has(i) || (selected !== null && !tips.has(i))) continue;
-      if (p.view[2] <= 0 || p.x < 0 || p.x > width || p.y < 10 || p.y > bottom || nodeOpacity(i) <= 0) continue;
-      const title = metadata?.get(ids[i])?.title;
-      if (!title) {
-        if (!moving && !animation) missing.push(ids[i]);
-        continue;
-      }
-      const chars = Array.from(title);
-      const label = chars.length <= 12 ? title : chars.slice(0,11).join('')+'…';
-      let w = labelWidths.get(label);
-      if (w === undefined) {
-        w = ctx.measureText(label).width;
-        labelWidths.set(label,w);
-        if (labelWidths.size > 600) labelWidths.delete(labelWidths.keys().next().value);
-      }
-      const x = clamp(p.x,w/2+8,width-w/2-8);
-      const y = p.y+(selected === null ? 9 : nodeRadius(i)+5);
-      const box = { id:i, l:x-w/2-4, r:x+w/2+4, t:y-2, b:y+16 };
-      if (box.b > bottom || labelBoxes.some(b => box.l<b.r && box.r>b.l && box.t<b.b && box.b>b.t)) continue;
-      if (drawn.some(s => s.id !== i && (s.hub || tips.has(s.id) || s.id === selected || labelIds.includes(s.id)) &&
-        s.view[2] > .1 && s.x > box.l-5 && s.x < box.r+5 && s.y > box.t-5 && s.y < box.b+5)) continue;
-
+      const p=stars[i], asset=metadata?.get(ids[i]);
+      if (!asset || hidden.has(i) || !p.view) continue;
       const start = labelStarts.get(i) ?? time;
-      nextStarts.set(i,start);
-      const reveal = reduced?.matches ? 1 : clamp((time-start)/170,0,1);
-      if (reveal < 1) fading = true;
-      ctx.globalAlpha = nodeOpacity(i)*near*reveal;
-      if (ctx.globalAlpha > .25) labelBoxes.push(box);
-      if (selected === null && !p.hub) {
-        ctx.save();
-        ctx.fillStyle = '#ffe7d0';
-        ctx.shadowColor = '#f5ba8299';
-        ctx.shadowBlur = 4*density;
-        ctx.beginPath();
-        ctx.arc(p.x,p.y,2.6+.36*p.grain,0,Math.PI*2);
-        ctx.fill();
-        ctx.restore();
-      }
-      ctx.fillStyle = selected === null ? '#dbd7d2' : '#f3dfc8';
-      ctx.strokeText(label,x,y);
-      ctx.fillText(label,x,y);
-      ctx.globalAlpha = 1;
+      labelStarts.set(i,start);
+      const alpha = reduced?.matches ? 1 : clamp((time-start)/300,0,1);
+      if (time<start && !reduced?.matches) next=Math.min(next,start);
+      else if (alpha<1) fading=true;
+      const guide = i===selected ? selectionGuide(p,width,bottom,centerY) : null;
+      // 主点暂时转出视野时，标题跟随现有方向提示，不添加替代节点。
+      entries.push({p:guide ? {...p,x:guide.x,y:guide.y,view:[0,0,1]} : p,asset,alpha,primary:i===selected});
     }
-    labelStarts = nextStarts;
-    if (missing.length) onLabels?.(missing);
+    labelBoxes=paintExploreLabels(ctx,entries,{width,bottom});
+    clearTimeout(labelTimer);
     if (fading) schedule();
+    else if (Number.isFinite(next)) labelTimer=setTimeout(schedule,next-time);
   }
-  function paintExploration(time, changed) {
+  function paintExploration(time) {
     labelBoxes = [];
-    if (exploreMode === 'reveal') {
-      revealDirty ||= changed;
-      if (moving || touching || animation) return;
-      if (revealDirty) {
-        revealDirty = false;
-        revealed = revealPoints(drawn,bounds(),nodeOpacity);
-        revealTimes = new Map(revealed.filter(id => revealTimes.has(id)).map(id=>[id,revealTimes.get(id)]));
-        void onLabels?.(revealed.map(id=>ids[id]));
-      }
-      const entries = [];
-      for (const id of revealed) {
-        if (hidden.has(id)) continue;
-        const asset=metadata?.get(ids[id]);
-        if (!asset) continue;
-        const start=revealTimes.get(id) ?? time;
-        revealTimes.set(id,start);
-        const alpha=reduced?.matches ? 1 : clamp((time-start)/360,0,1);
-        entries.push({p:stars[id],asset,alpha});
-        if (alpha<1) schedule();
-      }
-      labelBoxes=paintExploreLabels(ctx,entries,bounds());
-      return;
-    }
     if (!browse || animation) return;
     const a=stars[browse.center], t=browse.finished || reduced?.matches ? 1 : flightProgress(browse.clock,time);
     browse.finished=t===1;
@@ -680,7 +628,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       region.dense = crowding(count,scale);
       project();
       prepareEdges();
-      labelsDirty = true;
+      if (selected===null || labelIds[0]!==selected) labelsDirty = true;
       if (selected !== null && !animation?.landing && !animation?.closing) {
         events.indicate(selectionGuide(stars[selected],width,selectionBottom,centerY));
       }
@@ -700,14 +648,15 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
     }
     simpleFrame = simple;
     paintEdges();
-    if (exploreMode) paintExploration(time,changed);
+    if (exploreMode) paintExploration(time);
     else paintLabels(time);
     if (!exploreMode && visible && !animation && !moving && !touching && !reduced?.matches) {
-      if (selected === null && scale<=1.7) {
-        lights?.resume(drawn,visibleNeighbors,width,height,density);
-      } else if (selected !== null && !selectionGuide(stars[selected],width,selectionBottom,centerY)) {
-        lights?.resume(drawn,visibleNeighbors,width,height,density,stars[selected]);
-      }
+      const fresh = additions?.size ? drawn.filter(p=>additions.has(ids[p.id]) && p.view[2]>.1 &&
+        p.x>8 && p.x<width-8 && p.y>15 && p.y<(selected===null ? height-36 : selectionBottom-8)).slice(0,6) : [];
+      additions=null;
+      const target=selected!==null && !selectionGuide(stars[selected],width,selectionBottom,centerY) ? stars[selected] : null;
+      const ambient=selected===null && scale<=1.7;
+      if (fresh.length || target || ambient) lights?.resume(drawn,visibleNeighbors,width,height,density,target,fresh,ambient);
     }
     if (firstPaint) {
       firstPaint = false;
@@ -734,7 +683,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       if (s.view[2] <= 0 || hidden.has(s.id)) continue;
       const d = Math.hypot(x-s.x,y-s.y);
       const recent = s.id === latest && s.view[2] > .48 && selected === null;
-      if (d < lightDistance && (recent || s.id === selected || browsePoint(s.id) || revealed.includes(s.id) || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
+      if (d < lightDistance && (recent || s.id === selected || browsePoint(s.id) || tips.has(s.id) || labelBoxes.some(box => box.id === s.id) || (s.hub && s.view[2] > .32))) {
         bright = s;
         lightDistance = d;
       }
@@ -837,7 +786,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
   }
   return {
     associationCount: id => hidden.size ? null : stars[id].degree,
-    fit, resize, setPositions, setSuspended, reveal, nextBrowse, closeBrowse,
+    fit, resize, setPositions, setSuspended, setTitles, nextBrowse, closeBrowse,
     select(i,force=false) {
       if (exploreMode) {
         interrupt();
@@ -847,6 +796,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       }
       const recenter = force && i===selected && !animation?.closing && !animation?.landing;
       if (i !== selected) {
+        firstTitles = false;
         labelIds = [];
         labelStarts.clear();
         labelBoxes = [];
@@ -880,6 +830,9 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
         orientation:target.orientation, scale:target.scale, returnTo };
     },
     redraw:schedule,
+    titleIds: () => (browse ? [browse.center,...browse.neighbors.map(p=>p.id)] :
+      titlesVisible ? labelIds : []).map(i=>ids[i]),
+    get interacting() { return moving || touching || Boolean(animation); },
     remove(i) {
       hidden.add(i);
       if (browse?.center===i) nextBrowse();
@@ -903,6 +856,7 @@ export function createLargeCanvas(canvas, topology, events, { layout, camera, me
       doc.removeEventListener('visibilitychange',onVisibilityChange);
       gpu.removeEventListener('webglcontextlost',lost);
       clearTimeout(motionTimer);
+      clearTimeout(labelTimer);
       if (frame !== null) globalThis.cancelAnimationFrame(frame);
       sky.destroy?.();
       gpu.remove();

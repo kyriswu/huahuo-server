@@ -1,5 +1,6 @@
 import template from './component.html?raw';
 import { buildGraph } from './model.js';
+import { compactGraph, sameGraph } from './topology.js';
 import { createFocusCanvas } from './focus-canvas.js';
 import { createRelatedDrawer } from './related-drawer.js';
 import { createRelatedList } from './related-list.js';
@@ -82,6 +83,11 @@ export function createAssetGraphView(container, {
   }
   const selection = element('selection'), fit = element('fit'), guide = element('guide');
   const reveal = element('reveal'), browseButton = element('browse'), browseExit = element('browse-exit');
+  const preference = 'huahuo.graph.titles';
+  let titlesVisible = true;
+  try { titlesVisible = globalThis.localStorage?.getItem(preference)!=='off'; }
+  catch { /* 受限 WebView 仍允许在本次打开期间切换。 */ }
+  reveal.setAttribute('aria-pressed',String(titlesVisible));
   let exploration = null, browseAvailable = false, awayFromHome = false;
   function updateFit() {
     const distant = !guide.hidden;
@@ -93,7 +99,6 @@ export function createAssetGraphView(container, {
   }
   function setExploration(mode, loading = false) {
     exploration=mode;
-    reveal.setAttribute('aria-pressed',String(mode==='reveal'));
     browseButton.classList.toggle('playing',mode==='browse');
     browseButton.disabled=!browseAvailable || loading;
     const label = loading ? '寻找中' : mode==='browse' ? '下一条' : '翻一翻';
@@ -114,7 +119,7 @@ export function createAssetGraphView(container, {
   let view, cachedLayout = initialLayout, nodes = [], center = null, selected = null;
   let offPageResult = null, selectedCount = null;
   let cancelLayout, enteredSphere = false;
-  let tooltipTimer, noticeTimer, destroyed = false;
+  let tooltipTimer, noticeTimer, refreshTimer, destroyed = false;
   let largeTopology=null,metadata=null,assetIndex=null,metadataRequest=null,searchRequest=null,searchTimer=null;
   let pending=new Map();
   function nodeAt(id){
@@ -139,7 +144,7 @@ export function createAssetGraphView(container, {
     const waits=new Set(wanted.map(id=>pending.get(id)).filter(Boolean));
     const keys=wanted.filter(id=>!pending.has(id));
     if(keys.length){
-      // 显影、逐条浏览和普通选点共享正在读取的元数据，避免一份资产并发请求多次。
+      // 球面标题、逐条浏览和普通选点共享正在读取的元数据，避免一份资产并发请求多次。
       const task=Promise.resolve().then(()=>onMetadata(keys,signal)).then(rows=>{
         if(signal.aborted||topology!==largeTopology)return false;
         const received=new Set(rows.map(node=>node.assetId));
@@ -157,7 +162,7 @@ export function createAssetGraphView(container, {
           showGraphError('知识图谱暂时不可用',onRefresh);
         return false;
       }).finally(()=>{
-        if(topology===largeTopology)keys.forEach(id=>pending.delete(id));
+        if(!signal.aborted && topology===largeTopology)keys.forEach(id=>pending.delete(id));
       });
       keys.forEach(id=>pending.set(id,task));
       waits.add(task);
@@ -171,7 +176,7 @@ export function createAssetGraphView(container, {
   back.hidden = !appNavigation && !onBack;
   const simulationButton = element('simulation');
   simulationButton.hidden = !simulation;
-  element('refresh').hidden = !onRefresh;
+  const refreshButton = element('refresh');
   open.textContent = openLabel;
 
   function showStats(visible) {
@@ -377,6 +382,7 @@ export function createAssetGraphView(container, {
   function notice(message = '', again) {
     if (destroyed) return;
     clearTimeout(noticeTimer);
+    element('notice').classList.remove('refreshed');
     if (drawer.hasAttribute('open') && message) {
       relatedDrawer.notice(message, again);
       return;
@@ -452,6 +458,7 @@ export function createAssetGraphView(container, {
     onTitleChange?.(title.textContent);
     footer.hidden = !hasGraph || local;
     canvas.hidden = element('search').hidden = !hasGraph;
+    refreshButton.hidden = !hasGraph || local || !onRefresh;
     status.hidden = hasGraph;
     retry.onclick = null;
   }
@@ -478,11 +485,54 @@ export function createAssetGraphView(container, {
     return true;
   }
 
+  async function prepareRefresh(page,signal) {
+    if (!canDraw || !page.nodes.length && !page.topology?.ids.length) return;
+    const topology=page.topology;
+    if (topology && !topology.layout && !sameGraph(topology,largeTopology)) {
+      await new Promise((resolve,reject)=>{
+        const stop=prepareLayout(topology,resolve,()=>reject(new Error('LAYOUT_FAILED')),{stable:true});
+        signal.addEventListener('abort',()=>{ stop(); reject(signal.reason); },{once:true});
+      });
+    }
+    if (signal.aborted || destroyed) return;
+    // 全景只带首屏标题。额外核对当前在看的少量资产，避免编辑原件后仍显示旧名。
+    if (topology && onMetadata) {
+      const ids=new Set([snapshot().selectedId,...(view?.titleIds?.() ?? [])]);
+      const missing=[...ids].filter(id=>page.indexes.has(id) && !page.metadata.has(id));
+      if (missing.length) {
+        const rows=await onMetadata(missing,signal);
+        for (const asset of rows) page.metadata.set(asset.assetId,asset);
+      }
+    }
+    while (!destroyed && !signal.aborted && !shouldSuspend() && !document.hidden && view?.interacting) {
+      await new Promise(resolve=>setTimeout(resolve,48));
+    }
+  }
+
   function present(page, focusAssetId = null, saved) {
     if (destroyed) return;
     cancelLayout?.();
     cancelLayout=null;
     if (focusAssetId !== null || !canDraw) return presentDetails(page,focusAssetId,saved);
+    if (saved?.refresh && largeTopology && element('partial').hidden &&
+        sameGraph(largeTopology,page.topology ?? compactGraph(page))) {
+      // 结构相同就只更新标题，不重建画布、手势、光层或 WebGL 上下文。
+      metadataRequest.abort();
+      metadataRequest=new globalThis.AbortController();
+      pending=new Map();
+      for (const asset of page.metadata?.values() ?? page.nodes) rememberAsset(asset);
+      if (page.topology) {
+        page.topology=largeTopology;
+        page.metadata=metadata;
+      }
+      if (selected!==null) element('inspect').textContent=nodeAt(selected)?.title ?? '加载中…';
+      // 等待新快照期间用户可能切换了焦点，补回被取消的当前可见标题请求。
+      const visible=view.titleIds();
+      if (selected!==null) visible.push(largeTopology.ids[selected]);
+      void fetchMetadata(visible);
+      view.redraw();
+      return;
+    }
     // 首屏完整或只拿到局部数据时都沿用相同的球面、镜头和手势。
     const partial = !page.topology && (page.nodesTruncated || page.edgesTruncated || page.hasMore);
     if (!page.topology && page.nodes.length) {
@@ -498,14 +548,14 @@ export function createAssetGraphView(container, {
         const first = page.nodes.filter(node=>indexes.has(node.assetId));
         present({...page,topology:null,indexes:null,metadata:null,nodes:first,nodesTruncated:true},null,saved);
       };
-      const samePage=stage.classList.contains('preparing') ||
+      const samePage=saved?.refresh || stage.classList.contains('preparing') ||
         (center===null&&!largeTopology&&nodes.length===page.nodes.length&&
           nodes.every((node,i)=>node===page.nodes[i]&&indexes.has(node.assetId)));
       function show(layout){
         if(largeTopology===topology){view.setPositions(layout);return;}
-        const restore=samePage&&!saved?.camera?.large?snapshot():saved;
+        const restore=samePage&&!saved?.refresh&&!saved?.camera?.large?snapshot():saved;
         const showingStats = samePage && !stats.hidden;
-        const result = samePage && offPageResult;
+        const result = samePage && !saved?.refresh && offPageResult;
         reset(true,false,samePage&&finder.hasAttribute('open'));
         largeTopology=topology;
         metadata=page.metadata??new Map(page.nodes.map(node=>[node.assetId,node]));
@@ -518,7 +568,7 @@ export function createAssetGraphView(container, {
         query.setAttribute('aria-label',query.placeholder);
         const intro = !enteredSphere && !restore?.selectedId && !restore?.camera?.large;
         view=createLargeCanvas(canvas,topology,events,{layout,camera:restore?.camera,metadata,
-          latest:indexes.get(page.latestAssetId),intro,
+          latest:indexes.get(page.latestAssetId),intro,titlesVisible,additions:saved?.additions,
           initiallySuspended:shouldSuspend(),
           onLabels:fetchMetadata});
         if(!view){canDraw=false;presentDetails(page,null,restore);return;}
@@ -713,11 +763,39 @@ export function createAssetGraphView(container, {
   }
 
   more.onclick = () => { showStats(false); onMore?.(); };
-  element('refresh').onclick = onRefresh ? () => { showStats(false); onRefresh(); } : null;
+  refreshButton.onclick = async () => {
+    showStats(false);
+    if (!onRefresh || refreshButton.classList.contains('pending')) return;
+    clearTimeout(refreshTimer);
+    refreshButton.classList.remove('done');
+    refreshButton.classList.add('pending');
+    refreshButton.setAttribute('aria-busy','true');
+    try {
+      const result=await onRefresh();
+      if (destroyed || !result?.ok) return;
+      if (result.added) {
+        notice();
+        element('notice').classList.add('refreshed');
+        element('note').replaceChildren('新增 ',text('strong',numbers.format(result.added)),' 份资产');
+        element('notice').hidden=false;
+        noticeTimer=setTimeout(()=>notice(),2000);
+      } else {
+        refreshButton.classList.add('done');
+        refreshTimer=setTimeout(()=>refreshButton.classList.remove('done'),1000);
+      }
+    } catch { notice('刷新失败，请稍后重试'); }
+    finally {
+      refreshButton.classList.remove('pending');
+      refreshButton.removeAttribute('aria-busy');
+    }
+  };
   reveal.onclick = () => {
     showStats(false);
-    if (selected!==null || offPageResult) select(null);
-    view?.reveal?.();
+    titlesVisible=!titlesVisible;
+    reveal.setAttribute('aria-pressed',String(titlesVisible));
+    view?.setTitles?.(titlesVisible);
+    try { globalThis.localStorage?.setItem(preference,titlesVisible?'on':'off'); }
+    catch { /* 保留本页偏好。 */ }
   };
   browseButton.onclick = () => {
     showStats(false);
@@ -784,6 +862,7 @@ export function createAssetGraphView(container, {
     cancelLayout?.();
     resolveReady(false);
     clearTimeout(noticeTimer);
+    clearTimeout(refreshTimer);
     clearTimeout(tooltipTimer);
     stylesheet.removeEventListener('load', showContent);
     stylesheet.removeEventListener('error', showContent);
@@ -805,6 +884,6 @@ export function createAssetGraphView(container, {
   stylesheet.addEventListener('error', showContent);
   container.append(host);
   if (stylesheet.sheet) showContent();
-  return { prepareOverview, present, presentDrawer, closeDrawer: () => closeDialog(drawer), snapshot, busy, waiting, notice, error, destroy, ready, setVisibleHeight, updateTotal,
+  return { prepareOverview, prepareRefresh, present, presentDrawer, closeDrawer: () => closeDialog(drawer), snapshot, busy, waiting, notice, error, destroy, ready, setVisibleHeight, updateTotal,
     searchResultId: () => offPageResult?.assetId, backButton: back, simulationButton };
 }
