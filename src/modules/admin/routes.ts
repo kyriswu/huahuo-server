@@ -1,3 +1,4 @@
+import type { InvestigationThreads } from '../diagnostics/threads.js';
 import { businessRoles, catalogAuthorized, FeishuLoginError, flowCookie, redeemFeishuLogin, startFeishuLogin } from '../../integrations/feishu-login.js';
 import { TaskService } from '../tasks/service.js';
 import { TaskSchema,MutationSchema,taskErrors } from '../tasks/routes.js';
@@ -53,7 +54,7 @@ export function registerAdminRoutes(
  service: AdminService,
  config: AppConfig,
  tasks: TaskService,
- configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes;diagnostics?:DiagnosticService},
+ configuration:{links:LinkProviderStatus;settings:RuntimeSettings;nodes:ProcessingNodes;nodeJobs:ProcessingNodeJobs;aiTemplates:AiTemplateCatalog;asrStatus:ComputeStatusCache;documentStatus:ComputeStatusCache;appConfigs:AppConfigs;redemptionCodes:AdminRedemptionCodes;diagnostics?:DiagnosticService;threads?:InvestigationThreads},
  renderPage: (reply: FastifyReply) => FastifyReply,
 ){
  app.decorateRequest('adminScope');
@@ -72,7 +73,7 @@ export function registerAdminRoutes(
  registerSystemTagAdminRoutes(app,new SystemTags(tasks.pool),{auth,csrf,scope});
  registerCollectionConfigRoutes(app,new CollectionConfig(tasks.pool),{auth,csrf,scope});
  registerClientLogAdmin(app,tasks.pool,config,{auth,scope});
- registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics);
+ registerDiagnosticRoutes(app,{auth,csrf,scope},config,configuration.diagnostics,configuration.threads);
  registerAsrLogAdminRoutes(app,tasks.pool,auth);
  registerDocumentParseLogAdminRoute(app,tasks.pool,auth);
  registerWorkloadPodAdminRoutes(app,auth,undefined,tasks.pool);

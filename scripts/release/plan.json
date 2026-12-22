@@ -1,170 +1,24 @@
 {
   "version": 1,
-  "id": "20261222-external-world",
-  "baseRevision": "27113ec2a85454ab4b9165aad6cbf99e3e085b34",
+  "id": "20261222-durable-investigation",
+  "baseRevision": "b30e3d832a0620a0e4796d6a7131c2fe2aaf8bb2",
   "services": [
-    "worker",
-    "scheduler",
-    "api-server",
     "admin"
   ],
   "database": {
-    "migrations": [
-      "0079_external_world.sql"
-    ],
-    "verifySql": "scripts/release/changes/20261222-external-world/verify-db.sql",
-    "compatibilityEvidence": {
-      "test": "tests/integration/migration-upgrade.test.ts",
-      "caseName": "append-only upgrades with real isolated PostgreSQL installs the 0079 ingestion ledger without enabling or changing existing collection plans"
-    },
+    "migrations": [],
+    "verifySql": null,
     "dataChange": {
-      "mode": "inline",
-      "reason": "仅在新表初始化四个计数器，不更改后台主题、采集计划或存量作品。"
-    },
-    "preflightSql": "scripts/release/changes/20261222-external-world/preflight-db.sql"
+      "mode": "none",
+      "reason": "沿用测试专用只读账号及已授权字段。对话状态存放于现有队列 Redis 的独立键空间。"
+    }
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [
-      {
-        "key": "WORLD_ENABLED",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_REMOTE_ENABLED",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SOURCE_FILE",
-        "operation": "add",
-        "roles": [
-          "worker",
-          "scheduler"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "MANTICORE_WORKER_URL",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "MANTICORE_WORKER_TOKEN",
-        "operation": "add",
-        "roles": [
-          "worker"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_ENABLED",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MTLS_ENABLED",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MTLS_HOST",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MTLS_PORT",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MTLS_DIR",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SAG2_ENABLED",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SAG2_MAX_HOPS",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MANTICORE_URL",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      },
-      {
-        "key": "WORLD_SEARCH_MANTICORE_TOKEN",
-        "operation": "add",
-        "roles": [
-          "api-server"
-        ],
-        "required": false,
-        "hasDefault": true
-      }
-    ],
+    "changes": [],
     "reviewedFiles": [
-      ".env.example",
-      "compose.yaml",
-      "src/config/config.ts",
-      "deploy/k8s/config/api.env.example",
-      "deploy/k8s/config/worker.env.example",
-      "deploy/k8s/config/scheduler.env.example"
-    ],
-    "verifyFile": "scripts/release/changes/20261222-external-world/verify-config.mjs"
+      "src/modules/diagnostics/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -179,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "0079 只创建协调表和普通索引并授予必要权限。旧进程可继续使用原有采集配置。采集、检索、Jev 决策及 mTLS 默认关闭。",
-    "steps": "以最后成功版本为准。新库先核验无同名表并迁移，已提交 0079 的测试库按账本和校验和跳过重放。分别以迁移和共享运行账号验证显式授权、运行权限、独立角色隔离和外键数。按 Worker、Scheduler、API、Admin 顺序滚动后验收入口。启用前核验 Manticore 三表、角色权限，以及 mTLS 证书和授权指纹。",
-    "recovery": "失败时核对迁移账本和已切换角色。保持功能关闭，按成功回执恢复服务及配置，保留已提交迁移和已有数据，使用兼容版本前向修复，禁止执行旧迁移器。"
+    "impact": "测试 Admin 新增可恢复的诊断任务、图片上下文和只读工具，使用已发布的 Harness 模型接口与私有代码索引。",
+    "steps": "完成前序测试版本验收，先发布兼容的 Harness 诊断进程，单独滚动 Admin 并验证会话、私有索引、只读业务库和 Loki。",
+    "recovery": "可独立回滚 Admin。进行中的诊断在兼容版本恢复后从 Redis 继续。"
   },
   "smoke": "authenticated"
 }

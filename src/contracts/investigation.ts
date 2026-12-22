@@ -1,0 +1,40 @@
+import { Type, type Static } from '@sinclair/typebox';
+const uuid = Type.String({ format: 'uuid' }),
+  strict = { additionalProperties: false } as const;
+export const InvestigationSource = Type.Object(
+  {
+    kind: Type.Union([Type.Literal('log'), Type.Literal('file'), Type.Literal('image')]),
+    id: uuid,
+    name: Type.String({ minLength: 1, maxLength: 128 }),
+  },
+  strict,
+);
+export type InvestigationSource = Static<typeof InvestigationSource>;
+export const ThreadParams = Type.Object({ threadId: uuid }, strict);
+export const SendMessage = Type.Object(
+  {
+    id: uuid,
+    question: Type.String({ minLength: 1, maxLength: 1500 }),
+    sources: Type.Array(InvestigationSource, { maxItems: 12 }),
+  },
+  strict,
+);
+export type SendMessage = Static<typeof SendMessage>;
+export const ThreadView = Type.Object(
+  {
+    sources: Type.Array(InvestigationSource),
+    turns: Type.Array(
+      Type.Object(
+        {
+          id: uuid,
+          question: Type.String(),
+          answer: Type.Optional(Type.String()),
+          progress: Type.Optional(Type.String()),
+        },
+        strict,
+      ),
+    ),
+  },
+  strict,
+);
+export type ThreadView = Static<typeof ThreadView>;

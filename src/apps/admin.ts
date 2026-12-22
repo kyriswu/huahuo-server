@@ -1,3 +1,8 @@
+import { Redis } from 'ioredis';
+import { Attachments } from '../modules/diagnostics/attachments.js';
+import { InvestigationThreads } from '../modules/diagnostics/threads.js';
+import { InvestigationTools } from '../modules/diagnostics/agent-tools.js';
+import { CodeIndex } from '../modules/diagnostics/code-index.js';
 import fastifyStatic from '@fastify/static';
 import { join, resolve } from 'node:path';
 import { TaskService } from '../modules/tasks/service.js';
@@ -44,6 +49,8 @@ export async function buildAdminServer(options: BuildOptions) {
   const asrStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache);
   const documentStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache, 'document-parser');
   const homeModules = dependencies.cache && new HomeModules(pool, config, dependencies.cache, undefined, app.log);
+  const adminService = new AdminService(pool,secret);
+  let threads:InvestigationThreads|undefined;
   let diagnostics: DiagnosticService | undefined;
   try {
     const settings = diagnosticSettings(config);
@@ -51,16 +58,25 @@ export async function buildAdminServer(options: BuildOptions) {
       const readerPool = diagnosticPool(settings,config);
       app.addHook('onClose', async () => { await readerPool.end(); });
       const storage = storageFor(config);
+      const reads={read:storage.read.bind(storage)},composer=new HarnessComposer(settings);
+      const redis=new Redis(config.redisQueueUrl,{maxRetriesPerRequest:1,commandTimeout:8000,connectTimeout:2000});
+      redis.on('error',()=>{});
+      const prefix='{'+config.queuePrefix+'-diagnostics-test}';
       diagnostics = new DiagnosticService(settings,config,new PostgresBusinessReader(readerPool,settings.databaseUrl),
-        { read: storage.read.bind(storage) },new HarnessComposer(settings),new LokiReader(settings));
+        reads,composer,new LokiReader(settings),new Attachments(redis,prefix));
+      threads=new InvestigationThreads(redis,prefix,settings.signingKey,new InvestigationTools(diagnostics,new CodeIndex(reads),composer),
+        owner=>adminService.investigationScope(owner,config.feishuLogin));
+      app.addHook('onReady',async()=>threads!.start());
+      app.addHook('onClose',async()=>{await threads!.close();redis.disconnect();});
     }
   } catch {
     app.log.warn({ event: 'diagnostics.configuration.invalid' }, 'Diagnostic service disabled because its configuration is invalid');
   }
-  registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret),diagnostics}, reply => (
+  registerAdminRoutes(app, adminService, config, new TaskService(pool, secret), {links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret),diagnostics,threads}, reply => (
     reply
       .header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+      .header('Cache-Control', 'private, no-store')
       .sendFile('index.html', uiRoot)
   ));
   return app;

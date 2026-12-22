@@ -23,3 +23,10 @@
   .diagnostics-header { padding-top: max(12px, env(safe-area-inset-top)); }
   .diagnostics-composer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 }
+
+.diagnostics-answer { white-space: normal; line-height: 1.65; }
+.diagnostics-answer > :first-child { margin-top: 0; }
+.diagnostics-answer > :last-child { margin-bottom: 0; }
+.diagnostics-answer p { margin-block: 0.55em; }
+.diagnostics-answer ol, .diagnostics-answer ul { padding-inline-start: 1.4em; }
+.diagnostics-answer pre { white-space: pre-wrap; }

@@ -1,4 +1,5 @@
 import pg from 'pg';
+import { readMetadata, type MetadataQuery, type MetadataScope } from './metadata.js';
 import { DomainError } from '../../lib/domain-error.js';
 import type { AppConfig } from '../../config/config.js';
 import type { DiagnosticScenario } from '../../contracts/diagnostics.js';
@@ -24,7 +25,10 @@ interface CandidateRow {
   bytes: string | number | null; acceptedAt: Date | null; finishedAt: Date | null; logState: string | null;
 }
 export interface TaskFact { taskId: string; traceId: string; kind: string; state: string; errorCode: string | null; at: Date; updatedAt: Date }
+type Metadata = { at:Date; kind:string; state:string; errorCode:string|null };
 export interface BusinessReader {
+  queryMetadata?(input:MetadataQuery,scope:MetadataScope|undefined,signal:AbortSignal):Promise<string>;
+  metadata?(user:string,from:number,to:number,dataset:'tasks'|'assets',signal:AbortSignal):Promise<Metadata[]>;
   registeredCopies(hint: LogIdentity, size: number, signal: AbortSignal): Promise<RegisteredLog[]>;
   tasksByTrace(userId: string, from: number, to: number, traces: string[], signal: AbortSignal): Promise<TaskFact[]>;
   registeredLog(logId: string, signal: AbortSignal): Promise<RegisteredLog | undefined>;
@@ -146,6 +150,17 @@ export class PostgresBusinessReader implements BusinessReader {
       await client.query('ROLLBACK').catch(() => {});
       throw error;
     } finally { client.release(discard); }
+  }
+
+  queryMetadata(input:MetadataQuery,scope:MetadataScope|undefined,signal:AbortSignal) {
+    return this.read(signal,client=>readMetadata(client,input,scope));
+  }
+  metadata(user:string,from:number,to:number,dataset:'tasks'|'assets',signal:AbortSignal) {
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to<=from || to-from>86_400_000) throw new DomainError(400,'DIAGNOSTICS_RANGE_INVALID');
+    const sql=dataset==='assets'
+      ? 'SELECT created_at AS at,asset_kind AS kind,state,NULL::text AS "errorCode" FROM public.content_assets WHERE user_id=$1 AND created_at>=$2 AND created_at<$3 ORDER BY created_at DESC LIMIT 25'
+      : 'SELECT created_at AS at,kind,state,error_code AS "errorCode" FROM public.tasks WHERE user_id=$1 AND created_at>=$2 AND created_at<$3 ORDER BY created_at DESC LIMIT 25';
+    return this.read(signal,async client=>(await client.query<Metadata>(sql,[user,new Date(from),new Date(to)])).rows);
   }
 
   registeredLog(logId: string, signal: AbortSignal) {
