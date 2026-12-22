@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { templateTaskOrigin, type AiTemplateAgentClient } from '../ai-templates/agent-client.js';
+import { isTemplateImageFailure, templateSourceErrorStatus } from '../ai-templates/source-errors.js';
 import { readPublished } from '../ai-templates/catalog.js';
 import { MaxOutputChars, MaxRenderedPromptChars, visibleTemplates } from '../ai-templates/model.js';
 import { renderPrompt } from '../ai-templates/prompt-variables.js';
@@ -39,10 +40,10 @@ export class InsightJobs {
       `SELECT state,error_code,request_hash,template_version FROM ai_template_runs
        WHERE id=$1 AND scene_key=$2 AND user_id=$3 AND content_asset_id=$4 AND source_revision=$5`,
       [task.id, scene, task.user_id, input.assetId, input.sourceRevision]);
-    if (previous && (previous.state !== 'failed' ||
-      (previous.error_code !== 'INSIGHT_PROVIDER_REJECTED' && previous.error_code !== unknown)))
+    if (previous && (previous.state !== 'failed' || (!isTemplateImageFailure(previous.error_code) &&
+      previous.error_code !== 'INSIGHT_PROVIDER_REJECTED' && previous.error_code !== unknown)))
       throw new InsightError(unknown);
-    const text = await checkInsightInput(tx, task.user_id, input,this.assets.config);
+    const content = await checkInsightInput(tx, task.user_id, input,this.assets.config);
     const publication = await readPublished(tx, scene);
     if (previous && previous.template_version !== publication.revision)
       throw new InsightError('AI_TEMPLATE_SOURCE_CHANGED');
@@ -50,7 +51,7 @@ export class InsightJobs {
     if (!template) throw new InsightError('AI_TEMPLATE_UNAVAILABLE', true);
     const prompt = renderPrompt(scene, template, input.title, {}, MaxRenderedPromptChars);
     if (!prompt) throw new InsightError('AI_TEMPLATE_PROMPT_INVALID', true);
-    const payload = { prompt, text };
+    const payload = { prompt, ...content };
     const digest = hash(JSON.stringify(payload));
     // Waiting on an asset edit can outlive the worker lease.
     if (!await lockOwnedAttemptTx(tx, attempt)) throw new InsightError('TASK_LEASE_LOST');
@@ -84,6 +85,8 @@ export class InsightJobs {
       }
       signal.throwIfAborted();
     } catch (error) {
+      if (error instanceof DomainError && isTemplateImageFailure(error.code))
+        throw new InsightError(error.code,error.retryable);
       if (error instanceof DomainError && error.code === 'AI_TEMPLATE_AGENT_REJECTED')
         throw new InsightError('INSIGHT_PROVIDER_REJECTED', true);
       if (error instanceof DomainError && error.code === 'AI_TEMPLATE_AGENT_RESPONSE_INVALID')
@@ -109,10 +112,10 @@ export class InsightJobs {
 // The caller holds the task lock. An uncertain dispatch stays terminal until the
 // owner explicitly retries it after the waiting period.
 export async function failInsightRun(tx: pg.PoolClient, task: TaskRow, code: string, retryable: boolean) {
-  const uncertain = retryable && code !== 'INSIGHT_PROVIDER_REJECTED';
+  const uncertain = retryable && code !== 'INSIGHT_PROVIDER_REJECTED' && !isTemplateImageFailure(code);
   const run = await tx.query(`UPDATE ai_template_runs SET state='failed', error_code=$2, error_status=$3,
     finished_at=clock_timestamp() WHERE id=$1 AND scene_key=$4 AND state='running'`,
-  [task.id, uncertain ? unknown : code, retryable || code === unknown ? 503 : 409, scene]);
+  [task.id, uncertain ? unknown : code, templateSourceErrorStatus(code) ?? (retryable || code === unknown ? 503 : 409), scene]);
   const errorCode = uncertain && run.rowCount ? unknown : code;
   await finalizeUnsuccessfulTaskTx(tx, task, {
     state: 'failed', errorCode, retryable: errorCode !== unknown && retryable && task.attempt_no < 9,

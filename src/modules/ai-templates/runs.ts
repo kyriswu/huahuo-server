@@ -5,8 +5,7 @@ import { filePartBody } from '../file-documents/repository.js';
 
 import { canonical, digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
-import { linkOutlineKind, linkOutlineReference } from '../tasks/model.js';
-import { readLinkOutlineText, type LinkImageOutlineInput } from '../content-assets/link-outline-text.js';
+import { assetTemplateSource, type TemplateSource } from './asset-source.js';
 import { PublishedTemplates } from './published.js';
 import { listCatalog, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates, type RunRequest, type PublicSceneKey } from './model.js';
 import { renderPrompt } from './prompt-variables.js';
@@ -16,7 +15,7 @@ type RunRow = {
   content_asset_id: string | null; source_revision: string | null; request_hash: string; expired: boolean;
   state: 'running' | 'succeeded' | 'failed'; result_text: string | null; error_code: string | null; error_status: number | null;
 };
-type Source = { title: string; source_kind: string; asset_kind: string; content_markdown: string; part_revision_id: string };
+type Source = { title: string; asset_kind: string; content_markdown: string; part_revision_id: string };
 const fields = `id, scene_key, item_key, template_version, content_asset_id, source_revision, request_hash,
   state, result_text, error_code, error_status, deadline_at <= clock_timestamp() AS expired`;
 
@@ -24,8 +23,8 @@ export const RunTimeoutMs = 90_000;
 
 async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: string, includeContent = false, config?:AppConfig) {
   // Lock the content asset before reading its parts, matching the write path.
-  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'source_kind' | 'asset_kind'>>(
-    `SELECT asset.title, asset.source_kind, asset.asset_kind FROM content_assets asset
+  const { rows: [contentAsset] } = await tx.query<Pick<Source, 'title' | 'asset_kind'>>(
+    `SELECT asset.title, asset.asset_kind FROM content_assets asset
      WHERE asset.content_asset_id=$1 AND asset.user_id=$2 AND asset.state='active' FOR SHARE OF asset`, [contentAssetId, userId],
   );
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
@@ -40,26 +39,6 @@ async function readSource(tx: pg.PoolClient, userId: string, contentAssetId: str
 
 function assertSourceRevision(source: Source, revision: string) {
   if (source.part_revision_id !== revision.toLowerCase()) throw new DomainError(409, 'AI_TEMPLATE_SOURCE_CHANGED');
-}
-
-async function readOutlineText(tx: pg.PoolClient, userId: string, contentAssetId: string, source: Source) {
-  if (source.asset_kind !== 'link' && source.source_kind !== 'link') return source.content_markdown;
-
-  // The import job identifies the asset, while the outline reference pins its raw revision.
-  const { rows: [snapshot] } = await tx.query<{ body: string }>(
-    `SELECT input.body
-     FROM content_jobs job
-     JOIN tasks outline ON outline.id=job.outline_task_id AND outline.user_id=$2 AND outline.kind=$3
-       AND outline.workspace_id IS NULL AND outline.external_reference=$4
-     JOIN task_inputs input ON input.id=outline.input_id AND input.user_id=$2 AND input.workspace_id IS NULL
-     WHERE job.content_asset_id=$1 AND job.operation='import' AND job.source_platform='xiaohongshu'
-       AND job.source_content_type='article'
-     ORDER BY outline.created_at DESC, outline.id DESC LIMIT 1`,
-    [contentAssetId, userId, linkOutlineKind, linkOutlineReference(contentAssetId, source.part_revision_id)],
-  );
-  if (!snapshot) return source.content_markdown;
-  const interpretation = JSON.parse(snapshot.body) as LinkImageOutlineInput;
-  return interpretation.linkImageOutline === true ? readLinkOutlineText(tx, userId, interpretation) : source.content_markdown;
 }
 
 async function writeFailure(tx: pg.PoolClient, id: string, error: DomainError) {
@@ -127,19 +106,20 @@ export class AiTemplateRuns {
       let contentAssetId: string | null = null;
       let sourceRevision: string | null = null;
       let sourceTitle = '';
-      let text: string;
+      let content: TemplateSource;
       if (request.sceneKey === 'content_asset_outline') {
         const source = await readSource(tx, scope.userId, request.input.contentAssetId, true,this.config);
         assertSourceRevision(source, request.input.sourceRevision);
         contentAssetId = request.input.contentAssetId;
         sourceRevision = source.part_revision_id;
         sourceTitle = source.title;
-        text = await readOutlineText(tx, scope.userId, contentAssetId, source);
+        content = assetTemplateSource(sourceTitle, source.content_markdown, source.asset_kind === 'link');
       } else {
-        text = request.input.text;
-      }
-      if (!text.trim() || text.length > MaxSourceChars || text.includes('\u0000')) {
-        throw new DomainError(400, 'AI_TEMPLATE_SOURCE_INVALID');
+        const text = request.input.text;
+        if (!text.trim() || text.length > MaxSourceChars || text.includes('\u0000')) {
+          throw new DomainError(400, 'AI_TEMPLATE_SOURCE_INVALID');
+        }
+        content = { text };
       }
       const prompt = renderPrompt(request.sceneKey, template, sourceTitle, variables, MaxRenderedPromptChars, { constants });
       if (!prompt || prompt.includes('\u0000')) {
@@ -153,7 +133,7 @@ export class AiTemplateRuns {
         [randomUUID(), scope.userId, request.sceneKey, template.itemKey, revision,
           contentAssetId, sourceRevision, key, requestHash, scope.traceId, RunTimeoutMs + 5_000],
       );
-      return { run: run!, input: { prompt, text } };
+      return { run: run!, input: { prompt, ...content } };
     });
   }
 

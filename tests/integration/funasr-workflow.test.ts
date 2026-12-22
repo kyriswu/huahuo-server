@@ -1149,7 +1149,7 @@ describe('Xiaoyuzhou share link to transcript', () => {
       expect(await status()).toMatchObject({ result: { outline: { state: 'succeeded', markdown: '播客纲要' } } });
     }, { timeout: 6000 });
     expect(await readOutline()).toMatchObject({ status: 'ready', contentMarkdown:'播客纲要', taskId: outline.taskId });
-    expect(outlineInputs).toEqual([expect.objectContaining({ text: asr.originalText, stream: false })]);
+    expect(outlineInputs).toEqual([expect.objectContaining({ text: '标题：'+title+'\n\n'+asr.originalText, stream: false })]);
     expect(download).toHaveBeenCalledTimes(1);
     expect(asr.calls.submitted).toBe(1);
   }, 30_000);
@@ -1260,7 +1260,7 @@ describe('callback-first FunASR with isolated PostgreSQL, Redis and a loopback p
     expect(calls[0]!.headers).toMatchObject({'x-huahuo-user-id':asset!.user_id,
       'x-huahuo-session-id':scenario.headers['x-huahuo-session-id'],'x-huahuo-auth-method':'bearer','x-idempotency-key':outlineId});
     expect(calls[0]!.headers.authorization).toBeUndefined();
-    expect(calls[0]!.body).toMatchObject({stream:false,text:scenario.funasr.originalText});
+    expect(calls[0]!.body).toMatchObject({stream:false,text:'标题：测试录音\n\n'+scenario.funasr.originalText});
     const detail=await scenario.api.inject({url:scenario.assetPath,headers:scenario.headers});
     expect(detail.json().data.processing).toMatchObject({stage:'completed',outlineRunId:outlineId});
     const segment=detail.json().data.content.transcription.segments[0];

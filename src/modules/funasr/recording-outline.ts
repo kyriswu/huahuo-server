@@ -1,4 +1,3 @@
-import { replaceContentAssetImages } from '../content-assets/content-asset-word-count.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DomainError, transaction, type Scope, type TaskScope } from '../identity/store.js';
@@ -7,10 +6,10 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskExecutor, TaskFailure } from '../tasks/execution.js';
 import { templateTaskOrigin } from '../ai-templates/agent-client.js';
 import { PublishedTemplates } from '../ai-templates/published.js';
-import { type Catalog, MaxOutputChars, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates } from '../ai-templates/model.js';
+import { type Catalog, MaxOutputChars, MaxRenderedPromptChars, visibleTemplates } from '../ai-templates/model.js';
 import type { ContentAssetService } from '../content-assets/service.js';
-import type { LinkImageInterpretations } from '../content-assets/link-image-interpretation.js';
-import { readLinkOutlineText, storeLinkOutlineText, type LinkImageOutlineInput } from '../content-assets/link-outline-text.js';
+import { assetTemplateSource, type TemplateInput } from '../ai-templates/asset-source.js';
+import { isTemplateImageFailure, templateSourceErrorStatus } from '../ai-templates/source-errors.js';
 import { matchPromptVariables, renderPrompt } from '../ai-templates/prompt-variables.js';
 import { outlineReference, recordingOutlineKind } from './recording-status.js';
 import { RunTimeoutMs } from '../ai-templates/runs.js';
@@ -27,26 +26,19 @@ export async function enqueueRecordingOutline(tx: pg.PoolClient, scope: TaskScop
 // The caller holds the asset lock. Consuming the opt-in and enqueuing share its transaction.
 export async function enqueueInitialOutline(tx: pg.PoolClient, scope: TaskScope,
   assetId: string, rawRevision: string, raw: string) {
-  if (!replaceContentAssetImages(raw,'').trim()) return;
+  if (!raw.trim()) return;
   const { rows: [asset] } = await tx.query<{ title: string; outlineRevision: string; empty: boolean }>(
     `UPDATE content_assets a SET initial_outline_pending=false FROM content_asset_parts p
      WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND a.initial_outline_pending
        AND p.content_asset_id=a.content_asset_id AND p.part='outline'
      RETURNING a.title,p.part_revision_id AS "outlineRevision",
        (a.selected_outline_run_id IS NULL AND p.content_markdown='' AND p.revision=1) AS empty`, [assetId,scope.userId]);
-  if (!asset || raw.length > MaxSourceChars) return;
+  if (!asset?.empty) return;
   await enqueueOutline(tx,scope,initialOutlineKind,initialOutlineReference(assetId,rawRevision),
-    {title:asset.title,outlineRevision:asset.empty ? asset.outlineRevision : null});
+    {title:asset.title,outlineRevision:asset.outlineRevision});
 }
 
-function boundedImageTexts(texts: string[]) {
-  const text=texts.join('\n\n');
-  if (text.length<=MaxSourceChars) return text;
-  const maxPerImage=Math.floor((MaxSourceChars-2*(texts.length-1))/texts.length);
-  return texts.map(value=>value.slice(0,maxPerImage).replace(/[\uD800-\uDBFF]$/u,'')).join('\n\n');
-}
-
-interface OutlineTaskInput extends LinkImageOutlineInput {
+interface OutlineTaskInput {
   sessionId?: string; authMethod?: Scope['authMethod']; title: string; outlineRevision: string | null;
   thoughts?: string;
 }
@@ -63,9 +55,8 @@ async function readOutlineSnapshot(tx: pg.PoolClient, task: Pick<TaskRow,'id'|'u
 }
 
 export async function enqueueLinkOutline(tx: pg.PoolClient, scope: Scope,
-  asset: Awaited<ReturnType<ContentAssetService['saveExtractedLink']>>, thoughts?: string, interpretImages = false) {
-  const input: OutlineTaskInput = {title:asset.title,outlineRevision:asset.parts.outline!.partRevisionId,thoughts,
-    ...(interpretImages && {linkImageOutline:true})};
+  asset: Awaited<ReturnType<ContentAssetService['saveExtractedLink']>>, thoughts?: string) {
+  const input: OutlineTaskInput = {title:asset.title,outlineRevision:asset.parts.outline!.partRevisionId,thoughts};
   return enqueueOutline(tx,scope,linkOutlineKind,linkOutlineReference(asset.contentAssetId,asset.parts.raw!.partRevisionId),input);
 }
 
@@ -80,7 +71,7 @@ async function enqueueOutline(tx: pg.PoolClient, scope: TaskScope, kind: string,
   return id;
 }
 
-export interface OutlineInput { prompt: string; text: string; }
+export type OutlineInput = TemplateInput;
 export type OutlineScope = Scope & { authMethod: 'bearer' | 'cookie' };
 export interface RecordingOutlineProvider {
   generate(runId: string, input: OutlineInput, signal: AbortSignal, scope: OutlineScope): Promise<string>;
@@ -92,45 +83,8 @@ export class OutlineError extends Error {
 
 export class RecordingOutlineJobs implements TaskExecutor {
   constructor(private readonly pool: pg.Pool, private readonly provider?: RecordingOutlineProvider,
-    private readonly assets?: ContentAssetService, private readonly linkImages?: Pick<LinkImageInterpretations,'interpret'>,
+    private readonly assets?: ContentAssetService,
     private readonly publications = new PublishedTemplates()) {}
-
-  private async prepareLinkImageText(attempt: Attempt, assetId: string, revision: string) {
-    const context = await transaction(this.pool, async tx => {
-      const task = await lockOwnedAttemptTx(tx,attempt);
-      if (!task || task.cancel_requested_at) throw new OutlineError('TASK_LEASE_LOST');
-      const snapshot = await readOutlineSnapshot(tx,task);
-      if (!snapshot?.linkImageOutline || snapshot.linkImageText || snapshot.linkImageTextPartIds?.length) return;
-      const scope = templateTaskOrigin(task,snapshot);
-      const {rows:[source]} = await tx.query<{raw:string}>(`SELECT p.content_markdown AS raw FROM content_assets a
-        JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
-        JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
-        WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (a.asset_kind='link' OR a.source_kind='link')`,[assetId,scope.userId,revision]);
-      if (!source) throw new OutlineError('AI_TEMPLATE_SOURCE_CHANGED');
-      return {snapshot,scope,raw:source.raw};
-    });
-    if (!context) return;
-    if (!this.linkImages) throw new OutlineError('LINK_IMAGE_INTERPRETATION_UNAVAILABLE',true);
-    let text: string;
-    try {
-      const signal = attempt.signal ?? new AbortController().signal;
-      text = boundedImageTexts(await this.linkImages.interpret(context.scope,context.raw,signal));
-    } catch {
-      if (attempt.signal?.aborted) throw new OutlineError('TASK_LEASE_LOST');
-      throw new OutlineError('LINK_IMAGE_INTERPRETATION_FAILED');
-    }
-    if (!text.trim()) throw new OutlineError('LINK_IMAGE_INTERPRETATION_FAILED');
-    await transaction(this.pool, async tx => {
-      const task = await lockOwnedAttemptTx(tx,attempt);
-      if (!task || task.cancel_requested_at) throw new OutlineError('TASK_LEASE_LOST');
-      // Save the interpretation before contacting the outline model so outline
-      // retries reuse the same text and never repeat completed image calls.
-      const id = randomUUID();
-      const body = await storeLinkOutlineText(tx,context.scope.userId,context.snapshot,text);
-      await tx.query('INSERT INTO task_inputs(id,user_id,body) VALUES($1,$2,$3)',[id,context.scope.userId,body]);
-      await tx.query('UPDATE tasks SET input_id=$2 WHERE id=$1',[task.id,id]);
-    });
-  }
 
   async execute(attempt: Attempt): Promise<{digest:string;bytes:number;apply?:(tx:pg.PoolClient)=>Promise<void>}> {
     const { task } = attempt;
@@ -141,15 +95,16 @@ export class RecordingOutlineJobs implements TaskExecutor {
     if (isLink && !this.provider) throw new OutlineError('LINK_OUTLINE_PROVIDER_UNAVAILABLE',true);
     if (!this.provider) throw new OutlineError('RECORDING_OUTLINE_PROVIDER_UNAVAILABLE');
     if (!this.assets) throw new OutlineError('RECORDING_OUTLINE_NOT_CONFIGURED');
-    if (isLink) await this.prepareLinkImageText(attempt,assetId,revision);
     const templateCandidate = await this.publications.candidate('content_asset_outline');
     const prepared = await transaction(this.pool, async tx => {
       const current = await lockOwnedAttemptTx(tx,attempt);
       if (!current || current.cancel_requested_at) throw new OutlineError('TASK_LEASE_LOST');
       const savedInput = await readOutlineSnapshot(tx,current);
-      const source = (await tx.query<{ text: string; asset_kind: string; title: string }>(`SELECT p.content_markdown AS text,a.asset_kind,a.title
+      const source = (await tx.query<{ text: string; asset_kind: string; title: string; outline_revision: string | null; outline_empty: boolean | null }>(`SELECT p.content_markdown AS text,a.asset_kind,a.title,
+        o.part_revision_id AS outline_revision,(a.selected_outline_run_id IS NULL AND o.content_markdown='' AND o.revision=1) AS outline_empty
         FROM content_assets a JOIN users u ON u.id=a.user_id AND u.status='active' AND u.deleted_at IS NULL
         JOIN content_asset_parts p ON p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=$3
+        LEFT JOIN content_asset_parts o ON o.content_asset_id=a.content_asset_id AND o.part='outline'
         WHERE a.content_asset_id=$1 AND a.user_id=$2 AND a.state='active' AND (
           CASE WHEN $4::boolean THEN a.asset_kind IN ('creative','audio','file','image')
           WHEN $5='link' THEN (a.asset_kind='link' OR a.source_kind='link') ELSE a.source_kind=$5 END)
@@ -159,20 +114,18 @@ export class RecordingOutlineJobs implements TaskExecutor {
       // but never auto-select without the original outline revision.
       const snapshot: OutlineTaskInput | undefined = savedInput ?? (current.kind===recordingOutlineKind && !current.input_id
         ? {title:source.title,outlineRevision:null} : undefined);
-      // Drain image outlines queued by older writers without making another AI call.
-      if (task.kind === initialOutlineKind && source.asset_kind === 'image') return { skipped: true };
-      if (task.kind === initialOutlineKind) source.text = replaceContentAssetImages(source.text,'');
-      if (isLink && snapshot?.linkImageOutline) source.text = await readLinkOutlineText(tx,task.user_id!,snapshot);
       const previous = (await tx.query<{state:string; error_code:string|null; result_text:string|null; request_hash:string; template_version:number; compiled_prompt:string|null}>(
         'SELECT state,error_code,result_text,request_hash,template_version,compiled_prompt FROM ai_template_runs WHERE id=$1 AND user_id=$2',
         [task.id,task.user_id])).rows[0];
       if (previous?.state === 'succeeded' && previous.result_text) return { result: previous.result_text };
       // The Agent does not deduplicate submissions. A durable running intent can
       // outlive its worker, even when no response reached this database.
-      if (previous && !(previous.state === 'failed' && previous.error_code ===
-          (isLink ? 'LINK_OUTLINE_PROVIDER_REJECTED' : 'RECORDING_OUTLINE_PROVIDER_REJECTED'))) {
+      if (previous && !(previous.state === 'failed' && (isTemplateImageFailure(previous.error_code) ||
+          previous.error_code === (isLink ? 'LINK_OUTLINE_PROVIDER_REJECTED' : 'RECORDING_OUTLINE_PROVIDER_REJECTED')))) {
         throw new OutlineError(isLink ? 'LINK_OUTLINE_OUTCOME_UNKNOWN' : 'RECORDING_OUTLINE_OUTCOME_UNKNOWN');
       }
+      if (task.kind === initialOutlineKind && (source.asset_kind === 'image' || !source.outline_empty
+          || source.outline_revision !== snapshot?.outlineRevision)) return { skipped: true };
       if (!snapshot) throw new OutlineError(isLink ? 'LINK_INPUT_UNAVAILABLE' : 'RECORDING_INPUT_MISSING');
       const publication = previous ? (await tx.query<{catalog:Catalog;revision:number;constants:[]}>(
         "SELECT catalog,revision,'[]'::jsonb AS constants FROM ai_template_versions WHERE scene_key='content_asset_outline' AND revision=$1",
@@ -181,7 +134,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const { catalog, revision: templateVersion } = publication;
       const template = visibleTemplates(catalog).find(item => item.itemKey === 'smart_outline');
       if (!template) throw new OutlineError('AI_TEMPLATE_UNAVAILABLE');
-      if (!source.text.trim() || source.text.length > MaxSourceChars) throw new OutlineError('AI_TEMPLATE_SOURCE_INVALID');
+      const content = assetTemplateSource(snapshot.title, source.text, isLink);
       // Older and custom published templates may have no placeholder for the importer's instruction.
       const thoughts = snapshot.thoughts;
       const promptTemplate = thoughts && !matchPromptVariables(template.prompt).some(v => v.name === 'thoughts')
@@ -190,7 +143,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       const prompt = previous?.compiled_prompt ?? renderPrompt('content_asset_outline',promptTemplate,snapshot.title,
         thoughts ? {thoughts} : {},MaxRenderedPromptChars,{constants: publication.constants});
       if (!prompt) throw new OutlineError('AI_TEMPLATE_PROMPT_INVALID');
-      const input = { prompt, text: source.text };
+      const input: OutlineInput = { prompt, ...content };
       // Asset edits may have held the source lock longer than the worker lease.
       if (!await lockOwnedAttemptTx(tx,attempt)) throw new OutlineError('TASK_LEASE_LOST');
       const scope = templateTaskOrigin(current,snapshot);
@@ -219,6 +172,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
         text = await this.provider.generate(task.id,prepared.input!,signal,prepared.scope!);
         signal.throwIfAborted();
       } catch (error) {
+        if (error instanceof OutlineError && isTemplateImageFailure(error.code)) throw error;
         if (error instanceof OutlineError && error.code==='RECORDING_OUTLINE_PROVIDER_REJECTED')
           throw new OutlineError(isLink?'LINK_OUTLINE_PROVIDER_REJECTED':'RECORDING_OUTLINE_PROVIDER_REJECTED',isLink);
         throw new OutlineError(isLink?'LINK_OUTLINE_OUTCOME_UNKNOWN':'RECORDING_OUTLINE_OUTCOME_UNKNOWN');
@@ -251,13 +205,13 @@ export class RecordingOutlineJobs implements TaskExecutor {
 
 // Keep the catalog/run read contract consistent with terminal worker errors.
 export async function failRecordingOutlineRun(tx: pg.PoolClient, taskId: string, code: string) {
-  const error = new DomainError(code === 'AI_TEMPLATE_SOURCE_CHANGED' ? 409 : 503,code);
+  const status = code === 'AI_TEMPLATE_SOURCE_CHANGED' ? 409 : templateSourceErrorStatus(code) ?? 503;
   await tx.query(`UPDATE ai_template_runs SET state='failed',error_code=$2,error_status=$3,finished_at=clock_timestamp()
-    WHERE id=$1 AND state='running'`,[taskId,error.code,error.statusCode]);
+    WHERE id=$1 AND state='running'`,[taskId,code,status]);
 }
 
 export async function applyOutlineFailure(tx: pg.PoolClient, task: TaskRow, failure: TaskFailure) {
-  if (failure.state === 'failed' || failure.code === 'LINK_OUTLINE_PROVIDER_REJECTED') {
+  if (failure.state === 'failed' || failure.code === 'LINK_OUTLINE_PROVIDER_REJECTED' || isTemplateImageFailure(failure.code)) {
     await failRecordingOutlineRun(tx, task.id, failure.code);
   }
 }
