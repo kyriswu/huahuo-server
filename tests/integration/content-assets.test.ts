@@ -151,7 +151,14 @@ it('accepts once, returns the current asset and fences duplicate delivery and cr
   const legacyDetail=(await api.inject({url:detailUrl,headers})).json().data;
   expect(legacyDetail.iconUrl).toBe(detail.json().data.iconUrl);
   expect(legacyDetail).not.toHaveProperty('subtitle');
-  expect(await list()).toMatchObject([{contentAssetId:result.contentAssetId,iconUrl:legacyDetail.iconUrl,subtitle:null}]);
+  // The direct fixture edit simulates old data without advancing the account cursor.
+  // A targeted card read sees it immediately, and the default page sees it after expiry.
+  const legacyCard = [{contentAssetId:result.contentAssetId,iconUrl:legacyDetail.iconUrl,subtitle:null}];
+  const refreshed = await api.inject({url:'/api/v1/content-assets',headers,query:{contentAssetId:result.contentAssetId}});
+  expect(refreshed.json().data.items).toMatchObject(legacyCard);
+  const afterExpiry = performance.now() + 3100;
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(afterExpiry);
+  try { expect(await list()).toMatchObject(legacyCard); } finally { clock.mockRestore(); }
   expect((await get(taskId,fixtureScopeHeaders(other.bearer))).statusCode).toBe(404);
   expect((await post(origin,key)).json().data).toEqual({taskId});
   expect((await pool.query('SELECT count(*)::int n FROM content_assets WHERE user_id=$1',[f.userId])).rows[0].n).toBe(1);

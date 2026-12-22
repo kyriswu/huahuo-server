@@ -6,7 +6,7 @@ import { enqueueIntent, event, hash, initialOutlineKind, initialOutlineReference
 import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 import type { Attempt, TaskExecutor, TaskFailure } from '../tasks/execution.js';
 import { templateTaskOrigin } from '../ai-templates/agent-client.js';
-import { readPublished } from '../ai-templates/catalog.js';
+import { PublishedTemplates } from '../ai-templates/published.js';
 import { type Catalog, MaxOutputChars, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates } from '../ai-templates/model.js';
 import type { ContentAssetService } from '../content-assets/service.js';
 import type { LinkImageInterpretations } from '../content-assets/link-image-interpretation.js';
@@ -92,7 +92,8 @@ export class OutlineError extends Error {
 
 export class RecordingOutlineJobs implements TaskExecutor {
   constructor(private readonly pool: pg.Pool, private readonly provider?: RecordingOutlineProvider,
-    private readonly assets?: ContentAssetService, private readonly linkImages?: Pick<LinkImageInterpretations,'interpret'>) {}
+    private readonly assets?: ContentAssetService, private readonly linkImages?: Pick<LinkImageInterpretations,'interpret'>,
+    private readonly publications = new PublishedTemplates()) {}
 
   private async prepareLinkImageText(attempt: Attempt, assetId: string, revision: string) {
     const context = await transaction(this.pool, async tx => {
@@ -141,6 +142,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
     if (!this.provider) throw new OutlineError('RECORDING_OUTLINE_PROVIDER_UNAVAILABLE');
     if (!this.assets) throw new OutlineError('RECORDING_OUTLINE_NOT_CONFIGURED');
     if (isLink) await this.prepareLinkImageText(attempt,assetId,revision);
+    const templateCandidate = await this.publications.candidate('content_asset_outline');
     const prepared = await transaction(this.pool, async tx => {
       const current = await lockOwnedAttemptTx(tx,attempt);
       if (!current || current.cancel_requested_at) throw new OutlineError('TASK_LEASE_LOST');
@@ -174,7 +176,7 @@ export class RecordingOutlineJobs implements TaskExecutor {
       if (!snapshot) throw new OutlineError(isLink ? 'LINK_INPUT_UNAVAILABLE' : 'RECORDING_INPUT_MISSING');
       const publication = previous ? (await tx.query<{catalog:Catalog;revision:number;constants:[]}>(
         "SELECT catalog,revision,'[]'::jsonb AS constants FROM ai_template_versions WHERE scene_key='content_asset_outline' AND revision=$1",
-        [previous.template_version])).rows[0] : await readPublished(tx,'content_asset_outline');
+        [previous.template_version])).rows[0] : await this.publications.read(tx,'content_asset_outline',templateCandidate);
       if (!publication) throw new OutlineError('AI_TEMPLATE_UNAVAILABLE');
       const { catalog, revision: templateVersion } = publication;
       const template = visibleTemplates(catalog).find(item => item.itemKey === 'smart_outline');

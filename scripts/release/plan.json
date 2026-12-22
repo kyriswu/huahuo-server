@@ -1,16 +1,25 @@
 {
   "version": 1,
-  "id": "20261222-graph-related-drawer",
-  "baseRevision": "03fdf9aece356ed20e23342d40691c8a0dd7a140",
+  "id": "20261221-home-list-cache",
+  "baseRevision": "cae447e8e83ae11c94a4ab71a0ffac408b10388c",
   "services": [
-    "h5"
+    "worker",
+    "scheduler",
+    "api-server",
+    "admin"
   ],
   "database": {
-    "migrations": [],
-    "verifySql": null,
+    "migrations": [
+      "0076_home_module_notifications.sql"
+    ],
+    "verifySql": "scripts/release/changes/20261221-home-list-cache/verify-db.sql",
     "dataChange": {
       "mode": "none",
-      "reason": "Graph H5 opens the existing paged asset associations in a drawer; storage and API contracts are unchanged."
+      "reason": "只在展示配置表注册提交通知。无需改写、扫描或回填资产行。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/app-configs.test.ts",
+      "caseName": "invalidates shared home modules after committed legacy writes and recovers after losing the listener"
     }
   },
   "configuration": {
@@ -31,9 +40,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Open related assets over the selected globe, read the actual total and pages, and open originals directly. The former detail graph implementation remains available in source.",
-    "steps": "Check the test baseline, run H5 drawer and navigation tests, pass Server CI, roll the H5 deployment, and verify the public graph resources and readiness.",
-    "recovery": "Check the H5 deployment receipt and actual readiness before retrying. A compatible H5 fix can be rolled without database changes."
+    "impact": "API 按账号和游标缓存资产列表、已保存正文、纲要、洞察、转写与标签，限制列表图片数。首页公共配置跨账号复用。Admin 发布配置后使缓存失效，Worker 复用已发布模板，Scheduler 批量检查队列。API 和任务协议沿用。",
+    "steps": "从已验收的测试 SHA 演练 0075 到 0076。沿用迁移器的锁等待和执行时限，验收配置表触发器。按 Worker、Scheduler、API、Admin 顺序滚动，验证专用账号和匿名首页配置。Git 归档内置业务 SHA，新镜像按版本建缓存，无需人工修改 ENV。",
+    "recovery": "若锁等待超时本次迁移回滚，可在配置写入结束后重试。保留成功迁移账本。可恢复先前服务镜像，旧代码仍可读写配置表，Redis 不可用时新服务回源 PostgreSQL。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

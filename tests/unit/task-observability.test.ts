@@ -48,10 +48,10 @@ describe('durable task trace metadata',()=>{
   expect(sql).toContain('producer_context AS');
   expect(sql).toContain('attempt_no=0 AND trace_context IS NULL');
   expect(sql).toContain('INSERT INTO task_outbox');
-  expect(values.slice(1,3)).toEqual(['task-id',123]);
-  expect(JSON.parse(String(values[3]))).toEqual(parent);
+  expect(values.slice(0,2)).toEqual([['task-id'],123]);
+  expect(JSON.parse(String(values[2]))).toEqual(parent);
   await withTraceContext({traceparent:'invalid',tracestate:'private'},()=>enqueueIntent(tx,'legacy-id'));
-  expect((query.mock.calls[1] as unknown as [string,unknown[]])[1][3]).toBeNull();
+  expect((query.mock.calls[1] as unknown as [string,unknown[]])[1][2]).toBeNull();
  });
  it('restores the producer after a restarted consumer and uses a new child for every retry',async()=>{
   const spans:ReadableSpan[]=[],exporter:SpanExporter={export(items,done){spans.push(...items);done({code:0});},shutdown:async()=>{},forceFlush:async()=>{}};

@@ -26,5 +26,5 @@ export async function wakeAgentRepliesTx(tx: pg.PoolClient, child: TaskRow) {
     WHERE m.user_id=$1 AND cardinality(m.attachment_task_ids)>0 AND m.attachment_task_ids @> ARRAY[$2::uuid]
       AND t.kind=$3 AND t.state='waiting_external' AND t.external_state='none' AND ${dependenciesSettled}
     ORDER BY t.id FOR UPDATE OF t SKIP LOCKED`,[child.user_id,child.id,agentReplyKind]);
-  for (const row of rows) await enqueueIntent(tx,row.id);
+  await enqueueIntent(tx,rows.map(row=>row.id));
 }

@@ -1,6 +1,6 @@
 import { enrollmentKind } from '../voiceprint/model.js';
 import type pg from 'pg';
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {currentRuntimeConfig} from '../runtime-settings/service.js';
 import { captureTraceContext, normalizeTraceContext, type TraceCarrier } from '../../observability/telemetry.js';
 import { queues, type QueueName } from './task-policy.js';
@@ -45,22 +45,23 @@ export async function event(tx:pg.PoolClient,id:string) {
   UPDATE tasks SET ${taskEventFieldsSql} WHERE id=$1 RETURNING id,event_sequence,state,kind,external_reference
  )`),[id]);
 }
-export async function enqueueIntent(tx:pg.PoolClient,id:string,delayMs=0) {
+export async function enqueueIntent(tx:pg.PoolClient,taskIds:string | readonly string[],delayMs=0) {
+ const ids=typeof taskIds==='string'?[taskIds]:taskIds;
+ if(!ids.length)return;
  const carrier=normalizeTraceContext(captureTraceContext());
  // Serialize wake-ups with terminal transitions even when a caller has not
  // already locked the task. A contended row is rechecked before insertion.
  // A child settling under its own lock should pick up a parent with SKIP LOCKED.
  // Scheduler repair covers missed parent wake-ups.
  await tx.query(`WITH eligible AS MATERIALIZED (
-   SELECT id,queue FROM tasks WHERE id=$2 AND state NOT IN ('succeeded','failed','cancelled') FOR UPDATE
+   SELECT id,queue FROM tasks WHERE id=ANY($1::uuid[]) AND state NOT IN ('succeeded','failed','cancelled') ORDER BY id FOR UPDATE
   ), producer_context AS (
-   UPDATE tasks SET trace_context=$4::jsonb
-   WHERE id=$2 AND attempt_no=0 AND trace_context IS NULL AND $4::jsonb IS NOT NULL
-     AND EXISTS(SELECT 1 FROM eligible)
+   UPDATE tasks SET trace_context=$3::jsonb
+   WHERE id IN (SELECT id FROM eligible) AND attempt_no=0 AND trace_context IS NULL AND $3::jsonb IS NOT NULL
    RETURNING id
   ) INSERT INTO task_outbox(id,task_id,available_at)
-  SELECT $1,$2,now()+$3*interval '1 millisecond' FROM eligible WHERE queue=ANY($5::text[])
-  ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[randomUUID(),id,delayMs,carrier.traceparent?JSON.stringify(carrier):null,queues]);
+  SELECT gen_random_uuid(),id,now()+$2*interval '1 millisecond' FROM eligible WHERE queue=ANY($4::text[])
+  ON CONFLICT(task_id) WHERE status IN ('pending','delivering') DO UPDATE SET available_at=least(task_outbox.available_at,excluded.available_at)`,[ids,delayMs,carrier.traceparent?JSON.stringify(carrier):null,queues]);
 }
 export const linkExtractionKind = 'content-asset.link-extract';
 export const initialOutlineKind = 'content-asset.initial-outline';

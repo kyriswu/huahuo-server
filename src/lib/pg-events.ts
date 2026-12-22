@@ -1,5 +1,5 @@
 import type pg from 'pg';
-type Channel='task_events'|'document_parser_callbacks'|'processing_node_events'|'bearer_auth_cache'|'app_events';
+type Channel='task_events'|'document_parser_callbacks'|'processing_node_events'|'bearer_auth_cache'|'app_events'|'home_module_changes'|'asset_read_changes';
 type Listener=(payload?: string)=>void;
 const defaultChannels: readonly Channel[] = ['task_events','document_parser_callbacks','processing_node_events'];
 /** One shared LISTEN socket per role; notifications only wake readers of durable state. */

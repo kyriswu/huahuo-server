@@ -80,6 +80,11 @@ export async function lock(tx: pg.PoolClient, value: string) { await tx.query('S
 export async function audit(tx: pg.PoolClient, scope: Scope, action: string, targetId?: string) {
   await tx.query('INSERT INTO user_audit_events(id,user_id,session_id,action,target_id,trace_id) VALUES($1,$2,$3,$4,$5,$6)', [randomUUID(),scope.userId,scope.sessionId,action,targetId ?? null,scope.traceId]);
 }
+export const activeSessionSql = `SELECT s.id FROM user_sessions s
+  JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL
+  WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL
+    AND s.expires_at>now() AND s.access_expires_at>now() FOR SHARE OF s`;
+
 export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope, threadId?: string, write = false) {
   if (scope.chatExecution) {
     // An internal dispatch authorizes only its claimed turn. The original session
@@ -104,7 +109,7 @@ export async function assertScope(tx: Pick<pg.Client, 'query'>, scope: Scope, th
     if(!active.rowCount)throw new DomainError(401,'CHAT_EXECUTION_EXPIRED');
     return;
   }
-  const r = await tx.query("SELECT s.id FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.status='active' AND u.deleted_at IS NULL WHERE s.id=$1 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>now() AND s.access_expires_at>now() FOR SHARE OF s", [scope.sessionId,scope.userId]);
+  const r = await tx.query(activeSessionSql, [scope.sessionId,scope.userId]);
   if (!r.rowCount) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
 }
 export async function rateLimit(tx: pg.PoolClient, key: string, max: number, seconds: number, admin = false) {

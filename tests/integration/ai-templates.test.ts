@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { PublishedTemplates } from '../../src/modules/ai-templates/published.js';
+import { transaction } from '../../src/modules/identity/store.js';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -124,6 +127,44 @@ const generate = (payload: object, idempotency = randomUUID() as string, accept?
   });
 
 describe('AI template configuration against isolated PostgreSQL', () => {
+  it('shares a committed catalog across roles, isolates releases and falls back on cache failure', async () => {
+    const redis = new Redis(migrator.redisCacheUrl || process.env.REDIS_CACHE_URL!, {lazyConnect: true, enableOfflineQueue: false});
+    const scope = (await account()).scope;
+    const prefix = randomUUID();
+    const apiTemplates = new PublishedTemplates(redis, prefix);
+    const workerTemplates = new PublishedTemplates(redis, prefix);
+    const scene = 'content_asset_outline';
+    try {
+      await redis.connect();
+      expect(await apiTemplates.candidate(scene)).toBeUndefined();
+      await expect(transaction(root, async tx => {
+        await apiTemplates.read(tx, scene);
+        throw new Error('ROLLBACK_FIXTURE');
+      })).rejects.toThrow('ROLLBACK_FIXTURE');
+      expect(await workerTemplates.candidate(scene)).toBeUndefined();
+
+      const directory = await apiTemplates.directoryForSession(root, scope, scene);
+      const candidate = await workerTemplates.candidate(scene);
+      expect(candidate).toEqual({scene, ...directory});
+      expect(await new PublishedTemplates(redis, prefix + '-next-release').candidate(scene)).toBeUndefined();
+      const current = await transaction(root, tx => workerTemplates.read(tx, scene, candidate));
+      expect(current).toMatchObject(directory);
+      expect(current.catalog).toBe(candidate!.catalog);
+      const stale = { ...candidate!, revision: directory.revision + 1, catalog: {...directory.catalog, title: 'stale'} };
+      expect((await transaction(root, tx => workerTemplates.read(tx, scene, stale))).catalog).toEqual(directory.catalog);
+
+      const cacheKey = prefix + ':published-template:v1:' + scene;
+      expect(await redis.ttl(cacheKey)).toBeGreaterThan(0);
+      await redis.set(cacheKey, 'broken', 'EX', 60);
+      expect(await apiTemplates.directoryForSession(root, scope, scene)).toEqual(directory);
+      expect(await workerTemplates.candidate(scene)).toEqual(candidate);
+      await root.query('UPDATE user_sessions SET revoked_at=now() WHERE id=$1', [scope.sessionId]);
+      await expect(apiTemplates.directoryForSession(root, scope, scene)).rejects.toMatchObject({statusCode:401});
+      redis.disconnect();
+      expect(await apiTemplates.directoryForSession(root, fixture.scope, scene)).toEqual(directory);
+    } finally { redis.disconnect(); }
+  });
+
   it('restricts the account positioning scene to one server template with no default prompt', async () => {
     const sceneKey = 'basic_positioning';
     const url = '/admin/api/v1/ai-template-scenes/' + sceneKey;

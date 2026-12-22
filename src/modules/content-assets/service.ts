@@ -15,7 +15,7 @@ import { checkInsightInput, enqueueInsight, type InsightInput } from './insight.
 import { enqueueRecordingTranscription } from '../funasr/recording-transcription.js';
 import { requireActiveRecorderBinding, requireActiveRecorderByDevice } from '../recorder-bindings/service.js';
 import { assertRecordingDuration, listArchivedRecordings, RECORDER_SOURCE_KIND, recordingArchiveStatus, recordingSourceId } from '../recorder-sync/source.js';
-import { readRecordingProcessing, readRecordingProcessingBatch } from '../funasr/recording-status.js';
+import { readRecordingProcessing } from '../funasr/recording-status.js';
 import type { LinkExtractor } from '../../lib/link-extraction/index.js';
 import type { AssetSource, SourceFor } from '../../contracts/asset-source.js';
 import { assetKindForCreate } from './asset-source-kind.js';
@@ -29,7 +29,7 @@ import { readAssetGraph, type GraphQuery as AssetGraphQuery } from '../asset-gra
 import { readGraphTopology, readGraphAssets } from '../asset-graph/topology.js';
 import type pg from 'pg';
 import { createHash, randomUUID } from 'node:crypto';
-import { DomainError, assertScope, transaction, type TaskScope, type Scope } from '../identity/store.js';
+import { DomainError, activeSessionSql, assertScope, transaction, type TaskScope, type Scope } from '../identity/store.js';
 import { enqueueIntent, event, newTaskMaxAttempts } from '../tasks/model.js';
 import type { AppConfig } from '../../config/config.js';
 import { RagQueryService } from '../rag/query-service.js';
@@ -38,10 +38,14 @@ import { ContentAssetIndexService } from '../ingestion/service.js';
 import { normalizeOwnedImageParts, restoreOwnedImageParts } from '../storage/image-content.js';
 import { assertNoAddedImages, syncContentAssetRefs, type ContentAssetResourceRef } from './content-asset-images.js';
 import { EDITABLE_MARKDOWN_MAX_CHARS } from '../../lib/kb-image-markdown.js';
-import { listContentAssetPage } from './content-asset-list.js';
-import { linkChannelIconUrl, readLinkCards } from './link-card.js';
+import { assetFilterConfigKeys, type HomeModules } from '../app-configs/home-modules.js';
+import { readPublicConfigs } from '../app-configs/read.js';
+import type { AssetReadCache, CachedAssetRead } from './asset-read-cache.js';
+import type { AssetPageCache } from './home-page-cache.js';
+import { assetFilterOptions, listContentAssetPage, readLiveAssetPage } from './content-asset-list.js';
+import { readLinkCards } from './link-card.js';
 import type { ResourceClaims } from '../storage/resource-claims.js';
-import { findAudioTranscript, readAudioTranscriptDetail } from '../funasr/transcript-data.js';
+import { findAudioTranscript, readAudioTranscriptDetail, type AudioTranscriptDetail, isAudioTranscriptDetail } from '../funasr/transcript-data.js';
 import { readDocumentImportStatus, readGerminationStatus, readOutlineStatus } from './part-status.js';
 import { filePartBody, findFileDocument, isReadyFileDocument, prepareResourceDocument,
  readyFileDocument, saveEditedFileDocument, type ReadyFileDocument } from '../file-documents/repository.js';
@@ -65,7 +69,30 @@ interface OutlineSelection {
  sourceRevision: string;
 }
 
+interface SavedPart {
+ part: string; part_revision_id: string; content_markdown: string; content_sha256: string; file_document_id: string | null;
+}
+function isSavedParts(value: unknown): value is SavedPart[] {
+ return Array.isArray(value) && value.length<=3 && value.every(row => row && typeof row.part==='string'
+  && typeof row.part_revision_id==='string' && typeof row.content_markdown==='string' && typeof row.content_sha256==='string'
+  && (row.file_document_id===null || typeof row.file_document_id==='string'));
+}
+type TagPage = {items: Array<{tagId: string; displayName: string; normalizedName: string}>; nextCursor: string | null};
+function isTagPage(value: unknown): value is TagPage {
+ const page=value as TagPage | null;
+ return Boolean(page && Array.isArray(page.items) && page.items.length<=ASSET_TAG_PAGE_SIZE
+  && page.items.every(isTag) && (page.nextCursor===null || typeof page.nextCursor==='string'));
+}
+function isTag(value: unknown): value is TagPage['items'][number] {
+ const tag=value as TagPage['items'][number] | null;
+ return Boolean(tag && typeof tag.tagId==='string' && typeof tag.displayName==='string' && typeof tag.normalizedName==='string');
+}
+type AssetTag = {tagId: string; displayName: string; normalizedName: string; source: string};
+function isAssetTags(value: unknown): value is AssetTag[] {
+ return Array.isArray(value) && value.every(tag=>isTag(tag) && typeof (tag as AssetTag).source==='string');
+}
 interface ContentAssetRow extends ContentAssetStateRow {
+ part_stamp?: string;
  initial_outline_pending: boolean;
  default_asset_unedited: boolean;
  selected_outline_run_id: string | null;
@@ -132,7 +159,7 @@ type CreateAssetInput = {title:string;folderId?:string|null;parts:Record<string,
 
 export class ContentAssetService {
  constructor(readonly pool:pg.Pool,readonly secret:string,readonly config?:AppConfig,private readonly ragQuery?:RagQueryService,
-  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue){}
+  private readonly resourceClaims?:ResourceClaims,private readonly audioTranscription?:AudioTranscriptionQueue, private readonly listCache?: { pages: AssetPageCache; modules: HomeModules }, private readonly readCache?: AssetReadCache){}
  private async indexContentAsset(tx: pg.PoolClient, scope: Pick<Scope, 'userId' | 'traceId'>, contentAssetId: string) {
   if (this.config?.kb.contentAssetEnabled) {
    await new ContentAssetIndexService(this.pool, this.config).scheduleOwned(tx, scope, contentAssetId);
@@ -142,9 +169,10 @@ export class ContentAssetService {
  // fence so independent account/resource and contentAsset row locks retain their order.
  private async lockTree(tx:pg.PoolClient,userId:string,shared=false){await tx.query(`SELECT ${shared?'pg_advisory_xact_lock_shared':'pg_advisory_xact_lock'}(hashtextextended($1,0))`,[`asset-tree:${userId}`]);}
  private async findContentAsset(tx: pg.PoolClient, scope: Pick<Scope,'userId'>, contentAssetId: string,
-  lock: '' | 'FOR SHARE OF asset' | 'FOR UPDATE OF asset' = '') {
+  lock: '' | 'FOR SHARE OF asset' | 'FOR UPDATE OF asset' = '', readParts = false) {
   const { rows: [contentAsset] } = await tx.query<ContentAssetRow>(
-   `SELECT asset.* FROM content_assets asset
+   `SELECT asset.*${readParts ? `, (SELECT json_agg(json_build_array(p.part,p.part_revision_id,p.xmin::text) ORDER BY p.part)::text
+      FROM content_asset_parts p WHERE p.content_asset_id=asset.content_asset_id) AS part_stamp` : ''} FROM content_assets asset
     WHERE asset.content_asset_id=$1 AND asset.user_id=$2 ${lock}`,
    [contentAssetId, scope.userId],
   );
@@ -174,21 +202,27 @@ export class ContentAssetService {
    [selection.templateVersion,selection.itemKey]);
   return template?.title;
  }
- private async contentAssetDto(tx: pg.PoolClient, scope: Scope, contentAssetId: string, lockedAsset?: ContentAssetRow, requestedParts = parts) {
+ private async savedParts(tx: pg.PoolClient, userId: string, asset: ContentAssetRow, requestedParts: string[], cached?: CachedAssetRead<SavedPart[]>) {
+  const load = async () => (await tx.query<SavedPart>(
+   'SELECT part,part_revision_id,content_markdown,content_sha256,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY($2::text[])',
+   [asset.content_asset_id,requestedParts])).rows;
+  const rows = cached ? await cached(tx, JSON.stringify([asset.content_asset_revision_id,asset.part_stamp]), load) : await load();
+  // File document storage has its own access and integrity checks. Cache only its saved part metadata.
+  const result: SavedPart[] = [];
+  for (const row of rows) result.push(row.file_document_id
+   ? {...row,content_markdown:await filePartBody(tx,this.config,userId,row)} : row);
+  return result;
+ }
+ private async contentAssetDto(tx: pg.PoolClient, scope: Scope, contentAssetId: string, lockedAsset?: ContentAssetRow, requestedParts = parts, cached?: CachedAssetRead<SavedPart[]>) {
   const contentAsset = lockedAsset ?? await this.findContentAsset(tx, scope, contentAssetId);
   if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
   const folder = contentAsset.folder_id === null ? undefined : (await tx.query<{ folder_id: string }>(
    "SELECT folder_id FROM asset_folders WHERE folder_id=$1 AND user_id=$2 AND state='active'",
    [contentAsset.folder_id, scope.userId],
   )).rows[0];
-  const savedParts = await tx.query<{part:string;part_revision_id:string;content_markdown:string;content_sha256:string;file_document_id:string|null}>(
-   'SELECT part,part_revision_id,content_markdown,content_sha256,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=ANY($2::text[])', [contentAssetId,requestedParts],
-  );
-  for (const part of savedParts.rows) {
-   if (part.file_document_id) part.content_markdown=await filePartBody(tx,this.config,scope.userId,part);
-  }
+  const savedParts = await this.savedParts(tx,scope.userId,contentAsset,requestedParts,cached);
   const outlineSelection = await this.outlineSelection(tx,scope.userId,contentAsset);
-  const currentParts = new Map(savedParts.rows.map(part => [part.part, part]));
+  const currentParts = new Map(savedParts.map(part => [part.part, part]));
   const refs = await tx.query<{resource_id:string;sha256:string|null;mime_type:string;ref_order:number;usage:string;anchor:string|null;alt:string|null}>(
    `SELECT r.resource_id,r.sha256,r.mime_type,ref.ref_order,ref.usage,ref.anchor,ref.alt
     FROM content_asset_resource_refs ref JOIN resources r ON r.resource_id=ref.resource_id AND r.user_id=$2
@@ -281,37 +315,45 @@ export class ContentAssetService {
  }
 
  async listAssetTags(scope: Scope, cursor?: string) {
+  const cached = await this.readCache?.prepare(scope,'tag-page',cursor ?? '',isTagPage);
   return transaction(this.pool, async tx => {
-   await assertScope(tx, scope);
-   const { rows } = await tx.query<{tagId: string; displayName: string; normalizedName: string}>(
-    `SELECT tag_id AS "tagId", display_name AS "displayName", normalized_name AS "normalizedName"
-     FROM asset_tags WHERE user_id = $1 AND normalized_name > $2
-     ORDER BY normalized_name LIMIT $3`,
-    [scope.userId, cursor ?? '', ASSET_TAG_PAGE_SIZE + 1],
-   );
-   const items = rows.slice(0, ASSET_TAG_PAGE_SIZE);
-   return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
+   let stamp: string | undefined;
+   if (cached && !scope.chatExecution) {
+    const {rows:[row]} = await tx.query<{stamp:string|null}>(`SELECT (SELECT next_cursor::text FROM account_content_state WHERE user_id=$2) AS stamp
+     FROM (${activeSessionSql}) session`, [scope.sessionId,scope.userId]);
+    if (!row) throw new DomainError(401,'AUTH_SESSION_EXPIRED');
+    stamp=row.stamp ?? undefined;
+   } else await assertScope(tx,scope);
+   const load = async () => {
+    const { rows } = await tx.query<TagPage['items'][number]>(
+     `SELECT tag_id AS "tagId", display_name AS "displayName", normalized_name AS "normalizedName"
+      FROM asset_tags WHERE user_id = $1 AND normalized_name > $2
+      ORDER BY normalized_name LIMIT $3`, [scope.userId, cursor ?? '', ASSET_TAG_PAGE_SIZE + 1]);
+    const items = rows.slice(0, ASSET_TAG_PAGE_SIZE);
+    return { items, nextCursor: rows.length > ASSET_TAG_PAGE_SIZE ? items[ASSET_TAG_PAGE_SIZE - 1]!.normalizedName : null };
+   };
+   return cached ? cached(tx,stamp,load) : load();
   });
  }
  async listContentAssets(scope:Scope,cursor?:string,selectedKinds?:AssetKind[],bindingId?:string,name?:string,keyword?:string,selectedIds?:string[],selectedSources?:string[]){
-  return transaction(this.pool,async tx=>{
+  const load = async (tx: pg.PoolClient) => {
    await assertScope(tx,scope);
    const binding=bindingId ? await requireActiveRecorderBinding(tx,scope.userId,bindingId) : undefined;
-   const page=await listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds,selectedSources);
-   const processingIds=page.items.filter(item=>item.assetKind==='audio').map(item=>item.contentAssetId);
-   const states=await readRecordingProcessingBatch(tx,scope.userId,processingIds);
-   const linkIds=page.items.filter(item=>item.assetKind==='link').map(item=>item.contentAssetId);
-   const cards=await readLinkCards(tx,scope.userId,linkIds);
-   return {...page,items:page.items.map(item => {
-    const card = cards.get(item.contentAssetId);
-    const channelIconUrl = item.assetKind === 'link' ? linkChannelIconUrl(card?.linkPlatform, item.sourceRef?.id) : undefined;
-    return {
-     ...item, channelIconUrl, subtitle: card?.subtitle ?? null,
-     ...(states.has(item.contentAssetId) && {processing:states.get(item.contentAssetId)}),
-    };
-   })};
-  });
+   return listContentAssetPage(tx,scope.userId,cursor,selectedKinds,binding,name,keyword,this.config,selectedIds,selectedSources);
+  };
+  const read = async (tx: pg.PoolClient) => readLiveAssetPage(tx, scope.userId, await load(tx));
+  const cache = this.listCache;
+  if (!cache) return transaction(this.pool, async tx => ({
+   ...await read(tx), ...assetFilterOptions(await readPublicConfigs(tx, assetFilterConfigKeys)),
+  }));
+  // Exact-card refreshes and text searches can depend on independently updated indices and filenames.
+  const usePageCache = !scope.chatExecution && !selectedIds && name === undefined && keyword === undefined;
+  const page = usePageCache ? await cache.pages.read(this.pool, scope,
+   cache.pages.address(scope.userId, cursor, selectedKinds, bindingId, selectedSources), bindingId, load)
+   : await transaction(this.pool, read);
+  return {...page, ...assetFilterOptions(await cache.modules.publicValues(assetFilterConfigKeys))};
  }
+
  async listRecordings(scope: Scope, deviceId: string) {
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
@@ -359,10 +401,14 @@ export class ContentAssetService {
   });
  }
  async getContentAsset(scope: Scope, id: string, revisionId?: string, projection: 'all' | 'raw' = 'all') {
+  const [saved, transcript] = await Promise.all([
+   this.readCache?.prepare(scope,`parts:${projection}`,id,isSavedParts),
+   this.readCache?.prepare<AudioTranscriptDetail>(scope,'transcript-detail',id,isAudioTranscriptDetail),
+  ]);
   return transaction(this.pool, async tx => {
    await assertScope(tx, scope);
 
-   const contentAsset = await this.findContentAsset(tx, scope, id, 'FOR SHARE OF asset');
+   const contentAsset = await this.findContentAsset(tx, scope, id, 'FOR SHARE OF asset', Boolean(saved));
    if (!contentAsset) throw new DomainError(404, 'CONTENT_ASSET_NOT_FOUND');
    if (revisionId && (contentAsset.content_asset_revision_id !== revisionId || contentAsset.state !== 'active')) {
     throw new DomainError(409, 'CONTENT_ASSET_REVISION_MISMATCH');
@@ -370,8 +416,10 @@ export class ContentAssetService {
    const resourceId = contentAsset.state === 'active' && contentAsset.asset_kind === 'audio' && contentAsset.processing_status === 'ready'
     ? await originalAudioResource(tx, scope.userId, id) : undefined;
    const ref = resourceId ? await findAudioTranscript(tx, id, scope.userId, resourceId, false) : undefined;
-   const audioTranscript = ref ? await readAudioTranscriptDetail(tx, ref) : undefined;
-   const dto = await this.contentAssetDto(tx, scope, id, contentAsset, projection === 'raw' ? ['raw'] : parts);
+   const audioTranscript = ref ? transcript
+    ? await transcript(tx,ref.cacheStamp,()=>readAudioTranscriptDetail(tx,ref))
+    : await readAudioTranscriptDetail(tx,ref) : undefined;
+   const dto = await this.contentAssetDto(tx, scope, id, contentAsset, projection === 'raw' ? ['raw'] : parts,saved);
    const outlineTemplateTitle = await this.outlineTitle(tx,dto.outlineSelection);
    const linkCard = contentAsset.state === 'active' && contentAsset.asset_kind === 'link'
     ? (await readLinkCards(tx, scope.userId, [contentAsset.content_asset_id])).get(contentAsset.content_asset_id) : undefined;
@@ -401,12 +449,15 @@ export class ContentAssetService {
   if(result.length>20)throw new DomainError(400,'TAG_LIMIT_EXCEEDED');
   return result;
  }
- private async tagDto(tx:pg.PoolClient,scope:Scope,contentAssetId:string){
+ private async tagDto(tx:pg.PoolClient,scope:Scope,contentAssetId:string,cached?:CachedAssetRead<AssetTag[]>){
   const asset=await this.findContentAsset(tx,scope,contentAssetId);
   if(!asset)throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-  const tags=await tx.query(`SELECT t.tag_id,t.display_name,t.normalized_name,membership.source FROM content_asset_tags membership JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=$2 WHERE membership.content_asset_id=$1 ORDER BY t.normalized_name,t.tag_id`,[contentAssetId,scope.userId]);
+  const load = async () => (await tx.query<{tag_id:string;display_name:string;normalized_name:string;source:string}>(
+   `SELECT t.tag_id,t.display_name,t.normalized_name,membership.source FROM content_asset_tags membership JOIN asset_tags t ON t.tag_id=membership.tag_id AND t.user_id=$2 WHERE membership.content_asset_id=$1 ORDER BY t.normalized_name,t.tag_id`,
+   [contentAssetId,scope.userId])).rows.map(x=>({tagId:x.tag_id,displayName:x.display_name,normalizedName:x.normalized_name,source:x.source}));
+  const tags = cached ? await cached(tx,String(asset.tag_set_version),load) : await load();
   const processingStatus=asset.processing_status==='ready'?'ready':'needs-processing';
-  return {contentAssetId,tags:tags.rows.map(x=>({tagId:x.tag_id,displayName:x.display_name,normalizedName:x.normalized_name,source:x.source})),tagSetVersion:Number(asset.tag_set_version),tagEtag:`"tags-${contentAssetId}-${asset.tag_set_version}"`,manualOverride:asset.tag_manual_override,contentAssetEtag:asset.etag,processingStatus,suggestions:[],extraction:null};
+  return {contentAssetId,tags,tagSetVersion:Number(asset.tag_set_version),tagEtag:`"tags-${contentAssetId}-${asset.tag_set_version}"`,manualOverride:asset.tag_manual_override,contentAssetEtag:asset.etag,processingStatus,suggestions:[],extraction:null};
  }
  private async applyTagSetTx(tx:pg.PoolClient,userId:string,contentAssetId:string,names:string[]){
   const normalized=this.normalizeTagNames(names);
@@ -421,9 +472,12 @@ export class ContentAssetService {
   const updated=(await tx.query('UPDATE content_assets SET tag_set_version=tag_set_version+1,tag_manual_override=true WHERE content_asset_id=$1 RETURNING tag_set_version',[contentAssetId])).rows[0];
   await advanceContentCursor(tx,userId,'content_asset',contentAssetId,'updated',false,null,Number(updated.tag_set_version),null,null);
  }
- async contentAssetTags(scope:Scope,contentAssetId:string){return transaction(this.pool,async tx=>{
-  await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');await assertScope(tx,scope);return this.tagDto(tx,scope,contentAssetId);
- });}
+ async contentAssetTags(scope:Scope,contentAssetId:string){
+  const cached = await this.readCache?.prepare(scope,'asset-tags',contentAssetId,isAssetTags);
+  return transaction(this.pool,async tx=>{
+   await assertScope(tx,scope);return this.tagDto(tx,scope,contentAssetId,cached);
+  },undefined,{isolation:'repeatable read'});
+ }
  private async mutateTags(scope:Scope,contentAssetId:string,change:{replace?:string[];add?:string;remove?:string;rename?:{tagId:string;name:string}},ifMatch:string,key:string){
   return transaction(this.pool,async tx=>{
    await assertScope(tx,scope);
@@ -953,14 +1007,12 @@ export class ContentAssetService {
  }
  async contentAssetPart(scope: Scope, id: string, part: string) {
   checkPart(part);
+  const cached = await this.readCache?.prepare(scope,`parts:${part}`,id,isSavedParts);
   return transaction(this.pool, async tx => {
    await assertScope(tx,scope);
-   const asset = await this.findContentAsset(tx,scope,id,'FOR SHARE OF asset');
+   const asset = await this.findContentAsset(tx,scope,id,'FOR SHARE OF asset',Boolean(cached));
    if (!asset || asset.state !== 'active') throw new DomainError(404,'CONTENT_ASSET_NOT_FOUND');
-   const {rows:[row]} = await tx.query<{part_revision_id:string; content_markdown:string; content_sha256:string;file_document_id:string|null}>(
-    'SELECT part_revision_id, content_markdown, content_sha256,file_document_id FROM content_asset_read_parts WHERE content_asset_id=$1 AND part=$2',
-    [id,part]);
-   if (row?.file_document_id) row.content_markdown=await filePartBody(tx,this.config,scope.userId,row);
+   const [row] = await this.savedParts(tx,scope.userId,asset,[part],cached);
    if (!row && part === 'raw') throw new DomainError(404,'CONTENT_ASSET_PART_NOT_FOUND');
    const value = {
     contentAssetId:asset.content_asset_id, part, etag:asset.etag,

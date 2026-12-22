@@ -102,7 +102,7 @@ export class TaskScheduler {
      UPDATE task_outbox o SET status='pending',available_at=now(),lease_owner=NULL,lease_until=NULL,last_error=NULL
      FROM unlocked u WHERE o.id=u.id
     ) SELECT task_id FROM latest WHERE id IS NULL`,[pending.rows.map(t=>t.id),this.redeliveryMs]);
-   for(const t of missing.rows)await enqueueIntent(tx,t.task_id);
+   await enqueueIntent(tx,missing.rows.map(task=>task.task_id));
    return pending.rowCount===RECOVERY_PAGE_SIZE?pending.rows.at(-1):undefined;
   });
  }

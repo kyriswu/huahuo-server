@@ -1,3 +1,4 @@
+import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { TextIngestionService } from '../modules/text-ingestion/service.js';
 import { registerTextIngestionRoutes } from '../modules/text-ingestion/routes.js';
 import { registerTaskRoutes } from '../modules/tasks/routes.js';
@@ -20,6 +21,8 @@ import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
 import { ResourceClaims } from '../modules/storage/resource-claims.js';
 import { assetGraphPath, registerContentAssetRoutes } from '../modules/content-assets/routes.js';
+import { AssetReadCache } from '../modules/content-assets/asset-read-cache.js';
+import { AssetPageCache } from '../modules/content-assets/home-page-cache.js';
 import { ContentAssetService } from '../modules/content-assets/service.js';
 import { registerClientLogRoute } from '../modules/client-logs/registration.js';
 import { registerStorageRoutes } from '../modules/storage/routes.js';
@@ -39,6 +42,7 @@ import { registerDefaultAssetFileRoutes } from '../modules/default-content-asset
 import { AiTemplateAgentClient } from '../modules/ai-templates/agent-client.js';
 import { registerAiTemplateRoutes } from '../modules/ai-templates/routes.js';
 import { AiTemplateRuns } from '../modules/ai-templates/runs.js';
+import { HomeModules } from '../modules/app-configs/home-modules.js';
 import { AppConfigs } from '../modules/app-configs/service.js';
 import { registerAuthenticatedConfig } from '../modules/app-configs/template-routes.js';
 import { registerAppConfigRoutes } from '../modules/app-configs/routes.js';
@@ -65,6 +69,15 @@ declare module 'fastify' { interface FastifyInstance {
  jev?: JevService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
+// These GET handlers read stored state and do not consume a runtime policy snapshot.
+const settingsIndependentReads = new Set([
+ '/api/v1/content-assets', '/api/v1/tasks/running', '/api/v1/tasks/:taskId',
+ '/api/v1/tasks/:taskId/events', '/api/v1/tasks/:taskId/result', '/api/v1/asset-tags',
+ '/api/v1/folders', '/api/v1/folders/:folderId', '/api/v1/recorder-bindings',
+ '/api/v1/recorder-bindings/status', '/api/v1/media/resources/:resourceId/playback',
+ '/api/v1/app-config/:key', '/api/v1/ai-template-scenes/:sceneKey/items',
+ '/api/v1/ai-template-runs/:runId', '/api/v1/content-assets/:contentAssetId/ai-outline-results',
+]);
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
  jevFetch?: typeof fetch;
@@ -78,9 +91,9 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const settings=new RuntimeSettings(pool,options.config);
  app.addHook('onRequest', (req, _reply, done) => {
    const path = req.routeOptions.url;
-   // These read projections need no runtime business settings.
-   if (path === assetGraphPath || path === appEventsPath ||
-     (req.method==='GET' && (path==='/api/v1/content-assets' || path==='/api/v1/tasks/running'))) return done();
+   // AI generation uses the published template, live scene constants and static Agent settings.
+   if (path === assetGraphPath || path === appEventsPath || (req.method==='POST' && path==='/api/v1/ai-template-runs') ||
+     (req.method==='GET' && path && settingsIndependentReads.has(path))) return done();
    if (path?.startsWith('/api/v1/') && !path.startsWith('/api/v1/auth/') && !req.routeOptions.config.publicApi) {
      void settings.enter(done);
    } else done();
@@ -101,7 +114,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const identity=new IdentityService(pool,options.config,options,bearerCache);
  const eventPool = poolFor({ ...options.config, poolMax: 1 });
  eventPool.on('error', cacheWarning);
- const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events']);
+ const events = new PgEvents(eventPool, ['bearer_auth_cache', 'app_events', 'home_module_changes', 'asset_read_changes']);
  if (bearerCache) app.addHook('onReady', async () => {
    await events.subscribe('bearer_auth_cache', null, payload => {
      if (payload) void identity.invalidateBearerEvent(payload).catch(cacheWarning);
@@ -137,7 +150,17 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  app.addHook('onClose',async()=>{await ragQuery.close();});
  const funAsr=options.config.funAsr?.role==='api-server'?options.config.funAsr:undefined;
  const transcription=funAsr ? transcriptionQueue(funAsr.taskCredits,billing) : undefined;
- const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription);
+ const cache = dependencies.cache;
+ const homeModules = cache && new HomeModules(pool, options.config, cache, events, app.log);
+ if (homeModules) app.addHook('onReady', () => homeModules.listen());
+ const listCache = cache && homeModules && {pages: new AssetPageCache(options.config, cache, app.log), modules: homeModules};
+ const assetReads = cache && new AssetReadCache(options.config, cache, app.log);
+ if (assetReads) app.addHook('onReady', async () => {
+  await events.subscribe('asset_read_changes', null, payload => {
+   if (payload) void assetReads.invalidate(payload);
+  });
+ });
+ const assets=new ContentAssetService(pool,options.config.appTokenSecret!,options.config,ragQuery,resourceClaims,transcription,listCache,assetReads);
  registerRecorderBindingRoutes(app, new RecorderBindingService(pool,options.config.appTokenSecret!));
  registerRecordingProcessing(app,new RecordingProcessing(pool,options.config.appTokenSecret!,transcription,options.config));
  registerBasicPositioning(app, new BasicPositioning(pool, options.config.appTokenSecret!));
@@ -157,15 +180,16 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
    storageService.storage, resourceClaims, options.config.storageDriver,
    options.config.storageAliyunOss?.bucket ?? options.config.storageS3?.bucket, voiceprint) } : {})});
  const agent = new AiTemplateAgentClient(options.config.agentBaseUrl);
- registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config), agent);
- const appConfigs = new AppConfigs(pool, options.config);
+ registerAiTemplateRoutes(app, new AiTemplateRuns(pool,options.config,
+  PublishedTemplates.forService(options.config, dependencies.cache, app.log)), agent);
+ const appConfigs = new AppConfigs(pool, options.config, homeModules);
  registerPublicApi(app, publicApi => {
   registerAppConfigRoutes(publicApi, appConfigs);
   registerDefaultAssetFileRoutes(publicApi,pool,options.config);
  });
  registerAuthenticatedConfig(app, appConfigs.templates);
  registerContentAssetRoutes(app,assets,storageService,backgroundReads);
- registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
+ registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets,assetReads));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
  registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);return app;
 }

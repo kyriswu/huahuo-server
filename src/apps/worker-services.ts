@@ -1,3 +1,4 @@
+import { PublishedTemplates } from '../modules/ai-templates/published.js';
 import { UnrecoverableError } from 'bullmq';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
@@ -78,7 +79,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
   const agent = new AiTemplateAgentClient(config.agentBaseUrl);
   const linkImages = audioStorage && (config.workerQueues.includes('generation') || maintenance)
     ? new LinkImageInterpretations(new StorageService(pool,config,storage,uploads)) : undefined;
-  const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,linkImages);
+  const outline = new RecordingOutlineJobs(pool,agent.available ? new AgentOutlineProvider(agent) : undefined,assets,linkImages,
+    PublishedTemplates.forService(config, cache, logger));
   const node = new ProcessingNodeJobs(pool,config);
   const textIngestion = new TextIngestionJobs(pool,config,{},storage);
   const binding = (services.bind ?? bindWorkerTasks)(pool,{

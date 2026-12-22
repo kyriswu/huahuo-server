@@ -7,7 +7,7 @@ import { canonical, digest } from '../../lib/crypto.js';
 import { assertScope, DomainError, lock, transaction, type Scope } from '../identity/store.js';
 import { linkOutlineKind, linkOutlineReference } from '../tasks/model.js';
 import { readLinkOutlineText, type LinkImageOutlineInput } from '../content-assets/link-outline-text.js';
-import { readPublished } from './catalog.js';
+import { PublishedTemplates } from './published.js';
 import { listCatalog, MaxRenderedPromptChars, MaxSourceChars, visibleTemplates, type RunRequest, type PublicSceneKey } from './model.js';
 import { renderPrompt } from './prompt-variables.js';
 
@@ -91,20 +91,19 @@ export function runData(row: RunRow) {
 }
 
 export class AiTemplateRuns {
-  constructor(private readonly pool: pg.Pool, private readonly config?:AppConfig) {}
+  constructor(private readonly pool: pg.Pool, private readonly config?:AppConfig,
+    private readonly publications = new PublishedTemplates()) {}
 
-  list(scene: PublicSceneKey, parentKey: string | undefined, scope: Scope) {
-    return transaction(this.pool, async tx => {
-      await assertScope(tx, scope);
-      const { catalog, revision } = await readPublished(tx, scene);
-      return { sceneKey: scene, parentKey: parentKey ?? null, revision, ...listCatalog(catalog, parentKey) };
-    });
+  async list(scene: PublicSceneKey, parentKey: string | undefined, scope: Scope) {
+    const { catalog, revision } = await this.publications.directoryForSession(this.pool, scope, scene);
+    return { sceneKey: scene, parentKey: parentKey ?? null, revision, ...listCatalog(catalog, parentKey) };
   }
 
-  begin(scope: Scope, key: string, request: RunRequest, executorAvailable: boolean) {
+  async begin(scope: Scope, key: string, request: RunRequest, executorAvailable: boolean) {
     const { variables = {}, ...payload } = request;
     const entries = Object.entries(variables).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
     // The old payload hash remains valid when variables are omitted or empty.
+    const candidate = await this.publications.candidate(request.sceneKey);
     const requestHash = digest(canonical(entries.length ? [payload, entries] : payload));
     return transaction(this.pool, async tx => {
       await assertScope(tx, scope);
@@ -120,7 +119,7 @@ export class AiTemplateRuns {
         return { run: await expireRun(tx, previous) };
       }
 
-      const { catalog, revision, constants } = await readPublished(tx, request.sceneKey);
+      const { catalog, revision, constants } = await this.publications.read(tx, request.sceneKey, candidate);
       const template = visibleTemplates(catalog).find(item => item.itemKey === request.itemKey);
       if (!template) throw new DomainError(404, 'AI_TEMPLATE_UNAVAILABLE');
       if (!executorAvailable) throw new DomainError(503, 'AI_TEMPLATE_EXECUTOR_UNAVAILABLE');
