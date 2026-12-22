@@ -163,6 +163,28 @@ async function sweep(id:string) {
   await cleanDeletedChats(pool,agentOrigin);
 }
 describe('chat', () => {
+  it('keeps legacy HuoX writes compatible with new conversation summaries', async () => {
+    const a = await account(), conversationId = randomUUID();
+    const legacy = poolFor({...migrateConfig, databaseUrl: process.env.TEST_DATABASE_API_URL!});
+    // SQL used by the API before migration 0078, including during a rolling update.
+    const record = (time: string) => legacy.query(`INSERT INTO chat_conversations(id,user_id,title,updated_at,agent_contacted)
+      VALUES($1,$2,$3,$4,true) ON CONFLICT(id) DO UPDATE
+      SET updated_at=greatest(chat_conversations.updated_at,excluded.updated_at),agent_contacted=true
+      WHERE chat_conversations.user_id=excluded.user_id AND chat_conversations.deleted_at IS NULL
+      RETURNING id`, [conversationId,a.user,'原会话',time]);
+    try {
+      const messageAt = '2026-12-18T10:00:00.000Z';
+      expect((await record(messageAt)).rowCount).toBe(1);
+      expect((await a.get(base)).json().data.items[0].summary).toBeNull();
+      const result = await a.post('/internal/v1/chat/conversations/record',
+        {conversationId,title:'原会话',messageAt,summary:'已确认主题'});
+      expect(result.statusCode,result.body).toBe(200);
+      expect((await record('2026-12-18T11:00:00.000Z')).rowCount).toBe(1);
+      expect((await a.get(base)).json().data.items).toEqual([
+        {conversationId,title:'原会话',summary:'已确认主题',lastMessageAt:'2026-12-18T11:00:00.000000Z'},
+      ]);
+    } finally { await legacy.end(); }
+  });
   it('registers each native HuoX parent once, keeps the newest user-message time and respects deletion', async () => {
     const a = await account(), b = await account(), conversationId = randomUUID();
     const path = '/internal/v1/chat/conversations/record';
@@ -176,7 +198,7 @@ describe('chat', () => {
       expect(response.json().data).toEqual({conversationId});
     }
     expect((await a.get(base)).json().data).toEqual({
-      items:[{conversationId,title:first.title,lastMessageAt:'2026-12-18T10:00:00.000000Z'}],nextCursor:null,
+      items:[{conversationId,title:first.title,summary:null,lastMessageAt:'2026-12-18T10:00:00.000000Z'}],nextCursor:null,
     });
     expect((await b.post(path,second)).statusCode).toBe(404);
     expect((await b.get(base)).json().data.items).toEqual([]);
@@ -184,17 +206,53 @@ describe('chat', () => {
     expect((await a.post(path,second)).statusCode).toBe(200);
     expect((await a.post(path,first)).statusCode).toBe(200);
     expect((await a.get(base)).json().data).toEqual({
-      items:[{conversationId,title:'手动标题',lastMessageAt:'2026-12-18T11:00:00.000000Z'}],nextCursor:null,
+      items:[{conversationId,title:'手动标题',summary:null,lastMessageAt:'2026-12-18T11:00:00.000000Z'}],nextCursor:null,
     });
     expect((await root.query('SELECT agent_contacted,title_edited FROM chat_conversations WHERE id=$1',[conversationId])).rows)
       .toEqual([{agent_contacted:true,title_edited:true}]);
     expect((await a.remove(conversationId)).statusCode).toBe(202);
-    expect((await a.post(path,second)).statusCode).toBe(404);
+    expect((await a.post(path,{...second,summary:'删除后迟到的摘要'})).statusCode).toBe(404);
     await sweep(conversationId);
     expect(threads.has(a.user+'/'+conversationId)).toBe(false);
     expect((await root.query('SELECT 1 FROM chat_conversations WHERE id=$1',[conversationId])).rowCount).toBe(0);
     expect((await a.post(path,second)).statusCode).toBe(404);
     expect((await a.get(base)).json().data.items).toEqual([]);
+  });
+  it('accepts asynchronous HuoX summaries without regressing message time, summary coverage or title', async () => {
+    const a = await account(), b = await account(), conversationId = randomUUID();
+    const path = '/internal/v1/chat/conversations/record';
+    const first = {conversationId,title:'选题',messageAt:'2026-12-18T10:00:00.000Z'};
+    const second = {...first,messageAt:'2026-12-18T11:00:00.000Z'};
+    const third = {...first,messageAt:'2026-12-18T12:00:00.000Z'};
+    const item = async () => (await a.get(base)).json().data.items[0];
+    expect((await a.post(path,{...first,summary:'  已确定主题  '})).statusCode).toBe(200);
+    expect((await item()).summary).toBe('已确定主题');
+    expect((await a.rename(conversationId,'我的选题')).statusCode).toBe(200);
+    expect((await a.post(path,third)).statusCode).toBe(200);
+    expect((await item()).summary).toBe('已确定主题');
+    const update = {...second,summary:'已确定主题和拍摄时间'};
+    for (const response of await Promise.all([a.post(path,update),a.post(path,update)])) {
+      expect(response.statusCode,response.body).toBe(200);
+      expect(response.json().data).toEqual({conversationId});
+    }
+    for (const input of [{...first,summary:'迟到的旧摘要'}, {...second,summary:'重复回调'}, {...third,summary:null}, {...third,summary:'  '}])
+      expect((await a.post(path,input)).statusCode).toBe(200);
+    expect((await b.post(path,{...third,summary:'其他账号'})).statusCode).toBe(404);
+    expect((await b.get(base)).json().data.items).toEqual([]);
+    expect(await item()).toEqual({conversationId,title:'我的选题',summary:update.summary,lastMessageAt:'2026-12-18T12:00:00.000000Z'});
+    const summary = '🌸'.repeat(500);
+    expect((await a.post(path,{...third,summary})).statusCode).toBe(200);
+    expect((await item()).summary).toBe(summary);
+  });
+  it('validates summaries and can fill a previously created Server conversation', async () => {
+    const a = await account(), conversationId = await a.create();
+    const input = {conversationId,title:'来自 HuoX',messageAt:'2026-12-18T10:00:00.000Z'};
+    const path = '/internal/v1/chat/conversations/record';
+    for (const summary of [123, false, ['摘要'], {}, '带\0空字符', '摘'.repeat(501)])
+      expect((await a.post(path,{...input,summary})).statusCode).toBe(400);
+    expect((await a.get(base)).json().data.items[0].summary).toBeNull();
+    expect((await a.post(path,{...input,summary:'活动安排'})).statusCode).toBe(200);
+    expect((await a.get(base)).json().data.items[0]).toMatchObject({conversationId,title:'新聊天',summary:'活动安排'});
   });
   it('paginates recorded HuoX parents by the existing time and ID cursor', async () => {
     const a = await account();

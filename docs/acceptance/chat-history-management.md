@@ -37,3 +37,30 @@ App 的花火历史列表改用现有 `GET /api/v1/chat/conversations`，按 `ne
 Agent 在 Mastra 持久化 App 父线程的用户消息后，通过私网登记接口上报同一 ID、首条消息标题及已保存的消息时间。API 按会话 ID 串行处理登记与删除，首次插入，后续推进活跃时间，保留手动标题，并使用已删除回执阻止迟到登记。登记同时设置 `agent_contacted`，复用既有 Worker 线程清理。使用原表和历史索引，无新增迁移。
 
 本地隔离联调由 Flutter 聊天页实际发送两轮，Server 与 Agent 使用各自的临时 PostgreSQL 数据库，Server 同时使用隔离 Redis，模型使用本地 HTTP 替身。两轮发送后分别读取 Server 列表，均只有同一个父线程 ID，第二轮活跃时间推进。App 点开列表行，通过 Mastra 原生消息接口展示两条用户消息及两条助手回复。集成回归还验证重复登记、迟到时间、跨账号、手动标题、删除后重试和现有时间/ID 游标。
+
+## 会话摘要联调
+
+App 调用 `GET /api/v1/chat/conversations`，读取 `data.items[].summary`。有摘要时显示纯文本，旧会话和暂未生成摘要的会话返回 `null`。联调期间也应兼容旧环境省略此字段。列表读取本地会话表，按最近用户消息时间和会话 ID 分页。
+
+### Agent 回调
+
+HuoX 保存父线程消息后，沿用受信身份和 `POST /internal/v1/chat/conversations/record`。可先登记会话，在回答完成后异步总结累计对话，再用同一组字段补写摘要。若要覆盖经 Server Worker 发起的会话，Agent 也需为该入口上报摘要，沿用 Server 分配的 thread ID。只向当前用户的父线程回写用户可见的摘要。
+
+```json
+{
+  "conversationId": "780bf360-753d-46e5-a46e-000000000001",
+  "title": "短视频创作",
+  "messageAt": "2026-12-18T11:00:00.000Z",
+  "summary": "确定了健身视频的选题和开场白，下一步是列出拍摄清单。"
+}
+```
+
+- 继续传必填的 `conversationId`、`title`（最多 48 个 Unicode 码点）、`messageAt`。后者取摘要覆盖的最后一条用户消息的保存时间，补写和重试使用相同原值。新增 `summary` 可选，传入上限 500 个 Unicode 码点，建议 1～2 句。省略、`null`、空白字符串均保留原摘要。
+- Server 按 `messageAt` 单独记录摘要进度。同一时间首次有效摘要生效，旧摘要和重复回调均保留已有结果。更新的消息尚未生成摘要时，列表可先展示上一次摘要。补写保留手动标题，最近发言时间只向前推进。
+- 成功返回 HTTP 200 和 `data.conversationId`。400 表示格式、长度或空字符校验失败，401 表示受信身份或会话失效，404 表示跨账号或会话已删除。网络错误可重试原请求。摘要生成失败时仍应登记用户消息。
+
+### 测试分支验收
+
+在独立 PostgreSQL 上从 0077 升级至 `0078_chat_conversation_summary.sql`，重复执行无新增迁移。验收 SQL 检查两列类型及可空性、API 读写权限、摘要约束和会话历史索引。
+
+使用真实隔离 PostgreSQL 和 Redis，`tests/integration/chat.test.ts` 的 17 项测试通过。旧版 API 登记 SQL 在新表上插入会话时摘要为空，新版补写后旧版再登记也会保留摘要。覆盖延迟回调、重复上报、标题保护、跨账号、删除和长度边界。Agent、OSS 使用替身，真实摘要生成和 App 展示仍需联调。
