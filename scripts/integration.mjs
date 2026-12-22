@@ -24,6 +24,7 @@ const ragAcceptance = process.argv.includes('--rag-acceptance');
 const voiceprintFixture = process.argv.find(arg => arg.startsWith('--voiceprint-fixtures='));
 const root = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const MANTICORE_IMAGE=readFileSync(join(root,'deploy/k8s/manticore/environments/test/image.lock'),'utf8').trim();
+const MANTICORE_CONFIG='/etc/manticoresearch/huahuo-test.conf';
 const runId = randomBytes(16).toString('hex');
 const database = `huahuo_test_${runId}`;
 const drainDatabase = `${database}_drain`;
@@ -59,6 +60,12 @@ function create(kind, args) {
   // Copy the same bootstrap into this disposable container before its first start.
   if (kind === 'postgres') {
     docker(['cp', join(root, 'infra/postgres/init') + '/.', id + ':/docker-entrypoint-initdb.d/'], 'TEST_BOOTSTRAP_COPY_FAILED');
+  }
+  if (kind === 'manticore') {
+    // The container user must be able to read the same pinned config on both
+    // the Linux CI runner and Desktop. Copy it into the entrypoint-owned tree.
+    docker(['cp',join(root,'deploy/k8s/manticore/environments/test/manticore.conf'),id+':'+MANTICORE_CONFIG],
+      'TEST_MANTICORE_CONFIG_COPY_FAILED');
   }
   docker(['start', id], 'TEST_CONTAINER_START_FAILED');
   return resource;
@@ -118,9 +125,8 @@ try {
     '-p', '127.0.0.1::19530', '-p', '127.0.0.1::9091', MILVUS_IMAGE, 'milvus', 'run', 'standalone']) : undefined;
   const manticore = create('manticore', [
     '--memory', '1g', '--cpus', '0.5', '--tmpfs', '/var/lib/manticore:rw',
-    '-v', join(root, 'deploy/k8s/manticore/environments/test/manticore.conf') + ':/etc/huahuo-manticore/manticore.conf:ro',
     '-p', '127.0.0.1::9308', MANTICORE_IMAGE,
-    'searchd', '--config', '/etc/huahuo-manticore/manticore.conf', '--nodetach',
+    'searchd', '--config', MANTICORE_CONFIG, '--nodetach',
   ]);
   const pgPort = boundPort(postgres, 5432), redisPort = boundPort(redis, 6379);
   // Allow only process-launch essentials. Inherited DB/model/service credentials,
@@ -161,7 +167,7 @@ try {
       for i in {1..80}; do test -e /var/run/manticore/searchd.pid && break; sleep 0.2; done
       export MYSQL_PWD=$(cat /proc/sys/kernel/random/uuid)
       printf 'admin\\n%s\\n%s\\n' "$MYSQL_PWD" "$MYSQL_PWD" |
-        gosu manticore searchd --config /etc/huahuo-manticore/manticore.conf --auth-non-interactive >/dev/null
+        gosu manticore searchd --config /etc/manticoresearch/huahuo-test.conf --auth-non-interactive >/dev/null
       mysql --no-defaults -h127.0.0.1 -P9306 -uadmin -BN <<SQL
 ${sql}
 CREATE USER 'asset_api' IDENTIFIED BY '$(cat /proc/sys/kernel/random/uuid)';
@@ -282,6 +288,16 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
       if (state.Status === 'exited' || state.Dead) {
         console.error(JSON.stringify({ code: 'TEST_DEPENDENCY_EXITED', dependency: resource.kind,
           exitCode: state.ExitCode, oomKilled: state.OOMKilled }));
+        if (resource.kind==='manticore') {
+          // Startup logs contain only this disposable instance. Limit diagnostics
+          // to failure lines and omit any authentication-related line.
+          try {
+            const logs=docker(['logs','--tail','40',resource.id]);
+            for(const line of logs.split('\n').filter(line=>/fatal|error|denied|failed|permission/iu.test(line)
+              && !/token|password|authorization|secret|credential/iu.test(line)))
+              console.error(JSON.stringify({code:'TEST_MANTICORE_STARTUP',detail:line.slice(0,300)}));
+          } catch {}
+        }
         process.exitCode ||= 1;
       }
       docker(['rm', '--force', resource.id], 'TEST_CONTAINER_CLEANUP_FAILED');
