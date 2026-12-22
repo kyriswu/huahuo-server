@@ -1,8 +1,11 @@
 {
   "version": 1,
-  "id": "20261222-graph-reveal-echo",
+  "id": "20261222-graph-direct20-deep3",
   "baseRevision": "c221319c4ec9a1dc64e76b4161c8a6ac9379a2b7",
   "services": [
+    "worker",
+    "api-server",
+    "admin",
     "h5"
   ],
   "database": {
@@ -10,7 +13,7 @@
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "Graph reveal and echo use the existing authorized topology and metadata queries."
+      "reason": "新建图任务复用现有来源、向量与关系表；仅按现有事务更新当前资产的主动关系，无历史补算或结构变化。"
     }
   },
   "configuration": {
@@ -31,9 +34,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "Graph H5 reveals a few visible asset titles and animates a genuine graph edge between two dated records. Reassigns the bottom controls and keeps contextual recenter and refresh actions.",
-    "steps": "Verify the successful test baseline; run graph rendering, navigation and viewport checks; pass Server CI; roll H5; verify the public graph resources and readiness.",
-    "recovery": "Inspect the H5 deployment receipt and live assets, then roll a compatible H5 fix against the actual successful baseline."
+    "impact": "Worker 直接选取达到向量相似度门槛的最多 20 篇，只复判额外最多 3 篇深层候选；原任务载荷、来源校验、推荐存储和优先级契约沿用。API 全景查询和局部图谱共用有界连接池额度，增加查询观测。Admin 更新容量说明，H5 全景忙时有界重试并先展示局部图，同时覆盖已合入但尚未发布的显影、回声和相关视图调整。Scheduler 调度与生产者格式不变。",
+    "steps": "以已发布的测试 SHA 为基准，通过 Server CI 及现有数据库和鉴权冒烟检查，按 Worker、API、Admin、H5 顺序滚动。新版 Worker 可直接消费原有持久待办，旧 H5 可读取新版 API 的原有响应。部署后用既有测试账号核对关联质量，在受控的合成图数据上验证读图并发。",
+    "recovery": "发布中断时按实际各角色镜像和发布回执核对，再通过既有发布路径继续。沿用原数据和任务格式，无迁移回退或额外历史处理。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

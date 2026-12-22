@@ -25,6 +25,40 @@ function setup() {
 }
 
 describe('图谱接口 · 凭证与请求', () => {
+  it('全景繁忙时有界退避并重新获取，首屏仍可独立请求', async () => {
+    vi.useFakeTimers();
+    try {
+      const {topology,load,fetch}=setup();
+      const busy=()=>Response.json({success:false,error:{code:'ASSET_GRAPH_BUSY'}},{status:503,headers:{'Retry-After':'1'}});
+      const bytes=new Uint8Array(16);
+      new DataView(bytes.buffer).setUint32(0,0x48414732);
+      fetch.mockResolvedValueOnce(busy()).mockResolvedValueOnce(success()).mockResolvedValueOnce(busy())
+        .mockResolvedValueOnce(new Response(bytes,{headers:{'Content-Type':'application/octet-stream'}}));
+      const pending=topology();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(load()).resolves.toEqual(page);
+      await vi.advanceTimersByTimeAsync(6500);
+      await expect(pending).resolves.toMatchObject({ids:[]});
+      expect(fetch.mock.calls.filter(([url])=>url.includes('view=topology'))).toHaveLength(3);
+    } finally {vi.useRealTimers();}
+  });
+
+  it('离开图谱时取消尚在等待的全景重试', async () => {
+    vi.useFakeTimers();
+    try{
+      const {topology,fetch}=setup();
+      fetch.mockResolvedValueOnce(Response.json({success:false,error:{code:'ASSET_GRAPH_BUSY'}},{status:503}));
+      const controller=new AbortController();
+      const pending=topology(controller.signal);
+      const outcome=expect(pending).rejects.toMatchObject({name:'AbortError'});
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await outcome;
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }finally{vi.useRealTimers();}
+  });
+
   it('关联总数允许大于首屏，不接受小于已返回数量的值', async () => {
     const { load, fetch } = setup();
     fetch.mockResolvedValueOnce(success({scope:'focus',relatedAssetCount:32,edgesTruncated:true}));

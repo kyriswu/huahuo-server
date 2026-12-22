@@ -23,7 +23,7 @@ import { CONTENT_ASSET_PAGE_SIZE, CONTENT_ASSET_PREVIEW_LENGTH } from './content
 import { withRequestCancellation } from '../../http/request-cancellation.js';
 import { createBackgroundReadGate, withBackgroundRead } from '../../http/background-reads.js';
 import type { WorkGate } from '../../lib/work-gate.js';
-import { createGraphReadGate } from '../asset-graph/query.js';
+import { createGraphReadGate, createGraphTopologyReadGate } from '../asset-graph/query.js';
 import type { GraphReadOutcome } from '../../plugins/metrics.js';
 import { SearchQueryTiming } from '../rag/query-timing.js';
 const compress = promisify(gzip);
@@ -145,8 +145,9 @@ const partView = Type.Union([
 const tagView=Type.Object({contentAssetId:Id,tags:Type.Array(tag),tagSetVersion:Type.Integer(),tagEtag:Type.String(),manualOverride:Type.Boolean(),suggestions:Type.Array(Type.Unknown(),{maxItems:0}),contentAssetEtag:Type.String(),processingStatus:Type.String(),extraction:Type.Null()},Strict);
 export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:ContentAssetService,storage:StorageService,
  backgroundReads:WorkGate=createBackgroundReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5)){const guard=auth;
- const graphReads=createGraphReadGate(contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5);
- const topologyReads=createGraphReadGate(2);
+ const poolMax=contentAssets.pool?.options?.max??contentAssets.config?.poolMax??5;
+ const graphReads=createGraphReadGate(poolMax);
+ const topologyReads=createGraphTopologyReadGate(poolMax,graphReads);
  const graphAssetsResponse=Envelope(Type.Array(Type.Object({
   assetId:Id,title:Type.String(),kind:AssetKindSchema,createdAt:Type.String(),
  },Strict),{maxItems:100}));
@@ -163,16 +164,27 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
     throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
    if(input.view==='topology'){
     if(input.ids!==undefined || input.q!==undefined)throw new DomainError(400,'ASSET_GRAPH_QUERY_INVALID');
-    return topologyReads(caller.userId,signal,async()=>{
-     const buffer=await contentAssets.assetGraphTopology(caller,signal,sphere);
-     reply.type('application/octet-stream').header('Vary','Accept, Accept-Encoding');
-     if(acceptsGzip(req.headers['accept-encoding'])&&buffer.length>=32768){
-      const compressed=await compress(buffer,{level:1});
-      signal.throwIfAborted();
-      return reply.header('Content-Encoding','gzip').send(compressed);
-     }
-     return reply.send(buffer);
-    });
+    const started=performance.now();
+    let outcome:GraphReadOutcome='success';
+    try{
+     return await topologyReads(caller.userId,signal,async()=>{
+      const buffer=await contentAssets.assetGraphTopology(caller,signal,sphere,
+       seconds=>app.metrics?.recordGraphConnectionWait('topology',seconds));
+      reply.type('application/octet-stream').header('Vary','Accept, Accept-Encoding');
+      if(acceptsGzip(req.headers['accept-encoding'])&&buffer.length>=32768){
+       const compressed=await compress(buffer,{level:1});
+       signal.throwIfAborted();
+       return reply.header('Content-Encoding','gzip').send(compressed);
+      }
+      return reply.send(buffer);
+     });
+    }catch(error){
+     outcome=signal.aborted?'cancelled':error instanceof DomainError&&error.code==='ASSET_GRAPH_BUSY'?'busy':'failure';
+     if(error instanceof DomainError&&error.statusCode===503)reply.header('Retry-After','1');
+     throw error;
+    }finally{
+     try{app.metrics?.recordGraphRead('topology',outcome,(performance.now()-started)/1000);}catch{/* Diagnostics must not affect the response. */}
+    }
    }
    if(input.view==='assets'){
     const rows=await graphReads(caller.userId,signal,()=>contentAssets.assetGraphAssets(caller,input,signal));

@@ -151,6 +151,7 @@ async function requestGraph(fetchImpl, auth, focusAssetId, cursor, signal, opera
     throw new Error('AUTH_REQUIRED');
   }
   if (code === 'ASSET_GRAPH_DISABLED' || code === 'CONTENT_ASSET_NOT_FOUND') throw new Error(code);
+  if (status === 503 && code === 'ASSET_GRAPH_BUSY') throw new Error(code);
   if (!response.ok || body?.success !== true) throw new Error('INVALID_GRAPH');
   if(operation==='assets'){
     if(!Array.isArray(body.data)||body.data.length>100)throw new Error('INVALID_GRAPH');
@@ -205,7 +206,22 @@ export function createGraphApi({ callApp, fetch: fetchImpl = globalThis.fetch })
       if (controller.signal.aborted) throw controller.signal.reason;
       const timer = globalThis.setTimeout(() => controller.abort(new Error('GRAPH_TIMEOUT')), 15000);
       try {
-        return await Promise.race([requestGraph(fetchImpl, auth, focusAssetId, cursor, controller.signal,operation,details), cancelled]);
+        for (let retry=0;;retry++) {
+          try {
+            return await Promise.race([requestGraph(fetchImpl, auth, focusAssetId, cursor, controller.signal,operation,details), cancelled]);
+          } catch(error) {
+            if(operation!=='topology'||error.message!=='ASSET_GRAPH_BUSY'||retry>=2||controller.signal.aborted)throw error;
+            // A panorama is a background read. Spread retries across clients,
+            // retaining the existing overall request deadline and cancellation.
+            const base=1000*2**retry;
+            let backoff;
+            try{
+              await Promise.race([new Promise(resolve=>{
+                backoff=globalThis.setTimeout(resolve,base+Math.floor(Math.random()*base));
+              }),cancelled]);
+            }finally{globalThis.clearTimeout(backoff);}
+          }
+        }
       } finally {
         globalThis.clearTimeout(timer);
       }
