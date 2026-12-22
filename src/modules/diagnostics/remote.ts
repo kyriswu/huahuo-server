@@ -1,0 +1,97 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { DomainError } from '../../lib/domain-error.js';
+import type { DiagnosticReport, DiagnosticScenario } from '../../contracts/diagnostics.js';
+import type { DiagnosticSettings } from './config.js';
+
+export type Focus = 'status' | 'cause' | 'advice' | 'evidence' | 'reply' | 'action';
+export interface Plan { scenario: DiagnosticScenario; focus: Focus }
+export type Clue = 'upload' | 'transcription' | 'document' | 'microphone';
+export type ClientIssue = 'upload-timeout' | 'microphone-denied' | 'network-error' | 'other-error' | 'none';
+export type LokiState = 'matched' | 'no-match' | 'unavailable' | 'unscoped';
+export type ResourceState = 'linked-ready' | 'ready' | 'unknown';
+export type Finding = 'choose-scenario' | 'choose-target' | 'no-match' | 'local-only' | 'read-only' |
+  'unavailable' | 'upload-ready' | 'upload-unlinked' | 'upload-unknown' | 'processing' | 'completed' |
+  'failed-compute-wait' | 'failed-parser-queue' | 'failed-parser-start' | 'failed' | 'cancelled' | 'unknown-status';
+
+export interface PlanInput { question: string; previous: DiagnosticScenario; clues: Clue[] }
+export interface ReportInput extends Plan {
+  finding: Finding; resource: ResourceState; clientIssue: ClientIssue; loki: LokiState; truncated: boolean;
+}
+export interface DiagnosticComposer {
+  plan(data: PlanInput, signal: AbortSignal): Promise<Plan>;
+  report(data: ReportInput, signal: AbortSignal): Promise<DiagnosticReport>;
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export async function readJsonResponse(response: Response, maxBytes: number): Promise<unknown> {
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('DIAGNOSTICS_REMOTE_STATUS');
+  }
+  const reader = response.body.getReader();
+  const buffers: Buffer[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error('DIAGNOSTICS_REMOTE_TOO_LARGE');
+      buffers.push(Buffer.from(value));
+    }
+    return JSON.parse(Buffer.concat(buffers, size).toString('utf8'));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+const scenarios = ['upload', 'transcription', 'document', 'unknown'];
+const focuses = ['status', 'cause', 'advice', 'evidence', 'reply', 'action'];
+const confidence = ['confirmed', 'partial', 'needs-info'];
+const isOneOf = (value: unknown, allowed: readonly string[]): value is string => typeof value === 'string' && allowed.includes(value);
+
+export class HarnessComposer implements DiagnosticComposer {
+  constructor(private readonly settings: DiagnosticSettings, private readonly request = fetch) {}
+
+  private async send(route: 'plan' | 'report', payload: unknown, signal: AbortSignal) {
+    const path = '/v1/diagnostics/' + route;
+    const body = JSON.stringify(payload);
+    const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex');
+    const { environment, signingKey, harnessOrigin } = this.settings;
+    const signature = createHmac('sha256', signingKey)
+      .update(['POST', path, environment, timestamp, nonce, createHash('sha256').update(body).digest('hex')].join('\n')).digest('hex');
+    try {
+      return await readJsonResponse(await this.request(harnessOrigin + path, {
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
+        headers: {
+          'Content-Type': 'application/json', 'x-diagnostics-environment': environment,
+          'x-diagnostics-timestamp': timestamp, 'x-diagnostics-nonce': nonce, 'x-diagnostics-signature': signature,
+        },
+      }), 16_384);
+    } catch {
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_UNAVAILABLE');
+    }
+  }
+
+  async plan(payload: PlanInput, signal: AbortSignal): Promise<Plan> {
+    const result = object(await this.send('plan', payload, signal));
+    if (!result || Object.keys(result).length !== 2 || !isOneOf(result.scenario, scenarios) || !isOneOf(result.focus, focuses))
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_INVALID');
+    return { scenario: result.scenario as DiagnosticScenario, focus: result.focus as Focus };
+  }
+
+  async report(payload: ReportInput, signal: AbortSignal): Promise<DiagnosticReport> {
+    const result = object(await this.send('report', payload, signal));
+    const fields = ['title', 'explanation', 'customerReply', 'nextStep'] as const;
+    if (!result || Object.keys(result).length !== 5 || !isOneOf(result.confidence, confidence) ||
+        fields.some(field => typeof result[field] !== 'string' || result[field].length > 800))
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_INVALID');
+    return { confidence: result.confidence as DiagnosticReport['confidence'],
+      title: result.title as string, explanation: result.explanation as string,
+      customerReply: result.customerReply as string, nextStep: result.nextStep as string };
+  }
+}

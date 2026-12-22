@@ -17,11 +17,17 @@ const columns: TableProps<ClientLogItem>['columns'] = [
     render: (value: string) => <time dateTime={value}>{dateTime.format(new Date(value))}</time> },
   { title: '文件大小', dataIndex: 'sizeBytes', render: (bytes: number) =>
     bytes < 1024 ? bytes + ' B' : bytes < 1024 * 1024 ? (bytes / 1024).toFixed(1) + ' KiB' : (bytes / 1024 / 1024).toFixed(1) + ' MiB' },
-  { title: '操作', key: 'download', render: (_, log) =>
-    <a href={`/admin/api/v1/client-logs/${log.logId}/download`} download>下载原包</a> },
 ];
 
-export function ClientLogs({ onSessionExpired }: { onSessionExpired: () => void }) {
+export function ClientLogs({ onSessionExpired, onAnalyze }: {
+  onSessionExpired: () => void; onAnalyze?: (log: ClientLogItem) => void;
+}) {
+  const displayColumns: TableProps<ClientLogItem>['columns'] = [...columns!, {
+    title: '操作', key: 'actions', render: (_, log) => <Space size="small">
+      <a href={`/admin/api/v1/client-logs/${log.logId}/download`} download>下载原包</a>
+      {onAnalyze && <Button type="link" size="small" onClick={() => onAnalyze(log)}>分析</Button>}
+    </Space>,
+  }];
   const [form] = Form.useForm<Filters>();
   const [filters, setFilters] = useState<Filters>({});
   const [cursors, setCursors] = useState<Cursor[]>([]);
@@ -56,7 +62,7 @@ export function ClientLogs({ onSessionExpired }: { onSessionExpired: () => void 
         <Button onClick={() => { form.resetFields(); search({}); }}>清空</Button></Space>
     </Form>
     {result.error && <Alert type="error" showIcon title={result.error} />}
-    <Table rowKey="logId" size="small" columns={columns} dataSource={current?.items ?? []}
+    <Table rowKey="logId" size="small" columns={displayColumns} dataSource={current?.items ?? []}
       loading={result.loading || result.path !== path} pagination={false} scroll={{ x: 830 }}
       locale={{ emptyText: '没有找到日志包' }} />
     <Space>

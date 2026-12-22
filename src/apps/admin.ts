@@ -15,6 +15,12 @@ import {AdminDocumentTrials} from '../modules/admin/document-trials.js';
 import {ProcessingNodeJobs} from '../modules/processing-nodes/jobs.js';
 import { ComputeStatusCache } from '../modules/processing-nodes/compute-status.js';
 import { AdminRedemptionCodes } from '../modules/membership-redemption/admin-service.js';
+import { diagnosticSettings } from '../modules/diagnostics/config.js';
+import { diagnosticPool, PostgresBusinessReader } from '../modules/diagnostics/database.js';
+import { HarnessComposer } from '../modules/diagnostics/remote.js';
+import { LokiReader } from '../modules/diagnostics/loki.js';
+import { DiagnosticService } from '../modules/diagnostics/service.js';
+import { storageFor } from '../modules/storage/port.js';
 export async function buildAdminServer(options: BuildOptions) {
   const { config } = options;
   if (config.role !== 'admin') throw new Error('INVALID_ADMIN_ROLE');
@@ -40,7 +46,20 @@ export async function buildAdminServer(options: BuildOptions) {
   const asrStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache);
   const documentStatus = new ComputeStatusCache(config.queuePrefix, dependencies.cache, 'document-parser');
   const homeModules = dependencies.cache && new HomeModules(pool, config, dependencies.cache, undefined, app.log);
-  registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,trials,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret)}, reply => (
+  let diagnostics: DiagnosticService | undefined;
+  try {
+    const settings = diagnosticSettings(config);
+    if (settings) {
+      const readerPool = diagnosticPool(settings,config);
+      app.addHook('onClose', async () => { await readerPool.end(); });
+      const storage = storageFor(config);
+      diagnostics = new DiagnosticService(settings,config,new PostgresBusinessReader(readerPool,settings.databaseUrl),
+        { read: storage.read.bind(storage) },new HarnessComposer(settings),new LokiReader(settings));
+    }
+  } catch {
+    app.log.warn({ event: 'diagnostics.configuration.invalid' }, 'Diagnostic service disabled because its configuration is invalid');
+  }
+  registerAdminRoutes(app, new AdminService(pool, secret), config, new TaskService(pool, secret), {links:new LinkProviderStatus(config.queuePrefix,dependencies.cache),settings:new RuntimeSettings(pool,config),nodes,nodeJobs,trials,aiTemplates:new AiTemplateCatalog(pool),asrStatus,documentStatus,appConfigs:new AppConfigs(pool,config,homeModules),redemptionCodes:new AdminRedemptionCodes(pool,secret),diagnostics}, reply => (
     reply
       .header('X-Content-Type-Options', 'nosniff')
       .header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
