@@ -401,6 +401,21 @@ it('graph Jev retries explicit saturation, keeps the extraction checkpoint, and 
   expect(await run()).toBe(false);
   expect(generate).toHaveBeenCalledTimes(3);
   expect(fetchImpl).toHaveBeenCalledTimes(4);
+
+  const d=await graphAsset(userId,4,'发酵设备通过负反馈调节温度。');
+  fetchImpl.mockImplementationOnce(async(_url,init)=>{
+    const input=JSON.parse(String(init?.body));
+    expect(input.state.pairs).toHaveLength(3);
+    expect(Object.keys(input.questions)).toHaveLength(9);
+    return Response.json({model:'jev-1.16.0',usage:{input_tokens:10,output_tokens:5},
+      answers:Object.fromEntries(Object.keys(input.questions).map(key=>[key,{type:'noul',noul:.95}]))});
+  });
+  expect(await run()).toBe(true);
+  expect(await receipt(d.event)).toMatchObject({graph_outcome:'completed',delay:null,leased:false});
+  expect((await root.query('SELECT dst,display_priority FROM asset_graph_recommendations WHERE user_id=$1 AND src=$2',[userId,d.asset])).rows)
+    .toEqual(expect.arrayContaining([a,b,c].map(row=>({dst:row.asset,display_priority:3}))));
+  expect(await links(d.asset)).toHaveLength(3);
+  expect(fetchImpl).toHaveBeenCalledTimes(5);
 });
 it('graph work runs across accounts, serializes each account, and releases database connections while models wait',async()=>{
   const first=await insertFixtureUser(root),second=await insertFixtureUser(root);

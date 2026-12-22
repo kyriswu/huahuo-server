@@ -5,7 +5,7 @@ import { CONTENT_ASSET_EMBEDDING_MODEL } from '../../lib/search-index/model-prof
 import { WorkGate } from '../../lib/work-gate.js';
 import { MAX_ASSET_GRAPH_CONCURRENCY } from '../tasks/task-policy.js';
 import { evidenceSnippets, type SemanticItem } from './matcher.js';
-import { graphDeepLimit, graphDirectLimit } from './limits.js';
+import { graphKeywordRecallLimit, graphVectorRecallRows } from './limits.js';
 
 const table = 'huahuo_asset_graph_slots_v1';
 const dimensions = 512;
@@ -19,12 +19,14 @@ const invalid = () => new GraphVectorError('GRAPH_VECTOR_RESPONSE_INVALID');
 export type IndexSource = {userId: string; assetId: string; version: string; generation: string};
 type IndexHit = {assetId: string; version: string; generation: string; slot: number};
 export type VectorHit = IndexHit & {distance: number};
+export type KeywordHit = IndexHit;
 export type IndexedVectors = {vectors: number[][]; keywordsIndexed: boolean};
 export interface GraphVectorIndex {
   embed(items: SemanticItem[], signal: AbortSignal, onUsage?: (totalTokens: number) => void): Promise<number[][]>;
   write(source: IndexSource, vectors: number[][], items: SemanticItem[], signal: AbortSignal): Promise<void>;
   read(source: IndexSource, size: number, signal: AbortSignal): Promise<IndexedVectors>;
   nearest(source: IndexSource, vector: number[], signal: AbortSignal): Promise<VectorHit[]>;
+  keywords(source: IndexSource, terms: string[], signal: AbortSignal): Promise<KeywordHit[]>;
   remove(generations: string[], signal: AbortSignal): Promise<void>;
 }
 
@@ -92,9 +94,9 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
       return rows.length === size ? {vectors, keywordsIndexed} : {vectors: [], keywordsIndexed: false};
     },
     async nearest(source, vector, signal) {
-      // One bounded search supplies both the direct matches and optional deep
-      // candidates. Each asset may occupy up to three semantic rows.
-      const limit = (graphDirectLimit + graphDeepLimit) * 3;
+      // Preserve the existing recall window for the independent deep direction
+      // and keyword supplement. Each asset can occupy up to three rows.
+      const limit = graphVectorRecallRows;
       const rows = await search({knn: {field: 'embedding', query: vector, k: limit, prefilter: true, rescore: true, oversampling: 3},
         query: {bool: {must: [{equals: {user_id: source.userId}}], must_not: [{equals: {asset_id: source.assetId}}]}},
         _source: hitFields}, limit, signal);
@@ -102,6 +104,24 @@ export function graphVectorIndex(config: AppConfig): GraphVectorIndex {
         const distance = row._knn_dist;
         if (typeof distance !== 'number' || !Number.isFinite(distance)) throw invalid();
         return {...hitIdentity(source, row), distance};
+      });
+    },
+    async keywords(source, terms, signal) {
+      if (!terms.length) return [];
+      // The bounded, normalized terms come from graphKeywordTerms.
+      const query = '@search_text (' + terms.map(term => '"' + term + '"').join(' | ') + ')';
+      const rows = await search({
+        query: {bool: {must: [{equals: {user_id: source.userId}}, {equals: {slot: 0}}, {query_string: query}],
+          must_not: [{equals: {asset_id: source.assetId}}]}},
+        _source: [...hitFields, 'search_text'],
+      }, graphKeywordRecallLimit, signal);
+      return rows.flatMap(row => {
+        const match = hitIdentity(source, row);
+        if (match.slot !== 0) throw invalid();
+        const text = row._source.search_text;
+        if (text === undefined || text === null || text === '') return [];
+        if (typeof text !== 'string') throw invalid();
+        return [match];
       });
     },
     async remove(generations, signal) {

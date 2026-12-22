@@ -1,6 +1,6 @@
 import {describe,expect,it,vi} from 'vitest';
 import type pg from 'pg';
-import {findGraphCandidates} from '../../src/modules/asset-graph/candidates.js';
+import {findGraphCandidates,mergeGraphCandidates} from '../../src/modules/asset-graph/candidates.js';
 import {extractSemantics,GraphInvalidSelectionError,selectCandidates,type graphGenerator,type SemanticItem} from '../../src/modules/asset-graph/matcher.js';
 import {graphKeywordTerms,refineVectorPairEvidence} from '../../src/modules/asset-graph/keyword.js';
 
@@ -35,7 +35,7 @@ describe('asset graph source evidence',()=>{
       item('river trail',['river bridge trail']),terms)).toEqual({source:'river bridge trail',excerpt:'river bridge trail'});
   });
 
-  it('separates strong matches and refines evidence only for remaining deep candidates',async()=>{
+  it('takes vector top three plus the strongest additional dual hit and keeps deep evidence independent',async()=>{
     const items:SemanticItem[] = [
       {text:'other source topic',evidence:'river bridge trail storm'},
       {text:'crossing',evidence:'river',extraEvidence:['River bridge']},
@@ -52,18 +52,24 @@ describe('asset graph source evidence',()=>{
     const hits = rows.map((row,i)=>({assetId:row.asset_id,version:row.source_version,generation:row.index_generation,
       slot:1,distance:i<2?.1+i*.1:.3+i/100}));
     const candidateSource = {title:'Source',terms:['river','bridge','trail','storm']};
-    const matches = await findGraphCandidates(db,'user','source',items,[[],hits,[]],candidateSource);
-    expect(matches.direct.map(match=>match.asset_id)).toEqual(hits.slice(0,2).map(hit=>hit.assetId));
+    const keywordHits = [hits[0]!,hits[6]!,hits[4]!].map(hit=>({...hit,slot:0}));
+    const matches = await findGraphCandidates(db,'user','source',items,[[],hits,[]],candidateSource,keywordHits);
+    expect(matches.direct.map(match=>match.asset_id)).toEqual([hits[0]!,hits[1]!,hits[2]!,hits[4]!].map(hit=>hit.assetId));
     expect(matches.deep.map(match=>match.asset_id)).toEqual(hits.slice(2,5).map(hit=>hit.assetId));
-    expect(matches.direct[0]).toMatchObject({source:'river',excerpt:'river',similarity:.9});
+    expect(matches.direct[0]).toMatchObject({source:'River bridge',excerpt:'river bridge',similarity:.9});
+    expect(matches.direct[1]).toMatchObject({source:'river',excerpt:'river'});
     expect(matches.deep[0]).toMatchObject({asset_id:hits[2]!.assetId,generation:hits[2]!.generation,
       source:'River bridge',excerpt:'river bridge',sourceTitle:'Source',targetTitle:rows[2]!.title});
+    expect(mergeGraphCandidates(matches)).toEqual([
+      {...matches.deep[0],reviewMask:3}, {...matches.deep[1],reviewMask:1}, {...matches.deep[2],reviewMask:3},
+      {...matches.direct[0],reviewMask:2}, {...matches.direct[1],reviewMask:2},
+    ]);
     expect(query).toHaveBeenCalledOnce();
     const invalid = [{...hits[8]!,distance:0.56},{...hits[0]!,version:'stale'}];
-    expect(await findGraphCandidates(db,'user','source',items,[invalid,[],[]],candidateSource)).toEqual({direct:[],deep:[]});
+    expect(await findGraphCandidates(db,'user','source',items,[invalid,[],[]],candidateSource,keywordHits)).toEqual({direct:[],deep:[]});
   });
 
-  it('chooses the highest twenty qualifying vector matches and three additional deep candidates',async()=>{
+  it('keeps the existing vector floor and deep distance window and skips stale or keyword-only hits',async()=>{
     const items: SemanticItem[] = [{text:'river trail',evidence:'river trail'}];
     const rows = Array.from({length:27},(_,i)=>({asset_id:'asset-'+i,source_version:'v'+i,index_generation:String(i+1),
       title:'Title '+i,semantics:items}));
@@ -71,13 +77,18 @@ describe('asset graph source evidence',()=>{
     const hits = rows.map((row,i)=>({assetId:row.asset_id,version:row.source_version,generation:row.index_generation,
       slot:0,distance:i<22?(i+3)/100:i<26?.3+(i-22)/100:.56}));
     const matches = await findGraphCandidates(db,'user','source',items,[[...hits].reverse()],
-      {title:'Source',terms:['river','trail']});
-    expect(matches.direct.map(match=>match.asset_id)).toEqual(rows.slice(0,20).map(row=>row.asset_id));
+      {title:'Source',terms:['river','trail']},[
+        {...hits[4]!,version:'stale'}, hits[26]!, {...hits[5]!,generation:'stale'},
+      ]);
+    expect(matches.direct.map(match=>match.asset_id)).toEqual(rows.slice(0,3).map(row=>row.asset_id));
     expect(matches.deep.map(match=>match.asset_id)).toEqual(rows.slice(22,25).map(row=>row.asset_id));
     const boundary = await findGraphCandidates(db,'user','source',items,[[hits[21]!]],
-      {title:'Source',terms:[]});
+      {title:'Source',terms:[]},[]);
     expect(boundary.direct[0]).toMatchObject({similarity:.76});
     expect(boundary.deep).toEqual([]);
+    const keywordOnly = await findGraphCandidates(db,'user','source',items,[[hits[0]!,hits[1]!,hits[2]!]],
+      {title:'Source',terms:['river']},[hits[5]!]);
+    expect(keywordOnly.direct.map(match=>match.asset_id)).toEqual(rows.slice(0,3).map(row=>row.asset_id));
   });
 
   it('retains grounded independent points and skips invented evidence',async()=>{

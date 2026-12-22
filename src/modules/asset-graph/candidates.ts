@@ -1,13 +1,14 @@
 import type pg from 'pg';
 import { graphEligibleAssetSql } from '../content-assets/graph-source.js';
-import type { SemanticItem } from './matcher.js';
+import type { DisplayPriority, SemanticItem } from './matcher.js';
 import { refineVectorPairEvidence } from './keyword.js';
-import type { VectorHit } from './vector-index.js';
-import { graphDeepLimit, graphDirectLimit, graphDirectMaxDistance, graphRecallMaxDistance } from './limits.js';
+import type { KeywordHit, VectorHit } from './vector-index.js';
+import { graphDeepLimit, graphDeepMinDistance, graphDirectLimit, graphDirectVectorLimit, graphKeywordRecallLimit, graphRecallMaxDistance } from './limits.js';
 
 export type GraphMatch = {asset_id: string; generation: string; source: string; excerpt: string;
   sourceTitle: string; targetTitle: string; similarity: number};
 export type GraphCandidates = {direct: GraphMatch[]; deep: GraphMatch[]};
+export type GraphReviewMatch = GraphMatch & {reviewMask: DisplayPriority};
 type CurrentSource = {asset_id: string; source_version: string; index_generation: string; title: string; semantics: SemanticItem[]};
 type GraphCandidateSource = {title: string; terms: string[]};
 export const eligibleSource = `${graphEligibleAssetSql('a')} AND s.retire_at IS NULL AND s.indexed AND
@@ -16,7 +17,7 @@ export const eligibleSource = `${graphEligibleAssetSql('a')} AND s.retire_at IS 
       WHERE p.content_asset_id=a.content_asset_id AND p.part='raw' AND p.part_revision_id=s.source_version)))`;
 
 export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: string, asset: string,
-  items: SemanticItem[], directions: VectorHit[][], source: GraphCandidateSource): Promise<GraphCandidates> {
+  items: SemanticItem[], directions: VectorHit[][], source: GraphCandidateSource, keywordHits: KeywordHit[]): Promise<GraphCandidates> {
   const generations = [...new Set(directions.flat().filter(hit => hit.distance <= graphRecallMaxDistance).map(row => row.generation))];
   if (!generations.length) return {direct: [], deep: []};
   const {rows} = await db.query<CurrentSource>(`SELECT s.asset_id,s.index_generation,s.source_version,s.semantics,a.title
@@ -44,10 +45,24 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     perDirection.push([...seen]);
   }
   const ranked = [...best.values()].sort((a,b) => a.distance-b.distance || a.match.asset_id.localeCompare(b.match.asset_id));
-  // Strong vector matches become direct edges without a model. A match
-  // above this threshold cannot consume a deep review slot, even if capped.
-  const direct = ranked.filter(pair => pair.distance <= graphDirectMaxDistance).slice(0, graphDirectLimit);
-  const deepRanked = ranked.filter(pair => pair.distance > graphDirectMaxDistance);
+  const keywordMatches = new Set<string>();
+  for (const hit of keywordHits.slice(0, graphKeywordRecallLimit)) {
+    const row = current.get(hit.generation);
+    if (hit.slot === 0 && row?.asset_id === hit.assetId && row.source_version === hit.version
+      && best.get(hit.assetId)?.match.generation === hit.generation) keywordMatches.add(hit.assetId);
+  }
+  const refine = (pair: Pair) => {
+    const target = current.get(pair.match.generation)!.semantics[pair.slot]!;
+    const evidence = refineVectorPairEvidence(items[pair.from]!, target, source.terms);
+    return evidence ? {...pair.match, ...evidence} : pair.match;
+  };
+  const top = ranked.slice(0, graphDirectVectorLimit);
+  const supplement = ranked.slice(graphDirectVectorLimit).find(pair => keywordMatches.has(pair.match.asset_id));
+  if (supplement) top.push(supplement);
+  const direct = top.map(pair => keywordMatches.has(pair.match.asset_id) ? refine(pair) : pair.match);
+
+  // Keep the existing independent deep selection, including overlapping pairs.
+  const deepRanked = ranked.filter(pair => pair.distance > graphDeepMinDistance);
   const deepById = new Map(deepRanked.map(pair => [pair.match.asset_id,pair]));
   const selected = new Set<Pair>();
   for (const from of items.keys()) {
@@ -56,10 +71,19 @@ export async function findGraphCandidates(db: Pick<pg.Pool,'query'>, user: strin
     if (first) selected.add(first);
   }
   for (const pair of deepRanked) selected.add(pair);
-  const deep = [...selected].slice(0, graphDeepLimit).map(pair => {
-    const target = current.get(pair.match.generation)!.semantics[pair.slot]!;
-    const evidence = refineVectorPairEvidence(items[pair.from]!, target, source.terms);
-    return evidence ? {...pair.match, ...evidence} : pair.match;
-  });
-  return {direct: direct.map(pair => pair.match), deep};
+  const deep = [...selected].slice(0, graphDeepLimit).map(refine);
+  return {direct, deep};
+}
+
+// Preserve deep evidence and order when a pair is selected by both paths.
+export function mergeGraphCandidates(candidates: GraphCandidates): GraphReviewMatch[] {
+  const merged = new Map<string, GraphReviewMatch>();
+  for (const match of candidates.deep.slice(0, graphDeepLimit))
+    merged.set(match.asset_id, {...match, reviewMask: 1});
+  for (const match of candidates.direct.slice(0, graphDirectLimit)) {
+    const existing = merged.get(match.asset_id);
+    if (existing) existing.reviewMask = 3;
+    else merged.set(match.asset_id, {...match, reviewMask: 2});
+  }
+  return [...merged.values()];
 }
