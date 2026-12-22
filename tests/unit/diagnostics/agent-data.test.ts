@@ -212,3 +212,20 @@ it('dispatches public reads through Harness and keeps private records out of the
   await tools.execute({tool:'urlFetch',args:{url:'https://example.com/?token=fixture',offset:0}},scope,[],'',signal);
   expect(web).toHaveBeenCalledTimes(1);
 });
+
+it('ranks real API entry points and implementation files above docs and incidental references', async () => {
+  const repository='kyriswu/huahuo-server',branch='test',revision='c'.repeat(40);
+  const files=[
+    ['docs/api.md',Array.from({length:40},(_,i)=>'link note '+i).join('\n')],
+    ['src/modules/admin/routes.ts',Array.from({length:40},(_,i)=>'const link'+i+' = status;').join('\n')],
+    ['src/modules/content-assets/routes.ts', "app.post('/api/v1/link-extractions', handler);"],
+    ['src/modules/content-assets/link-import.ts', 'export function submitLink(input) { return input; }'],
+  ];
+  const pack=gzipSync(JSON.stringify({format:2,name:'server',repository,branch,revision,files,graph:{nodes:[],edges:[]}}));
+  const digest=createHash('sha256').update(pack).digest('hex');
+  const manifest=Buffer.from(JSON.stringify({format:2,name:'server',repository,branch,revision,digest,indexedAt:'2026-12-22T10:00:00Z'}));
+  const index=new CodeIndex({read:async key=>Readable.from([key.endsWith('latest.json')?manifest:pack])});
+  const result=await index.search('server','link','',0);
+  expect(result.split('\n').slice(1,4).join('\n')).toContain('/api/v1/link-extractions');
+  expect(result.split('\n').slice(1,5).join('\n')).toContain('link-import.ts');
+});

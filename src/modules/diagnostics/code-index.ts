@@ -144,21 +144,38 @@ export class CodeIndex {
   private async matches(index:Indexed,term:string,prefix:string,limit:number,signal?:AbortSignal) {
     const needle=term.toLowerCase(),alias=needle.replace(/[-_. ]/g,'');
     const aliases=/^[a-z][a-z0-9._ -]{3,90}$/i.test(term);
-    const hits:Hit[]=[];
+    const hits: (Hit & { score: number })[] = [];
+    const rank = (a: { score:number }, b: { score:number }) => b.score - a.score;
+    function collect(hit:Hit, score:number) {
+      hits.push({...hit,score});
+      if(hits.length>=Math.max(32,limit*3)) {
+        hits.sort(rank);
+        hits.length=limit;
+      }
+    }
     let visited=0;
     for(const [path,lines] of index.files){
       if(++visited%24===0){signal?.throwIfAborted();await new Promise<void>(done=>setImmediate(done));}
       if(!path.startsWith(prefix))continue;
-      if(path.toLowerCase().includes(needle))hits.push({path,line:1,text:'[文件名匹配]'});
+      const lowerPath=path.toLowerCase(),filename=lowerPath.split('/').at(-1)!;
+      const code=/\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|dart|sql|proto)$/i.test(path);
+      const support=/(?:^|\/)(?:tests?|__tests__|fixtures|docs)(?:\/|$)/i.test(path)||/\.(?:test|spec)\./i.test(path);
+      const backend=/^(?:src|lib)\//.test(path);
+      const base=(code?30:0)+(backend?20:0)-(support?35:0);
+      const nameHit=filename.includes(needle);
+      if(lowerPath.includes(needle))collect({path,line:1,text:'[文件名匹配]'},base+(nameHit?48:15));
+      let matchedInFile=0;
       for(let i=0;i<lines.length;i++){
         const line=lines[i]!,lower=line.toLowerCase(),at=lower.indexOf(needle);
-        if(at>=0||(aliases&&lower.replace(/[-_. ]/g,'').includes(alias)))
-          hits.push({path,line:i+1,text:line.slice(Math.max(0,at-80),at<0?320:at+220).trim()});
-        if(hits.length>=limit)break;
+        if(at<0&&!(aliases&&lower.replace(/[-_. ]/g,'').includes(alias)))continue;
+        const publicRoute=code&&/\b(?:app|router|server)\.(?:get|post|put|patch|delete)\b/i.test(line)&&/['"\x60]\/api\/v\d\//i.test(line);
+        const defines=code&&/\b(?:function|class|def|func|interface|type)\s+\w+/i.test(line);
+        const score=base+(nameHit?15:0)+(at>=0?8:0)+(publicRoute?85:0)+(defines?35:0)-Math.min(16,matchedInFile++);
+        collect({path,line:i+1,text:line.slice(Math.max(0,at-80),at<0?320:at+220).trim()},score);
       }
-      if(hits.length>=limit)break;
     }
-    return hits;
+    return hits.sort(rank).slice(0,limit);
+
   }
 
   private async searchMatches(index:Indexed,term:string,prefix:string,limit:number,signal?:AbortSignal) {
