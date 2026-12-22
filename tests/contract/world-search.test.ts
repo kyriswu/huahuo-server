@@ -57,6 +57,13 @@ it('does not expose internal HTTP without both a service and deployment verifier
   }
 });
 
+it('refuses to start the private listener with missing files or a second verifier', async()=>{
+  const config=loadConfig('api-server',{...flags,WORLD_SEARCH_MTLS_ENABLED:'true',WORLD_SEARCH_MTLS_DIR:'/dev/null'});
+  await expect(buildApiServer({config,dependencies:dependencies()})).rejects.toThrow('WORLD_SEARCH_MTLS_FILES');
+  await expect(buildApiServer({config,dependencies:dependencies(),verifyWorldWorkload:async()=>caller}))
+    .rejects.toThrow('WORLD_SEARCH_MTLS_VERIFIER');
+});
+
 it('rejects forged session and service headers before parsing or searching', async () => {
   const verify = vi.fn(async()=>undefined);
   const app = await fixture(verify);

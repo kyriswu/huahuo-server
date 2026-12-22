@@ -1,5 +1,7 @@
 # P11 外部世界公共检索验收
 
+**P6 更新**　以下为 P0–P2 历史记录。当前标准入口已支持按配置启用双向 TLS 验证器，跨进程接入请使用 [P6 配置与验证步骤](external-world-p6.md)。
+
 基于 Server `819ae792`、[公共检索方案](../external-world-retrieval-plan.md)。本期止于 P2，尚不包含 Jev 和多跳。
 
 ## P0 契约和固定语料

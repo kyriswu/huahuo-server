@@ -20,6 +20,10 @@ import { QueuePublisher } from '../../src/modules/tasks/publisher.js';
 import { TaskWorkers } from '../../src/modules/tasks/queue.js';
 import { TaskEngine } from '../../src/modules/tasks/engine.js';
 import { loadTestConfig } from '../sms-fixture.js';
+import { buildApiServer } from '../../src/apps/api-server.js';
+import { dependencies } from '../helpers.js';
+import { ApplicationMetrics, withApplicationMetrics } from '../../src/plugins/metrics.js';
+import { citationPath, searchPath, worldTlsFixture } from '../world-mtls-fixture.js';
 
 const endpoint = process.env.TEST_MANTICORE_URL;
 const tagId = randomUUID();
@@ -176,6 +180,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       body=await new Response(init?.body).text();
       return Response.json({text:transcript});
     };
+    const metrics=new ApplicationMetrics(config);
     const search=worldHandler(worker,config,{cache,fetchImpl})!;
     const collect=worldHandler(worker,config,{cache,fetchImpl,audio:async(platform,urls,signal,consume)=>{
       signal.throwIfAborted();
@@ -188,7 +193,7 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       await root.query("UPDATE collection_config SET platforms=jsonb_set(platforms,'{douyin,enabled}','true') WHERE singleton");
       await syncWorldSources(scheduler,['bilibili','douyin']);
       await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[key]);
-      await search({sourceKey:key});
+      await withApplicationMetrics(metrics,()=>search({sourceKey:key}));
       expect(keyword).toBe('机器人');
       const [cached]=await cache.keys(config.queuePrefix+':world:play:*');
       expect(await cache.ttl(cached!)).toBeGreaterThan(0);
@@ -196,8 +201,13 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       const row=async()=>(await worker.query("SELECT * FROM world_ingest_items WHERE platform='douyin' AND platform_item_id=$1",[workId])).rows[0];
       const articleId=String((await row()).article_id);
       expect(JSON.stringify(await row())).not.toContain('fixture-sensitive');
-      await Promise.all([collect({articleId}),collect({articleId})]);
-      await collect({articleId});
+      await withApplicationMetrics(metrics,async()=>{
+        await Promise.all([collect({articleId}),collect({articleId})]);
+        await collect({articleId});
+      });
+      const ingestion=await metrics.registry.metrics();
+      expect(ingestion).toMatch(/world_changes_total\{[^}]*event="content_ready"[^}]*\} 1\n/);
+      expect(ingestion).toMatch(/world_jobs_total\{[^}]*stage="discovery"[^}]*\} 1\n/);
       expect(paths).toEqual(['/api/douyin/search-video/v4','/v1/transcriptions']);
       expect(auth).toBe('Bearer fixture-asr');
       expect(body).toContain('RIFF-fixture');
@@ -207,12 +217,44 @@ describe.skipIf(!endpoint)('world durable ingestion with real PostgreSQL and Man
       expect(article?.parts).toEqual([{origin:'asr',part:'transcript',text:transcript}]);
       expect(article?.head.active_build_id).toBeGreaterThan(0);
       expect(JSON.stringify(article)).not.toContain('fixture-sensitive');
+      const tls=await worldTlsFixture();
+      try {
+        let calls=0;
+        const app=await buildApiServer({dependencies:dependencies(),config:loadTestConfig('api-server',{
+          ...tls.flags,WORLD_SAG2_ENABLED:'true',WORLD_SAG2_MAX_HOPS:'0',TYPESAFE_API_KEY:'test-only',JEV_MODEL:'jev-1.16.0',
+        }),jevFetch:async (_url,init)=>{
+          calls++;
+          const input=JSON.parse(String(init?.body));
+          return Response.json({model:input.model,usage:{input_tokens:100,output_tokens:10},
+            answers:Object.fromEntries(Object.keys(input.questions).map(k=>[k,{type:'noul',noul:0.9}]))});
+        }});
+        try {
+          await app.ready();
+          const payload={query:'机器人技术 音轨原文',platforms:['douyin'],strategy:'sag2'};
+          const direct=await tls.post('reader',searchPath,payload,{'x-allow-jev':'true'});
+          expect(JSON.parse(direct.body).data).toMatchObject({executedStrategy:'direct',stopReason:'disabled'});
+          expect(calls).toBe(0);
+          const ranked=JSON.parse((await tls.post('research',searchPath,payload)).body).data;
+          expect(ranked).toMatchObject({executedStrategy:'sag2',scoringRounds:1});
+          expect(calls).toBe(1);
+          const hit=ranked.items.find((item:{articleId:string})=>item.articleId===articleId);
+          const back=await tls.post('research',citationPath,hit.evidence[0].citation);
+          expect(JSON.parse(back.body).data.text).toBe(transcript);
+          const counters=await app.metrics.registry.metrics();
+          expect(counters).toMatch(/world_jev_tokens_total\{[^}]*direction="input"[^}]*\} 100\n/);
+          expect(counters).toMatch(/world_search_requests_total\{[^}]*reason="disabled"[^}]*\} 1\n/);
+          expect(counters).not.toContain(transcript);
+          expect(counters).not.toContain('research');
+          await app.lifecycle.drain();
+          await expect(tls.post('reader',searchPath,payload)).rejects.toThrow();
+        } finally { await app.close(); }
+      } finally { tls.close(); }
     } finally {
       cache.disconnect();
       await root.query("DELETE FROM collection_topics WHERE platform='douyin' AND tag_id=$1",[tagId]);
       await root.query('UPDATE world_sources SET enabled=false WHERE source_key=$1',[key]);
     }
-  });
+  },15000);
 
   it('queues only an ID, reads without PG, rebuilds after losing the input and retires old fragments',async()=>{
     const a=await discover();

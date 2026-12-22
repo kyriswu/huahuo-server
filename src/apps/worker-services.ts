@@ -40,7 +40,7 @@ import { TextIngestionJobs } from '../modules/text-ingestion/jobs.js';
 import { VoiceprintDispatch } from '../modules/voiceprint/dispatch.js';
 import { releaseFinishedVoiceprintSamples, type VoiceprintJobs } from '../modules/voiceprint/jobs.js';
 import type { Dependencies } from '../plugins/dependencies.js';
-import type { TaskMetrics } from '../plugins/metrics.js';
+import { withApplicationMetrics, type TaskMetrics } from '../plugins/metrics.js';
 import { bindWorkerTasks, type BindWorkerTasks, type WorkerTaskExecutors } from './worker-task-bindings.js';
 
 interface WorkerServices {
@@ -91,8 +91,8 @@ export function assembleTaskWorkers(pool: pg.Pool, config: AppConfig, services: 
     finalizeFailure:finalizeBusinessFailureTx,finalizeSuccess:finalizeBusinessSuccessTx });
   const world = maintenance ? worldHandler(pool,config,{cache,ack:services.worldAck}) : undefined;
   const queueJobs: TaskWorkerOptions['queueJobs'] = {
-    'maintenance:world.process': { run: async job => { if (world) await world(job.data,false); } },
-    [worldCollectionQueue+':world.process']: { run: async job => { if (world) await world(job.data); } },
+    'maintenance:world.process': { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data,false)); } },
+    [worldCollectionQueue+':world.process']: { run: async job => { if (world) await withApplicationMetrics(metrics,()=>world(job.data)); } },
     'maintenance:links.health': { run: () => providerStatus.checkOfficial() },
     'maintenance:chat.cleanup': { run: () => cleanDeletedChats(pool,config.agentBaseUrl) },
     [audioPreparationQueue + ':' + audioPreparationJob]: { delayOnDrain: true, async run(job) {

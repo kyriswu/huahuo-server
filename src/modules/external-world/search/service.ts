@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../../../config/config.js';
+import { currentApplicationMetrics, observeTaskMetrics } from '../../../plugins/metrics.js';
 import { ServiceHttpError } from '../../../integrations/http-client.js';
 import { ManticoreWorldStore } from '../../../integrations/search-index/world.js';
 import { ManticoreWorldRecall } from '../../../integrations/search-index/world-recall.js';
@@ -58,8 +59,15 @@ export class WorldSearchService {
     const judge = plan.strategy==='sag2' && principal.allowJev===true ? this.judge : undefined;
     const workload = principal.workload;
     const start = performance.now();
-    const result = await bounded(signal, (abort,deadline)=>this.run(plan,workload,judge,stats,abort,deadline),
-      judge?.maxQuestions ? searchBudget.sag2Ms : searchBudget.timeoutMs);
+    let result:WorldSearchResult|undefined;
+    try {
+      result = await bounded(signal, (abort,deadline)=>this.run(plan,workload,judge,stats,abort,deadline),
+        judge?.maxQuestions ? searchBudget.sag2Ms : searchBudget.timeoutMs);
+    } finally {
+      const outcome=result && {executedStrategy:result.executedStrategy,status:result.status,stopReason:result.stopReason};
+      observeTaskMetrics(currentApplicationMetrics(),metrics=>
+        metrics.recordWorldSearch?.(plan.strategy,outcome,stats,(performance.now()-start)/1000));
+    }
     const fields = {event:'world.search',requestedStrategy:plan.strategy,instructionVersion,
       maxHops:judge ? this.expansion?.maxHops ?? 0 : 0,
       strategy:result.executedStrategy,status:result.status,stopReason:result.stopReason,

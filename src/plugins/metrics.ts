@@ -5,6 +5,9 @@ import type { AppConfig } from '../config/config.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { queues, worldCollectionQueue } from '../modules/tasks/task-policy.js';
 import { telemetryIdentity } from '../observability/identity.js';
+import type { WorldSearchResult } from '../modules/external-world/search/contracts.js';
+import type { DecisionStats } from '../modules/external-world/search/decision.js';
+import type { Platform } from '../modules/collection-config/plan.js';
 
 const methods = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT']);
 const taskKinds = new Set(['basic-positioning.analyze', 'demo.digest', 'storage.delete',
@@ -23,7 +26,11 @@ export type GraphReadView = 'overview' | 'focus';
 export type GraphReadOutcome = 'success' | 'busy' | 'failure' | 'cancelled';
 export type GraphJobOutcome = 'completed' | 'empty' | 'superseded' | 'authorization_lost' | 'failed' | 'retry' | 'lease_lost' | 'contended';
 export interface ClientObservation { dependency: string; operation: string; method: string; status?: number; outcome: ClientOutcome; seconds: number; }
+type WorldOutcome = Pick<WorldSearchResult,'executedStrategy'|'status'|'stopReason'>;
 export interface TaskMetrics {
+  recordWorldSearch?(strategy:'direct'|'sag2', result:WorldOutcome|undefined, usage:DecisionStats, seconds:number):void;
+  recordWorldJob?(stage:'discovery'|'article', result:'done'|'skipped'|'failed'):void;
+  recordWorldChange?(platform:Platform, event:'article_collected'|'content_ready'|'withdrawn'):void;
   recordTaskAttempt(kind: string, result: TaskResult): void;
   recordTaskTerminal?(kind: string, state: 'succeeded' | 'failed' | 'cancelled', elapsedSeconds: number): void;
   observeTaskBacklog?(queue: string, values: { pendingCount: number; oldestWaitingSeconds: number }): void;
@@ -53,6 +60,21 @@ export const clientOperation = (value?: string) => known(value ?? '', ['extract'
 /** One registry per running role, shared by its HTTP hooks and every BullMQ consumer. */
 export class ApplicationMetrics implements TaskMetrics {
   readonly registry = new Registry();
+  private readonly worldSearch = new Counter({name:'world_search_requests_total',
+    help:'World search outcomes after validation.',labelNames:['requested','executed','status','reason'],registers:[this.registry]});
+  private readonly worldLatency = new Histogram({name:'world_search_duration_seconds',
+    help:'World search service time including model decisions.',labelNames:['requested'],
+    buckets:[0.01,0.025,0.05,0.1,0.25,0.5,1,1.5,2,3,4,6,8,10],registers:[this.registry]});
+  private readonly worldTokens = new Counter({name:'world_jev_tokens_total',
+    help:'Known token usage for world evidence judgments.',labelNames:['direction'],registers:[this.registry]});
+  private readonly worldBatches = new Counter({name:'world_jev_batches_total',
+    help:'World Jev batches attempted.',registers:[this.registry]});
+  private readonly worldUnknown = new Counter({name:'world_jev_unknown_usage_total',
+    help:'World Jev batches without usable billing data.',registers:[this.registry]});
+  private readonly worldJobs = new Counter({name:'world_jobs_total',help:'World worker job outcomes.',
+    labelNames:['stage','result'],registers:[this.registry]});
+  private readonly worldChanges = new Counter({name:'world_changes_total',help:'Newly committed world change events.',
+    labelNames:['platform','event'],registers:[this.registry]});
   private readonly requests: Counter<'method' | 'route' | 'status' | 'outcome' | 'traffic'>;
   private readonly duration: Histogram<'method' | 'route' | 'status' | 'outcome' | 'traffic'>;
   private readonly aborted: Counter<'method' | 'route' | 'traffic' | 'reason'>;
@@ -141,6 +163,22 @@ export class ApplicationMetrics implements TaskMetrics {
     this.streamEvents = new Counter({ name: 'stream_events_total', help: 'State updates accepted by stream transport; excludes heartbeats.', labelNames: ['kind'], registers: [this.registry] });
     new Gauge({ name: 'application_info', help: 'Application identity; instance is service_instance_id, not the scrape target instance.', labelNames: ['version', 'service_instance_id'], registers: [this.registry] })
       .set({ version: identity.version, service_instance_id: identity.service_instance_id }, 1);
+  }
+  recordWorldSearch(requested:'direct'|'sag2', result:WorldOutcome|undefined, usage:DecisionStats, seconds:number) {
+    this.worldSearch.inc({requested,executed:result?.executedStrategy??'none',status:result?.status??'error',
+      reason:result?.stopReason??'error'});
+    this.worldLatency.observe({requested},seconds);
+    if (!usage.batches) return;
+    this.worldBatches.inc(usage.batches);
+    this.worldUnknown.inc(usage.unknownUsage);
+    this.worldTokens.inc({direction:'input'},usage.inputTokens);
+    this.worldTokens.inc({direction:'output'},usage.outputTokens);
+  }
+  recordWorldJob(stage:'discovery'|'article',result:'done'|'skipped'|'failed') {
+    this.worldJobs.inc({stage,result});
+  }
+  recordWorldChange(platform:Platform,event:'article_collected'|'content_ready'|'withdrawn') {
+    this.worldChanges.inc({platform,event});
   }
   recordHttp(method: string, route: string, status: number, seconds: number) {
     const labels = { method: methods.has(method) ? method : 'OTHER', route, status: String(status), outcome: httpOutcome(status), traffic: httpTraffic(route) };

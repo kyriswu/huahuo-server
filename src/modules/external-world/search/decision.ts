@@ -76,10 +76,13 @@ export async function judgeEvidence(judge:EvidenceJudge, workload:string, questi
   const abort = AbortSignal.any([signal,timeout]);
   const replies = await Promise.allSettled(batches.map(async input => {
     stats.batches++;
+    // Cancellation can release the HTTP request before the provider settles.
+    stats.unknownUsage++;
     stats.judgments += Object.keys(input.questions).length;
     const result = await waitForAbort(judge.evaluateService(workload,input,{
       signal:abort,timeoutMs:remaining,
     }),abort);
+    stats.unknownUsage--;
     stats.inputTokens += result.usage.inputTokens;
     stats.outputTokens += result.usage.outputTokens;
     stats.model = result.model;
@@ -101,7 +104,6 @@ export async function judgeEvidence(judge:EvidenceJudge, workload:string, questi
     // Authorization and unexpected application errors must propagate even when a sibling timed out.
     if (!(reply.reason instanceof JevError) && reply.reason!==timeout.reason) throw reply.reason;
     stats.modelFailure = timeout.aborted ? 'JEV_TIMEOUT' : reply.reason.code;
-    stats.unknownUsage++;
   }
   if (stats.modelFailure) return {fallback:stats.modelFailure==='JEV_TIMEOUT' ? 'budget' : 'model_unavailable'};
   return {scores};

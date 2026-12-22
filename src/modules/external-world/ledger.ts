@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/metrics.js';
 import type pg from 'pg';
 import { transaction } from '../identity/store.js';
 import type { Platform } from '../collection-config/plan.js';
@@ -138,11 +139,12 @@ export class Lease {
   }
 
   async finish(action:Action, hash:string|null, events:Event[]=[], delayMs=0, plan:Plan|null=null) {
-    await transaction(this.pool, async tx => {
+    const added = await transaction(this.pool, async tx => {
       await this.check(tx);
+      let missing:Event[]=[];
       if (events.length) {
         const prior = await tx.query<{event_kind:Event}>('SELECT event_kind FROM world_changes WHERE article_id=$1',[this.id]);
-        const missing = events.filter(event=>!prior.rows.some(row=>row.event_kind===event));
+        missing = events.filter(event=>!prior.rows.some(row=>row.event_kind===event));
         if (missing.length) {
           // The counter row remains locked until both the events and the next action commit.
           let cursor = await reserve(tx,'change',missing.length);
@@ -153,6 +155,10 @@ export class Lease {
       await tx.query(`UPDATE world_ingest_items SET next_action=$2,input_hash=$3,pending_plan=$4,
         attempts=0,last_error_code=NULL,lease_token=NULL,lease_until=NULL,
         due_at=clock_timestamp()+$5*interval '1 millisecond' WHERE article_id=$1`,[this.id,action,hash,plan,delayMs]);
+      return missing;
+    });
+    observeTaskMetrics(currentApplicationMetrics(),metrics=>{
+      for (const event of added) metrics.recordWorldChange?.(this.item.platform,event);
     });
   }
 

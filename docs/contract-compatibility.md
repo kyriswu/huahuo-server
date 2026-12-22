@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P6
+
+仅为既有内部 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read` 接入可选的双向 TLS 监听。请求与成功响应结构不变。客户端证书不受信时握手失败，证书受信但未授权时返回 403。平台范围与模型权限来自服务端授权。花火客户端公开 API 无变化。[调用示例与错误处理](acceptance/external-world-p6.md)
+
 ## 外部世界公共检索 P5
 
 内部检索、引用回读与客户端契约均未改变。5 个并发请求的中间种子切换构建后，旧判分均被丢弃，返回 `partial / index_changed` 和仍有效的首轮结果。宽候选池只用于离线对照。[验证范围](acceptance/external-world-p5.md)

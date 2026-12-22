@@ -7,6 +7,7 @@ import { JevService } from '../../src/modules/jev/service.js';
 import { readWorldFragment } from '../../src/modules/external-world/read.js';
 import { WorldSearchService } from '../../src/modules/external-world/search/service.js';
 import { caller, work, worldCorpus } from '../world-search-fixture.js';
+import { withApplicationMetrics, type TaskMetrics } from '../../src/plugins/metrics.js';
 
 function fixture(rows = worldCorpus(0)) {
   const heads:WorldArticle[] = rows.map(r=>r.head);
@@ -232,6 +233,21 @@ it('revalidates dependencies below the limit after inference and discards influe
   expect(result).toMatchObject({status:'partial',stopReason:'index_changed',executedStrategy:'direct',scoringRounds:0});
   expect(result.items.map(i=>i.articleId)).toEqual(['1','2']);
   expect(result.items[0]!.evidence[0]).not.toHaveProperty('evidenceScore');
+});
+
+it('accounts for in-flight Jev usage on cancellation without disclosing the question',async()=>{
+  const {search,judge}=judging(1,'typesafe');
+  const abort=new AbortController();
+  vi.spyOn(judge,'evaluateService').mockImplementationOnce(()=>{
+    abort.abort();
+    return new Promise(()=>{});
+  });
+  const record=vi.fn<NonNullable<TaskMetrics['recordWorldSearch']>>();
+  await expect(withApplicationMetrics({recordWorldSearch:record,recordTaskAttempt:vi.fn()},
+    ()=>search.search(authorized,input,abort.signal))).rejects.toMatchObject({code:'WORLD_SEARCH_CANCELLED'});
+  expect(record).toHaveBeenCalledTimes(1);
+  expect(record.mock.calls[0]?.[2]).toMatchObject({batches:1,inputTokens:0,unknownUsage:1});
+  expect(JSON.stringify(record.mock.calls)).not.toContain(input.query);
 });
 
 it('reserves time for final checks and never turns failed authorization into a fallback',async()=>{

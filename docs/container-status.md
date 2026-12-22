@@ -1,3 +1,7 @@
+## 外部世界公共检索 P6
+
+`WORLD_SEARCH_MTLS_ENABLED` 默认关闭。Compose 保留原有角色，只有 API 只读挂载 `/run/huahuo/world-mtls`，未将新端口映射到宿主机。独立 API 进程与临时依赖已验证，PG 和 Manticore 分别完成隔离恢复演练。未部署共享环境，未改动已有数据卷。[配置、验收和回滚](acceptance/external-world-p6.md)
+
 ## 外部世界公共检索 P5
 
 只增加离线工具和测试，无新部署角色、业务环境变量或迁移。隔离 Manticore 实采库、10 万分块混合库和重复库均已回收。未调整服务开关或现有数据卷。[环境和回滚](acceptance/external-world-p5.md)

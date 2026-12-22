@@ -1,3 +1,7 @@
+## P11 公共检索 P6（2026-12-22）
+
+只读核对 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 的 Git 文件哈希为 `d8bea18a7f06c0ddcf98dc19d3bbf0abfd7e28c0`，`lib/` 未发现 `world/search`、`world/citations`、`sag2` 调用。P6 服务证书只用于内部进程，App 无需持有证书，现有客户端鉴权与接口不变。
+
 ## P11 公共检索 P5（2026-12-22）
 
 只读复核 App `535fcb2`，工作树干净。`lib/` 未发现 `world/search`、`world/citations` 或 `sag2` 调用。离线评测与隔离并发测试不涉及客户端入口及契约。

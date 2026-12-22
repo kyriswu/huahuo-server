@@ -5,7 +5,8 @@ import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
 import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js';
 import { randomUUID } from 'node:crypto';
-import { isIPv4 } from 'node:net';
+import { isIP, isIPv4 } from 'node:net';
+import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
@@ -64,6 +65,7 @@ export interface AppConfig {
   milvus: MilvusConfig;
   worldEnabled?: boolean; worldSourceFile?: string; worldRemote?: boolean;
   worldSearch?: AppConfig['manticore'];
+  worldSearchMtls?: { host:string; port:number; directory:string };
   worldSag2Enabled?: boolean;
   worldSag2MaxHops?: number;
   manticore?: { url: string; token: string };
@@ -241,6 +243,18 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     ? searchConnection(env.WORLD_SEARCH_MANTICORE_URL?.trim(),env.WORLD_SEARCH_MANTICORE_TOKEN?.trim()) ?? manticore
     : undefined;
   if (worldSearchEnabled && !worldSearch) fail('MANTICORE_CONFIG');
+  let worldSearchMtls: AppConfig['worldSearchMtls'];
+  if (role==='api-server' && bool('WORLD_SEARCH_MTLS_ENABLED',false)) {
+    if (!worldSearchEnabled) fail('WORLD_SEARCH_ENABLED');
+    const host = env.WORLD_SEARCH_MTLS_HOST?.trim() ?? '127.0.0.1';
+    const directory = required('WORLD_SEARCH_MTLS_DIR');
+    const port = integer('WORLD_SEARCH_MTLS_PORT',9443,1,65535);
+    if (!isIP(host)) fail('WORLD_SEARCH_MTLS_HOST');
+    if (!isAbsolute(directory)) fail('WORLD_SEARCH_MTLS_DIR');
+    if (port===Number(env.PORT??3000) ||
+      (env.METRICS_ENABLED!=='false' && port===Number(env.METRICS_PORT??9464))) fail('WORLD_SEARCH_MTLS_PORT');
+    worldSearchMtls = {host,port,directory};
+  }
   const worldSag2Enabled = role==='api-server' && bool('WORLD_SAG2_ENABLED',false);
   if (worldSag2Enabled && !worldSearchEnabled) fail('WORLD_SEARCH_ENABLED');
   const worldSag2MaxHops = worldSag2Enabled ? integer('WORLD_SAG2_MAX_HOPS',1,0,2) : 0;
@@ -336,7 +350,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
-    manticore,worldEnabled,worldSourceFile,worldRemote,worldSearch,worldSag2Enabled,worldSag2MaxHops,
+    manticore,worldEnabled,worldSourceFile,worldRemote,worldSearch,worldSearchMtls,worldSag2Enabled,worldSag2MaxHops,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

@@ -12,6 +12,7 @@ import type { WorldSearchService } from './service.js';
 
 // The deployment authenticates the connection and grants a platform scope specifically for world reads.
 export type VerifyWorldWorkload = (socket: Socket) => Promise<WorldPrincipal | undefined>;
+export const worldPaths = {search:'/world/search',read:'/world/citations/read'} as const;
 
 export function registerWorldSearchRoutes(app: FastifyInstance, service: Pick<WorldSearchService,'search'|'readCitation'>,
   verify: VerifyWorldWorkload) {
@@ -36,6 +37,6 @@ export function registerWorldSearchRoutes(app: FastifyInstance, service: Pick<Wo
         success(await run(principal,request.body as T,signal),request.id));
     });
   }
-  route<WorldSearchInput>('/world/search',worldSearchBody,(who,input,signal)=>service.search(who,input,signal));
-  route<WorldCitation>('/world/citations/read',worldCitationBody,(who,input,signal)=>service.readCitation(who,input,signal));
+  route<WorldSearchInput>(worldPaths.search,worldSearchBody,(who,input,signal)=>service.search(who,input,signal));
+  route<WorldCitation>(worldPaths.read,worldCitationBody,(who,input,signal)=>service.readCitation(who,input,signal));
 }

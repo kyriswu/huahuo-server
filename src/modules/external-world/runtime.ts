@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises';
+import { currentApplicationMetrics, observeTaskMetrics } from '../../plugins/metrics.js';
 import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { ManticoreWorldStore } from '../../integrations/search-index/world.js';
@@ -38,11 +39,13 @@ export function worldHandler(pool:pg.Pool,config:AppConfig,deps:RemoteDependenci
   }
   return async (data:WorldWake,allowRemote=true) => {
     const remote = allowRemote ? vendor : undefined;
+    let result:'done'|'skipped'|'failed'='failed';
     try {
       if ('sourceKey' in data) {
         if ((remote || path) && typeof data.sourceKey==='string' && data.sourceKey.length<=160) {
           await discoverWorldPage(pool,data.sourceKey,remote ?? await discoveryProvider());
-        }
+          result='done';
+        } else result='skipped';
       } else {
         ensure(typeof data.articleId==='string' && /^[1-9]\d{0,15}$/.test(data.articleId) &&
           validId(Number(data.articleId),maxArticleId));
@@ -50,11 +53,14 @@ export function worldHandler(pool:pg.Pool,config:AppConfig,deps:RemoteDependenci
         const provider = remote ?? (path ? {
           detail:async (input,signal)=>(await source()).detail(input,signal),
         } satisfies Pick<WorldProvider,'detail'> : undefined);
-        await processWorldItem(pool,store,Number(data.articleId),provider);
+        result=await processWorldItem(pool,store,Number(data.articleId),provider);
       }
     } catch {
       // BullMQ retains error reasons. Only persist a stable code, never source content or file paths.
       throw new Error('WORLD_JOB_FAILED');
+    } finally {
+      observeTaskMetrics(currentApplicationMetrics(),metrics=>
+        metrics.recordWorldJob?.('sourceKey' in data?'discovery':'article',result));
     }
   };
 }

@@ -17,6 +17,7 @@ import { createJevService, type JevService } from '../modules/jev/service.js';
 import type { VerifyJevWorkload } from '../modules/jev/internal-routes.js';
 import { createWorldSearch, type WorldSearchService } from '../modules/external-world/search/service.js';
 import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
+import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
@@ -71,6 +72,10 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  verifyWorldWorkload?: VerifyWorldWorkload;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
+ if(options.config.worldSearchMtls && (!options.config.worldSearch || options.verifyWorldWorkload)) {
+   throw new Error('INVALID_CONFIG:WORLD_SEARCH_MTLS_VERIFIER');
+ }
+ const worldMtls=options.config.worldSearchMtls && createWorldMtls(options.config.worldSearchMtls);
  const dependencies=options.dependencies??createDependencies(options.config);
  const pool=dependencies.pool??poolFor(options.config);
  const app=await buildBase({...options,dependencies});
@@ -151,7 +156,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
-  worldSearch,verifyWorldWorkload:options.verifyWorldWorkload,
+  worldSearch,verifyWorldWorkload:worldMtls?.verify ?? options.verifyWorldWorkload,
   chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
@@ -168,5 +173,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerContentAssetRoutes(app,assets,storageService,insight);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets));
  registerRagRoutes(app,new RagIngestionRepository(pool,options.config,resourceClaims,imageLinks),storageService.storage,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,insight,options.config),options.config.demoTasks);
+ worldMtls?.attach(app);
+ return app;
 }
