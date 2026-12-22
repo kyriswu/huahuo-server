@@ -152,7 +152,7 @@ async function resource(user:string,mime:string,bytes:Buffer) {
   const id = randomUUID();
   objects.set(id,bytes);
   await root.query(`INSERT INTO resources(resource_id,user_id,file_name,mime_type,size_bytes,object_key,object_version,storage_driver,storage_bucket,status)
-    VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,user,'附件',mime,bytes.length,id,'oss-version:' + id,testOssConfig.bucket]);
+    VALUES($1,$2,$3,$4,$5,$6,$7,'aliyun-oss',$8,'ready')`,[id,user,mime==='text/plain'?'附件.txt':'附件',mime,bytes.length,id,'oss-version:' + id,testOssConfig.bucket]);
   await root.query(`INSERT INTO storage_reservations(reservation_id,user_id,resource_key,requested_bytes,confirmed_bytes,status,expires_at)
     VALUES($1,$2,$3,$4,$4,'confirmed',now())`,[randomUUID(),user,'resource:'+id,bytes.length]);
   await root.query('UPDATE users SET storage_used_bytes=storage_used_bytes+$2 WHERE id=$1',[user,bytes.length]);
@@ -267,7 +267,14 @@ describe('chat', () => {
     const saved=await a.post('/api/v1/content-assets',{sourceKind:'ai_chat',title:'已保存的资产',parts:{raw:'![图](asset://'+png+')'}});
     expect(saved.statusCode,saved.body).toBe(200);
     const assetId=saved.json().data.contentAssetId;
-    const send=async(input:object) => (await a.post(url,{input})).json().data.runId;
+    const send=async(input:object)=>{
+      const res=await a.post(url,{input});
+      expect(res.statusCode,res.body).toBe(202);
+      const runId=res.json().data.runId;
+      const {rows:[turn]}=await root.query('SELECT attachment_task_ids FROM chat_turns WHERE run_id=$1',[runId]);
+      for(const dependency of turn.attachment_task_ids)await deliver(dependency,'succeeded');
+      return runId;
+    };
     await deliver(await send({type:'image',resourceId:png}),'succeeded');
     const txt=await resource(a.user,'text/plain',Buffer.from('仅聊天引用'));
     await deliver(await send({type:'file',resourceId:txt}),'succeeded');

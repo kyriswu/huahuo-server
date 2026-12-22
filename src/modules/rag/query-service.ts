@@ -219,14 +219,12 @@ export class RagQueryService {
   const fileIds=sources?.filter(row=>row.kind==='file').map(row=>row.id);
   const otherIds=sources?.filter(row=>row.kind!=='file').map(row=>row.id);
   const files=fileKinds&&mode!=='dense'&&fileIds?.length!==0&&Boolean(this.config.manticore);
-  const other=otherKinds.length>0&&otherIds?.length!==0;
-  if(!other&&fileKinds&&mode!=='dense'&&fileIds?.length!==0&&!this.config.manticore)throw unavailable();
+  const otherRequested=otherKinds.length>0&&otherIds?.length!==0;
+  if(otherRequested&&!indexConfigured&&this.config.kb.contentAssetEnabled)throw unavailable();
+  const other=otherRequested&&indexConfigured;
+  if(!otherRequested&&fileKinds&&mode!=='dense'&&fileIds?.length!==0&&!this.config.manticore)throw unavailable();
   if(!other&&!files)return {mode,query,matches:[]};
   if(!other)mode='keyword';
-  if(other&&!indexConfigured){
-   if(!this.config.kb.contentAssetEnabled&&!files)return {mode,query,matches:[]};
-   throw unavailable();
-  }
   const selected=snapshotForSource(this.config,sourceType,'markdown');
   const rerank=other&&mode!=='keyword'?this.reranker():undefined;
   const time=timeField==='created_at'&&(from!==undefined||to!==undefined)?{field:timeField,from,to}:undefined;

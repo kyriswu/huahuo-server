@@ -9,11 +9,17 @@
     "admin"
   ],
   "database": {
-    "migrations": [],
+    "migrations": [
+      "0078_shared_chat_file_dependencies.sql"
+    ],
     "verifySql": "scripts/release/changes/20261222-retire-independent-imports/verify-db.sql",
     "dataChange": {
       "mode": "separate",
       "reason": "测试环境在候选 API、Worker、Scheduler、Admin 发布并验证旧入口和任务退役后，按原集合 ID 退役旧的 Milvus 派生关键词集合。历史业务原文和 PostgreSQL 迁移保持。"
+    },
+    "compatibilityEvidence": {
+      "test": "tests/integration/chat.test.ts",
+      "caseName": "chat sends one interpreted image or one UTF-8 file and rejects mixed or foreign input"
     }
   },
   "configuration": {
@@ -68,7 +74,7 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "已核对 App 和 Agent 调用，独立导入的旧入口无在用调用方，本期明确退役。文件资产和聊天附件使用共享解析任务；直接聊天接口的文件准备也使用同一任务。Worker 移除旧任务执行器，Scheduler 复用持久任务完成通知，Admin 移除试用功能，文档日志使用共享任务。没有增量 SQL。",
+    "impact": "已核对 App 和 Agent 调用，独立导入的旧入口无在用调用方，本期明确退役。文件资产和聊天附件使用共享解析任务；直接聊天接口的文件准备也使用同一任务。Worker 移除旧任务执行器，Scheduler 复用持久任务完成通知，Admin 移除试用功能，文档日志使用共享任务。0078 允许旧单文件聊天使用已有的 attachment_task_ids 依赖字段，保留已有行与原有 Agent 约束。",
     "steps": "核对测试成功基准 521ef98a（run 50981716860）和旧任务排空。CI 验证隔离库、真实 Manticore 与资产索引；按标准测试发布滚动四角色和认证冒烟。确认旧路由返回 404、共享文件及普通资产检索通过，再单独维护退役已核实的测试关键词集合。",
     "recovery": "若测试部署或集合核验失败，保留待清理集合并定位失败阶段，修复后按已审流程继续。旧导入任务已终止，用户确认历史数据无需迁移。"
   },

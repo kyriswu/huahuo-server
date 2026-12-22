@@ -149,8 +149,9 @@ describe('categorized runtime configuration: real isolated PostgreSQL/Redis, no 
   let held:ReturnType<typeof request>|undefined;
   try{
    expect((await save('rag',{'rag.bm25Candidates':7})).statusCode).toBe(200);
-   for(const url of ['/api/v1/rag/query','/api/v1/kb/content-assets/query','/api/v1/kb/documents/query','/internal/v1/rag/query'])expect((await request(url)).statusCode).toBe(200);
-   expect(observations).toHaveLength(4);expect(observations.every(o=>o.candidates===7&&typeof o.revision==='number')).toBe(true);
+   for(const url of ['/api/v1/rag/query','/api/v1/kb/content-assets/query','/internal/v1/rag/query'])expect((await request(url)).statusCode).toBe(200);
+   expect((await request('/api/v1/kb/documents/query')).statusCode).toBe(404);
+   expect(observations).toHaveLength(3);expect(observations.every(o=>o.candidates===7&&typeof o.revision==='number')).toBe(true);
    held=request('/internal/v1/rag/query','held');void held.then(()=>undefined);await started;
    expect((await save('rag',{'rag.bm25Candidates':11})).statusCode).toBe(200);
    for(const url of ['/api/v1/rag/query','/internal/v1/rag/query'])expect((await request(url,'next')).statusCode).toBe(200);
@@ -543,9 +544,8 @@ describe('Document parsing uses the durable API callback',()=>{
   const callbacks=new DocumentCallbacks(workerPool,{...workerConfig,apiServiceBaseUrl:apiAddress});
   const missing=new DocumentCallbacks(workerPool,{...workerConfig,apiServiceBaseUrl:undefined});
   const context={source_resource_id:randomUUID(),parse_run_id:randomUUID()},input={requestId:randomUUID(),fingerprint:'a'.repeat(64),taskId:randomUUID(),contexts:[context],timeoutMs:30000,maxResponseBytes:67108864};
-  const userId=await insertFixtureUser(root),workspaceId=randomUUID();
-  await root.query("INSERT INTO workspaces(id,user_id,display_name,is_default,bootstrap_receipt_id) VALUES($1,$2,'callback fixture',true,$3)",[workspaceId,userId,randomUUID()]);
-  await root.query("INSERT INTO tasks(trace_id,id,user_id,workspace_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,$3,'file-document.parse','extraction','queued')",[input.taskId,userId,workspaceId]);
+  const userId=await insertFixtureUser(root);
+  await root.query("INSERT INTO tasks(trace_id,id,user_id,kind,queue,state) VALUES(gen_random_uuid()::text,$1,$2,'file-document.parse','extraction','queued')",[input.taskId,userId]);
   try{
    expect(apiAddress).not.toBe(adminAddress);
    const adminResponse=await fetch(adminAddress+'/admin/api/v1/me',{headers:{cookie:superCookie}});expect(adminResponse.status).toBe(200);await adminResponse.text();
