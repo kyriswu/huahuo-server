@@ -1,3 +1,5 @@
+import { publicWebUrl } from './public-web-safety.js';
+
 // Only these diagnostic fields from App archives are exposed to the answerer.
 export const appFields = ['source', 'type', 'level', 'message', 'result', 'errorCode', 'httpStatus', 'durationMs', 'retryCount', 'operationId', 'droppedCount'];
 export const environmentFields = ['platform', 'appVersion', 'buildNumber', 'osVersion', 'deviceModel'];
@@ -12,6 +14,30 @@ export function redact(text: string) {
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+|[\w.+-]+@[\w.-]+\.\w+|(?<![\w./-])(?:\/(?:Users|home|private|var|data|storage)\/|[A-Z]:\\)[^\s"'<>]+/gi, '[已隐藏]')
     .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:\d{3}\*{4}\d{4}|1[3-9]\d{9})\b/gi, '[已隐藏]')
     .replace(/\p{Cc}/gu, ' ').trim();
+}
+
+const urlPattern = /https?:\/\/[^\s"'<>()[\]{}，。；、！？）】]+/gi;
+function splitUrl(value: string) {
+  const punctuation = value.match(/[.,;!?]+$/)?.[0] ?? '';
+  return { raw: punctuation ? value.slice(0, -punctuation.length) : value, punctuation };
+}
+
+export function conversationUrls(text: string) {
+  return [...text.matchAll(urlPattern)].flatMap(match => {
+    const url = publicWebUrl(splitUrl(match[0]).raw);
+    return url ? [url] : [];
+  });
+}
+
+export function redactConversation(text: string, allowed?: ReadonlySet<string>) {
+  const urls: string[] = [];
+  const protectedText = text.replace(/[\uE000\uE001]/g, '').replace(urlPattern, value => {
+    const { raw, punctuation } = splitUrl(value);
+    const url = publicWebUrl(raw);
+    if (!url || (allowed && !allowed.has(url))) return value;
+    return '\uE000' + (urls.push(url) - 1) + '\uE001' + punctuation;
+  });
+  return redact(protectedText).replace(/\uE000(\d+)\uE001/g, (_, index: string) => urls[Number(index)] ?? '[已隐藏]');
 }
 
 export function fields(row: Record<string, unknown>, keys = Object.keys(row), depth = 0): string {

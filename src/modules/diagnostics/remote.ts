@@ -1,4 +1,4 @@
-import { readDecision, parseImage, type StepInput } from './agent-protocol.js';
+import { readDecision, parseImage, type ReadCall, type StepInput } from './agent-protocol.js';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { DomainError } from '../../lib/domain-error.js';
 import type { DiagnosticReport, DiagnosticScenario } from '../../contracts/diagnostics.js';
@@ -64,7 +64,7 @@ const isOneOf = (value: unknown, allowed: readonly string[]): value is string =>
 export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
   constructor(private readonly settings: DiagnosticSettings, private readonly request = fetch) {}
 
-  private async send(route: 'step' | 'image' | 'plan' | 'report' | 'chat' | 'search', payload: unknown, signal: AbortSignal) {
+  private async send(route: 'web' | 'step' | 'image' | 'plan' | 'report' | 'chat' | 'search', payload: unknown, signal: AbortSignal) {
     const path = '/v1/diagnostics/' + route;
     const body = JSON.stringify(payload);
     const timestamp = String(Date.now()), nonce = randomBytes(16).toString('hex');
@@ -73,20 +73,40 @@ export class HarnessComposer implements DiagnosticComposer, LegacyComposer {
       .update(['POST', path, environment, timestamp, nonce, createHash('sha256').update(body).digest('hex')].join('\n')).digest('hex');
     try {
       return await readJsonResponse(await this.request(harnessOrigin + path, {
-        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(route === 'step' || route === 'image' ? 58_000 : route === 'chat' ? 25_000 : 9000)]),
+        method: 'POST', body, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(route === 'step' || route === 'image' ? 58_000 : route === 'web' ? 47_000 : route === 'chat' ? 25_000 : 9000)]),
         headers: {
           'Content-Type': 'application/json', 'x-diagnostics-environment': environment,
           'x-diagnostics-timestamp': timestamp, 'x-diagnostics-nonce': nonce, 'x-diagnostics-signature': signature,
         },
-      }), 16_384);
+      }), route==='web'?32_768:16_384);
     } catch {
       throw new DomainError(503, 'DIAGNOSTICS_HARNESS_UNAVAILABLE');
     }
   }
 
   async step(payload: StepInput, signal:AbortSignal) {
-    return readDecision(await this.send('step',payload,signal));
+    try { return readDecision(await this.send('step',payload,signal)); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (payload.webTools) {
+        const { webTools, ...withoutWeb } = payload;
+        void webTools;
+        try { return readDecision(await this.send('step',withoutWeb,signal)); }
+        catch { signal.throwIfAborted(); }
+      }
+      if (!payload.codeGraph && !payload.visualAnswer) throw error;
+      const { codeGraph, visualAnswer, webTools, ...legacy } = payload;
+      void codeGraph; void visualAnswer; void webTools;
+      return readDecision(await this.send('step',legacy,signal));
+    }
   }
+  async web(call: Extract<ReadCall,{tool:'onlineSearch'|'urlFetch'}>, signal:AbortSignal) {
+    const payload = object(await this.send('web', call, signal));
+    if (typeof payload?.result !== 'string' || payload.result.length > 5500)
+      throw new DomainError(503, 'DIAGNOSTICS_HARNESS_INVALID');
+    return payload.result;
+  }
+
   async image(data:string,mime:'image/png'|'image/jpeg',focus:string,signal:AbortSignal) {
     try {
       return parseImage(await this.send('image',{data,mime,focus,includeLogHint:true},signal));

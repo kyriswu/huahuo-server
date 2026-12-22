@@ -6,8 +6,8 @@ import type { AdminScope } from '../admin/service.js';
 import { retention } from './attachments.js';
 import type { InvestigationTools } from './agent-tools.js';
 import type { ReadCall, StepRecord } from './agent-protocol.js';
-import { redact } from './log-text.js';
-import { requestWindows } from './request-windows.js';
+import { conversationUrls, redact, redactConversation } from './log-text.js';
+import type { CodePins } from './code-index.js';
 
 type Owner = Pick<AdminScope, 'adminId' | 'sessionId'>;
 interface Job {
@@ -18,6 +18,7 @@ interface Job {
   steps: StepRecord[];
   failures: number;
   rounds: number;
+  codePins?: CodePins;
 }
 interface Thread extends ThreadView {
   owner: Owner;
@@ -29,6 +30,9 @@ const progress: Record<ReadCall['tool'], string> = {
   searchFile: '正在读附件…',
   searchCode: '正在查代码…',
   readCode: '正在读代码…',
+  exploreCode: '正在核对代码关系…',
+  onlineSearch: '正在搜索公开资料…',
+  urlFetch: '正在读取网页…',
   readBusiness: '正在核对测试库…',
   queryMetadata: '正在查测试库…',
   readServiceLogs: '正在查服务日志…',
@@ -119,19 +123,13 @@ export class InvestigationThreads {
         if (!state.sources.some((t) => t.id === s.id && t.kind === s.kind))
           state.sources.push({ ...s, name: redact(s.name).slice(0, 128) || '附件' });
       if (state.sources.length > 12) throw new DomainError(413, 'DIAGNOSTICS_THREAD_LIMIT');
-      const calls: ReadCall[] = [];
-      // Give a terse "帮我查" immediate context. Later steps are chosen from actual tool results.
-      if (state.sources.length && !state.turns.length) {
-        const latest = state.sources.length;
-        calls.push({ tool: 'searchFile', args: { material: latest, groups: [] } });
-      }
       state.turns = state.turns.slice(-47);
       state.turns.push({
         id: input.id,
-        question: redact(input.question) || '[已隐藏]',
-        progress: calls.length ? '正在读附件…' : '正在查…',
+        question: redactConversation(input.question) || '[已隐藏]',
+        progress: '正在思考…',
       });
-      state.job = { id: input.id, started: Date.now(), rounds: 0, steps: [], calls, failures: 0 };
+      state.job = { id: input.id, started: Date.now(), rounds: 0, steps: [], calls: [], failures: 0 };
       return true;
     });
   }
@@ -189,9 +187,15 @@ export class InvestigationThreads {
         turn = state.turns.at(-1)!;
       const signal = AbortSignal.any([this.closed.signal, AbortSignal.timeout(68_000)]);
       let delay = 0;
-      const finish = (answer: string) => {
+      const finish = (answer: string, flow?: string[]) => {
         state.receipts = [...(state.receipts ?? []).slice(-2), { id: turn.id, steps: job.steps }];
-        turn.answer = answer;
+        const allowedUrls = new Set([
+          ...state.turns.flatMap(t => conversationUrls(t.question + '\n' + (t.answer ?? ''))),
+          ...job.steps.filter(s => s.tool === 'onlineSearch' || s.tool === 'urlFetch').flatMap(s => conversationUrls(s.result)),
+        ]);
+        turn.answer = answer.split('\n').map(line => redactConversation(line,allowedUrls)).join('\n').trim() || '查不到。';
+        const steps=flow?.map(step=>redact(step).slice(0,80)).filter(Boolean);
+        if(steps&&steps.length>=2)turn.flow=steps;
         delete turn.progress;
         delete state.job;
       };
@@ -206,7 +210,7 @@ export class InvestigationThreads {
           let result = previous?.result;
           if (!result) {
             try {
-              result = (await this.tools.execute(next, scope, state.sources, turn.question, signal)).slice(0, 5100);
+              result = (await this.tools.execute(next, scope, state.sources, turn.question, signal, job.codePins ??= {})).slice(0, 5100);
             } catch (error) {
               signal.throwIfAborted();
               if (error instanceof DomainError && [401, 403].includes(error.statusCode)) throw error;
@@ -215,6 +219,8 @@ export class InvestigationThreads {
                   ? '只读校验未通过，未读取业务数据。'
                   : error instanceof DomainError && error.code === 'DIAGNOSTICS_ATTACHMENT_EXPIRED'
                     ? '该附件已过期。'
+                    : error instanceof Error && error.message === 'CODE_PREVIOUS_UNAVAILABLE'
+                      ? '该仓库此前的源码快照暂不可读。'
                     : progress[next.tool].replace('正在', '').replace('…', '本次未能完成。');
             }
           }
@@ -226,11 +232,14 @@ export class InvestigationThreads {
             Boolean(job.draft) || job.rounds >= 12 || job.steps.length >= 20 || Date.now() - job.started > 8 * 60_000;
           const decision = await this.tools.model.step(
             {
+              codeGraph: true,
+              webTools: true,
+              visualAnswer: true,
               question: turn.question,
               history: state.turns
                 .slice(0, -1)
                 .slice(-8)
-                .map((t) => ({ question: t.question, answer: t.answer ?? '' })),
+                .map((t) => ({ question: t.question, answer: ((t.answer??'')+(t.flow?.length?'\n流程：'+t.flow.join(' → '):'')).slice(0,3500) })),
               materials: state.sources.map(
                 (s, i) => i + 1 + ' ' + { log: '登记日志', image: '截图', file: '日志附件' }[s.kind] + ' ' + s.name,
               ),
@@ -241,14 +250,8 @@ export class InvestigationThreads {
             signal,
           );
           if ('answer' in decision) {
-            const checks = job.draft ? undefined : requestWindows(job.steps, decision.answer);
-            if (checks && job.steps.length + checks.calls.length + 1 <= 26) {
-              job.draft = decision.answer;
-              job.steps.push({ tool: 'queryScope', input: '', result: checks.note });
-              job.calls = checks.calls;
-              turn.progress = '正在查服务日志…';
-            } else if (finishOnly) {
-              finish(decision.answer.split('\n').map(redact).join('\n').trim() || '查不到。');
+            if (finishOnly || !job.steps.length) {
+              finish(decision.answer,decision.flow);
             } else {
               job.draft = decision.answer;
               turn.progress = '正在核对结论…';

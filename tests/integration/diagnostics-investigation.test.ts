@@ -116,3 +116,37 @@ it('rejects arbitrary operations, endpoints and tool arguments before the durabl
     expect(() => readDecision({ calls: [call] })).toThrow();
   }
 });
+
+it('leaves tool selection to the model and keeps the same plain answer and optional flow',async()=>{
+  let reads=0;
+  const toolWorker=new InvestigationThreads(redis,prefix+'-ordinary','fixture',{
+    async execute(){reads++;throw Error('unnecessary read');},
+    model:{
+      async image(){throw Error('unnecessary image read');},
+      async step(input){
+        expect(input.steps).toEqual([]);
+        expect(input.materials).toHaveLength(1);
+        expect(input.codeGraph).toBe(true);
+        if(input.question==='你好')return {answer:'你好，有需要可以直接问我。'};
+        return {answer:'请求在检查参数时被拒绝。',flow:['提交链接','检查参数','请求被拒']};
+      },
+    },
+  },async()=>owner);
+  live.push(toolWorker);
+  toolWorker.start();
+  const thread=randomUUID();
+  const source={kind:'image' as const,id:randomUUID(),name:'screenshot.png'};
+  const waitFor=async()=>{
+    for(let i=0;i<60;i++){
+      const state=await toolWorker.get(owner,thread);
+      if(state.turns.at(-1)?.answer)return state.turns.at(-1)!;
+      await delay(100);
+    }
+    throw Error('ordinary turn did not complete');
+  };
+  await toolWorker.submit(owner,thread,{id:randomUUID(),question:'你好',sources:[source]});
+  expect((await waitFor()).answer).toContain('你好');
+  await toolWorker.submit(owner,thread,{id:randomUUID(),question:'用图示解释',sources:[]});
+  expect((await waitFor()).flow).toEqual(['提交链接','检查参数','请求被拒']);
+  expect(reads).toBe(0);
+},15000);
