@@ -296,7 +296,9 @@ SQL`], 'TEST_MANTICORE_BOOTSTRAP_FAILED').split('\n').map(line => line.split('\t
             for(const line of logs.split('\n').filter(line=>/fatal|error|denied|failed|permission/iu.test(line)
               && !/token|password|authorization|secret|credential/iu.test(line)))
               console.error(JSON.stringify({code:'TEST_MANTICORE_STARTUP',detail:line.slice(0,300)}));
-          } catch {}
+          } catch {
+            // Continue removing the disposable container if its logs are unavailable.
+          }
         }
         process.exitCode ||= 1;
       }
