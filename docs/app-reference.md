@@ -1,3 +1,7 @@
+## P11 公共检索 P5（2026-12-22）
+
+只读复核 App `535fcb2`，工作树干净。`lib/` 未发现 `world/search`、`world/citations` 或 `sag2` 调用。离线评测与隔离并发测试不涉及客户端入口及契约。
+
 ## P11 公共检索 P4（2026-12-22）
 
 只读复核 App `535fcb2`，工作树干净。`lib/` 中未发现 `world/search`、`world/citations` 或 `sag2` 调用。此次只改服务端内部检索，App 无变化。

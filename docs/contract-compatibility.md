@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P5
+
+内部检索、引用回读与客户端契约均未改变。5 个并发请求的中间种子切换构建后，旧判分均被丢弃，返回 `partial / index_changed` 和仍有效的首轮结果。宽候选池只用于离线对照。[验证范围](acceptance/external-world-p5.md)
+
 ## 外部世界公共检索 P4
 
 内部 `POST /internal/v1/world/search` 请求形状保持不变。选择 `strategy=sag2` 时，服务端可返回 `scoringRounds=0..3`、`expansionRounds=0..2`、`firstHop=0..2`。新增停止原因 `no_seed`、`no_term`、`no_new_hit`、`hop_limit`、`stats_unavailable`。仅服务端设置补搜上限。引用回读及客户端 API 无变化。[停止行为与回退](acceptance/external-world-sag2.md)

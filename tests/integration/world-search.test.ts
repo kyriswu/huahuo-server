@@ -160,6 +160,52 @@ it.skipIf(!url)('joins three works over two independent required terms with froz
   } finally { await app.close(); }
 });
 
+it.skipIf(!url)('invalidates all dependent ranks across concurrent R2 requests when a hidden seed rotates',async()=>{
+  const {writer}=connections();
+  const base=randomInt(2**43,2**44);
+  const query='start'+base,bridge='bridge'+base,last='end'+base;
+  const middle=work(base+1,'设备',bridge+' '+last);
+  await insert(writer,[work(base,query,query+' '+bridge),middle,work(base+2,'结论',last)]);
+  const next=buildChunks(middle.head,middle.sources,2,(base+1)*100+10);
+  await writer.insertChunks(next);
+  const config=loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',
+    WORLD_SAG2_MAX_HOPS:'2',WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
+    TYPESAFE_API_KEY:'test-only',JEV_MODEL:'jev-1.16.0'});
+  let waiting=0;
+  let release!:()=>void;
+  const rotated=new Promise<void>(resolve=>{ release=resolve; });
+  const app=await buildApiServer({config,dependencies:dependencies(),verifyWorldWorkload:async()=>({...caller,allowJev:true}),
+    jevFetch:async (_url,init)=>{
+      const body=JSON.parse(String(init?.body));
+      const keys=Object.keys(body.questions);
+      if (keys.length===3) {
+        // Publish only once all five searches have sent the old build to the judge.
+        if (++waiting===5) {
+          await writer.replaceArticle({...middle.head,active_build_id:2});
+          release();
+        }
+        await rotated;
+      }
+      return Response.json({model:body.model,usage:{input_tokens:70,output_tokens:12},
+        answers:Object.fromEntries(keys.map(key=>[key,{type:'noul',noul:key==='e02'?1:0.1}]))});
+    }});
+  const request=async()=>{
+    const res=await app.inject({method:'POST',url:'/internal/v1/world/search',payload:{query,strategy:'sag2',limit:1}});
+    expect(res.statusCode).toBe(200);
+    return res.json().data;
+  };
+  try {
+    const results=await Promise.all(Array.from({length:5},request));
+    expect(waiting).toBe(5);
+    for (const result of results) {
+      expect(result).toMatchObject({status:'partial',stopReason:'index_changed',executedStrategy:'direct',
+        scoringRounds:0,expansionRounds:0,items:[{articleId:String(base)}]});
+      expect(result.items[0].evidence[0]).not.toHaveProperty('evidenceScore');
+    }
+    expect(await request()).toMatchObject({scoringRounds:3,items:[{articleId:String(base+2)}]});
+  } finally { release(); await app.close(); }
+},15_000);
+
 it.skipIf(!url)('serves a cross-block transcript through the internal API, reopens after rebuild and hides on withdrawal', async () => {
   const {writer} = connections();
   const key = randomInt(2**40,2**41);
