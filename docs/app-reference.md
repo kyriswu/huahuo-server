@@ -1,3 +1,7 @@
+## 聊天回复沉淀
+
+本地 App 缺少聊天实现，已只读核对远端 `13333cd3`。保存按钮需要传递 HuoX 的 `chatSource`，历史按钮读取 `assetSave`。[App 调用与源码](acceptance/chat-history-management.md#app-接入)
+
 ## P08 会话摘要
 
 本地 App `535fcb2` 的 `lib/features/chat/data` 和 `domain` 仍为占位，`lib` 未找到会话列表调用。App 可在标题下展示 `summary`，为空时隐藏摘要行。[联调契约](acceptance/chat-history-management.md#会话摘要联调)

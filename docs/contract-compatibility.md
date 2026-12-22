@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 聊天回复沉淀
+
+公开资产创建新增可选 `chatSource`，旧请求保持可用。Apifox 原条目 539018651 已更新并回读。内部批量查询仅供 Agent 使用。[接口与错误码](acceptance/chat-history-management.md#聊天回复沉淀)
+
 ## P08 会话摘要
 
 内部会话登记允许省略 `summary`。公开列表的 `data.items[].summary` 类型为字符串或 `null`。已更新并回读 Apifox 原条目 547848384。[字段和示例](acceptance/chat-history-management.md#会话摘要联调)

@@ -1,3 +1,7 @@
+## P06 / P08 聊天回复沉淀
+
+复用资产的 `source_id` 完成回复去重及历史状态查询，无数据库结构变更或历史回填。等待 App 接入及联调。[验收记录](acceptance/chat-history-management.md#聊天回复沉淀)
+
 ## P08 会话摘要
 
 Server 已支持 HuoX 异步补写会话摘要，列表返回可空的 `summary`。Agent 生成和上报待接入。[联调及验收记录](acceptance/chat-history-management.md#会话摘要联调)

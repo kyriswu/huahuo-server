@@ -23,7 +23,7 @@ async function fixture() {
   registerInternalRoutes(app, {
     jev: { evaluate: vi.fn() } as unknown as JevService,
     digitalTwin: { read: vi.fn(), save: vi.fn() },
-    assets: { readForChat: vi.fn() },
+    assets: { readForChat: vi.fn(), queryMessageAssets: vi.fn() },
     identity: { config: cfg } as IdentityService, callbacks: callback as unknown as DocumentCallbacks,
     ragQuery: service, settings: { enter: async (done: () => void) => done() } as RuntimeSettings,
   });
@@ -47,6 +47,7 @@ describe('Server internal service contract with explicit business substitutes', 
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/jev/service/evaluate' })).toBe(false);
     expect(app.hasRoute({ method: 'POST', url: '/api/v1/jev/evaluate' })).toBe(false);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/content-assets/read' })).toBe(true);
+    expect(app.hasRoute({ method: 'POST', url: '/internal/v1/chat/message-assets/query' })).toBe(true);
     expect(app.hasRoute({ method: 'POST', url: '/internal/v1/document-parser/callbacks/:id/:token' })).toBe(true);
     expect(Object.keys(app.swagger().paths ?? {}).filter(path => path.startsWith('/internal/'))).toEqual([]);
     expect(app.swagger().paths).toHaveProperty('/api/v1/rag/query');

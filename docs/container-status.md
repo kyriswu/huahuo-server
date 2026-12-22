@@ -1,3 +1,7 @@
+## 聊天回复沉淀
+
+临时 PostgreSQL 和 Redis 验收完成并已回收，无迁移或新增运行配置。共享测试环境尚未部署该功能。[验收证据](acceptance/chat-history-management.md#验收证据)
+
 ## P08 会话摘要
 
 聊天验收脚本使用临时 PostgreSQL 和 Redis，迁移重放及会话读写通过，临时容器已回收。共享环境待部署。[迁移记录](acceptance/chat-history-management.md#server-验收)

@@ -1,3 +1,7 @@
+## 聊天回复沉淀
+
+Mastra 原生历史处理器已验证指定回复读取，不调用模型。完整 HuoX 历史中间件与 App 待联调。[Agent 接入](acceptance/chat-history-management.md#agent-接入)
+
 ## P08 会话摘要
 
 隔离测试用固定文本模拟 Agent 回调。HuoX 侧待接入多轮对话摘要生成和异步上报。[Agent 配合项](acceptance/chat-history-management.md#agent-回调)

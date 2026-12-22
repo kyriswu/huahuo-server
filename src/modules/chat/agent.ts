@@ -70,22 +70,51 @@ async function readReply(response: Response, onDelta: (text:string) => Promise<v
   }
 }
 
-// Absence is a domain response. A missing route, an expired credential or an
-// interrupted DELETE leaves the receipt pending for another attempt.
+function huoxHeaders(scope: Scope) {
+  return traceHeaders({'x-huahuo-user-id':scope.userId,'x-huahuo-session-id':scope.sessionId,
+    'x-huahuo-auth-method':scope.authMethod ?? 'bearer','x-trace-id':scope.traceId});
+}
+
 function huoxThreadRequest(origin: string, scope: Scope, thread: string) {
   const url = new URL('/api/memory/threads/' + encodeURIComponent(thread), origin);
   url.searchParams.set('agentId', 'huox');
-  const headers = traceHeaders({'x-huahuo-user-id':scope.userId,'x-huahuo-session-id':scope.sessionId,
-    'x-huahuo-auth-method':scope.authMethod ?? 'bearer','x-trace-id':scope.traceId});
-  return (method: string) => fetch(url, {method,headers,redirect:'error',signal:AbortSignal.timeout(5000)});
+  return (method: string) => fetch(url, {method,headers:huoxHeaders(scope),redirect:'error',signal:AbortSignal.timeout(5000)});
 }
 
+/** Use HuoX's authorized history before taking DB locks. History itself calls back for asset states. */
+export async function verifyHuoxReply(origin: string | undefined, scope: Scope, threadId: string, messageId: string) {
+  if (!origin) throw new DomainError(503, 'CHAT_SOURCE_UNAVAILABLE');
+  if (threadId === '.' || threadId === '..') throw new DomainError(400, 'CHAT_SOURCE_INVALID');
+  try {
+    const url = new URL('/api/memory/threads/' + encodeURIComponent(threadId) + '/messages', origin);
+    url.searchParams.set('agentId', 'huox');
+    url.searchParams.set('perPage', '1');
+    url.searchParams.set('include', JSON.stringify([{ id: messageId, threadId }]));
+    const response = await fetch(url, {headers:huoxHeaders(scope),redirect:'error',signal:AbortSignal.timeout(5000)});
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 403 || response.status === 404) throw new DomainError(404, 'CHAT_REPLY_NOT_FOUND');
+      throw new DomainError(503, 'CHAT_SOURCE_UNAVAILABLE');
+    }
+    const page = await response.json() as {messages?: unknown};
+    if (!Array.isArray(page.messages)) throw new DomainError(503, 'CHAT_SOURCE_UNAVAILABLE');
+    if (!page.messages.some(m => m?.id === messageId && m.role === 'assistant' && m.threadId === threadId
+      && m.resourceId === scope.userId)) throw new DomainError(404, 'CHAT_REPLY_NOT_FOUND');
+  } catch (error) {
+    if (error instanceof DomainError) throw error;
+    throw new DomainError(503, 'CHAT_SOURCE_UNAVAILABLE');
+  }
+}
+
+// Absence is a domain response. A missing route, an expired credential or an
+// interrupted DELETE leaves the receipt pending for another attempt.
 export async function ownsHuoxThread(origin: string, scope: Scope, thread: string) {
   const response = await huoxThreadRequest(origin, scope, thread)('GET');
   const body = await response.text();
   if (response.status === 403 || (response.status === 404 && body.trim() === 'Thread not found')) return false;
   const data = JSON.parse(body);
-  if (response.status === 404 && (data.message === 'Thread not found' || data.error === 'Thread not found')) return false;
+  if (response.status === 404 && (data?.message === 'Thread not found' || data?.error === 'Thread not found'
+    || data?.error?.code === 'BRANCH_NOT_FOUND')) return false;
   if (!response.ok || data.id !== thread) throw new Error('CHAT_THREAD_UNVERIFIED');
   return data.resourceId === scope.userId;
 }

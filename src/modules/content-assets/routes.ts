@@ -1,5 +1,6 @@
 import { assetSources, sourceKinds, sourceKindSchema, sourcePairCount, sourcesForKind, type SourceFor } from '../../contracts/asset-source.js';
 import { registerRecorderSyncRoutes } from '../recorder-sync/routes.js';
+import { ChatSource } from './chat-source.js';
 import { AssetProcessingSchema } from '../funasr/recording-status.js';
 import { submitLink, readLinkTask } from './link-import.js';
 import type { VideoTranscriptionInput } from './video-transcription.js';
@@ -34,6 +35,7 @@ const createContentAssetBody = Type.Object({
  sourceKind: sourceKindSchema,
  assetKind: Type.Optional(AssetKindSchema),
  sourceId: Type.Optional(Text(255)),
+ chatSource: Type.Optional(ChatSource),
  folderId: Type.Optional(Type.Union([Id, Type.Null()])),
  parts: Type.Object({
   raw: Type.String({ maxLength: EDITABLE_MARKDOWN_MAX_CHARS, description: '正文或转写 Markdown。暂无正文时可传空字符串。' }),
@@ -228,7 +230,16 @@ export function registerContentAssetRoutes(app:FastifyInstance,contentAssets:Con
   }, req.id);
  });
  app.post('/api/v1/content-asset-imports',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:Type.Object({sourceKind:Type.String({enum:sourcesForKind('file')}),title:Text(240),mimeType:Type.Union([Type.Literal('text/plain'),Type.Literal('text/markdown')]),content:Type.String({minLength:1,maxLength:EDITABLE_MARKDOWN_MAX_CHARS}),folderId:Type.Optional(Type.Union([Id,Type.Null()])),sourceUrl:Type.Optional(Type.String({maxLength:2048})),resourceRefs:Type.Optional(Type.Array(Type.Object({resourceId:Id,usage:Text(64)},Strict),{maxItems:100}))},Strict),querystring:empty,response:{200:Type.Any(),...errors}}},async req=>{const result=await contentAssets.importContentAsset(scope(req),req.body as Parameters<ContentAssetService['importContentAsset']>[1],idempotencyKey(req,'required')!);return success({...result,contentAsset:await contentAssetView(req,result.contentAsset)},req.id);});
- app.post('/api/v1/content-assets',{bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,schema:{body:createContentAssetBody,querystring:empty,response:{200:Envelope(contentAsset),...errors}}},async req=>{return success(await contentAssetView(req,await contentAssets.createContentAsset(scope(req),req.body as Parameters<ContentAssetService['createContentAsset']>[1],idempotencyKey(req,'required')!)),req.id);});
+ app.post<{Body:Parameters<ContentAssetService['createContentAsset']>[1]}>('/api/v1/content-assets',{
+  bodyLimit:EDITABLE_MARKDOWN_BODY_LIMIT,preHandler:guard,
+  preValidation:async req=>{
+   const source=req.body?.chatSource;
+   if(source!==undefined && (typeof source?.threadId!=='string'||typeof source?.messageId!=='string'))
+    throw new DomainError(400,'CHAT_SOURCE_INVALID');
+  },
+  schema:{body:createContentAssetBody,querystring:empty,response:{200:Envelope(contentAsset),...errors}},
+ },async req=>success(await contentAssetView(req,await contentAssets.createContentAsset(
+   scope(req),req.body,idempotencyKey(req,'required')!)),req.id));
  app.post<{Params:{contentAssetId:string}}>('/api/v1/content-assets/:contentAssetId/insight',{
   preHandler:guard, bodyLimit:1024,
   schema:{params:contentAssetParams,querystring:empty,

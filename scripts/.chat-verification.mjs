@@ -193,7 +193,10 @@ try {
     if (status!==0) throw new IntegrationError('MASTRA_THREAD_FIXTURE_FAILED');
   }
   const exit = await new Promise((resolve,reject) => {
-    child = spawn('pnpm',['exec','vitest','run','tests/integration/chat.test.ts','tests/integration/document-extraction.test.ts','tests/integration/task-delivery-repair.test.ts','-t','chat|callback|cancel|delivery repair','--exclude','**/.local/**','--maxWorkers=1','--no-file-parallelism'],{cwd:root,env:testEnv,stdio:'inherit'});
+    child = spawn('pnpm',['exec','vitest','run','tests/integration/chat.test.ts','tests/integration/content-assets.test.ts',
+      'tests/integration/document-extraction.test.ts','tests/integration/task-delivery-repair.test.ts',
+      '-t','chat|P06 personal contentAssets|callback|cancel|delivery repair','--exclude','**/.local/**',
+      '--maxWorkers=1','--no-file-parallelism'],{cwd:root,env:testEnv,stdio:'inherit'});
     child.once('error',reject);
     child.once('exit',resolve);
   });
