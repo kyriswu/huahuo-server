@@ -1,55 +1,29 @@
-import { createHmac, randomUUID } from 'node:crypto';
-import type { DiagnosticReport, DiagnosticResult, DiagnosticScenario, DiagnosticTurn, Evidence } from '../../contracts/diagnostics.js';
+import { randomUUID } from 'node:crypto';
+import type { DiagnosticResult, DiagnosticScenario, DiagnosticTurn, Evidence } from '../../contracts/diagnostics.js';
 import { DomainError } from '../../lib/domain-error.js';
 import type { AppConfig } from '../../config/config.js';
 import type { AdminScope } from '../admin/service.js';
 import type { StoragePort } from '../storage/port.js';
-import { downloadLogBytes, maxArchiveBytes, parseLogArchive, type ClientEvent, type LogSummary } from './archive.js';
+import { downloadLogBytes, maxArchiveBytes, parseLogArchive, type LogSummary } from './archive.js';
 import type { DiagnosticSettings } from './config.js';
 import type { BusinessReader, Candidate, RegisteredLog } from './database.js';
-import type { LokiEvidence, MonitoringReader } from './loki.js';
-import type { ClientIssue, DiagnosticComposer, Finding, Plan } from './remote.js';
+import type { MonitoringReader } from './loki.js';
+import type { DiagnosticComposer } from './remote.js';
+import { fields, redact } from './log-text.js';
+import { literalTerms, needsSearch, readEvidence } from './search.js';
 
 const maxCached = 32;
-const cacheMs = 5 * 60_000;
-const pendingStates = new Set(['queued', 'running', 'retry_scheduled', 'waiting_external', 'reconciling', 'cancel_requested']);
+const maxCacheBytes = 96 * 1024 * 1024;
+const cacheMs = 30 * 60_000;
 const taskStates: Record<string, string> = {
   queued: '排队中', running: '处理中', retry_scheduled: '等待下一次执行', waiting_external: '等待处理结果',
   reconciling: '核对处理中', cancel_requested: '等待取消', succeeded: '已完成', failed: '已失败', cancelled: '已取消',
 };
-const issueLabels: Record<ClientIssue, string> = {
-  'upload-timeout': '手机记录了上传超时', 'microphone-denied': '手机记录了录音权限异常',
-  'network-error': '手机记录了网络异常', 'other-error': '手机记录了异常事件', none: '手机记录了相关操作',
+const errorMeaning: Record<string, string> = {
+  FUNASR_COMPUTE_TIMEOUT: '等待转写计算资源超时',
+  DOCUMENT_PARSER_QUEUE_TIMEOUT: '等待文档解析排队超时',
+  DOCUMENT_PARSER_STARTUP_TIMEOUT: '等待文档解析服务启动超时',
 };
-const stateLabels: Record<string, string> = { ready: '已有保存记录', deleting: '正在清理' };
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-const safeCode = (code: string | null) => code && /^[A-Z][A-Z0-9_]{0,95}$/.test(code) ? code : null;
-
-function findingFor(scenario: Exclude<DiagnosticScenario, 'unknown'>, item: Candidate): Finding {
-  if (scenario === 'upload') return item.resource === 'linked-ready' ? 'upload-ready' : item.resource === 'ready' ? 'upload-unlinked' : 'upload-unknown';
-  if (item.logState && item.logState !== item.state) return 'unknown-status';
-  if (item.state === 'succeeded') return 'completed';
-  if (item.state === 'failed') {
-    if (scenario === 'transcription' && item.errorCode === 'FUNASR_COMPUTE_TIMEOUT') return 'failed-compute-wait';
-    if (scenario === 'document' && item.errorCode === 'DOCUMENT_PARSER_QUEUE_TIMEOUT') return 'failed-parser-queue';
-    if (scenario === 'document' && item.errorCode === 'DOCUMENT_PARSER_STARTUP_TIMEOUT') return 'failed-parser-start';
-    return 'failed';
-  }
-  if (item.state === 'cancelled') return 'cancelled';
-  return item.state && pendingStates.has(item.state) ? 'processing' : 'unknown-status';
-}
-function relevant(summary: LogSummary, scenario: DiagnosticScenario) {
-  return summary.events.filter(event => scenario === 'unknown' || event.clue === scenario ||
-    (scenario === 'transcription' && event.clue === 'microphone'));
-}
-
-function clientEvidence(events: ClientEvent[]): Evidence[] {
-  return events.slice(0, 6).map(event => ({
-    source: 'client', at: new Date(event.at).toISOString(),
-    summary: issueLabels[event.issue] + (event.count > 1 ? `（累计 ${event.count} 次）` : ''),
-  }));
-}
 function databaseEvidence(scenario: DiagnosticScenario, item: Candidate): Evidence[] {
   const output: Evidence[] = [];
   if (item.resource !== 'unknown') output.push({
@@ -60,11 +34,14 @@ function databaseEvidence(scenario: DiagnosticScenario, item: Candidate): Eviden
     source: 'database', at: (item.finishedAt ?? item.updatedAt).toISOString(),
     summary: '对应任务状态为' + (item.state ? taskStates[item.state] ?? '待核对' : '待核对'),
   });
+  if (item.errorCode && Object.hasOwn(errorMeaning, item.errorCode)) output.push({
+    source: 'database', at: (item.finishedAt ?? item.updatedAt).toISOString(), summary: errorMeaning[item.errorCode]!,
+  });
   if (item.acceptedAt) output.push({ source: 'database', at: item.acceptedAt.toISOString(), summary: '处理服务已记录接单时间' });
   return output;
 }
 
-interface Cached { summary: LogSummary; expires: number }
+interface Cached { summary: LogSummary; expires: number; registered?: RegisteredLog }
 interface CaseMaterial {
   summary: LogSummary; registered?: RegisteredLog;
 }
@@ -84,19 +61,53 @@ export class DiagnosticService {
     const now = Date.now();
     for (const [key, value] of this.summaries) if (value.expires <= now) this.summaries.delete(key);
   }
-  private remember(key: string, summary: LogSummary) {
+  private remember(key: string, summary: LogSummary, registered?: RegisteredLog) {
     this.prune();
-    while (this.summaries.size >= maxCached) this.summaries.delete(this.summaries.keys().next().value!);
-    this.summaries.set(key, { summary, expires: Date.now() + cacheMs });
+    this.summaries.delete(key);
+    let bytes = summary.byteLength;
+    for (const item of this.summaries.values()) bytes += item.summary.byteLength;
+    while (this.summaries.size >= maxCached || bytes > maxCacheBytes) {
+      const oldest = this.summaries.entries().next().value;
+      if (!oldest) break;
+      bytes -= oldest[1].summary.byteLength;
+      this.summaries.delete(oldest[0]);
+    }
+    this.summaries.set(key, { summary, registered, expires: Date.now() + cacheMs });
   }
 
-  async attach(scope: AdminScope, bytes: Buffer, signal: AbortSignal) {
-    const summary = await parseLogArchive(bytes, undefined, signal);
-    // Manual attachments can supply local symptoms only. Remove all trace
-    // values before retaining their small, bounded in-memory summary.
-    for (const event of summary.events) delete event.trace;
+  async attach(scope: AdminScope, bytes: Buffer, signal: AbortSignal, format: 'text' | 'jsonl' = 'jsonl') {
+    let summary = await parseLogArchive(bytes, undefined, signal, format);
+    let registered: RegisteredLog | undefined;
+    if (summary.identity && bytes.length >= 4 && bytes.readUInt32LE(0) === 0x04034b50 && this.appConfig.storageDriver === 'aliyun-oss') {
+      // Header values only locate possible copies. Only byte-identical, version-pinned
+      // registered archives establish account scope for subsequent evidence queries.
+      try {
+        const copies = await this.business.registeredCopies(summary.identity, bytes.length, signal);
+        for (const copy of copies) {
+          if (copy.bucket !== this.appConfig.storageAliyunOss?.bucket || copy.size !== bytes.length) continue;
+          const stream = await this.storage.read(copy.resourceId, undefined, copy.version, signal);
+          let offset = 0, equal = true;
+          try {
+            for await (const chunk of stream) {
+              signal.throwIfAborted();
+              const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              if (!data.equals(bytes.subarray(offset, offset + data.length))) { equal = false; break; }
+              offset += data.length;
+            }
+          } finally { stream.destroy(); }
+          if (equal && offset === bytes.length) {
+            summary = await parseLogArchive(bytes, copy, signal);
+            registered = copy; break;
+          }
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;
+      }
+    }
+    delete summary.identity;
     const attachmentId = randomUUID();
-    this.remember(this.cacheKey(scope, 'attachment/' + attachmentId), summary);
+    this.remember(this.cacheKey(scope, 'attachment/' + attachmentId), summary, registered);
     return { attachmentId };
   }
 
@@ -106,7 +117,9 @@ export class DiagnosticService {
     if (input.attachmentId) {
       const cached = this.summaries.get(this.cacheKey(scope, 'attachment/' + input.attachmentId));
       if (!cached) throw new DomainError(404, 'DIAGNOSTICS_ATTACHMENT_EXPIRED');
-      return { summary: cached.summary };
+      if (cached.registered) await this.recheckLog(cached.registered, signal);
+      this.remember(this.cacheKey(scope, 'attachment/' + input.attachmentId), cached.summary, cached.registered);
+      return { summary: cached.summary, registered: cached.registered };
     }
     const registered = await this.business.registeredLog(input.logId!, signal);
     if (!registered) throw new DomainError(404, 'CLIENT_LOG_NOT_FOUND');
@@ -124,121 +137,129 @@ export class DiagnosticService {
     return { summary, registered };
   }
 
-  private choiceId(scope: AdminScope, log: RegisteredLog, scenario: DiagnosticScenario, candidate: Candidate) {
-    return createHmac('sha256', this.settings.signingKey)
-      .update(JSON.stringify(['choice-v1', this.settings.environment, scope.adminId, scope.sessionId, log.logId, scenario, candidate.id])).digest('hex');
+  private async recheckLog(registered: RegisteredLog, signal: AbortSignal) {
+    const current = await this.business.registeredLog(registered.logId, signal);
+    if (!current || current.version !== registered.version || current.userId !== registered.userId ||
+        current.resourceId !== registered.resourceId || current.bucket !== registered.bucket || current.logDate !== registered.logDate)
+      throw new DomainError(404, 'CLIENT_LOG_NOT_FOUND');
   }
 
   async turn(scope: AdminScope, input: DiagnosticTurn, signal: AbortSignal): Promise<DiagnosticResult> {
-    const material = await this.material(scope, input, signal);
-    const { summary, registered } = material;
-    const plan = await this.composer.plan({
-      question: input.question.trim(), previous: input.previous ?? 'unknown', clues: summary.clues,
-    }, signal);
-    const scenario = plan.scenario;
-    const events = relevant(summary, scenario);
-    const evidence = plan.focus === 'action' ? [] : clientEvidence(events);
+    const { summary, registered } = await this.material(scope, input, signal);
+    const history = (input.history ?? []).map(pair => ({
+      question: redact(pair.question).slice(0, 1500), answer: redact(pair.answer).slice(0, 1500),
+    }));
+    const query = { question: redact(input.question).slice(0, 1500) || '[已隐藏]', history };
+    // The business templates only supplement file evidence. They never gate a chat turn.
+    const scenario = registered ? businessTopic(input.question, history.map(p => p.question), input.previous) : 'unknown';
     const sources: DiagnosticResult['sources'] = { archive: 'read', database: 'not-requested', loki: 'unscoped' };
-    let choices: DiagnosticResult['choices'] = [];
-    let selected: Candidate | undefined, selectedChoice: string | undefined;
-    let truncated = summary.truncated;
-    let finding: Finding;
-    let monitoring: LokiEvidence = { state: 'unscoped', evidence: [] };
-
-    if (plan.focus === 'action') finding = 'read-only';
-    else if (!registered || (scenario === 'unknown' && summary.clues.includes('microphone'))) finding = 'local-only';
-    else if (scenario === 'unknown') finding = 'choose-scenario';
-    else {
+    let candidates: Candidate[] = [], limited = false;
+    let groups = literalTerms(query.question);
+    const search = async () => {
+      if (!needsSearch(summary)) return;
       try {
-        const candidates = await this.business.candidates(registered.userId, summary.from, summary.to, scenario, signal);
-        sources.database = 'read';
-        truncated ||= candidates.truncated;
-        let candidatesForChoice = candidates.items;
-        // A follow-up about a different processing stage keeps the previously
-        // verified resource or asset when it can be matched in the same day.
-        if (input.choice && input.previous && input.previous !== 'unknown' && input.previous !== scenario) {
-          const previous = await this.business.candidates(registered.userId, summary.from, summary.to, input.previous, signal);
-          const previousSelection = previous.items.find(item => this.choiceId(scope, registered, input.previous!, item) === input.choice);
-          if (previousSelection && (previousSelection.resourceId || previousSelection.assetId)) {
-            candidatesForChoice = candidatesForChoice.filter(item =>
-              (previousSelection.resourceId !== null && item.resourceId === previousSelection.resourceId) ||
-              (previousSelection.assetId !== null && item.assetId === previousSelection.assetId));
-          }
-        }
-        const options = candidatesForChoice.map(candidate => ({
-          candidate, id: this.choiceId(scope, registered, scenario, candidate),
-        }));
-        const traces = new Set(events.flatMap(event => event.trace ? [event.trace] : []));
-        const correlated = options.filter(option => option.candidate.traceId && traces.has(option.candidate.traceId));
-        const explicit = input.choice ? options.find(option => option.id === input.choice) : undefined;
-        const retained = input.choice && input.previous && input.previous !== scenario &&
-          candidatesForChoice !== candidates.items && !candidates.truncated && options.length === 1 ? options[0] : undefined;
-        const exact = explicit ?? retained ?? (!input.choice && !candidates.truncated && !summary.truncated && correlated.length === 1 ? correlated[0] : undefined);
-        if (!options.length) finding = 'no-match';
-        else if (!exact) {
-          finding = 'choose-target';
-          choices = options.map(({ id, candidate }) => ({
-            id, label: timeFormat.format(candidate.at) + (candidate.bytes !== null ? ` · ${(candidate.bytes / 1024 / 1024).toFixed(2)} MB` : ''),
-          }));
-        } else {
-          selected = exact.candidate;
-          selectedChoice = exact.id;
-          finding = findingFor(scenario, selected);
-          evidence.push(...databaseEvidence(scenario, selected));
-          monitoring = await this.monitor.related(selected, signal);
-          sources.loki = monitoring.state;
-          evidence.push(...monitoring.evidence);
-        }
+        const terms = await this.composer.search(query, signal);
+        if (terms.length) groups = terms;
+      } catch { signal.throwIfAborted(); }
+    };
+    const business = async () => {
+      if (!registered || scenario === 'unknown') return;
+      try {
+        const found = await this.business.candidates(registered.userId, summary.from, summary.to, scenario, signal);
+        candidates = found.items; limited = found.truncated; sources.database = 'read';
       } catch (error) {
-        if (signal.aborted) throw new DomainError(503, 'DIAGNOSTICS_CANCELLED');
+        signal.throwIfAborted();
         if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;
         sources.database = 'unavailable';
-        finding = 'unavailable';
+      }
+    };
+    await Promise.all([search(), business()]);
+    const { facts: localFacts, traces, direct } = await readEvidence(summary, groups, new Set(candidates.flatMap(x => x.traceId ? [x.traceId] : [])), signal);
+    const facts: string[] = [];
+    const evidence: Evidence[] = [];
+    if (sources.database === 'unavailable') facts.push('测试业务库本次未能读取。');
+    if (sources.database === 'read') {
+      const explicit = candidates.filter(item => [item.id, item.taskId, item.assetId, item.resourceId]
+        .some(id => id && input.question.toLowerCase().includes(id.toLowerCase())));
+      const correlated = candidates.filter(item => item.traceId && traces.has(item.traceId));
+      const window = timeHint(input.question, summary.from);
+      const byTime = window ? (correlated.length ? correlated : candidates).filter(item =>
+        item.at.getTime() >= window[0] && item.at.getTime() < window[1]) : [];
+      const hits = explicit.length ? explicit : byTime.length ? byTime : correlated;
+      const matched = !limited && hits.length === 1 ? hits[0] : undefined;
+      if (!matched) {
+        facts.push('该账号该日测试库的相关记录有' + (limited ? '至少 ' : ' ') + candidates.length +
+          ' 条，无法把其中某条与所问事件唯一对应。');
+        for (const item of candidates.slice(0, 4)) facts.push('同账号同日候选记录，尚未与问题对应：' +
+          item.at.toISOString() + ' ' + fields({ state: item.state, errorCode: item.errorCode, bytes: item.bytes }));
+      } else {
+        if (!explicit.length && !correlated.includes(matched)) facts.push('以下记录按用户提供的时间与同账号记录匹配，缺少追踪号确认。');
+        evidence.push(...databaseEvidence(scenario, matched));
+        const details = fields({ state: matched.state, errorCode: matched.errorCode, bytes: matched.bytes });
+        if (details) facts.push('已关联的测试库记录 ' + details);
+        if (matched.logState && matched.state !== matched.logState) facts.push('任务状态与处理日志状态不同，最终状态待定。');
+        try {
+          const monitoring = await this.monitor.related(matched, signal);
+          sources.loki = monitoring.state;
+          evidence.push(...monitoring.evidence);
+        } catch { signal.throwIfAborted(); sources.loki = 'unavailable'; }
+        if (sources.loki === 'no-match') facts.push('共享 Loki 中该测试记录在查询时间窗内未匹配到日志。');
+        if (sources.loki === 'unavailable') facts.push('本次未能读取 Loki。');
+        facts.push(...evidence.slice(0, 8).map(e => e.source + ' ' + e.at + ' ' + redact(e.summary).slice(0, 1000)));
       }
     }
-
-    const eventForReport = events.find(event =>
-      !selected || (selected.traceId && event.trace === selected.traceId) ||
-      Math.abs(event.at - selected.at.getTime()) <= 5 * 60_000);
-    const report = await this.composer.report({ ...plan, finding, resource: selected?.resource ?? 'unknown',
-      clientIssue: eventForReport?.issue ?? 'none', loki: sources.loki, truncated }, signal);
-    if (registered) {
-      const current = await this.business.registeredLog(registered.logId, signal);
-      if (!current || current.version !== registered.version || current.userId !== registered.userId)
-        throw new DomainError(404, 'CLIENT_LOG_NOT_FOUND');
+    if (registered && direct.length && evidence.length === 0) {
+      // A trace can belong to any business task, independent of the feature name.
+      try {
+        const tasks = await this.business.tasksByTrace(registered.userId, summary.from, summary.to, direct.map(t => t.trace), signal);
+        sources.database = 'read';
+        const task = tasks[0];
+        for (const item of tasks) {
+          const loc = direct.find(t => t.trace === item.traceId)?.loc;
+          facts.push('测试库任务与' + loc + '的追踪号和账号一致，' + item.updatedAt.toISOString() + ' ' +
+            fields({ kind: item.kind, state: item.state, errorCode: item.errorCode }));
+        }
+        const log = task ? await this.monitor.related({ taskId: task.taskId, traceId: task.traceId, resourceId: null,
+          at: task.at, updatedAt: task.updatedAt }, signal) :
+          await this.monitor.byUserTrace(registered.userId, direct[0]!.trace, summary.from, summary.to, signal);
+        sources.loki = log.state; evidence.push(...log.evidence);
+        for (const item of log.evidence.slice(0, 4)) facts.push('Loki ' + item.at + ' ' + redact(item.summary).slice(0, 1000));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof DomainError && error.code === 'DIAGNOSTICS_DATABASE_NOT_READ_ONLY') throw error;
+        facts.push('本次未能完成服务端追踪核对。');
+      }
     }
-    const engineering = scope.role === 'superadmin' ? this.engineering(finding, scenario, events, selected, monitoring, summary, report, plan) : undefined;
-    return {
-      environment: this.settings.environment, scenario, report, choices, ...(selectedChoice && { selectedChoice }),
-      sources, evidence: evidence.sort((a, b) => a.at.localeCompare(b.at)).slice(0, 20), ...(engineering && { engineering }),
-    };
+    const answer = await this.composer.chat({ ...query, facts: [...facts, ...localFacts].slice(0, 56) }, signal);
+    if (registered) await this.recheckLog(registered, signal);
+    // Old open tabs still understand the previous response envelope during rollout.
+    return { environment: this.settings.environment, answer, scenario, evidence, sources, choices: [],
+      report: { title: '日志回答', explanation: answer, customerReply: answer, nextStep: '', confidence: 'partial' } };
   }
+}
 
-  private engineering(finding: Finding, scenario: DiagnosticScenario, events: ClientEvent[], selected: Candidate | undefined,
-    monitoring: LokiEvidence, summary: LogSummary, report: DiagnosticReport, plan: Plan) {
-    const details = [`已读 ${summary.parts} 个日志分段、${summary.count} 条记录`];
-    if (summary.truncated) details.push('客户端线索数量超过保留上限，未用于自动确认目标。');
-    for (const event of events.slice(0, 4)) details.push(`part-${event.part}.jsonl 第 ${event.line} 行 · ${new Date(event.at).toISOString()}` + (event.code ? ` · ${event.code}` : ''));
-    const codeLocations: string[] = [];
-    if (selected) {
-      if (selected.taskId) details.push('任务 ID ' + selected.taskId);
-      if (selected.assetId) details.push('资产 ID ' + selected.assetId);
-      if (selected.resourceId) details.push('原文件 ID ' + selected.resourceId);
-      if (selected.traceId) details.push('业务 traceId ' + selected.traceId);
-      if (selected.state) details.push('数据库状态 ' + (taskStates[selected.state] ? selected.state : stateLabels[selected.state] ? selected.state : 'unknown'));
-      const code = safeCode(selected.errorCode);
-      if (code) details.push('数据库错误码 ' + code);
-      if (selected.acceptedAt) details.push('接单时间 ' + selected.acceptedAt.toISOString());
-      if (selected.finishedAt) details.push('结束时间 ' + selected.finishedAt.toISOString());
-      if (finding === 'failed-compute-wait') codeLocations.push('src/modules/funasr/jobs.ts · FUNASR_COMPUTE_TIMEOUT');
-      if (finding === 'failed-parser-queue' || finding === 'failed-parser-start') codeLocations.push('src/lib/document-parser-machine/index.ts');
-      if (scenario === 'transcription') codeLocations.push('src/modules/funasr/transcription-log.ts');
-      if (scenario === 'document') codeLocations.push('src/modules/content-assets/file-extraction.ts');
-    }
-    if (monitoring.state === 'no-match') details.push('Loki 在受限查询范围内无已归属的记录。');
-    if (monitoring.state === 'unavailable') details.push('Loki 查询暂不可用。');
-    if (codeLocations.length) details.push('代码位置对应当前服务实现，历史客户端或服务版本仍需核实。');
-    if (plan.focus === 'cause' || plan.focus === 'advice') details.push(report.nextStep);
-    return { details, codeLocations };
+function businessTopic(question: string, history: string[], previous?: DiagnosticScenario): DiagnosticScenario {
+  function identify(text: string): DiagnosticScenario {
+    if (/转写|转录|转文字|语音识别|录音.*字|音频.*文字|funasr|transcri/i.test(text)) return 'transcription';
+    if (/上传|保存文件|传完|传上|upload/i.test(text)) return 'upload';
+    if (/文档|解析|预览|打不开文件|pdf|document/i.test(text)) return 'document';
+    return 'unknown';
   }
+  const current = identify(question);
+  if (current !== 'unknown') return current;
+  if (/^(?:\d{1,2}[:：点时]|上午|下午|晚上|那|后来|然后|它|这[次条个]|为什么|原因|几点|最后|成功了|失败了|重试|还要|需要)/.test(question))
+    return history.toReversed().map(identify).find(topic => topic !== 'unknown') ?? previous ?? 'unknown';
+  return 'unknown';
+}
+
+function timeHint(question: string, midnight: number): [number, number] | undefined {
+  const hint = /(?:(上午|下午|晚上|中午|凌晨)\s*)?(\d{1,2})\s*(?:[:：](\d{2})|[点时](半|\d{1,2}分?)?)/.exec(question);
+  if (!hint) return;
+  let hour = Number(hint[2]);
+  const minute = hint[4] === '半' ? 30 : Number.parseInt(hint[3] ?? hint[4] ?? '0', 10);
+  if (hour > 23 || minute > 59) return;
+  if (['下午','晚上','中午'].includes(hint[1] ?? '') && hour < 12) hour += 12;
+  const from = midnight + (hour * 60 + minute) * 60_000;
+  const margin = /大概|大约|左右|前后/.test(question) ? 15 * 60_000 : 0;
+  return [from - margin, from + (hint[3] || hint[4] ? 60_000 : 3_600_000) + margin];
 }

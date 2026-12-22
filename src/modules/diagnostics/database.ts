@@ -4,7 +4,7 @@ import type { AppConfig } from '../../config/config.js';
 import type { DiagnosticScenario } from '../../contracts/diagnostics.js';
 import { readerRole, type DiagnosticSettings } from './config.js';
 import type { ResourceState } from './remote.js';
-import { tracePattern } from './archive.js';
+import { tracePattern, type LogIdentity } from './archive.js';
 
 export interface RegisteredLog {
   logId: string; userId: string; logDate: string; resourceId: string;
@@ -23,7 +23,10 @@ interface CandidateRow {
   traceId: string | null; resourceReady: boolean; linked: boolean;
   bytes: string | number | null; acceptedAt: Date | null; finishedAt: Date | null; logState: string | null;
 }
+export interface TaskFact { taskId: string; traceId: string; kind: string; state: string; errorCode: string | null; at: Date; updatedAt: Date }
 export interface BusinessReader {
+  registeredCopies(hint: LogIdentity, size: number, signal: AbortSignal): Promise<RegisteredLog[]>;
+  tasksByTrace(userId: string, from: number, to: number, traces: string[], signal: AbortSignal): Promise<TaskFact[]>;
   registeredLog(logId: string, signal: AbortSignal): Promise<RegisteredLog | undefined>;
   candidates(userId: string, from: number, to: number, scenario: Exclude<DiagnosticScenario, 'unknown'>, signal: AbortSignal):
     Promise<{ items: Candidate[]; truncated: boolean }>;
@@ -152,6 +155,31 @@ export class PostgresBusinessReader implements BusinessReader {
           storage_bucket AS bucket,object_version AS version,size_bytes AS size
         FROM public.client_logs WHERE log_id=$1 AND expires_at>now()`, [logId]);
       return record ? { ...record, size: Number(record.size) } : undefined;
+    });
+  }
+
+  registeredCopies(hint: LogIdentity, size: number, signal: AbortSignal) {
+    return this.read(signal, async client => {
+      const { rows } = await client.query<Omit<RegisteredLog, 'size'> & { size: string }>(`
+        SELECT log_id AS "logId", user_id AS "userId", log_date::text AS "logDate", resource_id AS "resourceId",
+          storage_bucket AS bucket, object_version AS version, size_bytes AS size
+        FROM public.client_logs WHERE user_id=$1 AND log_date=$2 AND size_bytes=$3 AND expires_at>now()
+        ORDER BY log_id DESC LIMIT 2`, [hint.userId, hint.logDate, size]);
+      return rows.map(row => ({ ...row, size: Number(row.size) }));
+    });
+  }
+
+  tasksByTrace(userId: string, from: number, to: number, traces: string[], signal: AbortSignal) {
+    if (!traces.length || traces.length > 6 || traces.some(t => !tracePattern.test(t)) ||
+        !Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 48 * 60 * 60_000)
+      throw new DomainError(400, 'DIAGNOSTICS_RANGE_INVALID');
+    return this.read(signal, async client => {
+      const { rows } = await client.query<TaskFact>(`
+        SELECT id AS "taskId", trace_id AS "traceId", kind, state, error_code AS "errorCode",
+          created_at AS at, updated_at AS "updatedAt" FROM public.tasks
+        WHERE user_id=$1 AND created_at>=$2 AND created_at<$3 AND trace_id=ANY($4::text[])
+        ORDER BY created_at DESC,id DESC LIMIT 6`, [userId, new Date(from), new Date(to), traces]);
+      return rows;
     });
   }
 

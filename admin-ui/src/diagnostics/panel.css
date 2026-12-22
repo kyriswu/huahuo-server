@@ -6,37 +6,18 @@
 }
 .diagnostics-panel[hidden] { display: none; }
 .diagnostics-header, .diagnostics-material { display: flex; align-items: center; gap: var(--space-1); padding: 12px var(--space-3); border-bottom: 1px solid var(--divider); }
-.diagnostics-heading { display: flex; align-items: center; gap: var(--space-1); flex: 1; min-width: 0; flex-wrap: wrap; }
-.diagnostics-heading h2 { margin: 0; font-size: 17px; font-weight: 600; }
-.diagnostics-environment { font-size: var(--font-caption); color: var(--text-secondary); background: var(--neutral-soft); border-radius: 6px; padding: 2px 6px; }
-.diagnostics-material { font-size: 13px; background: var(--table-head); color: var(--text-secondary); padding-block: 8px; }
-.diagnostics-material span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.diagnostics-note { padding: 8px var(--space-3) 0; font-size: 12px; color: var(--text-secondary); }
-.diagnostics-history { flex: 1; min-height: 0; overflow: hidden; }
-.diagnostics-history .ant-bubble-list-scroll-content { padding-inline: var(--space-3); }
+.diagnostics-header { justify-content: space-between; }
+.diagnostics-header h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.diagnostics-material { font-size: 13px; color: var(--text-secondary); padding-block: 8px; }
+.diagnostics-material span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.diagnostics-history { flex: 1; min-height: 0; overflow: hidden; overflow-wrap: anywhere; }
+.diagnostics-history .ant-bubble-list-scroll-content { padding: var(--space-3); }
 .diagnostics-history .ant-bubble-list-scroll-box { overscroll-behavior: contain; }
-.diagnostics-welcome { padding: var(--space-4); display: grid; gap: var(--space-2); }
-.diagnostics-welcome h3 { font-weight: 600; font-size: 16px; }
-.diagnostics-welcome p { color: var(--text-secondary); }
-.diagnostics-start, .diagnostics-suggestions { display: flex; gap: var(--space-1); flex-wrap: wrap; }
+.diagnostics-welcome { display: grid; place-items: center; height: 100%; color: var(--text-secondary); }
 .diagnostics-composer { padding: var(--space-2) var(--space-3); border-top: 1px solid var(--divider); display: grid; gap: var(--space-1); }
 .diagnostics-composer .ant-sender { box-shadow: none; }
-.diagnostics-finding { overflow-wrap: anywhere; color: var(--text); font-size: 14px; line-height: 1.65; }
-.diagnostics-finding h3 { margin: 8px 0 4px; font-size: 16px; font-weight: 600; }
-.diagnostics-confidence { display: inline-flex; padding: 2px 8px; border-radius: 6px; font-size: var(--font-caption); background: var(--warning-soft); color: var(--warning-ink); }
-.diagnostics-confirmed { background: var(--success-soft); color: var(--success-ink); }
-.diagnostics-reply { margin-top: 12px; padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--table-head); }
-.diagnostics-reply-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text-secondary); }
-.diagnostics-copy { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
-.diagnostics-copy button { color: var(--primary); }
-.diagnostics-next { margin-top: 8px; color: var(--text-secondary); font-size: 13px; }
-.diagnostics-choice { display: grid; gap: 6px; margin-top: 10px; }
-.diagnostics-details { margin-top: 12px; border-top: 1px solid var(--divider); padding-top: 8px; font-size: 13px; }
-.diagnostics-details summary { cursor: pointer; color: var(--primary); font-weight: 500; }
-.diagnostics-details ul { margin-top: 8px; padding: 0; list-style: none; }
-.diagnostics-details li { padding: 4px 0; display: grid; gap: 2px; }
-.diagnostics-details time, .diagnostics-sources { color: var(--text-secondary); font-size: 12px; }
-.diagnostics-technical { font-family: var(--font-data); font-size: 12px; }
+.diagnostics-composer [role="alert"], .diagnostics-composer [role="status"] { font-size: 13px; color: var(--text-secondary); }
+.diagnostics-panel.is-dragging { outline: 2px dashed var(--primary); outline-offset: -4px; }
 @media (max-width: 640px) {
   .diagnostics-panel { inset: 0; height: 100dvh; width: 100vw; border: none; border-radius: 0; }
   .diagnostics-header { padding-top: max(12px, env(safe-area-inset-top)); }

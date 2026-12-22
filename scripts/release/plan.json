@@ -1,22 +1,24 @@
 {
   "version": 1,
-  "id": "20261222-graph-titles-android-bridge",
-  "baseRevision": "3df24450bd53928f9de6343b35ca9558eb258beb",
+  "id": "20261222-log-chat",
+  "baseRevision": "6fd2ce000b01f54fd28f58e4c5dac813466cfac6",
   "services": [
-    "h5"
+    "admin"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "仅更新 H5 图谱展示、刷新和桥接回调。"
+      "reason": "查询已存在的客户端日志、资源和任务字段，沿用测试专用只读角色。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": []
+    "reviewedFiles": [
+      "src/modules/diagnostics/config.ts"
+    ]
   },
   "dependencies": [],
   "backfill": {
@@ -31,9 +33,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "知识图谱支持主标题显隐、后台手动刷新，公共桥接支持旧 Android WebView 主页面接收回复。",
-    "steps": "从测试环境 3df24450 成功发布回执 50991202065 开始，通过 CI 后滚动 H5，核验图谱 HTML、模块与健康状态。",
-    "recovery": "若异常先核对实际 H5 镜像、成功回执和公网资源，必要时按原发布流程提交前端修复。"
+    "impact": "更新管理后台对话框和诊断查询。API、Worker、Scheduler 和 H5 没有调用这些入口。",
+    "steps": "先发布兼容旧接口的 Harness 诊断进程，再滚动测试 Admin，核对签名对话、数据库只读校验和 Loki 查询。",
+    "recovery": "保留上一版 Admin 和 Harness 镜像，可独立回滚 Admin。"
   },
-  "smoke": "health"
+  "smoke": "authenticated"
 }

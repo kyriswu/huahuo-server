@@ -334,9 +334,8 @@ export function AdminConsole({ admin, csrfToken, onLogout, loggingOut, error, on
         {!diagnostic?.open && <Button ref={launcher} type="primary" className="diagnostics-launcher"
           onClick={() => openDiagnostics()} icon={<Icon name="logs" />} aria-expanded={false}>排障助手</Button>}
         {diagnostic && <Suspense fallback={<div className="diagnostics-launcher" role="status">正在打开排障助手…</div>}>
-          <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log} environment={diagnostics.environment}
+          <DiagnosticsPanel key={diagnostic.revision} initialLog={diagnostic.log}
             csrfToken={csrfToken} open={diagnostic.open} onClose={closeDiagnostics}
-            onChooseLog={() => { window.location.hash = 'client-logs'; closeDiagnostics(); }}
             onSessionExpired={onSessionExpired} />
         </Suspense>}
       </>}

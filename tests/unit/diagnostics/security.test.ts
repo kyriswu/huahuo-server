@@ -9,7 +9,7 @@ import { DiagnosticService } from '../../../src/modules/diagnostics/service.js';
 import { registerDiagnosticRoutes } from '../../../src/modules/diagnostics/routes.js';
 import type { BusinessReader, Candidate, RegisteredLog } from '../../../src/modules/diagnostics/database.js';
 import { LokiReader } from '../../../src/modules/diagnostics/loki.js';
-import type { DiagnosticComposer, Finding } from '../../../src/modules/diagnostics/remote.js';
+import type { DiagnosticComposer, ChatInput } from '../../../src/modules/diagnostics/remote.js';
 import { firstUser, secondUser, testDate, zip, logText } from '../../support/diagnostic-archive.js';
 
 const logId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -22,7 +22,6 @@ const appConfig = { role:'admin',appEnv:'test',databaseUrl:'postgresql://runtime
   storageDriver:'aliyun-oss',storageAliyunOss:{bucket:'fixture'} } as AppConfig;
 const scope: AdminScope = { adminId: firstUser, sessionId: logId, username:'fixture-agent', role:'operator', canReadClientLogs:true };
 
-const result = { confidence:'confirmed' as const,title:'已核对',explanation:'已读取',customerReply:'示例',nextStep:'核对' };
 function candidate(extra: Partial<Candidate> = {}): Candidate {
   return {id:resourceId,taskId:null,assetId:null,resourceId,at:new Date(testDate+'T02:00:00Z'),
     updatedAt:new Date(testDate+'T02:00:01Z'),state:'ready',errorCode:null,traceId:null,resource:'linked-ready',
@@ -35,13 +34,14 @@ function fixture() {
   const candidates = vi.fn<BusinessReader['candidates']>(async () => ({items:[candidate()],truncated:false}));
   const read = vi.fn(async () => Readable.from([file]));
   const monitor = { related:vi.fn(async () => ({state:'no-match' as const,evidence:[]})) };
-  const findings: Finding[]=[];
-  const composer: DiagnosticComposer = {
-    plan:async input=>({scenario:input.previous==='unknown'?'upload':input.previous,focus:input.question==='重试'?'action':'status'}),
-    report:async input=>{findings.push(input.finding);return result},
-  };
-  const service = new DiagnosticService(settings,appConfig,{registeredLog,candidates},{read},composer,monitor);
-  return {service,registeredLog,candidates,read,findings,monitor,file};
+  const registeredCopies = vi.fn<BusinessReader['registeredCopies']>(async () => []);
+  const tasksByTrace = vi.fn<BusinessReader['tasksByTrace']>(async () => []);
+  const byUserTrace = vi.fn(async () => ({state:'no-match' as const,evidence:[]}));
+  const chat = vi.fn<(input: ChatInput) => Promise<string>>().mockResolvedValue('日志里有三次上传超时，具体原因不清楚。');
+  const composer: DiagnosticComposer = { search: async () => [], chat };
+  const service = new DiagnosticService(settings,appConfig,{registeredLog,registeredCopies,tasksByTrace,candidates},
+    {read},composer,{...monitor,byUserTrace});
+  return {service,registeredLog,registeredCopies,tasksByTrace,candidates,read,chat,monitor,byUserTrace,file,log};
 }
 
 describe('diagnostic authorization and isolation', () => {
@@ -54,40 +54,52 @@ describe('diagnostic authorization and isolation', () => {
     expect(()=>diagnosticSettings({...appConfig,appEnv:'production'},env)).toThrow(/ENVIRONMENT_DISABLED/);
   });
 
-  it('requires explicit target confirmation without a trusted correlation and scopes choice to session/log', async () => {
-    const {service,candidates,findings,read,monitor} = fixture();
-    const signal=AbortSignal.timeout(3000);
+  it('answers any question for either authorized role without candidate menus or a role-specific report', async () => {
+    const {service,candidates,read,monitor,chat,tasksByTrace} = fixture();
+    const signal=AbortSignal.timeout(5000);
     const first = await service.turn(scope,{logId,question:'上传成功了吗'},signal);
-    expect(findings.at(-1)).toBe('choose-target');
-    expect(first.engineering).toBeUndefined();
+    expect(first.choices).toEqual([]); expect(first.engineering).toBeUndefined();
+    expect(chat.mock.calls[0]![0].facts.join(' ')).toContain('无法把其中某条');
     expect(candidates.mock.calls[0]?.[0]).toBe(firstUser);
     expect(read).toHaveBeenCalledWith(resourceId,undefined,'oss-version:fixture',signal);
-    const id=first.choices[0]!.id;
-    const other=await service.turn({...scope,sessionId:secondUser},{logId,question:'核对',previous:'upload',choice:id},signal);
-    expect(other.selectedChoice).toBeUndefined();
     expect(monitor.related).not.toHaveBeenCalled();
-    const confirmed=await service.turn(scope,{logId,question:'核对',previous:'upload',choice:id},signal);
-    expect(findings.at(-1)).toBe('upload-ready');
-    expect(confirmed.selectedChoice).toBe(id);
-    expect(monitor.related).toHaveBeenCalledTimes(1);
-    expect(confirmed.engineering).toBeUndefined();
-    const action=await service.turn(scope,{logId,question:'重试',previous:'upload',choice:id},signal);
-    expect(findings.at(-1)).toBe('read-only');
-    expect(action.sources.database).toBe('not-requested');
-    expect(monitor.related).toHaveBeenCalledTimes(1);
+    const next = await service.turn({...scope,role:'superadmin'}, {logId,question:'蓝牙重连了吗',
+      history:[{question:'上传成功了吗',answer:first.answer}]},signal);
+    expect(next.answer).toBe(first.answer); expect(next.engineering).toBeUndefined();
+    expect(chat.mock.lastCall?.[0].question).toBe('蓝牙重连了吗');
+    expect(chat.mock.lastCall?.[0].history).toHaveLength(1);
+    expect(tasksByTrace).toHaveBeenCalledWith(firstUser,expect.any(Number),expect.any(Number),['trace-fixture-upload'],signal);
+    expect(JSON.stringify(chat.mock.calls)).not.toMatch(/trace-fixture-upload|138\*\*\*\*1234|11111111-1111/);
   });
 
-  it('does not use a manually attached userId or trace to query any database or Loki',async ()=>{
-    const {service,candidates,registeredLog,monitor,file,findings}=fixture();
-    const signal=AbortSignal.timeout(3000);
-    const attached=await service.attach(scope,file,signal);
-    const response=await service.turn(scope,{attachmentId:attached.attachmentId,question:'上传成功了吗'},signal);
-    expect(response.sources.database).toBe('not-requested');
-    expect(findings.at(-1)).toBe('local-only');
-    expect(candidates).not.toHaveBeenCalled();
-    expect(registeredLog).not.toHaveBeenCalled();
-    expect(monitor.related).not.toHaveBeenCalled();
-    await expect(service.turn({...scope,sessionId:secondUser},{attachmentId:attached.attachmentId,question:'查询'},signal)).rejects.toMatchObject({statusCode:404});
+  it('automatically follows a registered trace into DB and Loki, and can narrow records by a supplied time', async () => {
+    const {service,candidates,monitor,chat}=fixture();
+    candidates.mockResolvedValueOnce({items:[candidate({traceId:'trace-fixture-upload'})],truncated:false});
+    await service.turn(scope,{logId,question:'文件上传成功了吗'},AbortSignal.timeout(4000));
+    expect(monitor.related).toHaveBeenCalledTimes(1);
+    expect(chat.mock.lastCall?.[0].facts.join(' ')).toContain('已核对原文件');
+    candidates.mockResolvedValueOnce({items:[candidate(),candidate({at:new Date(testDate+'T06:00:00Z')})],truncated:false});
+    await service.turn(scope,{logId,question:'上午10:00上传的那条呢'},AbortSignal.timeout(4000));
+    expect(monitor.related).toHaveBeenCalledTimes(2);
+    expect(chat.mock.lastCall?.[0].facts.join(' ')).toContain('缺少追踪号确认');
+  });
+
+  it('a local attachment only gains account scope after a byte-identical comparison with registered OSS',async ()=>{
+    const {service,candidates,registeredCopies,registeredLog,tasksByTrace,monitor,byUserTrace,read,file,log}=fixture();
+    const signal=AbortSignal.timeout(4000);
+    registeredCopies.mockResolvedValue([log]);
+    const other = Buffer.from(file); other[50] = other[50]! ^ 1;
+    read.mockResolvedValueOnce(Readable.from([other]));
+    const unverified=await service.attach(scope,file,signal);
+    await service.turn(scope,{...unverified,question:'上传成功了吗'},signal);
+    expect(candidates).not.toHaveBeenCalled();expect(registeredLog).not.toHaveBeenCalled();
+    expect(tasksByTrace).not.toHaveBeenCalled();expect(monitor.related).not.toHaveBeenCalled();expect(byUserTrace).not.toHaveBeenCalled();
+    await expect(service.turn({...scope,sessionId:secondUser},{...unverified,question:'查询'},signal)).rejects.toMatchObject({statusCode:404});
+    const verified=await service.attach(scope,file,signal);
+    await service.turn(scope,{...verified,question:'上传成功了吗'},signal);
+    expect(candidates).toHaveBeenCalledTimes(1);expect(registeredLog).toHaveBeenCalledTimes(2);
+    registeredLog.mockResolvedValueOnce(undefined);
+    await expect(service.turn(scope,{...verified,question:'后来呢'},signal)).rejects.toMatchObject({statusCode:404});
   });
 
   it('rejects revoked/anonymous access and missing CSRF before reading archive or exposing results',async ()=>{
@@ -119,6 +131,21 @@ describe('diagnostic authorization and isolation', () => {
       authorized=true; revokeAfterFirst=true;
       expect((await request({authorization:'fixture','x-csrf-token':'ok'})).statusCode).toBe(403);
     } finally { await app.close(); }
+  });
+
+  it('can follow a non-task trace across test services and verifies the account in every returned line',async ()=>{
+    const now=Date.now(), trace='trace-login-fixture';
+    const stream=(userId:string,env:string)=>({stream:{env,service:'identity',role:'api'},
+      values:[[String(BigInt(now)*1_000_000n),JSON.stringify({userId,traceId:trace,env,service:'identity',role:'api',
+        event:'login.step.finished',statusCode:200,msg:'private body'})]]});
+    const fetcher=vi.fn(async()=>Response.json({status:'success',data:{resultType:'streams',result:[
+      stream(firstUser,'test'),stream(secondUser,'test'),stream(firstUser,'prod') ]}}));
+    const reader=new LokiReader(settings,fetcher as unknown as typeof fetch);
+    const result=await reader.byUserTrace(firstUser,trace,now-10000,now+1000,AbortSignal.timeout(2000));
+    expect(result.evidence).toHaveLength(1);expect(result.evidence[0]!.summary).toContain('statusCode=200');
+    expect(JSON.stringify(result)).not.toContain('private body');
+    const [url]=fetcher.mock.calls[0] as unknown as [URL,RequestInit];
+    expect(url.searchParams.get('query')).toContain('userId="'+firstUser+'"');
   });
 
   it('queries only the DB-owned task ID and test environment in Loki, rechecking returned stream and log identity',async ()=>{
