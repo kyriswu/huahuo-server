@@ -127,8 +127,9 @@ export function mapDouyin(data: unknown, id: string) {
   access(object(item.status));
   if (item.aweme_id !== id) throw new LinkError('LINK_ACCESS_UNKNOWN');
   const desc = string(item.desc), title = string(item.item_title) || desc || '抖音作品';
-  if (item.aweme_type === 68) return {title, nodes:gallery(desc,list(item.images).map(douyinGalleryImage))};
-  if (item.aweme_type !== 0) throw new LinkError('LINK_ACCESS_UNKNOWN');
+  // Galleries may also carry playback metadata. Preserve the full gallery in order.
+  const images = list(item.images).map(douyinGalleryImage);
+  if (images.length && images.every(Boolean)) return {title, nodes:gallery(desc,images)};
   const allowDownload = object(item.video_control).allow_download;
   const video = object(item.video);
   const playback = object(video.play_addr_h264);
@@ -144,6 +145,7 @@ export function mapDouyin(data: unknown, id: string) {
     .sort((a,b) => sizeRank(a.data_size) - sizeRank(b.data_size));
   const addresses = [...(compact ? [compact.address] : []), playback, download, ...alternates];
   const sources = mediaSources(addresses.map(address => ({urls:list(address.url_list), hash:string(address.file_hash)})));
+  if (images.length && !sources.url) throw new LinkError('LINK_ACCESS_UNKNOWN');
   return {title, nodes:[{kind:'media',format:'video',id,...sources} satisfies LinkNode]};
 }
 export async function mapNote(data: unknown, id: string, loadVideo: () => Promise<unknown>) {

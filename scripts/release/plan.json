@@ -1,24 +1,22 @@
 {
   "version": 1,
-  "id": "20261222-diagnostics-find-registered-log",
-  "baseRevision": "77780e0f2a897270743b9c6193db3ec05f26a4ee",
+  "id": "20261222-douyin-content-detection",
+  "baseRevision": "1ee4a3e65971c5be141ad8fa23e39164fe33488a",
   "services": [
-    "admin"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "在测试专用只读账号已授权的 client_logs 字段中，按附件可见日期和标识匹配登记日志，无迁移或业务写入。"
+      "reason": "只改变抖音作品解析分流，沿用现有资产与转写任务存储，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/modules/diagnostics/config.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -33,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "测试 Admin 自动从截图或本地日志头提供的线索读取唯一匹配的登记日志，诊断入口可贴边拖动并记住位置，沿用既有对话和只读工具。服务端私有源码快照更新至已验收的测试提交。",
-    "steps": "先发布兼容旧图像请求且支持可选线索的 Harness 诊断进程，再单独滚动 Admin。验证只传截图自动找到原始日志、同账号只读调查以及桌面和移动端入口拖动。",
-    "recovery": "可独立回滚 Admin；旧图像请求继续支持，当前对话和已选附件保留。"
+    "impact": "Worker 的 JustOneAPI 与 TikHub 共用抖音作品解析。先校验权限及作品 ID，优先完整图集，否则尝试视频。接口、队列载荷及配置保持兼容。",
+    "steps": "仅滚动 Worker，核对就绪状态、镜像及现有任务处理。",
+    "recovery": "若解析异常，核对失败任务及服务日志，基于实际成功版本提交修复并重新发布 Worker。"
   },
   "smoke": "authenticated"
 }
