@@ -293,9 +293,9 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const memoryWorker=process.env.TEST_MILVUS_ADDRESS?undefined:
    vi.spyOn(ContentAssetIndexJobs.prototype,'execute').mockImplementation(attempt=>execute.call(jobs,attempt));
   try{
-   const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+   const {scope,contentAsset}=await create('# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta'), id=contentAsset.contentAssetId;
    const oldBuild=await latest(id);
-   const body='anchoralpha\n\nnewgamma';
+   const body='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
    const saved=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
    const current=await latest(id);
    const queue=publisher.queues.get('indexing')!;
@@ -329,7 +329,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await assertAssetConsistency(id,scope.userId,body,saved.parts.raw!.partRevisionId);
    const found=(await queries.query(scope,{query:'newgamma',mode:'keyword',documentKey:id})).results;
    expect(found.length).toBeGreaterThan(0);
-   expect(found[0]).toMatchObject({partRevisionId:saved.parts.raw!.partRevisionId,content:'newgamma'});
+   expect(found[0]).toMatchObject({partRevisionId:saved.parts.raw!.partRevisionId,content:'# Edit\nnewgamma'});
    const {sourceStart,sourceEnd,content}=found[0]!;
    expect([typeof sourceStart,typeof sourceEnd]).toEqual(['number','number']);
    expect(body.slice(Number(sourceStart),Number(sourceEnd))).toBe(content);
@@ -937,7 +937,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await assertAssetConsistency(id,scope.userId,body,prior.source_revision);
  });
  it('RAG ownership: restoration keeps a live retry and rebuilds points removed by cleanup',async()=>{
-  const body='retainalpha\n\nrestorebeta\n\nrestoregamma';
+  const body='# A\nretainalpha\n\n# B\nrestorebeta\n\n# C\nrestoregamma';
   const {scope,contentAsset}=await create(body),id=contentAsset.contentAssetId;
   const retry=await latest(id),attempt=await claimTask(retry.task_id);
   const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>{
@@ -980,7 +980,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await queries.query(scope,{query:'candidate release',documentKey:id,mode:'keyword'})).results).toEqual([]);
  });
  it.each(['pending','ready'] as const)('RAG plan: checks the persisted model input of %s chunks on retry',async status=>{
-  const {scope,contentAsset}=await create('modeldelta\n\nmodelbeta\n\nmodelgamma'),id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# A\nmodeldelta\n\n# B\nmodelbeta\n\n# C\nmodelgamma'),id=contentAsset.contentAssetId;
   const build=await latest(id),attempt=await claimTask(build.task_id),index=mockKnowledgeIndex();
   const failing=new ContentAssetIndexJobs(wp,workerConfig,{...deps,index:()=>index,embedding:snapshot=>{
    const adapter=kbEmbedding(config,snapshot);
@@ -1003,18 +1003,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   expect((await queries.query(scope,{query:'modeldelta',documentKey:id,mode:'keyword'})).results).toEqual([]);
  });
  it('RAG plan: re-embeds a reusable point when its stored input evidence has drifted',async()=>{
-  const {scope,contentAsset}=await create('phaseanchor\n\nphaseold'),id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# Anchor\nphaseanchor\n\n# Edit\nphaseold'),id=contentAsset.contentAssetId;
   const prior=await runContentAsset(id);
   const {rows:[anchor]}=await root.query<{point_id:string}>(`UPDATE kb_content_asset_hybrid_chunks SET input_hash=$2
    WHERE build_id=$1 AND ordinal=0 RETURNING point_id`,[prior.id,createHash('sha256').update('wrong context').digest('hex')]);
   const oldPoints=await readAssetPoints(id,scope.userId);
   expect(oldPoints.map(point=>point.pointId)).toContain(anchor?.point_id);
-  const body='phaseanchor\n\nphasenew';
+  const body='# Anchor\nphaseanchor\n\n# Edit\nphasenew';
   const updated=await assets.updateContentAsset(scope,id,{parts:{raw:body}},contentAsset.etag,randomUUID());
   const embed=vi.fn((texts:string[])=>kbEmbedding(config,prior.snapshot).embed(texts));
   const worker=new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),embed})});
   await runContentAsset(id,worker);
-  expect(embed.mock.calls.flatMap(([texts])=>texts.map(text=>text.trim())).sort()).toEqual(['phaseanchor','phasenew']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts.map(text=>text.trim())).sort()).toEqual(['# Anchor\nphaseanchor','# Edit\nphasenew']);
   expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toContain(anchor?.point_id);
   await assertAssetConsistency(id,scope.userId,body,updated.parts.raw!.partRevisionId);
  });
@@ -1093,7 +1093,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   }finally{await Promise.all([reader.close(),text.close()]);}
  });
  it('RAG diff re-embeds an undone paragraph when the previous physical delete lost its acknowledgement',async()=>{
-  const original='anchoralpha\n\nobsoletebeta', edited='anchoralpha\n\nnewgamma';
+  const original='# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta', edited='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
   const {scope,contentAsset}=await create(original), id=contentAsset.contentAssetId;
   const prior=await runContentAsset(id);
   const originalPoints=await readAssetPoints(id,scope.userId);
@@ -1117,18 +1117,18 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const undone=await assets.updateContentAsset(scope,id,{parts:{raw:original}},saved.etag,randomUUID());
   const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts));
   await runContentAsset(id,new ContentAssetIndexJobs(wp,workerConfig,{...deps,embedding:snapshot=>({...kbEmbedding(config,snapshot),model:snapshot.embedding!.model,dimensions:1024,embed})}));
-  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['obsoletebeta']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['# Edit\nobsoletebeta']);
   await assertAssetConsistency(id,scope.userId,original,undone.parts.raw!.partRevisionId);
   const retry=await claimTask(next.task_id);
   await expect(jobs.execute(retry)).rejects.toMatchObject({code:'KB_SOURCE_SUPERSEDED'});
   expect(await engine.fail(retry,'KB_SOURCE_SUPERSEDED',false)).toBe(true);
  },30_000);
  it('RAG diff preserves ready points of the current retry when a clear-body cleanup arrives late',async()=>{
-  const {scope,contentAsset}=await create('anchoralpha\n\nobsoletebeta'), id=contentAsset.contentAssetId;
+  const {scope,contentAsset}=await create('# Anchor\nanchoralpha\n\n# Edit\nobsoletebeta'), id=contentAsset.contentAssetId;
   const first=await runContentAsset(id);
   const oldRows=(await root.query<{point_id:string}>('SELECT point_id FROM kb_content_asset_hybrid_chunks WHERE build_id=$1 ORDER BY ordinal',[first.id])).rows;
   const blank=await assets.updateContentAsset(scope,id,{parts:{raw:''}},contentAsset.etag,randomUUID());
-  const edited='anchoralpha\n\nnewgamma';
+  const edited='# Anchor\nanchoralpha\n\n# Edit\nnewgamma';
   const saved=await assets.updateContentAsset(scope,id,{parts:{raw:edited}},blank.etag,randomUUID());
   const next=await latest(id), attempt=await claimTask(next.task_id);
   const embed=vi.fn(async(texts:string[])=>kbEmbedding(config,next.snapshot).embed(texts))
@@ -1142,12 +1142,12 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   await runAssetCleanup(scope.userId);
   expect((await readAssetPoints(id,scope.userId)).map(point=>point.pointId)).toEqual([oldRows[0]!.point_id]);
   await runBuild(next,indexer);
-  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['newgamma','newgamma']);
+  expect(embed.mock.calls.flatMap(([texts])=>texts)).toEqual(['# Edit\nnewgamma','# Edit\nnewgamma']);
   await assertAssetConsistency(id,scope.userId,edited,saved.parts.raw!.partRevisionId);
-  const final=await assets.updateContentAsset(scope,id,{parts:{raw:'newgamma'}},saved.etag,randomUUID());
+  const final=await assets.updateContentAsset(scope,id,{parts:{raw:'# Edit\nnewgamma'}},saved.etag,randomUUID());
   await runContentAsset(id,indexer);
   expect(embed).toHaveBeenCalledTimes(2);
-  await assertAssetConsistency(id,scope.userId,'newgamma',final.parts.raw!.partRevisionId);
+  await assertAssetConsistency(id,scope.userId,'# Edit\nnewgamma',final.parts.raw!.partRevisionId);
  },30_000);
  it('RAG diff indexes and quotes the body under a long Markdown heading',async()=>{
   const heading='标题'.repeat(1500), sentence='海棠计划每周四提交。';
@@ -2079,7 +2079,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const settings = { ...config, rag: { ...config.rag, embeddingBatchSize: 1, indexingConcurrency: 1, embeddingMaxRetries: 0 } };
   const service = new ContentAssetService(pool, settings.appTokenSecret!, settings);
   const { contentAssetId: id } = await service.createContentAsset(scope, {
-   sourceKind: 'home_upload', title: 'Lock fixture', parts: { raw: 'first batch\n\nsecond batch' },
+   sourceKind: 'home_upload', title: 'Lock fixture', parts: { raw: '# First\nfirst batch\n\n# Second\nsecond batch' },
   }, randomUUID());
   const build = await latest(id), attempt = await claimTask(build.task_id);
   const index = mockKnowledgeIndex(), model = kbEmbedding(settings, build.snapshot);
@@ -2119,7 +2119,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
   const {scope}=await fixture();
   const settings={...config,rag:{...config.rag,embeddingBatchSize:1,indexingConcurrency:1,embeddingMaxRetries:0}};
   const service=new TextIngestionService(pool,settings);
-  const source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'keywordreceipt first.\n\nkeywordreceipt second.'},randomUUID());
+  const source=await service.create(scope,{source_type:'MANUAL_INPUT',raw_content:'# First\nkeywordreceipt first.\n\n# Second\nkeywordreceipt second.'},randomUUID());
   const {current_task_id:taskId}=(await root.query<{current_task_id:string}>(
    'SELECT current_task_id FROM text_ingestion_jobs WHERE id=$1',[source.id])).rows[0]!;
   const key='kb:text:'+source.id;

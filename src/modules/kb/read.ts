@@ -29,6 +29,7 @@ export interface KbPublishedBuild extends Pick<KbBuild,
   plain_index_text?: boolean;
   asset_stale_source?: boolean;
   asset_title?: string;
+  asset_kind?: AssetKind;
   asset_updated_at?: Date;
   asset_cursor?: string;
 }
@@ -44,7 +45,7 @@ export interface KbPublishedChunk {
 type BuildLookup = {
   sourceType: 'content_asset' | 'file';
   input: KbBuildFilters;
-  snapshot: Pick<KbSnapshot, 'target' | 'indexLayout'>;
+  snapshot: Pick<KbSnapshot, 'target' | 'indexLayout' | 'rules'>;
 } & (
   | { pointIds: readonly string[]; ids?: never; bodyByteLimit?: never; assetView?: true }
   | { ids: readonly string[]; pointIds?: never; bodyByteLimit: number; assetView?: never }
@@ -76,6 +77,25 @@ function assetFilterSql(filters: KbBuildFilters['filters'], values: unknown[]) {
   if (from) sql += ` AND date_trunc('milliseconds',${timestamp}) >= $${values.push(new Date(from).toISOString())}::timestamptz`;
   if (to) sql += ` AND date_trunc('milliseconds',${timestamp}) <= $${values.push(new Date(to).toISOString())}::timestamptz`;
   return sql;
+}
+
+/** Title lookup is account-owned and observes the same asset visibility and
+ * selection filters as body recall. The input is a literal substring. */
+export async function listAssetTitleMatches(pool:pg.Pool,scope:Scope,input:KbBuildFilters & {query:string;topK?:number},
+  budget:TransactionBudget){
+  return transaction(pool,async tx=>{
+    await assertScope(tx,scope);
+    const values:unknown[]=[scope.userId,input.query.trim(),Math.min(30,Math.max(1,input.topK??10))];
+    const filter=assetFilterSql(input.filters,values);
+    return (await tx.query<{id:string;revisionId:string;title:string;updatedAt:Date;cursor:string}>(
+      `SELECT asset.content_asset_id AS id,asset.content_asset_revision_id::text AS "revisionId",asset.title,
+        asset.updated_at AS "updatedAt",coalesce((SELECT next_cursor FROM account_content_state WHERE user_id=$1),0)::text AS cursor
+       FROM content_assets asset WHERE asset.user_id=$1 AND asset.state='active' AND asset.processing_status='ready'
+        AND NOT asset.default_asset_unedited AND NOT (asset.initial_outline_pending AND ${documentImportSql('asset')})
+        AND strpos(lower(asset.title),lower($2))>0 ${filter}
+       ORDER BY (lower(asset.title)=lower($2)) DESC,(strpos(lower(asset.title),lower($2))=1) DESC,
+        asset.updated_at DESC,asset.content_asset_id LIMIT $3`,values)).rows;
+  },budget);
 }
 
 const sharedFileAssetFrom=`FROM content_assets asset
@@ -186,7 +206,7 @@ export async function hasPublishedDocuments(pool: pg.Pool, scope: Scope, documen
 
 export async function listPublishedBuilds(
   pool: pg.Pool, scope: Scope,
-  { sourceType, input, snapshot: { target, indexLayout }, ids, pointIds, bodyByteLimit, assetView }: BuildLookup,
+  { sourceType, input, snapshot: { target, indexLayout, rules }, ids, pointIds, bodyByteLimit, assetView }: BuildLookup,
   budget?: TransactionBudget,
 ): Promise<KbPublishedBuild[]> {
   const keys = pointIds ?? ids;
@@ -200,7 +220,7 @@ export async function listPublishedBuilds(
     ];
     // Build IDs in a body lookup were selected earlier in this request. Source visibility and
     // the body's revision still apply, while publication and search filters may have moved.
-    if (pointIds) values.push(target.collection, target.database, target.connectionId, indexLayout ?? null);
+    if (pointIds) values.push(target.collection, target.database, target.connectionId, indexLayout ?? null, rules.version);
     const limit = `$${values.push(keys.length)}`;
     // Candidate IDs only need a visible source. Read a matching body revision when offsets must be used.
     let sourceJoin = isAsset ? activeAssetJoin : documentJoins;
@@ -222,7 +242,7 @@ export async function listPublishedBuilds(
           SELECT 1 FROM resource_refs r WHERE r.user_id=j.created_by AND r.ref_kind='text-image'
           AND r.ref_id_external=j.id::text AND r.workspace_id=j.workspace_id)) AS plain_index_text` : '';
     // Report freshness from the same row as the title and cursor without filtering an older hit.
-    const titleProjection = isAsset ? ',asset.title AS asset_title' : '';
+    const titleProjection = isAsset ? ',asset.title AS asset_title,asset.asset_kind' : '';
     const displayProjection = isAsset && assetView ? `,asset.updated_at AS asset_updated_at,
       p.part_revision_id::text IS DISTINCT FROM b.source_revision AS asset_stale_source,
       coalesce((SELECT next_cursor FROM account_content_state WHERE user_id=$1),0)::text AS asset_cursor` : '';
@@ -248,7 +268,8 @@ export async function listPublishedBuilds(
         AND b.snapshot #>> '{target,collection}'=$5
         AND b.snapshot #>> '{target,database}'=$6
         AND b.snapshot #>> '{target,connectionId}'=$7
-        AND (b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $8::text` : ''}
+        AND (b.snapshot->>'indexLayout') IS NOT DISTINCT FROM $8::text
+        AND b.snapshot #>> '{rules,version}'=$9` : ''}
       LIMIT ${limit}`, values)).rows;
   }, budget);
 }

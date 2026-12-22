@@ -3,7 +3,7 @@ import type {AppConfig} from '../../config/config.js';
 import {assertScope,DomainError,transaction,type Scope} from '../identity/store.js';
 import {MilvusError,milvusOperationGate} from '../../integrations/search-index/milvus.js';
 import {snapshotForSource,kbEmbedding,kbTokenizer,knowledgeIndex,type IndexFactory} from '../kb/profile.js';
-import {contentAssetSearchCursor,documentSourceTypes,hasPublishedDocuments,hydrateFileAssetDocuments,listAssetRecallSources,listDocumentWorkspaceIds,listFileAssetDocumentPage,listPublishedBuilds,type KbBuildFilters,type KbPublishedBuild} from '../kb/read.js';
+import {contentAssetSearchCursor,documentSourceTypes,hasPublishedDocuments,hydrateFileAssetDocuments,listAssetRecallSources,listAssetTitleMatches,listDocumentWorkspaceIds,listFileAssetDocumentPage,listPublishedBuilds,type KbBuildFilters,type KbPublishedBuild} from '../kb/read.js';
 import type {KbSourceType,KbSnapshot} from '../kb/types.js';
 import type {HybridIndex,KeywordIndex,RecallFilter,RecallScope,SearchOptions} from '../../lib/search-index/types.js';
 import {requireIndexKind} from '../../lib/search-index/factory.js';
@@ -15,7 +15,7 @@ import { assetKinds } from '../../contracts/asset-kind.js';
 import {renderKbImages,type KbImage} from '../../lib/kb-images.js';
 import {waitForAbort,WorkGate,WorkQueueFullError} from '../../lib/work-gate.js';
 import {defaultRagQueryLimits,maxQueryImages,RagDeadlineError,RagRequestBudget,type RagQueryLimits} from './query-budget.js';
-import {readQueryExcerpts,type RankedCandidate,type SearchUnit} from './query-evidence.js';
+import {readQueryExcerpts,type EvidenceContext,type RankedCandidate,type SearchUnit} from './query-evidence.js';
 import {RecallWindows,type RecallKind} from './recall-window.js';
 import { fileDocumentStore } from '../file-documents/repository.js';
 export type RagQueryMode='keyword'|'dense'|'hybrid';
@@ -26,7 +26,7 @@ export const ragImageKey=(image:RagImageRequest)=>JSON.stringify([image.sourceTy
 export interface RagImageBudget {signal:AbortSignal;remainingMs():number;remainingOriginBytes():number;spendOrigin(bytes:number):void;}
 export interface RagQueryDependencies{embedding?:EmbeddingClient;index?:IndexFactory;rerank?:RerankAdapter;limits?:Partial<RagQueryLimits>;resolveImages?:(scope:Scope,images:RagImageRequest[],budget?:RagImageBudget)=>Promise<ReadonlyMap<string,RagImageLink>>;}
 interface QueryResult {mode:RagQueryMode;query:string;results:Array<Record<string,unknown>>;}
-interface SearchMatch {fileKeyword?:boolean; candidate:RagSearchCandidate;build:KbPublishedBuild;images:KbImage[];}
+interface SearchMatch {fileKeyword?:boolean; candidate:RagSearchCandidate;build:KbPublishedBuild;images:KbImage[];context?:EvidenceContext;}
 interface SearchPage {mode:RagQueryMode;query:string;matches:SearchMatch[];links?:ReadonlyMap<string,RagImageLink>;}
 export interface AssetSearchMatch {matchMode?:'keyword'; id:string;revisionId:string;title:string;updatedAt:Date;score:number;staleSource:boolean;}
 interface SharedEmbedding {controller:AbortController;work:Promise<number[]>;waiters:number;}
@@ -34,7 +34,7 @@ const unavailable=(error?:unknown)=>new DomainError(503,'RAG_SEARCH_UNAVAILABLE'
 
 function imageReferences(matches:SearchMatch[],budget:RagRequestBudget){
  const requests=new Map<string,RagImageRequest>();
- const selected=matches.map(({candidate,build,images})=>{
+ const selected=matches.map(({candidate,build,images,context})=>{
   const references=images.flatMap(image=>{
    const request={sourceType:build.source_type,sourceId:build.source_id,...(build.workspace_id?{workspaceId:build.workspace_id}:{}),
     sourceRevision:build.source_revision,resourceId:image.resourceId};
@@ -43,7 +43,7 @@ function imageReferences(matches:SearchMatch[],budget:RagRequestBudget){
    requests.set(key,request);
    return [{image,request}];
   });
-  return {candidate,build,references};
+  return {candidate,build,references,context};
  });
  return {requests,selected};
 }
@@ -105,7 +105,7 @@ export class RagQueryService {
   return this.withRequest(scope,timing,signal,async budget=>{
    const {mode,query,matches,links}=await this.search(scope,input,timing,budget,'chunk');
    const {selected}=imageReferences(matches,budget);
-   const results=selected.map(({candidate,build,references})=>{
+   const results=selected.map(({candidate,build,references,context})=>{
     const start=Number(candidate.metadata!.sourceStart),end=Number(candidate.metadata!.sourceEnd);
     const isAsset=build.source_type==='content_asset';
     const replacements=new Map(references.flatMap(({image,request})=>{
@@ -117,7 +117,7 @@ export class RagQueryService {
      part:isAsset?'raw':null,revisionId:isAsset?build.content_asset_revision_id:build.source_revision,
      ...(isAsset?{partRevisionId:build.source_revision,title:build.asset_title}:{}),
      images:references.map(({image,request})=>({resourceId:request.resourceId,alt:image.alt,sourceStart:image.nodeStart,sourceEnd:image.nodeEnd,...links?.get(ragImageKey(request))})),
-     ...(input.assetMode==='links'?{displayMarkdown:renderKbImages(candidate.content,localImages,replacements)}:{}),evidence:{child:candidate.content},context:null};
+     ...(input.assetMode==='links'?{displayMarkdown:renderKbImages(candidate.content,localImages,replacements)}:{}),evidence:{child:candidate.content},context:context??null};
    });
    return {mode,query,results};
   });
@@ -127,13 +127,19 @@ export class RagQueryService {
   return this.withRequest(scope,timing,signal,async budget=>{
    const page=input&&await this.search(scope,{...input,sourceType:'content_asset'},timing,budget,'asset');
    const matches=page?.matches??[];
-   const contentCursor=matches[0]?.build.asset_cursor??
+   const titles=input?await timing.measure('pg_scope',()=>listAssetTitleMatches(this.pool,scope,input,budget)):[];
+   const contentCursor=titles[0]?.cursor??matches[0]?.build.asset_cursor??
     await timing.measure('pg_scope',()=>contentAssetSearchCursor(this.pool,scope,budget));
-   return {contentCursor,mode:page?.mode==='keyword'?'keyword':input?.mode,results:matches.map(({build,candidate,fileKeyword})=>({
+   const bodyMatches=matches.map(({build,candidate,fileKeyword})=>({
     ...(fileKeyword?{matchMode:'keyword' as const}:{}),
     id:build.source_id,revisionId:build.content_asset_revision_id!,title:build.asset_title!,updatedAt:build.asset_updated_at!,staleSource:build.asset_stale_source===true,
     score:candidate.rerankScore??(page?.mode==='hybrid'?candidate.rrfScore:candidate.keywordScore),
-   }))};
+   }));
+   const ids=new Set(titles.map(row=>row.id));
+   const results=[...titles.map(({id,revisionId,title,updatedAt})=>({
+     id,revisionId,title,updatedAt,score:1,staleSource:false,matchMode:'keyword' as const,
+   })),...bodyMatches.filter(row=>!ids.has(row.id))].slice(0,Math.min(30,Math.max(1,input?.topK??10)));
+   return {contentCursor,mode:page?.mode==='keyword'?'keyword':input?.mode,results};
   });
  }
  private async withRequest<T>(scope:Scope,timing:SearchQueryTiming,signal:AbortSignal|undefined,run:(budget:RagRequestBudget)=>Promise<T>):Promise<T>{
@@ -257,8 +263,8 @@ export class RagQueryService {
   const prepared=await timing.measure('pg_hydrate',()=>readQueryExcerpts(ranked,unit,unit==='chunk'||Boolean(rerank),
    this.config,budget,(ids,bodyByteLimit)=>listPublishedBuilds(this.pool,scope,{...buildLookup,ids,bodyByteLimit},budget),
    read=>budget.track(this.originWork.run(read,budget.signal))));
-  let matches:SearchMatch[]=prepared.map(({hit,build,row,content,images})=>({
-   build,images,fileKeyword:filePoints.has(hit.chunkKey),candidate:{chunkKey:row.point_id,documentKey:build.source_id,parentId:build.source_id,content,chunkIndex:row.ordinal,chunkCount:build.chunk_count,
+  let matches:SearchMatch[]=prepared.map(({hit,build,row,content,images,context})=>({
+   build,images,context,fileKeyword:filePoints.has(hit.chunkKey),candidate:{chunkKey:row.point_id,documentKey:build.source_id,parentId:build.source_id,content,chunkIndex:row.ordinal,chunkCount:build.chunk_count,
     denseScore:mode==='dense'?hit.score:0,keywordScore:mode==='keyword'?hit.score:filePoints.get(hit.chunkKey)??0,rrfScore:mode==='hybrid'?hit.score:0,
     metadata:{buildId:build.id,sourceRevision:build.source_revision,contentAssetRevisionId:build.content_asset_revision_id,sourceStart:row.source_start,sourceEnd:row.source_end,part:isAsset?'raw':null}},
   }));

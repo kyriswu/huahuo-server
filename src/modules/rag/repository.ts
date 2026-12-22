@@ -9,6 +9,7 @@ import type { AppConfig } from '../../config/config.js';
 import { digest as sha256 } from '../../lib/crypto.js';
 import type { RagMode, RagStage } from './types.js';
 import { fileProcessingSnapshot, type FileProcessingSnapshot } from './processing-profile.js';
+import { knowledgeChunkRules } from '../kb/split.js';
 import { requireTocSection, sectionResult } from '../ingestion/sections.js';
 import type { TocStatus } from '../../lib/document-processing/types.js';
 import type { StoragePort } from '../storage/port.js';
@@ -86,7 +87,7 @@ export class RagIngestionRepository {
     const resourceId=input.sourceResourceId??inferredResourceId;
     const format = 'markdown';
     const chunkConfigHash = sha256(canonical({
-      format, rules: 'paragraph-2000-zero-overlap',
+      format, rules: knowledgeChunkRules('keyword'),
     }));
     const idem = input.idempotencyKey?.trim() || sha256(canonical({ ...normalized, chunkConfigHash, target: this.milvusCollection,
       sourceResourceId:input.sourceResourceId??null,parseRunId:input.parseRunId??null, }));

@@ -12,6 +12,7 @@ import { persistedPlanState,sourceContent,sourceState } from './repository.js';
 import { selectedBuild,type KbSourceSelector } from './source-status.js';
 import { withKbSourceLock,type KbSourceLock } from './source-lock.js';
 import { splitKnowledgeContent } from './split.js';
+import { CHUNK_RULE_VERSION } from '../../lib/document-processing/source-spans.js';
 import { writeKnowledgePoints } from './write-points.js';
 
 type Selection = { buildId: string; revision: string };
@@ -37,9 +38,10 @@ export async function repairKbSource(pool:pg.Pool,config:AppConfig,source:KbSour
       if(error instanceof DomainError&&error.code==='KB_SOURCE_SUPERSEDED')throw new DomainError(409,'KB_REPAIR_PUBLICATION_CHANGED');
       throw error;
     });
+    if(initial.snapshot.rules.version!==CHUNK_RULE_VERSION)throw new DomainError(409,'KB_REPAIR_PLAN_INVALID');
     const tokenizer=initial.snapshot.mode==='hybrid'?await kbTokenizer(initial.snapshot):undefined;
     const {chunks}=await splitKnowledgeContent(canonical.content,initial.snapshot.mode,
-      {format:canonical.format,signal,rules:initial.snapshot.rules,...(tokenizer?{tokenizer}:{})});
+      {format:canonical.format,assetKind:canonical.assetMetadata?.assetKind,signal,rules:initial.snapshot.rules,...(tokenizer?{tokenizer}:{})});
     const plan=identifyChunks(initial,chunks);
     const persisted=await persistedPlanState(pool,source.type,initial.id);
     if(!persisted?.planned||persisted.chunk_count!==plan.length||persisted.total!==plan.length||persisted.ready!==plan.length

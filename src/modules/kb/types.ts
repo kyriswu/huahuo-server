@@ -1,10 +1,11 @@
 import type { VectorTarget } from '../../lib/rag-indexing/index.js';
 import type { AssetIndexMetadata, IndexKind } from '../../lib/search-index/types.js';
+import type { ChunkRules } from '../../lib/document-processing/source-spans.js';
 export type IndexMode=Exclude<IndexKind,'vector'>;
 export type KbSourceType='content_asset'|'file'|'text';
 export interface KbSnapshot {
   mode:IndexMode; providerMode:'live'|'mock'|'disabled'; format:'markdown'|'text';
-  businessStore:string; rules:{maxChars:number;overlapChars:number;version:'paragraph-sections'};
+  businessStore:string; rules:ChunkRules;
   target:VectorTarget; configHash:string;
   accountScope?:true;
   assetMetadata?:true;
