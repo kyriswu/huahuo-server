@@ -152,6 +152,9 @@ services:
     environment:
       <<: [*app-env, *voiceprint-env, *jev-env]
       SERVICE_ROLE: api-server
+      WORLD_SEARCH_ENABLED: ${WORLD_SEARCH_ENABLED:-false}
+      WORLD_SEARCH_MANTICORE_URL: ${WORLD_SEARCH_MANTICORE_URL:-}
+      WORLD_SEARCH_MANTICORE_TOKEN: ${WORLD_SEARCH_MANTICORE_TOKEN:-}
       HOST: 0.0.0.0
       PORT: '3000'
       HTTP_TRUST_PROXY_HOPS: ${API_TRUST_PROXY_HOPS:-1}

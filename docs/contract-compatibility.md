@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P0–P2
+
+内部服务可按部署策略注册 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read`。两者需要验证连接身份并应用平台授权。未注入验证器时不注册，不接受请求头指定身份，不进入客户端 OpenAPI。现有公开 API 未变。[契约和示例](acceptance/external-world-retrieval.md)
+
 ## 外部世界数据层
 
 2026-12-22 共用切片器后，文件切片 ID、外部世界 `index_spec`、UTF-16 引用坐标及原文摘要保持不变。客户端公开 API 契约无变化。[切片兼容性验证](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)

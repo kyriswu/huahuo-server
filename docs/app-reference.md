@@ -1,3 +1,7 @@
+## P11 公共检索 P0–P2（2026-12-22）
+
+只读复查 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 第 422、453 行限制客户端路径为 `/api/v1/`，SHA-256 为 `2d62cdaf3416d70033486b93bc1f234447c811ae1c268462eec6a5ad31addfa8`。在 `lib/` 未发现 `/internal/v1/world` 调用。本期只在服务端提供内部能力，未修改 App 或公开接口。[验收记录](acceptance/external-world-retrieval.md)
+
 ## 资产来源和列表筛选（2026-12-21）
 
 只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 525–597 和 1053–1098 行。现有创建请求可能省略来源，录音、导入使用 `recording`、`import`。客户端切换时按[入口表](content-assets.md#创建资产时提交来源)提交来源。列表当前只传类型集合，增加来源筛选时读取 `sourceKinds[].kind` 数组判断可选组合。未修改或运行 App。

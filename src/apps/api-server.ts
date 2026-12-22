@@ -15,6 +15,8 @@ import { StorageService } from '../modules/storage/service.js';
 import { DigitalTwin } from '../modules/digital-twin/service.js';
 import { createJevService, type JevService } from '../modules/jev/service.js';
 import type { VerifyJevWorkload } from '../modules/jev/internal-routes.js';
+import { createWorldSearch, type WorldSearchService } from '../modules/external-world/search/service.js';
+import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
 import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
@@ -59,12 +61,14 @@ import { Voiceprints } from '../modules/voiceprint/people.js';
 import { VoiceprintService } from '../modules/voiceprint/service.js';
 declare module 'fastify' { interface FastifyInstance {
  jev?: JevService;
+ worldSearch?: WorldSearchService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
 export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
  jevFetch?: typeof fetch;
  verifyJevWorkload?: VerifyJevWorkload;
+ verifyWorldWorkload?: VerifyWorldWorkload;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
  const dependencies=options.dependencies??createDependencies(options.config);
@@ -144,7 +148,10 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  if (voice) app.addHook('onClose', async () => voice.store.close());
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
+ const worldSearch=createWorldSearch(options.config,app.log);
+ if (worldSearch) app.decorate('worldSearch',worldSearch);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
+  worldSearch,verifyWorldWorkload:options.verifyWorldWorkload,
   chatConversations:chat,chatAttachments:new ChatAttachments(pool,resourceClaims,storageService,options.config,billing),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,

@@ -1,3 +1,7 @@
+## 外部世界公共检索 P0–P2
+
+API 进程新增可选只读检索。Compose 的 `WORLD_SEARCH_ENABLED` 默认关闭，使用 `WORLD_SEARCH_MANTICORE_URL` 和 `WORLD_SEARCH_MANTICORE_TOKEN`。现有采集、文件索引和 Worker 凭据不变。没有新增进程、表或迁移。只在本机临时容器验证，未部署。[接入条件](acceptance/external-world-retrieval.md)
+
 ## 外部世界数据层
 
 2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。共用切片器无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)

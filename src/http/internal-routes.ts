@@ -22,12 +22,16 @@ import { registerDigitalTwinRoutes } from '../modules/digital-twin/routes.js';
 import type { DigitalTwin } from '../modules/digital-twin/service.js';
 import { registerJevRoutes, type VerifyJevWorkload } from '../modules/jev/internal-routes.js';
 import type { JevService } from '../modules/jev/service.js';
+import { registerWorldSearchRoutes, type VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
+import type { WorldSearchService } from '../modules/external-world/search/service.js';
 
 /** The only application entry point for service-to-service routes. */
 export function registerInternalRoutes(app: FastifyInstance, services: {
   digitalTwin: Pick<DigitalTwin, 'read' | 'save'>;
   jev: JevService;
   verifyJevWorkload?: VerifyJevWorkload;
+  worldSearch?: WorldSearchService;
+  verifyWorldWorkload?: VerifyWorldWorkload;
   assets: Pick<ContentAssetService, 'readForChat'>;
   chatAttachments?: ChatAttachments;
   chatConversations?: Pick<ChatService, 'recordHuoxMessage'>;
@@ -39,6 +43,9 @@ export function registerInternalRoutes(app: FastifyInstance, services: {
     registerGatewayAuthRoute(internal, services.identity);
     registerDigitalTwinRoutes(internal, services.digitalTwin);
     registerJevRoutes(internal, services.jev, services.verifyJevWorkload);
+    if (services.worldSearch && services.verifyWorldWorkload) {
+      registerWorldSearchRoutes(internal,services.worldSearch,services.verifyWorldWorkload);
+    }
     registerInternalRagRoutes(internal, services.ragQuery);
     registerInternalContentAssetRoutes(internal, services.assets);
     if (services.chatConversations) registerInternalChatConversationRoutes(internal, services.chatConversations);
