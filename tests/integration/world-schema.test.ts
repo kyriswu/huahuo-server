@@ -139,9 +139,11 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
     GRANT huahuo_worker,huahuo_scheduler,huahuo_api TO huahuo_normal;
     GRANT huahuo_migrator TO huahuo_admin;
     ${checkAs('huahuo_normal','shared login')}
+    ${checkAs('huahuo_migrator','migration verifier')}
     ${checkAs('huahuo_admin','platform admin as runtime')}
     GRANT SELECT ON public.world_ingest_items TO huahuo_admin;
     ${checkAs('huahuo_normal','explicit admin read')}
+    ${checkAs('huahuo_migrator','explicit admin read during migration')}
     REVOKE SELECT ON public.world_ingest_items FROM huahuo_admin;
     GRANT UPDATE(pending_plan) ON public.world_ingest_items TO PUBLIC;
     ${checkAs('huahuo_normal','public column grant')}
@@ -157,7 +159,8 @@ it.skipIf(!ownedRun)('separates the RDS platform administrator from world ingest
   const result=execFileSync('docker',['exec','-i',container,'psql','-XqAt','-v','ON_ERROR_STOP=1',
     '-U','huahuo_bootstrap','-d','huahuo_test_'+ownedRun],{input,encoding:'utf8',timeout:15000});
   expect(result.trim().split('\n')).toEqual([
-    'shared login|t','platform admin as runtime|f','explicit admin read|f','public column grant|f',
+    'shared login|t','migration verifier|t','platform admin as runtime|f','explicit admin read|f',
+    'explicit admin read during migration|f','public column grant|f',
     'missing source inserts|f','immutable source change|f','restored|t',
   ]);
 },20000);
