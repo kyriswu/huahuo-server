@@ -1997,7 +1997,7 @@ describe('two-mode knowledge indexing with real dependencies and deterministic m
    await vi.waitFor(async()=>{
     const {results}=await queries.query(f.scope,{query:'MVCC',sourceType:'file',documentKey:created.documentVersionId});
     expect(results).toContainEqual(expect.objectContaining({
-     content:'PostgreSQL MVCC 资料关键词。\n',sourceType:'file',documentKey:created.documentVersionId,
+     content:canonical,sourceStart:0,sourceEnd:canonical.length,sourceType:'file',documentKey:created.documentVersionId,
     }));
    },{timeout:5000});
   }finally{await pipeline.close();}
