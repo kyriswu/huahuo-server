@@ -193,6 +193,30 @@ describe('test environment receipts', () => {
     active.run.status = 'in_progress';
     await expect(readAppliedReleases(active.read, { inspectedRun: '44' })).rejects.toThrow('REMOTE_RESULT_PENDING');
   });
+  it('requires exactly the terminal failed runs of one lane since its applied baseline', async () => {
+    const baseline = deploymentFixture('a'.repeat(40));
+    const first = deploymentFixture('b'.repeat(40), { id: 71, runId: 45, jobId: 53, remote: 'failure' });
+    const latest = deploymentFixture('c'.repeat(40), { id: 72, runId: 46, jobId: 54, remote: 'failure' });
+    const attempts = [latest, first, baseline];
+    const read = (path: string) => {
+      if (path.startsWith('/deployments?')) return attempts.map(attempt => attempt.deployment);
+      const owner = attempts.find(({ deployment, job, run }) => path.startsWith('/deployments/' + deployment.id + '/')
+        || path === '/actions/runs/' + run.id || path === '/actions/jobs/' + job.id);
+      if (!owner) throw Error('unexpected read: ' + path);
+      return owner.read(path);
+    };
+    await expect(readAppliedReleases(read, { inspectedRun: '45,46' })).resolves.toMatchObject({
+      inspected: { runId: 46, sha: 'c'.repeat(40) }, server: { sha: 'a'.repeat(40), verified: true },
+    });
+    for (const inspectedRun of [undefined, '45', '46', '46,45,44']) {
+      await expect(readAppliedReleases(read, { inspectedRun })).rejects.toThrow('REMOTE_RESULT_PENDING');
+    }
+    first.job.status = 'in_progress';
+    await expect(readAppliedReleases(read, { inspectedRun: '46,45' })).rejects.toThrow('REMOTE_RESULT_PENDING');
+    first.job.status = 'completed';
+    first.job.steps[1]!.name = '发布服务 · voiceprint';
+    await expect(readAppliedReleases(read, { inspectedRun: '46,45' })).rejects.toThrow('REMOTE_RESULT_PENDING');
+  });
   it('looks past a pinned host stop before writes, and blocks on an unconfirmed stop from that same run', async () => {
     const base = 'a'.repeat(40), candidate = 'b'.repeat(40);
     const older = deploymentFixture(base), preempted = deploymentFixture(candidate, { confirmed: false, id: 71, runId: 45, jobId: 53 });

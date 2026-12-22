@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import maintenancePlans from '../../deploy/k8s/test-maintenance-plans.json' with { type: 'json' };
 import { resolveTestReleaseRevision } from './test-release-source.mjs';
-import { readAppliedReleases } from './test-release-history.mjs';
+import { inspectedRunIds, readAppliedReleases } from './test-release-history.mjs';
 import { githubReader, isSha, readReleaseEventContext, REPOSITORY, verifyCiTrigger } from './release-events.mjs';
 const fail = (code, detail) => { throw Object.assign(Error(code), { detail }); };
 const RUN_ID = /^[1-9][0-9]{0,15}$/;
@@ -19,8 +19,9 @@ export function maintenanceRequest(env, context) {
 }
 export async function requestedReleaseContext(env) {
   const context = await readReleaseEventContext(env);
-  if (env.INSPECTED_RUN && (context.eventName !== 'workflow_dispatch' || !['recover', 'maintenance'].includes(env.REQUESTED_OPERATION)
-    || !isSha(env.REQUESTED_TEST_SHA) || !RUN_ID.test(env.INSPECTED_RUN))) fail('TEST_RELEASE_REMOTE_RESULT_PENDING');
+  const inspected = inspectedRunIds(env.INSPECTED_RUN);
+  if (inspected.length && (context.eventName !== 'workflow_dispatch' || !['recover', 'maintenance'].includes(env.REQUESTED_OPERATION)
+    || !isSha(env.REQUESTED_TEST_SHA) || (env.REQUESTED_OPERATION === 'maintenance' && inspected.length !== 1))) fail('TEST_RELEASE_REMOTE_RESULT_PENDING');
   const maintenance = maintenanceRequest(env, context);
   if (maintenance) {
     return { ...context, expectedTargetSha: maintenance.sha, maintenanceRun: maintenance.run,
