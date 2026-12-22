@@ -57,7 +57,8 @@
   },
   "dependencies": [],
   "backfill": {
-    "required": false
+    "required": true,
+    "reference": "docs/runbooks/text-ingestion.md"
   },
   "compatibility": {
     "database": true,
