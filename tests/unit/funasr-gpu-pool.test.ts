@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import { AcsFunAsrPool } from '../../src/modules/funasr/gpu-pool.js';
 import { asrWorkSeconds, needsExtraCompute } from '../../src/modules/funasr/gpu-schedule.js';
+import { FunAsrNodePoolStore } from '../../src/modules/funasr/node-pool-store.js';
 
 const now = Date.parse('2026-12-13T00:00:00Z');
 
@@ -58,6 +59,46 @@ describe('ACS pool decisions', () => {
     expect(needsExtraCompute(jobs(1, 7200), [{ ...slot(10), expiresIn: 400 }], false, now, mixed)).toBe(true);
     expect(needsExtraCompute(jobs(1, 7200), [{ ...slot(10), expiresIn: 400 }], false, now,
       { ...mixed, lifetimeSeconds: 700 })).toBe(false);
+  });
+
+  it('respects world CPU reservations without adding world work to ACS demand', async () => {
+    let personal = false, world = 1;
+    const assignment = vi.fn(), allocation = vi.fn();
+    const connect = async () => ({
+      async query(statement: string | { text: string }) {
+        const sql = typeof statement === 'string' ? statement : statement.text;
+        if (sql.includes('pg_try_advisory')) return { rows: [{ acquired: true }] };
+        if (sql.includes('pg_advisory_unlock')) return { rows: [{ unlocked: true }] };
+        if (personal && sql.includes('SELECT t.id AS task_id') &&
+            (!sql.includes('AND j.gpu_enqueued_at') || sql.includes('AND j.gpu_audio_seconds<='))) {
+          return { rows: jobs(1, 30) };
+        }
+        if (sql.includes('FROM public.funasr_ack_node_pools')) {
+          return { rows: [{ readyAt: new Date(), maxConcurrency: 2, desiredOperation: null, removal: [] }] };
+        }
+        if (sql.includes('FROM public.world_ingest_items')) return { rows: [{ active: world, queued: 0 }] };
+        if (sql.includes('FOR UPDATE OF t,j')) assignment();
+        if (sql.includes('INSERT INTO funasr_allocations')) allocation();
+        if (sql.includes('AS cooling')) return { rows: [{ active: false, count: 0, starting: false, cooling: false }] };
+        return { rows: [], rowCount: 0 };
+      },
+      on: vi.fn(), off: vi.fn(), release: vi.fn(),
+    });
+    const database = { connect } as unknown as pg.Pool;
+    const settings = { provider: 'ack-cpu' as const, baseUrl: 'http://funasr.test', startupTimeoutMs: 60_000,
+      regionId: 'test', clusterId: 'cluster', nodePoolId: 'pool', submissionConcurrency: 1 };
+    const store = new FunAsrNodePoolStore(database, settings, true, 600_000, true);
+    const pool = new AcsFunAsrPool(database, { start: vi.fn(), status: vi.fn(), release: vi.fn() },
+      { maxPods: 1, idleMs: 10_000, waitMs: 600_000, taskTimeoutMs: 1_800_000, ack: { store, settings } });
+    expect(await pool.collect()).toBe('standby');
+    personal = true;
+    pool.wake();
+    expect(await pool.collect()).toBe('active');
+    expect(assignment).not.toHaveBeenCalled();
+    expect(allocation).not.toHaveBeenCalled();
+    world = 0;
+    await pool.collect();
+    expect(assignment).toHaveBeenCalledOnce();
   });
 
   it('leaves standby when a different Worker wakes the shared pool and keeps observing live capacity', async () => {

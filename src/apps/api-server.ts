@@ -14,6 +14,9 @@ import { StorageService } from '../modules/storage/service.js';
 import { DigitalTwin } from '../modules/digital-twin/service.js';
 import { createJevService, type JevService } from '../modules/jev/service.js';
 import type { VerifyJevWorkload } from '../modules/jev/internal-routes.js';
+import { createWorldSearch, type WorldSearchService } from '../modules/external-world/search/service.js';
+import type { VerifyWorldWorkload } from '../modules/external-world/search/internal-routes.js';
+import { createWorldMtls } from '../http/world-mtls.js';
 import { ChatService } from '../modules/chat/service.js';
 import { registerChatRoutes } from '../modules/chat/routes.js';
 import { RedisTemporaryUploads } from '../modules/storage/temporary-uploads.js';
@@ -64,6 +67,7 @@ import { Voiceprints } from '../modules/voiceprint/people.js';
 import { VoiceprintService } from '../modules/voiceprint/service.js';
 declare module 'fastify' { interface FastifyInstance {
  jev?: JevService;
+ worldSearch?: WorldSearchService;
  prepareAudio(input: AudioPreparationInput): Promise<AudioFileResult>;
 } }
 // These GET handlers read stored state and do not consume a runtime policy snapshot.
@@ -79,8 +83,13 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  ragQueryDependencies?: Omit<RagQueryDependencies, 'resolveImages'>;
  jevFetch?: typeof fetch;
  verifyJevWorkload?: VerifyJevWorkload;
+ verifyWorldWorkload?: VerifyWorldWorkload;
 }) {
  if(options.config.role!=='api-server')throw new Error('INVALID_API_ROLE');
+ if(options.config.worldSearchMtls && (!options.config.worldSearch || options.verifyWorldWorkload)) {
+   throw new Error('INVALID_CONFIG:WORLD_SEARCH_MTLS_VERIFIER');
+ }
+ const worldMtls=options.config.worldSearchMtls && createWorldMtls(options.config.worldSearchMtls);
  const dependencies=options.dependencies??createDependencies(options.config);
  const pool=dependencies.pool??poolFor(options.config);
  const backgroundReads=createBackgroundReadGate(options.config.poolMax);
@@ -167,8 +176,11 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  if (voice) app.addHook('onClose', async () => voice.store.close());
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
+ const worldSearch=createWorldSearch(options.config,app.log,jev);
+ if (worldSearch) app.decorate('worldSearch',worldSearch);
  const chatAttachments=new ChatAttachments(pool,resourceClaims,storageService,options.config,billing);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,backgroundReads,
+  worldSearch,verifyWorldWorkload:worldMtls?.verify ?? options.verifyWorldWorkload,
   chatConversations:chat,chatAttachments,chatAgentTurns:new ChatAgentTurns(pool,chatAttachments),
   ...(funAsr ? { funAsr: { store: new FunAsrStore(pool,assets,voiceprint?.asrEnabled ? voiceprint.consentVersion : undefined), secret: funAsr.callbackSecret } } : {}),
   ...(voiceprint && voice ? { voiceprints: new VoiceprintService(pool, voice.store, voice.roster, voice.inference, voice.matching,
@@ -186,5 +198,8 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  registerContentAssetRoutes(app,assets,storageService,backgroundReads);
  registerFunAsrTranscripts(app,new FunAsrTranscripts(pool,options.config.appTokenSecret!,assets,assetReads));
  registerRagRoutes(app,ragQuery);
- registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);return app;
+ registerTaskRoutes(app,new TaskService(pool,options.config.appTokenSecret!,options.config.billingMode === 'disabled' ? undefined : billing,options.config),options.config.demoTasks);
+
+ worldMtls?.attach(app);
+ return app;
 }

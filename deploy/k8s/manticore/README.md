@@ -76,6 +76,37 @@ Manticore 独立部署目录内已列入检查范围的变更使用仓库现有 
 python3 -B deploy/k8s/test_manticore_release.py
 ```
 
+### 外部世界三张实时表
+
+应用进程不执行建表。部署前用已授权的维护身份确认目标集群、Pod 和数据备份，在仓库根目录执行以下操作。建表脚本只对缺失的表生效。校验脚本逐表检查字段、原文仅存储、词流仅索引、分词配置和内存预算，遇到同名异构的表会失败。遇到差异先停止启用采集并核查实际表，保留现有数据。
+
+```bash
+set -euo pipefail
+world_sql() {
+  kubectl --context="${HUAHUO_MANTICORE_CONTEXT:?}" --namespace="${HUAHUO_MANTICORE_NAMESPACE:?}" \
+    exec -i huahuo-manticore-0 -c manticore -- bash /etc/huahuo-manticore/admin-sql.sh "$@"
+}
+world_sql < infra/manticore/external-world-v1.sql
+world_sql -e 'SHOW CREATE TABLE world_articles_v1; SHOW CREATE TABLE world_source_blocks_v1; SHOW CREATE TABLE world_search_chunks_v1;' \
+  | python3 -B deploy/k8s/manticore/verify-world-schema.py
+```
+
+请对照实际 API 和 Worker 使用的独立账户授予表级权限。以下 `asset_api` 和 `asset_worker` 是隔离测试中的账户名。API 只能读这三张表，写入只由 Worker 执行。在线角色没有建表或改表权限。维护凭据留在容器内，业务请求继续使用对应角色的 `MANTICORE_URL` 和 `MANTICORE_TOKEN`。
+
+```sql
+GRANT read ON 'world_articles_v1' TO 'asset_api';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_api';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_api';
+GRANT read ON 'world_articles_v1' TO 'asset_worker';
+GRANT read ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT read ON 'world_search_chunks_v1' TO 'asset_worker';
+GRANT write ON 'world_articles_v1' TO 'asset_worker';
+GRANT write ON 'world_source_blocks_v1' TO 'asset_worker';
+GRANT write ON 'world_search_chunks_v1' TO 'asset_worker';
+```
+
+原文段是唯一在线原文。Worker 的写权限覆盖整张表，采集任务只允许对原文段发起 INSERT。检索片清理限于同一篇作品已退役的构建，适配器不提供删除原文段的方法。上线前将原文段、目录、撤销记录和 PG 账本一起纳入异机备份与恢复演练。
+
 ### 首次现场结果（2026-12-18）
 
 - Node01 数据盘已挂载至 `/var/lib/container`，194 GiB 总容量、约 95 GiB 可用。

@@ -5,7 +5,7 @@ import type pg from 'pg';
 import type { AppConfig } from '../../config/config.js';
 import { COMPUTE_READINESS_POLL_MS } from '../../lib/compute-readiness.js';
 import type { QueueName } from './model.js';
-import { defaultTaskConcurrency } from './task-policy.js';
+import { defaultTaskConcurrency, worldCollectionQueue } from './task-policy.js';
 import type { TaskEngine } from './engine.js';
 import type { Attempt } from './execution.js';
 import { RuntimeSettings, currentRuntimeConfig } from '../runtime-settings/service.js';
@@ -76,7 +76,11 @@ export class TaskWorkers {
    try { await withApplicationMetrics(metrics,()=>settings.run(()=>runAttempt(attempt))); }
    finally { this.active--; }
   };
-  this.workers=config.workerQueues.map(name=>{
+  const names:(QueueName|typeof worldCollectionQueue)[]=[...config.workerQueues];
+  if(config.worldRemote && config.workerQueues.includes('maintenance') && options.queueJobs?.[worldCollectionQueue+':world.process']) {
+   names.push(worldCollectionQueue);
+  }
+  this.workers=names.map(name=>{
    const w=new Worker(name,async (job,token)=>{
     const queueJob=options.queueJobs?.[name+':'+job.name];
     // A delivery already fetched during pause remains recoverable from the PG outbox.
@@ -88,6 +92,7 @@ export class TaskWorkers {
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, 1));
     try{
     if(queueJob)return await queueJob.run(job);
+    if(name===worldCollectionQueue)return;
     return await withApplicationMetrics(metrics,()=>settings.run(async()=>{
     if(typeof job.data.taskId!=='string'||!/^[a-f0-9-]{36}$/.test(job.data.taskId))return;
     if(this.stopping)return;
@@ -104,7 +109,7 @@ export class TaskWorkers {
     this.active--;
     observeTaskMetrics(metrics, m => m.changeTaskWorkerActive?.(name, -1));
    }
-   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
+   },{connection:this.connection,prefix:config.queuePrefix,autorun:false,concurrency:name===worldCollectionQueue?1:config.taskPolicy.concurrency[name],lockDuration:config.taskLeaseMs*2,maxStalledCount:1});
    w.on('error',()=>undefined);return w;
   });
   const refresh = async () => {
@@ -112,7 +117,7 @@ export class TaskWorkers {
     const voiceprintConcurrency=await settings.run(async () => {
      options.onConfiguration?.();
      for (const w of this.workers) {
-      w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
+      if(w.name!==worldCollectionQueue)w.concurrency = config.taskPolicy.concurrency[w.name as QueueName];
       observeTaskMetrics(metrics, m => m.setTaskWorkerCapacity?.(w.name, w.concurrency));
       if (!w.isRunning() && !this.stopping) void w.run().catch(() => undefined);
      }

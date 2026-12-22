@@ -1,3 +1,29 @@
+## 外部世界公共检索 P6
+
+`WORLD_SEARCH_MTLS_ENABLED` 默认关闭。Compose 保留原有角色，只有 API 只读挂载 `/run/huahuo/world-mtls`，未将新端口映射到宿主机。独立 API 进程与临时依赖已验证，PG 和 Manticore 分别完成隔离恢复演练。未部署共享环境，未改动已有数据卷。[配置、验收和回滚](acceptance/external-world-p6.md)
+
+## 外部世界公共检索 P5
+
+只增加离线工具和测试，无新部署角色、业务环境变量或迁移。隔离 Manticore 实采库、10 万分块混合库和重复库均已回收。未调整服务开关或现有数据卷。[环境和回滚](acceptance/external-world-p5.md)
+
+## 外部世界公共检索 P4
+
+API 增加 `WORLD_SAG2_MAX_HOPS`，取值 0、1、2。总开关默认关闭，启用后默认最多补搜一次。现有 P3 环境若要保持单轮调用，显式设置为 0。无需新容器、迁移或重建索引，未部署。[隔离测试和回滚](acceptance/external-world-sag2.md)
+
+## 外部世界公共检索 P3
+
+仅 API 读取 `WORLD_SAG2_ENABLED`，默认关闭，依赖 `WORLD_SEARCH_ENABLED`。复用既有 Jev 配置。未新增容器或迁移，未部署。对照评测使用本机临时只读容器和既有测试语料。[模型调用条件与验收](acceptance/external-world-jev.md)
+
+## 外部世界公共检索 P0–P2
+
+API 进程新增可选只读检索。Compose 的 `WORLD_SEARCH_ENABLED` 默认关闭，使用 `WORLD_SEARCH_MANTICORE_URL` 和 `WORLD_SEARCH_MANTICORE_TOKEN`。现有采集、文件索引和 Worker 凭据不变。没有新增进程、表或迁移。只在本机临时容器验证，未部署。[接入条件](acceptance/external-world-retrieval.md)
+
+## 外部世界数据层
+
+2026-12-22 在隔离的 PostgreSQL、Redis 和 Manticore 容器中验证文件正文回读、资讯索引和跨块引用。test 保留文件原有的异步切片实现。资讯切片无需新增服务、配置或数据迁移。[测试记录](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+
+0079 与 Manticore 三张 RT 表分开初始化。Scheduler 和 Worker 共享 `WORLD_ENABLED`、`WORLD_REMOTE_ENABLED`，两项默认关闭。远程模式在原维护 Worker 内独立消费 `world-collect`，不增加运行角色。已通过 Compose 静态校验，11 组本地配置检查和独立 PostgreSQL、Redis、Manticore 验证。未启动开发栈或更新部署。[配置与验收](acceptance/external-world.md)
+
 ## 外部世界管理后台（2026-12-21）
 
 Admin 提供管理页面和接口。0071 随 Worker、Scheduler、API、Admin 更新。H5 保留原镜像。无新增环境变量、运行角色或外部服务。 [验收说明](acceptance/system-tags.md)

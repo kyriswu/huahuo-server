@@ -6,7 +6,8 @@ import { loadTelemetryConfig, type TelemetryConfig } from './telemetry.js';
 import { packageVersion } from '../observability/identity.js';
 import { loadAgentBaseUrl, loadApiServiceBaseUrl } from './service-addresses.js';
 import { randomUUID } from 'node:crypto';
-import { isIPv4 } from 'node:net';
+import { isIP, isIPv4 } from 'node:net';
+import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { loadAliyunOtpConfig, loadAuthOtpConfig, type AliyunOtpConfig, type AuthOtpConfig } from './sms.js';
 import { loadProcessingNodesConfig, type ProcessingNodesConfig } from './processing-nodes.js';
@@ -64,6 +65,11 @@ export interface AppConfig {
   storageS3?: { endpoint:string; region:string; bucket:string; accessKeyId:string; secretAccessKey:string; maxBytes:number };
   storageAliyunOss?: { endpoint:string; publicEndpoint?:string; region:string; bucket:string; accessKeyId:string; accessKeySecret:string; secure:boolean; timeoutMs:number; keyPrefix?:string; maxBytes:number };
   milvus: MilvusConfig;
+  worldEnabled?: boolean; worldSourceFile?: string; worldRemote?: boolean;
+  worldSearch?: AppConfig['manticore'];
+  worldSearchMtls?: { host:string; port:number; directory:string };
+  worldSag2Enabled?: boolean;
+  worldSag2MaxHops?: number;
   manticore?: { url: string; token: string };
   rag: RagConfig;
   kb: { contentAssetEnabled: boolean; contentAssetCollection: string };
@@ -217,16 +223,42 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     contentAssetCollection: env.KB_CONTENT_ASSET_HYBRID_COLLECTION?.trim() || DEFAULT_CONTENT_ASSET_COLLECTION,
   };
   if(!/^[A-Za-z_][A-Za-z0-9_]{0,254}$/.test(kb.contentAssetCollection))fail('KB_COLLECTIONS');
-  let manticore: AppConfig['manticore'];
-  const endpoint = env.MANTICORE_URL?.trim(), token = env.MANTICORE_TOKEN?.trim();
-  if (endpoint || token) {
+  function searchConnection(endpoint?: string, token?: string): AppConfig['manticore'] {
+    if (!endpoint && !token) return;
     if (!endpoint || !token || !/^[a-f0-9]{64}$/u.test(token)) return fail('MANTICORE_CONFIG');
     const url = URL.parse(endpoint);
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password
       || url.pathname !== '/' || url.search || url.hash)
       return fail('MANTICORE_URL');
-    manticore = { url: url.origin, token };
+    return { url: url.origin, token };
   }
+  const manticore = searchConnection(env.MANTICORE_URL?.trim(),env.MANTICORE_TOKEN?.trim());
+  const worldSearchEnabled = role==='api-server' && bool('WORLD_SEARCH_ENABLED',false);
+  const worldSearch = worldSearchEnabled
+    ? searchConnection(env.WORLD_SEARCH_MANTICORE_URL?.trim(),env.WORLD_SEARCH_MANTICORE_TOKEN?.trim()) ?? manticore
+    : undefined;
+  if (worldSearchEnabled && !worldSearch) fail('MANTICORE_CONFIG');
+  let worldSearchMtls: AppConfig['worldSearchMtls'];
+  if (role==='api-server' && bool('WORLD_SEARCH_MTLS_ENABLED',false)) {
+    if (!worldSearchEnabled) fail('WORLD_SEARCH_ENABLED');
+    const host = env.WORLD_SEARCH_MTLS_HOST?.trim() ?? '127.0.0.1';
+    const directory = required('WORLD_SEARCH_MTLS_DIR');
+    const port = integer('WORLD_SEARCH_MTLS_PORT',9443,1,65535);
+    if (!isIP(host)) fail('WORLD_SEARCH_MTLS_HOST');
+    if (!isAbsolute(directory)) fail('WORLD_SEARCH_MTLS_DIR');
+    if (port===Number(env.PORT??3000) ||
+      (env.METRICS_ENABLED!=='false' && port===Number(env.METRICS_PORT??9464))) fail('WORLD_SEARCH_MTLS_PORT');
+    worldSearchMtls = {host,port,directory};
+  }
+  const worldSag2Enabled = role==='api-server' && bool('WORLD_SAG2_ENABLED',false);
+  if (worldSag2Enabled && !worldSearchEnabled) fail('WORLD_SEARCH_ENABLED');
+  const worldSag2MaxHops = worldSag2Enabled ? integer('WORLD_SAG2_MAX_HOPS',1,0,2) : 0;
+  const worldEnabled = (role==='scheduler' || role==='worker') && bool('WORLD_ENABLED',false);
+  const worldSourceFile = worldEnabled ? env.WORLD_SOURCE_FILE?.trim() || undefined : undefined;
+  const worldRemote = worldEnabled && bool('WORLD_REMOTE_ENABLED',false);
+  if (worldRemote && worldSourceFile) fail('WORLD_SOURCE_FILE');
+  if (worldEnabled && role==='worker' && !manticore) fail('MANTICORE_CONFIG');
+  if (worldSourceFile && !worldSourceFile.startsWith('/')) fail('WORLD_SOURCE_FILE');
   const milvusTls = bool('MILVUS_TLS', true);
   const milvusToken = env.MILVUS_TOKEN?.trim();
   if (milvusToken && (!milvusTls || !/^[!-~]+$/u.test(milvusToken))) fail('MILVUS_TOKEN');
@@ -255,6 +287,10 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
   const funAsr = loadFunAsrWorkflowConfig(role, env, billingMode);
   const documentAck = processingNodes.documentAck;
   const ackAudio = funAsr?.role === 'worker' ? ackCpuCompute(funAsr.compute) : undefined;
+  if (worldRemote && role==='worker' && workerQueues.includes('maintenance')) {
+    if (!env.JUSTONE_API_TOKEN?.trim() && !env.TIKHUB_API_TOKEN?.trim()) fail('WORLD_PROVIDER_NOT_CONFIGURED');
+    if (funAsr?.role!=='worker' || (funAsr.compute.provider!=='fixed' && !ackAudio)) fail('WORLD_FUNASR_ENDPOINT');
+  }
   if (documentAck && ackAudio && documentAck.nodePoolId === ackAudio.nodePoolId)
     fail('PROCESSING_NODE_DOCUMENT_ACK_POOL_ID');
   const graphReviewProvider = env.ASSET_GRAPH_REVIEW_PROVIDER ?? 'jev';
@@ -310,7 +346,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
-    manticore,
+    manticore,worldEnabled,worldSourceFile,worldRemote,worldSearch,worldSearchMtls,worldSag2Enabled,worldSag2MaxHops,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

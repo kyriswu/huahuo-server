@@ -37,6 +37,35 @@ beforeAll(() => migrate(config), 20000);
 afterAll(() => pool.end());
 
 describe('append-only upgrades with real isolated PostgreSQL', () => {
+  it('installs the 0079 ingestion ledger without enabling or changing existing collection plans', async () => {
+    const client = await pool.connect();
+    const schema = probe();
+    await client.query('BEGIN');
+    try {
+      await client.query(`CREATE SCHEMA ${schema};
+        ALTER TABLE public.world_sources SET SCHEMA ${schema};
+        ALTER TABLE public.world_ingest_items SET SCHEMA ${schema};
+        ALTER TABLE public.world_counters SET SCHEMA ${schema};
+        ALTER TABLE public.world_changes SET SCHEMA ${schema}`);
+      await client.query(`UPDATE collection_config SET enabled = true, daily_minutes = '{421,1091}',
+        platforms = jsonb_set(platforms, '{bilibili,enabled}', 'true')`);
+      await client.query("INSERT INTO collection_topics(platform, tag_id, item_count) VALUES ('bilibili', $1, 39)", [randomUUID()]);
+      const snapshot = async () => (await client.query(`
+        SELECT c.*, (SELECT jsonb_agg(t ORDER BY t.platform, t.tag_id) FROM collection_topics t) AS topics
+        FROM collection_config c`)).rows;
+      const before = await snapshot();
+      await client.query(packaged.find(file => file.version === 79)!.sql);
+      expect(await snapshot()).toEqual(before);
+      expect((await client.query(`SELECT counter_key FROM world_counters WHERE last_value=0 ORDER BY counter_key`))
+        .rows.map(row => row.counter_key)).toEqual(['block', 'build', 'change', 'chunk']);
+      expect((await client.query(`SELECT 1 FROM world_sources UNION ALL SELECT 1 FROM world_ingest_items
+        UNION ALL SELECT 1 FROM world_changes`)).rows).toEqual([]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('moves only active positioning reports, preserving other dimensions and pending submissions', async () => {
     const client = await pool.connect();
     const schema = probe();

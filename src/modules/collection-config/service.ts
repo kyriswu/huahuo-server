@@ -4,12 +4,13 @@ import { assertAdminSession, assertSuperadmin, type AdminScope } from '../admin/
 import { DomainError, transaction } from '../identity/store.js';
 import { pathsFor } from '../system-tags/plan.js';
 import { dictionary, lockDictionary } from '../system-tags/service.js';
+import { defaultProviders, validProviders } from './providers.js';
 import { canonical, planIssue, platforms, type Plan, type Platform, type PlatformPlan, type Selection, type Settings } from './plan.js';
 
 interface ConfigRow {
   enabled: boolean;
   daily_minutes: number[];
-  platforms: Record<Platform, {enabled: boolean; default_count: number}>;
+  platforms: Record<Platform, {enabled: boolean; default_count: number; providers?: unknown}>;
 }
 
 function clock(minutes: number) {
@@ -35,7 +36,10 @@ async function snapshot(tx: pg.PoolClient): Promise<Settings> {
   const plan = canonical({enabled: config.enabled, times: config.daily_minutes.map(clock),
     platforms: platforms.map(platform => {
       const policy = config.platforms[platform];
-      return {platform, enabled: policy.enabled, defaultCount: policy.default_count,
+      // Only plans saved before provider selection lack a policy. Never silently replace a malformed one.
+      const providers = policy.providers === undefined ? defaultProviders(platform) : policy.providers;
+      if (!validProviders(platform, providers)) throw new DomainError(503, 'COLLECTION_CONFIG_UNAVAILABLE');
+      return {platform, enabled: policy.enabled, defaultCount: policy.default_count, providers,
         topics: selected.filter(t => t.platform === platform)};
     })});
   const revision = createHash('sha256').update(JSON.stringify({plan, topics})).digest('hex');
@@ -79,7 +83,7 @@ export class CollectionConfig {
       if (JSON.stringify(next) === JSON.stringify(current.plan)) return current;
       const minutes = next.times.map(time => Number(time.slice(0,2)) * 60 + Number(time.slice(3)));
       const policies = Object.fromEntries(next.platforms.map(p => [p.platform, {
-        enabled: p.enabled, default_count: p.defaultCount,
+        enabled: p.enabled, default_count: p.defaultCount, providers: p.providers,
       }]));
       await tx.query(`UPDATE collection_config
         SET enabled=$1, daily_minutes=$2, platforms=$3, updated_by=$4, updated_at=now() WHERE singleton`,

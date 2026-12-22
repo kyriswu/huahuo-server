@@ -1,4 +1,5 @@
 import type { SystemTag } from '../system-tags/plan.js';
+import { validProviders, type CollectionProviders } from './providers.js';
 
 export const platformNames = {xiaohongshu: '小红书', douyin: '抖音', bilibili: 'B 站'};
 export type Platform = keyof typeof platformNames;
@@ -12,6 +13,7 @@ export interface PlatformPlan {
   platform: Platform;
   enabled: boolean;
   defaultCount: number;
+  providers: CollectionProviders;
   topics: Selection[];
 }
 export interface Plan {
@@ -26,6 +28,7 @@ export function canonical(plan: Plan): Plan {
   return {enabled: plan.enabled, times: [...plan.times].sort(),
     platforms: plan.platforms.map(p => ({
       platform: p.platform, enabled: p.enabled, defaultCount: p.defaultCount,
+      providers: {search:p.providers.search, detail:p.providers.detail, fallback:p.providers.fallback, media:p.providers.media},
       topics: p.topics.map(t => ({tagId: t.tagId, count: t.count})).sort((a,b) => a.tagId.localeCompare(b.tagId)),
     })).sort((a,b) => platforms.indexOf(a.platform) - platforms.indexOf(b.platform))};
 }
@@ -40,6 +43,7 @@ export function planIssue(plan: Plan, current: Settings) {
   const topics = new Map(current.topics.map(t => [t.id, t]));
   for (const p of plan.platforms) {
     if (!validCount(p.defaultCount)) return 'COLLECTION_COUNT_INVALID';
+    if (!validProviders(p.platform, p.providers)) return 'COLLECTION_PROVIDER_INVALID';
     const previous = new Map(current.plan.platforms.find(old => old.platform === p.platform)!.topics.map(t => [t.tagId,t.count]));
     const seen = new Set<string>();
     for (const {tagId, count} of p.topics) {

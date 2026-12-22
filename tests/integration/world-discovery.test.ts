@@ -1,0 +1,444 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { loadConfig } from '../../src/config/config.js';
+import { migrate } from '../../src/db/migrate.js';
+import { discoverWorldPage, mayFetchWorldDetail, syncWorldSources } from '../../src/modules/external-world/discovery.js';
+import { createRemoteWorldProvider } from '../../src/modules/external-world/remote.js';
+import { claim } from '../../src/modules/external-world/ledger.js';
+import { ManticoreWorldStore } from '../../src/integrations/search-index/world.js';
+import { scheduleWorld, type WorldWake } from '../../src/modules/external-world/schedule.js';
+import { worldHandler } from '../../src/modules/external-world/runtime.js';
+import { readWorldArticle } from '../../src/modules/external-world/read.js';
+import { loadTestConfig } from '../sms-fixture.js';
+import { authorizedWorldProvider, WorldProviderError, type WorldProvider } from '../../src/modules/external-world/provider.js';
+
+function isolated(role: 'MIGRATION' | 'WORKER' | 'SCHEDULER') {
+  const url = new URL(process.env['TEST_DATABASE_' + role + '_URL'] ?? '');
+  if (url.hostname !== '127.0.0.1' || !url.port || url.search || url.hash ||
+      url.username !== 'huahuo_' + (role === 'MIGRATION' ? 'migrator' : role.toLowerCase()) ||
+      !/^\/huahuo_test_[a-z0-9_]+$/.test(url.pathname)) throw new Error('ISOLATED_TEST_DATABASE_REQUIRED');
+  return url.href;
+}
+
+const database = isolated('MIGRATION');
+const root = new pg.Pool({connectionString:database});
+const scheduler = new pg.Pool({connectionString:isolated('SCHEDULER')});
+const worker = new pg.Pool({connectionString:isolated('WORKER')});
+const category = randomUUID(), parent = randomUUID(), tagId = randomUUID();
+const key = 'bilibili:topic:' + tagId;
+const other = randomUUID(), secondKey = 'bilibili:topic:' + other;
+const prefix = 'BV' + tagId.slice(0,8);
+const work = (i: number) => ({
+  platformItemId:prefix + i, sourceUrl:'https://www.bilibili.com/video/' + prefix + i,
+});
+const provider = authorizedWorldProvider({authorized:true, items:[1,2,3].map(i => ({
+  ...work(i), platform:'bilibili', tagIds:[tagId], mediaKind:'video', title:'标题', accessMode:'public',
+}))});
+const sync = () => syncWorldSources(scheduler, provider.platforms);
+const page = (list: WorldProvider['list'] = provider.list) => discoverWorldPage(worker, key, {...provider, list});
+const source = async () => (await root.query('SELECT * FROM world_sources WHERE source_key=$1',[key])).rows[0];
+const due = () => root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[key]);
+const articles = async () => (await root.query(
+  'SELECT * FROM world_ingest_items WHERE source_key=$1 ORDER BY platform_item_id',[key])).rows;
+async function pending(remote=false,collect=true) {
+  const jobs:WorldWake[]=[];
+  await scheduleWorld(scheduler,collect,async batch=>{jobs.push(...batch);},remote);
+  return jobs;
+}
+let original: {enabled:boolean; platforms:unknown} | undefined;
+
+async function clearFixture() {
+  await root.query('DELETE FROM world_ingest_items WHERE source_key=ANY($1::text[])',[[key,secondKey]]);
+  await root.query('DELETE FROM world_sources WHERE source_key=ANY($1::text[])',[[key,secondKey]]);
+  await root.query('DELETE FROM collection_topics WHERE tag_id=ANY($1::uuid[])',[[tagId,other]]);
+}
+
+beforeAll(async () => {
+  await migrate(loadConfig('migrate',{DATABASE_URL:database}));
+  original = (await root.query('SELECT enabled, platforms FROM collection_config WHERE singleton')).rows[0];
+  await root.query(`INSERT INTO system_tags(id,parent_id,name,code) VALUES
+    ($1,NULL,$1::uuid::text,'root_'||$1::uuid::text),
+    ($2,$1,'技术','parent_'||$2::uuid::text),
+    ($3,$2,'发球机','leaf_'||$3::uuid::text),
+    ($4,$2,'机器人','leaf_'||$4::uuid::text)`, [category,parent,tagId,other]);
+}, 20000);
+
+beforeEach(async () => {
+  await clearFixture();
+  await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[parent]);
+  await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[tagId]);
+  await root.query(`UPDATE collection_config SET enabled=true,
+    platforms=jsonb_set(platforms,'{bilibili}','{"enabled":true,"default_count":2}') WHERE singleton`);
+});
+
+afterAll(async () => {
+  try {
+    if (original) await root.query('UPDATE collection_config SET enabled=$1, platforms=$2 WHERE singleton',
+      [original.enabled, original.platforms]);
+    await clearFixture();
+    await root.query('DELETE FROM system_tags WHERE id=ANY($1::uuid[])',[[tagId,parent,category,other]]);
+  } finally {
+    await Promise.all([root.end(), scheduler.end(), worker.end()]);
+  }
+});
+
+describe('world discovery with real scheduler and worker roles and an authorized fixture', () => {
+  it('routes the next page and work using persisted policy without carrying a cursor or duplicating an AV',async()=>{
+    const config = loadTestConfig('worker',{...process.env,DATABASE_URL:process.env.TEST_DATABASE_WORKER_URL,
+      REDIS_KEY_PREFIX:'routing-'+tagId,WORLD_ENABLED:'true',WORLD_REMOTE_ENABLED:'true',
+      JUSTONE_API_TOKEN:'fixture-jo',TIKHUB_API_TOKEN:'fixture-tik',FUNASR_API_TOKEN:'fixture-asr',
+      FUNASR_COMPUTE_PROVIDER:'fixed',FUNASR_COMPUTE_CALLBACK_ORIGIN:'https://server.internal',
+      FUNASR_COMPUTE_FIXED_BASE_URL:'http://funasr.internal:8000',
+      MANTICORE_TOKEN:'f'.repeat(64),MANTICORE_URL:'http://manticore.invalid:9308'});
+    const routes:string[]=[];
+    const aid='115888999333444', bvid='BV1L7SFzvEvh';
+    const remote = createRemoteWorldProvider(config,{fetchImpl:async url=>{
+      const u = new URL(String(url));
+      routes.push(u.pathname);
+      if (u.hostname==='api.justoneapi.com') {
+        expect(u.searchParams.get('page')).toBe('1');
+        return Response.json({code:0,data:{code:0,data:{result:[{type:'video',aid,bvid}],numPages:1}}});
+      }
+      return Response.json({code:200,data:{code:0,data:{
+        items:[{param:aid,goto:'av',av:{}}],pagination:{next:'only-for-tikhub'},
+      }}});
+    }});
+    const select = async (search:string) => root.query(
+      "UPDATE collection_config SET platforms=jsonb_set(platforms,'{bilibili,providers}',$1) WHERE singleton",
+      [JSON.stringify({search,detail:search,fallback:null,media:'tikhub'})]);
+    await select('tikhub');
+    await sync();
+    await due();
+    await discoverWorldPage(worker,key,remote);
+    expect((await source()).scan_state.cursor).toBe('only-for-tikhub');
+    await select('justone');
+    await due();
+    await discoverWorldPage(worker,key,remote);
+    expect((await source()).scan_state.stop_reason).toBe('source_changed');
+    expect(routes).toHaveLength(1);
+    await due();
+    await discoverWorldPage(worker,key,remote);
+    expect(routes).toEqual(['/api/v1/bilibili/app/fetch_search_by_type','/api/bilibili/search-video/v2']);
+    const works = await articles();
+    expect(works).toHaveLength(1);
+    const current = await claim(worker,Number(works[0].article_id));
+    await select('tikhub');
+    expect(current?.item.providers).toMatchObject({search:'justone',detail:'justone'});
+  });
+
+  it('preserves the paid request and failure budget across first-page provider changes',async()=>{
+    await sync();
+    for (let round=1;round<=3;round++) {
+      await due();
+      await expect(discoverWorldPage(worker,key,{...provider,revision:'v'+round,
+        list:async()=>{ throw new WorldProviderError('WORLD_PROVIDER_UNAVAILABLE'); }}))
+        .rejects.toThrow('WORLD_PROVIDER_UNAVAILABLE');
+      expect((await source()).scan_state).toMatchObject({requests:round,attempts:round});
+    }
+    expect((await source()).scan_state.stop_reason).toBe('failed');
+  });
+  it.skipIf(!process.env.TEST_MANTICORE_URL)('drives a selected topic from source backoff to verified material and index',async()=>{
+    const url=process.env.TEST_MANTICORE_URL!;
+    if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw Error('ISOLATED_MANTICORE_REQUIRED');
+    const dir=await mkdtemp(join(tmpdir(),'huahuo-world-feed-'));
+    const file=join(dir,'feed.json');
+    try {
+      const config=loadTestConfig('worker',{...process.env,DATABASE_URL:isolated('WORKER'),WORLD_ENABLED:'true',
+        WORLD_SOURCE_FILE:file,MANTICORE_TOKEN:process.env.TEST_MANTICORE_WRITER,MANTICORE_URL:url});
+      const handle=worldHandler(worker,config)!;
+      const reader=new ManticoreWorldStore({url,token:process.env.TEST_MANTICORE_READER!});
+      await sync(); await due();
+      expect(await pending()).toContainEqual({sourceKey:key});
+      await expect(handle({sourceKey:key})).rejects.toThrow('WORLD_JOB_FAILED');
+      expect((await source()).scan_state).toMatchObject({attempts:1,last_error_code:'WORLD_SOURCE_UNAVAILABLE'});
+      expect(await pending()).not.toContainEqual({sourceKey:key});
+      const subtitle='字幕原文 🚀\r\n末尾空格  ';
+      await writeFile(file,JSON.stringify({authorized:true,items:[{...work(8),platform:'bilibili',tagIds:[tagId],
+        title:'受控示例',accessMode:'public',mediaKind:'video',subtitle}]}));
+      await due(); await handle({sourceKey:key});
+      const [item]=await articles();
+      const job={articleId:String(item.article_id)};
+      expect(await pending()).toContainEqual(job);
+      await handle(job);
+      expect((await readWorldArticle(reader,Number(job.articleId)))?.head.active_build_id).toBe(0);
+      expect(await pending()).toContainEqual(job);
+      await handle(job);
+      const stored=await readWorldArticle(reader,Number(job.articleId));
+      expect(stored?.head.active_build_id).toBeGreaterThan(0);
+      expect(stored?.parts[0]?.text).toBe(subtitle);
+      expect(await pending()).not.toContainEqual(job);
+    } finally { await rm(dir,{recursive:true,force:true}); }
+  });
+
+  it('uses the global switch, adapter allowlist, enabled ancestors and inherited quota', async () => {
+    await root.query('UPDATE collection_config SET enabled=false WHERE singleton');
+    await sync();
+    expect(await source()).toBeUndefined();
+    await root.query('UPDATE collection_config SET enabled=true WHERE singleton');
+    await syncWorldSources(scheduler, ['douyin']);
+    expect(await source()).toBeUndefined();
+    await sync();
+    expect(await source()).toMatchObject({enabled:true, lease_token:null});
+    await due();
+    expect(await sync()).toContain(key);
+    expect(await page(async (input,signal) => {
+      expect(input).toMatchObject({tagId,path:[category,'技术','发球机'],page:1,offset:0,limit:2});
+      expect(await page()).toBe(0); // the other worker cannot take the live lease
+      return provider.list(input,signal);
+    })).toBe(2);
+    expect(await articles()).toHaveLength(2);
+    expect((await source()).scan_state).toMatchObject({pages_done:1, items_seen:2, completed_at:expect.any(String)});
+    expect(await sync()).not.toContain(key);
+  });
+
+  it('pauses remote discovery at 100 ready fetches while continuing work and syncing disabled topics', async () => {
+    await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[other]);
+    await sync();
+    await due();
+    await root.query("UPDATE world_sources SET next_run_at=now()+interval '1 hour' WHERE source_key=$1",[secondKey]);
+    const backlog=await root.query<{article_id:string}>(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_url)
+      SELECT 'bilibili',$1::text||n,$2,$3::text||n FROM generate_series(1,100) n RETURNING article_id`,
+    [prefix, secondKey, 'https://www.bilibili.com/video/'+prefix]);
+    const controls=await root.query<{article_id:string;next_action:string}>(`
+      INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_url,next_action,revoked_at,due_at)
+      SELECT 'bilibili',$1::text||n,$2,$3::text||n,action,CASE WHEN action='revoke' THEN now() END,now()-interval '1 minute'
+      FROM (VALUES (101,'index'),(102,'revoke')) t(n,action) RETURNING article_id,next_action`,
+    [prefix,key,'https://www.bilibili.com/video/'+prefix]);
+    const id = (action:string) => controls.rows.find(r=>r.next_action===action)!.article_id;
+    const ids = new Set([...backlog.rows,...controls.rows].map(row=>row.article_id));
+    const ours = (jobs:WorldWake[])=>jobs.filter(j=>'articleId' in j ? ids.has(j.articleId) : [key,secondKey].includes(j.sourceKey));
+    const queued=await pending(true);
+    expect(queued).toHaveLength(50);
+    const priority=[{articleId:id('revoke')},{articleId:id('index')}];
+    expect(ours(queued).slice(0,2)).toEqual(priority);
+    expect(ours(queued).length).toBeGreaterThan(2);
+    expect(queued).not.toContainEqual({sourceKey:key});
+    expect(await pending()).toContainEqual({sourceKey:key}); // local snapshot mode
+    expect(ours(await pending(true,false))).toEqual(priority);
+
+    await root.query("UPDATE world_ingest_items SET due_at=now()+interval '1 hour' WHERE platform_item_id=$1",[prefix+'1']);
+    expect(await pending(true)).toContainEqual({sourceKey:key});
+    await root.query('UPDATE world_ingest_items SET due_at=now() WHERE source_key=$1',[secondKey]);
+    await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[other]);
+    try {
+      expect(ours(await pending(true))).toEqual([...priority,{sourceKey:key}]);
+      expect((await root.query('SELECT enabled FROM world_sources WHERE source_key=$1',[secondKey])).rows[0].enabled).toBe(false);
+    } finally { await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[other]); }
+  });
+
+  it('prioritizes active cursors and counts ongoing searches towards the remote page limit', async () => {
+    await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[other]);
+    await sync();
+    await due();
+    await page(async () => ({items:[work(1)],hasMore:true,cursor:'session'}));
+    await root.query("UPDATE world_sources SET next_run_at=now()-interval '1 hour' WHERE source_key=$1",[secondKey]);
+    expect((await pending(true)).filter(x=>'sourceKey' in x)).toEqual([{sourceKey:key},{sourceKey:secondKey}]);
+    await root.query("UPDATE world_sources SET lease_token=$2,lease_until=now()+interval '1 minute' WHERE source_key=$1",
+      [secondKey,other]);
+    await root.query(`INSERT INTO world_ingest_items(platform,platform_item_id,source_key,source_keys,source_url)
+      SELECT 'bilibili',$1::text||n,$2,ARRAY[$3::text],$4::text||n FROM generate_series(2,99) n`,
+    [prefix,secondKey,key,'https://www.bilibili.com/video/'+prefix]);
+    // 99 due fetches allow one page, which the other live search already occupies.
+    expect(await pending(true)).not.toContainEqual({sourceKey:key});
+    await root.query("UPDATE world_sources SET lease_until=now()-interval '1 second' WHERE source_key=$1",[secondKey]);
+    expect((await pending(true)).filter(x=>'sourceKey' in x)).toEqual([{sourceKey:key}]);
+  });
+
+  it('resumes a page after a transient failure, deduplicates and preserves the existing write plan', async () => {
+    await sync();
+    await due();
+    expect(await page()).toBe(2);
+    await root.query('UPDATE collection_topics SET item_count=5 WHERE tag_id=$1',[tagId]);
+    await sync();
+    await due();
+    await root.query(`UPDATE world_ingest_items SET next_action='save',pending_plan='{"stage":"save"}',
+      lease_token=$2,lease_until=now()+interval '1 minute' WHERE source_key=$1`,[key,tagId]);
+    const ids = (await articles()).map(item => item.article_id);
+    expect(await page(async () => ({items:[work(1),work(1),{...work(2),platformItemId:''}],
+      hasMore:true, cursor:'next+page/2='}))).toBe(1);
+    const first = (await source()).scan_state;
+    expect(first).toMatchObject({next_page:2, pages_done:1, items_seen:3, invalid_items:1, valid_count:1, new_count:0,
+      duplicate_items:1, cursor:'next+page/2=', seen_ids:[work(1).platformItemId]});
+    await expect(page(async () => {
+      throw new WorldProviderError('WORLD_PROVIDER_THROTTLED',false,180_000);
+    })).rejects.toThrow('WORLD_PROVIDER_THROTTLED');
+    const delayed = await source();
+    expect(delayed.scan_state).toMatchObject({...first, requests:2, attempts:1, last_error_code:'WORLD_PROVIDER_THROTTLED'});
+    expect(delayed.next_run_at.getTime()).toBeGreaterThan(Date.now()+150_000);
+    expect(await page()).toBe(0);
+    await due();
+    expect(await page(async input => {
+      expect(input).toMatchObject({page:2,offset:3,limit:4,cursor:'next+page/2='});
+      return {items:[work(2),work(3)],hasMore:false};
+    })).toBe(2);
+    const rows = await articles();
+    expect(rows).toHaveLength(3);
+    for (const [i,id] of ids.entries()) {
+      expect(rows[i]).toMatchObject({article_id:id, next_action:'save', pending_plan:{stage:'save'}, lease_token:tagId});
+    }
+    expect(rows[2]).toMatchObject({next_action:'fetch',platform_item_id:prefix+'3'});
+    expect((await source()).scan_state).toMatchObject({scan_id:first.scan_id,pages_done:2,items_seen:5,attempts:0,
+      valid_count:3,new_count:1,requests:3,stop_reason:'exhausted'});
+  });
+
+  it('counts only distinct valid works, allows a fixed-size page and discards playback data', async () => {
+    await root.query('UPDATE collection_topics SET item_count=3 WHERE tag_id=$1',[tagId]);
+    await sync();
+    await due();
+    const first = {...work(1), sourceUrl:work(1).sourceUrl+'?key=temporary', candidate:{
+      material:{title:'private title',description:'',author:'',coverUrl:'',mediaKind:'video',topics:[],
+        publishedMs:0,parts:[],accessMode:'public' as const},media:[{id:'0',urls:['https://cdn.example/video?key=temporary']}],
+    }};
+    expect(await page(async () => ({items:[first],rawCount:2,cursor:'same',hasMore:true}))).toBe(1);
+    const sourceState = (await source()).scan_state;
+    expect(JSON.stringify([sourceState,await articles()])).not.toMatch(/temporary|private title/);
+    expect(await page(async input => {
+      expect(input).toMatchObject({limit:2,cursor:'same',page:2,offset:2});
+      return {items:[work(1),work(2)],cursor:'same',hasMore:true};
+    })).toBe(1);
+    expect(await page(async input => {
+      expect(input).toMatchObject({limit:1,cursor:'same',page:3,offset:4});
+      return {items:[work(2),work(3),work(4)],rawCount:4,cursor:'unused',hasMore:true};
+    })).toBe(1);
+    const state = (await source()).scan_state;
+    expect(state).toMatchObject({items_seen:8, valid_count:3, new_count:3, duplicate_items:2, invalid_items:2,
+      excess_items:1, pages_done:3, stop_reason:'quota'});
+    expect(state).not.toHaveProperty('cursor');
+    expect(state).not.toHaveProperty('seen_ids');
+    expect((await articles()).map(item=>item.source_url)).toEqual([1,2,3].map(i=>work(i).sourceUrl));
+  });
+
+  it('excludes a withdrawn work without changing it or spending a quota slot', async () => {
+    await sync();
+    await due();
+    await page();
+    const id = (await articles())[0]!.article_id;
+    await root.query("UPDATE world_ingest_items SET revoked_at=now(),next_action='blocked' WHERE article_id=$1",[id]);
+    const withdrawn = (await articles())[0];
+    await due();
+    expect(await page(async () => ({items:[work(1),work(2),work(3)],hasMore:false}))).toBe(2);
+    expect((await articles())[0]).toEqual(withdrawn);
+    expect((await source()).scan_state).toMatchObject({valid_count:2,new_count:1,invalid_items:1,stop_reason:'quota'});
+  });
+
+  it('stops on consecutive empty or overlapping pages and caps sparse but progressing searches', async () => {
+    await root.query('UPDATE collection_topics SET item_count=20 WHERE tag_id=$1',[tagId]);
+    await sync();
+    await due();
+    const repeat = async () => ({items:[work(1)],hasMore:true});
+    expect(await page(repeat)).toBe(1);
+    expect(await page(repeat)).toBe(0);
+    expect(await page(async () => ({items:[],rawCount:1,hasMore:true}))).toBe(0);
+    expect((await source()).scan_state).toMatchObject({requests:3,valid_count:1,stagnant_pages:2,stop_reason:'no_progress'});
+    expect(await sync()).not.toContain(key);
+    await due();
+    for (let i=1; i<=6; i++) expect(await page(async () => ({items:[work(i)],hasMore:true}))).toBe(1);
+    expect((await source()).scan_state).toMatchObject({requests:6,valid_count:6,new_count:5,stop_reason:'budget'});
+    expect(await sync()).not.toContain(key);
+  });
+
+  it('bounds failed attempts and never persists malformed cursors or upstream messages', async () => {
+    await sync();
+    await due();
+    for (const cursor of ['https://example.org/?token=secret','x'.repeat(4097),'bad\u0000cursor']) {
+      await due();
+      await expect(page(async () => ({items:[work(1)],hasMore:true,cursor}))).rejects.toThrow('WORLD_PAGE_INVALID');
+      expect(await sync()).not.toContain(key);
+    }
+    const state = (await source()).scan_state;
+    expect(state).toMatchObject({attempts:3, requests:3, stop_reason:'failed', interrupted_at:expect.any(String)});
+    expect(state).not.toHaveProperty('cursor');
+    expect(await articles()).toHaveLength(0);
+    await due();
+    await expect(page(async () => { throw new WorldProviderError('secret details',true); })).rejects.toThrow('WORLD_PAGE_FAILED');
+    expect((await source()).scan_state).toMatchObject({requests:1, stop_reason:'failed', last_error_code:'WORLD_PAGE_FAILED'});
+    await due();
+    expect(await page()).toBe(2);
+  });
+
+  it('rejects stale results after takeover or disabling an ancestor during the provider call', async () => {
+    await sync();
+    await due();
+    expect(await page(async () => {
+      await root.query("UPDATE world_sources SET lease_until=now()-interval '1 minute' WHERE source_key=$1",[key]);
+      expect(await page(async () => ({items:[work(4)],hasMore:false}))).toBe(1);
+      return {items:[work(5)],hasMore:false};
+    })).toBe(0);
+    await due();
+    expect(await page(async () => {
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[parent]);
+      return {items:[work(6)],hasMore:false};
+    })).toBe(0);
+    expect(await sync()).not.toContain(key);
+    expect(await source()).toMatchObject({enabled:false,lease_token:null});
+    expect((await articles()).map(r => r.platform_item_id)).toEqual([prefix+'4']);
+  });
+
+  it('preserves first discovery and deduplicates the second source even when the first is disabled', async () => {
+    await sync();
+    await due();
+    await page();
+    const id = Number((await articles())[0]!.article_id);
+    await root.query('DELETE FROM collection_topics WHERE tag_id=$1',[tagId]);
+    await root.query("INSERT INTO collection_topics(platform,tag_id) VALUES ('bilibili',$1)",[other]);
+    expect(await mayFetchWorldDetail(worker,id)).toBe(false);
+    await sync();
+    expect(await mayFetchWorldDetail(worker,id)).toBe(false);
+    expect(await claim(worker,id)).toBeUndefined();
+    for (let i=0; i<2; i++) {
+      await root.query('UPDATE world_sources SET next_run_at=now() WHERE source_key=$1',[secondKey]);
+      await discoverWorldPage(worker,secondKey,{...provider,list:async () => ({items:[work(1)],hasMore:false})});
+    }
+    expect((await articles())[0]).toMatchObject({source_key:key,source_keys:[key,secondKey]});
+    expect(await mayFetchWorldDetail(worker,id)).toBe(true);
+    expect(await mayFetchWorldDetail(worker,Number((await articles())[1]!.article_id))).toBe(false);
+    expect(await claim(worker,id)).toBeDefined();
+    await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[other]);
+    expect(await mayFetchWorldDetail(worker,id)).toBe(false);
+    await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[other]);
+  });
+
+  it('checks the live configuration before detail even when the source projection is stale', async () => {
+    await sync();
+    await due();
+    await page();
+    const id = Number((await articles())[0]!.article_id);
+    const allowed = () => mayFetchWorldDetail(worker,id);
+    expect(await allowed()).toBe(true);
+    for (const tag of [category,parent,tagId]) {
+      await root.query('UPDATE system_tags SET enabled=false WHERE id=$1',[tag]);
+      expect(await allowed()).toBe(false);
+      await root.query('UPDATE system_tags SET enabled=true WHERE id=$1',[tag]);
+    }
+    await root.query('UPDATE collection_config SET enabled=false WHERE singleton');
+    expect(await allowed()).toBe(false);
+    await root.query(`UPDATE collection_config SET enabled=true,
+      platforms=jsonb_set(platforms,'{bilibili,enabled}','false') WHERE singleton`);
+    expect(await allowed()).toBe(false);
+    expect((await source()).enabled).toBe(true);
+    await root.query(`UPDATE collection_config SET platforms=jsonb_set(platforms,'{bilibili,enabled}','true') WHERE singleton`);
+    expect(await allowed()).toBe(true);
+    await root.query('UPDATE world_sources SET enabled=false WHERE source_key=$1',[key]);
+    expect(await allowed()).toBe(false);
+    await root.query('UPDATE world_sources SET enabled=true WHERE source_key=$1',[key]);
+    await root.query('UPDATE world_ingest_items SET revoked_at=now() WHERE article_id=$1',[id]);
+    expect(await allowed()).toBe(false);
+  });
+
+  it('starts with a new offset on the next scheduled run after replacing a list mid-scan', async () => {
+    await sync();
+    await due();
+    await page(async () => ({items:[work(2)],hasMore:true}));
+    const changed = {...provider,revision:'changed'};
+    expect(await discoverWorldPage(worker,key,changed)).toBe(0);
+    expect((await source()).scan_state).toMatchObject({last_error_code:'WORLD_SOURCE_CHANGED',items_seen:1});
+    expect(await sync()).not.toContain(key);
+    await due();
+    expect(await discoverWorldPage(worker,key,changed)).toBe(2);
+    expect((await source()).scan_state).toMatchObject({items_seen:2, pages_done:1, provider_rev:'changed'});
+  });
+});

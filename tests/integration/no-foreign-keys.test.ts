@@ -17,6 +17,8 @@ const pool = poolFor(config);
 // becoming PostgreSQL constraints or ORM foreign keys. Update this inventory
 // whenever a business model adds/removes a logical reference.
 const logicalReferences = [
+  { tableName: 'world_ingest_items', columnNames: ['source_key'] },
+  { tableName: 'world_changes', columnNames: ['article_id'] },
   { tableName: 'kb_content_asset_hybrid_builds', columnNames: ['source_id'] },
   { tableName: 'kb_content_asset_hybrid_builds', columnNames: ['user_id'] },
   { tableName: 'kb_content_asset_hybrid_builds', columnNames: ['task_id'] },

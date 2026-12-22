@@ -1,17 +1,24 @@
+import { wakeId, type WorldWake } from '../external-world/schedule.js';
 import { Queue } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { assertQueueControlReady, ensurePeriodicJob, queueControlConnection } from './periodic.js';
 import type { AppConfig } from '../../config/config.js';
 import { queues, type QueueName } from './model.js';
+import { worldCollectionQueue } from './task-policy.js';
 import type { Delivery, TaskPublisher } from './scheduler.js';
 
 // Scheduler publishes deliveries without loading Worker execution dependencies.
 export class QueuePublisher implements TaskPublisher {
   readonly connection: Redis;
   readonly queues: Map<QueueName, Queue>;
+  private readonly worldQueue?: Queue;
 
   constructor(config: AppConfig) {
     this.connection = queueControlConnection(config.redisQueueUrl);
+    if (config.worldRemote) {
+      this.worldQueue = new Queue(worldCollectionQueue,{connection:this.connection,prefix:config.queuePrefix});
+      this.worldQueue.on('error',()=>undefined);
+    }
     this.queues = new Map(queues.map(name => {
       const queue = new Queue(name, { connection: this.connection, prefix: config.queuePrefix });
       queue.on('error', () => undefined);
@@ -46,6 +53,15 @@ export class QueuePublisher implements TaskPublisher {
     });
   }
 
+  async wakeWorld(jobs:WorldWake[], collection=false) {
+    assertQueueControlReady(this.connection);
+    const queue = collection ? this.worldQueue : this.queues.get('maintenance');
+    if (!queue) throw new Error('WORLD_QUEUE_UNAVAILABLE');
+    await queue.addBulk(jobs.map(data=>({
+      name:'world.process',data,opts:{jobId:wakeId(data),removeOnComplete:true,removeOnFail:true},
+    })));
+  }
+
   async wakeChatCleanup() {
     assertQueueControlReady(this.connection);
     // One wake-up drains a bounded batch; PostgreSQL retains all due receipts.
@@ -56,7 +72,7 @@ export class QueuePublisher implements TaskPublisher {
 
   async close() {
     try {
-      await Promise.all([...this.queues.values()].map(queue => queue.close()));
+      await Promise.all([this.worldQueue?.close(),...[...this.queues.values()].map(queue => queue.close())]);
     } finally {
       this.connection.disconnect();
     }

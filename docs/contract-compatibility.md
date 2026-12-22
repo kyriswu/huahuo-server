@@ -1,5 +1,31 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P6
+
+仅为既有内部 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read` 接入可选的双向 TLS 监听。请求与成功响应结构不变。客户端证书不受信时握手失败，证书受信但未授权时返回 403。平台范围与模型权限来自服务端授权。花火客户端公开 API 无变化。[调用示例与错误处理](acceptance/external-world-p6.md)
+
+## 外部世界公共检索 P5
+
+内部检索、引用回读与客户端契约均未改变。5 个并发请求的中间种子切换构建后，旧判分均被丢弃，返回 `partial / index_changed` 和仍有效的首轮结果。宽候选池只用于离线对照。[验证范围](acceptance/external-world-p5.md)
+
+## 外部世界公共检索 P4
+
+内部 `POST /internal/v1/world/search` 请求形状保持不变。选择 `strategy=sag2` 时，服务端可返回 `scoringRounds=0..3`、`expansionRounds=0..2`、`firstHop=0..2`。新增停止原因 `no_seed`、`no_term`、`no_new_hit`、`hop_limit`、`stats_unavailable`。仅服务端设置补搜上限。引用回读及客户端 API 无变化。[停止行为与回退](acceptance/external-world-sag2.md)
+
+## 外部世界公共检索 P3
+
+内部检索 `POST /internal/v1/world/search` 新增可选 `strategy=sag2`，默认 `direct`。首轮评分成功后可见片段级 `evidenceScore`，`scoringRounds=1`、`expansionRounds=0`。模型关闭、未获外发授权或评分失败时检查 `executedStrategy`、`status` 和 `stopReason`。授权仅由可信调用方提供。客户端 API 无变化。[验收和调用边界](acceptance/external-world-jev.md)
+
+## 外部世界公共检索 P0–P2
+
+内部服务可按部署策略注册 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read`。两者需要验证连接身份并应用平台授权。未注入验证器时不注册，不接受请求头指定身份，不进入客户端 OpenAPI。现有公开 API 未变。[契约和示例](acceptance/external-world-retrieval.md)
+
+## 外部世界数据层
+
+2026-12-22 开发分支共用切片器后，文件切片 ID、外部世界 `index_spec`、UTF-16 引用坐标及原文摘要保持不变。客户端公开 API 契约无变化。[切片兼容性验证](acceptance/external-world.md#文件文档与外部世界共用切片器2026-12-22)
+
+管理端 `GET/PUT /admin/api/v1/collection-config` 的 `plan.platforms[]` 增加必填的 `providers`。搜索与详情各选一家，备用详情和独立取流允许为 null，组合约束见[采集配置](acceptance/external-world.md)。旧页面缺少字段时保存返回 400，需刷新页面。版本过期返回 409。旧库缺少该属性时读取默认策略。个人链接和个人转写异步回调契约保持不变。`world.process` 仅接收单个 `sourceKey` 或十进制 `articleId`。远程采集使用内部 `world-collect` 队列，索引和撤销走 `maintenance`。公共视频直接提交 WAV 到 FunASR 同步接口，成功结果要求顶层 `text`。后台主题和平台标识不进入个人资产标签。未变更客户端公开 API，无 Apifox 同步项。[数据层验收](acceptance/external-world.md)
+
 ## 外部世界管理后台（2026-12-21）
 
 仅 Admin 增加 `/admin/api/v1/system-tags` 及其子路径和 `/admin/api/v1/collection-config`。客户端公开 API、用户资产标签、既有任务与事件契约保持不变。 [验收说明](acceptance/system-tags.md)
