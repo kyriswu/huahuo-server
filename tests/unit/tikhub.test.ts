@@ -33,6 +33,15 @@ describe('TikHub protocol using synthetic responses',()=>{
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture');
     expect(init?.redirect).toBe('error');
   });
+  it('prefers a complete gallery over playback and falls back to video for unusable images',async()=>{
+    const image = 'https://img.example/photo.jpg';
+    const {extractor}=fixture(
+      {aweme_detail:{...video,images:[{url_list:[image]}]}},
+      {aweme_detail:{...video,aweme_type:61,images:[{url_list:[]}]}}
+    );
+    expect((await extractor.extract(douyin,signal())).markdown).toContain(image);
+    expect((await extractor.resolve(douyin,signal())).nodes[0]).toMatchObject({format:'video',url:media});
+  });
   it('requests a gallery by share URL only if no ID was obtained locally',async()=>{
     const {extractor,fetchImpl,url}=fixture(new Response(null,{status:403}),
       {aweme_detail:{...video,aweme_type:68,images:[{url_list:['https://img.example/x.jpg']}]}} );

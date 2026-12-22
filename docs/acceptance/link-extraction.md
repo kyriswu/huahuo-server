@@ -46,7 +46,9 @@ Worker 直接读取公开分享页的单集数据。单集 ID 用于校验页面
 
 ## 图片、事务与重试
 
-抖音图集逐张从 `images[].url_list` 选择 HTTPS 展示地址，优先 JPEG，其次是 PNG、WebP 或 GIF。同一优先级按供应商顺序选择，保留签名参数和原帖图片顺序。无明确格式的地址仍可作为备选。若某张图只有已知的 VVIC 版本或无有效展示地址，整次导入沿用 `LINK_ACCESS_UNKNOWN` 失败处理。历史链接资产读取已保存的正文，需在 Worker 更新后重新导入才能重新选图。
+抖音链接导入先校验访问权限和作品 ID。JustOneAPI 和 TikHub 都根据实际内容选择图文或视频，无需匹配 `aweme_type`。完整图集优先于视频。图集逐张从 `images[].url_list` 选择 HTTPS 展示地址，优先 JPEG，其次是 PNG、WebP 或 GIF。同一优先级按供应商顺序选择，保留签名参数和原帖图片顺序。无明确格式的地址仍可作为备选。若某张图只有已知的 VVIC 版本或无有效展示地址，尝试使用可用视频，缺少视频时返回 `LINK_ACCESS_UNKNOWN`，不会保存缺图的正文。没有图集且没有可用视频时返回 `LINK_MEDIA_URL_UNAVAILABLE`。历史链接资产读取已保存的正文，需在 Worker 更新后重新导入才能重新选图。
+
+本地验证使用替身请求回放 JustOneAPI 的类型 61 样本，解析出一个视频节点和 5 组候选来源。单元测试覆盖缺失或冲突的类型值、图集优先、视频回退及受限作品拒绝。未请求真实媒体或执行转写。
 
 2026-12-12 核对作品 `7718011236579297979` 的六张图，真实 CDN 对首选 VVIC 和备选 JPEG 均返回 HTTP 200。本机 Apple ImageIO 对第一张图的 VVIC 解码失败，同图 JPEG 解码成功。用用户提供的 JustOneAPI 响应在本地模拟短链跳转和供应商请求，解析生成的六个 Markdown 图片地址与原响应中的六个 JPEG 签名地址逐一相同。App 源码的 `CDImportAnalysisMarkdown` 使用 HTTPS 网络图片，解码失败会显示“图片无法显示”。[链接解析回归](../../tests/unit/link-extraction.test.ts)
 

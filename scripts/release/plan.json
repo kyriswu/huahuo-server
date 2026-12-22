@@ -1,31 +1,22 @@
 {
   "version": 1,
-  "id": "20261222-multimodal-asset-outlines",
-  "baseRevision": "1ee4a3e65971c5be141ad8fa23e39164fe33488a",
+  "id": "20261222-douyin-content-detection",
+  "baseRevision": "ce40c1bd69b1f074904302d17b5d9a4392af3e78",
   "services": [
-    "worker",
-    "api-server",
-    "h5"
+    "worker"
   ],
   "database": {
     "migrations": [],
     "verifySql": null,
     "dataChange": {
       "mode": "none",
-      "reason": "复用资产、资源、模板 run 和任务；无数据库结构变化、历史修复或回填。"
+      "reason": "只改变抖音作品解析分流，沿用现有资产与转写任务存储，无迁移或回填。"
     }
   },
   "configuration": {
     "mode": "reuse",
     "changes": [],
-    "reviewedFiles": [
-      "src/apps/api-server.ts",
-      "src/apps/base.ts",
-      "src/apps/worker-services.ts",
-      "src/modules/ai-templates/agent-client.ts",
-      "src/modules/ai-templates/asset-images.ts",
-      "src/modules/storage/service.ts"
-    ]
+    "reviewedFiles": []
   },
   "dependencies": [],
   "backfill": {
@@ -40,9 +31,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "自由创作、链接纲要和深度洞察统一读取有序原文图像，Worker 和 API 发送现有公网 OSS 原图签名地址；H5 帮助说明同步。新消费者可读取旧任务载荷和原文，不改变客户端请求格式。",
-    "steps": "先确保 Agent 图文模板路由已部署，按现有顺序滚动 Worker、API 和 H5。验收专用账号纯图片及图文混排的自动和手动纲要，以及图片预检失败处理。",
-    "recovery": "发现模型或图片访问异常时检查原图签名、任务回执和模型响应，按已有测试发布流程恢复兼容版本，保留原稿及当前任务记录，无数据库回退。"
+    "impact": "Worker 的 JustOneAPI 与 TikHub 共用抖音作品解析。先校验权限及作品 ID，优先完整图集，否则尝试视频。接口、队列载荷及配置保持兼容。",
+    "steps": "仅滚动 Worker，核对就绪状态、镜像及现有任务处理。",
+    "recovery": "若解析异常，核对失败任务及服务日志，基于实际成功版本提交修复并重新发布 Worker。"
   },
   "smoke": "authenticated"
 }
