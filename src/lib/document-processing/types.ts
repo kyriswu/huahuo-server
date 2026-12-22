@@ -4,6 +4,16 @@ export type TocStatus = 'pending' | 'ready' | 'failed';
 export interface SectionNode extends Omit<TocItem, 'children'> { parentSectionId: string | null; children: SectionNode[]; }
 /** Non-overlapping traversal of the body, unlike the overlapping section tree. */
 export interface SectionRange { sourceStart: number; sourceEnd: number; sectionId: string | null; headingPath: string[]; }
+/** The core excludes overlap so consecutive cores reconstruct the original text. */
+export interface TextChunk {
+  ordinal: number;
+  start: number;
+  end: number;
+  coreStart: number;
+  coreEnd: number;
+  content: string;
+  contentHash: string;
+}
 export interface DocumentStructure { toc: TocItem[]; sections: SectionNode[]; ranges: SectionRange[]; offsetUnit: 'utf16'; version: string; }
 export interface StructureOptions {
   format?: 'markdown' | 'text'; maxHeadingDepth?: number;

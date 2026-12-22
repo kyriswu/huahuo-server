@@ -15,13 +15,16 @@ export class FunAsrError extends Error {
   }
 }
 
-interface FunAsrUpload {
+interface AudioUpload {
   body: Readable;
   filename: string;
   mimeType: string;
   sizeBytes: number;
-  callbackUrl: string;
   idempotencyKey: string;
+}
+
+interface FunAsrUpload extends AudioUpload {
+  callbackUrl: string;
 }
 
 interface FunAsrClientOptions {
@@ -192,7 +195,7 @@ function httpUrl(raw: string): URL {
   return url;
 }
 
-async function* multipartStream(upload: FunAsrUpload, header: Buffer, footer: Buffer) {
+async function* multipartStream(upload: AudioUpload, header: Buffer, footer: Buffer) {
   let size = 0;
   yield header;
   for await (const chunk of upload.body) {
@@ -236,19 +239,38 @@ export class FunAsrClient {
   }
 
   async submit(baseUrl: string, upload: FunAsrUpload, signal?: AbortSignal): Promise<{ taskId: string }> {
+    return this.upload(upload,signal,true,init=>this.request(baseUrl, '/v1/tasks', init, this.uploadTimeoutMs, 'submit', async response => {
+      if (response.status !== 202) this.reject(response);
+      const { task_id: taskId } = object(await this.read(response, controlResponseBytes, 'FUNASR_SUBMIT_RESPONSE_INVALID', true));
+      if (!validTaskId(taskId)) throw new FunAsrError('FUNASR_SUBMIT_RESPONSE_INVALID', true);
+      return { taskId };
+    }));
+  }
+
+  /** Synchronous multipart contract. The caller owns the processing lease and stores the result. */
+  async transcribe(baseUrl:string, upload:AudioUpload, signal:AbortSignal):Promise<string> {
+    return this.upload(upload,signal,false,init=>this.request(baseUrl,'/v1/transcriptions',init,this.requestTimeoutMs,'transcribe',async response=>{
+      if (response.status!==200) this.reject(response);
+      const {text} = object(await this.read(response,this.maxResultBytes,'FUNASR_RESULT_RESPONSE_INVALID',false));
+      if (!validText(text)) throw new FunAsrError('FUNASR_RESULT_RESPONSE_INVALID',false);
+      return text;
+    }));
+  }
+
+  private async upload<T>(upload:AudioUpload & {callbackUrl?:string}, signal:AbortSignal|undefined, callback:boolean,
+    send:(init:RequestInit)=>Promise<T>):Promise<T> {
     let encodedBody: Readable | undefined;
     try {
       if (!Number.isSafeInteger(upload.sizeBytes) || upload.sizeBytes <= 0
         || !/^[\x21-\x7e]{1,128}$/u.test(upload.idempotencyKey)
-        || !/^[\x21-\x7e]{1,2048}$/u.test(upload.callbackUrl) || upload.callbackUrl.includes('#')) {
+        || (callback && (!upload.callbackUrl || !/^[\x21-\x7e]{1,2048}$/u.test(upload.callbackUrl) || upload.callbackUrl.includes('#')))) {
         throw new FunAsrError('FUNASR_UPLOAD_INVALID', false);
       }
-      const callbackUrl = httpUrl(upload.callbackUrl).href;
       const boundary = 'huahuo-' + randomBytes(24).toString('hex');
       const filename = upload.filename.replace(/[^A-Za-z0-9_.-]/gu, '_').slice(0, 180) || 'audio';
       const mimeType = /^[A-Za-z0-9.+-]+\/[A-Za-z0-9.+-]+$/u.test(upload.mimeType) ? upload.mimeType : 'application/octet-stream';
       const header = Buffer.from([
-        '--' + boundary, 'Content-Disposition: form-data; name="callback_url"', '', callbackUrl,
+        ...(callback ? ['--' + boundary, 'Content-Disposition: form-data; name="callback_url"', '', httpUrl(upload.callbackUrl!).href] : []),
         '--' + boundary, 'Content-Disposition: form-data; name="include_token_timestamps"', '', 'false',
         '--' + boundary, `Content-Disposition: form-data; name="file"; filename="${filename}"`,
         'Content-Type: ' + mimeType, '', '',
@@ -267,12 +289,7 @@ export class FunAsrClient {
           'Idempotency-Key': upload.idempotencyKey,
         },
       };
-      return await this.request(baseUrl, '/v1/tasks', init, this.uploadTimeoutMs, 'submit', async response => {
-        if (response.status !== 202) this.reject(response);
-        const { task_id: taskId } = object(await this.read(response, controlResponseBytes, 'FUNASR_SUBMIT_RESPONSE_INVALID', true));
-        if (!validTaskId(taskId)) throw new FunAsrError('FUNASR_SUBMIT_RESPONSE_INVALID', true);
-        return { taskId };
-      });
+      return await send(init);
     } finally {
       encodedBody?.destroy();
       upload.body.destroy();

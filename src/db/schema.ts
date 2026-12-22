@@ -1,5 +1,84 @@
-import { pgTable, integer, text, timestamp } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, check, index, integer, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 export const schemaMigrations = pgTable('schema_migrations', {
   version: integer().primaryKey(), checksum: text().notNull(),
   appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+const instant = (name: string) => timestamp(name, { withTimezone: true });
+const articleMax = 4_503_599_627_370_495;
+const actions = ['fetch', 'save', 'index', 'repair', 'reconcile', 'revoke', 'idle', 'blocked'] as const;
+const counters = ['block', 'chunk', 'build', 'change'] as const;
+const events = ['article_collected', 'content_ready', 'withdrawn'] as const;
+
+export const worldSources = pgTable('world_sources', {
+  sourceKey: text('source_key').primaryKey(),
+  platform: text().notNull(),
+  enabled: boolean().notNull().default(false),
+  scanState: jsonb('scan_state').$type<Record<string, unknown>>().notNull().default({}),
+  nextRunAt: instant('next_run_at').notNull().defaultNow(),
+  leaseToken: uuid('lease_token'),
+  leaseUntil: instant('lease_until'),
+}, t => [
+  index('world_sources_due').on(t.nextRunAt, t.sourceKey).where(sql`${t.enabled}`),
+  check('world_sources_source_key_check', sql`btrim(${t.sourceKey}) <> ''`),
+  check('world_sources_platform_check', sql`btrim(${t.platform}) <> ''`),
+  check('world_sources_scan_state_check', sql`jsonb_typeof(${t.scanState}) = 'object'`),
+  check('world_sources_check', sql`(${t.leaseToken} IS NULL) = (${t.leaseUntil} IS NULL)`),
+]);
+
+export const worldIngestItems = pgTable('world_ingest_items', {
+  articleId: bigint('article_id', { mode: 'number' }).generatedAlwaysAsIdentity({ maxValue: articleMax }).primaryKey(),
+  platform: text().notNull(),
+  platformItemId: text('platform_item_id').notNull(),
+  sourceKey: text('source_key').notNull(),
+  sourceKeys: text('source_keys').array().notNull().default([]),
+  sourceUrl: text('source_url').notNull(),
+  firstSeenAt: instant('first_seen_at').notNull().defaultNow(),
+  lastSeenAt: instant('last_seen_at').notNull().defaultNow(),
+  nextAction: text('next_action', { enum: actions }).notNull().default('fetch'),
+  dueAt: instant('due_at').notNull().defaultNow(),
+  leaseToken: uuid('lease_token'),
+  leaseUntil: instant('lease_until'),
+  attempts: integer().notNull().default(0),
+  lastErrorCode: text('last_error_code'),
+  inputHash: text('input_hash'),
+  pendingPlan: jsonb('pending_plan').$type<Record<string, unknown>>(),
+  revokedAt: instant('revoked_at'),
+}, t => [
+  unique('world_ingest_items_platform_platform_item_id_key').on(t.platform, t.platformItemId),
+  index('world_ingest_ready').on(t.dueAt, t.articleId).where(sql`${t.nextAction} NOT IN ('idle','blocked')`),
+  index('world_ingest_source').on(t.sourceKey, t.lastSeenAt.desc(), t.articleId),
+  check('world_ingest_items_article_id_check', sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
+  check('world_ingest_items_platform_check', sql`btrim(${t.platform}) <> ''`),
+  check('world_ingest_items_platform_item_id_check', sql`btrim(${t.platformItemId}) <> ''`),
+  check('world_ingest_items_source_key_check', sql`btrim(${t.sourceKey}) <> ''`),
+  check('world_ingest_items_source_keys_check', sql`cardinality(${t.sourceKeys}) = 0 OR
+    (array_ndims(${t.sourceKeys}) = 1 AND array_position(${t.sourceKeys}, NULL) IS NULL)`),
+  check('world_ingest_items_source_url_check', sql`btrim(${t.sourceUrl}) <> ''`),
+  check('world_ingest_items_next_action_check', sql`${t.nextAction} IN ${actions}`),
+  check('world_ingest_items_check', sql`(${t.leaseToken} IS NULL) = (${t.leaseUntil} IS NULL)`),
+  check('world_ingest_items_attempts_check', sql`${t.attempts} >= 0`),
+  check('world_ingest_items_pending_plan_check', sql`jsonb_typeof(${t.pendingPlan}) = 'object'`),
+]);
+
+export const worldCounters = pgTable('world_counters', {
+  counterKey: text('counter_key', { enum: counters }).primaryKey(),
+  lastValue: bigint('last_value', { mode: 'number' }).notNull().default(0),
+}, t => [
+  check('world_counters_counter_key_check', sql`${t.counterKey} IN ${counters}`),
+  check('world_counters_last_value_check', sql`${t.lastValue} BETWEEN 0 AND 9007199254740991`),
+]);
+
+export const worldChanges = pgTable('world_changes', {
+  cursorId: bigint('cursor_id', { mode: 'number' }).primaryKey(),
+  articleId: bigint('article_id', { mode: 'number' }).notNull(),
+  eventKind: text('event_kind', { enum: events }).notNull(),
+  inputHash: text('input_hash'),
+  committedAt: instant('committed_at').notNull().defaultNow(),
+}, t => [
+  unique('world_changes_article_id_event_kind_key').on(t.articleId, t.eventKind),
+  check('world_changes_cursor_id_check', sql`${t.cursorId} BETWEEN 1 AND 9007199254740991`),
+  check('world_changes_article_id_check', sql`${t.articleId} BETWEEN 1 AND ${articleMax}`),
+  check('world_changes_event_kind_check', sql`${t.eventKind} IN ${events}`),
+]);

@@ -150,6 +150,15 @@ services:
     environment:
       <<: [*app-env, *voiceprint-env, *jev-env]
       SERVICE_ROLE: api-server
+      WORLD_SEARCH_ENABLED: ${WORLD_SEARCH_ENABLED:-false}
+      WORLD_SEARCH_MTLS_ENABLED: ${WORLD_SEARCH_MTLS_ENABLED:-false}
+      WORLD_SEARCH_MTLS_HOST: ${WORLD_SEARCH_MTLS_HOST:-0.0.0.0}
+      WORLD_SEARCH_MTLS_PORT: ${WORLD_SEARCH_MTLS_PORT:-9443}
+      WORLD_SEARCH_MTLS_DIR: /run/huahuo/world-mtls
+      WORLD_SAG2_ENABLED: ${WORLD_SAG2_ENABLED:-false}
+      WORLD_SAG2_MAX_HOPS: ${WORLD_SAG2_MAX_HOPS:-1}
+      WORLD_SEARCH_MANTICORE_URL: ${WORLD_SEARCH_MANTICORE_URL:-}
+      WORLD_SEARCH_MANTICORE_TOKEN: ${WORLD_SEARCH_MANTICORE_TOKEN:-}
       HOST: 0.0.0.0
       PORT: '3000'
       HTTP_TRUST_PROXY_HOPS: ${API_TRUST_PROXY_HOPS:-1}
@@ -199,6 +208,8 @@ services:
     volumes:
       - user_files:/app/var/storage
       - ./infra/certs:/app/certs:ro
+      # Private listener only. Never publish its port or share the server key with other roles.
+      - ${WORLD_SEARCH_MTLS_DIR:-./.local/world-mtls}:/run/huahuo/world-mtls:ro
     depends_on: *runtime-deps
     healthcheck: *health
     # DB drain budget controls exit; this ceiling must not kill a 60-minute drain early.
@@ -310,6 +321,11 @@ services:
       FUNASR_IDLE_MS: ${FUNASR_IDLE_MS:-}
       FUNASR_COMPUTE_MAX_PODS: ${FUNASR_COMPUTE_MAX_PODS:-}
       SERVICE_ROLE: worker
+      WORLD_ENABLED: ${WORLD_ENABLED:-false}
+      WORLD_REMOTE_ENABLED: ${WORLD_REMOTE_ENABLED:-false}
+      WORLD_SOURCE_FILE: ${WORLD_SOURCE_FILE:-}
+      MANTICORE_URL: ${MANTICORE_WORKER_URL:-}
+      MANTICORE_TOKEN: ${MANTICORE_WORKER_TOKEN:-}
       HUAHUO_AGENT_BASE_URL: ${HUAHUO_AGENT_BASE_URL:-}
       HOST: 127.0.0.1
       PORT: '3100'
@@ -338,6 +354,7 @@ services:
     volumes:
       - user_files:/app/var/storage
       - ./infra/certs:/app/certs:ro
+      - ./.local/external-world:/app/world-input:ro
       # Large audio files must use disk-backed scratch space.
       - /tmp
     depends_on: *runtime-deps
@@ -357,6 +374,9 @@ services:
     environment:
       <<: [*app-env, *processing-nodes-env]
       SERVICE_ROLE: scheduler
+      WORLD_ENABLED: ${WORLD_ENABLED:-false}
+      WORLD_REMOTE_ENABLED: ${WORLD_REMOTE_ENABLED:-false}
+      WORLD_SOURCE_FILE: ${WORLD_SOURCE_FILE:-}
       HOST: 127.0.0.1
       PORT: '3100'
       HEALTHCHECK_URL: http://127.0.0.1:3100/health/ready

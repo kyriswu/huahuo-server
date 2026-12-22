@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "id": "20261222-chat-summary",
-  "baseRevision": "55dab0a09a985e7472fb9bf77e15bfae9e27fb40",
+  "id": "20261222-external-world",
+  "baseRevision": "27113ec2a85454ab4b9165aad6cbf99e3e085b34",
   "services": [
     "worker",
     "scheduler",
@@ -10,23 +10,161 @@
   ],
   "database": {
     "migrations": [
-      "0078_chat_conversation_summary.sql"
+      "0079_external_world.sql"
     ],
-    "verifySql": "scripts/release/changes/20261222-chat-summary/verify-db.sql",
-    "preflightSql": "scripts/release/changes/20261222-chat-summary/preflight-db.sql",
+    "verifySql": "scripts/release/changes/20261222-external-world/verify-db.sql",
     "compatibilityEvidence": {
-      "test": "tests/integration/chat.test.ts",
-      "caseName": "chat keeps legacy HuoX writes compatible with new conversation summaries"
+      "test": "tests/integration/migration-upgrade.test.ts",
+      "caseName": "append-only upgrades with real isolated PostgreSQL installs the 0079 ingestion ledger without enabling or changing existing collection plans"
     },
     "dataChange": {
-      "mode": "none",
-      "reason": "新增可空的摘要和摘要覆盖时间，存量会话默认均为 NULL，无需回填。"
-    }
+      "mode": "inline",
+      "reason": "仅在新表初始化四个计数器，不更改后台主题、采集计划或存量作品。"
+    },
+    "preflightSql": "scripts/release/changes/20261222-external-world/preflight-db.sql"
   },
   "configuration": {
     "mode": "reuse",
-    "changes": [],
-    "reviewedFiles": []
+    "changes": [
+      {
+        "key": "WORLD_ENABLED",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_REMOTE_ENABLED",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SOURCE_FILE",
+        "operation": "add",
+        "roles": [
+          "worker",
+          "scheduler"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "MANTICORE_WORKER_URL",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "MANTICORE_WORKER_TOKEN",
+        "operation": "add",
+        "roles": [
+          "worker"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_ENABLED",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MTLS_ENABLED",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MTLS_HOST",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MTLS_PORT",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MTLS_DIR",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SAG2_ENABLED",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SAG2_MAX_HOPS",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MANTICORE_URL",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      },
+      {
+        "key": "WORLD_SEARCH_MANTICORE_TOKEN",
+        "operation": "add",
+        "roles": [
+          "api-server"
+        ],
+        "required": false,
+        "hasDefault": true
+      }
+    ],
+    "reviewedFiles": [
+      ".env.example",
+      "compose.yaml",
+      "src/config/config.ts",
+      "deploy/k8s/config/api.env.example",
+      "deploy/k8s/config/worker.env.example",
+      "deploy/k8s/config/scheduler.env.example"
+    ],
+    "verifyFile": "scripts/release/changes/20261222-external-world/verify-config.mjs"
   },
   "dependencies": [],
   "backfill": {
@@ -41,9 +179,9 @@
   },
   "rollout": {
     "mode": "automatic",
-    "impact": "会话表加列并校验 CHECK，持有排他锁期间会话读写可能短暂等待。旧版登记语句仍可写入。",
-    "steps": "迁移前核对会话表和列名，按迁移锁超时执行 0078，核对列、约束、索引及权限后滚动更新四个数据库角色。待 API 更新完成后 Agent 可选传摘要。",
-    "recovery": "迁移失败先核对账本，未提交时排除锁冲突再发布。已提交则保留新列，暂停摘要上报，以兼容旧版读写的修复包恢复应用，不运行旧迁移器。"
+    "impact": "0079 只创建协调表和普通索引并授予必要权限。旧进程可继续使用原有采集配置。采集、检索、Jev 决策及 mTLS 默认关闭。",
+    "steps": "确认计划关闭、无同名表和意外开启的开关。执行 0079，验证约束、权限和外键数后按 Worker、Scheduler、API、Admin 顺序滚动，核对镜像和入口。启用前另行验证 Manticore 三表和角色权限，mTLS 需要独立证书和信任名单。",
+    "recovery": "失败时核对迁移账本和已切换角色。保持功能关闭，按成功回执恢复服务及配置，保留已提交迁移和已有数据，使用兼容版本前向修复，禁止执行旧迁移器。"
   },
   "smoke": "authenticated"
 }

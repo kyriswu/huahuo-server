@@ -273,8 +273,16 @@ export class AcsFunAsrPool {
     if (!state.readyAt || state.maxConcurrency === null || state.desiredOperation !== null) return null;
     const { rows: busy } = await tx.query<AssignedJob>(`SELECT gpu_audio_seconds,gpu_accepted_at
       FROM funasr_jobs WHERE ack_pool_key=$1 AND base_url IS NOT NULL AND finished_at IS NULL`, [ack.store.key]);
-    return { device: 'cpu', baseUrl: ack.settings.baseUrl, slots: Math.min(state.maxConcurrency, ack.settings.submissionConcurrency ?? 64),
-      busy, bestEffort: false, ackKey: ack.store.key };
+    const slots = Math.min(state.maxConcurrency, ack.settings.submissionConcurrency ?? 64);
+    if (ack.store.worldEnabled && busy.length < slots) {
+      // Share occupied CPU slots with the fallback dispatcher. World audio has no
+      // duration estimate and never creates an ACS waiting job or allocation.
+      const { active } = await ack.store.worldCounts(tx);
+      for (let i = 0; i < active && busy.length < slots; i++) {
+        busy.push({ gpu_audio_seconds: null, gpu_accepted_at: null });
+      }
+    }
+    return { device: 'cpu', baseUrl: ack.settings.baseUrl, slots, busy, bestEffort: false, ackKey: ack.store.key };
   }
 
   private async dispatch(tx: pg.PoolClient, observed: ReadyAllocation[], needed: boolean) {

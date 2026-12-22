@@ -9,6 +9,8 @@ import { lockOwnedAttemptTx } from '../tasks/lifecycle.js';
 export class JevService {
   constructor(private readonly pool: pg.Pool, private readonly client?: JevClient) {}
 
+  get maxQuestions() { return this.client?.maxQuestions ?? 0; }
+
   evaluate<const Q extends Questions>(scope: Scope, input: JevInput<Q>, options?: JevOptions) {
     const identity = { ...scope };
     return this.run(input, options,
@@ -27,7 +29,7 @@ export class JevService {
     });
   }
 
-  // Only the dedicated internal route's deployment-supplied workload verifier supplies this identity.
+  // Trusted callers must have a deployment-verified workload authorized for Jev.
   evaluateService<const Q extends Questions>(service: string, input: JevInput<Q>, options?: JevOptions) {
     if (!service) throw new DomainError(403, 'FORBIDDEN');
     return this.run(input, options);

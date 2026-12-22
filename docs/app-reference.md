@@ -1,3 +1,33 @@
+## P11 公共检索 P6（2026-12-22）
+
+只读核对 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 的 Git 文件哈希为 `d8bea18a7f06c0ddcf98dc19d3bbf0abfd7e28c0`，`lib/` 未发现 `world/search`、`world/citations`、`sag2` 调用。P6 服务证书只用于内部进程，App 无需持有证书，现有客户端鉴权与接口不变。
+
+## P11 公共检索 P5（2026-12-22）
+
+只读复核 App `535fcb2`，工作树干净。`lib/` 未发现 `world/search`、`world/citations` 或 `sag2` 调用。离线评测与隔离并发测试不涉及客户端入口及契约。
+
+## P11 公共检索 P4（2026-12-22）
+
+只读复核 App `535fcb2`，工作树干净。`lib/` 中未发现 `world/search`、`world/citations` 或 `sag2` 调用。此次只改服务端内部检索，App 无变化。
+
+## P11 公共检索 P3（2026-12-22）
+
+再次只读核对 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 限制见下方 P0–P2 记录，`lib/` 未发现 `world/search`、`world/citations` 或 `sag2` 的调用。P3 只变更受控内部检索服务，未改 App。
+
+## P11 公共检索 P0–P2（2026-12-22）
+
+只读复查 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 第 422、453 行限制客户端路径为 `/api/v1/`，SHA-256 为 `2d62cdaf3416d70033486b93bc1f234447c811ae1c268462eec6a5ad31addfa8`。在 `lib/` 未发现 `/internal/v1/world` 调用。本期只在服务端提供内部能力，未修改 App 或公开接口。[验收记录](acceptance/external-world-retrieval.md)
+
+## P11 外部世界数据层
+
+2026-12-22 只读复核 App `535fcb2`，工作树干净。下表的 `cd_content_asset_repository.dart` 第 1192–1220 行读取 `parts[].contentMarkdown`。`lib/features/home/presentation/cd_remote_asset_page.dart` 第 640–647 行展示正文，文件 SHA-256 为 `9227d90dbd4183271163fb6f6b4a7b833e472636464f148bb175fec33bf9e49c`。公共切片器只在服务端运行，客户端仍读取重建后的正文。本次未运行或修改 App。
+
+2026-12-21 再次核对下列三个文件及当前 App 工作树。此次仅变更管理端采集配置与服务端供应商适配，客户端及个人链接导入没有新增配置项。
+
+只读复核同级 App `535fcb20f09942b7fc6d4d5c718d602d5e1e4ba3`，开始和结束时工作树均干净。下列文件摘要保持一致。在 lib 中检索 `external-world`、`world-collect`、`collection-config` 和 `world.process` 均无匹配。本轮后台主题搜索、音轨转写和索引入库在 Server 内执行，个人资产与个人链接导入仍走原有入口。
+
+| App 相对路径 | 实际参照 | SHA-256 |
+| --- | --- | --- |
 ## 资产来源和列表筛选（2026-12-21）
 
 只读核对 App `535fcb2` 的 `lib/features/home/data/cd_content_asset_repository.dart` 第 525–597 和 1053–1098 行。现有创建请求可能省略来源，录音、导入使用 `recording`、`import`。客户端切换时按[入口表](content-assets.md#创建资产时提交来源)提交来源。列表当前只传类型集合，增加来源筛选时读取 `sourceKinds[].kind` 数组判断可选组合。未修改或运行 App。
