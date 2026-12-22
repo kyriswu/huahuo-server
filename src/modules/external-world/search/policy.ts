@@ -6,7 +6,7 @@ import { maxArticleId, validId, worldTerms } from '../material.js';
 import type { WorldCitation } from '../read.js';
 import { worldSearchBody, worldCitationBody, type WorldPrincipal } from './contracts.js';
 
-export const searchBudget = { timeoutMs: 1500, pool: 16, perArticle: 2 } as const;
+export const searchBudget = { timeoutMs: 1500, sag2Ms: 8000, reserveMs: 500, pool: 16, perArticle: 2 } as const;
 const fillers = new Set(['的','了','吗','呢','如何','什么','为什么','怎么','哪些','是否','请问','怎样']);
 const invalid = () => new DomainError(400, 'WORLD_SEARCH_INVALID');
 
@@ -19,6 +19,8 @@ export function allowedPlatforms(principal: WorldPrincipal): readonly Platform[]
 export interface WorldSearchPlan extends WorldLexicalPlan {
   readonly platforms: readonly Platform[];
   readonly limit: number;
+  readonly question: string;
+  readonly strategy: 'direct' | 'sag2';
 }
 
 export function planSearch(principal: WorldPrincipal, input: unknown): WorldSearchPlan {
@@ -39,6 +41,7 @@ export function planSearch(principal: WorldPrincipal, input: unknown): WorldSear
     tokens.sort((a,b) => priority(b) - priority(a));
   }
   return Object.freeze({
+    question:query, strategy:input.strategy ?? 'direct',
     terms: Object.freeze(tokens.slice(0, worldRecallLimits.terms)), limit,
     platforms: Object.freeze(allowed.filter(p => !requested || requested.includes(p))),
     publishedFromMs, publishedBeforeMs,

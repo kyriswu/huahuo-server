@@ -33,16 +33,31 @@ export function selectCandidates(rows: Candidate[], limit: number): Candidate[] 
   return [...required,...rest.slice(0,searchBudget.pool-required.length)].sort((a,b) => a.rank-b.rank);
 }
 
-export function groupEvidence(rows: Array<Candidate & {evidence:WorldEvidence}>) {
+export type Verified = Candidate & {evidence:WorldEvidence};
+
+export function rerank(rows: Verified[], scores: number[]): Verified[] {
+  return rows.map((row,i)=>({...row,evidence:{...row.evidence,evidenceScore:scores[i]!}}))
+    .sort((a,b)=>b.evidence.evidenceScore-a.evidence.evidenceScore || a.rank-b.rank || a.hit.id-b.hit.id);
+}
+
+export function firstWorks<T extends Candidate>(rows: T[], limit: number) {
+  const ids = new Set<number>();
+  return rows.filter(({hit}) => {
+    if (ids.size < limit) ids.add(hit.article_id);
+    return ids.has(hit.article_id);
+  });
+}
+
+export function groupEvidence(rows: Verified[]) {
   const works = new Map<number,WorldSearchItem>();
-  for (const {head,platform,evidence} of rows) {
+  for (const [i,{head,platform,evidence}] of rows.entries()) {
     let item = works.get(head.article_id);
     if (!item) {
       item = {articleId:String(head.article_id), title:head.title_raw, sourceUrl:head.source_url,
         platform, publishedMs:head.published_ms || null, evidence:[]};
       works.set(head.article_id,item);
     }
-    item.evidence.push(evidence);
+    item.evidence.push({...evidence,rank:i+1});
   }
   return [...works.values()];
 }

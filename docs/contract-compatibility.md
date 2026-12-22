@@ -1,5 +1,9 @@
 # Server 契约与阶段记录
 
+## 外部世界公共检索 P3
+
+内部检索 `POST /internal/v1/world/search` 新增可选 `strategy=sag2`，默认 `direct`。首轮评分成功后可见片段级 `evidenceScore`，`scoringRounds=1`、`expansionRounds=0`。模型关闭、未获外发授权或评分失败时检查 `executedStrategy`、`status` 和 `stopReason`。授权仅由可信调用方提供。客户端 API 无变化。[验收和调用边界](acceptance/external-world-jev.md)
+
 ## 外部世界公共检索 P0–P2
 
 内部服务可按部署策略注册 `POST /internal/v1/world/search` 和 `POST /internal/v1/world/citations/read`。两者需要验证连接身份并应用平台授权。未注入验证器时不注册，不接受请求头指定身份，不进入客户端 OpenAPI。现有公开 API 未变。[契约和示例](acceptance/external-world-retrieval.md)

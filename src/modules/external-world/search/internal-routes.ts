@@ -19,7 +19,7 @@ export function registerWorldSearchRoutes(app: FastifyInstance, service: Pick<Wo
   const config = {internalApi:{auth:'workload' as const, authorize:async (request:FastifyRequest) => {
     const principal = await verify(request.raw.socket);
     if (!principal) throw new DomainError(403,'FORBIDDEN');
-    identities.set(request,{workload:principal.workload,platforms:allowedPlatforms(principal)});
+    identities.set(request,{workload:principal.workload,platforms:allowedPlatforms(principal),allowJev:principal.allowJev===true});
   }}};
 
   function route<T>(path:string, body:TSchema, run:(who:WorldPrincipal, input:T, signal:AbortSignal)=>Promise<unknown>) {

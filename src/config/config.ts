@@ -64,6 +64,7 @@ export interface AppConfig {
   milvus: MilvusConfig;
   worldEnabled?: boolean; worldSourceFile?: string; worldRemote?: boolean;
   worldSearch?: AppConfig['manticore'];
+  worldSag2Enabled?: boolean;
   manticore?: { url: string; token: string };
   rag: RagConfig;
   kb: { contentAssetEnabled: boolean; contentAssetCollection: string; documentCollection: string; indexLayout: 'bm25' | 'sparse-v1' };
@@ -239,6 +240,8 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     ? searchConnection(env.WORLD_SEARCH_MANTICORE_URL?.trim(),env.WORLD_SEARCH_MANTICORE_TOKEN?.trim()) ?? manticore
     : undefined;
   if (worldSearchEnabled && !worldSearch) fail('MANTICORE_CONFIG');
+  const worldSag2Enabled = role==='api-server' && bool('WORLD_SAG2_ENABLED',false);
+  if (worldSag2Enabled && !worldSearchEnabled) fail('WORLD_SEARCH_ENABLED');
   const worldEnabled = (role==='scheduler' || role==='worker') && bool('WORLD_ENABLED',false);
   const worldSourceFile = worldEnabled ? env.WORLD_SOURCE_FILE?.trim() || undefined : undefined;
   const worldRemote = worldEnabled && bool('WORLD_REMOTE_ENABLED',false);
@@ -331,7 +334,7 @@ export function loadConfig(role: Role, env: Env = process.env): AppConfig {
     adminOrigin, adminLanOrigin,
     billingMode, billingPolicyVersion,
     storageDriver, storageLocalRoot: env.STORAGE_LOCAL_ROOT ?? './var/storage', maxUploadBytes, storageS3, storageAliyunOss, storageQuotaBytes:1024*1024*1024, appPublicBaseUrl: env.APP_PUBLIC_BASE_URL ?? 'http://127.0.0.1:3000',
-    manticore,worldEnabled,worldSourceFile,worldRemote,worldSearch,
+    manticore,worldEnabled,worldSourceFile,worldRemote,worldSearch,worldSag2Enabled,
     milvus: {
       ...(env.MILVUS_ADDRESS?.trim() ? { address: env.MILVUS_ADDRESS.trim() } : {}),
       ...(milvusToken ? { token: milvusToken } : {}),

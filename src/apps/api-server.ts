@@ -148,7 +148,7 @@ export async function buildApiServer(options: BuildOptions & IdentityOptions & {
  if (voice) app.addHook('onClose', async () => voice.store.close());
  const jev=createJevService(pool,options.config,app.log,options.jevFetch);
  app.decorate('jev',jev);
- const worldSearch=createWorldSearch(options.config,app.log);
+ const worldSearch=createWorldSearch(options.config,app.log,jev);
  if (worldSearch) app.decorate('worldSearch',worldSearch);
  registerInternalRoutes(app,{digitalTwin:new DigitalTwin(pool),identity,callbacks,ragQuery,settings,jev,verifyJevWorkload:options.verifyJevWorkload,assets,
   worldSearch,verifyWorldWorkload:options.verifyWorldWorkload,

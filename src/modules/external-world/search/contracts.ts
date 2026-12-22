@@ -8,7 +8,7 @@ const ms = Type.Integer({minimum: 0, maximum: Number.MAX_SAFE_INTEGER});
 export const worldSearchBody = Type.Object({
   query: Type.String({minLength: 1, maxLength: 512}),
   mode: Type.Optional(Type.Literal('keyword')),
-  strategy: Type.Optional(Type.Literal('direct')),
+  strategy: Type.Optional(Type.Union([Type.Literal('direct'),Type.Literal('sag2')])),
   platforms: Type.Optional(Type.Array(Type.Union(platforms.map(platform => Type.Literal(platform))), {minItems: 1, maxItems: platforms.length, uniqueItems: true})),
   publishedFromMs: Type.Optional(ms),
   publishedBeforeMs: Type.Optional(ms),
@@ -29,6 +29,8 @@ export type WorldSearchInput = Static<typeof worldSearchBody>;
 export interface WorldPrincipal {
   readonly workload: string;
   readonly platforms: readonly Platform[];
+  /** Explicit grant to send this workload's query and public evidence to the configured model. */
+  readonly allowJev?: boolean;
 }
 
 export interface WorldEvidence {
@@ -37,6 +39,7 @@ export interface WorldEvidence {
   origin: PartInfo['origin'];
   citation: WorldCitation;
   firstHop: 0;
+  evidenceScore?: number;
 }
 
 export interface WorldSearchItem {
@@ -49,11 +52,12 @@ export interface WorldSearchItem {
 }
 
 export interface WorldSearchResult {
-  requestedStrategy: 'direct';
-  executedStrategy: 'direct';
-  status: 'ok' | 'empty' | 'partial';
-  stopReason: 'direct' | 'no_hits' | 'window_limit' | 'index_changed';
-  scoringRounds: 0;
+  requestedStrategy: 'direct' | 'sag2';
+  executedStrategy: 'direct' | 'sag2';
+  status: 'ok' | 'empty' | 'partial' | 'degraded';
+  stopReason: 'direct' | 'no_hits' | 'window_limit' | 'index_changed' |
+    'reranked' | 'disabled' | 'budget' | 'model_unavailable';
+  scoringRounds: 0 | 1;
   expansionRounds: 0;
   items: WorldSearchItem[];
 }

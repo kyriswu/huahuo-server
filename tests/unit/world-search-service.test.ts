@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import type { WorldArticle } from '../../src/integrations/search-index/world.js';
 import { SearchIndexError } from '../../src/lib/search-index/types.js';
+import { createJevClient, JevError } from '../../src/lib/jev/index.js';
+import { DomainError } from '../../src/lib/domain-error.js';
+import { JevService } from '../../src/modules/jev/service.js';
 import { readWorldFragment } from '../../src/modules/external-world/read.js';
 import { WorldSearchService } from '../../src/modules/external-world/search/service.js';
 import { caller, work, worldCorpus } from '../world-search-fixture.js';
@@ -151,4 +154,92 @@ it('aborts ongoing work and distinguishes timeout, cancellation and unavailable 
   try {
     await expect(service.search(caller,{query:'x7'})).rejects.toMatchObject({statusCode:504});
   } finally { timeout.mockRestore(); }
+});
+
+const authorized = {...caller,allowJev:true};
+const input = {query:'训练营的设备型号是什么',strategy:'sag2',limit:2} as const;
+function judging(count=16,provider:'jevmodel'|'typesafe'='jevmodel') {
+  const f = fixture(Array.from({length:count},(_,i)=>work(i+1,'标题'+i,'设备样本'+i)));
+  const config = {model:'jev-1.16.0',timeoutMs:10000};
+  const fetchImpl = vi.fn(async (_url:unknown, init?:RequestInit)=>{
+    const body = JSON.parse(String(init?.body));
+    const answers = Object.fromEntries(Object.keys(body.questions).map(key=>
+      [key,{type:'noul',noul:key==='e09'?0.9:key==='e03'?0.8:0.1}]));
+    return Response.json({model:config.model,answers,usage:{input_tokens:913,output_tokens:89}});
+  });
+  const client = createJevClient(provider==='jevmodel' ? {...config,provider,apiKeys:['test']} :
+    {...config,provider,apiKey:'test'}, {fetchImpl});
+  const judge = new JevService({} as never,client);
+  const log = {info:vi.fn(),warn:vi.fn()};
+  const search = new WorldSearchService(f.reader,f.recall,log,judge);
+  return {...f,search,judge,log,fetchImpl};
+}
+
+it.each(['jevmodel','typesafe'] as const)('uses a full R0 pool before grouping, with provider capacity %s',async provider=>{
+  const {search,fetchImpl,reader,log} = judging(16,provider);
+  const result = await search.search(authorized,input);
+  expect(result).toMatchObject({requestedStrategy:'sag2',executedStrategy:'sag2',status:'ok',
+    stopReason:'reranked',scoringRounds:1,expansionRounds:0});
+  expect(result.items.map(item=>item.articleId)).toEqual(['10','4']);
+  expect(result.items[0]!.evidence[0]).toMatchObject({rank:1,evidenceScore:0.9,text:'设备样本9',firstHop:0});
+  expect(reader.readArticles).toHaveBeenCalledTimes(3);
+  const sizes = fetchImpl.mock.calls.map(([,init])=>{
+    const body=JSON.parse(String(init?.body));
+    expect(body.state.originalQuestion).toBe(input.query);
+    expect(Object.keys(body.state.candidates)).toEqual(Object.keys(body.questions));
+    expect(Object.keys(body.state)).toEqual(['originalQuestion','candidates']);
+    expect(String(init?.body)).not.toMatch(/articleId|test-reader|sourceUrl|example.org|fragment_hash/);
+    for (const v of Object.values(body.questions)) expect(v).toMatchObject({type:'noul'});
+    return Object.keys(body.questions).length;
+  });
+  expect(sizes).toEqual(provider==='jevmodel'?[8,8]:[16]);
+  expect(log.info.mock.calls[0]![0]).toMatchObject({judgments:16,batches:sizes.length,unknownUsage:0,
+    inputTokens:913*sizes.length,outputTokens:89*sizes.length});
+  expect(JSON.stringify(log.info.mock.calls)).not.toMatch(/训练营|设备样本|标题/);
+});
+
+it('keeps lexical order on equal scores, requires an explicit grant and skips empty pools',async()=>{
+  const {search,service,fetchImpl} = judging(3);
+  const denied = await search.search(caller,input);
+  expect(denied).toMatchObject({status:'degraded',stopReason:'disabled',executedStrategy:'direct'});
+  expect((await service.search(authorized,input)).stopReason).toBe('disabled');
+  expect((await search.search(authorized,{query:'x7'})).executedStrategy).toBe('direct');
+  expect((await search.search({...authorized,platforms:[]},input)).status).toBe('empty');
+  expect(fetchImpl).not.toHaveBeenCalled();
+  const result = await search.search(authorized,input);
+  expect(result.items.map(i=>i.articleId)).toEqual(['1','2']);
+});
+
+it.each([429,502,200])('discards a partial round for a failed or invalid batch, status %i',async code=>{
+  const {search,fetchImpl,log} = judging();
+  fetchImpl.mockResolvedValueOnce(Response.json({answers:{}},{status:code}));
+  const result = await search.search(authorized,input);
+  expect(result).toMatchObject({status:'degraded',executedStrategy:'direct',stopReason:'model_unavailable',scoringRounds:0});
+  expect(result.items.map(item=>item.articleId)).toEqual(['1','2']);
+  expect(result.items[0]!.evidence[0]).not.toHaveProperty('evidenceScore');
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(log.warn.mock.calls[0]![0]).toMatchObject({inputTokens:913,outputTokens:89,batches:2,unknownUsage:1});
+});
+
+it('revalidates dependencies below the limit after inference and discards influenced scores',async()=>{
+  const {search,reader,heads,withdraw} = judging();
+  const initial=[...heads];
+  reader.readArticles.mockResolvedValueOnce(initial).mockResolvedValueOnce(initial).mockImplementationOnce(async()=>{
+    withdraw(15);
+    return heads;
+  });
+  const result = await search.search(authorized,input);
+  expect(result).toMatchObject({status:'partial',stopReason:'index_changed',executedStrategy:'direct',scoringRounds:0});
+  expect(result.items.map(i=>i.articleId)).toEqual(['1','2']);
+  expect(result.items[0]!.evidence[0]).not.toHaveProperty('evidenceScore');
+});
+
+it('reserves time for final checks and never turns failed authorization into a fallback',async()=>{
+  const {search,judge} = judging(2);
+  const evaluate = vi.spyOn(judge,'evaluateService');
+  evaluate.mockRejectedValueOnce(new JevError('JEV_TIMEOUT'));
+  expect(await search.search(authorized,input)).toMatchObject({status:'degraded',stopReason:'budget'});
+  expect(evaluate.mock.calls[0]![2]!.timeoutMs).toBeLessThanOrEqual(7500);
+  evaluate.mockRejectedValueOnce(new DomainError(403,'FORBIDDEN'));
+  await expect(search.search(authorized,input)).rejects.toMatchObject({statusCode:403});
 });

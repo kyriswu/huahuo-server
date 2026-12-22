@@ -1,3 +1,7 @@
+## P11 公共检索 P3（2026-12-22）
+
+再次只读核对 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 限制见下方 P0–P2 记录，`lib/` 未发现 `world/search`、`world/citations` 或 `sag2` 的调用。P3 只变更受控内部检索服务，未改 App。
+
 ## P11 公共检索 P0–P2（2026-12-22）
 
 只读复查 App `535fcb2`，工作树干净。`lib/core/network/cd_api_client.dart` 第 422、453 行限制客户端路径为 `/api/v1/`，SHA-256 为 `2d62cdaf3416d70033486b93bc1f234447c811ae1c268462eec6a5ad31addfa8`。在 `lib/` 未发现 `/internal/v1/world` 调用。本期只在服务端提供内部能力，未修改 App 或公开接口。[验收记录](acceptance/external-world-retrieval.md)

@@ -3,7 +3,7 @@ import type { WorldHit } from '../../../lib/search-index/world-recall.js';
 import { ensure, indexSpec } from '../material.js';
 import { locateFragment, restoreFragment, visibleHeads, type WorldReader } from '../read.js';
 import type { WorldSearchPlan } from './policy.js';
-import type { Candidate } from './ranking.js';
+import type { Candidate, Verified } from './ranking.js';
 
 export interface EvidenceStats {
   missing: number;
@@ -57,7 +57,7 @@ export async function readCandidates(reader: WorldReader, hits: WorldHit[], plan
 }
 
 export async function hydrate(reader: WorldReader, selected: Candidate[],
-  stats: EvidenceStats, signal: AbortSignal) {
+  stats: EvidenceStats, signal: AbortSignal):Promise<Verified[]> {
   if (!selected.length) return [];
   const locations = selected.map(row=>({...row,location:locateFragment(row.head,row.hit)}));
   const keys = [...new Set(locations.flatMap(row=>row.location.range))];
@@ -65,7 +65,6 @@ export async function hydrate(reader: WorldReader, selected: Candidate[],
   const blocks = new Map((await reader.readBlocks(keys,signal)).map(row=>[row.id,row]));
   // Restore only after the final marker read. A removed build may already have lost its blocks.
   const current = await visibleHeads(reader,selected.map(c=>c.head.article_id),signal);
-  let rank = 0;
   return locations.flatMap(({location,...candidate}) => {
     const latest = current.get(candidate.head.article_id);
     if (!unchanged(candidate.head,latest)) { stats.changed++; return []; }
@@ -75,7 +74,14 @@ export async function hydrate(reader: WorldReader, selected: Candidate[],
       return block;
     });
     const {text,...citation} = restoreFragment(location,source);
-    // The public rank must not reveal skipped private, withdrawn or retired hits.
-    return [{...candidate, evidence:{text,citation,firstHop:0 as const,origin:location.part.origin,rank:++rank}}];
+    return [{...candidate, evidence:{text,citation,firstHop:0 as const,origin:location.part.origin,rank:candidate.rank}}];
   });
+}
+
+/** Every candidate influenced the shared model state, including ones below the output limit. */
+export async function recheckEvidence(reader: WorldReader, rows: Verified[], stats: EvidenceStats, signal: AbortSignal) {
+  const current = await visibleHeads(reader,rows.map(row=>row.head.article_id),signal);
+  const valid = rows.filter(row=>unchanged(row.head,current.get(row.head.article_id)));
+  stats.changed += rows.length-valid.length;
+  return valid;
 }

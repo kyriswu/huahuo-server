@@ -30,6 +30,9 @@ it('keeps the API switch independent from ingestion and file search and requires
   expect(config.worldEnabled).toBe(false);
   expect(config.manticore).toBeUndefined();
   expect(loadConfig('worker',flags).worldSearch).toBeUndefined();
+  expect(config.worldSag2Enabled).toBe(false);
+  expect(loadConfig('api-server',{...flags,WORLD_SAG2_ENABLED:'true'}).worldSag2Enabled).toBe(true);
+  expect(()=>loadConfig('api-server',{...env,WORLD_SAG2_ENABLED:'true'})).toThrow('WORLD_SEARCH_ENABLED');
   expect(loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',MANTICORE_URL:'http://manticore:9308',
     MANTICORE_TOKEN:token}).worldSearch).toEqual(config.worldSearch);
   expect(()=>loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true'})).toThrow('MANTICORE_CONFIG');
@@ -65,7 +68,7 @@ it('preserves strict types, uses only the verified scope and hides both routes f
   const post = vi.spyOn(ManticoreClient.prototype,'post').mockResolvedValue({
     timed_out:false,hits:{hits:[],total:0,total_relation:'eq'},
   });
-  for (const payload of [{query:'x7',limit:'5'},{query:'x7',workload:'admin'},{query:'x7',strategy:'sag2'},
+  for (const payload of [{query:'x7',limit:'5'},{query:'x7',workload:'admin'},{query:'x7',allowJev:true},{query:'x7',strategy:'unknown'},
     {query:'x7',platforms:[]},{query:'x7',mode:'hybrid'},{query:'x7',table:'world_articles_v1'}]) {
     expect((await app.inject({method:'POST',url,payload})).statusCode).toBe(400);
   }

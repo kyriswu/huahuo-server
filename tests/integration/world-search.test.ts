@@ -69,6 +69,46 @@ it.skipIf(!url)('refills past inactive versions, then respects a withdrawn work 
   expect((await service.search(caller,{query})).status).toBe('empty');
 });
 
+it.skipIf(!url)('gates R0 by workload and discards judgment if a work is withdrawn mid-call', async () => {
+  const {writer} = connections();
+  const base = randomInt(2**41,2**42);
+  const query = 'evidence'+base;
+  const rows = [work(base,query,'设备一'),work(base+1,query,'设备二')];
+  await insert(writer,rows);
+  const config = loadConfig('api-server',{...env,WORLD_SEARCH_ENABLED:'true',WORLD_SAG2_ENABLED:'true',
+    WORLD_SEARCH_MANTICORE_URL:url,WORLD_SEARCH_MANTICORE_TOKEN:process.env.TEST_MANTICORE_READER,
+    TYPESAFE_API_KEY:'test-only',JEV_MODEL:'jev-1.16.0'});
+  let allowJev = false, calls = 0;
+  const app = await buildApiServer({
+    config,dependencies:dependencies(),verifyWorldWorkload:async()=>({...caller,allowJev}),
+    jevFetch:async (_url,init)=>{
+      const body = JSON.parse(String(init?.body));
+      expect(body.state.candidates.e01.text).toBe('设备二');
+      if (++calls===2) await writer.insertWithdrawal(base+1,Date.now());
+      return Response.json({model:body.model,usage:{input_tokens:200,output_tokens:18},
+        answers:{e00:{type:'noul',noul:0.1},e01:{type:'noul',noul:0.9}}});
+    },
+  });
+  const run = async () => {
+    const res = await app.inject({method:'POST',url:'/internal/v1/world/search',
+      headers:{'x-allow-jev':'true'},payload:{query,limit:1,strategy:'sag2'}});
+    expect(res.statusCode).toBe(200);
+    return res.json().data;
+  };
+  try {
+    expect(await run()).toMatchObject({executedStrategy:'direct',stopReason:'disabled',items:[{articleId:String(base)}]});
+    expect(calls).toBe(0);
+    allowJev = true;
+    expect(await run()).toMatchObject({executedStrategy:'sag2',scoringRounds:1,expansionRounds:0,
+      items:[{articleId:String(base+1),evidence:[{rank:1,evidenceScore:0.9}]}]});
+    const changed = await run();
+    expect(changed).toMatchObject({stopReason:'index_changed',executedStrategy:'direct',
+      items:[{articleId:String(base)}]});
+    expect(changed.items[0].evidence[0]).not.toHaveProperty('evidenceScore');
+    expect(calls).toBe(2);
+  } finally { await app.close(); }
+});
+
 it.skipIf(!url)('serves a cross-block transcript through the internal API, reopens after rebuild and hides on withdrawal', async () => {
   const {writer} = connections();
   const key = randomInt(2**40,2**41);
